@@ -90,4 +90,8 @@ bool boot_disk_quiesce();
 // timer interrupt calls it; it only copies what boot_disk_poll wrote.
 void boot_disk_snapshot(MonitorSnapshot& out);
 
+// Disk DMA changed the sectors of mask on a track of the drive's image; they
+// are saved by the next poll. From any processor.
+void boot_disk_dma_written(u32 drive, u32 track, u32 mask);
+
 }

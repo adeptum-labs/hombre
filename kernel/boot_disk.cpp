@@ -52,6 +52,7 @@
 #include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
 #include "../common/floppy_image.hpp"
+#include "../common/hardware/floppy.hpp"
 #include "../common/image/decode.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
@@ -759,11 +760,46 @@ constinit Slot slots[kFloppyDrives + 1]{};
 constinit u8 slot_of[kFloppyDrives]{0, 1, 2, 3};
 constinit u8 spare_slot = kFloppyDrives;
 constinit bool failure_seen[kFloppyDrives]{};
+// Sectors disk DMA changed in memory, per drive and track.
+constinit u32 dma_dirty[kFloppyDrives][kFloppyTracks]{};
 // The paths a restart is to insert the drives' disks from again.
 constinit char image_targets[kFloppyDrives][kDiskPathBytes]{};
 
 Slot& drive_slot(u32 n) {
     return slots[slot_of[n]];
+}
+
+u8* writable_data(u32 n) {
+    const FloppyImage& image = drive_slot(n).image;
+    return image.writable() ? image.data() : nullptr;
+}
+
+bool dma_pending(u32 n) {
+    for (const u32& mask : dma_dirty[n]) {
+        if (__atomic_load_n(&mask, __ATOMIC_ACQUIRE) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Saves what disk DMA changed. Sectors of a disk that may not be saved any
+// more are dropped.
+void save_dma_writes(u32 n) {
+    FloppyImage& image = drive_slot(n).image;
+    const u32 per_track = image.sectors() / kFloppyTracks;
+    bool saved = false;
+    for (u32 track = 0; track < kFloppyTracks; ++track) {
+        const u32 mask = __atomic_exchange_n(&dma_dirty[n][track], 0, __ATOMIC_ACQUIRE);
+        for (u32 sector = 0; sector < per_track; ++sector) {
+            if ((mask & (1u << sector)) != 0) {
+                saved = image.save(track * per_track + sector) || saved;
+            }
+        }
+    }
+    if (saved) {
+        image.flush();
+    }
 }
 
 // Not by assignment from a temporary, which would take stack for one. All
@@ -810,6 +846,7 @@ void remember_image(u32 n, const Image& image, i32 source = kSourceDevice) {
     ++image_changes[n];
     set_floppy_unit(n);
     set_floppy_model_image(n, image.data, static_cast<u32>(image.bytes));
+    set_floppy_model_writable(n, writable_data(n));
 }
 
 void forget_image(PhysAllocator& phys_pages, u32 n) {
@@ -821,6 +858,8 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     __atomic_store_n(&image_sources[n], kSourceDevice, __ATOMIC_RELEASE);
     ++image_changes[n];
     image_targets[n][0] = '\0';
+    // The model holds the disk no more, so no further write can come.
+    save_dma_writes(n);
     clear_slot(drive_slot(n));
     set_floppy_unit(n);
     free_image(phys_pages, old);
@@ -1115,6 +1154,7 @@ void hold_image(PhysAllocator& phys_pages, u32 n, const Image& image, bool packe
 // trackdisk at once, to dos here.
 void save_floppies(Dos* dos) {
     for (u32 n = 0; n < kFloppyDrives; ++n) {
+        save_dma_writes(n);
         if (!drive_slot(n).image.failed() || failure_seen[n]) {
             continue;
         }
@@ -1123,6 +1163,7 @@ void save_floppies(Dos* dos) {
         serial::write_dec(n);
         serial::write(": saving failed, now write-protected\n");
         set_floppy_unit(n);
+        set_floppy_model_writable(n, nullptr);
         if (dos != nullptr) {
             dos->protect_disk(n);
         }
@@ -1155,6 +1196,7 @@ void hand_over_drives(Drives& drives) {
             through_slot(drive_volumes[n], slot_of[n]);
         }
         drives.floppy_file[n] = drive_slot(n).save.pin;
+        drives.floppy_writable[n] = writable_data(n);
     }
     drives.floppy_medium = FloppyMedium{nullptr, &floppy_medium};
 }
@@ -1922,6 +1964,12 @@ void boot_disk_halt(const BootInfo& info) {
     }
 }
 
+void boot_disk_dma_written(u32 drive, u32 track, u32 mask) {
+    if (drive < kFloppyDrives && track < kFloppyTracks) {
+        __atomic_fetch_or(&dma_dirty[drive][track], mask, __ATOMIC_RELEASE);
+    }
+}
+
 bool boot_disk_has_image(u32 drive) {
     return drive < kFloppyDrives && drive_images[drive].data != nullptr;
 }
@@ -1945,7 +1993,10 @@ void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]) {
         drive.bytes = image.bytes;
         // A file a save failed on holds less than memory: the pages are
         // carried instead.
-        if (!drive_slot(n).image.failed()) {
+        if (dma_pending(n)) {
+            drive.boot_file = -1;
+            drive.from_device = false;
+        } else if (!drive_slot(n).image.failed()) {
             copy_text(drive.target, sizeof drive.target, image_targets[n]);
         }
         // Mounted again, as the volume dos had may be another drive's: this

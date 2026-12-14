@@ -3492,8 +3492,14 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         for (u32 n = 0; n < kFloppyDrives; ++n) {
             if (drives.floppy_image[n] != nullptr) {
                 amiga_hardware.set_floppy_image(n, drives.floppy_image[n], drives.floppy_bytes[n]);
+                amiga_hardware.set_floppy_writable(n, drives.floppy_writable[n]);
             }
         }
+        amiga_hardware.set_floppy_written_hook(
+            [](void*, u32 drive, u32 track, u32 mask) {
+                boot_disk_dma_written(drive, track, mask);
+            },
+            nullptr);
         floppy_model_live = true;
         boot_input_live = true;
         amiga_hardware.set_chip_input(true);
@@ -5251,6 +5257,12 @@ bool chosen_master_volume(monitor_prefs::Volume& out) {
 void set_floppy_model_image(u32 drive, const u8* image, u32 bytes) {
     if (floppy_model_live) {
         amiga_hardware.set_floppy_image(drive, image, bytes);
+    }
+}
+
+void set_floppy_model_writable(u32 drive, u8* image) {
+    if (floppy_model_live) {
+        amiga_hardware.set_floppy_writable(drive, image);
     }
 }
 

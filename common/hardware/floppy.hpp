@@ -26,8 +26,9 @@
 #include "../types.hpp"
 
 // The Amiga's floppy drives as the disk hardware sees them: four drives on
-// the CIA-B control lines, each a read-only ADF image, with the tracks
-// synthesized in the AmigaDOS MFM format for Paula's disk DMA. A disk turns
+// the CIA-B control lines, each an ADF image, with the tracks synthesized in
+// the AmigaDOS MFM format for Paula's disk DMA, and the sectors a program
+// writes decoded back into an image that may be written. A disk turns
 // five times a second, and each track starts where the index pulse comes.
 
 namespace hombre {
@@ -41,6 +42,9 @@ inline constexpr u32 kFloppyMaxSectors = 22;
 inline constexpr u32 kFloppyTracks = 160;
 inline constexpr u32 kFloppyCylinders = 80;
 inline constexpr u32 kFloppyRevolutionsPerSecond = 5;
+
+// Told of the sectors disk DMA stored in a drive's image, a bit of mask each.
+using FloppyWritten = void (*)(void* ctx, u32 drive, u32 track, u32 mask);
 
 // Fills out with the MFM byte stream of track of an ADF image: the standard
 // AmigaDOS sectors and the gap that follows them. Returns the bytes written,
@@ -58,10 +62,17 @@ public:
     static constexpr u32 kDrives = 4;
 
     void reset();
-    // The ADF image in a drive, read-only, null for none. Taking a disk out,
-    // or putting another in, latches the drive's change signal; the head and
-    // the motor stay as they were.
+    // The ADF image in a drive, write-protected, null for none. Taking a disk
+    // out, or putting another in, latches the drive's change signal; the head
+    // and the motor stay as they were.
     void set_image(u32 drive, const u8* image, u32 bytes);
+    // Lets the image in a drive be written, through image, its own memory;
+    // null protects it again.
+    void set_writable(u32 drive, u8* image);
+    void set_written_hook(FloppyWritten hook, void* ctx);
+    // Stores the sectors of an MFM stream written to the selected drive, a
+    // turning one that may be written, and returns their mask.
+    u32 write_track(const u8* mfm, u32 bytes);
     // The image in a drive was written: a track encoded from it is made again.
     void image_written(u32 drive);
     // The control lines of CIA-B port B, as written: /STEP, /DIR, /SIDE,
@@ -85,6 +96,7 @@ public:
 private:
     struct Drive {
         const u8* image;
+        u8* writable;   // image, when it may be written
         u32 bytes;
         u32 cylinder;
         bool motor;
@@ -114,6 +126,8 @@ private:
     const u8* cached_image_;
     u32 cached_bytes_;
     mutable u32 lock_;
+    FloppyWritten written_;
+    void* written_ctx_;
     u8 track_[kFloppyMaxTrackBytes];
 };
 

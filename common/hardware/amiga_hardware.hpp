@@ -54,6 +54,9 @@ public:
     }
     // The ADF image in a floppy drive, read-only, for the drive model.
     void set_floppy_image(u32 drive, const u8* image, u32 bytes);
+    // Lets disk DMA write the image in a drive; null protects it again.
+    void set_floppy_writable(u32 drive, u8* image);
+    void set_floppy_written_hook(FloppyWritten hook, void* ctx);
     void floppy_written(u32 drive) { custom_.floppies().image_written(drive); }
     // The bytes the ROM range, from kRomStart to the end of the hardware's,
     // shows. Called once, after init(), before any other processor reads.

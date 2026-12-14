@@ -419,7 +419,13 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
     dsk_end_us_.store_release(now_us + u64{length} * 2);
     dsk_active_.store_release(1);
     const u32 pointer = long_of(dskpt_);
-    if (pointer >= chip_bytes_ || dsk_write_) {
+    if (pointer >= chip_bytes_) {
+        return;
+    }
+    const u32 capacity = (chip_bytes_ - pointer) / 2;
+    const u32 count = length < capacity ? length : capacity;
+    if (dsk_write_) {
+        floppy_.write_track(chip_memory_ + pointer, 2 * count);
         return;
     }
     const bool word_sync = (adkcon_.load() & kWordSync) != 0;
@@ -433,8 +439,6 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
     if (word_sync) {
         intreq_.fetch_or(kDiskSyncInterrupt);
     }
-    const u32 capacity = (chip_bytes_ - pointer) / 2;
-    const u32 count = length < capacity ? length : capacity;
     u32 stored = 0;
     for (; stored < count; ++stored) {
         u16 word = 0;

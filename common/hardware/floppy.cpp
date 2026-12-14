@@ -209,6 +209,8 @@ void FloppyDrives::reset() {
     cached_image_ = nullptr;
     cached_bytes_ = 0;
     lock_ = 0;
+    written_ = nullptr;
+    written_ctx_ = nullptr;
 }
 
 void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
@@ -217,6 +219,7 @@ void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
         Drive& d = drives_[drive];
         d.changed = d.changed || d.image != nullptr;
         d.image = image;
+        d.writable = nullptr;
         d.bytes = bytes;
         d.word_position = 0;
         track_bytes_ = 0;
@@ -233,6 +236,39 @@ void FloppyDrives::image_written(u32 drive) {
         cached_image_ = nullptr;
     }
     unlock();
+}
+
+void FloppyDrives::set_writable(u32 drive, u8* image) {
+    lock();
+    if (drive < kDrives) {
+        drives_[drive].writable = image == drives_[drive].image ? image : nullptr;
+    }
+    unlock();
+}
+
+void FloppyDrives::set_written_hook(FloppyWritten hook, void* ctx) {
+    written_ = hook;
+    written_ctx_ = ctx;
+}
+
+u32 FloppyDrives::write_track(const u8* mfm, u32 bytes) {
+    lock();
+    const u32 drive = selected_;
+    u32 track = 0;
+    u32 mask = 0;
+    if (drive < kDrives && drives_[drive].writable != nullptr && drives_[drive].motor) {
+        const Drive& d = drives_[drive];
+        track = d.cylinder * 2 + side_;
+        mask = floppy_mfm_decode(mfm, bytes, track, d.writable, d.bytes);
+        if (mask != 0) {
+            cached_image_ = nullptr;
+        }
+    }
+    unlock();
+    if (mask != 0 && written_ != nullptr) {
+        written_(written_ctx_, drive, track, mask);
+    }
+    return mask;
 }
 
 void FloppyDrives::write_prb(u8 value) {
@@ -278,7 +314,9 @@ u8 FloppyDrives::status() const {
     if (selected_ < kDrives && drives_[selected_].image != nullptr &&
         drives_[selected_].bytes != 0) {
         const Drive& drive = drives_[selected_];
-        levels &= static_cast<u8>(~0x08);  // /WPRO low: the images are read-only
+        if (drive.writable == nullptr) {
+            levels &= static_cast<u8>(~0x08);  // /WPRO low
+        }
         if (drive.cylinder == 0) {
             levels &= static_cast<u8>(~0x10);  // /TK0 low
         }

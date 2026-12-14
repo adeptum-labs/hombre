@@ -155,6 +155,7 @@ struct Drives {
     const DiskUnits* floppy_units = nullptr;
     // The ADF image in each floppy drive, for the drive model; null for none.
     const u8* floppy_image[kFloppyDrives]{};
+    u8* floppy_writable[kFloppyDrives]{};   // floppy_image, when it may be written
     u32 floppy_bytes[kFloppyDrives]{};
     FloppyMedium floppy_medium{};
     ImageFile floppy_file[kFloppyDrives]{};

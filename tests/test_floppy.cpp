@@ -340,6 +340,54 @@ void disk_dma_reads_a_track_and_raises_dskblk_late() {
     }
 }
 
+// Disk DMA writes the sectors into the image of a drive that may be
+// written, and reports them; a protected disk keeps its own.
+void disk_dma_writes_a_track_of_a_writable_disk() {
+    std::vector<u8> image = make_image();
+    std::vector<u8> changed = make_image();
+    for (u32 i = 0; i < kSectors * kFloppySectorBytes; ++i) {
+        changed[i] = static_cast<u8>(changed[i] + 1);
+    }
+    DmaRig rig(image);
+    struct Written {
+        u32 calls = 0, drive = 9, track = 9, mask = 0;
+    } written;
+    rig.hardware.set_floppy_written_hook(
+        [](void* ctx, u32 drive, u32 track, u32 mask) {
+            Written& w = *static_cast<Written*>(ctx);
+            w = Written{w.calls + 1, drive, track, mask};
+        },
+        &written);
+    floppy_mfm_track(changed.data(), kDiskBytes, 0, rig.memory.data() + 0x1000,
+                     kFloppyTrackBytes);
+    rig.prb(0x7F);
+    rig.prb(0x75);  // DF0, motor on, side 0, track 0
+    rig.word(CustomChips::DMACON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                              CustomChips::kDiskDma));
+    rig.word(CustomChips::DSKPTH, 0);
+    rig.word(CustomChips::DSKPTL, 0x1000);
+    const u16 write = static_cast<u16>(0xC000 | kFloppyTrackBytes / 2);
+    const auto start = [&] {
+        rig.word(CustomChips::DSKLEN, write);
+        rig.word(CustomChips::DSKLEN, write);
+    };
+
+    CHECK_EQ(rig.pra() & 0x08, 0u);  // /WPRO low
+    start();
+    CHECK(image == make_image());
+    CHECK_EQ(written.calls, 0u);
+
+    rig.hardware.set_floppy_writable(0, image.data());
+    CHECK_EQ(rig.pra() & 0x08, 0x08u);
+    start();
+    CHECK(image == changed);
+    CHECK_EQ(written.calls, 1u);
+    CHECK_EQ(written.drive, 0u);
+    CHECK_EQ(written.track, 0u);
+    CHECK_EQ(written.mask, 0x7FFu);
+}
+
 // The E clock counts of a revolution at PAL, five a second.
 constexpr u64 kRevolutionClocks = 709379 / 5;
 
@@ -437,6 +485,7 @@ int main() {
     a_changed_disk_shows_until_a_step();
     a_written_image_is_encoded_again();
     disk_dma_reads_a_track_and_raises_dskblk_late();
+    disk_dma_writes_a_track_of_a_writable_disk();
     the_index_sets_cia_b_flag_each_revolution();
     a_read_after_the_index_starts_at_the_first_sector();
     return check::finish("test_floppy");

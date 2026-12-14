@@ -412,6 +412,14 @@ void AmigaHardware::set_chip_memory(u8* base, u32 size) {
     custom_.set_chip_memory(base, size);
 }
 
+void AmigaHardware::set_floppy_writable(u32 drive, u8* image) {
+    custom_.floppies().set_writable(drive, image);
+}
+
+void AmigaHardware::set_floppy_written_hook(FloppyWritten hook, void* ctx) {
+    custom_.floppies().set_written_hook(hook, ctx);
+}
+
 void AmigaHardware::set_floppy_image(u32 drive, const u8* image, u32 bytes) {
     custom_.floppies().set_image(drive, image, bytes);
     follow_index(sample());
