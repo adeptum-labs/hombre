@@ -1122,16 +1122,20 @@ public:
     u16 vector_lines() const {  // helper: reads exec's state
         return __atomic_load_n(&vector_lines_, __ATOMIC_ACQUIRE);
     }
+    // How long a Disable holds the interrupts off before exec counts them
+    // as held off for longer than a moment (interrupts_held_off).
+    static constexpr u64 kHeldOffUs = 2000;
     // The lines of vector_lines whose level's autovector is the system's:
     // those whose handlers the interrupt task calls once they ask, as soon
-    // as the code that runs lets it. None while a task holds the
-    // interrupts off with Disable, nor a line whose handler left its
-    // request, until INTENA or INTREQ is written. Without the lock.
-    u16 served_vector_lines() const;  // helper: reads exec's state
+    // as the code that runs lets it. None while a task has held the
+    // interrupts off with Disable for longer than a moment at now_us
+    // (interrupts_held_off), nor a line whose handler left its request,
+    // until INTENA or INTREQ is written. Without the lock.
+    u16 served_vector_lines(u64 now_us);  // helper: reads exec's state
     // Whether exec calls the vertical blank's servers this frame: its chain
-    // holds a server and no task holds the interrupts off with Disable.
-    // Without the lock.
-    bool calls_vertb_servers() const;  // helper: reads exec's state
+    // holds a server and no task has held the interrupts off with Disable
+    // for longer than a moment at now_us. Without the lock.
+    bool calls_vertb_servers(u64 now_us);  // helper: reads exec's state
     // Takes the Interrupts SetIntVector put in IntVects for task off, for a
     // program that ended with its handlers in place: an entry that held one
     // gets the Interrupt it had before back, or the system's.
@@ -1977,10 +1981,14 @@ private:
     void update_vector_lines();
     // Tells chip_lines_.serving of lines, as ChipLines says.
     void tell_serving(u16 lines);
-    // Whether a task holds the interrupts off with Disable, which keeps
-    // exec from calling handlers until Enable; exec's own call of them,
-    // which counts as one, does not.
-    bool interrupts_held_off() const;
+    // Whether a task has held the interrupts off with Disable, which keeps
+    // exec from calling handlers until Enable, since kHeldOffUs or more
+    // before now_us, as a program that takes the machine over does. Exec
+    // and the system's tasks hold them off for a moment only, on any
+    // processor, and exec calls the handlers right after; its own call of
+    // them, which counts as one, does not count. It is held off since the
+    // first look that found it so, after one that did not.
+    bool interrupts_held_off(u64 now_us);
     // When a held line next asks: 0 for now, ~0 for not by time.
     u64 vectors_due_us();
     // Calls the handlers of the held lines that ask, highest level first.
@@ -2115,6 +2123,7 @@ private:
     bool softint_pending_ = false;
     bool softint_running_ = false;
     bool servers_running_ = false;
+    u64 held_off_since_us_ = 0;  // see interrupts_held_off; 0 for not
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;
     bool abort_to_boot_task_ = false;

@@ -9980,7 +9980,7 @@ void serving_brackets_the_handlers_exec_calls() {
     g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
                                           &fake_writes, &v.lines, &record_serving});
     CHECK_EQ(v.set(kTask, kNode), VectorRig::kSystemNode);
-    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0x0040u);
     r.put16(VectorRig::kIntreq, 0x0040);
     ExecTest::serve_interrupts(g_exec);
     CHECK_EQ(r.get32(kCount), 1u);
@@ -9993,15 +9993,25 @@ void serving_brackets_the_handlers_exec_calls() {
     // A level whose autovector a program took is not served.
     const u32 system_level3 = r.get32(0x6C);
     r.put32(0x6C, VectorRig::kSystemCode);
-    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0u);
     r.put32(0x6C, system_level3);
-    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0x0040u);
 
-    // Nor are any while a task holds the interrupts off with Disable.
+    // Nor are any once a task has held the interrupts off with Disable for
+    // longer than a moment; a Disable for a moment, as exec and the
+    // system's tasks take on any processor, only delays them.
+    constexpr u64 kDisabled = 1001;
     r.put8(r.base() + IDNestCnt, 0);
-    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled + Exec::kHeldOffUs - 1), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled + Exec::kHeldOffUs), 0u);
     r.put8(r.base() + IDNestCnt, 0xFF);
-    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled + Exec::kHeldOffUs), 0x0040u);
+    // An Enable between two looks starts the count again.
+    r.put8(r.base() + IDNestCnt, 0);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled + 3 * Exec::kHeldOffUs), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(kDisabled + 4 * Exec::kHeldOffUs - 1), 0x0040u);
+    r.put8(r.base() + IDNestCnt, 0xFF);
 
     // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS
     r.code(kCountCode, {0x5291, 0x7000, 0x4E75});
@@ -10011,21 +10021,22 @@ void serving_brackets_the_handlers_exec_calls() {
     r.put16(VectorRig::kIntreq, 0x0040);
     ExecTest::serve_interrupts(g_exec);
     CHECK_EQ(r.get32(kCount), 2u);
-    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0u);
     r.put32(VectorRig::kWrites, 1);
-    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0x0040u);
     r.put32(v.entry + 4, VectorRig::kClears);
     r.put16(VectorRig::kIntreq, 0);
     r.put32(kCount, 1);
     put_interrupt(r, kServer, kCount, kCountCode);
     g_served.count = 0;
-    CHECK(!g_exec.calls_vertb_servers());
+    CHECK(!g_exec.calls_vertb_servers(0));
     r.cpu().d[0] = 5;
     r.cpu().a[1] = kServer;
     CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
-    CHECK(g_exec.calls_vertb_servers());
+    CHECK(g_exec.calls_vertb_servers(0));
     r.put8(r.base() + IDNestCnt, 0);
-    CHECK(!g_exec.calls_vertb_servers());
+    CHECK(g_exec.calls_vertb_servers(kDisabled));
+    CHECK(!g_exec.calls_vertb_servers(kDisabled + Exec::kHeldOffUs));
     r.put8(r.base() + IDNestCnt, 0xFF);
     g_exec.call_vertb_servers();
     CHECK_EQ(r.get32(kCount), 2u);
@@ -10037,9 +10048,9 @@ void serving_brackets_the_handlers_exec_calls() {
     r.cpu().d[0] = 5;
     r.cpu().a[1] = kServer;
     CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
-    CHECK(!g_exec.calls_vertb_servers());
+    CHECK(!g_exec.calls_vertb_servers(0));
     g_exec.give_back_vectors_of(kTask);
-    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    CHECK_EQ(g_exec.served_vector_lines(0), 0u);
     g_exec.set_this_task(0);
 }
 

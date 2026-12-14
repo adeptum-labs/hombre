@@ -371,14 +371,23 @@ u16 Exec::servable_lines() {
     return lines;
 }
 
-bool Exec::interrupts_held_off() const {
-    return base_ != 0 && nest_count(IDNestCnt) >= 0 &&
-           !__atomic_load_n(&servers_running_, __ATOMIC_RELAXED);
+bool Exec::interrupts_held_off(u64 now_us) {
+    if (base_ == 0 || nest_count(IDNestCnt) < 0 ||
+        __atomic_load_n(&servers_running_, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&held_off_since_us_, 0, __ATOMIC_RELAXED);
+        return false;
+    }
+    const u64 since = __atomic_load_n(&held_off_since_us_, __ATOMIC_RELAXED);
+    if (since == 0) {
+        __atomic_store_n(&held_off_since_us_, now_us | 1, __ATOMIC_RELAXED);
+        return false;
+    }
+    return now_us > since && now_us - since >= kHeldOffUs;
 }
 
-u16 Exec::served_vector_lines() const {
+u16 Exec::served_vector_lines(u64 now_us) {
     const u16 held = vector_lines();
-    if (held == 0 || m_ == nullptr || interrupts_held_off()) {
+    if (held == 0 || m_ == nullptr || interrupts_held_off(now_us)) {
         return 0;
     }
     // As servable_lines: a line stays stuck until INTENA or INTREQ is
@@ -401,8 +410,8 @@ u16 Exec::served_vector_lines() const {
     return lines;
 }
 
-bool Exec::calls_vertb_servers() const {
-    if (server_lists_ == 0 || m_ == nullptr || interrupts_held_off()) {
+bool Exec::calls_vertb_servers(u64 now_us) {
+    if (server_lists_ == 0 || m_ == nullptr || interrupts_held_off(now_us)) {
         return false;
     }
     u32 index = 0;

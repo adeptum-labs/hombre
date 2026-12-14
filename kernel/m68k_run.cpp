@@ -2290,7 +2290,7 @@ bool catch_up_beam_locked(VideoNow& now) {
         return false;
     }
     const u32 line = now.frames == copper_beam_frame ? now.line : kCopperMaxLines;
-    copper_beam.hold_at_requests(exec.served_vector_lines());
+    copper_beam.hold_at_requests(exec.served_vector_lines(clock_us()));
     // Only a step to another line has work worth timing: a program polls the
     // beam far more often than that.
     if (line == caught_up_line && copper_beam_frame == caught_up_frame) {
@@ -4437,17 +4437,18 @@ void finish_copper_frame() {
 // in three quarters of a frame is not waited for any longer: the copper
 // then runs on to the beam, and a handler that comes later still finds the
 // lines before it fetched. Nor is one that exec cannot call meanwhile,
-// under a task's Disable or for a line whose handler left its request.
+// under a task's lasting Disable or for a line whose handler left its
+// request.
 void run_copper(const VideoNow& now) {
     copper_beam.allow_blit_words(kBlitWordsPerTick);
-    const u16 served = exec.served_vector_lines();
+    const u64 now_us = clock_us();
+    const u16 served = exec.served_vector_lines(now_us);
     copper_beam.hold_at_requests(served);
     if (copper_beam.held() != 0) {
         const u16 callable = static_cast<u16>(
-            served | (exec.calls_vertb_servers() ? CustomChips::kVerticalBlank : 0));
+            served | (exec.calls_vertb_servers(now_us) ? CustomChips::kVerticalBlank : 0));
         const u64 limit = 3 * 1000000 / (4 * timing_of(copper_beam_standard).vblank_hz);
-        if ((copper_beam.held() & callable) != 0 &&
-            clock_us() - copper_held_since_us < limit) {
+        if ((copper_beam.held() & callable) != 0 && now_us - copper_held_since_us < limit) {
             return;
         }
         copper_beam.release();
@@ -4463,7 +4464,7 @@ void run_copper(const VideoNow& now) {
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
-        if (now.frames > vertb_served_frame && exec.calls_vertb_servers()) {
+        if (now.frames > vertb_served_frame && exec.calls_vertb_servers(clock_us())) {
             copper_beam.hold(CustomChips::kVerticalBlank);
         }
     }
