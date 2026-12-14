@@ -88,6 +88,7 @@ void Workbench::remove_root_icon(u32 icon_id) {
     if (icon != nullptr) {
         icons_.remove(icon);
     }
+    sync_icons_menu();
 }
 
 bool Workbench::backdrop_entry(const char* path, char (&file)[Dos::kMaxPath],

@@ -131,11 +131,14 @@ bool Workbench::transfer(const IconEntry& icon, const char* from, const char* to
     return true;
 }
 
+bool Workbench::stands_for_file(u32 window_id, const IconEntry& icon) {
+    return window_id != kRootWindow && icon.type != kDisk && icon.type != kAppIcon;
+}
+
 const Workbench::IconEntry* Workbench::file_icon(u32 window_id, u32 icon_id) const {
     const IconEntry* icon = find_icon(icon_id);
     const bool file = find_window(window_id) != nullptr && icon != nullptr &&
-                      icon->owner == window_id && window_id != kRootWindow &&
-                      icon->type != kDisk && icon->type != kAppIcon;
+                      icon->owner == window_id && stands_for_file(window_id, *icon);
     return file ? icon : nullptr;
 }
 

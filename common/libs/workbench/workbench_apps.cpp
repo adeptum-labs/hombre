@@ -101,6 +101,7 @@ void Workbench::drop_app_icon(const App& app) {
     if (root != nullptr) {
         root->clicks.remove(app.icon);
     }
+    sync_icons_menu();
     draw_window(kRootWindow);
 }
 

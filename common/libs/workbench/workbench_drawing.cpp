@@ -498,7 +498,7 @@ void Workbench::repaint_selection(u32 window_id, const std::vector<u32>& before)
         }
     }
     if (find_window(window_id) != nullptr) {
-        update_toolbar(window_id);
+        selection_changed(window_id);
     }
 }
 

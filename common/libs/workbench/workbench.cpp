@@ -503,6 +503,7 @@ void Workbench::set_backdrop(bool on) {
         set_show_marks(false);
     }
     sync_toolbar_item();
+    sync_icons_menu();
     LogLine().text("workbench: backdrop ").text(backdrop_ ? "on" : "off").send();
 }
 
@@ -1065,6 +1066,7 @@ void Workbench::open_desktop() {
     intuition_->set_workbench_retheme(&Workbench::hook_retheme, this);
     draw_window(kRootWindow);
     sync_toolbar_item();
+    sync_icons_menu();
     LogLine().text("workbench: root window drawn").send();
     start_wbstartup();
     desktop_open_ = true;

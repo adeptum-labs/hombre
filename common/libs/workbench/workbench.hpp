@@ -1003,6 +1003,30 @@ private:
     // The selected icons of the window, copied before an Icons menu item
     // acts on them.
     std::vector<u32> selected_icons(u32 window_id) const;
+    // The items of the Icons menu, in its order, and the bit of each in a
+    // mask of them.
+    enum class IconsItem : u32 {
+        Open, Copy, Rename, Information, Snapshot, Unsnapshot, LeaveOut, PutAway, Delete,
+        FormatDisk, EmptyTrash
+    };
+    static constexpr u32 kIconsItemCount = 11;
+    static constexpr u32 icons_bit(IconsItem item) { return 1u << static_cast<u32>(item); }
+    // The items that can act on the icon of the window.
+    u32 icons_items_for(u32 window_id, const IconEntry& icon) const;
+    // The items that can act on every icon selected in the window; 0 while
+    // none is.
+    u32 icons_items_allowed(u32 window_id) const;
+    // Ghosts the Icons menu's items the active window's selection cannot take.
+    void sync_icons_menu();
+    // The toolbar and the Icons menu follow a change of the window's
+    // selection.
+    void selection_changed(u32 window_id);
+    // The desktop's window Intuition has active; kNoWindow for none.
+    u32 active_window_id() const;
+    // An icon whose place Snapshot and Unsnapshot can keep in its .info.
+    bool keeps_snapshot(const IconEntry& icon) const;
+    // An icon of the drawer window that stands for a file or drawer.
+    static bool stands_for_file(u32 window_id, const IconEntry& icon);
     // An icon of that snapshot and the file name a refilled window gives it
     // back by.
     struct IconTarget {

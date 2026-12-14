@@ -29,6 +29,11 @@ using namespace workbench_detail;
 
 // --- snapshots -----------------------------------------------------------
 
+bool Workbench::keeps_snapshot(const IconEntry& icon) const {
+    return icon.owned && icon.object != 0 && icon.type != kAppIcon && !icon.not_dos &&
+           left_out(icon.id) == nullptr;
+}
+
 bool Workbench::snapshot_icon(u32 window_id, u32 icon_id) {
     const DrawerWindow* window = find_window(window_id);
     IconEntry* found = find_icon(icon_id);
@@ -37,7 +42,7 @@ bool Workbench::snapshot_icon(u32 window_id, u32 icon_id) {
     }
     IconEntry& icon = *found;
     // The place a left out icon has in its .info is the one in its drawer.
-    if (!icon.owned || icon.type == kAppIcon || icon.object == 0 || left_out(icon.id) != nullptr) {
+    if (!keeps_snapshot(icon)) {
         LogLine().text("workbench: ").text(icon.name).text(" keeps no snapshot").send();
         return false;
     }
@@ -70,8 +75,7 @@ bool Workbench::unsnapshot_icon(u32 window_id, u32 icon_id) {
         return false;
     }
     IconEntry& icon = *found;
-    if (icon.plain || !icon.owned || icon.type == kAppIcon || icon.object == 0 ||
-        left_out(icon.id) != nullptr) {
+    if (icon.plain || !keeps_snapshot(icon)) {
         LogLine().text("workbench: ").text(icon.name).text(" keeps no snapshot").send();
         return false;
     }

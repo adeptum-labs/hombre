@@ -113,10 +113,10 @@ constexpr MenuItemSpec kWindowItems[] = {
 };
 
 constexpr MenuItemSpec kIconsItems[] = {
-    {"Open", true},          {"Copy", true},         {"Rename...", true},
-    {"Information...", true}, {"Snapshot", true},    {"Unsnapshot", true},
-    {"Leave Out", true},     {"Put Away", true},      {"Delete...", true},
-    {"Format Disk...", false}, {"Empty Trash", true},
+    {"Open", false},           {"Copy", false},       {"Rename...", false},
+    {"Information...", false}, {"Snapshot", false},   {"Unsnapshot", false},
+    {"Leave Out", false},      {"Put Away", false},   {"Delete...", false},
+    {"Format Disk...", false}, {"Empty Trash", false},
 };
 
 constexpr MenuItemSpec kToolsItems[] = {
@@ -170,6 +170,7 @@ constexpr u32 kNoSub = 31;
 // --- the menus -----------------------------------------------------------
 
 u32 Workbench::build_menu_strip() {
+    static_assert(sizeof kIconsItems / sizeof kIconsItems[0] == kIconsItemCount);
     if (gadtools_ == nullptr || exec_ == nullptr) {
         return 0;
     }
@@ -345,13 +346,74 @@ void Workbench::set_toolbar_mark(bool checked) {
     b.w16(item + mi_Flags, checked ? flags | CHECKED : flags & ~CHECKED);
 }
 
-// The Window > Toolbar item acts on the active window: it can only act on
-// a drawer window, and its check mark shows whether that one has a toolbar.
-void Workbench::sync_toolbar_item() {
+u32 Workbench::active_window_id() const {
     const u32 active = intuition_->active_window();
     const DrawerWindow* window = windows_.find_if([&](const DrawerWindow& w) {
         return w.window == active;
     });
+    return window != nullptr ? window->id : kNoWindow;
+}
+
+u32 Workbench::icons_items_for(u32 window_id, const IconEntry& icon) const {
+    const bool file = stands_for_file(window_id, icon);
+    const bool disk = window_id == kRootWindow && icon.type == kDisk;
+    u32 items = 0;
+    const auto add = [&](IconsItem item, bool takes) { items |= takes ? icons_bit(item) : 0u; };
+    add(IconsItem::Open, !icon.not_dos && (icon.type == kDisk || icon.type == kDrawer ||
+                                           icon.type == kGarbage || icon.type == kTool ||
+                                           icon.type == kProject));
+    add(IconsItem::Copy, file);
+    add(IconsItem::Rename, file);
+    add(IconsItem::Information, (file || disk) && !icon.not_dos && icon.object != 0);
+    add(IconsItem::Snapshot, keeps_snapshot(icon));
+    add(IconsItem::Unsnapshot, keeps_snapshot(icon) && !icon.plain);
+    add(IconsItem::LeaveOut, file && icon.type != kGarbage && !icon.plain);
+    add(IconsItem::PutAway, left_out(icon.id) != nullptr);
+    add(IconsItem::Delete, file && icon.type != kGarbage);
+    add(IconsItem::FormatDisk, disk && icon.drive != kNoDrive);
+    add(IconsItem::EmptyTrash, icon.type == kGarbage);
+    return items;
+}
+
+u32 Workbench::icons_items_allowed(u32 window_id) const {
+    const DrawerWindow* window = find_window(window_id);
+    if (window == nullptr) {
+        return 0;
+    }
+    u32 allowed = (1u << kIconsItemCount) - 1;
+    bool any = false;
+    for (const IconEntry& icon : icons_) {
+        if (icon.owner == window_id && window->clicks.is_selected(icon.id)) {
+            allowed &= icons_items_for(window_id, icon);
+            any = true;
+        }
+    }
+    if (!any) {
+        return 0;
+    }
+    // No icon places are kept in a list view.
+    if (window_id != kRootWindow && workbench_list::is_list(window->view)) {
+        allowed &= ~(icons_bit(IconsItem::Snapshot) | icons_bit(IconsItem::Unsnapshot));
+    }
+    return allowed;
+}
+
+void Workbench::sync_icons_menu() {
+    const u32 allowed = icons_items_allowed(active_window_id());
+    for (u32 i = 0; i < kIconsItemCount; ++i) {
+        set_item_enabled(kMenuIcons, i, (allowed >> i & 1u) != 0);
+    }
+}
+
+void Workbench::selection_changed(u32 window_id) {
+    update_toolbar(window_id);
+    sync_icons_menu();
+}
+
+// The Window > Toolbar item acts on the active window: it can only act on
+// a drawer window, and its check mark shows whether that one has a toolbar.
+void Workbench::sync_toolbar_item() {
+    const DrawerWindow* window = find_window(active_window_id());
     const bool drawer = window != nullptr && window->id != kRootWindow;
     set_item_enabled(kMenuWindow, kItemWindowToolbar, drawer);
     set_toolbar_mark(drawer && window->toolbar != 0);
@@ -368,8 +430,8 @@ void Workbench::set_item_enabled(u32 menu, u32 item, bool on) {
 }
 
 // The menu's marks and items follow the window's All Files and view
-// settings: no icon places are kept in a list view, so Clean Up, Snapshot
-// and Unsnapshot cannot act then.
+// settings, Clean Up cannot act in a list view, and the Icons menu follows
+// the selection.
 void Workbench::sync_menu(u32 window_id) {
     const DrawerWindow* window = find_window(window_id);
     if (window == nullptr) {
@@ -381,9 +443,8 @@ void Workbench::sync_menu(u32 window_id) {
     set_view_marks(view);
     const bool list = workbench_list::is_list(view);
     set_item_enabled(kMenuWindow, kItemWindowCleanUp, !list);
-    set_item_enabled(kMenuIcons, kItemIconSnapshot, !list);
-    set_item_enabled(kMenuIcons, kItemIconUnsnapshot, !list);
     sync_toolbar_item();
+    sync_icons_menu();
 }
 
 void Workbench::pick_show(u32 window_id, bool all) {

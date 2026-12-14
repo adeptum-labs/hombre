@@ -238,7 +238,7 @@ void Workbench::fill_drawer(DrawerWindow& drawer) {
     if (find_window(drawer.id) != &drawer) {
         return;
     }
-    update_toolbar(drawer.id);
+    selection_changed(drawer.id);
 }
 
 void Workbench::place_icons(const DrawerWindow& drawer) {
@@ -648,6 +648,7 @@ void Workbench::close_drawer(u32 window_id) {
         release_window(*drawer);
     }
     sync_toolbar_item();
+    sync_icons_menu();
     draw_window(kRootWindow);
 }
 

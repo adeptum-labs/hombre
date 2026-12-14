@@ -780,6 +780,23 @@ private:
     const u8* rx_ = nullptr;
 };
 
+// The Icons menu's items, one bit for each, Open in bit 0.
+constexpr u32 kOpenBit = 1u << 0, kCopyBit = 1u << 1, kRenameBit = 1u << 2, kInfoBit = 1u << 3,
+              kSnapshotBit = 1u << 4, kUnsnapshotBit = 1u << 5, kLeaveOutBit = 1u << 6,
+              kPutAwayBit = 1u << 7, kDeleteBit = 1u << 8, kFormatBit = 1u << 9,
+              kEmptyTrashBit = 1u << 10;
+
+// The Icons menu's enabled items.
+u32 icons_items_on(Rig& r) {
+    const u32 icons = r.get32(r.get32(r.workbench.menu() + mu_NextMenu) + mu_NextMenu);
+    u32 on = 0;
+    u32 item = r.get32(icons + mu_FirstItem);
+    for (u32 i = 0; item != 0; ++i, item = r.get32(item + mi_NextItem)) {
+        on |= (r.get16(item + mi_Flags) & ITEMENABLED) != 0 ? 1u << i : 0u;
+    }
+    return on;
+}
+
 // WBConfig through the vector: D0 the kind and D1 its data.
 u32 wbconfig(Rig& r, u32 kind, u32 data) {
     r.m.cpu.d[0] = kind;
@@ -1857,15 +1874,15 @@ void menu_strip_lists_the_titles_and_disabled_items() {
 
     const u32 open = r.get32(icons + mu_FirstItem);
     CHECK(r.str(r.get32(r.get32(open + mi_ItemFill) + it_IText)) == "Open");
-    CHECK_EQ(r.get16(open + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(open + mi_Flags) & ITEMENABLED, 0u);
     const u32 copy = r.get32(open + mi_NextItem);
-    CHECK_EQ(r.get16(copy + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(copy + mi_Flags) & ITEMENABLED, 0u);
     const u32 rename = r.get32(copy + mi_NextItem);
     CHECK(r.str(r.get32(r.get32(rename + mi_ItemFill) + it_IText)) == "Rename...");
-    CHECK_EQ(r.get16(rename + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(rename + mi_Flags) & ITEMENABLED, 0u);
     const u32 information = r.get32(rename + mi_NextItem);
     CHECK(r.str(r.get32(r.get32(information + mi_ItemFill) + it_IText)) == "Information...");
-    CHECK_EQ(r.get16(information + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(information + mi_Flags) & ITEMENABLED, 0u);
 
     const u32 workbench_items = r.get32(first + mu_FirstItem);
     const u32 redraw_all = r.get32(r.get32(workbench_items + mi_NextItem) + mi_NextItem);
@@ -1886,7 +1903,7 @@ void menu_strip_lists_the_titles_and_disabled_items() {
     CHECK_EQ(r.get16(update + mi_Flags) & ITEMENABLED, ITEMENABLED);
 
     // Window > Snapshot opens Window and All; Icons > Snapshot and
-    // Unsnapshot are on.
+    // Unsnapshot are ghosted while no icon is selected.
     u32 window_item = r.get32(windows + mu_FirstItem);
     for (u32 i = 0; i < 6; ++i) {
         window_item = r.get32(window_item + mi_NextItem);
@@ -1904,10 +1921,10 @@ void menu_strip_lists_the_titles_and_disabled_items() {
         icon_item = r.get32(icon_item + mi_NextItem);
     }
     CHECK(r.str(r.get32(r.get32(icon_item + mi_ItemFill) + it_IText)) == "Snapshot");
-    CHECK_EQ(r.get16(icon_item + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(icon_item + mi_Flags) & ITEMENABLED, 0u);
     const u32 unsnapshot = r.get32(icon_item + mi_NextItem);
     CHECK(r.str(r.get32(r.get32(unsnapshot + mi_ItemFill) + it_IText)) == "Unsnapshot");
-    CHECK_EQ(r.get16(unsnapshot + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    CHECK_EQ(r.get16(unsnapshot + mi_Flags) & ITEMENABLED, 0u);
 
     // Window > View By opens the five views, Icon checked.
     u32 view_by = r.get32(windows + mu_FirstItem);
@@ -5458,6 +5475,34 @@ void the_snapshot_item_snapshots_every_selected_icon() {
     CHECK(r.saved_place("RAM:Other") == std::make_pair(140u, 30u));
 }
 
+constexpr u32 kFileBits = kOpenBit | kCopyBit | kRenameBit | kInfoBit | kSnapshotBit |
+                          kUnsnapshotBit | kLeaveOutBit | kDeleteBit;
+
+void the_icons_menu_follows_the_selection() {
+    Rig r;
+    put_ram_project("Note");
+    put_ram_project("Other");
+    const TwoWindows w = open_tools_and_ram(r);
+    CHECK_EQ(g_intuition.active_window(), r.workbench.window(w.ram).window);
+    CHECK_EQ(icons_items_on(r), 0u);
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Note"));
+    CHECK_EQ(icons_items_on(r), kFileBits);
+    shift_click_icon(r, w.ram, r.find_icon_in(w.ram, "Other"));
+    CHECK_EQ(icons_items_on(r), kFileBits);
+    r.click(w.ram, 200, 20);
+    CHECK(r.workbench.window(w.ram).clicks.selected().empty());
+    CHECK_EQ(icons_items_on(r), 0u);
+
+    // A box over Free and Tool.
+    r.press(w.tools, 150, 60);
+    r.move_held(r.screen_x(w.tools, 5), r.screen_y(w.tools, 5));
+    r.release(r.screen_x(w.tools, 5), r.screen_y(w.tools, 5));
+    CHECK_EQ(r.workbench.window(w.tools).clicks.selected().size(), 2u);
+    CHECK_EQ(icons_items_on(r), kFileBits);
+    r.click(w.tools, 150, 60);
+    CHECK_EQ(icons_items_on(r), 0u);
+}
+
 void execute_command_hands_the_line_to_a_shell() {
     Rig r;
     r.workbench.open_desktop();
@@ -7388,6 +7433,40 @@ void the_show_items_toggle_a_drawer_and_follow_the_active_window() {
     CHECK_EQ(r.workbench.icon(startup).type, kWBProject);
 }
 
+void the_icons_menu_follows_the_kind_of_icon() {
+    Rig r;
+    put_ram_project("Note");
+    put_ram_trash(r);
+    const TwoWindows w = open_tools_and_ram(r);
+    constexpr u32 kDiskBits = kOpenBit | kInfoBit | kSnapshotBit | kUnsnapshotBit;
+    click_icon(r, 0, r.find_icon_in(0, "HombreTest"));
+    CHECK_EQ(icons_items_on(r), kDiskBits | kFormatBit);
+    click_icon(r, 0, r.find_icon_in(0, "Ram Disk"));
+    CHECK_EQ(icons_items_on(r), kDiskBits);
+    // An item must be able to act on every selected icon.
+    shift_click_icon(r, 0, r.find_icon_in(0, "HombreTest"));
+    CHECK_EQ(icons_items_on(r), kDiskBits);
+
+    constexpr u32 kKeptBits = kOpenBit | kCopyBit | kRenameBit | kInfoBit | kSnapshotBit |
+                              kUnsnapshotBit;
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Trashcan"));
+    CHECK_EQ(icons_items_on(r), kKeptBits | kEmptyTrashBit);
+    shift_click_icon(r, w.ram, r.find_icon_in(w.ram, "Note"));
+    CHECK_EQ(icons_items_on(r), kKeptBits);
+
+    CHECK(r.workbench.leave_out(w.ram, r.find_icon_in(w.ram, "Note")));
+    click_icon(r, 0, r.find_icon_in(0, "Note"));
+    CHECK_EQ(icons_items_on(r), kOpenBit | kPutAwayBit);
+
+    u32 error = 0;
+    const u8 byte = 'x';
+    CHECK(g_dos.write_file("RAM:Bare", &byte, 1, error));
+    r.workbench.menu_pick(w.ram, show_pick(1));
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Bare"));
+    CHECK_EQ(icons_items_on(r),
+             kOpenBit | kCopyBit | kRenameBit | kInfoBit | kSnapshotBit | kDeleteBit);
+}
+
 void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     Rig r;
     r.workbench.open_desktop();
@@ -7413,23 +7492,20 @@ void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     for (u32 i = 0; i < 5; ++i) {
         clean_up = r.get32(clean_up + mi_NextItem);
     }
-    const u32 icons = r.get32(window_menu + mu_NextMenu);
-    u32 snapshot = r.get32(icons + mu_FirstItem);
-    for (u32 i = 0; i < 4; ++i) {
-        snapshot = r.get32(snapshot + mi_NextItem);
-    }
-    const u32 unsnapshot = r.get32(snapshot + mi_NextItem);
     CHECK_EQ(r.get16(clean_up + mi_Flags) & ITEMENABLED, 0u);
-    CHECK_EQ(r.get16(snapshot + mi_Flags) & ITEMENABLED, 0u);
-    CHECK_EQ(r.get16(unsnapshot + mi_Flags) & ITEMENABLED, 0u);
+    click_icon(r, volume, r.find_icon_in(volume, "Tools"));
+    CHECK_EQ(icons_items_on(r),
+             kOpenBit | kCopyBit | kRenameBit | kInfoBit | kLeaveOutBit | kDeleteBit);
 
     // Icon gives them back.
     r.workbench.menu_pick(volume, view_pick(0));
     CHECK_EQ(r.workbench.window(volume).view, 1u);
     CHECK_EQ(r.get16(view_entry(r, 0) + mi_Flags) & CHECKED, CHECKED);
     CHECK_EQ(r.get16(clean_up + mi_Flags) & ITEMENABLED, ITEMENABLED);
-    CHECK_EQ(r.get16(snapshot + mi_Flags) & ITEMENABLED, ITEMENABLED);
-    CHECK_EQ(r.get16(unsnapshot + mi_Flags) & ITEMENABLED, ITEMENABLED);
+    // The refill dropped the selection.
+    CHECK_EQ(icons_items_on(r), 0u);
+    click_icon(r, volume, r.find_icon_in(volume, "Tools"));
+    CHECK_EQ(icons_items_on(r) & (kSnapshotBit | kUnsnapshotBit), kSnapshotBit | kUnsnapshotBit);
 
     // A pick in the root window keeps its icons.
     r.click(0, 2, 2);
@@ -8945,6 +9021,8 @@ int main() {
     a_hard_disk_partition_gets_an_icon_after_the_floppies();
     snapshot_and_unsnapshot_store_the_icon_place();
     the_snapshot_item_snapshots_every_selected_icon();
+    the_icons_menu_follows_the_selection();
+    the_icons_menu_follows_the_kind_of_icon();
     window_update_rescans_the_drawer();
     empty_trash_deletes_what_the_trashcan_holds();
     delete_and_leave_out_refuse_the_trashcan();
