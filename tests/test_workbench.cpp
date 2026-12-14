@@ -8336,6 +8336,25 @@ void a_plain_icon_moves_and_copies_between_drawers() {
     CHECK(!r.exists("RAM:Box/Moved.info"));
 }
 
+void toolbar_buttons_follow_what_the_selection_takes() {
+    Rig r;
+    put_ram_project("Note");
+    put_ram_trash(r);
+    const TwoWindows w = open_tools_and_ram(r);
+    r.workbench.menu_pick(w.ram, toolbar_pick());
+    const auto disabled = [&](u32 button) {
+        return r.get16(r.workbench.toolbar_gadget(w.ram, button) + gg_Flags) & GFLG_DISABLED;
+    };
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Trashcan"));
+    CHECK_EQ(disabled(workbench_list::kInformation), 0u);
+    CHECK_EQ(disabled(workbench_list::kDelete), GFLG_DISABLED);
+    shift_click_icon(r, w.ram, r.find_icon_in(w.ram, "Note"));
+    CHECK_EQ(disabled(workbench_list::kDelete), GFLG_DISABLED);
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Note"));
+    CHECK_EQ(disabled(workbench_list::kInformation), 0u);
+    CHECK_EQ(disabled(workbench_list::kDelete), 0u);
+}
+
 void snapshots_and_leave_out_treat_a_plain_icon() {
     Rig r;
     put_ram_project("Note");
@@ -8993,6 +9012,7 @@ int main() {
     a_list_view_lays_out_rows_in_order();
     list_rows_select_open_and_scroll();
     toolbar_buttons_follow_the_selection_and_act();
+    toolbar_buttons_follow_what_the_selection_takes();
     toolbar_images_follow_a_theme_change();
     a_drawer_opens_with_the_show_setting_in_its_icon();
     a_drawer_opens_in_the_view_its_icon_keeps();

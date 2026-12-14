@@ -240,7 +240,7 @@ void Workbench::update_toolbar(u32 window_id) {
         return;
     }
     const bool has_parent = !is_volume_root(found->path);
-    const bool has_selection = !selected_icons(window_id).empty();
+    const u32 allowed = icons_items_allowed(window_id);
     const bool list = workbench_list::is_list(found->view);
     for (u32 i = 0; i < kButtons; ++i) {
         // An OnGadget or an OffGadget may close the window.
@@ -256,9 +256,11 @@ void Workbench::update_toolbar(u32 window_id) {
         if (image_changed) {
             b.w32(gadget + ndk::gg_GadgetRender, image);
         }
-        const bool enabled = i == kParent ? has_parent
-                             : (i == kInformation || i == kDelete) ? has_selection
-                                                                    : true;
+        const bool enabled =
+            i == kParent        ? has_parent
+            : i == kInformation ? (allowed & icons_bit(IconsItem::Information)) != 0
+            : i == kDelete      ? (allowed & icons_bit(IconsItem::Delete)) != 0
+                                : true;
         const bool want_disabled = !enabled;
         const bool disabled = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0;
         if (want_disabled != disabled) {
@@ -286,8 +288,10 @@ void Workbench::toolbar_pick(u32 window_id, u32 button) {
     } else if (button == kNewDrawer) {
         ask_new_drawer(window_id);
     } else if (button == kInformation || button == kDelete) {
-        const std::vector<u32> selected = selected_icons(window_id);
-        if (!selected.empty()) {
+        const IconsItem item =
+            button == kInformation ? IconsItem::Information : IconsItem::Delete;
+        if ((icons_items_allowed(window_id) & icons_bit(item)) != 0) {
+            const std::vector<u32> selected = selected_icons(window_id);
             if (button == kInformation) {
                 information_icons(window_id, selected);
             } else {
