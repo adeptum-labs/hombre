@@ -417,6 +417,7 @@ constexpr u32 ACTION_EXAMINE_OBJECT = 23;
 constexpr u32 ACTION_EXAMINE_NEXT = 24;
 constexpr u32 ACTION_RENAME_DISK = 9;
 constexpr u32 ACTION_DISK_INFO = 25;
+constexpr u32 ACTION_FORMAT = 1020;
 constexpr u32 ACTION_INHIBIT = 31;
 constexpr u32 ACTION_INFO = 26;
 constexpr u32 ACTION_SET_COMMENT = 28;

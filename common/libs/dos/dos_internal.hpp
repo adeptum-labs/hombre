@@ -1055,6 +1055,8 @@ struct DosOps {
     static void rem_dos_entry(void* ctx, Machine& m);
     static void free_dos_entry(void* ctx, Machine& m);
     static void add_buffers(void* ctx, Machine& m);
+    static u32 format_drive(Dos& d, u8 drive, const char* name, u32 dos_type);
+    static void format(void* ctx, Machine& m);
     static u32 relabel_drive(Dos& d, Bus& b, u8 drive, const char* name);
     static void relabel(void* ctx, Machine& m);
     static bool floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blocks);

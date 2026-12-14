@@ -729,6 +729,7 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::AbortPkt, 264u);
     CHECK_EQ(dos_lvo::Relabel, 720u);
+    CHECK_EQ(dos_lvo::Format, 714u);
     CHECK_EQ(dos_lvo::Inhibit, 726u);
     CHECK_EQ(dos_lvo::SelectInput, 294u);
     CHECK_EQ(dos_lvo::SelectOutput, 300u);
@@ -3499,6 +3500,76 @@ void inhibit_reads_a_formatted_floppy_in() {
     const u32 fresh = r.call(dos_lvo::Lock, name_at(r, kData, "Fresh:"), SHARED_LOCK);
     CHECK(fresh != 0);
     r.call(dos_lvo::UnLock, fresh);
+}
+
+// Format writes an empty volume on an inhibited floppy, through the call or
+// the packet.
+void format_writes_an_empty_volume_on_a_floppy() {
+    WritableFloppy floppy("Old");
+    DiskPartition disk;
+    Drives drives = with_partitions(&floppy.volume, {&disk});
+    drives.floppy_medium = floppy.medium();
+    Rig r(drives);
+    const u32 name = name_at(r, kData + 0x40, "Blank");
+    const u32 df0 = name_at(r, kData, "DF0:");
+    const u32 ffs = ID_DOS_DISK | 1;
+
+    CHECK_EQ(r.call(dos_lvo::Format, df0, name, ffs), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, df0, DOSTRUE), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Format, df0, name, ID_DOS_DISK | 4), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_WRONG_TYPE);
+    CHECK_EQ(r.call(dos_lvo::Format, df0, name_at(r, kData + 0x80, "A:B"), ffs), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
+    CHECK_EQ(r.call(dos_lvo::Format, name_at(r, kData + 0x80, "DH0:"), name, ffs), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_ACTION_NOT_KNOWN);
+    floppy.protect = true;
+    CHECK_EQ(r.call(dos_lvo::Format, df0, name, ffs), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
+    floppy.protect = false;
+
+    CHECK_EQ(r.call(dos_lvo::Format, df0, name, ffs), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, df0, DOSFALSE), DOSTRUE);
+    const u32 blank = r.call(dos_lvo::Lock, name_at(r, kData + 0x80, "Blank:"), SHARED_LOCK);
+    CHECK(blank != 0);
+    r.call(dos_lvo::UnLock, blank);
+    Dos::VolumeInfo info{};
+    CHECK(g_dos.volume_info("DF0:", info));
+    CHECK(info.writable);
+
+    const u32 dp = r.call(dos_lvo::GetDeviceProc, df0, 0);
+    CHECK(dp != 0);
+    const u32 port = r.get32(dp + dvp_Port);
+    const u32 bstr = kData + 0xC0;
+    r.put8(bstr, 3);
+    for (u32 i = 0; i < 3; ++i) {
+        r.put8(bstr + 1 + i, static_cast<u8>("New"[i]));
+    }
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_INHIBIT, DOSTRUE), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_FORMAT, bstr >> 2, ffs), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::DoPkt, port, ACTION_INHIBIT, DOSFALSE), DOSTRUE);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+    const u32 fresh = r.call(dos_lvo::Lock, name_at(r, kData + 0x80, "New:"), SHARED_LOCK);
+    CHECK(fresh != 0);
+    r.call(dos_lvo::UnLock, fresh);
+}
+
+// What dos writes on a floppy reaches the medium it was mounted from.
+void writes_reach_a_writable_floppy() {
+    WritableFloppy floppy;
+    Drives drives;
+    drives.volume[0] = &floppy.volume;
+    Rig r(drives);
+    const u32 handle = r.call(dos_lvo::Open, name_at(r, kData, "DF0:note"), MODE_NEWFILE);
+    CHECK(handle != 0);
+    r.str(kData + 0x40, "hej");
+    CHECK_EQ(r.call(dos_lvo::Write, handle, kData + 0x40, 3), 3u);
+    CHECK_EQ(r.call(dos_lvo::Close, handle), DOSTRUE);
+    AdfVolume saved{};
+    CHECK(adf_mount(floppy.bytes.data(), floppy.bytes.size(), saved) == FsError::Ok);
+    DirEntry note{};
+    CHECK(adf_find(saved, "note", note) == FsError::Ok);
+    CHECK_EQ(note.size, 3u);
 }
 
 void directories_are_made_renamed_and_deleted_on_a_partition() {
@@ -11230,6 +11301,8 @@ int main() {
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     inhibit_reads_a_formatted_floppy_in();
+    format_writes_an_empty_volume_on_a_floppy();
+    writes_reach_a_writable_floppy();
     directories_are_made_renamed_and_deleted_on_a_partition();
     protection_comment_and_date_are_kept_in_the_header();
     a_full_partition_says_so_and_info_follows_the_blocks();

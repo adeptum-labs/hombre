@@ -240,6 +240,21 @@ void DosOps::do_pkt(void* ctx, Machine& m) {
         native::set_result(m, DOSTRUE);
         return;
     }
+    case ACTION_FORMAT: {
+        char name[kMaxName];
+        if (!read_bstr_arg(d, b, arg1, name, kMaxName - 1, ERROR_INVALID_COMPONENT_NAME,
+                           DOSFALSE, false)) {
+            return;
+        }
+        const u32 err = format_drive(d, port_vol, name, arg2);
+        if (err != 0) {
+            fail(d, b, err, DOSFALSE);
+            return;
+        }
+        set_io_err(d, b, 0);
+        native::set_result(m, DOSTRUE);
+        return;
+    }
     case ACTION_INHIBIT:
         if (!is_drive(port_vol) || !inhibit_drive(d, port_vol, arg1 != 0)) {
             fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);

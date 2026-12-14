@@ -211,6 +211,7 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::FindDosEntry, DosOps::find_dos_entry, "FindDosEntry"},
     {dos_lvo::MakeDosEntry, DosOps::make_dos_entry, "MakeDosEntry"},
     {dos_lvo::FreeDosEntry, DosOps::free_dos_entry, "FreeDosEntry"},
+    {dos_lvo::Format, DosOps::format, "Format"},
     {dos_lvo::Relabel, DosOps::relabel, "Relabel"},
     {dos_lvo::Inhibit, DosOps::inhibit, "Inhibit"},
     {dos_lvo::AddBuffers, DosOps::add_buffers, "AddBuffers"},

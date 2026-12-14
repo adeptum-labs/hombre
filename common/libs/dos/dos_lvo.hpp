@@ -137,6 +137,7 @@ constexpr u32 FreeDosEntry = 702;
 constexpr u32 AddBuffers = 732;
 constexpr u32 NextDosEntry = 690;
 constexpr u32 IsFileSystem = 708;
+constexpr u32 Format = 714;
 constexpr u32 Relabel = 720;
 constexpr u32 Inhibit = 726;
 constexpr u32 CompareDates = 738;

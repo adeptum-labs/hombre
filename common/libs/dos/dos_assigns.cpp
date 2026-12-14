@@ -937,6 +937,75 @@ void DosOps::add_buffers(void* ctx, Machine& m) {
     }
 }
 
+// Writes an empty volume of the type on the disk of an inhibited floppy
+// drive: the boot blocks say DOS and the type, as Format without Install
+// leaves them. Returns the IoErr code.
+u32 DosOps::format_drive(Dos& d, u8 drive, const char* name, u32 dos_type) {
+    if (drive >= kFloppyDrives) {
+        return ERROR_ACTION_NOT_KNOWN;
+    }
+    if (!d.drives_[drive].inhibited) {
+        return ERROR_OBJECT_IN_USE;
+    }
+    if ((dos_type & 0xFFFFFF00u) != ID_DOS_DISK ||
+        (dos_type & 0xFFu) > amiga_fs_write_detail::last_plain_dos_type) {
+        return ERROR_OBJECT_WRONG_TYPE;
+    }
+    const u32 len = length_of(name);
+    if (len == 0 || len > amiga_fs_detail::name_max) {
+        return ERROR_INVALID_COMPONENT_NAME;
+    }
+    for (u32 i = 0; i < len; ++i) {
+        if (name[i] == ':' || name[i] == '/') {
+            return ERROR_INVALID_COMPONENT_NAME;
+        }
+    }
+    BlockSource source{};
+    u32 blocks = 0;
+    if (!floppy_medium(d, drive, source, blocks)) {
+        return ERROR_NO_DISK;
+    }
+    FsError result = adf_format(source, 0, blocks, 2, static_cast<u8>(dos_type), name,
+                                amiga_now(d));
+    if (result == FsError::Ok && source.flush != nullptr && !source.flush(source.ctx)) {
+        result = FsError::Io;
+    }
+    return result == FsError::Ok ? 0 : io_error_of(result);
+}
+
+// Format(filesystem D1, volumename D2, dostype D3): the device name with
+// its colon, the volume's name without one.
+void DosOps::format(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    char device[kMaxName];
+    char name[kMaxName];
+    if (!read_name(d, b, m.cpu.d[1], device) || !read_name(d, b, m.cpu.d[2], name)) {
+        if (b.ok()) {
+            native::set_result(m, DOSFALSE);
+        }
+        return;
+    }
+    u32 colon = 0;
+    while (device[colon] != '\0' && device[colon] != ':') {
+        ++colon;
+    }
+    u8 drive = 0;
+    if (device[colon] != ':' || !drive_of_device(d, device, colon, drive)) {
+        fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
+        return;
+    }
+    const u32 err = format_drive(d, drive, name, m.cpu.d[3]);
+    if (err != 0) {
+        fail(d, b, err, DOSFALSE);
+        return;
+    }
+    set_io_err(d, b, 0);
+    if (b.ok()) {
+        native::set_result(m, DOSTRUE);
+    }
+}
+
 // Gives the volume of a drive a new name, on the disk and in the list;
 // the caller holds the list's locks. Returns the IoErr code. Another
 // volume or device with the name refuses it, the case of its own name
