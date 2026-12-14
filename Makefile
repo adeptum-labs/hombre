@@ -1298,8 +1298,11 @@ FLOPPY_WRITTEN := "shell: builtin echo returned 0" "shell: builtin why returned 
 FLOPPY_HDF := $(BUILD)/floppy-save.hdf
 $(FLOPPY_HDF): $(MKHDF) $(BLANK_ADF)
 	$(MKHDF) --empty FFS Work --add DH0:Disks/blank.adf=$(BLANK_ADF) $@
+FLOPPY_STICK := $(BUILD)/floppy-stick.img
+$(FLOPPY_STICK): tools/make_usb_stick.sh $(BLANK_ADF)
+	tools/make_usb_stick.sh $@ fat32 $(BLANK_ADF)=blank.adf
 
-check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(ADFTOOL)
+check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(FLOPPY_STICK) $(ADFTOOL)
 	# DF1: is the file itself, written back to its own drive.
 	cp $(BLANK_ADF) $(BUILD)/floppy-check.adf
 	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1-rw $(BUILD)/floppy-check.adf \
@@ -1316,6 +1319,13 @@ check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(ADFTOOL)
 	    "monitor: insert DF1 DH0:Disks/blank.adf" \
 	    "disk: DF1: saved to DH0:Disks/blank.adf" $(FLOPPY_WRITTEN)
 	$(ADFTOOL) cat $(BUILD)/floppy-check.hdf Disks/blank.adf > $(BUILD)/floppy-check.adf
+	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
+	# A file on a USB stick.
+	$(BOOT_CHECK) --disk $(TEST_DISK) --usb-storage $(FLOPPY_STICK) \
+	    --keys "f12 tab down ret ret ret f12 e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret" \
+	    "monitor: insert DF1 USB0:blank.adf" \
+	    "disk: DF1: saved to USB0:blank.adf" $(FLOPPY_WRITTEN)
+	mcopy -n -i $(BUILD)/boot-check-stick.img@@1048576 ::blank.adf $(BUILD)/floppy-check.adf
 	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
 
 check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)

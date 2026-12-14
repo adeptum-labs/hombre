@@ -715,7 +715,7 @@ bool floppy_scratch_start(PhysAllocator& phys_pages) {
     return watch_scratch != 0;
 }
 
-enum class SaveKind : u8 { None, Device, Partition };
+enum class SaveKind : u8 { None, Device, Partition, Fat };
 
 constexpr u32 kMaxImageSectors = 1802240 / FloppyImage::kSectorBytes;
 
@@ -724,10 +724,12 @@ struct ImageSave {
     SaveKind kind;
     u32 drive;                    // the drive it serves, for the model and the watch
     BlockSource partition;        // Partition: the hard volume's source
+    UsbVolumeMount stick;         // Fat: the stick's window with write, guarded
+    BlockCache* cache;            // Fat: the stick's, flushed after each change
     const void* medium;           // with sector[0], tells one file from another
     ImageFile pin;                // Partition: the file dos keeps out of use
     char where[kDiskPathBytes];   // "its drive", "DH0:Disks/x.adf"
-    u64 sector[kMaxImageSectors];  // Partition: the block of each sector
+    u64 sector[kMaxImageSectors];  // Partition: block; Fat: sector of the stick
 };
 static_assert(__is_trivially_copyable(ImageSave));
 
@@ -834,6 +836,8 @@ bool save_write(void* ctx, u32 sector, const u8* data) {
         return drive_devices[s.drive].write(sector, 1, write_bounce);
     case SaveKind::Partition:
         return s.partition.write(s.partition.ctx, static_cast<u32>(s.sector[sector]), data);
+    case SaveKind::Fat:
+        return usb_volume_mount_write(s.stick, s.sector[sector], data);
     case SaveKind::None:
         break;
     }
@@ -851,6 +855,8 @@ bool save_flush(void* ctx) {
         return true;
     case SaveKind::Partition:
         return s.partition.flush == nullptr || s.partition.flush(s.partition.ctx);
+    case SaveKind::Fat:
+        return s.stick.valid() && s.cache->flush();
     case SaveKind::None:
         break;
     }
@@ -873,6 +879,11 @@ struct ImageOrigin {
     // Partition
     u32 hard = 0;
     DirEntry file{};
+    // Fat: the volume the reader mounted through the stick's mount
+    Fat32Reader* reader = nullptr;
+    Fat32File fat_file{};
+    const UsbVolumeMount* stick = nullptr;
+    BlockCache* cache = nullptr;
     const char* path = "";        // the browser's path of the file
 };
 
@@ -939,6 +950,37 @@ const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
     return nullptr;
 }
 
+// Fills save for an image read from a file of a USB stick. The chain of the
+// file gives the sectors, which are all that is ever written.
+const char* save_to_stick(ImageSave& save, const Image& image, const ImageOrigin& origin) {
+    if (!origin.stick->valid()) {
+        return "stick gone";
+    }
+    const FatDiskWindow& window = origin.stick->stick;
+    if (window.write == nullptr || origin.cache == nullptr) {
+        return "volume cannot be written";
+    }
+    if (origin.fat_file.size != image.bytes) {
+        return "file size";
+    }
+    const u32 sectors = static_cast<u32>(image.bytes / kVirtioBlkSectorSize);
+    if (fat_file_sectors(*origin.reader, origin.fat_file, window.lba_bytes, save.sector,
+                         sectors) != Fat32Error::Ok) {
+        return "file sectors unusable";
+    }
+    for (u32 i = 0; i < sectors; ++i) {
+        if (save.sector[i] >= window.sectors) {
+            return "file outside its volume";
+        }
+    }
+    save.kind = SaveKind::Fat;
+    save.stick = *origin.stick;
+    save.cache = origin.cache;
+    save.medium = origin.cache;
+    copy_text(save.where, sizeof save.where, origin.path);
+    return nullptr;
+}
+
 // Fills save for the image in drive n and returns nullptr, or says why the
 // image cannot be saved.
 const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOrigin& origin,
@@ -953,6 +995,8 @@ const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOri
         return save_to_device(save, n, image);
     case SaveKind::Partition:
         return save_to_partition(save, n, image, origin, dos);
+    case SaveKind::Fat:
+        return save_to_stick(save, image, origin);
     }
     return "nowhere to save it";  // the dev link, a boot file's memory copy
 }
@@ -963,7 +1007,8 @@ const char* in_other_drive(u32 n, const ImageSave& save) {
     static constinit char text[] = "in DF0:";
     for (u32 m = 0; m < kFloppyDrives; ++m) {
         const ImageSave& other = drive_slot(m).save;
-        if (m != n && other.kind != SaveKind::None && other.medium == save.medium &&
+        const bool gone = other.kind == SaveKind::Fat && !other.stick.valid();
+        if (m != n && other.kind != SaveKind::None && !gone && other.medium == save.medium &&
             other.sector[0] == save.sector[0]) {
             text[5] = static_cast<char>('0' + m);
             return text;
@@ -2130,7 +2175,8 @@ void start_insert(const MonitorRequest& request) {
     u32 hard = 0;
     u32 size = 0;
     if (from_usb) {
-        const Fat32Error error = usb_volume_mount(partition, insert_reader, insert_mount);
+        const Fat32Error error =
+            usb_volume_mount(partition, insert_reader, insert_mount, true);
         if (error != Fat32Error::Ok) {
             publish_fat_error("insert", error);
             return;
@@ -2339,6 +2385,17 @@ void finish_insert(Dos* dos) {
         origin.hard = insert.hard;
         origin.file = insert.file;
         copy_text(path, sizeof path, insert.path);
+        origin.path = path;
+    } else if (insert.fat) {
+        copy_text(path, sizeof path, insert.path);
+        char partition[kDiskPartitionBytes];
+        char rest[kDiskPathBytes];
+        disk_browser_split(path, partition, rest);
+        origin.kind = SaveKind::Fat;
+        origin.reader = &insert_reader;
+        origin.fat_file = insert.fat_file;
+        origin.stick = &insert_mount;
+        origin.cache = usb_volume_cache(partition);
         origin.path = path;
     }
     const Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys,

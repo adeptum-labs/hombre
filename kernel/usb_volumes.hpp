@@ -91,8 +91,14 @@ bool usb_volume_exists(const char* name);
 
 // Mounts the named volume with reader, through `mount`, which must outlive
 // the reader's use of it. Its reads go to the USB stick, so this is never
-// called from an interrupt.
-Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount);
+// called from an interrupt. With writable, the mount also writes when the
+// stick may be written, and ends with the volume's partition.
+Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount,
+                            bool writable = false);
+
+// The cache of the named volume's stick, to flush after writes; nullptr
+// without the volume.
+BlockCache* usb_volume_cache(const char* name);
 
 // Counts the volumes whose boot sector carries `serial`, among those of the
 // sticks that usb_volumes_find saw, and fills out with the first. Its window

@@ -167,6 +167,13 @@ inline bool usb_volume_mount_read(void* ctx, u64 sector, u8* out) {
     return mount.stick.read(mount.stick.ctx, sector, out);
 }
 
+// Writes a 512-byte sector of the stick the mount was made on; false once
+// that stick is gone, or another took its slot.
+inline bool usb_volume_mount_write(const UsbVolumeMount& mount, u64 sector, const u8* data) {
+    return mount.valid() && mount.stick.write != nullptr &&
+           mount.stick.write(mount.stick.ctx, sector, data);
+}
+
 // Points the mount at a stick's window and mounts the volume with reader.
 inline Fat32Error usb_volume_mount_on(UsbVolumeMount& mount, const FatDiskWindow& stick,
                                       const UsbStickState& state, const FatVolume& volume,

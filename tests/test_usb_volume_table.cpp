@@ -100,6 +100,7 @@ void full_table() {
 struct MemoryDisk {
     u8 sectors[64][512];
     u32 reads = 0;
+    u32 writes = 0;
 };
 
 bool read_memory(void* ctx, u64 sector, u8* out) {
@@ -110,6 +111,38 @@ bool read_memory(void* ctx, u64 sector, u8* out) {
     ++disk.reads;
     std::memcpy(out, disk.sectors[sector], 512);
     return true;
+}
+
+bool write_memory(void* ctx, u64 sector, const u8* data) {
+    MemoryDisk& disk = *static_cast<MemoryDisk*>(ctx);
+    if (sector >= 64) {
+        return false;
+    }
+    ++disk.writes;
+    std::memcpy(disk.sectors[sector], data, 512);
+    return true;
+}
+
+// A write reaches the stick only while it is the one mounted, and only one
+// that may be written.
+void write_guard() {
+    static MemoryDisk disk{};
+    UsbStickState state{true, 7};
+    UsbVolumeMount mount;
+    mount.stick = FatDiskWindow{&read_memory, &disk, 64, 512};
+    mount.state = &state;
+    mount.generation = state.generation;
+    u8 data[512] = {0xA5};
+    CHECK(!usb_volume_mount_write(mount, 3, data));
+    mount.stick.write = &write_memory;
+    CHECK(usb_volume_mount_write(mount, 3, data));
+    CHECK_EQ(disk.sectors[3][0], 0xA5u);
+    state.generation = 8;
+    CHECK(!usb_volume_mount_write(mount, 3, data));
+    state.generation = 7;
+    state.present = false;
+    CHECK(!usb_volume_mount_write(mount, 3, data));
+    CHECK_EQ(disk.writes, 1u);
 }
 
 // The mount reads the stick while it is the one mounted, and fails, without
@@ -154,5 +187,6 @@ int main() {
     unplug_frees_numbers();
     full_table();
     mount_guard();
+    write_guard();
     return check::finish("test_usb_volume_table");
 }

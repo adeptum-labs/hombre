@@ -80,6 +80,16 @@ bool is_usb(const Disk& disk) {
            kind[3] == '\0';
 }
 
+// Lets the window write the stick, up to the end of the volume's partition:
+// a boot sector may claim more than its partition has.
+void allow_writes(FatDiskWindow& window, const FatVolume& volume) {
+    const u64 end = volume.start_lba + volume.sectors;
+    if (end < window.sectors) {
+        window.sectors = end;
+    }
+    window.write = &write_cached;
+}
+
 void name_all() {
     for (u32 n = 0; n < kMaxUsbVolumes; ++n) {
         fat_volume_name(n, names[n]);
@@ -276,14 +286,24 @@ bool usb_volume_exists(const char* name) {
     return find_volume(name) != nullptr;
 }
 
-Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount) {
+Fat32Error usb_volume_mount(const char* name, Fat32Reader& reader, UsbVolumeMount& mount,
+                            bool writable) {
     mount = UsbVolumeMount{};
     const UsbVolumeTable::Entry* volume = find_volume(name);
     if (volume == nullptr) {
         return Fat32Error::NotFound;
     }
     const Stick& stick = sticks[volume->stick];
-    return usb_volume_mount_on(mount, stick.window, stick.state, volume->volume, reader);
+    FatDiskWindow window = stick.window;
+    if (writable && stick.writable) {
+        allow_writes(window, volume->volume);
+    }
+    return usb_volume_mount_on(mount, window, stick.state, volume->volume, reader);
+}
+
+BlockCache* usb_volume_cache(const char* name) {
+    const UsbVolumeTable::Entry* volume = find_volume(name);
+    return volume != nullptr ? sticks[volume->stick].cache : nullptr;
 }
 
 u32 usb_volumes_with_serial(u32 serial, BootVolume& out) {
@@ -301,14 +321,8 @@ u32 usb_volumes_with_serial(u32 serial, BootVolume& out) {
         }
         if (matches++ == 0) {
             out = BootVolume{stick.cache, stick.window, entry->volume};
-            // A boot sector may claim more than its partition has; nothing
-            // past the partition is the volume's to write.
-            const u64 end = entry->volume.start_lba + entry->volume.sectors;
-            if (end < out.window.sectors) {
-                out.window.sectors = end;
-            }
             if (stick.writable) {
-                out.window.write = &write_cached;
+                allow_writes(out.window, entry->volume);
             }
         }
     }
