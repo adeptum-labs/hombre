@@ -1086,6 +1086,104 @@ void the_lines_the_beam_left_are_final() {
     CHECK_EQ(beam.lines_done(), 313u);
 }
 
+// A request a handler serves holds the copper and the fetches right after
+// the MOVE that raised it: a handler that runs late still changes the
+// lines after the request, as the chips' processor, which takes it at
+// once, does. Released, the copper runs on, and a frame's end runs it to
+// the end whatever it waits at. A request INTENA does not enable, or one
+// no handler serves, holds nothing; hold holds the copper where it is.
+void a_served_request_holds_the_copper_until_released() {
+    constexpr u16 kCopper = CustomChips::kCopperInterrupt;
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0x1200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    r.chips.write_word(CustomChips::DDFSTRT + 2, 0x00D0);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTRT + 2, 0x2CC1);
+    r.chips.write_word(CustomChips::COLOR00 + 2, kRed);
+    r.chips.write_word(CustomChips::COLOR00 + 4, kRed);
+    r.chips.write_word(CustomChips::INTENA,
+                       CustomChips::kSetClear | CustomChips::kMasterEnable | kCopper);
+    // At line 0x80 the copper raises the request and sets colour 2 blue.
+    r.put(kList, {0x8001, 0xFFFE, 0x009C, 0x8010, 0x0184, kBlue, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    const auto point_planes = [&r] {
+        r.chips.write_word(CustomChips::BPL1PTH, static_cast<u16>(kPlanes >> 16));
+        r.chips.write_word(CustomChips::BPL1PTH + 2, static_cast<u16>(kPlanes));
+    };
+    CopperBeam beam;
+    beam.hold_at_requests(kCopper);
+
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0xA0);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+    // The WAIT wakes 2 colour clocks into the line, the MOVE takes 4.
+    CHECK_EQ(beam.held_clock(), beam_clock(kPalTiming, 1, 0x80, 6));
+    CHECK_EQ(beam.lines_done(), 0x80u);
+    CHECK_EQ(r.chips.colour(2), kRed);
+    // The handler, run while the beam is well past, sets colour 1 green.
+    r.chips.write_word(CustomChips::COLOR00 + 2, kGreen);
+    beam.run_to_line(0xA0);
+    CHECK_EQ(beam.lines_done(), 0x80u);
+    beam.release();
+    beam.run_to_line(0xA0);
+    CHECK_EQ(beam.held(), 0);
+    CHECK_EQ(beam.lines_done(), 0xA0u);
+    CHECK_EQ(r.frame->bitplanes[0x7F].palette[1], kRed);
+    CHECK_EQ(r.frame->bitplanes[0x7F].palette[2], kRed);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], kGreen);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], kBlue);
+
+    // Held again, the frame's end runs the copper to the end.
+    r.chips.write_word(CustomChips::COLOR00 + 4, kRed);
+    r.chips.write_word(CustomChips::INTREQ, kCopper);
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.run_to_line(0xA0);
+    CHECK_EQ(beam.held(), kCopper);
+    beam.finish();
+    CHECK_EQ(beam.lines_done(), 313u);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], kBlue);
+
+    // With INTENA's bit off, or none to hold at, the copper runs on.
+    for (const u16 intena : {kCopper, CustomChips::kMasterEnable}) {
+        r.chips.write_word(CustomChips::INTENA, intena);
+        r.chips.write_word(CustomChips::INTREQ, kCopper);
+        point_planes();
+        beam.start(memory, r.chips, kPalTiming, *r.frame, 3);
+        beam.run_to_line(0xA0);
+        CHECK_EQ(beam.held(), 0);
+        CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+        CHECK_EQ(beam.lines_done(), 0xA0u);
+        r.chips.write_word(CustomChips::INTENA,
+                           CustomChips::kSetClear | CustomChips::kMasterEnable | kCopper);
+    }
+    r.chips.write_word(CustomChips::INTREQ, kCopper);
+    beam.hold_at_requests(0);
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 4);
+    beam.run_to_line(0xA0);
+    CHECK_EQ(beam.held(), 0);
+    CHECK_EQ(beam.lines_done(), 0xA0u);
+
+    // Held at the frame's start, as for the vertical blank.
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 5);
+    beam.hold(CustomChips::kVerticalBlank);
+    CHECK_EQ(beam.held_clock(), beam_clock(kPalTiming, 5, 0, 0));
+    beam.run_to_line(0x40);
+    CHECK_EQ(beam.lines_done(), 0u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes);
+    beam.release();
+    beam.run_to_line(0x40);
+    CHECK_EQ(beam.lines_done(), 0x40u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes + 40 * (0x40 - 0x2C));
+    beam.finish();
+}
+
 // A DDFSTRT past the end of the line puts a line's fetch into the next one:
 // the line is not final until the fetch has had its say.
 void a_line_whose_fetch_is_yet_to_start_is_not_final() {
@@ -1353,6 +1451,7 @@ int main() {
     a_low_resolution_fetch_counts_a_partial_block();
     a_high_resolution_fetch_counts_a_partial_block();
     a_request_the_beam_left_long_ago_is_dropped();
+    a_served_request_holds_the_copper_until_released();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();

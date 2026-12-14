@@ -139,6 +139,23 @@ public:
     // none for memory as it is. Beam time counts this frame's colour clocks
     // from frame times the frame's length.
     void see_blits(BlitShadow* shadow) { shadow_ = shadow; }
+    // The INTREQ bits whose request a processor serves with a handler: a
+    // MOVE that sets one while INTENA enables it, and INTEN too, has the
+    // copper and the fetches wait right after it, until release. The
+    // chips' processor takes the request at once, so a handler that
+    // changes the registers there changes the lines after it; one that
+    // runs late finds them not fetched yet. None until set; start keeps
+    // them.
+    void hold_at_requests(u16 lines) { hold_lines_ = lines; }
+    // Has the copper wait where it is for the requests of lines, as a MOVE
+    // that raises them would.
+    void hold(u16 lines);
+    // Lets the copper run on from where it waits.
+    void release() { held_ = 0; }
+    // The requests the copper waits at, 0 while it runs.
+    u16 held() const { return held_; }
+    // Where it waits, as beam_clock counts the beam.
+    u64 held_clock() const { return frame_ * end_ + held_at_; }
 
 private:
     enum class Step { Next, Stop, Stall };
@@ -185,6 +202,9 @@ private:
     u32 blit_words_ = ~0u;
     // The place before which a MOVE no longer sets INTREQ bits.
     u64 late_before_ = 0;
+    u16 hold_lines_ = 0;
+    u16 held_ = 0;
+    u64 held_at_ = 0;
 };
 
 // The beam time of colour clock hpos of line in frame number frame of

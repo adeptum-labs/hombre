@@ -163,6 +163,8 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     skip_ = false;
     stopped_ = false;
     late_before_ = 0;
+    held_ = 0;
+    held_at_ = 0;
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.line[0] = plain_line();
@@ -188,10 +190,16 @@ void CopperBeam::beam_at(u64 frame, u32 line) {
     late_before_ = now > end_ / 2 ? now - end_ / 2 : 0;
 }
 
+void CopperBeam::hold(u16 lines) {
+    held_ = lines;
+    held_at_ = pos_;
+}
+
 void CopperBeam::finish() {
     if (out_ == nullptr) {
         return;
     }
+    held_ = 0;
     run_until(end_);
     apply_pending_modulo();
     start_lines_to(out_->lines - 1);
@@ -203,9 +211,13 @@ void CopperBeam::finish() {
 // Runs the instructions the beam reaches before pos, each where the beam is
 // when it runs, and the fetches of the lines that start before it. A blit
 // the copper started goes on first, within what is left of the blitter's
-// words; a copper that waits for it waits up to pos.
+// words; a copper that waits for it waits up to pos. A copper that waits
+// at a request goes no further than that, nor do the fetches.
 void CopperBeam::run_until(u64 pos) {
-    const u64 until = pos < end_ ? pos : end_;
+    u64 until = pos < end_ ? pos : end_;
+    if (held_ != 0 && held_at_ < until) {
+        until = held_at_;
+    }
     if (chips_->blitter_busy()) {
         (void)chips_->run_blit(blit_words_);
     }
@@ -220,6 +232,13 @@ void CopperBeam::run_until(u64 pos) {
             break;
         }
         ++out_->instructions;
+        if (held_ != 0) {
+            held_at_ = pos_;
+            if (held_at_ < until) {
+                until = held_at_;
+            }
+            break;
+        }
     }
     start_lines_to(static_cast<u32>((until - (until != 0 ? 1 : 0)) / kLineClocks));
     fetch_lines_before(until);
@@ -308,6 +327,13 @@ bool CopperBeam::move(u32 reg, u16 value) {
         return true;
     }
     chips_->write_word(reg, value, frame_);
+    if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0) {
+        const u16 intena = chips_->intena();
+        const u16 raised = static_cast<u16>(value & hold_lines_ & intena);
+        if ((intena & CustomChips::kMasterEnable) != 0 && raised != 0) {
+            held_ = raised;
+        }
+    }
     if (reg == CustomChips::COLOR00) {
         change_colour(chips_->colour(0));
     }
