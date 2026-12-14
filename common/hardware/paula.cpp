@@ -40,6 +40,7 @@ void Paula::reset() {
     busy_.lock();
     for (u32 i = 0; i < kChannels; ++i) {
         channels_[i] = Channel{};
+        channels_[i].request_ns = kNever;
     }
     first_change_ = 0;
     change_count_ = 0;
@@ -50,6 +51,7 @@ void Paula::reset() {
     timed_ = false;
     filter_ = PaulaFilter{};
     led_filter_ = true;
+    update_due();  // the times start at 0, which would read as due
     busy_.unlock();
 }
 
@@ -76,6 +78,11 @@ u64 Paula::span_ns(u32 bytes, u16 period) {
     return u64{bytes} * clamped(period) * 1'000'000'000 / hz;
 }
 
+u64 Paula::fetch_ns() {
+    return kFetchClocks * 1'000'000'000 /
+           timing_of(g_video_timing.standard()).colour_clock_hz;
+}
+
 // The time of a change, never before the last: the clock is read under the
 // lock, so that the changes of all processors keep the order of their times.
 u64 Paula::now_ns() {
@@ -96,6 +103,11 @@ void Paula::take_block(Channel& c, u64 at_ns) {
     c.block_location = c.location;
     c.block_bytes = bytes_of(c.length);
     c.reload_ns = at_ns + span_ns(c.block_bytes, c.period);
+}
+
+void Paula::request(Channel& c, u64 at_ns) {
+    c.request_ns = at_ns < c.request_ns ? at_ns : c.request_ns;
+    c.newest_request_ns = at_ns > c.newest_request_ns ? at_ns : c.newest_request_ns;
 }
 
 // Takes every channel's blocks that ended by until_ns, in the order of
@@ -121,15 +133,16 @@ void Paula::advance(u64 until_ns) {
     }
 }
 
-// The DMA takes the registers at the end of a block. The mixer hears of a
-// new block, and of the same one now and then, to keep its voice on the
-// clock. Nothing was written since the last advance, so every block after
+// The DMA takes the registers at the end of a block, and asks for the
+// interrupt. The mixer hears of a new block, and of the same one now and
+// then, to keep its voice on the clock. Nothing was written since the last advance, so every block after
 // this one up to until_ns is the same: only the last of them is taken.
 void Paula::reload(u32 index, u64 until_ns) {
     Channel& c = channels_[index];
     const u64 at = c.reload_ns;
     const bool same = c.block_location == c.location && c.block_bytes == bytes_of(c.length);
     take_block(c, at);
+    request(c, at);
     if (!same || at - c.recorded_ns >= kResyncNs) {
         record(index, kReloaded, at);
         c.recorded_ns = at;
@@ -150,6 +163,22 @@ void Paula::record(u32 index, u8 what, u64 at_ns) {
         Change{at_ns / 1000, c.block_location, c.block_bytes, c.period, c.volume,
                static_cast<u8>(index), what};
     ++change_count_;
+}
+
+// After every change of the channels, for the readers without the lock.
+void Paula::update_due() {
+    u64 next = kNever;
+    for (u32 i = 0; i < kChannels; ++i) {
+        const Channel& c = channels_[i];
+        u64 due = c.request_ns;
+        if (c.on && c.reload_ns < due) {
+            due = c.reload_ns;
+        }
+        const u64 us = due == kNever ? kNever : (due + 999) / 1000;
+        due_us_[i].store(us);
+        next = us < next ? us : next;
+    }
+    next_due_us_.store(next);
 }
 
 bool Paula::write(u32 reg, u16 value) {
@@ -196,6 +225,7 @@ bool Paula::write(u32 reg, u16 value) {
         default:
             break;
     }
+    update_due();
     busy_.unlock();
     return moved;
 }
@@ -221,11 +251,55 @@ void Paula::set_dmacon(u16 dmacon) {
         c.on = on;
         if (on) {
             take_block(c, now);
+            request(c, now + fetch_ns());
             c.recorded_ns = now;
+        } else {
+            // A first fetch still to come never comes.
+            if (c.request_ns > now) {
+                c.request_ns = kNever;
+            }
+            if (c.newest_request_ns > now) {
+                c.newest_request_ns = c.request_ns == kNever ? 0 : c.request_ns;
+            }
         }
         record(i, on ? kStarted : kStopped, now);
     }
+    if (timed) {
+        update_due();
+    }
     busy_.unlock();
+}
+
+void Paula::raise_requests(Relaxed<u16>& intreq, u64 until_us) {
+    if (until_us < next_due_us_.load()) {
+        return;
+    }
+    const u64 until = until_us * 1000;
+    busy_.lock();
+    advance(until);
+    for (u32 i = 0; i < kChannels; ++i) {
+        Channel& c = channels_[i];
+        if (c.request_ns <= until) {
+            intreq.fetch_or(static_cast<u16>(kFirstRequest << i));
+            // Another processor may have taken a block after until already.
+            c.request_ns = c.newest_request_ns > until ? c.newest_request_ns : kNever;
+        }
+    }
+    update_due();
+    busy_.unlock();
+}
+
+u16 Paula::requests_due(u64 now_us) {
+    if (now_us < next_due_us_.load()) {
+        return 0;
+    }
+    u16 due = 0;
+    for (u32 i = 0; i < kChannels; ++i) {
+        if (due_us_[i].load() <= now_us) {
+            due |= static_cast<u16>(kFirstRequest << i);
+        }
+    }
+    return due;
 }
 
 bool Paula::playing(u32 channel) {
@@ -249,6 +323,7 @@ u32 Paula::take(u64 until_us) {
     busy_.lock();
     const u64 now = now_ns();
     advance(until_us < now / 1000 ? until_us * 1000 : now);
+    update_due();
     u32 count = 0;
     while (count < change_count_ &&
            changes_[(first_change_ + count) % kChanges].time_us <= until_us) {

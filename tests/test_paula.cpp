@@ -222,6 +222,102 @@ void a_new_loop_follows_the_block_that_plays() {
     CHECK(r.all_reads_within(other, kOther, 2));
 }
 
+VideoNow at(u64 us) {
+    VideoNow video{};
+    video.now_us = us;
+    return video;
+}
+
+u64 ns_of(u64 clocks) {
+    return clocks * 1'000'000'000 / timing_of(g_video_timing.standard()).colour_clock_hz;
+}
+
+u64 us_up(u64 ns) { return (ns + 999) / 1000; }
+
+u16 audio_requests(Rig& r) {
+    return r.chips.read_word(CustomChips::INTREQR, at(r.now)) & CustomChips::kAudioInterrupts;
+}
+
+// The length in nanoseconds of 100 words at period 124, as block_of_100 has.
+u64 span_of_100() { return ns_of(200 * 124); }
+
+// Channel 0 started at 1000 microseconds on a block of 100 words.
+void block_of_100(Rig& r) {
+    r.timed();
+    r.now = 1000;
+    r.note(0, kSample, 100);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+}
+
+// Reads the first request and acknowledges it.
+void take_first_request(Rig& r) {
+    r.now = us_up(1'000'000 + ns_of(227));
+    CHECK_EQ(audio_requests(r), 0x0080);
+    r.chips.write_word(CustomChips::INTREQ, 0x0080);
+}
+
+// The first word's fetch asks for the interrupt within a line of DMA on,
+// and every block after it as it starts: the end of the one before.
+void a_channel_asks_as_each_block_starts() {
+    Rig r;
+    block_of_100(r);
+    const u64 first = us_up(1'000'000 + ns_of(227));
+    const u64 second = us_up(1'000'000 + span_of_100());
+    CHECK_EQ(r.chips.paula().request_due_us(0), first);
+    r.now = first - 1;
+    CHECK_EQ(audio_requests(r), 0);
+    take_first_request(r);
+    CHECK_EQ(audio_requests(r), 0);
+    CHECK_EQ(r.chips.paula().request_due_us(0), second);
+    r.now = second;
+    CHECK_EQ(audio_requests(r), 0x0080);
+}
+
+void requests_nobody_saw_are_one() {
+    Rig r;
+    block_of_100(r);
+    take_first_request(r);
+    r.now = 1000 + us_up(span_of_100() * 11 / 2);
+    CHECK_EQ(audio_requests(r), 0x0080);
+    r.chips.write_word(CustomChips::INTREQ, 0x0080);
+    CHECK_EQ(audio_requests(r), 0);
+    CHECK_EQ(r.chips.paula().request_due_us(0), us_up(1'000'000 + 6 * span_of_100()));
+}
+
+// What is left of the block plays at the new period.
+void a_period_moves_the_next_request() {
+    Rig r;
+    block_of_100(r);
+    take_first_request(r);
+    r.now = 4000;
+    r.chips.write_word(AUD0PER, 248);
+    CHECK_EQ(r.chips.paula().request_due_us(0),
+             us_up(4'000'000 + (1'000'000 + span_of_100() - 4'000'000) * 248 / 124));
+}
+
+void dma_off_ends_the_requests() {
+    for (const bool first_taken : {false, true}) {
+        Rig r;
+        block_of_100(r);
+        if (first_taken) {
+            take_first_request(r);
+        }
+        r.chips.write_word(CustomChips::DMACON, 0x0001);
+        CHECK_EQ(r.chips.paula().request_due_us(0), ~0ull);
+        r.now = 100000;
+        CHECK_EQ(audio_requests(r), 0);
+    }
+}
+
+void other_channels_ask_with_their_own_bits() {
+    Rig r;
+    r.timed();
+    r.note(2, kSample, 100);
+    r.chips.write_word(CustomChips::DMACON, 0x8204);
+    r.now = us_up(ns_of(227));
+    CHECK_EQ(audio_requests(r), 0x0200);
+}
+
 // Clearing the channel's bit, or DMAEN, silences it; the period and volume
 // written while it plays go to the voice, a volume above 64 as 64.
 void dma_off_stops_and_writes_tune_the_voice() {
@@ -295,5 +391,10 @@ int main() {
     a_quick_restart_is_heard_at_its_time();
     the_frames_follow_the_clock();
     the_newest_changes_are_kept();
+    a_channel_asks_as_each_block_starts();
+    requests_nobody_saw_are_one();
+    a_period_moves_the_next_request();
+    dma_off_ends_the_requests();
+    other_channels_ask_with_their_own_bits();
     return check::finish("test_paula");
 }

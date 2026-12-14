@@ -199,6 +199,7 @@ void CustomChips::write_sprite(u32 reg, u16 value) {
 u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     poll_disk_dma(video.now_us);
     poll_blit(video.now_us);
+    poll_audio(video.now_us);
     switch (reg) {
         case DMACONR:
             return static_cast<u16>(dmacon_.load() |
@@ -376,7 +377,9 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             } else if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
                 colours_[(reg - COLOR00) / 2].store(value & kColourMask);
             } else if (reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) {
-                paula_.write(reg, value);
+                if (paula_.write(reg, value)) {
+                    changed();
+                }
             }
             break;
     }

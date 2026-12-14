@@ -41,7 +41,8 @@
 // blitter, the display and the sprite DMA to read, and CLXDAT, which a read
 // clears, with the collisions the display finds. Of the DMA bits the
 // copper's, the audio channels' and the sprites' are acted on; of the
-// interrupt bits the vertical blank request follows the frames.
+// interrupt bits the vertical blank request follows the frames and the
+// audio requests the blocks Paula plays.
 
 namespace hombre {
 
@@ -261,6 +262,12 @@ public:
     // keeps the new request however long the host took in between. From
     // any processor.
     void poll_blit(u64 now_us);
+    // Sets in INTREQ the audio requests that have come by now_us: a register
+    // read does, and so does the interrupt that delivers them. Until then
+    // they show only among the requests, as Paula::requests_due has them, so
+    // that a handler that writes the next block and acknowledges the last
+    // keeps the new request however long the host took. From any processor.
+    void poll_audio(u64 now_us) { paula_.raise_requests(intreq_, now_us); }
     // BLIT while a processor's blit has ended by now_us and its request is
     // not raised yet, else 0.
     u16 blit_request_due(u64 now_us) {
@@ -459,5 +466,7 @@ private:
     bool dsk_write_;
     Relaxed<u64> dsk_end_us_;
 };
+
+static_assert(CustomChips::kAudioInterrupts == Paula::kFirstRequest * 0xF);
 
 }

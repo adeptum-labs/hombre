@@ -28,6 +28,7 @@
 #include "chip_lock.hpp"
 #include "paula_filter.hpp"
 #include "paula_mixer.hpp"
+#include "relaxed.hpp"
 
 // Paula's four sound channels as a program drives them through AUDxLC,
 // AUDxLEN, AUDxPER, AUDxVOL and the audio bits of DMACON. The processor's
@@ -43,13 +44,15 @@
 // plays that block; at the end of every block it takes the registers
 // again, so a program writes the loop's location and length once the block
 // is playing. The end of each block is worked out on the clock from its
-// length and period, so a write lands in the block it was made in. A
-// channel whose DMA goes off falls silent. A period takes effect at once
-// and moves the end of the block that plays; a volume takes effect at once
-// rather than at the next word.
+// length and period, so a write lands in the block it was made in. The
+// first word's fetch, and every later copy of the registers, asks for the
+// channel's interrupt, AUD0 to AUD3 in INTREQ: the request is due from its
+// time on and set in INTREQ when a register is read or the interrupt is
+// delivered, as the blitter's is. A channel whose DMA goes off falls
+// silent. A period takes effect at once and moves the end of the block
+// that plays; a volume takes effect at once rather than at the next word.
 //
-// TODO: the audio interrupts, channel modulation (ADKCON) and the CPU
-// feeding AUDxDAT.
+// TODO: channel modulation (ADKCON) and the CPU feeding AUDxDAT.
 
 namespace hombre {
 
@@ -69,6 +72,8 @@ public:
     // The most changes kept for the mixer; past that the oldest are lost.
     static constexpr u32 kChanges = 512;
     static constexpr u8 kLedBit = 0x02;
+    // AUD0's bit in INTREQ; AUD1 to AUD3 follow it.
+    static constexpr u16 kFirstRequest = 0x0080;
 
     // Microseconds, from any processor.
     using ClockFn = u64 (*)(void* ctx);
@@ -79,8 +84,24 @@ public:
     // stamped 0.
     void set_clock(ClockFn clock, void* ctx);
     // A word written to a register from AUD0LCH up to AUD3's last one. True
-    // when the end of a channel's block moved.
+    // when a channel's next request moved.
     bool write(u32 reg, u16 value);
+    // Whether a write to reg can move a channel's next request.
+    static constexpr bool moves_requests(u32 reg) {
+        return reg >= AUD0LCH && reg <= kLastRegister &&
+               (reg - AUD0LCH) % kChannelStride == kPeriodOffset;
+    }
+    // Sets in intreq the requests of the blocks that started by until_us,
+    // as a register read or the interrupt that delivers them does. From any
+    // processor.
+    void raise_requests(Relaxed<u16>& intreq, u64 until_us);
+    // The requests that have come by now_us and are not raised yet. Without
+    // the lock, from any processor.
+    u16 requests_due(u64 now_us);
+    // When the channel's next request comes, in whole microseconds rounded
+    // up; one that came and is not raised yet is due at the time it came.
+    // ~0 for none. Without the lock.
+    u64 request_due_us(u32 channel) { return due_us_[channel % kChannels].load(); }
     // DMACON as it now is, after a write to it.
     void set_dmacon(u16 dmacon);
     // Whether a channel's DMA is on.
@@ -103,6 +124,10 @@ public:
 
 private:
     static constexpr u32 kPeriodOffset = 0x6;
+    static constexpr u64 kNever = ~0ull;
+    // The first word's fetch after DMA goes on raises the first request,
+    // within a line.
+    static constexpr u64 kFetchClocks = 227;
     // How long a channel that plays the same block over and over goes
     // before the mixer hears of it again, so that its voice, whose step is
     // rounded, keeps to the clock.
@@ -117,6 +142,8 @@ private:
         u32 block_location;  // the block the DMA took last
         u32 block_bytes;
         u64 reload_ns;    // when the DMA takes the registers next, while on
+        u64 request_ns;   // the oldest request not raised, kNever for none
+        u64 newest_request_ns;
         u64 recorded_ns;  // when the mixer last heard where the block starts
     };
     // What a change did to its channel.
@@ -140,13 +167,16 @@ private:
     static u32 bytes_of(u16 length);
     static u16 clamped(u16 period);
     static u64 span_ns(u32 bytes, u16 period);
+    static u64 fetch_ns();
     // Holding the lock.
     u64 now_ns();
     bool any_on() const;
     void take_block(Channel& c, u64 at_ns);
+    static void request(Channel& c, u64 at_ns);
     void advance(u64 until_ns);
     void reload(u32 index, u64 until_ns);
     void record(u32 index, u8 what, u64 at_ns);
+    void update_due();
     // Moves the changes made up to until_us, oldest first, to taken_.
     u32 take(u64 until_us);
     void play(PaulaMixer& mixer, const Change& c);
@@ -163,6 +193,8 @@ private:
     Change taken_[kChanges];
     // How far advance has worked the channels out, never back.
     u64 advanced_ns_;
+    Relaxed<u64> due_us_[kChannels];
+    Relaxed<u64> next_due_us_;
     // The end of the frames render rendered last, in 1/48 microseconds,
     // when timed_.
     u64 rendered_;
