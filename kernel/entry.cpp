@@ -28,6 +28,7 @@
 #include "boot_disk.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
+#include "build_commit.hpp"
 #include "clock.hpp"
 #include "entropy.hpp"
 #include "failsafe.hpp"
@@ -173,6 +174,9 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
 
     serial::init();
     boot_log::start();
+    serial::write("kernel: built from ");
+    serial::write(kBuildCommit);
+    serial::write("\n");
     if (info == nullptr || !boot_info_accepted(*info)) {
         serial::write("kernel: unexpected boot info\n");
         panic();

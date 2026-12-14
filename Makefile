@@ -23,6 +23,7 @@
 .DELETE_ON_ERROR:
 
 BUILD        := build
+COMMIT_HEADER := $(BUILD)/build_commit.hpp
 IMAGE        := $(BUILD)/hombre.img
 IMAGE_NOKERN := $(BUILD)/hombre-nokernel.img
 OVMF         := /usr/share/OVMF
@@ -306,6 +307,23 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: FORCE
 FORCE:
 
+# The commit the kernel was built from. The header is written only when its
+# text changes, so an unchanged tree rebuilds nothing.
+$(COMMIT_HEADER): FORCE
+	@set -e; \
+	mkdir -p $(@D); \
+	commit=unknown; \
+	if command -v git >/dev/null 2>&1; then \
+	    commit=$$(git rev-parse --short=12 HEAD 2>/dev/null) || commit=unknown; \
+	    if [ "$$commit" != unknown ] && ! git diff --quiet HEAD -- 2>/dev/null; then \
+	        commit="$$commit-dirty"; \
+	    fi; \
+	fi; \
+	printf '#pragma once\n\nnamespace hombre {\n\ninline constexpr char kBuildCommit[] = "%s";\n\n}\n' \
+	    "$$commit" > $@.new; \
+	cmp -s $@.new $@ || mv $@.new $@; \
+	rm -f $@.new
+
 # Holds the value DISKS had when the images were built, so a change to it
 # rebuilds them.
 $(DISKS_STAMP): FORCE
@@ -334,7 +352,7 @@ $(BUILD)/bios/mem.o: common/mem.cpp
 	@mkdir -p $(@D)
 	$(KCXX) $(BIOS_CXXFLAGS) $(KMEMFLAGS) -c $< -o $@
 
-$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp | $(THEME_STAMP)
+$(filter-out %/mem.o,$(KERNEL_OBJ)): $(BUILD)/%.o: %.cpp | $(THEME_STAMP) $(COMMIT_HEADER)
 	@mkdir -p $(@D)
 	$(KCXX) $(KCXXFLAGS) -c $< -o $@
 
@@ -511,7 +529,7 @@ FAULT$(1)_OBJ := $(KERNEL_SRC:%.cpp=$$(FAULT$(1)_DIR)/%.o) $$(FAULT$(1)_DIR)/ker
 image-fault$(1): $(BUILD)/hombre-fault$(1).img
 
 $$(filter-out %/mem.o $$(COMMON_KOBJ),$$(FAULT$(1)_OBJ)): $$(FAULT$(1)_DIR)/%.o: %.cpp \
-        | $$(THEME_STAMP)
+        | $$(THEME_STAMP) $(COMMIT_HEADER)
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) -DHOMBRE_FAULT_TEST=$(1) -c $$< -o $$@
 
@@ -544,7 +562,8 @@ $(1)_OBJ := $(KERNEL_SRC:%.cpp=$$($(1)_DIR)/%.o) $$($(1)_DIR)/kernel/mem.o $$(CO
 .PHONY: image-$(1)
 image-$(1): $(BUILD)/hombre-$(1).img
 
-$$(filter-out %/mem.o $$(COMMON_KOBJ),$$($(1)_OBJ)): $$($(1)_DIR)/%.o: %.cpp | $$(THEME_STAMP)
+$$(filter-out %/mem.o $$(COMMON_KOBJ),$$($(1)_OBJ)): $$($(1)_DIR)/%.o: %.cpp \
+        | $$(THEME_STAMP) $(COMMIT_HEADER)
 	@mkdir -p $$(@D)
 	$$(KCXX) $$(KCXXFLAGS) -D$(2) -c $$< -o $$@
 
@@ -2282,7 +2301,8 @@ $(BUILD)/host/common/%.o: common/%.cpp | $(THEME_STAMP)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) -c $< -o $@
 
-$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) | $(THEME_STAMP)
+$(BUILD)/tests/%: tests/%.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) \
+        $(MONO_HOBJ) | $(THEME_STAMP) $(COMMIT_HEADER)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
 

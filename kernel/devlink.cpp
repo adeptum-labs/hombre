@@ -58,6 +58,7 @@
 #include "boot_log.hpp"
 #include "boot_monitor.hpp"
 #include "boot_store.hpp"
+#include "build_commit.hpp"
 #include "clock.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
@@ -466,10 +467,11 @@ public:
         }
     }
 
-    void welcome(u32& kernel_bytes, u32& kernel_crc) override {
+    void welcome(u32& kernel_bytes, u32& kernel_crc, const char*& commit) override {
         const bool ready = __atomic_load_n(&crc_ready_, __ATOMIC_ACQUIRE);
         kernel_bytes = ready ? kernel_bytes_ : 0;
         kernel_crc = ready ? kernel_crc_ : 0;
+        commit = kBuildCommit;
     }
 
     bool request(MsgType type, const u8* body, usize bytes) override {

@@ -89,7 +89,7 @@ public:
     // Stores the new peer; false when no slot is free.
     virtual bool pairing_accepted(const u8 (&key)[kKeyBytes], const char* name) = 0;
     virtual void pairing_over(bool paired) = 0;
-    virtual void welcome(u32& kernel_bytes, u32& kernel_crc) = 0;
+    virtual void welcome(u32& kernel_bytes, u32& kernel_crc, const char*& commit) = 0;
     // A request from a paired PC; false for a malformed one, which closes.
     virtual bool request(MsgType type, const u8* body, usize bytes) = 0;
 

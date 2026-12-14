@@ -170,12 +170,14 @@ void Session::handshake_finish(u64 now_ms) {
     __builtin_memcpy(h_, hs_.hash(), kHashBytes);
     hs_.wipe();
 
-    u8 message[13 + kMaxName];
+    u8 message[13 + kMaxName + 1 + kMaxCommit];
     if (host_.known_peer(rs_)) {
         u32 kernel_bytes = 0;
         u32 kernel_crc = 0;
-        host_.welcome(kernel_bytes, kernel_crc);
-        seal(message, encode_welcome(message, sizeof message, 0, kernel_bytes, kernel_crc, kName));
+        const char* commit = nullptr;
+        host_.welcome(kernel_bytes, kernel_crc, commit);
+        seal(message, encode_welcome(message, sizeof message, 0, kernel_bytes, kernel_crc, kName,
+                                     commit));
         phase_ = Phase::Ready;
     } else if (host_.take_pairing()) {
         // An unpaired PC learns nothing of the running kernel.

@@ -178,7 +178,8 @@ class NoiseTest(unittest.TestCase):
         self.assertEqual(struct.unpack(">H", frame[:2])[0], len(frame) - 2)
         welcome = recv.dec(b"", frame[2:])
         self.assertEqual(welcome.hex(), WELCOME_PLAIN)
-        self.assertEqual(devlink.parse_welcome(welcome), (0, 1, 5199800, 0x1a2b3c4d, "Hombre"))
+        self.assertEqual(devlink.parse_welcome(welcome),
+                         (0, 1, 5199800, 0x1a2b3c4d, "Hombre", ""))
 
         n_i, n_r = b"\x11" * 32, b"\x22" * 32
         commit = devlink.pair_commit(ini.h, n_i)
@@ -198,6 +199,19 @@ class NoiseTest(unittest.TestCase):
         ini.write1()
         with self.assertRaises(ValueError):
             ini.read2(bytes(96))
+
+    def test_welcome_may_carry_a_commit(self):
+        plain = H(WELCOME_PLAIN) + bytes([12]) + b"0123456789ab"
+        self.assertEqual(devlink.parse_welcome(plain),
+                         (0, 1, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab"))
+        with self.assertRaises(devlink.LinkClosed):
+            devlink.parse_welcome(plain + b"x")
+
+    def test_ping_line_reports_the_commit(self):
+        self.assertEqual(devlink.ping_line("name", 5, 0xabcd, "0123456789ab", 0.0017),
+                         "name: kernel 5 bytes, crc 0000abcd, commit 0123456789ab, 1.7 ms")
+        self.assertEqual(devlink.ping_line("name", 5, 0xabcd, "", 0.0017),
+                         "name: kernel 5 bytes, crc 0000abcd, 1.7 ms")
 
 
 def frame(message):
@@ -889,7 +903,7 @@ class KernelTest(ScriptedTest):
 
         class Answered:
             def __init__(self, crc):
-                self.welcome = (0, 1, 1000, crc, "hombre")
+                self.welcome = (0, 1, 1000, crc, "hombre", "")
 
             def close(self):
                 pass

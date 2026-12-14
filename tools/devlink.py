@@ -54,6 +54,7 @@ MAX_TRANSFER = 12 << 20
 MAX_DISK = 4 << 20
 DRIVES = 4
 MAX_NAME = 31
+MAX_COMMIT = 70
 MAX_PATH = 255
 MAX_ARGS = 511
 
@@ -274,7 +275,7 @@ class Link:
         self.rx = b""
         self.send_cipher = self.recv_cipher = None
         self.remote_static = self.h = None
-        # (mode, version, kernel bytes, kernel CRC, name), once open_link read it.
+        # (mode, version, kernel bytes, kernel CRC, name, commit), once open_link read it.
         self.welcome = None
         # Called between reads while waiting, at least every WAIT_SLICE seconds.
         self.poll = None
@@ -460,13 +461,33 @@ def split_address(text):
     return addr, int(port) if port else PORT
 
 
+def printable_text(raw):
+    """The bytes as text, with anything outside 0x20 to 0x7E shown as '?'."""
+    return "".join(chr(b) if 0x20 <= b <= 0x7E else "?" for b in raw)
+
+
 def parse_welcome(plain):
-    """(mode, version, kernel bytes, kernel CRC, name) of a WELCOME."""
-    if len(plain) < 13 or plain[0] != WELCOME or len(plain) != 13 + plain[12]:
+    """(mode, version, kernel bytes, kernel CRC, name, commit) of a WELCOME."""
+    if len(plain) < 13 or plain[0] != WELCOME:
+        raise LinkClosed("not a WELCOME")
+    name_end = 13 + plain[12]
+    if len(plain) < name_end:
         raise LinkClosed("not a WELCOME")
     mode, version, kernel_bytes, kernel_crc = struct.unpack("<BHII", plain[1:12])
-    name = "".join(chr(b) if 0x20 <= b <= 0x7E else "?" for b in plain[13:])
-    return mode, version, kernel_bytes, kernel_crc, name
+    commit = ""
+    if len(plain) > name_end:
+        commit_length = plain[name_end]
+        if commit_length > MAX_COMMIT or len(plain) != name_end + 1 + commit_length:
+            raise LinkClosed("not a WELCOME")
+        commit = printable_text(plain[name_end + 1:])
+    return mode, version, kernel_bytes, kernel_crc, printable_text(plain[13:name_end]), commit
+
+
+def ping_line(name, kernel_bytes, kernel_crc, commit, seconds):
+    """The line ping prints, with the commit when the welcome carried one."""
+    commit_text = "commit %s, " % commit if commit else ""
+    return "%s: kernel %d bytes, crc %08x, %s%.1f ms" % (
+        name, kernel_bytes, kernel_crc, commit_text, seconds * 1000)
 
 
 def parse_done(plain):
@@ -1072,7 +1093,7 @@ def cmd_ping(args, config):
         if first[0] == REFUSED:
             print("Hombre does not know this PC: run pair again.", file=sys.stderr)
             return EXIT_FAILED
-        mode, _, kernel_bytes, kernel_crc, name = parse_welcome(first)
+        mode, _, kernel_bytes, kernel_crc, name, commit = parse_welcome(first)
         if mode != 0:
             print("Hombre is pairing, not ready.", file=sys.stderr)
             return EXIT_PROTOCOL
@@ -1084,8 +1105,7 @@ def cmd_ping(args, config):
         if reply != struct.pack("<BI", PONG, token):
             print("The ping got a wrong answer.", file=sys.stderr)
             return EXIT_PROTOCOL
-        print("%s: kernel %d bytes, crc %08x, %.1f ms" % (name, kernel_bytes, kernel_crc,
-                                                          elapsed * 1000))
+        print(ping_line(name, kernel_bytes, kernel_crc, commit, elapsed))
         return EXIT_OK
     except LinkClosed as error:
         print(error, file=sys.stderr)

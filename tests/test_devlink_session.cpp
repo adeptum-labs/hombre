@@ -100,6 +100,7 @@ struct FakeHost final : SessionHost {
     std::string asked_name;
     Bytes stored_key;
     std::string stored_name;
+    std::string commit_text;
     std::vector<Bytes> requests;
 
     bool random(u8* out, usize bytes) override {
@@ -135,9 +136,10 @@ struct FakeHost final : SessionHost {
     void pairing_over(bool paired) override {
         calls.push_back(paired ? "pairing_over 1" : "pairing_over 0");
     }
-    void welcome(u32& kernel_bytes, u32& kernel_crc) override {
+    void welcome(u32& kernel_bytes, u32& kernel_crc, const char*& commit) override {
         kernel_bytes = 5199800;
         kernel_crc = 0x1a2b3c4d;
+        commit = commit_text.c_str();
     }
     bool request(MsgType type, const u8* body, usize bytes) override {
         Bytes request{static_cast<u8>(type)};
@@ -326,6 +328,25 @@ void known_peer_gets_welcome_and_pong() {
     CHECK_EQ(replies.size(), 1u);
     CHECK(hex(replies[0]) == "8404030201");
     CHECK(rig.host.requests.empty());
+}
+
+void known_peer_welcome_carries_the_commit() {
+    Rig rig;
+    rig.host.commit_text = "0123456789ab";
+    const std::vector<Bytes> welcome = rig.pc.open_all(rig.handshake());
+    CHECK_EQ(welcome.size(), 1u);
+    CHECK(hex(welcome.at(0)) ==
+          "80000100b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
+}
+
+void pairing_welcome_leaves_out_the_commit() {
+    Rig rig;
+    rig.host.known = false;
+    rig.host.pairing_open = true;
+    rig.host.commit_text = "0123456789ab";
+    const std::vector<Bytes> welcome = rig.pc.open_all(rig.handshake());
+    CHECK_EQ(welcome.size(), 1u);
+    CHECK(hex(welcome.at(0)) == "80010100000000000000000006486f6d627265");
 }
 
 void unknown_peer_is_refused() {
@@ -749,6 +770,8 @@ void accepts_are_spaced_and_never_end_a_session() {
 
 int main() {
     known_peer_gets_welcome_and_pong();
+    known_peer_welcome_carries_the_commit();
+    pairing_welcome_leaves_out_the_commit();
     unknown_peer_is_refused();
     refusal_still_pending_times_out();
     pairing_accepted_stores_the_pc();

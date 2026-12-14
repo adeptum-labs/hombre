@@ -274,6 +274,21 @@ void welcome_matches_the_vector() {
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, std::string(32, 'n').c_str()), 0u);
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, "bad\x01"), 0u);
     CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800101000000000000000000" "00");
+
+    const usize with_commit =
+        encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab");
+    CHECK_EQ(with_commit, 32u);
+    CHECK(hex(out, with_commit) ==
+          "80000100b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
+    CHECK(hex(out, encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "")) ==
+          "80000100b8574f004d3c2b1a06486f6d627265");
+    CHECK_EQ(encode_welcome(out, with_commit - 1, 0, 5199800, 0x1a2b3c4d, "Hombre",
+                            "0123456789ab"),
+             0u);
+    CHECK_EQ(encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre",
+                            std::string(kMaxCommit + 1, 'c').c_str()),
+             0u);
+    CHECK_EQ(encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "bad\x01"), 0u);
 }
 
 void replies_have_their_layouts() {

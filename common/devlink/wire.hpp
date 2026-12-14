@@ -44,6 +44,7 @@ inline constexpr u32 kDiskDrives = 4;
 inline constexpr usize kMaxPath = 255;
 inline constexpr usize kMaxArgs = 511;
 inline constexpr usize kMaxName = 31;
+inline constexpr usize kMaxCommit = 70;  // a full hash and "-dirty"
 inline constexpr usize kMaxText = 200;
 inline constexpr usize kDiscoverAskBytes = 12;
 inline constexpr usize kDiscoverAnswerBytes = 48;
@@ -248,11 +249,16 @@ inline bool parse_ping(const u8* body, usize bytes, u32& token) {
 
 // The encoders return the bytes written, or 0 when they do not fit.
 
+// u8 mode, u16 version, u32 kernel bytes, u32 kernel crc, u8 name_len, name,
+// and, when commit is not empty, u8 commit_len, commit.
 inline usize encode_welcome(u8* out, usize capacity, u8 mode, u32 kernel_bytes, u32 kernel_crc,
-                            const char* name) {
+                            const char* name, const char* commit = nullptr) {
     const usize n = wire_detail::length_of(name);
-    if (n > kMaxName || capacity < 13 + n ||
-        (n != 0 && !printable(reinterpret_cast<const u8*>(name), n))) {
+    const usize c = commit != nullptr ? wire_detail::length_of(commit) : 0;
+    const usize tail = c != 0 ? 1 + c : 0;
+    if (n > kMaxName || c > kMaxCommit || capacity < 13 + n + tail ||
+        (n != 0 && !printable(reinterpret_cast<const u8*>(name), n)) ||
+        (c != 0 && !printable(reinterpret_cast<const u8*>(commit), c))) {
         return 0;
     }
     out[0] = static_cast<u8>(MsgType::Welcome);
@@ -264,7 +270,14 @@ inline usize encode_welcome(u8* out, usize capacity, u8 mode, u32 kernel_bytes, 
     for (usize i = 0; i < n; ++i) {
         out[13 + i] = static_cast<u8>(name[i]);
     }
-    return 13 + n;
+    usize at = 13 + n;
+    if (c != 0) {
+        out[at++] = static_cast<u8>(c);
+        for (usize i = 0; i < c; ++i) {
+            out[at++] = static_cast<u8>(commit[i]);
+        }
+    }
+    return at;
 }
 
 inline usize encode_done(u8* out, usize capacity, MsgType request, u32 value) {
