@@ -139,6 +139,11 @@ const Workbench::IconEntry* Workbench::file_icon(u32 window_id, u32 icon_id) con
     return file ? icon : nullptr;
 }
 
+const Workbench::IconEntry* Workbench::deletable_icon(u32 window_id, u32 icon_id) const {
+    const IconEntry* icon = file_icon(window_id, icon_id);
+    return icon != nullptr && icon->type == kGarbage ? nullptr : icon;
+}
+
 bool Workbench::collect_tree(const char* path, std::vector<TreeEntry>& out, u32& error) {
     out.clear();
     error = 0;
@@ -381,7 +386,7 @@ bool Workbench::copy_one_icon(u32 window_id, u32 icon_id) {
 
 bool Workbench::delete_icon(u32 window_id, u32 icon_id) {
     // A refused icon leaves the window as it was.
-    const bool file = file_icon(window_id, icon_id) != nullptr;
+    const bool file = deletable_icon(window_id, icon_id) != nullptr;
     const bool done = delete_one_icon(window_id, icon_id);
     if (file) {
         if (DrawerWindow* window = find_window(window_id); window != nullptr) {
@@ -392,7 +397,7 @@ bool Workbench::delete_icon(u32 window_id, u32 icon_id) {
 }
 
 bool Workbench::delete_one_icon(u32 window_id, u32 icon_id) {
-    const IconEntry* icon = file_icon(window_id, icon_id);
+    const IconEntry* icon = deletable_icon(window_id, icon_id);
     if (icon == nullptr) {
         const IconEntry* other = find_icon(icon_id);
         show_error("cannot delete", other != nullptr ? other->name : "?",
@@ -422,7 +427,7 @@ bool Workbench::delete_one_icon(u32 window_id, u32 icon_id) {
 }
 
 void Workbench::ask_delete(u32 window_id, u32 icon_id) {
-    const IconEntry* icon = file_icon(window_id, icon_id);
+    const IconEntry* icon = deletable_icon(window_id, icon_id);
     char path[Dos::kMaxPath];
     std::vector<TreeEntry> tree;
     u32 error = ERROR_INVALID_COMPONENT_NAME;

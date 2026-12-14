@@ -223,7 +223,7 @@ void Workbench::add_left_outs(const char* volume) {
 
 bool Workbench::leave_out(u32 window_id, u32 icon_id) {
     const IconEntry* icon = file_icon(window_id, icon_id);
-    if (icon == nullptr) {
+    if (icon == nullptr || icon->type == kGarbage) {
         const IconEntry* other = find_icon(icon_id);
         show_error("cannot leave out", other != nullptr ? other->name : "?",
                    ERROR_OBJECT_WRONG_TYPE);

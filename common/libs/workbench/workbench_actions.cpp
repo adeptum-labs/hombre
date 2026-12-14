@@ -796,7 +796,7 @@ void Workbench::delete_icons(u32 window_id, const std::vector<u32>& icons) {
     std::vector<u32> doomed;
     u32 objects = 0;
     for (const u32 id : icons) {
-        const IconEntry* icon = file_icon(window_id, id);
+        const IconEntry* icon = deletable_icon(window_id, id);
         if (icon == nullptr) {
             const IconEntry* other = find_icon(id);
             show_error("cannot delete", other != nullptr ? other->name : "?",

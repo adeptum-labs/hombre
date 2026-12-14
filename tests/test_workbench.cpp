@@ -5616,6 +5616,19 @@ void put_ram_trash(Rig& r) {
     g_icon.free_object(object);
 }
 
+void delete_and_leave_out_refuse_the_trashcan() {
+    Rig r;
+    put_ram_trash(r);
+    const TwoWindows w = open_tools_and_ram(r);
+    CHECK(!r.workbench.delete_icon(w.ram, r.find_icon_in(w.ram, "Trashcan")));
+    CHECK(r.exists("RAM:Trashcan/One"));
+    CHECK(r.exists("RAM:Trashcan.info"));
+    CHECK(logged("workbench: cannot delete Trashcan: Error 212"));
+    CHECK(!r.workbench.leave_out(w.ram, r.find_icon_in(w.ram, "Trashcan")));
+    CHECK(!r.exists("RAM:.backdrop"));
+    CHECK_EQ(r.find_icon_in(0, "Trashcan"), Workbench::kNoIcon);
+}
+
 void empty_trash_deletes_what_the_trashcan_holds() {
     Rig r;
     put_ram_project("Note");
@@ -8934,6 +8947,7 @@ int main() {
     the_snapshot_item_snapshots_every_selected_icon();
     window_update_rescans_the_drawer();
     empty_trash_deletes_what_the_trashcan_holds();
+    delete_and_leave_out_refuse_the_trashcan();
     last_message_keeps_the_error_shown_last();
     quit_closes_the_desktop_and_it_can_open_again();
     quit_waits_for_the_programs_it_started();

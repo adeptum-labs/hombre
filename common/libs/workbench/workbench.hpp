@@ -591,8 +591,8 @@ public:
 
     // Icons > Delete: deletes what the icon stands for, a drawer with
     // everything in it, and the icon's .info, closing the windows of what
-    // goes. False, shown, for a disk or an AppIcon and when something
-    // cannot be deleted.
+    // goes. False, shown, for a disk, a Trashcan or an AppIcon and when
+    // something cannot be deleted.
     // helper: runs the Workbench's own program
     bool delete_icon(u32 window_id, u32 icon_id);
 
@@ -617,8 +617,8 @@ public:
 
     // Icons > Leave Out: shows the icon of the drawer window on the root
     // window too and lists it in its volume's .backdrop file, which brings
-    // it back with the volume. False, shown, for a disk or an AppIcon and
-    // when the file cannot be written.
+    // it back with the volume. False, shown, for a disk, a Trashcan or an
+    // AppIcon and when the file cannot be written.
     // helper: runs the Workbench's own program
     bool leave_out(u32 window_id, u32 icon_id);
 
@@ -959,6 +959,8 @@ private:
     // The icon that stands for a file or drawer the desktop may change, or
     // null.
     const IconEntry* file_icon(u32 window_id, u32 icon_id) const;
+    // The icon that stands for a file or drawer Delete may take: no Trashcan.
+    const IconEntry* deletable_icon(u32 window_id, u32 icon_id) const;
     void close_windows_below(const char* path);
     void ask_delete(u32 window_id, u32 icon_id);
     void ask_rename(u32 window_id, u32 icon_id);
