@@ -2685,8 +2685,12 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
     // The lines the beam has passed fetch from the pointers as they were:
     // a frame the beam has left is done before a handler at the vertical
-    // blank loads the next frame's.
-    if (CustomChips::moves_with_the_beam(reg, bytes)) {
+    // blank loads the next frame's. They show the colours and the display
+    // as they were too: a handler that waits for a line and changes the
+    // colours changes that line and the ones after, not one it found
+    // passed, whether or not a read of the beam brought the copper to it.
+    if (CustomChips::moves_with_the_beam(reg, bytes) ||
+        CustomChips::shows_from_the_beam(reg, bytes)) {
         catch_up_beam();
     }
     if (reg == CustomChips::BLTSIZE) {

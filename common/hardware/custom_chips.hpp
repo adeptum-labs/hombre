@@ -314,6 +314,16 @@ public:
         return reaches(BPL1PTH, BPL6PTL + 2) || reaches(BPL1MOD, BPL2MOD + 2) ||
                reaches(SPR0PTH, SPR7PTL + 2);
     }
+    // Whether a write of bytes at offset reg reaches a register the display
+    // takes for a line as the beam comes to it: the display window, the
+    // data fetch, BPLCON0 to BPLCON2 or a colour.
+    static constexpr bool shows_from_the_beam(u32 reg, u32 bytes) {
+        const auto reaches = [reg, bytes](u32 first, u32 end) {
+            return reg < end && reg + bytes > first;
+        };
+        return reaches(DIWSTRT, DDFSTOP + 2) || reaches(BPLCON0, BPLCON2 + 2) ||
+               reaches(COLOR00, COLOR00 + 2 * kColours);
+    }
     // The level 3 handler was entered for frame's request.
     void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
     bool copper_dma_on() {
