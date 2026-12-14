@@ -259,6 +259,14 @@ constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
 // copper's lock.
 constinit u64 caught_up_frame = ~0ull;
 constinit u32 caught_up_line = 0;
+// When the copper began to wait at a request a handler serves
+// (CopperBeam::held), 0 while it runs; when the beam the handlers read
+// began to lag (AmigaHardware::beam_lag_us), 0 while it does not; and the
+// last frame whose vertical blank servers have begun. Under the copper's
+// lock.
+constinit u64 copper_held_since_us = 0;
+constinit u64 beam_lag_since_us = 0;
+constinit u64 vertb_served_frame = 0;
 // Held around the copper's run through its frame and its passage to the
 // next: the tick runs it on as the beam moves, and a processor that starts
 // a blit or reads the beam position brings it up to the beam first
@@ -2187,6 +2195,33 @@ u64 task_host_now_us(void*) {
     return clock_us();
 }
 
+// The longest a late handler's beam lags: a frame of the slower standard.
+constexpr u64 kBeamLagLimitUs = 1000000 / 50;
+
+// The moment the beam the processors read is at: now, or as long before as a
+// late handler's beam lags.
+u64 processor_beam_us() {
+    const u64 now = clock_us();
+    const u64 lag = amiga_hardware.beam_lag_us();
+    return lag < now ? now - lag : now;
+}
+
+// Under the copper's lock, after it ran: when it began to wait at a
+// request, if it does.
+void note_copper_hold() {
+    if (copper_beam.held() == 0) {
+        copper_held_since_us = 0;
+    } else if (copper_held_since_us == 0) {
+        copper_held_since_us = clock_us();
+    }
+}
+
+// Under the copper's lock: the beam the processors read is the beam again.
+void end_beam_lag() {
+    amiga_hardware.set_beam_lag_us(0);
+    beam_lag_since_us = 0;
+}
+
 // Brings the copper and the bitplane fetches up to the beam, now, under
 // the copper's lock: the lines the beam has passed then show chip memory as
 // it was when the beam passed them, as on the chips, and not as a processor
@@ -2197,15 +2232,17 @@ u64 task_host_now_us(void*) {
 // where the beam is.
 bool catch_up_beam_locked(VideoNow& now) {
     if (!copper_beam.started() || !program_copper_running() ||
-        !g_video_timing.try_at(clock_us(), now) || now.standard != copper_beam_standard ||
+        !g_video_timing.try_at(processor_beam_us(), now) || now.standard != copper_beam_standard ||
         now.frames < copper_beam_frame) {
         return false;
     }
     const u32 line = now.frames == copper_beam_frame ? now.line : kCopperMaxLines;
+    copper_beam.hold_at_requests(exec.served_vector_lines());
     // Only a step to another line has work worth timing: a program polls the
     // beam far more often than that.
     if (line == caught_up_line && copper_beam_frame == caught_up_frame) {
         copper_beam.run_to_line(line);
+        note_copper_hold();
         return true;
     }
     caught_up_line = line;
@@ -2213,6 +2250,7 @@ bool catch_up_beam_locked(VideoNow& now) {
     const u64 from = __builtin_ia32_rdtsc();
     copper_beam.beam_at(now.frames, now.line);
     copper_beam.run_to_line(line);
+    note_copper_hold();
     chipset_meter.copper_took(__builtin_ia32_rdtsc() - from);
     return true;
 }
@@ -2397,9 +2435,50 @@ u32 chip_line_writes(void*) {
     return __atomic_load_n(&interrupt_writes, __ATOMIC_ACQUIRE);
 }
 
+// exec is about to call the handlers of lines, or, with 0, they returned.
+// A copper that waits at one of their requests runs on, and the handlers
+// read the beam from there on, as if they had come as soon as the chips'
+// processor would, at once: the registers they change then change the
+// lines after the request, wherever the beam is meanwhile. The vertical
+// blank servers read it from the start of their frame while the copper
+// waits there or has yet to start the frame; a request of the last
+// frame's that still waits is too late for the copper to wait for.
+void chip_lines_serving(void*, u16 lines) {
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    VideoNow now{};
+    const u64 now_us = clock_us();
+    if (lines == 0) {
+        end_beam_lag();
+    } else if (g_video_timing.try_at(now_us, now)) {
+        const StandardTiming& timing = timing_of(now.standard);
+        const bool vertb = (lines & CustomChips::kVerticalBlank) != 0;
+        const bool same = copper_beam.started() && now.standard == copper_beam_standard;
+        if (vertb && now.frames > vertb_served_frame) {
+            vertb_served_frame = now.frames;
+        }
+        u64 from = ~0ull;
+        if (same && (copper_beam.held() & lines) != 0) {
+            from = copper_beam.held_clock();
+        } else if (same && vertb && copper_beam_frame < now.frames) {
+            from = beam_clock(timing, now.frames, 0, 0);
+        }
+        if (copper_beam.held() != 0 && (from != ~0ull || vertb)) {
+            copper_beam.release();
+            copper_held_since_us = 0;
+        }
+        const u64 at = beam_clock(timing, now.frames, now.line, now.hpos);
+        const u64 behind = from < at ? (at - from) * 1000000 / timing.colour_clock_hz : 0;
+        if (behind != 0 && behind < 1000000 / timing.vblank_hz) {
+            amiga_hardware.set_beam_lag_us(behind);
+            beam_lag_since_us = now_us;
+        }
+    }
+    copper_beam_lock.unlock(saved);
+}
+
 Exec::ChipLines chip_lines() {
     return Exec::ChipLines{&chip_line_requests, &chip_lines_due_us, &enter_chip_lines,
-                           &chip_line_writes, nullptr};
+                           &chip_line_writes,   nullptr,            &chip_lines_serving};
 }
 
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
@@ -4302,8 +4381,27 @@ void finish_copper_frame() {
 // would: a program that changes its list at some line of a frame shows the
 // change from the next frame on, or later in the same one, as on an Amiga.
 // A frame the beam has left is finished and becomes the one to draw.
+//
+// A copper that waits at a request a handler serves (CopperBeam::held)
+// stays there, its frame too, until the handler comes; a frame whose
+// vertical blank servers have yet to run waits at its start for them. On
+// the chips the processor takes the interrupt at once, so the registers its
+// handler changes change the lines after the request; here the handler may
+// come a millisecond or more later, at times several. One that has not come
+// in three quarters of a frame is not waited for any longer: the copper
+// then runs on to the beam, and a handler that comes later still finds the
+// lines before it fetched.
 void run_copper(const VideoNow& now) {
     copper_beam.allow_blit_words(kBlitWordsPerTick);
+    copper_beam.hold_at_requests(exec.served_vector_lines());
+    if (copper_beam.held() != 0) {
+        const u64 limit = 3 * 1000000 / (4 * timing_of(copper_beam_standard).vblank_hz);
+        if (clock_us() - copper_held_since_us < limit) {
+            return;
+        }
+        copper_beam.release();
+        copper_held_since_us = 0;
+    }
     if (now.frames != copper_beam_frame) {
         copper_beam.beam_at(now.frames, now.line);
         finish_copper_frame();
@@ -4314,9 +4412,13 @@ void run_copper(const VideoNow& now) {
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
+        if (now.frames > vertb_served_frame && exec.has_vertb_servers()) {
+            copper_beam.hold(CustomChips::kVerticalBlank);
+        }
     }
     copper_beam.beam_at(now.frames, now.line);
     copper_beam.run_to_line(now.line);
+    note_copper_hold();
 }
 
 // Shows the registers as they are when no copper list runs, a frame at a
@@ -4557,6 +4659,8 @@ void chipset_tick() {
             // its chip set display ends.
             amiga_hardware.custom().stop_collisions();
             copper_beam = CopperBeam{};
+            copper_held_since_us = 0;
+            end_beam_lag();
             blit_shadow.clear();
             copper_beam_frame = ~0ull;
             copper_overscan = false;
@@ -4569,8 +4673,13 @@ void chipset_tick() {
         return;
     }
     follow_program_standard();
+    // A lag whose handlers never told of their return, ended or removed on
+    // the way, lasts a frame at most.
+    if (beam_lag_since_us != 0 && clock_us() - beam_lag_since_us >= kBeamLagLimitUs) {
+        end_beam_lag();
+    }
     VideoNow now{};
-    if (!g_video_timing.try_at(clock_us(), now)) {
+    if (!g_video_timing.try_at(processor_beam_us(), now)) {
         copper_beam_lock.unlock(saved);
         return;
     }
