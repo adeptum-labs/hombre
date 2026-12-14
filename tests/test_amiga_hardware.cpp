@@ -1109,6 +1109,15 @@ void the_beam_read_lags_for_a_late_handler() {
     CHECK_EQ(r.hardware.read(0xDFF004, 4), now);
     r.hardware.set_beam_lag_us(0);
     CHECK_EQ(r.hardware.read(0xDFF004, 4), now);
+
+    // A read held up reads the beam as it was when it was made, the lag
+    // put in as ever.
+    r.clock.now = 400 * kLineUs;
+    CHECK_EQ(r.hardware.read_at(0xDFF004, 4, 299 * kLineUs + 32), now);
+    r.hardware.set_beam_lag_us(100 * kLineUs);
+    CHECK_EQ(r.hardware.read_at(0xDFF004, 4, 299 * kLineUs + 32), then);
+    CHECK_EQ(r.hardware.read_at(0xDFF006, 2, 299 * kLineUs + 32), then & 0xFFFF);
+    r.hardware.set_beam_lag_us(0);
 }
 
 // A wait for a beam position read as a word or long ends at that position.

@@ -366,7 +366,11 @@ u64 AmigaHardware::steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(cons
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {
-    VideoNow video = sample();
+    return read_at(addr, size, clock_(clock_ctx_));
+}
+
+u32 AmigaHardware::read_at(u32 addr, u32 size, u64 now_us) {
+    VideoNow video = timing_->at(now_us);
     if (addr < kCustomStart + CustomChips::VHPOSR + 2 &&
         addr + size > kCustomStart + CustomChips::VPOSR) {
         video = beam_sample(video);

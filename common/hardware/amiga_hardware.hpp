@@ -58,6 +58,9 @@ public:
     // shows. Called once, after init(), before any other processor reads.
     void set_rom(const u8* image);
     u32 read(u32 addr, u32 size);
+    // read as at the moment now_us on the clock: a processor whose read
+    // was held up reads the beam registers as they were when it read.
+    u32 read_at(u32 addr, u32 size, u64 now_us);
     void write(u32 addr, u32 size, u32 value);
 
     // The registers as the copper and the display see them.
