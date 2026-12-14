@@ -1294,8 +1294,12 @@ $(BLANK_ADF): $(ADFTOOL)
 # image it was saved to.
 FLOPPY_WRITE_KEYS := "e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret"
 FLOPPY_WRITTEN := "shell: builtin echo returned 0" "shell: builtin why returned 0"
+# A partition with the empty floppy as a file in a drawer.
+FLOPPY_HDF := $(BUILD)/floppy-save.hdf
+$(FLOPPY_HDF): $(MKHDF) $(BLANK_ADF)
+	$(MKHDF) --empty FFS Work --add DH0:Disks/blank.adf=$(BLANK_ADF) $@
 
-check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(ADFTOOL)
+check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(ADFTOOL)
 	# DF1: is the file itself, written back to its own drive.
 	cp $(BLANK_ADF) $(BUILD)/floppy-check.adf
 	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1-rw $(BUILD)/floppy-check.adf \
@@ -1305,6 +1309,14 @@ check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(ADFTOOL)
 	# A read-only drive's disk is write-protected.
 	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1 $(BLANK_ADF) --keys $(FLOPPY_WRITE_KEYS) \
 	    "disk: DF1: write-protected: read-only drive" "shell: builtin why returned 0"
+	# A file of an FFS partition, inserted by the monitor.
+	cp $(FLOPPY_HDF) $(BUILD)/floppy-check.hdf
+	$(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(BUILD)/floppy-check.hdf \
+	    --keys "f12 tab down ret ret ret ret f12 e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret" \
+	    "monitor: insert DF1 DH0:Disks/blank.adf" \
+	    "disk: DF1: saved to DH0:Disks/blank.adf" $(FLOPPY_WRITTEN)
+	$(ADFTOOL) cat $(BUILD)/floppy-check.hdf Disks/blank.adf > $(BUILD)/floppy-check.adf
+	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
 
 check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)
 	$(BOOT_CHECK) --no-disk --usb-storage $(USB_STICK) $(USB_BROWSE_START) \

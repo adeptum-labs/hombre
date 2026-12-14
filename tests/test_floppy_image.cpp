@@ -93,6 +93,7 @@ void writes_reach_the_file_then_memory_in_order() {
     CHECK_EQ(memory[9 * kSector], 7u);
     CHECK(!image.write(kFloppy, sector_of(1).data()));
     CHECK(image.writable());
+    CHECK_EQ(image.saves(), 3u);
     CHECK(image.flush());
     CHECK_EQ(fake.flushes, 1u);
 }

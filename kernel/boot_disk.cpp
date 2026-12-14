@@ -715,13 +715,19 @@ bool floppy_scratch_start(PhysAllocator& phys_pages) {
     return watch_scratch != 0;
 }
 
-enum class SaveKind : u8 { None, Device };
+enum class SaveKind : u8 { None, Device, Partition };
 
-// Where a drive's image is saved.
+constexpr u32 kMaxImageSectors = 1802240 / FloppyImage::kSectorBytes;
+
+// Where a drive's image is saved, and how its sectors map onto the medium.
 struct ImageSave {
     SaveKind kind;
     u32 drive;                    // the drive it serves, for the model and the watch
-    char where[kDiskPathBytes];   // "its drive"
+    BlockSource partition;        // Partition: the hard volume's source
+    const void* medium;           // with sector[0], tells one file from another
+    ImageFile pin;                // Partition: the file dos keeps out of use
+    char where[kDiskPathBytes];   // "its drive", "DH0:Disks/x.adf"
+    u64 sector[kMaxImageSectors];  // Partition: the block of each sector
 };
 static_assert(__is_trivially_copyable(ImageSave));
 
@@ -742,10 +748,15 @@ Slot& drive_slot(u32 n) {
     return slots[slot_of[n]];
 }
 
-// Not by assignment from a temporary, which would take stack for one.
+// Not by assignment from a temporary, which would take stack for one. All
+// zero is a save of kind None.
+void clear_save(ImageSave& save) {
+    __builtin_memset(static_cast<void*>(&save), 0, sizeof save);
+}
+
 void clear_slot(Slot& slot) {
     slot.image.detach();
-    __builtin_memset(&slot.save, 0, sizeof slot.save);
+    clear_save(slot.save);
 }
 
 void set_floppy_unit(u32 n) {
@@ -817,17 +828,33 @@ ImageSave& save_of(void* ctx) { return *static_cast<ImageSave*>(ctx); }
 
 bool save_write(void* ctx, u32 sector, const u8* data) {
     const ImageSave& s = save_of(ctx);
-    __builtin_memcpy(watch_pages->to_ptr(write_bounce), data, kVirtioBlkSectorSize);
-    return drive_devices[s.drive].write(sector, 1, write_bounce);
+    switch (s.kind) {
+    case SaveKind::Device:
+        __builtin_memcpy(watch_pages->to_ptr(write_bounce), data, kVirtioBlkSectorSize);
+        return drive_devices[s.drive].write(sector, 1, write_bounce);
+    case SaveKind::Partition:
+        return s.partition.write(s.partition.ctx, static_cast<u32>(s.sector[sector]), data);
+    case SaveKind::None:
+        break;
+    }
+    return false;
 }
 
 bool save_flush(void* ctx) {
     const ImageSave& s = save_of(ctx);
-    if (!drive_devices[s.drive].flush()) {
-        return false;
+    switch (s.kind) {
+    case SaveKind::Device:
+        if (!drive_devices[s.drive].flush()) {
+            return false;
+        }
+        refresh_watch(s.drive);
+        return true;
+    case SaveKind::Partition:
+        return s.partition.flush == nullptr || s.partition.flush(s.partition.ctx);
+    case SaveKind::None:
+        break;
     }
-    refresh_watch(s.drive);
-    return true;
+    return false;
 }
 
 void save_written(void* ctx, u32) {
@@ -843,18 +870,15 @@ struct ImageOrigin {
     i32 source = kSourceDevice;   // image_sources' value for it
     SaveKind kind = SaveKind::None;
     const char* why = nullptr;    // why it stays write-protected, when known up front
+    // Partition
+    u32 hard = 0;
+    DirEntry file{};
+    const char* path = "";        // the browser's path of the file
 };
 
-// Fills save for the image in drive n and returns nullptr, or says why the
-// image cannot be saved.
-const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOrigin& origin) {
-    if (image.bytes != 901120 && image.bytes != 1802240) {
-        return "not a plain ADF";
-    }
-    if (origin.kind == SaveKind::None) {
-        return "nowhere to save it";
-    }
-    VirtioBlk& device = drive_devices[n];
+// Fills save for an image that is its drive's whole device.
+const char* save_to_device(ImageSave& save, u32 n, const Image& image) {
+    const VirtioBlk& device = drive_devices[n];
     if (device.read_only()) {
         return "read-only drive";
     }
@@ -862,7 +886,89 @@ const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOri
         return "image is not the whole drive";
     }
     save.kind = SaveKind::Device;
+    save.medium = &device;
     copy_text(save.where, sizeof save.where, "its drive");
+    return nullptr;
+}
+
+// Whether drive n already saves to the file, which dos then pins for it.
+bool saves_to(u32 n, const ImageFile& file) {
+    const ImageFile& held = drive_slot(n).save.pin;
+    return held.used && held.volume == file.volume && held.header_block == file.header_block;
+}
+
+// Fills save for an image read from a file of a partition. The volume is
+// read again, as a disk tool may have formatted the partition since boot.
+const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
+                              const ImageOrigin& origin, const Dos* dos) {
+    const AdfVolume& mounted = hard_volumes[origin.hard].volume;
+    const ImageFile pin{true, static_cast<u8>(kFloppyDrives + origin.hard),
+                        origin.file.header_block};
+    if (mounted.source.write == nullptr) {
+        return "partition cannot be written";
+    }
+    if (dos != nullptr && !dos->has_disk(pin.volume)) {
+        return "partition held out of use";
+    }
+    AdfVolume volume{};
+    if (adf_mount_partition(mounted.source, mounted.first_block, mounted.block_count,
+                            mounted.reserved, volume) != FsError::Ok) {
+        return "partition cannot be read";
+    }
+    if (!volume.ffs) {
+        return "OFS partition";
+    }
+    if (origin.file.size != image.bytes) {
+        return "file size";
+    }
+    if (dos != nullptr && !saves_to(n, pin) && dos->file_in_use(pin.volume, pin.header_block)) {
+        return "file in use";
+    }
+    const u32 sectors = static_cast<u32>(image.bytes / kVirtioBlkSectorSize);
+    if (adf_file_blocks(volume, pin.header_block, save.sector, sectors) != FsError::Ok) {
+        return "file blocks unusable";
+    }
+    for (u32 i = 0; i < sectors; ++i) {
+        save.sector[i] += volume.first_block;
+    }
+    save.kind = SaveKind::Partition;
+    save.partition = volume.source;
+    save.medium = volume.source.ctx;
+    save.pin = pin;
+    copy_text(save.where, sizeof save.where, origin.path);
+    return nullptr;
+}
+
+// Fills save for the image in drive n and returns nullptr, or says why the
+// image cannot be saved.
+const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOrigin& origin,
+                      const Dos* dos) {
+    if (image.bytes != 901120 && image.bytes != 1802240) {
+        return "not a plain ADF";
+    }
+    switch (origin.kind) {
+    case SaveKind::None:
+        break;
+    case SaveKind::Device:
+        return save_to_device(save, n, image);
+    case SaveKind::Partition:
+        return save_to_partition(save, n, image, origin, dos);
+    }
+    return "nowhere to save it";  // the dev link, a boot file's memory copy
+}
+
+// Why a file another drive saves to cannot be saved to from drive n too,
+// or nullptr.
+const char* in_other_drive(u32 n, const ImageSave& save) {
+    static constinit char text[] = "in DF0:";
+    for (u32 m = 0; m < kFloppyDrives; ++m) {
+        const ImageSave& other = drive_slot(m).save;
+        if (m != n && other.kind != SaveKind::None && other.medium == save.medium &&
+            other.sector[0] == save.sector[0]) {
+            text[5] = static_cast<char>('0' + m);
+            return text;
+        }
+    }
     return nullptr;
 }
 
@@ -883,14 +989,21 @@ void log_save(u32 n, const ImageSave& save, const char* why) {
 
 // Makes the spare slot ready to hold the image in drive n: attached, and
 // saved where origin allows. Logs which.
-void prepare_slot(u32 n, const Image& image, bool packed, const ImageOrigin& origin) {
+void prepare_slot(u32 n, const Image& image, bool packed, const ImageOrigin& origin,
+                  const Dos* dos = nullptr) {
     Slot& slot = slots[spare_slot];
     clear_slot(slot);
-    slot.save.drive = n;
     const char* why = packed ? "packed image" : origin.why;
     if (why == nullptr) {
-        why = make_save(slot.save, n, image, origin);
+        why = make_save(slot.save, n, image, origin, dos);
     }
+    if (why == nullptr) {
+        why = in_other_drive(n, slot.save);
+    }
+    if (why != nullptr) {
+        clear_save(slot.save);
+    }
+    slot.save.drive = n;
     slot.image.attach(image.data, static_cast<u32>(image.bytes),
                       why == nullptr ? store_of(slot.save) : ImageStore{});
     log_save(n, slot.save, why);
@@ -965,14 +1078,16 @@ void hand_over_drives(Drives& drives) {
             drive_volumes[n].image == drive_slot(n).image.data()) {
             through_slot(drive_volumes[n], slot_of[n]);
         }
+        drives.floppy_file[n] = drive_slot(n).save.pin;
     }
     drives.floppy_medium = FloppyMedium{nullptr, &floppy_medium};
 }
 
 // Changes the disk dos has in a drive. A boot block's program runs without
 // dos, which then has nothing to change.
-bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume, bool not_dos = false) {
-    return dos == nullptr || dos->replace_disk(n, volume, not_dos);
+bool dos_replaces(Dos* dos, u32 n, const AdfVolume* volume, bool not_dos = false,
+                  const ImageFile& file = {}) {
+    return dos == nullptr || dos->replace_disk(n, volume, not_dos, file);
 }
 
 // Starts watching the drives whose device came up.
@@ -1040,7 +1155,7 @@ void floppy_reload(Dos* dos, u32 n) {
         hold_image(*watch_pages, n, image, packed);
         return;
     }
-    prepare_slot(n, image, packed, own_device);
+    prepare_slot(n, image, packed, own_device, dos);
     const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
     if (disk == DriveDisk::Volume) {
         through_slot(drive_volumes[n], spare_slot);
@@ -1812,10 +1927,13 @@ struct InsertJob {
     bool fat = false;
     Fat32File fat_file{};
     DirEntry file{};
+    u32 hard = 0;                 // the partition `file` is on
     u32 size = 0;
     u32 offset = 0;
     u64 phys = 0;
     u64 pages = 0;
+    u32 saves = 0;                // of the drive's image when the reading began
+    char path[kDiskPathBytes]{};
 };
 
 constinit InsertJob insert{};
@@ -1897,9 +2015,12 @@ bool same_device(const char* a, const char* b) {
     return *a == '\0' && *b == '\0';
 }
 
-const AdfVolume* partition_volume(const char* name) {
+const AdfVolume* partition_volume(const char* name, u32* index = nullptr) {
     for (u32 i = 0; i < hard_volume_count && i < kMaxHardVolumes; ++i) {
         if (same_device(hard_volumes[i].device, name)) {
+            if (index != nullptr) {
+                *index = i;
+            }
             return &hard_volumes[i].volume;
         }
     }
@@ -2006,6 +2127,7 @@ void start_insert(const MonitorRequest& request) {
     const BootFile* boot_file = nullptr;
     DirEntry file{};
     Fat32File fat_file{};
+    u32 hard = 0;
     u32 size = 0;
     if (from_usb) {
         const Fat32Error error = usb_volume_mount(partition, insert_reader, insert_mount);
@@ -2036,7 +2158,7 @@ void start_insert(const MonitorRequest& request) {
         size = static_cast<u32>(boot_file->bytes);
     } else {
         if (split) {
-            volume = partition_volume(partition);
+            volume = partition_volume(partition, &hard);
         }
         if (volume == nullptr) {
             publish_status("insert: no such partition", false);
@@ -2075,6 +2197,9 @@ void start_insert(const MonitorRequest& request) {
     insert.fat = from_usb;
     insert.fat_file = fat_file;
     insert.file = file;
+    insert.hard = hard;
+    copy_text(insert.path, sizeof insert.path, request.path);
+    insert.saves = drive_slot(request.drive).image.saves();
     insert.size = size;
     insert.phys = phys;
     insert.pages = pages;
@@ -2143,7 +2268,7 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
         outcome.result = PutResult::UnknownFormat;
         return outcome;
     }
-    prepare_slot(drive, image, packed, origin);
+    prepare_slot(drive, image, packed, origin, dos);
     // A boot block's program reads the disk itself, so without dos there is
     // nothing to mount. A disk without a volume goes in all the same: only
     // an image that is no floppy disk is refused.
@@ -2171,8 +2296,11 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
     if (disk == DriveDisk::Volume) {
         through_slot(volume, spare_slot);
     }
+    // The file is kept out of use whatever dos makes of the disk:
+    // trackdisk.device writes a disk without a volume too.
+    const ImageFile pin = slots[spare_slot].save.pin;
     if (!dos_replaces(dos, drive, disk == DriveDisk::Volume ? &volume : nullptr,
-                      disk == DriveDisk::NotDos)) {
+                      disk == DriveDisk::NotDos, pin)) {
         drop_slot();
         free_image(*disk_allocator, image);
         publish_status("insert: replace failed", false);
@@ -2194,13 +2322,29 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
 
 void finish_insert(Dos* dos) {
     const u32 drive = insert.drive;
-    const i32 source = insert.boot_file != nullptr
+    // Writes to the drive's disk while this was read may have changed the
+    // file: it is read again.
+    const u32 saves = drive_slot(drive).image.saves();
+    if (saves != insert.saves) {
+        insert.saves = saves;
+        insert.offset = 0;
+        return;
+    }
+    ImageOrigin origin{insert.boot_file != nullptr
                            ? static_cast<i32>(insert.boot_file - boot_file_list)
-                           : kSourceOther;
+                           : kSourceOther};
+    char path[kDiskPathBytes];
+    if (insert.source != nullptr) {
+        origin.kind = SaveKind::Partition;
+        origin.hard = insert.hard;
+        origin.file = insert.file;
+        copy_text(path, sizeof path, insert.path);
+        origin.path = path;
+    }
     const Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys,
                       insert.pages};
     insert = InsertJob{};
-    put_in_drive(dos, drive, image, ImageOrigin{source}, false, false);
+    put_in_drive(dos, drive, image, origin, false, false);
 }
 
 void run_insert_step(Dos* dos) {

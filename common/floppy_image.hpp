@@ -64,6 +64,9 @@ public:
     bool failed() const { return failed_; }
     u32 sectors() const { return sectors_; }
     u8* data() const { return data_; }
+    // Counts the sectors handed to the store, for a reader of what it saves
+    // to: what was read across a change of the count may be stale.
+    u32 saves() const { return saves_; }
 
     bool read(u32 sector, u8* out) const {
         if (sector >= sectors_) {
@@ -125,6 +128,7 @@ private:
         if (!writable() || sector >= sectors_) {
             return false;
         }
+        ++saves_;
         failed_ = !store_.write(store_.ctx, sector, in);
         return !failed_;
     }
@@ -147,6 +151,7 @@ private:
     u32 sectors_ = 0;
     ImageStore store_{};
     bool failed_ = false;
+    u32 saves_ = 0;
 };
 
 }
