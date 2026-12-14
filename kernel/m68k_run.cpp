@@ -478,6 +478,26 @@ bool chip_input_wanted() {
     return program_copper_running();
 }
 
+// Whether the system's keyboard reads the keys the chips get as well: on an
+// Amiga keyboard.device takes them from CIA-A's serial port for input.device,
+// its handlers, Intuition and the shells, while a program that shows its own
+// copper list leaves the keyboard's interrupt to it. A program that takes
+// that interrupt from ciaa.resource, the level 2 autovector, or every
+// interrupt with INTENA's master bit has the keys alone, as has a boot
+// block, which has no system to read them.
+bool system_reads_chip_keys() {
+    if (boot_input_live || cia_resource.keyboard_taken()) {
+        return false;
+    }
+    u32 handler = 0;
+    if (machine.mem.read32(kLevel2Vector, handler) && handler != 0 &&
+        handler != system_level2_vector && handler != kSystemHandler) {
+        return false;
+    }
+    return interrupt_owner == 0 ||
+           (amiga_hardware.custom().intena() & CustomChips::kMasterEnable) != 0;
+}
+
 // Brings the chips' input in line with what the programs now own: a program
 // that gives the display and the level 2 vector back hands the keyboard,
 // mouse and joystick to intuition again, with the stick released.
@@ -1381,6 +1401,31 @@ constinit RawKeyTracker chip_tracker{};
 constinit u32 chip_key_reports = 0;
 constinit u32 chip_key_reports_seen = 0;
 
+// Reports the tick gave the chips that the system's keyboard reads too
+// (system_reads_chip_keys), for the tasks' polls to hand to input.device;
+// the lock keeps the polls of several processors apart.
+struct ChipKeyReport {
+    u8 bytes[KeyDecoder::kReportBytes];
+};
+constinit IrqRing<ChipKeyReport, 16> system_key_reports{};
+constinit IrqSpinLock<> system_key_takers{};
+
+// For a task's poll: the oldest report the system's keyboard has yet to
+// read; false when there is none or another processor takes one.
+bool take_system_key_report(u8 (&report)[KeyDecoder::kReportBytes]) {
+    u64 saved = 0;
+    if (!system_key_takers.try_lock(this_cpu().cpu_id, saved)) {
+        return false;
+    }
+    ChipKeyReport next{};
+    const bool taken = system_key_reports.pop(next);
+    system_key_takers.unlock(saved);
+    if (taken) {
+        __builtin_memcpy(report, next.bytes, sizeof next.bytes);
+    }
+    return taken;
+}
+
 // For the boot processor's tick: while a program has the keyboard's chip,
 // its keys go there from here, whatever its tasks do, under Forbid and
 // Disable too, as an Amiga's keyboard talks to its CIA whatever the
@@ -1389,12 +1434,18 @@ void feed_chip_keys_from_tick() {
     if (!chip_input_wanted()) {
         return;
     }
+    const bool system_reads = system_reads_chip_keys();
     u8 report[KeyDecoder::kReportBytes];
     u32 taken = 0;
     for (; taken < poll_budget && usb_keyboard_take_from_interrupt(report); ++taken) {
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize count = chip_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
         feed_chip_keyboard(report, events, count);
+        if (system_reads) {
+            ChipKeyReport copy{};
+            __builtin_memcpy(copy.bytes, report, sizeof copy.bytes);
+            (void)system_key_reports.push(copy);
+        }
     }
     if (taken != 0) {
         __atomic_fetch_add(&chip_key_reports, taken, __ATOMIC_RELEASE);
@@ -1425,12 +1476,14 @@ void poll_keys() {
     if (usb_keyboard_status() != UsbStatus::Ready) {
         return;
     }
-    // The boot processor's tick takes the keys to the chips meanwhile.
-    if (chip_input_wanted()) {
-        return;
-    }
+    // The boot processor's tick takes the keys to the chips meanwhile, and
+    // leaves those the system's keyboard reads as well here, before the
+    // keyboard's own.
+    const bool chip_input = chip_input_wanted();
     u8 report[KeyDecoder::kReportBytes];
-    for (u32 i = 0; i < poll_budget && usb_keyboard_poll(report); ++i) {
+    for (u32 i = 0; i < poll_budget && (take_system_key_report(report) ||
+                                         (!chip_input && usb_keyboard_poll(report)));
+         ++i) {
         Console& c = active_console();
         last_active_console = c.index;
         const bool ctrl = (report[0] & (kModLCtrl | kModRCtrl)) != 0;
