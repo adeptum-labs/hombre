@@ -116,6 +116,32 @@ inline Fat32Error fat_volume_mount(Fat32Reader& reader, FatDiskWindow& disk,
     return reader.mount(device, volume.start_lba / scale, disk.lba_bytes);
 }
 
+// The disk's 512 byte sector of each of the first `count` 512 byte pieces of
+// a file, for a caller that writes the file in place; window numbering, as
+// fat_disk_write takes it. Refused while FAT mirroring is off, as the chain
+// read from the first FAT may be stale.
+inline Fat32Error fat_file_sectors(Fat32Reader& reader, const Fat32File& file, u32 lba_bytes,
+                                   u64* out, u32 count) {
+    if (reader.geometry().one_fat_active || lba_bytes < 512 || lba_bytes % 512 != 0 ||
+        u64{count} * 512 > file.size) {
+        return Fat32Error::BadGeometry;
+    }
+    const u32 scale = lba_bytes / 512;
+    const u32 cluster = reader.cluster_bytes();
+    for (u32 offset = 0; offset < count * 512u; offset += cluster) {
+        u64 lba = 0;
+        const Fat32Error error = reader.file_sector(file, offset, lba);
+        if (error != Fat32Error::Ok) {
+            return error;
+        }
+        // A cluster's sectors follow one another on the disk.
+        for (u32 i = offset / 512; i < count && i < (offset + cluster) / 512; ++i) {
+            out[i] = lba * scale + (i * 512u - offset) / 512;
+        }
+    }
+    return Fat32Error::Ok;
+}
+
 // Stores in out, at most max of them, the FAT partitions of the disk that
 // reader mounts, in table order, and returns how many it stored. reader is
 // left mounted on whichever volume it tried last.

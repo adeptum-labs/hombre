@@ -452,6 +452,99 @@ void saves_on_a_hard_disk_touch_only_their_files() {
         "status=none && /usr/sbin/fsck.fat -n " + scratch + "/hard-part.img > /dev/null");
 }
 
+u32 fat_entry_at(const u8* p, u32 bytes) {
+    u32 value = 0;
+    for (u32 i = 0; i < bytes; ++i) {
+        value |= u32{p[i]} << (8 * i);
+    }
+    return value;
+}
+
+void set_fat_entry_at(u8* p, u32 bytes, u32 value) {
+    for (u32 i = 0; i < bytes; ++i) {
+        p[i] = static_cast<u8>(value >> (8 * i));
+    }
+}
+
+// A superfloppy with a three cluster file, BIG.BIN, on it.
+Image make_file_volume(const std::string& format, u32 cluster_bytes) {
+    const std::string path = scratch + "/file.img";
+    run("rm -f " + path + " && truncate -s 80M " + path);
+    run("mformat -i " + path + " " + format + " ::");
+    std::vector<u8> data(3 * cluster_bytes);
+    for (usize i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<u8>(i / 512 * 7 + i);
+    }
+    save(scratch + "/big.bin", data);
+    run("mcopy -i " + path + " " + scratch + "/big.bin ::/BIG.BIN");
+    return Image{load(path), {}, false, {}};
+}
+
+// Moves the file's middle cluster to the last one of the volume, so that its
+// chain jumps.
+void fragment(Image& image, const FatGeometry& g, u32 first_cluster) {
+    u8* fat = image.bytes.data() + u64{g.fat_start} * g.sector_bytes;
+    const u32 width = g.fat16 ? 2 : 4;
+    const u32 bytes = g.sectors_per_cluster * g.sector_bytes;
+    const auto cluster = [&](u32 number) {
+        return image.bytes.data() + u64{g.data_start} * g.sector_bytes + u64{number - 2} * bytes;
+    };
+    const u32 middle = fat_entry_at(fat + width * first_cluster, width);
+    const u32 last = fat_entry_at(fat + width * middle, width);
+    const u32 far = g.cluster_count + 1;
+    CHECK_EQ(fat_entry_at(fat + width * far, width), 0u);
+    std::memcpy(cluster(far), cluster(middle), bytes);
+    std::memset(cluster(middle), 0, bytes);
+    set_fat_entry_at(fat + width * first_cluster, width, far);
+    set_fat_entry_at(fat + width * far, width, last);
+    set_fat_entry_at(fat + width * middle, width, 0);
+}
+
+void expect_sectors_of_the_file(Image& image, u32 lba_bytes) {
+    FatDiskWindow disk = window(image, lba_bytes);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, disk, FatVolume{}) == Fat32Error::Ok);
+    Fat32File file;
+    CHECK(reader.find_in_root("BIG.BIN", file) == Fat32Error::Ok);
+    fragment(image, reader.geometry(), file.first_cluster);
+    reader.forget_cache();
+
+    const u32 count = file.size / 512;
+    std::vector<u64> sectors(count);
+    CHECK(fat_file_sectors(reader, file, lba_bytes, sectors.data(), count) == Fat32Error::Ok);
+    bool jumps = false;
+    for (u32 i = 0; i < count; ++i) {
+        u8 expected[512];
+        u32 got = 0;
+        CHECK(reader.read_at(file, i * 512, expected, sizeof expected, got) == Fat32Error::Ok);
+        CHECK(std::memcmp(image.bytes.data() + sectors[i] * 512, expected, 512) == 0);
+        jumps = jumps || (i != 0 && sectors[i] != sectors[i - 1] + 1);
+    }
+    CHECK(jumps);
+    CHECK(fat_file_sectors(reader, file, lba_bytes, sectors.data(), count + 1) ==
+          Fat32Error::BadGeometry);
+}
+
+void maps_a_file_to_the_sectors_of_its_disk() {
+    Image image = make_file_volume("-F -c 2 -T 140000", 2 * 512);
+    expect_sectors_of_the_file(image, 512);
+
+    // With FAT mirroring off the chain may be stale.
+    image.bytes[40] = 0x81;
+    FatDiskWindow disk = window(image);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, disk, FatVolume{}) == Fat32Error::Ok);
+    Fat32File file;
+    CHECK(reader.find_in_root("BIG.BIN", file) == Fat32Error::Ok);
+    u64 sector = 0;
+    CHECK(fat_file_sectors(reader, file, 512, &sector, 1) == Fat32Error::BadGeometry);
+}
+
+void maps_a_file_on_a_disk_of_4096_byte_sectors() {
+    Image image = make_file_volume("-S 5 -c 1 -T 16384", 4096);
+    expect_sectors_of_the_file(image, 4096);
+}
+
 }
 
 int main() {
@@ -472,7 +565,9 @@ int main() {
     refuses_a_volume_a_writer_cannot_keep_sound();
     a_stretch_keeps_to_its_partition();
     saves_on_a_hard_disk_touch_only_their_files();
-    run("rm -f " + scratch + "/*.img " + scratch + "/one.adf " + scratch + "/two.dms && rmdir " +
-        scratch);
+    maps_a_file_to_the_sectors_of_its_disk();
+    maps_a_file_on_a_disk_of_4096_byte_sectors();
+    run("rm -f " + scratch + "/*.img " + scratch + "/one.adf " + scratch + "/two.dms " +
+        scratch + "/big.bin && rmdir " + scratch);
     return check::finish("test_fat_volumes");
 }
