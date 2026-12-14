@@ -405,6 +405,27 @@ inline FsError adf_mount_partition(const BlockSource& source, u32 first_block, u
     return mount_root(volume, boot);
 }
 
+// Mounts a whole floppy read through a source, as adf_mount does an image:
+// a DD or HD disk's size, with the bootblock checksum looked at.
+inline FsError adf_mount_floppy(const BlockSource& source, u32 blocks, AdfVolume& volume) {
+    using namespace amiga_fs_detail;
+    if (blocks != 1760 && blocks != 3520) {
+        return FsError::ImageSize;
+    }
+    u8 boot[2 * block_bytes];
+    if (source.read == nullptr || !source.read(source.ctx, 0, boot) ||
+        !source.read(source.ctx, 1, boot + block_bytes)) {
+        return FsError::Io;
+    }
+    volume.image = nullptr;
+    volume.source = source;
+    volume.first_block = 0;
+    volume.block_count = blocks;
+    volume.reserved = 2;
+    volume.bootblock_checksum_ok = bootblock_sum_ok(boot);
+    return mount_root(volume, boot);
+}
+
 // How many of the volume's blocks are in use, counted from the bitmap its
 // root block names: every block from `reserved` to block_count - 1 has a bit,
 // set while the block is free, and the root block and the bitmap blocks

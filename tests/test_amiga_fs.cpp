@@ -1099,6 +1099,27 @@ void partition_read_error_is_io() {
     CHECK_EQ(adf_find(part, "S", found), FsError::Io);
 }
 
+void floppy_mount_matches_the_image() {
+    const auto image = build_adf("Work", true, sample_files());
+    std::vector<u8> device = image;
+    ImageDevice reader{&device, 0xFFFFFFFFu};
+    const BlockSource source{&reader, read_image_device, nullptr};
+    const u32 blocks = static_cast<u32>(image.size() / kBlock);
+
+    AdfVolume memory = mount_ok(image);
+    AdfVolume floppy{};
+    CHECK_EQ(adf_mount_floppy(source, blocks, floppy), FsError::Ok);
+    CHECK(floppy.image == nullptr);
+    CHECK(std::strcmp(floppy.name, memory.name) == 0);
+    CHECK_EQ(floppy.root_block, memory.root_block);
+    CHECK_EQ(floppy.ffs, memory.ffs);
+    CHECK_EQ(floppy.bootblock_checksum_ok, memory.bootblock_checksum_ok);
+
+    CHECK_EQ(adf_mount_floppy(source, 1000, floppy), FsError::ImageSize);
+    reader.fail_block = 1;
+    CHECK_EQ(adf_mount_floppy(source, blocks, floppy), FsError::Io);
+}
+
 void bitmap_with_two_extension_blocks_counts() {
     constexpr u32 kReserved = 2;
     constexpr u32 kPageSpan = 127 * 32;
@@ -1246,6 +1267,7 @@ int main() {
     used_blocks_come_from_the_bitmap();
     partition_mount_matches_the_image();
     partition_read_error_is_io();
+    floppy_mount_matches_the_image();
     bitmap_with_two_extension_blocks_counts();
     random_damage_never_escapes();
     return check::finish("test_amiga_fs");
