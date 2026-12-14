@@ -114,6 +114,14 @@ public:
     // taken, so that it requests nothing until another program sets it up.
     void give_back_interrupts(u16 intena);
 
+    // How far behind the clock the beam is that VPOSR and VHPOSR show, and
+    // that steady_while counts for them: while a handler serves a request
+    // it took late, it reads the beam as from the request on, as the chips'
+    // processor, which takes it at once, would. 0 for the beam as it is.
+    // Any processor may set and read it.
+    void set_beam_lag_us(u64 us) { __atomic_store_n(&beam_lag_us_, us, __ATOMIC_RELEASE); }
+    u64 beam_lag_us() const { return __atomic_load_n(&beam_lag_us_, __ATOMIC_ACQUIRE); }
+
     // The interrupts a Kickstart machine runs with, which the kernel sets at
     // power-on: master, EXTER, VERTB, PORTS and SOFTINT.
     static constexpr u16 kKickstartIntena = 0x602C;
@@ -142,10 +150,16 @@ private:
     void write_byte(u32 addr, u8 value, const VideoNow& video);
     void write_word(u32 addr, u16 value, const VideoNow& video);
     VideoNow sample();
+    // The moment video's, as the beam registers show it.
+    VideoNow beam_sample(const VideoNow& video) const;
     u64 steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
                           const void* ctx, u32 bits);
     u64 steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(const void*, u32),
                    const void* ctx);
+    // steady_while_keep for the beam registers, as they show video, at the
+    // clock's now_us.
+    u64 steady_beam(u32 addr, u32 bytes, const VideoNow& video, u64 now_us,
+                    bool (*keep)(const void*, u32), const void* ctx, u32 bits);
     void follow_index(const VideoNow& video);
     void changed() {
         if (change_ != nullptr) {
@@ -163,6 +177,7 @@ private:
     ChangeFn change_;
     void* change_ctx_;
     Relaxed<u8> chip_input_;
+    u64 beam_lag_us_;
 };
 
 }

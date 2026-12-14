@@ -1080,6 +1080,37 @@ void a_wait_for_a_request_halts_until_it_comes_due() {
     CHECK_EQ(r.hardware.steady_while(0xDFF01F, 1, wait_ports), expected);
 }
 
+// While a handler serves a request it took late, the beam registers read
+// as the beam was the lag before, and a wait for a beam position ends when
+// the beam read so reaches it, a moment on the clock as ever. A lag longer
+// than the clock has run leaves the beam as it is.
+void the_beam_read_lags_for_a_late_handler() {
+    Rig r;
+    r.clock.now = 199 * kLineUs + 32;
+    const u32 then = r.hardware.read(0xDFF004, 4);
+    r.clock.now = 299 * kLineUs + 32;
+    const u32 now = r.hardware.read(0xDFF004, 4);
+    CHECK(then != now);
+    r.hardware.set_beam_lag_us(100 * kLineUs);
+    CHECK_EQ(r.hardware.beam_lag_us(), 100 * kLineUs);
+    CHECK_EQ(r.hardware.read(0xDFF004, 4), then);
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), then >> 16);
+    CHECK_EQ(r.hardware.read(0xDFF006, 2), then & 0xFFFF);
+    CHECK_EQ(r.hardware.read(0xDFF007, 1), then & 0xFF);
+
+    const auto before_line_200 = [](u32 v) { return v != 0xC800u; };
+    r.clock.now = 299 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF006, 2, before_line_200), r.clock.now + 63u);
+    r.clock.now = 300 * kLineUs;
+    CHECK_EQ(r.hardware.steady_while(0xDFF006, 2, before_line_200), 0u);
+
+    r.clock.now = 299 * kLineUs + 32;
+    r.hardware.set_beam_lag_us(r.clock.now + 1);
+    CHECK_EQ(r.hardware.read(0xDFF004, 4), now);
+    r.hardware.set_beam_lag_us(0);
+    CHECK_EQ(r.hardware.read(0xDFF004, 4), now);
+}
+
 // A wait for a beam position read as a word or long ends at that position.
 void a_wait_for_a_beam_word_halts_until_its_position() {
     Rig r;
@@ -1285,6 +1316,7 @@ int main() {
     a_wait_for_an_input_halts_until_it_changes();
     a_wait_for_a_request_halts_until_it_comes_due();
     a_wait_for_a_beam_word_halts_until_its_position();
+    the_beam_read_lags_for_a_late_handler();
     a_wait_for_the_blitter_halts_until_it_is_done();
     peeking_at_icr_leaves_it_for_the_read();
     a_wait_for_a_cia_source_halts_until_it_comes_due();

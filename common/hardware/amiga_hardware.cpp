@@ -88,6 +88,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     change_ = nullptr;
     change_ctx_ = nullptr;
     chip_input_.store(0);
+    set_beam_lag_us(0);
     custom_.reset();
     custom_.paula().set_clock(clock, ctx);
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
@@ -103,16 +104,17 @@ VideoNow AmigaHardware::sample() {
     return timing_->at(clock_(clock_ctx_));
 }
 
+VideoNow AmigaHardware::beam_sample(const VideoNow& video) const {
+    const u64 lag = beam_lag_us();
+    return lag == 0 || lag > video.now_us ? video : timing_->at(video.now_us - lag);
+}
+
 u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const void*, u32),
                                      const void* ctx, u32 bits) {
     const VideoNow video = sample();
     // A byte of a word read, as read_byte picks it.
     const auto part = [bytes, addr](u32 value) {
         return bytes == 2 ? value : (addr & 1) != 0 ? value & 0xFF : value >> 8;
-    };
-    // The moment an answer at us from now is, or 0/~0 as they are.
-    const auto at = [&video](u64 us) {
-        return us == 0 || us == ~0ull ? us : video.now_us + us;
     };
     // A source a loop waits for, and when it comes due.
     struct Due {
@@ -241,7 +243,16 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
         }
         return keep(ctx, part(read_custom(reg, video))) ? ~0ull : 0;
     }
-    // The beam: VPOSR, its bytes, VHPOSR, its bytes, and the long at VPOSR.
+    // The beam: VPOSR, its bytes, VHPOSR, its bytes, and the long at VPOSR,
+    // looked at from where the beam the processor reads is. Its moments
+    // are on the clock all the same: at adds to the clock's now.
+    return steady_beam(addr, bytes, beam_sample(video), video.now_us, keep, ctx, bits);
+}
+
+u64 AmigaHardware::steady_beam(u32 addr, u32 bytes, const VideoNow& video, u64 now_us,
+                               bool (*keep)(const void*, u32), const void* ctx, u32 bits) {
+    // The moment an answer at us from now is, or 0/~0 as they are.
+    const auto at = [now_us](u64 us) { return us == 0 || us == ~0ull ? us : now_us + us; };
     const u32 lines = timing_of(video.standard).lines_per_frame;
     const u32 agnus = static_cast<u32>(custom_.agnus_id(video.standard)) << 8;
     const auto vposr_at = [agnus](u32 line, u32) {
@@ -355,7 +366,11 @@ u64 AmigaHardware::steady_icr(Cia& cia, const VideoNow& video, bool (*keep)(cons
 }
 
 u32 AmigaHardware::read(u32 addr, u32 size) {
-    const VideoNow video = sample();
+    VideoNow video = sample();
+    if (addr < kCustomStart + CustomChips::VHPOSR + 2 &&
+        addr + size > kCustomStart + CustomChips::VPOSR) {
+        video = beam_sample(video);
+    }
     if (size == 4) {
         return (read_word(addr, video) << 16) | read_word(addr + 2, video);
     }
