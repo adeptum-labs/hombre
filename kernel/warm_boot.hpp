@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "../common/warm_boot.hpp"
 #include "page_alloc.hpp"
 #include "trap_frame.hpp"
 
@@ -81,6 +82,9 @@ namespace hombre {
 // Keeps a copy of the BootInfo and of the loader's root table. Call first
 // thing in kmain, before the lower half is unmapped.
 void warm_boot_capture(const BootInfo& info);
+
+// The drives' saved files a restart left, as captured; nullptr without any.
+const warm_boot::WarmTargets* warm_boot_targets();
 
 // Checks what a restart needs and sets its block aside, logging one line:
 // "warm: ready" or why a reboot will reset the machine instead. Call once

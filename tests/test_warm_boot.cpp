@@ -628,9 +628,33 @@ void a_hardware_choice_not_given_is_left_alone() {
     CHECK(unsaved);
 }
 
+// The paths a restart leaves beside its BootInfo come back, ended within
+// their fields, and only with both flags.
+void drive_targets_round_trip() {
+    alignas(kPageBytes) static u8 page[kPageBytes]{};
+    BootInfo& info = *reinterpret_cast<BootInfo*>(page);
+    WarmTargets& stored = *reinterpret_cast<WarmTargets*>(page + kWarmTargetsOffset);
+    DriveState drives[kBootInfoDrives]{};
+    CHECK(!warm_targets_from(drives, stored));
+    std::strcpy(drives[1].target, "DH0:Disks/x.adf");
+    CHECK(warm_targets_from(drives, stored));
+    WarmTargets out{};
+    CHECK(!warm_targets_of(info, out));
+    info.warm_flags = kWarmFlagDriveTargets;
+    CHECK(!warm_targets_of(info, out));
+    info.warm_flags = kWarmFlagDriveTargets | kWarmFlagRestarted;
+    CHECK(warm_targets_of(info, out));
+    CHECK(std::strcmp(out.path[1], "DH0:Disks/x.adf") == 0);
+    CHECK_EQ(out.path[0][0], '\0');
+    std::memset(stored.path[2], 'a', kWarmTargetBytes);
+    CHECK(warm_targets_of(info, out));
+    CHECK_EQ(std::strlen(out.path[2]), usize{kWarmTargetBytes - 1});
+}
+
 }
 
 int main() {
+    drive_targets_round_trip();
     next_map_appends_kept_regions();
     next_map_drops_what_an_earlier_restart_kept();
     next_map_refuses_what_does_not_fit();

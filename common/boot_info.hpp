@@ -146,6 +146,9 @@ inline bool warm_volume(u32 warm_flags, u32& level, bool& muted) {
 // kWarmFlagHardwareUnsaved when the kernel before had not saved them yet.
 inline constexpr u32 kWarmFlagHardware = 1u << 3;
 inline constexpr u32 kWarmFlagHardwareUnsaved = 1u << 4;
+// The restart left, after the BootInfo in its page, the file each floppy
+// drive's image is saved to (WarmTargets, common/warm_boot.hpp).
+inline constexpr u32 kWarmFlagDriveTargets = 1u << 5;
 inline constexpr u32 kWarmCpuShift = 16;
 inline constexpr u32 kWarmChipsetShift = 18;
 inline constexpr u32 kWarmCpuCodes = 3;

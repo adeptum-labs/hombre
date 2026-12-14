@@ -115,6 +115,8 @@ using namespace warm_boot;
 // and the root table, the lower half still in it. On a kernel that a restart
 // started they are the restart's BootInfo and the loader's root put back.
 constinit BootInfo entry_info{};
+constinit WarmTargets entry_targets{};
+constinit bool entry_has_targets = false;
 alignas(4096) constinit u64 loader_root[512]{};
 constinit u64 loader_root_phys = 0;
 
@@ -250,8 +252,13 @@ bool stopped_or_logged(bool stopped, const char* what) {
 
 }
 
+const WarmTargets* warm_boot_targets() {
+    return entry_has_targets ? &entry_targets : nullptr;
+}
+
 void warm_boot_capture(const BootInfo& info) {
     entry_info = info;
+    entry_has_targets = warm_targets_of(info, entry_targets);
     u64 cr3;
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
     loader_root_phys = cr3 & paging_detail::table_addr_mask;
@@ -368,6 +375,18 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
         next.warm_flags |= warm_hardware_flags(static_cast<u8>(hardware.cpu),
                                                static_cast<u8>(hardware.chipset),
                                                g_machine_choice.unsaved());
+    }
+    WarmTargets& targets = *reinterpret_cast<WarmTargets*>(block_ptr + layout.info_offset +
+                                                            kWarmTargetsOffset);
+    if (warm_targets_from(drives, targets)) {
+        next.warm_flags |= kWarmFlagDriveTargets;
+        for (u32 n = 0; n < kBootInfoDrives; ++n) {
+            if (targets.path[n][0] != '\0') {
+                serial::write("warm: DF");
+                serial::write_dec(n);
+                write_line(": saved to ", targets.path[n]);
+            }
+        }
     }
     for (u32 n = 0; n < kBootInfoDrives; ++n) {
         next.df_file[n] = next_files.df_file[n];

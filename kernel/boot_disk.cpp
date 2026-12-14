@@ -43,6 +43,7 @@
 #include "usb_hotplug.hpp"
 #include "usb_storage.hpp"
 #include "usb_volumes.hpp"
+#include "warm_boot.hpp"
 
 #include "../common/amiga_fs.hpp"
 #include "../common/boot_disk_kind.hpp"
@@ -738,10 +739,12 @@ struct ImageSave {
     FatDiskWindow window;
     BlockCache* cache;            // Fat: flushed after each change
     const void* medium;           // with sector[0], tells one file from another
+    bool carried;                 // where is a path a restart inserts from again
     ImageFile pin;                // Partition: the file dos keeps out of use
     char where[kDiskPathBytes];   // "its drive", "DH0:Disks/x.adf", "BOOT:x.adf"
     u64 sector[kMaxImageSectors];  // Partition: block; Fat: window sector
 };
+static_assert(kDiskPathBytes <= warm_boot::kWarmTargetBytes);
 static_assert(__is_trivially_copyable(ImageSave));
 
 // The drive's FloppyImage, which dos's volume and trackdisk's unit read and
@@ -756,6 +759,8 @@ constinit Slot slots[kFloppyDrives + 1]{};
 constinit u8 slot_of[kFloppyDrives]{0, 1, 2, 3};
 constinit u8 spare_slot = kFloppyDrives;
 constinit bool failure_seen[kFloppyDrives]{};
+// The paths a restart is to insert the drives' disks from again.
+constinit char image_targets[kFloppyDrives][kDiskPathBytes]{};
 
 Slot& drive_slot(u32 n) {
     return slots[slot_of[n]];
@@ -815,6 +820,7 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     drive_images[n] = Image{};
     __atomic_store_n(&image_sources[n], kSourceDevice, __ATOMIC_RELEASE);
     ++image_changes[n];
+    image_targets[n][0] = '\0';
     clear_slot(drive_slot(n));
     set_floppy_unit(n);
     free_image(phys_pages, old);
@@ -958,6 +964,7 @@ const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
     save.kind = SaveKind::Partition;
     save.partition = volume.source;
     save.medium = volume.source.ctx;
+    save.carried = true;
     save.pin = pin;
     copy_text(save.where, sizeof save.where, origin.path);
     return nullptr;
@@ -996,6 +1003,8 @@ const char* save_to_fat(ImageSave& save, const Image& image, const ImageOrigin& 
     }
     save.cache = origin.cache;
     save.medium = origin.cache;
+    // A boot file is carried by its number.
+    save.carried = save.on_stick;
     copy_text(save.where, sizeof save.where, origin.path);
     return nullptr;
 }
@@ -1087,6 +1096,8 @@ void commit_slot(PhysAllocator& phys_pages, u32 n, const Image& image, i32 sourc
     spare_slot = slot_of[n];
     slot_of[n] = fresh;
     failure_seen[n] = false;
+    const ImageSave& save = drive_slot(n).save;
+    copy_text(image_targets[n], sizeof image_targets[n], save.carried ? save.where : "");
     remember_image(n, image, source);
 }
 
@@ -1483,15 +1494,29 @@ void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
 }
 
 bool insert_boot_file_now(u32 drive, const BootFile& file);
+bool insert_path_now(u32 drive, const char* path);
 const char* published_status_text();
 
-// Puts in each drive the boot file a warm restart named for it, the way the
-// monitor's insert does, so an archive is unpacked as it is there. Marks
-// the drives that got their disk. A name outside the list is left out: the
-// field comes from memory the previous kernel wrote.
+// Puts in each drive the file a warm restart named for it, the way the
+// monitor's insert does, so an archive is unpacked as it is there: the file
+// the drive saved to, else the boot file carried for it. Marks the drives
+// that got their disk. A name outside the list is left out: the field comes
+// from memory the previous kernel wrote.
 void fill_drives_for_restart(const BootInfo& info, bool (&filled)[kFloppyDrives]) {
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         filled[n] = false;
+        const warm_boot::WarmTargets* targets = warm_boot_targets();
+        if (targets != nullptr && targets->path[n][0] != '\0') {
+            filled[n] = insert_path_now(n, targets->path[n]);
+            serial::write("warm: DF");
+            serial::write_dec(n);
+            serial::write(filled[n] ? ": inserted from " : ": not inserted from ");
+            write_name(targets->path[n], warm_boot::kWarmTargetBytes);
+            serial::write("\n");
+            if (filled[n]) {
+                continue;
+            }
+        }
         const u8 index = info.df_file[n];
         if (index == kNoBootFile) {
             continue;
@@ -1918,6 +1943,11 @@ void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]) {
         drive.phys = image.phys;
         drive.pages = image.pages;
         drive.bytes = image.bytes;
+        // A file a save failed on holds less than memory: the pages are
+        // carried instead.
+        if (!drive_slot(n).image.failed()) {
+            copy_text(drive.target, sizeof drive.target, image_targets[n]);
+        }
         // Mounted again, as the volume dos had may be another drive's: this
         // only reads the image.
         AdfVolume volume{};
@@ -2500,20 +2530,27 @@ void run_insert_step(Dos* dos) {
     }
 }
 
-// Carries out an insert of a boot file at once, for the boot itself: no dos
-// runs yet. True when the drive holds the disk afterwards.
-bool insert_boot_file_now(u32 drive, const BootFile& file) {
+// Carries out an insert of the file at path at once, for the boot itself: no
+// dos runs yet. True when the drive holds a new disk afterwards.
+bool insert_path_now(u32 drive, const char* path) {
     MonitorRequest request{};
     request.op = MonitorOp::Insert;
     request.drive = drive;
-    u32 n = 0;
-    append_text(request.path, sizeof request.path, n, "BOOT:");
-    append_text(request.path, sizeof request.path, n, file.name);
+    copy_text(request.path, sizeof request.path, path);
+    const u32 changes = image_changes[drive];
     start_insert(request);
     while (insert.active) {
         run_insert_step(nullptr);
     }
-    return drive_images[drive].data != nullptr && image_sources[drive] >= 0;
+    return image_changes[drive] != changes && drive_images[drive].data != nullptr;
+}
+
+bool insert_boot_file_now(u32 drive, const BootFile& file) {
+    char path[kDiskPathBytes];
+    u32 n = 0;
+    append_text(path, sizeof path, n, "BOOT:");
+    append_text(path, sizeof path, n, file.name);
+    return insert_path_now(drive, path) && image_sources[drive] >= 0;
 }
 
 const char* published_status_text() {

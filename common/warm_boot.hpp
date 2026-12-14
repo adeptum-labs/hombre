@@ -127,6 +127,17 @@ inline bool in_kept_region(const MemoryRegion* regions, u32 count, u64 phys, u64
 
 // --- boot files and drives ---------------------------------------------------
 
+// The path a drive's image is saved to, as the monitor's browser names it
+// ("DH0:Disks/x.adf", "USB0:games/x.adf"): the next kernel inserts it from
+// there again. In the page of the BootInfo a restart hands on, after it.
+inline constexpr u32 kWarmTargetBytes = 256;
+inline constexpr u64 kWarmTargetsOffset = 2048;
+struct WarmTargets {
+    char path[kBootInfoDrives][kWarmTargetBytes];
+};
+static_assert(kWarmTargetsOffset >= sizeof(BootInfo));
+static_assert(kWarmTargetsOffset + sizeof(WarmTargets) <= kPageBytes);
+
 // What a floppy drive holds when the restart starts.
 struct DriveState {
     bool has_image = false;
@@ -140,7 +151,38 @@ struct DriveState {
     u64 bytes = 0;
     // The volume on it, empty for a disk without one.
     char volume[32]{};
+    // Where the image is saved, for the next kernel to read it from there;
+    // empty for none.
+    char target[kWarmTargetBytes]{};
 };
+
+// The targets of the drives that have one; true when any has.
+inline bool warm_targets_from(const DriveState (&drives)[kBootInfoDrives], WarmTargets& out) {
+    bool any = false;
+    for (u32 n = 0; n < kBootInfoDrives; ++n) {
+        u32 i = 0;
+        for (; i + 1 < kWarmTargetBytes && drives[n].target[i] != '\0'; ++i) {
+            out.path[n][i] = drives[n].target[i];
+        }
+        out.path[n][i] = '\0';
+        any = any || i != 0;
+    }
+    return any;
+}
+
+// The targets the restart before left beside info, which must start its
+// page; false without them. Each path ends within its field.
+inline bool warm_targets_of(const BootInfo& info, WarmTargets& out) {
+    constexpr u32 kNeeded = kWarmFlagRestarted | kWarmFlagDriveTargets;
+    if ((info.warm_flags & kNeeded) != kNeeded) {
+        return false;
+    }
+    __builtin_memcpy(&out, reinterpret_cast<const u8*>(&info) + kWarmTargetsOffset, sizeof out);
+    for (char (&path)[kWarmTargetBytes] : out.path) {
+        path[kWarmTargetBytes - 1] = '\0';
+    }
+    return true;
+}
 
 struct NextFiles {
     u32 count = 0;

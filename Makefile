@@ -1307,7 +1307,7 @@ FLOPPY_STICK := $(BUILD)/floppy-stick.img
 $(FLOPPY_STICK): tools/make_usb_stick.sh $(BLANK_ADF)
 	tools/make_usb_stick.sh $@ fat32 $(BLANK_ADF)=blank.adf
 
-check-floppy-write: image $(FLOPPY_IMAGE) $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) \
+check-floppy-write: image $(WARM_IMAGE) $(FLOPPY_IMAGE) $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) \
                     $(FLOPPY_STICK) $(ADFTOOL)
 	# DF1: is the file itself, written back to its own drive.
 	cp $(BLANK_ADF) $(BUILD)/floppy-check.adf
@@ -1326,6 +1326,12 @@ check-floppy-write: image $(FLOPPY_IMAGE) $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF
 	    "disk: DF1: saved to DH0:Disks/blank.adf" $(FLOPPY_WRITTEN)
 	$(ADFTOOL) cat $(BUILD)/floppy-check.hdf Disks/blank.adf > $(BUILD)/floppy-check.adf
 	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
+	# The same after a warm restart: the next kernel reads the file again.
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) --smp 4 \
+	    --disk $(TEST_DISK) --hdf $(BUILD)/floppy-check.hdf \
+	    --keys "f12 tab down ret down ret ret ret f12 f12 r y" --absent "panic:" \
+	    --after "warm: DF1: saved to DH0:Disks/blank.adf" \
+	    "warm: DF1: inserted from DH0:Disks/blank.adf" "startup: ended, returned 0"
 	# A file on a USB stick.
 	$(BOOT_CHECK) --disk $(TEST_DISK) --usb-storage $(FLOPPY_STICK) \
 	    --keys "f12 tab down ret ret ret f12 e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret" \
