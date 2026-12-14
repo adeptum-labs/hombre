@@ -105,6 +105,8 @@ bool chosen_master_volume(monitor_prefs::Volume& out);
 // it held is given back. Ignored outside boot-block mode, where the model
 // holds no image.
 void set_floppy_model_image(u32 drive, const u8* image, u32 bytes);
+// The image a drive's model reads was written.
+void floppy_model_written(u32 drive);
 
 // Runs the boot block of the disk in DF0: as trackdisk.device hands it over:
 // opens the device, reads the first 1024 bytes and calls the code at offset

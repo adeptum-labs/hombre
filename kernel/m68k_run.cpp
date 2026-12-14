@@ -5254,6 +5254,12 @@ void set_floppy_model_image(u32 drive, const u8* image, u32 bytes) {
     }
 }
 
+void floppy_model_written(u32 drive) {
+    if (floppy_model_live) {
+        amiga_hardware.floppy_written(drive);
+    }
+}
+
 void m68k_run_boot_block(const BootInfo& info, PhysAllocator& pages, const Drives& drives) {
     if (!task_stacks.init_kernel(pages)) {
         fail("task stack window init failed");

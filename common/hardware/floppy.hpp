@@ -56,6 +56,8 @@ public:
     // or putting another in, latches the drive's change signal; the head and
     // the motor stay as they were.
     void set_image(u32 drive, const u8* image, u32 bytes);
+    // The image in a drive was written: a track encoded from it is made again.
+    void image_written(u32 drive);
     // The control lines of CIA-B port B, as written: /STEP, /DIR, /SIDE,
     // /SEL0 to /SEL3 and /MTR. A select falling while /MTR is low latches
     // the drive's motor on; a direction bit high steps towards track 0.

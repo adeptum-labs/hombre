@@ -160,6 +160,14 @@ void FloppyDrives::set_image(u32 drive, const u8* image, u32 bytes) {
     unlock();
 }
 
+void FloppyDrives::image_written(u32 drive) {
+    lock();
+    if (drive < kDrives && cached_image_ == drives_[drive].image) {
+        cached_image_ = nullptr;
+    }
+    unlock();
+}
+
 void FloppyDrives::write_prb(u8 value) {
     lock();
     const u8 old = prb_;

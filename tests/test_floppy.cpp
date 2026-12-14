@@ -215,6 +215,32 @@ void a_changed_disk_shows_until_a_step() {
     CHECK_EQ(drives.status() & 0x04u, 0x04u);
 }
 
+void a_written_image_is_encoded_again() {
+    std::vector<u8> image = make_image();
+    FloppyDrives drives;
+    drives.reset();
+    drives.set_image(0, image.data(), static_cast<u32>(image.size()));
+    drives.write_prb(0x7F);
+    drives.write_prb(0x75);  // DF0, motor on, side 0, track 0
+
+    const auto first_data = [&drives] {
+        std::vector<u8> stream(kFloppyTrackBytes);
+        CHECK(drives.begin_read(false, 0, 0, 1));
+        for (usize i = 0; i < stream.size(); i += 2) {
+            u16 word = 0;
+            CHECK(drives.next_word(word));
+            stream[i] = static_cast<u8>(word >> 8);
+            stream[i + 1] = static_cast<u8>(word);
+        }
+        return decode_stream(stream.data(), stream.size()).at(0).data;
+    };
+    const std::vector<u8> before = first_data();
+    image[0] = static_cast<u8>(image[0] + 1);
+    CHECK(first_data() == before);  // the track is kept until told otherwise
+    drives.image_written(0);
+    CHECK_EQ(first_data()[0], image[0]);
+}
+
 struct FakeClock {
     u64 now = 0;
 
@@ -377,6 +403,7 @@ int main() {
     mfm_track_decodes_to_the_adf_sectors();
     a_drive_steps_and_reports_its_state();
     a_changed_disk_shows_until_a_step();
+    a_written_image_is_encoded_again();
     disk_dma_reads_a_track_and_raises_dskblk_late();
     the_index_sets_cia_b_flag_each_revolution();
     a_read_after_the_index_starts_at_the_first_sector();
