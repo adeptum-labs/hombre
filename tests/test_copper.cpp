@@ -1665,9 +1665,10 @@ void a_handler_that_works_between_its_reads_sees_the_beam_as_it_is() {
     CHECK(poll.polls());
 }
 
-// The reads of one handler lag the beam by what begin gave at most, all
-// told: once the pauses its processor lost and the waits on the way to its
-// reads used that up, a read after a pause sees the beam as it is.
+// The short pauses of one handler lag the beam by what begin gave at most,
+// all told: once the pauses its processor lost and the waits on the way to
+// its reads used that up, a read after a pause sees the beam as it is. A
+// longer pause, of the processor taken away whole, still lags it in full.
 void a_handler_lags_the_beam_by_a_little_at_most() {
     const auto at = [](u32 line, u32 hpos) { return beam_clock(kPalTiming, 1, line, hpos); };
     BeamPoll poll;
@@ -1696,6 +1697,13 @@ void a_handler_lags_the_beam_by_a_little_at_most() {
     poll_at(0x87);
     us += 70;
     CHECK_EQ(poll.read(us, at(0x88, 0x10), ++blocks, true, ~0ull), at(0x88, 0x10));
+    // A pause of more than all the short ones may add, and as long a wait
+    // on the way, lag it in full all the same.
+    poll_at(0x88);
+    us += 800;
+    CHECK_EQ(poll.read(us, at(0x95, 0x10), ++blocks, true, ~0ull), at(0x89, 0));
+    CHECK_EQ(poll.hold(11 * kBeamLineClocks), 11 * kBeamLineClocks);
+    CHECK_EQ(poll.hold(5), 0u);
     // The next handler lags anew.
     poll.begin(10 * kBeamLineClocks);
     poll_at(0x90);

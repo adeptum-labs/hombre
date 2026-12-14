@@ -2365,9 +2365,11 @@ void end_handler_wait() {
 
 // The longest the copper waits for a handler's next read of the beam.
 constexpr u64 kHandlerReadWaitUs = 2000;
-// The most the reads of one handler add to the lag of the beam, all told:
-// the other processors wait while it runs, and the whole machine loses
-// what the beam stands still for.
+// The most the short pauses of one handler's reads add to the lag of the
+// beam, all told: the other processors wait while it runs, and the whole
+// machine loses what the beam stands still for. The tick's work takes a
+// processor for less at a time (kChipsetDrawPace); a longer pause, of the
+// processor taken away whole, lags the beam in full (BeamPoll).
 constexpr u64 kHandlerLagUs = 1000;
 
 // Under the copper's lock: a handler that has not read the beam for a
@@ -2656,8 +2658,8 @@ Exec::ChipLines chip_lines() {
 // and a read after it lost its processor for a while sees the beam where
 // the handler would have, as BeamPoll has it, until the handlers return.
 // A read that waited long for the copper sees the beam where it was as it
-// began. The reads of one handler add kHandlerLagUs to the lag at most,
-// and the lag stays under a frame. Gives the moment on the clock to
+// began. The short pauses of one handler add kHandlerLagUs to the lag at
+// most, and the lag stays under a frame. Gives the moment on the clock to
 // read the beam registers as at, so that the read sees the beam where the
 // copper waits whatever holds its processor up on the way, 0 for a read
 // outside the handlers.

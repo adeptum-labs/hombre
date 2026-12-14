@@ -544,9 +544,10 @@ u64 BeamPoll::read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back) {
     u64 at = clock;
     if (waiting && !soon && lost) {
         const u64 next = (last_at_ / kLineClocks + 1) * kLineClocks;
-        if (clock > next && clock - next <= back && clock - next <= left_) {
+        const u64 lag = clock > next ? clock - next : 0;
+        if (lag != 0 && lag <= back && (lag > most_ || lag <= left_)) {
             at = next;
-            left_ -= clock - next;
+            left_ -= lag <= most_ ? lag : 0;
         }
     }
     reads_ = soon || (waiting && lost) ? reads_ + 1 : 1;
@@ -557,6 +558,9 @@ u64 BeamPoll::read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back) {
 }
 
 u64 BeamPoll::hold(u64 clocks) {
+    if (clocks > most_) {
+        return clocks;
+    }
     const u64 held = clocks < left_ ? clocks : left_;
     left_ -= held;
     return held;
