@@ -9942,6 +9942,86 @@ struct VectorRig {
     }
 };
 
+// What the chip lines' serving hook was told, and the count a handler
+// keeps at counter as it was then.
+struct Served {
+    Rig* r = nullptr;
+    u32 counter = 0;
+    u32 count = 0;
+    u16 lines[8]{};
+    u32 counts[8]{};
+};
+Served g_served{};
+
+void record_serving(void*, u16 lines) {
+    Served& s = g_served;
+    if (s.count < 8) {
+        s.lines[s.count] = lines;
+        s.counts[s.count] = s.r->get32(s.counter);
+        ++s.count;
+    }
+}
+
+// The serving hook hears of each handler's line before the handler runs
+// and of 0 once it has returned, and of the vertical blank around its
+// server chain. The lines served are those whose level's autovector is
+// the system's.
+void serving_brackets_the_handlers_exec_calls() {
+    Rig r;
+    VectorRig v(r);
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kNode = kData + 0x100;
+    constexpr u32 kCount = kData + 0x180;
+    constexpr u32 kServer = kData + 0x700;
+    constexpr u32 kCountCode = kSub + 0x100;
+    put_interrupt(r, kNode, kCount, VectorRig::kClears);
+    r.put32(kCount, 0);
+    g_served = Served{&r, kCount};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &v.lines, &record_serving});
+    CHECK_EQ(v.set(kTask, kNode), VectorRig::kSystemNode);
+    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+    r.put16(VectorRig::kIntreq, 0x0040);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCount), 1u);
+    CHECK_EQ(g_served.count, 2u);
+    CHECK_EQ(g_served.lines[0], 0x0040u);
+    CHECK_EQ(g_served.counts[0], 0u);
+    CHECK_EQ(g_served.lines[1], 0u);
+    CHECK_EQ(g_served.counts[1], 1u);
+
+    // A level whose autovector a program took is not served.
+    const u32 system_level3 = r.get32(0x6C);
+    r.put32(0x6C, VectorRig::kSystemCode);
+    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    r.put32(0x6C, system_level3);
+    CHECK_EQ(g_exec.served_vector_lines(), 0x0040u);
+
+    // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS
+    r.code(kCountCode, {0x5291, 0x7000, 0x4E75});
+    put_interrupt(r, kServer, kCount, kCountCode);
+    g_served.count = 0;
+    CHECK(!g_exec.has_vertb_servers());
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    CHECK(g_exec.has_vertb_servers());
+    g_exec.call_vertb_servers();
+    CHECK_EQ(r.get32(kCount), 2u);
+    CHECK_EQ(g_served.count, 2u);
+    CHECK_EQ(g_served.lines[0], 0x0020u);
+    CHECK_EQ(g_served.counts[0], 1u);
+    CHECK_EQ(g_served.lines[1], 0u);
+    CHECK_EQ(g_served.counts[1], 2u);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK(!g_exec.has_vertb_servers());
+    g_exec.give_back_vectors_of(kTask);
+    CHECK_EQ(g_exec.served_vector_lines(), 0u);
+    g_exec.set_this_task(0);
+}
+
 // Each Interrupt keeps the task that put it there: one that comes back
 // after another task's is still the first task's, and that other task's
 // end leaves it in place.
@@ -10889,6 +10969,7 @@ int main() {
     vertical_blank_servers_run_in_priority_order();
     set_int_vector_calls_the_handler_of_a_line();
     set_int_vector_keeps_the_task_of_each_interrupt();
+    serving_brackets_the_handlers_exec_calls();
     vector_handlers_keep_to_the_interrupt_mask();
     a_faulting_handler_already_given_back_leaves_the_entry();
     an_interrupt_set_by_interrupt_code_belongs_to_its_code();

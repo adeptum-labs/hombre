@@ -371,6 +371,39 @@ u16 Exec::servable_lines() {
     return lines;
 }
 
+u16 Exec::served_vector_lines() const {
+    const u16 held = vector_lines();
+    if (held == 0 || m_ == nullptr) {
+        return 0;
+    }
+    const u32 table = ExecOps::vector_table(*m_);
+    u16 lines = 0;
+    for (u32 line = 0; line < kIntVectors; ++line) {
+        const u16 bit = static_cast<u16>(1u << line);
+        u32 handler = 0;
+        if ((held & bit) != 0 &&
+            m_->mem.read32(table + kAutovectors + kLineLevels[line] * 4, handler) &&
+            handler >= kSystemHandler && handler < kSystemHandlersEnd) {
+            lines = static_cast<u16>(lines | bit);
+        }
+    }
+    return lines;
+}
+
+bool Exec::has_vertb_servers() const {
+    if (server_lists_ == 0 || m_ == nullptr) {
+        return false;
+    }
+    u32 index = 0;
+    while (kServerInterrupts[index] != kIntVertb) {
+        ++index;
+    }
+    u32 head = 0;
+    u32 succ = 0;
+    return m_->mem.read32(server_lists_ + index * LH_SIZE + LH_HEAD, head) &&
+           m_->mem.read32(head + LN_SUCC, succ) && succ != 0;
+}
+
 u64 Exec::vectors_due_us() {
     if (chip_lines_.due_us == nullptr) {
         return ~0ull;
@@ -385,6 +418,12 @@ u64 Exec::interrupts_due_us() {
                                                                    : ~0ull;
     const u64 vectors = vectors_due_us();
     return vectors < due ? vectors : due;
+}
+
+void Exec::tell_serving(u16 lines) {
+    if (chip_lines_.serving != nullptr) {
+        chip_lines_.serving(chip_lines_.ctx, lines);
+    }
 }
 
 // As the system's handlers of the levels: each line that asks has its
@@ -417,7 +456,9 @@ void Exec::serve_vectors() {
                 }
                 const u32 writes =
                     chip_lines_.writes != nullptr ? chip_lines_.writes(chip_lines_.ctx) : 0;
+                tell_serving(bit);
                 const ExitReason why = call_interrupt_code(code, data, kCustomChips, level, active);
+                tell_serving(0);
                 if (why == ExitReason::None) {
                     return;
                 }
@@ -596,6 +637,7 @@ void Exec::call_vertb_servers(bool others_out) {
     }
     const bool servers_outside = servers_running_;
     servers_running_ = true;
+    tell_serving(static_cast<u16>(1u << kIntVertb));
     u32 node = b.r32(list + LH_HEAD);
     for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
         const u32 succ = b.r32(node + LN_SUCC);
@@ -627,6 +669,7 @@ void Exec::call_vertb_servers(bool others_out) {
         }
         node = succ;
     }
+    tell_serving(0);
     // Forbid and Disable do not outlast the chain.
     b.w8(base_ + IDNestCnt, id);
     b.w8(base_ + TDNestCnt, td);

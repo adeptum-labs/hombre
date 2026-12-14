@@ -1103,13 +1103,16 @@ public:
     // does what taking the interrupt of lines does to the chips, so that a
     // handler that clears a request clears it, and gives requests as
     // they are then. writes counts the processor's writes to INTENA and
-    // INTREQ. Each may be called from any processor.
+    // INTREQ. serving is told of the lines whose handlers are about to run,
+    // the vertical blank's for its server chain, and then of 0 once they
+    // have returned. Each may be called from any processor.
     struct ChipLines {
         u16 (*requests)(void* ctx) = nullptr;
         u64 (*due_us)(void* ctx, u16 lines) = nullptr;
         u16 (*enter)(void* ctx, u16 lines) = nullptr;
         u32 (*writes)(void* ctx) = nullptr;
         void* ctx = nullptr;
+        void (*serving)(void* ctx, u16 lines) = nullptr;
     };
     // helper: sets Hombre up
     void set_chip_lines(const ChipLines& lines);
@@ -1119,6 +1122,13 @@ public:
     u16 vector_lines() const {  // helper: reads exec's state
         return __atomic_load_n(&vector_lines_, __ATOMIC_ACQUIRE);
     }
+    // The lines of vector_lines whose level's autovector is the system's:
+    // those whose handlers the interrupt task calls once they ask, as soon
+    // as the code that runs lets it. Without the lock.
+    u16 served_vector_lines() const;  // helper: reads exec's state
+    // Whether the vertical blank's server chain holds a server, which the
+    // vertical blank task calls each frame. Without the lock.
+    bool has_vertb_servers() const;  // helper: reads exec's state
     // Takes the Interrupts SetIntVector put in IntVects for task off, for a
     // program that ended with its handlers in place: an entry that held one
     // gets the Interrupt it had before back, or the system's.
@@ -1962,6 +1972,8 @@ private:
     // system's own, and not stuck.
     u16 servable_lines();
     void update_vector_lines();
+    // Tells chip_lines_.serving of lines, as ChipLines says.
+    void tell_serving(u16 lines);
     // When a held line next asks: 0 for now, ~0 for not by time.
     u64 vectors_due_us();
     // Calls the handlers of the held lines that ask, highest level first.
