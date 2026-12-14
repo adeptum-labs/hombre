@@ -140,7 +140,6 @@ constexpr u32 kItemUpdateAll = 3;
 constexpr u32 kItemLastMessage = 4;
 constexpr u32 kItemAbout = 5;
 constexpr u32 kItemQuit = 6;
-constexpr u32 kItemEmptyTrash = 10;
 constexpr u32 kItemResetWb = 0;
 constexpr u32 kItemBackdrop = 0;
 constexpr u32 kItemExecute = 1;
@@ -153,14 +152,6 @@ constexpr u32 kItemWindowView = 8;
 constexpr u32 kItemWindowToolbar = 9;
 constexpr u32 kShowItemCount = 2;  // Only Icons and All Files
 constexpr u32 kViewItemCount = 5;  // Icon, Name, Date, Size and Type
-constexpr u32 kItemIconSnapshot = 4;
-constexpr u32 kItemIconCopy = 1;
-constexpr u32 kItemIconRename = 2;
-constexpr u32 kItemIconInformation = 3;
-constexpr u32 kItemIconUnsnapshot = 5;
-constexpr u32 kItemIconLeaveOut = 6;
-constexpr u32 kItemIconPutAway = 7;
-constexpr u32 kItemIconDelete = 8;
 constexpr u32 kSubAll = 1;
 constexpr u32 kSubAllFiles = 1;
 constexpr u32 kNoSub = 31;
@@ -574,37 +565,47 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
         if (item == kItemResetWb && close_for_reset()) {
             open_after_reset();
         }
-    } else if (menu == kMenuIcons) {
-        const std::vector<u32> selected = selected_icons(window_id);
-        if (selected.empty()) {
+    } else if (menu == kMenuIcons && item < kIconsItemCount) {
+        const IconsItem pick = static_cast<IconsItem>(item);
+        // A pick sent before the selection changed may name a ghosted item.
+        if ((icons_items_allowed(window_id) & icons_bit(pick)) == 0) {
             return;
         }
-        if (item == kItemIconSnapshot || item == kItemIconUnsnapshot) {
-            const DrawerWindow* window = find_window(window_id);
-            if (window != nullptr && workbench_list::is_list(window->view)) {
-                return;
-            }
-        }
-        if (item == 0) {
+        const std::vector<u32> selected = selected_icons(window_id);
+        switch (pick) {
+        case IconsItem::Open:
             open_selected(window_id);
-        } else if (item == kItemIconCopy) {
+            break;
+        case IconsItem::Copy:
             copy_icons(window_id, selected);
-        } else if (item == kItemIconRename) {
+            break;
+        case IconsItem::Rename:
             rename_icons(window_id, selected);
-        } else if (item == kItemIconInformation) {
+            break;
+        case IconsItem::Information:
             information_icons(window_id, selected);
-        } else if (item == kItemIconSnapshot) {
+            break;
+        case IconsItem::Snapshot:
             snapshot_icons(window_id, selected, true);
-        } else if (item == kItemIconUnsnapshot) {
+            break;
+        case IconsItem::Unsnapshot:
             snapshot_icons(window_id, selected, false);
-        } else if (item == kItemEmptyTrash) {
-            empty_trash_icons(window_id, selected);
-        } else if (item == kItemIconLeaveOut) {
+            break;
+        case IconsItem::LeaveOut:
             leave_out_icons(window_id, selected);
-        } else if (item == kItemIconPutAway) {
+            break;
+        case IconsItem::PutAway:
             put_away_icons(selected);
-        } else if (item == kItemIconDelete) {
+            break;
+        case IconsItem::Delete:
             delete_icons(window_id, selected);
+            break;
+        case IconsItem::FormatDisk:
+            LogLine().text("workbench: Format Disk is not available").send();
+            break;
+        case IconsItem::EmptyTrash:
+            empty_trash_icons(window_id, selected);
+            break;
         }
     }
 }

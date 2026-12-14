@@ -5674,6 +5674,40 @@ void delete_and_leave_out_refuse_the_trashcan() {
     CHECK_EQ(r.find_icon_in(0, "Trashcan"), Workbench::kNoIcon);
 }
 
+void a_ghosted_icons_item_does_nothing() {
+    Rig r;
+    put_ram_project("Note");
+    put_ram_trash(r);
+    const TwoWindows w = open_tools_and_ram(r);
+    u32 asked = 0;
+    r.workbench.set_answer(
+        [](void* ctx, const char*, const char*, char*, u32) {
+            ++*static_cast<u32*>(ctx);
+            return true;
+        },
+        &asked);
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Trashcan"));
+    r.workbench.menu_pick(w.ram, icons_pick(8));
+    CHECK_EQ(asked, 0u);
+    CHECK(std::string(r.workbench.last_message()).empty());
+    CHECK(r.exists("RAM:Trashcan/One"));
+
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Note"));
+    r.workbench.menu_pick(w.ram, icons_pick(10));
+    r.workbench.menu_pick(w.ram, icons_pick(7));
+    CHECK_EQ(asked, 0u);
+    CHECK(r.find_icon_in(w.ram, "Note") != Workbench::kNoIcon);
+    CHECK(!r.exists("RAM:.backdrop"));
+
+    r.click(w.ram, 200, 20);
+    r.workbench.menu_pick(w.ram, icons_pick(1));
+    CHECK(!r.exists("RAM:copy_of_Note"));
+
+    click_icon(r, 0, r.find_icon_in(0, "HombreTest"));
+    r.workbench.menu_pick(0, icons_pick(9));
+    CHECK(logged("workbench: Format Disk is not available"));
+}
+
 void empty_trash_deletes_what_the_trashcan_holds() {
     Rig r;
     put_ram_project("Note");
@@ -8313,9 +8347,11 @@ void snapshots_and_leave_out_treat_a_plain_icon() {
     const u32 bare = r.find_icon_in(w.ram, "Bare");
     CHECK(bare != Workbench::kNoIcon);
 
-    // Leave Out is refused with a log line, not a requester.
+    // Leave Out is ghosted for it, and refused with a log line, not a
+    // requester.
     r.click(w.ram, r.workbench.icon(bare).left + 1, r.workbench.icon(bare).top + 1);
-    r.workbench.menu_pick(w.ram, icons_pick(6));
+    CHECK_EQ(icons_items_on(r) & kLeaveOutBit, 0u);
+    CHECK(!r.workbench.leave_out(w.ram, bare));
     CHECK(logged("workbench: Bare cannot be left out"));
     CHECK(std::string(r.workbench.last_message()).empty());
     CHECK(!r.exists("RAM:.backdrop"));
@@ -9023,6 +9059,7 @@ int main() {
     the_snapshot_item_snapshots_every_selected_icon();
     the_icons_menu_follows_the_selection();
     the_icons_menu_follows_the_kind_of_icon();
+    a_ghosted_icons_item_does_nothing();
     window_update_rescans_the_drawer();
     empty_trash_deletes_what_the_trashcan_holds();
     delete_and_leave_out_refuse_the_trashcan();
