@@ -667,6 +667,11 @@ MONITOR_CORNER  := mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -12
 MONITOR_CLOSE   := $(MONITOR_CORNER);mouse_move 19 17;mouse_button 1;mouse_button 0;$(MONITOR_STEP)
 F_KEYS          := sendkey f1;sendkey f2;sendkey f3;sendkey f4;sendkey f5;sendkey f6;sendkey f7;sendkey f8;sendkey f9;sendkey f10
 TYPE_VERSION    := sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret
+# Six screendumps of splittest's display, a quarter of a second apart: in
+# each, every line of a copper interrupt shows the colour it had before
+# the handler changed it, as the chips show it.
+SPLIT_SHOTS     := $(BUILD)/splittest
+SPLIT_RUN       := screendump $(SPLIT_SHOTS)-1.ppm;screendump $(SPLIT_SHOTS)-2.ppm;screendump $(SPLIT_SHOTS)-3.ppm;screendump $(SPLIT_SHOTS)-4.ppm;screendump $(SPLIT_SHOTS)-5.ppm;screendump $(SPLIT_SHOTS)-6.ppm
 MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
 MONITOR_SUSPEND := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(MONITOR_STEP)
 MONITOR_END     := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
@@ -836,6 +841,14 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "beamtest: the copper interrupt came at its line" \
 	    "beamtest: the vertical blank came at its line" \
 	    "interrupts: given back for an ended program" "m68k: C:beamtest returned 0"
+	rm -f $(SPLIT_SHOTS)-*.ppm && \
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) --keys "s p l i t t e s t ret" \
+	    --mouse-after "display: chip set shown" --mouse "$(SPLIT_RUN)" \
+	    --absent "panic:" "splittest: split display shown" \
+	    "interrupts: given back for an ended program" "m68k: C:splittest returned 0" && \
+	for n in 1 2 3 4 5 6; do \
+	    python3 -I tools/ppm_split.py $(SPLIT_SHOTS)-$$n.ppm 00FF00 0000FF FF0000 || exit 1; \
+	done
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
 	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
 	    "warm: started by a restart" "startup: ended, returned 0"
@@ -2686,7 +2699,7 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest beamtest
+                 blittest beamtest splittest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
