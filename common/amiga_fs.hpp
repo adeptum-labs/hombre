@@ -791,4 +791,73 @@ inline FsError adf_read(const AdfVolume& volume, const DirEntry& file, u32 offse
     return FsError::Ok;
 }
 
+// The data blocks of an FFS file, the first `count` of them in file order,
+// for a caller that writes the file's bytes in place. Refused for OFS, whose
+// data blocks carry a header; for a file shorter than count blocks; and for a
+// block out of the volume, given twice, or one of the file's own header and
+// extension blocks, which an in-place write would destroy.
+inline FsError adf_file_blocks(const AdfVolume& volume, u32 header_block, u64* out, u32 count) {
+    using namespace amiga_fs_detail;
+    if (!volume.ffs) {
+        return FsError::UnsupportedFs;
+    }
+    FsError error = FsError::Ok;
+    u8 buf[block_bytes];
+    const u8* header = load_header(volume, header_block, buf, error);
+    if (header == nullptr) {
+        return error;
+    }
+    if (long_at(header, l_sec_type) != st_file) {
+        return FsError::NotFile;
+    }
+    if (long_at(header, l_size) < u64{count} * block_bytes) {
+        return FsError::BadBlock;
+    }
+    PointerBlocks blocks;
+    error = start_pointer_blocks(blocks, header, header_block);
+    if (error != FsError::Ok) {
+        return error;
+    }
+    // The header and the extension blocks of a high density floppy's file.
+    constexpr u32 kMaxTables = 3520 / hash_slots + 2;
+    u32 tables[kMaxTables] = {header_block};
+    u32 table_count = 1;
+    for (u32 i = 0, slot = 0; i < count; ++i, ++slot) {
+        if (slot == hash_slots) {
+            error = next_pointer_block(volume, blocks, buf);
+            if (error != FsError::Ok) {
+                return error;
+            }
+            if (table_count == kMaxTables) {
+                return FsError::BadBlock;
+            }
+            tables[table_count++] = blocks.block;
+            slot = 0;
+        }
+        if (slot >= long_at(blocks.table, l_count)) {
+            return FsError::BadBlock;
+        }
+        const u32 block = long_at(blocks.table, l_last_pointer - slot);
+        if (block < volume.reserved || block >= volume.block_count ||
+            block == volume.root_block) {
+            return FsError::BadBlock;
+        }
+        out[i] = block;
+    }
+    // A few thousand blocks at most, looked at once per insert.
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 t = 0; t < table_count; ++t) {
+            if (out[i] == tables[t]) {
+                return FsError::BadBlock;
+            }
+        }
+        for (u32 j = i + 1; j < count; ++j) {
+            if (out[i] == out[j]) {
+                return FsError::BadBlock;
+            }
+        }
+    }
+    return FsError::Ok;
+}
+
 }

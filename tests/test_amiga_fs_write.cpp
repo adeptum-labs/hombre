@@ -1134,6 +1134,39 @@ void random_operations() {
     }
 }
 
+// The data blocks of a floppy image's file, as a save of it maps them.
+void file_blocks_in_file_order() {
+    constexpr u32 kSectors = 1760;
+    Disk disk(1, 4000);
+    const std::vector<u8> data = pattern(usize{kSectors} * kBlock, 5);
+    const DirEntry file = create_file(disk.v, disk.v.root_block, "x.adf");
+    write_all(disk.v, file.header_block, 0, data);
+
+    std::vector<u64> blocks(kSectors + 1);
+    CHECK_EQ(adf_file_blocks(disk.v, file.header_block, blocks.data(), kSectors), FsError::Ok);
+    for (u32 i = 0; i < kSectors; ++i) {
+        CHECK(std::memcmp(disk.raw(static_cast<u32>(blocks[i])).data(), data.data() + i * kBlock,
+                          kBlock) == 0);
+    }
+    CHECK_EQ(adf_file_blocks(disk.v, file.header_block, blocks.data(), kSectors + 1),
+             FsError::BadBlock);
+    CHECK_EQ(adf_file_blocks(disk.v, disk.v.root_block, blocks.data(), 1), FsError::NotFile);
+
+    // A pointer given twice, and one at the file's own header.
+    constexpr u32 kSecond = amiga_fs_detail::l_last_pointer - 1;
+    for (const u64 wrong : {blocks[0], u64{file.header_block}}) {
+        disk.patch(file.header_block, kSecond, static_cast<u32>(wrong), layout::l_checksum);
+        CHECK_EQ(adf_file_blocks(disk.v, file.header_block, blocks.data(), 72),
+                 FsError::BadBlock);
+    }
+
+    Disk ofs(0, 4000);
+    const DirEntry other = create_file(ofs.v, ofs.v.root_block, "x.adf");
+    write_all(ofs.v, other.header_block, 0, pattern(kBlock, 1));
+    CHECK_EQ(adf_file_blocks(ofs.v, other.header_block, blocks.data(), 1),
+             FsError::UnsupportedFs);
+}
+
 }
 
 int main() {
@@ -1157,5 +1190,6 @@ int main() {
     disk_full_mid_write();
     error_names_are_distinct();
     random_operations();
+    file_blocks_in_file_order();
     return check::finish("test_amiga_fs_write");
 }
