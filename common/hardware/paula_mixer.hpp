@@ -182,6 +182,43 @@ public:
         }
     }
 
+    // Plays buffer in place of the voice's own, as a channel that took a
+    // new block at the end of the last one: a voice that began a cycle of
+    // its buffer within kFollowFrames goes on in the new one from the same
+    // place, one that is as close to the end of its cycle plays it out
+    // first, and any other starts the new buffer at once, as does an idle
+    // or held voice.
+    void follow(u32 voice, const Buffer& buffer) {
+        if (voice >= kVoices || buffer.length < 2) {
+            return;
+        }
+        Voice& v = voices_[voice];
+        if (!v.playing || v.held != 0) {
+            stop(voice);
+            (void)queue(voice, buffer);
+            return;
+        }
+        Buffer even = buffer;
+        even.length &= ~1u;
+        const u64 window = u64{v.step} * kFollowFrames;
+        const u64 left = (u64{v.current.length} << 16) - v.position;
+        if (v.position < window && v.position <= left) {
+            v.current = even;
+            v.has_queued = false;
+            if (v.position >= u64{even.length} << 16) {
+                v.position = 0;
+            }
+            begin(v);
+        } else if (left <= window) {
+            v.queued = even;
+            v.has_queued = true;
+            finish_at_cycle_end(voice);
+        } else {
+            stop(voice);
+            (void)queue(voice, even);
+        }
+    }
+
     // Voices in the mask keep their place and make no sound until resumed.
     void pause(u32 mask) { paused_ |= mask & kAllVoices; }
     void resume(u32 mask) { paused_ &= ~mask; }
@@ -239,6 +276,9 @@ private:
     // A tenth of a second, far longer than a program that starts a note
     // leaves DMA off.
     static constexpr u32 kHoldFrames = kOutputRate / 10;
+    // How far, in frames, the frame render plays a change at may lie from
+    // where the voice has got to in its buffer.
+    static constexpr u32 kFollowFrames = 8;
     static constexpr u32 kAllVoices = (1u << kVoices) - 1;
     // Two voices at full volume and amplitude on one side give 2 * 127 * 64
     // before the gain, which brings that close to full scale.

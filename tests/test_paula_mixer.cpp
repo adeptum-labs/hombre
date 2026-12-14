@@ -450,6 +450,62 @@ void unusable_buffers_and_voices_are_refused() {
     CHECK(!r.mixer.playing(0));
     CHECK(r.mixer.queue(0, wave(0, 101, 428, 64)));
     CHECK(r.mixer.playing(0));
+    r.mixer.follow(0, wave(0x200, 1, 428, 64));
+    r.mixer.follow(Mixer::kVoices, wave(0x200, 64, 428, 64));
+    render_one(r.mixer);
+    CHECK_EQ(r.reads.back(), 0u);
+}
+
+// A voice on the first of two 8-byte blocks, rendered for frames frames.
+void play_block(Rig& r, u32 frames) {
+    CHECK(r.mixer.queue(0, wave(0x100, 8, 124, 64, 0)));
+    run_frames(r.mixer, frames);
+    r.reads.clear();
+}
+
+void follow_goes_on_from_a_cycle_just_begun() {
+    Rig r;
+    play_block(r, frame_of(8, step_of(124)));
+    r.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    run_frames(r.mixer, 1);
+    CHECK_EQ(r.reads.front(), 0x200u);
+}
+
+void follow_lets_a_cycle_near_its_end_play_out() {
+    Rig r;
+    play_block(r, frame_of(8, step_of(124)) - 2);
+    r.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    run_frames(r.mixer, 4);
+    usize i = 0;
+    while (i < r.reads.size() && r.reads[i] != 0x200) {
+        ++i;
+    }
+    CHECK(i > 0 && i < r.reads.size());
+    CHECK_EQ(r.reads[i - 1], 0x107u);
+}
+
+void follow_cuts_a_buffer_in_its_middle() {
+    Rig r;
+    CHECK(r.mixer.queue(0, wave(0x100, 64, 124, 64, 0)));
+    run_frames(r.mixer, 20);
+    r.reads.clear();
+    r.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    run_frames(r.mixer, 1);
+    CHECK_EQ(r.reads.front(), 0x200u);
+}
+
+void follow_starts_an_idle_or_held_voice() {
+    Rig r;
+    r.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    CHECK(r.mixer.playing(0));
+    run_frames(r.mixer, 1);
+    CHECK_EQ(r.reads.front(), 0x200u);
+    r.mixer.hold(0);
+    r.reads.clear();
+    r.mixer.follow(0, wave(0x300, 8, 124, 64, 0));
+    CHECK(!r.mixer.held(0));
+    run_frames(r.mixer, 1);
+    CHECK_EQ(r.reads.front(), 0x300u);
 }
 
 }  // namespace
@@ -474,5 +530,9 @@ int main() {
     period_and_volume_can_wait_for_the_end_of_the_cycle();
     a_buffer_loads_period_and_volume_unless_told_to_keep_them();
     unusable_buffers_and_voices_are_refused();
+    follow_goes_on_from_a_cycle_just_begun();
+    follow_lets_a_cycle_near_its_end_play_out();
+    follow_cuts_a_buffer_in_its_middle();
+    follow_starts_an_idle_or_held_voice();
     return check::finish("test_paula_mixer");
 }
