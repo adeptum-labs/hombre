@@ -5716,6 +5716,47 @@ void a_ghosted_icons_item_does_nothing() {
     CHECK(logged("workbench: Format Disk is not available"));
 }
 
+void icons_items_take_every_selected_icon() {
+    Rig r;
+    put_ram_project("Note");
+    put_ram_project("Other");
+    const TwoWindows w = open_tools_and_ram(r);
+    const auto select_both = [&](u32 window, const char* first, const char* second) {
+        click_icon(r, window, r.find_icon_in(window, first));
+        shift_click_icon(r, window, r.find_icon_in(window, second));
+    };
+
+    const Workbench::IconEntry note = r.workbench.icon(r.find_icon_in(w.ram, "Note"));
+    const Workbench::IconEntry other = r.workbench.icon(r.find_icon_in(w.ram, "Other"));
+    r.drag(w.ram, note.left + 3, note.top + 3, r.screen_x(w.ram, 43), r.screen_y(w.ram, 33));
+    r.drag(w.ram, other.left + 3, other.top + 3, r.screen_x(w.ram, 143), r.screen_y(w.ram, 33));
+    select_both(w.ram, "Note", "Other");
+    r.workbench.menu_pick(w.ram, icons_pick(4));
+    r.workbench.menu_pick(w.ram, icons_pick(5));
+    const auto nowhere = std::make_pair(kNoIconPosition, kNoIconPosition);
+    CHECK(r.saved_place("RAM:Note") == nowhere);
+    CHECK(r.saved_place("RAM:Other") == nowhere);
+
+    select_both(w.ram, "Note", "Other");
+    r.workbench.menu_pick(w.ram, icons_pick(6));
+    CHECK(ram_text("RAM:.backdrop") == ":Note\n:Other\n");
+    CHECK(r.find_icon_in(0, "Note") != Workbench::kNoIcon);
+    CHECK(r.find_icon_in(0, "Other") != Workbench::kNoIcon);
+    select_both(0, "Note", "Other");
+    r.workbench.menu_pick(0, icons_pick(7));
+    CHECK(!r.exists("RAM:.backdrop"));
+    CHECK_EQ(r.find_icon_in(0, "Note"), Workbench::kNoIcon);
+    CHECK_EQ(r.find_icon_in(0, "Other"), Workbench::kNoIcon);
+
+    put_ram_drawer(r, "Box");
+    put_ram_drawer(r, "Case");
+    r.rescan("Ram Disk:");
+    select_both(w.ram, "Box", "Case");
+    r.workbench.menu_pick(w.ram, icons_pick(0));
+    CHECK(r.find_window("Ram Disk:Box") != Workbench::kNoWindow);
+    CHECK(r.find_window("Ram Disk:Case") != Workbench::kNoWindow);
+}
+
 void empty_trash_deletes_what_the_trashcan_holds() {
     Rig r;
     put_ram_project("Note");
@@ -9088,6 +9129,7 @@ int main() {
     the_icons_menu_follows_the_selection();
     the_icons_menu_follows_the_kind_of_icon();
     a_ghosted_icons_item_does_nothing();
+    icons_items_take_every_selected_icon();
     window_update_rescans_the_drawer();
     empty_trash_deletes_what_the_trashcan_holds();
     delete_and_leave_out_refuse_the_trashcan();
