@@ -2597,7 +2597,7 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "devlink: on, port 6510" \
 	      "for i in {1..300}; do grep -q 'startup: ended' \$$BOOT_CHECK_LOG && break; sleep 0.1; done; $(DEVLINK_TOOL) insert $(TEST_DISK2) DF1: > $(BUILD)/devlink-insert1.out && sleep 1 && $(DEVLINK_TOOL) insert $(TEST_DISK) 1 >> $(BUILD)/devlink-insert1.out && sleep 1 && $(DEVLINK_TOOL) run DF1:C/Version > $(BUILD)/devlink-df1.out && sleep 1 && $(DEVLINK_TOOL) eject df1 >> $(BUILD)/devlink-insert1.out" \
-	    --absent "panic:" "devlink: inserted DF1: HombreTwo" \
+	    --absent "panic:" "devlink: inserted DF1: HombreTwo (write-protected)" \
 	    "dos: DF1: disk changed to HombreTwo" "devlink: inserted DF1: HombreTest" \
 	    "m68k: DF1:C/Version returned 0" "devlink: ejected DF1" "dos: DF1: disk removed"
 	grep -q "Inserted test-disk2.dms in DF1:." $(BUILD)/devlink-insert1.out

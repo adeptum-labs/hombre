@@ -2431,6 +2431,9 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
         append_text(outcome.text, sizeof outcome.text, n, ": ");
         append_text(outcome.text, sizeof outcome.text, n,
                     disk == DriveDisk::Volume ? volume.name : "NDOS");
+        if (!drive_slot(drive).image.writable()) {
+            append_text(outcome.text, sizeof outcome.text, n, " (write-protected)");
+        }
     }
     publish_status(outcome.text, false);
     return outcome;
