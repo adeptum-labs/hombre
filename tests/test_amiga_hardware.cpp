@@ -1273,6 +1273,46 @@ void a_kickstart_machine_leaves_the_floppy_lines_high() {
     CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x10u, 0x10u);  // /TK0 high
 }
 
+u64 ns_of(u64 clocks) {
+    return clocks * 1'000'000'000 / timing_of(g_video_timing.standard()).colour_clock_hz;
+}
+
+u64 us_up(u64 ns) { return (ns + 999) / 1000; }
+
+// A block's request comes by time: it is what the next interrupt waits
+// for, it ends a wait on INTREQR, and only a read or its delivery raises
+// it, so an acknowledge that comes before either leaves it.
+void an_audio_block_requests_aud_as_it_starts() {
+    Rig r;
+    r.clock.now = 20000;
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kMasterEnable |
+                                      0x0080));
+    r.hardware.write(0xDFF0A0, 4, 0x00001000);
+    r.hardware.write(0xDFF0A4, 2, 100);
+    r.hardware.write(0xDFF0A6, 2, 124);
+    r.hardware.write(0xDFF096, 2, 0x8201);
+    const u64 first = us_up(20'000'000 + ns_of(227));
+    VideoNow now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0);
+    CHECK_EQ(r.hardware.next_timed_request_us(now), first);
+    CHECK_EQ(r.hardware.lines_due_us(now, CustomChips::kAudioInterrupts), first);
+    const auto aud0_clear = [](u32 v) { return (v & 0x0080) == 0; };
+    CHECK_EQ(r.hardware.steady_while(0xDFF01E, 2, aud0_clear), first);
+    r.clock.now = first;
+    now = r.timing.at(r.clock.now);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0x0080);
+    r.hardware.write(0xDFF09C, 2, 0x0080);  // before any read
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0x0080);
+    CHECK((r.hardware.read(0xDFF01E, 2) & 0x0080) != 0);
+    r.hardware.write(0xDFF09C, 2, 0x0080);
+    CHECK_EQ(r.hardware.interrupt_requests(now), 0);
+    CHECK_EQ(r.hardware.next_timed_request_us(now), us_up(20'000'000 + ns_of(200 * 124)));
+    r.hardware.write(0xDFF09A, 2, 0x0080);  // AUD0 disabled
+    CHECK_EQ(r.hardware.next_timed_request_us(now), ~0ull);
+    CHECK_EQ(r.hardware.lines_due_us(now, CustomChips::kAudioInterrupts), ~0ull);
+}
+
 }  // namespace
 
 int main() {
@@ -1333,5 +1373,6 @@ int main() {
     interrupt_levels_take_the_highest_above_the_mask();
     a_kickstart_machine_runs_with_its_interrupts_on();
     a_kickstart_machine_leaves_the_floppy_lines_high();
+    an_audio_block_requests_aud_as_it_starts();
     return check::finish("test_amiga_hardware");
 }

@@ -188,7 +188,7 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
             !keep(ctx, part(v | CustomChips::kDiskSyncInterrupt))) {
             return 0;
         }
-        Due due[5];
+        Due due[5 + Paula::kChannels];
         u32 count = 0;
         const auto add = [&](u16 bit, u64 when) {
             if ((v & bit) == 0 && when != ~0ull) {
@@ -206,6 +206,10 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
         }
         add(CustomChips::kDiskBlockInterrupt, custom_.disk_dma_end_us());
         add(CustomChips::kBlitterInterrupt, custom_.blit_request_us());
+        for (u32 channel = 0; channel < Paula::kChannels; ++channel) {
+            add(static_cast<u16>(Paula::kFirstRequest << channel),
+                custom_.paula().request_due_us(channel));
+        }
         sort_due(due, count);
         return first_failing(v, due, count);
     }
@@ -480,7 +484,8 @@ u16 AmigaHardware::requests_with(const VideoNow& video, u16 intena) {
     if ((intena & CustomChips::kMasterEnable) == 0) {
         return 0;
     }
-    u16 pending = custom_.intreq() | custom_.blit_request_due(video.now_us);
+    u16 pending = custom_.intreq() | custom_.blit_request_due(video.now_us) |
+                  custom_.paula().requests_due(video.now_us);
     if (custom_.vertical_blank_pending(video.frames)) {
         pending |= CustomChips::kVerticalBlank;
     }
@@ -535,6 +540,14 @@ u64 AmigaHardware::next_timed_request_us(const VideoNow& video, const u16* write
     if ((intena & CustomChips::kBlitterInterrupt) != 0) {
         earlier(custom_.blit_request_us());
     }
+    // Only times to come: a request that has come is above the mask, which
+    // returned at once, or held by it, and no time brings it.
+    for (u32 channel = 0; channel < Paula::kChannels; ++channel) {
+        const u64 at = custom_.paula().request_due_us(channel);
+        if ((intena & (Paula::kFirstRequest << channel)) != 0 && at > video.now_us) {
+            earlier(at);
+        }
+    }
     return next;
 }
 
@@ -581,6 +594,12 @@ u64 AmigaHardware::lines_due_us(const VideoNow& video, u16 lines) {
     }
     if ((open & CustomChips::kBlitterInterrupt) != 0) {
         earlier(custom_.blit_request_us());
+    }
+    for (u32 channel = 0; channel < Paula::kChannels; ++channel) {
+        const u64 at = custom_.paula().request_due_us(channel);
+        if ((open & (Paula::kFirstRequest << channel)) != 0 && at > video.now_us) {
+            earlier(at);
+        }
     }
     return next;
 }

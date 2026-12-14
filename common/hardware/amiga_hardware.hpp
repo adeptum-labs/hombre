@@ -92,8 +92,9 @@ public:
     // The moment, on the clock of video, at which the first request
     // interrupt_requests would show could come due by time alone: the
     // vertical blank at the next frame, a CIA's timer or alarm, the end of
-    // the disk's DMA. Every other request comes from a write, by the program,
-    // the copper or the blitter. 0 when one is due now, ~0 when none can come.
+    // the disk's DMA, the start of an audio block. Every other request comes
+    // from a write, by the program, the copper or the blitter. 0 when one is
+    // due now, ~0 when none can come.
     // For a program that each turn of a loop writes writes, count values in
     // their order, to INTENA, and would stay halted instead: also 0 unless a
     // turn leaves INTENA as it is now and on the way enables nothing that it
