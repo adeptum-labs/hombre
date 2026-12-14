@@ -1184,6 +1184,107 @@ void a_served_request_holds_the_copper_until_released() {
     beam.finish();
 }
 
+// The end of a frame, and the rest of one the beam has left, wait at no
+// request. A request a wait held back is never late. Exec's call of
+// handlers releases the wait for theirs, or for the vertical blank's in a
+// frame the copper has yet to start, and no other.
+void a_hold_stays_with_its_frame_and_its_handlers() {
+    constexpr u16 kCopper = CustomChips::kCopperInterrupt;
+    constexpr u16 kVertb = CustomChips::kVerticalBlank;
+    constexpr u16 kBlit = CustomChips::kBlitterInterrupt;
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0x1200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    r.chips.write_word(CustomChips::DDFSTRT + 2, 0x00D0);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTRT + 2, 0x2CC1);
+    r.chips.write_word(CustomChips::INTENA,
+                       CustomChips::kSetClear | CustomChips::kMasterEnable | kCopper);
+    // Requests at lines 0x80 and 0x90, and the blitter's at line 0x90.
+    r.put(kList, {0x8001, 0xFFFE, 0x009C, 0x8010, 0x9001, 0xFFFE, 0x009C, 0x8010,
+                  0x009C, 0x8040, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    const auto point_planes = [&r] {
+        r.chips.write_word(CustomChips::BPL1PTH, static_cast<u16>(kPlanes >> 16));
+        r.chips.write_word(CustomChips::BPL1PTH + 2, static_cast<u16>(kPlanes));
+    };
+    const auto clear = [&r] { r.chips.write_word(CustomChips::INTREQ, 0x7FFF); };
+    CopperBeam beam;
+    beam.hold_at_requests(kCopper);
+
+    // The frame's end runs past both requests.
+    clear();
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0x85);
+    CHECK_EQ(beam.held(), kCopper);
+    clear();
+    beam.finish();
+    CHECK_EQ(beam.held(), 0);
+    CHECK_EQ(beam.lines_done(), 313u);
+    CHECK_EQ(r.chips.intreq() & (kCopper | kBlit), kCopper | kBlit);
+
+    // The beam just into the next frame: the rest of this one, with a
+    // request at line 0xD3 that is not late yet, waits for nothing.
+    r.put(kList + 24, {0xD301, 0xFFFE, 0x009C, 0x8010, 0xFFFF, 0xFFFE});
+    r.point_cop1lc(kList + 24);
+    clear();
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.beam_at(3, 0x01);
+    beam.run_to_line(kCopperMaxLines);
+    CHECK_EQ(beam.held(), 0);
+    CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+    CHECK_EQ(beam.lines_done(), 313u);
+    beam.finish();
+    r.point_cop1lc(kList);
+
+    // Released from line 0x80 with the beam far on, the request at 0x90
+    // still comes.
+    clear();
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 4);
+    beam.run_to_line(0x85);
+    CHECK_EQ(beam.held(), kCopper);
+    clear();
+    beam.release();
+    beam.beam_at(4, 0x130);
+    beam.hold_at_requests(0);
+    beam.run_to_line(0x130);
+    CHECK_EQ(r.chips.intreq() & (kCopper | kBlit), kCopper | kBlit);
+    beam.finish();
+    beam.hold_at_requests(kCopper);
+
+    // The vertical blank's servers leave a wait for the copper's request
+    // in the copper's frame alone; its handler releases it.
+    clear();
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 5);
+    beam.run_to_line(0x85);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(beam.serve(kVertb, 5), ~0ull);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(beam.serve(kBlit, 6), ~0ull);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(beam.serve(kCopper, 5), beam_clock(kPalTiming, 5, 0x80, 6));
+    CHECK_EQ(beam.held(), 0);
+    // In a frame the copper has yet to start they release it, from that
+    // frame's start.
+    beam.run_to_line(0x95);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(beam.serve(kVertb, 6), beam_clock(kPalTiming, 6, 0, 0));
+    CHECK_EQ(beam.held(), 0);
+    beam.finish();
+    // And their own wait, at the frame's start.
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 7);
+    beam.hold(kVertb);
+    CHECK_EQ(beam.serve(kVertb, 7), beam_clock(kPalTiming, 7, 0, 0));
+    CHECK_EQ(beam.held(), 0);
+    beam.finish();
+}
+
 // A DDFSTRT past the end of the line puts a line's fetch into the next one:
 // the line is not final until the fetch has had its say.
 void a_line_whose_fetch_is_yet_to_start_is_not_final() {
@@ -1452,6 +1553,7 @@ int main() {
     a_high_resolution_fetch_counts_a_partial_block();
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
+    a_hold_stays_with_its_frame_and_its_handlers();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();

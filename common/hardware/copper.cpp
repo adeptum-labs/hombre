@@ -165,6 +165,8 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     late_before_ = 0;
     held_ = 0;
     held_at_ = 0;
+    beam_frame_ = frame;
+    released_at_ = ~0ull;
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.line[0] = plain_line();
@@ -182,12 +184,16 @@ void CopperBeam::beam_at(u64 frame, u32 line) {
     if (out_ == nullptr || frame < frame_) {
         return;
     }
+    beam_frame_ = frame;
     if (frame - frame_ > 1) {
         late_before_ = ~0ull;
-        return;
+    } else {
+        const u64 now = (frame - frame_) * end_ + u64{line} * kLineClocks;
+        late_before_ = now > end_ / 2 ? now - end_ / 2 : 0;
     }
-    const u64 now = (frame - frame_) * end_ + u64{line} * kLineClocks;
-    late_before_ = now > end_ / 2 ? now - end_ / 2 : 0;
+    if (released_at_ < late_before_) {
+        late_before_ = released_at_;
+    }
 }
 
 void CopperBeam::hold(u16 lines) {
@@ -195,12 +201,38 @@ void CopperBeam::hold(u16 lines) {
     held_at_ = pos_;
 }
 
+void CopperBeam::release() {
+    if (held_ != 0 && held_at_ < released_at_) {
+        released_at_ = held_at_;
+    }
+    held_ = 0;
+}
+
+u64 CopperBeam::serve(u16 lines, u64 beam_frame) {
+    if (out_ == nullptr) {
+        return ~0ull;
+    }
+    u64 from = ~0ull;
+    if ((held_ & lines) != 0) {
+        from = held_clock();
+    } else if ((lines & CustomChips::kVerticalBlank) != 0 && beam_frame > frame_) {
+        from = beam_frame * end_;
+    }
+    if (from != ~0ull) {
+        release();
+    }
+    return from;
+}
+
 void CopperBeam::finish() {
     if (out_ == nullptr) {
         return;
     }
-    held_ = 0;
+    release();
+    const u16 lines = hold_lines_;
+    hold_lines_ = 0;
     run_until(end_);
+    hold_lines_ = lines;
     apply_pending_modulo();
     start_lines_to(out_->lines - 1);
     done_lines_ = out_->lines;
@@ -330,7 +362,8 @@ bool CopperBeam::move(u32 reg, u16 value) {
     if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0) {
         const u16 intena = chips_->intena();
         const u16 raised = static_cast<u16>(value & hold_lines_ & intena);
-        if ((intena & CustomChips::kMasterEnable) != 0 && raised != 0) {
+        if ((intena & CustomChips::kMasterEnable) != 0 && raised != 0 &&
+            beam_frame_ == frame_) {
             held_ = raised;
         }
     }

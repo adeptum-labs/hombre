@@ -125,7 +125,8 @@ public:
     // that long runs so late, along with the processor that runs it, and
     // the request it would raise now would come right before the next
     // one, which would then find the program's handler still at work, as
-    // it never does on the chips. start forgets it.
+    // it never does on the chips. start forgets it. A request held back
+    // by a wait at an earlier one (hold) is never late.
     void beam_at(u64 frame, u32 line);
     bool started() const { return out_ != nullptr; }
     // The lines of the frame whose picture is final, the beam having left
@@ -144,14 +145,24 @@ public:
     // copper and the fetches wait right after it, until release. The
     // chips' processor takes the request at once, so a handler that
     // changes the registers there changes the lines after it; one that
-    // runs late finds them not fetched yet. None until set; start keeps
-    // them.
+    // runs late finds them not fetched yet. Only while the beam is in the
+    // copper's frame, as beam_at last gave it: a copper that runs the rest
+    // of a frame the beam has left, or finishes it, waits for nothing.
+    // None until set; start keeps them.
     void hold_at_requests(u16 lines) { hold_lines_ = lines; }
     // Has the copper wait where it is for the requests of lines, as a MOVE
     // that raises them would.
     void hold(u16 lines);
     // Lets the copper run on from where it waits.
-    void release() { held_ = 0; }
+    void release();
+    // Exec is about to call the handlers of lines while the beam is in
+    // frame beam_frame. A copper that waits at one of their requests runs
+    // on, as does one that waits elsewhere when the vertical blank's
+    // servers come in a frame it has yet to start. Gives where the beam
+    // the handlers read lags from, as beam_clock counts it: the place of
+    // their request, or the start of the beam's frame for the vertical
+    // blank's in such a frame; ~0 for none.
+    u64 serve(u16 lines, u64 beam_frame);
     // The requests the copper waits at, 0 while it runs.
     u16 held() const { return held_; }
     // Where it waits, as beam_clock counts the beam.
@@ -205,6 +216,11 @@ private:
     u16 hold_lines_ = 0;
     u16 held_ = 0;
     u64 held_at_ = 0;
+    // The frame the beam is in, as beam_at last gave it, and the earliest
+    // place a wait was released from this frame: no request after it is
+    // late.
+    u64 beam_frame_ = 0;
+    u64 released_at_ = ~0ull;
 };
 
 // The beam time of colour clock hpos of line in frame number frame of
