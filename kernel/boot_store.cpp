@@ -71,9 +71,12 @@ struct Buffers {
     kernel_slot::SlotWriter kernel_slot;
 };
 
+constexpr const char* kBootStick = "the boot stick";
+constexpr const char* kBootDisk = "the boot disk";
+
 constinit BootVolume boot_volume{};
 // What the log lines call the boot volume's disk.
-constinit const char* medium = "the boot stick";
+constinit const char* medium = kBootStick;
 constinit bool on_hard_disk = false;
 constinit Fat32Reader reader{};
 constinit Buffers* buffers = nullptr;
@@ -138,6 +141,57 @@ public:
     }
 };
 
+// The volume with the serial the loader read, and why it is not to be
+// written; reason is followed by more in the log line.
+struct BootSearch {
+    BootVolume volume{};
+    bool found = false;           // one volume carries the serial
+    bool hard_disk = false;
+    u32 disk = 0;                 // its number, on a hard disk
+    const char* reason = nullptr;
+    const char* more = "";
+};
+
+// Logs nothing.
+BootSearch find_boot_volume(const BootInfo& info) {
+    BootSearch search;
+    if ((info.boot_volume_flags & kBootVolumeSerialKnown) == 0) {
+        search.reason = "the loader did not name the boot volume";
+        return search;
+    }
+    // Every stick and hard disk is looked at, so that a stick Hombre was
+    // installed from, still plugged in beside the hard disk it went to,
+    // makes two and neither is written.
+    BootVolume stick{};
+    HardBootVolume hard{};
+    const u32 on_sticks = usb_volumes_with_serial(info.boot_volume_serial, stick);
+    const u32 on_hard_disks = hard_disks_with_serial(info.boot_volume_serial, hard);
+    const u32 matches = on_sticks + on_hard_disks;
+    if (matches != 1) {
+        search.reason = matches == 0 ? "no disk holds the boot volume"
+                                     : "two volumes carry the boot volume's serial";
+        return search;
+    }
+    search.found = true;
+    if (on_sticks == 1) {
+        search.volume = stick;
+    } else {
+        search.volume = hard.boot;
+        search.hard_disk = true;
+        search.disk = hard.disk;
+        if (!hard.read_only && hard.fit != FatVolumeFit::Ok) {
+            search.reason = "the boot disk is not safe to write: ";
+            search.more = to_string(hard.fit);
+            return search;
+        }
+    }
+    if (search.volume.window.write == nullptr) {
+        search.reason = search.hard_disk ? kBootDisk : kBootStick;
+        search.more = " cannot be written";
+    }
+    return search;
+}
+
 bool mount() {
     return fat_volume_mount(reader, boot_volume.window, boot_volume.volume) == Fat32Error::Ok;
 }
@@ -157,44 +211,23 @@ void fat_now(u16& date, u16& time) {
 }
 
 BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, settings::Text& text) {
-    if ((info.boot_volume_flags & kBootVolumeSerialKnown) == 0) {
-        memory_only("the loader did not name the boot volume");
-        return state;
-    }
-    // Every stick and hard disk is looked at, so that a stick Hombre was
-    // installed from, still plugged in beside the hard disk it went to,
-    // makes two and neither is written.
-    BootVolume stick{};
-    HardBootVolume hard{};
-    const u32 on_sticks = usb_volumes_with_serial(info.boot_volume_serial, stick);
-    const u32 on_hard_disks = hard_disks_with_serial(info.boot_volume_serial, hard);
-    const u32 matches = on_sticks + on_hard_disks;
-    if (matches == 0) {
-        memory_only("no disk holds the boot volume");
-        return state;
-    }
-    if (matches > 1) {
-        memory_only("two volumes carry the boot volume's serial");
+    const BootSearch search = find_boot_volume(info);
+    if (!search.found) {
+        memory_only(search.reason, search.more);
         return state;
     }
     volume_found = true;
     boot_serial = info.boot_volume_serial;
-    if (on_sticks == 1) {
-        boot_volume = stick;
-    } else {
-        boot_volume = hard.boot;
-        medium = "the boot disk";
+    boot_volume = search.volume;
+    if (search.hard_disk) {
+        medium = kBootDisk;
         on_hard_disk = true;
         serial::write("settings: the boot volume is on hd");
-        serial::write_dec(hard.disk);
+        serial::write_dec(search.disk);
         serial::write("\n");
-        if (!hard.read_only && hard.fit != FatVolumeFit::Ok) {
-            memory_only("the boot disk is not safe to write: ", to_string(hard.fit));
-            return state;
-        }
     }
-    if (boot_volume.window.write == nullptr) {
-        memory_only(medium, " cannot be written");
+    if (search.reason != nullptr) {
+        memory_only(search.reason, search.more);
         return state;
     }
     const u64 phys = pages.alloc_pages((sizeof(Buffers) + kPageBytes - 1) / kPageBytes);
