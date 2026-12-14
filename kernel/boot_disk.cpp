@@ -47,6 +47,7 @@
 
 #include "../common/amiga_fs.hpp"
 #include "../common/amiga_fs_write.hpp"
+#include "../common/floppy_watch.hpp"
 #include "../common/boot_disk_kind.hpp"
 #include "../common/devlink/wire.hpp"
 #include "../common/disk_browser.hpp"
@@ -653,17 +654,6 @@ constinit DiskUnits floppy_units{};
 constinit bool sad_disk_waiting = false;
 
 // --- floppy media ------------------------------------------------------------
-//
-// The host can put another disk in a floppy drive under a running system. A
-// drive's medium is told by a few of its sectors: the start, where a DMS
-// archive has its header, an ADZ its gzip header and an ADF its boot block,
-// the root block of an ADF, where its name and dates are, and the last
-// sectors, where an ADZ's gzip trailer tells one archive from another.
-
-struct FloppyWatch {
-    bool active;
-    u64 signature;
-};
 
 constinit FloppyWatch floppy_watches[kFloppyDrives]{};
 PhysAllocator* watch_pages = nullptr;
@@ -671,47 +661,14 @@ u64 watch_scratch = 0;  // a page the signature reads go to
 u64 write_bounce = 0;   // the page a device save goes out from
 u64 watch_next_us = 0;
 constexpr u64 media_poll_us = 1000000;
-constexpr u64 media_signature_sectors[] = {0, 1, 2, 880, 881};
 
-// A hash of a medium's signature sectors and its size, read with `add`,
-// which hashes one sector in and says whether it could.
-template <typename Add>
-bool signature_of(u64 sectors, Add add, u64& out) {
-    u64 hash = 0xCBF29CE484222325ull ^ sectors;
-    for (const u64 sector : media_signature_sectors) {
-        if (sector < sectors && !add(sector, hash)) {
-            return false;
-        }
-    }
-    // An ADZ has nothing at sectors 880 and 881 when its stream ends before
-    // them. Its gzip trailer, whose checksum tells two archives apart, lies
-    // within the last two sectors: the padding before a sector boundary is
-    // at most 511 bytes.
-    for (u64 back = 1; back <= 2 && back <= sectors; ++back) {
-        if (!add(sectors - back, hash)) {
-            return false;
-        }
-    }
-    out = hash;
-    return true;
-}
-
-void hash_bytes(const u8* data, u64& hash) {
-    for (u32 i = 0; i < kVirtioBlkSectorSize; ++i) {
-        hash = (hash ^ data[i]) * 0x100000001B3ull;
-    }
-}
-
-// The signature of the drive's medium. False when a read fails.
-bool floppy_signature(VirtioBlk& device, u64& out) {
-    return signature_of(
+// The signature of the drive's medium, read into the page. False when a
+// read fails.
+bool floppy_signature(VirtioBlk& device, u64 page, MediumSignature& out) {
+    return read_medium_signature(
         device.sector_count(),
-        [&](u64 sector, u64& hash) {
-            if (!device.read(sector, 1, watch_scratch)) {
-                return false;
-            }
-            hash_bytes(watch_pages->to_ptr(watch_scratch), hash);
-            return true;
+        [&](u64 sector) -> const u8* {
+            return device.read(sector, 1, page) ? watch_pages->to_ptr(page) : nullptr;
         },
         out);
 }
@@ -866,31 +823,32 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     free_image(phys_pages, old);
 }
 
-// A device save leaves the drive holding what memory does: the signature is
-// taken from memory, so the next poll sees no new disk.
-void refresh_watch(u32 n) {
-    FloppyWatch& watch = floppy_watches[n];
-    const FloppyImage& image = drive_slot(n).image;
-    if (!watch.active || !image.holds()) {
-        return;
-    }
-    signature_of(
-        image.sectors(),
-        [&](u64 sector, u64& hash) {
-            hash_bytes(image.data() + sector * kVirtioBlkSectorSize, hash);
-            return true;
-        },
-        watch.signature);
-}
-
 ImageSave& save_of(void* ctx) { return *static_cast<ImageSave*>(ctx); }
+
+// Writes a sector to the drive's own device, unless it holds another disk
+// by now: the poll then reads that one.
+bool write_to_device(u32 n, u32 sector, const u8* data) {
+    VirtioBlk& device = drive_devices[n];
+    FloppyWatch& watch = floppy_watches[n];
+    const bool same = watch.may_write([&](MediumSignature& now) {
+        return device.refresh_capacity() && floppy_signature(device, write_bounce, now);
+    });
+    if (!same) {
+        return false;
+    }
+    __builtin_memcpy(watch_pages->to_ptr(write_bounce), data, kVirtioBlkSectorSize);
+    if (!device.write(sector, 1, write_bounce)) {
+        return false;
+    }
+    watch.wrote(sector, data);
+    return true;
+}
 
 bool save_write(void* ctx, u32 sector, const u8* data) {
     const ImageSave& s = save_of(ctx);
     switch (s.kind) {
     case SaveKind::Device:
-        __builtin_memcpy(watch_pages->to_ptr(write_bounce), data, kVirtioBlkSectorSize);
-        return drive_devices[s.drive].write(sector, 1, write_bounce);
+        return write_to_device(s.drive, sector, data);
     case SaveKind::Partition:
         return s.partition.write(s.partition.ctx, static_cast<u32>(s.sector[sector]), data);
     case SaveKind::Fat:
@@ -906,11 +864,8 @@ bool save_flush(void* ctx) {
     const ImageSave& s = save_of(ctx);
     switch (s.kind) {
     case SaveKind::Device:
-        if (!drive_devices[s.drive].flush()) {
-            return false;
-        }
-        refresh_watch(s.drive);
-        return true;
+        floppy_watches[s.drive].recheck();
+        return drive_devices[s.drive].flush();
     case SaveKind::Partition:
         return s.partition.flush == nullptr || s.partition.flush(s.partition.ctx);
     case SaveKind::Fat:
@@ -1225,7 +1180,7 @@ void floppy_watch_start(PhysAllocator& phys_pages, const bool* present) {
         FloppyWatch& watch = floppy_watches[n];
         watch = FloppyWatch{};
         if (present[n] && drive_devices[n].sector_count() != 0 &&
-            floppy_signature(drive_devices[n], watch.signature)) {
+            floppy_signature(drive_devices[n], watch_scratch, watch.signature)) {
             watch.active = true;
         }
     }
@@ -1397,10 +1352,10 @@ void follow_waiting_drives(PhysAllocator& phys_pages, Drives& drives,
 // of what the monitor may have put there. A drive that is absent has no
 // medium to touch.
 void wait_for_df0_medium(PhysAllocator& phys_pages, MmioMapper& mmio, PciAddress address,
-                         bool watching, u64& signature) {
-    u64 changed = 0;
+                         bool watching, MediumSignature& signature) {
+    MediumSignature changed{};
     if (!watching || !drive_devices[0].refresh_capacity() ||
-        !floppy_signature(drive_devices[0], changed) || changed == signature) {
+        !floppy_signature(drive_devices[0], watch_scratch, changed) || changed == signature) {
         return;
     }
     signature = changed;
@@ -1431,9 +1386,9 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     serial::write("halting\n");
     boot_monitor::start(info);
     const bool watching = present[0] && floppy_scratch_start(phys_pages);
-    u64 signature = 0;
+    MediumSignature signature{};
     if (watching) {
-        floppy_signature(drive_devices[0], signature);
+        floppy_signature(drive_devices[0], watch_scratch, signature);
     }
     u32 changes[kFloppyDrives] = {image_changes[0], image_changes[1], image_changes[2],
                                   image_changes[3]};
@@ -2045,9 +2000,11 @@ void boot_disk_poll_media(Dos* dos) {
     watch_next_us = now + media_poll_us;
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         FloppyWatch& watch = floppy_watches[n];
-        u64 signature = 0;
+        MediumSignature signature{};
+        watch.recheck();
         if (!watch.active || !drive_devices[n].refresh_capacity() ||
-            !floppy_signature(drive_devices[n], signature) || signature == watch.signature) {
+            !floppy_signature(drive_devices[n], watch_scratch, signature) ||
+            signature == watch.signature) {
             continue;
         }
         watch.signature = signature;
