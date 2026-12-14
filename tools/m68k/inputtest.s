@@ -28,8 +28,14 @@
 | of its own, as a game does, and its handler takes the presses of F1 to
 | F10, a move of the mouse and a press and release of its left button out,
 | until all came or 20 seconds went by; JOY0DAT, which the program reads
-| itself, has to count the move too.
+| itself, has to count the move too. With "release" it shows its copper
+| list too, waits for the left Shift key and the left mouse button to be
+| held, and then holds the interrupts off, with Disable for three seconds
+| and with INTENA's master bit a little longer, while both are let go:
+| PeekQualifier has to tell that they went up.
 
+        .set    Disable, -120
+        .set    Enable, -126
         .set    CloseLibrary, -414
         .set    OpenDevice, -444
         .set    CloseDevice, -450
@@ -56,7 +62,11 @@
         .set    gb_copinit, 38
         .set    MEMF_CHIP, 2
         .set    CUSTOM, 0xDFF000
+        .set    VPOSR, 0x004
         .set    JOY0DAT, 0x00A
+        .set    INTENA, 0x09A
+        .set    INTF_SETCLR, 0x8000
+        .set    INTF_INTEN, 0x4000
         .set    COP1LC, 0x080
         .set    COPJMP1, 0x088
         .set    DMACON, 0x096
@@ -108,6 +118,12 @@
 | How long the copper mode waits for the keys, in steps of a tenth of a
 | second.
         .set    F_STEPS, 200
+| The qualifiers of the left Shift key and the left mouse button, how long
+| the release mode waits for them to be held, in steps of a fiftieth of a
+| second, and the frames it holds the interrupts off for then.
+        .set    HELD, 0x4001
+        .set    HOLD_STEPS, 1000
+        .set    HOLD_FRAMES, 150
         .set    RETURN_FAIL, 20
 
         .text
@@ -174,7 +190,10 @@ _start:
         beq     wait_forever
         cmpi.b  #'s',(%a2)
         beq     wait_forever
+        move.b  (%a2),mode
         cmpi.b  #'c',(%a2)
+        beq     copper
+        cmpi.b  #'r',(%a2)
         beq     copper
 
         | A Z typed by the program, its press and its release.
@@ -254,7 +273,8 @@ done:
         rts
 
 | Shows an empty copper list of its own and waits for the handler to see
-| F1 to F10 and the mouse, then gives the display back. A4 =
+| F1 to F10 and the mouse, then gives the display back; the release mode
+| goes on at release once the list shows. A4 =
 | graphics.library, A2 = the custom chips, D5 = the copper list, D4 = the
 | View shown before, D3 = the steps left, D2 = JOY0DAT as the list came.
 copper:
@@ -284,6 +304,8 @@ copper:
         move.w  JOY0DAT(%a2),joy0
         lea     msg_copper(%pc),%a0
         bsr     put_str
+        cmpi.b  #'r',mode
+        beq     release
         move.w  #F_STEPS-1,%d3
 1:      cmpi.w  #ALL_F_KEYS,fseen
         bne.s   4f
@@ -296,16 +318,7 @@ copper:
 2:      move.w  JOY0DAT(%a2),%d0
         cmp.w   joy0,%d0
         sne     joymoved
-        move.l  gb_copinit(%a4),COP1LC(%a2)
-        move.w  %d0,COPJMP1(%a2)
-        movea.l %a4,%a6
-        movea.l %d4,%a1
-        jsr     LoadView(%a6)
-        jsr     WaitTOF(%a6)
-        movea.l 4.w,%a6
-        movea.l %d5,%a1
-        moveq   #4,%d0
-        jsr     FreeMem(%a6)
+        bsr     hide_copper
         moveq   #0,%d6
         moveq   #0,%d0
         move.w  fseen,%d0
@@ -342,6 +355,86 @@ close_gfx:
         movea.l %a4,%a1
         jsr     CloseLibrary(%a6)
         bra     remove
+
+| Gives the display back: the system's copper list and the View shown
+| before, and frees the program's list.
+hide_copper:
+        move.l  gb_copinit(%a4),COP1LC(%a2)
+        move.w  %d0,COPJMP1(%a2)
+        movea.l %a4,%a6
+        movea.l %d4,%a1
+        jsr     LoadView(%a6)
+        jsr     WaitTOF(%a6)
+        movea.l 4.w,%a6
+        movea.l %d5,%a1
+        moveq   #4,%d0
+        jsr     FreeMem(%a6)
+        rts
+
+| The release mode, with the copper list shown: waits for the left Shift
+| key and the left mouse button to be held, then holds the interrupts off
+| for HOLD_FRAMES frames with Disable and INTENA's master bit, and half a
+| second more with the master bit alone, while they are let go, and
+| reports whether PeekQualifier still has them. D3 = the steps or frames
+| left, D2 = the qualifiers after.
+release:
+        lea     msg_hold(%pc),%a0
+        bsr     put_str
+        move.w  #HOLD_STEPS-1,%d3
+1:      movea.l io_Device(%a3),%a6
+        jsr     PeekQualifier(%a6)
+        andi.w  #HELD,%d0
+        cmpi.w  #HELD,%d0
+        beq.s   2f
+        moveq   #1,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        dbra    %d3,1b
+        bsr     hide_copper
+        lea     msg_never_held(%pc),%a0
+        bsr     put_str
+        bra     close_gfx
+2:      movea.l 4.w,%a6
+        jsr     Disable(%a6)
+        move.w  #INTF_INTEN,INTENA(%a2)
+        move.w  #HOLD_FRAMES-1,%d3
+        bsr     beam_line
+        move.l  %d0,%d1
+3:      bsr     beam_line
+        cmp.l   %d1,%d0
+        exg     %d0,%d1
+        bcc.s   3b
+        dbra    %d3,3b
+        jsr     Enable(%a6)
+        moveq   #25,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        move.w  #INTF_SETCLR+INTF_INTEN,INTENA(%a2)
+        moveq   #25,%d1
+        jsr     Delay(%a6)
+        movea.l io_Device(%a3),%a6
+        jsr     PeekQualifier(%a6)
+        move.l  #HELD,%d2
+        and.l   %d0,%d2
+        bsr     hide_copper
+        tst.l   %d2
+        bne.s   4f
+        lea     msg_let_go(%pc),%a0
+        bsr     put_str
+        moveq   #0,%d6
+        bra     close_gfx
+4:      move.l  %d2,-(%sp)
+        lea     fmt_still_held(%pc),%a0
+        bsr     printf
+        addq.l  #4,%sp
+        bra     close_gfx
+
+| The beam's line in D0, V8 included.
+beam_line:
+        move.l  VPOSR(%a2),%d0
+        lsr.l   #8,%d0
+        andi.l  #0x1FF,%d0
+        rts
 
 wait_forever:
         lea     msg_waiting(%pc),%a0
@@ -466,6 +559,10 @@ msg_mouse:      .asciz  "inputtest: the mouse came\n"
 fmt_mouse:      .asciz  "inputtest: mouse seen %lx\n"
 msg_joy_moved:  .asciz  "inputtest: JOY0DAT moved\n"
 msg_joy_still:  .asciz  "inputtest: JOY0DAT still\n"
+msg_hold:       .asciz  "inputtest: hold Shift and the button\n"
+msg_never_held: .asciz  "inputtest: Shift and the button never held\n"
+msg_let_go:     .asciz  "inputtest: let go while away\n"
+fmt_still_held: .asciz  "inputtest: still held %lx\n"
         .even
         .bss
         .even
@@ -479,3 +576,4 @@ fseen:          .skip   2
 joy0:           .skip   2
 mseen:          .skip   1
 joymoved:       .skip   1
+mode:           .skip   1

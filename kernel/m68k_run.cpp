@@ -961,10 +961,17 @@ void poll_mouse() {
     bool moved = false;
     i32 wheel = 0;
     for (u32 i = 0; i < count; ++i) {
-        const MouseSample& sample = samples[i];
+        MouseSample sample = samples[i];
         if (chip_input) {
             amiga_hardware.move_mouse(sample.dx, sample.dy);
-            if (!system_reads) {
+        }
+        if (!system_reads) {
+            // Only the buttons the system has down that went up reach it,
+            // so that none stays down for it.
+            const u8 held = raw_mouse_buttons;
+            sample = MouseSample{};
+            sample.buttons = static_cast<u8>(held & samples[i].buttons);
+            if (sample.buttons == held) {
                 continue;
             }
         }
@@ -1459,6 +1466,54 @@ bool take_system_key_report(u8 (&report)[KeyDecoder::kReportBytes]) {
     return taken;
 }
 
+// The keys the system's keyboard has down, as the bytes of the last report
+// it took or has yet to take from system_key_reports: the boot processor's
+// polls and its tick note each they hand it.
+static_assert(KeyDecoder::kReportBytes == sizeof(u64));
+constinit u64 system_keys = 0;
+
+void note_system_keys(const u8 (&report)[KeyDecoder::kReportBytes]) {
+    u64 bits = 0;
+    __builtin_memcpy(&bits, report, sizeof bits);
+    __atomic_store_n(&system_keys, bits, __ATOMIC_RELAXED);
+}
+
+// For a task's poll while no program has the keyboard's chip: the
+// keyboard's next report, which the system's keyboard has from then on.
+bool poll_system_keys(u8 (&report)[KeyDecoder::kReportBytes]) {
+    if (!usb_keyboard_poll(report)) {
+        return false;
+    }
+    note_system_keys(report);
+    return true;
+}
+
+// For the boot processor's tick: hands report on to the system's keyboard,
+// whole while the system reads the keys, and otherwise only with the keys
+// it has down that report still has, so that a key let go meanwhile goes
+// up for it too and none it has yet to see goes down.
+void give_system_keys(const u8 (&report)[KeyDecoder::kReportBytes], bool reads) {
+    ChipKeyReport next{};
+    if (reads) {
+        __builtin_memcpy(next.bytes, report, sizeof next.bytes);
+    } else {
+        const u64 bits = __atomic_load_n(&system_keys, __ATOMIC_RELAXED);
+        ChipKeyReport held{};
+        __builtin_memcpy(held.bytes, &bits, sizeof held.bytes);
+        next.bytes[0] = held.bytes[0] & report[0];
+        for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
+            const u8 key = held.bytes[2 + s];
+            next.bytes[2 + s] = key != 0 && slots_have_key(report + 2, key) ? key : 0;
+        }
+        if (__builtin_memcmp(next.bytes, held.bytes, sizeof next.bytes) == 0) {
+            return;
+        }
+    }
+    if (system_key_reports.push(next)) {
+        note_system_keys(next.bytes);
+    }
+}
+
 // For the boot processor's tick: while a program has the keyboard's chip,
 // its keys go there from here, whatever its tasks do, under Forbid and
 // Disable too, as an Amiga's keyboard talks to its CIA whatever the
@@ -1474,11 +1529,7 @@ void feed_chip_keys_from_tick() {
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize count = chip_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
         feed_chip_keyboard(report, events, count);
-        if (system_reads) {
-            ChipKeyReport copy{};
-            __builtin_memcpy(copy.bytes, report, sizeof copy.bytes);
-            (void)system_key_reports.push(copy);
-        }
+        give_system_keys(report, system_reads);
     }
     if (taken != 0) {
         __atomic_fetch_add(&chip_key_reports, taken, __ATOMIC_RELEASE);
@@ -1515,7 +1566,7 @@ void poll_keys() {
     const bool chip_input = chip_input_wanted();
     u8 report[KeyDecoder::kReportBytes];
     for (u32 i = 0; i < poll_budget && (take_system_key_report(report) ||
-                                         (!chip_input && usb_keyboard_poll(report)));
+                                         (!chip_input && poll_system_keys(report)));
          ++i) {
         Console& c = active_console();
         last_active_console = c.index;

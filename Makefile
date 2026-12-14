@@ -897,7 +897,9 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # handler that never returns is taken out once its block budget is used.
 # While a program shows a copper list of its own, the keys and the mouse
 # still reach its handler, F1 to F10 among them, as JOY0DAT still counts
-# the mouse for the program, and the shell gets them again after it.
+# the mouse for the program, and the shell gets them again after it. A key
+# and a button let go while such a program holds the interrupts off go up
+# for the system too.
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "i n p u t t e s t ret" \
 	    --mouse-after "inputtest: ready" \
 	    --mouse "sendkey x;sendkey q;sendkey a;sendkey ret;$(MONITOR_STEP);$(TYPE_VERSION)" \
@@ -911,6 +913,11 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "inputtest: the mouse came" "inputtest: JOY0DAT moved" \
 	    "input.device: removed the handler inputtest at" "inputtest: done" \
 	    "m68k: C:inputtest returned 0" "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "i n p u t t e s t spc r e l e a s e ret" \
+	    --mouse-after "inputtest: hold Shift and the button" \
+	    --mouse "mouse_button 1;sendkey shift 1500;$(MONITOR_STEP);mouse_button 0" \
+	    --absent "panic:" "inputtest: let go while away" "inputtest: done" \
+	    "m68k: C:inputtest returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc i n p u t t e s t spc w a i t ret" \
 	    --mouse-after "inputtest: waiting" \
