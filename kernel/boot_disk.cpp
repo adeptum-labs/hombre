@@ -22,6 +22,7 @@
  */
 
 #include "boot_disk.hpp"
+#include "boot_store.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
 #include "boot_monitor.hpp"
@@ -59,6 +60,7 @@
 #include "../common/monitor_ui.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
+#include "../common/warm_boot.hpp"
 #include "g80/g80_display_api.hpp"
 #include "gfx_select.hpp"
 #include "m68k_run.hpp"
@@ -93,6 +95,13 @@ PhysAllocator* disk_allocator = nullptr;
 // browser lists as BOOT:.
 constinit const BootFile* boot_file_list = nullptr;
 constinit u32 boot_file_count = 0;
+// The boot files the loader read, ahead of those a restart carried.
+constinit u32 boot_files_lasting = 0;
+// The volume they were read from, when it may be written; its reader keeps a
+// pointer to the window.
+constinit BootVolume boot_target{};
+constinit bool boot_target_found = false;
+constinit Fat32Reader boot_reader{};
 
 // The virtio-blk device in PCI slot kFirstDriveSlot + n is drive n; the one
 // in slot kFirstHardDiskSlot + n is hard disk n. The rest of the hard disk
@@ -725,11 +734,13 @@ struct ImageSave {
     u32 drive;                    // the drive it serves, for the model and the watch
     BlockSource partition;        // Partition: the hard volume's source
     UsbVolumeMount stick;         // Fat: the stick's window with write, guarded
-    BlockCache* cache;            // Fat: the stick's, flushed after each change
+    bool on_stick;                // Fat: else on the boot volume, through window
+    FatDiskWindow window;
+    BlockCache* cache;            // Fat: flushed after each change
     const void* medium;           // with sector[0], tells one file from another
     ImageFile pin;                // Partition: the file dos keeps out of use
-    char where[kDiskPathBytes];   // "its drive", "DH0:Disks/x.adf"
-    u64 sector[kMaxImageSectors];  // Partition: block; Fat: sector of the stick
+    char where[kDiskPathBytes];   // "its drive", "DH0:Disks/x.adf", "BOOT:x.adf"
+    u64 sector[kMaxImageSectors];  // Partition: block; Fat: window sector
 };
 static_assert(__is_trivially_copyable(ImageSave));
 
@@ -837,7 +848,8 @@ bool save_write(void* ctx, u32 sector, const u8* data) {
     case SaveKind::Partition:
         return s.partition.write(s.partition.ctx, static_cast<u32>(s.sector[sector]), data);
     case SaveKind::Fat:
-        return usb_volume_mount_write(s.stick, s.sector[sector], data);
+        return s.on_stick ? usb_volume_mount_write(s.stick, s.sector[sector], data)
+                          : s.window.write(s.window.ctx, s.sector[sector], data);
     case SaveKind::None:
         break;
     }
@@ -856,7 +868,7 @@ bool save_flush(void* ctx) {
     case SaveKind::Partition:
         return s.partition.flush == nullptr || s.partition.flush(s.partition.ctx);
     case SaveKind::Fat:
-        return s.stick.valid() && s.cache->flush();
+        return (!s.on_stick || s.stick.valid()) && s.cache->flush();
     case SaveKind::None:
         break;
     }
@@ -879,10 +891,11 @@ struct ImageOrigin {
     // Partition
     u32 hard = 0;
     DirEntry file{};
-    // Fat: the volume the reader mounted through the stick's mount
+    // Fat: the file, found by the reader on a stick's mount or on the boot
+    // volume
     Fat32Reader* reader = nullptr;
     Fat32File fat_file{};
-    const UsbVolumeMount* stick = nullptr;
+    const UsbVolumeMount* stick = nullptr;   // null for the boot volume
     BlockCache* cache = nullptr;
     const char* path = "";        // the browser's path of the file
 };
@@ -950,13 +963,14 @@ const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
     return nullptr;
 }
 
-// Fills save for an image read from a file of a USB stick. The chain of the
+// Fills save for an image read from a file of a FAT volume. The chain of the
 // file gives the sectors, which are all that is ever written.
-const char* save_to_stick(ImageSave& save, const Image& image, const ImageOrigin& origin) {
-    if (!origin.stick->valid()) {
+const char* save_to_fat(ImageSave& save, const Image& image, const ImageOrigin& origin) {
+    if (origin.stick != nullptr && !origin.stick->valid()) {
         return "stick gone";
     }
-    const FatDiskWindow& window = origin.stick->stick;
+    const FatDiskWindow& window =
+        origin.stick != nullptr ? origin.stick->stick : boot_target.window;
     if (window.write == nullptr || origin.cache == nullptr) {
         return "volume cannot be written";
     }
@@ -974,7 +988,12 @@ const char* save_to_stick(ImageSave& save, const Image& image, const ImageOrigin
         }
     }
     save.kind = SaveKind::Fat;
-    save.stick = *origin.stick;
+    save.on_stick = origin.stick != nullptr;
+    if (save.on_stick) {
+        save.stick = *origin.stick;
+    } else {
+        save.window = window;
+    }
     save.cache = origin.cache;
     save.medium = origin.cache;
     copy_text(save.where, sizeof save.where, origin.path);
@@ -996,7 +1015,7 @@ const char* make_save(ImageSave& save, u32 n, const Image& image, const ImageOri
     case SaveKind::Partition:
         return save_to_partition(save, n, image, origin, dos);
     case SaveKind::Fat:
-        return save_to_stick(save, image, origin);
+        return save_to_fat(save, image, origin);
     }
     return "nowhere to save it";  // the dev link, a boot file's memory copy
 }
@@ -1007,7 +1026,8 @@ const char* in_other_drive(u32 n, const ImageSave& save) {
     static constinit char text[] = "in DF0:";
     for (u32 m = 0; m < kFloppyDrives; ++m) {
         const ImageSave& other = drive_slot(m).save;
-        const bool gone = other.kind == SaveKind::Fat && !other.stick.valid();
+        const bool gone =
+            other.kind == SaveKind::Fat && other.on_stick && !other.stick.valid();
         if (m != n && other.kind != SaveKind::None && !gone && other.medium == save.medium &&
             other.sector[0] == save.sector[0]) {
             text[5] = static_cast<char>('0' + m);
@@ -1455,6 +1475,8 @@ void use_boot_files(const BootInfo& info, PhysAllocator& phys_pages) {
     }
     boot_file_list = files;
     boot_file_count = info.file_count;
+    boot_files_lasting =
+        warm_boot::lasting_boot_files(files, info.file_count, info.regions, info.region_count);
     serial::write("boot files: ");
     serial::write_dec(boot_file_count);
     serial::write("\n");
@@ -1610,6 +1632,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     hard_volume_count = hard_count;
     // The sticks' FAT volumes, for the monitor to insert floppy images from.
     usb_volumes_find(hard_disks, kMaxHardDisks);
+    boot_target_found = boot_store_volume(info, boot_target);
     net_start(info, phys_pages, mmio);
     bool hard_boot = false;
     i32 hard_boot_priority = 0;
@@ -1970,6 +1993,7 @@ struct InsertJob {
     const AdfVolume* source = nullptr;
     const BootFile* boot_file = nullptr;
     bool fat = false;
+    Fat32Reader* reader = nullptr;   // fat: of fat_file
     Fat32File fat_file{};
     DirEntry file{};
     u32 hard = 0;                 // the partition `file` is on
@@ -1991,6 +2015,19 @@ constinit Fat32Reader insert_reader{};
 // it fail and the insert ends with a read error.
 constinit UsbVolumeMount browse_mount{};
 constinit UsbVolumeMount insert_mount{};
+
+// Finds on the boot volume the file the loader read from there, to read it
+// from the volume again: the loader's copy goes stale with the first write.
+// Mounted each time, which drops the FAT a log save may have changed.
+bool find_on_boot_volume(const BootFile& file, Fat32File& out) {
+    return boot_target_found &&
+           static_cast<u32>(&file - boot_file_list) < boot_files_lasting &&
+           (file.bytes == 901120 || file.bytes == 1802240) &&
+           fat_volume_mount(boot_reader, boot_target.window, boot_target.volume) ==
+               Fat32Error::Ok &&
+           boot_reader.find_path(file.name, out) == Fat32Error::Ok &&
+           (out.attributes & 0x10) == 0 && out.size == file.bytes;
+}
 
 // Publishes the status and whether the listing is still loading; the
 // entries and the path stay as they were.
@@ -2174,6 +2211,7 @@ void start_insert(const MonitorRequest& request) {
     Fat32File fat_file{};
     u32 hard = 0;
     u32 size = 0;
+    bool from_volume = false;
     if (from_usb) {
         const Fat32Error error =
             usb_volume_mount(partition, insert_reader, insert_mount, true);
@@ -2202,6 +2240,7 @@ void start_insert(const MonitorRequest& request) {
             return;
         }
         size = static_cast<u32>(boot_file->bytes);
+        from_volume = find_on_boot_volume(*boot_file, fat_file);
     } else {
         if (split) {
             volume = partition_volume(partition, &hard);
@@ -2240,7 +2279,8 @@ void start_insert(const MonitorRequest& request) {
     insert.drive = request.drive;
     insert.source = volume;
     insert.boot_file = boot_file;
-    insert.fat = from_usb;
+    insert.fat = from_usb || from_volume;
+    insert.reader = from_volume ? &boot_reader : &insert_reader;
     insert.fat_file = fat_file;
     insert.file = file;
     insert.hard = hard;
@@ -2380,12 +2420,24 @@ void finish_insert(Dos* dos) {
                            ? static_cast<i32>(insert.boot_file - boot_file_list)
                            : kSourceOther};
     char path[kDiskPathBytes];
+    path[0] = '\0';
     if (insert.source != nullptr) {
         origin.kind = SaveKind::Partition;
         origin.hard = insert.hard;
         origin.file = insert.file;
         copy_text(path, sizeof path, insert.path);
         origin.path = path;
+    } else if (insert.reader == &boot_reader) {
+        u32 n = 0;
+        append_text(path, sizeof path, n, "BOOT:");
+        append_text(path, sizeof path, n, insert.boot_file->name);
+        origin.kind = SaveKind::Fat;
+        origin.reader = &boot_reader;
+        origin.fat_file = insert.fat_file;
+        origin.cache = boot_target.cache;
+        origin.path = path;
+    } else if (insert.boot_file != nullptr) {
+        origin.why = "boot file not on a writable boot volume";
     } else if (insert.fat) {
         copy_text(path, sizeof path, insert.path);
         char partition[kDiskPartitionBytes];
@@ -2412,7 +2464,7 @@ void run_insert_step(Dos* dos) {
     u32 got = 0;
     if (insert.fat) {
         const Fat32Error error =
-            insert_reader.read_at(insert.fat_file, insert.offset, out, want, got);
+            insert.reader->read_at(insert.fat_file, insert.offset, out, want, got);
         if (error != Fat32Error::Ok) {
             abandon_insert();
             publish_fat_error("insert: read", error);

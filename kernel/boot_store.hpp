@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "disk.hpp"
 #include "../common/kernel_slot_writer.hpp"
 #include "../common/settings_store.hpp"
 #include "page_alloc.hpp"
@@ -45,6 +46,11 @@ enum class BootStoreState : u8 { Memory, Volume };
 // it holds a valid slot; text is left alone otherwise. Logs one "settings:"
 // line, or two for a hard disk. Normal context, once, after usb_volumes_find.
 BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, settings::Text& text);
+
+// The boot volume for the floppy images in its root: false when the loader
+// named none, no disk or two carry its serial, or it may not be written.
+// Logs nothing. Normal context, after usb_volumes_find.
+bool boot_store_volume(const BootInfo& info, BootVolume& out);
 
 // Writes text as the file's next slot, making HOMBRE.CFG first when it is
 // missing, and flushes. Normal context only, as it waits for the disk.

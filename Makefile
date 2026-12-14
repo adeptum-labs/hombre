@@ -471,6 +471,11 @@ $(FIRMWARE_OK): $(FIRMWARE_DIR)/iwlwifi-4965-2.ucode \
 $(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP) $(FIRMWARE_OK)
 	tools/make_image.sh --firmware $(FIRMWARE_DIR) $@ $(LOADER) $(KERNEL) $(DISKS)
 
+# A boot stick with the empty floppy in its root, a boot file.
+FLOPPY_IMAGE := $(BUILD)/hombre-floppy.img
+$(FLOPPY_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(BLANK_ADF) $(FIRMWARE_OK)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) $@ $(LOADER) $(KERNEL) $(BLANK_ADF)
+
 $(STAGE1): $(BUILD)/bios/stage1.o
 	$(KLD) -m elf_i386 -Ttext=0x7C00 -e start --oformat binary $< -o $@
 
@@ -1302,7 +1307,8 @@ FLOPPY_STICK := $(BUILD)/floppy-stick.img
 $(FLOPPY_STICK): tools/make_usb_stick.sh $(BLANK_ADF)
 	tools/make_usb_stick.sh $@ fat32 $(BLANK_ADF)=blank.adf
 
-check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(FLOPPY_STICK) $(ADFTOOL)
+check-floppy-write: image $(FLOPPY_IMAGE) $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) \
+                    $(FLOPPY_STICK) $(ADFTOOL)
 	# DF1: is the file itself, written back to its own drive.
 	cp $(BLANK_ADF) $(BUILD)/floppy-check.adf
 	$(BOOT_CHECK) --disk $(TEST_DISK) --disk1-rw $(BUILD)/floppy-check.adf \
@@ -1326,6 +1332,15 @@ check-floppy-write: image $(TEST_DISK) $(BLANK_ADF) $(FLOPPY_HDF) $(FLOPPY_STICK
 	    "monitor: insert DF1 USB0:blank.adf" \
 	    "disk: DF1: saved to USB0:blank.adf" $(FLOPPY_WRITTEN)
 	mcopy -n -i $(BUILD)/boot-check-stick.img@@1048576 ::blank.adf $(BUILD)/floppy-check.adf
+	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
+	# A boot file, read from and saved to the boot stick; the same file from
+	# USB0: in DF2: is in use already.
+	$(BOOT_CHECK) --image $(notdir $(FLOPPY_IMAGE)) --boot-usb --disk $(TEST_DISK) \
+	    --keys "f12 tab down ret ret ret f12 f12 tab down down ret down ret down down ret f12 e c h o spc h e j spc shift-less d f 1 shift-dot n o t e ret w h y ret" \
+	    "monitor: insert DF1 BOOT:blank.adf" "disk: DF1: saved to BOOT:blank.adf" \
+	    "monitor: insert DF2 USB0:blank.adf" "disk: DF2: write-protected: in DF1:" \
+	    $(FLOPPY_WRITTEN)
+	mcopy -n -i $(BUILD)/boot-check-boot-stick.img@@1048576 ::blank.adf $(BUILD)/floppy-check.adf
 	test "$$($(ADFTOOL) cat $(BUILD)/floppy-check.adf note)" = "hej"
 
 check-usb-browse: image image-bios $(USB_STICK) $(USB_STICK16)

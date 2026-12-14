@@ -274,6 +274,15 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
     return state;
 }
 
+bool boot_store_volume(const BootInfo& info, BootVolume& out) {
+    const BootSearch search = find_boot_volume(info);
+    if (!search.found || search.reason != nullptr) {
+        return false;
+    }
+    out = search.volume;
+    return true;
+}
+
 bool boot_store_save(const settings::Text& text) {
     if (state != BootStoreState::Volume) {
         return false;
