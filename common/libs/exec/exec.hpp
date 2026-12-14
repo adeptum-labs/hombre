@@ -1125,6 +1125,15 @@ public:
     // How long a Disable holds the interrupts off before exec counts them
     // as held off for longer than a moment (interrupts_held_off).
     static constexpr u64 kHeldOffUs = 2000;
+    // Whether a task has held the interrupts off with Disable, which keeps
+    // exec from calling handlers until Enable, since kHeldOffUs or more
+    // before now_us, as a program that takes the machine over does. Exec
+    // and the system's tasks hold them off for a moment only, on any
+    // processor, and exec calls the handlers right after; its own call of
+    // them, which counts as one, does not count. It is held off since the
+    // first look that found it so, after one that did not. Without the
+    // lock.
+    bool interrupts_held_off(u64 now_us);  // helper: reads exec's state
     // The lines of vector_lines whose level's autovector is the system's:
     // those whose handlers the interrupt task calls once they ask, as soon
     // as the code that runs lets it. None while a task has held the
@@ -1981,14 +1990,6 @@ private:
     void update_vector_lines();
     // Tells chip_lines_.serving of lines, as ChipLines says.
     void tell_serving(u16 lines);
-    // Whether a task has held the interrupts off with Disable, which keeps
-    // exec from calling handlers until Enable, since kHeldOffUs or more
-    // before now_us, as a program that takes the machine over does. Exec
-    // and the system's tasks hold them off for a moment only, on any
-    // processor, and exec calls the handlers right after; its own call of
-    // them, which counts as one, does not count. It is held off since the
-    // first look that found it so, after one that did not.
-    bool interrupts_held_off(u64 now_us);
     // When a held line next asks: 0 for now, ~0 for not by time.
     u64 vectors_due_us();
     // Calls the handlers of the held lines that ask, highest level first.

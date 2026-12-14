@@ -26,7 +26,9 @@
 | handler and waits until it is ended; with "spin" its handler never
 | returns, and it waits the same way. With "copper" it shows a copper list
 | of its own, as a game does, and its handler takes the presses of F1 to
-| F10 out, until all ten came or 20 seconds went by.
+| F10, a move of the mouse and a press and release of its left button out,
+| until all came or 20 seconds went by; JOY0DAT, which the program reads
+| itself, has to count the move too.
 
         .set    CloseLibrary, -414
         .set    OpenDevice, -444
@@ -54,6 +56,7 @@
         .set    gb_copinit, 38
         .set    MEMF_CHIP, 2
         .set    CUSTOM, 0xDFF000
+        .set    JOY0DAT, 0x00A
         .set    COP1LC, 0x080
         .set    COPJMP1, 0x088
         .set    DMACON, 0x096
@@ -85,6 +88,9 @@
         .set    IND_REMHANDLER, 10
         .set    IND_WRITEEVENT, 11
         .set    IECLASS_RAWKEY, 1
+        .set    IECLASS_RAWMOUSE, 2
+        .set    IECODE_LBUTTON, 0x68
+        .set    IECODE_NOBUTTON, 0xFF
         .set    KEY_Q, 0x10
         .set    KEY_Y, 0x15
         .set    KEY_Z, 0x31
@@ -93,6 +99,12 @@
         .set    KEY_F1, 0x50
         .set    F_KEYS, 10
         .set    ALL_F_KEYS, 0x3FF
+| What mseen notes of the mouse: a move, a press and a release of the left
+| button.
+        .set    MOUSE_MOVED, 1
+        .set    MOUSE_PRESSED, 2
+        .set    MOUSE_RELEASED, 4
+        .set    ALL_MOUSE, 7
 | How long the copper mode waits for the keys, in steps of a tenth of a
 | second.
         .set    F_STEPS, 200
@@ -242,9 +254,9 @@ done:
         rts
 
 | Shows an empty copper list of its own and waits for the handler to see
-| F1 to F10, then gives the display back. A4 = graphics.library, A2 = the
-| custom chips, D5 = the copper list, D4 = the View shown before, D3 =
-| the steps left.
+| F1 to F10 and the mouse, then gives the display back. A4 =
+| graphics.library, A2 = the custom chips, D5 = the copper list, D4 = the
+| View shown before, D3 = the steps left, D2 = JOY0DAT as the list came.
 copper:
         movea.l 4.w,%a6
         lea     gfxname(%pc),%a1
@@ -269,16 +281,22 @@ copper:
         move.l  %d5,COP1LC(%a2)
         move.w  %d0,COPJMP1(%a2)
         move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER,DMACON(%a2)
+        move.w  JOY0DAT(%a2),joy0
         lea     msg_copper(%pc),%a0
         bsr     put_str
         move.w  #F_STEPS-1,%d3
 1:      cmpi.w  #ALL_F_KEYS,fseen
+        bne.s   4f
+        cmpi.b  #ALL_MOUSE,mseen
         beq.s   2f
-        moveq   #5,%d1
+4:      moveq   #5,%d1
         movea.l %a5,%a6
         jsr     Delay(%a6)
         dbra    %d3,1b
-2:      move.l  gb_copinit(%a4),COP1LC(%a2)
+2:      move.w  JOY0DAT(%a2),%d0
+        cmp.w   joy0,%d0
+        sne     joymoved
+        move.l  gb_copinit(%a4),COP1LC(%a2)
         move.w  %d0,COPJMP1(%a2)
         movea.l %a4,%a6
         movea.l %d4,%a1
@@ -288,18 +306,37 @@ copper:
         movea.l %d5,%a1
         moveq   #4,%d0
         jsr     FreeMem(%a6)
+        moveq   #0,%d6
         moveq   #0,%d0
         move.w  fseen,%d0
         cmpi.w  #ALL_F_KEYS,%d0
         bne.s   3f
         lea     msg_fkeys(%pc),%a0
         bsr     put_str
-        moveq   #0,%d6
-        bra.s   close_gfx
+        bra.s   5f
 3:      move.l  %d0,-(%sp)
         lea     fmt_fkeys(%pc),%a0
         bsr     printf
         addq.l  #4,%sp
+        moveq   #RETURN_FAIL,%d6
+5:      moveq   #0,%d0
+        move.b  mseen,%d0
+        cmpi.b  #ALL_MOUSE,%d0
+        bne.s   6f
+        lea     msg_mouse(%pc),%a0
+        bsr     put_str
+        bra.s   7f
+6:      move.l  %d0,-(%sp)
+        lea     fmt_mouse(%pc),%a0
+        bsr     printf
+        addq.l  #4,%sp
+        moveq   #RETURN_FAIL,%d6
+7:      lea     msg_joy_moved(%pc),%a0
+        tst.b   joymoved
+        bne.s   8f
+        lea     msg_joy_still(%pc),%a0
+        moveq   #RETURN_FAIL,%d6
+8:      bsr     put_str
 close_gfx:
         movea.l 4.w,%a6
         movea.l %a4,%a1
@@ -354,14 +391,17 @@ handler:
 4:      move.l  (%sp)+,%d0
         rts
 
-| The copper mode's handler: it notes the presses of F1 to F10 in fseen
-| and takes them out, and leaves the other events as they are.
+| The copper mode's handler: it notes the presses of F1 to F10 in fseen,
+| and the mouse's moves and left button in mseen, and takes them out, and
+| leaves the other events as they are.
 fkeys:
         move.l  %a0,-(%sp)
         movea.l %sp,%a1
 1:      movea.l (%a1),%a0
         move.l  %a0,%d0
         beq.s   3f
+        cmpi.b  #IECLASS_RAWMOUSE,ie_Class(%a0)
+        beq.s   4f
         cmpi.b  #IECLASS_RAWKEY,ie_Class(%a0)
         bne.s   2f
         move.w  ie_Code(%a0),%d0
@@ -372,12 +412,24 @@ fkeys:
         move.w  fseen,%d1
         bset    %d0,%d1
         move.w  %d1,fseen
-        move.l  (%a0),(%a1)
+5:      move.l  (%a0),(%a1)
         bra.s   1b
 2:      movea.l %a0,%a1
         bra.s   1b
 3:      move.l  (%sp)+,%d0
         rts
+4:      move.w  ie_Code(%a0),%d0
+        moveq   #MOUSE_MOVED,%d1
+        cmpi.w  #IECODE_NOBUTTON,%d0
+        beq.s   6f
+        moveq   #MOUSE_PRESSED,%d1
+        cmpi.w  #IECODE_LBUTTON,%d0
+        beq.s   6f
+        moveq   #MOUSE_RELEASED,%d1
+        cmpi.w  #IECODE_LBUTTON+KEY_UP,%d0
+        bne.s   5b
+6:      or.b    %d1,mseen
+        bra.s   5b
 
 | A handler that never returns.
 spin:
@@ -410,6 +462,10 @@ msg_done:       .asciz  "inputtest: done\n"
 msg_copper:     .asciz  "inputtest: copper list shown\n"
 msg_fkeys:      .asciz  "inputtest: F1 to F10 came\n"
 fmt_fkeys:      .asciz  "inputtest: F keys seen %lx\n"
+msg_mouse:      .asciz  "inputtest: the mouse came\n"
+fmt_mouse:      .asciz  "inputtest: mouse seen %lx\n"
+msg_joy_moved:  .asciz  "inputtest: JOY0DAT moved\n"
+msg_joy_still:  .asciz  "inputtest: JOY0DAT still\n"
         .even
         .bss
         .even
@@ -420,3 +476,6 @@ event:          .skip   ie_SIZEOF
 line:           .skip   80
         .even
 fseen:          .skip   2
+joy0:           .skip   2
+mseen:          .skip   1
+joymoved:       .skip   1

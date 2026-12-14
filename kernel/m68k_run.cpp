@@ -478,6 +478,23 @@ bool chip_input_wanted() {
     return program_copper_running();
 }
 
+// Whether the system still takes the interrupts of the level whose
+// autovector is at vector, system the system's own handler there: no
+// program put its own handler there, took every interrupt with INTENA's
+// master bit or holds them off with a lasting Disable.
+bool system_keeps_level(u32 vector, u32 system) {
+    u32 handler = 0;
+    if (machine.mem.read32(vector, handler) && handler != 0 && handler != system &&
+        handler != kSystemHandler) {
+        return false;
+    }
+    if (interrupt_owner != 0 &&
+        (amiga_hardware.custom().intena() & CustomChips::kMasterEnable) == 0) {
+        return false;
+    }
+    return !exec.interrupts_held_off(clock_us());
+}
+
 // Whether the system's keyboard reads the keys the chips get as well: on an
 // Amiga keyboard.device takes them from CIA-A's serial port for input.device,
 // its handlers, Intuition and the shells, while a program that shows its own
@@ -489,13 +506,18 @@ bool system_reads_chip_keys() {
     if (boot_input_live || cia_resource.keyboard_taken()) {
         return false;
     }
-    u32 handler = 0;
-    if (machine.mem.read32(kLevel2Vector, handler) && handler != 0 &&
-        handler != system_level2_vector && handler != kSystemHandler) {
-        return false;
-    }
-    return interrupt_owner == 0 ||
-           (amiga_hardware.custom().intena() & CustomChips::kMasterEnable) != 0;
+    return system_keeps_level(kLevel2Vector, system_level2_vector);
+}
+
+// Whether the system's input.device reads the mouse the chips get as well:
+// on an Amiga its vertical blank interrupt takes the moves from JOY0DAT's
+// counters and the buttons from CIA-A and POTGO for its handlers and
+// Intuition, while a program that shows its own copper list and reads
+// JOY0DAT itself leaves that interrupt to the system. A program that takes
+// the level 3 autovector or every interrupt has the mouse alone, as has a
+// boot block, which has no system to read it.
+bool system_reads_chip_mouse() {
+    return !boot_input_live && system_keeps_level(kLevel3Vector, system_level3_vector);
 }
 
 // Brings the chips' input in line with what the programs now own: a program
@@ -927,13 +949,16 @@ void poll_mouse() {
     MouseSample samples[poll_budget];
     const u32 count = mouse_feed.take(this_cpu().cpu_id, &usb_mouse_take, samples, poll_budget);
     const bool chip_input = chip_input_wanted();
+    const bool system_reads = !chip_input || system_reads_chip_mouse();
     bool moved = false;
     i32 wheel = 0;
     for (u32 i = 0; i < count; ++i) {
         const MouseSample& sample = samples[i];
         if (chip_input) {
             amiga_hardware.move_mouse(sample.dx, sample.dy);
-            continue;
+            if (!system_reads) {
+                continue;
+            }
         }
         if (input_device.chain_active()) {
             submit_mouse_sample(sample);
