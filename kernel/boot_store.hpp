@@ -87,6 +87,11 @@ SlotWrite boot_store_write_slot(const u8* elf, u32 bytes, u32 crc, const char*& 
 // Normal context only.
 bool boot_store_clear_slot(const char*& error);
 
+// Whether either of the two has changed HOMBRE.KRN since this kernel
+// started, so that the kernel in memory is not the one a loader starts.
+// May be called from an interrupt.
+bool boot_store_slot_changed();
+
 // Both may be called from an interrupt.
 BootStoreState boot_store_state();
 u32 boot_store_failures();

@@ -31,6 +31,7 @@
 #include "apic.hpp"
 #include "bochs_vga.hpp"
 #include "boot_disk.hpp"
+#include "boot_store.hpp"
 #include "clock.hpp"
 #include "fault_test.hpp"
 #include "gfx_select.hpp"
@@ -451,6 +452,12 @@ bool warm_boot_restart_trap(const TrapFrame& frame) {
 
 bool warm_boot_restart(void (*reset)()) {
     if (!prepared.ready || this_cpu().cpu_id != 0) {
+        return false;
+    }
+    // The file in memory is no longer the one the loader would start, and
+    // only a machine reset runs the loader.
+    if (boot_store_slot_changed()) {
+        serial::write("warm: the kernel on the boot disk changed, resetting\n");
         return false;
     }
     // A kernel file an earlier restart kept lies in memory the next map

@@ -81,6 +81,8 @@ constinit Buffers* buffers = nullptr;
 constinit bool volume_found = false;
 constinit BootStoreState state = BootStoreState::Memory;
 constinit u32 failures = 0;
+// HOMBRE.KRN was written or cleared since this kernel started.
+constinit bool slot_changed = false;
 // The serial of the volume booted from: the one HOMBRE.KRN is written to.
 constinit u32 boot_serial = 0;
 
@@ -400,7 +402,12 @@ SlotWrite boot_store_write_slot(const u8* elf, u32 bytes, u32 crc, const char*& 
         error = "the boot volume cannot be written";
         return SlotWrite::Failed;
     }
-    return buffers->kernel_slot.write(reader, buffers->writer, slot_volume(), elf, bytes, crc, error);
+    const SlotWrite result =
+        buffers->kernel_slot.write(reader, buffers->writer, slot_volume(), elf, bytes, crc, error);
+    if (result == SlotWrite::Done) {
+        __atomic_store_n(&slot_changed, true, __ATOMIC_RELAXED);
+    }
+    return result;
 }
 
 bool boot_store_clear_slot(const char*& error) {
@@ -408,7 +415,16 @@ bool boot_store_clear_slot(const char*& error) {
         error = "the boot volume cannot be written";
         return false;
     }
-    return buffers->kernel_slot.clear(reader, buffers->writer, slot_volume(), error);
+    const bool cleared =
+        buffers->kernel_slot.clear(reader, buffers->writer, slot_volume(), error);
+    if (cleared) {
+        __atomic_store_n(&slot_changed, true, __ATOMIC_RELAXED);
+    }
+    return cleared;
+}
+
+bool boot_store_slot_changed() {
+    return __atomic_load_n(&slot_changed, __ATOMIC_RELAXED);
 }
 
 BootStoreState boot_store_state() {
