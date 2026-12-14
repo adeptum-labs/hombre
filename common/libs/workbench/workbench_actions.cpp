@@ -794,6 +794,8 @@ void Workbench::delete_icons(u32 window_id, const std::vector<u32>& icons) {
         return;
     }
     std::vector<u32> doomed;
+    u32 files = 0;
+    u32 drawers = 0;
     u32 objects = 0;
     for (const u32 id : icons) {
         const IconEntry* icon = deletable_icon(window_id, id);
@@ -811,6 +813,7 @@ void Workbench::delete_icons(u32 window_id, const std::vector<u32>& icons) {
             return;
         }
         doomed.push_back(id);
+        ++(icon->type == kDrawer ? drawers : files);
         if (tree.size() > 1u) {
             objects += static_cast<u32>(tree.size() - 1);
         }
@@ -819,9 +822,19 @@ void Workbench::delete_icons(u32 window_id, const std::vector<u32>& icons) {
         return;
     }
     Message message;
-    message.add("Warning: you cannot get back\nwhat you delete!\nOK to delete ")
-        .number(doomed.size())
-        .add(doomed.size() == 1u ? " icon" : " icons");
+    message.add("Warning: you cannot get back\nwhat you delete!\nOK to delete ");
+    const auto count = [&](u32 n, const char* word) {
+        message.number(n).add(" ").add(word).add(n == 1u ? "" : "s");
+    };
+    if (files > 0) {
+        count(files, "file");
+    }
+    if (files > 0 && drawers > 0) {
+        message.add(" and ");
+    }
+    if (drawers > 0) {
+        count(drawers, "drawer");
+    }
     if (objects > 0) {
         message.add("\nand the ").number(objects).add(" objects in them");
     }

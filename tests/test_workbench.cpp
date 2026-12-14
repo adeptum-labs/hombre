@@ -5398,6 +5398,8 @@ void the_delete_item_asks_once_for_several_icons() {
     Rig r;
     put_ram_project("Note");
     put_ram_drawer(r, "Box");
+    put_ram_project("Memo");
+    put_ram_project("Other");
     const TwoWindows w = open_tools_and_ram(r);
     struct Asked {
         u32 calls = 0;
@@ -5418,7 +5420,7 @@ void the_delete_item_asks_once_for_several_icons() {
     r.workbench.menu_pick(w.ram, icons_pick(8));
     CHECK_EQ(asked.calls, 1u);
     CHECK(asked.text == "Warning: you cannot get back\nwhat you delete!\n"
-                        "OK to delete 2 icons\nand the 4 objects in them?");
+                        "OK to delete 1 file and 1 drawer\nand the 4 objects in them?");
     CHECK(r.exists("RAM:Note"));
     CHECK(r.exists("RAM:Box"));
 
@@ -5429,6 +5431,12 @@ void the_delete_item_asks_once_for_several_icons() {
     CHECK(!r.exists("RAM:Box"));
     CHECK_EQ(r.find_icon_in(w.ram, "Note"), Workbench::kNoIcon);
     CHECK_EQ(r.find_icon_in(w.ram, "Box"), Workbench::kNoIcon);
+
+    asked.answer = false;
+    click_icon(r, w.ram, r.find_icon_in(w.ram, "Memo"));
+    shift_click_icon(r, w.ram, r.find_icon_in(w.ram, "Other"));
+    r.workbench.menu_pick(w.ram, icons_pick(8));
+    CHECK(asked.text == "Warning: you cannot get back\nwhat you delete!\nOK to delete 2 files?");
 }
 
 void the_rename_item_renames_every_selected_icon() {
