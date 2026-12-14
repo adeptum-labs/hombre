@@ -248,7 +248,9 @@ private:
 // last read; the beam the processors read lags by the rest
 // (AmigaHardware::beam_lag_us). A pause in which the handler's own code ran
 // on, to start a blit or wait for one, say, is time it took, and the read
-// after sees the beam as it is.
+// after sees the beam as it is. As the other processors wait while the
+// handlers run, the reads of one handler lag the beam by a little at most,
+// all told; past that the beam moves on as it is.
 class BeamPoll {
 public:
     // The reads in a row, each this soon after the one before, that make a
@@ -261,8 +263,12 @@ public:
     // poll runs a block or two for each read, work far more.
     static constexpr u64 kLostBlocks = 4;
 
-    // A handler begins: what was read before does not count.
-    void begin() { *this = BeamPoll{}; }
+    // A handler begins, whose reads may lag the beam by most clocks at
+    // most, all told: what was read before does not count.
+    void begin(u64 most) {
+        *this = BeamPoll{};
+        left_ = most;
+    }
     // The handler's read of the beam began at now_us, with the beam at
     // clock, as beam_clock counts it, and blocks the blocks its processor
     // has entered so far (m68k::Jit::blocks_entered); waiting says whether
@@ -270,6 +276,10 @@ public:
     // behind clock the read may see the beam at most. Gives where the read
     // sees the beam.
     u64 read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back);
+    // The read was held up on its way for clocks, by work that takes the
+    // chips no time: gives how many of them the reads may lag the beam by
+    // for it, as many as are left.
+    u64 hold(u64 clocks);
     // Whether the handler polls: the copper is to wait for its next read
     // where this one saw the beam.
     bool polls() const { return reads_ >= kPollReads; }
@@ -279,6 +289,7 @@ private:
     u64 last_at_ = 0;
     u64 last_blocks_ = 0;
     u32 reads_ = 0;
+    u64 left_ = 0;
 };
 
 // The beam time of colour clock hpos of line in frame number frame of

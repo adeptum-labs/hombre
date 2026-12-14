@@ -2314,6 +2314,10 @@ void end_handler_wait() {
 
 // The longest the copper waits for a handler's next read of the beam.
 constexpr u64 kHandlerReadWaitUs = 2000;
+// The most the reads of one handler add to the lag of the beam, all told:
+// the other processors wait while it runs, and the whole machine loses
+// what the beam stands still for.
+constexpr u64 kHandlerLagUs = 1000;
 
 // Under the copper's lock: a handler that has not read the beam for a
 // while does not hold the copper back any longer.
@@ -2567,7 +2571,8 @@ void chip_lines_serving(void*, u16 lines) {
     } else {
         end_handler_wait();
         handler_cpu = this_cpu().cpu_id;
-        handler_poll.begin();
+        handler_poll.begin(timing_of(copper_beam_standard).colour_clock_hz * kHandlerLagUs /
+                           1000000);
     }
     if (lines != 0 && g_video_timing.try_at(now_us, now)) {
         if ((lines & CustomChips::kVerticalBlank) != 0 && now.frames > vertb_served_frame) {
@@ -2600,7 +2605,8 @@ Exec::ChipLines chip_lines() {
 // and a read after it lost its processor for a while sees the beam where
 // the handler would have, as BeamPoll has it, until the handlers return.
 // A read that waited long for the copper sees the beam where it was as it
-// began. The lag stays under a frame. Gives the moment on the clock to
+// began. The reads of one handler add kHandlerLagUs to the lag at most,
+// and the lag stays under a frame. Gives the moment on the clock to
 // read the beam registers as at, so that the read sees the beam where the
 // copper waits whatever holds its processor up on the way, 0 for a read
 // outside the handlers.
@@ -2628,6 +2634,8 @@ u64 follow_handler_read(u64 asked_us) {
     if (waited <= BeamPoll::kPollUs || lag + waited + 1 >= frame_us) {
         waited = 0;
     }
+    waited = handler_poll.hold(waited * timing.colour_clock_hz / 1000000) * 1000000 /
+             timing.colour_clock_hz;
     const u64 read = beam_clock(timing, beam.frames, beam.line, beam.hpos);
     const u64 room = lag + waited + 1 < frame_us ? frame_us - 1 - lag - waited : 0;
     const u64 at = handler_poll.read(asked_us, read, jit.blocks_entered(), copper_beam.capped(),
