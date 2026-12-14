@@ -51,6 +51,27 @@ void encode_value(u8*& at, u32& previous, u32 value) {
     *at++ = static_cast<u8>(encoded);
 }
 
+u32 odd_even(const u8* odd, const u8* even) {
+    return ((be32(odd) & kMfmMask) << 1) | (be32(even) & kMfmMask);
+}
+
+void put_be32(u8* at, u32 value) {
+    at[0] = static_cast<u8>(value >> 24);
+    at[1] = static_cast<u8>(value >> 16);
+    at[2] = static_cast<u8>(value >> 8);
+    at[3] = static_cast<u8>(value);
+}
+
+bool is_sync(const u8* at) {
+    return at[0] == static_cast<u8>(kMfmSync >> 8) && at[1] == static_cast<u8>(kMfmSync);
+}
+
+u32 sectors_per_track(u32 image_bytes) {
+    return image_bytes >= kFloppyTracks * kFloppyMaxSectors * kFloppySectorBytes
+               ? kFloppyMaxSectors
+               : kFloppyMaxSectors / 2;
+}
+
 void encode_odd_even(u8*& at, u32& previous, u32 value, u32* checksum) {
     const u32 odd = (value >> 1) & kMfmMask;
     encode_value(at, previous, odd);
@@ -70,9 +91,7 @@ u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacit
     if (image == nullptr || out == nullptr || track >= kFloppyTracks) {
         return 0;
     }
-    const u32 sectors = bytes >= kFloppyTracks * kFloppyMaxSectors * kFloppySectorBytes
-                            ? kFloppyMaxSectors
-                            : kFloppyMaxSectors / 2;
+    const u32 sectors = sectors_per_track(bytes);
     const u32 track_bytes = sectors == kFloppyMaxSectors ? kFloppyHighTrackBytes : kFloppyTrackBytes;
     if (capacity < track_bytes ||
         bytes < kFloppyTracks * sectors * kFloppySectorBytes) {
@@ -115,6 +134,54 @@ u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacit
         encode_value(at, previous, 0);
     }
     return track_bytes;
+}
+
+u32 floppy_mfm_decode(const u8* mfm, u32 bytes, u32 track, u8* image, u32 image_bytes) {
+    const u32 sectors = sectors_per_track(image_bytes);
+    if (image == nullptr || track >= kFloppyTracks ||
+        image_bytes < kFloppyTracks * sectors * kFloppySectorBytes) {
+        return 0;
+    }
+    // After the sync words: info, label, the two sums, the data's odd bits
+    // and then its even ones.
+    constexpr u32 kBody = 8 + 32 + 8 + 8 + 2 * kFloppySectorBytes;
+    u32 mask = 0;
+    u32 at = 0;
+    while (at + 2 <= bytes) {
+        if (!is_sync(mfm + at)) {
+            at += 2;
+            continue;
+        }
+        while (at + 2 <= bytes && is_sync(mfm + at)) {
+            at += 2;
+        }
+        if (at + kBody > bytes) {
+            break;
+        }
+        const u8* s = mfm + at;
+        u32 header_sum = 0;
+        for (u32 i = 0; i < 40; i += 4) {
+            header_sum ^= be32(s + i) & kMfmMask;
+        }
+        u32 data_sum = 0;
+        for (u32 i = 56; i < kBody; i += 4) {
+            data_sum ^= be32(s + i) & kMfmMask;
+        }
+        const u32 info = odd_even(s, s + 4);
+        const u32 sector = (info >> 8) & 0xFF;
+        if (info >> 24 != kFormatByte || ((info >> 16) & 0xFF) != track || sector >= sectors ||
+            header_sum != odd_even(s + 40, s + 44) || data_sum != odd_even(s + 48, s + 52)) {
+            continue;  // the next sync is looked for from here
+        }
+        u8* out = image + (track * sectors + sector) * kFloppySectorBytes;
+        for (u32 word = 0; word < kFloppySectorBytes / 4; ++word) {
+            put_be32(out + 4 * word, odd_even(s + 56 + 4 * word,
+                                              s + 56 + kFloppySectorBytes + 4 * word));
+        }
+        mask |= 1u << sector;
+        at += kBody;
+    }
+    return mask;
 }
 
 void FloppyDrives::lock() const {

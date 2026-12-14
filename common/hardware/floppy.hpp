@@ -47,6 +47,12 @@ inline constexpr u32 kFloppyRevolutionsPerSecond = 5;
 // 0 when the image is too small or out is too short.
 u32 floppy_mfm_track(const u8* image, u32 bytes, u32 track, u8* out, u32 capacity);
 
+// Puts the AmigaDOS sectors of track in an MFM stream a program wrote into
+// their places in the image, and returns the mask of the sectors stored. A
+// sector whose header or data checksum fails, or that names another track,
+// is left out.
+u32 floppy_mfm_decode(const u8* mfm, u32 bytes, u32 track, u8* image, u32 image_bytes);
+
 class FloppyDrives {
 public:
     static constexpr u32 kDrives = 4;

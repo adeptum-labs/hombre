@@ -153,6 +153,37 @@ void mfm_track_decodes_to_the_adf_sectors() {
     }
 }
 
+// The sectors of a written stream land at their places; a damaged one, one
+// of another track and one cut short are left out.
+void a_written_track_decodes_into_the_image() {
+    const std::vector<u8> image = make_image();
+    std::vector<u8> track(kFloppyTrackBytes);
+    floppy_mfm_track(image.data(), kDiskBytes, 5, track.data(), kFloppyTrackBytes);
+    constexpr u32 kTrackStart = 5 * kSectors * kFloppySectorBytes;
+    constexpr u32 kTrackData = kSectors * kFloppySectorBytes;
+    const auto decode = [&](u32 number, u32 bytes, std::vector<u8>& out) {
+        out.assign(kDiskBytes, 0);
+        return floppy_mfm_decode(track.data(), bytes, number, out.data(), kDiskBytes);
+    };
+    std::vector<u8> out;
+    CHECK_EQ(decode(5, kFloppyTrackBytes, out), 0x7FFu);
+    CHECK(std::equal(image.begin() + kTrackStart, image.begin() + kTrackStart + kTrackData,
+                     out.begin() + kTrackStart));
+    CHECK_EQ(decode(6, kFloppyTrackBytes, out), 0u);
+    CHECK_EQ(decode(5, 3 * kFloppyEncodedSectorBytes + 100, out), 0x7u);
+    // A data bit of the first sector.
+    track[100] = static_cast<u8>(track[100] ^ 0x01);
+    CHECK_EQ(decode(5, kFloppyTrackBytes, out), 0x7FEu);
+
+    const std::vector<u8> high(2 * kDiskBytes, 0x5A);
+    std::vector<u8> high_track(kFloppyHighTrackBytes);
+    floppy_mfm_track(high.data(), 2 * kDiskBytes, 9, high_track.data(), kFloppyHighTrackBytes);
+    out.assign(2 * kDiskBytes, 0);
+    CHECK_EQ(floppy_mfm_decode(high_track.data(), kFloppyHighTrackBytes, 9, out.data(),
+                               2 * kDiskBytes),
+             0x3FFFFFu);
+}
+
 void a_drive_steps_and_reports_its_state() {
     const std::vector<u8> image = make_image();
     FloppyDrives drives;
@@ -401,6 +432,7 @@ void a_read_after_the_index_starts_at_the_first_sector() {
 
 int main() {
     mfm_track_decodes_to_the_adf_sectors();
+    a_written_track_decodes_into_the_image();
     a_drive_steps_and_reports_its_state();
     a_changed_disk_shows_until_a_step();
     a_written_image_is_encoded_again();
