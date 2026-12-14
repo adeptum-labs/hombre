@@ -1077,6 +1077,44 @@ void core_0_keeps_its_claims_on_a_task_kept_off_it() {
     CHECK_EQ(s.pick_next(), a);
 }
 
+// Tasks kept off core 0 besides the one keep_off_first names, as exec's
+// interrupt tasks are while a program's handlers poll the beam, go on on
+// another core too, until they are let go or their slots released.
+void tasks_kept_off_core_0_besides_it_run_on_another() {
+    Scheduler s;
+    s.init(0x1000);
+    const i32 a = add_open(s, 0x2000, 0);
+    const i32 b = add_open(s, 0x3000, 0);
+    s.keep_off_first(0);
+    s.keep_off_first_too(a, true);
+    s.keep_off_first_too(b, true);
+    CHECK(!s.allows_task(0, 0));
+    CHECK(!s.allows_task(a, 0));
+    CHECK(!s.allows_task(b, 0));
+    CHECK(s.allows_task(a, 1));
+    s.bind(0);
+    s.leave();
+    CHECK_EQ(s.pick_next(), -1);
+    s.bind(1);
+    CHECK(s.may_take_now(a));
+    s.unbind();
+    s.keep_off_first_too(b, false);
+    CHECK(s.allows_task(b, 0));
+    CHECK(!s.allows_task(a, 0));
+    // With tasks on core 0 alone it runs them.
+    s.limit_cores(1);
+    CHECK(s.allows_task(a, 0));
+    s.limit_cores(Scheduler::kMaxCores);
+    s.remove(a);
+    s.release(a);
+    CHECK_EQ(add_open(s, 0x4000, 0), a);
+    CHECK(s.allows_task(a, 0));
+    // An unknown slot is no task to keep off.
+    s.keep_off_first_too(-1, true);
+    s.keep_off_first_too(1000, true);
+    CHECK(s.allows_task(-1, 0));
+}
+
 // The slot of a task kept off core 0 is free of the rule once released.
 void a_released_task_is_kept_off_no_more() {
     Scheduler s;
@@ -1611,6 +1649,7 @@ int main() {
     a_task_kept_off_core_0_runs_on_another();
     core_0_keeps_its_claims_on_a_task_kept_off_it();
     a_released_task_is_kept_off_no_more();
+    tasks_kept_off_core_0_besides_it_run_on_another();
     init_lifts_the_limit();
     random_schedules_keep_the_rules();
     lists_and_queries_agree_with_a_full_scan();

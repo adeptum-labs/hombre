@@ -613,11 +613,25 @@ void Exec::use_one_core(bool one) {
 
 void Exec::follow_off_first() {
     const u32 wanted = __atomic_load_n(&off_first_wanted_, __ATOMIC_ACQUIRE);
-    if (wanted == off_first_told_) {
+    const u32 servers = __atomic_load_n(&servers_off_first_wanted_, __ATOMIC_ACQUIRE);
+    // Either server task may start after the servers were kept off.
+    const u32 server_tasks[] = {__atomic_load_n(&interrupt_task_, __ATOMIC_ACQUIRE),
+                                __atomic_load_n(&vertb_task_, __ATOMIC_ACQUIRE)};
+    if (wanted == off_first_told_ && servers == servers_off_first_told_ &&
+        server_tasks[0] == server_tasks_told_[0] && server_tasks[1] == server_tasks_told_[1]) {
         return;
     }
     off_first_told_ = wanted;
-    sched_.keep_off_first(wanted != 0 && multi_ && cores() > 1 ? sched_.find(wanted) : -1);
+    servers_off_first_told_ = servers;
+    server_tasks_told_[0] = server_tasks[0];
+    server_tasks_told_[1] = server_tasks[1];
+    const bool several = multi_ && cores() > 1;
+    sched_.keep_off_first(wanted != 0 && several ? sched_.find(wanted) : -1);
+    for (const u32 task : server_tasks) {
+        if (task != 0) {
+            sched_.keep_off_first_too(sched_.find(task), servers != 0 && several);
+        }
+    }
     // The first processor, should it run the task, leaves it at its next
     // look, and an idle one wakes for it.
     kick_cores();

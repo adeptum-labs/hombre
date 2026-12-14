@@ -4867,12 +4867,17 @@ u32 display_task() {
 // holds the display, task, runs on one of those: exec moves it at its next
 // block, even one that never waits, unless it holds Forbid or Disable,
 // which keep it where it is until they end. Other tasks still run on the
-// boot processor. With task 0 it is placed as any other again.
-void place_display_task(u32 task) {
+// boot processor. With task 0 it is placed as any other again. While its
+// own copper list runs, as servers says, exec's interrupt and vertical
+// blank tasks keep off the boot processor too: a handler there that polls
+// the beam for a line would lose its processor to the tick for most of
+// each millisecond.
+void place_display_task(u32 task, bool servers) {
     if (!exec.multiprocessor() || task_cores_count() < 2 || exec.one_core()) {
         return;
     }
     exec.keep_off_first_core(task);
+    exec.keep_servers_off_first_core(servers);
     if (task != 0 && core_running(task) == 0) {
         jit.request_resched(0);
     }
@@ -4910,7 +4915,7 @@ void chipset_tick() {
             copper_overscan = false;
         }
         copper_beam_lock.unlock(saved);
-        place_display_task(0);
+        place_display_task(0, false);
         follow_system_standard();
         // A blit that ends asks for level 3.
         post_program_interrupt();
@@ -4944,7 +4949,7 @@ void chipset_tick() {
     copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
-    place_display_task(display_task());
+    place_display_task(display_task(), beam);
     if (copper_frame_number == ~0ull) {
         return;
     }

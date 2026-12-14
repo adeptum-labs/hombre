@@ -699,6 +699,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     poll_alone_ = false;
     off_first_wanted_ = 0;
     off_first_told_ = 0;
+    servers_off_first_wanted_ = 0;
+    servers_off_first_told_ = 0;
+    server_tasks_told_[0] = 0;
+    server_tasks_told_[1] = 0;
     if (!sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;

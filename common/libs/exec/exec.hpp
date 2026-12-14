@@ -723,6 +723,14 @@ public:
     void keep_off_first_core(u32 task_addr) {
         __atomic_store_n(&off_first_wanted_, task_addr, __ATOMIC_RELEASE);
     }
+    // Keeps exec's interrupt and vertical blank tasks off the first
+    // processor too while keep is true, as keep_off_first_core does, for a
+    // program whose handlers poll the beam, which the work of that
+    // processor's own interrupts would hold up. Safe from an interrupt.
+    // helper: scheduler internals
+    void keep_servers_off_first_core(bool keep) {
+        __atomic_store_n(&servers_off_first_wanted_, keep ? 1u : 0u, __ATOMIC_RELEASE);
+    }
 
     // How often processors took the lock, and what those that found it taken
     // waited. Each counter is read whole, but not all of them at one moment,
@@ -1644,7 +1652,8 @@ private:
     void evict(u32 core);
     // Gives tasks to the first processor alone, or to all of them again.
     void use_one_core(bool one);
-    // Tells the scheduler of the task keep_off_first_core asked for, once.
+    // Tells the scheduler of the tasks keep_off_first_core and
+    // keep_servers_off_first_core asked for, once.
     void follow_off_first();
     // Where a task's slot goes: none, and the processor's own stack, where it
     // has no task.
@@ -1770,6 +1779,11 @@ private:
     // for when the scheduler was last told.
     u32 off_first_wanted_ = 0;
     u32 off_first_told_ = 0;
+    u32 servers_off_first_wanted_ = 0;
+    u32 servers_off_first_told_ = 0;
+    // The interrupt and vertical blank tasks as follow_off_first last saw
+    // them.
+    u32 server_tasks_told_[2] = {};
     u32 sig_alloc_ = 0x0000FFFF;  // while no task is set
     u32 signals_ = 0;             // while no task is set
     u32 port_signals_ = 0;        // mp_SigBit mask of live exec-created ports

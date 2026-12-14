@@ -83,6 +83,9 @@ public:
         i8 stack_core = -1;
         // The core that has to run it first.
         i8 start_core = -1;
+        // Kept off core 0 as the task keep_off_first() names is
+        // (keep_off_first_too).
+        bool off_first = false;
         // The neighbours in the list its state puts it on, -1 at an end: that
         // of the Ready tasks, or that of the Removed ones.
         i32 next = -1;
@@ -176,10 +179,19 @@ public:
     // The task kept off core 0, -1 for none.
     i32 kept_off_first() const { return off_first_; }
 
-    // Whether the core may run the task in slot id, as far as the limit
-    // and keep_off_first() go.
+    // Keeps the task in slot id off core 0 as well, as keep_off_first()
+    // does, while keep is true, or until its slot is released.
+    void keep_off_first_too(i32 id, bool keep) {
+        if (valid_id(id)) {
+            at(id).off_first = keep;
+        }
+    }
+
+    // Whether the core may run the task in slot id, as far as the limit,
+    // keep_off_first() and keep_off_first_too() go.
     bool allows_task(i32 id, u32 core) const {
-        return allows(core) && !(core == 0 && id >= 0 && id == off_first_ && allows(1));
+        return allows(core) &&
+               !(core == 0 && valid_id(id) && (id == off_first_ || at(id).off_first) && allows(1));
     }
 
     // Adds a task in the Ready state in the lowest free slot, or returns -1
