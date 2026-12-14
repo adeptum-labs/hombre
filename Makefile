@@ -1301,6 +1301,8 @@ FLOPPY_WRITE_KEYS := "e c h o spc h e j spc shift-less d f 1 shift-dot n o t e r
 FLOPPY_WRITTEN := "shell: builtin echo returned 0" "shell: builtin why returned 0"
 # A partition with the empty floppy as a file in a drawer.
 FLOPPY_HDF := $(BUILD)/floppy-save.hdf
+# Named here, as the rule below needs it as a prerequisite.
+MKHDF := $(BUILD)/tools/mkhdf
 $(FLOPPY_HDF): $(MKHDF) $(BLANK_ADF)
 	$(MKHDF) --empty FFS Work --add DH0:Disks/blank.adf=$(BLANK_ADF) $@
 FLOPPY_STICK := $(BUILD)/floppy-stick.img
@@ -2687,8 +2689,6 @@ check-patching:
 $(ADFTOOL): tools/adftool.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) -o $@
-
-MKHDF := $(BUILD)/tools/mkhdf
 
 $(MKHDF): tools/mkhdf.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ)
 	@mkdir -p $(@D)
