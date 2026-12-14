@@ -49,6 +49,7 @@
 #include "../common/disk_browser.hpp"
 #include "../common/disk_unit.hpp"
 #include "../common/dms.hpp"
+#include "../common/floppy_image.hpp"
 #include "../common/image/decode.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
@@ -116,7 +117,7 @@ constexpr u32 startup_print_cap = 4096;
 // are the allocator's, so the pages can be given back once dos no longer
 // reads the image.
 struct Image {
-    const u8* data = nullptr;
+    u8* data = nullptr;
     usize bytes = 0;
     u64 phys = 0;
     u64 pages = 0;
@@ -129,6 +130,28 @@ constexpr u64 pages_for(u64 bytes) {
 void free_image(PhysAllocator& phys_pages, const Image& image) {
     if (image.phys != 0) {
         phys_pages.free_pages(image.phys, image.pages);
+    }
+}
+
+void copy_text(char* out, u32 capacity, const char* text) {
+    u32 i = 0;
+    for (; text[i] != '\0' && i + 1 < capacity; ++i) {
+        out[i] = text[i];
+    }
+    out[i] = '\0';
+}
+
+void append_text(char* out, u32 capacity, u32& length, const char* text) {
+    for (u32 i = 0; text[i] != '\0' && length + 1 < capacity; ++i) {
+        out[length++] = text[i];
+    }
+    out[length] = '\0';
+}
+
+void append_dec(char* out, u32 capacity, u32& length, u32 value) {
+    char digits[12];
+    if (format_u64(digits, sizeof digits, value, 10) != 0) {
+        append_text(out, capacity, length, digits);
     }
 }
 
@@ -453,9 +476,10 @@ void print_startup_sequence(const AdfVolume& volume) {
 }
 
 // Reads the drive's disk and unpacks it when it is a DMS or ADZ archive.
-// Logs, after the prefix, and returns false when a step fails.
+// Logs, after the prefix, and returns false when a step fails. packed tells
+// whether the drive held an archive.
 bool load_disk(PhysAllocator& phys_pages, MmioMapper& mmio, VirtioBlk& device,
-               PciAddress address, const char* prefix, Image& image) {
+               PciAddress address, const char* prefix, Image& image, bool& packed) {
     if (!open_drive(phys_pages, mmio, device, address, prefix)) {
         return false;
     }
@@ -463,7 +487,9 @@ bool load_disk(PhysAllocator& phys_pages, MmioMapper& mmio, VirtioBlk& device,
     if (!read_drive(phys_pages, device, prefix, drive)) {
         return false;
     }
-    switch (detect_disk_format(drive.data, drive.bytes)) {
+    const DiskFormat format = detect_disk_format(drive.data, drive.bytes);
+    packed = format == DiskFormat::Dms || format == DiskFormat::Adz;
+    switch (format) {
     case DiskFormat::Dms: {
         const bool ok = unpack_dms(phys_pages, drive, prefix, image);
         free_image(phys_pages, drive);
@@ -614,20 +640,23 @@ constinit DiskUnits floppy_units{};
 // The boot waits at the sad disk for a disk in DF0: to boot.
 constinit bool sad_disk_waiting = false;
 
-// A floppy's sectors come from the image its drive holds in memory.
-bool read_floppy_sector(void* ctx, u64 sector, u8* out) {
-    const Image& image = *static_cast<const Image*>(ctx);
-    if (sector >= image.bytes / kVirtioBlkSectorSize) {
-        return false;
-    }
-    __builtin_memcpy(out, image.data + sector * kVirtioBlkSectorSize, kVirtioBlkSectorSize);
-    return true;
+// The drive's FloppyImage, which dos's volume and trackdisk's unit read and
+// write. The next image is made ready in the spare, so that a change dos
+// refuses leaves the drive's slot as it was.
+struct Slot {
+    FloppyImage image;
+};
+
+constinit Slot slots[kFloppyDrives + 1]{};
+constinit u8 slot_of[kFloppyDrives]{0, 1, 2, 3};
+constinit u8 spare_slot = kFloppyDrives;
+
+Slot& drive_slot(u32 n) {
+    return slots[slot_of[n]];
 }
 
 void set_floppy_unit(u32 n) {
-    DiskUnit& unit = floppy_units.unit[n];
-    unit.ctx = &drive_images[n];
-    unit.sectors = drive_images[n].bytes / kVirtioBlkSectorSize;
+    drive_slot(n).image.fill_unit(floppy_units.unit[n]);
 }
 
 // One unit per drive. A drive without a disk has no sectors, so OpenDevice
@@ -637,11 +666,10 @@ void start_floppy_units() {
     floppy_units.count = kFloppyDrives;
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         DiskUnit& unit = floppy_units.unit[n];
-        unit.ctx = &drive_images[n];
-        unit.read = &read_floppy_sector;
         unit.product[0] = 'D';
         unit.product[1] = 'F';
         unit.product[2] = static_cast<char>('0' + n);
+        set_floppy_unit(n);
     }
 }
 
@@ -670,8 +698,80 @@ void forget_image(PhysAllocator& phys_pages, u32 n) {
     drive_images[n] = Image{};
     __atomic_store_n(&image_sources[n], kSourceDevice, __ATOMIC_RELEASE);
     ++image_changes[n];
+    drive_slot(n).image.detach();
     set_floppy_unit(n);
     free_image(phys_pages, old);
+}
+
+// Where an image came from: image_sources' value for it.
+struct ImageOrigin {
+    i32 source = kSourceDevice;
+};
+
+void log_save(u32 n, const char* why) {
+    serial::write("disk: DF");
+    serial::write_dec(n);
+    serial::write(": write-protected: ");
+    serial::write(why);
+    serial::write("\n");
+}
+
+// Makes the spare slot ready to hold the image in drive n, and logs whether
+// writes to it are saved.
+void prepare_slot(u32 n, const Image& image, bool packed) {
+    slots[spare_slot].image.attach(image.data, static_cast<u32>(image.bytes), ImageStore{});
+    log_save(n, packed ? "packed image" : "nowhere to save it");
+}
+
+// The spare goes unused: the drive keeps its slot.
+void drop_slot() {
+    slots[spare_slot].image.detach();
+}
+
+// The spare becomes drive n's slot and the old one the spare; the image is
+// remembered as the drive's.
+void commit_slot(PhysAllocator& phys_pages, u32 n, const Image& image, i32 source) {
+    forget_image(phys_pages, n);
+    const u8 fresh = spare_slot;
+    spare_slot = slot_of[n];
+    slot_of[n] = fresh;
+    remember_image(n, image, source);
+}
+
+// Holds the image in drive n where no dos takes part.
+void hold_image(PhysAllocator& phys_pages, u32 n, const Image& image, bool packed,
+                const ImageOrigin& origin = {}) {
+    prepare_slot(n, image, packed);
+    commit_slot(phys_pages, n, image, origin.source);
+}
+
+// The volume mounted from the image memory of a slot, read and written
+// through the slot instead: the same bytes, saved as they change.
+void through_slot(AdfVolume& volume, u32 slot) {
+    volume.image = nullptr;
+    volume.source = slots[slot].image.block_source();
+}
+
+// dos's way to the disk in a floppy drive, volume or not.
+bool floppy_medium(void*, u32 drive, BlockSource& source, u32& blocks) {
+    if (drive >= kFloppyDrives || !drive_slot(drive).image.holds()) {
+        return false;
+    }
+    source = drive_slot(drive).image.block_source();
+    blocks = drive_slot(drive).image.sectors();
+    return true;
+}
+
+// The boot mounted the volumes from image memory: dos is handed them
+// through the drives' slots.
+void hand_over_drives(Drives& drives) {
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        if (drives.volume[n] == &drive_volumes[n] &&
+            drive_volumes[n].image == drive_slot(n).image.data()) {
+            through_slot(drive_volumes[n], slot_of[n]);
+        }
+    }
+    drives.floppy_medium = FloppyMedium{nullptr, &floppy_medium};
 }
 
 // Changes the disk dos has in a drive. A boot block's program runs without
@@ -770,8 +870,11 @@ void floppy_reload(Dos* dos, u32 n) {
     Image drive;
     Image image;
     bool loaded = read_drive(*watch_pages, drive_devices[n], prefix, drive);
+    bool packed = false;
     if (loaded) {
-        switch (detect_disk_format(drive.data, drive.bytes)) {
+        const DiskFormat format = detect_disk_format(drive.data, drive.bytes);
+        packed = format == DiskFormat::Dms || format == DiskFormat::Adz;
+        switch (format) {
         case DiskFormat::Dms:
             loaded = unpack_dms(*watch_pages, drive, prefix, image);
             free_image(*watch_pages, drive);
@@ -801,23 +904,26 @@ void floppy_reload(Dos* dos, u32 n) {
     }
     // Without dos any disk will do: the program reads it itself.
     if (dos == nullptr) {
-        forget_image(*watch_pages, n);
-        remember_image(n, image);
+        hold_image(*watch_pages, n, image, packed);
         return;
     }
+    prepare_slot(n, image, packed);
     const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
+    if (disk == DriveDisk::Volume) {
+        through_slot(drive_volumes[n], spare_slot);
+    }
     const bool replaced =
         dos->replace_disk(n, disk == DriveDisk::Volume ? &drive_volumes[n] : nullptr,
                           disk == DriveDisk::NotDos);
     if (!replaced || disk == DriveDisk::Rejected) {
+        drop_slot();
         free_image(*watch_pages, image);
         if (replaced) {
             forget_image(*watch_pages, n);
         }
         return;
     }
-    forget_image(*watch_pages, n);
-    remember_image(n, image);
+    commit_slot(*watch_pages, n, image, kSourceDevice);
 }
 
 // A boot that starts nothing still drives the screen with the chosen driver,
@@ -926,10 +1032,11 @@ void wait_for_df0_medium(PhysAllocator& phys_pages, MmioMapper& mmio, PciAddress
     signature = changed;
     serial::write("disk: DF0: new disk\n");
     Image image;
-    const bool loaded = load_disk(phys_pages, mmio, drive_devices[0], address, "", image);
-    forget_image(phys_pages, 0);
-    if (loaded) {
-        remember_image(0, image);
+    bool packed = false;
+    if (load_disk(phys_pages, mmio, drive_devices[0], address, "", image, packed)) {
+        hold_image(phys_pages, 0, image, packed);
+    } else {
+        forget_image(phys_pages, 0);
     }
 }
 
@@ -1006,6 +1113,7 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
         drives.floppy_image[n] = drive_images[n].data;
         drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
     }
+    hand_over_drives(drives);
     boot_log::wait_after_hardware_report();
     m68k_run_boot_block(info, phys_pages, drives);
 }
@@ -1236,6 +1344,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     }
     Image boot;
     bool boot_loaded = false;
+    bool boot_packed = false;
     if (filled[0]) {
         boot = drive_images[0];
         boot_loaded = true;
@@ -1243,8 +1352,8 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             open_drive(phys_pages, mmio, drive_devices[0], addresses[0], "");
         }
     } else {
-        boot_loaded =
-            present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0], "", boot);
+        boot_loaded = present[0] && load_disk(phys_pages, mmio, drive_devices[0], addresses[0],
+                                              "", boot, boot_packed);
     }
     splash_progress(4, kSplashKernelSteps);
     // The keyboard and the audio controller, step 5, came up before the
@@ -1266,7 +1375,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
                 forget_image(phys_pages, 0);
             }
         } else if (keep) {
-            remember_image(0, boot);
+            hold_image(phys_pages, 0, boot, boot_packed);
         } else {
             free_image(phys_pages, boot);
         }
@@ -1309,7 +1418,9 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             continue;
         }
         Image image;
-        if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image)) {
+        bool packed = false;
+        if (load_disk(phys_pages, mmio, drive_devices[n], addresses[n], prefix, image,
+                      packed)) {
             const DriveDisk disk = drive_disk(mount_disk(image, prefix, drive_volumes[n]));
             if (disk == DriveDisk::Rejected) {
                 free_image(phys_pages, image);
@@ -1321,7 +1432,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             } else {
                 drives.not_dos[n] = true;
             }
-            remember_image(n, image);
+            hold_image(phys_pages, n, image, packed);
         }
     }
     const bool boot_block = boot_loaded && verdict.kind == BootDiskKind::BootBlock;
@@ -1450,6 +1561,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     bochs_vga_init(mmio);
     gfx_select::select(g80::g80_display_probe(info));
     boot_log::wait_after_hardware_report();
+    hand_over_drives(drives);
     m68k_run_command(info, phys_pages, drives, diskless ? "" : "C:Version", "");
 }
 
@@ -1581,28 +1693,6 @@ constinit Fat32Reader insert_reader{};
 // it fail and the insert ends with a read error.
 constinit UsbVolumeMount browse_mount{};
 constinit UsbVolumeMount insert_mount{};
-
-void copy_text(char* out, u32 capacity, const char* text) {
-    u32 i = 0;
-    for (; text[i] != '\0' && i + 1 < capacity; ++i) {
-        out[i] = text[i];
-    }
-    out[i] = '\0';
-}
-
-void append_text(char* out, u32 capacity, u32& length, const char* text) {
-    for (u32 i = 0; text[i] != '\0' && length + 1 < capacity; ++i) {
-        out[length++] = text[i];
-    }
-    out[length] = '\0';
-}
-
-void append_dec(char* out, u32 capacity, u32& length, u32 value) {
-    char digits[12];
-    if (format_u64(digits, sizeof digits, value, 10) != 0) {
-        append_text(out, capacity, length, digits);
-    }
-}
 
 // Publishes the status and whether the listing is still loading; the
 // entries and the path stay as they were.
@@ -1879,9 +1969,10 @@ struct PutOutcome {
 // disk. `classify` looks at the disk without dos too; `must_boot` also
 // refuses a disk the sad disk would not boot. Publishes the outcome for the
 // monitor.
-PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool classify,
-                        bool must_boot) {
+PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& origin,
+                        bool classify, bool must_boot) {
     PutOutcome outcome{PutResult::Inserted, FsError::Ok, {}};
+    bool packed = false;
     switch (detect_disk_format(image.data, image.bytes)) {
     case DiskFormat::Dms: {
         Image unpacked;
@@ -1893,6 +1984,7 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool class
             return outcome;
         }
         image = unpacked;
+        packed = true;
         break;
     }
     case DiskFormat::Adz: {
@@ -1905,6 +1997,7 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool class
             return outcome;
         }
         image = unpacked;
+        packed = true;
         break;
     }
     case DiskFormat::Adf:
@@ -1915,6 +2008,7 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool class
         outcome.result = PutResult::UnknownFormat;
         return outcome;
     }
+    prepare_slot(drive, image, packed);
     // A boot block's program reads the disk itself, so without dos there is
     // nothing to mount. A disk without a volume goes in all the same: only
     // an image that is no floppy disk is refused.
@@ -1925,27 +2019,32 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, i32 source, bool class
         disk = drive_disk(verdict);
         outcome.mount_error = verdict.mount_error;
         if (disk == DriveDisk::Rejected) {
+            drop_slot();
             free_image(*disk_allocator, image);
             publish_error("insert: mount", verdict.mount_error);
             outcome.result = PutResult::Rejected;
             return outcome;
         }
         if (must_boot && verdict.kind == BootDiskKind::NotBootable) {
+            drop_slot();
             free_image(*disk_allocator, image);
             publish_error("insert: not bootable", verdict.mount_error);
             outcome.result = PutResult::NotBootable;
             return outcome;
         }
     }
+    if (disk == DriveDisk::Volume) {
+        through_slot(volume, spare_slot);
+    }
     if (!dos_replaces(dos, drive, disk == DriveDisk::Volume ? &volume : nullptr,
                       disk == DriveDisk::NotDos)) {
+        drop_slot();
         free_image(*disk_allocator, image);
         publish_status("insert: replace failed", false);
         outcome.result = PutResult::ReplaceFailed;
         return outcome;
     }
-    forget_image(*disk_allocator, drive);
-    remember_image(drive, image, source);
+    commit_slot(*disk_allocator, drive, image, origin.source);
     u32 n = 0;
     append_text(outcome.text, sizeof outcome.text, n, "inserted DF");
     append_dec(outcome.text, sizeof outcome.text, n, drive);
@@ -1966,7 +2065,7 @@ void finish_insert(Dos* dos) {
     const Image image{disk_allocator->to_ptr(insert.phys), insert.size, insert.phys,
                       insert.pages};
     insert = InsertJob{};
-    put_in_drive(dos, drive, image, source, false, false);
+    put_in_drive(dos, drive, image, ImageOrigin{source}, false, false);
 }
 
 void run_insert_step(Dos* dos) {
@@ -2106,7 +2205,7 @@ void run_link_disk_job(Dos* dos, const DevLinkDiskJob& job) {
     __builtin_memcpy(data, job.data, job.bytes);
     const bool must_boot = dos == nullptr && sad_disk_waiting && job.drive == 0;
     const PutOutcome outcome = put_in_drive(dos, job.drive, Image{data, job.bytes, phys, pages},
-                                            kSourceOther, true, must_boot);
+                                            ImageOrigin{kSourceOther}, true, must_boot);
     char text[devlink::kMaxText + 1]{};
     devlink_disk_job_done(outcome.result == PutResult::Inserted, link_refusal(outcome, text));
 }
