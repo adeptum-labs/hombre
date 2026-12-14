@@ -320,11 +320,12 @@ constinit volatile u32 copper_owner = 0;
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
 // INTENA as it was before a program first took the interrupts, and the
-// level 2, 3 and 6 autovectors as the system keeps them: what a program that
-// ends with the interrupts gives back.
+// level 2, 3, 4 and 6 autovectors as the system keeps them: what a program
+// that ends with the interrupts gives back.
 constinit volatile u16 system_intena = 0;
 constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
+constinit u32 system_level4_vector = 0;
 constinit u32 system_level6_vector = 0;
 // The processor's writes to INTENA and INTREQ, counted for exec, which
 // calls a handler SetIntVector put in place again only after one when the
@@ -332,6 +333,7 @@ constinit u32 system_level6_vector = 0;
 constinit u32 interrupt_writes = 0;
 constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
+constexpr u32 kLevel4Vector = 0x70;
 constexpr u32 kLevel6Vector = 0x78;
 // The task that last wrote Paula's registers or DMACON's audio bits, whose
 // sound stops when it ends.
@@ -2585,13 +2587,16 @@ u64 chip_lines_due_us(void*, u16 lines) {
     return amiga_hardware.lines_due_us(g_video_timing.at(clock_us()), lines);
 }
 
-// As the processor taking the interrupt: a blit that has ended shows its
-// request in INTREQ, and the frame's vertical blank counts as taken.
+// As the processor taking the interrupt: a blit that has ended and an audio
+// block that has started show their requests in INTREQ, and the frame's vertical blank counts as taken.
 u16 enter_chip_lines(void*, u16 lines) {
     const VideoNow now = g_video_timing.at(clock_us());
     const u16 requests = amiga_hardware.interrupt_requests(now);
     if ((lines & CustomChips::kBlitterInterrupt) != 0) {
         amiga_hardware.custom().poll_blit(now.now_us);
+    }
+    if ((lines & CustomChips::kAudioInterrupts) != 0) {
+        amiga_hardware.custom().poll_audio(now.now_us);
     }
     if ((lines & requests & CustomChips::kVerticalBlank) != 0) {
         amiga_hardware.custom().take_vertical_blank(now.frames);
@@ -2847,6 +2852,51 @@ void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, u16 size) {
     chipset_meter.blit_ran(blit_words_of(size), __builtin_ia32_rdtsc() - from);
 }
 
+// Whether the program that owns INTENA has its own handler at the level 4
+// autovector: exec serves the audio lines otherwise.
+bool program_handles_audio() {
+    u32 handler = 0;
+    return machine.mem.read32(kLevel4Vector, handler) && handler != 0 &&
+           handler != system_level4_vector &&
+           (handler < kSystemHandler || handler >= kSystemHandlersEnd);
+}
+
+// Has this processor's timer come when the next audio request of the program
+// that owns INTENA is due, so that its level 4 handler is entered as the
+// block starts rather than at the next tick. With interrupts off, on the
+// processor that runs the owner.
+void wake_for_audio(const VideoNow& now) {
+    if (!program_handles_audio()) {
+        return;
+    }
+    const u64 due = amiga_hardware.lines_due_us(now, CustomChips::kAudioInterrupts);
+    if (due != ~0ull && due > now.now_us) {
+        (void)apic_wake_within_us(due - now.now_us);
+    }
+}
+
+// After a write of the owner's that can move its next audio request.
+void wake_owner_for_audio() {
+    if (interrupt_owner == 0 || running_task() != interrupt_owner) {
+        return;
+    }
+    const u64 flags = irq_save();
+    VideoNow now{};
+    if (g_video_timing.try_at(clock_us(), now)) {
+        wake_for_audio(now);
+    }
+    irq_restore(flags);
+}
+
+// Whether a write can move an audio request: a channel's DMA going on or
+// off, or a period.
+bool moves_audio_requests(u32 reg, u32 bytes, u32 value) {
+    const u32 dmacon = bytes == 4 ? value >> 16 : value;
+    return (reg == CustomChips::DMACON &&
+            (dmacon & (Paula::kAudioDma | Paula::kDmaEnable)) != 0) ||
+           Paula::moves_requests(reg) || (bytes == 4 && Paula::moves_requests(reg + 2));
+}
+
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     wait_for_cia(address);
     const u32 reg = address - kCustomBase;
@@ -2901,6 +2951,15 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         (reg == CustomChips::DMACON && (value & Paula::kAudioDma) != 0)) {
         audio_owner = running_task();
     }
+    const bool audio = moves_audio_requests(reg, bytes, value);
+    if (audio && (exec.vector_lines() & CustomChips::kAudioInterrupts) != 0) {
+        exec.ask_interrupts();
+    }
+    // A handler's acknowledge, a new enable or a block: the next request may
+    // come sooner than the next tick.
+    if (audio || reg == CustomChips::INTENA || reg == CustomChips::INTREQ) {
+        wake_owner_for_audio();
+    }
     // A write that enables, sets or completes a request, INTREQ's own or a
     // blit's.
     if (reg == CustomChips::INTENA || reg == CustomChips::INTREQ ||
@@ -2924,19 +2983,22 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
 }
 
-// For the tick of each processor: the processor running the task that
-// enabled the interrupt takes it before its next block. Raised every tick
-// while requested, so one lost to a task switch comes again.
+// For the tick and the early wake of each processor: the processor running
+// the task that enabled the interrupt takes it before its next block, and
+// wakes for that task's next audio request. Raised every tick while
+// requested, so one lost to a task switch comes again.
 void raise_program_interrupt() {
     const u32 owner = interrupt_owner;
     u32 core = 0;
     VideoNow now{};
     if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
-        !g_video_timing.try_at(clock_us(), now) ||
-        amiga_hardware.interrupt_requests(now) == 0) {
+        !g_video_timing.try_at(clock_us(), now)) {
         return;
     }
-    jit.raise_interrupt(core);
+    if (amiga_hardware.interrupt_requests(now) != 0) {
+        jit.raise_interrupt(core);
+    }
+    wake_for_audio(now);
 }
 
 // The translator's interrupt hook, with the lock held between two blocks:
@@ -2967,6 +3029,10 @@ void take_program_interrupt(void*) {
                 // The handler sees the blit's request it was entered for.
                 amiga_hardware.custom().poll_blit(now.now_us);
             }
+            if (level == 4) {
+                // The handler sees the requests of the blocks that started.
+                amiga_hardware.custom().poll_audio(now.now_us);
+            }
             return;
         }
     }
@@ -2974,7 +3040,7 @@ void take_program_interrupt(void*) {
 
 // A program that ended, or was ended, with the interrupts still its own
 // takes no more, and the hardware is left as the system had it: INTENA as
-// before the program wrote it, CIA-B quiet and the level 2, 3 and 6
+// before the program wrote it, CIA-B quiet and the level 2, 3, 4 and 6
 // autovectors back, so that a program that writes INTENA next does not
 // reach a handler in memory freed with this one. The program's exception
 // vectors go back too, unless it handed its code to tasks through
@@ -2991,6 +3057,7 @@ void give_back_interrupts_of(u32 task) {
         native::Bus bus(machine);
         bus.w32(kLevel2Vector, system_level2_vector);
         bus.w32(kLevel3Vector, system_level3_vector);
+        bus.w32(kLevel4Vector, system_level4_vector);
         bus.w32(kLevel6Vector, system_level6_vector);
         log_line("interrupts: given back for an ended program");
     }
@@ -3302,6 +3369,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     system_level2_vector = native::Bus(machine).r32(kLevel2Vector);
     system_level3_vector = native::Bus(machine).r32(kLevel3Vector);
+    system_level4_vector = native::Bus(machine).r32(kLevel4Vector);
     system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
