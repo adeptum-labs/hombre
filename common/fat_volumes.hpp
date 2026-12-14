@@ -119,7 +119,8 @@ inline Fat32Error fat_volume_mount(Fat32Reader& reader, FatDiskWindow& disk,
 // The disk's 512 byte sector of each of the first `count` 512 byte pieces of
 // a file, for a caller that writes the file in place; window numbering, as
 // fat_disk_write takes it. Refused while FAT mirroring is off, as the chain
-// read from the first FAT may be stale.
+// read from the first FAT may be stale, and for a chain that gives a sector
+// twice, where a write of one part of the file would change another.
 inline Fat32Error fat_file_sectors(Fat32Reader& reader, const Fat32File& file, u32 lba_bytes,
                                    u64* out, u32 count) {
     if (reader.geometry().one_fat_active || lba_bytes < 512 || lba_bytes % 512 != 0 ||
@@ -137,6 +138,14 @@ inline Fat32Error fat_file_sectors(Fat32Reader& reader, const Fat32File& file, u
         // A cluster's sectors follow one another on the disk.
         for (u32 i = offset / 512; i < count && i < (offset + cluster) / 512; ++i) {
             out[i] = lba * scale + (i * 512u - offset) / 512;
+        }
+    }
+    // A few thousand sectors at most, looked at once per insert.
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 j = i + 1; j < count; ++j) {
+            if (out[i] == out[j]) {
+                return Fat32Error::BadChain;
+            }
         }
     }
     return Fat32Error::Ok;

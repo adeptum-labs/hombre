@@ -540,6 +540,25 @@ void maps_a_file_to_the_sectors_of_its_disk() {
     CHECK(fat_file_sectors(reader, file, 512, &sector, 1) == Fat32Error::BadGeometry);
 }
 
+// A chain that leads back into itself would have two parts of the file
+// written to the same sectors.
+void refuses_a_file_whose_chain_loops() {
+    Image image = make_file_volume("-F -c 2 -T 140000", 2 * 512);
+    FatDiskWindow disk = window(image);
+    Fat32Reader reader;
+    CHECK(fat_volume_mount(reader, disk, FatVolume{}) == Fat32Error::Ok);
+    Fat32File file;
+    CHECK(reader.find_in_root("BIG.BIN", file) == Fat32Error::Ok);
+    const FatGeometry& g = reader.geometry();
+    u8* fat = image.bytes.data() + u64{g.fat_start} * g.sector_bytes;
+    set_fat_entry_at(fat + 4 * file.first_cluster, 4, file.first_cluster);
+    reader.forget_cache();
+
+    std::vector<u64> sectors(file.size / 512);
+    CHECK(fat_file_sectors(reader, file, 512, sectors.data(),
+                           static_cast<u32>(sectors.size())) != Fat32Error::Ok);
+}
+
 void maps_a_file_on_a_disk_of_4096_byte_sectors() {
     Image image = make_file_volume("-S 5 -c 1 -T 16384", 4096);
     expect_sectors_of_the_file(image, 4096);
@@ -567,6 +586,7 @@ int main() {
     saves_on_a_hard_disk_touch_only_their_files();
     maps_a_file_to_the_sectors_of_its_disk();
     maps_a_file_on_a_disk_of_4096_byte_sectors();
+    refuses_a_file_whose_chain_loops();
     run("rm -f " + scratch + "/*.img " + scratch + "/one.adf " + scratch + "/two.dms " +
         scratch + "/big.bin && rmdir " + scratch);
     return check::finish("test_fat_volumes");
