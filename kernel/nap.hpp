@@ -56,11 +56,6 @@ void nap_unless(Ready ready, u64 max_us = ~0ull) {
         (void)apic_wake_within_us(max_us);
     }
     halt_irqs_off();
-    if (max_us != ~0ull) {
-        irq_disable();
-        apic_cancel_wake();
-        irq_enable();
-    }
 }
 
 inline void nap() {

@@ -585,11 +585,6 @@ bool apic_wake_within_us(u64 us) {
                                    static_cast<u32>(counts > 0xFFFFFFFFull ? 0xFFFFFFFFull : counts));
 }
 
-void apic_cancel_wake() {
-    LapicTimer timer;
-    this_cpu().pace.wake_off(timer);
-}
-
 bool apic_us_to_tick(u64& us) {
     if (!timer_running || calibrated_initial_count == 0 || this_cpu().pace.slowed()) {
         return false;

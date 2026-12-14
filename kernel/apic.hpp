@@ -152,11 +152,11 @@ void apic_resume_timer();
 // With interrupts off: makes sure the calling CPU takes a timer
 // interrupt within us microseconds. One armed for it is no tick, and the
 // tick still comes when it would have. True when an interrupt comes by
-// then; false while the timer does not run, or runs slow.
+// then; false while the timer does not run, or runs slow. The wake stays
+// armed when something else ends a halt first: taking it back would take
+// with it a later one that it replaced, and left to come it has the early
+// wake's hook arm that one again.
 bool apic_wake_within_us(u64 us);
-// With interrupts off: takes back the wake apic_wake_within_us armed, if
-// it has not come.
-void apic_cancel_wake();
 
 u64 timer_ticks();
 

@@ -107,21 +107,6 @@ public:
         return true;
     }
 
-    // Takes a wake that has not come back: the tick comes when it would have.
-    // One whose interrupt is on its way is left to tick().
-    template <typename Timer>
-    void wake_off(Timer& timer) {
-        if (state_ != State::Early || timer.pending()) {
-            return;
-        }
-        const u32 left = timer.left();
-        if (left == 0) {
-            return;
-        }
-        timer.once(left + rest_);
-        state_ = State::Resumed;
-    }
-
     // Counts to the next tick, while ticks do not come slow.
     template <typename Timer>
     u32 to_tick(const Timer& timer) const {

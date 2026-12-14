@@ -193,9 +193,6 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
         halted = apic_wake_within_us(until_us - kIdleWakeMarginUs - now);
         return halted;
     });
-    const u64 flags = irq_save();
-    apic_cancel_wake();
-    irq_restore(flags);
     if (halted && until_us != ~0ull) {
         const u64 now = clock_us();
         if (now > until_us) {

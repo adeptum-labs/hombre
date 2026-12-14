@@ -248,21 +248,6 @@ void a_later_wake_leaves_an_earlier_one() {
     CHECK_EQ(timer.pass(70, pace), 1u);
 }
 
-void a_wake_off_puts_the_tick_back() {
-    FakeTimer timer;
-    TickPace pace;
-    CHECK_EQ(timer.pass(30, pace), 0u);
-    CHECK(pace.wake_in(timer, 20));
-    CHECK_EQ(timer.pass(5, pace), 0u);
-    pace.wake_off(timer);
-    CHECK(!timer.repeats);
-    CHECK_EQ(timer.current, 65u);
-    CHECK_EQ(timer.pass(64, pace), 0u);
-    CHECK_EQ(timer.pass(1, pace), 1u);
-    CHECK_EQ(timer.wakes, 0u);
-    CHECK(timer.repeats);
-}
-
 void a_pending_tick_is_not_taken_for_a_wake() {
     FakeTimer timer;
     TickPace pace;
@@ -361,7 +346,6 @@ void wakes_never_change_the_count_of_ticks() {
         const u32 counts = i % 3 == 0 ? 60 : 1;
         ticks += timer.pass(counts, pace);
         total += counts;
-        pace.wake_off(timer);
     }
     ticks += timer.pass(200, pace);
     total += 200;
@@ -383,7 +367,6 @@ int main() {
     a_wake_after_the_tick_changes_nothing();
     an_earlier_wake_replaces_a_later_one();
     a_later_wake_leaves_an_earlier_one();
-    a_wake_off_puts_the_tick_back();
     a_pending_tick_is_not_taken_for_a_wake();
     a_tick_that_fires_while_a_wake_is_set_up_stays_a_tick();
     no_wake_while_slow();
