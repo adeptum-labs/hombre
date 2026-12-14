@@ -1958,12 +1958,12 @@ void boot_disk_warm_drives(warm_boot::DriveState (&out)[kBootInfoDrives]) {
         drive.phys = image.phys;
         drive.pages = image.pages;
         drive.bytes = image.bytes;
-        // A file a save failed on holds less than memory: the pages are
-        // carried instead.
-        if (dma_pending(n)) {
+        // What a save failed on, or has yet to reach, holds less than
+        // memory: the pages are carried instead.
+        if (dma_pending(n) || drive_slot(n).image.failed()) {
             drive.boot_file = -1;
             drive.from_device = false;
-        } else if (!drive_slot(n).image.failed()) {
+        } else {
             copy_text(drive.target, sizeof drive.target, image_targets[n]);
         }
         // Mounted again, as the volume dos had may be another drive's: this
