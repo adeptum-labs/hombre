@@ -1785,15 +1785,18 @@ check-cpu020: image $(TEST_DISK)
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
-# and to a program's own at the level 4 autovector.
+# and to a program's own at the level 4 autovector, which also takes a word
+# written to AUD0DAT by hand at once.
 check-audio: image $(TEST_DISK)
 	for cores in 1 4; do \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
-	        --keys "a u d i o t e s t ret a u d i o t e s t spc v ret" \
+	        --keys "a u d i o t e s t ret a u d i o t e s t spc v ret a u d i o t e s t spc m ret" \
 	        --absent "panic:" --absent "audiotest: the audio interrupt never came" \
 	        --absent "audiotest: the audio interrupt did not come once a block" \
+	        --absent "audiotest: the level 4 handler took a manual word late" \
 	        "audiotest: the audio interrupt ran its handler once a block" \
 	        "audiotest: the level 4 handler ran once a block" \
+	        "audiotest: the level 4 handler took each manual word at once" \
 	        "interrupts: given back for an ended program" || exit 1; \
 	done
 

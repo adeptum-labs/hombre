@@ -27,6 +27,11 @@
 | With an argument starting with v it puts its own handler at the level 4
 | autovector instead, as a game does, and counts the blocks of 50 frames,
 | waiting for the beam.
+|
+| With an argument starting with m it writes AUD0DAT by hand, 50 times, and
+| says whether its level 4 handler had run a branch after the write: the
+| request is due at once, and a tick later is too late for the next word.
+| No loop waits for the handler, which would have the request looked for.
 
         .set    AllocMem, -198
         .set    FreeMem, -210
@@ -47,6 +52,8 @@
         .set    aud0len, 0xA4
         .set    aud0per, 0xA6
         .set    aud0vol, 0xA8
+        .set    aud0dat, 0xAA
+        .set    vhposr, 0x06
         .set    INTB_AUD0, 7
         .set    LEVEL4, 0x70
         .set    WORDS, 100
@@ -54,6 +61,10 @@
         .set    FRAMES, 50
         .set    FEWEST, 35
         .set    MOST, 60
+        .set    MANUAL_PERIOD, 400      | a word lasts about three lines
+        .set    TRIES, 50
+        .set    PROMPT, 45
+        .set    STOP_LINES, 8
         .set    RETURN_FAIL, 20
 
         .text
@@ -88,6 +99,8 @@ _start:
         clr.w   aud0vol(%a2)
         cmpi.b  #'v',%d4
         beq     own
+        cmpi.b  #'m',%d4
+        beq     manual
 
         moveq   #INTB_AUD0,%d0
         lea     interrupt(%pc),%a1
@@ -126,6 +139,40 @@ own:    move.l  LEVEL4,%d5
         move.l  %d5,LEVEL4
         lea     entered(%pc),%a4
         moveq   #entered_end-entered,%d6
+        bra     judge
+
+manual: move.l  LEVEL4,%d5
+        lea     manual4(%pc),%a0
+        move.l  %a0,LEVEL4
+        move.w  #MANUAL_PERIOD,aud0per(%a2)
+        moveq   #TRIES-1,%d6
+        moveq   #0,%d2                  | the writes answered at once
+trial:  move.w  #1<<INTB_AUD0,intreq(%a2)
+        lea     count(%pc),%a0
+        clr.l   (%a0)
+        move.w  #0xC080,intena(%a2)
+        jmp     1f(%pc)                 | what that write raised is taken first
+1:      clr.w   aud0dat(%a2)
+        jmp     2f(%pc)                 | the handler comes between blocks
+2:      tst.l   (%a0)
+        beq.s   5f
+        addq.l  #1,%d2
+5:      move.w  #1<<INTB_AUD0,intena(%a2)
+        moveq   #STOP_LINES-1,%d3       | the word ends, and the channel stops
+6:      move.b  vhposr(%a2),%d0
+7:      cmp.b   vhposr(%a2),%d0
+        beq.s   7b
+        dbra    %d3,6b
+        dbra    %d6,trial
+        bsr     quiet
+        move.l  %d5,LEVEL4
+        lea     late(%pc),%a0
+        moveq   #late_end-late,%d3
+        cmpi.l  #PROMPT,%d2
+        blo     free_fail
+        lea     prompt(%pc),%a4
+        moveq   #prompt_end-prompt,%d6
+        bra     passed
 
 | a4 and d6: what to say when the handler ran once a block.
 judge:  move.l  count(%pc),%d0
@@ -139,7 +186,7 @@ judge:  move.l  count(%pc),%d0
         blo     free_fail
         cmpi.l  #MOST,%d0
         bhi     free_fail
-        movea.l %a4,%a0
+passed: movea.l %a4,%a0
         move.l  %d6,%d3
         bsr     say
         bsr     free
@@ -193,6 +240,15 @@ level4: movem.l %d0-%d1/%a0-%a1,-(%sp)
         movem.l (%sp)+,%d0-%d1/%a0-%a1
         rte
 
+| The handler for a word written by hand: it leaves the request standing,
+| which stops the channel at the word's end.
+manual4: move.l %a0,-(%sp)
+        lea     count(%pc),%a0
+        addq.l  #1,(%a0)
+        move.w  #1<<INTB_AUD0,CUSTOM+intena
+        movea.l (%sp)+,%a0
+        rte
+
         .even
 count:          .long   0
 blocks:         .long   0, 0
@@ -214,4 +270,8 @@ ran:            .ascii  "audiotest: the audio interrupt ran its handler once a b
 ran_end:
 entered:        .ascii  "audiotest: the level 4 handler ran once a block\n"
 entered_end:
+prompt:         .ascii  "audiotest: the level 4 handler took each manual word at once\n"
+prompt_end:
+late:           .ascii  "audiotest: the level 4 handler took a manual word late\n"
+late_end:
         .even

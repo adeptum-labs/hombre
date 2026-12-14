@@ -2960,10 +2960,11 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     if (audio || reg == CustomChips::INTENA || reg == CustomChips::INTREQ) {
         wake_owner_for_audio();
     }
-    // A write that enables, sets or completes a request, INTREQ's own or a
-    // blit's.
+    // A write that enables, sets or completes a request: INTREQ's own, a
+    // blit's, or a channel's, which is due at once when a word or a block
+    // starts.
     if (reg == CustomChips::INTENA || reg == CustomChips::INTREQ ||
-        reg == CustomChips::BLTSIZE) {
+        reg == CustomChips::BLTSIZE || audio) {
         post_program_interrupt();
     }
     // A timer started, a mask or INTENA changed: a handler the CIA
