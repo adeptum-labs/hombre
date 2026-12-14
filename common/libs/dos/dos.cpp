@@ -386,6 +386,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
             drive.not_dos = drives.not_dos[i];
         }
     }
+    floppy_medium_ = drives.floppy_medium;
     ram_.reset();
     for (ConsoleBinding& c : consoles_) {
         c = ConsoleBinding{};

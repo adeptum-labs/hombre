@@ -1057,6 +1057,7 @@ struct DosOps {
     static void add_buffers(void* ctx, Machine& m);
     static u32 relabel_drive(Dos& d, Bus& b, u8 drive, const char* name);
     static void relabel(void* ctx, Machine& m);
+    static bool floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blocks);
     static bool inhibit_drive(Dos& d, u8 drive, bool on);
     static void inhibit(void* ctx, Machine& m);
     static void find_dos_entry(void*, Machine& m);

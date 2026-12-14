@@ -3434,6 +3434,73 @@ void inhibit_holds_a_disk_out_of_use_and_reads_it_again() {
     CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
 }
 
+// A floppy in DF0: that can be written, formatted with a valid bitmap, as
+// the kernel hands one to dos.
+struct WritableFloppy {
+    explicit WritableFloppy(const char* name = "Scratch") : bytes(901120) {
+        CHECK(adf_format(source(), 0, kBlocks, 2, 1, name, kFormatDay) == FsError::Ok);
+        CHECK(adf_mount_floppy(source(), kBlocks, volume) == FsError::Ok);
+    }
+    WritableFloppy(const WritableFloppy&) = delete;
+    WritableFloppy& operator=(const WritableFloppy&) = delete;
+
+    static constexpr u32 kBlocks = 1760;
+
+    static bool read(void* ctx, u32 block, u8* out) {
+        const WritableFloppy& f = *static_cast<const WritableFloppy*>(ctx);
+        if (block >= kBlocks) {
+            return false;
+        }
+        std::memcpy(out, f.bytes.data() + static_cast<usize>(block) * 512, 512);
+        return true;
+    }
+    static bool write(void* ctx, u32 block, const u8* data) {
+        WritableFloppy& f = *static_cast<WritableFloppy*>(ctx);
+        if (block >= kBlocks) {
+            return false;
+        }
+        std::memcpy(f.bytes.data() + static_cast<usize>(block) * 512, data, 512);
+        return true;
+    }
+    static bool flush(void*) { return true; }
+
+    BlockSource source() {
+        return BlockSource{this, read, protect ? nullptr : write, protect ? nullptr : flush};
+    }
+
+    static bool get(void* ctx, u32 drive, BlockSource& out, u32& blocks) {
+        WritableFloppy& f = *static_cast<WritableFloppy*>(ctx);
+        out = f.source();
+        blocks = kBlocks;
+        return drive == 0;
+    }
+
+    FloppyMedium medium() { return FloppyMedium{this, get}; }
+
+    std::vector<u8> bytes;
+    AdfVolume volume{};
+    bool protect = false;
+};
+
+// A floppy that was no DOS disk when held is read again when released.
+void inhibit_reads_a_formatted_floppy_in() {
+    WritableFloppy floppy;
+    std::fill(floppy.bytes.begin(), floppy.bytes.end(), u8{0});
+    DiskPartition disk;
+    Drives drives = with_partitions(nullptr, {&disk});
+    drives.not_dos[0] = true;
+    drives.floppy_medium = floppy.medium();
+    Rig r(drives);
+
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DF0:"), DOSTRUE), DOSTRUE);
+    CHECK(adf_format(floppy.source(), 0, floppy.kBlocks, 2, 1, "Fresh", kFormatDay) ==
+          FsError::Ok);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DF0:"), DOSFALSE), DOSTRUE);
+    const u32 fresh = r.call(dos_lvo::Lock, name_at(r, kData, "Fresh:"), SHARED_LOCK);
+    CHECK(fresh != 0);
+    r.call(dos_lvo::UnLock, fresh);
+}
+
 void directories_are_made_renamed_and_deleted_on_a_partition() {
     Floppy df0(build_adf("HombreTest", false, standard_files()));
     DiskPartition disk;
@@ -11162,6 +11229,7 @@ int main() {
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
+    inhibit_reads_a_formatted_floppy_in();
     directories_are_made_renamed_and_deleted_on_a_partition();
     protection_comment_and_date_are_kept_in_the_header();
     a_full_partition_says_so_and_info_follows_the_blocks();

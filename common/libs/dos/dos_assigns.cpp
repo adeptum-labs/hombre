@@ -1009,17 +1009,25 @@ void DosOps::relabel(void* ctx, Machine& m) {
     }
 }
 
+bool DosOps::floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blocks) {
+    const FloppyMedium& medium = d.floppy_medium_;
+    return medium.get != nullptr && medium.get(medium.ctx, drive, source, blocks);
+}
+
 // Holds the disk of a drive out of use, so that it reads as no disk, or
 // takes it in again: a disk tool may have made anything of it meanwhile,
 // so it is read from the start. A disk that is no DOS disk then reads
-// as one. False when the disk could not be changed.
+// as one. A floppy is held even without a volume, and read from its medium,
+// so that one a tool formats appears. False when the disk could not be
+// changed.
 bool DosOps::inhibit_drive(Dos& d, u8 drive, bool on) {
     Dos::Drive& held = d.drives_[drive];
     if (on == held.inhibited) {
         return true;
     }
+    const bool has_medium = drive < kFloppyDrives && d.floppy_medium_.get != nullptr;
     if (on) {
-        if (!held.has_disk) {
+        if (!held.has_disk && !has_medium) {
             return true;
         }
         const AdfVolume kept = held.volume;
@@ -1030,15 +1038,25 @@ bool DosOps::inhibit_drive(Dos& d, u8 drive, bool on) {
         held.inhibited = true;
         return true;
     }
-    const AdfVolume was = held.held;
     AdfVolume fresh{};
-    const FsError result =
-        was.image != nullptr
-            ? adf_mount(was.image, static_cast<usize>(was.block_count) * 512, fresh)
-            : adf_mount_partition(was.source, was.first_block, was.block_count,
-                                  was.reserved, fresh);
+    bool present = true;
+    FsError result = FsError::NotDos;
+    if (has_medium) {
+        BlockSource source{};
+        u32 blocks = 0;
+        present = floppy_medium(d, drive, source, blocks);
+        if (present) {
+            result = adf_mount_floppy(source, blocks, fresh);
+        }
+    } else {
+        const AdfVolume was = held.held;
+        result = was.image != nullptr
+                     ? adf_mount(was.image, static_cast<usize>(was.block_count) * 512, fresh)
+                     : adf_mount_partition(was.source, was.first_block, was.block_count,
+                                           was.reserved, fresh);
+    }
     const bool mounted = result == FsError::Ok;
-    if (!d.swap_disk(drive, mounted ? &fresh : nullptr, !mounted)) {
+    if (!d.swap_disk(drive, mounted ? &fresh : nullptr, present && !mounted)) {
         return false;
     }
     held.held = AdfVolume{};

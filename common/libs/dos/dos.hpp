@@ -126,6 +126,13 @@ struct DriveInfo {
     u32 unit = ~0u;
 };
 
+// A floppy drive's medium, for Inhibit to read a disk in again and Format
+// to write one: false for a drive without a disk. Null get for none.
+struct FloppyMedium {
+    void* ctx = nullptr;
+    bool (*get)(void* ctx, u32 drive, BlockSource& source, u32& blocks) = nullptr;
+};
+
 // The volume in each drive at boot; null for a drive without one. A slot
 // after the floppy drives is a hard disk partition and counts only with a
 // device name.
@@ -141,6 +148,7 @@ struct Drives {
     // The ADF image in each floppy drive, for the drive model; null for none.
     const u8* floppy_image[kFloppyDrives]{};
     u32 floppy_bytes[kFloppyDrives]{};
+    FloppyMedium floppy_medium{};
 };
 
 class Dos {
@@ -987,6 +995,7 @@ private:
     void write_volume_node(native::Bus& b, u32 drive);
     bool swap_disk(u32 drive, const AdfVolume* volume, bool not_dos);
     u8 boot_vol_ = kVolDf0;
+    FloppyMedium floppy_medium_{};
     RamFs ram_{};
     bool ram_defaults_deferred_ = false;
     ConsoleBinding consoles_[kConsoleSlots]{};
