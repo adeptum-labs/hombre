@@ -185,42 +185,37 @@ void the_newest_changes_are_kept() {
 }
 
 // DMA on copies the location and length: the block plays once, and then
-// the location and length written after it, over and over.
+// the location and length written after it, over and over, from the frame
+// the block ends at on the clock.
 void the_block_plays_once_then_the_loop_written_after_it() {
-    for (const bool applied_between : {false, true}) {
-        Rig r;
-        r.note(0, kSample, 4);
-        r.chips.write_word(CustomChips::DMACON, 0x8201);
-        if (applied_between) {
-            r.apply();
-        }
-        r.location(0, kLoop, 1);
-        r.apply();
-        CHECK(r.mixer.playing(0));
-        r.render(100);
-        CHECK(!r.reads.empty());
-        CHECK_EQ(r.reads.front(), kSample);
-        const usize loop = r.first_read_of(kLoop);
-        CHECK(loop < r.reads.size());
-        CHECK_EQ(r.reads[loop - 1], kSample + 7);
-        CHECK(r.all_reads_within(loop, kLoop, 2));
-    }
+    Rig r;
+    r.timed();
+    r.now = 1000;
+    r.note(0, kSample, 4);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+    r.location(0, kLoop, 1);
+    r.now = 2000 + Paula::kDelayUs;
+    r.render_timed(48);  // 1000 to 2000 microseconds
+    CHECK_EQ(r.reads.front(), kSample);
+    const usize loop = r.first_read_of(kLoop);
+    CHECK(loop < r.reads.size());
+    CHECK_EQ(r.reads[loop - 1], kSample + 7);
+    CHECK(r.all_reads_within(loop, kLoop, 2));
 }
 
 // A loop written while the last one plays takes over once its block is
 // through, not in the middle of it.
 void a_new_loop_follows_the_block_that_plays() {
     Rig r;
+    r.timed();
+    r.now = 1000;
     r.note(0, kSample, 2);
     r.chips.write_word(CustomChips::DMACON, 0x8201);
-    r.apply();
     r.location(0, kLoop, 8);
-    r.apply();
-    r.render(40);
+    r.now = 1400;  // kLoop plays from about 1139
     r.location(0, kOther, 1);
-    r.apply();
-    r.reads.clear();
-    r.render(100);
+    r.now = 2000 + Paula::kDelayUs;
+    r.render_timed(48);
     const usize other = r.first_read_of(kOther);
     CHECK(other > 0 && other < r.reads.size());
     CHECK_EQ(r.reads[other - 1], kLoop + 15);

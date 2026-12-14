@@ -40,11 +40,13 @@
 // What render gives has been through the machine's output filters.
 //
 // A channel whose DMA goes on copies its location and length at once and
-// plays that block; at the end of every block it takes the registers again,
-// so a program writes the loop's location and length once the block is
-// playing. A channel whose DMA goes off falls silent. A period takes effect
-// at once rather than at the next sample, a volume at once rather than at
-// the next word.
+// plays that block; at the end of every block it takes the registers
+// again, so a program writes the loop's location and length once the block
+// is playing. The end of each block is worked out on the clock from its
+// length and period, so a write lands in the block it was made in. A
+// channel whose DMA goes off falls silent. A period takes effect at once
+// and moves the end of the block that plays; a volume takes effect at once
+// rather than at the next word.
 //
 // TODO: the audio interrupts, channel modulation (ADKCON) and the CPU
 // feeding AUDxDAT.
@@ -76,8 +78,9 @@ public:
     // The clock each change is stamped with. Without one every change is
     // stamped 0.
     void set_clock(ClockFn clock, void* ctx);
-    // A word written to a register from AUD0LCH up to AUD3's last one.
-    void write(u32 reg, u16 value);
+    // A word written to a register from AUD0LCH up to AUD3's last one. True
+    // when the end of a channel's block moved.
+    bool write(u32 reg, u16 value);
     // DMACON as it now is, after a write to it.
     void set_dmacon(u16 dmacon);
     // Whether a channel's DMA is on.
@@ -99,39 +102,51 @@ public:
     void render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us);
 
 private:
+    static constexpr u32 kPeriodOffset = 0x6;
+    // How long a channel that plays the same block over and over goes
+    // before the mixer hears of it again, so that its voice, whose step is
+    // rounded, keeps to the clock.
+    static constexpr u64 kResyncNs = 20'000'000;
+
     struct Channel {
-        u32 location;
+        u32 location;  // the registers as written
         u16 length;
         u16 period;
         u16 volume;
         bool on;
+        u32 block_location;  // the block the DMA took last
+        u32 block_bytes;
+        u64 reload_ns;    // when the DMA takes the registers next, while on
+        u64 recorded_ns;  // when the mixer last heard where the block starts
     };
     // What a change did to its channel.
     enum : u8 {
-        kStarted = 1,  // DMA went on: the block the DMA copied plays
-        kStopped = 2,  // DMA went off
-        kLooped = 4,   // a new location or length while on
-        kTuned = 8,    // a new period or volume
+        kStarted = 1,  // DMA went on: the block it took plays
+        kStopped,      // DMA went off
+        kReloaded,     // the DMA took the registers at the end of a block
+        kTuned,        // a new period or volume
     };
-    // One change, with its channel's registers as it left them.
+    // One change, with the block its channel plays and its settings.
     struct Change {
         u64 time_us;
         u32 location;
-        u16 length;
+        u32 bytes;
         u16 period;
         u16 volume;
         u8 channel;
         u8 what;
-        bool on;
-    };
-    struct Played {
-        u32 location;
-        u32 bytes;
     };
 
     static u32 bytes_of(u16 length);
+    static u16 clamped(u16 period);
+    static u64 span_ns(u32 bytes, u16 period);
     // Holding the lock.
-    void record(u32 index, u8 what);
+    u64 now_ns();
+    bool any_on() const;
+    void take_block(Channel& c, u64 at_ns);
+    void advance(u64 until_ns);
+    void reload(u32 index, u64 until_ns);
+    void record(u32 index, u8 what, u64 at_ns);
     // Moves the changes made up to until_us, oldest first, to taken_.
     u32 take(u64 until_us);
     void play(PaulaMixer& mixer, const Change& c);
@@ -146,8 +161,8 @@ private:
     bool led_filter_;
     // The renderer's own.
     Change taken_[kChanges];
-    // The loop each mixer voice has queued or plays.
-    Played loops_[kChannels];
+    // How far advance has worked the channels out, never back.
+    u64 advanced_ns_;
     // The end of the frames render rendered last, in 1/48 microseconds,
     // when timed_.
     u64 rendered_;
