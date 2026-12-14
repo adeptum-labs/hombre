@@ -24,7 +24,9 @@
 | reports PeekQualifier, reads a line from its console through the handler,
 | and takes the handler out again. With the argument "wait" it keeps the
 | handler and waits until it is ended; with "spin" its handler never
-| returns, and it waits the same way.
+| returns, and it waits the same way. With "copper" it shows a copper list
+| of its own, as a game does, and its handler takes the presses of F1 to
+| F10 out, until all ten came or 20 seconds went by.
 
         .set    CloseLibrary, -414
         .set    OpenDevice, -444
@@ -43,6 +45,21 @@
         .set    VPrintf, -954
 
         .set    PeekQualifier, -42
+
+        .set    AllocMem, -198
+        .set    FreeMem, -210
+        .set    LoadView, -222
+        .set    WaitTOF, -270
+        .set    gb_ActiView, 34
+        .set    gb_copinit, 38
+        .set    MEMF_CHIP, 2
+        .set    CUSTOM, 0xDFF000
+        .set    COP1LC, 0x080
+        .set    COPJMP1, 0x088
+        .set    DMACON, 0x096
+        .set    DMAF_SETCLR, 0x8000
+        .set    DMAF_MASTER, 0x0200
+        .set    DMAF_COPPER, 0x0080
 
         .set    LN_PRI, 9
         .set    LN_NAME, 10
@@ -73,6 +90,12 @@
         .set    KEY_Z, 0x31
         .set    KEY_X, 0x32
         .set    KEY_UP, 0x80
+        .set    KEY_F1, 0x50
+        .set    F_KEYS, 10
+        .set    ALL_F_KEYS, 0x3FF
+| How long the copper mode waits for the keys, in steps of a tenth of a
+| second.
+        .set    F_STEPS, 200
         .set    RETURN_FAIL, 20
 
         .text
@@ -124,7 +147,10 @@ _start:
         cmpi.b  #'s',(%a2)
         bne.s   1f
         lea     spin(%pc),%a1
-1:      move.l  %a1,IS_CODE(%a0)
+1:      cmpi.b  #'c',(%a2)
+        bne.s   2f
+        lea     fkeys(%pc),%a1
+2:      move.l  %a1,IS_CODE(%a0)
         move.w  #IND_ADDHANDLER,io_Command(%a3)
         move.l  %a0,io_Data(%a3)
         movea.l %a3,%a1
@@ -136,6 +162,8 @@ _start:
         beq     wait_forever
         cmpi.b  #'s',(%a2)
         beq     wait_forever
+        cmpi.b  #'c',(%a2)
+        beq     copper
 
         | A Z typed by the program, its press and its release.
         moveq   #KEY_Z,%d0
@@ -213,6 +241,71 @@ done:
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rts
 
+| Shows an empty copper list of its own and waits for the handler to see
+| F1 to F10, then gives the display back. A4 = graphics.library, A2 = the
+| custom chips, D5 = the copper list, D4 = the View shown before, D3 =
+| the steps left.
+copper:
+        movea.l 4.w,%a6
+        lea     gfxname(%pc),%a1
+        moveq   #0,%d0
+        jsr     OpenLibrary(%a6)
+        tst.l   %d0
+        beq     remove
+        movea.l %d0,%a4
+        moveq   #4,%d0
+        moveq   #MEMF_CHIP,%d1
+        jsr     AllocMem(%a6)
+        move.l  %d0,%d5
+        beq     close_gfx
+        movea.l %d0,%a0
+        move.l  #0xFFFFFFFE,(%a0)
+        move.l  gb_ActiView(%a4),%d4
+        movea.l %a4,%a6
+        suba.l  %a1,%a1
+        jsr     LoadView(%a6)
+        jsr     WaitTOF(%a6)
+        lea     CUSTOM,%a2
+        move.l  %d5,COP1LC(%a2)
+        move.w  %d0,COPJMP1(%a2)
+        move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER,DMACON(%a2)
+        lea     msg_copper(%pc),%a0
+        bsr     put_str
+        move.w  #F_STEPS-1,%d3
+1:      cmpi.w  #ALL_F_KEYS,fseen
+        beq.s   2f
+        moveq   #5,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        dbra    %d3,1b
+2:      move.l  gb_copinit(%a4),COP1LC(%a2)
+        move.w  %d0,COPJMP1(%a2)
+        movea.l %a4,%a6
+        movea.l %d4,%a1
+        jsr     LoadView(%a6)
+        jsr     WaitTOF(%a6)
+        movea.l 4.w,%a6
+        movea.l %d5,%a1
+        moveq   #4,%d0
+        jsr     FreeMem(%a6)
+        moveq   #0,%d0
+        move.w  fseen,%d0
+        cmpi.w  #ALL_F_KEYS,%d0
+        bne.s   3f
+        lea     msg_fkeys(%pc),%a0
+        bsr     put_str
+        moveq   #0,%d6
+        bra.s   close_gfx
+3:      move.l  %d0,-(%sp)
+        lea     fmt_fkeys(%pc),%a0
+        bsr     printf
+        addq.l  #4,%sp
+close_gfx:
+        movea.l 4.w,%a6
+        movea.l %a4,%a1
+        jsr     CloseLibrary(%a6)
+        bra     remove
+
 wait_forever:
         lea     msg_waiting(%pc),%a0
         bsr     put_str
@@ -261,6 +354,31 @@ handler:
 4:      move.l  (%sp)+,%d0
         rts
 
+| The copper mode's handler: it notes the presses of F1 to F10 in fseen
+| and takes them out, and leaves the other events as they are.
+fkeys:
+        move.l  %a0,-(%sp)
+        movea.l %sp,%a1
+1:      movea.l (%a1),%a0
+        move.l  %a0,%d0
+        beq.s   3f
+        cmpi.b  #IECLASS_RAWKEY,ie_Class(%a0)
+        bne.s   2f
+        move.w  ie_Code(%a0),%d0
+        subi.w  #KEY_F1,%d0
+        bcs.s   2f
+        cmpi.w  #F_KEYS,%d0
+        bhs.s   2f
+        move.w  fseen,%d1
+        bset    %d0,%d1
+        move.w  %d1,fseen
+        move.l  (%a0),(%a1)
+        bra.s   1b
+2:      movea.l %a0,%a1
+        bra.s   1b
+3:      move.l  (%sp)+,%d0
+        rts
+
 | A handler that never returns.
 spin:
         bra.s   spin
@@ -281,6 +399,7 @@ put_str:
         rts
 
 dosname:        .asciz  "dos.library"
+gfxname:        .asciz  "graphics.library"
 inputname:      .asciz  "input.device"
 handlername:    .asciz  "inputtest"
 fmt_qualifier:  .asciz  "inputtest: qualifier %ld\n"
@@ -288,6 +407,9 @@ fmt_read:       .asciz  "inputtest: read %s\n"
 msg_ready:      .asciz  "inputtest: ready\n"
 msg_waiting:    .asciz  "inputtest: waiting\n"
 msg_done:       .asciz  "inputtest: done\n"
+msg_copper:     .asciz  "inputtest: copper list shown\n"
+msg_fkeys:      .asciz  "inputtest: F1 to F10 came\n"
+fmt_fkeys:      .asciz  "inputtest: F keys seen %lx\n"
         .even
         .bss
         .even
@@ -296,3 +418,5 @@ interrupt:      .skip   IS_SIZE
 event:          .skip   ie_SIZEOF
         .even
 line:           .skip   80
+        .even
+fseen:          .skip   2

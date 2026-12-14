@@ -665,6 +665,7 @@ MONITOR_STEP    := mouse_move 0 0;mouse_move 0 0
 # monitor's close gadget, and a click.
 MONITOR_CORNER  := mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120;mouse_move -120 -120
 MONITOR_CLOSE   := $(MONITOR_CORNER);mouse_move 19 17;mouse_button 1;mouse_button 0;$(MONITOR_STEP)
+F_KEYS          := sendkey f1;sendkey f2;sendkey f3;sendkey f4;sendkey f5;sendkey f6;sendkey f7;sendkey f8;sendkey f9;sendkey f10
 TYPE_VERSION    := sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret
 MONITOR_SELECT  := sendkey f12;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP);sendkey down;$(MONITOR_STEP)
 MONITOR_SUSPEND := $(MONITOR_SELECT);sendkey s;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION);$(MONITOR_STEP)
@@ -880,12 +881,20 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 # is taken out, keys go straight to the shell again. A handler left by a
 # program the system monitor ends goes with it, and F12 works meanwhile. A
 # handler that never returns is taken out once its block budget is used.
+# While a program shows a copper list of its own, the keys still reach its
+# handler, F1 to F10 among them, and the shell gets them again after it.
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "i n p u t t e s t ret" \
 	    --mouse-after "inputtest: ready" \
 	    --mouse "sendkey x;sendkey q;sendkey a;sendkey ret;$(MONITOR_STEP);$(TYPE_VERSION)" \
 	    "input.device: added the handler inputtest at" "inputtest: qualifier 0" \
 	    "inputtest: read zya" "input.device: removed the handler inputtest at" \
 	    "inputtest: done" "m68k: C:inputtest returned 0" "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "i n p u t t e s t spc c o p p e r ret" \
+	    --mouse-after "inputtest: copper list shown" \
+	    --mouse "$(F_KEYS);$(MONITOR_STEP);$(TYPE_VERSION)" --absent "panic:" \
+	    "input.device: added the handler inputtest at" "inputtest: F1 to F10 came" \
+	    "input.device: removed the handler inputtest at" "inputtest: done" \
+	    "m68k: C:inputtest returned 0" "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "r u n spc i n p u t t e s t spc w a i t ret" \
 	    --mouse-after "inputtest: waiting" \
