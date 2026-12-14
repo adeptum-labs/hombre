@@ -2494,8 +2494,7 @@ u32 chip_line_writes(void*) {
 // processor would, at once: the registers they change then change the
 // lines after the request, wherever the beam is meanwhile. The vertical
 // blank servers read it from the start of their frame while the copper
-// waits there or has yet to start the frame; a request of the last
-// frame's that still waits is too late for the copper to wait for.
+// waits there or has yet to start the frame (CopperBeam::serve).
 void chip_lines_serving(void*, u16 lines) {
     const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
     VideoNow now{};
@@ -2503,27 +2502,21 @@ void chip_lines_serving(void*, u16 lines) {
     if (lines == 0) {
         end_beam_lag();
     } else if (g_video_timing.try_at(now_us, now)) {
-        const StandardTiming& timing = timing_of(now.standard);
-        const bool vertb = (lines & CustomChips::kVerticalBlank) != 0;
-        const bool same = copper_beam.started() && now.standard == copper_beam_standard;
-        if (vertb && now.frames > vertb_served_frame) {
+        if ((lines & CustomChips::kVerticalBlank) != 0 && now.frames > vertb_served_frame) {
             vertb_served_frame = now.frames;
         }
-        u64 from = ~0ull;
-        if (same && (copper_beam.held() & lines) != 0) {
-            from = copper_beam.held_clock();
-        } else if (same && vertb && copper_beam_frame < now.frames) {
-            from = beam_clock(timing, now.frames, 0, 0);
-        }
-        if (copper_beam.held() != 0 && (from != ~0ull || vertb)) {
-            copper_beam.release();
-            copper_held_since_us = 0;
-        }
-        const u64 at = beam_clock(timing, now.frames, now.line, now.hpos);
-        const u64 behind = from < at ? (at - from) * 1000000 / timing.colour_clock_hz : 0;
-        if (behind != 0 && behind < 1000000 / timing.vblank_hz) {
-            amiga_hardware.set_beam_lag_us(behind);
-            beam_lag_since_us = now_us;
+        if (now.standard == copper_beam_standard) {
+            const StandardTiming& timing = timing_of(now.standard);
+            const u64 from = copper_beam.serve(lines, now.frames);
+            if (copper_beam.held() == 0) {
+                copper_held_since_us = 0;
+            }
+            const u64 at = beam_clock(timing, now.frames, now.line, now.hpos);
+            const u64 behind = from < at ? (at - from) * 1000000 / timing.colour_clock_hz : 0;
+            if (behind != 0 && behind < 1000000 / timing.vblank_hz) {
+                amiga_hardware.set_beam_lag_us(behind);
+                beam_lag_since_us = now_us;
+            }
         }
     }
     copper_beam_lock.unlock(saved);
@@ -4443,13 +4436,18 @@ void finish_copper_frame() {
 // come a millisecond or more later, at times several. One that has not come
 // in three quarters of a frame is not waited for any longer: the copper
 // then runs on to the beam, and a handler that comes later still finds the
-// lines before it fetched.
+// lines before it fetched. Nor is one that exec cannot call meanwhile,
+// under a task's Disable or for a line whose handler left its request.
 void run_copper(const VideoNow& now) {
     copper_beam.allow_blit_words(kBlitWordsPerTick);
-    copper_beam.hold_at_requests(exec.served_vector_lines());
+    const u16 served = exec.served_vector_lines();
+    copper_beam.hold_at_requests(served);
     if (copper_beam.held() != 0) {
+        const u16 callable = static_cast<u16>(
+            served | (exec.calls_vertb_servers() ? CustomChips::kVerticalBlank : 0));
         const u64 limit = 3 * 1000000 / (4 * timing_of(copper_beam_standard).vblank_hz);
-        if (clock_us() - copper_held_since_us < limit) {
+        if ((copper_beam.held() & callable) != 0 &&
+            clock_us() - copper_held_since_us < limit) {
             return;
         }
         copper_beam.release();
