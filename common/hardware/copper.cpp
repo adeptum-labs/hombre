@@ -167,6 +167,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     held_at_ = 0;
     beam_frame_ = frame;
     released_at_ = ~0ull;
+    cap_ = ~0ull;
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.line[0] = plain_line();
@@ -224,11 +225,29 @@ u64 CopperBeam::serve(u16 lines, u64 beam_frame) {
     return from;
 }
 
+void CopperBeam::cap_at(u64 clock) {
+    const u64 start = frame_ * end_;
+    if (out_ == nullptr || clock < start || clock - start >= end_ ||
+        clock - start < checked_) {
+        cap_ = ~0ull;
+        return;
+    }
+    cap_ = clock - start;
+    if (cap_ < released_at_) {
+        released_at_ = cap_;
+    }
+}
+
+void CopperBeam::uncap() {
+    cap_ = ~0ull;
+}
+
 void CopperBeam::finish() {
     if (out_ == nullptr) {
         return;
     }
     release();
+    cap_ = ~0ull;
     const u16 lines = hold_lines_;
     hold_lines_ = 0;
     run_until(end_);
@@ -249,6 +268,9 @@ void CopperBeam::run_until(u64 pos) {
     u64 until = pos < end_ ? pos : end_;
     if (held_ != 0 && held_at_ < until) {
         until = held_at_;
+    }
+    if (cap_ < until) {
+        until = cap_;
     }
     if (chips_->blitter_busy()) {
         (void)chips_->run_blit(blit_words_);
@@ -514,6 +536,21 @@ bool CopperLine::operator==(const CopperLine& other) const {
         }
     }
     return true;
+}
+
+u64 BeamPoll::read(u64 now_us, u64 clock, bool waiting, u64 back) {
+    const bool soon = reads_ != 0 && now_us - last_us_ <= kPollUs;
+    u64 at = clock;
+    if (waiting && !soon) {
+        const u64 next = (last_at_ / kLineClocks + 1) * kLineClocks;
+        if (clock > next && clock - next <= back) {
+            at = next;
+        }
+    }
+    reads_ = soon || waiting ? reads_ + 1 : 1;
+    last_us_ = now_us;
+    last_at_ = at;
+    return at;
 }
 
 u64 beam_clock(const StandardTiming& timing, u64 frame, u32 line, u32 hpos) {

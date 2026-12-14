@@ -163,6 +163,18 @@ public:
     // their request, or the start of the beam's frame for the vertical
     // blank's in such a frame; ~0 for none.
     u64 serve(u16 lines, u64 beam_frame);
+    // Has the copper and the fetches go no further than clock, as
+    // beam_clock counts the beam, until uncap or the next cap_at: a
+    // handler read the beam there, and the lines after are to show what it
+    // changes next, however late its processor gets to it. A clock outside
+    // the copper's frame, or behind where it is, stops nothing; finish
+    // runs on through it. A request a cap holds back is never late, as one
+    // a wait held back (beam_at).
+    void cap_at(u64 clock);
+    // Lets the copper run on past where cap_at stopped it.
+    void uncap();
+    // Whether cap_at stops the copper.
+    bool capped() const { return cap_ != ~0ull; }
     // The requests the copper waits at, 0 while it runs.
     u16 held() const { return held_; }
     // Where it waits, as beam_clock counts the beam.
@@ -221,6 +233,43 @@ private:
     // late.
     u64 beam_frame_ = 0;
     u64 released_at_ = ~0ull;
+    // Where cap_at stops the copper in its frame, ~0 for nowhere.
+    u64 cap_ = ~0ull;
+};
+
+// A handler of a chip interrupt that polls the beam for a place, to change
+// the registers there as the chips' processor would (a colour split, say),
+// as the processors follow it. Its processor can be taken away for a while
+// between two reads, to the host or to the tick, and the read after then
+// sees the beam lines on, the lines between showing none of what it was to
+// change. Once a handler polls, the copper waits for its next read where
+// its last read saw the beam (CopperBeam::cap_at), and a read after such a
+// pause sees the beam no further on than the start of the line after the
+// last read; the beam the processors read lags by the rest
+// (AmigaHardware::beam_lag_us).
+class BeamPoll {
+public:
+    // The reads in a row, each this soon after the one before, that make a
+    // poll: a handler that reads the beam now and then, to time its work,
+    // reads it as it is.
+    static constexpr u32 kPollReads = 4;
+    static constexpr u64 kPollUs = 32;
+
+    // A handler begins: what was read before does not count.
+    void begin() { *this = BeamPoll{}; }
+    // The handler's read of the beam began at now_us, with the beam at
+    // clock, as beam_clock counts it; waiting says whether the copper waits
+    // where the last read saw the beam, and back how far behind clock the
+    // read may see the beam at most. Gives where the read sees the beam.
+    u64 read(u64 now_us, u64 clock, bool waiting, u64 back);
+    // Whether the handler polls: the copper is to wait for its next read
+    // where this one saw the beam.
+    bool polls() const { return reads_ >= kPollReads; }
+
+private:
+    u64 last_us_ = 0;
+    u64 last_at_ = 0;
+    u32 reads_ = 0;
 };
 
 // The beam time of colour clock hpos of line in frame number frame of

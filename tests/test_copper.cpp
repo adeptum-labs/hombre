@@ -1500,6 +1500,125 @@ void a_static_frame_shows_the_registers() {
     CHECK_EQ(r.at(100, 0x60), kBlue);
 }
 
+// A handler that polls the beam for the line after its request, to split
+// the display there, and loses its processor for some lines while it
+// polls, still splits it there: its next read sees the start of that line,
+// and the copper waits for it there, whatever runs the copper meanwhile. A
+// request a cap held back is never late; a cap behind the copper or
+// outside its frame stops nothing, and the frame's end runs through one.
+void a_poll_that_loses_its_processor_still_splits_at_its_line() {
+    constexpr u16 kCopper = CustomChips::kCopperInterrupt;
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0x1200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    r.chips.write_word(CustomChips::DDFSTRT + 2, 0x00D0);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTRT + 2, 0x2CC1);
+    r.chips.write_word(CustomChips::INTENA,
+                       CustomChips::kSetClear | CustomChips::kMasterEnable | kCopper);
+    // Requests at lines 0x80 and 0xA0.
+    r.put(kList, {0x8001, 0xFFFE, 0x009C, 0x8010, 0xA001, 0xFFFE, 0x009C, 0x8010, 0xFFFF,
+                  0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    const auto point_planes = [&r] {
+        r.chips.write_word(CustomChips::BPL1PTH, static_cast<u16>(kPlanes >> 16));
+        r.chips.write_word(CustomChips::BPL1PTH + 2, static_cast<u16>(kPlanes));
+    };
+    const auto clear = [&r] { r.chips.write_word(CustomChips::INTREQ, 0x7FFF); };
+    const auto at = [](u64 frame, u32 line, u32 hpos) {
+        return beam_clock(kPalTiming, frame, line, hpos);
+    };
+    CopperBeam beam;
+    BeamPoll poll;
+
+    // The handler of the request at line 0x80 polls every microsecond, a
+    // few clocks at a time, until its processor goes for 800 microseconds.
+    r.chips.write_word(CustomChips::COLOR00 + 2, kRed);
+    point_planes();
+    beam.hold_at_requests(kCopper);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0x90);
+    CHECK_EQ(beam.held(), kCopper);
+    CHECK_EQ(beam.serve(kCopper, 1), at(1, 0x80, 6));
+    poll.begin();
+    u64 us = 1000;
+    for (u32 hpos = 0xD0; hpos < 0xE0; hpos += 4, ++us) {
+        CHECK_EQ(poll.read(us, at(1, 0x80, hpos), beam.capped(), ~0ull), at(1, 0x80, hpos));
+        if (poll.polls()) {
+            beam.cap_at(at(1, 0x80, hpos));
+        }
+        beam.run_to_line(0x80);
+    }
+    CHECK(poll.polls());
+    CHECK(beam.capped());
+    // The tick runs the copper on with the beam meanwhile.
+    beam.run_to_line(0x8C);
+    CHECK_EQ(beam.lines_done(), 0x80u);
+    // The read after sees line 0x81 begin, and the handler splits there.
+    const u64 seen = poll.read(us + 800, at(1, 0x8C, 0x28), beam.capped(), ~0ull);
+    CHECK_EQ(seen, at(1, 0x81, 0));
+    beam.cap_at(seen);
+    beam.run_to_line(0x81);
+    r.chips.write_word(CustomChips::COLOR00 + 2, kGreen);
+    beam.uncap();
+    CHECK(!beam.capped());
+    beam.run_to_line(0x90);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], kRed);
+    CHECK_EQ(r.frame->bitplanes[0x81].palette[1], kGreen);
+    CHECK_EQ(r.frame->bitplanes[0x8C].palette[1], kGreen);
+    beam.finish();
+
+    // Reads far apart are no poll; a read the copper does not wait for, or
+    // one the beam is too far on for, sees the beam as it is.
+    poll.begin();
+    for (u32 n = 0; n < 8; ++n) {
+        CHECK_EQ(poll.read(2000 + n * 100, at(2, 0x40 + n * 2, 0), false, ~0ull),
+                 at(2, 0x40 + n * 2, 0));
+    }
+    CHECK(!poll.polls());
+    poll.begin();
+    for (u32 n = 0; n < 4; ++n) {
+        (void)poll.read(3000 + n, at(2, 0x60, n * 4), false, ~0ull);
+    }
+    CHECK(poll.polls());
+    CHECK_EQ(poll.read(3500, at(2, 0x68, 0), false, ~0ull), at(2, 0x68, 0));
+    CHECK_EQ(poll.read(3501, at(2, 0x68, 4), true, ~0ull), at(2, 0x68, 4));
+    CHECK_EQ(poll.read(4000, at(2, 0x70, 0), true, kBeamLineClocks), at(2, 0x70, 0));
+    CHECK_EQ(poll.read(4500, at(2, 0x70, 0x40), true, 0x40), at(2, 0x70, 0x40));
+    CHECK_EQ(poll.read(5000, at(2, 0x78, 0), true, 8 * kBeamLineClocks), at(2, 0x71, 0));
+
+    // Capped at line 0x50 while the beam goes past the middle of the
+    // frame: both requests after the cap still come.
+    clear();
+    point_planes();
+    beam.hold_at_requests(0);
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.run_to_line(0x40);
+    beam.cap_at(beam_clock(kPalTiming, 2, 0x50, 0));
+    beam.beam_at(2, 0x150);
+    beam.run_to_line(0x150);
+    CHECK_EQ(beam.lines_done(), 0x50u);
+    CHECK_EQ(r.chips.intreq() & kCopper, 0);
+    beam.uncap();
+    beam.beam_at(2, 0x150);
+    beam.run_to_line(0x150);
+    CHECK_EQ(r.chips.intreq() & kCopper, kCopper);
+    // Behind the copper, or in another frame, a cap stops nothing.
+    beam.cap_at(beam_clock(kPalTiming, 2, 0x10, 0));
+    CHECK(!beam.capped());
+    beam.cap_at(beam_clock(kPalTiming, 3, 0x10, 0));
+    CHECK(!beam.capped());
+    beam.finish();
+
+    // The frame's end runs through a cap.
+    point_planes();
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 3);
+    beam.cap_at(beam_clock(kPalTiming, 3, 0x50, 0));
+    beam.finish();
+    CHECK_EQ(beam.lines_done(), 313u);
+}
+
 // A processor's write to a register the DMA moves on brings the beam up to
 // now first; the others need not.
 void the_dma_pointers_and_modulos_move_with_the_beam() {
@@ -1576,6 +1695,7 @@ int main() {
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
     a_hold_stays_with_its_frame_and_its_handlers();
+    a_poll_that_loses_its_processor_still_splits_at_its_line();
     copper_blits_run_within_the_words_allowed();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
