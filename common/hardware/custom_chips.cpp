@@ -47,6 +47,7 @@ void CustomChips::reset() {
     run_words_.store(0);
     run_ticks_.store(0);
     paula_.reset();
+    paula_.set_requests(&intreq_);
     floppy_.reset();
     dmacon_.store(0);
     intena_.store(0);
@@ -296,6 +297,11 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         case INTREQ:
             if ((value & kSetClear) == 0 && (value & kVerticalBlank) != 0) {
                 vblank_cleared_.store(frame);
+            }
+            // A word that ended before an acknowledge found its request
+            // still pending.
+            if ((value & kSetClear) == 0 && (value & kAudioInterrupts) != 0) {
+                paula_.catch_up();
             }
             apply_set_clear(intreq_, value, kIntMask);
             changed();

@@ -31,13 +31,14 @@
 #include "relaxed.hpp"
 
 // Paula's four sound channels as a program drives them through AUDxLC,
-// AUDxLEN, AUDxPER, AUDxVOL and the audio bits of DMACON. The processor's
-// writes come from any processor and are kept under a lock of the chip's
-// own, each with the time it was made at; the sound card's pump has a mixer
-// of its own play them at those times, a little behind the clock, and the
-// card's buffer then plays the frames ahead of the beam. A program that
-// turns a channel's DMA off and on again a few lines later to start a note
-// is heard so, and not with the level held until the pump's next call.
+// AUDxLEN, AUDxPER, AUDxVOL, AUDxDAT and the audio bits of DMACON. The
+// processor's writes come from any processor and are kept under a lock of
+// the chip's own, each with the time it was made at; the sound card's pump
+// has a mixer of its own play them at those times, a little behind the
+// clock, and the card's buffer then plays the frames ahead of the beam. A
+// program that turns a channel's DMA off and on again a few lines later to
+// start a note is heard so, and not with the level held until the pump's
+// next call.
 // What render gives has been through the machine's output filters.
 //
 // A channel whose DMA goes on copies its location and length at once and
@@ -52,7 +53,12 @@
 // silent. A period takes effect at once and moves the end of the block
 // that plays; a volume takes effect at once rather than at the next word.
 //
-// TODO: channel modulation (ADKCON) and the CPU feeding AUDxDAT.
+// With its DMA off, a word written to AUDxDAT of an idle channel whose
+// request is not pending plays and asks for the next one at once. At the
+// end of each word the channel plays the newest word written if the last
+// request was acknowledged, and stops if it was not.
+//
+// TODO: channel modulation (ADKCON).
 
 namespace hombre {
 
@@ -88,9 +94,15 @@ public:
     bool write(u32 reg, u16 value);
     // Whether a write to reg can move a channel's next request.
     static constexpr bool moves_requests(u32 reg) {
+        const u32 offset = (reg - AUD0LCH) % kChannelStride;
         return reg >= AUD0LCH && reg <= kLastRegister &&
-               (reg - AUD0LCH) % kChannelStride == kPeriodOffset;
+               (offset == kPeriodOffset || offset == kDataOffset);
     }
+    // INTREQ, which tells whether a word's request still waits.
+    void set_requests(Relaxed<u16>* intreq) { requests_ = intreq; }
+    // Ends the words whose time has passed, before a write to INTREQ
+    // acknowledges their requests.
+    void catch_up();
     // Sets in intreq the requests of the blocks that started by until_us,
     // as a register read or the interrupt that delivers them does. From any
     // processor.
@@ -111,7 +123,8 @@ public:
     void set_port_a(u8 value) {
         __atomic_store_n(&led_filter_, (value & kLedBit) == 0, __ATOMIC_RELAXED);
     }
-    // Whether a channel's DMA is on or a change waits for the mixer.
+    // Whether a channel's DMA is on or a word plays, or a change waits for
+    // the mixer.
     bool sounding();
     // Brings the mixer up to the registers at once, every change made since
     // the last call in the order it was made.
@@ -124,6 +137,7 @@ public:
 
 private:
     static constexpr u32 kPeriodOffset = 0x6;
+    static constexpr u32 kDataOffset = 0xA;
     static constexpr u64 kNever = ~0ull;
     // The first word's fetch after DMA goes on raises the first request,
     // within a line.
@@ -145,6 +159,10 @@ private:
         u64 request_ns;   // the oldest request not raised, kNever for none
         u64 newest_request_ns;
         u64 recorded_ns;  // when the mixer last heard where the block starts
+        bool manual;      // a word written to data plays
+        u16 data;         // AUDxDAT as written
+        u16 word;         // the word that plays
+        u64 word_ns;      // when it ends, kNever while none plays
     };
     // What a change did to its channel.
     enum : u8 {
@@ -152,6 +170,7 @@ private:
         kStopped,      // DMA went off
         kReloaded,     // the DMA took the registers at the end of a block
         kTuned,        // a new period or volume
+        kWord,         // a word written to AUDxDAT starts
     };
     // One change, with the block its channel plays and its settings.
     struct Change {
@@ -162,15 +181,20 @@ private:
         u16 volume;
         u8 channel;
         u8 what;
+        u16 word;
     };
 
     static u32 bytes_of(u16 length);
     static u16 clamped(u16 period);
     static u64 span_ns(u32 bytes, u16 period);
     static u64 fetch_ns();
+    static u64 word_ns(u16 period);
+    static u64 next_end(const Channel& c);
     // Holding the lock.
     u64 now_ns();
     bool any_on() const;
+    bool request_pending(u32 index) const;
+    void end_word(u32 index);
     void take_block(Channel& c, u64 at_ns);
     static void request(Channel& c, u64 at_ns);
     void advance(u64 until_ns);
@@ -195,6 +219,7 @@ private:
     u64 advanced_ns_;
     Relaxed<u64> due_us_[kChannels];
     Relaxed<u64> next_due_us_;
+    Relaxed<u16>* requests_;
     // The end of the frames render rendered last, in 1/48 microseconds,
     // when timed_.
     u64 rendered_;

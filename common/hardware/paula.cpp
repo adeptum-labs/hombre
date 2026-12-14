@@ -41,12 +41,14 @@ void Paula::reset() {
     for (u32 i = 0; i < kChannels; ++i) {
         channels_[i] = Channel{};
         channels_[i].request_ns = kNever;
+        channels_[i].word_ns = kNever;
     }
     first_change_ = 0;
     change_count_ = 0;
     clock_ = nullptr;
     clock_ctx_ = nullptr;
     advanced_ns_ = 0;
+    requests_ = nullptr;
     rendered_ = 0;
     timed_ = false;
     filter_ = PaulaFilter{};
@@ -83,6 +85,16 @@ u64 Paula::fetch_ns() {
            timing_of(g_video_timing.standard()).colour_clock_hz;
 }
 
+// A word is two bytes.
+u64 Paula::word_ns(u16 period) {
+    return span_ns(2, period);
+}
+
+// When the channel's block or word ends, kNever when it plays neither.
+u64 Paula::next_end(const Channel& c) {
+    return c.on ? c.reload_ns : c.word_ns;
+}
+
 // The time of a change, never before the last: the clock is read under the
 // lock, so that the changes of all processors keep the order of their times.
 u64 Paula::now_ns() {
@@ -99,6 +111,11 @@ bool Paula::any_on() const {
     return false;
 }
 
+bool Paula::request_pending(u32 index) const {
+    return channels_[index].request_ns != kNever ||
+           (requests_ != nullptr && (requests_->load() & (kFirstRequest << index)) != 0);
+}
+
 void Paula::take_block(Channel& c, u64 at_ns) {
     c.block_location = c.location;
     c.block_bytes = bytes_of(c.length);
@@ -110,8 +127,8 @@ void Paula::request(Channel& c, u64 at_ns) {
     c.newest_request_ns = at_ns > c.newest_request_ns ? at_ns : c.newest_request_ns;
 }
 
-// Takes every channel's blocks that ended by until_ns, in the order of
-// their ends, so that the changes recorded keep the order of their times.
+// Takes every channel's blocks and words that ended by until_ns, in the
+// order of their ends, so that the changes recorded keep the order of their times.
 void Paula::advance(u64 until_ns) {
     if (until_ns <= advanced_ns_) {
         return;
@@ -120,23 +137,28 @@ void Paula::advance(u64 until_ns) {
     for (;;) {
         u32 next = kChannels;
         for (u32 i = 0; i < kChannels; ++i) {
-            const Channel& c = channels_[i];
-            if (c.on && c.reload_ns <= until_ns &&
-                (next == kChannels || c.reload_ns < channels_[next].reload_ns)) {
+            const u64 end = next_end(channels_[i]);
+            if (end <= until_ns &&
+                (next == kChannels || end < next_end(channels_[next]))) {
                 next = i;
             }
         }
         if (next == kChannels) {
             return;
         }
-        reload(next, until_ns);
+        if (channels_[next].on) {
+            reload(next, until_ns);
+        } else {
+            end_word(next);
+        }
     }
 }
 
 // The DMA takes the registers at the end of a block, and asks for the
 // interrupt. The mixer hears of a new block, and of the same one now and
-// then, to keep its voice on the clock. Nothing was written since the last advance, so every block after
-// this one up to until_ns is the same: only the last of them is taken.
+// then, to keep its voice on the clock. Nothing was written since the last
+// advance, so every block after this one up to until_ns is the same: only
+// the last of them is taken.
 void Paula::reload(u32 index, u64 until_ns) {
     Channel& c = channels_[index];
     const u64 at = c.reload_ns;
@@ -153,6 +175,25 @@ void Paula::reload(u32 index, u64 until_ns) {
     }
 }
 
+// The channel goes on with what AUDxDAT holds and asks for the next word,
+// unless nobody took the last request: then it stops.
+void Paula::end_word(u32 index) {
+    Channel& c = channels_[index];
+    const u64 at = c.word_ns;
+    if (request_pending(index)) {
+        c.manual = false;
+        c.word_ns = kNever;
+        record(index, kStopped, at);
+        return;
+    }
+    request(c, at);
+    if (c.word != c.data) {
+        c.word = c.data;
+        record(index, kWord, at);
+    }
+    c.word_ns = at + word_ns(c.period);
+}
+
 void Paula::record(u32 index, u8 what, u64 at_ns) {
     if (change_count_ == kChanges) {
         first_change_ = (first_change_ + 1) % kChanges;
@@ -161,7 +202,7 @@ void Paula::record(u32 index, u8 what, u64 at_ns) {
     const Channel& c = channels_[index];
     changes_[(first_change_ + change_count_) % kChanges] =
         Change{at_ns / 1000, c.block_location, c.block_bytes, c.period, c.volume,
-               static_cast<u8>(index), what};
+               static_cast<u8>(index), what, c.word};
     ++change_count_;
 }
 
@@ -170,10 +211,7 @@ void Paula::update_due() {
     u64 next = kNever;
     for (u32 i = 0; i < kChannels; ++i) {
         const Channel& c = channels_[i];
-        u64 due = c.request_ns;
-        if (c.on && c.reload_ns < due) {
-            due = c.reload_ns;
-        }
+        const u64 due = c.request_ns < next_end(c) ? c.request_ns : next_end(c);
         const u64 us = due == kNever ? kNever : (due + 999) / 1000;
         due_us_[i].store(us);
         next = us < next ? us : next;
@@ -191,7 +229,7 @@ bool Paula::write(u32 reg, u16 value) {
     Channel& c = channels_[index];
     // A block that ended before the write took the registers as they were.
     u64 now = advanced_ns_;
-    if (offset == kPeriodOffset || offset == kVolume || any_on()) {
+    if (offset == kPeriodOffset || offset == kVolume || offset == kDataOffset || any_on()) {
         now = now_ns();
         advance(now);
     }
@@ -210,9 +248,10 @@ bool Paula::write(u32 reg, u16 value) {
             const u64 from = clamped(c.period);
             const u64 to = clamped(value);
             c.period = value;
-            // The rest of the block plays at the new period.
-            if (c.on && from != to) {
-                c.reload_ns = now + (c.reload_ns - now) * to / from;
+            // The rest of the block or word plays at the new period.
+            if ((c.on || c.manual) && from != to) {
+                u64& end = c.on ? c.reload_ns : c.word_ns;
+                end = now + (end - now) * to / from;
                 moved = true;
             }
             record(index, kTuned, now);
@@ -221,6 +260,17 @@ bool Paula::write(u32 reg, u16 value) {
         case kVolume:
             c.volume = value & kVolumeMask;
             record(index, kTuned, now);
+            break;
+        case kDataOffset:
+            c.data = value;
+            if (!c.on && !c.manual && !request_pending(index)) {
+                c.manual = true;
+                c.word = value;
+                c.word_ns = now + word_ns(c.period);
+                request(c, now);
+                record(index, kWord, now);
+                moved = true;
+            }
             break;
         default:
             break;
@@ -250,6 +300,8 @@ void Paula::set_dmacon(u16 dmacon) {
         }
         c.on = on;
         if (on) {
+            c.manual = false;
+            c.word_ns = kNever;
             take_block(c, now);
             request(c, now + fetch_ns());
             c.recorded_ns = now;
@@ -266,6 +318,18 @@ void Paula::set_dmacon(u16 dmacon) {
     }
     if (timed) {
         update_due();
+    }
+    busy_.unlock();
+}
+
+void Paula::catch_up() {
+    busy_.lock();
+    for (const Channel& c : channels_) {
+        if (c.manual) {
+            advance(now_ns());
+            update_due();
+            break;
+        }
     }
     busy_.unlock();
 }
@@ -313,7 +377,7 @@ bool Paula::sounding() {
     busy_.lock();
     bool any = change_count_ != 0;
     for (u32 i = 0; i < kChannels; ++i) {
-        any = any || channels_[i].on;
+        any = any || channels_[i].on || channels_[i].manual;
     }
     busy_.unlock();
     return any;
@@ -400,7 +464,7 @@ void Paula::play(PaulaMixer& mixer, const Change& c) {
         mixer.hold(index);  // DMA off holds the level until it goes on again
         return;
     }
-    if (c.what == kStarted || c.what == kTuned) {
+    if (c.what != kReloaded) {
         mixer.set_period_volume(index, c.period, c.volume);
     }
     PaulaMixer::Buffer block{};
@@ -408,10 +472,15 @@ void Paula::play(PaulaMixer& mixer, const Change& c) {
     block.length = c.bytes;
     block.cycles = 0;
     block.keep_voice_settings = true;
+    if (c.what == kWord) {
+        block.length = 2;
+        block.from_word = true;
+        block.word = c.word;
+    }
     if (c.what == kStarted) {
         mixer.stop(index);
         (void)mixer.queue(index, block);
-    } else if (c.what == kReloaded) {
+    } else if (c.what != kTuned) {
         mixer.follow(index, block);
     }
 }

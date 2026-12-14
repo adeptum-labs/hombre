@@ -36,6 +36,7 @@ constexpr u32 AUD0LCL = 0x0A2;
 constexpr u32 AUD0LEN = 0x0A4;
 constexpr u32 AUD0PER = 0x0A6;
 constexpr u32 AUD0VOL = 0x0A8;
+constexpr u32 AUD0DAT = 0x0AA;
 constexpr u32 kAud1 = 0x10;
 constexpr u32 kSample = 0x1000;
 constexpr u32 kLoop = 0x2000;
@@ -318,6 +319,54 @@ void other_channels_ask_with_their_own_bits() {
     CHECK_EQ(audio_requests(r), 0x0200);
 }
 
+void a_word_written_with_dma_off_plays_and_asks_for_the_next() {
+    Rig r;
+    r.timed();
+    r.now = 1000;
+    r.chips.write_word(AUD0PER, 400);
+    r.chips.write_word(AUD0VOL, 64);
+    r.chips.write_word(AUD0DAT, 0x7F80);
+    r.apply();
+    i16 frame[2];
+    PaulaMixer::Events events;
+    CHECK_EQ(r.mixer.render(frame, 1, events), 1u);
+    CHECK_EQ(frame[0], 127 * 64 * 2);
+    CHECK_EQ(audio_requests(r), 0x0080);
+    r.chips.write_word(CustomChips::INTREQ, 0x0080);
+    r.chips.write_word(AUD0DAT, 0x1020);
+    CHECK_EQ(audio_requests(r), 0);
+    r.now = 1000 + us_up(ns_of(800)) + 1;
+    CHECK_EQ(audio_requests(r), 0x0080);
+    // Nobody acknowledges the second word's request: the channel stops.
+    r.now = 2000 + Paula::kDelayUs;
+    r.render_timed(48);
+    CHECK(r.mixer.held(0));
+    CHECK(!r.chips.paula().sounding());
+}
+
+// An acknowledge after a word ended finds its request still pending.
+void a_late_acknowledge_does_not_keep_a_word_playing() {
+    Rig r;
+    r.timed();
+    r.now = 1000;
+    r.chips.write_word(AUD0PER, 400);
+    r.chips.write_word(AUD0DAT, 0x7F80);
+    CHECK_EQ(audio_requests(r), 0x0080);
+    r.now = 2000;
+    r.chips.write_word(CustomChips::INTREQ, 0x0080);
+    CHECK_EQ(audio_requests(r), 0);
+    CHECK_EQ(r.chips.paula().request_due_us(0), ~0ull);
+}
+
+void a_word_written_while_dma_plays_starts_nothing() {
+    Rig r;
+    block_of_100(r);
+    take_first_request(r);
+    r.chips.write_word(AUD0DAT, 0x7F80);
+    CHECK_EQ(audio_requests(r), 0);
+    CHECK_EQ(r.chips.paula().request_due_us(0), us_up(1'000'000 + span_of_100()));
+}
+
 // Clearing the channel's bit, or DMAEN, silences it; the period and volume
 // written while it plays go to the voice, a volume above 64 as 64.
 void dma_off_stops_and_writes_tune_the_voice() {
@@ -396,5 +445,8 @@ int main() {
     a_period_moves_the_next_request();
     dma_off_ends_the_requests();
     other_channels_ask_with_their_own_bits();
+    a_word_written_with_dma_off_plays_and_asks_for_the_next();
+    a_late_acknowledge_does_not_keep_a_word_playing();
+    a_word_written_while_dma_plays_starts_nothing();
     return check::finish("test_paula");
 }

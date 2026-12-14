@@ -60,6 +60,10 @@ public:
         u32 cycles = 1;
         u32 tag = 0;
         bool keep_voice_settings = false;
+        // The two samples of word, high byte first, instead of bytes read
+        // from address; the length is then 2.
+        bool from_word = false;
+        u16 word = 0;
     };
 
     // Started: a queued buffer became the current one. Only render and
@@ -253,8 +257,7 @@ public:
                 }
                 const i32 before = v.last;
                 if (v.held == 0) {
-                    v.last = read_(read_ctx_,
-                                   v.current.address + static_cast<u32>(v.position >> 16));
+                    v.last = byte_at(v.current, static_cast<u32>(v.position >> 16));
                 }
                 const i32 sample = level_of(v, before) * static_cast<i32>(v.volume) /
                                    static_cast<i32>(kStepOne);
@@ -302,6 +305,12 @@ private:
         bool sounded = false;  // whether the voice played the frame before
         u64 position = 0;  // 16.16 offset into the current buffer
     };
+
+    i32 byte_at(const Buffer& buffer, u32 offset) const {
+        return buffer.from_word
+                   ? static_cast<i8>(buffer.word >> ((offset & 1) != 0 ? 0 : 8))
+                   : read_(read_ctx_, buffer.address + offset);
+    }
 
     // The sample the voice plays over the frame that ends at its position,
     // in 1/65536ths: where a byte began within the frame the one before it

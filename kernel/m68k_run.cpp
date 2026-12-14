@@ -2889,7 +2889,7 @@ void wake_owner_for_audio() {
 }
 
 // Whether a write can move an audio request: a channel's DMA going on or
-// off, or a period.
+// off, a period, or a word to play.
 bool moves_audio_requests(u32 reg, u32 bytes, u32 value) {
     const u32 dmacon = bytes == 4 ? value >> 16 : value;
     return (reg == CustomChips::DMACON &&
