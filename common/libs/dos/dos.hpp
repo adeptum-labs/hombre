@@ -133,6 +133,14 @@ struct FloppyMedium {
     bool (*get)(void* ctx, u32 drive, BlockSource& source, u32& blocks) = nullptr;
 };
 
+// The file of a partition a floppy drive's image is saved to; dos keeps it
+// out of use while the drive holds that image.
+struct ImageFile {
+    bool used = false;
+    u8 volume = 0;
+    u32 header_block = 0;
+};
+
 // The volume in each drive at boot; null for a drive without one. A slot
 // after the floppy drives is a hard disk partition and counts only with a
 // device name.
@@ -149,6 +157,7 @@ struct Drives {
     const u8* floppy_image[kFloppyDrives]{};
     u32 floppy_bytes[kFloppyDrives]{};
     FloppyMedium floppy_medium{};
+    ImageFile floppy_file[kFloppyDrives]{};
 };
 
 class Dos {
@@ -389,8 +398,21 @@ public:
     // volume the drive holds a disk dos reads no files from. What the old
     // disk had locked or open is dropped. False for a drive that is no
     // floppy, before init, or while the DOS list's locks cannot be had.
+    // `file` is the file of a partition the disk's image is saved to, which
+    // dos keeps out of use until the disk changes again.
     // helper: sets Hombre up
-    bool replace_disk(u32 drive, const AdfVolume* volume, bool not_dos = false);
+    bool replace_disk(u32 drive, const AdfVolume* volume, bool not_dos = false,
+                      const ImageFile& file = {});
+
+    // Whether a lock or an open file holds the object, or a floppy drive's
+    // image is saved to it.
+    // helper: reads dos's state
+    bool file_in_use(u8 volume, u32 header_block) const;
+
+    // Takes writes away from the disk in a floppy drive, whose image can no
+    // longer be saved: Info reads it as write-protected from then on.
+    // helper: sets Hombre up
+    void protect_disk(u32 drive);
 
     // Whether the drive holds a disk without a volume; has_disk is false
     // for it.
@@ -996,6 +1018,7 @@ private:
     bool swap_disk(u32 drive, const AdfVolume* volume, bool not_dos);
     u8 boot_vol_ = kVolDf0;
     FloppyMedium floppy_medium_{};
+    ImageFile image_files_[kFloppyDrives]{};
     RamFs ram_{};
     bool ram_defaults_deferred_ = false;
     ConsoleBinding consoles_[kConsoleSlots]{};

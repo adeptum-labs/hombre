@@ -286,8 +286,27 @@ void Dos::write_volume_node(Bus& b, u32 i) {
     b.w32(node + dol_Name, name_at >> 2);
 }
 
-bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
-    return drive < kFloppyDrives && swap_disk(drive, volume, not_dos);
+bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos,
+                       const ImageFile& file) {
+    if (drive >= kFloppyDrives || !swap_disk(drive, volume, not_dos)) {
+        return false;
+    }
+    image_files_[drive] = file;
+    return true;
+}
+
+bool Dos::file_in_use(u8 volume, u32 header_block) const {
+    return DosOps::object_busy(*this, volume, header_block, true);
+}
+
+void Dos::protect_disk(u32 drive) {
+    if (drive >= kFloppyDrives) {
+        return;
+    }
+    for (AdfVolume* v : {&drives_[drive].volume, &drives_[drive].held}) {
+        v->source.write = nullptr;
+        v->source.flush = nullptr;
+    }
 }
 
 // The change of a drive's disk, for a floppy or a partition: replace_disk
@@ -388,6 +407,9 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         }
     }
     floppy_medium_ = drives.floppy_medium;
+    for (u32 i = 0; i < kFloppyDrives; ++i) {
+        image_files_[i] = drives.floppy_file[i];
+    }
     ram_.reset();
     for (ConsoleBinding& c : consoles_) {
         c = ConsoleBinding{};

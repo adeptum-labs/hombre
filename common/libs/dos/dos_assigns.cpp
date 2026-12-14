@@ -1083,6 +1083,15 @@ bool DosOps::floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blo
     return medium.get != nullptr && medium.get(medium.ctx, drive, source, blocks);
 }
 
+bool DosOps::image_file_on(const Dos& d, u8 vol) {
+    for (const ImageFile& f : d.image_files_) {
+        if (f.used && f.volume == vol) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Holds the disk of a drive out of use, so that it reads as no disk, or
 // takes it in again: a disk tool may have made anything of it meanwhile,
 // so it is read from the start. A disk that is no DOS disk then reads
@@ -1096,6 +1105,9 @@ bool DosOps::inhibit_drive(Dos& d, u8 drive, bool on) {
     }
     const bool has_medium = drive < kFloppyDrives && d.floppy_medium_.get != nullptr;
     if (on) {
+        if (drive >= kFloppyDrives && image_file_on(d, drive)) {
+            return false;  // a floppy drive's image is saved to a file of it
+        }
         if (!held.has_disk && !has_medium) {
             return true;
         }

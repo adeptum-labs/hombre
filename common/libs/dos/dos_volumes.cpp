@@ -118,11 +118,18 @@ bool DosOps::is_root_entry(const Dos& d, const DirEntry& entry) {
 }
 
 // Whether a lock or an open file holds the object at header_block of the
-// volume: any of them with want_exclusive, otherwise only an exclusive one.
-// A holder passed in is the one being changed and does not count.
+// volume: any of them with want_exclusive, otherwise only an exclusive one,
+// or a floppy drive's image is saved to it. A holder passed in is the one
+// being changed and does not count.
 bool DosOps::object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive,
                          const Dos::LockSlot* changed_lock,
                          const Dos::FileSlot* changed_file) {
+    // A floppy drive saves its image to this file: nothing else may have it.
+    for (const ImageFile& f : d.image_files_) {
+        if (f.used && f.volume == vol && f.header_block == header_block) {
+            return true;
+        }
+    }
     for (u32 i = 0; i < d.lock_slots_.size(); ++i) {
         const Dos::LockSlot& l = d.lock_slots_[i];
         if (&l != changed_lock && l.used && l.entry.volume == vol &&

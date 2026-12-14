@@ -3572,6 +3572,58 @@ void writes_reach_a_writable_floppy() {
     CHECK_EQ(note.size, 3u);
 }
 
+// A partition file a floppy drive saves its image to is out of use; its
+// name may still change. A disk whose save failed is write-protected.
+void a_saved_image_file_is_out_of_use() {
+    WritableFloppy floppy;
+    DiskPartition disk;
+    Drives drives = with_partitions(&floppy.volume, {&disk});
+    Rig r(drives);
+    r.call(dos_lvo::UnLock,
+           r.call(dos_lvo::CreateDir, name_at(r, kData, "DH0:Disks")));
+    const u32 made =
+        r.call(dos_lvo::Open, name_at(r, kData, "DH0:Disks/x.adf"), MODE_NEWFILE);
+    CHECK(made != 0);
+    CHECK_EQ(r.call(dos_lvo::Close, made), DOSTRUE);
+    const u32 lock =
+        r.call(dos_lvo::Lock, name_at(r, kData, "DH0:Disks/x.adf"), SHARED_LOCK);
+    CHECK(lock != 0);
+    r.call(dos_lvo::UnLock, lock);
+    AdfVolume now{};
+    CHECK(adf_mount_partition(disk.source(), 0, disk.blocks, 2, now) == FsError::Ok);
+    DirEntry file{};
+    CHECK(adf_find(now, "Disks/x.adf", file) == FsError::Ok);
+    CHECK(!g_dos.file_in_use(kFloppyDrives, file.header_block));
+
+    CHECK(g_dos.replace_disk(1, &floppy.volume, false,
+                             ImageFile{true, kFloppyDrives, file.header_block}));
+    CHECK(g_dos.file_in_use(kFloppyDrives, file.header_block));
+    const u32 path = name_at(r, kData + 0x80, "DH0:Disks/x.adf");
+    CHECK_EQ(r.call(dos_lvo::Lock, path, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::Open, path, MODE_OLDFILE), 0u);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::DeleteFile, path), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, "DH0:"), DOSTRUE), DOSFALSE);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
+    CHECK_EQ(r.call(dos_lvo::Rename, path, name_at(r, kData + 0x40, "DH0:Disks/y.adf")),
+             DOSTRUE);
+
+    CHECK(g_dos.replace_disk(1, nullptr));
+    const u32 again =
+        r.call(dos_lvo::Lock, name_at(r, kData, "DH0:Disks/y.adf"), SHARED_LOCK);
+    CHECK(again != 0);
+    r.call(dos_lvo::UnLock, again);
+
+    g_dos.protect_disk(0);
+    Dos::VolumeInfo info{};
+    CHECK(g_dos.volume_info("DF0:", info));
+    CHECK(!info.writable);
+    CHECK_EQ(r.call(dos_lvo::Open, name_at(r, kData, "DF0:note"), MODE_NEWFILE), 0u);
+    CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
+}
+
 void directories_are_made_renamed_and_deleted_on_a_partition() {
     Floppy df0(build_adf("HombreTest", false, standard_files()));
     DiskPartition disk;
@@ -11303,6 +11355,7 @@ int main() {
     inhibit_reads_a_formatted_floppy_in();
     format_writes_an_empty_volume_on_a_floppy();
     writes_reach_a_writable_floppy();
+    a_saved_image_file_is_out_of_use();
     directories_are_made_renamed_and_deleted_on_a_partition();
     protection_comment_and_date_are_kept_in_the_header();
     a_full_partition_says_so_and_info_follows_the_blocks();
