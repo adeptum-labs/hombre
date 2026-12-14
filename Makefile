@@ -810,6 +810,12 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "blittest: graphics has the blitter interrupt again" \
 	    "exec: interrupt vector 6 given back for an ended program" \
 	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "b e a m t e s t ret" \
+	    --absent "panic:" --absent "beamtest: the copper interrupt came late" \
+	    --absent "beamtest: the vertical blank came late" \
+	    "beamtest: the copper interrupt came at its line" \
+	    "beamtest: the vertical blank came at its line" \
+	    "interrupts: given back for an ended program" "m68k: C:beamtest returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
 	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
 	    "warm: started by a restart" "startup: ended, returned 0"
@@ -2651,7 +2657,7 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest
+                 blittest beamtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

@@ -29,15 +29,16 @@
 //          <mpstress.hunk> <manytest.hunk> <copperbars.hunk> <smctest.hunk>
 //          <spritetest.hunk> <cpu020test.hunk> <sockettest.hunk> <screentest.hunk>
 //          <ciatest.hunk> <holetest.hunk> <chiptest.hunk> <blittest.hunk>
+//          <beamtest.hunk>
 //
 // The disk is an OFS volume named HombreTest, packed as a DMS archive with
 // SIMPLE tracks. It holds S/Startup-Sequence, S/EndTest (a script that
-// runs C:crashtest, then C:timertest), C/Echo, Hello and the twenty-four
+// runs C:crashtest, then C:timertest), C/Echo, Hello and the twenty-five
 // hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
 // C/tasktest, C/timertest, C/LoadWB, C/cgxtest, C/spintest, C/crashtest,
 // C/inputtest, C/mpbusy, C/mpstress, C/manytest, C/copperbars, C/smctest, C/spritetest,
 // C/cpu020test, C/sockettest, C/screentest, C/ciatest, C/holetest,
-// C/chiptest and C/blittest, and wbtest with its icon in WBStartup, which SYS: names. The
+// C/chiptest, C/blittest and C/beamtest, and wbtest with its icon in WBStartup, which SYS: names. The
 // output depends on nothing but this source and the hunk files, so two runs
 // give identical files.
 
@@ -147,7 +148,8 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& ciatest,
                                 const std::vector<u8>& holetest,
                                 const std::vector<u8>& chiptest,
-                                const std::vector<u8>& blittest) {
+                                const std::vector<u8>& blittest,
+                                const std::vector<u8>& beamtest) {
     std::vector<u8> echo(kEchoBytes);
     for (usize i = 0; i < echo.size(); ++i) {
         // A repeating run A..Z that shows where a block boundary was crossed.
@@ -181,6 +183,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/holetest", holetest},
         {"C/chiptest", chiptest},
         {"C/blittest", blittest},
+        {"C/beamtest", beamtest},
         {"WBStartup/wbtest", wbtest},
         {"WBStartup/wbtest.info", wbtest_info()},
     };
@@ -243,7 +246,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--second") {
         return write_second_disk(argv[2]);
     }
-    if (argc != 26) {
+    if (argc != 27) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
                      "       mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk>"
@@ -252,7 +255,7 @@ int main(int argc, char** argv) {
                      " <mpbusy.hunk> <mpstress.hunk> <manytest.hunk> <copperbars.hunk>"
                      " <smctest.hunk> <spritetest.hunk> <cpu020test.hunk> <sockettest.hunk>"
                      " <screentest.hunk> <ciatest.hunk> <holetest.hunk> <chiptest.hunk>"
-                     " <blittest.hunk>\n");
+                     " <blittest.hunk> <beamtest.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -279,6 +282,7 @@ int main(int argc, char** argv) {
     std::vector<u8> holetest;
     std::vector<u8> chiptest;
     std::vector<u8> blittest;
+    std::vector<u8> beamtest;
     if (!read_file(argv[2], version) || !read_file(argv[3], library) ||
         !read_file(argv[4], mousetest) || !read_file(argv[5], tasktest) ||
         !read_file(argv[6], timertest) || !read_file(argv[7], loadwb) ||
@@ -290,7 +294,8 @@ int main(int argc, char** argv) {
         !read_file(argv[18], spritetest) || !read_file(argv[19], cpu020test) ||
         !read_file(argv[20], sockettest) || !read_file(argv[21], screentest) ||
         !read_file(argv[22], ciatest) || !read_file(argv[23], holetest) ||
-        !read_file(argv[24], chiptest) || !read_file(argv[25], blittest)) {
+        !read_file(argv[24], chiptest) || !read_file(argv[25], blittest) ||
+        !read_file(argv[26], beamtest)) {
         return 1;
     }
     try {
@@ -300,7 +305,7 @@ int main(int argc, char** argv) {
                                  wbtest, cgxtest, spintest, crashtest, inputtest, mpbusy,
                                  mpstress, manytest, copperbars,
                                  smctest, spritetest, cpu020test, sockettest, screentest,
-                                 ciatest, holetest, chiptest, blittest));
+                                 ciatest, holetest, chiptest, blittest, beamtest));
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(argv[1], dms) ? 0 : 1;
     } catch (const std::exception& e) {
