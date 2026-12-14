@@ -1114,19 +1114,23 @@ void hold_image(PhysAllocator& phys_pages, u32 n, const Image& image, bool packe
 }
 
 // A drive whose save failed reads as write-protected from then on: to
-// trackdisk at once, to dos here.
-void save_floppies(Dos* dos) {
+// trackdisk at once, to dos here. While a task holds the DOS list, dos is
+// left to be told by a later poll.
+void save_floppies(Dos* dos, bool dos_held = false) {
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         save_dma_writes(n);
         if (!drive_slot(n).image.failed() || failure_seen[n]) {
+            continue;
+        }
+        set_floppy_unit(n);
+        set_floppy_model_writable(n, nullptr);
+        if (dos_held) {
             continue;
         }
         failure_seen[n] = true;
         serial::write("disk: DF");
         serial::write_dec(n);
         serial::write(": saving failed, now write-protected\n");
-        set_floppy_unit(n);
-        set_floppy_model_writable(n, nullptr);
         if (dos != nullptr) {
             dos->protect_disk(n);
         }
@@ -2756,7 +2760,7 @@ void boot_disk_poll(Dos* dos, Exec& exec) {
     }
     // Forbid guards the DOS list as the tasks hold it.
     if (dos != nullptr && exec.forbidden()) {
-        save_floppies(nullptr);
+        save_floppies(nullptr, true);
         poll_usb_sticks();
         note_waiting("disk request waiting: Forbid held");
         devlink_disk_waits("Forbid held");
