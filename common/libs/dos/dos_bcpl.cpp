@@ -762,7 +762,7 @@ void end_stream(BcplCall& c, u32 fh, u32 standard_field, u32 select_lvo) {
     if (!call_dos(c, dos_lvo::Cli, {}, cli) || fh == 0) {
         return;
     }
-    if (cli != 0 && fh == c.b.r32(cli + standard_field)) {
+    if (DosOps::bcpl_started_with(c.d, fh) || (cli != 0 && fh == c.b.r32(cli + standard_field))) {
         return;
     }
     if (call_dos(c, dos_lvo::Close, {fh}, ignored)) {
@@ -1807,6 +1807,11 @@ bool DosOps::bcpl_path_node(const Dos& d, u32 at) {
         }
     }
     return false;
+}
+
+bool DosOps::bcpl_started_with(Dos& d, u32 fh) {
+    const Dos::ProcContext& p = d.cur();
+    return fh == p.start_in || fh == p.start_out;
 }
 
 bool DosOps::bcpl_path_lock(const Dos& d, u32 bptr) {

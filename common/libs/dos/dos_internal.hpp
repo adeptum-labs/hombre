@@ -979,6 +979,8 @@ struct DosOps {
     // Whether the machine address is a node of some process's path, or the
     // BPTR a lock of one.
     static bool bcpl_path_node(const Dos& d, u32 at);
+    // Whether the command got the handle as its input or output.
+    static bool bcpl_started_with(Dos& d, u32 fh);
     static bool bcpl_path_lock(const Dos& d, u32 bptr);
     // After a command ends, before its locks are cleaned up; its path only
     // when no command it runs in goes on.

@@ -2366,6 +2366,22 @@ void bcpl_adopts_after_running_a_command() {
     g_dos.unlock_path(found);
 }
 
+// endread of the input a command was given, as a redirection is.
+void bcpl_leaves_its_starting_streams_open() {
+    BcplProgram p;
+    p.procedure(1).call(63);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    r.str(kData, "C:Bcpl");
+    const u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK(fh != 0);
+    u32 result = 1;
+    CHECK(g_dos.run_command_in(r.proc(), "C:Bcpl", "", result, kBlocks, fh, 0));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.call(dos_lvo::Read, fh, kData + 0x100, 4), 4u);
+}
+
 void bcpl_code_does_device_io() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", device_program().file()});
@@ -12521,6 +12537,7 @@ int main() {
     bcpl_freeobj_leaves_an_assign_its_lock();
     bcpl_adoption_keeps_what_is_linked();
     bcpl_adopts_after_running_a_command();
+    bcpl_leaves_its_starting_streams_open();
     bcpl_code_does_device_io();
     bcpl_code_sets_the_clock();
     a_cli_stack_size_gives_commands_their_stack();
