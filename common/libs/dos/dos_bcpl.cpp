@@ -28,6 +28,8 @@
 
 #include "dos_internal.hpp"
 
+#include "../../hunk.hpp"
+
 namespace hombre {
 
 using namespace dos_detail;
@@ -65,6 +67,11 @@ constexpr u16 kJumpA6 = 0x4ED6;  // a stub returns as a BCPL procedure does
 // warning, so that a Startup-Sequence goes on past it.
 constexpr u32 kUnsupportedCode = 5;
 
+// The most longs after v!0 a getvec'd vector has, 4 MiB of them, and the
+// largest block freevec takes for one.
+constexpr u32 kMaxUpb = 1u << 20;
+constexpr u32 kMaxVecBytes = 16u << 20;
+
 // Data rather than a procedure: the vector's size, the coroutine chain,
 // IntuitionBase, the command of a new CLI and the copies of the CLI.
 constexpr bool is_data_global(i32 g) {
@@ -79,7 +86,8 @@ struct BcplCall {
     Bus& b;
     Exec& exec;
     u32 dos_base;
-    u32 rom;  // the block
+    u32 rom;      // the block
+    u32 process;  // the caller's
 
     u32 arg(u32 i) const { return b.r32(m.cpu.a[1] + 4 * i); }  // i from 0
     u32 vector() const { return m.cpu.a[2]; }
@@ -92,6 +100,140 @@ struct BcplGlobal {
     i32 number;
     BcplHandler fn;
 };
+
+// Calls the dos function at the vector, through any patch of it, with the
+// values in D1 on. False when the call did not come back, as after Exit.
+bool call_dos(BcplCall& c, u32 lvo, std::initializer_list<u32> values, u32& d0) {
+    LibraryCall call{};
+    u32 reg = 1;
+    for (const u32 value : values) {
+        call.d[reg++] = value;
+    }
+    return c.exec.call_library(c.dos_base, lvo, call, d0);
+}
+
+void g_stop(BcplCall& c) {
+    u32 ignored = 0;
+    call_dos(c, dos_lvo::Exit, {c.arg(0)}, ignored);
+}
+
+// A program's tidyup until it gives its own.
+void g_tidyup(BcplCall& c) {
+    c.result(0);
+}
+
+// A vector of longs 0 to upb, cleared, as AllocVec gives it, so that
+// FreeVec and freevec are one; 0 when upb is out of range or there is no
+// memory.
+void get_vector(BcplCall& c, u32 flags) {
+    const i32 upb = static_cast<i32>(c.arg(0));
+    if (upb < 0 || static_cast<u32>(upb) > kMaxUpb) {
+        c.result(0);
+        return;
+    }
+    const u32 at = c.exec.alloc_vec((static_cast<u32>(upb) + 1) * 4, flags | MEMF_CLEAR);
+    c.result(at >> 2);
+}
+
+void g_getvec(BcplCall& c) {
+    get_vector(c, MEMF_PUBLIC);
+}
+
+// allocMem(n, flags): getvec with the memory's kind.
+void g_allocmem(BcplCall& c) {
+    get_vector(c, c.arg(1));
+}
+
+void g_freevec(BcplCall& c) {
+    const u32 at = native::guest_address(c.m, c.arg(0) << 2);
+    if (at == 0) {
+        return;
+    }
+    // A vector's size is the long before it; anything else would upset the
+    // free memory lists.
+    u32 total = 0;
+    if (at < 8 || !c.m.mem.read32(at - 4, total) || total <= 8 || total > kMaxVecBytes + 8 ||
+        static_cast<u64>(at) - 8 + total > c.m.mem.ram_size) {
+        LogLine().text("dos: BCPL freevec of ").hex(at)
+            .text(" refused, it is no getvec block").send();
+        return;
+    }
+    c.exec.free_vec(at);
+}
+
+// The vector the caller gives gets the system vector's current value of
+// every procedure, so that a patch of the system vector reaches what is
+// started after it. The other slots are the program's own.
+void copy_rom_globals(BcplCall& c, u32 gv, u32 size) {
+    const u32 system = c.rom + kGlobalsAt;
+    const i32 highest = static_cast<i32>(std::min(size, static_cast<u32>(kHighest)));
+    for (i32 g = -kNegative; g <= highest; ++g) {
+        if (g != 0 && g != 12 && g != 133 && g < 135) {
+            c.b.w32(gv + 4 * g, c.b.r32(system + 4 * g));
+        }
+    }
+}
+
+// Puts the globals of one section, the segment whose link is at link, in
+// the vector: the pairs of global and offset before the section's last
+// long, which is the highest global it has, back to an offset of 0.
+bool install_section(BcplCall& c, u32 gv, u32 size, u32 link) {
+    const u32 bytes = c.b.r32(link - 4) - 8;  // the segment without size and link
+    const u32 data = link + 4;
+    const u32 longs = c.b.r32(data);
+    if (longs < 2 || longs > bytes / 4) {
+        LogLine().text("dos: globin of a segment that is no BCPL section at ").hex(data).send();
+        return false;
+    }
+    u32 p = data + (longs - 1) * 4;
+    if (c.b.r32(p) > size) {
+        return false;
+    }
+    for (u32 i = 0; i < longs / 2; ++i, p -= 8) {
+        const u32 offset = c.b.r32(p - 4);
+        if (offset == 0) {
+            return c.b.ok();
+        }
+        const i32 g = static_cast<i32>(c.b.r32(p - 8));
+        if (g < -kNegative || g > static_cast<i32>(size) || offset >= longs * 4) {
+            return false;
+        }
+        c.b.w32(gv + 4 * g, data + offset);
+    }
+    return false;
+}
+
+// globin(seg): every section of the seglist puts its globals in the
+// caller's vector. -1, or 0 when a global is beyond the vector or a segment
+// is not a section.
+void g_globin(BcplCall& c) {
+    const u32 gv = c.vector();
+    const u32 size = c.b.r32(gv);  // G0
+    u32 seg = c.arg(0);
+    for (u32 n = 0; seg != 0 && n < kMaxHunks && c.b.ok(); ++n) {
+        const u32 link = native::guest_address(c.m, seg << 2);
+        if (link == c.rom + kSegmentAt) {
+            copy_rom_globals(c, gv, size);
+        } else if (!install_section(c, gv, size, link)) {
+            c.result(0);
+            return;
+        }
+        seg = c.b.r32(link);
+    }
+    c.result(c.b.ok() ? DOSTRUE : 0);
+}
+
+void g_segment_array(BcplCall& c) {
+    const u32 array = c.b.r32(c.process + pr_SegList);
+    c.result(array != 0 ? array : (c.rom + kSegArrayAt) >> 2);
+}
+
+void g_findcli(BcplCall& c) {
+    u32 cli = 0;
+    if (call_dos(c, dos_lvo::Cli, {}, cli)) {
+        c.result(cli >> 2);
+    }
+}
 
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
@@ -106,9 +248,17 @@ void g_rem(BcplCall& c) {
 }
 
 constexpr BcplGlobal kBcplGlobals[] = {
+    {2, g_stop},
     {3, g_multiply},
     {4, g_divide},
     {5, g_rem},
+    {19, g_allocmem},
+    {28, g_globin},
+    {29, g_getvec},
+    {30, g_freevec},
+    {84, g_tidyup},
+    {89, g_segment_array},
+    {134, g_findcli},
 };
 
 struct BcplTable {
@@ -214,7 +364,7 @@ void DosOps::bcpl_global(void* ctx, Machine& m) {
         bcpl_unimplemented(d, m, global);
         return;
     }
-    BcplCall c{d, m, b, *d.exec_, d.base_, d.bcpl_.block};
+    BcplCall c{d, m, b, *d.exec_, d.base_, d.bcpl_.block, d.cur().process};
     fn(c);
 }
 

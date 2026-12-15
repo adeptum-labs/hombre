@@ -271,6 +271,186 @@ std::vector<u8> echo_bytes() {
     return out;
 }
 
+// The startup every BCPL command of AmigaDOS 1.x begins with, in its first
+// hunk: tools/m68k/bcpltest.s, assembled. It makes the command's own
+// global vector, installs the segment array's globals and the command's,
+// copies the CLI into G134 to G149 and calls G1 with a stop of its own in
+// G2; D0 at the end is the code given to stop.
+constexpr u16 kBcplStartup[] = {
+    0x41EF, 0x0004, 0x2018, 0x91C0, 0x2248, 0x22AA, 0x0070, 0x286A, 0x0164, 0x7010, 0x4E95,
+    0x2C01, 0x41FA, 0xFFE6, 0x2A28, 0xFFFC, 0x2E3C, 0x0000, 0x0095, 0x2005, 0xE588, 0x6716,
+    0x2040, 0x2228, 0x0004, 0xE589, 0x2230, 0x1800, 0xB287, 0x6F02, 0x2E01, 0x2010, 0x60E6,
+    0x2207, 0x0681, 0x0000, 0x0032, 0x286A, 0x0074, 0x7010, 0x4E95, 0x4A81, 0x6700, 0x009A,
+    0x0681, 0x0000, 0x0032, 0xE589, 0x2441, 0x204A, 0x20C7, 0x2007, 0x5380, 0x4298, 0x51C8,
+    0xFFFC, 0xE58E, 0x2046, 0x2E10, 0x4A87, 0x6716, 0x5886, 0x2046, 0x2210, 0x2851, 0x7010,
+    0x4E95, 0x4A81, 0x6700, 0x0064, 0x5387, 0x60E6, 0x2205, 0x2851, 0x7010, 0x4E95, 0x4A81,
+    0x6700, 0x0052, 0x286A, 0x0218, 0x7010, 0x4E95, 0x2C01, 0x6710, 0xE589, 0x2041, 0x47EA,
+    0x0218, 0x700F, 0x26D8, 0x51C8, 0xFFFC, 0x41FA, 0x0038, 0x2548, 0x0008, 0x91C8, 0x286A,
+    0x0004, 0x7010, 0x7200, 0x4E95, 0x7200, 0x2E01, 0x4A86, 0x6712, 0x2206, 0xE589, 0x2041,
+    0x47EA, 0x0218, 0x700F, 0x20DB, 0x51C8, 0xFFFC, 0x610C, 0x2007, 0x4E75, 0x6106, 0x7014,
+    0x4E75, 0x60DA, 0x220A, 0xE489, 0x0481, 0x0000, 0x0032, 0x286A, 0x0078, 0x7010, 0x4E95,
+    0x4E75,
+};
+
+// An executable of several hunks: HUNK_HEADER, then each hunk as HUNK_CODE
+// and HUNK_END.
+std::vector<u8> hunks_file(const std::vector<std::vector<u8>>& hunks) {
+    std::vector<u8> out;
+    for (u32 v : {1011u, 0u, static_cast<u32>(hunks.size()), 0u,
+                  static_cast<u32>(hunks.size() - 1)}) {
+        put_be32(out, v);
+    }
+    const auto longs = [](const std::vector<u8>& h) { return static_cast<u32>((h.size() + 3) / 4); };
+    for (const std::vector<u8>& hunk : hunks) {
+        put_be32(out, longs(hunk));
+    }
+    for (const std::vector<u8>& hunk : hunks) {
+        put_be32(out, 1001);
+        put_be32(out, longs(hunk));
+        out.insert(out.end(), hunk.begin(), hunk.end());
+        out.resize(out.size() + longs(hunk) * 4 - hunk.size());
+        put_be32(out, 1010);
+    }
+    return out;
+}
+
+// The BCPL section of a command: procedures, the BSTRs they name and the
+// global table at its end. A procedure's frame holds locals at 0 to 103 and
+// calls with D0 = kCall, so that the call linkage is at 108 to 119 and
+// arguments 5 on at 136 on.
+class BcplProgram {
+public:
+    static constexpr u32 kCall = 120;
+
+    BcplProgram& procedure(i32 global) {
+        globals_.emplace_back(global, static_cast<u32>(words_.size() * 2));
+        return *this;
+    }
+
+    BcplProgram& op(std::initializer_list<u16> words) {
+        words_.insert(words_.end(), words);
+        return *this;
+    }
+
+    BcplProgram& label(const std::string& name) {
+        labels_[name] = static_cast<u32>(words_.size() * 2);
+        return *this;
+    }
+
+    BcplProgram& bstr(const std::string& name, const std::string& text) {
+        strings_[name] = text;
+        return *this;
+    }
+
+    BcplProgram& imm(unsigned dreg, u32 value) {
+        return op({static_cast<u16>(0x203C | (dreg << 9)), static_cast<u16>(value >> 16),
+                   static_cast<u16>(value)});
+    }
+
+    // LEA label(PC),A3 ; MOVE.L A3,Dn
+    BcplProgram& addr(unsigned dreg, const std::string& name) {
+        words_.push_back(0x47FA);
+        fixups_.emplace_back(words_.size(), name);
+        words_.push_back(0);
+        return op({static_cast<u16>(0x200B | (dreg << 9))});
+    }
+
+    // The BPTR of the BSTR at label: LSR.L #2 of its address.
+    BcplProgram& str(unsigned dreg, const std::string& name) {
+        return addr(dreg, name).op({static_cast<u16>(0xE488 | dreg)});
+    }
+
+    // Argument k >= 5 of the next call.
+    BcplProgram& arg_imm(u32 k, u32 value) {
+        return op({0x237C, static_cast<u16>(value >> 16), static_cast<u16>(value), argument(k)});
+    }
+
+    BcplProgram& arg_str(u32 k, const std::string& name) {
+        return str(0, name).op({0x2340, argument(k)});
+    }
+
+    BcplProgram& call(i32 global) {
+        return op({0x286A, static_cast<u16>(4 * global), static_cast<u16>(0x7000 | kCall), 0x4E95});
+    }
+
+    BcplProgram& keep(u32 local) { return op({0x2341, static_cast<u16>(local)}); }
+
+    BcplProgram& load(unsigned dreg, u32 local) {
+        return op({static_cast<u16>(0x2029 | (dreg << 9)), static_cast<u16>(local)});
+    }
+
+    // MOVE.L D1,addr.L
+    BcplProgram& out(u32 at) {
+        return op({0x23C1, static_cast<u16>(at >> 16), static_cast<u16>(at)});
+    }
+
+    BcplProgram& stop(u32 code) { return imm(1, code).call(2); }
+    BcplProgram& ret() { return op({0x4ED6}); }  // JMP (A6)
+
+    std::vector<u8> file() const {
+        std::vector<u8> code;
+        for (u16 w : words_) {
+            code.push_back(static_cast<u8>(w >> 8));
+            code.push_back(static_cast<u8>(w));
+        }
+        std::map<std::string, u32> where = labels_;
+        for (const auto& [name, text] : strings_) {
+            code.resize((code.size() + 3) & ~usize{3});
+            where[name] = static_cast<u32>(code.size());
+            code.push_back(static_cast<u8>(text.size()));
+            code.insert(code.end(), text.begin(), text.end());
+        }
+        code.resize((code.size() + 3) & ~usize{3});
+        for (const auto& [index, name] : fixups_) {
+            CHECK(where.count(name) == 1);
+            const i64 d = static_cast<i64>(where[name]) - static_cast<i64>(index * 2);
+            code[index * 2] = static_cast<u8>(static_cast<u16>(d) >> 8);
+            code[index * 2 + 1] = static_cast<u8>(d);
+        }
+        std::vector<u8> section;
+        put_be32(section, static_cast<u32>(code.size() / 4 + 3 + 2 * globals_.size()));
+        section.insert(section.end(), code.begin(), code.end());
+        put_be32(section, 0);
+        i32 highest = 1;
+        for (const auto& [global, offset] : globals_) {
+            put_be32(section, static_cast<u32>(global));
+            put_be32(section, offset + 4);  // from the length long
+            highest = std::max(highest, global);
+        }
+        put_be32(section, static_cast<u32>(highest));
+        std::vector<u8> startup;
+        for (u16 w : kBcplStartup) {
+            startup.push_back(static_cast<u8>(w >> 8));
+            startup.push_back(static_cast<u8>(w));
+        }
+        return hunks_file({startup, section});
+    }
+
+private:
+    static u16 argument(u32 k) { return static_cast<u16>(kCall + 16 + 4 * (k - 5)); }
+
+    std::vector<u16> words_;
+    std::map<std::string, u32> labels_;
+    std::map<std::string, std::string> strings_;
+    std::vector<std::pair<i32, u32>> globals_;
+    std::vector<std::pair<usize, std::string>> fixups_;
+};
+
+// Gets a vector, stores it at kOut, its last long as it came at kOut + 4,
+// sets that long and gives the vector back, then frees nothing and then a
+// vector getvec never gave.
+BcplProgram vector_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 9).call(29).keep(16).out(kOut);
+    p.load(2, 16).op({0xE58A, 0x2230, 0x2824}).out(kOut + 4);  // v!9 through A0
+    p.op({0x21BC, 0x0000, 0x0005, 0x2824});
+    p.load(1, 16).call(30);
+    p.imm(1, 0).call(30);
+    // A BPTR into the frame, after a long of 0.
+    p.op({0x42A9, 0x0014, 0x2209, 0x0681, 0x0000, 0x0018, 0xE489}).call(30);
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1357,6 +1537,36 @@ void bcpl_multiplies_and_divides() {
         CHECK_EQ(static_cast<i32>(r.get32(kOut + 4 * i)), expected[i]);
     }
     CHECK(logged("dos: BCPL divide by zero in C:Sums"));
+}
+
+// The startup makes the command's vector and calls G1, and stop ends the
+// command with its code.
+void a_bcpl_command_starts_and_stops() {
+    std::vector<AdfFile> files = standard_files();
+    BcplProgram program;
+    files.push_back({"C/Bcpl", program.procedure(1).stop(3).file()});
+    Rig r(files);
+    u32 result = 0;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 3u);
+    CHECK(g_console.empty());
+    CHECK(!logged_containing("BCPL"));
+}
+
+void bcpl_getvec_gives_cleared_memory() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", vector_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(r.get32(kOut) != 0);
+    CHECK_EQ(r.get32(kOut + 4), 0u);
+    CHECK_EQ(std::count_if(g_lines.begin(), g_lines.end(),
+                           [](const std::string& line) {
+                               return line.find("freevec of") != std::string::npos;
+                           }),
+             1);
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11462,6 +11672,8 @@ int main() {
     bcpl_global_without_code_ends_the_command();
     bcpl_vector_is_in_dos_base();
     bcpl_multiplies_and_divides();
+    a_bcpl_command_starts_and_stops();
+    bcpl_getvec_gives_cleared_memory();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
