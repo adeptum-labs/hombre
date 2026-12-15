@@ -33,6 +33,7 @@ using namespace hombre;
 namespace {
 
 constexpr u8 kUsageC = 0x06;
+constexpr u8 kUsageF = 0x09;
 constexpr u8 kUsageP = 0x13;
 constexpr u8 kUsageFour = 0x21;
 constexpr u8 kUsageEscape = 0x29;
@@ -99,10 +100,12 @@ bool shows(const MonitorView& view, const char* text) {
     return false;
 }
 
-void check_request(const MonitorRequest& request, u32 cpu, u32 chipset) {
+// A snapshot that has not chosen a floppy speed has the default, turbo.
+void check_request(const MonitorRequest& request, u32 cpu, u32 chipset, u32 floppy = 1) {
     CHECK(request.op == MonitorOp::SetHardware);
     CHECK_EQ(static_cast<u32>(request.cpu), cpu);
     CHECK_EQ(static_cast<u32>(request.chipset), chipset);
+    CHECK_EQ(static_cast<u32>(request.floppy), floppy);
 }
 
 void four_opens_the_hardware_tab() {
@@ -157,19 +160,39 @@ void the_tab_shows_the_choices() {
             CHECK(!part->disabled);
         }
     }
+    const char* speeds[2] = {"Normal", "Turbo"};
+    for (u32 i = 0; i < 2; ++i) {
+        const MonitorPart* part = rig.view.find(MonitorAction::HardwareFloppy, i);
+        CHECK(part != nullptr);
+        if (part != nullptr) {
+            CHECK(std::string(part->text) == speeds[i]);
+            CHECK_EQ(part->box.x0, lefts[i]);
+            CHECK_EQ(part->box.y0, 219);
+            CHECK_EQ(part->box.x1, lefts[i] + 93);
+            CHECK_EQ(part->box.y1, 236);
+            CHECK_EQ(part->selected, i == 1);
+            CHECK(!part->disabled);
+        }
+    }
+    CHECK(rig.view.find(MonitorAction::HardwareFloppy, 2) == nullptr);
+    CHECK(shows(rig.view,
+                "The floppy drives turn a disk several times faster: loaders finish sooner."));
     CHECK(shows(rig.view, "Takes effect with the next disk started, or after a reboot."));
-    CHECK(shows(rig.view, "Next start: Auto, ECS"));
+    CHECK(shows(rig.view, "Next start: Auto, ECS, Turbo"));
     CHECK(shows(rig.view,
                 "Amiga display modes keep to what these chips show; HOMBRE modes do not."));
     rig.snapshot.hardware_started = true;
     rig.snapshot.running_cpu = 2;
     rig.snapshot.running_auto = true;
     rig.snapshot.running_chipset = 1;
+    rig.snapshot.running_floppy = 0;
     rig.snapshot.chipset_choice = 3;
+    rig.snapshot.floppy_choice = 0;
     rig.layout();
     CHECK(shows(rig.view, "Takes effect after a reboot: R on the System Monitor tab restarts."));
-    CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS"));
-    CHECK(shows(rig.view, "Next start: Auto, Hombre"));
+    CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS, Normal"));
+    CHECK(shows(rig.view, "Next start: Auto, Hombre, Normal"));
+    CHECK(shows(rig.view, "The floppy drives turn a disk as fast as a real drive does."));
     CHECK(shows(rig.view,
                 "Amiga modes reach 256 colours; AGA's new registers are not emulated yet."));
     CHECK(!shows(rig.view,
@@ -186,6 +209,13 @@ void a_click_picks_a_choice() {
     check_request(click(rig, MonitorAction::HardwareChipset, 0), 0, 0);
     CHECK(click(rig, MonitorAction::HardwareCpu, 0).op == MonitorOp::None);
     CHECK(click(rig, MonitorAction::HardwareChipset, 1).op == MonitorOp::None);
+    // The floppy speed is picked on its own, keeping the others.
+    check_request(click(rig, MonitorAction::HardwareFloppy, 0), 0, 1, 0);
+    CHECK(click(rig, MonitorAction::HardwareFloppy, 1).op == MonitorOp::None);
+    rig.snapshot.floppy_choice = 0;
+    rig.snapshot.cpu_choice = 2;
+    check_request(click(rig, MonitorAction::HardwareFloppy, 1), 2, 1, 1);
+    CHECK(click(rig, MonitorAction::HardwareFloppy, 0).op == MonitorOp::None);
 }
 
 void keys_step_the_choices() {
@@ -204,6 +234,12 @@ void keys_step_the_choices() {
     rig.snapshot.chipset_choice = 3;
     check_request(press(rig.ui, rig.snapshot, kUsageRight), 0, 3);
     check_request(press(rig.ui, rig.snapshot, kUsageDown), 2, 0);
+    // f flips the floppy speed, shift or not, and keeps the others.
+    check_request(press(rig.ui, rig.snapshot, kUsageF), 2, 3, 0);
+    check_request(press(rig.ui, rig.snapshot, kUsageF, kShift), 2, 3, 0);
+    rig.snapshot.floppy_choice = 0;
+    check_request(press(rig.ui, rig.snapshot, kUsageRight), 0, 3, 0);
+    check_request(press(rig.ui, rig.snapshot, kUsageF), 2, 3, 1);
     CHECK(press(rig.ui, rig.snapshot, kUsageEscape).op == MonitorOp::None);
     CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
 }

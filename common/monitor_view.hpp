@@ -98,10 +98,11 @@ enum class MonitorAction : u8 {
     WifiForget,
     WifiRescan,
     DevLinkToggle,
-    // The Hardware tab's buttons: index is the processor's or chip set's
-    // code.
+    // The Hardware tab's buttons: index is the processor's, chip set's or
+    // floppy speed's code.
     HardwareCpu,
-    HardwareChipset
+    HardwareChipset,
+    HardwareFloppy
 };
 
 // The speaker icon beside the volume slider.
