@@ -960,6 +960,14 @@ struct DosOps {
     // The command calls a global there is no code for: it ends with a message.
     static void bcpl_unimplemented(Dos& d, Machine& m, i32 global);
     static void bcpl_global(void* ctx, Machine& m);
+    struct BcplQuotient {
+        u32 quotient;
+        u32 remainder;
+    };
+    static BcplQuotient bcpl_quotient(Dos& d, Machine& m, u32 dividend, u32 divisor);
+    // The entries 16(A5) and 18(A5).
+    static void bcpl_multiply(void* ctx, Machine& m);
+    static void bcpl_divide(void* ctx, Machine& m);
 
     // --- locks -----------------------------------------------------------------
 

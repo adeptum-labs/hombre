@@ -42,6 +42,8 @@ constexpr u32 kSlots = kNegative + kHighest + 1;
 
 // Where things sit in the block that holds what ROM would.
 constexpr u32 kCallAt = 0;
+constexpr u32 kMultiplyAt = 16;  // 16(A5) multiplies, 18(A5) divides
+constexpr u32 kDivideAt = 18;
 constexpr u32 kReturnAt = 28;
 constexpr u32 kSegmentAt = 40;   // a seglist of one section with no globals
 constexpr u32 kSegArrayAt = 56;  // the count and that seglist
@@ -56,6 +58,7 @@ constexpr u32 kBlockBytes = kVectorAt + kSlots * 4;
 constexpr u16 kCallRoutine[] = {0x265F, 0x48F1, 0x1A00, 0x08F4, 0xD3C0, 0x48D1, 0x001E, 0x4ED4};
 // movem.l -12(a1),a1/a3; movea.l -4(a1),a4; jmp (a3)
 constexpr u16 kReturnRoutine[] = {0x4CE9, 0x0A00, 0xFFF4, 0x2869, 0xFFFC, 0x4ED3};
+constexpr u16 kBranchToMultiply = 0x6004;  // bra.s from 16(A5)
 constexpr u16 kJumpA6 = 0x4ED6;  // a stub returns as a BCPL procedure does
 
 // The return code of a command that calls a global there is no code for, a
@@ -90,8 +93,22 @@ struct BcplGlobal {
     BcplHandler fn;
 };
 
+void g_multiply(BcplCall& c) {
+    c.result(c.arg(0) * c.arg(1));
+}
+
+void g_divide(BcplCall& c) {
+    c.result(DosOps::bcpl_quotient(c.d, c.m, c.arg(0), c.arg(1)).quotient);
+}
+
+void g_rem(BcplCall& c) {
+    c.result(DosOps::bcpl_quotient(c.d, c.m, c.arg(0), c.arg(1)).remainder);
+}
+
 constexpr BcplGlobal kBcplGlobals[] = {
-    {0, nullptr},  // G0 is data: the size
+    {3, g_multiply},
+    {4, g_divide},
+    {5, g_rem},
 };
 
 struct BcplTable {
@@ -106,6 +123,33 @@ constexpr BcplTable kByNumber = [] {
     return t;
 }();
 
+}
+
+DosOps::BcplQuotient DosOps::bcpl_quotient(Dos& d, Machine& m, u32 dividend, u32 divisor) {
+    const i32 a = static_cast<i32>(dividend);
+    const i32 b = static_cast<i32>(divisor);
+    if (b == 0) {
+        Bus bus(m);
+        char name[kMaxName];
+        read_cli_bstr_host(bus, d.cur().process, cli_CommandName, name, sizeof name);
+        LogLine().text("dos: BCPL divide by zero in ").text(name).send();
+        return {0, dividend};
+    }
+    if (a == INT32_MIN && b == -1) {
+        return {dividend, 0};
+    }
+    // Truncated toward zero with the dividend's sign, as DIVS does.
+    return {static_cast<u32>(a / b), static_cast<u32>(a % b)};
+}
+
+void DosOps::bcpl_multiply(void*, Machine& m) {
+    m.cpu.d[1] *= m.cpu.d[2];
+}
+
+void DosOps::bcpl_divide(void* ctx, Machine& m) {
+    const BcplQuotient q = bcpl_quotient(of(ctx), m, m.cpu.d[1], m.cpu.d[2]);
+    m.cpu.d[1] = q.quotient;
+    m.cpu.d[2] = q.remainder;
 }
 
 void DosOps::bcpl_unimplemented(Dos& d, Machine& m, i32 global) {
@@ -176,8 +220,10 @@ void DosOps::bcpl_global(void* ctx, Machine& m) {
 
 bool DosOps::bcpl_init(Dos& d, Machine& m, Exec& exec) {
     d.bcpl_.global_id = m.jit->add_native(bcpl_global, &d, "BCPL global");
+    const u16 multiply = m.jit->add_native(bcpl_multiply, &d, "BCPL multiply");
+    const u16 divide = m.jit->add_native(bcpl_divide, &d, "BCPL divide");
     d.bcpl_.block = exec.alloc_mem(kBlockBytes, MEMF_PUBLIC | MEMF_CLEAR);
-    if (d.bcpl_.global_id == 0 || d.bcpl_.block == 0) {
+    if (d.bcpl_.global_id == 0 || multiply == 0 || divide == 0 || d.bcpl_.block == 0) {
         return false;
     }
     Bus b(m);
@@ -190,6 +236,11 @@ bool DosOps::bcpl_init(Dos& d, Machine& m, Exec& exec) {
     };
     code(block + kCallAt, kCallRoutine);
     code(block + kReturnAt, kReturnRoutine);
+    b.w16(block + kMultiplyAt, kBranchToMultiply);
+    b.w16(block + kDivideAt, static_cast<u16>(native::kALine | divide));
+    b.w16(block + kDivideAt + 2, native::kRts);
+    b.w16(block + kDivideAt + 4, static_cast<u16>(native::kALine | multiply));
+    b.w16(block + kDivideAt + 6, native::kRts);
     // The segment: no next one, a section of three longs that ends its
     // empty table with the highest global it has.
     b.w32(block + kSegmentAt + 4, 3);

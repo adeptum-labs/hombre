@@ -325,6 +325,41 @@ std::vector<u8> unsupported_global_command() {
     return hunk_file(a.build());
 }
 
+// Multiplies and divides through A5's entries and through G3 to G5, and
+// stores each result at kOut on; the last divides by zero.
+std::vector<u8> arithmetic_command() {
+    Asm a;
+    u32 at = kOut;
+    const auto operands = [&a](i32 x, i32 y) {
+        a.move_l(static_cast<u32>(x), 1).move_l(static_cast<u32>(y), 2);
+    };
+    const auto store = [&a, &at](unsigned dreg) {
+        a.op({static_cast<u16>(0x23C0 | dreg), static_cast<u16>(at >> 16), static_cast<u16>(at)});
+        at += 4;
+    };
+    const auto global = [&a, &store](u32 g) {
+        a.op({0x286A, static_cast<u16>(4 * g), 0x7020, 0x4E95});
+        store(1);
+    };
+    operands(-6, 7);
+    a.op({0x4EAD, 0x0010});  // JSR 16(A5)
+    store(1);
+    operands(-7, 2);
+    a.op({0x4EAD, 0x0012});  // JSR 18(A5)
+    store(1);
+    store(2);
+    operands(5, 6);
+    global(3);
+    operands(-9, 4);
+    global(4);
+    operands(-9, 4);
+    global(5);
+    operands(8, 0);
+    global(4);
+    a.moveq(0, 0).rts();
+    return hunk_file(a.build());
+}
+
 // Stores dl_GV, dl_A2 and G0 of the vector at kOut on.
 std::vector<u8> globals_pointers_command() {
     Asm a;
@@ -1307,6 +1342,21 @@ void bcpl_global_without_code_ends_the_command() {
     CHECK_EQ(r.cpu().exit, ExitReason::None);
     CHECK(g_dos.run_command("C:Hello", "", result, kBlocks));
     CHECK_EQ(result, 3u);
+}
+
+// BCPL code multiplies and divides in longs, toward zero.
+void bcpl_multiplies_and_divides() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Sums", arithmetic_command()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Sums", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const i32 expected[] = {-42, -3, -1, 30, -2, -1, 0};
+    for (u32 i = 0; i < 7; ++i) {
+        CHECK_EQ(static_cast<i32>(r.get32(kOut + 4 * i)), expected[i]);
+    }
+    CHECK(logged("dos: BCPL divide by zero in C:Sums"));
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11411,6 +11461,7 @@ int main() {
     command_writes_to_the_console();
     bcpl_global_without_code_ends_the_command();
     bcpl_vector_is_in_dos_base();
+    bcpl_multiplies_and_divides();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
