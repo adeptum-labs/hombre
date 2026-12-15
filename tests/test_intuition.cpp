@@ -48,6 +48,10 @@ namespace hombre {
 // The requester state EasyRequestArgs keeps is not part of its public API;
 // the tests read it to aim the pointer and to count the buttons.
 struct IntuitionTest {
+    static u32 alert_screen(const Intuition& g) { return g.alert_.screen; }
+
+    static void end_task(Intuition& g, u32 task) { Intuition::task_ended(&g, task, false); }
+
     static u32 button_count(const Intuition& g, u32 window) {
         const Intuition::Requester* req = g.find_requester(window);
         return req != nullptr ? req->button_count : 0;
@@ -173,6 +177,7 @@ constexpr u32 kAutoBody0 = kData + 0x2500;
 constexpr u32 kAutoBody1 = kData + 0x2520;
 constexpr u32 kAutoPos = kData + 0x2540;
 constexpr u32 kAutoNeg = kData + 0x2560;
+constexpr u32 kAlertText = kData + 0x4000;
 
 // struct Menu, struct MenuItem and struct IntuiText
 constexpr u32 mu_NextMenu = 0;
@@ -11715,6 +11720,201 @@ void easy_request_ends_on_the_classes_its_idcmp_pointer_holds() {
     CHECK_EQ(IntuitionTest::requester_window(r.intuition), 0u);
 }
 
+u32 display_alert(GfxRig& r, u32 number, u32 text, u32 height) {
+    r.cpu().d[0] = number;
+    r.cpu().a[0] = text;
+    r.cpu().d[1] = height;
+    return r.result(Base::Intuition, intuition_lvo::DisplayAlert);
+}
+
+// Two lines: "Hi" at x 16 on baseline 15, then "Second" at x 300 on
+// baseline 30. The second starts at an odd address.
+void put_alert_text(GfxRig& r) {
+    const u8 bytes[] = {0, 16, 15, 'H', 'i', 0, 1,
+                        1, 0x2C, 30, 'S', 'e', 'c', 'o', 'n', 'd', 0, 0};
+    for (u32 i = 0; i < sizeof bytes; ++i) {
+        r.put8(kAlertText + i, bytes[i]);
+    }
+}
+
+void become_alert_task(GfxRig& r) {
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        r.put8(kEasyTask + i, 0);
+    }
+    r.put8(kEasyTask + LN_TYPE, NT_TASK);
+    r.put32(kEasyTask + TC_SIGALLOC, 0x0000FFFF);
+    r.exec.set_this_task(kEasyTask);
+    TaskHost host{};
+    host.now_us = requester_clock;
+    r.exec.set_task_host(host);
+}
+
+// Answers the alert from the idle hook while its task waits: with a press
+// of the button, or with no button by ending the task. Notes what it saw.
+struct AlertAnswer {
+    GfxRig* rig;
+    u8 button = kMouseLeft;
+    u32 seen = 0;
+    u32 colour = 0;
+    u32 calls = 0;
+};
+
+bool answer_the_alert(void* ctx) {
+    AlertAnswer& a = *static_cast<AlertAnswer*>(ctx);
+    ++a.calls;
+    const u32 alert = IntuitionTest::alert_screen(a.rig->intuition);
+    if (alert == 0 || a.seen != 0) {
+        return true;
+    }
+    a.seen = alert;
+    const u32 map = a.rig->get32(alert + sc_ViewPort + vp_ColorMap);
+    a.colour = a.rig->get16(a.rig->get32(map + cm_ColorTable) + 2);
+    if (a.button == 0) {
+        IntuitionTest::end_task(a.rig->intuition, kEasyTask);
+        return true;
+    }
+    a.rig->intuition.pointer_event(320, 100, a.button, a.button, 0, false);
+    a.rig->intuition.pointer_event(320, 100, 0, 0, a.button, false);
+    return true;
+}
+
+bool any_pen(GfxRig& r, u32 screen, i32 x0, i32 y0, i32 x1, i32 y1, u32 pen) {
+    for (i32 y = y0; y <= y1; ++y) {
+        for (i32 x = x0; x <= x1; ++x) {
+            if (screen_pixel(r, screen, x, y) == pen) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// 1. A recovery alert shows alone in amber and waits: the left button
+// answers TRUE, the right FALSE. Its screen goes, the screen before is in
+// front again, and no memory stays behind.
+void a_recovery_alert_answers_with_the_button_pressed() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    become_alert_task(r);
+    const u32 free_before = avail_mem(r);
+    AlertAnswer left{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &left});
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 1u);
+    CHECK(left.seen != 0 && left.seen != before);
+    CHECK_EQ(left.colour, 0xFA0u);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    r.cpu().d[0] = 0;
+    CHECK_EQ(avail_mem(r), free_before);
+
+    AlertAnswer right{&r, kMouseRight};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &right});
+    CHECK_EQ(display_alert(r, 0x12345678, kAlertText, 40), 0u);
+    CHECK(right.seen != 0);
+    CHECK_EQ(r.intuition.front_screen(), before);
+}
+
+// 2. A dead-end alert returns FALSE at once and stays, red and black,
+// with its text in topaz 8 inside a frame, taking all input until a button
+// answers it. The release of that button goes nowhere.
+void a_dead_end_alert_returns_at_once_and_takes_the_input() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_new_window(r, kNewWindow, 100, 100, 200, 100, WFLG_ACTIVATE, 0, before, CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    CHECK(alert != 0);
+    CHECK_EQ(r.intuition.front_screen(), alert);
+    // The colours, the frame and the two lines.
+    r.cpu().a[0] = r.get32(alert + sc_ViewPort + vp_ColorMap);
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetRGB4), 0xF00u);
+    r.cpu().a[0] = r.get32(alert + sc_ViewPort + vp_ColorMap);
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetRGB4), 0u);
+    CHECK_EQ(screen_pixel(r, alert, 1, 20), 1u);
+    CHECK_EQ(screen_pixel(r, alert, 638, 20), 1u);
+    CHECK_EQ(screen_pixel(r, alert, 320, 0), 1u);
+    CHECK_EQ(screen_pixel(r, alert, 320, 39), 1u);
+    CHECK_EQ(screen_pixel(r, alert, 320, 20), 0u);
+    CHECK_EQ(screen_pixel(r, alert, 320, 100), 0u);
+    CHECK(any_pen(r, alert, 16, 9, 31, 16, 1));
+    CHECK(any_pen(r, alert, 300, 24, 347, 31, 1));
+    // Keys, moves and presses of no answering button go nowhere.
+    r.intuition.raw_key(0x20, 0);
+    r.intuition.pointer_event(150, 150, 0, 0, 0, true);
+    CHECK(queued_classes(r, window).empty());
+    // The left button answers; its release goes nowhere either.
+    press(r, 150, 150);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    release(r, 150, 150);
+    CHECK(queued_classes(r, window).empty());
+    // Then input flows again.
+    press(r, 150, 150);
+    release(r, 150, 150);
+    CHECK(queued_classes(r, window) ==
+          std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
+}
+
+// 3. Alerts block each other out, and a recovery alert is refused while
+// its task holds IntuitionBase's lock: both return FALSE without waiting.
+void an_alert_is_refused_while_it_could_not_be_answered() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    CHECK(alert != 0);
+    become_alert_task(r);
+    AlertAnswer none{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &none});
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
+    CHECK_EQ(none.calls, 0u);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), alert);
+    press(r, 10, 10);
+    release(r, 10, 10);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    r.cpu().d[0] = 0;
+    const u32 lock = r.result(Base::Intuition, intuition_lvo::LockIBase);
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
+    CHECK_EQ(none.calls, 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    r.cpu().a[0] = lock;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::UnlockIBase), ExitReason::Halt);
+}
+
+// 5. An alert ends FALSE when its waiting task ends or when its screen is
+// closed by anyone, and input flows again.
+void an_alert_goes_with_its_task_or_its_screen() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    become_alert_task(r);
+    AlertAnswer ended{&r, 0};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &ended});
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
+    CHECK(ended.seen != 0);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    // The screen goes once input runs the close.
+    r.intuition.pointer_event(10, 10, 0, 0, 0, true);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    CHECK(alert != 0);
+    r.cpu().a[0] = alert;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+}
+
 void put_auto_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
     r.put16(at + it_LeftEdge, static_cast<u32>(left));
     r.put16(at + it_TopEdge, static_cast<u32>(top));
@@ -14764,6 +14964,10 @@ int main() {
     making_intuition_again_clears_everything_it_kept();
     requester_memory_comes_back_after_easy_request();
     easy_request_ends_on_the_classes_its_idcmp_pointer_holds();
+    a_recovery_alert_answers_with_the_button_pressed();
+    a_dead_end_alert_returns_at_once_and_takes_the_input();
+    an_alert_is_refused_while_it_could_not_be_answered();
+    an_alert_goes_with_its_task_or_its_screen();
     auto_request_answers_with_the_button_that_was_chosen();
     auto_request_without_a_positive_button_only_has_the_negative();
     auto_request_uses_the_windows_screen_and_the_default_one();

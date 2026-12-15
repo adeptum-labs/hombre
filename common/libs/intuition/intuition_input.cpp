@@ -601,7 +601,11 @@ void Intuition::flush_held() {
     }
 }
 
-void Intuition::take_input(const InputItem& item) {
+void Intuition::take_input(const InputItem& given) {
+    InputItem item = given;
+    if (alert_takes(item)) {
+        return;
+    }
     switch (item.kind) {
     case InputItem::Kind::Pointer:
         qualifier_ = item.qualifier;
@@ -622,6 +626,35 @@ void Intuition::take_input(const InputItem& item) {
         do_tick();
         break;
     }
+}
+
+// While an alert is up it takes the input, all but the ticks and the
+// releases of buttons held from before: a press of the left or the right
+// button answers it, the left first. The release of a button that answered
+// goes nowhere either.
+bool Intuition::alert_takes(InputItem& item) {
+    using Kind = InputItem::Kind;
+    if (item.kind == Kind::Tick) {
+        return false;
+    }
+    if (alert_.screen == 0) {
+        if (item.kind == Kind::Pointer && (item.released & alert_release_) != 0) {
+            const u8 swallowed = item.released & alert_release_;
+            alert_release_ = static_cast<u8>(alert_release_ & ~swallowed);
+            item.released = static_cast<u8>(item.released & ~swallowed);
+        }
+        return false;
+    }
+    if (item.kind != Kind::Pointer) {
+        return true;
+    }
+    const u8 answer = item.pressed & (kMouseLeft | kMouseRight);
+    if (answer != 0) {
+        alert_release_ = answer;
+        end_alert((answer & kMouseLeft) != 0);
+        return true;
+    }
+    return item.released == 0 || item.pressed != 0;
 }
 
 void Intuition::input_task_body(void* ctx) {

@@ -901,6 +901,9 @@ struct IntuitionNatives {
     // backdrop windows, or behind all its windows.
     static void show_title(void* ctx, Machine& m);
 
+    // DisplayAlert(number D0, string A0, height D1): see display_alert_body.
+    static void display_alert(void* ctx, Machine& m);
+
     static void window_to_back(void* ctx, Machine& m);
     static void window_to_front(void* ctx, Machine& m);
     static void window_limits(void* ctx, Machine& m);

@@ -278,6 +278,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::RemoveGadget, IntuitionNatives::remove_gadget, "RemoveGadget"},
     {intuition_lvo::ScreenToBack, IntuitionNatives::screen_to_back, "ScreenToBack"},
     {intuition_lvo::DisplayBeep, IntuitionNatives::display_beep, "DisplayBeep"},
+    {intuition_lvo::DisplayAlert, IntuitionNatives::display_alert, "DisplayAlert"},
     {intuition_lvo::ShowTitle, IntuitionNatives::show_title, "ShowTitle"},
     {intuition_lvo::ViewPortAddress, IntuitionNatives::view_port_address, "ViewPortAddress"},
     {intuition_lvo::ActivateWindow, IntuitionNatives::activate_window, "ActivateWindow"},
@@ -464,6 +465,8 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     window_records_.clear();
     exec.set_free_guard(&Intuition::keeps_plane_memory, this);
     requesters_.clear();
+    alert_ = Alert{};
+    alert_release_ = 0;
     gadget_hooks_.clear();
     blocks_.clear();
     for (bool& set : palette_prefs_set_) {
@@ -1246,6 +1249,11 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
     }
     if (task == in.workbench_hook_caller_) {
         in.workbench_hook_caller_ = 0;
+    }
+    if (task != 0 && task == in.alert_.waiter) {
+        // Nobody is left for the answer: the alert goes.
+        in.end_alert(false, true);
+        in.alert_ = Alert{};
     }
     std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });

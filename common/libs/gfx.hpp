@@ -452,6 +452,9 @@ constexpr u32 INVERSVID = 4;
 
 constexpr u32 CUSTOMSCREEN = 0x000F;
 constexpr u32 SHOWTITLE = 0x0010;
+// The ALERT_TYPE bit of an alert number: set for an alert the system
+// cannot recover from.
+constexpr u32 DEADEND_ALERT = 0x80000000;
 
 constexpr u32 WFLG_SIZEGADGET = 1;
 constexpr u32 WFLG_DRAGBAR = 2;

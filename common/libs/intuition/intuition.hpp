@@ -613,7 +613,7 @@ private:
     static constexpr i8 kInputPriority = 20;
     static void input_task_body(void* ctx);
     void queue_input(const InputItem& item);
-    void take_input(const InputItem& item);
+    void take_input(const InputItem& given);
     void do_tick();
     void raw_key_now(u16 code, u16 qualifier);
     void string_key_now(u8 byte);
@@ -622,6 +622,42 @@ private:
     static constexpr u32 kVectors = intuition_lvo::Last / 6;
 
     u32 open_screen_body(u32 new_screen, u32 tags);
+
+    // DisplayAlert: 80 columns of topaz 8 across 640 pixels, at most 32
+    // lines, each read to its zero within 1024 bytes. Recovery alerts are
+    // amber, dead ends red, and the answer comes with SIGF_INTUITION, the
+    // signal exec keeps for Intuition.
+    static constexpr u32 kAlertColumns = 80;
+    static constexpr u32 kMaxAlertLines = 32;
+    static constexpr u32 kMaxAlertLineBytes = 1024;
+    static constexpr u32 kAlertSignal = 1u << 5;
+    static constexpr u32 kRecoveryAmber = 0xFFAA00;
+    static constexpr u32 kDeadEndRed = 0xFF0000;
+    static constexpr i32 kAlertFrameColumns = 4;
+    static constexpr i32 kAlertFrameRows = 2;
+    // One line of an alert's message, read before anything shows.
+    struct AlertLine {
+        i32 x = 0;
+        i32 y = 0;
+        u32 length = 0;
+        u8 text[kAlertColumns]{};
+    };
+    // The alert up now: its screen, and the task waiting for the answer
+    // of a recovery alert.
+    struct Alert {
+        u32 screen = 0;
+        u32 waiter = 0;
+        bool answered = false;
+        bool left = false;
+    };
+    struct ScreenRecord;
+    static bool read_alert_lines(native::Bus& b, u32 at, AlertLine* lines, u32& count);
+    i32 display_alert_body(u32 number, u32 string, u32 height);
+    u32 open_alert_screen(u32 height);
+    void draw_alert(ScreenRecord& rec, bool dead_end, const AlertLine* lines, u32 count,
+                    u32 height);
+    void end_alert(bool left, bool later = false);
+    bool alert_takes(InputItem& item);
     bool close_screen_body(u32 screen);
     void screen_to_front_body(u32 screen);
     u32 open_window_body(u32 new_window, u32 tags, bool copy_title);
@@ -1760,6 +1796,9 @@ private:
     SlotList<ScreenRecord> screen_records_{kMaxScreens};
     SlotList<WindowRecord> window_records_;
     SlotList<Requester> requesters_{kMaxRequesters};
+    Alert alert_{};
+    // The buttons whose press answered an alert: their release goes nowhere.
+    u8 alert_release_ = 0;
     std::vector<GadgetHookEntry> gadget_hooks_;
     bool unhandled_gadget_types_[8]{};
     NativeVector vectors_[kVectors]{};

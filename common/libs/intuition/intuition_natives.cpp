@@ -524,6 +524,15 @@ void IntuitionNatives::show_title(void* ctx, Machine& m) {
     }
 }
 
+// DisplayAlert(number D0, string A0, height D1): shows the alert and, for
+// one the system recovers from, waits for the answer. Height is a word.
+void IntuitionNatives::display_alert(void* ctx, Machine& m) {
+    const i32 answer = of(ctx).display_alert_body(m.cpu.d[0], m.cpu.a[0], m.cpu.d[1] & 0xFFFF);
+    if (answer >= 0) {
+        native::set_result(m, static_cast<u32>(answer));
+    }
+}
+
 // ViewPortAddress(window A0): the ViewPort of the window's screen, the
 // screen's own. No window, or none on a screen, gives 0.
 void IntuitionNatives::view_port_address(void*, Machine& m) {

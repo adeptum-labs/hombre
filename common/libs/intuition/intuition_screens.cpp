@@ -844,6 +844,11 @@ bool Intuition::close_screen_body(u32 screen) {
     if (input_screen_ == screen) {
         input_screen_ = 0;
     }
+    // An alert whose screen closes is answered as by the right button.
+    if (alert_.screen == screen) {
+        alert_.screen = 0;
+        end_alert(false);
+    }
     screens_.erase(at);
     write_links();
     graphics_->detach_deep(screen + ndk::sc_BitMap);

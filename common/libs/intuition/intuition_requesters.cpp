@@ -1064,4 +1064,186 @@ void Intuition::drop_requests(u32 window) {
     }
 }
 
+// Reads an alert message: each line a word x, a byte baseline y, the text
+// to its zero and a byte that is not zero when another line follows. All
+// of it byte by byte, as a line may start at an odd address. False on a
+// bus fault.
+bool Intuition::read_alert_lines(Bus& b, u32 at, AlertLine* lines, u32& count) {
+    count = 0;
+    while (at != 0 && count < kMaxAlertLines) {
+        AlertLine& line = lines[count];
+        line.x = static_cast<i32>((b.r8(at) << 8) | b.r8(at + 1));
+        line.y = static_cast<i32>(b.r8(at + 2));
+        const u32 text = at + 3;
+        u32 n = 0;
+        for (; n < kMaxAlertLineBytes; ++n) {
+            const u32 c = b.r8(text + n);
+            if (!b.ok()) {
+                return false;
+            }
+            if (c == 0) {
+                break;
+            }
+            if (n < kAlertColumns) {
+                line.text[n] = static_cast<u8>(c);
+            }
+        }
+        line.length = n < kAlertColumns ? n : kAlertColumns;
+        ++count;
+        if (n == kMaxAlertLineBytes) {
+            break;
+        }
+        const u32 more = b.r8(text + n + 1);
+        if (!b.ok()) {
+            return false;
+        }
+        if (more == 0) {
+            break;
+        }
+        at = text + n + 2;
+    }
+    return b.ok();
+}
+
+// body of: DisplayAlert display_alert
+// The result: 1 for TRUE, 0 for FALSE, -1 when reading the message faulted
+// and the run ends.
+i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
+    Bus b(*machine_);
+    AlertLine lines[kMaxAlertLines];
+    u32 count = 0;
+    if (!read_alert_lines(b, string, lines, count)) {
+        return -1;
+    }
+    const bool dead_end = (number & ndk::DEADEND_ALERT) != 0;
+    const u32 task = exec_->this_task();
+    // Alerts block each other out. A recovery alert waits for input, which
+    // the input task takes once nobody holds IntuitionBase's lock.
+    if (alert_.screen != 0 || alert_.waiter != 0) {
+        return 0;
+    }
+    if (!dead_end && (task == 0 || on_input_task() ||
+                      (ibase_lock_ != 0 && b.r32(ibase_lock_ + ndk::SS_OWNER) == task))) {
+        return 0;
+    }
+    if (!dead_end) {
+        exec_->set_signal(0, kAlertSignal);
+    }
+    const u32 screen = open_alert_screen(height);
+    if (screen == 0) {
+        return 0;
+    }
+    ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        close_screen(screen);
+        return 0;
+    }
+    alert_ = Alert{screen, dead_end ? 0 : task, false, false};
+    // A dead end stays when its program ends; a recovery alert goes with it.
+    if (dead_end) {
+        rec->owner = 0;
+    }
+    draw_alert(*rec, dead_end, lines, count, height);
+    LogLine()
+        .text(dead_end ? "intuition: dead-end alert shown" : "intuition: recovery alert shown")
+        .send();
+    if (dead_end) {
+        return 0;
+    }
+    while (alert_.waiter == task && !alert_.answered) {
+        if (exec_->wait_for(kAlertSignal, ~u64(0)) == 0) {
+            // This task cannot wait, or is ending: nobody answers.
+            if (alert_.waiter == task) {
+                end_alert(false);
+            }
+            break;
+        }
+    }
+    const bool left = alert_.waiter == task && alert_.left;
+    if (alert_.waiter == task) {
+        alert_ = Alert{};
+    }
+    return left ? 1 : 0;
+}
+
+// The alert's display: a quiet High Res screen of one plane in front of
+// the others, as tall as the mode or the alert, whichever is taller.
+u32 Intuition::open_alert_screen(u32 height) {
+    const display_modes::Mode* mode = display_modes::find(display_modes::kHires);
+    const u32 rows = mode != nullptr && mode->height > height ? mode->height : height;
+    constexpr u32 kTags = 8;
+    const u32 items[kTags][2] = {
+        {ndk::SA_Width, 640},
+        {ndk::SA_Height, rows},
+        {ndk::SA_Depth, 1},
+        {ndk::SA_DisplayID, display_modes::kHires},
+        {ndk::SA_Quiet, 1},
+        {ndk::SA_ShowTitle, 0},
+        {ndk::SA_Draggable, 0},
+        {ndk::TAG_DONE, 0},
+    };
+    const u32 tags = exec_->alloc_mem(kTags * 8, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (tags == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    for (u32 i = 0; i < kTags; ++i) {
+        b.w32(tags + i * 8, items[i][0]);
+        b.w32(tags + i * 8 + 4, items[i][1]);
+    }
+    const u32 screen = b.ok() ? open_screen(0, tags) : 0;
+    exec_->free_mem(tags, kTags * 8);
+    return screen;
+}
+
+// Black, with a frame round the alert's rows and its lines in topaz 8, in
+// amber for an alert the system recovers from and red for a dead end.
+void Intuition::draw_alert(ScreenRecord& rec, bool dead_end, const AlertLine* lines,
+                           u32 count, u32 height) {
+    write_colormap_rgb(rec, 0, 0x000000);
+    write_colormap_rgb(rec, 1, dead_end ? kDeadEndRed : kRecoveryAmber);
+    palette_written(rec);
+    const u32 rp = rec.backdrop_rp;
+    const i32 right = static_cast<i32>(rec.width) - 1;
+    const i32 bottom = static_cast<i32>(height) - 1;
+    graphics_->set_pens(rp, 1, 0, ndk::JAM1);
+    if (height >= 2 * kAlertFrameRows + 1) {
+        graphics_->rect_fill(rp, 0, 0, right, kAlertFrameRows - 1);
+        graphics_->rect_fill(rp, 0, bottom - kAlertFrameRows + 1, right, bottom);
+        graphics_->rect_fill(rp, 0, 0, kAlertFrameColumns - 1, bottom);
+        graphics_->rect_fill(rp, right - kAlertFrameColumns + 1, 0, right, bottom);
+    }
+    graphics_->set_font(rp, graphics_->topaz_font());
+    for (u32 i = 0; i < count; ++i) {
+        if (lines[i].length != 0) {
+            graphics_->move(rp, lines[i].x, lines[i].y);
+            graphics_->text(rp, lines[i].text, lines[i].length);
+        }
+    }
+    compose(rec.addr, Rect{0, 0, right, static_cast<i32>(rec.height) - 1});
+}
+
+// The alert is answered: its screen goes and the task waiting for it
+// wakes. Nobody waits for a dead end, so nothing of it stays. Where
+// nothing may wait, the screen closes later.
+void Intuition::end_alert(bool left, bool later) {
+    alert_.answered = true;
+    alert_.left = left;
+    const u32 screen = alert_.screen;
+    alert_.screen = 0;
+    if (screen != 0) {
+        const Change close{Change::Kind::CloseScreen, screen};
+        if (later) {
+            ask_later(close);
+        } else {
+            ask_change(close);
+        }
+    }
+    if (alert_.waiter != 0) {
+        exec_->signal_task(alert_.waiter, kAlertSignal);
+    } else {
+        alert_ = Alert{};
+    }
+}
+
 }
