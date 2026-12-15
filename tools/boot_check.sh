@@ -161,7 +161,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--memory <size>] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -172,6 +172,7 @@ image_override=
 bios=false
 no_kernel=false
 machine=q35
+memory=1G
 machine_options=
 smp_args=()
 vga_args=()
@@ -373,6 +374,11 @@ while [[ ${1:-} == --* ]]; do
         --machine)
             [[ ${2:-} == q35 || ${2:-} == pc ]] || { echo "$usage" >&2; exit 2; }
             machine=$2
+            shift
+            ;;
+        --memory)
+            [[ ${2:-} =~ ^[1-9][0-9]*[MG]$ ]] || { echo "$usage" >&2; exit 2; }
+            memory=$2
             shift
             ;;
         # Without a display adapter the q35 machine has no GOP, or no VBE
@@ -618,7 +624,7 @@ fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m 1G \
+qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m "$memory" \
     "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
