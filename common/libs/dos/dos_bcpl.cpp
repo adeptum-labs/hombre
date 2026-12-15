@@ -1372,6 +1372,17 @@ void DosOps::bcpl_entry_registers(const Dos& d, CpuState& cpu, u32 lower) {
     cpu.a[6] = d.bcpl_.block + kReturnAt;
 }
 
+bool DosOps::bcpl_global_within(const Dos& d, u32 lo, u32 hi) {
+    for (u32 slot = 0; slot < kSlots; ++slot) {
+        u32 value = 0;
+        if (d.m_->mem.read32(d.bcpl_.block + kVectorAt + slot * 4, value) && value >= lo &&
+            value < hi) {
+            return true;
+        }
+    }
+    return false;
+}
+
 u32 Dos::bcpl_global_vector() const {
     return bcpl_.block != 0 ? bcpl_.block + kGlobalsAt : 0;
 }

@@ -639,6 +639,13 @@ BcplProgram packet_program() {
     return p.stop(0);
 }
 
+// Writes "hi" through G73.
+BcplProgram writes_program() {
+    BcplProgram p;
+    p.procedure(1).str(1, "hi").call(73).bstr("hi", "hi");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1901,6 +1908,47 @@ void bcpl_sendpkt_reaches_a_handler() {
     CHECK_EQ(r.get32(kOut), DOSTRUE);
     CHECK(r.get32(kOut + 4) != 0);
     CHECK_EQ(r.get32(kOut + 8), ID_VALIDATED);
+}
+
+// A patch of the system vector reaches the commands started after it.
+void bcpl_patched_global_reaches_later_commands() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", writes_program().file()});
+    Rig r(files);
+    constexpr u32 kPatch = kOut + 0x100;
+    // MOVEQ #77,D1 ; MOVE.L D1,kOut.L ; JMP (A6)
+    const u16 patch[] = {0x724D, 0x23C1, 0x0000, static_cast<u16>(kOut), 0x4ED6};
+    for (u32 i = 0; i < std::size(patch); ++i) {
+        r.put16(kPatch + 2 * i, patch[i]);
+    }
+    const u32 slot = g_dos.bcpl_global_vector() + 4 * 73;
+    const u32 original = r.get32(slot);
+    r.put32(slot, kPatch);
+    r.put32(kOut, 0);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), 77u);
+    CHECK(g_console.empty());
+    r.put32(slot, original);
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK(g_console == "hi");
+}
+
+void bcpl_keeps_code_a_global_points_into() {
+    Rig r;
+    const u32 seglist = g_dos.load_seg("C:Hello");
+    CHECK(seglist != 0);
+    const u32 slot = g_dos.bcpl_global_vector() + 4 * 7;
+    const u32 original = r.get32(slot);
+    r.put32(slot, (seglist << 2) + 4);
+    const u32 loaded = g_exec.avail_mem(0);
+    g_dos.unload_seg(seglist);
+    CHECK(logged_containing("a BCPL global jumps into it"));
+    CHECK_EQ(g_exec.avail_mem(0), loaded);
+    r.put32(slot, original);
+    g_dos.unload_seg(seglist);
+    CHECK(g_exec.avail_mem(0) > loaded);
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -12016,6 +12064,8 @@ int main() {
     bcpl_longjump_returns_to_its_level();
     bcpl_signals_and_task();
     bcpl_sendpkt_reaches_a_handler();
+    bcpl_patched_global_reaches_later_commands();
+    bcpl_keeps_code_a_global_points_into();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

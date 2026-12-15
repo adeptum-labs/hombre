@@ -960,6 +960,8 @@ struct DosOps {
     // The command calls a global there is no code for: it ends with a message.
     static void bcpl_unimplemented(Dos& d, Machine& m, i32 global);
     static void bcpl_global(void* ctx, Machine& m);
+    // True when a slot of the system global vector points into [lo, hi).
+    static bool bcpl_global_within(const Dos& d, u32 lo, u32 hi);
     struct BcplQuotient {
         u32 quotient;
         u32 remainder;

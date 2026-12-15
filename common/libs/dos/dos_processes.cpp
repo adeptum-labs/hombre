@@ -63,8 +63,9 @@ void DosOps::exit(void* ctx, Machine& m) {
 
 void DosOps::unload(Dos& d, u32 seglist) {
     const GuestMemory& mem = d.m_->mem;
-    // Code a library vector jumps into (SetFunction) stays loaded, as
-    // the program that patched it left it.
+    // Code a library vector jumps into (SetFunction) or a slot of the BCPL
+    // global vector points into stays loaded, as the program that patched it
+    // left it.
     {
         u32 at = seglist;
         for (u32 n = 0; at != 0 && n < kMaxHunks; ++n) {
@@ -76,10 +77,12 @@ void DosOps::unload(Dos& d, u32 seglist) {
                 !mem.read32(static_cast<u32>(link), next)) {
                 break;
             }
-            if (d.exec_->function_set_within(static_cast<u32>(link - 4),
-                                             static_cast<u32>(link - 4) + size)) {
+            const u32 lo = static_cast<u32>(link - 4);
+            if (d.exec_->function_set_within(lo, lo + size) ||
+                bcpl_global_within(d, lo, lo + size)) {
                 LogLine().text("dos: seglist ").hex(seglist)
-                    .text(" kept loaded, a library vector jumps into it").send();
+                    .text(" kept loaded, a library vector or a BCPL global jumps into it")
+                    .send();
                 return;
             }
             at = next;
