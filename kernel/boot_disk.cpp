@@ -594,8 +594,7 @@ void log_master_volume(const char* from) {
     serial::write("\n");
 }
 
-// The processor and chip set the volume saved, if it holds a file that
-// names them.
+// The hardware choices the volume saved, if it holds a file that names them.
 bool read_hardware_file(const AdfVolume& volume, monitor_prefs::Hardware& saved) {
     u8 line[64]{};
     u32 read = 0;
@@ -610,6 +609,8 @@ void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
     serial::write(monitor_prefs::chipset_label(hardware.chipset));
     serial::write(", ");
     serial::write(monitor_prefs::floppy_label(hardware.floppy));
+    serial::write(", ");
+    serial::write(monitor_prefs::joystick_label(hardware.joystick));
     serial::write(", ");
     serial::write(from);
     serial::write("\n");
@@ -1566,16 +1567,20 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (volume_carried) {
         set_master_volume(carried);
     }
-    // So is the processor and chip set choice a restart handed on.
+    // So is the processor, chip set, floppy speed and joystick choice a
+    // restart handed on.
     u8 carried_cpu = 0;
     u8 carried_chipset = 0;
     u8 carried_floppy = 0;
+    u8 carried_joystick = 1;
     bool carried_unsaved = false;
     const bool hardware_carried = warm_hardware(info.warm_flags, carried_cpu, carried_chipset,
-                                                carried_floppy, carried_unsaved);
+                                                carried_floppy, carried_joystick,
+                                                carried_unsaved);
     if (hardware_carried) {
         g_machine_choice.carry(
-            monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy),
+            monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy,
+                                               carried_joystick),
             carried_unsaved);
     }
     // The keyboard and the audio controller come up before the disks are

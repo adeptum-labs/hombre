@@ -140,31 +140,39 @@ inline bool warm_volume(u32 warm_flags, u32& level, bool& muted) {
     return true;
 }
 
-// The processor and chip set the monitor's Hardware tab chose, when
-// kWarmFlagHardware is set: the processor's code in bits 16 and 17, the chip
-// set's in bits 18 and 19 (monitor_prefs::CpuChoice and ChipsetChoice), and
-// kWarmFlagHardwareUnsaved when the kernel before had not saved them yet. The
-// floppy speed's code (monitor_prefs::FloppyChoice) is bit 20.
+// The processor, chip set, floppy speed and keyboard joystick the monitor's
+// Hardware tab chose, when kWarmFlagHardware is set: the processor's code in
+// bits 16 and 17, the chip set's in bits 18 and 19 (monitor_prefs::CpuChoice
+// and ChipsetChoice), kWarmFlagHardwareUnsaved when the kernel before had not
+// saved them yet, and the floppy speed's code (monitor_prefs::FloppyChoice) in
+// bit 20. The keyboard joystick's choice (monitor_prefs::JoystickChoice) is in
+// bit 21 when kWarmFlagHardwareJoystick is set; without the flag it is on.
 inline constexpr u32 kWarmFlagHardware = 1u << 3;
 inline constexpr u32 kWarmFlagHardwareUnsaved = 1u << 4;
 // The restart left, after the BootInfo in its page, the file each floppy
 // drive's image is saved to (WarmTargets, common/warm_boot.hpp).
 inline constexpr u32 kWarmFlagDriveTargets = 1u << 5;
+inline constexpr u32 kWarmFlagHardwareJoystick = 1u << 6;
 inline constexpr u32 kWarmCpuShift = 16;
 inline constexpr u32 kWarmChipsetShift = 18;
 inline constexpr u32 kWarmFloppyShift = 20;
+inline constexpr u32 kWarmJoystickShift = 21;
 inline constexpr u32 kWarmCpuCodes = 3;
 
-inline constexpr u32 warm_hardware_flags(u8 cpu, u8 chipset, u8 floppy, bool unsaved) {
-    return kWarmFlagHardware | (unsaved ? kWarmFlagHardwareUnsaved : 0) |
+inline constexpr u32 warm_hardware_flags(u8 cpu, u8 chipset, u8 floppy, u8 joystick,
+                                         bool unsaved) {
+    return kWarmFlagHardware | kWarmFlagHardwareJoystick |
+           (unsaved ? kWarmFlagHardwareUnsaved : 0) |
            (static_cast<u32>(cpu) & 3) << kWarmCpuShift |
            (static_cast<u32>(chipset) & 3) << kWarmChipsetShift |
-           (static_cast<u32>(floppy) & 1) << kWarmFloppyShift;
+           (static_cast<u32>(floppy) & 1) << kWarmFloppyShift |
+           (static_cast<u32>(joystick) & 1) << kWarmJoystickShift;
 }
 
-// The choice a restart handed on; false, with all four left as they were,
+// The choice a restart handed on; false, with all five left as they were,
 // when there is none.
-inline bool warm_hardware(u32 warm_flags, u8& cpu, u8& chipset, u8& floppy, bool& unsaved) {
+inline bool warm_hardware(u32 warm_flags, u8& cpu, u8& chipset, u8& floppy, u8& joystick,
+                          bool& unsaved) {
     constexpr u32 kNeeded = kWarmFlagRestarted | kWarmFlagHardware;
     const u32 given = warm_flags >> kWarmCpuShift & 3;
     if ((warm_flags & kNeeded) != kNeeded || given >= kWarmCpuCodes) {
@@ -173,6 +181,9 @@ inline bool warm_hardware(u32 warm_flags, u8& cpu, u8& chipset, u8& floppy, bool
     cpu = static_cast<u8>(given);
     chipset = static_cast<u8>(warm_flags >> kWarmChipsetShift & 3);
     floppy = static_cast<u8>(warm_flags >> kWarmFloppyShift & 1);
+    joystick = (warm_flags & kWarmFlagHardwareJoystick) != 0
+                   ? static_cast<u8>(warm_flags >> kWarmJoystickShift & 1)
+                   : static_cast<u8>(1);
     unsaved = (warm_flags & kWarmFlagHardwareUnsaved) != 0;
     return true;
 }

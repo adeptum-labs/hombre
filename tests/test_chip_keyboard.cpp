@@ -186,6 +186,85 @@ void the_keys_left_are_the_programs() {
     }
 }
 
+// With joystick emulation off, Space, Right Ctrl and the cursor keys stay
+// keys even after a program reads JOY1DAT, and the stick and fire stay idle.
+void joystick_off_keeps_the_keys_as_keys() {
+    Rig r;
+    r.keyboard.set_joystick_enabled(false);
+    r.hardware.read(kJoy1Dat, 2);
+    r.press(0, kUsageSpace);
+    CHECK(!r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2), 0u);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace});
+    r.press(0, 0);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace | kAmigaKeyUp});
+    r.press(kModRCtrl, 0);
+    CHECK(!r.fire());
+    CHECK_EQ(r.next_code(), u32{kAmigaCtrl});
+    r.press(0, 0);
+    CHECK_EQ(r.next_code(), u32{kAmigaCtrl | kAmigaKeyUp});
+    r.press(0, kUsageUp);
+    CHECK(!r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2), 0u);
+    CHECK_EQ(r.next_code(), u32{kAmigaUp});
+    r.press(0, 0);
+    CHECK_EQ(r.next_code(), u32{kAmigaUp | kAmigaKeyUp});
+    CHECK_EQ(r.next_code(), kNoByte);
+}
+
+// The system's keyboard gets the whole report with joystick emulation off.
+void joystick_off_leaves_the_system_report_whole() {
+    Rig r;
+    r.keyboard.set_joystick_enabled(false);
+    r.hardware.read(kJoy1Dat, 2);
+    const u8 report[ChipKeyboard::kReportBytes] = {kModRCtrl | kModLShift, 0, kUsageSpace,
+                                                   kUsageP, kUsageUp, 0, 0, 0};
+    u8 keys[ChipKeyboard::kReportBytes];
+    r.keyboard.feed(report, r.hardware, keys);
+    for (usize i = 0; i < sizeof keys; ++i) {
+        CHECK_EQ(keys[i], report[i]);
+    }
+    CHECK(!r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2), 0u);
+}
+
+// Switching the joystick on while Space is held releases the key and hands
+// it to the joystick; switching it off releases the joystick and hands the
+// held keys back to the keyboard.
+void switching_the_joystick_releases_what_it_held() {
+    Rig on;
+    on.hardware.read(kJoy1Dat, 2);
+    on.keyboard.set_joystick_enabled(false);
+    on.press(0, kUsageSpace);
+    CHECK_EQ(on.next_code(), u32{kAmigaSpace});
+    CHECK(!on.fire());
+    u8 keys[ChipKeyboard::kReportBytes];
+    CHECK(on.keyboard.set_joystick_enabled(true, on.hardware, keys));
+    CHECK_EQ(on.next_code(), u32{kAmigaSpace | kAmigaKeyUp});
+    CHECK(on.fire());
+    for (usize i = 0; i < sizeof keys; ++i) {
+        CHECK_EQ(keys[i], 0u);
+    }
+    on.press(0, 0);
+    CHECK(!on.fire());
+    CHECK_EQ(on.next_code(), kNoByte);
+
+    Rig off;
+    off.hardware.read(kJoy1Dat, 2);
+    off.press(kModRCtrl, kUsageUp);
+    CHECK(off.fire());
+    CHECK_EQ(off.hardware.read(kJoy1Dat, 2) & kJoystickUp, kJoystickUp);
+    CHECK(off.keyboard.set_joystick_enabled(false, off.hardware, keys));
+    CHECK(!off.fire());
+    CHECK_EQ(off.hardware.read(kJoy1Dat, 2), 0u);
+    CHECK_EQ(off.next_code(), u32{kAmigaCtrl});
+    CHECK_EQ(off.next_code(), u32{kAmigaUp});
+    off.press(0, 0);
+    CHECK_EQ(off.next_code(), u32{kAmigaUp | kAmigaKeyUp});
+    CHECK_EQ(off.next_code(), u32{kAmigaCtrl | kAmigaKeyUp});
+    CHECK_EQ(off.next_code(), kNoByte);
+}
+
 }
 
 int main() {
@@ -195,5 +274,8 @@ int main() {
     a_program_that_reads_the_joystick_has_its_keys_as_the_joystick();
     a_joystick_key_already_down_goes_up();
     the_keys_left_are_the_programs();
+    joystick_off_keeps_the_keys_as_keys();
+    joystick_off_leaves_the_system_report_whole();
+    switching_the_joystick_releases_what_it_held();
     return check::finish("test_chip_keyboard");
 }

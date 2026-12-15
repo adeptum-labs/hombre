@@ -36,16 +36,52 @@ namespace hombre {
 // held for as long as a HID report holds them. They are keys as well until
 // the program reads the joystick, and from then on the joystick alone, as
 // an Amiga's joystick sends no key codes: a game that pauses on any key
-// would stop at every move and press of fire.
+// would stop at every move and press of fire. With joystick emulation off,
+// they are always keys and port 2 stays idle.
 class ChipKeyboard {
 public:
     static constexpr usize kReportBytes = RawKeyTracker::kReportBytes;
+
+    // Off keeps the joystick keys as keys and port 2 idle; switching re-feeds
+    // the last report so no key or fire button stays down.
+    void set_joystick_enabled(bool enabled) { joystick_enabled_ = enabled; }
+
+    bool set_joystick_enabled(bool enabled, AmigaHardware& hardware,
+                              u8 (&keys)[kReportBytes]) {
+        if (joystick_enabled_ == enabled) {
+            return false;
+        }
+        joystick_enabled_ = enabled;
+        if (!have_report_) {
+            release(hardware);
+            return false;
+        }
+        apply(report_, hardware, keys);
+        return true;
+    }
 
     // Gives hardware what report holds, and leaves in keys the report as
     // the program's keyboard has it.
     void feed(const u8 (&report)[kReportBytes], AmigaHardware& hardware,
               u8 (&keys)[kReportBytes]) {
-        const bool joystick_alone = hardware.joystick_read();
+        for (usize s = 0; s < kReportBytes; ++s) {
+            report_[s] = report[s];
+        }
+        have_report_ = true;
+        apply(report, hardware, keys);
+    }
+
+private:
+    static constexpr usize kKeySlots = RawKeyTracker::kKeySlots;
+    static constexpr u8 kUsageRight = 0x4F;
+    static constexpr u8 kUsageLeft = 0x50;
+    static constexpr u8 kUsageDown = 0x51;
+    static constexpr u8 kUsageUp = 0x52;
+    static constexpr u8 kUsageSpace = 0x2C;
+
+    void apply(const u8 (&report)[kReportBytes], AmigaHardware& hardware,
+               u8 (&keys)[kReportBytes]) {
+        const bool joystick_alone = joystick_enabled_ && hardware.joystick_read();
         keys[0] = joystick_alone ? static_cast<u8>(report[0] & ~kModRCtrl) : report[0];
         keys[1] = report[1];
         for (usize s = 2; s < kReportBytes; ++s) {
@@ -57,18 +93,18 @@ public:
             hardware.keyboard_key(events[k].code);
         }
         const u8* slots = report + 2;
-        hardware.set_joystick(holds(slots, kUsageUp), holds(slots, kUsageDown),
-                              holds(slots, kUsageLeft), holds(slots, kUsageRight));
-        hardware.set_joystick_fire((report[0] & kModRCtrl) != 0 || holds(slots, kUsageSpace));
+        hardware.set_joystick(joystick_enabled_ && holds(slots, kUsageUp),
+                              joystick_enabled_ && holds(slots, kUsageDown),
+                              joystick_enabled_ && holds(slots, kUsageLeft),
+                              joystick_enabled_ && holds(slots, kUsageRight));
+        hardware.set_joystick_fire(joystick_enabled_ &&
+                                   ((report[0] & kModRCtrl) != 0 || holds(slots, kUsageSpace)));
     }
 
-private:
-    static constexpr usize kKeySlots = RawKeyTracker::kKeySlots;
-    static constexpr u8 kUsageRight = 0x4F;
-    static constexpr u8 kUsageLeft = 0x50;
-    static constexpr u8 kUsageDown = 0x51;
-    static constexpr u8 kUsageUp = 0x52;
-    static constexpr u8 kUsageSpace = 0x2C;
+    void release(AmigaHardware& hardware) {
+        hardware.set_joystick(false, false, false, false);
+        hardware.set_joystick_fire(false);
+    }
 
     static bool holds(const u8* slots, u8 usage) {
         for (usize s = 0; s < kKeySlots; ++s) {
@@ -84,6 +120,9 @@ private:
     }
 
     RawKeyTracker tracker_;
+    bool joystick_enabled_ = true;
+    bool have_report_ = false;
+    u8 report_[kReportBytes]{};
 };
 
 }

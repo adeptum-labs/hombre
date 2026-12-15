@@ -375,6 +375,7 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
         next.warm_flags |= warm_hardware_flags(static_cast<u8>(hardware.cpu),
                                                static_cast<u8>(hardware.chipset),
                                                static_cast<u8>(hardware.floppy),
+                                               static_cast<u8>(hardware.joystick),
                                                g_machine_choice.unsaved());
     }
     WarmTargets& targets = *reinterpret_cast<WarmTargets*>(block_ptr + layout.info_offset +

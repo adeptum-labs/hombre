@@ -34,6 +34,7 @@ namespace {
 
 constexpr u8 kUsageC = 0x06;
 constexpr u8 kUsageF = 0x09;
+constexpr u8 kUsageJ = 0x0D;
 constexpr u8 kUsageP = 0x13;
 constexpr u8 kUsageFour = 0x21;
 constexpr u8 kUsageEscape = 0x29;
@@ -100,12 +101,27 @@ bool shows(const MonitorView& view, const char* text) {
     return false;
 }
 
-// A snapshot that has not chosen a floppy speed has the default, turbo.
-void check_request(const MonitorRequest& request, u32 cpu, u32 chipset, u32 floppy = 1) {
+bool shows_text_part(const MonitorView& view, const char* text, const Rect& box, bool right) {
+    for (u32 i = 0; i < view.count; ++i) {
+        const MonitorPart& part = view.parts[i];
+        if (part.kind == MonitorPartKind::Text && std::string(part.text) == text &&
+            part.box.x0 == box.x0 && part.box.y0 == box.y0 && part.box.x1 == box.x1 &&
+            part.box.y1 == box.y1 && !part.warning && (part.align != 0) == right) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A snapshot that has not chosen a floppy speed has turbo, and one that has
+// not chosen a joystick choice has it on.
+void check_request(const MonitorRequest& request, u32 cpu, u32 chipset, u32 floppy = 1,
+                   u32 joystick = 1) {
     CHECK(request.op == MonitorOp::SetHardware);
     CHECK_EQ(static_cast<u32>(request.cpu), cpu);
     CHECK_EQ(static_cast<u32>(request.chipset), chipset);
     CHECK_EQ(static_cast<u32>(request.floppy), floppy);
+    CHECK_EQ(static_cast<u32>(request.joystick), joystick);
 }
 
 void four_opens_the_hardware_tab() {
@@ -175,8 +191,13 @@ void the_tab_shows_the_choices() {
         }
     }
     CHECK(rig.view.find(MonitorAction::HardwareFloppy, 2) == nullptr);
-    CHECK(shows(rig.view,
-                "The floppy drives turn a disk several times faster: loaders finish sooner."));
+    CHECK(rig.view.find(MonitorAction::HardwareJoystick, 2) == nullptr);
+    CHECK(shows_text_part(rig.view, "The floppy drives turn a disk several times",
+                          Rect{232, 218, 613, 227}, false));
+    CHECK(shows_text_part(rig.view, "faster: loaders finish sooner.", Rect{232, 228, 613, 237},
+                          false));
+    CHECK(!shows(rig.view,
+                 "The floppy drives turn a disk several times faster: loaders finish sooner."));
     CHECK(shows(rig.view, "Takes effect with the next disk started, or after a reboot."));
     CHECK(shows(rig.view, "Next start: Auto, ECS, Turbo"));
     CHECK(shows(rig.view,
@@ -192,7 +213,10 @@ void the_tab_shows_the_choices() {
     CHECK(shows(rig.view, "Takes effect after a reboot: R on the System Monitor tab restarts."));
     CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS, Normal"));
     CHECK(shows(rig.view, "Next start: Auto, Hombre, Normal"));
-    CHECK(shows(rig.view, "The floppy drives turn a disk as fast as a real drive does."));
+    CHECK(!shows(rig.view, "The floppy drives turn a disk as fast as a real drive does."));
+    CHECK(shows_text_part(rig.view, "The floppy drives turn a disk as fast as a",
+                          Rect{232, 218, 613, 227}, false));
+    CHECK(shows_text_part(rig.view, "real drive does.", Rect{232, 228, 613, 237}, false));
     CHECK(shows(rig.view,
                 "Amiga modes reach 256 colours; AGA's new registers are not emulated yet."));
     CHECK(!shows(rig.view,
@@ -200,6 +224,54 @@ void the_tab_shows_the_choices() {
     rig.snapshot.hardware_failures = 1;
     rig.layout();
     CHECK(shows(rig.view, "Not saved: ENVARC: is not available. A restart with R still keeps it."));
+}
+
+void the_joystick_choice_has_its_group_and_tags() {
+    Rig rig;
+    rig.open_hardware();
+    CHECK(shows(rig.view, "KEYBOARD JOYSTICK"));
+    const i32 tag_rows[3] = {34, 107, 202};
+    for (const i32 row : tag_rows) {
+        CHECK(shows_text_part(rig.view, "At the next start", Rect{326, row, 613, row + 9}, true));
+    }
+    CHECK(shows_text_part(rig.view, "At once", Rect{326, 294, 613, 303}, true));
+
+    const char* labels[2] = {"On", "Off"};
+    const u32 codes[2] = {1, 0};
+    const i32 lefts[2] = {26, 126};
+    for (u32 slot = 0; slot < 2; ++slot) {
+        const MonitorPart* part = rig.view.find(MonitorAction::HardwareJoystick, codes[slot]);
+        CHECK(part != nullptr);
+        if (part != nullptr) {
+            CHECK(std::string(part->text) == labels[slot]);
+            CHECK_EQ(part->box.x0, lefts[slot]);
+            CHECK_EQ(part->box.y0, 311);
+            CHECK_EQ(part->box.x1, lefts[slot] + 93);
+            CHECK_EQ(part->box.y1, 328);
+            CHECK_EQ(part->selected, codes[slot] == 1);
+            CHECK(!part->disabled);
+        }
+    }
+    CHECK(shows_text_part(rig.view, "The cursor keys, Space and Right Ctrl are the",
+                          Rect{232, 310, 613, 319}, false));
+    CHECK(shows_text_part(rig.view, "joystick in port 2 once a program reads it.",
+                          Rect{232, 320, 613, 329}, false));
+    CHECK(shows(rig.view, "Pick with the mouse, the arrow keys, or p, P, c, C, f, j. Esc goes back."));
+
+    rig.snapshot.joystick_choice = 0;
+    rig.layout();
+    const MonitorPart* on = rig.view.find(MonitorAction::HardwareJoystick, 1);
+    const MonitorPart* off = rig.view.find(MonitorAction::HardwareJoystick, 0);
+    CHECK(on != nullptr && off != nullptr);
+    if (on != nullptr && off != nullptr) {
+        CHECK(!on->selected);
+        CHECK(off->selected);
+    }
+    CHECK(shows_text_part(rig.view, "The cursor keys, Space and Right Ctrl are only",
+                          Rect{232, 310, 613, 319}, false));
+    CHECK(shows_text_part(rig.view, "keys of the keyboard.", Rect{232, 320, 613, 329}, false));
+    CHECK(shows(rig.view, "Next start: Auto, ECS, Turbo"));
+    CHECK(!shows(rig.view, "Next start: Auto, ECS, Turbo, Off"));
 }
 
 void a_click_picks_a_choice() {
@@ -216,6 +288,15 @@ void a_click_picks_a_choice() {
     rig.snapshot.cpu_choice = 2;
     check_request(click(rig, MonitorAction::HardwareFloppy, 1), 2, 1, 1);
     CHECK(click(rig, MonitorAction::HardwareFloppy, 0).op == MonitorOp::None);
+    // The joystick is picked on its own, keeping the others.
+    rig.snapshot.chipset_choice = 3;
+    rig.snapshot.floppy_choice = 0;
+    rig.snapshot.joystick_choice = 1;
+    check_request(click(rig, MonitorAction::HardwareJoystick, 0), 2, 3, 0, 0);
+    CHECK(click(rig, MonitorAction::HardwareJoystick, 1).op == MonitorOp::None);
+    rig.snapshot.joystick_choice = 0;
+    check_request(click(rig, MonitorAction::HardwareJoystick, 1), 2, 3, 0, 1);
+    CHECK(click(rig, MonitorAction::HardwareJoystick, 0).op == MonitorOp::None);
 }
 
 void keys_step_the_choices() {
@@ -240,6 +321,11 @@ void keys_step_the_choices() {
     rig.snapshot.floppy_choice = 0;
     check_request(press(rig.ui, rig.snapshot, kUsageRight), 0, 3, 0);
     check_request(press(rig.ui, rig.snapshot, kUsageF), 2, 3, 1);
+    // j flips the joystick, shift or not, and keeps the others.
+    check_request(press(rig.ui, rig.snapshot, kUsageJ), 2, 3, 0, 0);
+    check_request(press(rig.ui, rig.snapshot, kUsageJ, kShift), 2, 3, 0, 0);
+    rig.snapshot.joystick_choice = 0;
+    check_request(press(rig.ui, rig.snapshot, kUsageJ), 2, 3, 0, 1);
     CHECK(press(rig.ui, rig.snapshot, kUsageEscape).op == MonitorOp::None);
     CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
 }
@@ -249,6 +335,7 @@ void keys_step_the_choices() {
 int main() {
     four_opens_the_hardware_tab();
     the_tab_shows_the_choices();
+    the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();
     keys_step_the_choices();
     return check::finish("test_monitor_hardware");

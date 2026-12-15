@@ -1859,14 +1859,23 @@ void poll_theme() {
     save_monitor_theme(theme);
 }
 
-// The monitor's interrupt side picks the processor and chip set for the
-// next start; the task side saves the choice where dos may write.
-void monitor_hardware(u8 cpu, u8 chipset, u8 floppy) {
-    g_machine_choice.pick(cpu, chipset, floppy);
+// The monitor's interrupt side picks the processor, chip set and floppy speed
+// for the next start, and applies the keyboard joystick choice at once; the
+// task side saves the choice where dos may write.
+void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick);
+    u8 keys[KeyDecoder::kReportBytes]{};
+    if (chip_keyboard.set_joystick_enabled(
+            joystick == static_cast<u8>(monitor_prefs::JoystickChoice::On), amiga_hardware,
+            keys)) {
+        give_system_keys(keys, system_reads_chip_keys());
+        __atomic_fetch_add(&chip_key_reports, 1, __ATOMIC_RELEASE);
+        post_program_interrupt();
+    }
 }
 
 void save_hardware(const monitor_prefs::Hardware& hardware) {
-    char line[48]{};
+    char line[64]{};
     const u32 bytes = monitor_prefs::format_hardware(hardware, line, sizeof line);
     if (bytes == 0) {
         return;
@@ -3322,6 +3331,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     amiga_hardware.set_floppy_turbo(chosen.floppy == monitor_prefs::FloppyChoice::Turbo);
     serial::write("m68k: floppy ");
     serial::write(monitor_prefs::floppy_label(chosen.floppy));
+    serial::write("\n");
+    chip_keyboard.set_joystick_enabled(chosen.joystick == monitor_prefs::JoystickChoice::On);
+    serial::write("m68k: joystick ");
+    serial::write(monitor_prefs::joystick_label(chosen.joystick));
     serial::write("\n");
     g_machine_choice.set_running(cpu, auto_cpu, chosen.chipset, chosen.floppy);
     amiga_hardware.set_change_hook([](void*) { jit.hardware_changed(); }, nullptr);

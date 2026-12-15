@@ -29,6 +29,7 @@ using monitor_prefs::ChipsetChoice;
 using monitor_prefs::CpuChoice;
 using monitor_prefs::FloppyChoice;
 using monitor_prefs::Hardware;
+using monitor_prefs::JoystickChoice;
 
 namespace {
 
@@ -36,6 +37,7 @@ void a_new_choice_is_auto_ecs_and_turbo() {
     const MachineChoice choice;
     CHECK(choice.chosen() == Hardware{});
     CHECK(choice.chosen().floppy == FloppyChoice::Turbo);
+    CHECK(choice.chosen().joystick == JoystickChoice::On);
     Hardware owned{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal};
     CHECK(!choice.owned(owned));
     CHECK(owned == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal}));
@@ -61,6 +63,10 @@ void a_pick_stays_unsaved_until_taken() {
     CHECK(!choice.take_unsaved());
     choice.pick(7, 9, 5);
     CHECK(choice.chosen() == Hardware{});
+    choice.pick(1, 0, 0, 0);
+    CHECK(choice.chosen() ==
+          (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
+                    JoystickChoice::Off}));
 }
 
 void a_saved_choice_does_not_replace_a_pick() {
@@ -86,9 +92,12 @@ void a_carried_choice_keeps_whether_it_was_saved() {
     CHECK(!unsaved.picked());
     CHECK(unsaved.unsaved());
     MachineChoice saved;
-    saved.carry({CpuChoice::M68020, ChipsetChoice::Ocs}, false);
+    saved.carry({CpuChoice::M68020, ChipsetChoice::Ocs, FloppyChoice::Turbo,
+                 JoystickChoice::Off},
+                false);
     Hardware owned;
     CHECK(saved.owned(owned));
+    CHECK(owned.joystick == JoystickChoice::Off);
     CHECK(!saved.unsaved());
 }
 
@@ -126,7 +135,7 @@ void the_choices_name_the_machine() {
 
 void describe_fills_the_snapshot() {
     MachineChoice choice;
-    choice.pick(2, 0, 0);
+    choice.pick(2, 0, 0, 0);
     choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo);
     choice.count_failure();
     static MonitorSnapshot snapshot{};
@@ -134,6 +143,7 @@ void describe_fills_the_snapshot() {
     CHECK_EQ(static_cast<u32>(snapshot.cpu_choice), 2u);
     CHECK_EQ(static_cast<u32>(snapshot.chipset_choice), 0u);
     CHECK_EQ(static_cast<u32>(snapshot.floppy_choice), 0u);
+    CHECK_EQ(static_cast<u32>(snapshot.joystick_choice), 0u);
     CHECK(snapshot.hardware_started);
     CHECK_EQ(static_cast<u32>(snapshot.running_cpu), 1u);
     CHECK(!snapshot.running_auto);

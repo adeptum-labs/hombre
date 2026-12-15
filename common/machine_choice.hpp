@@ -29,10 +29,11 @@
 #include "monitor_snapshot.hpp"
 #include "types.hpp"
 
-// The processor and chip set the machine starts with: chosen on the
+// The processor, chip set, floppy speed and keyboard joystick chosen on the
 // monitor's Hardware tab, read from the prefs file at boot or handed on by a
-// restart. A session reads it once, as it starts, and keeps what it found;
-// a choice made later is for the next start.
+// restart. A session reads the processor, chip set and floppy speed once, as
+// it starts, and keeps what it found; a choice made later is for the next
+// start. The keyboard joystick applies at once.
 //
 // The monitor picks from its interrupt, so every field is written and read
 // with atomic operations and nothing here takes a lock.
@@ -80,8 +81,8 @@ public:
     }
 
     // The monitor's pick, from its interrupt: kept and to be saved.
-    void pick(u8 cpu, u8 chipset, u8 floppy) {
-        store(monitor_prefs::hardware_from_codes(cpu, chipset, floppy));
+    void pick(u8 cpu, u8 chipset, u8 floppy, u8 joystick = 1) {
+        store(monitor_prefs::hardware_from_codes(cpu, chipset, floppy, joystick));
         __atomic_store_n(&picked_, true, __ATOMIC_RELAXED);
         __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE);
     }
@@ -120,11 +121,13 @@ private:
     static constexpr u16 encode(const monitor_prefs::Hardware& hardware) {
         return static_cast<u16>(static_cast<u32>(hardware.cpu) |
                                 static_cast<u32>(hardware.chipset) << 4 |
-                                static_cast<u32>(hardware.floppy) << 8);
+                                static_cast<u32>(hardware.floppy) << 8 |
+                                static_cast<u32>(hardware.joystick) << 12);
     }
 
     static constexpr monitor_prefs::Hardware decode(u16 code) {
-        return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4 & 0xF, code >> 8 & 0xF);
+        return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4 & 0xF, code >> 8 & 0xF,
+                                                  code >> 12 & 1);
     }
 
     void store(const monitor_prefs::Hardware& hardware) {
@@ -132,8 +135,8 @@ private:
         __atomic_store_n(&owned_, true, __ATOMIC_RELEASE);
     }
 
-    // The processor's code in bits 0 to 3, the chip set's in 4 to 7 and the
-    // floppy speed's in 8 to 11.
+    // The processor's code in bits 0 to 3, the chip set's in 4 to 7, the
+    // floppy speed's in 8 to 11 and the keyboard joystick's in bit 12.
     u16 chosen_ = encode({});
     bool owned_ = false;
     bool picked_ = false;
@@ -187,6 +190,7 @@ inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
     out.cpu_choice = static_cast<u8>(chosen.cpu);
     out.chipset_choice = static_cast<u8>(chosen.chipset);
     out.floppy_choice = static_cast<u8>(chosen.floppy);
+    out.joystick_choice = static_cast<u8>(chosen.joystick);
     MachineChoice::Running running;
     out.hardware_started = choice.running(running);
     out.running_cpu = static_cast<u8>(running.cpu);

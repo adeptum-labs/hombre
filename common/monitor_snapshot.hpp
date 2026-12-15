@@ -190,12 +190,14 @@ struct MonitorSnapshot {
     // second there.
     bool chipset_shown = false;
     ChipsetFigures chipset{};
-    // The Hardware tab: the processor and chip set chosen for the next
-    // start, as monitor_prefs codes; what the session that started has, if
-    // one has; and how many saves of a choice failed.
+    // The Hardware tab: the processor, chip set and floppy speed chosen for
+    // the next start and the keyboard joystick choice in force, as
+    // monitor_prefs codes; what the session that started has, if one has; and
+    // how many saves of a choice failed.
     u8 cpu_choice = 0;
     u8 chipset_choice = 1;
     u8 floppy_choice = 1;
+    u8 joystick_choice = 1;
     bool hardware_started = false;
     u8 running_cpu = 2;
     bool running_auto = false;

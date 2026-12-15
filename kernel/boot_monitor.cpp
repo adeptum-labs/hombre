@@ -123,8 +123,8 @@ void theme(chrome::Theme chosen) {
 
 // Nothing has started: the pick is for the disk that starts next, and is
 // saved once a system with dos runs.
-void hardware(u8 cpu, u8 chipset, u8 floppy) {
-    g_machine_choice.pick(cpu, chipset, floppy);
+void hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick);
 }
 
 MonitorHost host() {

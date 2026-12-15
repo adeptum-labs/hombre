@@ -1859,11 +1859,12 @@ check-audio: image $(TEST_DISK)
 	done
 
 # The monitor's Hardware tab picks what the machine starts with next. A
-# first boot has a 68020, the ECS chips and turbo floppy drives, and chiptest
-# finds the first two. Then the tab picks a 68000 and the OCS chips, a 68020
-# and the AGA chips, and Auto and Hombre's chips, R restarts Hombre each
-# time, and chiptest finds what was picked; Hombre's chips are AGA's to
-# programs. The last run flips the floppy speed to Normal and keeps the rest.
+# first boot has a 68020, the ECS chips, turbo floppy drives and the keyboard
+# joystick on, and chiptest finds the first two. Then the tab picks a 68000
+# and the OCS chips, a 68020 and the AGA chips, and Auto and Hombre's chips, R
+# restarts Hombre each time, and chiptest finds what was picked; Hombre's
+# chips are AGA's to programs. The last two runs flip the floppy speed to
+# Normal and the keyboard joystick off, keeping the rest.
 HARDWARE_PICK = --keys "f12 4 $(1) 1 r y" --timeout 120 \
     --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
     --hmp-after "shell: ready" "$(call PS2_TYPE,c h i p t e s t spc $(2) ret)" \
@@ -1871,27 +1872,32 @@ HARDWARE_PICK = --keys "f12 4 $(1) 1 r y" --timeout 120 \
 check-hardware: image $(WARM_IMAGE) $(TEST_DISK)
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
 	    --keys "c h i p t e s t spc e 2 ret" --absent "panic:" \
-	    "hardware: Auto, ECS, Turbo, default" "m68k: processor 68020" "m68k: chip set ECS" \
-	    "m68k: floppy Turbo" "m68k: C:chiptest returned 0"
+	    "hardware: Auto, ECS, Turbo, On, default" "m68k: processor 68020" "m68k: chip set ECS" \
+	    "m68k: floppy Turbo" "m68k: joystick On" "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	    --disk $(TEST_DISK) $(call HARDWARE_PICK,right up,o 0) \
-	    "hardware: 68000, OCS, Turbo, carried over the restart" \
+	    "hardware: 68000, OCS, Turbo, On, carried over the restart" \
 	    "m68k: processor 68000, as chosen" "m68k: chip set OCS" \
 	    "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	    --disk $(TEST_DISK) $(call HARDWARE_PICK,right right down,a 2) \
-	    "hardware: 68020, AGA, Turbo, carried over the restart" \
+	    "hardware: 68020, AGA, Turbo, On, carried over the restart" \
 	    "m68k: processor 68020, as chosen" "m68k: chip set AGA" \
 	    "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	    --disk $(TEST_DISK) $(call HARDWARE_PICK,down down,a 2) \
-	    "hardware: Auto, Hombre, Turbo, carried over the restart" \
+	    "hardware: Auto, Hombre, Turbo, On, carried over the restart" \
 	    "m68k: processor 68020" "m68k: chip set Hombre" \
 	    "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	    --disk $(TEST_DISK) $(call HARDWARE_PICK,f,e 2) \
-	    "hardware: Auto, ECS, Normal, carried over the restart" \
+	    "hardware: Auto, ECS, Normal, On, carried over the restart" \
 	    "m68k: processor 68020" "m68k: chip set ECS" "m68k: floppy Normal" \
+	    "m68k: C:chiptest returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	    --disk $(TEST_DISK) $(call HARDWARE_PICK,j,e 2) \
+	    "hardware: Auto, ECS, Turbo, Off, carried over the restart" \
+	    "m68k: processor 68020" "m68k: chip set ECS" "m68k: joystick Off" \
 	    "m68k: C:chiptest returned 0"
 
 # Shows what SysInfo says of the machine for each choice of the Hardware

@@ -137,15 +137,21 @@ private:
     static constexpr Rect kPageBack{520, 174, 539, 191};
     static constexpr Rect kPageText{545, 178, 590, 187};
     static constexpr Rect kPageOn{596, 174, 615, 191};
-    // The Hardware tab: the processor's buttons, the chip set's and the floppy
-    // speed's, each row in its group, then what the choice does and when.
+    // The Hardware tab: the processor's buttons, the chip set's, the floppy
+    // speed's and the keyboard joystick's, each row in its group, then what
+    // the choice does and when.
     static constexpr Rect kCpuChoiceGroup{18, 31, 621, 96};
     static constexpr Rect kChipsetChoiceGroup{18, 104, 621, 191};
-    static constexpr Rect kFloppyChoiceGroup{18, 199, 621, 264};
+    static constexpr Rect kFloppyChoiceGroup{18, 199, 621, 244};
+    static constexpr Rect kJoystickChoiceGroup{18, 291, 621, 336};
     static constexpr i32 kChoiceLeft = 26;
     static constexpr i32 kCpuChoiceTop = 51;
     static constexpr i32 kChipsetChoiceTop = 124;
     static constexpr i32 kFloppyChoiceTop = 219;
+    static constexpr i32 kJoystickChoiceTop = 311;
+    static constexpr i32 kChoiceTextLeft = 232;
+    static constexpr i32 kChoiceTextPitch = 10;
+    static constexpr i32 kHardwareTagLeft = 326;
     static constexpr i32 kHardwareTextRight = 613;
 
     static constexpr Rect window_box() {
@@ -394,10 +400,11 @@ private:
     void layout_network(MonitorView& view, const MonitorSnapshot& snapshot);
     void layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot);
     MonitorRequest handle_hardware(const Key& key, const MonitorSnapshot& snapshot);
-    static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy);
+    static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick);
     static u32 cpu_of(const MonitorSnapshot& snapshot);
     static u32 chipset_of(const MonitorSnapshot& snapshot);
     static u32 floppy_of(const MonitorSnapshot& snapshot);
+    static u32 joystick_of(const MonitorSnapshot& snapshot);
     void mark_pressed(MonitorView& view) const;
     bool notice_showing(const MonitorSnapshot& snapshot) const;
     void dismiss_notice(const MonitorSnapshot& snapshot);
@@ -1405,8 +1412,8 @@ inline void MonitorUi::layout_network(MonitorView& view, const MonitorSnapshot& 
     add_tabs(view);
 }
 
-// The Hardware tab: the processor, the chip set and the floppy speed the
-// next start takes, and when that is.
+// The Hardware tab: the processor, chip set and floppy speed the next start
+// takes, when that is, and the keyboard joystick choice that applies at once.
 inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
         copy_into(part->text, "System");
@@ -1430,20 +1437,36 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         "The Advanced Graphics Architecture of the A1200 and A4000.",
         "AGA, and Hombre's own features as they come. For now it is AGA.",
     };
-    static constexpr const char* kFloppyText[monitor_prefs::kFloppyChoices] = {
-        "The floppy drives turn a disk as fast as a real drive does.",
-        "The floppy drives turn a disk several times faster: loaders finish sooner.",
+    static constexpr const char* kFloppyText[monitor_prefs::kFloppyChoices][2] = {
+        {"The floppy drives turn a disk as fast as a", "real drive does."},
+        {"The floppy drives turn a disk several times", "faster: loaders finish sooner."},
+    };
+    static constexpr const char* kJoystickText[monitor_prefs::kJoystickChoices][2] = {
+        {"The cursor keys, Space and Right Ctrl are only", "keys of the keyboard."},
+        {"The cursor keys, Space and Right Ctrl are the",
+         "joystick in port 2 once a program reads it."},
     };
     const u32 cpu = cpu_of(snapshot);
     const u32 chipset = chipset_of(snapshot);
     const u32 floppy = floppy_of(snapshot);
+    const u32 joystick = joystick_of(snapshot);
     const auto line = [](i32 top) { return Rect{kChoiceLeft, top, kHardwareTextRight, top + 9}; };
+    const auto beside = [](i32 top) {
+        return Rect{kChoiceTextLeft, top, kHardwareTextRight, top + 9};
+    };
+    const auto tag = [](const Rect& group) {
+        return Rect{kHardwareTagLeft, group.y0 + 3, kHardwareTextRight, group.y0 + 12};
+    };
+    const auto add_tag = [&](const Rect& group, const char* text) {
+        add_text_part(view, tag(group), text, false, true);
+    };
     const auto choice_box = [](u32 i, i32 top) {
         const i32 x = kChoiceLeft + static_cast<i32>(i) * (kButtonWidth + kButtonGap);
         return Rect{x, top, x + kButtonWidth - 1, top + kButtonHeight - 1};
     };
 
     add_group(view, kCpuChoiceGroup, "PROCESSOR");
+    add_tag(kCpuChoiceGroup, "At the next start");
     for (u32 i = 0; i < monitor_prefs::kCpuChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kCpuChoiceTop))) {
@@ -1456,6 +1479,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     add_text_part(view, line(76), kCpuText[cpu], false);
 
     add_group(view, kChipsetChoiceGroup, "CHIP SET");
+    add_tag(kChipsetChoiceGroup, "At the next start");
     for (u32 i = 0; i < monitor_prefs::kChipsetChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kChipsetChoiceTop))) {
@@ -1477,6 +1501,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     }
 
     add_group(view, kFloppyChoiceGroup, "FLOPPY SPEED");
+    add_tag(kFloppyChoiceGroup, "At the next start");
     for (u32 i = 0; i < monitor_prefs::kFloppyChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kFloppyChoiceTop))) {
@@ -1486,9 +1511,10 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kFloppyLabels[i]);
         }
     }
-    add_text_part(view, line(244), kFloppyText[floppy], false);
+    add_text_part(view, beside(218), kFloppyText[floppy][0], false);
+    add_text_part(view, beside(218 + kChoiceTextPitch), kFloppyText[floppy][1], false);
 
-    add_text_part(view, line(272),
+    add_text_part(view, line(252),
                   snapshot.hardware_started
                       ? "Takes effect after a reboot: R on the System Monitor tab restarts."
                       : "Takes effect with the next disk started, or after a reboot.",
@@ -1507,7 +1533,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         running.add(", ");
         running.add(monitor_prefs::floppy_label(
             static_cast<monitor_prefs::FloppyChoice>(snapshot.running_floppy)));
-        add_text_part(view, line(283), running.text, false);
+        add_text_part(view, line(263), running.text, false);
     }
     Text<80> next;
     next.add("Next start: ");
@@ -1516,14 +1542,31 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     next.add(monitor_prefs::kChipsetLabels[chipset]);
     next.add(", ");
     next.add(monitor_prefs::kFloppyLabels[floppy]);
-    add_text_part(view, line(294), next.text, false);
+    add_text_part(view, line(274), next.text, false);
+
+    add_group(view, kJoystickChoiceGroup, "KEYBOARD JOYSTICK");
+    add_tag(kJoystickChoiceGroup, "At once");
+    for (u32 slot = 0; slot < monitor_prefs::kJoystickChoices; ++slot) {
+        const u32 code = slot == 0 ? static_cast<u32>(monitor_prefs::JoystickChoice::On)
+                                   : static_cast<u32>(monitor_prefs::JoystickChoice::Off);
+        if (MonitorPart* part =
+                add_part(view, MonitorPartKind::Button, choice_box(slot, kJoystickChoiceTop))) {
+            part->action = MonitorAction::HardwareJoystick;
+            part->index = static_cast<u16>(code);
+            part->selected = code == joystick;
+            copy_into(part->text, monitor_prefs::kJoystickLabels[code]);
+        }
+    }
+    add_text_part(view, beside(310), kJoystickText[joystick][0], false);
+    add_text_part(view, beside(310 + kChoiceTextPitch), kJoystickText[joystick][1], false);
+
     if (snapshot.hardware_failures > 0) {
-        add_text_part(view, line(310),
+        add_text_part(view, line(344),
                       "Not saved: ENVARC: is not available. A restart with R still keeps it.",
                       true);
     }
-    add_text_part(view, line(330),
-                  "Pick with the mouse, the arrow keys, or p, P, c, C and f. Esc goes back.",
+    add_text_part(view, line(372),
+                  "Pick with the mouse, the arrow keys, or p, P, c, C, f, j. Esc goes back.",
                   false);
     add_tabs(view);
 }
@@ -1575,18 +1618,24 @@ inline u32 MonitorUi::floppy_of(const MonitorSnapshot& snapshot) {
     return snapshot.floppy_choice < monitor_prefs::kFloppyChoices ? snapshot.floppy_choice : 1;
 }
 
-inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset, u32 floppy) {
+inline u32 MonitorUi::joystick_of(const MonitorSnapshot& snapshot) {
+    return snapshot.joystick_choice < monitor_prefs::kJoystickChoices ? snapshot.joystick_choice
+                                                                      : 1;
+}
+
+inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick) {
     MonitorRequest request{};
     request.op = MonitorOp::SetHardware;
     request.cpu = static_cast<u8>(cpu);
     request.chipset = static_cast<u8>(chipset);
     request.floppy = static_cast<u8>(floppy);
+    request.joystick = static_cast<u8>(joystick);
     return request;
 }
 
 // The Hardware tab: left and right, or p and P, step the processor; up and
-// down, or c and C, the chip set; f and F flip the floppy speed; Esc goes
-// back to the first tab.
+// down, or c and C, the chip set; f and F flip the floppy speed; j and J
+// flip the keyboard joystick; Esc goes back to the first tab.
 inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
                                                  const MonitorSnapshot& snapshot) {
     constexpr u32 kCpus = monitor_prefs::kCpuChoices;
@@ -1594,38 +1643,43 @@ inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
     const u32 cpu = cpu_of(snapshot);
     const u32 chipset = chipset_of(snapshot);
     const u32 floppy = floppy_of(snapshot);
+    const u32 joystick = joystick_of(snapshot);
     const u32 floppy_other = (floppy + 1) % monitor_prefs::kFloppyChoices;
+    const u32 joystick_other = (joystick + 1) % monitor_prefs::kJoystickChoices;
     const u32 cpu_next = (cpu + 1) % kCpus;
     const u32 cpu_back = (cpu + kCpus - 1) % kCpus;
     const u32 chipset_next = (chipset + 1) % kChipsets;
     const u32 chipset_back = (chipset + kChipsets - 1) % kChipsets;
     switch (key.code) {
     case KeyCode::Right:
-        return hardware_request(cpu_next, chipset, floppy);
+        return hardware_request(cpu_next, chipset, floppy, joystick);
     case KeyCode::Left:
-        return hardware_request(cpu_back, chipset, floppy);
+        return hardware_request(cpu_back, chipset, floppy, joystick);
     case KeyCode::Down:
-        return hardware_request(cpu, chipset_next, floppy);
+        return hardware_request(cpu, chipset_next, floppy, joystick);
     case KeyCode::Up:
-        return hardware_request(cpu, chipset_back, floppy);
+        return hardware_request(cpu, chipset_back, floppy, joystick);
     case KeyCode::Escape:
         tab_ = Tab::Monitor;
         return MonitorRequest{};
     case KeyCode::Character:
         if (key.ch == 'p') {
-            return hardware_request(cpu_next, chipset, floppy);
+            return hardware_request(cpu_next, chipset, floppy, joystick);
         }
         if (key.ch == 'P') {
-            return hardware_request(cpu_back, chipset, floppy);
+            return hardware_request(cpu_back, chipset, floppy, joystick);
         }
         if (key.ch == 'c') {
-            return hardware_request(cpu, chipset_next, floppy);
+            return hardware_request(cpu, chipset_next, floppy, joystick);
         }
         if (key.ch == 'C') {
-            return hardware_request(cpu, chipset_back, floppy);
+            return hardware_request(cpu, chipset_back, floppy, joystick);
         }
         if (key.ch == 'f' || key.ch == 'F') {
-            return hardware_request(cpu, chipset, floppy_other);
+            return hardware_request(cpu, chipset, floppy_other, joystick);
+        }
+        if (key.ch == 'j' || key.ch == 'J') {
+            return hardware_request(cpu, chipset, floppy, joystick_other);
         }
         return MonitorRequest{};
     default:
@@ -2556,17 +2610,26 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         return click_network(action, index, snapshot);
     case MonitorAction::HardwareCpu:
         if (index != cpu_of(snapshot)) {
-            return hardware_request(index, chipset_of(snapshot), floppy_of(snapshot));
+            return hardware_request(index, chipset_of(snapshot), floppy_of(snapshot),
+                                    joystick_of(snapshot));
         }
         return MonitorRequest{};
     case MonitorAction::HardwareChipset:
         if (index != chipset_of(snapshot)) {
-            return hardware_request(cpu_of(snapshot), index, floppy_of(snapshot));
+            return hardware_request(cpu_of(snapshot), index, floppy_of(snapshot),
+                                    joystick_of(snapshot));
         }
         return MonitorRequest{};
     case MonitorAction::HardwareFloppy:
         if (index != floppy_of(snapshot)) {
-            return hardware_request(cpu_of(snapshot), chipset_of(snapshot), index);
+            return hardware_request(cpu_of(snapshot), chipset_of(snapshot), index,
+                                    joystick_of(snapshot));
+        }
+        return MonitorRequest{};
+    case MonitorAction::HardwareJoystick:
+        if (index != joystick_of(snapshot)) {
+            return hardware_request(cpu_of(snapshot), chipset_of(snapshot), floppy_of(snapshot),
+                                    index);
         }
         return MonitorRequest{};
     default:

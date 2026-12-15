@@ -62,8 +62,9 @@ enum class MonitorOp : u8 {
     DevLinkPair,
     DevLinkAnswer,
     DevLinkForget,
-    // The processor, chip set and floppy speed the next start takes (cpu,
-    // chipset, floppy).
+    // The processor, chip set and floppy speed the next start takes, and the
+    // keyboard joystick choice that applies at once (cpu, chipset, floppy,
+    // joystick).
     SetHardware,
 };
 
@@ -78,10 +79,12 @@ struct MonitorRequest {
     bool muted = false;
     // The theme SetTheme asks for.
     u8 theme = 0;
-    // The processor and chip set SetHardware picks, as monitor_prefs codes.
+    // The processor, chip set, floppy speed and joystick choice SetHardware
+    // picks, as monitor_prefs codes.
     u8 cpu = 0;
     u8 chipset = 0;
     u8 floppy = 0;
+    u8 joystick = 1;
     char path[256]{};
     // The interface SetNetwork asks for, and the settings to put in force;
     // interface 1 is WiFi, whose on/off and address it carries.
