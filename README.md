@@ -143,3 +143,8 @@ Hombre ships Intel's WiFi firmware unmodified, under Intel's licence, from
 
 Parts of the Intel 4965 driver are ported from OpenBSD's `iwn` (ISC,
 Damien Bergamini), and the AES code from OpenBSD (MIT, Thomas Pornin).
+
+The firmware for the Intel Wi-Fi 6 AX200 ships the same way. The driver for
+that card is ported from OpenBSD's `iwx` (ISC, and Intel's BSD-3-Clause);
+`third_party/openbsd/NOTICE.iwx` holds its notices, and the boot images carry
+that file in `firmware` too.

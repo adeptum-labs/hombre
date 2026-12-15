@@ -1,4 +1,5 @@
-Reference copies for the ported 4965 and AES code; nothing here is built.
+Reference copies for the ported 4965, AX200 and AES code; nothing here is
+built.
 
 From https://github.com/openbsd/src at commit
 7a3071962a2b2195125a7e16345d33d2d019fc49.
@@ -18,3 +19,16 @@ sys/crypto/aes.c 1.2
   9ca2a8893a10f2cafaaf7992ba2d352021fe89d7a64a047cf0dbfc6cee7e252a
 sys/crypto/aes.h 1.4
   307782654e0b8456400482c1cb8e16814dee77a9757fac723d43f3cdf1c3cdc9
+
+The if_iwx files are from the same repository at commit
+e13c43d112c4b6af3fb0580449b5b3ad90e385dc. if_iwx.c is under the ISC licence
+with an Intel notice that allows use under the BSD-3-Clause licence;
+if_iwxreg.h carries the Intel notice and if_iwxvar.h both. NOTICE.iwx holds
+the notices that the boot images carry.
+
+sys/dev/pci/if_iwx.c 1.230
+  ade02a314dd9aa63ccc7c87df76099c22f76ec172d42e05a7ad72e0d39450d57
+sys/dev/pci/if_iwxreg.h 1.75
+  63c2418dd2cccedf8364375c9a5ca28f6555809065af5ca8f3555ec293091fe8
+sys/dev/pci/if_iwxvar.h 1.50
+  0e6fd5014b45f0ef7ae2e5e486b9d8d4f8ddb1a5fc2f02865765b156724c7f04
