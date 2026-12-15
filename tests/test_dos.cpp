@@ -1792,6 +1792,15 @@ void bcpl_global_without_code_ends_the_command() {
 }
 
 // BCPL code multiplies and divides in longs, toward zero.
+// The segment array has room for a program's seglist and module, both none.
+void bcpl_segment_array_holds_four_longs() {
+    Rig r;
+    const u32 array = r.get32(r.proc() + pr_SegList) << 2;
+    CHECK_EQ(r.get32(array), 1u);
+    CHECK_EQ(r.get32(array + 8), 0u);
+    CHECK_EQ(r.get32(array + 12), 0u);
+}
+
 void bcpl_multiplies_and_divides() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Sums", arithmetic_command()});
@@ -12386,6 +12395,7 @@ int main() {
     bcpl_global_without_code_ends_the_command();
     bcpl_vector_is_in_dos_base();
     bcpl_multiplies_and_divides();
+    bcpl_segment_array_holds_four_longs();
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
     bcpl_freevec_takes_only_getvec_blocks();
