@@ -588,6 +588,57 @@ BcplProgram library_program() {
     return p.stop(0);
 }
 
+// G150 goes back with longjump to the level and label start gave it, past
+// the stop after the call, or returns with plain true.
+BcplProgram jump_program(bool plain) {
+    BcplProgram p;
+    p.procedure(1).call(17).keep(16);
+    p.load(1, 16).addr(2, "back").call(150).stop(1);
+    p.label("back").imm(1, 77).out(kOut).stop(0);
+    p.procedure(150);
+    if (!plain) {
+        p.load(1, 0).load(2, 4).call(18);
+    }
+    p.ret();
+    return p;
+}
+
+// Stores findtask at kOut, what testflags gives after setflags on its own
+// port and once more at kOut + 4 and + 8, the Process's stack size read
+// through getlong at kOut + 12, and execLib's FindTask at kOut + 16; a
+// byte goes through putbyte and getbyte to kOut + 20.
+BcplProgram task_program() {
+    BcplProgram p;
+    p.procedure(1).call(14).keep(16).out(kOut);
+    p.load(1, 16).imm(2, 1).call(36);
+    p.imm(1, 1).call(37).out(kOut + 4);
+    p.imm(1, 1).call(37).out(kOut + 8);
+    p.load(2, 16).op({0x0482, 0x0000, pr_MsgPort}).imm(1, pr_StackSize / 4).call(110);
+    p.out(kOut + 12);
+    p.arg_imm(5, 0).arg_imm(6, 0).imm(1, static_cast<u32>(-static_cast<i32>(132))).call(88);
+    p.imm(1, static_cast<u32>(-static_cast<i32>(138))).call(88);
+    p.imm(1, static_cast<u32>(-static_cast<i32>(exec_lvo::FindTask))).call(88).out(kOut + 16);
+    p.imm(1, 4).call(29).keep(20);
+    p.load(1, 20).imm(2, 3).imm(3, 'z').call(16);
+    p.load(1, 20).imm(2, 3).call(15).out(kOut + 20);
+    return p.stop(0);
+}
+
+// Sends RAM: ACTION_DISK_INFO with an InfoData from getvec and stores the
+// result at kOut, the block count and the disk state at kOut + 4 and + 8.
+BcplProgram packet_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 9).call(29).keep(16);
+    p.str(1, "ram").call(102).keep(20);
+    p.load(2, 20).imm(3, ACTION_DISK_INFO);
+    p.op({0x2369, 0x0010, static_cast<u16>(BcplProgram::kCall + 20)});  // arg1 = the InfoData
+    p.imm(1, 0xFFFFFFFF).call(48).out(kOut);
+    p.load(2, 16).op({0xE58A}).imm(1, id_NumBlocks / 4).call(110).out(kOut + 4);
+    p.load(2, 16).op({0xE58A}).imm(1, id_DiskState / 4).call(110).out(kOut + 8);
+    p.bstr("ram", "RAM:");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1810,6 +1861,46 @@ void bcpl_globals_work_on_strings_and_files() {
     CHECK_EQ(r.get32(kOut + 44), static_cast<u32>('Q'));
     CHECK(g_console.starts_with("RAMcopy"));
     CHECK(g_console.size() > 9 && g_console.back() == '\n');
+}
+
+void bcpl_longjump_returns_to_its_level() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Jump", jump_program(false).file()});
+    files.push_back({"C/Return", jump_program(true).file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Jump", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), 77u);
+    CHECK(g_dos.run_command("C:Return", "", result, kBlocks));
+    CHECK_EQ(result, 1u);
+}
+
+void bcpl_signals_and_task() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", task_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), r.proc() + pr_MsgPort);
+    CHECK_EQ(r.get32(kOut + 4), DOSTRUE);
+    CHECK_EQ(r.get32(kOut + 8), 0u);
+    CHECK_EQ(r.get32(kOut + 12), r.get32(r.proc() + pr_StackSize));
+    CHECK_EQ(r.get32(kOut + 16), r.proc());
+    CHECK_EQ(r.get32(kOut + 20), static_cast<u32>('z'));
+}
+
+void bcpl_sendpkt_reaches_a_handler() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", packet_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), DOSTRUE);
+    CHECK(r.get32(kOut + 4) != 0);
+    CHECK_EQ(r.get32(kOut + 8), ID_VALIDATED);
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11922,6 +12013,9 @@ int main() {
     bcpl_rdargs_fills_the_vector();
     bcpl_streams_read_and_write_files();
     bcpl_globals_work_on_strings_and_files();
+    bcpl_longjump_returns_to_its_level();
+    bcpl_signals_and_task();
+    bcpl_sendpkt_reaches_a_handler();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

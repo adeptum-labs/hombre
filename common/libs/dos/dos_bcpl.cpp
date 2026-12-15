@@ -29,6 +29,7 @@
 #include "dos_internal.hpp"
 
 #include "../../hunk.hpp"
+#include "../exec/exec_lvo.hpp"
 
 namespace hombre {
 
@@ -948,6 +949,146 @@ void g_to_cstr(BcplCall& c) {
     c.result(at);
 }
 
+// SysBase as programs find it, at address 4.
+u32 exec_base(BcplCall& c) {
+    return c.b.r32(4);
+}
+
+bool call_exec(BcplCall& c, u32 lvo, const LibraryCall& call, u32& d0) {
+    return c.exec.call_library(exec_base(c), lvo, call, d0);
+}
+
+// findtask(): the task's message port, as 1.x names a process.
+void g_findtask(BcplCall& c) {
+    u32 task = 0;
+    if (call_exec(c, exec_lvo::FindTask, LibraryCall{}, task)) {
+        c.result(task + pr_MsgPort);
+    }
+}
+
+void g_getbyte(BcplCall& c) {
+    c.result(c.b.r8((c.arg(0) << 2) + c.arg(1)));
+}
+
+void g_putbyte(BcplCall& c) {
+    c.b.w8((c.arg(0) << 2) + c.arg(1), static_cast<u8>(c.arg(2)));
+}
+
+// level(): the frame of the procedure that called it.
+void g_level(BcplCall& c) {
+    c.result(c.b.r32(c.m.cpu.a[1] - 12));
+}
+
+// longjump(level, label): on at label in the procedure whose frame level
+// is. BCPL code leaves A7 alone, so the 68000 stack is right as it is.
+void g_longjump(BcplCall& c) {
+    const u32 level = c.arg(0);
+    const u32 label = c.arg(1);
+    const u32 entry = c.b.r32(level - 4);
+    if (c.b.ok()) {
+        c.m.cpu.a[1] = level;
+        c.m.cpu.a[4] = entry;
+        // Past the stub's jmp (a6): the call does not return.
+        if (!c.m.jit->continue_at(label)) {
+            LogLine().text("dos: BCPL longjump from no 68000 code").send();
+        }
+    }
+}
+
+// setflags(port, flags): the 1.x break flags, signals from bit 12, sent to
+// the port's task.
+void g_setflags(BcplCall& c) {
+    LibraryCall call{};
+    call.a[1] = c.b.r32(c.arg(0) + mp_SigTask);
+    call.d[0] = c.arg(1) << 12;
+    u32 ignored = 0;
+    if (c.b.ok()) {
+        call_exec(c, exec_lvo::Signal, call, ignored);
+    }
+}
+
+// testflags(flags): whether any has come, clearing them.
+void g_testflags(BcplCall& c) {
+    LibraryCall call{};
+    call.d[1] = c.arg(0) << 12;
+    u32 before = 0;
+    if (call_exec(c, exec_lvo::SetSignal, call, before)) {
+        c.result((before & call.d[1]) != 0 ? DOSTRUE : 0);
+    }
+}
+
+void g_rootnode(BcplCall& c) {
+    c.result(c.b.r32(c.dos_base + dl_Root) >> 2);
+}
+
+// packstring(v, s) and unpackstring(s, v): a BSTR and a vector with the
+// length in v!0 and a character in each long after it.
+void g_packstring(BcplCall& c) {
+    const u32 v = c.arg(0) << 2;
+    const u32 s = c.arg(1) << 2;
+    const u32 length = c.b.r32(v) & 0xFF;
+    c.b.w8(s, static_cast<u8>(length));
+    for (u32 i = 1; i <= length && c.b.ok(); ++i) {
+        c.b.w8(s + i, static_cast<u8>(c.b.r32(v + 4 * i)));
+    }
+    c.result(length / 4);
+}
+
+void g_unpackstring(BcplCall& c) {
+    const u32 s = c.arg(0) << 2;
+    const u32 v = c.arg(1) << 2;
+    const u32 length = c.b.r8(s);
+    for (u32 i = 0; i <= length && c.b.ok(); ++i) {
+        c.b.w32(v + 4 * i, c.b.r8(s + i));
+    }
+}
+
+// sendpkt(link, port, type, res1, res2, arg1, ...): the caller's frame is
+// laid out as a DosPacket. DoPkt carries its first five arguments; the
+// results go where 1.x left them.
+void g_sendpkt(BcplCall& c) {
+    u32 res1 = 0;
+    u32 res2 = 0;
+    if (call_dos(c, dos_lvo::DoPkt,
+                 {c.arg(1), c.arg(2), c.arg(5), c.arg(6), c.arg(7), c.arg(8), c.arg(9)}, res1) &&
+        call_dos(c, dos_lvo::IoErr, {}, res2)) {
+        c.b.w32(c.m.cpu.a[1] + 12, res1);
+        c.b.w32(c.m.cpu.a[1] + 16, res2);
+        c.result(res1);
+    }
+}
+
+// Any function of a library: the vector's offset, below zero, then d0, d1,
+// a0 and a1 from the frame at first on.
+void call_vector(BcplCall& c, u32 base, u32 offset, u32 first, LibraryCall& call) {
+    const u32 lvo = 0 - offset;
+    u32 result = 0;
+    if (base == 0 || static_cast<i32>(offset) >= 0 || lvo % LIB_VECTSIZE != 0 || lvo > 0x7FFF) {
+        LogLine().text("dos: BCPL call of no library vector").send();
+        return;
+    }
+    call.d[0] = c.arg(first);
+    call.d[1] = c.arg(first + 1);
+    call.a[0] = c.arg(first + 2);
+    call.a[1] = c.arg(first + 3);
+    if (c.exec.call_library(base, lvo, call, result)) {
+        c.result(result);
+    }
+}
+
+// execLib(offset, d0, d1, a0, a1, a2).
+void g_execlib(BcplCall& c) {
+    LibraryCall call{};
+    call.a[2] = c.arg(5);
+    call_vector(c, exec_base(c), c.arg(0), 1, call);
+}
+
+// libcall(base, offset, d0, d1, a0, a1).
+void g_libcall(BcplCall& c) {
+    LibraryCall call{};
+    call_vector(c, c.arg(0), c.arg(1), 2, call);
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -989,13 +1130,25 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {4, g_divide},
     {5, g_rem},
     {10, g_result2},
+    {14, g_findtask},
+    {15, g_getbyte},
+    {16, g_putbyte},
+    {17, g_level},
+    {18, g_longjump},
     {19, g_allocmem},
     {28, g_globin},
     {29, g_getvec},
     {30, g_freevec},
     {35, g_dos<dos_lvo::ParentDir>},
+    {36, g_setflags},
+    {37, g_testflags},
+    {39, g_rootnode},
     {40, g_readinput},
     {43, g_writeoutput},
+    {44, g_packstring},
+    {45, g_unpackstring},
+    {47, g_dos<dos_lvo::Delay>},
+    {48, g_sendpkt},
     {51, g_currentdir},
     {53, g_writet},
     {54, g_rdch},
@@ -1030,12 +1183,14 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {84, g_tidyup},
     {86, g_datstamp},
     {87, g_dos<dos_lvo::WaitForChar>},
+    {88, g_execlib},
     {89, g_segment_array},
     {90, g_deleteobj},
     {91, g_renameobj},
     {93, g_dos<dos_lvo::Close>},
     {101, g_execute},
     {102, g_named<dos_lvo::DeviceProc>},
+    {103, g_libcall},
     {104, g_fault},
     {105, g_dos<dos_lvo::GetConsoleTask>},
     {106, g_dos<dos_lvo::GetFileSysTask>},
