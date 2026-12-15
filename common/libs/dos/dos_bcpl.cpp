@@ -1807,7 +1807,7 @@ bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
     }
     const auto within = [at](u32 node, u32 bytes) { return at >= node && at < node + bytes; };
     const bool live =
-        within(d.block_, kBlockBytes) ||
+        within(d.block_, d.block_bytes_) || within(d.bcpl_.block, kBlockBytes) ||
         d.assigns_.find_if([&within](const Dos::AssignEntry& e) {
             return e.node != 0 && within(e.node, e.node_bytes);
         }) != nullptr ||
@@ -1817,7 +1817,7 @@ bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
         }) != nullptr;
     if (live) {
         LogLine().text("dos: BCPL freevec of ").hex(at)
-            .text(" refused, it is in use in the DOS list").send();
+            .text(" refused, dos uses it").send();
     }
     return live;
 }

@@ -481,6 +481,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     }
     m_ = &m;
     exec.set_message_hook(MessageHook{&DosOps::take_message, this});
+    block_bytes_ = kBlockBytes;
     root_ = block_ + kRootAt;
     for (u32 i = 0; i < kMaxDrives; ++i) {
         volume_node_[i] = block_ + kVolumeAt + i * kVolumeBytes;

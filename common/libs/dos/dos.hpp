@@ -1033,6 +1033,7 @@ private:
     // Guest addresses.
     u32 base_ = 0;
     u32 block_ = 0;
+    u32 block_bytes_ = 0;
     // The BCPL runtime AmigaDOS keeps in ROM: the call and return routines,
     // the stubs of the globals, a segment array and the system global
     // vector, all in one block.

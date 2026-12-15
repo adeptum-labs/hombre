@@ -1909,6 +1909,26 @@ void bcpl_path_changes_the_path() {
     CHECK_EQ(g_exec.avail_mem(0), free_before);
 }
 
+// Locks lie far into dos's block, the global vector in the runtime's own.
+void bcpl_freevec_leaves_dos_its_memory() {
+    BcplProgram lock;
+    lock.procedure(1).str(1, "dir").call(108).call(30);
+    lock.bstr("dir", "S:");
+    BcplProgram vector;
+    vector.procedure(1).op({0x2239, 0x0000, static_cast<u16>(kData)}).call(30);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Lock", lock.stop(0).file()});
+    files.push_back({"C/Vector", vector.stop(0).file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Lock", "", result, kBlocks));
+    CHECK(logged_containing("refused, dos uses it"));
+    g_lines.clear();
+    r.put32(kData, g_dos.bcpl_global_vector() >> 2);
+    CHECK(g_dos.run_command("C:Vector", "", result, kBlocks));
+    CHECK(logged_containing("refused, dos uses it"));
+}
+
 void bcpl_writef_writes_bcpl_formats() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", format_program().file()});
@@ -12347,6 +12367,7 @@ int main() {
     bcpl_getvec_gives_cleared_memory();
     bcpl_freevec_takes_only_getvec_blocks();
     bcpl_path_changes_the_path();
+    bcpl_freevec_leaves_dos_its_memory();
     bcpl_writef_writes_bcpl_formats();
     bcpl_output_that_cannot_be_written_is_dropped();
     bcpl_bounds_the_width_of_a_field();
