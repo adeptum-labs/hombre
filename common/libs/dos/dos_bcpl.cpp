@@ -1551,11 +1551,12 @@ u32 DosOps::bcpl_add_device(Dos& d, Bus& b, const char* name, u32& error) {
         error = ERROR_OBJECT_EXISTS;
         return 0;
     }
-    Dos::UserEntry* e = d.user_entries_.add();
-    const u32 node = e != nullptr ? new_dos_entry(d, b, name, DLT_DEVICE) : 0;
-    if (node == 0) {
-        if (e != nullptr) {
-            d.user_entries_.remove(e);
+    // The node first: a patch of AllocMem may change the entries.
+    const u32 node = new_dos_entry(d, b, name, DLT_DEVICE);
+    Dos::UserEntry* e = node != 0 ? d.user_entries_.add() : nullptr;
+    if (e == nullptr) {
+        if (node != 0) {
+            d.exec_->free_mem(node, made_entry_bytes(b, node));
         }
         error = ERROR_NO_FREE_STORE;
         return 0;
@@ -1674,8 +1675,9 @@ bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
         }
         // The name lies inside its node and goes with it.
         if (at == dropped.node) {
-            d.exec_->free_mem(dropped.node, dropped.bytes);
+            const u32 bytes = dropped.bytes;
             dropped = {};
+            d.exec_->free_mem(at, bytes);
         }
         return true;
     }
