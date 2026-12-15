@@ -28,6 +28,7 @@
 #include "monitor.hpp"
 #include "splash.hpp"
 
+#include "../common/chip_keyboard.hpp"
 #include "../common/chipset_stats.hpp"
 #include "../common/console_keys.hpp"
 #include "../common/dos_date.hpp"
@@ -1417,29 +1418,9 @@ void input_event(void*, const InputEventData& e) {
     }
 }
 
-// The cursor keys and the fire keys as the joystick in port 2: the keys a HID
-// report holds, so a key that comes up clears its switch.
-void feed_chip_keyboard(const u8* report, const RawKeyEvent* events, usize event_count) {
-    for (usize k = 0; k < event_count; ++k) {
-        amiga_hardware.keyboard_key(events[k].code);
-    }
-    constexpr u8 kUsageLeft = 0x50;
-    constexpr u8 kUsageRight = 0x4F;
-    constexpr u8 kUsageDown = 0x51;
-    constexpr u8 kUsageUp = 0x52;
-    constexpr u8 kUsageSpace = 0x2C;
-    const u8* slots = report + 2;
-    amiga_hardware.set_joystick(slots_have_key(slots, kUsageUp),
-                                slots_have_key(slots, kUsageDown),
-                                slots_have_key(slots, kUsageLeft),
-                                slots_have_key(slots, kUsageRight));
-    amiga_hardware.set_joystick_fire((report[0] & kModRCtrl) != 0 ||
-                                     slots_have_key(slots, kUsageSpace));
-}
-
 // The keys as a program that has the keyboard's chip gets them, apart from
 // those Intuition gets, and how many reports the tick has given the chips.
-constinit RawKeyTracker chip_tracker{};
+constinit ChipKeyboard chip_keyboard{};
 constinit u32 chip_key_reports = 0;
 constinit u32 chip_key_reports_seen = 0;
 
@@ -1528,9 +1509,7 @@ void feed_chip_keys_from_tick() {
     u8 report[KeyDecoder::kReportBytes];
     u32 taken = 0;
     for (; taken < poll_budget && usb_keyboard_take_from_interrupt(report); ++taken) {
-        RawKeyEvent events[RawKeyTracker::kMaxEvents];
-        const usize count = chip_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
-        feed_chip_keyboard(report, events, count);
+        chip_keyboard.feed(report, amiga_hardware);
         give_system_keys(report, system_reads);
     }
     if (taken != 0) {

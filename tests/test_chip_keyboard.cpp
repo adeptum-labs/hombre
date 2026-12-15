@@ -1,0 +1,139 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include <vector>
+
+#include "chip_keyboard.hpp"
+#include "check.hpp"
+
+using namespace hombre;
+
+namespace {
+
+constexpr u8 kUsageP = 0x13;
+constexpr u8 kUsageSpace = 0x2C;
+constexpr u8 kUsageUp = 0x52;
+constexpr u8 kAmigaP = 0x19;
+constexpr u8 kAmigaSpace = 0x40;
+constexpr u8 kAmigaUp = 0x4C;
+constexpr u8 kAmigaCtrl = 0x63;
+constexpr u32 kNoByte = 0x100;
+constexpr u32 kCiaAPra = 0xBFE001;
+constexpr u32 kCiaASdr = 0xBFEC01;
+constexpr u32 kCiaAIcr = 0xBFED01;
+constexpr u32 kCiaACra = 0xBFEE01;
+constexpr u32 kJoy1Dat = 0xDFF00C;
+constexpr u32 kFireLine = 0x80;
+constexpr u32 kJoystickUp = 0x0100;
+
+u64 frozen_clock(void*) { return 0; }
+
+struct Rig {
+    VideoTiming timing{};
+    AmigaHardware hardware{};
+    ChipKeyboard keyboard{};
+    std::vector<u8> memory = std::vector<u8>(0x10000);
+
+    Rig() {
+        timing.init(frozen_clock, nullptr, VideoStandard::Pal);
+        hardware.init(timing, frozen_clock, nullptr);
+        hardware.set_chip_memory(memory.data(), static_cast<u32>(memory.size()));
+        hardware.set_chip_input(true);
+    }
+
+    void press(u8 modifiers, u8 usage) {
+        const u8 report[ChipKeyboard::kReportBytes] = {modifiers, 0, usage, 0, 0, 0, 0, 0};
+        keyboard.feed(report, hardware);
+    }
+
+    // The raw key code of the next byte the keyboard sends, as a handler
+    // takes it: SDR read, then the handshake on CRA's serial port mode,
+    // which lets the next byte in. kNoByte when none waits.
+    u32 next_code() {
+        if ((hardware.read(kCiaAIcr, 1) & Cia::kIcrSerial) == 0) {
+            return kNoByte;
+        }
+        const u8 serial = static_cast<u8>(~hardware.read(kCiaASdr, 1));
+        hardware.write(kCiaACra, 1, Cia::kCrSpMode);
+        hardware.write(kCiaACra, 1, 0);
+        return static_cast<u8>(serial >> 1 | serial << 7);
+    }
+
+    bool fire() { return (hardware.read(kCiaAPra, 1) & kFireLine) == 0; }
+};
+
+// A key that is no part of the joystick goes down and up through the serial
+// port alone.
+void a_key_goes_through_the_serial_port() {
+    Rig r;
+    r.press(0, kUsageP);
+    CHECK_EQ(r.next_code(), u32{kAmigaP});
+    CHECK(!r.fire());
+    r.press(0, 0);
+    CHECK_EQ(r.next_code(), u32{kAmigaP | kAmigaKeyUp});
+    CHECK_EQ(r.next_code(), kNoByte);
+}
+
+// Space and Right Ctrl fire, and the cursor keys move the stick, for as
+// long as a report holds them.
+void the_joystick_keys_hold_the_joystick() {
+    Rig r;
+    r.press(0, kUsageSpace);
+    CHECK(r.fire());
+    r.press(0, 0);
+    CHECK(!r.fire());
+    r.press(kModRCtrl, 0);
+    CHECK(r.fire());
+    r.press(0, 0);
+    CHECK(!r.fire());
+    r.press(0, kUsageUp);
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2) & kJoystickUp, kJoystickUp);
+    r.press(0, 0);
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2), 0u);
+}
+
+// A program that never reads the joystick has its keys as keys as well.
+void a_program_without_the_joystick_has_its_keys() {
+    Rig r;
+    r.press(0, kUsageSpace);
+    r.press(0, 0);
+    r.press(kModRCtrl, 0);
+    r.press(0, 0);
+    r.press(0, kUsageUp);
+    r.press(0, 0);
+    const u32 codes[] = {kAmigaSpace, kAmigaSpace | kAmigaKeyUp, kAmigaCtrl,
+                         kAmigaCtrl | kAmigaKeyUp, kAmigaUp, kAmigaUp | kAmigaKeyUp};
+    for (const u32 code : codes) {
+        CHECK_EQ(r.next_code(), code);
+    }
+    CHECK_EQ(r.next_code(), kNoByte);
+}
+
+}
+
+int main() {
+    a_key_goes_through_the_serial_port();
+    the_joystick_keys_hold_the_joystick();
+    a_program_without_the_joystick_has_its_keys();
+    return check::finish("test_chip_keyboard");
+}
