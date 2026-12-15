@@ -260,6 +260,8 @@ public:
 
     // Writes bytes to an open file handle; false if it cannot.
     bool write_handle(u32 fh, const u8* data, u32 bytes);  // gate: Write
+    // The address of G0 of the system global vector, 0 before init.
+    u32 bcpl_global_vector() const;  // helper: reads dos's state
 
     // Reads up to bytes bytes from an open file handle into buffer, as Read
     // does: got gets the count, 0 at the end of the file. False, with error
@@ -1030,9 +1032,14 @@ private:
     // Guest addresses.
     u32 base_ = 0;
     u32 block_ = 0;
-    // The stub a BCPL command's initial A5 points at: a native that ends it
-    // as unsupported.
-    u32 bcpl_stub_ = 0;
+    // The BCPL runtime AmigaDOS keeps in ROM: the call and return routines,
+    // the stubs of the globals, a segment array and the system global
+    // vector, all in one block.
+    struct Bcpl {
+        u32 block = 0;
+        u16 global_id = 0;
+    };
+    Bcpl bcpl_{};
     u32 root_ = 0;
     u32 volume_node_[kMaxDrives]{};
     u32 ram_volume_node_ = 0;

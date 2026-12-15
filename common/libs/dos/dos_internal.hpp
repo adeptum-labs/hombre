@@ -946,7 +946,20 @@ struct DosOps {
     // --- the command -----------------------------------------------------------
 
     static void exit(void* ctx, Machine& m);
-    static void bcpl_program(void* ctx, Machine& m);
+
+    // --- the BCPL runtime ------------------------------------------------------
+
+    // Builds the block of what ROM would hold and fills dl_GV, dl_A2, dl_A5
+    // and dl_A6. False with no memory or no A-line ids.
+    static bool bcpl_init(Dos& d, Machine& m, Exec& exec);
+    // pr_GlobVec and pr_SegList of a new Process.
+    static void bcpl_fill_process(const Dos& d, Bus& b, u32 process);
+    // A1, A2, A5 and A6 of a command about to start; lower is the low end of
+    // its stack.
+    static void bcpl_entry_registers(const Dos& d, CpuState& cpu, u32 lower);
+    // The command calls a global there is no code for: it ends with a message.
+    static void bcpl_unimplemented(Dos& d, Machine& m, i32 global);
+    static void bcpl_global(void* ctx, Machine& m);
 
     // --- locks -----------------------------------------------------------------
 

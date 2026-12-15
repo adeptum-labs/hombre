@@ -317,16 +317,28 @@ std::vector<u8> error_stream_command() {
     return hunk_file(a.build());
 }
 
-// A BCPL command's startup: A2's globals, then the first jump through A5,
-// where AmigaDOS puts the BCPL runtime for such a program.
-std::vector<u8> bcpl_command() {
+// Calls global 7, which nothing gives, as BCPL code calls one.
+std::vector<u8> unsupported_global_command() {
     Asm a;
-    // MOVEA.L 356(A2),A4 ; MOVEQ #12,D0 ; JSR (A5) ; RTS
-    a.op({0x286A, 0x0164, 0x700C, 0x4E95, 0x4E75});
+    // MOVEA.L 28(A2),A4 ; MOVEQ #16,D0 ; JSR (A5) ; MOVEQ #0,D0 ; RTS
+    a.op({0x286A, 0x001C, 0x7010, 0x4E95, 0x7000, 0x4E75});
     return hunk_file(a.build());
 }
 
-// Stores A0, D0, 4(A7), A7 and (A7) at kOut.
+// Stores dl_GV, dl_A2 and G0 of the vector at kOut on.
+std::vector<u8> globals_pointers_command() {
+    Asm a;
+    a.open_dos();
+    a.op({0x23EE, 0x0026, 0x0000, 0xC800});  // MOVE.L dl_GV(A6),kOut
+    a.op({0x23EE, 0x002A, 0x0000, 0xC804});  // MOVE.L dl_A2(A6),kOut+4
+    a.op({0x206E, 0x002A});                  // MOVEA.L dl_A2(A6),A0
+    a.op({0x23D0, 0x0000, 0xC808});          // MOVE.L (A0),kOut+8
+    a.moveq(0, 0).rts();
+    return hunk_file(a.build());
+}
+
+// Stores A0, D0, 4(A7), A7 and (A7) at kOut, and A1, A2, A5 and A6 at
+// kOut + 20 on.
 std::vector<u8> entry_command() {
     Asm a;
     static_assert(kOut == 0xC800);
@@ -335,6 +347,10 @@ std::vector<u8> entry_command() {
     a.op({0x23EF, 0x0004, 0x0000, 0xC808});  // MOVE.L 4(A7),kOut+8
     a.op({0x23CF, 0x0000, 0xC80C});          // MOVE.L A7,kOut+12
     a.op({0x23EF, 0x0000, 0x0000, 0xC810});  // MOVE.L 0(A7),kOut+16
+    a.op({0x23C9, 0x0000, 0xC814});          // MOVE.L A1,kOut+20
+    a.op({0x23CA, 0x0000, 0xC818});          // MOVE.L A2,kOut+24
+    a.op({0x23CD, 0x0000, 0xC81C});          // MOVE.L A5,kOut+28
+    a.op({0x23CE, 0x0000, 0xC820});          // MOVE.L A6,kOut+32
     a.moveq(0, 0).rts();
     return hunk_file(a.build());
 }
@@ -1277,19 +1293,36 @@ void a_command_calls_the_error_stream_functions() {
     CHECK(g_console == "err\n");
 }
 
-// A BCPL command jumps through the A5 AmigaDOS gives it, where a BCPL
-// runtime would be. There is none: the command ends with the message and
-// return code 5, which does not stop a script.
-void a_bcpl_command_ends_with_a_message() {
+// A global there is no code for ends the command with a message and return
+// code 5, which does not stop a script; the next command runs as ever.
+void bcpl_global_without_code_ends_the_command() {
     std::vector<AdfFile> files = standard_files();
-    files.push_back({"C/Bcpl", bcpl_command()});
+    files.push_back({"C/Bcpl", unsupported_global_command()});
     Rig r(files);
     u32 result = 0;
     CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
     CHECK_EQ(result, 5u);
-    CHECK(g_console == "C:Bcpl is a BCPL program, which is not supported\n");
-    CHECK(logged("dos: C:Bcpl is a BCPL program, which is not supported"));
+    CHECK(g_console == "C:Bcpl called BCPL global 7, which is not supported\n");
+    CHECK(logged("dos: C:Bcpl called BCPL global 7, which is not supported"));
     CHECK_EQ(r.cpu().exit, ExitReason::None);
+    CHECK(g_dos.run_command("C:Hello", "", result, kBlocks));
+    CHECK_EQ(result, 3u);
+}
+
+// Programs outside BCPL find the system global vector through dos.library.
+void bcpl_vector_is_in_dos_base() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Globals", globals_pointers_command()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Globals", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const u32 globals = g_dos.bcpl_global_vector();
+    CHECK(globals != 0);
+    CHECK_EQ(r.get32(kOut), globals);
+    CHECK_EQ(r.get32(kOut + 4), globals);
+    CHECK_EQ(r.get32(kOut + 8), 149u);
+    CHECK_EQ(r.get32(r.proc() + pr_GlobVec), globals);
 }
 
 // A CLI whose STACK is larger than the process's stack runs its commands
@@ -1375,6 +1408,13 @@ void command_entry_state() {
     CHECK_EQ(r.get32(p + TC_SPUPPER), sp + 8);
     CHECK_EQ(r.get32(p + TC_SPLOWER), sp + 8 - Dos::kStackBytes);
     CHECK_EQ(r.get32(p + pr_Arguments), args);
+    // The registers BCPL code starts with.
+    CHECK_EQ(r.get32(kOut + 20), r.get32(p + TC_SPLOWER));
+    CHECK_EQ(r.get32(kOut + 24), r.get32(p + pr_GlobVec));
+    CHECK_EQ(r.get32(p + pr_GlobVec), g_dos.bcpl_global_vector());
+    CHECK_EQ(r.get32(kOut + 28), r.get32(r.base() + dl_A5));
+    CHECK_EQ(r.get32(kOut + 32), r.get32(r.base() + dl_A6));
+    CHECK_EQ(r.get32(r.get32(p + pr_SegList) << 2), 1u);
     const u32 cli = r.get32(p + pr_CLI) << 2;
     CHECK(r.read_bstr(r.get32(cli + cli_CommandName)) == "C:Entry");
     CHECK_EQ(r.get32(cli + cli_Module), 0u);  // cleared once unloaded
@@ -11369,7 +11409,8 @@ int main() {
     layout_matches_the_ndk();
     dos_library_is_built();
     command_writes_to_the_console();
-    a_bcpl_command_ends_with_a_message();
+    bcpl_global_without_code_ends_the_command();
+    bcpl_vector_is_in_dos_base();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

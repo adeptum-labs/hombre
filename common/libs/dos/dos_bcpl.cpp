@@ -1,0 +1,231 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+// The BCPL environment every Kickstart holds, for the programs of
+// AmigaDOS 1.x written in BCPL: the call and return routines, the global
+// vector and the functions behind its globals. The programs themselves
+// stay 68000 code.
+
+#include "dos_internal.hpp"
+
+namespace hombre {
+
+using namespace dos_detail;
+
+namespace {
+
+// Global numbers the vector has a slot for: the negative ones are dos's
+// functions with their registers, G0 is the vector's size.
+constexpr i32 kNegative = 50;
+constexpr i32 kHighest = 149;
+constexpr u32 kSlots = kNegative + kHighest + 1;
+
+// Where things sit in the block that holds what ROM would.
+constexpr u32 kCallAt = 0;
+constexpr u32 kReturnAt = 28;
+constexpr u32 kSegmentAt = 40;   // a seglist of one section with no globals
+constexpr u32 kSegArrayAt = 56;  // the count and that seglist
+constexpr u32 kStubsAt = 64;
+constexpr u32 kStubBytes = 4;
+constexpr u32 kVectorAt = kStubsAt + kSlots * kStubBytes;
+constexpr u32 kGlobalsAt = kVectorAt + kNegative * 4;  // G0
+constexpr u32 kBlockBytes = kVectorAt + kSlots * 4;
+
+// movea.l (sp)+,a3; movem.l a1/a3/a4,-12(a1,d0.l); adda.l d0,a1;
+// movem.l d1-d4,(a1); jmp (a4)
+constexpr u16 kCallRoutine[] = {0x265F, 0x48F1, 0x1A00, 0x08F4, 0xD3C0, 0x48D1, 0x001E, 0x4ED4};
+// movem.l -12(a1),a1/a3; movea.l -4(a1),a4; jmp (a3)
+constexpr u16 kReturnRoutine[] = {0x4CE9, 0x0A00, 0xFFF4, 0x2869, 0xFFFC, 0x4ED3};
+constexpr u16 kJumpA6 = 0x4ED6;  // a stub returns as a BCPL procedure does
+
+// The return code of a command that calls a global there is no code for, a
+// warning, so that a Startup-Sequence goes on past it.
+constexpr u32 kUnsupportedCode = 5;
+
+// Data rather than a procedure: the vector's size, the coroutine chain,
+// IntuitionBase, the command of a new CLI and the copies of the CLI.
+constexpr bool is_data_global(i32 g) {
+    return g == 0 || g == 12 || g == 92 || g == 133 || g >= 135;
+}
+
+// A call of a global through the call routine: A1 is the callee's frame,
+// whose first longs are its arguments, A2 the caller's global vector.
+struct BcplCall {
+    Dos& d;
+    Machine& m;
+    Bus& b;
+    Exec& exec;
+    u32 dos_base;
+    u32 rom;  // the block
+
+    u32 arg(u32 i) const { return b.r32(m.cpu.a[1] + 4 * i); }  // i from 0
+    u32 vector() const { return m.cpu.a[2]; }
+    void result(u32 v) { m.cpu.d[1] = v; }
+};
+
+using BcplHandler = void (*)(BcplCall&);
+
+struct BcplGlobal {
+    i32 number;
+    BcplHandler fn;
+};
+
+constexpr BcplGlobal kBcplGlobals[] = {
+    {0, nullptr},  // G0 is data: the size
+};
+
+struct BcplTable {
+    BcplHandler fn[kSlots];
+};
+
+constexpr BcplTable kByNumber = [] {
+    BcplTable t{};
+    for (const BcplGlobal& g : kBcplGlobals) {
+        t.fn[g.number + kNegative] = g.fn;
+    }
+    return t;
+}();
+
+}
+
+void DosOps::bcpl_unimplemented(Dos& d, Machine& m, i32 global) {
+    Dos::ProcContext& p = d.cur();
+    Bus b(m);
+    char name[kMaxName];
+    read_cli_bstr_host(b, p.process, cli_CommandName, name, sizeof name);
+    if (name[0] == '\0') {
+        copy_cstr(name, "program", sizeof name);
+    }
+    char line[kMaxName + 64];
+    u32 at = 0;
+    const auto add = [&line, &at](const char* s) {
+        for (; *s != '\0' && at + 1 < sizeof line; ++s) {
+            line[at++] = *s;
+        }
+    };
+    char number[12];
+    u32 digits = sizeof number - 1;
+    number[digits] = '\0';
+    u32 magnitude = static_cast<u32>(global < 0 ? -global : global);
+    do {
+        number[--digits] = static_cast<char>('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    add(name);
+    add(global < 0 ? " called BCPL global -" : " called BCPL global ");
+    add(number + digits);
+    add(", which is not supported");
+    line[at] = '\0';
+    LogLine().text("dos: ").text(line).send();
+    const Dos::ConsoleBinding& c = d.consoles_[d.console_for_process(p.process)];
+    if (c.write != nullptr) {
+        c.write(c.write_ctx, reinterpret_cast<const u8*>(line), at);
+        const u8 newline = '\n';
+        c.write(c.write_ctx, &newline, 1);
+    }
+    p.exited = p.running;
+    p.exit_code = kUnsupportedCode;
+    d.set_context_error(p, ERROR_ACTION_NOT_KNOWN);
+    if (m.cpu.exit == ExitReason::None) {
+        m.cpu.d[0] = kUnsupportedCode;
+        m.cpu.exit = ExitReason::Halt;
+    }
+}
+
+// Every global's stub comes here: the stub's place gives the global.
+void DosOps::bcpl_global(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 stubs = d.bcpl_.block + kStubsAt;
+    const u32 at = m.cpu.pc - 2;
+    if (at < stubs || at >= stubs + kSlots * kStubBytes || (at - stubs) % kStubBytes != 0) {
+        // Code that copied a stub elsewhere.
+        LogLine().text("dos: BCPL global reached from ").hex(at).send();
+        m.cpu.exit = ExitReason::Unimplemented;
+        return;
+    }
+    const i32 global = static_cast<i32>((at - stubs) / kStubBytes) - kNegative;
+    const BcplHandler fn = kByNumber.fn[global + kNegative];
+    if (fn == nullptr) {
+        bcpl_unimplemented(d, m, global);
+        return;
+    }
+    BcplCall c{d, m, b, *d.exec_, d.base_, d.bcpl_.block};
+    fn(c);
+}
+
+bool DosOps::bcpl_init(Dos& d, Machine& m, Exec& exec) {
+    d.bcpl_.global_id = m.jit->add_native(bcpl_global, &d, "BCPL global");
+    d.bcpl_.block = exec.alloc_mem(kBlockBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    if (d.bcpl_.global_id == 0 || d.bcpl_.block == 0) {
+        return false;
+    }
+    Bus b(m);
+    const u32 block = d.bcpl_.block;
+    const auto code = [&b](u32 at, const auto& words) {
+        for (const u16 word : words) {
+            b.w16(at, word);
+            at += 2;
+        }
+    };
+    code(block + kCallAt, kCallRoutine);
+    code(block + kReturnAt, kReturnRoutine);
+    // The segment: no next one, a section of three longs that ends its
+    // empty table with the highest global it has.
+    b.w32(block + kSegmentAt + 4, 3);
+    b.w32(block + kSegmentAt + 12, kHighest);
+    b.w32(block + kSegArrayAt, 1);
+    b.w32(block + kSegArrayAt + 4, (block + kSegmentAt) >> 2);
+    for (u32 slot = 0; slot < kSlots; ++slot) {
+        const u32 stub = block + kStubsAt + slot * kStubBytes;
+        b.w16(stub, static_cast<u16>(native::kALine | d.bcpl_.global_id));
+        b.w16(stub + 2, kJumpA6);
+        const i32 global = static_cast<i32>(slot) - kNegative;
+        b.w32(block + kVectorAt + slot * 4, is_data_global(global) ? 0 : stub);
+    }
+    const u32 globals = block + kGlobalsAt;
+    b.w32(globals, kHighest);
+    b.w32(d.base_ + dl_GV, globals);
+    b.w32(d.base_ + dl_A2, globals);
+    b.w32(d.base_ + dl_A5, block + kCallAt);
+    b.w32(d.base_ + dl_A6, block + kReturnAt);
+    return b.ok();
+}
+
+void DosOps::bcpl_fill_process(const Dos& d, Bus& b, u32 process) {
+    b.w32(process + pr_GlobVec, d.bcpl_.block + kGlobalsAt);
+    b.w32(process + pr_SegList, (d.bcpl_.block + kSegArrayAt) >> 2);
+}
+
+void DosOps::bcpl_entry_registers(const Dos& d, CpuState& cpu, u32 lower) {
+    cpu.a[1] = lower;  // the BCPL stack grows up from here
+    cpu.a[2] = d.bcpl_.block + kGlobalsAt;
+    cpu.a[5] = d.bcpl_.block + kCallAt;
+    cpu.a[6] = d.bcpl_.block + kReturnAt;
+}
+
+u32 Dos::bcpl_global_vector() const {
+    return bcpl_.block != 0 ? bcpl_.block + kGlobalsAt : 0;
+}
+
+}

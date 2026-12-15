@@ -59,44 +59,6 @@ void DosOps::exit(void* ctx, Machine& m) {
     end_run(m, ExitReason::Halt);
 }
 
-// A BCPL command's initial A5 points at this: its startup jumps through
-// A5 before it does anything else, and there is no BCPL runtime here.
-// The command ends with a message and return code 5, a warning, so that
-// a script such as a Startup-Sequence goes on past it.
-void DosOps::bcpl_program(void* ctx, Machine& m) {
-    Dos& d = of(ctx);
-    Dos::ProcContext& p = d.cur();
-    Bus b(m);
-    char name[kMaxName];
-    read_cli_bstr_host(b, p.process, cli_CommandName, name, sizeof name);
-    if (name[0] == '\0') {
-        copy_cstr(name, "program", sizeof name);
-    }
-    constexpr char kSuffix[] = " is a BCPL program, which is not supported";
-    char line[kMaxName + sizeof kSuffix];
-    u32 at = 0;
-    for (u32 i = 0; name[i] != '\0' && at + 1 < sizeof line; ++i) {
-        line[at++] = name[i];
-    }
-    for (u32 i = 0; kSuffix[i] != '\0' && at + 1 < sizeof line; ++i) {
-        line[at++] = kSuffix[i];
-    }
-    line[at] = '\0';
-    LogLine().text("dos: ").text(line).send();
-    const Dos::ConsoleBinding& c = d.consoles_[d.console_for_process(p.process)];
-    if (c.write != nullptr) {
-        c.write(c.write_ctx, reinterpret_cast<const u8*>(line), at);
-        const u8 newline = '\n';
-        c.write(c.write_ctx, &newline, 1);
-    }
-    p.exited = p.running;
-    p.exit_code = 5;
-    if (m.cpu.exit == ExitReason::None) {
-        m.cpu.d[0] = static_cast<u32>(p.exit_code);
-    }
-    end_run(m, ExitReason::Halt);
-}
-
 // --- loading ---------------------------------------------------------------
 
 void DosOps::unload(Dos& d, u32 seglist) {
@@ -381,9 +343,7 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     }
     cpu.d[0] = n;
     cpu.a[0] = p.args;
-    // A BCPL command's first jump through A5 reaches the unsupported
-    // stub; other programs never look at its initial value.
-    cpu.a[5] = d.bcpl_stub_;
+    DosOps::bcpl_entry_registers(d, cpu, stack);
     cpu.a[7] = top - 4;
     const GuestRun guest(*d.exec_);
     // The command goes on as its caller's code does, preempted and without
@@ -1143,6 +1103,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     new_list(b, port + MP_MSGLIST);
     b.w32(process + pr_TaskNum, cli);
     b.w32(process + pr_StackSize, stack_bytes);
+    DosOps::bcpl_fill_process(*this, b, process);
     b.w32(process + pr_StackBase, (stack + stack_bytes) >> 2);
     b.w32(process + TC_SPLOWER, stack);
     b.w32(process + TC_SPUPPER, stack + stack_bytes);
@@ -1697,9 +1658,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     }
     cpu.d[0] = length;
     cpu.a[0] = p.args;
-    // A BCPL command's first jump through A5 reaches the unsupported stub;
-    // other programs never look at its initial value.
-    cpu.a[5] = bcpl_stub_;
+    DosOps::bcpl_entry_registers(*this, cpu, stack);
     cpu.a[7] = top - 4;
     if (index == 0) {
         exec_->set_this_task(p.process);

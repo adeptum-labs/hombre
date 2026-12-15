@@ -416,7 +416,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     }
     set_console(0, out, nullptr, nullptr, ctx);
     base_ = 0;
-    bcpl_stub_ = 0;
+    bcpl_ = Bcpl{};
     // The tables start over, each at the size it has on a boot.
     procs_.reset();
     proc_index_ = AddrIndex{};
@@ -716,21 +716,11 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         return false;
     }
 
-    // A BCPL command's initial A5 points at this native, so that its first
-    // jump through A5 ends it cleanly instead of running address 0.
-    const u16 bcpl_id = m.jit->add_native(DosOps::bcpl_program, this, "BCPL");
-    if (bcpl_id != 0) {
-        const u32 stub = exec.alloc_mem(4, MEMF_CHIP | MEMF_PUBLIC);
-        if (stub != 0) {
-            b.w16(stub, static_cast<u16>(native::kALine | bcpl_id));
-            b.w16(stub + 2, native::kRts);
-            if (b.ok()) {
-                bcpl_stub_ = stub;
-            } else {
-                exec.free_mem(stub, 4);
-            }
-        }
+    if (!DosOps::bcpl_init(*this, m, exec)) {
+        m_ = nullptr;
+        return false;
     }
+    DosOps::bcpl_fill_process(*this, b, proc.process);
     exec.set_this_task(proc.process);
     exec.set_segment_loader(SegmentLoader{DosOps::load_segment, this});
     exec.set_task_end_hook(DosOps::task_ended, this);
