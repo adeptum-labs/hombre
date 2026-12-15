@@ -32,9 +32,13 @@ namespace hombre {
 namespace {
 
 constexpr u8 kPciClassOffset = 0x08;
+constexpr u8 kPciStatusOffset = 0x06;
+constexpr u16 kPciStatusCapabilities = 1u << 4;
 constexpr u8 kPciBar0Offset = 0x10;
 constexpr u8 kPciSubsystemOffset = 0x2C;
+constexpr u8 kPciCapabilityPointer = 0x34;
 constexpr u32 kMaxPciFunctions = 128;
+constexpr u32 kMaxCapabilities = 48;
 constexpr u64 kPageBytes = 4096;
 
 struct PciFunction {
@@ -141,11 +145,38 @@ void write_pci_function(const PciFunction& function) {
     serial::write_char('\n');
 }
 
+void write_capabilities(const PciFunction& function) {
+    if ((pci_read16(function.address, kPciStatusOffset) & kPciStatusCapabilities) == 0) {
+        return;
+    }
+    u8 at = pci_read8(function.address, kPciCapabilityPointer) & 0xFC;
+    if (at < 0x40) {
+        return;
+    }
+    serial::write("pci:   caps");
+    for (u32 n = 0; n < kMaxCapabilities && at >= 0x40; ++n) {
+        const u32 header = pci_read32(function.address, at);
+        const u8 id = static_cast<u8>(header);
+        serial::write_char(' ');
+        write_hex_digits(id, 2);
+        serial::write_char('@');
+        write_hex_digits(at, 2);
+        const bool enabled = (id == kCapMsi && (header & (1u << 16)) != 0) ||
+                             (id == kCapMsix && (header & (1u << 31)) != 0);
+        if (enabled) {
+            serial::write_char('+');
+        }
+        at = static_cast<u8>(header >> 8) & 0xFC;
+    }
+    serial::write_char('\n');
+}
+
 void write_pci() {
     function_count = 0;
     pci_scan(&collect_function, nullptr);
     for (u32 i = 0; i < function_count; ++i) {
         write_pci_function(functions[i]);
+        write_capabilities(functions[i]);
     }
 }
 
