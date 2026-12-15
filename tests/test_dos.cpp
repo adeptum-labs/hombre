@@ -687,6 +687,23 @@ BcplProgram taken_name_program() {
     return p.stop(0);
 }
 
+// Opens timer.device with a request from getvec and asks it the time
+// through setIO and doIO; stores what openDevice and doIO gave at kOut and
+// kOut + 4, the request's command at kOut + 8, and what openDevice gives
+// for a device that is not there at kOut + 12.
+BcplProgram device_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 9).call(29).keep(16);
+    p.load(1, 16).str(2, "timer").imm(3, UNIT_VBLANK).imm(4, 0).call(31).out(kOut);
+    p.load(1, 16).imm(2, TR_GETSYSTIME).imm(3, 0).imm(4, 0).arg_imm(5, 0).call(6);
+    p.load(1, 16).call(21).out(kOut + 4);
+    p.load(2, 16).op({0xE58A}).imm(1, io_Command / 4).call(110).out(kOut + 8);
+    p.load(1, 16).call(32);
+    p.load(1, 16).str(2, "none").imm(3, 0).imm(4, 0).call(31).out(kOut + 12);
+    p.bstr("timer", "timer.device").bstr("none", "nothing.device");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -2050,6 +2067,19 @@ void bcpl_assign_removes_a_name() {
     CHECK_EQ(g_dos.lock_path("S:"), 0u);
     CHECK(!logged_containing("refused"));
     CHECK(!logged_containing("bad lock"));
+}
+
+void bcpl_code_does_device_io() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", device_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), DOSTRUE);
+    CHECK_EQ(r.get32(kOut + 4), 0u);
+    CHECK_EQ(r.get32(kOut + 8) >> 16, static_cast<u32>(TR_GETSYSTIME));
+    CHECK_EQ(r.get32(kOut + 12), 0u);
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -12169,6 +12199,7 @@ int main() {
     bcpl_keeps_code_a_global_points_into();
     bcpl_assign_adds_a_name();
     bcpl_assign_removes_a_name();
+    bcpl_code_does_device_io();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

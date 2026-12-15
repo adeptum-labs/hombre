@@ -1121,6 +1121,59 @@ void g_adddevice(BcplCall& c) {
     }
 }
 
+// The IORequest of a BPTR a program got from getvec or allocMem.
+u32 request_of(BcplCall& c) {
+    return c.arg(0) << 2;
+}
+
+// setIO(io, command, data, length, offset); data is a BPTR too.
+void g_setio(BcplCall& c) {
+    const u32 request = request_of(c);
+    c.b.w16(request + io_Command, static_cast<u16>(c.arg(1)));
+    c.b.w32(request + io_Data, c.arg(2) << 2);
+    c.b.w32(request + io_Length, c.arg(3));
+    c.b.w32(request + io_Offset, c.arg(4));
+}
+
+// openDevice(io, name, unit, flags): -1 or 0. A request with no reply port
+// replies to the Process's own, the one port BCPL code has.
+void g_opendevice(BcplCall& c) {
+    const u32 request = request_of(c);
+    if (c.b.r32(request + mn_ReplyPort) == 0) {
+        c.b.w32(request + mn_ReplyPort, c.process + pr_MsgPort);
+    }
+    if (c.b.r16(request + mn_Length) == 0) {
+        c.b.w16(request + mn_Length, IOSTD_SIZE);
+    }
+    CStrings strings(c);
+    LibraryCall call{};
+    call.a[0] = strings.bstr(c.arg(1));
+    call.a[1] = request;
+    call.d[0] = c.arg(2);
+    call.d[1] = c.arg(3);
+    u32 error = 0;
+    if (c.b.ok() && call_exec(c, exec_lvo::OpenDevice, call, error)) {
+        c.result(static_cast<u8>(error) == 0 ? DOSTRUE : 0);
+    }
+}
+
+// doIO(io): io_Error.
+void g_doio(BcplCall& c) {
+    LibraryCall call{};
+    call.a[1] = request_of(c);
+    u32 error = 0;
+    if (call_exec(c, exec_lvo::DoIO, call, error)) {
+        c.result(static_cast<u32>(static_cast<i8>(error)));
+    }
+}
+
+void g_closedevice(BcplCall& c) {
+    LibraryCall call{};
+    call.a[1] = request_of(c);
+    u32 ignored = 0;
+    call_exec(c, exec_lvo::CloseDevice, call, ignored);
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -1161,6 +1214,7 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {3, g_multiply},
     {4, g_divide},
     {5, g_rem},
+    {6, g_setio},
     {10, g_result2},
     {14, g_findtask},
     {15, g_getbyte},
@@ -1168,9 +1222,12 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {17, g_level},
     {18, g_longjump},
     {19, g_allocmem},
+    {21, g_doio},
     {28, g_globin},
     {29, g_getvec},
     {30, g_freevec},
+    {31, g_opendevice},
+    {32, g_closedevice},
     {35, g_dos<dos_lvo::ParentDir>},
     {36, g_setflags},
     {37, g_testflags},
