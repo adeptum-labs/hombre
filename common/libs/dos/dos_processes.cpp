@@ -693,8 +693,15 @@ void DosOps::execute_native(void* ctx, Machine& m) {
     native::set_result(m, ran ? DOSTRUE : 0);
 }
 
-void DosOps::cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_home_dir,
-                             u32 saved_cis, u32 saved_cos, u32 owner) {
+void DosOps::cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_dir_serial,
+                             u32 saved_home_dir, u32 saved_cis, u32 saved_cos, u32 owner) {
+    // A command that unlocked the directory it was started in, as 1.x CD
+    // does, leaves the one it changed to in its place.
+    if (saved_dir_serial != 0 && lock_serial(d, saved_current_dir) != saved_dir_serial) {
+        u32 now = 0;
+        d.m_->mem.read32(process + pr_CurrentDir, now);
+        saved_current_dir = find_lock_slot(d, now) != nullptr ? now : 0;
+    }
     d.m_->mem.write32(process + pr_CurrentDir, saved_current_dir);
     u32 cur_cis = 0;
     if (d.m_->mem.read32(process + pr_CIS, cur_cis)) {
@@ -1356,7 +1363,8 @@ void Dos::process_ended(u32 task, bool self) {
     m_->mem.read32(p.process + pr_HomeDir, home_dir);
     m_->mem.read32(p.process + pr_CIS, cis);
     m_->mem.read32(p.process + pr_COS, cos);
-    DosOps::cleanup_command(*this, p.process, current_dir, home_dir, cis, cos,
+    DosOps::cleanup_command(*this, p.process, current_dir,
+                            DosOps::lock_serial(*this, current_dir), home_dir, cis, cos,
                             index + 1);
     // The owner goes to the next process in this slot.
     DosOps::end_args_of(*this, index + 1, !self);
@@ -1645,6 +1653,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         b.w32(p.process + pr_StackSize, stack_bytes);
     }
     const u32 saved_current_dir = b.r32(p.process + pr_CurrentDir);
+    const u32 saved_dir_serial = DosOps::lock_serial(*this, saved_current_dir);
     const u32 saved_cis = b.r32(p.process + pr_CIS);
     const u32 saved_cos = b.r32(p.process + pr_COS);
     const u32 saved_home_dir = b.r32(p.process + pr_HomeDir);
@@ -1737,8 +1746,8 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     // code does, as nothing may call them after.
     exec_->give_back_vectors_of(p.process);
     exec_->reset_task_state(p.process);
-    DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_home_dir, saved_cis,
-                            saved_cos, index + 1);
+    DosOps::cleanup_command(*this, p.process, saved_current_dir, saved_dir_serial,
+                            saved_home_dir, saved_cis, saved_cos, index + 1);
     // A command that did not end by itself, as one the system monitor ended,
     // never reaches its FreeArgs. One whose processes outlive it may have
     // handed them its arguments.

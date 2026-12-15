@@ -335,6 +335,8 @@ struct DosOps {
 
     static i64 handle_slot(const Dos& d, u32 bptr);
     static i64 lock_slot(const Dos& d, u32 bptr);
+    // The serial of a user lock in use, 0 for any other BPTR.
+    static u32 lock_serial(const Dos& d, u32 bptr);
     static i64 assign_lock_slot(const Dos& d, u32 bptr);
     static Dos::LockSlot* find_lock_slot(Dos& d, u32 bptr);
 
@@ -1286,7 +1288,8 @@ struct DosOps {
                                  u32& rc);
     static void system_tag_list(void* ctx, Machine& m);
     static void execute_native(void* ctx, Machine& m);
-    static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 saved_home_dir,
+    static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir,
+                                u32 saved_dir_serial, u32 saved_home_dir,
                                 u32 saved_cis, u32 saved_cos, u32 owner);
     static void free_paths(Dos& d, Dos::ProcContext& p);
 };

@@ -59,6 +59,11 @@ i64 DosOps::lock_slot(const Dos& d, u32 bptr) {
     return slot;
 }
 
+u32 DosOps::lock_serial(const Dos& d, u32 bptr) {
+    const i64 slot = lock_slot(d, bptr);
+    return slot >= 0 ? d.lock_slots_[slot].serial : 0;
+}
+
 i64 DosOps::assign_lock_slot(const Dos& d, u32 bptr) {
     const u64 at = static_cast<u64>(bptr) << 2;
     if (at < d.assign_locks_ || (at - d.assign_locks_) % fl_SIZEOF != 0) {

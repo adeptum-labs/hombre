@@ -946,6 +946,7 @@ private:
         bool exclusive;
         DirEntry entry;
         char path[kMaxPath];  // from the root, components separated by '/'
+        u32 serial;  // of a user lock, to know it from a later one in its slot
     };
 
     // owner is the command that called ReadArgs, as cur_owner gives it, 0
@@ -1074,6 +1075,7 @@ private:
     SlotTable<FileSlot> files_;
     GuestChunks handle_chunks_;
     SlotTable<LockSlot> lock_slots_;
+    u32 lock_serial_ = 0;
     GuestChunks lock_chunks_;
     Overlay overlays_[kMaxOverlays]{};
     u32 overlay_count_ = 0;

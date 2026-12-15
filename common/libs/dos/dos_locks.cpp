@@ -66,6 +66,7 @@ bool DosOps::alloc_user_lock(Dos& d, Bus& b, const char* path, const DirEntry& e
     }
     Dos::LockSlot& l = d.lock_slots_[slot];
     l.used = true;
+    l.serial = ++d.lock_serial_;
     l.owner = owner;
     l.exclusive = exclusive;
     l.entry = entry;

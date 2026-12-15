@@ -1989,6 +1989,27 @@ void bcpl_freevec_leaves_dos_its_memory() {
     CHECK(logged_containing("refused, dos uses it"));
 }
 
+// 1.3's CD: currentdir to the new directory, then freeobj of the old one,
+// after which a later lock takes the old one's place.
+void bcpl_cd_leaves_the_new_directory() {
+    BcplProgram p;
+    p.procedure(1).str(1, "dir").call(108).keep(16);
+    p.imm(1, 0xFFFFFFFF).load(2, 16).call(51).call(109);
+    p.str(1, "other").call(108);
+    p.bstr("dir", "S:").bstr("other", "C:");
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    r.str(kData, "C:");
+    r.call(dos_lvo::CurrentDir, r.call(dos_lvo::Lock, kData, SHARED_LOCK));
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const u32 now = r.get32(r.proc() + pr_CurrentDir);
+    CHECK(r.call(dos_lvo::NameFromLock, now, kData + 0x100, 100) != 0);
+    CHECK(r.read_str(kData + 0x100) == "HombreTest:S");
+}
+
 void bcpl_writef_writes_bcpl_formats() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", format_program().file()});
@@ -12520,6 +12541,7 @@ int main() {
     bcpl_getvec_memory_is_the_program_s();
     bcpl_path_changes_the_path();
     bcpl_freevec_leaves_dos_its_memory();
+    bcpl_cd_leaves_the_new_directory();
     bcpl_writef_writes_bcpl_formats();
     bcpl_output_that_cannot_be_written_is_dropped();
     bcpl_bounds_the_width_of_a_field();
