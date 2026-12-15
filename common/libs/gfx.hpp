@@ -643,6 +643,7 @@ constexpr u32 SA_SysFont = 0x8000002C;
 constexpr u32 SA_DisplayID = 0x80000032;
 constexpr u32 SA_DClip = 0x80000033;
 constexpr u32 SA_Overscan = 0x80000034;
+constexpr u32 SA_ShowTitle = 0x80000036;
 constexpr u32 SA_Quiet = 0x80000038;
 constexpr u32 SA_Draggable = 0x8000003E;
 

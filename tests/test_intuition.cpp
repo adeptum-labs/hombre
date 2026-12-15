@@ -8538,6 +8538,80 @@ void backdrop_window_has_square_corners_no_shadow_and_stays_behind() {
     CHECK_EQ(r.get32(n2 + wd_NextWindow), b1);
 }
 
+// A borderless backdrop window over the whole screen, filled with pen 3.
+u32 open_covering_backdrop(GfxRig& r, u32 screen, u32 idcmp = 0) {
+    put_new_window(r, kNewWindow, 0, 0, 640, 400, WFLG_BACKDROP | WFLG_BORDERLESS, 0, screen,
+                   CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, idcmp);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    fill_window_rect(r, window, 0, 0, 639, 399, 3);
+    return window;
+}
+
+// A screen opens with SHOWTITLE set, and its title bar shows in front of
+// backdrop windows but behind every other window.
+void a_screen_shows_its_title_bar_in_front_of_backdrop_windows() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    CHECK_EQ(r.get16(screen + sc_Flags) & SHOWTITLE, static_cast<u32>(SHOWTITLE));
+    const u32 bar = screen_pixel(r, screen, 400, 4);
+    CHECK(bar != 3);
+    open_covering_backdrop(r, screen);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), bar);
+    // Below the bar the backdrop window shows.
+    CHECK_EQ(screen_pixel(r, screen, 400, 100), 3u);
+    // A window that is not a backdrop covers the bar. It is as tall as the
+    // screen, so it cannot be moved below the bar when it opens.
+    put_new_window(r, kNewWindow, 380, 0, 100, 400, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 front = open_win(r, kNewWindow);
+    CHECK(front != 0);
+    CHECK_EQ(r.get16(front + wd_TopEdge), 0u);
+    fill_window_rect(r, front, 0, 0, 99, 399, 1);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), 1u);
+}
+
+// SA_ShowTitle FALSE opens the screen with its title bar behind the
+// backdrop windows and SHOWTITLE clear. A quiet screen shows no bar either
+// way.
+void sa_show_title_false_puts_the_title_bar_behind_backdrop_windows() {
+    GfxRig r;
+    const u32 tags = r.tags(kTagList, {{SA_Width, 640}, {SA_Height, 400}, {SA_Depth, 2},
+                                       {SA_ShowTitle, 0}, {TAG_DONE, 0}});
+    const u32 screen = open_tags(r, 0, tags);
+    CHECK(screen != 0);
+    CHECK_EQ(r.get16(screen + sc_Flags) & SHOWTITLE, 0u);
+    open_covering_backdrop(r, screen);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), 3u);
+
+    const u32 quiet_tags = r.tags(kTagList, {{SA_Width, 640}, {SA_Height, 400},
+                                             {SA_Depth, 2}, {SA_Quiet, 1}, {TAG_DONE, 0}});
+    const u32 quiet = open_tags(r, 0, quiet_tags);
+    CHECK(quiet != 0);
+    CHECK_EQ(r.get16(quiet + sc_Flags) & SHOWTITLE, static_cast<u32>(SHOWTITLE));
+    open_covering_backdrop(r, quiet);
+    CHECK_EQ(screen_pixel(r, quiet, 400, 4), 3u);
+}
+
+// A press on a title bar in front of a backdrop window goes to the screen,
+// not to the window; below the bar the window gets it.
+void a_press_on_a_shown_title_bar_goes_to_the_screen() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 window = open_covering_backdrop(r, screen, IDCMP_MOUSEBUTTONS);
+    press(r, 300, 3);
+    release(r, 300, 3);
+    CHECK(queued_classes(r, window).empty());
+    press(r, 300, 100);
+    release(r, 300, 100);
+    CHECK(queued_classes(r, window) ==
+          std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
+}
+
 void size_box_hit_test_matches_border_placement() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -14556,6 +14630,9 @@ int main() {
     shade_table_darkens_default_pen0_and_updates_on_setrgb32();
     flush_palette_recomposes_8plane_shadows_and_end_batch_flushes();
     backdrop_window_has_square_corners_no_shadow_and_stays_behind();
+    a_screen_shows_its_title_bar_in_front_of_backdrop_windows();
+    sa_show_title_false_puts_the_title_bar_behind_backdrop_windows();
+    a_press_on_a_shown_title_bar_goes_to_the_screen();
     size_box_hit_test_matches_border_placement();
     lock_pub_screen_returns_the_default_screen();
     get_default_pub_screen_writes_workbench();

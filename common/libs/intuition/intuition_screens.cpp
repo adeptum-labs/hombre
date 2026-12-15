@@ -68,6 +68,7 @@ struct OpenArgs {
     u32 sys_font = 0;
     bool quiet = false;  // SCREENQUIET or SA_Quiet
     bool draggable = true;  // SA_Draggable
+    bool show_title = true;  // SA_ShowTitle
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -148,6 +149,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_Draggable:
         a.draggable = data != 0;
+        break;
+    case ndk::SA_ShowTitle:
+        a.show_title = data != 0;
         break;
     default:
         break;
@@ -686,6 +690,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(screen + ndk::sc_Title, title);
     b.w32(screen + ndk::sc_DefaultTitle, title);
     b.w32(screen + kScNextScreen, 0);
+    b.w16(screen + ndk::sc_Flags, a.show_title ? ndk::SHOWTITLE : 0);
 
     write_screen_size(b, screen, a.width, a.height, *mode);
     const u32* palette = surface.deep ? graphics_->palette_for(map) : nullptr;
@@ -750,6 +755,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->mode_id = mode->id;
     rec->quiet = a.quiet;
     rec->draggable = a.draggable;
+    rec->show_title = a.show_title;
     rec->ras_info = ras_info;
     rec->shown = bitmap;
     rec->retake = false;

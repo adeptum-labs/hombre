@@ -138,8 +138,25 @@ void Intuition::compose(u32 screen, Rect r) {
         order.push_back(wrec);
         win = wrec->next_window;
     }
+    // A title bar shown in front of the backdrop windows goes over them and
+    // behind every other window: backdrop windows are the backmost.
+    const Rect bar = srec->show_title && !srec->quiet
+                         ? intersect_rect(Rect{0, 0, sw - 1, srec->metrics.bar_height()}, r)
+                         : Rect{0, 0, -1, -1};
+    bool backdrops_drawn = false;
+    const auto bar_over_backdrops = [&]() {
+        if (backdrops_drawn && !empty_rect(bar)) {
+            raster::copy_rect(b, backdrop, bar.x0, bar.y0, dst, bar.x0, bar.y0,
+                              bar.x1 - bar.x0 + 1, bar.y1 - bar.y0 + 1);
+        }
+        backdrops_drawn = false;
+    };
     for (auto from_back = order.rbegin(); from_back != order.rend(); ++from_back) {
         const WindowRecord* wrec = *from_back;
+        const bool backdrop_window = (wrec->flags & ndk::WFLG_BACKDROP) != 0;
+        if (!backdrop_window) {
+            bar_over_backdrops();
+        }
         if (has_shadow(srec->depth, wrec->flags) && wrec->width > 0 && wrec->height > 0) {
             const i32 wleft = wrec->left;
             const i32 wtop = wrec->top;
@@ -184,7 +201,9 @@ void Intuition::compose(u32 screen, Rect r) {
                 }
             }
         }
+        backdrops_drawn = backdrops_drawn || backdrop_window;
     }
+    bar_over_backdrops();
     if (b.ok() && drag_box_.screen == screen) {
         draw_drag_box(b, dst, *srec, r);
     }

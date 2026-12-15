@@ -774,6 +774,8 @@ private:
         u32 depth = 0;
         u32 mode_id = kInvalidModeId;
         bool quiet = false;  // the screen shows no title bar of Intuition's
+        // SHOWTITLE: the title bar shows in front of the backdrop windows.
+        bool show_title = true;
         // Where the screen shows: LeftEdge, always 0, and TopEdge in rows of
         // its view; whether the user may drag it.
         i32 left = 0;
