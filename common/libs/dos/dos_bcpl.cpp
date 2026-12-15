@@ -103,6 +103,8 @@ struct BcplCall {
 
     u32 arg(u32 i) const { return b.r32(m.cpu.a[1] + 4 * i); }  // i from 0
     u32 vector() const { return m.cpu.a[2]; }
+    // Where the call returns to, which the call routine kept below the frame.
+    u32 return_address() const { return b.r32(m.cpu.a[1] - 8); }
     void result(u32 v) { m.cpu.d[1] = v; }
 };
 
@@ -147,6 +149,8 @@ void get_vector(BcplCall& c, u32 flags) {
     const u32 at = c.exec.alloc_vec(bytes + 4, flags | MEMF_CLEAR);
     if (at != 0) {
         c.b.w32(at + bytes, at ^ kVectorTag);
+        // The program's as what it gets from AllocVec is.
+        c.exec.claim_for_caller(c.return_address(), at - 8, bytes + 12);
     }
     c.result(at >> 2);
 }

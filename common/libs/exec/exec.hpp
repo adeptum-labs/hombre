@@ -1216,6 +1216,11 @@ public:
     // helper: records what a program owns
     void claim_for_program(u32 addr, u32 bytes, u8 release = 0);
 
+    // claim_for_program for a native whose caller's return address is not on
+    // the 68000 stack, as a BCPL procedure's is in its frame.
+    // helper: records what a program owns
+    void claim_for_caller(u32 return_address, u32 addr, u32 bytes);
+
     // Registers how a library frees an object of its own that it handed a
     // program, so that ending the program releases it as the library's free
     // call does. Returns the id to give claim_for_program, 0 when the table
@@ -1571,6 +1576,8 @@ private:
     bool program_alive(u32 id) const;
     bool in_program_code(const Program& p, u32 pc) const;
     u32 calling_program() const;
+    // The running program when its code holds return_address, else 0.
+    u32 calling_program(u32 return_address) const;
     void record_program_block(u32 addr, u32 bytes, u32 program, u8 release);
     u32 first_block_at_or_after(u32 addr) const;
     void erase_program_block(u32 index);

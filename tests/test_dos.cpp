@@ -1868,6 +1868,34 @@ void bcpl_getvec_gives_cleared_memory() {
              1);
 }
 
+// The vector at kOut is one of the programs exec records, as the native
+// finds while the command runs.
+u32 g_vector_owners = 0;
+
+void count_vector_owners(void*, Machine& m) {
+    u32 at = 0;
+    CHECK(m.mem.read32(kOut, at));
+    for (u32 program = 1; program < 64; ++program) {
+        g_vector_owners += g_exec.program_holds(program, at << 2) ? 1 : 0;
+    }
+}
+
+void bcpl_getvec_memory_is_the_program_s() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 9).call(29).out(kOut);
+    p.op({0x2079, 0x0000, static_cast<u16>(kData), 0x4E90});  // jsr the native
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    r.put16(kData + 0x10, native::kALine | g_jit.add_native(count_vector_owners, nullptr, "owners"));
+    r.put16(kData + 0x12, native::kRts);
+    r.put32(kData, kData + 0x10);
+    g_vector_owners = 0;
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(g_vector_owners, 1u);
+}
+
 // A block that is not getvec's stays, whatever the long before it says.
 void bcpl_freevec_takes_only_getvec_blocks() {
     BcplProgram p;
@@ -12473,6 +12501,7 @@ int main() {
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
     bcpl_freevec_takes_only_getvec_blocks();
+    bcpl_getvec_memory_is_the_program_s();
     bcpl_path_changes_the_path();
     bcpl_freevec_leaves_dos_its_memory();
     bcpl_writef_writes_bcpl_formats();

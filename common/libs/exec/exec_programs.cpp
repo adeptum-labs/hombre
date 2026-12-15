@@ -227,6 +227,12 @@ bool Exec::in_program_code(const Program& p, u32 pc) const {
 // when the return address on its stack lies in the program's seglists and
 // no library is being loaded. 0 otherwise.
 u32 Exec::calling_program() const {
+    u32 ret = 0;
+    return m_->mem.read32(m_->cpu.a[7] & m_->jit->address_mask(), ret) ? calling_program(ret)
+                                                                      : 0;
+}
+
+u32 Exec::calling_program(u32 return_address) const {
     if (load_depth_ != 0) {
         return 0;
     }
@@ -241,12 +247,10 @@ u32 Exec::calling_program() const {
     const i32 entry = program_index_.find(id);
     const Program* const program =
         entry >= 0 ? &programs_[static_cast<u32>(entry)] : nullptr;
-    const u32 mask = m_->jit->address_mask();
-    u32 ret = 0;
-    if (program == nullptr || !m_->mem.read32(m_->cpu.a[7] & mask, ret)) {
-        return 0;
-    }
-    return in_program_code(*program, ret & mask) ? id : 0;
+    return program != nullptr &&
+                   in_program_code(*program, return_address & m_->jit->address_mask())
+               ? id
+               : 0;
 }
 
 u32 Exec::begin_program(u32 task, u32 seglist, bool fresh) {
@@ -332,6 +336,16 @@ void Exec::claim_for_program(u32 addr, u32 bytes, u8 release) {
     const u32 program = calling_program();
     if (program != 0) {
         record_program_block(addr, round8(bytes), program, release);
+    }
+}
+
+void Exec::claim_for_caller(u32 return_address, u32 addr, u32 bytes) {
+    if (m_ == nullptr || addr == 0 || bytes == 0 || internal_calls_ != 0) {
+        return;
+    }
+    const u32 program = calling_program(return_address);
+    if (program != 0) {
+        record_program_block(addr, round8(bytes), program, 0);
     }
 }
 
