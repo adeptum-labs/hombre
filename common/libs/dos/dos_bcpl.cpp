@@ -1715,11 +1715,13 @@ void DosOps::bcpl_adopt_dos_list(Dos& d) {
     }
 }
 
-void DosOps::bcpl_command_ended(Dos& d, Dos::ProcContext& p) {
+void DosOps::bcpl_command_ended(Dos& d, Dos::ProcContext& p, bool take_path) {
     if (p.bcpl_called) {
         p.bcpl_called = false;
         bcpl_adopt_dos_list(d);
-        bcpl_adopt_path(d, p);
+        if (take_path) {
+            bcpl_adopt_path(d, p);
+        }
     }
 }
 

@@ -2265,6 +2265,56 @@ void bcpl_adoption_keeps_what_is_linked() {
     CHECK(find_in_dos_list(r, "BcplB"));
 }
 
+// A command that calls a BCPL global, runs another and then changes the
+// DOS list, calling no global again: adddevice, Execute and the node made a
+// directory with the lock the test leaves at kData.
+std::vector<u8> adddevice_then_execute_command() {
+    constexpr u16 at = static_cast<u16>(kData);
+    const u32 name = (kData + 0x100) >> 2;
+    const u32 command = kData + 0x200;
+    const u16 words[] = {
+        0x2479, 0, at + 4,                     // movea.l gv,a2
+        0x43F9, 0, at + 0x300,                 // lea frame,a1
+        0x22BC, 0, static_cast<u16>(name),     // move.l #name,(a1)
+        0x286A, 4 * 85,                        // movea.l G85(a2),a4
+        0x4DFA, 0x0004, 0x4ED4,                // lea 1f(pc),a6; jmp (a4)
+        0x23C1, 0, at + 8,                     // 1: move.l d1,node
+        0x2C79, 0, at + 12,                    // movea.l dosbase,a6
+        0x223C, 0, static_cast<u16>(command),  // move.l #command,d1
+        0x7400, 0x7600, 0x4EAE, disp(dos_lvo::Execute),
+        0x2079, 0, at + 8, 0xD1C8, 0xD1C8,     // movea.l node,a0; BPTR to address
+        0x217C, 0, 1, 4,                       // move.l #DLT_DIRECTORY,dol_Type(a0)
+        0x2179, 0, at, 12,                     // move.l lock,dol_Lock(a0)
+        0x7000, 0x4E75};
+    std::vector<u8> code;
+    for (const u16 word : words) {
+        code.push_back(static_cast<u8>(word >> 8));
+        code.push_back(static_cast<u8>(word));
+    }
+    return hunks_file({code});
+}
+
+void bcpl_adopts_after_running_a_command() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", adddevice_then_execute_command()});
+    files.push_back({"C/Hello", hello_command()});
+    Rig r(files);
+    r.str(kData + 0x200, "RAM:");
+    const u32 lock = r.call(dos_lvo::Lock, kData + 0x200, SHARED_LOCK);
+    r.str(kData + 0x200, "C:Hello");
+    r.put8(kData + 0x100, 5);
+    r.str(kData + 0x101, "BcplT");
+    r.put32(kData, lock);
+    r.put32(kData + 4, g_dos.bcpl_global_vector());
+    r.put32(kData + 12, r.base());
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const u32 found = g_dos.lock_path("BcplT:");
+    CHECK(found != 0);
+    g_dos.unlock_path(found);
+}
+
 void bcpl_code_does_device_io() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", device_program().file()});
@@ -12417,6 +12467,7 @@ int main() {
     bcpl_assign_removes_a_name();
     bcpl_freeobj_leaves_an_assign_its_lock();
     bcpl_adoption_keeps_what_is_linked();
+    bcpl_adopts_after_running_a_command();
     bcpl_code_does_device_io();
     bcpl_code_sets_the_clock();
     a_cli_stack_size_gives_commands_their_stack();

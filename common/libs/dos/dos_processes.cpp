@@ -330,6 +330,8 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     p.running = true;
     p.exited = false;
     p.exit_code = 0;
+    const bool outer_bcpl = p.bcpl_called;
+    p.bcpl_called = false;
     const u32 top = stack + stack_bytes;
     b.w32(top - 4, stack_bytes);
     b.w32(p.process + TC_SPLOWER, stack);
@@ -360,7 +362,9 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     if (d.exec_->leave_if_removed()) {
         return 0xFFFFFFFF;
     }
-    DosOps::bcpl_command_ended(d, p);
+    // An outer command may be in the middle of changing its path.
+    DosOps::bcpl_command_ended(d, p, !outer_bcpl);
+    p.bcpl_called = outer_bcpl;
     u32 rc = 0xFFFFFFFF;
     if (why == ExitReason::Returned) {
         rc = cpu.d[0];
@@ -1693,7 +1697,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         m_->mem.write32(own_top - 4, kStackBytes);
         m_->cpu.a[7] = own_top - 4;
     }
-    DosOps::bcpl_command_ended(*this, p);
+    DosOps::bcpl_command_ended(*this, p, true);
     // What the program locked and did not give back goes before its end is
     // seen to, which may wait for the same locks.
     exec_->release_program_locks(p.process);

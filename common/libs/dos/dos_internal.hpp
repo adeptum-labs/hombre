@@ -980,8 +980,9 @@ struct DosOps {
     // BPTR a lock of one.
     static bool bcpl_path_node(const Dos& d, u32 at);
     static bool bcpl_path_lock(const Dos& d, u32 bptr);
-    // After a command ends, before its locks are cleaned up.
-    static void bcpl_command_ended(Dos& d, Dos::ProcContext& p);
+    // After a command ends, before its locks are cleaned up; its path only
+    // when no command it runs in goes on.
+    static void bcpl_command_ended(Dos& d, Dos::ProcContext& p, bool take_path);
     // adddevice: a node of the name in the list, 0 and why when there is none.
     static u32 bcpl_add_device(Dos& d, Bus& b, const char* name, u32& error);
     // Frees the node or name freevec was given when it is one of dos's; false
