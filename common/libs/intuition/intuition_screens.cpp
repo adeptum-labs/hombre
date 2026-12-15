@@ -796,6 +796,10 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (becomes_default && chrome::style_for_depth(a.depth) == chrome::Style::Modern) {
         update_chrome_palette(screen);
     }
+    // A screen opened while an alert is up goes behind it.
+    if (alert_.screen != 0 && alert_.screen != screen) {
+        screen_to_front_now(alert_.screen);
+    }
     return screen;
 }
 

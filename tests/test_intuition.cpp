@@ -11890,6 +11890,29 @@ void an_alert_is_refused_while_it_could_not_be_answered() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::UnlockIBase), ExitReason::Halt);
 }
 
+// 4. While an alert is up it stays in front: a screen asked to the front
+// waits until the alert is gone, and one opened meanwhile goes behind.
+void an_alert_stays_in_front_until_it_is_answered() {
+    GfxRig r;
+    const u32 first = open_requester_screen(r);
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(first != 0 && second != 0);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(r.intuition.front_screen(), alert);
+    const u32 third = open_new(r, kNewScreen);
+    CHECK(third != 0);
+    CHECK_EQ(r.intuition.front_screen(), alert);
+    press(r, 10, 10);
+    release(r, 10, 10);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), first);
+}
+
 // 5. An alert ends FALSE when its waiting task ends or when its screen is
 // closed by anyone, and input flows again.
 void an_alert_goes_with_its_task_or_its_screen() {
@@ -14967,6 +14990,7 @@ int main() {
     a_recovery_alert_answers_with_the_button_pressed();
     a_dead_end_alert_returns_at_once_and_takes_the_input();
     an_alert_is_refused_while_it_could_not_be_answered();
+    an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();
     auto_request_answers_with_the_button_that_was_chosen();
     auto_request_without_a_positive_button_only_has_the_negative();

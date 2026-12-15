@@ -381,6 +381,12 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
     case Change::Kind::ScreenToBack:
     case Change::Kind::ScreenMove:
     case Change::Kind::ScreenMoveBy:
+        // While an alert is up the screens keep behind it.
+        if (alert_.screen != 0 &&
+            ((change.kind == Change::Kind::ScreenToFront && target != alert_.screen) ||
+             (change.kind == Change::Kind::ScreenToBack && target == alert_.screen))) {
+            return false;
+        }
         if (!take_locks(*exec_, locks, wait,
                         [&](LockSet& set) { set.add(ibase_lock_); })) {
             return false;
