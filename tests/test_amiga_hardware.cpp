@@ -409,6 +409,28 @@ void the_joystick_shows_in_joy1dat() {
     }
 }
 
+// A program reads the joystick once it reads JOY1DAT, a word or either
+// byte of it, with the chips its own: the mouse's JOY0DAT is not the
+// joystick, and the reads end with the chips given back.
+void a_read_of_joy1dat_reads_the_joystick() {
+    Rig r;
+    r.hardware.read(0xDFF00C, 2);
+    CHECK(!r.hardware.joystick_read());
+    r.hardware.set_chip_input(true);
+    r.hardware.read(0xDFF00A, 2);
+    CHECK(!r.hardware.joystick_read());
+    r.hardware.read(0xDFF00D, 1);
+    CHECK(r.hardware.joystick_read());
+    r.hardware.set_chip_input(true);
+    CHECK(r.hardware.joystick_read());
+    r.hardware.set_chip_input(false);
+    CHECK(!r.hardware.joystick_read());
+    r.hardware.set_chip_input(true);
+    CHECK(!r.hardware.joystick_read());
+    r.hardware.read(0xDFF00C, 2);
+    CHECK(r.hardware.joystick_read());
+}
+
 // The mouse counters step each half of JOY0DAT, low byte X and high byte Y.
 void the_mouse_steps_joy0dat() {
     Rig r;
@@ -1320,6 +1342,7 @@ int main() {
     the_left_button_shows_on_cia_a_port_a();
     the_right_button_shows_in_potgor();
     the_joystick_shows_in_joy1dat();
+    a_read_of_joy1dat_reads_the_joystick();
     the_mouse_steps_joy0dat();
     the_keyboard_and_fire_reach_cia_a();
     the_cia_lines_say_when_they_ask();

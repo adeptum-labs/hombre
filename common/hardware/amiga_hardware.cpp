@@ -88,6 +88,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     change_ = nullptr;
     change_ctx_ = nullptr;
     chip_input_.store(0);
+    joystick_read_.store(0);
     set_beam_lag_us(0);
     custom_.reset();
     custom_.paula().set_clock(clock, ctx);
@@ -458,6 +459,9 @@ void AmigaHardware::set_right_button(bool pressed) {
 
 void AmigaHardware::set_chip_input(bool enabled) {
     chip_input_.store(enabled ? 1 : 0);
+    if (!enabled) {
+        joystick_read_.store(0);
+    }
 }
 
 void AmigaHardware::keyboard_key(u8 code) {
@@ -673,6 +677,9 @@ u16 AmigaHardware::read_custom(u32 reg, const VideoNow& video) {
     if (chip_input_.load() == 0 &&
         (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
         return 0;
+    }
+    if (reg == CustomChips::JOY1DAT) {
+        joystick_read_.store(1);
     }
     u16 word = custom_.read_word(reg, video);
     if (reg == CustomChips::INTREQR) {

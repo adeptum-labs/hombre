@@ -84,6 +84,9 @@ public:
     // them: until then the joystick registers read zero and the setters
     // below do nothing.
     void set_chip_input(bool enabled);
+    // Whether the program that has the chips has read JOY1DAT, the joystick
+    // in port 2, since it got them.
+    bool joystick_read() { return joystick_read_.load() != 0; }
     // A raw Amiga key code, the key-up bit included, as the keyboard sends it.
     void keyboard_key(u8 code);
     // The mouse in port 1 moves.
@@ -189,6 +192,7 @@ private:
     ChangeFn change_;
     void* change_ctx_;
     Relaxed<u8> chip_input_;
+    Relaxed<u8> joystick_read_;
     u64 beam_lag_us_;
 };
 
