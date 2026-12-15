@@ -30,6 +30,7 @@
 
 #include "../../hunk.hpp"
 #include "../exec/exec_lvo.hpp"
+#include "../timer_device/timer_device.hpp"
 
 namespace hombre {
 
@@ -1174,6 +1175,63 @@ void g_closedevice(BcplCall& c) {
     call_exec(c, exec_lvo::CloseDevice, call, ignored);
 }
 
+// TR_SETSYSTIME through an open timer.device request; false when the
+// device did not take it.
+bool set_system_time(BcplCall& c, u32 request, u32 seconds, u32 micros) {
+    CStrings strings(c);
+    LibraryCall open{};
+    open.a[0] = strings.host("timer.device");
+    open.a[1] = request;
+    open.d[0] = UNIT_VBLANK;
+    u32 error = 0;
+    if (open.a[0] == 0 || !call_exec(c, exec_lvo::OpenDevice, open, error) ||
+        static_cast<u8>(error) != 0) {
+        return false;
+    }
+    c.b.w16(request + io_Command, TR_SETSYSTIME);
+    c.b.w32(request + tv_secs, seconds);
+    c.b.w32(request + tv_micro, micros);
+    LibraryCall io{};
+    io.a[1] = request;
+    const bool done = c.b.ok() && call_exec(c, exec_lvo::DoIO, io, error) &&
+                      static_cast<u8>(error) == 0;
+    u32 ignored = 0;
+    call_exec(c, exec_lvo::CloseDevice, io, ignored);
+    return done;
+}
+
+// settime(v): sets the system time to the DateStamp in v; -1, or 0 when it
+// was not.
+void g_settime(BcplCall& c) {
+    const u32 v = c.arg(0) << 2;
+    const u32 ticks = c.b.r32(v + ds_Tick);
+    constexpr u32 kTicksPerSecond = detail::kTicksPerMinute / 60;
+    const u32 seconds = (c.b.r32(v + ds_Days) * detail::kMinutesPerDay +
+                         c.b.r32(v + ds_Minute)) * 60 + ticks / kTicksPerSecond;
+    const u32 micros = ticks % kTicksPerSecond * (1000000 / kTicksPerSecond);
+    c.result(0);
+    u32 port = 0;
+    if (!c.b.ok() || !call_exec(c, exec_lvo::CreateMsgPort, LibraryCall{}, port) || port == 0) {
+        return;
+    }
+    LibraryCall create{};
+    create.a[0] = port;
+    create.d[0] = TR_SIZE;
+    u32 request = 0;
+    u32 ignored = 0;
+    if (call_exec(c, exec_lvo::CreateIORequest, create, request) && request != 0) {
+        if (set_system_time(c, request, seconds, micros)) {
+            c.result(DOSTRUE);
+        }
+        LibraryCall remove{};
+        remove.a[0] = request;
+        call_exec(c, exec_lvo::DeleteIORequest, remove, ignored);
+    }
+    LibraryCall remove{};
+    remove.a[0] = port;
+    call_exec(c, exec_lvo::DeleteMsgPort, remove, ignored);
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -1295,6 +1353,7 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {123, g_named<dos_lvo::Lock, SHARED_LOCK>},
     {124, g_finddevinfo},
     {125, g_named<dos_lvo::CreateDir>},
+    {128, g_settime},
     {134, g_findcli},
 };
 

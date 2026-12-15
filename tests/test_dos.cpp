@@ -704,6 +704,20 @@ BcplProgram device_program() {
     return p.stop(0);
 }
 
+// Sets the clock to day 1000, minute 61, tick 75 and stores what settime
+// gave at kOut.
+BcplProgram clock_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 2).call(29).keep(16);
+    const u32 stamp[] = {1000, 61, 75};
+    for (u32 i = 0; i < 3; ++i) {
+        p.imm(1, i).load(2, 16).op({0xE58A}).imm(3, stamp[i]);
+        p.call(111);
+    }
+    p.load(1, 16).call(128).out(kOut);
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -2080,6 +2094,20 @@ void bcpl_code_does_device_io() {
     CHECK_EQ(r.get32(kOut + 4), 0u);
     CHECK_EQ(r.get32(kOut + 8) >> 16, static_cast<u32>(TR_GETSYSTIME));
     CHECK_EQ(r.get32(kOut + 12), 0u);
+}
+
+void bcpl_code_sets_the_clock() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", clock_program().file()});
+    Rig r(files);
+    g_dos.set_clock([]() -> u64 { return g_timer.sys_time_us() / 20000; });
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), DOSTRUE);
+    constexpr u64 kSeconds = 1000u * 86400 + 61 * 60 + 1;
+    CHECK_EQ(g_timer.sys_time_us() / 1000000, kSeconds);
+    g_dos.set_clock(nullptr);
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -12200,6 +12228,7 @@ int main() {
     bcpl_assign_adds_a_name();
     bcpl_assign_removes_a_name();
     bcpl_code_does_device_io();
+    bcpl_code_sets_the_clock();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
