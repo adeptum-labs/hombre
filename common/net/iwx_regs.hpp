@@ -104,6 +104,28 @@ inline constexpr u32 kFirstTbSize = 20;
 inline constexpr u32 kCpu1Cpu2SeparatorSection = 0xffffcccc;
 inline constexpr u32 kPagingSeparatorSection = 0xaaaabbbb;
 
+// Firmware TLV header and types.
+inline constexpr u32 kTlvUcodeMagic = 0x0a4c5749;
+inline constexpr u32 kUcodeTlvProbeMaxLen = 6;
+inline constexpr u32 kUcodeTlvSecRt = 19;
+inline constexpr u32 kUcodeTlvSecInit = 20;
+inline constexpr u32 kUcodeTlvSecWowlan = 21;
+inline constexpr u32 kUcodeTlvDefCalib = 22;
+inline constexpr u32 kUcodeTlvPhySku = 23;
+inline constexpr u32 kUcodeTlvNumOfCpu = 27;
+inline constexpr u32 kUcodeTlvApiChangesSet = 29;
+inline constexpr u32 kUcodeTlvEnabledCapabilities = 30;
+inline constexpr u32 kUcodeTlvNScanChannels = 31;
+inline constexpr u32 kUcodeTlvPaging = 32;
+inline constexpr u32 kUcodeTlvFwVersion = 36;
+inline constexpr u32 kUcodeTlvFwDbgDest = 38;
+inline constexpr u32 kUcodeTlvCmdVersions = 48;
+inline constexpr u32 kUcodeTlvIml = 52;
+inline constexpr u32 kUcodeTlvPnvmVersion = 62;
+inline constexpr u32 kUcodeTlvPnvmSku = 64;
+inline constexpr u32 kUcodeTlvPnvmData = 74;
+inline constexpr u32 kMaxScanChannels = 67;
+
 constexpr u32 rx_queue_cb_size(u32 values) {
     u32 exponent = 0;
     for (u32 value = values; value > 1; value >>= 1) {
@@ -249,6 +271,12 @@ inline constexpr u32 kNvmMacSkuFlagsBand52Enabled = 1u << 1;
 
 inline constexpr u16 kAliveStatusOk = 0xcafe;
 inline constexpr u32 kInitNvm = 1u << 1;
+inline constexpr u32 kAntA = 1u << 0;
+inline constexpr u32 kAntB = 1u << 1;
+inline constexpr u32 kAntC = 1u << 2;
+inline constexpr u32 kAntAb = kAntA | kAntB;
+inline constexpr u32 kAntBc = kAntB | kAntC;
+inline constexpr u32 kAntAbc = kAntA | kAntB | kAntC;
 
 inline constexpr u32 kFwPhyCfgRadioTypePos = 0;
 inline constexpr u32 kFwPhyCfgRadioType = 0x3;
@@ -417,6 +445,7 @@ constexpr u32 tx_cmd_offld_mh_size(u32 words) { return words << 8; }
 inline constexpr u32 kRateMcsModTypePos = 8;
 inline constexpr u32 kRateMcsCckMsk = 0u << kRateMcsModTypePos;
 inline constexpr u32 kRateMcsLegacyOfdmMsk = 1u << kRateMcsModTypePos;
+inline constexpr u32 kRateLegacyRateMsk = 0x7;
 inline constexpr u32 kRateMcsAntPos = 14;
 inline constexpr u32 kRateMcsAntAMsk = 1u << kRateMcsAntPos;
 
@@ -487,6 +516,11 @@ inline constexpr u8 kSessionProtectionNotif = 0xfb;
 
 constexpr u32 wide_id(u8 group, u8 cmd) {
     return (static_cast<u32>(group) << 8) | cmd;
+}
+
+// A command id that also names the version its wide header carries.
+constexpr u32 versioned_id(u8 group, u8 cmd, u8 version) {
+    return wide_id(group, cmd) | (static_cast<u32>(version) << 16);
 }
 
 // Context info and the structures it embeds.
@@ -581,6 +615,14 @@ struct rb_status {
     u32 unused;
 } __attribute__((packed));
 static_assert(sizeof(rb_status) == 12);
+
+struct fw_cmd_version {
+    u8 cmd;
+    u8 group;
+    u8 cmd_ver;
+    u8 notif_ver;
+} __attribute__((packed));
+static_assert(sizeof(fw_cmd_version) == 4);
 
 struct cmd_header {
     u8 code;
@@ -826,6 +868,11 @@ struct device_power_cmd {
 } __attribute__((packed));
 static_assert(sizeof(device_power_cmd) == 4);
 
+struct statistics_cmd {
+    u32 flags;
+} __attribute__((packed));
+static_assert(sizeof(statistics_cmd) == 4);
+
 struct mac_power_cmd {
     u32 id_and_color;
     u16 flags;
@@ -1005,6 +1052,12 @@ struct scan_results_notif {
     u32 duration;
 } __attribute__((packed));
 
+struct umac_scan_abort {
+    u32 uid;
+    u32 flags;
+} __attribute__((packed));
+static_assert(sizeof(umac_scan_abort) == 8);
+
 struct umac_scan_complete {
     u32 uid;
     u8 last_schedule;
@@ -1029,23 +1082,25 @@ struct umac_scan_iter_complete_notif {
 static_assert(sizeof(umac_scan_iter_complete_notif) == 16);
 
 // PHY context and RLC configuration.
-struct fw_channel_info_v1 {
+// The wide channel layout, which firmware with ULTRA_HB_CHANNELS expects.
+struct fw_channel_info {
+    u32 channel;
     u8 band;
-    u8 channel;
     u8 width;
     u8 ctrl_pos;
+    u8 reserved;
 } __attribute__((packed));
 
-struct phy_context_cmd {
+struct phy_context_cmd_uhb {
     u32 id_and_color;
     u32 action;
-    fw_channel_info_v1 ci;
+    fw_channel_info ci;
     u32 lmac_id;
     u32 rxchain_info;
     u32 dsp_cfg_flags;
     u32 reserved;
 } __attribute__((packed));
-static_assert(sizeof(phy_context_cmd) == 28);
+static_assert(sizeof(phy_context_cmd_uhb) == 32);
 
 struct rlc_properties {
     u32 rx_chain_info;
