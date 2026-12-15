@@ -643,12 +643,14 @@ bool Intuition::alert_takes(InputItem& item) {
     if (item.kind == Kind::Tick) {
         return false;
     }
+    // The release of a button that answered goes nowhere, whether or not
+    // another alert is up by then.
+    if (item.kind == Kind::Pointer && (item.released & alert_release_) != 0) {
+        const u8 swallowed = item.released & alert_release_;
+        alert_release_ = static_cast<u8>(alert_release_ & ~swallowed);
+        item.released = static_cast<u8>(item.released & ~swallowed);
+    }
     if (alert_.screen == 0) {
-        if (item.kind == Kind::Pointer && (item.released & alert_release_) != 0) {
-            const u8 swallowed = item.released & alert_release_;
-            alert_release_ = static_cast<u8>(alert_release_ & ~swallowed);
-            item.released = static_cast<u8>(item.released & ~swallowed);
-        }
         return false;
     }
     if (item.kind != Kind::Pointer) {
