@@ -423,7 +423,7 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
         // revolution of it, and DSKBLK comes once the last word read has
         // passed the head, so the next read starts where this one ended.
         const u64 hz = eclock_hz(video.standard);
-        const u64 revolution = hz / kFloppyRevolutionsPerSecond;
+        const u64 revolution = floppy_revolution(video.standard);
         u64 ends = 0;
         if (!floppy_.begin_read(word_sync, dsksync_.load(), video.eclocks, revolution, length,
                                 ends)) {

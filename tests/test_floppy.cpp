@@ -311,8 +311,8 @@ constexpr u64 kTrackWords = kFloppyTrackBytes / 2;
 
 // The first microsecond at which words words from the index have passed the
 // head.
-u64 us_after_words(u64 words) {
-    return us_at((words * kRevolutionClocks + kTrackWords - 1) / kTrackWords);
+u64 us_after_words(u64 words, u64 revolution = kRevolutionClocks) {
+    return us_at((words * revolution + kTrackWords - 1) / kTrackWords);
 }
 
 void disk_dma_reads_a_track_and_raises_dskblk_late() {
@@ -533,6 +533,59 @@ void a_read_after_dskblk_goes_on_past_the_words_read() {
     CHECK_EQ(next.empty() ? ~0u : next[0].sector, (sector + 1) % kSectors);
 }
 
+// A turbo drive turns the disk several times faster: the revolution, with
+// the index pulse and the sync search, the words passing the head and DSKBLK
+// all shorten by the same factor, and a real drive's speed is as before.
+void a_turbo_drive_scales_the_revolution_the_words_and_dskblk_together() {
+    constexpr u64 kTurboRevolution = kRevolutionClocks / kFloppyTurboFactor;
+    CHECK_EQ(floppy_revolution_clocks(709379, false), kRevolutionClocks);
+    CHECK_EQ(floppy_revolution_clocks(709379, true), kTurboRevolution);
+    const std::vector<u8> image = make_image();
+    DmaRig rig(image);
+    CHECK_EQ(rig.hardware.custom().floppy_revolution(VideoStandard::Pal), kRevolutionClocks);
+    rig.hardware.set_floppy_turbo(true);
+    CHECK_EQ(rig.hardware.custom().floppy_revolution(VideoStandard::Pal), kTurboRevolution);
+
+    // The index comes at every turbo revolution.
+    rig.prb(0x7F);
+    rig.prb(0x75);  // DF0, motor on, side 0, track 0
+    const auto icr = [&rig] { return rig.hardware.read(0xBFDD00, 1); };
+    rig.clock.now = us_at(kTurboRevolution) - 1;
+    CHECK_EQ(icr() & Cia::kIcrFlag, 0u);
+    rig.clock.now = us_at(kTurboRevolution);
+    CHECK_EQ(icr() & Cia::kIcrFlag, Cia::kIcrFlag);
+
+    // A track read from the index: DSKBLK once its words have passed, by the
+    // turbo revolution, and the same words as at a real drive's speed.
+    rig.word(CustomChips::DMACON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                              CustomChips::kDiskDma));
+    rig.word(CustomChips::ADKCON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kWordSync | 0x1100));
+    rig.word(CustomChips::DSKPTH, 0);
+    rig.word(CustomChips::DSKPTL, 0x1000);
+    rig.word(CustomChips::DSKSYNC, static_cast<u16>(kMfmSync));
+    rig.clock.now = us_at(3 * kTurboRevolution);
+    const u64 start = rig.clock.now;
+    rig.word(CustomChips::DSKLEN, 0x9980);
+    rig.word(CustomChips::DSKLEN, 0x9980);
+    const u64 end = rig.hardware.custom().disk_dma_end_us();
+    const u64 words_pass = us_after_words(3 + 6528, kTurboRevolution) -
+                           us_after_words(0, kTurboRevolution);
+    CHECK_EQ(end - start, words_pass);
+    CHECK(words_pass < us_after_words(3 + 6528) / kFloppyTurboFactor + 2);
+    rig.clock.now = end - 1;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
+    rig.clock.now = end;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) != 0);
+    const std::vector<DecodedSector> sectors = decode_stream(rig.memory.data() + 0x1000, 6528 * 2);
+    CHECK_EQ(sectors.size(), kSectors);
+
+    // Back at a real drive's speed the revolution is the old one.
+    rig.hardware.set_floppy_turbo(false);
+    CHECK_EQ(rig.hardware.custom().floppy_revolution(VideoStandard::Pal), kRevolutionClocks);
+}
+
 }
 
 int main() {
@@ -546,5 +599,6 @@ int main() {
     the_index_sets_cia_b_flag_each_revolution();
     a_read_after_the_index_starts_at_the_first_sector();
     a_read_after_dskblk_goes_on_past_the_words_read();
+    a_turbo_drive_scales_the_revolution_the_words_and_dskblk_together();
     return check::finish("test_floppy");
 }

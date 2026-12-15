@@ -426,6 +426,12 @@ void AmigaHardware::set_floppy_image(u32 drive, const u8* image, u32 bytes) {
     changed();
 }
 
+void AmigaHardware::set_floppy_turbo(bool turbo) {
+    custom_.set_floppy_turbo(turbo);
+    follow_index(sample());
+    changed();
+}
+
 // The selected drive's index pulses reach CIA-B's FLAG input while it
 // turns a disk, one at every whole revolution of the E clock count.
 void AmigaHardware::follow_index(const VideoNow& video) {
@@ -433,7 +439,7 @@ void AmigaHardware::follow_index(const VideoNow& video) {
         cia_b_.set_flag_pulses(video.eclocks, Cia::kNever, 0);
         return;
     }
-    const u64 revolution = eclock_hz(video.standard) / kFloppyRevolutionsPerSecond;
+    const u64 revolution = custom_.floppy_revolution(video.standard);
     cia_b_.set_flag_pulses(video.eclocks, (video.eclocks / revolution + 1) * revolution,
                            revolution);
 }

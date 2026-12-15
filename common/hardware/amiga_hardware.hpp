@@ -54,6 +54,10 @@ public:
     }
     // The ADF image in a floppy drive, read-only, for the drive model.
     void set_floppy_image(u32 drive, const u8* image, u32 bytes);
+    // Turns the disks of the drives at turbo speed, or at the speed of a real
+    // drive: the words pass the head, the index comes and DSKBLK follows in
+    // a revolution of the one length.
+    void set_floppy_turbo(bool turbo);
     // Lets disk DMA write the image in a drive; null protects it again.
     void set_floppy_writable(u32 drive, u8* image);
     void set_floppy_written_hook(FloppyWritten hook, void* ctx);

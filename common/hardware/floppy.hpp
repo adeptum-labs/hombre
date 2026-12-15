@@ -42,6 +42,16 @@ inline constexpr u32 kFloppyMaxSectors = 22;
 inline constexpr u32 kFloppyTracks = 160;
 inline constexpr u32 kFloppyCylinders = 80;
 inline constexpr u32 kFloppyRevolutionsPerSecond = 5;
+// How many times faster than a real drive a turbo one turns the disk: the
+// words pass the head, the index comes round and DSKBLK follows this much
+// sooner, all by the length of one revolution.
+inline constexpr u32 kFloppyTurboFactor = 6;
+
+// The E clock counts one revolution of a disk takes, at eclock_hz counts a
+// second.
+inline constexpr u64 floppy_revolution_clocks(u64 eclock_hz, bool turbo) {
+    return eclock_hz / kFloppyRevolutionsPerSecond / (turbo ? kFloppyTurboFactor : 1);
+}
 
 // Told of the sectors disk DMA stored in a drive's image, a bit of mask each.
 using FloppyWritten = void (*)(void* ctx, u32 drive, u32 track, u32 mask);

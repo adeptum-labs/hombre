@@ -354,6 +354,13 @@ public:
     // runs. A reset keeps them.
     void set_chipset(Chipset chipset) { chipset_.store(static_cast<u8>(chipset)); }
     Chipset chipset() { return static_cast<Chipset>(chipset_.load()); }
+    // Whether the drives turn their disks at turbo speed; real speed unless
+    // set otherwise. A reset keeps it.
+    void set_floppy_turbo(bool turbo) { floppy_turbo_.store(turbo ? 1 : 0); }
+    // The E clock counts a revolution of the disk takes at the standard.
+    u64 floppy_revolution(VideoStandard standard) {
+        return floppy_revolution_clocks(eclock_hz(standard), floppy_turbo_.load() != 0);
+    }
     // VPOSR bits 14 to 8 of the chips at the standard.
     u16 agnus_id(VideoStandard standard) { return agnus_id_of(chipset(), standard); }
     // BEAMCON0 came with the ECS Agnus.
@@ -448,6 +455,7 @@ private:
     Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
     Relaxed<u8> chipset_;
+    Relaxed<u8> floppy_turbo_;
     Relaxed<u16> colours_[kColours];
     Relaxed<u16> clxcon_;
     Relaxed<u16> clxdat_;
