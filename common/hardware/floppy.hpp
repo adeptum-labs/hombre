@@ -85,11 +85,14 @@ public:
     // Whether the selected drive turns a disk, which then gives its index
     // pulse once a revolution: one is in and its motor is on.
     bool spinning() const;
-    // Starts a read of the selected drive's track from turned parts of a
-    // revolution of revolution after its index. With word_sync, the words
-    // that follow the next word equal to sync are read. False when no
-    // drive with an image is selected, or no sync word is ahead.
-    bool begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution);
+    // Starts a read of words words of the selected drive's track from turned
+    // parts of a revolution of revolution after its index. With word_sync,
+    // the words that follow the next word equal to sync are read. ends is
+    // set to the count at which the last of them has passed the head, the
+    // words before them included. False when no drive with an image is
+    // selected, or no sync word is ahead.
+    bool begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution, u32 words,
+                    u64& ends);
     // The next word of the read, moving the drive's rotational position on.
     bool next_word(u16& out);
 

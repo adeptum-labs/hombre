@@ -407,7 +407,6 @@ void CustomChips::write_dsklen(u16 value, const VideoNow& video) {
 }
 
 void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
-    const u64 now_us = video.now_us;
     const u32 length = value & kDiskLength;
     const u32 needed = kDmaEnable | kDiskDma;
     if (length == 0 || chip_memory_ == nullptr || (dmacon_.load() & needed) != needed) {
@@ -415,10 +414,27 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
         return;
     }
     dsk_write_ = (value & kDiskWrite) != 0;
-    // The end before the flag that says there is one, for other processors.
-    dsk_end_us_.store_release(now_us + u64{length} * 2);
-    dsk_active_.store_release(1);
     const u32 pointer = long_of(dskpt_);
+    const bool reads = !dsk_write_ && pointer < chip_bytes_;
+    const bool word_sync = reads && (adkcon_.load() & kWordSync) != 0;
+    u64 end_us = video.now_us + u64{length} * 2;
+    if (reads) {
+        // The disk turns with the E clock: the index passes at every whole
+        // revolution of it, and DSKBLK comes once the last word read has
+        // passed the head, so the next read starts where this one ended.
+        const u64 hz = eclock_hz(video.standard);
+        const u64 revolution = hz / kFloppyRevolutionsPerSecond;
+        u64 ends = 0;
+        if (!floppy_.begin_read(word_sync, dsksync_.load(), video.eclocks, revolution, length,
+                                ends)) {
+            dsk_active_.store(0);
+            return;
+        }
+        end_us = video.now_us + ((ends - video.eclocks) * 1000000 + hz - 1) / hz;
+    }
+    // The end before the flag that says there is one, for other processors.
+    dsk_end_us_.store_release(end_us);
+    dsk_active_.store_release(1);
     if (pointer >= chip_bytes_) {
         return;
     }
@@ -426,14 +442,6 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
     const u32 count = length < capacity ? length : capacity;
     if (dsk_write_) {
         floppy_.write_track(chip_memory_ + pointer, 2 * count);
-        return;
-    }
-    const bool word_sync = (adkcon_.load() & kWordSync) != 0;
-    // The disk turns with the E clock: the index passes at every whole
-    // revolution of it.
-    const u64 revolution = eclock_hz(video.standard) / kFloppyRevolutionsPerSecond;
-    if (!floppy_.begin_read(word_sync, dsksync_.load(), video.eclocks, revolution)) {
-        dsk_active_.store(0);
         return;
     }
     if (word_sync) {

@@ -256,7 +256,8 @@ void a_written_image_is_encoded_again() {
 
     const auto first_data = [&drives] {
         std::vector<u8> stream(kFloppyTrackBytes);
-        CHECK(drives.begin_read(false, 0, 0, 1));
+        u64 ends = 0;
+        CHECK(drives.begin_read(false, 0, 0, 1, kFloppyTrackBytes / 2, ends));
         for (usize i = 0; i < stream.size(); i += 2) {
             u16 word = 0;
             CHECK(drives.next_word(word));
@@ -297,6 +298,23 @@ struct DmaRig {
     u16 read(u32 reg) { return static_cast<u16>(hardware.read(0xDFF000 + reg, 2)); }
 };
 
+// The E clock counts of a revolution at PAL, five a second.
+constexpr u64 kRevolutionClocks = 709379 / 5;
+
+// The first microsecond at which the E clock count reaches eclocks.
+u64 us_at(u64 eclocks) {
+    return (eclocks * 5 * 1000000 + 3546895 - 1) / 3546895;
+}
+
+// A track's words pass the head evenly through a revolution.
+constexpr u64 kTrackWords = kFloppyTrackBytes / 2;
+
+// The first microsecond at which words words from the index have passed the
+// head.
+u64 us_after_words(u64 words) {
+    return us_at((words * kRevolutionClocks + kTrackWords - 1) / kTrackWords);
+}
+
 void disk_dma_reads_a_track_and_raises_dskblk_late() {
     const std::vector<u8> image = make_image();
     DmaRig rig(image);
@@ -324,9 +342,11 @@ void disk_dma_reads_a_track_and_raises_dskblk_late() {
 
     CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
     CHECK((rig.read(CustomChips::DSKBYTR) & 0x4000) != 0);
-    rig.clock.now = 13055;
+    // From the index two gap words and the sync word pass before the 6528
+    // words read.
+    rig.clock.now = us_after_words(3 + 6528) - 1;
     CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
-    rig.clock.now = 13056;
+    rig.clock.now = us_after_words(3 + 6528);
     CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) != 0);
     CHECK((rig.read(CustomChips::DSKBYTR) & 0x4000) == 0);
 
@@ -386,14 +406,6 @@ void disk_dma_writes_a_track_of_a_writable_disk() {
     CHECK_EQ(written.drive, 0u);
     CHECK_EQ(written.track, 0u);
     CHECK_EQ(written.mask, 0x7FFu);
-}
-
-// The E clock counts of a revolution at PAL, five a second.
-constexpr u64 kRevolutionClocks = 709379 / 5;
-
-// The first microsecond at which the E clock count reaches eclocks.
-u64 us_at(u64 eclocks) {
-    return (eclocks * 5 * 1000000 + 3546895 - 1) / 3546895;
 }
 
 // The selected drive's index reaches CIA-B's FLAG input once a revolution
@@ -476,6 +488,51 @@ void a_read_after_the_index_starts_at_the_first_sector() {
     CHECK_EQ(first_sector(us_at(3 * kRevolutionClocks + kRevolutionClocks / 2)), 6u);
 }
 
+// A track loader reads the header of the sector under the head, and once
+// DSKBLK comes reads the sectors after it: the disk has turned past every
+// word the first read took, so the second finds the next sector, not the
+// same one again.
+void a_read_after_dskblk_goes_on_past_the_words_read() {
+    constexpr u16 kHeaderWords = 32;
+    const std::vector<u8> image = make_image();
+    DmaRig rig(image);
+    rig.prb(0x7F);
+    rig.prb(0x75);  // DF0, motor on, side 0, track 0
+    rig.word(CustomChips::DMACON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                              CustomChips::kDiskDma));
+    rig.word(CustomChips::ADKCON,
+             static_cast<u16>(CustomChips::kSetClear | CustomChips::kWordSync | 0x1100));
+    rig.word(CustomChips::DSKSYNC, static_cast<u16>(kMfmSync));
+    const auto read = [&rig](u16 pointer, u16 words) {
+        rig.word(CustomChips::DSKPTH, 0);
+        rig.word(CustomChips::DSKPTL, pointer);
+        rig.word(CustomChips::DSKLEN, static_cast<u16>(0x8000 | words));
+        rig.word(CustomChips::DSKLEN, static_cast<u16>(0x8000 | words));
+    };
+    const u64 start = us_at(3 * kRevolutionClocks + kRevolutionClocks / 4);
+    rig.clock.now = start;
+    read(0x1000, kHeaderWords);
+    // The second sync word, then the sector's info.
+    const u8* header = rig.memory.data() + 0x1000;
+    CHECK_EQ(get16(header), kMfmSync);
+    const u32 sector = (joined(value_at(header + 2), value_at(header + 6)) >> 8) & 0xFF;
+
+    // Not before the sync word and the header have passed the head.
+    const u64 end = rig.hardware.custom().disk_dma_end_us();
+    CHECK(end >= start + us_after_words(kHeaderWords + 1));
+    rig.clock.now = end - 1;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) == 0);
+    rig.clock.now = end;
+    CHECK((rig.read(CustomChips::INTREQR) & CustomChips::kDiskBlockInterrupt) != 0);
+
+    read(0x2000, kFloppyEncodedSectorBytes / 2);
+    const std::vector<DecodedSector> next =
+        decode_stream(rig.memory.data() + 0x2000, kFloppyEncodedSectorBytes);
+    CHECK_EQ(next.size(), 1u);
+    CHECK_EQ(next.empty() ? ~0u : next[0].sector, (sector + 1) % kSectors);
+}
+
 }
 
 int main() {
@@ -488,5 +545,6 @@ int main() {
     disk_dma_writes_a_track_of_a_writable_disk();
     the_index_sets_cia_b_flag_each_revolution();
     a_read_after_the_index_starts_at_the_first_sector();
+    a_read_after_dskblk_goes_on_past_the_words_read();
     return check::finish("test_floppy");
 }

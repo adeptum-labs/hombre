@@ -356,29 +356,32 @@ bool FloppyDrives::ensure_track(const Drive& drive) {
     return track_bytes_ != 0;
 }
 
-bool FloppyDrives::begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution) {
+bool FloppyDrives::begin_read(bool word_sync, u16 sync, u64 turned, u64 revolution, u32 words,
+                               u64& ends) {
     lock();
     reading_ = kDrives;
     bool ok = selected_ < kDrives && ensure_track(drives_[selected_]);
     if (ok) {
-        const u32 words = track_bytes_ / 2;
-        u32 position = revolution == 0
-                           ? 0
-                           : static_cast<u32>((turned % revolution) * words / revolution);
+        const u32 track_words = track_bytes_ / 2;
+        const u64 into = revolution == 0 ? 0 : turned % revolution;
+        const u32 position =
+            revolution == 0 ? 0 : static_cast<u32>(into * track_words / revolution);
+        // The words that pass the head before the first one read.
+        u32 skipped = 0;
         if (word_sync) {
-            u32 found = 0;
-            for (; found < words; ++found) {
-                if (word_at((position + found) % words) == sync) {
-                    break;
-                }
+            while (skipped < track_words &&
+                   word_at((position + skipped) % track_words) != sync) {
+                ++skipped;
             }
-            ok = found != words;
-            if (ok) {
-                position = (position + found + 1) % words;
-            }
+            ok = skipped != track_words;
+            ++skipped;
         }
         if (ok) {
-            drives_[selected_].word_position = position;
+            // Rounded up: a read started then begins at the word after the
+            // last one this one takes.
+            const u64 passed = u64{position} + skipped + words;
+            ends = turned - into + (passed * revolution + track_words - 1) / track_words;
+            drives_[selected_].word_position = (position + skipped) % track_words;
             reading_ = selected_;
         }
     }
