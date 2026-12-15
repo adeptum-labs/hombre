@@ -451,6 +451,28 @@ BcplProgram vector_program() {
     return p.stop(0);
 }
 
+// writef with every format, then each of the other writers.
+BcplProgram format_program() {
+    BcplProgram p;
+    p.procedure(1);
+    const u32 numbers[] = {static_cast<u32>(-42), 123, 0xBEEF, 0x12AB, 8, 7, 99, 5};
+    for (u32 k = 5; k <= 12; ++k) {
+        p.arg_imm(k, numbers[k - 5]);
+    }
+    p.arg_str(13, "lo");
+    p.str(1, "format").str(2, "ab").str(3, "cd").imm(4, 'x').call(74);
+    p.str(1, "ab").imm(2, 4).call(53);
+    p.imm(1, static_cast<u32>(-7)).call(70);
+    p.imm(1, 255).imm(2, 4).call(71);
+    p.imm(1, 8).imm(2, 3).call(72);
+    p.imm(1, 5).imm(2, 3).call(69);
+    p.imm(1, '!').call(56);
+    p.call(68);
+    p.bstr("format", "[%S][%T8][%C][%N][%i5][%X4][%X8][%O3][%U4][%$%N][%%][%s]\n");
+    p.bstr("ab", "ab").bstr("cd", "cd").bstr("lo", "lo");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1567,6 +1589,17 @@ void bcpl_getvec_gives_cleared_memory() {
                                return line.find("freevec of") != std::string::npos;
                            }),
              1);
+}
+
+void bcpl_writef_writes_bcpl_formats() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", format_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(g_console == "[ab][cd      ][x][-42][  123][BEEF][000012AB][010][   7][5][%][lo]\n"
+                       "ab  -700FF010  5!\n");
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11674,6 +11707,7 @@ int main() {
     bcpl_multiplies_and_divides();
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
+    bcpl_writef_writes_bcpl_formats();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

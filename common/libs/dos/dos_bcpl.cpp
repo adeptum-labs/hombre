@@ -72,6 +72,9 @@ constexpr u32 kUnsupportedCode = 5;
 constexpr u32 kMaxUpb = 1u << 20;
 constexpr u32 kMaxVecBytes = 16u << 20;
 
+// The longs of a frame writef takes its format and arguments from.
+constexpr u32 kMaxWritefArgs = 32;
+
 // Data rather than a procedure: the vector's size, the coroutine chain,
 // IntuitionBase, the command of a new CLI and the copies of the CLI.
 constexpr bool is_data_global(i32 g) {
@@ -235,6 +238,177 @@ void g_findcli(BcplCall& c) {
     }
 }
 
+void read_bstr(BcplCall& c, u32 bptr, char (&out)[kMaxName]) {
+    DosOps::read_bstr_guest(c.b, bptr, out, sizeof out);
+}
+
+// Text bound for the command's output, passed to Write in pieces.
+class Output {
+public:
+    explicit Output(BcplCall& c) : c_(c) {}
+    ~Output() { flush(); }
+    Output(const Output&) = delete;
+    Output& operator=(const Output&) = delete;
+
+    void put(char ch) {
+        if (held_ == sizeof buffer_) {
+            flush();
+        }
+        buffer_[held_++] = static_cast<u8>(ch);
+    }
+
+    void spaces(u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            put(' ');
+        }
+    }
+
+    // The BSTR, padded with spaces up to width.
+    void bstr(u32 bptr, u32 width) {
+        char text[kMaxName];
+        read_bstr(c_, bptr, text);
+        u32 n = 0;
+        for (; text[n] != '\0'; ++n) {
+            put(text[n]);
+        }
+        spaces(width > n ? width - n : 0);
+    }
+
+    // In decimal, right-justified in width and never cut.
+    void decimal(u32 magnitude, bool negative, u32 width) {
+        char digits[11];
+        u32 n = 0;
+        do {
+            digits[n++] = static_cast<char>('0' + magnitude % 10);
+            magnitude /= 10;
+        } while (magnitude != 0);
+        const u32 length = n + (negative ? 1 : 0);
+        spaces(width > length ? width - length : 0);
+        if (negative) {
+            put('-');
+        }
+        while (n != 0) {
+            put(digits[--n]);
+        }
+    }
+
+    void number(u32 value, u32 width) {
+        const bool negative = static_cast<i32>(value) < 0;
+        decimal(negative ? 0 - value : value, negative, width);
+    }
+
+    // Exactly width digits of bits bits each, from the low end.
+    void digits(u32 value, u32 bits, u32 width) {
+        for (u32 i = width; i != 0; --i) {
+            const u32 shift = (i - 1) * bits;
+            const u32 digit = shift < 32 ? (value >> shift) & ((1u << bits) - 1) : 0;
+            put("0123456789ABCDEF"[digit]);
+        }
+    }
+
+private:
+    void flush() {
+        u32 fh = 0;
+        if (held_ == 0 || !call_dos(c_, dos_lvo::Output, {}, fh)) {
+            return;
+        }
+        if (fh == 0) {
+            LogLine().text("dos: BCPL output with no output stream").send();
+        } else {
+            (void)c_.d.write_handle(fh, buffer_, held_);
+        }
+        held_ = 0;
+    }
+
+    BcplCall& c_;
+    u8 buffer_[kMaxName];
+    u32 held_ = 0;
+};
+
+// A width of writef: one digit, or a letter counting on from 10.
+u32 width_of(char ch) {
+    if (ch >= '0' && ch <= '9') {
+        return static_cast<u32>(ch - '0');
+    }
+    const char upper = static_cast<char>(ch & ~0x20);
+    return upper >= 'A' && upper <= 'Z' ? static_cast<u32>(upper - 'A') + 10 : 0;
+}
+
+// writef(format, args...): %S, %C, %N, %$ and %%, and %In, %Xn, %On, %Un
+// and %Tn whose width n is the one character after the letter.
+void g_writef(BcplCall& c) {
+    char format[kMaxName];
+    read_bstr(c, c.arg(0), format);
+    u32 next = 1;  // the frame index of the next argument
+    const auto take = [&c, &next] { return next < kMaxWritefArgs ? c.arg(next++) : 0u; };
+    Output out(c);
+    for (u32 i = 0; format[i] != '\0'; ++i) {
+        if (format[i] != '%' || format[i + 1] == '\0') {
+            out.put(format[i]);
+            continue;
+        }
+        const char letter = format[++i];
+        const char kind = letter >= 'a' && letter <= 'z' ? static_cast<char>(letter - 0x20) : letter;
+        u32 width = 0;
+        if ((kind == 'I' || kind == 'X' || kind == 'O' || kind == 'U' || kind == 'T') &&
+            format[i + 1] != '\0') {
+            width = width_of(format[++i]);
+        }
+        switch (kind) {
+        case 'S':
+        case 'T': out.bstr(take(), width); break;
+        case 'C': out.put(static_cast<char>(take())); break;
+        case 'N':
+        case 'I': out.number(take(), width); break;
+        case 'U': out.decimal(take(), false, width); break;
+        case 'X': out.digits(take(), 4, width); break;
+        case 'O': out.digits(take(), 3, width); break;
+        case '$': take(); break;
+        default: out.put(letter); break;
+        }
+    }
+}
+
+void g_writes(BcplCall& c) {
+    Output(c).bstr(c.arg(0), 0);
+}
+
+void g_writet(BcplCall& c) {
+    Output(c).bstr(c.arg(0), c.arg(1));
+}
+
+void g_writen(BcplCall& c) {
+    Output(c).number(c.arg(0), 0);
+}
+
+void g_writei(BcplCall& c) {
+    Output(c).number(c.arg(0), c.arg(1));
+}
+
+void g_writehex(BcplCall& c) {
+    Output(c).digits(c.arg(0), 4, c.arg(1));
+}
+
+void g_writeoct(BcplCall& c) {
+    Output(c).digits(c.arg(0), 3, c.arg(1));
+}
+
+void write_character(BcplCall& c, u32 ch) {
+    u32 fh = 0;
+    u32 ignored = 0;
+    if (call_dos(c, dos_lvo::Output, {}, fh)) {
+        call_dos(c, dos_lvo::FPutC, {fh, ch}, ignored);
+    }
+}
+
+void g_wrch(BcplCall& c) {
+    write_character(c, c.arg(0));
+}
+
+void g_newline(BcplCall& c) {
+    write_character(c, '\n');
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -256,6 +430,15 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {28, g_globin},
     {29, g_getvec},
     {30, g_freevec},
+    {53, g_writet},
+    {56, g_wrch},
+    {68, g_newline},
+    {69, g_writei},
+    {70, g_writen},
+    {71, g_writehex},
+    {72, g_writeoct},
+    {73, g_writes},
+    {74, g_writef},
     {84, g_tidyup},
     {89, g_segment_array},
     {134, g_findcli},
