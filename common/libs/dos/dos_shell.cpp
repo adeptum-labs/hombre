@@ -344,7 +344,6 @@ bool Dos::path_add(const char* dir, u32& error) {
         error = b.r32(p.process + pr_Result2);
         return false;
     }
-    constexpr u32 kPathNodeBytes = 8;
     const u32 node = exec_->alloc_mem(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
     if (node == 0) {
         DosOps::free_user_lock(*this, lock_bptr);
@@ -412,7 +411,6 @@ bool Dos::path_remove(const char* dir, u32& error) {
         set_last_error(error);
         return false;
     }
-    constexpr u32 kPathNodeBytes = 8;
     DosOps::free_user_lock(*this, p.path_locks[index]);
     exec_->free_mem(p.path_nodes[index], kPathNodeBytes);
     for (u32 i = index; i + 1 < p.path_count; ++i) {

@@ -723,7 +723,6 @@ void DosOps::cleanup_command(Dos& d, u32 process, u32 saved_current_dir, u32 sav
 }
 
 void DosOps::free_paths(Dos& d, Dos::ProcContext& p) {
-    constexpr u32 kPathNodeBytes = 8;
     for (u32 i = 0; i < p.path_count && i < Dos::kMaxPathDirs; ++i) {
         free_user_lock(d, p.path_locks[i]);
         if (p.path_nodes[i] != 0) {
@@ -1053,7 +1052,6 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
         output = parent_cos;
         close_output = false;
     }
-    constexpr u32 kPathNodeBytes = 8;
     for (u32 i = 0; i < parent.path_count && i < kMaxPathDirs; ++i) {
         const i64 slot = DosOps::lock_slot(*this, parent.path_locks[i]);
         if (slot < 0) {

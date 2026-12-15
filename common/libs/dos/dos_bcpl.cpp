@@ -1133,8 +1133,12 @@ void g_libcall(BcplCall& c) {
 }
 
 // freeobj(lock): adopted first, as the lock may be an assign's that the
-// code just took out of the list.
+// code just took out of the list. A lock of the path stays until the command
+// ends: only then is it known whether its node left the chain.
 void g_freeobj(BcplCall& c) {
+    if (DosOps::bcpl_path_lock(c.d, c.arg(0))) {
+        return;
+    }
     DosOps::bcpl_adopt_dos_list(c.d, c.b);
     u32 ignored = 0;
     if (!DosOps::bcpl_free_assign_lock(c.d, c.arg(0))) {
@@ -1698,7 +1702,90 @@ void DosOps::bcpl_command_ended(Dos& d, Bus& b, Dos::ProcContext& p) {
     if (p.bcpl_called) {
         p.bcpl_called = false;
         bcpl_adopt_dos_list(d, b);
+        bcpl_adopt_path(d, p);
     }
+}
+
+void DosOps::bcpl_adopt_path(Dos& d, Dos::ProcContext& p) {
+    if (p.cli == 0) {
+        return;
+    }
+    Bus b(*d.m_);
+    u32 nodes[Dos::kMaxPathDirs];
+    u32 locks[Dos::kMaxPathDirs];
+    u32 count = 0;
+    u32* const old_nodes = p.path_nodes;
+    u32* const old_end = old_nodes + p.path_count;
+    u32 node = b.r32(p.cli + cli_CommandDir) << 2;
+    // Bounded, as the chain may loop.
+    for (u32 n = 0; node != 0 && n < 4 * Dos::kMaxPathDirs; ++n) {
+        const u32 next = b.r32(node) << 2;
+        const u32 lock = b.r32(node + 4);
+        if (!b.ok()) {
+            break;
+        }
+        const u32* const old = std::find(old_nodes, old_end, node);
+        const bool ours = old != old_end && p.path_locks[old - old_nodes] == lock;
+        const bool listed = std::find(locks, locks + count, lock) != locks + count;
+        if (count < Dos::kMaxPathDirs && !listed && (ours || lock_slot(d, lock) >= 0)) {
+            u32 kept = node;
+            if (!ours) {
+                kept = d.exec_->alloc_mem(kPathNodeBytes, MEMF_PUBLIC | MEMF_CLEAR);
+                if (kept == 0) {
+                    break;
+                }
+                b.w32(kept + 4, lock);
+                (void)free_getvec(*d.exec_, *d.m_, node);
+                // The lock may be one the path had; if not, it was the
+                // command's and now stays.
+                const i64 slot = lock_slot(d, lock);
+                if (slot >= 0) {
+                    d.lock_slots_[slot].owner = 0;
+                }
+            }
+            nodes[count] = kept;
+            locks[count++] = lock;
+        }
+        node = next;
+    }
+    for (u32 i = 0; i < p.path_count; ++i) {
+        if (std::find(nodes, nodes + count, p.path_nodes[i]) == nodes + count) {
+            d.exec_->free_mem(p.path_nodes[i], kPathNodeBytes);
+        }
+        if (std::find(locks, locks + count, p.path_locks[i]) == locks + count) {
+            free_user_lock(d, p.path_locks[i]);
+        }
+    }
+    std::copy(nodes, nodes + count, p.path_nodes);
+    std::copy(locks, locks + count, p.path_locks);
+    p.path_count = count;
+    Bus links(*d.m_);
+    links.w32(p.cli + cli_CommandDir, count != 0 ? nodes[0] >> 2 : 0);
+    for (u32 i = 0; i < count; ++i) {
+        links.w32(nodes[i], i + 1 < count ? nodes[i + 1] >> 2 : 0);
+    }
+}
+
+bool DosOps::bcpl_path_node(const Dos& d, u32 at) {
+    for (u32 i = 0; i < d.procs_.size(); ++i) {
+        const Dos::ProcContext& p = d.procs_[i];
+        if (p.used && std::find(p.path_nodes, p.path_nodes + p.path_count, at) !=
+                          p.path_nodes + p.path_count) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DosOps::bcpl_path_lock(const Dos& d, u32 bptr) {
+    for (u32 i = 0; i < d.procs_.size(); ++i) {
+        const Dos::ProcContext& p = d.procs_[i];
+        if (p.used && std::find(p.path_locks, p.path_locks + p.path_count, bptr) !=
+                          p.path_locks + p.path_count) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
@@ -1712,6 +1799,10 @@ bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
             dropped = {};
             d.exec_->free_mem(at, bytes);
         }
+        return true;
+    }
+    // Path frees each node it walks; it goes when the command ends.
+    if (bcpl_path_node(d, at)) {
         return true;
     }
     const auto within = [at](u32 node, u32 bytes) { return at >= node && at < node + bytes; };

@@ -1853,6 +1853,62 @@ void bcpl_freevec_takes_only_getvec_blocks() {
     CHECK(logged_containing("it is no getvec block"));
 }
 
+// What 1.3's Path does with the CLI's list, which its startup keeps in
+// G136 and writes back: RESET unlocks and frees every node, ADD puts a node
+// of its own in front.
+constexpr u16 kCommandDirGlobal = 4 * 136;
+
+BcplProgram path_reset_program() {
+    BcplProgram p;
+    p.procedure(1).op({0x222A, kCommandDirGlobal});  // D1 = G136
+    p.op({0x4A81, 0x6700, 0x002E});                  // loop: TST.L D1 ; BEQ done
+    p.keep(16).op({0xE589, 0x2641, 0x2353, 0x0014, 0x222B, 0x0004}).call(109);
+    p.load(1, 16).call(30).load(1, 20).op({0x6000, 0xFFD0});
+    p.op({0x42AA, kCommandDirGlobal});               // done: G136 = 0
+    return p.stop(0);
+}
+
+BcplProgram path_add_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 1).call(29).keep(20);
+    p.str(1, "dir").call(108).keep(24);
+    p.load(1, 20).op({0xE589, 0x2641, 0x2769, 0x0018, 0x0004});  // node!1 = lock
+    p.op({0x26AA, kCommandDirGlobal});                           // node!0 = G136
+    p.op({0x2569, 0x0014, kCommandDirGlobal});                   // G136 = node
+    p.bstr("dir", "Devs");
+    return p.stop(0);
+}
+
+void bcpl_path_changes_the_path() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Reset", path_reset_program().file()});
+    files.push_back({"C/Add", path_add_program().file()});
+    Rig r(files);
+    u32 error = 0;
+    const u32 free_before = g_exec.avail_mem(0);
+    CHECK(g_dos.path_add("S:", error));
+    CHECK(g_dos.path_add("C:", error));
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Reset", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(g_dos.path_count(), 0u);
+    CHECK_EQ(r.get32(r.call(dos_lvo::Cli) + cli_CommandDir), 0u);
+    CHECK_EQ(g_exec.avail_mem(0), free_before);
+    CHECK(!logged_containing("refused"));
+
+    CHECK(g_dos.path_add("S:", error));
+    CHECK(g_dos.run_command("C:Add", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(g_dos.path_count(), 2u);
+    char name[128] = {};
+    CHECK(g_dos.path_name(0, name, sizeof name));
+    CHECK(std::string(name) == "HombreTest:Devs");
+    CHECK(g_dos.path_name(1, name, sizeof name));
+    CHECK(std::string(name) == "HombreTest:S");
+    g_dos.path_reset();
+    CHECK_EQ(g_exec.avail_mem(0), free_before);
+}
+
 void bcpl_writef_writes_bcpl_formats() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", format_program().file()});
@@ -12271,6 +12327,7 @@ int main() {
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
     bcpl_freevec_takes_only_getvec_blocks();
+    bcpl_path_changes_the_path();
     bcpl_writef_writes_bcpl_formats();
     bcpl_output_that_cannot_be_written_is_dropped();
     bcpl_bounds_the_width_of_a_field();

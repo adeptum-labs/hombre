@@ -56,6 +56,7 @@ inline constexpr u32 kConsoleOut = 1;
 inline constexpr u32 kHandleBptrMask = 0x003FFFFF;
 inline constexpr u32 kHandleGenerationShift = 30;
 inline constexpr u32 kHandleGenerationMask = 3;
+inline constexpr u32 kPathNodeBytes = 8;            // a node of cli_CommandDir
 inline constexpr u32 kMaxName = 256;                // bytes of a guest name dos reads, NUL included
 
 inline constexpr u32 kChunk = 128;
@@ -971,6 +972,14 @@ struct DosOps {
     // The DOS list after BCPL code, which links and unlinks nodes itself,
     // changed it: brings assigns_ and user_entries_ in line with the chain.
     static void bcpl_adopt_dos_list(Dos& d, Bus& b);
+    // cli_CommandDir after a command that changed the chain itself, as 1.x
+    // Path does: the nodes it added become dos's, with their locks, and
+    // those it took out go, with theirs.
+    static void bcpl_adopt_path(Dos& d, Dos::ProcContext& p);
+    // Whether the machine address is a node of some process's path, or the
+    // BPTR a lock of one.
+    static bool bcpl_path_node(const Dos& d, u32 at);
+    static bool bcpl_path_lock(const Dos& d, u32 bptr);
     // After a command ends, before its locks are cleaned up.
     static void bcpl_command_ended(Dos& d, Bus& b, Dos::ProcContext& p);
     // adddevice: a node of the name in the list, 0 and why when there is none.
