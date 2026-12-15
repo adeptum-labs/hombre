@@ -1034,6 +1034,7 @@ private:
     u32 base_ = 0;
     u32 block_ = 0;
     u32 block_bytes_ = 0;
+    static constexpr u32 kMaxUserEntries = 64;
     // The BCPL runtime AmigaDOS keeps in ROM: the call and return routines,
     // the stubs of the globals, a segment array and the system global
     // vector, all in one block.
@@ -1049,6 +1050,11 @@ private:
         static constexpr u32 kMaxDropped = 16;
         Dropped dropped[kMaxDropped]{};
         u32 next_dropped = 0;
+        // The DOS list's nodes as adoption read them, used under its locks;
+        // a longer chain loops.
+        static constexpr u32 kMaxChain =
+            2 * kMaxDrives + 2 + kMaxAssigns + kMaxUserEntries;
+        u32 chain[kMaxChain]{};
     };
     Bcpl bcpl_{};
     u32 root_ = 0;
@@ -1089,7 +1095,6 @@ private:
         u32 node;
         bool dos_made;  // by BCPL's adddevice, laid out as made_entry_bytes reads
     };
-    static constexpr u32 kMaxUserEntries = 64;
     SlotList<UserEntry> user_entries_{kMaxUserEntries};
     static constexpr u32 kDefaultBuffers = 5;
     u32 buffers_[kMaxDrives]{};  // the cache of each drive, in buffers

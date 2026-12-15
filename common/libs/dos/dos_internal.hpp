@@ -971,7 +971,7 @@ struct DosOps {
     // The entries 16(A5) and 18(A5).
     // The DOS list after BCPL code, which links and unlinks nodes itself,
     // changed it: brings assigns_ and user_entries_ in line with the chain.
-    static void bcpl_adopt_dos_list(Dos& d, Bus& b);
+    static void bcpl_adopt_dos_list(Dos& d);
     // cli_CommandDir after a command that changed the chain itself, as 1.x
     // Path does: the nodes it added become dos's, with their locks, and
     // those it took out go, with theirs.
@@ -981,12 +981,20 @@ struct DosOps {
     static bool bcpl_path_node(const Dos& d, u32 at);
     static bool bcpl_path_lock(const Dos& d, u32 bptr);
     // After a command ends, before its locks are cleaned up.
-    static void bcpl_command_ended(Dos& d, Bus& b, Dos::ProcContext& p);
+    static void bcpl_command_ended(Dos& d, Dos::ProcContext& p);
     // adddevice: a node of the name in the list, 0 and why when there is none.
     static u32 bcpl_add_device(Dos& d, Bus& b, const char* name, u32& error);
     // Frees the node or name freevec was given when it is one of dos's; false
     // when it is none.
-    static bool bcpl_free_dos_memory(Dos& d, Bus& b, u32 at);
+    static bool bcpl_free_dos_memory(Dos& d, u32 at);
+    // Whether the machine address is dos's: a node taken out of the list, or
+    // memory in use. Under the DOS list's locks.
+    static bool bcpl_dos_holds(Dos& d, u32 at);
+    // Whether an assign holds the lock, or a node adoption may make one of.
+    // Under the DOS list's locks.
+    static bool bcpl_assign_may_hold(Dos& d, u32 bptr);
+    // made_entry_bytes of a node BCPL code may have spoilt; 0 when it has.
+    static u32 bcpl_node_bytes(Dos& d, u32 node);
     // Releases a lock of an assign dos made, which UnLock does not take, and
     // refuses one an assign holds; false for any other lock.
     static bool bcpl_free_assign_lock(Dos& d, u32 bptr);
@@ -1054,6 +1062,18 @@ struct DosOps {
     // Takes them as a call of a program, which waits for them.
     static bool take_dos_list(const Dos& d, bool removes, LockSet& locks) {
         list_change_locks(d, removes, locks);
+        return locks.obtain();
+    }
+
+    // The DOS list's locks shared, to read dos's records of it.
+    static bool share_dos_list(const Dos& d, LockSet& locks) {
+        u32 semaphores[3];
+        const u32 count = dos_list_semaphores(d, LDF_ALL | LDF_ENTRY | LDF_DELETE, semaphores);
+        for (u32 i = 0; i < count; ++i) {
+            if (!d.exec_->may_wait() || !d.exec_->holds_semaphore(semaphores[i])) {
+                locks.add(semaphores[i], true);
+            }
+        }
         return locks.obtain();
     }
 

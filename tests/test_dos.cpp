@@ -2233,6 +2233,29 @@ void bcpl_freeobj_leaves_an_assign_its_lock() {
     CHECK(r.call(dos_lvo::Lock, kData, SHARED_LOCK) != lock);
 }
 
+// A node taken out with its name spoilt says nothing about the others.
+void bcpl_adoption_keeps_what_is_linked() {
+    BcplProgram two;
+    two.procedure(1).str(1, "a").call(85).str(1, "b").call(85);
+    two.bstr("a", "BcplA").bstr("b", "BcplB");
+    BcplProgram again;
+    again.procedure(1).str(1, "b").call(85).out(kOut + 8);
+    again.bstr("b", "BcplB");
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Two", two.stop(0).file()});
+    files.push_back({"C/Again", again.stop(0).file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Two", "", result, kBlocks));
+    CHECK(find_in_dos_list(r, "BcplA"));
+    const u32 node = r.get32(kOut);
+    r.put32(r.get32(kOut + 4), r.get32(node + dol_Next));
+    r.put32(node + dol_Name, 0x3FFFFFFF);
+    CHECK(g_dos.run_command("C:Again", "", result, kBlocks));
+    CHECK_EQ(r.get32(kOut + 8), 0u);
+    CHECK(find_in_dos_list(r, "BcplB"));
+}
+
 void bcpl_code_does_device_io() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", device_program().file()});
@@ -12383,6 +12406,7 @@ int main() {
     bcpl_assign_adds_a_name();
     bcpl_assign_removes_a_name();
     bcpl_freeobj_leaves_an_assign_its_lock();
+    bcpl_adoption_keeps_what_is_linked();
     bcpl_code_does_device_io();
     bcpl_code_sets_the_clock();
     a_cli_stack_size_gives_commands_their_stack();
