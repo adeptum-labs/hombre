@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "../common/phys_run.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
@@ -169,6 +170,67 @@ public:
             first = claim_aligned(count, align_pages);
         }
         return zeroed(first, count);
+    }
+
+    // Claims whole free blocks of block_pages pages, each starting on a
+    // multiple of block_pages, from the top of memory down, until max_pages
+    // are taken, and clears them. A block is taken only while keep_pages
+    // stay free after it and, for a block below page low_limit, while
+    // keep_low_pages stay free below low_limit. Adjacent blocks join one
+    // run; at most capacity runs go to runs, in address order, and
+    // run_count says how many. Returns the pages taken. Returns 0, taking
+    // nothing, when block_pages is not a power of two of at least 8,
+    // low_limit is not a multiple of it, max_pages is below it, there is
+    // no room for a run, or no block can be spared.
+    u64 claim_high_blocks(u64 max_pages, u64 block_pages, u64 keep_pages, u64 keep_low_pages,
+                          u64 low_limit, PhysRun* runs, u32 capacity, u32& run_count) {
+        run_count = 0;
+        if (used_ == nullptr || runs == nullptr || capacity == 0 || block_pages < 8 ||
+            (block_pages & (block_pages - 1)) != 0 || (low_limit & (block_pages - 1)) != 0 ||
+            max_pages < block_pages) {
+            return 0;
+        }
+        u64 taken = 0;
+        {
+            const Locked locked(lock_);
+            u64 free_low = free_below(low_limit);
+            for (u64 block = total_pages_ / block_pages; block-- > 0;) {
+                const u64 first = block * block_pages;
+                if (!all_free(first, block_pages)) {
+                    continue;
+                }
+                const bool low = first < low_limit;
+                if (max_pages - taken < block_pages || free_pages_ < keep_pages + block_pages ||
+                    (low && free_low < keep_low_pages + block_pages)) {
+                    break;
+                }
+                const u64 phys = first << page_shift;
+                PhysRun* last = run_count != 0 ? &runs[run_count - 1] : nullptr;
+                const bool joins = last != nullptr && last->phys == phys + (block_pages << page_shift);
+                if (!joins && run_count == capacity) {
+                    break;
+                }
+                claim(first, block_pages);
+                free_low -= low ? block_pages : 0;
+                taken += block_pages;
+                if (joins) {
+                    last->phys = phys;
+                    last->pages += block_pages;
+                } else {
+                    runs[run_count++] = PhysRun{phys, block_pages};
+                }
+            }
+        }
+        // The walk went down; the runs are given going up.
+        for (u32 i = 0; i < run_count / 2; ++i) {
+            const PhysRun swap = runs[i];
+            runs[i] = runs[run_count - 1 - i];
+            runs[run_count - 1 - i] = swap;
+        }
+        for (u32 i = 0; i < run_count; ++i) {
+            zeroed(runs[i].phys >> page_shift, runs[i].pages);
+        }
+        return taken;
     }
 
     // Returns count pages starting at phys. A call that names a misaligned
@@ -341,6 +403,28 @@ private:
             first = (page + align_pages) & ~(align_pages - 1);
         }
         return 0;
+    }
+
+    // Free pages below page limit. Counted bit by bit: the kernel has no
+    // libgcc for a popcount builtin.
+    u64 free_below(u64 limit) const {
+        const u64 end = limit < total_pages_ ? limit : total_pages_;
+        u64 free = 0;
+        for (u64 page = 0; page < end; ++page) {
+            free += test_bit(used_, page) ? 0 : 1;
+        }
+        return free;
+    }
+
+    // True when the count pages from first are all free. first and count
+    // are multiples of 8, so whole bitmap bytes are read.
+    bool all_free(u64 first, u64 count) const {
+        for (u64 byte = first / 8; byte < (first + count) / 8; ++byte) {
+            if (used_[byte] != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Marks the free pages [first, first + count) used and returns first.

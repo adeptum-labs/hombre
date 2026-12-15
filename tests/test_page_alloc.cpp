@@ -54,6 +54,46 @@ struct Ram {
     u8* at(u64 phys) { return bytes.data() + (phys - base); }
 };
 
+constexpr u64 kFourGiB = 1ull << 32;
+constexpr u64 kBlock = 512;  // pages in 2 MiB
+constexpr u64 kFourGiBPage = kFourGiB / kPage;
+
+// Physical memory with a hole: 24 MiB from 0 and 8 MiB from 4 GiB.
+struct SparseRam {
+    std::vector<u8> low = std::vector<u8>(24ull << 20);
+    std::vector<u8> high = std::vector<u8>(8ull << 20);
+
+    static u8* to_ptr(void* ctx, u64 phys) {
+        SparseRam* ram = static_cast<SparseRam*>(ctx);
+        if (phys + kPage <= ram->low.size()) {
+            return ram->low.data() + phys;
+        }
+        CHECK(phys >= kFourGiB);
+        CHECK(phys - kFourGiB + kPage <= ram->high.size());
+        return ram->high.data() + (phys - kFourGiB);
+    }
+
+    void fill(u8 value) {
+        low.assign(low.size(), value);
+        high.assign(high.size(), value);
+    }
+    u8* at(u64 phys) { return phys >= kFourGiB ? high.data() + (phys - kFourGiB) : low.data() + phys; }
+};
+
+// 1 MiB to 24 MiB, where the bitmaps take the first 65 pages, and 4 GiB to
+// 4 GiB + 8 MiB. Free whole blocks: eleven low ones (2-24 MiB) and four
+// high ones.
+const MemoryRegion kSparseRegions[2] = {
+    {0x100000, 5888, MemType::Usable, 0},
+    {kFourGiB, 2048, MemType::Usable, 0},
+};
+constexpr u64 kSparseFree = 5888 + 2048 - 65;  // 7871
+constexpr u64 kSparseLowFree = 5888 - 65;      // 5823
+
+bool init_sparse(PhysAllocator& alloc, SparseRam& ram) {
+    return alloc.init(kSparseRegions, 2, SparseRam::to_ptr, &ram);
+}
+
 // Usable 0 to 640 KiB, the legacy hole, then three usable runs above 1 MiB
 // separated by a Loader range and a one-page Reserved hole, plus memory
 // mapped I/O far above the RAM.
@@ -243,6 +283,164 @@ void unzeroed_alloc_claims_pages_as_they_are() {
     CHECK_EQ(alloc.alloc_pages_unzeroed(kFreeAfterInit), 0u);
     CHECK_EQ(log.depth, 0u);
     CHECK(!log.nested);
+}
+
+void high_blocks_come_from_the_top() {
+    SparseRam ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    CHECK_EQ(alloc.free_page_count(), kSparseFree);
+    PhysRun runs[4];
+    u32 count = 99;
+    CHECK_EQ(alloc.claim_high_blocks(3 * kBlock, kBlock, 0, 0, kFourGiBPage, runs, 4, count),
+             3 * kBlock);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(runs[0].phys, kFourGiB + 0x200000);
+    CHECK_EQ(runs[0].pages, 3 * kBlock);
+    CHECK_EQ(alloc.free_page_count(), kSparseFree - 3 * kBlock);
+    // Cleared, and nothing else touched.
+    CHECK_EQ(ram.at(kFourGiB + 0x200000)[0], 0u);
+    CHECK_EQ(ram.at(kFourGiB + 0x7FFFFF)[0], 0u);
+    CHECK_EQ(ram.at(kFourGiB + 0x1FFFFF)[0], 0xAAu);
+    CHECK_EQ(ram.at(0x200000)[0], 0xAAu);
+}
+
+void high_blocks_leave_the_low_reserve() {
+    SparseRam ram;
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[4];
+    u32 count = 0;
+    // All it may take, keeping 2048 pages (8 MiB) below 4 GiB: the four high
+    // blocks, then the low ones from 22 MiB down to 10 MiB.
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, 0, 2048, kFourGiBPage, runs, 4, count),
+             11 * kBlock);
+    CHECK_EQ(count, 2u);
+    CHECK_EQ(runs[0].phys, 0xA00000u);
+    CHECK_EQ(runs[0].pages, 7 * kBlock);
+    CHECK_EQ(runs[1].phys, kFourGiB);
+    CHECK_EQ(runs[1].pages, 4 * kBlock);
+    CHECK_EQ(alloc.free_page_count(), kSparseLowFree - 7 * kBlock);  // 2239
+    // The kernel still gets low memory, right after the bitmaps.
+    CHECK_EQ(alloc.alloc_pages(1), 0x141000u);
+    // Giving the runs back restores every page.
+    alloc.free_pages(0x141000, 1);
+    alloc.free_pages(runs[0].phys, runs[0].pages);
+    alloc.free_pages(runs[1].phys, runs[1].pages);
+    CHECK_EQ(alloc.free_page_count(), kSparseFree);
+    CHECK_EQ(alloc.managed_page_count(), kSparseFree);
+}
+
+void high_blocks_keep_the_overall_reserve() {
+    SparseRam ram;
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[4];
+    u32 count = 0;
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, kSparseFree - 2 * kBlock, 0,
+                                     kFourGiBPage, runs, 4, count),
+             2 * kBlock);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(runs[0].phys, kFourGiB + 0x400000);
+    CHECK_EQ(alloc.free_page_count(), kSparseFree - 2 * kBlock);
+}
+
+void high_blocks_skip_a_block_in_use() {
+    SparseRam ram;
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[4];
+    u32 count = 0;
+    CHECK_EQ(alloc.claim_high_blocks(kBlock, kBlock, 0, 0, kFourGiBPage, runs, 4, count), kBlock);
+    CHECK_EQ(runs[0].phys, kFourGiB + 0x600000);
+    // One page of the top block comes back; the rest stays in use.
+    alloc.free_pages(kFourGiB + 0x601000, 1);
+    CHECK_EQ(alloc.claim_high_blocks(2 * kBlock, kBlock, 0, 0, kFourGiBPage, runs, 4, count),
+             2 * kBlock);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(runs[0].phys, kFourGiB + 0x200000);
+    CHECK_EQ(runs[0].pages, 2 * kBlock);
+    CHECK_EQ(alloc.free_page_count(), kSparseFree - 3 * kBlock + 1);
+}
+
+void high_blocks_stop_when_the_runs_are_full() {
+    SparseRam ram;
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[1];
+    u32 count = 0;
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, 0, 0, kFourGiBPage, runs, 1, count),
+             4 * kBlock);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(runs[0].phys, kFourGiB);
+    CHECK_EQ(alloc.free_page_count(), kSparseLowFree);
+}
+
+void high_blocks_refuse_what_cannot_be_done() {
+    SparseRam ram;
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[4];
+    u32 count = 7;
+    // Keeping everything free leaves nothing to take.
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, kSparseFree, 0, kFourGiBPage, runs, 4,
+                                     count),
+             0u);
+    CHECK_EQ(count, 0u);
+    CHECK_EQ(alloc.claim_high_blocks(kBlock - 1, kBlock, 0, 0, kFourGiBPage, runs, 4, count), 0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, 0, 0, 0, kFourGiBPage, runs, 4, count), 0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, 3, 0, 0, kFourGiBPage, runs, 4, count), 0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, 4, 0, 0, kFourGiBPage, runs, 4, count), 0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, 0, 0, kFourGiBPage + 1, runs, 4, count),
+             0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, 0, 0, kFourGiBPage, nullptr, 4, count), 0u);
+    CHECK_EQ(alloc.claim_high_blocks(1ull << 20, kBlock, 0, 0, kFourGiBPage, runs, 0, count), 0u);
+    CHECK_EQ(count, 0u);
+    CHECK_EQ(alloc.free_page_count(), kSparseFree);
+    CHECK_EQ(PhysAllocator{}.claim_high_blocks(1ull << 20, kBlock, 0, 0, kFourGiBPage, runs, 4,
+                                               count),
+             0u);
+}
+
+// The same counter as LockLog, watching a page of the sparse memory.
+struct SparseLockLog {
+    SparseRam* ram = nullptr;
+    u64 watched = 0;
+    u32 depth = 0;
+    u32 taken = 0;
+    u8 at_release = 0;
+
+    static u64 acquire(void* ctx) {
+        SparseLockLog& log = *static_cast<SparseLockLog*>(ctx);
+        ++log.depth;
+        ++log.taken;
+        return 0;
+    }
+
+    static void release(void* ctx, u64) {
+        SparseLockLog& log = *static_cast<SparseLockLog*>(ctx);
+        --log.depth;
+        log.at_release = log.ram->at(log.watched)[0];
+    }
+};
+
+void high_blocks_are_claimed_inside_the_lock_and_cleared_after_it() {
+    SparseRam ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    SparseLockLog log;
+    log.ram = &ram;
+    log.watched = kFourGiB + 0x600000;
+    alloc.set_lock(PageLock{&SparseLockLog::acquire, &SparseLockLog::release, &log});
+    PhysRun runs[4];
+    u32 count = 0;
+    CHECK_EQ(alloc.claim_high_blocks(kBlock, kBlock, 0, 0, kFourGiBPage, runs, 4, count), kBlock);
+    CHECK_EQ(log.taken, 1u);
+    CHECK_EQ(log.depth, 0u);
+    CHECK_EQ(log.at_release, 0xAAu);
+    CHECK_EQ(ram.at(log.watched)[0], 0u);
 }
 
 void alloc_contiguous_across_free_holes() {
@@ -638,5 +836,12 @@ int main() {
     region_end_overflow_is_safe();
     bitmap_goes_into_first_run_that_fits();
     bitmap_run_may_span_adjacent_regions();
+    high_blocks_come_from_the_top();
+    high_blocks_leave_the_low_reserve();
+    high_blocks_keep_the_overall_reserve();
+    high_blocks_skip_a_block_in_use();
+    high_blocks_stop_when_the_runs_are_full();
+    high_blocks_refuse_what_cannot_be_done();
+    high_blocks_are_claimed_inside_the_lock_and_cleared_after_it();
     return check::finish("test_page_alloc");
 }
