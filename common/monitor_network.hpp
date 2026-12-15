@@ -786,6 +786,7 @@ inline void NetworkPage::add_networks(MonitorView& view,
             part->action = MonitorAction::WifiRow;
             part->index = static_cast<u16>(i);
             part->selected = row_ == i;
+            part->align_left = true;
             network_page_detail::Text text;
             add_network_text(text, snapshot.network.networks[i]);
             network_page_detail::copy_into(part->text, text.text);
@@ -795,6 +796,7 @@ inline void NetworkPage::add_networks(MonitorView& view,
                                                           network_row_box(count))) {
         part->action = MonitorAction::WifiOther;
         part->selected = row_ == count;
+        part->align_left = true;
         network_page_detail::copy_into(part->text, "Other network...");
     }
 

@@ -21,13 +21,16 @@
  * Contact: info@adeptum.se
  */
 
+#include "bitmap_surface.hpp"
 #include "check.hpp"
+#include "monitor_paint.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_ui.hpp"
 
 #include <array>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace hombre;
 
@@ -1058,6 +1061,37 @@ void r_scans_again() {
     CHECK(press(rig.ui, rig.snapshot, kUsageR).op == MonitorOp::ScanWifi);
 }
 
+// Each row's text starts at the left of the row button, under the header's
+// columns.
+void wifi_rows_are_left_aligned() {
+    Rig rig;
+    add_network(rig.snapshot, "Home", -67, 6, net::wifi::Security::Wpa2Psk);
+    rig.open_network();
+    rig.open_panel();
+    const MonitorPart* row = rig.view.find(MonitorAction::WifiRow, 0);
+    const MonitorPart* other = rig.view.find(MonitorAction::WifiOther);
+    CHECK(row != nullptr && other != nullptr);
+    if (row == nullptr || other == nullptr) {
+        return;
+    }
+    CHECK(row->align_left);
+    CHECK(other->align_left);
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight, 0xAB);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    paint_monitor(bitmap.surface(), rig.view);
+    const auto pen_at = [&](i32 x, i32 y) {
+        return pens[static_cast<usize>(y) * kMonitorWidth + static_cast<usize>(x)];
+    };
+    bool ink = false;
+    for (i32 y = row->box.y0 + 2; y <= row->box.y1 - 2; ++y) {
+        for (i32 x = row->box.x0 + 2; x <= row->box.x0 + 64; ++x) {
+            ink = ink || pen_at(x, y) == chrome::kFrameDark;
+        }
+    }
+    CHECK(ink);
+}
+
 void an_open_network_joins_at_once() {
     Rig rig;
     add_network(rig.snapshot, "Cafe", -54, 1, net::wifi::Security::Open);
@@ -1376,6 +1410,7 @@ int main() {
     opening_the_panel_scans();
     the_panel_lists_the_found_networks();
     r_scans_again();
+    wifi_rows_are_left_aligned();
     an_open_network_joins_at_once();
     a_wpa2_network_takes_a_password();
     escape_wipes_the_password();

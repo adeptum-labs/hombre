@@ -165,9 +165,9 @@ inline void paint_button(const chrome::Surface& surface, const MonitorPart& part
         return;
     }
     chrome::paint_box(surface, part.box, pens, part.pressed || part.selected);
-    chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
-                        static_cast<u32>(paint_text_length(part.text)),
-                        part.disabled ? chrome::kTitleInactive : chrome::kFrameDark, metrics);
+    monitor_theme::button_label(surface, part.box, part.text,
+                                part.disabled ? chrome::kTitleInactive : chrome::kFrameDark,
+                                metrics, part.align_left);
 }
 
 inline void paint_drive(const chrome::Surface& surface, const MonitorPart& part,

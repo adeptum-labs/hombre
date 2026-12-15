@@ -98,11 +98,12 @@ enum class MonitorAction : u8 {
     WifiForget,
     WifiRescan,
     DevLinkToggle,
-    // The Hardware tab's buttons: index is the processor's, chip set's or
-    // floppy speed's code.
+    // The Hardware tab's buttons: index is the processor's, chip set's,
+    // floppy speed's or keyboard joystick's code.
     HardwareCpu,
     HardwareChipset,
-    HardwareFloppy
+    HardwareFloppy,
+    HardwareJoystick
 };
 
 // The speaker icon beside the volume slider.
@@ -120,6 +121,7 @@ struct MonitorPart {
     bool selected, disabled, pressed, warning;
     u32 permille = 0;
     u8 align = 0;
+    bool align_left = false;
     char text[80];
 };
 

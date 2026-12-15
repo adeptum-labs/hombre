@@ -95,6 +95,15 @@ inline void label(const chrome::Surface& surface, const Rect& box, const char* t
                         static_cast<u32>(text_length(text)), pen, metrics);
 }
 
+inline void button_label(const chrome::Surface& surface, const Rect& box, const char* text,
+                         u8 pen, const chrome::Metrics& metrics, bool left) {
+    if (left) {
+        left_text(surface, box, text, pen, metrics, 0);
+    } else {
+        label(surface, box, text, pen, metrics);
+    }
+}
+
 inline constexpr i32 kFieldInset = 4;
 inline constexpr i32 kFieldCursorWidth = 8;
 
@@ -172,15 +181,15 @@ namespace workbench {
 inline const chrome::Metrics kMetrics{};
 
 inline void button(const chrome::Surface& surface, const Rect& box, const char* text, bool down,
-                   bool disabled) {
+                   bool disabled, bool left) {
     fill(surface, box.x0, box.y0, box.x1, box.y1, down ? 3 : 0);
     if (down) {
         bevel(surface, box, 1, 2);
     } else {
         bevel(surface, box, 2, 1);
     }
-    label(surface, box, text,
-          down ? chrome::kMenuLitPen : chrome::kTitleInactive, kMetrics);
+    button_label(surface, box, text, down ? chrome::kMenuLitPen : chrome::kTitleInactive, kMetrics,
+                 left);
     if (disabled) {
         for (i32 y = box.y0 + 1; y <= box.y1 - 1; ++y) {
             const i32 want = (y - box.y0 - 1) % 2 == 0 ? 1 : 3;
@@ -301,7 +310,7 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
                 break;
             }
             workbench::button(surface, b, part.text, part.pressed || part.selected,
-                              part.disabled);
+                              part.disabled, part.align_left);
             break;
         case MonitorPartKind::Slider:
             workbench::prop(surface, b, part.knob, part.selected);
@@ -473,11 +482,11 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
                                 : chrome::Os4State::Normal;
             chrome::os4_face(surface, look, b, state);
             const bool chosen = state == chrome::Os4State::Selected;
-            label(surface, b, part.text,
-                  look(part.disabled ? chrome::kMenuGhostPen
-                       : chosen ? chrome::kMenuLitPen
-                                : chrome::kFrameDark),
-                  os4::kMetrics);
+            button_label(surface, b, part.text,
+                         look(part.disabled ? chrome::kMenuGhostPen
+                              : chosen ? chrome::kMenuLitPen
+                                       : chrome::kFrameDark),
+                         os4::kMetrics, part.align_left);
             break;
         }
         case MonitorPartKind::Slider: {
@@ -680,11 +689,11 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
                                     : chrome::ElState::Normal;
                 chrome::el_face(surface, look, b, state, chrome::ElAa{true, elementary::kAa});
             }
-            label(surface, b, part.text,
-                  look(suggested ? chrome::kMenuLitPen
-                       : part.disabled ? chrome::kMenuGhostPen
-                                       : chrome::kFrameDark),
-                  elementary::kMetrics);
+            button_label(surface, b, part.text,
+                         look(suggested ? chrome::kMenuLitPen
+                              : part.disabled ? chrome::kMenuGhostPen
+                                              : chrome::kFrameDark),
+                         elementary::kMetrics, part.align_left);
             break;
         }
         case MonitorPartKind::Slider: {
