@@ -141,7 +141,7 @@ void Intuition::compose(u32 screen, Rect r) {
     // A title bar shown in front of the backdrop windows goes over them and
     // behind every other window: backdrop windows are the backmost.
     const Rect bar = srec->show_title && !srec->quiet
-                         ? intersect_rect(Rect{0, 0, sw - 1, srec->metrics.bar_height()}, r)
+                         ? intersect_rect(Rect{0, 0, sw - 1, srec->metrics.bar_height() - 1}, r)
                          : Rect{0, 0, -1, -1};
     bool backdrops_drawn = false;
     const auto bar_over_backdrops = [&]() {

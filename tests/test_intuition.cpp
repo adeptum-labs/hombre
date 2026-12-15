@@ -11938,6 +11938,20 @@ void an_alert_goes_with_its_task_or_its_screen() {
     CHECK_EQ(r.intuition.front_screen(), before);
 }
 
+// 9. The title bar covers the rows above the first row below it, where a
+// window placed under the bar starts.
+void the_title_bar_leaves_the_row_a_window_below_it_starts_on() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 bar = screen_pixel(r, screen, 400, 4);
+    open_covering_backdrop(r, screen, IDCMP_MOUSEBUTTONS);
+    const i32 below = r.get8(screen + sc_BarHeight);
+    CHECK_EQ(screen_pixel(r, screen, 400, below - 1), bar);
+    CHECK_EQ(screen_pixel(r, screen, 400, below), 3u);
+}
+
 void put_auto_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
     r.put16(at + it_LeftEdge, static_cast<u32>(left));
     r.put16(at + it_TopEdge, static_cast<u32>(top));
@@ -14992,6 +15006,7 @@ int main() {
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();
+    the_title_bar_leaves_the_row_a_window_below_it_starts_on();
     auto_request_answers_with_the_button_that_was_chosen();
     auto_request_without_a_positive_button_only_has_the_negative();
     auto_request_uses_the_windows_screen_and_the_default_one();

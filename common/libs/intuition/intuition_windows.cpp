@@ -384,7 +384,7 @@ u32 Intuition::window_at(i32 x, i32 y) const {
             // The title bar shown in front of the backdrop windows takes
             // what lands on it there.
             if ((rec->flags & ndk::WFLG_BACKDROP) != 0 && srec->show_title && !srec->quiet &&
-                y >= 0 && y <= srec->metrics.bar_height()) {
+                y >= 0 && y < srec->metrics.bar_height()) {
                 return 0;
             }
             return window;
