@@ -800,6 +800,19 @@ void DosOps::next_dos_entry(void*, Machine& m) {
     }
 }
 
+u32 DosOps::new_dos_entry(Dos& d, Bus& b, const char* name, u32 type) {
+    const u32 len = length_of(name);
+    const u32 total = DosList_SIZEOF + align4(1 + len + 1);
+    const u32 node = d.exec_->alloc_mem(total, MEMF_PUBLIC | MEMF_CLEAR);
+    if (node == 0) {
+        return 0;
+    }
+    put_bstr(b, node + DosList_SIZEOF, name, kMaxName);
+    b.w32(node + dol_Type, type);
+    b.w32(node + dol_Name, (node + DosList_SIZEOF) >> 2);
+    return node;
+}
+
 // MakeDosEntry(name D1, type D2): a DosList node of the type with a
 // copy of the name as its BSTR; 0 with no memory.
 void DosOps::make_dos_entry(void* ctx, Machine& m) {
@@ -810,16 +823,11 @@ void DosOps::make_dos_entry(void* ctx, Machine& m) {
         fail(d, b, ERROR_REQUIRED_ARG_MISSING, 0);
         return;
     }
-    const u32 len = length_of(name);
-    const u32 total = DosList_SIZEOF + align4(1 + len + 1);
-    const u32 node = d.exec_->alloc_mem(total, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 node = new_dos_entry(d, b, name, m.cpu.d[2]);
     if (node == 0) {
         fail(d, b, ERROR_NO_FREE_STORE, 0);
         return;
     }
-    put_bstr(b, node + DosList_SIZEOF, name, kMaxName);
-    b.w32(node + dol_Type, m.cpu.d[2]);
-    b.w32(node + dol_Name, (node + DosList_SIZEOF) >> 2);
     if (b.ok()) {
         native::set_result(m, node);
     }
@@ -858,6 +866,7 @@ void DosOps::add_dos_entry(void* ctx, Machine& m) {
         return;
     }
     e->node = node;
+    e->dos_made = false;
     b.w32(node + dol_Next, 0);
     relink_dos_list(d, b);
     if (b.ok()) {

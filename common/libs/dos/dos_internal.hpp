@@ -968,6 +968,19 @@ struct DosOps {
     };
     static BcplQuotient bcpl_quotient(Dos& d, Machine& m, u32 dividend, u32 divisor);
     // The entries 16(A5) and 18(A5).
+    // The DOS list after BCPL code, which links and unlinks nodes itself,
+    // changed it: brings assigns_ and user_entries_ in line with the chain.
+    static void bcpl_adopt_dos_list(Dos& d, Bus& b);
+    // After a command ends, before its locks are cleaned up.
+    static void bcpl_command_ended(Dos& d, Bus& b, Dos::ProcContext& p);
+    // adddevice: a node of the name in the list, 0 and why when there is none.
+    static u32 bcpl_add_device(Dos& d, Bus& b, const char* name, u32& error);
+    // Frees the node or name freevec was given when it is one of dos's; false
+    // when it is none.
+    static bool bcpl_free_dos_memory(Dos& d, Bus& b, u32 at);
+    // Releases a lock of an assign dos made, which UnLock does not take;
+    // false for any other lock.
+    static bool bcpl_free_assign_lock(Dos& d, u32 bptr);
     static void bcpl_multiply(void* ctx, Machine& m);
     static void bcpl_divide(void* ctx, Machine& m);
 
@@ -1072,6 +1085,9 @@ struct DosOps {
         return DosList_SIZEOF + dos_detail::align4(1 + len + 1);
     }
 
+    // A DosList node of type with a copy of name as its BSTR, laid out as
+    // made_entry_bytes reads it; 0 with no memory.
+    static u32 new_dos_entry(Dos& d, Bus& b, const char* name, u32 type);
     static void make_dos_entry(void* ctx, Machine& m);
     static void forget_user_entry(Dos& d, Bus& b, u32 node);
     static void add_dos_entry(void* ctx, Machine& m);

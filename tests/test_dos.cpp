@@ -646,6 +646,47 @@ BcplProgram writes_program() {
     return p.stop(0);
 }
 
+// Assign's way of adding a name, as AmigaDOS 1.x does it: a node from
+// adddevice made a directory of a lock on RAM:, under Forbid.
+BcplProgram assign_add_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, static_cast<u32>(-132)).call(88);
+    p.str(1, "ram").call(108).keep(16);
+    p.str(1, "name").call(85).keep(20);
+    p.op({0x4A81, 0x660E}).stop(5);  // TST.L D1 ; BNE on
+    p.load(2, 20).op({0xE58A}).load(3, 16).op({0xE58B});
+    p.op({0x21BC, 0x0000, 0x0001, 0x2804});  // node!1 := DLT_DIRECTORY
+    p.op({0x21B0, 0x380C, 0x2808});          // node!2 := lock!3
+    p.op({0x21A9, 0x0010, 0x280C});          // node!3 := lock
+    p.imm(1, static_cast<u32>(-138)).call(88);
+    p.bstr("ram", "RAM:").bstr("name", "BcplT");
+    return p.stop(0);
+}
+
+// Assign's way of removing a name: with the node at kOut and the link that
+// points at it at kOut + 4, unlinks it and frees its lock, name and node.
+BcplProgram assign_remove_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, static_cast<u32>(-132)).call(88);
+    const auto node_in_a3 = [&p] { p.op({0x2679, 0x0000, static_cast<u16>(kOut)}); };
+    node_in_a3();
+    p.op({0x2879, 0x0000, static_cast<u16>(kOut + 4), 0x2893});  // !link := node!0
+    p.op({0x222B, 0x000C}).call(109);                              // freeobj(node!3)
+    node_in_a3();
+    p.op({0x222B, 0x0028}).call(30);                               // freevec(node!10)
+    p.op({0x2239, 0x0000, static_cast<u16>(kOut), 0xE489}).call(30);
+    p.imm(1, static_cast<u32>(-138)).call(88);
+    return p.stop(0);
+}
+
+// Stores what adddevice gives for "RAM" at kOut and result2 at kOut + 4.
+BcplProgram taken_name_program() {
+    BcplProgram p;
+    p.procedure(1).str(1, "name").call(85).out(kOut);
+    p.imm(1, 0).call(10).out(kOut + 4).bstr("name", "RAM");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1949,6 +1990,66 @@ void bcpl_keeps_code_a_global_points_into() {
     r.put32(slot, original);
     g_dos.unload_seg(seglist);
     CHECK(g_exec.avail_mem(0) > loaded);
+}
+
+// Stores at kOut the node of the name in the guest DOS list and at
+// kOut + 4 the link that points at it; false when it is not there.
+bool find_in_dos_list(Rig& r, const std::string& name) {
+    const u32 root = r.get32(r.base() + dl_Root);
+    u32 link = (r.get32(root + rn_Info) << 2) + di_DevInfo;
+    for (u32 n = 0; n < 100 && r.get32(link) != 0; ++n) {
+        const u32 node = r.get32(link) << 2;
+        if (r.read_bstr(r.get32(node + dol_Name)) == name) {
+            r.put32(kOut, node);
+            r.put32(kOut + 4, link);
+            return true;
+        }
+        link = node + dol_Next;
+    }
+    return false;
+}
+
+void bcpl_assign_adds_a_name() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Add", assign_add_program().file()});
+    files.push_back({"C/Taken", taken_name_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Add", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    const u32 lock = g_dos.lock_path("BcplT:");
+    CHECK(lock != 0);
+    g_dos.unlock_path(lock);
+    CHECK(find_in_dos_list(r, "BcplT"));
+    CHECK_EQ(r.get32(r.get32(kOut) + dol_Type), DLT_DIRECTORY);
+    CHECK(g_dos.run_command("C:Taken", "", result, kBlocks));
+    CHECK_EQ(r.get32(kOut), 0u);
+    CHECK_EQ(r.get32(kOut + 4), ERROR_OBJECT_EXISTS);
+}
+
+// 1.x Assign takes names out too, its own and those dos made at boot.
+void bcpl_assign_removes_a_name() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Add", assign_add_program().file()});
+    files.push_back({"C/Remove", assign_remove_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    const u32 free_before = g_exec.avail_mem(0);
+    CHECK(g_dos.run_command("C:Add", "", result, kBlocks));
+    CHECK(find_in_dos_list(r, "BcplT"));
+    CHECK(g_dos.run_command("C:Remove", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(g_dos.lock_path("BcplT:"), 0u);
+    CHECK(!find_in_dos_list(r, "BcplT"));
+    CHECK(!logged_containing("refused"));
+    CHECK(!logged_containing("bad lock"));
+    CHECK(free_before - g_exec.avail_mem(0) <= 64);
+
+    CHECK(find_in_dos_list(r, "S"));
+    CHECK(g_dos.run_command("C:Remove", "", result, kBlocks));
+    CHECK_EQ(g_dos.lock_path("S:"), 0u);
+    CHECK(!logged_containing("refused"));
+    CHECK(!logged_containing("bad lock"));
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -12066,6 +12167,8 @@ int main() {
     bcpl_sendpkt_reaches_a_handler();
     bcpl_patched_global_reaches_later_commands();
     bcpl_keeps_code_a_global_points_into();
+    bcpl_assign_adds_a_name();
+    bcpl_assign_removes_a_name();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();

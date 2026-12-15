@@ -360,6 +360,7 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     if (d.exec_->leave_if_removed()) {
         return 0xFFFFFFFF;
     }
+    DosOps::bcpl_command_ended(d, b, p);
     u32 rc = 0xFFFFFFFF;
     if (why == ExitReason::Returned) {
         rc = cpu.d[0];
@@ -1189,6 +1190,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     p.stack = stack;
     p.running = spec.start;
     p.exited = false;
+    p.bcpl_called = false;
     p.exit_code = 0;
     p.seglist = spec.seglist;
     p.free_seglist = spec.free_seglist;
@@ -1693,6 +1695,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         m_->mem.write32(own_top - 4, kStackBytes);
         m_->cpu.a[7] = own_top - 4;
     }
+    DosOps::bcpl_command_ended(*this, b, p);
     // What the program locked and did not give back goes before its end is
     // seen to, which may wait for the same locks.
     exec_->release_program_locks(p.process);

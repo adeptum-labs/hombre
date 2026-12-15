@@ -824,6 +824,7 @@ private:
         bool running;
         bool exited;
         u32 exit_code;
+        bool bcpl_called;   // its command used the BCPL library
         u32 seglist;        // the running seglist, when the context owns one
         bool free_seglist;
         u32 first_link;     // the link out of the seglist's first segment at the start
@@ -1038,6 +1039,15 @@ private:
     struct Bcpl {
         u32 block = 0;
         u16 global_id = 0;
+        // Nodes BCPL code took out of the DOS list and has yet to freevec,
+        // with the bytes each was made with.
+        struct Dropped {
+            u32 node;
+            u32 bytes;
+        };
+        static constexpr u32 kMaxDropped = 16;
+        Dropped dropped[kMaxDropped]{};
+        u32 next_dropped = 0;
     };
     Bcpl bcpl_{};
     u32 root_ = 0;
@@ -1076,6 +1086,7 @@ private:
     // DosList nodes AddDosEntry put in the list, after the assigns.
     struct UserEntry {
         u32 node;
+        bool dos_made;  // by BCPL's adddevice, laid out as made_entry_bytes reads
     };
     static constexpr u32 kMaxUserEntries = 64;
     SlotList<UserEntry> user_entries_{kMaxUserEntries};

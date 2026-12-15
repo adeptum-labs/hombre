@@ -153,6 +153,10 @@ void g_freevec(BcplCall& c) {
     if (at == 0) {
         return;
     }
+    DosOps::bcpl_adopt_dos_list(c.d, c.b);
+    if (DosOps::bcpl_free_dos_memory(c.d, c.b, at)) {
+        return;
+    }
     // A vector's size is the long before it; anything else would upset the
     // free memory lists.
     u32 total = 0;
@@ -1078,15 +1082,43 @@ void call_vector(BcplCall& c, u32 base, u32 offset, u32 first, LibraryCall& call
 
 // execLib(offset, d0, d1, a0, a1, a2).
 void g_execlib(BcplCall& c) {
+    const u32 offset = c.arg(0);
     LibraryCall call{};
     call.a[2] = c.arg(5);
-    call_vector(c, exec_base(c), c.arg(0), 1, call);
+    call_vector(c, exec_base(c), offset, 1, call);
+    // The end of a change of the DOS list made under Forbid.
+    if (offset == 0 - exec_lvo::Permit) {
+        DosOps::bcpl_adopt_dos_list(c.d, c.b);
+    }
 }
 
 // libcall(base, offset, d0, d1, a0, a1).
 void g_libcall(BcplCall& c) {
     LibraryCall call{};
     call_vector(c, c.arg(0), c.arg(1), 2, call);
+}
+
+// freeobj(lock): adopted first, as the lock may be an assign's that the
+// code just took out of the list.
+void g_freeobj(BcplCall& c) {
+    DosOps::bcpl_adopt_dos_list(c.d, c.b);
+    u32 ignored = 0;
+    if (!DosOps::bcpl_free_assign_lock(c.d, c.arg(0))) {
+        call_dos(c, dos_lvo::UnLock, {c.arg(0)}, ignored);
+    }
+}
+
+// adddevice(name): a node in the DOS list, for the code to fill in.
+void g_adddevice(BcplCall& c) {
+    DosOps::bcpl_adopt_dos_list(c.d, c.b);
+    char name[kMaxName];
+    read_bstr(c, c.arg(0), name);
+    u32 error = 0;
+    const u32 node = DosOps::bcpl_add_device(c.d, c.b, name, error);
+    u32 ignored = 0;
+    if (node != 0 || call_dos(c, dos_lvo::SetIoErr, {error}, ignored)) {
+        c.result(node >> 2);
+    }
 }
 
 void g_multiply(BcplCall& c) {
@@ -1181,6 +1213,7 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {81, g_named<dos_lvo::LoadSeg>},
     {82, g_dos<dos_lvo::UnLoadSeg>},
     {84, g_tidyup},
+    {85, g_adddevice},
     {86, g_datstamp},
     {87, g_dos<dos_lvo::WaitForChar>},
     {88, g_execlib},
@@ -1196,7 +1229,7 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {106, g_dos<dos_lvo::GetFileSysTask>},
     {107, g_splitname},
     {108, g_named<dos_lvo::Lock, SHARED_LOCK>},
-    {109, g_dos<dos_lvo::UnLock>},
+    {109, g_freeobj},
     {110, g_getlong},
     {111, g_putlong},
     {113, g_dos<dos_lvo::DupLock>},
@@ -1311,6 +1344,7 @@ void DosOps::bcpl_global(void* ctx, Machine& m) {
         bcpl_unimplemented(d, m, global);
         return;
     }
+    d.cur().bcpl_called = true;
     BcplCall c{d, m, b, *d.exec_, d.base_, d.bcpl_.block, d.cur().process};
     fn(c);
 }
@@ -1370,6 +1404,195 @@ void DosOps::bcpl_entry_registers(const Dos& d, CpuState& cpu, u32 lower) {
     cpu.a[2] = d.bcpl_.block + kGlobalsAt;
     cpu.a[5] = d.bcpl_.block + kCallAt;
     cpu.a[6] = d.bcpl_.block + kReturnAt;
+}
+
+namespace {
+
+// A node's name as the list gives it.
+void node_name(Bus& b, u32 node, char (&out)[kMaxName]) {
+    DosOps::read_bstr_guest(b, b.r32(node + dol_Name), out, sizeof out);
+}
+
+}
+
+u32 DosOps::bcpl_add_device(Dos& d, Bus& b, const char* name, u32& error) {
+    const u32 length = length_of(name);
+    if (length == 0 || length > kMaxComponent) {
+        error = ERROR_INVALID_COMPONENT_NAME;
+        return 0;
+    }
+    LockSet locks(*d.exec_);
+    if (!take_dos_list(d, true, locks)) {
+        error = ERROR_OBJECT_IN_USE;
+        return 0;
+    }
+    const bool taken = d.user_entries_.find_if([&b, name, length](const Dos::UserEntry& u) {
+        char other[kMaxName];
+        node_name(b, u.node, other);
+        return same_name(name, length, other);
+    }) != nullptr;
+    if (taken || is_volume_or_device(d, name, length) || find_assign(d, name, length) != nullptr) {
+        error = ERROR_OBJECT_EXISTS;
+        return 0;
+    }
+    Dos::UserEntry* e = d.user_entries_.add();
+    const u32 node = e != nullptr ? new_dos_entry(d, b, name, DLT_DEVICE) : 0;
+    if (node == 0) {
+        if (e != nullptr) {
+            d.user_entries_.remove(e);
+        }
+        error = ERROR_NO_FREE_STORE;
+        return 0;
+    }
+    e->node = node;
+    e->dos_made = true;
+    relink_dos_list(d, b);
+    return node;
+}
+
+void DosOps::bcpl_adopt_dos_list(Dos& d, Bus& b) {
+    LockSet locks(*d.exec_);
+    if (!take_dos_list(d, true, locks)) {
+        return;
+    }
+    const u32 head = dos_list_head(d);
+    // More than the list can hold: a longer chain loops.
+    constexpr u32 kMaxNodes = 2 * Dos::kMaxDrives + 2 + Dos::kMaxAssigns + Dos::kMaxUserEntries;
+    const auto linked = [&b, head](u32 sought) {
+        u32 node = b.r32(head) << 2;
+        for (u32 n = 0; node != 0 && node != sought && n < kMaxNodes && b.ok(); ++n) {
+            node = b.r32(node + dol_Next) << 2;
+        }
+        return node == sought;
+    };
+    // A chain that does not end says nothing about what was taken out.
+    if (!linked(0) || !b.ok()) {
+        LogLine().text("dos: the DOS list is broken").send();
+        return;
+    }
+    const auto drop = [&d](u32 node, u32 bytes) {
+        Dos::Bcpl::Dropped& slot = d.bcpl_.dropped[d.bcpl_.next_dropped];
+        if (slot.node != 0) {
+            LogLine().text("dos: DosList node ").hex(slot.node).text(" never freed").send();
+        }
+        slot = {node, bytes};
+        d.bcpl_.next_dropped = (d.bcpl_.next_dropped + 1) % Dos::Bcpl::kMaxDropped;
+    };
+    bool changed = false;
+    // An assign whose node left the chain: the code that unlinked it frees
+    // the first lock and the node; the other locks are dos's.
+    while (Dos::AssignEntry* e = d.assigns_.find_if([&linked](const Dos::AssignEntry& a) {
+               return a.node != 0 && !linked(a.node);
+           })) {
+        for (u32 i = 1; i < e->dir_count; ++i) {
+            release_lock(d, e->locks[i]);
+        }
+        drop(e->node, e->node_bytes);
+        d.assigns_.remove(e);
+        changed = true;
+    }
+    while (Dos::UserEntry* u = d.user_entries_.find_if(
+               [&linked](const Dos::UserEntry& entry) { return !linked(entry.node); })) {
+        if (u->dos_made) {
+            drop(u->node, made_entry_bytes(b, u->node));
+        }
+        d.user_entries_.remove(u);
+        changed = true;
+    }
+    // A node of adddevice's that became a directory with a lock is an assign,
+    // which owns that lock.
+    const auto became_assign = [&d, &b](const Dos::UserEntry& u) {
+        if (!u.dos_made || b.r32(u.node + dol_Type) != DLT_DIRECTORY) {
+            return false;
+        }
+        const Dos::LockSlot* lock = find_lock_slot(d, b.r32(u.node + dol_Lock));
+        char name[kMaxName];
+        node_name(b, u.node, name);
+        const u32 length = length_of(name);
+        return lock != nullptr && lock->entry.is_dir && length <= kMaxComponent &&
+               !is_volume_or_device(d, name, length) && find_assign(d, name, length) == nullptr;
+    };
+    while (Dos::UserEntry* u = d.user_entries_.find_if(became_assign)) {
+        Dos::AssignEntry* e = d.assigns_.add();
+        if (e == nullptr) {
+            table_full(d, b, "assign", Dos::kMaxAssigns);
+            break;
+        }
+        const u32 node = u->node;
+        const u32 lock = b.r32(node + dol_Lock);
+        char name[kMaxName];
+        node_name(b, node, name);
+        e->type = DLT_DIRECTORY;
+        copy_cstr(e->name, name, sizeof e->name);
+        e->locks[0] = lock;
+        e->dir_count = 1;
+        e->path[0] = '\0';
+        e->node = node;
+        e->node_bytes = made_entry_bytes(b, node);
+        const i64 user = lock_slot(d, lock);
+        if (user >= 0) {
+            d.lock_slots_[user].owner = 0;
+        }
+        if (b.r32(node + dol_Task) == 0) {
+            b.w32(node + dol_Task, port_for_volume(d, find_lock_slot(d, lock)->entry.volume));
+        }
+        d.user_entries_.remove(u);
+        changed = true;
+    }
+    if (changed) {
+        relink_dos_list(d, b);
+    }
+}
+
+void DosOps::bcpl_command_ended(Dos& d, Bus& b, Dos::ProcContext& p) {
+    if (p.bcpl_called) {
+        p.bcpl_called = false;
+        bcpl_adopt_dos_list(d, b);
+    }
+}
+
+bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
+    for (Dos::Bcpl::Dropped& dropped : d.bcpl_.dropped) {
+        if (dropped.node == 0 || at < dropped.node || at >= dropped.node + dropped.bytes) {
+            continue;
+        }
+        // The name lies inside its node and goes with it.
+        if (at == dropped.node) {
+            d.exec_->free_mem(dropped.node, dropped.bytes);
+            dropped = {};
+        }
+        return true;
+    }
+    const auto within = [at](u32 node, u32 bytes) { return at >= node && at < node + bytes; };
+    const bool live =
+        within(d.block_, kBlockBytes) ||
+        d.assigns_.find_if([&within](const Dos::AssignEntry& e) {
+            return e.node != 0 && within(e.node, e.node_bytes);
+        }) != nullptr ||
+        d.user_entries_.find_if([&b, &within, at](const Dos::UserEntry& u) {
+            return u.dos_made ? within(u.node, made_entry_bytes(b, u.node))
+                              : at == u.node || at == b.r32(u.node + dol_Name) << 2;
+        }) != nullptr;
+    if (live) {
+        LogLine().text("dos: BCPL freevec of ").hex(at)
+            .text(" refused, it is in use in the DOS list").send();
+    }
+    return live;
+}
+
+bool DosOps::bcpl_free_assign_lock(Dos& d, u32 bptr) {
+    if (assign_lock_slot(d, bptr) < 0) {
+        return false;
+    }
+    const bool held = d.assigns_.find_if([bptr](const Dos::AssignEntry& e) {
+        return std::find(e.locks, e.locks + e.dir_count, bptr) != e.locks + e.dir_count;
+    }) != nullptr;
+    if (held) {
+        LogLine().text("dos: BCPL freeobj of the lock of an assign ").hex(bptr).send();
+    } else {
+        release_lock(d, bptr);
+    }
+    return true;
 }
 
 bool DosOps::bcpl_global_within(const Dos& d, u32 lo, u32 hi) {
