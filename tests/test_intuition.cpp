@@ -11938,65 +11938,6 @@ void an_alert_goes_with_its_task_or_its_screen() {
     CHECK_EQ(r.intuition.front_screen(), before);
 }
 
-// 9. The title bar covers the rows above the first row below it, where a
-// window placed under the bar starts.
-void the_title_bar_leaves_the_row_a_window_below_it_starts_on() {
-    GfxRig r;
-    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
-    const u32 screen = open_new(r, kNewScreen);
-    CHECK(screen != 0);
-    const u32 bar = screen_pixel(r, screen, 400, 4);
-    open_covering_backdrop(r, screen, IDCMP_MOUSEBUTTONS);
-    const i32 below = r.get8(screen + sc_BarHeight);
-    CHECK_EQ(screen_pixel(r, screen, 400, below - 1), bar);
-    CHECK_EQ(screen_pixel(r, screen, 400, below), 3u);
-}
-
-// 8. The release of the press that answered an alert goes nowhere, even when
-// another alert is up by then.
-void the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert() {
-    GfxRig r;
-    const u32 before = open_requester_screen(r);
-    put_new_window(r, kNewWindow, 100, 100, 200, 100, WFLG_ACTIVATE, 0, before, CUSTOMSCREEN);
-    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_MOUSEBUTTONS);
-    const u32 window = open_win(r, kNewWindow);
-    CHECK(window != 0);
-    put_alert_text(r);
-    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
-    r.intuition.pointer_event(150, 150, kMouseLeft, kMouseLeft, 0, false);
-    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
-    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
-    CHECK(IntuitionTest::alert_screen(r.intuition) != 0);
-    r.intuition.pointer_event(150, 150, 0, 0, kMouseLeft, false);
-    CHECK(queued_classes(r, window).empty());
-    // With that alert closed unanswered, a whole click reaches the window.
-    r.cpu().a[0] = IntuitionTest::alert_screen(r.intuition);
-    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
-    press(r, 150, 150);
-    release(r, 150, 150);
-    CHECK(queued_classes(r, window) ==
-          std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
-}
-
-// 7. A recovery alert is refused while its task holds a screen's layer lock,
-// which the input task needs to answer it.
-void an_alert_is_refused_while_its_task_holds_a_layer_lock() {
-    GfxRig r;
-    const u32 before = open_requester_screen(r);
-    put_alert_text(r);
-    become_alert_task(r);
-    AlertAnswer none{&r, kMouseLeft};
-    r.exec.set_idle_hook(IdleHook{answer_the_alert, &none});
-    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
-    CHECK_EQ(r.call(Base::Exec, exec_lvo::ObtainSemaphore), ExitReason::Halt);
-    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
-    CHECK_EQ(none.calls, 0u);
-    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
-    CHECK_EQ(r.intuition.front_screen(), before);
-    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
-    CHECK_EQ(r.call(Base::Exec, exec_lvo::ReleaseSemaphore), ExitReason::Halt);
-}
-
 // 6. While an alert is up a window that names no screen opens on the screen
 // below it, so the alert's screen can close when it is answered.
 void a_window_naming_no_screen_opens_below_the_alert() {
@@ -12034,6 +11975,65 @@ void an_answered_alert_screen_closes_with_its_last_window() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
     r.intuition.pointer_event(10, 10, 0, 0, 0, true);
     CHECK_EQ(r.intuition.front_screen(), before);
+}
+
+// 7. A recovery alert is refused while its task holds a screen's layer lock,
+// which the input task needs to answer it.
+void an_alert_is_refused_while_its_task_holds_a_layer_lock() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    become_alert_task(r);
+    AlertAnswer none{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &none});
+    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::ObtainSemaphore), ExitReason::Halt);
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
+    CHECK_EQ(none.calls, 0u);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::ReleaseSemaphore), ExitReason::Halt);
+}
+
+// 8. The release of the press that answered an alert goes nowhere, even when
+// another alert is up by then.
+void the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_new_window(r, kNewWindow, 100, 100, 200, 100, WFLG_ACTIVATE, 0, before, CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_MOUSEBUTTONS);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    r.intuition.pointer_event(150, 150, kMouseLeft, kMouseLeft, 0, false);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    CHECK(IntuitionTest::alert_screen(r.intuition) != 0);
+    r.intuition.pointer_event(150, 150, 0, 0, kMouseLeft, false);
+    CHECK(queued_classes(r, window).empty());
+    // With that alert closed unanswered, a whole click reaches the window.
+    r.cpu().a[0] = IntuitionTest::alert_screen(r.intuition);
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    press(r, 150, 150);
+    release(r, 150, 150);
+    CHECK(queued_classes(r, window) ==
+          std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
+}
+
+// 9. The title bar covers the rows above the first row below it, where a
+// window placed under the bar starts.
+void the_title_bar_leaves_the_row_a_window_below_it_starts_on() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 bar = screen_pixel(r, screen, 400, 4);
+    open_covering_backdrop(r, screen, IDCMP_MOUSEBUTTONS);
+    const i32 below = r.get8(screen + sc_BarHeight);
+    CHECK_EQ(screen_pixel(r, screen, 400, below - 1), bar);
+    CHECK_EQ(screen_pixel(r, screen, 400, below), 3u);
 }
 
 void put_auto_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
@@ -15090,11 +15090,11 @@ int main() {
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();
-    an_answered_alert_screen_closes_with_its_last_window();
     a_window_naming_no_screen_opens_below_the_alert();
     an_alert_is_refused_while_its_task_holds_a_layer_lock();
     the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert();
     the_title_bar_leaves_the_row_a_window_below_it_starts_on();
+    an_answered_alert_screen_closes_with_its_last_window();
     auto_request_answers_with_the_button_that_was_chosen();
     auto_request_without_a_positive_button_only_has_the_negative();
     auto_request_uses_the_windows_screen_and_the_default_one();

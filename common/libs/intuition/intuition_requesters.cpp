@@ -1119,25 +1119,30 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     const u32 task = exec_->this_task();
     // Alerts block each other out. A recovery alert waits for input, which
     // the input task takes once nobody holds IntuitionBase's lock.
-    if (alert_.screen != 0 || alert_.waiter != 0) {
+    if (alert_.claimed || alert_.screen != 0 || alert_.waiter != 0) {
         return 0;
     }
     if (!dead_end && (task == 0 || on_input_task() || holds_input_lock())) {
         return 0;
     }
+    // Claimed before anything that can yield, so no second alert starts.
+    alert_ = Alert{0, dead_end ? 0 : task, false, false, true};
     if (!dead_end) {
         exec_->set_signal(0, kAlertSignal);
     }
     const u32 screen = open_alert_screen(height);
-    if (screen == 0) {
-        return 0;
-    }
-    ScreenRecord* rec = find_screen_record(screen);
+    ScreenRecord* rec = screen != 0 && alert_.claimed ? find_screen_record(screen) : nullptr;
     if (rec == nullptr) {
-        close_screen(screen);
+        // No screen, or the alert was ended while its screen opened.
+        if (screen != 0) {
+            close_screen(screen);
+        }
+        if (alert_.claimed && alert_.screen == 0) {
+            alert_ = Alert{};
+        }
         return 0;
     }
-    alert_ = Alert{screen, dead_end ? 0 : task, false, false};
+    alert_.screen = screen;
     // A dead end stays when its program ends; a recovery alert goes with it.
     if (dead_end) {
         rec->owner = 0;
@@ -1163,28 +1168,6 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
         alert_ = Alert{};
     }
     return left ? 1 : 0;
-}
-
-// The front screen but the alert's own.
-u32 Intuition::usual_front() const {
-    for (const u32 screen : screens_) {
-        if (screen != alert_.screen) {
-            return screen;
-        }
-    }
-    return 0;
-}
-
-// An alert is answered by the input task, which needs the locks of every
-// screen: a caller that holds one of them, IntuitionBase's included, would
-// wait for an answer that cannot come.
-bool Intuition::holds_input_lock() const {
-    LockSet locks(*exec_);
-    locks.add(ibase_lock_);
-    for (const u32 screen : screens_) {
-        screen_locks(locks, screen);
-    }
-    return locks.holds_any();
 }
 
 // The alert's display: a quiet High Res screen of one plane in front of
@@ -1248,10 +1231,16 @@ void Intuition::draw_alert(ScreenRecord& rec, bool dead_end, const AlertLine* li
 // wakes. Nobody waits for a dead end, so nothing of it stays. Where
 // nothing may wait, the screen closes later.
 void Intuition::end_alert(bool left, bool later) {
+    const u32 screen = alert_.screen;
+    const u32 waiter = alert_.waiter;
     alert_.answered = true;
     alert_.left = left;
-    const u32 screen = alert_.screen;
     alert_.screen = 0;
+    // Nothing of a dead end stays before the change below can yield, so an
+    // alert posted meanwhile is its own.
+    if (waiter == 0) {
+        alert_ = Alert{};
+    }
     if (screen != 0) {
         alert_closing_ = screen;
         const Change close{Change::Kind::CloseScreen, screen};
@@ -1261,11 +1250,31 @@ void Intuition::end_alert(bool left, bool later) {
             ask_change(close);
         }
     }
-    if (alert_.waiter != 0) {
-        exec_->signal_task(alert_.waiter, kAlertSignal);
-    } else {
-        alert_ = Alert{};
+    if (waiter != 0) {
+        exec_->signal_task(waiter, kAlertSignal);
     }
+}
+
+// The front screen but the alert's own.
+u32 Intuition::usual_front() const {
+    for (const u32 screen : screens_) {
+        if (screen != alert_.screen) {
+            return screen;
+        }
+    }
+    return 0;
+}
+
+// An alert is answered by the input task, which needs the locks of every
+// screen: a caller that holds one of them, IntuitionBase's included, would
+// wait for an answer that cannot come.
+bool Intuition::holds_input_lock() const {
+    LockSet locks(*exec_);
+    locks.add(ibase_lock_);
+    for (const u32 screen : screens_) {
+        screen_locks(locks, screen);
+    }
+    return locks.holds_any();
 }
 
 }

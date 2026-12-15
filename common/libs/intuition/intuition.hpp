@@ -649,6 +649,9 @@ private:
         u32 waiter = 0;
         bool answered = false;
         bool left = false;
+        // Set from the first check until the alert ends, as opening its
+        // screen can yield to another task.
+        bool claimed = false;
     };
     struct ScreenRecord;
     static bool read_alert_lines(native::Bus& b, u32 at, AlertLine* lines, u32& count);
