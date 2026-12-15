@@ -36,7 +36,6 @@
 namespace hombre {
 
 inline constexpr u8 kPciBar0Offset = 0x10;
-inline constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 
 // mfence: ring writes before the doorbell.
 inline void virtio_mmio_fence() {
@@ -52,11 +51,6 @@ u32 virtio_config_read32(void* ctx, u8 offset);
 // half. Returns nullptr when the region cannot be used.
 volatile u8* virtio_map_region(PciAddress address, const VirtioCapRegion& region,
                                u32 min_length, MmioMapper& mmio);
-
-// Sets and clears bits in the PCI command register. The status register
-// shares the dword and its bits clear when written as 1, so the upper half
-// is written as 0.
-void pci_set_command(PciAddress address, u32 set, u32 clear);
 
 void virtio_write_queue_address(volatile u32& lo, volatile u32& hi, u64 phys);
 

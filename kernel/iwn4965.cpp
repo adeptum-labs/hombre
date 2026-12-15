@@ -86,15 +86,6 @@ constexpr u64 kPageBytes = 4096;
 constexpr u64 kBelow4GiB = u64{1} << 32;
 
 constexpr u8 kPciDeviceOffset = 0x02;
-constexpr u8 kPciStatusOffset = 0x06;
-constexpr u16 kPciStatusCapabilities = 1u << 4;
-constexpr u8 kPciCapabilityPointer = 0x34;
-constexpr u32 kMaxCapabilities = 48;
-constexpr u8 kCapPowerManagement = 0x01;
-constexpr u8 kCapPciExpress = 0x10;
-// The power management control and status register, and its state bits.
-constexpr u8 kPmControl = 0x04;
-constexpr u32 kPmStateMask = 3;
 // PCI_PCIE_LCSR, PCI_PCIE_LCSR_ASPM_L0S and PCI_PCIE_LCSR_ASPM_L1.
 constexpr u8 kPcieLinkControl = 0x10;
 constexpr u32 kPcieLinkAspmL0s = 1u << 0;
@@ -102,8 +93,6 @@ constexpr u32 kPcieLinkAspmL1 = 1u << 1;
 // The dword holding the device's PCI retry timeout, register 0x41.
 constexpr u8 kPciRetryTimeout = 0x40;
 
-// A device leaving D3hot needs 10 ms before it answers again.
-constexpr u64 kWakeUs = 10000;
 // iwn_hw_prepare: 5 x 10 us for NIC_READY, 15000 x 10 us for PREPARE_DONE.
 constexpr u64 kNicReadyUs = 50;
 constexpr u64 kPrepareUs = 150000;
@@ -317,10 +306,6 @@ Line& add_location(Line& line, PciAddress address) {
         .hex_digits(address.function, 1);
 }
 
-void pause_for(u64 us) {
-    io_wait([] { return false; }, us);
-}
-
 // Looks at done() up to tries + 1 times with a DELAY of kSpinStepUs between.
 template <typename Done>
 bool spin_until(Done done, u32 tries) {
@@ -351,23 +336,6 @@ bool match_device(void* ctx, PciAddress address, u16 vendor, u16 device) {
     }
     *static_cast<PciAddress*>(ctx) = address;
     return true;
-}
-
-// The configuration space offset of the capability `id`, 0 when the
-// device has none. The walk is bounded, as a broken list may loop.
-u8 find_capability(PciAddress address, u8 id) {
-    if ((pci_read16(address, kPciStatusOffset) & kPciStatusCapabilities) == 0) {
-        return 0;
-    }
-    u8 at = pci_read8(address, kPciCapabilityPointer) & 0xFC;
-    for (u32 n = 0; n < kMaxCapabilities && at >= 0x40; ++n) {
-        const u32 header = pci_read32(address, at);
-        if ((header & 0xFF) == id) {
-            return at;
-        }
-        at = static_cast<u8>(header >> 8) & 0xFC;
-    }
-    return 0;
 }
 
 // The EEPROM as read, 32 bytes a line with the byte offset in front, for a
@@ -452,22 +420,10 @@ void Iwn4965::mem_write(u32 addr, u32 value) {
 // Brings a card that firmware or an earlier kernel left in a low power
 // state back to D0, keeping its BAR, which the move may clear.
 void Iwn4965::power_up() {
-    const u8 pm = find_capability(address_, kCapPowerManagement);
-    if (pm == 0) {
-        return;
+    const u32 state = pci_power_up(address_);
+    if (state != 0) {
+        Line().add("iwn: card woken from D").dec(state).send();
     }
-    const u8 control_offset = static_cast<u8>(pm + kPmControl);
-    const u32 control = pci_read32(address_, control_offset);
-    if ((control & kPmStateMask) == 0) {
-        return;
-    }
-    const u32 low = pci_read32(address_, static_cast<u8>(iwn::kPciBar0));
-    const u32 high = pci_read32(address_, static_cast<u8>(iwn::kPciBar0 + 4));
-    pci_write32(address_, control_offset, control & ~kPmStateMask);
-    pause_for(kWakeUs);
-    pci_write32(address_, static_cast<u8>(iwn::kPciBar0), low);
-    pci_write32(address_, static_cast<u8>(iwn::kPciBar0 + 4), high);
-    Line().add("iwn: card woken from D").dec(control & kPmStateMask).send();
 }
 
 // iwn_hw_prepare: takes the card over from the management engine, which
@@ -751,7 +707,7 @@ bool Iwn4965::attach(PciAddress address, MmioMapper& mmio) {
     if (((hw_rev_ & iwn::kHwRevTypeMask) >> iwn::kHwRevTypeShift) != iwn::kHwRevType4965) {
         return fail("hardware type");
     }
-    pcie_cap_ = find_capability(address, kCapPciExpress);
+    pcie_cap_ = pci_find_capability(address, kCapPciExpress);
     // The link control register must lie in the first 256 bytes.
     if (pcie_cap_ > 0xFF - kPcieLinkControl - 3) {
         pcie_cap_ = 0;

@@ -37,6 +37,15 @@ inline constexpr u8 kPciHeaderTypeOffset = 0x0C;
 
 inline constexpr u32 kPciCommandMemorySpace = 1u << 1;
 inline constexpr u32 kPciCommandBusMaster = 1u << 2;
+inline constexpr u32 kPciCommandInterruptDisable = 1u << 10;
+
+inline constexpr u8 kCapPowerManagement = 0x01;
+inline constexpr u8 kCapMsi = 0x05;
+inline constexpr u8 kCapPciExpress = 0x10;
+inline constexpr u8 kCapMsix = 0x11;
+
+// The power management control and status register within its capability.
+inline constexpr u8 kPmControl = 0x04;
 
 struct PciAddress {
     u8 bus;
@@ -70,6 +79,31 @@ inline u16 pci_read16(PciAddress a, u8 offset) {
 inline u8 pci_read8(PciAddress a, u8 offset) {
     return static_cast<u8>(pci_read32(a, offset) >> ((offset & 3u) * 8));
 }
+
+// Sets and clears bits in the PCI command register. The status register
+// shares the dword and its bits clear when written as 1, so the upper half
+// is written as 0.
+void pci_set_command(PciAddress address, u32 set, u32 clear);
+
+// The configuration space offset of the capability `id`, 0 when the device
+// has none. The walk is bounded, as a broken list may loop.
+u8 pci_find_capability(PciAddress address, u8 id);
+
+// Moves a device in a low power state to D0, keeping BAR0 across the move.
+// Returns the D state it was in, 0 when there was nothing to do.
+u32 pci_power_up(PciAddress address);
+
+// Clears the MSI and MSI-X enable bits for whichever capabilities exist.
+void pci_disable_msi(PciAddress address);
+
+// Clears Enable Relaxed Ordering and Enable No Snoop in the PCI Express
+// Device Control register, so DMA stays coherent and ordered.
+void pcie_clear_no_snoop(PciAddress address);
+
+// The PCI Express Link Control and Device Control 2 words, 0 without the
+// capability or when the register lies past the first 256 bytes.
+u16 pcie_link_control(PciAddress address);
+u16 pcie_device_control2(PciAddress address);
 
 struct PciBar {
     u64 phys;

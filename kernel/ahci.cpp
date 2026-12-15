@@ -36,7 +36,6 @@ namespace {
 
 constexpr u8 kPciClassOffset = 0x08;
 constexpr u8 kPciBar5Offset = 0x24;
-constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 constexpr u32 kClassShift = 8;
 
 // Generic host control registers, at the start of ABAR.

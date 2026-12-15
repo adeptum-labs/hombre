@@ -38,7 +38,6 @@ constexpr u8 kPciBar0Offset = 0x10;
 constexpr u8 kPciTselOffset = 0x44;
 constexpr u32 kPciTselMask = 0x7;
 constexpr u16 kIntelVendorId = 0x8086;
-constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 // Class 0x04 (multimedia) and subclass 0x03 (High Definition Audio), above
 // the programming interface and the revision.
 constexpr u32 kHdaClass = 0x0403;

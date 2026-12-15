@@ -58,11 +58,6 @@ volatile u8* virtio_map_region(PciAddress address, const VirtioCapRegion& region
     return static_cast<volatile u8*>(mmio.map(bar.phys + region.offset, region.length));
 }
 
-void pci_set_command(PciAddress address, u32 set, u32 clear) {
-    const u32 command = pci_read32(address, kPciCommandOffset) & 0xFFFFu;
-    pci_write32(address, kPciCommandOffset, (command & ~clear) | set);
-}
-
 void virtio_write_queue_address(volatile u32& lo, volatile u32& hi, u64 phys) {
     lo = static_cast<u32>(phys);
     hi = static_cast<u32>(phys >> 32);

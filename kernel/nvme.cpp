@@ -34,7 +34,6 @@ namespace {
 
 constexpr u8 kPciClassOffset = 0x08;
 constexpr u8 kPciBar0Offset = 0x10;
-constexpr u32 kPciCommandInterruptDisable = 1u << 10;
 constexpr u32 kClassShift = 8;
 
 // Controller registers, at the start of BAR0. The doorbells follow at
