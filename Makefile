@@ -297,7 +297,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
-        check-audio check-tracktest \
+        check-audio check-tracktest check-alerttest \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -978,6 +978,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-audio
 	$(MAKE) --no-print-directory check-bcpl
 	$(MAKE) --no-print-directory check-tracktest
+	$(MAKE) --no-print-directory check-alerttest
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1819,6 +1820,26 @@ check-tracktest: image $(WARM_IMAGE) $(TEST_DISK)
 	    --absent "panic:" --absent "tracktest: track 0 never came" \
 	    --after "warm: restart" "m68k: floppy Normal" \
 	    "tracktest: read the boot block from track 0" "m68k: C:tracktest returned 0"
+
+# Runs alerttest from the shell on one and four processors: a screen's
+# title bar shows in front of a backdrop window until ShowTitle puts it
+# behind, ViewPortAddress gives the window's screen's ViewPort, and a
+# recovery alert shows amber on black until the left button answers it.
+ALERT_SHOT := $(BUILD)/alerttest.ppm
+
+check-alerttest: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(ALERT_SHOT) && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "a l e r t t e s t ret" \
+	        --mouse-after "intuition: recovery alert shown" \
+	        --mouse "screendump $(ALERT_SHOT);mouse_button 1;mouse_button 0" \
+	        --absent "panic:" --absent "unimplemented LVO" --absent "alerttest: a check failed" \
+	        "alerttest: viewport ok" "alerttest: title behind" "alerttest: title in front" \
+	        "intuition: recovery alert shown" "alerttest: alert answered 1" \
+	        "m68k: C:alerttest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(ALERT_SHOT) FFAA00 000000 || exit 1; \
+	done
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
@@ -2841,7 +2862,7 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest beamtest splittest audiotest bcpltest tracktest
+                 blittest beamtest splittest audiotest bcpltest tracktest alerttest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
