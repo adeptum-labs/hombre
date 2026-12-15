@@ -464,6 +464,12 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
             return false;
         }
         break;
+    case Change::Kind::TitleBar:
+        if (!take_locks(*exec_, locks, input_wait(wait),
+                        [&](LockSet& set) { screen_locks(set, target); })) {
+            return false;
+        }
+        break;
     }
     // What a program wrote into the screen's bitmap stays with the window
     // it shows in, wherever that goes.
@@ -546,6 +552,12 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         break;
     case Change::Kind::PaletteMoved:
         palette_moved_now(target);
+        break;
+    case Change::Kind::TitleBar:
+        if (const ScreenRecord* rec = find_screen_record(target); rec != nullptr) {
+            compose(target, Rect{0, 0, static_cast<i32>(rec->width) - 1,
+                                 rec->metrics.bar_height()});
+        }
         break;
     case Change::Kind::RefreshGadgets: {
         Bus b(*machine_);

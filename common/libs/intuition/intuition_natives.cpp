@@ -499,6 +499,31 @@ void IntuitionNatives::rethink_display(void* ctx, Machine& m) {
     native::set_result(m, 0);
 }
 
+// ShowTitle(screen A0, show D0): sets or clears SHOWTITLE and shows the
+// title bar in front of the backdrop windows or behind every window. Show
+// is a BOOL, a word. A screen that is not open is left alone.
+void IntuitionNatives::show_title(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    const u32 screen = m.cpu.a[0];
+    const bool show = (m.cpu.d[0] & 0xFFFF) != 0;
+    Intuition::ScreenRecord* rec =
+        in.has_screen(screen) ? in.find_screen_record(screen) : nullptr;
+    if (rec == nullptr) {
+        return;
+    }
+    Bus b(m);
+    const u32 flags = b.r16(screen + ndk::sc_Flags);
+    b.w16(screen + ndk::sc_Flags,
+          show ? (flags | ndk::SHOWTITLE) : (flags & ~u32{ndk::SHOWTITLE}));
+    if (!b.ok() || rec->show_title == show) {
+        return;
+    }
+    rec->show_title = show;
+    if (!rec->quiet) {
+        in.ask_change(Intuition::Change{Intuition::Change::Kind::TitleBar, screen});
+    }
+}
+
 // ViewPortAddress(window A0): the ViewPort of the window's screen, the
 // screen's own. No window, or none on a screen, gives 0.
 void IntuitionNatives::view_port_address(void*, Machine& m) {

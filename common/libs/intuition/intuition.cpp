@@ -278,6 +278,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::RemoveGadget, IntuitionNatives::remove_gadget, "RemoveGadget"},
     {intuition_lvo::ScreenToBack, IntuitionNatives::screen_to_back, "ScreenToBack"},
     {intuition_lvo::DisplayBeep, IntuitionNatives::display_beep, "DisplayBeep"},
+    {intuition_lvo::ShowTitle, IntuitionNatives::show_title, "ShowTitle"},
     {intuition_lvo::ViewPortAddress, IntuitionNatives::view_port_address, "ViewPortAddress"},
     {intuition_lvo::ActivateWindow, IntuitionNatives::activate_window, "ActivateWindow"},
     {intuition_lvo::MakeScreen, IntuitionNatives::make_screen, "MakeScreen"},

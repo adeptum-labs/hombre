@@ -8595,6 +8595,49 @@ void sa_show_title_false_puts_the_title_bar_behind_backdrop_windows() {
     CHECK_EQ(screen_pixel(r, quiet, 400, 4), 3u);
 }
 
+void show_title(GfxRig& r, u32 screen, u32 show) {
+    r.cpu().a[0] = screen;
+    r.cpu().d[0] = show;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ShowTitle), ExitReason::Halt);
+}
+
+// ShowTitle sets or clears SHOWTITLE, a word's worth of D0, and puts the
+// bar behind or in front of the backdrop windows; a window that is not a
+// backdrop stays in front either way.
+void show_title_moves_the_title_bar_behind_and_in_front_of_backdrops() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 bar = screen_pixel(r, screen, 400, 4);
+    open_covering_backdrop(r, screen);
+    // As tall as the screen, so it stays at the top over the bar.
+    put_new_window(r, kNewWindow, 0, 0, 100, 400, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 front = open_win(r, kNewWindow);
+    CHECK(front != 0);
+    CHECK_EQ(r.get16(front + wd_TopEdge), 0u);
+    fill_window_rect(r, front, 0, 0, 99, 399, 1);
+
+    show_title(r, screen, 0);
+    CHECK_EQ(r.get16(screen + sc_Flags) & SHOWTITLE, 0u);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), 3u);
+    CHECK_EQ(screen_pixel(r, screen, 50, 4), 1u);
+    show_title(r, screen, 0xFFFF);
+    CHECK_EQ(r.get16(screen + sc_Flags) & SHOWTITLE, static_cast<u32>(SHOWTITLE));
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), bar);
+    CHECK_EQ(screen_pixel(r, screen, 50, 4), 1u);
+    // Only the low word counts.
+    show_title(r, screen, 0x10000);
+    CHECK_EQ(r.get16(screen + sc_Flags) & SHOWTITLE, 0u);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), 3u);
+    show_title(r, screen, 1);
+    CHECK_EQ(screen_pixel(r, screen, 400, 4), bar);
+    // A screen that is not open is left alone.
+    r.put16(kData + 0x4000 + sc_Flags, 0);
+    show_title(r, kData + 0x4000, 1);
+    CHECK_EQ(r.get16(kData + 0x4000 + sc_Flags), 0u);
+}
+
 // A press on a title bar in front of a backdrop window goes to the screen,
 // not to the window; below the bar the window gets it.
 void a_press_on_a_shown_title_bar_goes_to_the_screen() {
@@ -14633,6 +14676,7 @@ int main() {
     a_screen_shows_its_title_bar_in_front_of_backdrop_windows();
     sa_show_title_false_puts_the_title_bar_behind_backdrop_windows();
     a_press_on_a_shown_title_bar_goes_to_the_screen();
+    show_title_moves_the_title_bar_behind_and_in_front_of_backdrops();
     size_box_hit_test_matches_border_placement();
     lock_pub_screen_returns_the_default_screen();
     get_default_pub_screen_writes_workbench();

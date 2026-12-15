@@ -897,6 +897,10 @@ struct IntuitionNatives {
     // ViewPortAddress(window A0): the ViewPort of the window's screen.
     static void view_port_address(void* ctx, Machine& m);
 
+    // ShowTitle(screen A0, show D0): the title bar in front of the screen's
+    // backdrop windows, or behind all its windows.
+    static void show_title(void* ctx, Machine& m);
+
     static void window_to_back(void* ctx, Machine& m);
     static void window_to_front(void* ctx, Machine& m);
     static void window_limits(void* ctx, Machine& m);

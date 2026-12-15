@@ -1042,6 +1042,9 @@ private:
             Retheme,
             // A screen's palette was written straight into its ColorMap.
             PaletteMoved,
+            // A screen's title bar, put in front of or behind its backdrop
+            // windows.
+            TitleBar,
         };
         Kind kind;
         // The window or screen it changes.
