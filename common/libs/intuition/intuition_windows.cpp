@@ -465,7 +465,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         }
     }
 
-    const u32 screen = asked_screen(a, front_);
+    const u32 screen = asked_screen(a, usual_front());
     if (!has_screen(screen)) {
         LogLine().text("intuition: window without a screen").send();
         return 0;

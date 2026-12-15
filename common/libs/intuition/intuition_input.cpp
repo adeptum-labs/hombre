@@ -544,7 +544,9 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         const bool closing = window_records_.find_if([target](const WindowRecord& w) {
                                  return w.screen == target && w.closing;
                              }) != nullptr;
-        if (has_screen(target) && !close_screen(target) && closing) {
+        // An alert's screen waits for the windows opened on it.
+        const bool alert_busy = target == alert_closing_ && has_windows(target);
+        if (has_screen(target) && !close_screen(target) && (closing || alert_busy)) {
             return false;
         }
         break;

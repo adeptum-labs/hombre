@@ -11997,6 +11997,45 @@ void an_alert_is_refused_while_its_task_holds_a_layer_lock() {
     CHECK_EQ(r.call(Base::Exec, exec_lvo::ReleaseSemaphore), ExitReason::Halt);
 }
 
+// 6. While an alert is up a window that names no screen opens on the screen
+// below it, so the alert's screen can close when it is answered.
+void a_window_naming_no_screen_opens_below_the_alert() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    CHECK(alert != 0);
+    put_new_window(r, kNewWindow, 100, 100, 200, 100, 0, 0, 0, 1);  // WBENCHSCREEN
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(r.get32(window + wd_WScreen), before);
+    press(r, 150, 150);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    CHECK_EQ(r.get32(window + wd_WScreen), before);
+}
+
+// 10. An answered alert's screen with a window on it closes once the window
+// has gone.
+void an_answered_alert_screen_closes_with_its_last_window() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    put_new_window(r, kNewWindow, 10, 50, 100, 50, 0, 0, alert, CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    press(r, 300, 150);
+    release(r, 300, 150);
+    CHECK_EQ(r.intuition.front_screen(), alert);
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    r.intuition.pointer_event(10, 10, 0, 0, 0, true);
+    CHECK_EQ(r.intuition.front_screen(), before);
+}
+
 void put_auto_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
     r.put16(at + it_LeftEdge, static_cast<u32>(left));
     r.put16(at + it_TopEdge, static_cast<u32>(top));
@@ -15051,6 +15090,8 @@ int main() {
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();
+    an_answered_alert_screen_closes_with_its_last_window();
+    a_window_naming_no_screen_opens_below_the_alert();
     an_alert_is_refused_while_its_task_holds_a_layer_lock();
     the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert();
     the_title_bar_leaves_the_row_a_window_below_it_starts_on();

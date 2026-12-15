@@ -848,6 +848,9 @@ bool Intuition::close_screen_body(u32 screen) {
     if (input_screen_ == screen) {
         input_screen_ = 0;
     }
+    if (alert_closing_ == screen) {
+        alert_closing_ = 0;
+    }
     // An alert whose screen closes is answered as by the right button. The
     // waiting task is woken at the end: signalling may run patched code.
     u32 alert_waiter = 0;

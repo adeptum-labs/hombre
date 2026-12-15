@@ -117,7 +117,7 @@ i32 Intuition::requester_line_height(u32 window) {
     Bus b(*machine_);
     u32 screen = window != 0 && window_open(window) ? b.r32(window + ndk::wd_WScreen) : 0;
     if (screen == 0) {
-        screen = default_screen_ != 0 ? default_screen_ : front_;
+        screen = default_screen_ != 0 ? default_screen_ : usual_front();
     }
     const ScreenRecord* rec = screen != 0 ? find_screen_record(screen) : nullptr;
     return rec != nullptr ? rec->metrics.font_height : 8;
@@ -194,7 +194,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
         screen = b.r32(window + ndk::wd_WScreen);
     }
     if (screen == 0) {
-        screen = default_screen_ != 0 ? default_screen_ : front_;
+        screen = default_screen_ != 0 ? default_screen_ : usual_front();
     }
     if (!has_screen(screen)) {
         LogLine().text("intuition: requester without a screen").send();
@@ -1165,6 +1165,16 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     return left ? 1 : 0;
 }
 
+// The front screen but the alert's own.
+u32 Intuition::usual_front() const {
+    for (const u32 screen : screens_) {
+        if (screen != alert_.screen) {
+            return screen;
+        }
+    }
+    return 0;
+}
+
 // An alert is answered by the input task, which needs the locks of every
 // screen: a caller that holds one of them, IntuitionBase's included, would
 // wait for an answer that cannot come.
@@ -1243,6 +1253,7 @@ void Intuition::end_alert(bool left, bool later) {
     const u32 screen = alert_.screen;
     alert_.screen = 0;
     if (screen != 0) {
+        alert_closing_ = screen;
         const Change close{Change::Kind::CloseScreen, screen};
         if (later) {
             ask_later(close);

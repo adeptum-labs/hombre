@@ -654,6 +654,9 @@ private:
     static bool read_alert_lines(native::Bus& b, u32 at, AlertLine* lines, u32& count);
     i32 display_alert_body(u32 number, u32 string, u32 height);
     u32 open_alert_screen(u32 height);
+    // The front screen, the alert's own screen aside: windows that name no
+    // screen open there.
+    u32 usual_front() const;
     // Whether the running task holds a lock the input task needs to answer
     // an alert.
     bool holds_input_lock() const;
@@ -1802,6 +1805,8 @@ private:
     Alert alert_{};
     // The buttons whose press answered an alert: their release goes nowhere.
     u8 alert_release_ = 0;
+    // The screen of an alert that has been answered and is still to close.
+    u32 alert_closing_ = 0;
     std::vector<GadgetHookEntry> gadget_hooks_;
     bool unhandled_gadget_types_[8]{};
     NativeVector vectors_[kVectors]{};

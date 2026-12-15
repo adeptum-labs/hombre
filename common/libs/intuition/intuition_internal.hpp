@@ -454,8 +454,8 @@ inline void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
     }
 }
 
-// The screen the window asks to open on, the front one unless it names its
-// own.
+// The screen the window asks to open on, the usual front one unless it
+// names its own.
 inline u32 asked_screen(const WindowArgs& a, u32 front) {
     return (a.custom_screen || a.type == ndk::CUSTOMSCREEN) && a.screen != 0 ? a.screen
                                                                              : front;
