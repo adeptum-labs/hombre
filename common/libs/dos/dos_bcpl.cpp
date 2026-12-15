@@ -74,6 +74,9 @@ constexpr u32 kUnsupportedCode = 5;
 constexpr u32 kMaxUpb = 1u << 20;
 constexpr u32 kMaxVecBytes = 16u << 20;
 
+// The widest field writet and the number writers pad to.
+constexpr u32 kMaxWidth = 10000;
+
 // The longs of a frame writef takes its format and arguments from.
 constexpr u32 kMaxWritefArgs = 32;
 
@@ -428,7 +431,7 @@ public:
     }
 
     void spaces(u32 count) {
-        for (u32 i = 0; i < count; ++i) {
+        for (u32 i = 0; i < count && !stopped(); ++i) {
             put(' ');
         }
     }
@@ -469,7 +472,7 @@ public:
 
     // Exactly width digits of bits bits each, from the low end.
     void digits(u32 value, u32 bits, u32 width) {
-        for (u32 i = width; i != 0; --i) {
+        for (u32 i = width; i != 0 && !stopped(); --i) {
             const u32 shift = (i - 1) * bits;
             const u32 digit = shift < 32 ? (value >> shift) & ((1u << bits) - 1) : 0;
             put("0123456789ABCDEF"[digit]);
@@ -477,6 +480,14 @@ public:
     }
 
 private:
+    // Whether a long field is to be left as it is: the run is over, or the
+    // user asked the command to break off.
+    bool stopped() const {
+        constexpr u32 kBreaks = SIGBREAKF_CTRL_C * 0xF;  // Ctrl-C to Ctrl-F
+        return native::run_ended(c_.m) ||
+               (c_.b.r32(c_.exec.this_task() + TC_SIGRECVD) & kBreaks) != 0;
+    }
+
     void flush() {
         u32 fh = 0;
         // What cannot be written is dropped: the buffer has no room for more.
@@ -494,6 +505,11 @@ private:
     u8 buffer_[kMaxName];
     u32 held_ = 0;
 };
+
+// The width a program gives in a long; none when it is negative.
+u32 field_width(u32 width) {
+    return static_cast<i32>(width) < 0 ? 0 : std::min(width, kMaxWidth);
+}
 
 // A width of writef: one digit, or a letter counting on from 10.
 u32 width_of(char ch) {
@@ -544,7 +560,7 @@ void g_writes(BcplCall& c) {
 }
 
 void g_writet(BcplCall& c) {
-    Output(c).bstr(c.arg(0), c.arg(1));
+    Output(c).bstr(c.arg(0), field_width(c.arg(1)));
 }
 
 void g_writen(BcplCall& c) {
@@ -552,15 +568,15 @@ void g_writen(BcplCall& c) {
 }
 
 void g_writei(BcplCall& c) {
-    Output(c).number(c.arg(0), c.arg(1));
+    Output(c).number(c.arg(0), field_width(c.arg(1)));
 }
 
 void g_writehex(BcplCall& c) {
-    Output(c).digits(c.arg(0), 4, c.arg(1));
+    Output(c).digits(c.arg(0), 4, field_width(c.arg(1)));
 }
 
 void g_writeoct(BcplCall& c) {
-    Output(c).digits(c.arg(0), 3, c.arg(1));
+    Output(c).digits(c.arg(0), 3, field_width(c.arg(1)));
 }
 
 void write_character(BcplCall& c, u32 ch) {

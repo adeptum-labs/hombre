@@ -1884,6 +1884,25 @@ void bcpl_output_that_cannot_be_written_is_dropped() {
     CHECK(g_console.empty());
 }
 
+void bcpl_bounds_the_width_of_a_field() {
+    BcplProgram wide;
+    wide.procedure(1).str(1, "x").imm(2, 20000000).call(53).bstr("x", "x");
+    BcplProgram broken;
+    broken.procedure(1).imm(1, 1).imm(2, 100).call(71);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Wide", wide.stop(0).file()});
+    files.push_back({"C/Broken", broken.stop(0).file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Wide", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(g_console.size(), 10000u);
+    g_console.clear();
+    r.put32(r.proc() + TC_SIGRECVD, SIGBREAKF_CTRL_C);
+    CHECK(g_dos.run_command("C:Broken", "", result, kBlocks));
+    CHECK(g_console.empty());
+}
+
 void bcpl_rdargs_fills_the_vector() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Fields", fields_program(30).file()});
@@ -12236,6 +12255,7 @@ int main() {
     bcpl_getvec_gives_cleared_memory();
     bcpl_writef_writes_bcpl_formats();
     bcpl_output_that_cannot_be_written_is_dropped();
+    bcpl_bounds_the_width_of_a_field();
     a_bcpl_command_writes_and_returns();
     bcpl_rdargs_fills_the_vector();
     bcpl_streams_read_and_write_files();
