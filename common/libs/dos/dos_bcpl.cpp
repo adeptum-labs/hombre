@@ -736,6 +736,218 @@ void g_endwrite(BcplCall& c) {
     end_stream(c, current_output(c), cli_StandardOutput, dos_lvo::SelectOutput);
 }
 
+// A dos function that takes one name, its first argument a BSTR.
+template <u32 Lvo, u32 Second = 0>
+void g_named(BcplCall& c) {
+    CStrings strings(c);
+    u32 result = 0;
+    if (call_dos(c, Lvo, {strings.bstr(c.arg(0)), Second}, result)) {
+        c.result(result);
+    }
+}
+
+// deleteobj and renameobj give only whether it was done.
+void g_deleteobj(BcplCall& c) {
+    CStrings strings(c);
+    u32 done = 0;
+    if (call_dos(c, dos_lvo::DeleteFile, {strings.bstr(c.arg(0))}, done)) {
+        c.result(done != 0 ? DOSTRUE : 0);
+    }
+}
+
+void g_renameobj(BcplCall& c) {
+    CStrings strings(c);
+    const u32 from = strings.bstr(c.arg(0));
+    const u32 to = strings.bstr(c.arg(1));
+    u32 done = 0;
+    if (call_dos(c, dos_lvo::Rename, {from, to}, done)) {
+        c.result(done != 0 ? DOSTRUE : 0);
+    }
+}
+
+void g_execute(BcplCall& c) {
+    CStrings strings(c);
+    u32 done = 0;
+    if (call_dos(c, dos_lvo::Execute, {strings.bstr(c.arg(0)), c.arg(1), c.arg(2)}, done)) {
+        c.result(done);
+    }
+}
+
+// currentdir(flag, lock): the current directory when flag is 0, else lock
+// becomes it and the one before is the result.
+void g_currentdir(BcplCall& c) {
+    if (c.arg(0) == 0) {
+        c.result(c.b.r32(c.process + pr_CurrentDir));
+        return;
+    }
+    u32 old = 0;
+    if (call_dos(c, dos_lvo::CurrentDir, {c.arg(1)}, old)) {
+        c.result(old);
+    }
+}
+
+void g_datstamp(BcplCall& c) {
+    u32 ignored = 0;
+    if (call_dos(c, dos_lvo::DateStamp, {c.arg(0) << 2}, ignored)) {
+        c.result(c.arg(0));
+    }
+}
+
+// fault(code): the code's text and a newline on the output.
+void g_fault(BcplCall& c) {
+    const u32 code = c.arg(0);
+    const u32 buffer = c.exec.alloc_mem(kFaultText, MEMF_PUBLIC | MEMF_CLEAR);
+    if (buffer == 0) {
+        return;
+    }
+    u32 length = 0;
+    char text[kFaultText];
+    if (call_dos(c, dos_lvo::Fault, {code, 0, buffer, kFaultText}, length) &&
+        c.b.string(buffer, text, sizeof text)) {
+        Output out(c);
+        for (u32 i = 0; text[i] != '\0'; ++i) {
+            out.put(text[i]);
+        }
+        out.put('\n');
+    }
+    c.exec.free_mem(buffer, kFaultText);
+}
+
+// errorreport(type, arg, port): 0 when the user says to try again.
+void g_errorreport(BcplCall& c) {
+    u32 code = 0;
+    u32 result = 0;
+    if (call_dos(c, dos_lvo::IoErr, {}, code) &&
+        call_dos(c, dos_lvo::ErrorReport, {code, c.arg(0), c.arg(1), c.arg(2)}, result)) {
+        c.result(result);
+    }
+}
+
+// findDevInfo(name): the DOS list node of the name, as a BPTR.
+void g_finddevinfo(BcplCall& c) {
+    char name[kMaxName];
+    read_bstr(c, c.arg(0), name);
+    const u32 length = length_of(name);
+    if (length != 0 && name[length - 1] == ':') {
+        name[length - 1] = '\0';
+    }
+    CStrings strings(c);
+    const u32 sought = strings.host(name);
+    constexpr u32 kFlags = LDF_ALL | LDF_READ;
+    u32 list = 0;
+    u32 node = 0;
+    u32 ignored = 0;
+    if (!call_dos(c, dos_lvo::LockDosList, {kFlags}, list)) {
+        return;
+    }
+    const bool found = call_dos(c, dos_lvo::FindDosEntry, {list, sought, kFlags}, node);
+    if (call_dos(c, dos_lvo::UnLockDosList, {kFlags}, ignored) && found) {
+        c.result(node >> 2);
+    }
+}
+
+u32 capital(u32 ch) {
+    return ch >= 'a' && ch <= 'z' ? ch - 0x20 : ch;
+}
+
+void g_capitalch(BcplCall& c) {
+    c.result(capital(c.arg(0)));
+}
+
+void g_compch(BcplCall& c) {
+    c.result(capital(c.arg(0)) - capital(c.arg(1)));
+}
+
+// compstring(a, b): -1, 0 or 1, case aside.
+void g_compstring(BcplCall& c) {
+    char a[kMaxName];
+    char b[kMaxName];
+    read_bstr(c, c.arg(0), a);
+    read_bstr(c, c.arg(1), b);
+    u32 i = 0;
+    while (a[i] != '\0' && capital(static_cast<u8>(a[i])) == capital(static_cast<u8>(b[i]))) {
+        ++i;
+    }
+    const u32 left = capital(static_cast<u8>(a[i]));
+    const u32 right = capital(static_cast<u8>(b[i]));
+    c.result(left == right ? 0 : left < right ? 0xFFFFFFFF : 1);
+}
+
+void g_copystring(BcplCall& c) {
+    const u32 from = c.arg(0) << 2;
+    const u32 to = c.arg(1) << 2;
+    const u32 length = c.b.r8(from);
+    for (u32 i = 0; i <= length && c.b.ok(); ++i) {
+        c.b.w8(to + i, c.b.r8(from + i));
+    }
+}
+
+// splitname(prefix, ch, s, pos): the characters of s from pos up to the
+// first ch go into prefix, at most 30 of them; the position after ch, or 0
+// when s has none from pos on.
+void g_splitname(BcplCall& c) {
+    const u32 prefix = c.arg(0) << 2;
+    const u8 ch = static_cast<u8>(c.arg(1));
+    const u32 s = c.arg(2) << 2;
+    const u32 length = c.b.r8(s);
+    u32 n = 0;
+    u32 after = 0;
+    for (u32 pos = c.arg(3); pos >= 1 && pos <= length && after == 0 && c.b.ok(); ++pos) {
+        const u8 next = c.b.r8(s + pos);
+        if (next == ch) {
+            after = pos + 1;
+        } else if (n < kMaxComponent) {
+            c.b.w8(prefix + 1 + n++, next);
+        }
+    }
+    c.b.w8(prefix, static_cast<u8>(n));
+    c.result(after);
+}
+
+void g_getlong(BcplCall& c) {
+    c.result(c.b.r32(c.arg(1) + 4 * c.arg(0)));
+}
+
+void g_putlong(BcplCall& c) {
+    c.b.w32(c.arg(1) + 4 * c.arg(0), c.arg(2));
+}
+
+// clearmem(v, upb): zeroes v!0 to v!upb.
+void g_clearmem(BcplCall& c) {
+    const u32 v = c.arg(0) << 2;
+    const u32 upb = c.arg(1);
+    for (u32 i = 0; upb <= kMaxUpb && i <= upb && c.b.ok(); ++i) {
+        c.b.w32(v + 4 * i, 0);
+    }
+}
+
+// toBSTR(c, v): the C string as a BSTR in v.
+void g_to_bstr(BcplCall& c) {
+    const u32 from = c.arg(0);
+    const u32 to = c.arg(1) << 2;
+    u32 n = 0;
+    for (; n < 255 && c.b.ok(); ++n) {
+        const u8 next = c.b.r8(from + n);
+        if (next == 0) {
+            break;
+        }
+        c.b.w8(to + 1 + n, next);
+    }
+    c.b.w8(to, static_cast<u8>(n));
+    c.result(c.arg(1));
+}
+
+// toCStr(s): makes the BSTR a C string where it lies.
+void g_to_cstr(BcplCall& c) {
+    const u32 at = c.arg(0) << 2;
+    const u32 length = c.b.r8(at);
+    for (u32 i = 0; i < length && c.b.ok(); ++i) {
+        c.b.w8(at + i, c.b.r8(at + 1 + i));
+    }
+    c.b.w8(at + length, 0);
+    c.result(at);
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -749,8 +961,25 @@ void g_rem(BcplCall& c) {
 }
 
 constexpr BcplGlobal kBcplGlobals[] = {
+    {-32, g_to_cstr},
+    {-31, g_to_bstr},
+    {-27, g_dos<dos_lvo::Execute>},
     {-26, g_dos<dos_lvo::IsInteractive>},
+    {-25, g_dos<dos_lvo::DateStamp>},
+    {-24, g_dos<dos_lvo::SetProtection>},
+    {-23, g_dos<dos_lvo::SetComment>},
+    {-20, g_clearmem},
+    {-19, g_dos<dos_lvo::LoadSeg>},
+    {-18, g_dos<dos_lvo::CreateProc>},
     {-17, g_dos<dos_lvo::IoErr>},
+    {-16, g_dos<dos_lvo::CurrentDir>},
+    {-15, g_dos<dos_lvo::CreateDir>},
+    {-14, g_dos<dos_lvo::Info>},
+    {-13, g_dos<dos_lvo::ExNext>},
+    {-12, g_dos<dos_lvo::Examine>},
+    {-11, g_dos<dos_lvo::Lock>},
+    {-10, g_dos<dos_lvo::Rename>},
+    {-9, g_dos<dos_lvo::DeleteFile>},
     {-8, g_dos<dos_lvo::Seek>},
     {-6, g_dos<dos_lvo::Write>},
     {-3, g_dos<dos_lvo::Read>},
@@ -764,8 +993,10 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {28, g_globin},
     {29, g_getvec},
     {30, g_freevec},
+    {35, g_dos<dos_lvo::ParentDir>},
     {40, g_readinput},
     {43, g_writeoutput},
+    {51, g_currentdir},
     {53, g_writet},
     {54, g_rdch},
     {55, g_unrdch},
@@ -788,12 +1019,37 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {72, g_writeoct},
     {73, g_writes},
     {74, g_writef},
+    {75, g_capitalch},
+    {76, g_compch},
+    {77, g_compstring},
     {78, g_rdargs},
     {79, g_rditem},
     {80, g_findarg},
+    {81, g_named<dos_lvo::LoadSeg>},
+    {82, g_dos<dos_lvo::UnLoadSeg>},
     {84, g_tidyup},
+    {86, g_datstamp},
+    {87, g_dos<dos_lvo::WaitForChar>},
     {89, g_segment_array},
+    {90, g_deleteobj},
+    {91, g_renameobj},
     {93, g_dos<dos_lvo::Close>},
+    {101, g_execute},
+    {102, g_named<dos_lvo::DeviceProc>},
+    {104, g_fault},
+    {105, g_dos<dos_lvo::GetConsoleTask>},
+    {106, g_dos<dos_lvo::GetFileSysTask>},
+    {107, g_splitname},
+    {108, g_named<dos_lvo::Lock, SHARED_LOCK>},
+    {109, g_dos<dos_lvo::UnLock>},
+    {110, g_getlong},
+    {111, g_putlong},
+    {113, g_dos<dos_lvo::DupLock>},
+    {114, g_errorreport},
+    {115, g_copystring},
+    {123, g_named<dos_lvo::Lock, SHARED_LOCK>},
+    {124, g_finddevinfo},
+    {125, g_named<dos_lvo::CreateDir>},
     {134, g_findcli},
 };
 

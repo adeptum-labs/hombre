@@ -555,6 +555,39 @@ BcplProgram streams_program() {
     return p.stop(0);
 }
 
+// Fails to lock a file and reads IoErr through result2, then works on
+// strings, locks, longs and names, storing results at kOut on.
+BcplProgram library_program() {
+    BcplProgram p;
+    p.procedure(1);
+    p.str(1, "missing").call(108).imm(1, 0).call(10).out(kOut);
+    p.imm(1, 0xFFFFFFFF).imm(2, 1234).call(10).call(-17).out(kOut + 4);
+    p.str(1, "abc").str(2, "abd").call(77).out(kOut + 8);
+    p.str(1, "abc").str(2, "upper").call(77).out(kOut + 12);
+    p.imm(1, 10).call(29).keep(16).imm(1, 10).call(29).keep(28);
+    p.load(1, 16).imm(2, ':').str(3, "path").imm(4, 1).call(107).out(kOut + 16);
+    p.load(1, 16).call(73);
+    p.str(1, "copy").load(2, 16).call(115);
+    p.load(1, 16).call(-32).keep(24);
+    p.load(1, 24).load(2, 28).call(-31);
+    p.call(73);
+    p.str(1, "dir").call(108).keep(20).call(35).out(kOut + 20).call(109);
+    p.load(1, 20).call(109);
+    p.imm(1, 2).imm(2, kOut + 0x100).imm(3, 77).call(111);
+    p.imm(1, 2).imm(2, kOut + 0x100).call(110).out(kOut + 24);
+    p.str(1, "ram").call(124).out(kOut + 28);
+    p.str(1, "none").call(124).out(kOut + 32);
+    p.str(1, "made").call(125).call(109);
+    p.str(1, "made").call(90).out(kOut + 36);
+    p.imm(1, 0).call(51).out(kOut + 40);
+    p.imm(1, 'q').call(75).out(kOut + 44);
+    p.imm(1, ERROR_OBJECT_NOT_FOUND).call(104);
+    p.bstr("missing", "NoSuchFile").bstr("abc", "Abc").bstr("abd", "aBD").bstr("upper", "ABC");
+    p.bstr("path", "RAM:x").bstr("copy", "copy").bstr("dir", "C").bstr("ram", "RAM:");
+    p.bstr("none", "Nowhere").bstr("made", "RAM:Made");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1753,6 +1786,30 @@ void bcpl_streams_read_and_write_files() {
     u32 error = 0;
     CHECK(g_dos.read_file("RAM:Out", data, sizeof data, got, error));
     CHECK(std::string(reinterpret_cast<const char*>(data), got) == "copied");
+}
+
+void bcpl_globals_work_on_strings_and_files() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", library_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    r.put32(kOut + 20, 0);
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), ERROR_OBJECT_NOT_FOUND);
+    CHECK_EQ(r.get32(kOut + 4), 1234u);
+    CHECK_EQ(r.get32(kOut + 8), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(kOut + 12), 0u);
+    CHECK_EQ(r.get32(kOut + 16), 5u);
+    CHECK(r.get32(kOut + 20) != 0);
+    CHECK_EQ(r.get32(kOut + 24), 77u);
+    CHECK(r.get32(kOut + 28) != 0);
+    CHECK_EQ(r.get32(kOut + 32), 0u);
+    CHECK_EQ(r.get32(kOut + 36), DOSTRUE);
+    CHECK_EQ(r.get32(kOut + 40), r.get32(r.proc() + pr_CurrentDir));
+    CHECK_EQ(r.get32(kOut + 44), static_cast<u32>('Q'));
+    CHECK(g_console.starts_with("RAMcopy"));
+    CHECK(g_console.size() > 9 && g_console.back() == '\n');
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11864,6 +11921,7 @@ int main() {
     a_bcpl_command_writes_and_returns();
     bcpl_rdargs_fills_the_vector();
     bcpl_streams_read_and_write_files();
+    bcpl_globals_work_on_strings_and_files();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
