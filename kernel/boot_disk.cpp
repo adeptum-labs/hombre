@@ -609,6 +609,8 @@ void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
     serial::write(", ");
     serial::write(monitor_prefs::chipset_label(hardware.chipset));
     serial::write(", ");
+    serial::write(monitor_prefs::floppy_label(hardware.floppy));
+    serial::write(", ");
     serial::write(from);
     serial::write("\n");
 }
@@ -1567,12 +1569,14 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // So is the processor and chip set choice a restart handed on.
     u8 carried_cpu = 0;
     u8 carried_chipset = 0;
+    u8 carried_floppy = 0;
     bool carried_unsaved = false;
-    const bool hardware_carried =
-        warm_hardware(info.warm_flags, carried_cpu, carried_chipset, carried_unsaved);
+    const bool hardware_carried = warm_hardware(info.warm_flags, carried_cpu, carried_chipset,
+                                                carried_floppy, carried_unsaved);
     if (hardware_carried) {
-        g_machine_choice.carry(monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset),
-                               carried_unsaved);
+        g_machine_choice.carry(
+            monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy),
+            carried_unsaved);
     }
     // The keyboard and the audio controller come up before the disks are
     // looked at: a boot that ends at the sad disk can still show the log,

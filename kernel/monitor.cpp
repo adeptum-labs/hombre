@@ -622,16 +622,19 @@ void dispatch_request(const MonitorRequest& request) {
         snapshot.volume = request.volume;
         snapshot.muted = request.muted;
     } else if (request.op == MonitorOp::SetHardware && monitor_host.hardware != nullptr) {
-        monitor_host.hardware(request.cpu, request.chipset);
+        monitor_host.hardware(request.cpu, request.chipset, request.floppy);
         // Shown, and stepped from, before the next snapshot is taken.
         snapshot.cpu_choice = request.cpu;
         snapshot.chipset_choice = request.chipset;
+        snapshot.floppy_choice = request.floppy;
         LogLine line;
         line.add("monitor: hardware cpu=");
         line.add(monitor_prefs::cpu_word(static_cast<monitor_prefs::CpuChoice>(request.cpu)));
         line.add(" chipset=");
         line.add(monitor_prefs::chipset_word(
             static_cast<monitor_prefs::ChipsetChoice>(request.chipset)));
+        line.add(" floppy=");
+        line.add(monitor_prefs::floppy_word(static_cast<monitor_prefs::FloppyChoice>(request.floppy)));
         log_lines.push(line);
     }
 }

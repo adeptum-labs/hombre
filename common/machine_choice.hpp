@@ -45,12 +45,13 @@ public:
         monitor_prefs::CpuChoice cpu = monitor_prefs::CpuChoice::M68020;
         bool automatic = false;
         monitor_prefs::ChipsetChoice chipset = monitor_prefs::ChipsetChoice::Ecs;
+        monitor_prefs::FloppyChoice floppy = monitor_prefs::FloppyChoice::Turbo;
     };
 
     // The choice the next start takes.
     monitor_prefs::Hardware chosen() const {
-        const u8 code = __atomic_load_n(&chosen_, __ATOMIC_ACQUIRE);
-        return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4);
+        const u16 code = __atomic_load_n(&chosen_, __ATOMIC_ACQUIRE);
+        return decode(code);
     }
 
     // True, with the choice, once one was read, handed on or picked: a
@@ -79,8 +80,8 @@ public:
     }
 
     // The monitor's pick, from its interrupt: kept and to be saved.
-    void pick(u8 cpu, u8 chipset) {
-        store(monitor_prefs::hardware_from_codes(cpu, chipset));
+    void pick(u8 cpu, u8 chipset, u8 floppy) {
+        store(monitor_prefs::hardware_from_codes(cpu, chipset, floppy));
         __atomic_store_n(&picked_, true, __ATOMIC_RELAXED);
         __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE);
     }
@@ -98,8 +99,8 @@ public:
 
     // What the session that started has: the processor Auto resolved to.
     void set_running(monitor_prefs::CpuChoice cpu, bool automatic,
-                     monitor_prefs::ChipsetChoice chipset) {
-        __atomic_store_n(&running_, encode({cpu, chipset}), __ATOMIC_RELAXED);
+                     monitor_prefs::ChipsetChoice chipset, monitor_prefs::FloppyChoice floppy) {
+        __atomic_store_n(&running_, encode({cpu, chipset, floppy}), __ATOMIC_RELAXED);
         __atomic_store_n(&running_auto_, automatic, __ATOMIC_RELAXED);
         __atomic_store_n(&running_known_, true, __ATOMIC_RELEASE);
     }
@@ -108,18 +109,22 @@ public:
         if (!__atomic_load_n(&running_known_, __ATOMIC_ACQUIRE)) {
             return false;
         }
-        const u8 code = __atomic_load_n(&running_, __ATOMIC_RELAXED);
         const monitor_prefs::Hardware hardware =
-            monitor_prefs::hardware_from_codes(code & 0xF, code >> 4);
+            decode(__atomic_load_n(&running_, __ATOMIC_RELAXED));
         out = Running{hardware.cpu, __atomic_load_n(&running_auto_, __ATOMIC_RELAXED),
-                      hardware.chipset};
+                      hardware.chipset, hardware.floppy};
         return true;
     }
 
 private:
-    static constexpr u8 encode(const monitor_prefs::Hardware& hardware) {
-        return static_cast<u8>(static_cast<u32>(hardware.cpu) |
-                               static_cast<u32>(hardware.chipset) << 4);
+    static constexpr u16 encode(const monitor_prefs::Hardware& hardware) {
+        return static_cast<u16>(static_cast<u32>(hardware.cpu) |
+                                static_cast<u32>(hardware.chipset) << 4 |
+                                static_cast<u32>(hardware.floppy) << 8);
+    }
+
+    static constexpr monitor_prefs::Hardware decode(u16 code) {
+        return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4 & 0xF, code >> 8 & 0xF);
     }
 
     void store(const monitor_prefs::Hardware& hardware) {
@@ -127,12 +132,13 @@ private:
         __atomic_store_n(&owned_, true, __ATOMIC_RELEASE);
     }
 
-    // The processor's code in bits 0 to 3, the chip set's in 4 to 7.
-    u8 chosen_ = encode({});
+    // The processor's code in bits 0 to 3, the chip set's in 4 to 7 and the
+    // floppy speed's in 8 to 11.
+    u16 chosen_ = encode({});
     bool owned_ = false;
     bool picked_ = false;
     bool unsaved_ = false;
-    u8 running_ = encode({});
+    u16 running_ = encode({});
     bool running_auto_ = false;
     bool running_known_ = false;
     u32 failures_ = 0;
@@ -180,11 +186,13 @@ inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
     const monitor_prefs::Hardware chosen = choice.chosen();
     out.cpu_choice = static_cast<u8>(chosen.cpu);
     out.chipset_choice = static_cast<u8>(chosen.chipset);
+    out.floppy_choice = static_cast<u8>(chosen.floppy);
     MachineChoice::Running running;
     out.hardware_started = choice.running(running);
     out.running_cpu = static_cast<u8>(running.cpu);
     out.running_auto = running.automatic;
     out.running_chipset = static_cast<u8>(running.chipset);
+    out.running_floppy = static_cast<u8>(running.floppy);
     out.hardware_failures = choice.failures();
 }
 

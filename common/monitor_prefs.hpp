@@ -37,9 +37,11 @@
 // as no file.
 //
 // The processor and chip set the monitor's Hardware tab chose have a file of
-// their own, one line, cpu=<auto|68000|68020> chipset=<ocs|ecs|aga|hombre>,
-// whatever the case. A word it does not know keeps that part's default, and
-// a line that names neither is as good as no file.
+// their own, one line, cpu=<auto|68000|68020> chipset=<ocs|ecs|aga|hombre>
+// floppy=<normal|turbo>, whatever the case. A word it does not know, or a
+// part it does not name, keeps that part's default, which is turbo for the
+// floppy drives, and a line that names none of the three is as good as no
+// file.
 
 namespace hombre::monitor_prefs {
 
@@ -247,30 +249,40 @@ inline u32 format_volume(const Volume& volume, char* out, u32 capacity) {
 
 enum class CpuChoice : u8 { Auto = 0, M68000 = 1, M68020 = 2 };
 enum class ChipsetChoice : u8 { Ocs = 0, Ecs = 1, Aga = 2, Hombre = 3 };
+// How fast the floppy drives turn a disk: Normal as a real drive does, Turbo
+// several times faster.
+enum class FloppyChoice : u8 { Normal = 0, Turbo = 1 };
 
 inline constexpr u32 kCpuChoices = 3;
 inline constexpr u32 kChipsetChoices = 4;
+inline constexpr u32 kFloppyChoices = 2;
 inline constexpr const char* kCpuWords[kCpuChoices] = {"auto", "68000", "68020"};
 inline constexpr const char* kChipsetWords[kChipsetChoices] = {"ocs", "ecs", "aga", "hombre"};
 inline constexpr const char* kCpuLabels[kCpuChoices] = {"Auto", "68000", "68020"};
 inline constexpr const char* kChipsetLabels[kChipsetChoices] = {"OCS", "ECS", "AGA", "Hombre"};
+inline constexpr const char* kFloppyWords[kFloppyChoices] = {"normal", "turbo"};
+inline constexpr const char* kFloppyLabels[kFloppyChoices] = {"Normal", "Turbo"};
 
 struct Hardware {
     CpuChoice cpu = CpuChoice::Auto;
     ChipsetChoice chipset = ChipsetChoice::Ecs;
+    FloppyChoice floppy = FloppyChoice::Turbo;
 
     constexpr bool operator==(const Hardware&) const = default;
 };
 
 // The choice the codes name; a code outside its list keeps that part's
 // default.
-inline constexpr Hardware hardware_from_codes(u32 cpu, u32 chipset) {
+inline constexpr Hardware hardware_from_codes(u32 cpu, u32 chipset, u32 floppy) {
     Hardware hardware;
     if (cpu < kCpuChoices) {
         hardware.cpu = static_cast<CpuChoice>(cpu);
     }
     if (chipset < kChipsetChoices) {
         hardware.chipset = static_cast<ChipsetChoice>(chipset);
+    }
+    if (floppy < kFloppyChoices) {
+        hardware.floppy = static_cast<FloppyChoice>(floppy);
     }
     return hardware;
 }
@@ -291,9 +303,17 @@ inline constexpr const char* chipset_label(ChipsetChoice chipset) {
     const u32 i = static_cast<u32>(chipset);
     return i < kChipsetChoices ? kChipsetLabels[i] : kChipsetLabels[1];
 }
+inline constexpr const char* floppy_word(FloppyChoice floppy) {
+    const u32 i = static_cast<u32>(floppy);
+    return i < kFloppyChoices ? kFloppyWords[i] : kFloppyWords[1];
+}
+inline constexpr const char* floppy_label(FloppyChoice floppy) {
+    const u32 i = static_cast<u32>(floppy);
+    return i < kFloppyChoices ? kFloppyLabels[i] : kFloppyLabels[1];
+}
 
 // The choice the first line holds; false, with `out` left as it was, for a
-// line that names no processor or chip set this list has.
+// line that names no processor, chip set or floppy speed this list has.
 inline bool parse_hardware(const char* data, u32 length, Hardware& out) {
     if (data == nullptr) {
         return false;
@@ -331,6 +351,14 @@ inline bool parse_hardware(const char* data, u32 length, Hardware& out) {
                     known = true;
                 }
             }
+        } else if (take_word(data, word_end, value, "floppy=")) {
+            for (u32 i = 0; i < kFloppyChoices; ++i) {
+                u32 after = value;
+                if (take_word(data, word_end, after, kFloppyWords[i]) && after == word_end) {
+                    read.floppy = static_cast<FloppyChoice>(i);
+                    known = true;
+                }
+            }
         }
         at = word_end;
     }
@@ -347,7 +375,7 @@ inline u32 format_hardware(const Hardware& hardware, char* out, u32 capacity) {
     if (out == nullptr) {
         return 0;
     }
-    char line[40]{};
+    char line[48]{};
     u32 length = 0;
     const auto add = [&](const char* text) {
         while (*text != '\0') {
@@ -358,6 +386,8 @@ inline u32 format_hardware(const Hardware& hardware, char* out, u32 capacity) {
     add(cpu_word(hardware.cpu));
     add(" chipset=");
     add(chipset_word(hardware.chipset));
+    add(" floppy=");
+    add(floppy_word(hardware.floppy));
     add("\n");
     if (length + 1 > capacity) {
         return 0;

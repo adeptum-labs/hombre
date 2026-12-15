@@ -62,7 +62,8 @@ enum class MonitorOp : u8 {
     DevLinkPair,
     DevLinkAnswer,
     DevLinkForget,
-    // The processor and chip set the next start takes (cpu, chipset).
+    // The processor, chip set and floppy speed the next start takes (cpu,
+    // chipset, floppy).
     SetHardware,
 };
 
@@ -80,6 +81,7 @@ struct MonitorRequest {
     // The processor and chip set SetHardware picks, as monitor_prefs codes.
     u8 cpu = 0;
     u8 chipset = 0;
+    u8 floppy = 0;
     char path[256]{};
     // The interface SetNetwork asks for, and the settings to put in force;
     // interface 1 is WiFi, whose on/off and address it carries.

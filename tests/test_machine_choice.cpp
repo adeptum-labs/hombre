@@ -27,16 +27,18 @@
 using namespace hombre;
 using monitor_prefs::ChipsetChoice;
 using monitor_prefs::CpuChoice;
+using monitor_prefs::FloppyChoice;
 using monitor_prefs::Hardware;
 
 namespace {
 
-void a_new_choice_is_auto_and_ecs() {
+void a_new_choice_is_auto_ecs_and_turbo() {
     const MachineChoice choice;
     CHECK(choice.chosen() == Hardware{});
-    Hardware owned{CpuChoice::M68020, ChipsetChoice::Aga};
+    CHECK(choice.chosen().floppy == FloppyChoice::Turbo);
+    Hardware owned{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal};
     CHECK(!choice.owned(owned));
-    CHECK(owned == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga}));
+    CHECK(owned == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal}));
     CHECK(!choice.picked());
     CHECK(!choice.unsaved());
     MachineChoice::Running running;
@@ -46,8 +48,8 @@ void a_new_choice_is_auto_and_ecs() {
 
 void a_pick_stays_unsaved_until_taken() {
     MachineChoice choice;
-    choice.pick(1, 0);
-    const Hardware picked{CpuChoice::M68000, ChipsetChoice::Ocs};
+    choice.pick(1, 0, 0);
+    const Hardware picked{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal};
     CHECK(choice.chosen() == picked);
     CHECK(choice.picked());
     Hardware owned;
@@ -57,27 +59,30 @@ void a_pick_stays_unsaved_until_taken() {
     CHECK(choice.take_unsaved());
     CHECK(!choice.unsaved());
     CHECK(!choice.take_unsaved());
-    choice.pick(7, 9);
+    choice.pick(7, 9, 5);
     CHECK(choice.chosen() == Hardware{});
 }
 
 void a_saved_choice_does_not_replace_a_pick() {
     MachineChoice choice;
-    choice.set_saved({CpuChoice::M68020, ChipsetChoice::Aga});
-    CHECK(choice.chosen() == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga}));
+    choice.set_saved({CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal});
+    CHECK(choice.chosen() ==
+          (Hardware{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Normal}));
     Hardware owned;
     CHECK(choice.owned(owned));
     CHECK(!choice.picked());
     CHECK(!choice.unsaved());
-    choice.pick(0, 3);
-    choice.set_saved({CpuChoice::M68000, ChipsetChoice::Ocs});
-    CHECK(choice.chosen() == (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre}));
+    choice.pick(0, 3, 1);
+    choice.set_saved({CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal});
+    CHECK(choice.chosen() ==
+          (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre, FloppyChoice::Turbo}));
 }
 
 void a_carried_choice_keeps_whether_it_was_saved() {
     MachineChoice unsaved;
-    unsaved.carry({CpuChoice::M68000, ChipsetChoice::Hombre}, true);
-    CHECK(unsaved.chosen() == (Hardware{CpuChoice::M68000, ChipsetChoice::Hombre}));
+    unsaved.carry({CpuChoice::M68000, ChipsetChoice::Hombre, FloppyChoice::Normal}, true);
+    CHECK(unsaved.chosen() ==
+          (Hardware{CpuChoice::M68000, ChipsetChoice::Hombre, FloppyChoice::Normal}));
     CHECK(!unsaved.picked());
     CHECK(unsaved.unsaved());
     MachineChoice saved;
@@ -89,12 +94,13 @@ void a_carried_choice_keeps_whether_it_was_saved() {
 
 void the_running_session_and_the_failures_are_told() {
     MachineChoice choice;
-    choice.set_running(CpuChoice::M68020, true, ChipsetChoice::Ecs);
+    choice.set_running(CpuChoice::M68020, true, ChipsetChoice::Ecs, FloppyChoice::Normal);
     MachineChoice::Running running;
     CHECK(choice.running(running));
     CHECK(running.cpu == CpuChoice::M68020);
     CHECK(running.automatic);
     CHECK(running.chipset == ChipsetChoice::Ecs);
+    CHECK(running.floppy == FloppyChoice::Normal);
     choice.count_failure();
     choice.count_failure();
     CHECK_EQ(choice.failures(), 2u);
@@ -120,24 +126,26 @@ void the_choices_name_the_machine() {
 
 void describe_fills_the_snapshot() {
     MachineChoice choice;
-    choice.pick(2, 0);
-    choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs);
+    choice.pick(2, 0, 0);
+    choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo);
     choice.count_failure();
     static MonitorSnapshot snapshot{};
     describe(choice, snapshot);
     CHECK_EQ(static_cast<u32>(snapshot.cpu_choice), 2u);
     CHECK_EQ(static_cast<u32>(snapshot.chipset_choice), 0u);
+    CHECK_EQ(static_cast<u32>(snapshot.floppy_choice), 0u);
     CHECK(snapshot.hardware_started);
     CHECK_EQ(static_cast<u32>(snapshot.running_cpu), 1u);
     CHECK(!snapshot.running_auto);
     CHECK_EQ(static_cast<u32>(snapshot.running_chipset), 1u);
+    CHECK_EQ(static_cast<u32>(snapshot.running_floppy), 1u);
     CHECK_EQ(snapshot.hardware_failures, 1u);
 }
 
 }
 
 int main() {
-    a_new_choice_is_auto_and_ecs();
+    a_new_choice_is_auto_ecs_and_turbo();
     a_pick_stays_unsaved_until_taken();
     a_saved_choice_does_not_replace_a_pick();
     a_carried_choice_keeps_whether_it_was_saved();

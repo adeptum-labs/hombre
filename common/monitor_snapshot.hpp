@@ -195,10 +195,12 @@ struct MonitorSnapshot {
     // one has; and how many saves of a choice failed.
     u8 cpu_choice = 0;
     u8 chipset_choice = 1;
+    u8 floppy_choice = 1;
     bool hardware_started = false;
     u8 running_cpu = 2;
     bool running_auto = false;
     u8 running_chipset = 1;
+    u8 running_floppy = 1;
     u32 hardware_failures = 0;
 };
 

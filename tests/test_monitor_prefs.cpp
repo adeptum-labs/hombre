@@ -214,64 +214,94 @@ void every_hardware_choice_is_written_and_read_back() {
     using monitor_prefs::Hardware;
     for (u32 cpu = 0; cpu < monitor_prefs::kCpuChoices; ++cpu) {
         for (u32 chipset = 0; chipset < monitor_prefs::kChipsetChoices; ++chipset) {
-            const Hardware written = monitor_prefs::hardware_from_codes(cpu, chipset);
-            char line[40]{};
-            const u32 bytes = monitor_prefs::format_hardware(written, line, sizeof line);
-            CHECK(bytes > 0);
-            Hardware read{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga};
-            CHECK(monitor_prefs::parse_hardware(line, bytes, read));
-            CHECK(read == written);
+            for (u32 floppy = 0; floppy < monitor_prefs::kFloppyChoices; ++floppy) {
+                const Hardware written = monitor_prefs::hardware_from_codes(cpu, chipset, floppy);
+                char line[48]{};
+                const u32 bytes = monitor_prefs::format_hardware(written, line, sizeof line);
+                CHECK(bytes > 0);
+                Hardware read{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga,
+                              monitor_prefs::FloppyChoice::Normal};
+                CHECK(monitor_prefs::parse_hardware(line, bytes, read));
+                CHECK(read == written);
+            }
         }
     }
-    char line[40]{};
-    CHECK_EQ(monitor_prefs::format_hardware({}, line, sizeof line), 21u);
-    CHECK(std::strcmp(line, "cpu=auto chipset=ecs\n") == 0);
+    char line[48]{};
+    CHECK_EQ(monitor_prefs::format_hardware({}, line, sizeof line), 34u);
+    CHECK(std::strcmp(line, "cpu=auto chipset=ecs floppy=turbo\n") == 0);
     CHECK_EQ(monitor_prefs::format_hardware({monitor_prefs::CpuChoice::M68000,
-                                             monitor_prefs::ChipsetChoice::Ocs},
+                                             monitor_prefs::ChipsetChoice::Ocs,
+                                             monitor_prefs::FloppyChoice::Normal},
                                             line, sizeof line),
-             22u);
-    CHECK(std::strcmp(line, "cpu=68000 chipset=ocs\n") == 0);
+             36u);
+    CHECK(std::strcmp(line, "cpu=68000 chipset=ocs floppy=normal\n") == 0);
 }
 
 void the_hardware_line_needs_room_for_its_newline() {
     const monitor_prefs::Hardware longest{monitor_prefs::CpuChoice::M68020,
-                                          monitor_prefs::ChipsetChoice::Hombre};
-    char line[40]{};
+                                          monitor_prefs::ChipsetChoice::Hombre,
+                                          monitor_prefs::FloppyChoice::Normal};
+    char line[48]{};
     CHECK_EQ(monitor_prefs::format_hardware(longest, nullptr, sizeof line), 0u);
-    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 25), 0u);
-    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 26), 25u);
-    CHECK(std::strcmp(line, "cpu=68020 chipset=hombre\n") == 0);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 39), 0u);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 40), 39u);
+    CHECK(std::strcmp(line, "cpu=68020 chipset=hombre floppy=normal\n") == 0);
 }
 
 void a_hardware_line_ignores_case_blanks_and_unknown_words() {
     using monitor_prefs::ChipsetChoice;
     using monitor_prefs::CpuChoice;
+    using monitor_prefs::FloppyChoice;
     using monitor_prefs::Hardware;
     Hardware read;
     CHECK(parse_hw("CPU=68020 ChipSet=AGA\r\n", read));
-    CHECK(read == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga}));
+    CHECK(read == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Turbo}));
     CHECK(parse_hw("  chipset=hombre  ", read));
-    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre}));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre, FloppyChoice::Turbo}));
     CHECK(parse_hw("cpu=68000\nchipset=ocs", read));
-    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs}));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs, FloppyChoice::Turbo}));
     CHECK(parse_hw("cpu=68030 chipset=ocs extra=1", read));
-    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs}));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Turbo}));
+    CHECK(parse_hw("cpu=68000 FLOPPY=Normal", read));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs, FloppyChoice::Normal}));
+    // A speed it does not know is turbo, with the rest read.
+    CHECK(parse_hw("chipset=ocs floppy=fast", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Turbo}));
+    CHECK(parse_hw("floppy=normal", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Normal}));
+}
+
+// A file written before the floppy speed was a choice has no entry for it,
+// which is turbo.
+void a_file_without_the_floppy_entry_means_turbo() {
+    using monitor_prefs::ChipsetChoice;
+    using monitor_prefs::CpuChoice;
+    using monitor_prefs::FloppyChoice;
+    using monitor_prefs::Hardware;
+    Hardware read{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Normal};
+    CHECK(parse_hw("cpu=68000 chipset=ocs\n", read));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Turbo}));
+    CHECK(read.floppy == FloppyChoice::Turbo);
+    CHECK(Hardware{}.floppy == FloppyChoice::Turbo);
 }
 
 void anything_else_is_no_hardware_choice() {
     using monitor_prefs::Hardware;
-    const Hardware kept{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga};
-    for (const char* text : {"", "cpu=68030", "volume=40", "cpu=68000chipset=ocs",
+    const Hardware kept{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga,
+                        monitor_prefs::FloppyChoice::Normal};
+    for (const char* text : {"", "cpu=68030", "floppy=fast", "volume=40", "cpu=68000chipset=ocs",
                              "cpu= 68000", "theme=hombre"}) {
         Hardware read = kept;
         CHECK(!parse_hw(text, read));
         CHECK(read == kept);
     }
-    CHECK(monitor_prefs::hardware_from_codes(1, 0) ==
-          (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs}));
-    CHECK(monitor_prefs::hardware_from_codes(3, 4) == Hardware{});
-    CHECK(monitor_prefs::hardware_from_codes(2, 9) ==
-          (Hardware{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Ecs}));
+    CHECK(monitor_prefs::hardware_from_codes(1, 0, 0) ==
+          (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
+                    monitor_prefs::FloppyChoice::Normal}));
+    CHECK(monitor_prefs::hardware_from_codes(3, 4, 2) == Hardware{});
+    CHECK(monitor_prefs::hardware_from_codes(2, 9, 0) ==
+          (Hardware{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Ecs,
+                    monitor_prefs::FloppyChoice::Normal}));
 }
 
 }
@@ -291,6 +321,7 @@ int main() {
     every_hardware_choice_is_written_and_read_back();
     the_hardware_line_needs_room_for_its_newline();
     a_hardware_line_ignores_case_blanks_and_unknown_words();
+    a_file_without_the_floppy_entry_means_turbo();
     anything_else_is_no_hardware_choice();
     return check::finish("test_monitor_prefs");
 }
