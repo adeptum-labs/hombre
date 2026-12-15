@@ -24,6 +24,7 @@
 #pragma once
 
 #include "types.hpp"
+#include "phys_run.hpp"
 
 namespace hombre {
 
@@ -292,6 +293,48 @@ inline bool translate(u64 root, const PageAllocator& allocator, u64 virt, u64& p
         return false;
     }
     phys_out = (entry & large_addr_mask) | (virt & large_page_mask);
+    return true;
+}
+
+// Maps the runs one after another from virt on, the first `bytes` of them,
+// with 2 MiB pages. Each run must start on a 2 MiB boundary and hold a
+// whole, non-zero number of 2 MiB pages; bytes must be a whole number of
+// 2 MiB pages that the runs hold. A call that breaks these rules maps
+// nothing. A run that map_2m refuses ends the call with false, and the
+// runs before it stay mapped.
+inline bool map_runs(PageTables& tables, u64 virt, const PhysRun* runs, u32 count, u64 bytes,
+                     u64 flags) {
+    using namespace paging_detail;
+
+    if (runs == nullptr || count == 0 || bytes == 0 || (bytes & large_page_mask) != 0) {
+        return false;
+    }
+    constexpr u64 kMostPages = phys_limit / page_size;
+    u64 total = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (runs[i].pages == 0 || runs[i].pages > kMostPages) {
+            return false;
+        }
+        const u64 run_bytes = runs[i].pages * page_size;
+        if (((runs[i].phys | run_bytes) & large_page_mask) != 0 || run_bytes > phys_limit - total) {
+            return false;
+        }
+        total += run_bytes;
+    }
+    if (total < bytes) {
+        return false;
+    }
+    u64 offset = 0;
+    for (u32 i = 0; i < count && offset < bytes; ++i) {
+        u64 run_bytes = runs[i].pages * page_size;
+        if (run_bytes > bytes - offset) {
+            run_bytes = bytes - offset;
+        }
+        if (!tables.map_2m(virt + offset, runs[i].phys, run_bytes, flags)) {
+            return false;
+        }
+        offset += run_bytes;
+    }
     return true;
 }
 

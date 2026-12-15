@@ -38,6 +38,7 @@ constexpr u64 k2M = 0x200000;
 constexpr u64 kMiB = 0x100000;
 constexpr u64 kHigherHalf = 0xFFFFFFFF80000000ull;
 constexpr u64 kDirectMap = 0xFFFF800000000000ull;
+constexpr u64 kGuestWindow = 0xFFFFC20000000000ull;
 
 using fake_pages::Arena;
 
@@ -465,6 +466,57 @@ void cache_flags_are_encoded() {
     CHECK(!tables.map_2m(3 * k2M, 0, k2M, Present | (1ull << 5)));
 }
 
+void map_runs_lays_runs_back_to_back() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    const PhysRun runs[2] = {{0x40000000, 1024}, {0x100000000, 512}};
+    CHECK(map_runs(tables, kGuestWindow, runs, 2, 6 * kMiB, Present | Writable | NoExecute));
+    CHECK(translates_to(tables, kGuestWindow, 0x40000000));
+    CHECK(translates_to(tables, kGuestWindow + 2 * kMiB + 5, 0x40200005));
+    CHECK(translates_to(tables, kGuestWindow + 4 * kMiB, 0x100000000));
+    CHECK(translates_to(tables, kGuestWindow + 6 * kMiB - 1, 0x1001FFFFF));
+    CHECK(!is_mapped(tables, kGuestWindow + 6 * kMiB));
+}
+
+void map_runs_stops_after_the_bytes_asked_for() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    const PhysRun runs[2] = {{0x40000000, 1024}, {0x100000000, 512}};
+    CHECK(map_runs(tables, kGuestWindow, runs, 2, 4 * kMiB, Present | Writable));
+    CHECK(translates_to(tables, kGuestWindow + 4 * kMiB - 1, 0x403FFFFF));
+    CHECK(!is_mapped(tables, kGuestWindow + 4 * kMiB));
+}
+
+void map_runs_refuses_bad_runs_before_mapping() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    const PhysRun good[1] = {{0x40000000, 512}};
+    const PhysRun short_run[2] = {{0x40000000, 512}, {0x100000000, 511}};
+    const PhysRun misaligned[2] = {{0x40000000, 512}, {0x100001000, 512}};
+    const PhysRun empty[2] = {{0x40000000, 512}, {0x100000000, 0}};
+    CHECK(!map_runs(tables, kGuestWindow, good, 1, 4 * kMiB, Present));      // too few bytes
+    CHECK(!map_runs(tables, kGuestWindow, good, 1, 2 * kMiB + 4096, Present)); // not whole pages
+    CHECK(!map_runs(tables, kGuestWindow, good, 1, 0, Present));
+    CHECK(!map_runs(tables, kGuestWindow, good, 0, 2 * kMiB, Present));
+    CHECK(!map_runs(tables, kGuestWindow, nullptr, 1, 2 * kMiB, Present));
+    CHECK(!map_runs(tables, kGuestWindow, short_run, 2, 2 * kMiB, Present));
+    CHECK(!map_runs(tables, kGuestWindow, misaligned, 2, 2 * kMiB, Present));
+    CHECK(!map_runs(tables, kGuestWindow, empty, 2, 2 * kMiB, Present));
+    // Nothing was mapped by the refused calls.
+    CHECK(!is_mapped(tables, kGuestWindow));
+}
+
+void map_runs_stops_at_an_existing_mapping() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    CHECK(tables.map_2m(kGuestWindow + 2 * kMiB, 0x7000000, 2 * kMiB, Present));
+    const PhysRun runs[2] = {{0x40000000, 512}, {0x100000000, 512}};
+    CHECK(!map_runs(tables, kGuestWindow, runs, 2, 4 * kMiB, Present));
+    // The first run stays mapped, the old mapping is untouched.
+    CHECK(translates_to(tables, kGuestWindow, 0x40000000));
+    CHECK(translates_to(tables, kGuestWindow + 2 * kMiB, 0x7000000));
+}
+
 void dummy_task_entry(void*) {}
 
 // What TaskStacks asks of the TLB and the page allocator, in order.
@@ -683,5 +735,9 @@ int main() {
     task_stack_failing_create_flushes_before_freeing();
     task_stacks_serve_tasks_and_processors();
     a_task_stack_needs_memory_for_its_records();
+    map_runs_lays_runs_back_to_back();
+    map_runs_stops_after_the_bytes_asked_for();
+    map_runs_refuses_bad_runs_before_mapping();
+    map_runs_stops_at_an_existing_mapping();
     return check::finish("test_paging");
 }
