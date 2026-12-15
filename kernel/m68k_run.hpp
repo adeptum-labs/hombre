@@ -102,13 +102,13 @@ void set_master_volume(const monitor_prefs::Volume& volume);
 bool chosen_master_volume(monitor_prefs::Volume& out);
 
 // Points a floppy drive's model at a new image, or at none, before the image
-// it held is given back. Ignored outside boot-block mode, where the model
-// holds no image.
+// it held is given back. Ignored until the machine is set up, which hands
+// the model the images the drives hold then.
 void set_floppy_model_image(u32 drive, const u8* image, u32 bytes);
 // The image a drive's model reads was written.
 void floppy_model_written(u32 drive);
-// Lets a boot block's program write the disk in the drive by disk DMA, into
-// image; null protects it again.
+// Lets a program write the disk in the drive by disk DMA, into image; null
+// protects it again.
 void set_floppy_model_writable(u32 drive, u8* image);
 
 // Runs the boot block of the disk in DF0: as trackdisk.device hands it over:

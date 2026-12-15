@@ -295,7 +295,7 @@ constinit BlitShadow blit_shadow{};
 // A boot-block program owns the machine: its chip set picture stays shown
 // even when it turns the copper off.
 constinit bool machine_owns_display = false;
-// A boot block is running and the floppy model holds the drive images.
+// The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
 // A boot block is running and the host's keyboard and mouse drive the chips.
 constinit bool boot_input_live = false;
@@ -3489,19 +3489,19 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     amiga_hardware.set_written_hook(
         [](void*, u32 addr, u32 bytes) { jit.memory_written(addr, bytes); }, nullptr);
-    if (boot_block) {
-        for (u32 n = 0; n < kFloppyDrives; ++n) {
-            if (drives.floppy_image[n] != nullptr) {
-                amiga_hardware.set_floppy_image(n, drives.floppy_image[n], drives.floppy_bytes[n]);
-                amiga_hardware.set_floppy_writable(n, drives.floppy_writable[n]);
-            }
+    // A program started from AmigaDOS may load by the drive hardware as a
+    // boot block does, once it has taken the machine over.
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        if (drives.floppy_image[n] != nullptr) {
+            amiga_hardware.set_floppy_image(n, drives.floppy_image[n], drives.floppy_bytes[n]);
+            amiga_hardware.set_floppy_writable(n, drives.floppy_writable[n]);
         }
-        amiga_hardware.set_floppy_written_hook(
-            [](void*, u32 drive, u32 track, u32 mask) {
-                boot_disk_dma_written(drive, track, mask);
-            },
-            nullptr);
-        floppy_model_live = true;
+    }
+    amiga_hardware.set_floppy_written_hook(
+        [](void*, u32 drive, u32 track, u32 mask) { boot_disk_dma_written(drive, track, mask); },
+        nullptr);
+    floppy_model_live = true;
+    if (boot_block) {
         boot_input_live = true;
         amiga_hardware.set_chip_input(true);
         machine_owns_display = true;

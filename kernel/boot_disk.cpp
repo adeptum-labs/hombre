@@ -1155,7 +1155,7 @@ bool floppy_medium(void*, u32 drive, BlockSource& source, u32& blocks) {
 }
 
 // The boot mounted the volumes from image memory: dos is handed them
-// through the drives' slots.
+// through the drives' slots, and the drive model the images themselves.
 void hand_over_drives(Drives& drives) {
     for (u32 n = 0; n < kFloppyDrives; ++n) {
         if (drives.volume[n] == &drive_volumes[n] &&
@@ -1163,6 +1163,8 @@ void hand_over_drives(Drives& drives) {
             through_slot(drive_volumes[n], slot_of[n]);
         }
         drives.floppy_file[n] = drive_slot(n).save.pin;
+        drives.floppy_image[n] = drive_images[n].data;
+        drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
         drives.floppy_writable[n] = writable_data(n);
     }
     drives.floppy_medium = FloppyMedium{nullptr, &floppy_medium};
@@ -1442,10 +1444,6 @@ BootDiskVerdict wait_for_bootable_df0(const BootInfo& info, PhysAllocator& phys_
     bochs_vga_init(mmio);
     gfx_select::select(g80::g80_display_probe(info));
     floppy_watch_start(phys_pages, present);
-    for (u32 n = 0; n < kFloppyDrives; ++n) {
-        drives.floppy_image[n] = drive_images[n].data;
-        drives.floppy_bytes[n] = static_cast<u32>(drive_images[n].bytes);
-    }
     hand_over_drives(drives);
     boot_log::wait_after_hardware_report();
     m68k_run_boot_block(info, phys_pages, drives);
