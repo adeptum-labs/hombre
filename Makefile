@@ -296,7 +296,8 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm check-floppy-write \
-        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-audio \
+        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl \
+        check-audio \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -975,6 +976,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
 	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
 	$(MAKE) --no-print-directory check-audio
+	$(MAKE) --no-print-directory check-bcpl
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1784,6 +1786,16 @@ check-cpu020: image $(TEST_DISK)
 	        --absent "panic:" \
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
 	done
+
+# Runs bcpltest, a BCPL command made by hand, from the shell: its startup
+# builds its global vector from the system's, and the BCPL library prints
+# its arguments and gives its return code back.
+check-bcpl: image $(TEST_DISK)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "b c p l t e s t spc w o r l d ret b c p l t e s t spc w o r l d spc f a i l ret" \
+	    --absent "panic:" --absent "which is not supported" \
+	    "bcpltest: hello world, 42" "m68k: C:bcpltest returned 0" \
+	    "m68k: C:bcpltest returned 10"
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
@@ -2791,7 +2803,7 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest beamtest splittest audiotest
+                 blittest beamtest splittest audiotest bcpltest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
