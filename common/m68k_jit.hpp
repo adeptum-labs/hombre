@@ -837,8 +837,10 @@ private:
     Core cores_[kMaxCores]{};
     // The loops that only wait among the blocks: for each slot, 0 or one
     // more than the loop's index. A loop's entry is written before its slot
-    // names it and stays as it is while that slot's block is there.
-    static constexpr u32 kIdleLoops = 64;
+    // names it and stays as it is while that slot's block is there. A game
+    // that waits for the blitter or a frame in many places keeps some 70 of
+    // them at once, and a loop found while the table is full spins.
+    static constexpr u32 kIdleLoops = 255;
     // How often a loop goes round between two looks at whether to halt.
     static constexpr u32 kIdleTurns = 64;
     // How long a loop that waits on memory spins before it halts, so that a

@@ -3419,15 +3419,15 @@ u32 Jit::idle_loop_entry() {
     if (idle_count_ < kIdleLoops) {
         return idle_count_++;
     }
-    static_assert(kIdleLoops <= 64);
-    u64 used = 0;
+    static_assert(kIdleLoops <= 255, "idle_of_ holds one more than an index in a byte");
+    bool used[kIdleLoops]{};
     for (u32 i = 0; i < kSlots; ++i) {
         if (cache_[i] != 0 && cache_[i] != kDeadEntry && idle_of_[i] != 0) {
-            used |= u64{1} << (idle_of_[i] - 1);
+            used[idle_of_[i] - 1] = true;
         }
     }
     for (u32 entry = 0; entry < kIdleLoops; ++entry) {
-        if ((used >> entry & 1) == 0) {
+        if (!used[entry]) {
             // A processor may still be in the dropped block, reading it.
             pause_world();
             return entry;

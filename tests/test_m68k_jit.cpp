@@ -5225,6 +5225,49 @@ void only_waits_with_an_unlimited_budget_halt() {
     g_jit.set_idle_hooks({});
 }
 
+// Runs the loop at pc, which waits for kData: Halt once a halt let it end,
+// Stopped when it spun a second without halting, rather than for ever.
+ExitReason wait_at(Rig& r, u32 pc) {
+    g_jit.set_attention_hook([](void*) { g_jit.request_stop(); }, nullptr);
+    std::atomic<bool> done{false};
+    std::thread watchdog([&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (!done && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!done) {
+            g_jit.raise_attention();
+        }
+    });
+    const ExitReason why = r.go(pc, ~0ull);
+    done = true;
+    watchdog.join();
+    g_jit.set_attention_hook(nullptr, nullptr);
+    return why;
+}
+
+// A game keeps far more than 64 loops that only wait in the cache at once,
+// one at each place it waits for the blitter or a frame: every one halts,
+// and those found first still halt after the rest.
+void every_loop_of_a_game_that_waits_in_many_places_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    idle.on_halt = [&] { r.put16(kData, 2); };
+    constexpr u32 kLoops = 200;
+    const u32 first = r.place(kWaitForData);
+    for (u32 i = 0; i < kLoops; ++i) {
+        const u32 at = i == 0 ? first : r.place(kWaitForData);
+        r.put16(kData, 0);
+        CHECK_EQ(wait_at(r, at), ExitReason::Halt);
+    }
+    CHECK_EQ(idle.halts.load(), kLoops);
+    r.put16(kData, 0);
+    CHECK_EQ(wait_at(r, first), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), kLoops + 1);
+    g_jit.set_idle_hooks({});
+}
+
 // The byte at $DFF006 steps once every 1000 reads, from 190 on.
 struct SteppingBeam {
     u32 reads = 0;
@@ -6288,6 +6331,7 @@ int main() {
     a_chain_of_one_processor_shows_its_registers();
     a_loop_that_waits_on_memory_halts();
     only_waits_with_an_unlimited_budget_halt();
+    every_loop_of_a_game_that_waits_in_many_places_halts();
     a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();
     a_loop_that_waits_on_a_hardware_word_halts();
     a_loop_that_calls_a_routine_halts();
