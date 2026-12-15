@@ -158,6 +158,17 @@ public:
     // not written.
     u64 alloc_pages_unzeroed(u64 count) { return locked_claim_lowest(count) << page_shift; }
 
+    // Like alloc_pages and alloc_pages_unzeroed, but only while floor_pages
+    // stay free after the claim: for owners that can do without, so the
+    // pages below the floor stay for those that cannot.
+    u64 alloc_pages_above_floor(u64 count, u64 floor_pages) {
+        return zeroed(locked_claim_above(count, floor_pages), count);
+    }
+
+    u64 alloc_pages_unzeroed_above_floor(u64 count, u64 floor_pages) {
+        return locked_claim_above(count, floor_pages) << page_shift;
+    }
+
     // Like alloc_pages, but the first page number is a multiple of
     // align_pages, which must be a power of two: 512 gives a run that
     // starts on a 2 MiB boundary. Takes the lowest such run that fits.
@@ -361,6 +372,14 @@ private:
 
     u64 locked_claim_lowest(u64 count) {
         const Locked locked(lock_);
+        return claim_lowest(count);
+    }
+
+    u64 locked_claim_above(u64 count, u64 floor_pages) {
+        const Locked locked(lock_);
+        if (count > free_pages_ || free_pages_ - count < floor_pages) {
+            return 0;
+        }
         return claim_lowest(count);
     }
 

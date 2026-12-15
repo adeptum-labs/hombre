@@ -285,6 +285,33 @@ void unzeroed_alloc_claims_pages_as_they_are() {
     CHECK(!log.nested);
 }
 
+void floor_allocations_leave_the_floor_free() {
+    Ram ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_default(alloc, ram));
+    LockLog log;
+    log.ram = &ram;
+    log.watched = 0x101000;
+    alloc.set_lock(PageLock{&LockLog::acquire, &LockLog::release, &log});
+
+    const u64 phys = alloc.alloc_pages_above_floor(4, kFreeAfterInit - 4);
+    CHECK_EQ(phys, 0x101000u);
+    CHECK_EQ(ram.at(phys)[0], 0u);
+    CHECK_EQ(alloc.free_page_count(), kFreeAfterInit - 4);
+    CHECK_EQ(alloc.alloc_pages_above_floor(1, kFreeAfterInit - 4), 0u);
+    CHECK_EQ(alloc.alloc_pages_unzeroed_above_floor(1, kFreeAfterInit - 4), 0u);
+    CHECK_EQ(alloc.free_page_count(), kFreeAfterInit - 4);
+
+    const u64 raw = alloc.alloc_pages_unzeroed_above_floor(1, kFreeAfterInit - 5);
+    CHECK_EQ(raw, 0x105000u);
+    CHECK_EQ(ram.at(raw)[0], 0xAAu);
+    CHECK_EQ(alloc.alloc_pages_above_floor(0, 0), 0u);
+    CHECK_EQ(alloc.alloc_pages_above_floor(1, 0), 0x106000u);
+    CHECK_EQ(log.depth, 0u);
+    CHECK(!log.nested);
+}
+
 void high_blocks_come_from_the_top() {
     SparseRam ram;
     ram.fill(0xAA);
@@ -836,6 +863,7 @@ int main() {
     region_end_overflow_is_safe();
     bitmap_goes_into_first_run_that_fits();
     bitmap_run_may_span_adjacent_regions();
+    floor_allocations_leave_the_floor_free();
     high_blocks_come_from_the_top();
     high_blocks_leave_the_low_reserve();
     high_blocks_keep_the_overall_reserve();
