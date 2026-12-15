@@ -499,6 +499,22 @@ void IntuitionNatives::rethink_display(void* ctx, Machine& m) {
     native::set_result(m, 0);
 }
 
+// ViewPortAddress(window A0): the ViewPort of the window's screen, the
+// screen's own. No window, or none on a screen, gives 0.
+void IntuitionNatives::view_port_address(void*, Machine& m) {
+    const u32 window = m.cpu.a[0];
+    if (window == 0) {
+        native::set_result(m, 0);
+        return;
+    }
+    Bus b(m);
+    const u32 screen = b.r32(window + ndk::wd_WScreen);
+    if (!b.ok()) {
+        return;
+    }
+    native::set_result(m, screen != 0 ? screen + ndk::sc_ViewPort : 0);
+}
+
 // ActivateWindow(window A0): the window becomes the active one.
 void IntuitionNatives::activate_window(void* ctx, Machine& m) {
     Intuition& in = of(ctx);

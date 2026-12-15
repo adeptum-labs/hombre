@@ -1846,6 +1846,30 @@ void windows_open_below_the_screen_bar() {
     CHECK_EQ(r.get16(backdrop + wd_TopEdge), 0u);
 }
 
+u32 view_port_address(GfxRig& r, u32 window) {
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = 0xDEADBEEF;
+    return r.result(Base::Intuition, intuition_lvo::ViewPortAddress);
+}
+
+// ViewPortAddress gives the ViewPort of the window's screen, whichever
+// screen that is, and 0 for no window.
+void view_port_address_gives_the_viewport_of_the_window_screen() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(first != 0 && second != 0);
+    put_new_window(r, kNewWindow, 10, 20, 100, 50, 0, 0, first, CUSTOMSCREEN);
+    const u32 on_first = open_win(r, kNewWindow);
+    put_new_window(r, kNewWindow, 10, 20, 100, 50, 0, 0, second, CUSTOMSCREEN);
+    const u32 on_second = open_win(r, kNewWindow);
+    CHECK(on_first != 0 && on_second != 0);
+    CHECK_EQ(view_port_address(r, on_first), first + sc_ViewPort);
+    CHECK_EQ(view_port_address(r, on_second), second + sc_ViewPort);
+    CHECK_EQ(view_port_address(r, 0), 0u);
+}
+
 void open_window_taglist_reads_wa_tags() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -14354,6 +14378,7 @@ int main() {
     windows_of_a_quiet_screen_open_where_they_ask();
     a_quiet_screen_has_no_title_bar_drawn();
     open_window_taglist_reads_wa_tags();
+    view_port_address_gives_the_viewport_of_the_window_screen();
     open_window_on_unknown_screen_gives_zero();
     clip_blit_uses_window_coordinates();
     writes_to_the_screen_bitmap_stay_in_the_window_under_them();

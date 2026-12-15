@@ -894,6 +894,9 @@ struct IntuitionNatives {
     // call only asks for attention, so it does nothing.
     static void display_beep(void*, Machine&) {}
 
+    // ViewPortAddress(window A0): the ViewPort of the window's screen.
+    static void view_port_address(void* ctx, Machine& m);
+
     static void window_to_back(void* ctx, Machine& m);
     static void window_to_front(void* ctx, Machine& m);
     static void window_limits(void* ctx, Machine& m);
