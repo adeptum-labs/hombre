@@ -463,8 +463,11 @@ $(KERNEL): $(KERNEL_OBJ) $(IMAGE_KOBJ) $(LWIP_KOBJ) $(MONO_KOBJ) kernel/linker.l
 FIRMWARE_DIR := firmware/intel
 FIRMWARE_OK  := $(BUILD)/firmware.ok
 
-$(FIRMWARE_OK): $(FIRMWARE_DIR)/iwlwifi-4965-2.ucode \
-                $(FIRMWARE_DIR)/LICENCE.iwlwifi_firmware $(FIRMWARE_DIR)/SHA256SUMS
+FIRMWARE_FILES := $(addprefix $(FIRMWARE_DIR)/,$(shell awk '{print $$2}' \
+                    $(FIRMWARE_DIR)/SHA256SUMS))
+
+$(FIRMWARE_OK): $(FIRMWARE_FILES) $(FIRMWARE_DIR)/SHA256SUMS \
+                third_party/openbsd/NOTICE.iwx
 	cd $(FIRMWARE_DIR) && sha256sum -c --quiet SHA256SUMS
 	@mkdir -p $(@D)
 	@touch $@

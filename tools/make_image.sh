@@ -23,8 +23,9 @@
 # Builds a 64 MiB GPT disk image with one FAT32 EFI system partition that
 # holds the loader as the removable-media boot file and, when given, the
 # kernel as KERNEL.ELF in the root directory. Extra paths after it are
-# copied into the root under their base names. With --firmware, the WiFi
-# firmware and its licence go from that directory into /firmware.
+# copied into the root under their base names. With --firmware, the files
+# that directory's SHA256SUMS names and the AX200 driver's notices go into
+# /firmware.
 set -euo pipefail
 
 firmware=''
@@ -67,8 +68,11 @@ if [[ -n $kernel ]]; then
 fi
 if [[ -n $firmware ]]; then
     mmd -i "$fat" ::/firmware
-    mcopy -i "$fat" "$firmware/iwlwifi-4965-2.ucode" \
-        "$firmware/LICENCE.iwlwifi_firmware" ::/firmware/
+    while read -r _ name; do
+        mcopy -i "$fat" "$firmware/$name" ::/firmware/
+    done < "$firmware/SHA256SUMS"
+    mcopy -i "$fat" "$(dirname "$0")/../third_party/openbsd/NOTICE.iwx" \
+        ::/firmware/
 fi
 for disk in "$@"; do
     mcopy -i "$fat" "$disk" "::/${disk##*/}"
