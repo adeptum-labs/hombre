@@ -780,7 +780,13 @@ void Intuition::apply_palette_prefs(ScreenRecord& rec) {
         write_top_pens(b, rec.depth, rec.colors, rec.low_colors, palette_prefs_set_);
     }
     record_chrome_pens(rec);
-    // A deep screen's pens draw in graphics' copy of the palette.
+    palette_written(rec);
+}
+
+// The colours written into a screen's ColorMap take effect: a deep screen's
+// pens draw in graphics' copy of the palette, and the display takes them
+// when the screen is in front.
+void Intuition::palette_written(const ScreenRecord& rec) {
     if (graphics_ != nullptr && rec.surface.deep) {
         graphics_->palettes_changed();
     }

@@ -1259,6 +1259,8 @@ private:
     // Writes the stored palette into the screen's ColorMap over its default
     // palette and marks the palette changed.
     void apply_palette_prefs(ScreenRecord& srec);
+    // Makes the colours written into the screen's ColorMap take effect.
+    void palette_written(const ScreenRecord& srec);
     // Works the menu and chrome colours out of the screen's DrawInfo pens
     // and writes them into its ColorMap, at the pens the screen's depth gives
     // the chrome, then recomposes. Screens of the classic look have none.
