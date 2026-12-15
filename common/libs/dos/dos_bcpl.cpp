@@ -1493,7 +1493,16 @@ void DosOps::bcpl_global(void* ctx, Machine& m) {
         bcpl_unimplemented(d, m, global);
         return;
     }
-    d.cur().bcpl_called = true;
+    // A task that is no process has the boot process's context, which the
+    // globals must not end or change for it.
+    Dos::ProcContext& p = d.cur();
+    const u32 task = d.exec_->this_task();
+    if (task != p.process && task != p.command_task) {
+        LogLine().text("dos: BCPL global called by a task that is no process ").hex(task).send();
+        m.cpu.d[1] = 0;
+        return;
+    }
+    p.bcpl_called = true;
     BcplCall c{d, m, b, *d.exec_, d.base_, d.bcpl_.block, d.cur().process};
     fn(c);
 }

@@ -825,6 +825,7 @@ private:
         bool exited;
         u32 exit_code;
         bool bcpl_called;   // its command used the BCPL library
+        u32 command_task;   // the task a command run by a call runs on
         u32 seglist;        // the running seglist, when the context owns one
         bool free_seglist;
         u32 first_link;     // the link out of the seglist's first segment at the start

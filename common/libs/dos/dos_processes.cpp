@@ -331,7 +331,9 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     p.exited = false;
     p.exit_code = 0;
     const bool outer_bcpl = p.bcpl_called;
+    const u32 outer_task = p.command_task;
     p.bcpl_called = false;
+    p.command_task = d.exec_->this_task();
     const u32 top = stack + stack_bytes;
     b.w32(top - 4, stack_bytes);
     b.w32(p.process + TC_SPLOWER, stack);
@@ -365,6 +367,7 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
     // An outer command may be in the middle of changing its path.
     DosOps::bcpl_command_ended(d, p, !outer_bcpl);
     p.bcpl_called = outer_bcpl;
+    p.command_task = outer_task;
     u32 rc = 0xFFFFFFFF;
     if (why == ExitReason::Returned) {
         rc = cpu.d[0];
@@ -1193,6 +1196,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     p.running = spec.start;
     p.exited = false;
     p.bcpl_called = false;
+    p.command_task = 0;
     p.exit_code = 0;
     p.seglist = spec.seglist;
     p.free_seglist = spec.free_seglist;

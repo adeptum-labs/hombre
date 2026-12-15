@@ -1801,6 +1801,29 @@ void bcpl_segment_array_holds_four_longs() {
     CHECK_EQ(r.get32(array + 12), 0u);
 }
 
+// currentdir called by a task with no Process of its own.
+void bcpl_globals_are_for_processes() {
+    Rig r;
+    r.str(kData, "C:");
+    const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    const u32 before = r.get32(r.proc() + pr_CurrentDir);
+    const u32 vector = g_dos.bcpl_global_vector();
+    r.put32(kData + 0x100, 1);
+    r.put32(kData + 0x104, lock);
+    r.put16(kData + 0x200, 0x4EF8);  // JMP $400.w
+    r.put16(kData + 0x202, 0x0400);
+    g_jit.flush();
+    r.cpu().a[1] = kData + 0x100;
+    r.cpu().a[2] = vector;
+    r.cpu().a[6] = kData + 0x200;
+    r.cpu().pc = r.get32(vector + 4 * 51);
+    g_exec.set_this_task(kData + 0x400);
+    CHECK_EQ(g_jit.run(kBlocks), ExitReason::Halt);
+    g_exec.set_this_task(r.proc());
+    CHECK_EQ(r.get32(r.proc() + pr_CurrentDir), before);
+    CHECK(logged_containing("a task that is no process"));
+}
+
 void bcpl_multiplies_and_divides() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Sums", arithmetic_command()});
@@ -12445,6 +12468,7 @@ int main() {
     bcpl_global_without_code_ends_the_command();
     bcpl_vector_is_in_dos_base();
     bcpl_multiplies_and_divides();
+    bcpl_globals_are_for_processes();
     bcpl_segment_array_holds_four_longs();
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
