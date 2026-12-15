@@ -573,6 +573,169 @@ void g_newline(BcplCall& c) {
     write_character(c, '\n');
 }
 
+// A global that is the dos function at Lvo itself, its arguments already
+// in the registers' order, as the negative globals are.
+template <u32 Lvo>
+void g_dos(BcplCall& c) {
+    u32 result = 0;
+    if (call_dos(c, Lvo, {c.arg(0), c.arg(1), c.arg(2), c.arg(3)}, result)) {
+        c.result(result);
+    }
+}
+
+// result2(flag, value): IoErr when flag is 0, else value set as it.
+void g_result2(BcplCall& c) {
+    u32 value = c.arg(1);
+    u32 result = 0;
+    if (c.arg(0) == 0) {
+        if (call_dos(c, dos_lvo::IoErr, {}, result)) {
+            c.result(result);
+        }
+    } else if (call_dos(c, dos_lvo::SetIoErr, {value}, result)) {
+        c.result(value);
+    }
+}
+
+// The command's streams, 0 when the call for one did not come back.
+u32 current_input(BcplCall& c) {
+    u32 fh = 0;
+    return call_dos(c, dos_lvo::Input, {}, fh) ? fh : 0;
+}
+
+u32 current_output(BcplCall& c) {
+    u32 fh = 0;
+    return call_dos(c, dos_lvo::Output, {}, fh) ? fh : 0;
+}
+
+void g_input(BcplCall& c) {
+    c.result(current_input(c));
+}
+
+void g_output(BcplCall& c) {
+    c.result(current_output(c));
+}
+
+// The next character of the current input, -1 at its end.
+u32 read_character(BcplCall& c) {
+    u32 ch = 0;
+    return call_dos(c, dos_lvo::FGetC, {current_input(c)}, ch) ? ch : 0xFFFFFFFF;
+}
+
+void unread_character(BcplCall& c) {
+    u32 ignored = 0;
+    call_dos(c, dos_lvo::UnGetC, {current_input(c), 0xFFFFFFFF}, ignored);
+}
+
+void g_rdch(BcplCall& c) {
+    c.result(read_character(c));
+}
+
+void g_unrdch(BcplCall& c) {
+    unread_character(c);
+}
+
+// readn(): the decimal number next in the input, what ends it left there;
+// result2 is -1 when there is none.
+void g_readn(BcplCall& c) {
+    u32 ch = read_character(c);
+    while (ch == ' ' || ch == '\t' || ch == '\n') {
+        ch = read_character(c);
+    }
+    const bool negative = ch == '-';
+    if (ch == '-' || ch == '+') {
+        ch = read_character(c);
+    }
+    u32 value = 0;
+    bool any = false;
+    for (; ch >= '0' && ch <= '9' && !native::run_ended(c.m); ch = read_character(c)) {
+        value = value * 10 + (ch - '0');
+        any = true;
+    }
+    if (ch != 0xFFFFFFFF) {
+        unread_character(c);
+    }
+    u32 ignored = 0;
+    if (call_dos(c, dos_lvo::SetIoErr, {any ? 0 : 0xFFFFFFFF}, ignored)) {
+        c.result(negative ? 0 - value : value);
+    }
+}
+
+// Read or Write of bytes at the machine address on the stream; what they
+// give.
+u32 transfer(BcplCall& c, u32 lvo, u32 fh, u32 address, u32 bytes) {
+    u32 moved = 0;
+    return call_dos(c, lvo, {fh, address, bytes}, moved) ? moved : 0xFFFFFFFF;
+}
+
+void g_readinput(BcplCall& c) {
+    const u32 moved = transfer(c, dos_lvo::Read, current_input(c), c.arg(0), c.arg(1));
+    c.result(moved == 0xFFFFFFFF ? 0 : moved);
+}
+
+void g_writeoutput(BcplCall& c) {
+    c.result(transfer(c, dos_lvo::Write, current_output(c), c.arg(0), c.arg(1)));
+}
+
+// readwords and writewords(v, n): n longs of v through Read or Write; the
+// longs moved, or -1.
+void transfer_words(BcplCall& c, u32 lvo, u32 fh) {
+    const u32 longs = c.arg(1);
+    if (longs > kMaxUpb + 1) {
+        c.result(0);
+        return;
+    }
+    const u32 moved = transfer(c, lvo, fh, c.arg(0) << 2, longs * 4);
+    c.result(moved == 0xFFFFFFFF ? moved : moved / 4);
+}
+
+void g_readwords(BcplCall& c) {
+    transfer_words(c, dos_lvo::Read, current_input(c));
+}
+
+void g_writewords(BcplCall& c) {
+    transfer_words(c, dos_lvo::Write, current_output(c));
+}
+
+void open_named(BcplCall& c, u32 mode) {
+    CStrings strings(c);
+    u32 fh = 0;
+    if (call_dos(c, dos_lvo::Open, {strings.bstr(c.arg(0)), mode}, fh)) {
+        c.result(fh);
+    }
+}
+
+void g_findinput(BcplCall& c) {
+    open_named(c, MODE_OLDFILE);
+}
+
+void g_findoutput(BcplCall& c) {
+    open_named(c, MODE_NEWFILE);
+}
+
+// endread and endwrite: closes the current stream and selects none. The
+// streams the command started with are its caller's and stay open.
+void end_stream(BcplCall& c, u32 fh, u32 standard_field, u32 select_lvo) {
+    u32 cli = 0;
+    u32 ignored = 0;
+    if (!call_dos(c, dos_lvo::Cli, {}, cli) || fh == 0) {
+        return;
+    }
+    if (cli != 0 && fh == c.b.r32(cli + standard_field)) {
+        return;
+    }
+    if (call_dos(c, dos_lvo::Close, {fh}, ignored)) {
+        call_dos(c, select_lvo, {0}, ignored);
+    }
+}
+
+void g_endread(BcplCall& c) {
+    end_stream(c, current_input(c), cli_StandardInput, dos_lvo::SelectInput);
+}
+
+void g_endwrite(BcplCall& c) {
+    end_stream(c, current_output(c), cli_StandardOutput, dos_lvo::SelectOutput);
+}
+
 void g_multiply(BcplCall& c) {
     c.result(c.arg(0) * c.arg(1));
 }
@@ -586,16 +749,38 @@ void g_rem(BcplCall& c) {
 }
 
 constexpr BcplGlobal kBcplGlobals[] = {
+    {-26, g_dos<dos_lvo::IsInteractive>},
+    {-17, g_dos<dos_lvo::IoErr>},
+    {-8, g_dos<dos_lvo::Seek>},
+    {-6, g_dos<dos_lvo::Write>},
+    {-3, g_dos<dos_lvo::Read>},
+    {-1, g_dos<dos_lvo::Open>},
     {2, g_stop},
     {3, g_multiply},
     {4, g_divide},
     {5, g_rem},
+    {10, g_result2},
     {19, g_allocmem},
     {28, g_globin},
     {29, g_getvec},
     {30, g_freevec},
+    {40, g_readinput},
+    {43, g_writeoutput},
     {53, g_writet},
+    {54, g_rdch},
+    {55, g_unrdch},
     {56, g_wrch},
+    {57, g_readwords},
+    {58, g_writewords},
+    {59, g_findinput},
+    {60, g_findoutput},
+    {61, g_dos<dos_lvo::SelectInput>},
+    {62, g_dos<dos_lvo::SelectOutput>},
+    {63, g_endread},
+    {64, g_endwrite},
+    {65, g_input},
+    {66, g_output},
+    {67, g_readn},
     {68, g_newline},
     {69, g_writei},
     {70, g_writen},
@@ -608,6 +793,7 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {80, g_findarg},
     {84, g_tidyup},
     {89, g_segment_array},
+    {93, g_dos<dos_lvo::Close>},
     {134, g_findcli},
 };
 

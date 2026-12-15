@@ -525,6 +525,36 @@ BcplProgram item_program() {
     return p.stop(0);
 }
 
+// Counts the characters of S:Data with rdch and stores the count at kOut,
+// writes a file in RAM:, copies S:Data to the output through a buffer in
+// its frame, reads a number and the character after it from S:Number to
+// kOut + 8 on, stores result2 after opening a file that is not there at
+// kOut + 4 and writes two bytes through G-6.
+BcplProgram streams_program() {
+    BcplProgram p;
+    p.procedure(1);
+    p.str(1, "data").call(59).keep(16).call(61).keep(20);
+    p.op({0x42A9, 0x0018});                          // CLR.L 24(A1)
+    p.call(54).op({0x0C81, 0xFFFF, 0xFFFF, 0x6706,  // CMPI.L #-1,D1 ; BEQ out
+                   0x52A9, 0x0018, 0x60EA});        // ADDQ.L #1,24(A1) ; BRA back
+    p.load(1, 24).out(kOut).call(63);
+    p.str(1, "file").call(60).keep(16).call(62).keep(28);
+    p.str(1, "copied").call(73).call(64).load(1, 28).call(62);
+    p.str(1, "data").call(59).call(61);
+    const auto buffer = [&p] { p.op({0x2209, 0x0681, 0x0000, 0x0028}); };  // D1 = A1 + 40
+    buffer();
+    p.imm(2, 60).call(40).keep(32);
+    buffer();
+    p.load(2, 32).call(43).call(63);
+    p.str(1, "number").call(59).call(61);
+    p.call(67).out(kOut + 8).call(54).out(kOut + 12).call(63);
+    p.str(1, "missing").call(59).imm(1, 0).call(10).out(kOut + 4);
+    p.call(66).addr(2, "copied").op({0x5282}).imm(3, 2).call(-6);
+    p.bstr("data", "S:Data").bstr("file", "RAM:Out").bstr("copied", "copied");
+    p.bstr("number", "S:Number").bstr("missing", "S:None");
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1702,6 +1732,27 @@ void bcpl_rdargs_fills_the_vector() {
     CHECK(g_dos.run_command("C:Item", "\"two words\" more", result, kBlocks));
     CHECK_EQ(r.get32(kOut), ITEM_QUOTED);
     CHECK(g_console == "two words");
+}
+
+void bcpl_streams_read_and_write_files() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", streams_program().file()});
+    files.push_back({"S/Data", text("one\ntwo\n")});
+    files.push_back({"S/Number", text("  -42x")});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK_EQ(r.get32(kOut), 8u);
+    CHECK_EQ(r.get32(kOut + 4), ERROR_OBJECT_NOT_FOUND);
+    CHECK_EQ(static_cast<i32>(r.get32(kOut + 8)), -42);
+    CHECK_EQ(r.get32(kOut + 12), static_cast<u32>('x'));
+    CHECK(g_console == "one\ntwo\nco");
+    u8 data[16]{};
+    u32 got = 0;
+    u32 error = 0;
+    CHECK(g_dos.read_file("RAM:Out", data, sizeof data, got, error));
+    CHECK(std::string(reinterpret_cast<const char*>(data), got) == "copied");
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11812,6 +11863,7 @@ int main() {
     bcpl_writef_writes_bcpl_formats();
     a_bcpl_command_writes_and_returns();
     bcpl_rdargs_fills_the_vector();
+    bcpl_streams_read_and_write_files();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
