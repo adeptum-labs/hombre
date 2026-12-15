@@ -1865,6 +1865,25 @@ void a_bcpl_command_writes_and_returns() {
     CHECK(!logged_containing("not supported"));
 }
 
+// The fault of the first %S ends the run, so the output after it, more than
+// writef holds at once, cannot be written.
+void bcpl_output_that_cannot_be_written_is_dropped() {
+    std::string format = "%S";
+    for (int i = 0; i < 8; ++i) {
+        format += "%TZ";
+    }
+    format += std::string(200, 'A');
+    BcplProgram p;
+    p.procedure(1).str(1, "format").imm(2, 0x3FFFFFFF).call(74);
+    p.bstr("format", format);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    u32 result = 0;
+    CHECK(!g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK(g_console.empty());
+}
+
 void bcpl_rdargs_fills_the_vector() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Fields", fields_program(30).file()});
@@ -12216,6 +12235,7 @@ int main() {
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
     bcpl_writef_writes_bcpl_formats();
+    bcpl_output_that_cannot_be_written_is_dropped();
     a_bcpl_command_writes_and_returns();
     bcpl_rdargs_fills_the_vector();
     bcpl_streams_read_and_write_files();

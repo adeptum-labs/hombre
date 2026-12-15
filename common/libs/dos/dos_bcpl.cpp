@@ -479,13 +479,13 @@ public:
 private:
     void flush() {
         u32 fh = 0;
-        if (held_ == 0 || !call_dos(c_, dos_lvo::Output, {}, fh)) {
-            return;
-        }
-        if (fh == 0) {
-            LogLine().text("dos: BCPL output with no output stream").send();
-        } else {
-            (void)c_.d.write_handle(fh, buffer_, held_);
+        // What cannot be written is dropped: the buffer has no room for more.
+        if (held_ != 0 && call_dos(c_, dos_lvo::Output, {}, fh)) {
+            if (fh == 0) {
+                LogLine().text("dos: BCPL output with no output stream").send();
+            } else {
+                (void)c_.d.write_handle(fh, buffer_, held_);
+            }
         }
         held_ = 0;
     }
