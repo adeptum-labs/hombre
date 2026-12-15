@@ -67,6 +67,8 @@ public:
     bool same_as(const LockSet& other) const;
     // Whether nobody, the running task included, holds any of them.
     bool all_free() const;
+    // Whether the running task holds any of them.
+    bool holds_any() const;
 
     // Leaves what is held with the task, which gives it back itself.
     void keep();

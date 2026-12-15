@@ -11978,6 +11978,25 @@ void the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert() {
           std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
 }
 
+// 7. A recovery alert is refused while its task holds a screen's layer lock,
+// which the input task needs to answer it.
+void an_alert_is_refused_while_its_task_holds_a_layer_lock() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    become_alert_task(r);
+    AlertAnswer none{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &none});
+    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::ObtainSemaphore), ExitReason::Halt);
+    CHECK_EQ(display_alert(r, 0, kAlertText, 40), 0u);
+    CHECK_EQ(none.calls, 0u);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+    r.cpu().a[0] = before + sc_LayerInfo + li_Lock;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::ReleaseSemaphore), ExitReason::Halt);
+}
+
 void put_auto_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
     r.put16(at + it_LeftEdge, static_cast<u32>(left));
     r.put16(at + it_TopEdge, static_cast<u32>(top));
@@ -15032,6 +15051,7 @@ int main() {
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();
+    an_alert_is_refused_while_its_task_holds_a_layer_lock();
     the_release_that_follows_an_answer_goes_nowhere_under_a_new_alert();
     the_title_bar_leaves_the_row_a_window_below_it_starts_on();
     auto_request_answers_with_the_button_that_was_chosen();

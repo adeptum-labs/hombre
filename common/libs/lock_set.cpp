@@ -68,6 +68,15 @@ bool LockSet::all_free() const {
     return true;
 }
 
+bool LockSet::holds_any() const {
+    for (u32 i = 0; i < count_; ++i) {
+        if (exec_.holds_semaphore(item(i).sem)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool LockSet::try_one(Item& it, Wait wait) {
     it.watched = exec_.semaphore_watched(it.sem);
     if (wait == Wait::Call && exec_.this_task() != 0) {

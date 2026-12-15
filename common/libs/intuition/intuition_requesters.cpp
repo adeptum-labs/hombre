@@ -1122,8 +1122,7 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     if (alert_.screen != 0 || alert_.waiter != 0) {
         return 0;
     }
-    if (!dead_end && (task == 0 || on_input_task() ||
-                      (ibase_lock_ != 0 && b.r32(ibase_lock_ + ndk::SS_OWNER) == task))) {
+    if (!dead_end && (task == 0 || on_input_task() || holds_input_lock())) {
         return 0;
     }
     if (!dead_end) {
@@ -1164,6 +1163,18 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
         alert_ = Alert{};
     }
     return left ? 1 : 0;
+}
+
+// An alert is answered by the input task, which needs the locks of every
+// screen: a caller that holds one of them, IntuitionBase's included, would
+// wait for an answer that cannot come.
+bool Intuition::holds_input_lock() const {
+    LockSet locks(*exec_);
+    locks.add(ibase_lock_);
+    for (const u32 screen : screens_) {
+        screen_locks(locks, screen);
+    }
+    return locks.holds_any();
 }
 
 // The alert's display: a quiet High Res screen of one plane in front of

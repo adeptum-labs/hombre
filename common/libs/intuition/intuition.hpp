@@ -654,6 +654,9 @@ private:
     static bool read_alert_lines(native::Bus& b, u32 at, AlertLine* lines, u32& count);
     i32 display_alert_body(u32 number, u32 string, u32 height);
     u32 open_alert_screen(u32 height);
+    // Whether the running task holds a lock the input task needs to answer
+    // an alert.
+    bool holds_input_lock() const;
     void draw_alert(ScreenRecord& rec, bool dead_end, const AlertLine* lines, u32 count,
                     u32 height);
     void end_alert(bool left, bool later = false);
