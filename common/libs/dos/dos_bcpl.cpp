@@ -242,6 +242,170 @@ void read_bstr(BcplCall& c, u32 bptr, char (&out)[kMaxName]) {
     DosOps::read_bstr_guest(c.b, bptr, out, sizeof out);
 }
 
+// Guest memory for the C strings a dos function takes, given back with
+// this.
+class CStrings {
+public:
+    explicit CStrings(BcplCall& c) : c_(c) {}
+    ~CStrings() {
+        if (block_ != 0) {
+            c_.exec.free_mem(block_, kBytes);
+        }
+    }
+    CStrings(const CStrings&) = delete;
+    CStrings& operator=(const CStrings&) = delete;
+
+    // A C string of the text; 0 with no memory or no slot left.
+    u32 host(const char* text) {
+        if (block_ == 0) {
+            block_ = c_.exec.alloc_mem(kBytes, MEMF_PUBLIC);
+        }
+        if (block_ == 0 || used_ == kSlots) {
+            return 0;
+        }
+        const u32 at = block_ + used_++ * kMaxName;
+        put_string(c_.b, at, text);
+        return at;
+    }
+
+    u32 bstr(u32 bptr) {
+        char text[kMaxName];
+        read_bstr(c_, bptr, text);
+        return host(text);
+    }
+
+private:
+    static constexpr u32 kSlots = 3;
+    static constexpr u32 kBytes = kMaxName * kSlots;
+    BcplCall& c_;
+    u32 block_ = 0;
+    u32 used_ = 0;
+};
+
+// How ReadArgs gives the argument of one key of a template.
+enum class Argument { String, Switch, Number, Multiple };
+
+Argument argument_kind(const char* keys, u32 index) {
+    for (; index != 0 && *keys != '\0'; ++keys) {
+        index -= *keys == ',' ? 1 : 0;
+    }
+    Argument kind = Argument::String;
+    for (; *keys != '\0' && *keys != ','; ++keys) {
+        if (*keys != '/') {
+            continue;
+        }
+        const char letter = static_cast<char>(keys[1] & ~0x20);
+        if (letter == 'S' || letter == 'T') {
+            kind = Argument::Switch;
+        } else if (letter == 'N') {
+            kind = Argument::Number;
+        } else if (letter == 'M') {
+            kind = Argument::Multiple;
+        }
+    }
+    return kind;
+}
+
+// Puts the arguments ReadArgs gave in array into v as BCPL code wants them:
+// a string as a BSTR after the n slots, a switch as -1 or 0, a number as
+// its value. False when v of upb does not hold the strings.
+bool fill_vector(BcplCall& c, const char* keys, u32 n, u32 array, u32 v, u32 upb) {
+    u32 strings = v + n * 4;
+    const u32 end = v + (upb + 1) * 4;
+    for (u32 i = 0; i < n && c.b.ok(); ++i) {
+        const Argument kind = argument_kind(keys, i);
+        u32 value = c.b.r32(array + 4 * i);
+        if (kind == Argument::Multiple && value != 0) {
+            value = c.b.r32(value);
+        }
+        if (kind == Argument::Switch) {
+            c.b.w32(v + 4 * i, value != 0 ? DOSTRUE : 0);
+        } else if (value == 0) {
+            c.b.w32(v + 4 * i, 0);
+        } else if (kind == Argument::Number) {
+            c.b.w32(v + 4 * i, c.b.r32(value));
+        } else {
+            char text[kMaxName];
+            if (!c.b.string(value, text, sizeof text)) {
+                return false;
+            }
+            const u32 bytes = align4(length_of(text) + 2);
+            if (strings + bytes > end) {
+                return false;
+            }
+            put_bstr(c.b, strings, text, 255);
+            c.b.w32(v + 4 * i, strings >> 2);
+            strings += bytes;
+        }
+    }
+    return c.b.ok();
+}
+
+// rdargs(keys, v, upb): ReadArgs on the template; v when every argument
+// fits in it, 0 when the line does not match or v is too small.
+void g_rdargs(BcplCall& c) {
+    char keys[kMaxName];
+    read_bstr(c, c.arg(0), keys);
+    const u32 v = c.arg(1) << 2;
+    const i32 upb = static_cast<i32>(c.arg(2));
+    const u32 n = 1 + static_cast<u32>(std::count(keys, keys + length_of(keys), ','));
+    c.result(0);
+    if (upb < 0 || static_cast<u32>(upb) > kMaxUpb || n > static_cast<u32>(upb) + 1) {
+        return;
+    }
+    CStrings strings(c);
+    const u32 tmpl = strings.host(keys);
+    const u32 array = c.exec.alloc_mem(n * 4, MEMF_PUBLIC | MEMF_CLEAR);
+    u32 rdargs = 0;
+    if (tmpl != 0 && array != 0 && call_dos(c, dos_lvo::ReadArgs, {tmpl, array, 0}, rdargs) &&
+        rdargs != 0) {
+        const bool fits = fill_vector(c, keys, n, array, v, static_cast<u32>(upb));
+        u32 ignored = 0;
+        if (call_dos(c, dos_lvo::FreeArgs, {rdargs}, ignored) && fits) {
+            c.result(v >> 2);
+        }
+    }
+    if (array != 0) {
+        c.exec.free_mem(array, n * 4);
+    }
+}
+
+// rditem(v, upb): the next item of the command's input as a BSTR in v, with
+// the codes of ReadItem.
+void g_rditem(BcplCall& c) {
+    const u32 v = c.arg(0) << 2;
+    const i32 upb = static_cast<i32>(c.arg(1));
+    c.result(ITEM_ERROR);
+    if (upb < 0 || static_cast<u32>(upb) > kMaxUpb) {
+        return;
+    }
+    // The BSTR's length and NUL fit around the text in v.
+    const u32 bytes = std::min((static_cast<u32>(upb) + 1) * 4 - 1, kMaxName);
+    const u32 buffer = c.exec.alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    if (buffer == 0) {
+        return;
+    }
+    u32 item = 0;
+    char text[kMaxName];
+    if (call_dos(c, dos_lvo::ReadItem, {buffer, bytes, 0}, item) &&
+        c.b.string(buffer, text, sizeof text)) {
+        put_bstr(c.b, v, text, 255);
+        c.result(item);
+    }
+    c.exec.free_mem(buffer, bytes);
+}
+
+// findarg(keys, word): the word's place in the template, or -1.
+void g_findarg(BcplCall& c) {
+    CStrings strings(c);
+    const u32 keys = strings.bstr(c.arg(0));
+    const u32 word = strings.bstr(c.arg(1));
+    u32 index = 0;
+    if (call_dos(c, dos_lvo::FindArg, {keys, word}, index)) {
+        c.result(index);
+    }
+}
+
 // Text bound for the command's output, passed to Write in pieces.
 class Output {
 public:
@@ -439,6 +603,9 @@ constexpr BcplGlobal kBcplGlobals[] = {
     {72, g_writeoct},
     {73, g_writes},
     {74, g_writef},
+    {78, g_rdargs},
+    {79, g_rditem},
+    {80, g_findarg},
     {84, g_tidyup},
     {89, g_segment_array},
     {134, g_findcli},

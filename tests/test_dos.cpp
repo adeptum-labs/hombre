@@ -473,6 +473,58 @@ BcplProgram format_program() {
     return p.stop(0);
 }
 
+// The BCPL command of tools/m68k/bcpltest.s: "bcpltest NAME/A,FAIL/S"
+// greets the name with 6 times 7 and returns 0, or 10 with FAIL.
+BcplProgram greeting_program() {
+    BcplProgram p;
+    p.procedure(1);
+    p.op({0x2409, 0x0682, 0x0000, 0x0010, 0xE48A, 0x2342, 0x0064});  // v at 16(A1)
+    p.str(1, "template").imm(3, 20).call(78);
+    p.op({0x4A81, 0x661E});  // TST.L D1 ; BNE past the complaint
+    p.str(1, "badargs").call(73).stop(20);
+    p.op({0x7206, 0x7407, 0x4EAD, 0x0010, 0x2601});  // D3 = 6 * 7
+    p.op({0x2429, 0x0064, 0xE58A, 0x2430, 0x2800});  // D2 = v!0
+    p.str(1, "hello").call(74);
+    p.op({0x7200, 0x2429, 0x0064, 0xE58A, 0x4AB0, 0x2804, 0x6702, 0x720A}).call(2).ret();
+    p.bstr("template", "NAME/A,FAIL/S").bstr("hello", "bcpltest: hello %S, %N\n");
+    p.bstr("badargs", "bcpltest: bad arguments\n");
+    return p;
+}
+
+// Reads "FROM/A,TO/K,ALL/S" into a vector of upb, stores what rdargs gave
+// at kOut + 8 and, unless that is 0, v!2 at kOut, v!1 at kOut + 4 and
+// writes v!0 and v!1; stores where findarg finds "to" at kOut + 12.
+BcplProgram fields_program(u32 upb) {
+    BcplProgram p;
+    p.procedure(1).imm(1, upb).call(29).keep(16);
+    p.str(1, "keys").str(2, "to").call(80).out(kOut + 12);
+    p.load(2, 16).str(1, "keys").imm(3, upb).call(78).out(kOut + 8);
+    p.op({0x4A81, 0x660E}).stop(0);  // TST.L D1 ; BNE on
+    const auto field = [&p](u16 offset) {
+        p.load(2, 16).op({0xE58A, 0x2230, static_cast<u16>(0x2800 | offset)});
+    };
+    field(8);
+    p.out(kOut);
+    field(4);
+    p.out(kOut + 4);
+    field(0);
+    p.call(73);
+    field(4);
+    p.call(73);
+    p.bstr("keys", "FROM/A,TO/K,ALL/S").bstr("to", "to");
+    return p.stop(0);
+}
+
+// Reads one item of the argument line into a vector, stores rditem's code
+// at kOut and writes the item.
+BcplProgram item_program() {
+    BcplProgram p;
+    p.procedure(1).imm(1, 9).call(29).keep(16);
+    p.load(1, 16).imm(2, 9).call(79).out(kOut);
+    p.load(1, 16).call(73);
+    return p.stop(0);
+}
+
 // Writes "hi\n" to Output() and returns 3.
 std::vector<u8> hello_command() {
     Asm a;
@@ -1600,6 +1652,56 @@ void bcpl_writef_writes_bcpl_formats() {
     CHECK_EQ(result, 0u);
     CHECK(g_console == "[ab][cd      ][x][-42][  123][BEEF][000012AB][010][   7][5][%][lo]\n"
                        "ab  -700FF010  5!\n");
+}
+
+void a_bcpl_command_writes_and_returns() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", greeting_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "world", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(g_console == "bcpltest: hello world, 42\n");
+    CHECK_EQ(r.cpu().exit, ExitReason::None);
+    CHECK(g_dos.run_command("C:Bcpl", "world fail", result, kBlocks));
+    CHECK_EQ(result, 10u);
+    g_console.clear();
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(result, 20u);
+    CHECK(g_console == "bcpltest: bad arguments\n");
+    CHECK(!logged_containing("not supported"));
+}
+
+void bcpl_rdargs_fills_the_vector() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Fields", fields_program(30).file()});
+    files.push_back({"C/Small", fields_program(2).file()});
+    files.push_back({"C/Item", item_program().file()});
+    Rig r(files);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Fields", "a TO b all", result, kBlocks));
+    CHECK_EQ(result, 0u);
+    CHECK(r.get32(kOut + 8) != 0);
+    CHECK_EQ(r.get32(kOut), 0xFFFFFFFFu);
+    CHECK(g_console == "ab");
+    CHECK_EQ(r.get32(kOut + 12), 1u);
+
+    g_console.clear();
+    CHECK(g_dos.run_command("C:Fields", "a", result, kBlocks));
+    CHECK(g_console == "a");
+    CHECK_EQ(r.get32(kOut + 4), 0u);
+    CHECK_EQ(r.get32(kOut), 0u);
+
+    g_console.clear();
+    CHECK(g_dos.run_command("C:Fields", "TO b", result, kBlocks));
+    CHECK_EQ(r.get32(kOut + 8), 0u);
+    CHECK(g_dos.run_command("C:Small", "a TO b", result, kBlocks));
+    CHECK_EQ(r.get32(kOut + 8), 0u);
+    CHECK(g_console.empty());
+
+    CHECK(g_dos.run_command("C:Item", "\"two words\" more", result, kBlocks));
+    CHECK_EQ(r.get32(kOut), ITEM_QUOTED);
+    CHECK(g_console == "two words");
 }
 
 // Programs outside BCPL find the system global vector through dos.library.
@@ -11708,6 +11810,8 @@ int main() {
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
     bcpl_writef_writes_bcpl_formats();
+    a_bcpl_command_writes_and_returns();
+    bcpl_rdargs_fills_the_vector();
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
