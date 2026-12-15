@@ -1836,6 +1836,23 @@ void bcpl_getvec_gives_cleared_memory() {
              1);
 }
 
+// A block that is not getvec's stays, whatever the long before it says.
+void bcpl_freevec_takes_only_getvec_blocks() {
+    BcplProgram p;
+    p.procedure(1).op({0x2239, 0x0000, static_cast<u16>(kData)}).call(30);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    const u32 block = g_exec.alloc_mem(64, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put32(block + 4, 24);
+    r.put32(kData, (block + 8) >> 2);
+    const u32 free_before = g_exec.avail_mem(0);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK_EQ(g_exec.avail_mem(0), free_before);
+    CHECK(logged_containing("it is no getvec block"));
+}
+
 void bcpl_writef_writes_bcpl_formats() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", format_program().file()});
@@ -12253,6 +12270,7 @@ int main() {
     bcpl_multiplies_and_divides();
     a_bcpl_command_starts_and_stops();
     bcpl_getvec_gives_cleared_memory();
+    bcpl_freevec_takes_only_getvec_blocks();
     bcpl_writef_writes_bcpl_formats();
     bcpl_output_that_cannot_be_written_is_dropped();
     bcpl_bounds_the_width_of_a_field();

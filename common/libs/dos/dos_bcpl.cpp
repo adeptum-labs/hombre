@@ -74,6 +74,10 @@ constexpr u32 kUnsupportedCode = 5;
 constexpr u32 kMaxUpb = 1u << 20;
 constexpr u32 kMaxVecBytes = 16u << 20;
 
+// The long after a getvec'd vector holds this of its address, by which
+// freevec knows it from any other memory.
+constexpr u32 kVectorTag = 0x42435056;
+
 // The widest field writet and the number writers pad to.
 constexpr u32 kMaxWidth = 10000;
 
@@ -139,7 +143,11 @@ void get_vector(BcplCall& c, u32 flags) {
         c.result(0);
         return;
     }
-    const u32 at = c.exec.alloc_vec((static_cast<u32>(upb) + 1) * 4, flags | MEMF_CLEAR);
+    const u32 bytes = (static_cast<u32>(upb) + 1) * 4;
+    const u32 at = c.exec.alloc_vec(bytes + 4, flags | MEMF_CLEAR);
+    if (at != 0) {
+        c.b.w32(at + bytes, at ^ kVectorTag);
+    }
     c.result(at >> 2);
 }
 
@@ -152,6 +160,21 @@ void g_allocmem(BcplCall& c) {
     get_vector(c, c.arg(1));
 }
 
+// Frees the vector at the machine address if it is one getvec or allocMem
+// made; false when it is not.
+bool free_getvec(Exec& exec, Machine& m, u32 at) {
+    u32 total = 0;
+    u32 tag = 0;
+    if (at < 8 || !m.mem.read32(at - 4, total) || total <= 12 || total > kMaxVecBytes + 12 ||
+        static_cast<u64>(at) - 8 + total > m.mem.ram_size ||
+        !m.mem.read32(at + total - 12, tag) || tag != (at ^ kVectorTag)) {
+        return false;
+    }
+    m.mem.write32(at + total - 12, 0);
+    exec.free_vec(at);
+    return true;
+}
+
 void g_freevec(BcplCall& c) {
     const u32 at = native::guest_address(c.m, c.arg(0) << 2);
     if (at == 0) {
@@ -161,16 +184,10 @@ void g_freevec(BcplCall& c) {
     if (DosOps::bcpl_free_dos_memory(c.d, c.b, at)) {
         return;
     }
-    // A vector's size is the long before it; anything else would upset the
-    // free memory lists.
-    u32 total = 0;
-    if (at < 8 || !c.m.mem.read32(at - 4, total) || total <= 8 || total > kMaxVecBytes + 8 ||
-        static_cast<u64>(at) - 8 + total > c.m.mem.ram_size) {
+    if (!free_getvec(c.exec, c.m, at)) {
         LogLine().text("dos: BCPL freevec of ").hex(at)
             .text(" refused, it is no getvec block").send();
-        return;
     }
-    c.exec.free_vec(at);
 }
 
 // The vector the caller gives gets the system vector's current value of
