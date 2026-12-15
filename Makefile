@@ -296,7 +296,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm check-floppy-write \
-        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl \
+        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
         check-audio \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
@@ -1892,6 +1892,15 @@ check-bsdsocket: image $(TEST_DISK)
 	        "net: wired address 10.0.2.15/24 gateway 10.0.2.2 by DHCP" \
 	        "m68k: C:sockettest returned 0" || exit 1; \
 	done
+
+# Runs the BCPL commands of a Workbench 1.3 disk in DISK.
+check-bcpl-disk: image
+	@test -n "$$DISK" || { echo "make: set DISK to a Workbench 1.3 disk" >&2; exit 1; }
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
+	    --keys "t y p e spc s shift-dot s t a r t u p slash s e q u e n c e ret l i s t spc c ret i n f o ret a s s i g n ret d a t e ret d i r spc s ret" \
+	    --absent "which is not supported" --absent "panic:" \
+	    "m68k: C:type returned 0" "m68k: C:list returned 0" "m68k: C:info returned 0" \
+	    "m68k: C:assign returned 0" "m68k: C:date returned 0" "m68k: C:dir returned 0"
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
