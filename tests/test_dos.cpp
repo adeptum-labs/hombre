@@ -2194,6 +2194,25 @@ void bcpl_assign_removes_a_name() {
     CHECK(!logged_containing("bad lock"));
 }
 
+// freeobj of the lock AssignLock made an assign of.
+void bcpl_freeobj_leaves_an_assign_its_lock() {
+    BcplProgram p;
+    p.procedure(1).op({0x2239, 0x0000, static_cast<u16>(kData)}).call(109);
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Bcpl", p.stop(0).file()});
+    Rig r(files);
+    r.str(kData, "RAM:");
+    const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    r.str(kData, "Foo");
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, lock), DOSTRUE);
+    r.put32(kData, lock);
+    u32 result = 1;
+    CHECK(g_dos.run_command("C:Bcpl", "", result, kBlocks));
+    CHECK(logged_containing("freeobj of the lock of an assign"));
+    r.str(kData, "S:");
+    CHECK(r.call(dos_lvo::Lock, kData, SHARED_LOCK) != lock);
+}
+
 void bcpl_code_does_device_io() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/Bcpl", device_program().file()});
@@ -12342,6 +12361,7 @@ int main() {
     bcpl_keeps_code_a_global_points_into();
     bcpl_assign_adds_a_name();
     bcpl_assign_removes_a_name();
+    bcpl_freeobj_leaves_an_assign_its_lock();
     bcpl_code_does_device_io();
     bcpl_code_sets_the_clock();
     a_cli_stack_size_gives_commands_their_stack();

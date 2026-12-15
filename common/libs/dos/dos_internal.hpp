@@ -987,8 +987,8 @@ struct DosOps {
     // Frees the node or name freevec was given when it is one of dos's; false
     // when it is none.
     static bool bcpl_free_dos_memory(Dos& d, Bus& b, u32 at);
-    // Releases a lock of an assign dos made, which UnLock does not take;
-    // false for any other lock.
+    // Releases a lock of an assign dos made, which UnLock does not take, and
+    // refuses one an assign holds; false for any other lock.
     static bool bcpl_free_assign_lock(Dos& d, u32 bptr);
     static void bcpl_multiply(void* ctx, Machine& m);
     static void bcpl_divide(void* ctx, Machine& m);

@@ -1823,12 +1823,14 @@ bool DosOps::bcpl_free_dos_memory(Dos& d, Bus& b, u32 at) {
 }
 
 bool DosOps::bcpl_free_assign_lock(Dos& d, u32 bptr) {
-    if (assign_lock_slot(d, bptr) < 0) {
-        return false;
-    }
+    // An assign made of a lock holds a program's own lock, not one of dos's
+    // assign locks.
     const bool held = d.assigns_.find_if([bptr](const Dos::AssignEntry& e) {
         return std::find(e.locks, e.locks + e.dir_count, bptr) != e.locks + e.dir_count;
     }) != nullptr;
+    if (!held && assign_lock_slot(d, bptr) < 0) {
+        return false;
+    }
     if (held) {
         LogLine().text("dos: BCPL freeobj of the lock of an assign ").hex(bptr).send();
     } else {
