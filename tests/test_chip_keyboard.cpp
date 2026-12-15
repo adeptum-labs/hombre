@@ -63,7 +63,8 @@ struct Rig {
 
     void press(u8 modifiers, u8 usage) {
         const u8 report[ChipKeyboard::kReportBytes] = {modifiers, 0, usage, 0, 0, 0, 0, 0};
-        keyboard.feed(report, hardware);
+        u8 keys[ChipKeyboard::kReportBytes];
+        keyboard.feed(report, hardware, keys);
     }
 
     // The raw key code of the next byte the keyboard sends, as a handler
@@ -129,11 +130,70 @@ void a_program_without_the_joystick_has_its_keys() {
     CHECK_EQ(r.next_code(), kNoByte);
 }
 
+// One that reads the joystick has those keys as the joystick alone, as an
+// Amiga's joystick sends no key codes: Speedball 2 pauses on any key, and
+// stopped at every move and press of fire. Left Ctrl and the other keys
+// still come.
+void a_program_that_reads_the_joystick_has_its_keys_as_the_joystick() {
+    Rig r;
+    r.hardware.read(kJoy1Dat, 2);
+    r.press(0, kUsageSpace);
+    CHECK(r.fire());
+    r.press(kModRCtrl, kUsageUp);
+    CHECK(r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2) & kJoystickUp, kJoystickUp);
+    r.press(0, 0);
+    CHECK(!r.fire());
+    CHECK_EQ(r.next_code(), kNoByte);
+    r.press(kModLCtrl, kUsageP);
+    CHECK_EQ(r.next_code(), u32{kAmigaCtrl});
+    CHECK_EQ(r.next_code(), u32{kAmigaP});
+}
+
+// A key that went down as a key before the program read the joystick goes
+// up with the next report, and its keys come again once the program gives
+// the chips back.
+void a_joystick_key_already_down_goes_up() {
+    Rig r;
+    r.press(0, kUsageSpace);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace});
+    r.hardware.read(kJoy1Dat, 2);
+    r.press(0, kUsageSpace);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace | kAmigaKeyUp});
+    CHECK(r.fire());
+    r.hardware.set_chip_input(false);
+    r.hardware.set_chip_input(true);
+    r.press(0, kUsageSpace);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace});
+}
+
+// The program's keyboard gets the report without the joystick's keys, the
+// system's too.
+void the_keys_left_are_the_programs() {
+    Rig r;
+    const u8 report[ChipKeyboard::kReportBytes] = {kModRCtrl | kModLShift, 0, kUsageSpace,
+                                                   kUsageP, kUsageUp, 0, 0, 0};
+    u8 keys[ChipKeyboard::kReportBytes];
+    r.keyboard.feed(report, r.hardware, keys);
+    for (usize i = 0; i < sizeof keys; ++i) {
+        CHECK_EQ(keys[i], report[i]);
+    }
+    r.hardware.read(kJoy1Dat, 2);
+    r.keyboard.feed(report, r.hardware, keys);
+    const u8 without[ChipKeyboard::kReportBytes] = {kModLShift, 0, 0, kUsageP, 0, 0, 0, 0};
+    for (usize i = 0; i < sizeof keys; ++i) {
+        CHECK_EQ(keys[i], without[i]);
+    }
+}
+
 }
 
 int main() {
     a_key_goes_through_the_serial_port();
     the_joystick_keys_hold_the_joystick();
     a_program_without_the_joystick_has_its_keys();
+    a_program_that_reads_the_joystick_has_its_keys_as_the_joystick();
+    a_joystick_key_already_down_goes_up();
+    the_keys_left_are_the_programs();
     return check::finish("test_chip_keyboard");
 }

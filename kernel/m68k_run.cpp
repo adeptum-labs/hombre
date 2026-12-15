@@ -1509,8 +1509,9 @@ void feed_chip_keys_from_tick() {
     u8 report[KeyDecoder::kReportBytes];
     u32 taken = 0;
     for (; taken < poll_budget && usb_keyboard_take_from_interrupt(report); ++taken) {
-        chip_keyboard.feed(report, amiga_hardware);
-        give_system_keys(report, system_reads);
+        u8 keys[KeyDecoder::kReportBytes];
+        chip_keyboard.feed(report, amiga_hardware, keys);
+        give_system_keys(keys, system_reads);
     }
     if (taken != 0) {
         __atomic_fetch_add(&chip_key_reports, taken, __ATOMIC_RELEASE);

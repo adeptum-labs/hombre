@@ -32,15 +32,27 @@ namespace hombre {
 
 // The PC keyboard as a program that has the chips finds it: every key that
 // changes goes through CIA-A's serial port as the Amiga keyboard sends it,
-// and the cursor keys, Space and Right Ctrl are the joystick in port 2 as
-// well, held for as long as a HID report holds them.
+// and the cursor keys, Space and Right Ctrl are the joystick in port 2,
+// held for as long as a HID report holds them. They are keys as well until
+// the program reads the joystick, and from then on the joystick alone, as
+// an Amiga's joystick sends no key codes: a game that pauses on any key
+// would stop at every move and press of fire.
 class ChipKeyboard {
 public:
     static constexpr usize kReportBytes = RawKeyTracker::kReportBytes;
 
-    void feed(const u8 (&report)[kReportBytes], AmigaHardware& hardware) {
+    // Gives hardware what report holds, and leaves in keys the report as
+    // the program's keyboard has it.
+    void feed(const u8 (&report)[kReportBytes], AmigaHardware& hardware,
+              u8 (&keys)[kReportBytes]) {
+        const bool joystick_alone = hardware.joystick_read();
+        keys[0] = joystick_alone ? static_cast<u8>(report[0] & ~kModRCtrl) : report[0];
+        keys[1] = report[1];
+        for (usize s = 2; s < kReportBytes; ++s) {
+            keys[s] = joystick_alone && is_joystick_key(report[s]) ? 0 : report[s];
+        }
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
-        const usize count = tracker_.feed(report, events, RawKeyTracker::kMaxEvents);
+        const usize count = tracker_.feed(keys, events, RawKeyTracker::kMaxEvents);
         for (usize k = 0; k < count; ++k) {
             hardware.keyboard_key(events[k].code);
         }
@@ -65,6 +77,10 @@ private:
             }
         }
         return false;
+    }
+
+    static bool is_joystick_key(u8 usage) {
+        return usage == kUsageSpace || (usage >= kUsageRight && usage <= kUsageUp);
     }
 
     RawKeyTracker tracker_;
