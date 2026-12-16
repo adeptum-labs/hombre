@@ -40,12 +40,13 @@
 // the display and the sprites: they read zero, as on the chips, and keep what
 // was written, by the processor or by the copper, for the copper, the
 // blitter, the display and the sprite DMA to read, and CLXDAT, which a read
-// clears, with the collisions the display finds. Under AGA there are eight
-// plane pointers and the COLORxx registers reach Lisa's 256 colours by
-// BPLCON3's bank and LOCT; BPLCON3, BPLCON4 and FMODE are kept. Of the DMA
-// bits the copper's, the audio channels' and the sprites' are acted on; of
-// the interrupt bits the vertical blank request follows the frames and the
-// audio requests the blocks Paula plays.
+// clears, with the collisions the display finds; the sprite data registers
+// hold 64 bits for AGA's wide sprites. Under AGA there are eight plane
+// pointers and the COLORxx registers reach Lisa's 256 colours by BPLCON3's
+// bank and LOCT; BPLCON3, BPLCON4 and FMODE are kept, and CLXCON2, which a
+// CLXCON write clears. Of the DMA bits the copper's, the audio channels' and
+// the sprites' are acted on; of the interrupt bits the vertical blank request
+// follows the frames and the audio requests the blocks Paula plays.
 
 namespace hombre {
 
@@ -130,6 +131,7 @@ public:
     static constexpr u32 BPL1MOD = 0x108;
     static constexpr u32 BPL2MOD = 0x10A;
     static constexpr u32 BPLCON4 = 0x10C;
+    static constexpr u32 CLXCON2 = 0x10E;
     static constexpr u32 SPR0PTH = 0x120;
     static constexpr u32 SPR7PTL = 0x13E;
     static constexpr u32 SPR0POS = 0x140;
@@ -156,6 +158,7 @@ public:
     static constexpr u16 kBplcon3Reset = 0x0C00;
     static constexpr u16 kBplcon4Reset = 0x0011;
     static constexpr u16 kLoct = 0x0200;
+    static constexpr u16 kClxcon2Mask = 0x00C3;
     static constexpr u32 kBankShift = 13;
     static constexpr u16 kPointerMask = 0xFFFE;
     static constexpr u16 kBplcon1Mask = 0x00FF;
@@ -166,8 +169,13 @@ public:
     static constexpr u16 kBeamconMask = 0x1FFF;
     static constexpr u16 kBpu3 = 0x0010;           // BPLCON0 BPU3
     static constexpr u16 kSuperHires = 0x0040;     // BPLCON0 SHRES
+    static constexpr u16 kEcsEnable = 0x0001;      // BPLCON0 ECSENA
     static constexpr u16 kKillEhb = 0x0200;        // BPLCON2 KILLEHB
     static constexpr u16 kBscan2 = 0x4000;         // FMODE BSCAN2
+    static constexpr u16 kSscan2 = 0x8000;         // FMODE SSCAN2
+    static constexpr u16 kBorderSprites = 0x0002;  // BPLCON3 BRDSPRT
+    static constexpr u16 kBorderBlank = 0x0020;    // BPLCON3 BRDRBLNK
+    static constexpr u32 kSpriteResShift = 6;      // BPLCON3 SPRES
     static constexpr u16 kDmaEnable = 0x0200;     // DMAEN
     static constexpr u16 kCopperDma = 0x0080;     // COPEN
     static constexpr u16 kDiskDma = 0x0010;       // DSKEN
@@ -195,6 +203,12 @@ public:
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kClxdatUnused = 0x8000;   // CLXDAT bit 15, reads 1
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
+
+    // The words a sprite fetch reads by SPAGEM and SPR32.
+    static constexpr u32 sprite_words_of(u16 fmode) {
+        const u32 mode = (fmode >> 2) & 3;
+        return mode == 0 ? 1 : mode == 3 ? 4 : 2;
+    }
 
     using ChangeFn = void (*)(void* ctx);
 
@@ -344,6 +358,15 @@ public:
                reaches(SPR0PTH, SPR7PTL + 2);
     }
     // Whether a write of bytes at offset reg reaches a register the display
+    // takes for the collisions of a line as the beam comes to it: CLXCON or
+    // CLXCON2.
+    static constexpr bool changes_collisions(u32 reg, u32 bytes) {
+        const auto reaches = [reg, bytes](u32 first, u32 end) {
+            return reg < end && reg + bytes > first;
+        };
+        return reaches(CLXCON, CLXCON + 2) || reaches(CLXCON2, CLXCON2 + 2);
+    }
+    // Whether a write of bytes at offset reg reaches a register the display
     // takes for a line as the beam comes to it: the display window, the
     // data fetch, BPLCON0 to BPLCON4, FMODE or a colour.
     static constexpr bool shows_from_the_beam(u32 reg, u32 bytes) {
@@ -401,8 +424,22 @@ public:
     void set_sprpt(u32 index, u32 addr);
     u16 sprpos(u32 index) { return sprpos_[index % kSprites].load(); }
     u16 sprctl(u32 index) { return sprctl_[index % kSprites].load(); }
-    u16 sprdata(u32 index) { return sprdata_[index % kSprites].load(); }
-    u16 sprdatb(u32 index) { return sprdatb_[index % kSprites].load(); }
+    u16 sprdata(u32 index) {
+        return static_cast<u16>(sprdata_[index % kSprites].load() >> 48);
+    }
+    u16 sprdatb(u32 index) {
+        return static_cast<u16>(sprdatb_[index % kSprites].load() >> 48);
+    }
+    u64 sprite_data_a(u32 index) { return sprdata_[index % kSprites].load(); }
+    u64 sprite_data_b(u32 index) { return sprdatb_[index % kSprites].load(); }
+    // Loads a sprite's data registers and arms it, as a DATB then DATA write
+    // does.
+    void load_sprite_data(u32 index, u64 a, u64 b) {
+        const u32 sprite = index % kSprites;
+        sprdatb_[sprite].store(b);
+        sprdata_[sprite].store(a);
+        sprites_armed_.fetch_or(static_cast<u16>(1u << sprite));
+    }
     // Whether sprite index is armed: its SPRxDATA written since its SPRxCTL.
     bool sprite_armed(u32 index) { return (sprites_armed_.load() >> (index % kSprites) & 1) != 0; }
     // A bit for each armed sprite, sprite 0's lowest.
@@ -415,11 +452,13 @@ public:
     u32 colour_rgb(u32 index) { return palette_[index % kPaletteEntries].load(); }
     // Its high 4 bits of each level, 0x0RGB: the whole colour under OCS and ECS.
     u16 colour(u32 index) { return rgb12_of(colour_rgb(index)); }
-    // Collision detection (collisions.hpp): CLXCON as written, and the
-    // CLXDAT bits found since it was last read, which a read of it takes.
-    // Only once a program has read CLXDAT are collisions looked for, so that
-    // one that never does pays nothing for them; stop_collisions ends that.
+    // Collision detection (collisions.hpp): CLXCON and CLXCON2 as written,
+    // and the CLXDAT bits found since it was last read, which a read of it
+    // takes. Only once a program has read CLXDAT are collisions looked for,
+    // so that one that never does pays nothing for them; stop_collisions ends
+    // that.
     u16 clxcon() { return clxcon_.load(); }
+    u16 clxcon2() { return clxcon2_.load(); }
     u16 collisions() { return clxdat_.load(); }
     void add_collisions(u16 bits) { clxdat_.fetch_or(bits); }
     bool collisions_wanted() { return collisions_wanted_.load() != 0; }
@@ -484,8 +523,8 @@ private:
     Relaxed<u16> sprpt_[kSprites][2];
     Relaxed<u16> sprpos_[kSprites];
     Relaxed<u16> sprctl_[kSprites];
-    Relaxed<u16> sprdata_[kSprites];
-    Relaxed<u16> sprdatb_[kSprites];
+    Relaxed<u64> sprdata_[kSprites];
+    Relaxed<u64> sprdatb_[kSprites];
     Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
     Relaxed<u16> fmode_;
@@ -493,6 +532,7 @@ private:
     Relaxed<u8> floppy_turbo_;
     Relaxed<u32> palette_[kPaletteEntries];
     Relaxed<u16> clxcon_;
+    Relaxed<u16> clxcon2_;
     Relaxed<u16> clxdat_;
     Relaxed<u8> collisions_wanted_;
     Relaxed<u16> dskpt_[2];

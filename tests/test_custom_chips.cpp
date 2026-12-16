@@ -298,6 +298,41 @@ void sprite_registers_keep_their_words_and_arm() {
     CHECK_EQ(word(chips.read_word(CustomChips::SPR0DATA + 40, kStart)), 0u);
 }
 
+void wide_sprite_data_takes_a_written_word() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::SPR0DATA + 8, 0x1234);
+        CHECK_EQ(chips.sprite_data_a(1), 0x1234000012340000ull);
+        CHECK_EQ(word(chips.sprdata(1)), 0x1234u);
+        CHECK(chips.sprite_armed(1));
+        chips.write_word(CustomChips::FMODE, 0x0004);
+        chips.write_word(CustomChips::SPR0DATB + 8, 0x00FF);
+        CHECK_EQ(chips.sprite_data_b(1), 0x00FF00FF00FF00FFull);
+        chips.write_word(CustomChips::FMODE, 0x0008);
+        chips.write_word(CustomChips::SPR0DATA + 8, 0xA5A5);
+        CHECK_EQ(chips.sprite_data_a(1), 0xA5A5A5A5A5A5A5A5ull);
+        chips.write_word(CustomChips::FMODE, 0x000C);
+        chips.write_word(CustomChips::SPR0DATB + 8, 0x0001);
+        CHECK_EQ(chips.sprite_data_b(1), 0x0001000100010001ull);
+    }
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Ecs);
+    chips.reset();
+    chips.write_word(CustomChips::FMODE, 0x000C);
+    chips.write_word(CustomChips::SPR0DATA, 0x1234);
+    CHECK_EQ(chips.sprite_data_a(0), 0x1234000012340000ull);
+}
+
+void sprite_words_follow_spagem_and_spr32() {
+    CHECK_EQ(CustomChips::sprite_words_of(0), 1u);
+    CHECK_EQ(CustomChips::sprite_words_of(0x0004), 2u);
+    CHECK_EQ(CustomChips::sprite_words_of(0x0008), 2u);
+    CHECK_EQ(CustomChips::sprite_words_of(0x000C), 4u);
+    CHECK_EQ(CustomChips::sprite_words_of(0xC00F), 4u);
+}
+
 // Under AGA the eight plane pointers take their own registers; OCS and ECS
 // keep the first six.
 void aga_has_eight_plane_pointers() {
@@ -378,6 +413,8 @@ int main() {
     dmacon_sets_clears_and_masks();
     interrupt_and_audio_registers_mirror_and_mask();
     sprite_registers_keep_their_words_and_arm();
+    wide_sprite_data_takes_a_written_word();
+    sprite_words_follow_spagem_and_spr32();
     aga_has_eight_plane_pointers();
     aga_keeps_every_scroll_bit_and_killehb();
     unmodelled_registers_and_writes_do_nothing();

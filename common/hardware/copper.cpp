@@ -474,8 +474,8 @@ bool CopperBeam::move(u32 reg, u16 value) {
     }
     fetch_lines_before(pos_);
     sprites_.run_to(pos_);
-    if (reg == CustomChips::CLXCON) {
-        // The lines the beam has left collide as CLXCON was.
+    if (CustomChips::changes_collisions(reg, 2)) {
+        // The lines the beam has left collide as CLXCON and CLXCON2 were.
         const u32 left = static_cast<u32>(pos_ / kLineClocks);
         collide_lines_to(left < fetched_ ? left : fetched_);
     }

@@ -166,7 +166,7 @@ u32 group_rows(const SpriteLine& sprites, u16 clxcon, Row* groups) {
 }
 
 u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 clxcon,
-                    u16 known) {
+                    u16 known, u16) {
     // TODO: super high resolution lines collide.
     if (planes.planes == 0 || planes.shres) {
         return 0;
@@ -300,9 +300,11 @@ void FrameCollisions::run_to(const BitplaneLine* planes, const SpriteLine* sprit
         return;
     }
     const u16 clxcon = chips.clxcon();
+    const u16 clxcon2 = chips.clxcon2();
     u16 known = chips.collisions();
     for (; lines_ < last; ++lines_) {
-        const u16 found = line_collisions(planes[lines_], sprites[lines_], clxcon, known);
+        const u16 found =
+            line_collisions(planes[lines_], sprites[lines_], clxcon, known, clxcon2);
         if ((found & ~known) != 0) {
             chips.add_collisions(found);
             known |= found;

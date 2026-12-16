@@ -374,6 +374,31 @@ void clxdat_reads_clear_it_and_bit_15_reads_one() {
     CHECK(!chips.collisions_wanted());
 }
 
+void clxcon2_is_aga_and_a_clxcon_write_clears_it() {
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Aga);
+    chips.reset();
+    chips.write_word(CustomChips::CLXCON2, 0xFFFF);
+    CHECK_EQ(chips.clxcon2(), 0x00C3u);
+    chips.write_word(CustomChips::CLXCON, 0x0041);
+    CHECK_EQ(chips.clxcon2(), 0u);
+    CHECK_EQ(chips.clxcon(), 0x0041u);
+    chips.write_word(CustomChips::CLXCON2, 0x0041);
+    chips.reset();
+    CHECK_EQ(chips.clxcon2(), 0u);
+    CustomChips ecs{};
+    ecs.set_chipset(Chipset::Ecs);
+    ecs.reset();
+    ecs.write_word(CustomChips::CLXCON2, 0x00C3);
+    CHECK_EQ(ecs.clxcon2(), 0u);
+    CHECK(CustomChips::changes_collisions(CustomChips::CLXCON, 2));
+    CHECK(CustomChips::changes_collisions(CustomChips::BPLCON4, 4));
+    CHECK(!CustomChips::changes_collisions(CustomChips::BPLCON4, 2));
+    CHECK(CustomChips::changes_collisions(CustomChips::DMACON, 4));
+    CHECK(!CustomChips::changes_collisions(CustomChips::INTENA, 2));
+    CHECK(CustomChips::changes_collisions(CustomChips::CLXCON2, 2));
+}
+
 void a_frame_collides_only_once_clxdat_is_read() {
     Rig r;
     r.list({0xFFFF, 0xFFFE});
@@ -482,6 +507,7 @@ int main() {
     nothing_collides_outside_the_window_or_before_the_data();
     known_bits_skip_the_work_and_keep_the_rest();
     clxdat_reads_clear_it_and_bit_15_reads_one();
+    clxcon2_is_aga_and_a_clxcon_write_clears_it();
     a_frame_collides_only_once_clxdat_is_read();
     a_beam_finds_the_lines_it_has_left();
     frame_collisions_go_on_from_the_last_line_taken();

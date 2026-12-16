@@ -63,7 +63,7 @@ namespace hombre {
 // known are taken to be found already: work that finds only them is skipped,
 // and they may or may not come back.
 u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 clxcon,
-                    u16 known = 0);
+                    u16 known = 0, u16 clxcon2 = 0);
 
 // The lines of a frame whose collisions went to CLXDAT, from its first on.
 // Run under the lock that the processor reading CLXDAT holds, so that the

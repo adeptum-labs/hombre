@@ -2846,7 +2846,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     if (reg <= CustomChips::INTREQ && reg + bytes > CustomChips::INTENA) {
         __atomic_fetch_add(&interrupt_writes, 1u, __ATOMIC_RELEASE);
     }
-    if (reg <= CustomChips::CLXCON && reg + bytes > CustomChips::CLXCON &&
+    if (CustomChips::changes_collisions(reg, bytes) &&
         amiga_hardware.custom().collisions_wanted()) {
         collide_to_beam();
     }

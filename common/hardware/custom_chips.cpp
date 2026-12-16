@@ -96,6 +96,7 @@ void CustomChips::reset() {
         entry.store(0);
     }
     clxcon_.store(0);
+    clxcon2_.store(0);
     clxdat_.store(0);
     collisions_wanted_.store(0);
     for (Relaxed<u16>& word : dskpt_) {
@@ -182,6 +183,10 @@ void CustomChips::write_sprite(u32 reg, u16 value) {
     const u32 offset = reg - SPR0POS;
     const u32 index = offset / 8;
     const u16 arm = static_cast<u16>(1u << index);
+    const u64 v = value;
+    const u64 filled = sprite_words_of(fmode_.load()) == 1
+                           ? (v << 48) | (v << 16)
+                           : v * 0x0001000100010001ull;
     switch (offset % 8) {
         case 0:
             sprpos_[index].store(value);
@@ -191,11 +196,11 @@ void CustomChips::write_sprite(u32 reg, u16 value) {
             sprites_armed_.fetch_and(static_cast<u16>(~arm));
             break;
         case 4:
-            sprdata_[index].store(value);
+            sprdata_[index].store(filled);
             sprites_armed_.fetch_or(arm);
             break;
         case 6:
-            sprdatb_[index].store(value);
+            sprdatb_[index].store(filled);
             break;
     }
 }
@@ -371,6 +376,12 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             break;
         case CLXCON:
             clxcon_.store(value);
+            clxcon2_.store(0);
+            break;
+        case CLXCON2:
+            if (has_aga()) {
+                clxcon2_.store(value & kClxcon2Mask);
+            }
             break;
         case BEAMCON0:
             // An original Agnus has no BEAMCON0: the write goes nowhere.
