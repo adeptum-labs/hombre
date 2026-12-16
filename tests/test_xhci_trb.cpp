@@ -650,6 +650,22 @@ void speed_names() {
     CHECK(std::strcmp(xhci::speed_name(6), "unknown-speed") == 0);
 }
 
+void hub_ports_are_capped_to_what_a_route_can_name() {
+    u8 data[9] = {9, 0x29, 16, 0, 0, 50, 100, 0, 0xFF};
+    xhci::HubDescriptor hub;
+    CHECK(xhci::parse_hub_descriptor(data, sizeof data, hub));
+    CHECK_EQ(hub.ports, 15);
+    data[2] = 255;
+    CHECK(xhci::parse_hub_descriptor(data, sizeof data, hub));
+    CHECK_EQ(hub.ports, 15);
+}
+
+void a_hub_without_ports_is_refused() {
+    const u8 data[9] = {9, 0x29, 0, 0, 0, 50, 100, 0, 0xFF};
+    xhci::HubDescriptor hub;
+    CHECK(!xhci::parse_hub_descriptor(data, sizeof data, hub));
+}
+
 }
 
 int main() {
@@ -686,5 +702,7 @@ int main() {
     port_status_low_speed_connected();
     port_status_high_speed();
     port_status_reset_change();
+    hub_ports_are_capped_to_what_a_route_can_name();
+    a_hub_without_ports_is_refused();
     return check::finish("test_xhci_trb");
 }

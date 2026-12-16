@@ -347,6 +347,9 @@ inline constexpr u8 kStorageClass = 8;
 inline constexpr u8 kHubClass = 9;
 
 inline constexpr u8 kDescriptorHub = 0x29;
+// A route string holds four bits per tier, so ports past this one cannot be
+// told apart and are left alone.
+inline constexpr u8 kMaxHubPorts = 15;
 
 struct HubDescriptor {
     u8 ports = 0;
@@ -355,14 +358,15 @@ struct HubDescriptor {
 };
 
 // The fields of a USB 2.0 hub descriptor, at least the nine bytes the hub
-// class requests. A descriptor that names another type or a shorter length
-// is refused.
+// class requests, with the port count capped at kMaxHubPorts. A descriptor
+// that names another type, a shorter length or no ports is refused.
 constexpr bool parse_hub_descriptor(const u8* data, u32 length, HubDescriptor& out) {
     out = HubDescriptor{};
-    if (data == nullptr || length < 9 || data[0] < 9 || data[1] != kDescriptorHub) {
+    if (data == nullptr || length < 9 || data[0] < 9 || data[1] != kDescriptorHub ||
+        data[2] == 0) {
         return false;
     }
-    out.ports = data[2];
+    out.ports = data[2] < kMaxHubPorts ? data[2] : kMaxHubPorts;
     out.characteristics = static_cast<u16>(data[3] | (data[4] << 8));
     out.power_on_2ms = data[5];
     return true;

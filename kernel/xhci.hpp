@@ -28,6 +28,7 @@
 #include "../common/usb_port_watch.hpp"
 #include "../common/xhci_transfer.hpp"
 #include "../common/xhci_trb.hpp"
+#include "clock.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
@@ -163,6 +164,8 @@ public:
         xhci::ProducerRing ep0{};
         u8* data = nullptr;
         bool in_use = false;
+        // The last request to the hub failed.
+        bool silent = false;
     };
 
     // What attach_port found on a port.
@@ -401,6 +404,7 @@ private:
     u32 port_changes_[8] = {};
     StorageDevice storage_[kMaxStorage]{};
     HubDevice hubs_[kMaxHubs]{};
+    Deadline hub_deadline_{};
     // Where the bulk rings come from, as scan() was given.
     PhysAllocator* ring_pages_ = nullptr;
     u32 storage_count_ = 0;

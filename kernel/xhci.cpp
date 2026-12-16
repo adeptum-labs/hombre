@@ -144,6 +144,8 @@ constexpr u64 kControlTimeoutUs = 500000;
 constexpr u8 kMaxRouteDepth = 4;
 constexpr u64 kHubPowerMinUs = 100000;
 constexpr u64 kHubPowerScaleUs = 2000;
+// All the time the boot gives a hub and the hubs behind it.
+constexpr u64 kHubBringUpUs = 10000000;
 constexpr u8 kHubRequestDescriptor = 6;
 constexpr u16 kHubDescriptorValue = 0x2900;
 constexpr u8 kHubRequestSetFeature = 3;
@@ -1208,7 +1210,10 @@ Xhci::Scan Xhci::enumerate_device(const xhci::DeviceRoute& route, u8 speed,
         }
         HubDevice& live = hubs_[hub_index];
         const u32 port_count = hub_desc.ports;
-        for (u32 p = 1; p <= port_count; ++p) {
+        if (route.depth == 0) {
+            hub_deadline_ = deadline_in_us(kHubBringUpUs);
+        }
+        for (u32 p = 1; p <= port_count && !live.silent; ++p) {
             (void)hub_feature(live, true, static_cast<u8>(p), kHubPortPower);
         }
         const u64 power_us = static_cast<u64>(hub_desc.power_on_2ms) * kHubPowerScaleUs;
@@ -1216,7 +1221,7 @@ Xhci::Scan Xhci::enumerate_device(const xhci::DeviceRoute& route, u8 speed,
         // A hub plugged in after boot leaves its ports to the hot plug watch,
         // which brings the devices up one at a time, as on root ports.
         if (hub_ports == nullptr) {
-            for (u32 p = 1; p <= port_count; ++p) {
+            for (u32 p = 1; p <= port_count && !live.silent && !expired(hub_deadline_); ++p) {
                 xhci::HubPortStatus status{};
                 if (!hub_get_status(live, static_cast<u8>(p), status) || !status.connected) {
                     continue;
@@ -1737,7 +1742,9 @@ bool Xhci::start_hid_transfers(HidDevice& device) {
 }
 
 Xhci::ControlResult Xhci::hub_transfer(HubDevice& hub, const SetupPacket& setup) {
-    return control_transfer(hub.slot, hub.ep0, hub.data_phys, setup);
+    const ControlResult result = control_transfer(hub.slot, hub.ep0, hub.data_phys, setup);
+    hub.silent = !result.ok;
+    return result;
 }
 
 bool Xhci::hub_feature(HubDevice& hub, bool set, u8 port, u16 feature) {

@@ -42,9 +42,11 @@ namespace {
 constexpr u32 kMaxControllers = 4;
 // Ports beyond these are not watched.
 constexpr u32 kMaxWatchedPorts = 32;
-constexpr u32 kMaxHubPorts = 16;
 constexpr u64 kSampleIntervalUs = 100000;
 constexpr u64 kHubSampleIntervalUs = 250000;
+// How long a hub that does not answer is left in peace: every request to it
+// holds the main loop until it times out.
+constexpr u64 kSilentHubIntervalUs = 5000000;
 // How long a medium that becomes ready is given between two asks.
 constexpr u64 kReadyIntervalUs = 100000;
 
@@ -55,7 +57,7 @@ struct HubWatch {
     bool primed = false;
     u64 next_us = 0;
     xhci::DeviceRoute hub{};
-    PortWatch ports[kMaxHubPorts]{};
+    PortWatch ports[xhci::kMaxHubPorts]{};
 
     // Member by member: assigning a fresh HubWatch is more than the
     // compiler can take.
@@ -371,17 +373,17 @@ void prime_hub_ports(const HostRef& ref, const Xhci::HubDevice& hub, HubWatch& w
                      u64 now) {
     watch.primed = true;
     watch.next_us = now + kHubSampleIntervalUs;
-    const u32 ports = static_cast<u32>(hub.ports) < kMaxHubPorts
-                          ? static_cast<u32>(hub.ports)
-                          : kMaxHubPorts;
+    const u32 ports = hub.ports;
+    bool answers = true;
     for (u32 p = 1; p <= ports; ++p) {
         const xhci::DeviceRoute child =
             xhci::route_below(hub.route, hub.slot, hub.speed, static_cast<u8>(p));
         const bool held = ref.xhci->device_on_route(child);
         PortWatch& port = watch.ports[p - 1];
         PortSample sample{};
-        if (!ref.xhci->sample_hub_port(hub.route, static_cast<u8>(p), sample)) {
-            port.prime(false, held);
+        answers = answers && ref.xhci->sample_hub_port(hub.route, static_cast<u8>(p), sample);
+        if (!answers) {
+            port.prime(held, held);
             continue;
         }
         port.prime(sample.connected, held);
@@ -394,21 +396,26 @@ void prime_hub_ports(const HostRef& ref, const Xhci::HubDevice& hub, HubWatch& w
 void poll_hub(const HostRef& ref, const Xhci::HubDevice& hub, HubWatch& watch, u64 now,
               bool& worked) {
     watch.next_us = now + kHubSampleIntervalUs;
-    const u32 ports = static_cast<u32>(hub.ports) < kMaxHubPorts
-                          ? static_cast<u32>(hub.ports)
-                          : kMaxHubPorts;
+    const u32 ports = hub.ports;
     for (u32 p = 1; p <= ports; ++p) {
         PortSample sample{};
         if (!ref.xhci->sample_hub_port(hub.route, static_cast<u8>(p), sample)) {
-            continue;
+            watch.next_us = now + kSilentHubIntervalUs;
+            return;
         }
         PortWatch& port = watch.ports[p - 1];
+        const PortWatchState before = port.state;
         const PortWatchAction action = port.step(sample, now);
         const xhci::DeviceRoute child =
             xhci::route_below(hub.route, hub.slot, hub.speed, static_cast<u8>(p));
         if (action == PortWatchAction::Detach) {
             detach(ref, child);
-        } else if (action == PortWatchAction::Attach && !worked && job.stage == Stage::None) {
+        } else if (before == PortWatchState::Idle && port.state != PortWatchState::Idle) {
+            // As on a root port: what the driver kept of a device that was
+            // not taken on is given back once it leaves.
+            ref.detach(child);
+        }
+        if (action == PortWatchAction::Attach && !worked && job.stage == Stage::None) {
             worked = true;
             if (attach_hub(ref, hub, p, now)) {
                 port.attached();
