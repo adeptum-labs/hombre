@@ -64,7 +64,6 @@ constexpr u32 kHpetGeneralConfig = 0x10;
 constexpr u32 kHpetMainCounter = 0xF0;
 constexpr u32 kHpetEnable = 1u << 0;
 constexpr u32 kHpetLegacyRoute = 1u << 1;
-constexpr u64 kReferencePollLimit = 1ull << 22;
 // 35795 ticks of the 3579545 Hz PM timer last a hair over 10 ms.
 constexpr u32 kPmTimerCalibrationTicks = 35795;
 
@@ -149,25 +148,13 @@ u64 hpet_counter(const volatile u8* hpet, bool counter_64bit) {
 }
 
 bool hpet_once(const volatile u8* hpet, u64 hz, bool counter_64bit, u64& khz) {
-    const u64 target = hz / 100;
-    const u64 start_counter = hpet_counter(hpet, counter_64bit);
-    const u64 start_tsc = rdtsc();
-    bool advanced = false;
-    for (u64 i = 0; i < kReferencePollLimit && !advanced; ++i) {
-        const u64 now = hpet_counter(hpet, counter_64bit);
-        const u64 delta = counter_64bit ? now - start_counter
-                                        : static_cast<u32>(now - start_counter);
-        advanced = delta >= target;
-    }
-    if (!advanced) {
-        return false;
-    }
-    const u64 end_tsc = rdtsc();
-    const u64 end_counter = hpet_counter(hpet, counter_64bit);
-    const u64 ticks = counter_64bit ? end_counter - start_counter
-                                    : static_cast<u32>(end_counter - start_counter);
-    khz = clock_source::tsc_khz_from_reference(ticks, hz, end_tsc - start_tsc);
-    return true;
+    const auto read_counter = [&] { return hpet_counter(hpet, counter_64bit); };
+    const auto tick_delta = [&](u64 start, u64 now) {
+        return counter_64bit ? now - start
+                             : static_cast<u64>(static_cast<u32>(now - start));
+    };
+    return clock_source::measure_reference_tsc_khz(hz / 100, hz, rdtsc, read_counter,
+                                                   tick_delta, khz);
 }
 
 u64 calibrate_hpet(const AcpiTimers& timers, MmioMapper& mmio) {
@@ -198,23 +185,13 @@ u64 calibrate_hpet(const AcpiTimers& timers, MmioMapper& mmio) {
 }
 
 bool pm_timer_once(u16 port, bool counter_32bit, u64& khz) {
-    const u32 start_counter = inl(port);
-    const u64 start_tsc = rdtsc();
-    bool advanced = false;
-    for (u64 i = 0; i < kReferencePollLimit && !advanced; ++i) {
-        const u32 now = inl(port);
-        advanced = clock_source::pm_timer_delta(start_counter, now, counter_32bit) >=
-                   kPmTimerCalibrationTicks;
-    }
-    if (!advanced) {
-        return false;
-    }
-    const u64 end_tsc = rdtsc();
-    const u32 end_counter = inl(port);
-    const u32 ticks = clock_source::pm_timer_delta(start_counter, end_counter, counter_32bit);
-    khz = clock_source::tsc_khz_from_reference(ticks, clock_source::kPmTimerHz,
-                                               end_tsc - start_tsc);
-    return true;
+    const auto read_counter = [&] { return static_cast<u64>(inl(port)); };
+    const auto tick_delta = [&](u64 start, u64 now) {
+        return static_cast<u64>(clock_source::pm_timer_delta(
+            static_cast<u32>(start), static_cast<u32>(now), counter_32bit));
+    };
+    return clock_source::measure_reference_tsc_khz(
+        kPmTimerCalibrationTicks, clock_source::kPmTimerHz, rdtsc, read_counter, tick_delta, khz);
 }
 
 u64 calibrate_pm_timer(const AcpiTimers& timers) {

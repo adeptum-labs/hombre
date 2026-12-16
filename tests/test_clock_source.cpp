@@ -66,6 +66,25 @@ void hpet_measures_the_tsc() {
     CHECK(hpet >= 3899000 && hpet <= 3901000);
 }
 
+void slow_counter_reads_keep_the_tsc_rate() {
+    constexpr u64 kTscHz = 1000000000ull;
+    constexpr u64 kReferenceHz = 1000000;
+    constexpr u64 kReadTicks = 8000000;
+    u64 now = 0;
+    const auto read_tsc = [&] { return now; };
+    const auto read_counter = [&] {
+        const u64 start = now;
+        now += kReadTicks;
+        const u64 sampled = start + kReadTicks / 2;
+        return sampled * kReferenceHz / kTscHz;
+    };
+    const auto tick_delta = [](u64 start, u64 later) { return later - start; };
+    u64 khz = 0;
+    CHECK(clock_source::measure_reference_tsc_khz(kReferenceHz / 1000, kReferenceHz, read_tsc,
+                                                  read_counter, tick_delta, khz));
+    CHECK_EQ(khz, 1000000u);
+}
+
 void kaby_lake_cpuid_rate() {
     CHECK_EQ(clock_source::tsc_khz_from_cpuid(6, 0x9E, 0x16, 2, 325, 0, 3900), 3900000u);
 }
@@ -95,6 +114,7 @@ int main() {
     reference_rate_matches_pit();
     zero_reference_ticks_give_zero();
     hpet_measures_the_tsc();
+    slow_counter_reads_keep_the_tsc_rate();
     kaby_lake_cpuid_rate();
     given_crystal_cpuid_rate();
     cpuid_rate_from_base_frequency();

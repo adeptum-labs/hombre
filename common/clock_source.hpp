@@ -29,6 +29,7 @@ namespace hombre::clock_source {
 
 inline constexpr u64 kPmTimerHz = 3579545;
 inline constexpr u64 kHpetMaxPeriodFs = 100000000;
+inline constexpr u64 kReferencePollLimit = 1ull << 22;
 
 enum class Source : u8 { None, Pit, Hpet, PmTimer, Cpuid };
 
@@ -76,6 +77,35 @@ constexpr u64 tsc_khz_from_reference(u64 reference_ticks, u64 reference_hz, u64 
     // In 64 bits: the product holds for a measurement of many seconds, and the
     // kernel has no 128-bit division.
     return (tsc_delta * reference_hz + reference_ticks * 500) / (reference_ticks * 1000);
+}
+
+// Measures the TSC rate against a reference counter until it has advanced
+// `target_ticks`. The TSC is read on both sides of every counter read and
+// the midpoint is used, so the time each counter read takes does not skew
+// the rate. False when the counter does not advance within the poll limit.
+template <typename ReadTsc, typename ReadCounter, typename TickDelta>
+bool measure_reference_tsc_khz(u64 target_ticks, u64 reference_hz, ReadTsc read_tsc,
+                               ReadCounter read_counter, TickDelta tick_delta, u64& khz) {
+    const auto read_bracketed = [&](u64& tsc) {
+        const u64 before = read_tsc();
+        const u64 counter = read_counter();
+        const u64 after = read_tsc();
+        tsc = before + (after - before) / 2;
+        return counter;
+    };
+    u64 start_tsc = 0;
+    const u64 start_counter = read_bracketed(start_tsc);
+    for (u64 i = 0; i < kReferencePollLimit; ++i) {
+        u64 end_tsc = 0;
+        const u64 end_counter = read_bracketed(end_tsc);
+        const u64 ticks = tick_delta(start_counter, end_counter);
+        if (ticks < target_ticks) {
+            continue;
+        }
+        khz = tsc_khz_from_reference(ticks, reference_hz, end_tsc - start_tsc);
+        return true;
+    }
+    return false;
 }
 
 // The TSC rate in kHz the CPU reports through CPUID leaves 0x15 and 0x16.
