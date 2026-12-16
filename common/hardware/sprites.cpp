@@ -39,14 +39,14 @@ constexpr u32 kFrontShift = 3;
 constexpr u32 kFrontBits = 7;
 constexpr u32 kFrontPairs = 4;
 constexpr u16 kAttach = 0x80;
-constexpr u32 kSpriteWidth = 16;
 constexpr u32 kSpritePairs = 4;
 
-u8 sprite_value(u16 data_a, u16 data_b, u32 pixel) {
-    const u32 shift = 15 - pixel;
-    const u32 a = (data_a >> shift) & 1;
-    const u32 b = (data_b >> shift) & 1;
-    return static_cast<u8>(a | (b << 1));
+// The two bits of pixel pixel, below 16 << wide.
+u8 sprite_bits(const SpriteStart& s, u32 pixel) {
+    const u32 w = pixel >> 4;
+    const u32 shift = 15 - (pixel & 15);
+    return static_cast<u8>(((data_word(s, w, false) >> shift) & 1) |
+                           (((data_word(s, w, true) >> shift) & 1) << 1));
 }
 
 // The code past which every pair is in front.
@@ -148,16 +148,40 @@ void SpriteChannels::fetch(u32 line, u32 sprite) {
     if (fetch_lost(line, sprite)) {
         return;
     }
+    const u32 words = CustomChips::sprite_words_of(chips_->fmode());
     if (control) {
-        const u16 pos = read(sprite);
-        const u16 ctl = read(sprite);
+        u16 pos = 0;
+        u16 ctl = 0;
+        if (words == 1) {
+            pos = read(sprite);
+            ctl = read(sprite);
+        } else {
+            pos = static_cast<u16>(read_wide(sprite, words) >> 48);
+            ctl = static_cast<u16>(read_wide(sprite, words) >> 48);
+        }
         chips_->write_word(CustomChips::SPR0POS + sprite * 8, pos);
         chips_->write_word(CustomChips::SPR0CTL + sprite * 8, ctl);
     } else {
-        const u16 data_a = read(sprite);
-        const u16 data_b = read(sprite);
-        chips_->write_word(CustomChips::SPR0DATA + sprite * 8, data_a);
-        chips_->write_word(CustomChips::SPR0DATB + sprite * 8, data_b);
+        // Under SSCAN2 the DMA of a scan-doubled sprite is off on lines
+        // whose parity differs from its VSTART, and the sprite shows its
+        // last data again.
+        if (scan_skipped(line, sprite)) {
+            return;
+        }
+        if (words == 1) {
+            const u16 data_a = read(sprite);
+            const u16 data_b = read(sprite);
+            chips_->write_word(CustomChips::SPR0DATA + sprite * 8, data_a);
+            chips_->write_word(CustomChips::SPR0DATB + sprite * 8, data_b);
+        } else {
+            u64 a = read_wide(sprite, words);
+            u64 b = read_wide(sprite, words);
+            if (words == 2) {
+                a |= a >> 32;
+                b |= b >> 32;
+            }
+            chips_->load_sprite_data(sprite, a, b);
+        }
     }
 }
 
@@ -166,6 +190,13 @@ bool SpriteChannels::fetch_lost(u32 line, u32 sprite) {
     return fetch.planes != 0 &&
            in_vertical_window(chips_->diwstrt(), chips_->diwstop(), line) &&
            fetch_start(*chips_) <= kSpriteSlot + sprite * kSpriteSlotStep + kSecondSlot;
+}
+
+bool SpriteChannels::scan_skipped(u32 line, u32 sprite) {
+    const u16 pos = chips_->sprpos(sprite);
+    const u16 ctl = chips_->sprctl(sprite);
+    return (chips_->fmode() & CustomChips::kSscan2) != 0 && (pos & 0x80) != 0 &&
+           ((line ^ sprite_vstart(pos, ctl)) & 1) != 0;
 }
 
 u16 SpriteChannels::read(u32 sprite) {
@@ -179,6 +210,24 @@ u16 SpriteChannels::read(u32 sprite) {
     return word;
 }
 
+u64 SpriteChannels::read_wide(u32 sprite, u32 words) {
+    const u32 addr = chips_->sprpt(sprite);
+    const u32 aligned = addr & ~(2 * words - 1);
+    const CopperMemory memory{memory_base_, memory_size_};
+    u64 value = 0;
+    for (u32 i = 0; i < words; ++i) {
+        u16 word = 0;
+        if (!memory.read_word(aligned + 2 * i, word)) {
+            word = 0;
+        }
+        value |= static_cast<u64>(word) << (48 - 16 * i);
+    }
+    // A fetch reads from the aligned address and moves the pointer from
+    // where it was, keeping its low bits.
+    chips_->set_sprpt(sprite, addr + 2 * words);
+    return value;
+}
+
 void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
     if (from >= to || !chips_->sprite_armed(sprite)) {
         return;
@@ -186,7 +235,16 @@ void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
     const u16 pos = chips_->sprpos(sprite);
     const u16 ctl = chips_->sprctl(sprite);
     const u32 hstart = sprite_hstart(pos, ctl);
-    const u32 at = hstart / 2;
+    if ((chips_->fmode() & CustomChips::kSscan2) != 0) {
+        match(line, sprite, hstart & 0xFF, from, to);
+        match(line, sprite, (hstart & 0xFF) | 0x100, from, to);
+    } else {
+        match(line, sprite, hstart, from, to);
+    }
+}
+
+void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
+    const u32 at = h / 2;
     if (at < from || at >= to) {
         return;
     }
@@ -223,11 +281,24 @@ void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
                 out.palette[kSpriteColours + i] = chips_->colour_rgb(odd * 16 + i);
             }
         }
+        const u32 words = CustomChips::sprite_words_of(chips_->fmode());
+        out.wide = static_cast<u8>(words == 1 ? 0 : words == 2 ? 1 : 2);
     }
-    out.starts[out.count++] =
-        SpriteStart{static_cast<u16>(hstart), chips_->sprdata(sprite),
-                    chips_->sprdatb(sprite), static_cast<u8>(sprite),
-                    static_cast<u8>((chips_->sprctl(sprite | 1) & kAttach) != 0)};
+    const u64 a = chips_->sprite_data_a(sprite);
+    const u64 b = chips_->sprite_data_b(sprite);
+    const u32 words = 1u << out.wide;
+    SpriteStart s{};
+    s.hstart = static_cast<u16>(h);
+    s.data_a = static_cast<u16>(a >> 48);
+    s.data_b = static_cast<u16>(b >> 48);
+    s.sprite = static_cast<u8>(sprite);
+    s.attached = static_cast<u8>((chips_->sprctl(sprite | 1) & kAttach) != 0);
+    s.fine = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        s.more_a[i] = i + 1 < words ? static_cast<u16>(a >> (48 - 16 * (i + 1))) : 0;
+        s.more_b[i] = i + 1 < words ? static_cast<u16>(b >> (48 - 16 * (i + 1))) : 0;
+    }
+    out.starts[out.count++] = s;
 }
 
 bool SpriteLine::operator==(const SpriteLine& other) const {
@@ -238,7 +309,7 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
         return true;
     }
     if (front_pairs1 != other.front_pairs1 || front_pairs2 != other.front_pairs2 ||
-        dual != other.dual || odd_offset != other.odd_offset ||
+        dual != other.dual || odd_offset != other.odd_offset || wide != other.wide ||
         window_start != other.window_start || window_stop != other.window_stop) {
         return false;
     }
@@ -282,6 +353,7 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
     u8 pair_of[kMaxWindowColumns / 2];
     u8 bits[kMaxWindowColumns / 2];
     const u32 starts = line.count;
+    const u32 width = 16u << line.wide;
     __builtin_memset(colour, 0, hi - lo);
     for (u32 p = kSpritePairs; p-- > 0u;) {
         bool found = false;
@@ -298,11 +370,11 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
                 attached = start.attached != 0;
             }
             const u32 shift = (sprite & 1) != 0 ? 2 : 0;
-            u32 length = kSpriteWidth;
+            u32 length = width;
             for (u32 j = k + 1; j < starts; ++j) {
                 if (static_cast<u32>(line.starts[j].sprite) == sprite) {
                     const u32 cut = u32{line.starts[j].hstart} - start.hstart;
-                    length = cut < kSpriteWidth ? cut : kSpriteWidth;
+                    length = cut < width ? cut : width;
                     break;
                 }
             }
@@ -311,7 +383,7 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
                 if (x < lo || x >= hi) {
                     continue;
                 }
-                const u32 value = sprite_value(start.data_a, start.data_b, pixel);
+                const u32 value = sprite_bits(start, pixel);
                 const u8 keep = static_cast<u8>(~(3u << shift));
                 bits[x - lo] =
                     static_cast<u8>((bits[x - lo] & keep) | static_cast<u8>(value << shift));
@@ -362,13 +434,21 @@ PlaneSpan sprite_span(const SpriteLine& line) {
     const u32 starts = line.count;
     const u32 window_start = line.window_start;
     const u32 window_stop = line.window_stop;
+    const u32 width = 16u << line.wide;
+    const u32 words = 1u << line.wide;
     for (u32 i = 0; i < starts; ++i) {
+        const SpriteStart& sprite = line.starts[i];
         // A start with no bits set shows nothing, as a blanked sprite.
-        if ((line.starts[i].data_a | line.starts[i].data_b) == 0) {
+        u32 bits = 0;
+        for (u32 w = 0; w < words; ++w) {
+            bits |= static_cast<u32>(data_word(sprite, w, false) |
+                                     data_word(sprite, w, true));
+        }
+        if (bits == 0) {
             continue;
         }
-        const u32 start = u32{line.starts[i].hstart} + kSpritePixelDelay;
-        const u32 end = start + kSpriteWidth;
+        const u32 start = u32{sprite.hstart} + kSpritePixelDelay;
+        const u32 end = start + width;
         const u32 from = start > window_start ? start : window_start;
         const u32 to = end < window_stop ? end : window_stop;
         if (from >= to) {

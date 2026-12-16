@@ -29,9 +29,9 @@
 #include "chipset.hpp"
 #include "custom_chips.hpp"
 
-// The eight OCS and ECS sprites of a frame: the DMA that fetches their
-// registers and data as the beam passes, the comparators that put their
-// pixels on a line, and the pixels a window row shows.
+// The eight sprites of a frame: the DMA that fetches their registers and data
+// as the beam passes, the comparators that put their pixels on a line, and the
+// pixels a window row shows.
 //
 // Sprite n fetches two words per line in its two DMA slots, at colour clocks
 // 0x15 + 4n and 0x17 + 4n; the model takes both at the first. From the
@@ -63,7 +63,19 @@
 // 4 * pair + value, 0 transparent; an odd sprite with ATTACH set joins its
 // even partner, and the pair's four bits choose the odd bank's colour
 // OSPRM * 16 + value 1 to 15. Both banks are 1 unless BPLCON4 says otherwise
-// under AGA. A lower numbered sprite is in front of a higher one, the even
+// under AGA.
+//
+// Under AGA and Hombre, SPAGEM and SPR32 make each fetch read 32 bits (01 or
+// 10) or 64 bits (11) from the pointer with its low 2 or 3 bits cleared, and
+// move the pointer on 4 or 8 bytes. A sprite is then 32 or 64 pixels wide.
+// Of a control fetch only the first word of each read counts, POS then CTL. A
+// 32-bit read fills the register with its two words twice. A 16-bit write
+// fills words 1 and 3 when sprites are 16 wide, otherwise all four. With
+// SSCAN2 the comparators ignore SH10, matching at HSTART & 0xFF and 0x100
+// positions later. A sprite with SH10 set fetches data only on lines of its
+// VSTART's parity and shows the line before's data on the others.
+//
+// A lower numbered sprite is in front of a higher one, the even
 // sprite of an unattached pair in front of its odd one. BPLCON2's PF1P and
 // PF2P put pair p in front of playfield 1 and playfield 2 when p is below
 // their codes, PF2P alone counting without dual playfields, and a playfield
@@ -115,9 +127,19 @@ struct SpriteStart {
     u8 sprite;
     // The ATTACH bit of its pair's odd sprite when it matched.
     u8 attached;
+    // Under AGA, SH1 and SH0: super high resolution positions past 4 * hstart.
+    u8 fine = 0;
+    // Pixels 16 to 63, a word for each 16, 0 past the line's width.
+    u16 more_a[3] = {};
+    u16 more_b[3] = {};
 
     bool operator==(const SpriteStart&) const = default;
 };
+
+// Data word w, 0 to 3, of a start's A or B data.
+inline u16 data_word(const SpriteStart& s, u32 w, bool b) {
+    return w == 0 ? (b ? s.data_b : s.data_a) : (b ? s.more_b[w - 1] : s.more_a[w - 1]);
+}
 
 // The sprites a line shows: their starts, each sprite's in the order it
 // matched, and from the first start on the window's horizontal start and
@@ -132,6 +154,9 @@ struct SpriteLine {
     u8 front_pairs2;
     bool dual;
     u8 odd_offset;
+    // Under AGA, from the first start on: 16 << wide pixels wide; 0 on OCS
+    // and ECS.
+    u8 wide;
     u16 window_start;
     u16 window_stop;
     u32 palette[kSpritePalette];
@@ -160,8 +185,11 @@ private:
     void start_line(u32 line);
     void fetch(u32 line, u32 sprite);
     void compare(u32 line, u32 sprite, u32 from, u32 to);
+    void match(u32 line, u32 sprite, u32 h, u32 from, u32 to);
+    bool scan_skipped(u32 line, u32 sprite);
     bool fetch_lost(u32 line, u32 sprite);
     u16 read(u32 sprite);
+    u64 read_wide(u32 sprite, u32 words);
 
     // Chip memory as the CopperMemory given to start has it, kept by
     // value: a CopperBeam is copied and reset by assignment.
