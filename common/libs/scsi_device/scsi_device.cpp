@@ -304,8 +304,11 @@ struct ScsiOps {
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_MOTOR:
-        case TD_CHANGENUM:
             b.w32(io_raw + io_Actual, 1);
+            complete_now(d, b, io_raw, flags, 0);
+            return;
+        case TD_CHANGENUM:
+            b.w32(io_raw + io_Actual, u.changes);
             complete_now(d, b, io_raw, flags, 0);
             return;
         case TD_GETDRIVETYPE:

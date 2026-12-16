@@ -43,6 +43,9 @@ struct DiskUnit {
     u64 sectors;
     // What SCSI INQUIRY reports as the product, up to 16 characters.
     char product[17];
+    // How many times a medium went in or out of the unit, which TD_CHANGENUM
+    // reports; a fixed disk counts the one it holds.
+    u32 changes;
 };
 
 struct DiskUnits {

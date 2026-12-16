@@ -290,6 +290,36 @@ void reports_floppy_properties() {
     close_request(r, req, port);
 }
 
+void reports_the_change_count() {
+    Rig r;
+    make_every_library(r);
+    u32 port = 0;
+    const u32 req = create_request(r, port);
+    CHECK_EQ(open_device(r, req, 0), 0u);
+    r.put16(req + io_Command, TD_CHANGENUM);
+    do_io(r, req);
+    CHECK_EQ(r.get32(req + io_Actual), 1u);
+    CHECK_EQ(r.cpu().d[0], 0u);
+
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    CHECK_EQ(open_device(r, req, 1), 0u);
+    r.put16(req + io_Command, TD_CHANGENUM);
+    do_io(r, req);
+    CHECK_EQ(r.get32(req + io_Actual), 0u);
+
+    r.cpu().a[1] = req;
+    CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+    g_floppy_units.unit[0].changes = 3;
+    CHECK_EQ(open_device(r, req, 0), 0u);
+    r.put16(req + io_Command, TD_CHANGENUM);
+    do_io(r, req);
+    CHECK_EQ(r.get32(req + io_Actual), 3u);
+
+    g_floppy_units.unit[0].changes = 1;
+    close_request(r, req, port);
+}
+
 void rejects_scsi_commands() {
     Rig r;
     make_every_library(r);
@@ -314,6 +344,7 @@ int main() {
     writes_are_protected();
     writes_and_formats_a_writable_floppy();
     reports_floppy_properties();
+    reports_the_change_count();
     rejects_scsi_commands();
     return check::finish("test_trackdisk_device");
 }

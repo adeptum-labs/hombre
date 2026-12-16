@@ -436,7 +436,7 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
             DiskUnit& unit = units.unit[units.count];
             const bool writable = !disk.read_only && disk.dev.write != nullptr;
             unit = DiskUnit{&window, read_unit, writable ? write_unit : nullptr, flush_unit,
-                            container.sectors, {}};
+                            container.sectors, {}, 1};
             unit_product(disk.kind, unit.product);
             write_prefix(n);
             serial::write("scsi.device unit ");

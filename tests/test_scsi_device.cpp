@@ -140,6 +140,7 @@ DiskUnit unit_of(TestDisk& disk) {
     unit.flush = TestDisk::flush;
     unit.sectors = disk.sectors;
     std::strcpy(unit.product, "HOMBRE DISK");
+    unit.changes = 1;
     return unit;
 }
 

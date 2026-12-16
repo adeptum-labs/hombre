@@ -131,6 +131,7 @@ void make_floppy_units() {
     df0.ctx = &image;
     df0.read = &read_floppy;
     df0.sectors = image.size() / 512;
+    df0.changes = 1;
     name_product(df0, "DF0");
     DiskUnit& df1 = g_floppy_units.unit[1];
     df1.read = &read_floppy;
@@ -143,6 +144,7 @@ void make_floppy_units() {
     df2.write = &write_floppy;
     df2.flush = &flush_floppy;
     df2.sectors = g_writable_floppy.size() / 512;
+    df2.changes = 1;
     name_product(df2, "DF2");
 }
 

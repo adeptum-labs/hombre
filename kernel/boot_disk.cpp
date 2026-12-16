@@ -786,6 +786,7 @@ void clear_slot(Slot& slot) {
 
 void set_floppy_unit(u32 n) {
     drive_slot(n).image.fill_unit(floppy_units.unit[n]);
+    floppy_units.unit[n].changes = image_changes[n];
 }
 
 // One unit per drive. A drive without a disk has no sectors, so OpenDevice
