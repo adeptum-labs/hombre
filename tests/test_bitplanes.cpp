@@ -54,10 +54,11 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     const u32 bits = u32{line.words} * 16;
     const u32 planes = line.planes < CustomChips::kBitplanes ? line.planes
                                                              : CustomChips::kBitplanes;
-    const u32 shift = line.hires ? 0 : 1;
-    const u32 first = u32{line.first} * 2;
-    const u32 window_start = u32{line.window_start} * 2;
-    const u32 window_stop = u32{line.window_stop} * 2;
+    const u32 scale = line.shres ? 4 : 2;
+    const u32 shift = line.hires || line.shres ? 0 : 1;
+    const u32 first = u32{line.first} * scale;
+    const u32 window_start = u32{line.window_start} * scale;
+    const u32 window_stop = u32{line.window_stop} * scale;
     for (u32 i = 0; i < count; ++i) {
         const u32 pos = left + i;
         u32 value = 0;
@@ -96,7 +97,9 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
 // display window to well right of it, empty windows among them.
 void noise_planes(Noise& noise, BitplaneLine& line) {
     line.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
-    line.hires = noise.next(2) != 0;
+    const u32 res = noise.next(4);
+    line.hires = res == 1;
+    line.shres = res == 2;
     line.dual = noise.next(3) == 0;
     line.pf2pri = noise.next(2) != 0;
     line.ham = !line.dual && noise.next(4) == 0;
@@ -112,9 +115,11 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
         static_cast<u16>(noise.next(2) != 0 ? line.first + noise.next(32) : noise.next(0x300));
     line.window_stop =
         static_cast<u16>(noise.next(2) != 0 ? 0x100 + noise.next(0x100) : noise.next(0x400));
-    // A line is delayed by up to 127 high resolution pixels.
-    line.delay[0] = static_cast<u8>(noise.next(128));
-    line.delay[1] = static_cast<u8>(noise.next(4) == 0 ? line.delay[0] : noise.next(128));
+    // A line is delayed by up to 63 super high resolution or 127 high
+    // resolution pixels.
+    const u32 delays = line.shres ? 64 : 128;
+    line.delay[0] = static_cast<u8>(noise.next(delays));
+    line.delay[1] = static_cast<u8>(noise.next(4) == 0 ? line.delay[0] : noise.next(delays));
     for (u32& colour : line.palette) {
         colour = noise.next(0x1000000);
     }
@@ -448,6 +453,11 @@ void aga_scroll_takes_eight_bits() {
         delays(0xA200, 0x3C, 0xD4, 1, 0xFFFF);
         CHECK_EQ(u32{odd}, 31u);
         CHECK_EQ(u32{even}, 31u);
+        delays(0x2240, 0x3C, 0xD4, 0, 0xFFFF);
+        CHECK_EQ(u32{odd}, 15u);
+        CHECK_EQ(u32{even}, 15u);
+        delays(0x2240, 0x3C, 0xD4, 0, 0x1000);
+        CHECK_EQ(u32{even}, 1u);
         delays(0x2200, 0x38, 0xD0, 0, 0x00FF);
         CHECK_EQ(u32{odd}, 30u);
         CHECK_EQ(u32{even}, 30u);
@@ -812,6 +822,57 @@ void dual_playfields_of_four_planes() {
     CHECK_EQ(u32{pixels[3]}, 31u);
 }
 
+// A super high resolution column blends its two super high resolution
+// pixels, each level rounded down.
+void super_high_resolution_blends_two_pixels() {
+    BitplaneLine line = synthetic_line();
+    line.planes = 2;
+    line.shres = true;
+    line.lisa = true;
+    line.data[0][0] = 0x8000;
+    line.data[1][0] = 0x2000;
+    line.palette[1] = 0xFF0000;
+    line.palette[2] = 0x0000FE;
+    u8 pixels[8]{};
+    plane_pixels(line, 0x81 * 4, 8, pixels);
+    CHECK_EQ(u32{pixels[0]}, 1u);
+    CHECK_EQ(u32{pixels[1]}, 0u);
+    CHECK_EQ(u32{pixels[2]}, 2u);
+    for (u32 i = 3; i < 8; ++i) {
+        CHECK_EQ(u32{pixels[i]}, 0u);
+    }
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, 0};
+    const DisplayWindow window{0, 1, 0x81, 2};
+    u32 rgb[4]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x7F0000u);
+    CHECK_EQ(rgb[1], 0x00007Fu);
+    CHECK_EQ(rgb[2], 0u);
+}
+
+// A super high resolution line's delay counts its own pixels.
+void super_high_resolution_delay_counts_its_pixels() {
+    BitplaneLine line = synthetic_line();
+    line.planes = 2;
+    line.shres = true;
+    line.lisa = true;
+    line.data[0][0] = 0x8000;
+    line.data[1][0] = 0x2000;
+    line.delay[0] = 3;
+    line.delay[1] = 3;
+    u8 pixels[8]{};
+    plane_pixels(line, 0x81 * 4, 8, pixels);
+    CHECK_EQ(u32{pixels[3]}, 1u);
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK_EQ(u32{pixels[i]}, 0u);
+    }
+    const PlaneSpan span = plane_span(line);
+    CHECK_EQ(span.first, 0x81u);
+    CHECK_EQ(span.stop, 0x81u + 4u + 1u);
+}
+
 // Extra half bright shows in every resolution under AGA unless KILLEHB is
 // set, and only in low resolution on OCS and ECS; six planes without it
 // pick their own colours.
@@ -896,6 +957,9 @@ void line_equality_sees_the_new_fields() {
     second.ham = true;
     CHECK(!(first == second));
     second.ham = false;
+    second.shres = true;
+    CHECK(!(first == second));
+    second.shres = false;
     second.palette[200] = 0x123456;
     CHECK(!(first == second));
     BitplaneLine five = make_line(5);
@@ -938,56 +1002,70 @@ u32 ham_ref(const BitplaneLine& planes, u32 held, u32 v, u32 background) {
     return red << 16 | ((green & ~mask) | next) << 8 | blue;
 }
 
+// The mean of two colours, each level rounded down.
+u32 blend_ref(u32 a, u32 b) {
+    const u32 red = (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF)) / 2;
+    const u32 green = (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)) / 2;
+    const u32 blue = ((a & 0xFF) + (b & 0xFF)) / 2;
+    return red << 16 | green << 8 | blue;
+}
+
 // The window's row a column at a time, the segments walked along with it.
 void reference_row(const CopperLine& line, const BitplaneLine& planes,
                    const DisplayWindow& window, u32 columns, u32* rgb) {
-    u8 pixels[kMaxWindowColumns];
-    const u32 start = window.left * 2;
+    const u32 fine = planes.planes && planes.shres ? 2 : 1;
+    const u32 start = window.left * 2 * fine;
+    u8 pixels[2 * kMaxWindowColumns];
     const u32 first =
-        2 * (planes.first > planes.window_start ? planes.first : planes.window_start);
-    const u32 stop = u32{planes.window_stop} * 2;
+        2 * fine * (planes.first > planes.window_start ? planes.first : planes.window_start);
+    const u32 stop = 2 * fine * u32{planes.window_stop};
     const u32 bplam = planes.planes != 0 ? planes.bplam : 0;
     const bool half = planes.planes != 0 && planes.half;
     const bool ham = planes.planes != 0 && planes.ham;
     const bool lisa = planes.planes != 0 && planes.lisa;
     u32 held = 0;
     if (ham) {
-        held = line.colour_at(first / 4);
+        held = line.colour_at(first / fine / 4);
         const u32 lead_end = start < stop ? start : stop;
         for (u32 at = first; at < lead_end;) {
             const u32 left_over = lead_end - at;
-            const u32 count = left_over < kMaxWindowColumns ? left_over : kMaxWindowColumns;
+            const u32 count = left_over < 2 * kMaxWindowColumns ? left_over
+                                                                 : 2 * kMaxWindowColumns;
             reference_pixels(planes, at, count, pixels);
             for (u32 i = 0; i < count; ++i) {
-                held = ham_ref(planes, held, pixels[i], line.colour_at((at + i) / 4));
+                held = ham_ref(planes, held, pixels[i], line.colour_at((at + i) / fine / 4));
             }
             at += count;
         }
     }
-    reference_pixels(planes, start, columns, pixels);
+    reference_pixels(planes, start, columns * fine, pixels);
     u32 next = 1;
     u32 background = line.segments[0].rgb;
     for (u32 x = 0; x < columns; ++x) {
-        const u32 pos = start + x;
-        const u32 hpos = pos / 4;
+        const u32 hpos = (window.left * 2 + x) / 4;
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             background = line.segments[next].rgb;
         }
-        const u32 v = pixels[x];
-        const bool inside = planes.planes != 0 && pos >= first && pos < stop;
-        if (ham) {
-            held = inside ? ham_ref(planes, held, v, background) : background;
-            rgb[x] = held;
-        } else if (v == 0 && !(bplam != 0 && inside)) {
-            rgb[x] = background;
-        } else if (half) {
-            const u32 n = v % kPlaneColours;
-            const u32 base = (bplam == 0 && n == 0) ? background : planes.palette[n];
-            const bool dim = (((v >> 5) ^ (bplam >> 5)) & 1) != 0;
-            rgb[x] = dim ? (lisa ? halved_lisa(base) : halved_denise(base)) : base;
-        } else {
-            rgb[x] = planes.palette[v];
+        u32 shown[2] = {0, 0};
+        for (u32 k = 0; k < fine; ++k) {
+            const u32 pos = start + x * fine + k;
+            const u32 v = pixels[x * fine + k];
+            const bool inside = planes.planes != 0 && pos >= first && pos < stop;
+            if (ham) {
+                held = inside ? ham_ref(planes, held, v, background) : background;
+                shown[k] = held;
+            } else if (v == 0 && !(bplam != 0 && inside)) {
+                shown[k] = background;
+            } else if (half) {
+                const u32 n = v % kPlaneColours;
+                const u32 base = (bplam == 0 && n == 0) ? background : planes.palette[n];
+                const bool dim = (((v >> 5) ^ (bplam >> 5)) & 1) != 0;
+                shown[k] = dim ? (lisa ? halved_lisa(base) : halved_denise(base)) : base;
+            } else {
+                shown[k] = planes.palette[v];
+            }
         }
+        rgb[x] = fine == 2 ? blend_ref(shown[0], shown[1]) : shown[0];
     }
 }
 
@@ -1047,6 +1125,8 @@ int main() {
     ham8_keeps_the_low_two_bits();
     ham_holds_from_the_first_pixel_of_the_window();
     dual_playfields_of_four_planes();
+    super_high_resolution_blends_two_pixels();
+    super_high_resolution_delay_counts_its_pixels();
     killehb_and_ehb_by_chip_set();
     line_equality_sees_the_new_fields();
     random_lines_give_the_same_rows();

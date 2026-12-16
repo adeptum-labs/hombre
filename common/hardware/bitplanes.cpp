@@ -93,13 +93,13 @@ inline void add_chunk(const PixelRange& range, u32 at, u64 pixels) {
 
 // ORs into range's pixels the bits of every step-th plane from first_plane
 // on, a byte of the data at a time. All of them have first_plane's delay.
-template <bool Hires>
+template <bool Fine>
 void add_planes(const BitplaneLine& line, u32 first_plane, u32 step, u32 planes,
-                const PixelRange& range) {
+                const PixelRange& range, u32 origin) {
     // A byte of the data covers eight positions in high resolution and
     // twice as many in low.
-    constexpr u32 kSpan = Hires ? kChunk : 2 * kChunk;
-    const u32 start = u32{line.first} * 2 + line.delay[first_plane % 2];
+    constexpr u32 kSpan = Fine ? kChunk : 2 * kChunk;
+    const u32 start = origin + line.delay[first_plane % 2];
     if (range.stop <= start) {
         return;
     }
@@ -113,7 +113,7 @@ void add_planes(const BitplaneLine& line, u32 first_plane, u32 step, u32 planes,
         u64 far = 0;
         for (u32 plane = first_plane; plane < planes; plane += step) {
             const u8 bits = static_cast<u8>(line.data[plane][byte >> 1] >> down);
-            if constexpr (Hires) {
+            if constexpr (Fine) {
                 near |= kBitSpread.entries[bits] << plane;
             } else {
                 near |= kBitSpread.entries[kDoubled[bits >> 4]] << plane;
@@ -122,7 +122,7 @@ void add_planes(const BitplaneLine& line, u32 first_plane, u32 step, u32 planes,
         }
         const u32 at = start + byte * kSpan;
         add_chunk(range, at, near);
-        if constexpr (!Hires) {
+        if constexpr (!Fine) {
             add_chunk(range, at + kChunk, far);
         }
     }
@@ -131,15 +131,14 @@ void add_planes(const BitplaneLine& line, u32 first_plane, u32 step, u32 planes,
 // The two playfields' values: the odd planes at delay[0] give playfield 1
 // and the even ones at delay[1] playfield 2; a 0 is transparent, and
 // playfield 2 covers playfield 1 when both show and pf2pri says so.
-template <bool Hires>
-void add_dual_planes(const BitplaneLine& line, const PixelRange& range) {
-    constexpr u32 kShift = Hires ? 0 : 1;
+template <bool Fine>
+void add_dual_planes(const BitplaneLine& line, const PixelRange& range, u32 origin) {
+    constexpr u32 kShift = Fine ? 0 : 1;
     const u32 words = line.words < kMaxFetchWords ? line.words : kMaxFetchWords;
     const u32 planes =
         line.planes < CustomChips::kBitplanes ? line.planes : CustomChips::kBitplanes;
     const u32 bits = words * 16;
-    const u32 starts[2] = {u32{line.first} * 2 + line.delay[0],
-                           u32{line.first} * 2 + line.delay[1]};
+    const u32 starts[2] = {origin + line.delay[0], origin + line.delay[1]};
     for (u32 pos = range.first; pos < range.stop; ++pos) {
         u32 value[2] = {0, 0};
         for (u32 field = 0; field < 2; ++field) {
@@ -204,7 +203,7 @@ PlaneFetch plane_fetch(CustomChips& chips) {
         if (planes > most) {
             return PlaneFetch{};
         }
-        shown = !shres;
+        shown = true;
     } else {
         shown = (con0 & CustomChips::kSuperHires) == 0 &&
                 planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
@@ -250,6 +249,7 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.window_start = chips.diwstrt() & 0xFF;
     out.window_stop = static_cast<u16>((chips.diwstop() & 0xFF) | kWindowStopHigh);
     out.hires = fetch.hires;
+    out.shres = fetch.shres;
     const bool aga = chips.has_aga();
     const u16 con0 = chips.bplcon0();
     out.dual = (con0 & CustomChips::kDualPlayfield) != 0;
@@ -310,7 +310,8 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
         return true;
     }
     if (words != other.words || first != other.first || window_start != other.window_start ||
-        window_stop != other.window_stop || hires != other.hires || dual != other.dual ||
+        window_stop != other.window_stop || hires != other.hires || shres != other.shres ||
+        dual != other.dual ||
         (dual && pf2pri != other.pf2pri) || half != other.half || ham != other.ham ||
         lisa != other.lisa || bplam != other.bplam || delay[0] != other.delay[0] ||
         delay[1] != other.delay[1]) {
@@ -335,18 +336,21 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
 void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     __builtin_memset(out, 0, count);
     // The positions asked for that lie inside the horizontal window.
-    const u32 window_start = u32{line.window_start} * 2;
-    const u32 window_stop = u32{line.window_stop} * 2;
+    const u32 scale = line.shres ? 4 : 2;
+    const u32 window_start = u32{line.window_start} * scale;
+    const u32 window_stop = u32{line.window_stop} * scale;
+    const u32 origin = u32{line.first} * scale;
     const PixelRange range{left > window_start ? left : window_start,
                            left + count < window_stop ? left + count : window_stop, left, out};
     if (line.planes == 0 || range.first >= range.stop) {
         return;
     }
+    const bool fine = line.hires || line.shres;
     if (line.dual) {
-        if (line.hires) {
-            add_dual_planes<true>(line, range);
+        if (fine) {
+            add_dual_planes<true>(line, range, origin);
         } else {
-            add_dual_planes<false>(line, range);
+            add_dual_planes<false>(line, range, origin);
         }
         return;
     }
@@ -356,10 +360,10 @@ void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     const bool alike = line.delay[0] == line.delay[1];
     const u32 groups = alike || planes == 1 ? 1 : 2;
     for (u32 group = 0; group < groups; ++group) {
-        if (line.hires) {
-            add_planes<true>(line, group, groups, planes, range);
+        if (fine) {
+            add_planes<true>(line, group, groups, planes, range, origin);
         } else {
-            add_planes<false>(line, group, groups, planes, range);
+            add_planes<false>(line, group, groups, planes, range, origin);
         }
     }
 }
@@ -369,8 +373,11 @@ PlaneSpan plane_span(const BitplaneLine& line) {
         return PlaneSpan{0, 0};
     }
     const u32 delay = line.delay[0] > line.delay[1] ? line.delay[0] : line.delay[1];
-    const u32 lores_bits = line.hires ? u32{line.words} * 8 : u32{line.words} * 16;
-    const u32 data_stop = line.first + lores_bits + (delay + 1) / 2;
+    const u32 lores_bits = line.shres ? u32{line.words} * 4
+                                      : line.hires ? u32{line.words} * 8
+                                                   : u32{line.words} * 16;
+    const u32 start_delay = line.shres ? (delay + 3) / 4 : (delay + 1) / 2;
+    const u32 data_stop = line.first + lores_bits + start_delay;
     const u32 first = line.first > line.window_start ? line.first : line.window_start;
     const u32 stop = data_stop < line.window_stop ? data_stop : line.window_stop;
     return first < stop ? PlaneSpan{first, stop} : PlaneSpan{0, 0};

@@ -1095,6 +1095,39 @@ void ham8_shows_under_aga() {
     CHECK_EQ(row_of(r, 0x2C)[0], 0u);
 }
 
+// Super high resolution lines show under AGA with each window column the
+// mean of its two pixels; on OCS and ECS they fetch and show nothing.
+void super_high_resolution_lines_show_under_aga() {
+    const auto put_list = [](Rig& r) {
+        r.put(kList, {0x0100, 0x2240, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0092, 0x003C,
+                      0x0094, 0x00D4, 0x0108, 0, 0x010A, 0, 0x00E0, 0, 0x00E2, 0x4000,
+                      0x00E4, 0x0001, 0x00E6, 0, 0x0182, 0x0F00, 0x0184, 0x000F,
+                      0xFFFF, 0xFFFE});
+        r.memory[0x4000] = 0x80;
+        r.memory[0x10000] = 0x40;
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r(0x40000);
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        put_list(r);
+        r.run(kPalTiming);
+        const DisplayWindow window = display_window(VideoStandard::Pal);
+        std::vector<u32> row(window.columns());
+        window_row(r.frame->line[0x2C], r.frame->bitplanes[0x2C], window, row.data());
+        CHECK_EQ(row[0], 0x7F007Fu);
+        CHECK_EQ(row[1], 0u);
+        CHECK_EQ(r.chips.bplpt(0), 0x4000u + 256u * 160u);
+    }
+    Rig r(0x40000);
+    r.chips.set_chipset(Chipset::Ecs);
+    enable_bitplanes(r);
+    put_list(r);
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x2C].planes, 0u);
+    CHECK_EQ(r.chips.bplpt(0), 0x4000u + 256u * 40u);
+}
+
 // The usual window needs no overscan; planes on a line above it do.
 void overscan_follows_the_lines_with_planes() {
     Rig r(0x40000);
@@ -2185,6 +2218,7 @@ int main() {
     eight_planes_show_their_colours();
     ham6_shows_alike_on_every_chip_set();
     ham8_shows_under_aga();
+    super_high_resolution_lines_show_under_aga();
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
     a_hold_stays_with_its_frame_and_its_handlers();

@@ -457,6 +457,15 @@ void a_loop_over_clxdat_is_never_steady() {
     CHECK_EQ(hardware.custom().clxcon(), 0x0041u);
 }
 
+// Super high resolution lines collide with nothing yet.
+void super_high_resolution_lines_collide_with_nothing() {
+    BitplaneLine planes = lores_line();
+    const SpriteLine sprites = sprites_at({{0, 0x90}, {2, 0x9F}});
+    CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0x0200u);
+    planes.shres = true;
+    CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -476,6 +485,7 @@ int main() {
     a_frame_collides_only_once_clxdat_is_read();
     a_beam_finds_the_lines_it_has_left();
     frame_collisions_go_on_from_the_last_line_taken();
+    super_high_resolution_lines_collide_with_nothing();
     a_loop_over_clxdat_is_never_steady();
     return check::finish("test_collisions");
 }

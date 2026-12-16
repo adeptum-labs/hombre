@@ -92,37 +92,51 @@ u32 ham_step(const BitplaneLine& planes, u32 held, u32 v, u32 background) {
     }
 }
 
-// window_row for lines of 7 or 8 planes and hold-and-modify lines: a colour
-// for each column. left is column 0's high resolution position.
+// The mean of two colours, each level rounded down: the two super high
+// resolution pixels of a high resolution column.
+constexpr u32 blend(u32 a, u32 b) { return (a & b) + (((a ^ b) & 0xFEFEFE) >> 1); }
+
+// window_row for lines of 7 or 8 planes, hold-and-modify lines and super
+// high resolution lines: a colour for each of the line's positions, two to a
+// column on a super high resolution line. left is column 0's high resolution
+// position.
 [[gnu::noinline]] void wide_window_row(const CopperLine& line, const BitplaneLine& planes,
                                        u32 left, u32 columns, u32* rgb,
                                        const SpriteLine& sprites) {
+    const u32 fine = planes.shres ? 2 : 1;
+    const u32 scale = 2 * fine;
     const u32 first = planes.first > planes.window_start ? planes.first : planes.window_start;
-    const u32 inside_from = first * 2;
-    const u32 inside_to = u32{planes.window_stop} * 2;
-    const u32 start = left;
-    u8 values[kMaxWindowColumns];
+    const u32 inside_from = first * scale;
+    const u32 inside_to = u32{planes.window_stop} * scale;
+    const u32 start = left * fine;
+    u8 values[2 * kMaxWindowColumns];
     u32 held = 0;
     if (planes.ham) {
         // The hold register follows the pixels from the window's first one on.
         const u32 lead_end = start < inside_to ? start : inside_to;
-        held = line.colour_at(inside_from / 2 / 2);
+        held = line.colour_at(inside_from / scale / 2);
         for (u32 at = inside_from; at < lead_end;) {
             const u32 left_over = lead_end - at;
-            const u32 count = left_over < kMaxWindowColumns ? left_over : kMaxWindowColumns;
+            const u32 count = left_over < 2 * kMaxWindowColumns ? left_over
+                                                                 : 2 * kMaxWindowColumns;
             plane_pixels(planes, at, count, values);
             for (u32 i = 0; i < count; ++i) {
-                held = ham_step(planes, held, values[i], line.colour_at((at + i) / 2 / 2));
+                held = ham_step(planes, held, values[i], line.colour_at((at + i) / scale / 2));
             }
             at += count;
         }
     }
-    plane_pixels(planes, start, columns, values);
+    plane_pixels(planes, start, columns * fine, values);
     u8 codes[kMaxWindowColumns];
     const bool any_sprite = sprites.count != 0;
     if (any_sprite) {
+        u8 cover[kMaxWindowColumns];
+        for (u32 x = 0; x < columns; ++x) {
+            const u8 a = values[x * fine];
+            cover[x] = a != 0 || fine == 1 ? a : values[x * fine + 1];
+        }
         __builtin_memset(codes, 0, columns);
-        add_sprite_codes(sprites, left, columns, values, codes);
+        add_sprite_codes(sprites, left, columns, cover, codes);
     }
     const bool masked = planes.bplam != 0;
     const u32 swap = (planes.bplam >> 5) & 1;
@@ -133,22 +147,25 @@ u32 ham_step(const BitplaneLine& planes, u32 held, u32 v, u32 background) {
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             background = line.segments[next].rgb;
         }
-        const u32 pos = start + x;
-        const u32 v = values[x];
-        const bool inside = pos >= inside_from && pos < inside_to;
-        u32 colour;
-        if (planes.ham) {
-            held = inside ? ham_step(planes, held, v, background) : background;
-            colour = held;
-        } else if (v == 0 && !(masked && inside)) {
-            colour = background;
-        } else if (planes.half) {
-            const u32 n = v & 0x1F;
-            const u32 base = n == 0 && !masked ? background : planes.palette[n];
-            colour = (((v >> 5) & 1) ^ swap) != 0 ? halved(base, planes.lisa) : base;
-        } else {
-            colour = planes.palette[v];
+        u32 shown[2];
+        for (u32 k = 0; k < fine; ++k) {
+            const u32 pos = start + x * fine + k;
+            const u32 v = values[x * fine + k];
+            const bool inside = pos >= inside_from && pos < inside_to;
+            if (planes.ham) {
+                held = inside ? ham_step(planes, held, v, background) : background;
+                shown[k] = held;
+            } else if (v == 0 && !(masked && inside)) {
+                shown[k] = background;
+            } else if (planes.half) {
+                const u32 n = v & 0x1F;
+                const u32 base = n == 0 && !masked ? background : planes.palette[n];
+                shown[k] = (((v >> 5) & 1) ^ swap) != 0 ? halved(base, planes.lisa) : base;
+            } else {
+                shown[k] = planes.palette[v];
+            }
         }
+        u32 colour = fine == 2 ? blend(shown[0], shown[1]) : shown[0];
         if (any_sprite && codes[x] != 0) {
             colour = sprites.palette[codes[x] - kSpritePixelBase];
         }
@@ -726,7 +743,7 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     const u32 columns = window.columns() < kMaxWindowColumns ? window.columns()
                                                              : kMaxWindowColumns;
     if (planes.planes != 0 &&
-        (planes.planes > CustomChips::kOcsBitplanes || planes.ham)) {
+        (planes.planes > CustomChips::kOcsBitplanes || planes.ham || planes.shres)) {
         wide_window_row(line, planes, window.left * 2, columns, rgb, sprites);
         return;
     }

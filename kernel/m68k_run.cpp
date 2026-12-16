@@ -5176,7 +5176,7 @@ void report_chipset() {
             figures.height = window.height;
             for (u32 row = 0; row < window.height && !figures.hires; ++row) {
                 const BitplaneLine& planes = copper_frame->bitplanes[window.first_line + row];
-                figures.hires = planes.planes != 0 && planes.hires;
+                figures.hires = planes.planes != 0 && (planes.hires || planes.shres);
             }
             chipset_figures = figures;
             chipset_figures_known = true;
