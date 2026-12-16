@@ -46,8 +46,11 @@
 // to front whenever a backdrop or window bitmap is damaged or windows change
 // order or close. A guest that draws through sc_RastPort still writes
 // sc_BitMap directly; compose hands what it wrote to the backdrop or the
-// window it shows in before it composes that area again. Every unimplemented vector logs "intuition: unimplemented LVO
-// -<n>" and ends the run with Unimplemented.
+// window it shows in before it composes that area again. A borderless
+// backdrop window on a screen of its own draws through its RastPort into the
+// screen's sc_BitMap, and what it draws is taken into its own bitmap before
+// the screen composes that area again. Every unimplemented vector logs
+// "intuition: unimplemented LVO -<n>" and ends the run with Unimplemented.
 
 namespace hombre {
 
@@ -915,6 +918,10 @@ private:
         u32 bitmap_bytes = 0;
         u32 planes = 0;
         u32 planes_bytes = 0;
+        // The window's RastPort draws into its screen's bitmap, as a borderless
+        // backdrop window on a screen of its own does on an Amiga; the window's
+        // own bitmap keeps what it shows for compose.
+        bool shares_screen_bitmap = false;
         u32 title = 0;
         u32 title_bytes = 0;
         // The title bar the window opened with: its screen's of that time,
@@ -1317,6 +1324,19 @@ private:
     // them; nothing when they are open.
     void open_workbench_windows();
     void compose(u32 screen, Rect r);
+    // Whether the window may draw through its RastPort into its screen's
+    // bitmap, as a borderless backdrop window on a screen of its own does.
+    bool shares_screen_bitmap_allowed(const WindowRecord& rec,
+                                      const ScreenRecord& srec) const;
+    // Points the window's RastPort and layer at the screen's bitmap.
+    void share_screen_bitmap(WindowRecord& rec);
+    // Takes what was written into the screen's bitmap under the window into
+    // its own bitmap, and points its RastPort and layer back at it.
+    void unshare_screen_bitmap(WindowRecord& rec);
+    void unshare_screen_windows(u32 screen);
+    // Copies what was drawn through the window's layer into the window's
+    // own bitmap.
+    void take_window_drawing(const WindowRecord& rec, const Rect& area);
     // Gives what was written into the screen's bitmap in r, other than by
     // compose, to the window it shows in, or to the backdrop, where that
     // has not changed since: so it stays when r is composed again.
@@ -1335,6 +1355,12 @@ private:
                             const Rect& r);
     void keep_composed_pixels(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
                               const Rect& r);
+    // Whether composed holds the planes of the planar bitmap dst.
+    static bool keeps_planes_of(const ScreenRecord& srec, const raster::Bitmap& dst);
+    // Takes the bits of one byte column of dst that changed into the kept
+    // copy, so each write is taken once.
+    static void take_composed(native::Bus& b, ScreenRecord& srec, const raster::Bitmap& dst,
+                              u32 row, u32 col, u8 bits);
     // Whether composed holds the pixels of the deep bitmap dst.
     static bool keeps_pixels_of(const ScreenRecord& srec, const raster::Bitmap& dst);
     // Writes the window's box into its layers: the whole window into the

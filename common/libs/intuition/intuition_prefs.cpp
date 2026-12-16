@@ -390,6 +390,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
 
     Bus b(*machine_);
     const u32 screen = rec.addr;
+    unshare_screen_windows(screen);
     free_display_pixels(*exec_, *graphics_, rec.planes, rec.planes_bytes);
     free_display_pixels(*exec_, *graphics_, rec.backdrop_planes, rec.backdrop_planes_bytes);
     exec_->free_mem(rec.colors, rec.colors_bytes);

@@ -914,6 +914,12 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         compose(screen, window_damage_rect(now->depth, left, top, width, height, a.flags));
     }
     end_batch();
+    if (window_open(window) && !batching()) {
+        WindowRecord* opened = find_window_record(window);
+        if (opened != nullptr) {
+            share_screen_bitmap(*opened);
+        }
+    }
     char name[41];
     name[0] = '\0';
     const u32 title_at = b.r32(window + ndk::wd_Title);

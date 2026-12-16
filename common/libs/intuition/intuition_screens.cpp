@@ -1071,6 +1071,7 @@ u32 Intuition::alloc_screen_buffer(u32 screen, u32 bitmap, u32 flags) {
         rec->buffer_count == ScreenRecord::kMaxBuffers) {
         return 0;
     }
+    unshare_screen_windows(screen);
     const raster::AccelGuard accel;
     ScreenRecord::Buffer buffer{};
     if ((flags & ndk::SB_SCREEN_BITMAP) != 0) {
@@ -1210,6 +1211,7 @@ void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     if (rec == nullptr || bitmap == rec->shown) {
         return;
     }
+    self.unshare_screen_windows(rec->addr);
     rec->shown = bitmap;
     rec->retake = true;
     // The orphan no longer shown leaves the record before anything else

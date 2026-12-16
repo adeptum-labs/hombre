@@ -14739,6 +14739,183 @@ void a_requester_body_is_painted_again_for_a_new_theme() {
     CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kFrameLight));
 }
 
+void a_borderless_backdrop_window_draws_into_its_screens_bitmap() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 0, 30, 300, 200, WFLG_BACKDROP | WFLG_BORDERLESS, 0, screen,
+                   CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 layer = r.get32(window + wd_WLayer);
+    CHECK_EQ(r.get32(rp + rp_BitMap), screen + sc_BitMap);
+    CHECK_EQ(r.get32(layer + ly_SuperBitMap), 0u);
+
+    fill_window_rect(r, window, 5, 5, 20, 20, 3);
+    CHECK_EQ(screen_pixel(r, screen, 10, 40), 3u);
+    CHECK_EQ(window_pixel(r, window, 10, 10), 3u);
+
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    for (u32 plane = 0; plane < 2; ++plane) {
+        r.put8(r.get32(bitmap + bm_Planes + plane * 4) + 100 * bpr + (40 / 8), 0xFF);
+    }
+    CHECK_EQ(screen_pixel(r, screen, 42, 100), 3u);
+
+    put_new_window(r, kNewWindow, 20, 80, 100, 60, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 front = open_win(r, kNewWindow);
+    CHECK(front != 0);
+    fill_window_rect(r, front, 0, 0, 99, 59, 1);
+    CHECK_EQ(screen_pixel(r, screen, 42, 100), 1u);
+    r.intuition.close_window(front);
+    CHECK_EQ(screen_pixel(r, screen, 42, 100), 3u);
+}
+
+void drawing_through_a_shared_window_keeps_the_windows_in_front() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 backdrop = open_covering_backdrop(r, screen);
+    put_new_window(r, kNewWindow, 100, 100, 120, 80, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    const u32 front = open_win(r, kNewWindow);
+    CHECK(front != 0);
+    fill_window_rect(r, front, 0, 0, 119, 79, 1);
+    CHECK_EQ(screen_pixel(r, screen, 150, 150), 1u);
+
+    fill_window_rect(r, backdrop, 0, 0, 639, 399, 2);
+    CHECK_EQ(screen_pixel(r, screen, 150, 150), 1u);
+    CHECK_EQ(screen_pixel(r, screen, 50, 250), 2u);
+    r.intuition.close_window(front);
+    CHECK_EQ(screen_pixel(r, screen, 150, 150), 2u);
+}
+
+void a_menu_stays_over_a_shared_window_and_what_it_covered_comes_back() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 quiet_tags = r.tags(kTagList, {{SA_Quiet, 1}, {TAG_DONE, 0}});
+    const u32 screen = open_tags(r, kNewScreen, quiet_tags);
+    CHECK(screen != 0);
+    put_two_title_strip(r);
+    put_new_window(r, kNewWindow, 0, 0, 640, 400,
+                   WFLG_BACKDROP | WFLG_BORDERLESS | WFLG_ACTIVATE, 0, screen, CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, kMenuIdcmp);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    CHECK_EQ(r.get32(r.get32(window + wd_RPort) + rp_BitMap), screen + sc_BitMap);
+    set_strip(r, window, kMenuA);
+
+    menu_press(r, 30, 50);
+    CHECK_EQ(window_message(r, window), 0u);
+    CHECK_EQ(screen_pixel(r, screen, 300, 5), 2u);
+    CHECK_EQ(screen_pixel(r, screen, 300, 14), 1u);
+    fill_window_rect(r, window, 0, 0, 639, 399, 3);
+    CHECK_EQ(screen_pixel(r, screen, 300, 5), 2u);
+    CHECK_EQ(screen_pixel(r, screen, 300, 14), 1u);
+    menu_release(r, 30, 50);
+    CHECK_EQ(screen_pixel(r, screen, 300, 5), 3u);
+    CHECK_EQ(screen_pixel(r, screen, 300, 14), 3u);
+    const u32 msg = window_message(r, window);
+    CHECK(msg != 0);
+    CHECK_EQ(r.get32(msg + im_Class), IDCMP_MENUPICK);
+    reply_msg(r, msg);
+}
+
+void only_borderless_backdrop_windows_on_their_own_screen_share_it() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    const u32 screen_bitmap = screen + sc_BitMap;
+    const auto not_shared = [&](u32 window) {
+        CHECK(window != 0);
+        const u32 rp = r.get32(window + wd_RPort);
+        CHECK(r.get32(rp + rp_BitMap) != screen_bitmap);
+    };
+
+    put_new_window(r, kNewWindow, 20, 30, 200, 100, WFLG_BACKDROP, 0, screen, CUSTOMSCREEN);
+    not_shared(open_win(r, kNewWindow));
+
+    put_new_window(r, kNewWindow, 20, 30, 200, 100, WFLG_BORDERLESS, 0, screen, CUSTOMSCREEN);
+    not_shared(open_win(r, kNewWindow));
+
+    put_new_window(r, kNewWindow, 20, 30, 200, 100,
+                   WFLG_BACKDROP | WFLG_BORDERLESS | WFLG_GIMMEZEROZERO, 0, screen, CUSTOMSCREEN);
+    not_shared(open_win(r, kNewWindow));
+
+    const u32 super = make_super_bitmap(r, kData + 0x3000, 64, 40);
+    put_new_window(r, kNewWindow, 20, 30, 100, 80,
+                   WFLG_BACKDROP | WFLG_BORDERLESS | WFLG_SUPER_BITMAP, 0, screen, CUSTOMSCREEN);
+    const u32 super_tags = r.tags(kTagList, {{WA_SuperBitMap, super}, {TAG_DONE, 0}});
+    const u32 super_window = open_win_tags(r, kNewWindow, super_tags);
+    not_shared(super_window);
+    CHECK_EQ(r.get32(super_window + wd_Flags) & WFLG_REFRESHBITS, WFLG_SUPER_BITMAP);
+
+    r.intuition.set_default_screen(screen);
+    put_new_window(r, kNewWindow, 20, 30, 200, 100, WFLG_BACKDROP | WFLG_BORDERLESS, 0, screen,
+                   CUSTOMSCREEN);
+    not_shared(open_win(r, kNewWindow));
+}
+
+void a_screen_buffer_ends_the_sharing() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 0, 0, 200, 100, WFLG_BACKDROP | WFLG_BORDERLESS, 0, screen,
+                   CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    CHECK_EQ(r.get32(rp + rp_BitMap), screen + sc_BitMap);
+
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    for (u32 plane = 0; plane < 2; ++plane) {
+        const u32 at = r.get32(bitmap + bm_Planes + plane * 4) + 20 * bpr + 1;
+        r.put8(at, r.get8(at) | (0x80u >> 2));
+    }
+    CHECK_EQ(screen_pixel(r, screen, 10, 20), 3u);
+
+    const u32 sb = alloc_buffer(r, screen, SB_SCREEN_BITMAP);
+    CHECK(sb != 0);
+    const u32 now_bitmap = r.get32(rp + rp_BitMap);
+    CHECK(now_bitmap != screen + sc_BitMap);
+    CHECK_EQ(r.get32(r.get32(window + wd_WLayer) + ly_SuperBitMap), now_bitmap);
+    CHECK_EQ(window_pixel(r, window, 10, 20), 3u);
+}
+
+void a_moved_shared_window_keeps_its_writes() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 0, 30, 200, 100, WFLG_BACKDROP | WFLG_BORDERLESS, 0, screen,
+                   CUSTOMSCREEN);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    CHECK_EQ(r.get32(rp + rp_BitMap), screen + sc_BitMap);
+
+    const u32 bitmap = screen + sc_BitMap;
+    const u32 bpr = r.get16(bitmap + bm_BytesPerRow);
+    for (u32 plane = 0; plane < 2; ++plane) {
+        r.put8(r.get32(bitmap + bm_Planes + plane * 4) + 80 * bpr + 1, 0xFF);
+    }
+    CHECK_EQ(screen_pixel(r, screen, 10, 80), 3u);
+
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = 48;
+    r.cpu().d[1] = 20;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::MoveWindow), ExitReason::Halt);
+    CHECK_EQ(r.get32(rp + rp_BitMap), screen + sc_BitMap);
+    CHECK_EQ(screen_pixel(r, screen, 8 + 48 + 2, 100), 3u);
+    fill_window_rect(r, window, 0, 0, 9, 9, 1);
+    CHECK_EQ(screen_pixel(r, screen, 48, 50), 1u);
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     a_string_gadget_measures_its_own_font();
@@ -14825,6 +15002,12 @@ int main() {
     gimme_zero_zero_window_draws_inside_its_borders();
     super_bitmap_window_shows_and_keeps_its_bitmap();
     super_bitmap_window_shows_more_of_it_when_sized();
+    a_borderless_backdrop_window_draws_into_its_screens_bitmap();
+    drawing_through_a_shared_window_keeps_the_windows_in_front();
+    a_menu_stays_over_a_shared_window_and_what_it_covered_comes_back();
+    only_borderless_backdrop_windows_on_their_own_screen_share_it();
+    a_screen_buffer_ends_the_sharing();
+    a_moved_shared_window_keeps_its_writes();
     windows_follow_the_pointer();
     open_window_null_newwindow_gives_zero_and_faults();
     open_window_alloc_failure_gives_zero_and_frees();

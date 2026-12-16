@@ -442,11 +442,13 @@ inline bool load_bitmap(native::Bus& bus, u32 bitmap_addr, Bitmap& out,
 // Reads the RastPort's BitMap and, when it has a layer, the layer's clip. A
 // window's layer draws into the window's own bitmap, whose corner is the
 // window's: the layer starts where it lies inside the window, as the inner
-// layer of a GimmeZeroZero window does past the borders. Another layer over
-// the bitmap itself clips to the layer's size, any other clips at its
-// screen position. A super bitmap layer reaches no further than its BitMap
-// past the scroll offset. A region installed in the layer clips further,
-// its coordinates relative to the layer's top left corner.
+// layer of a GimmeZeroZero window does past the borders. A window layer
+// whose bitmap is its screen's own draws over that bitmap as the layer's
+// screen rectangle. Another layer over the bitmap itself clips to the
+// layer's size, any other clips at its screen position. A super bitmap
+// layer reaches no further than its BitMap past the scroll offset. A
+// region installed in the layer clips further, its coordinates relative to
+// the layer's top left corner.
 inline RastPortView load_rastport(native::Bus& bus, u32 rp) {
     RastPortView view{};
     if (rp == 0) {
@@ -467,7 +469,9 @@ inline RastPortView load_rastport(native::Bus& bus, u32 rp) {
         const i32 max_y = static_cast<i16>(bus.r16(layer + ndk::ly_MaxY));
         const u32 window = bus.r32(layer + ndk::ly_Window);
         const u32 super = bus.r32(layer + ndk::ly_SuperBitMap);
-        if (window != 0) {
+        const bool on_screen =
+            window != 0 && bitmap == bus.r32(window + ndk::wd_WScreen) + ndk::sc_BitMap;
+        if (window != 0 && !on_screen) {
             view.origin_x = min_x - static_cast<i16>(bus.r16(window + ndk::wd_LeftEdge));
             view.origin_y = min_y - static_cast<i16>(bus.r16(window + ndk::wd_TopEdge));
             i32 width = max_x - min_x + 1;
@@ -482,7 +486,7 @@ inline RastPortView load_rastport(native::Bus& bus, u32 rp) {
             }
             view.clip = Clip{view.origin_x, view.origin_y, view.origin_x + width - 1,
                              view.origin_y + height - 1};
-        } else if (super == bitmap) {
+        } else if (!on_screen && super == bitmap) {
             view.clip = Clip{0, 0, max_x - min_x, max_y - min_y};
         } else {
             view.origin_x = min_x;
