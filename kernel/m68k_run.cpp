@@ -94,6 +94,7 @@
 #include "hard_disks.hpp"
 #include "guest_map.hpp"
 #include "high_memory.hpp"
+#include "private_map.hpp"
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
@@ -2019,6 +2020,7 @@ u64 host_stack_left(void*) {
 
 // What each processor but the boot one runs, on its own stack.
 void core_entry(void*) {
+    private_map_enter_cpu();
     exec.enter_core();
 }
 
@@ -3442,6 +3444,12 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes - kHoleBytes)) {
         fail("exec init failed");
         return false;
+    }
+    // Programs that ask get private memory above 2 GiB, on a machine with
+    // memory past the guest whose guest has its own tables.
+    if (HighPool* pool = high_pool(); pool != nullptr && guest_base != nullptr &&
+                                      private_map_init(pages, *pool)) {
+        exec.set_private_host(private_map_host(), pool->total_blocks());
     }
     // Programs look in the ROM for the system's version: the range shows a
     // header and exec's ID string, which now lie there.
