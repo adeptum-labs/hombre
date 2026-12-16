@@ -470,6 +470,21 @@ void high_blocks_are_claimed_inside_the_lock_and_cleared_after_it() {
     CHECK_EQ(ram.at(log.watched)[0], 0u);
 }
 
+void high_blocks_can_stay_uncleared() {
+    SparseRam ram;
+    ram.fill(0xAA);
+    PhysAllocator alloc;
+    CHECK(init_sparse(alloc, ram));
+    PhysRun runs[4];
+    u32 count = 0;
+    CHECK_EQ(alloc.claim_high_blocks(kBlock, kBlock, 0, 0, kFourGiBPage, runs, 4, count, false),
+             kBlock);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(runs[0].phys, kFourGiB + 0x600000);
+    CHECK_EQ(ram.at(kFourGiB + 0x600000)[0], 0xAAu);
+    CHECK_EQ(ram.at(kFourGiB + 0x7FFFFF)[0], 0xAAu);
+}
+
 void alloc_contiguous_across_free_holes() {
     Ram ram;
     PhysAllocator alloc;
@@ -871,5 +886,6 @@ int main() {
     high_blocks_stop_when_the_runs_are_full();
     high_blocks_refuse_what_cannot_be_done();
     high_blocks_are_claimed_inside_the_lock_and_cleared_after_it();
+    high_blocks_can_stay_uncleared();
     return check::finish("test_page_alloc");
 }

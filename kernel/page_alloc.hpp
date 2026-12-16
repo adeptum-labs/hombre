@@ -185,16 +185,17 @@ public:
 
     // Claims whole free blocks of block_pages pages, each starting on a
     // multiple of block_pages, from the top of memory down, until max_pages
-    // are taken, and clears them. A block is taken only while keep_pages
-    // stay free after it and, for a block below page low_limit, while
-    // keep_low_pages stay free below low_limit. Adjacent blocks join one
-    // run; at most capacity runs go to runs, in address order, and
-    // run_count says how many. Returns the pages taken. Returns 0, taking
-    // nothing, when block_pages is not a power of two of at least 8,
-    // low_limit is not a multiple of it, max_pages is below it, there is
-    // no room for a run, or no block can be spared.
+    // are taken, and clears them unless clear is false. A block is taken
+    // only while keep_pages stay free after it and, for a block below page
+    // low_limit, while keep_low_pages stay free below low_limit. Adjacent
+    // blocks join one run; at most capacity runs go to runs, in address
+    // order, and run_count says how many. Returns the pages taken. Returns
+    // 0, taking nothing, when block_pages is not a power of two of at
+    // least 8, low_limit is not a multiple of it, max_pages is below it,
+    // there is no room for a run, or no block can be spared.
     u64 claim_high_blocks(u64 max_pages, u64 block_pages, u64 keep_pages, u64 keep_low_pages,
-                          u64 low_limit, PhysRun* runs, u32 capacity, u32& run_count) {
+                          u64 low_limit, PhysRun* runs, u32 capacity, u32& run_count,
+                          bool clear = true) {
         run_count = 0;
         if (used_ == nullptr || runs == nullptr || capacity == 0 || block_pages < 8 ||
             (block_pages & (block_pages - 1)) != 0 || (low_limit & (block_pages - 1)) != 0 ||
@@ -238,8 +239,10 @@ public:
             runs[i] = runs[run_count - 1 - i];
             runs[run_count - 1 - i] = swap;
         }
-        for (u32 i = 0; i < run_count; ++i) {
-            zeroed(runs[i].phys >> page_shift, runs[i].pages);
+        if (clear) {
+            for (u32 i = 0; i < run_count; ++i) {
+                zeroed(runs[i].phys >> page_shift, runs[i].pages);
+            }
         }
         return taken;
     }
