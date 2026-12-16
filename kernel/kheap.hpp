@@ -27,6 +27,11 @@
 
 namespace hombre {
 
+// The pages that kernel allocations which may fail leave free, for those
+// which may not: 16 MiB. The heap never gives pages back, and an operator
+// new without nothrow halts the system when it finds none.
+inline constexpr u64 kKernelFloorPages = (16ull << 20) / 4096;
+
 // Starts the kernel heap behind operator new and delete. It grows in runs of
 // pages from `pages`, reached through the direct map at direct_map_base, so
 // both must outlive the kernel. Call it once, after the page allocator is

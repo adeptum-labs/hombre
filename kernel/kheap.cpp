@@ -40,6 +40,9 @@ constexpr u64 page_size = 4096;
 struct PageSource {
     PhysAllocator* pages = nullptr;
     u64 direct_map_base = 0;
+    // Pages a growth leaves free, set under the heap's lock for the
+    // allocation that grows it.
+    u64 floor_pages = 0;
 };
 
 // Constant initialised, so they need no constructor run.
@@ -54,7 +57,10 @@ void* grow(void* ctx, usize min_bytes, usize& got_bytes) {
     const u64 count = (min_bytes + page_size - 1) / page_size;
     // Not cleared: this runs with interrupts off, and the heap promises no
     // block that is zeroed.
-    const u64 phys = source.pages == nullptr ? 0 : source.pages->alloc_pages_unzeroed(count);
+    const u64 phys = source.pages == nullptr
+                         ? 0
+                         : source.pages->alloc_pages_unzeroed_above_floor(count,
+                                                                           source.floor_pages);
     if (phys == 0) {
         return nullptr;
     }
@@ -62,11 +68,18 @@ void* grow(void* ctx, usize min_bytes, usize& got_bytes) {
     return reinterpret_cast<void*>(source.direct_map_base + phys);
 }
 
-void* try_alloc(usize bytes, usize align = Heap::default_align) {
+void* alloc_above(usize bytes, usize align, u64 floor_pages) {
     const u64 saved = heap_lock.lock(this_cpu().cpu_id);
+    page_source.floor_pages = floor_pages;
     void* block = heap.alloc(bytes, align);
+    page_source.floor_pages = 0;
     heap_lock.unlock(saved);
     return block;
+}
+
+// For the callers that cope with nullptr: they stop at the floor.
+void* try_alloc(usize bytes, usize align = Heap::default_align) {
+    return alloc_above(bytes, align, kKernelFloorPages);
 }
 
 void release(void* block) {
@@ -81,8 +94,9 @@ void release(void* block) {
     panic();
 }
 
+// For the callers that do not: they may use the floor too.
 void* must_alloc(usize bytes, usize align = Heap::default_align) {
-    void* block = try_alloc(bytes, align);
+    void* block = alloc_above(bytes, align, 0);
     if (block == nullptr) {
         out_of_memory();
     }

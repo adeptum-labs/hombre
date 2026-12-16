@@ -24,6 +24,7 @@
 #include "task_switch.hpp"
 
 #include "../common/serial.hpp"
+#include "kheap.hpp"
 #include "page_alloc.hpp"
 #include "panic.hpp"
 #include "tlb.hpp"
@@ -72,7 +73,9 @@ namespace hombre {
 namespace {
 
 u64 alloc_stack_page(void* ctx) {
-    return static_cast<PhysAllocator*>(ctx)->alloc_pages(1);
+    // A task that cannot have a stack is not created; the floor stays for
+    // the kernel's own needs.
+    return static_cast<PhysAllocator*>(ctx)->alloc_pages_above_floor(1, kKernelFloorPages);
 }
 
 u64* stack_page_ptr(void* ctx, u64 phys) {
