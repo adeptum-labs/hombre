@@ -31,6 +31,7 @@
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
+#include "tlb.hpp"
 #include "usb_keyboard.hpp"
 
 namespace hombre {
@@ -90,7 +91,10 @@ void halt_while(Due due) {
     }
 }
 
+// One turn of a wait for the lock: a shootdown sent by the holder is
+// answered here, since the waiter may have interrupts off.
 void relax(void*) {
+    tlb_answer();
     asm volatile("pause" : : : "memory");
 }
 

@@ -64,16 +64,22 @@ public:
     // meanwhile: that one uses no translation again. The caller may have
     // interrupts off, and is no interrupt handler: self has one request at a
     // time. False when the wait timed out; waiting(self) names the silent.
+    //
+    // Only the CPUs in targets flush, self among them only when it is a
+    // target: for tables that only those CPUs use.
     template <typename Ops>
-    bool run(Ops& ops, u32 self, u64 virt, u64 pages) {
+    bool run_on(Ops& ops, u32 self, u64 targets, u64 virt, u64 pages) {
         // The change to the tables is visible to all before the mask of online
         // CPUs is read, which a processor could otherwise do first: a CPU that
         // comes online unseen by this call therefore starts from the new
         // tables.
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         const u64 online = ops.online();
-        ops.flush(virt, pages);
-        const u64 others = online & ~(u64{1} << self);
+        const u64 own = u64{1} << self;
+        if ((targets & own) != 0) {
+            ops.flush(virt, pages);
+        }
+        const u64 others = online & targets & ~own;
         if (others == 0) {
             return true;
         }
@@ -95,6 +101,12 @@ public:
             ops.pause();
         }
         return true;
+    }
+
+    // Every online CPU flushes.
+    template <typename Ops>
+    bool run(Ops& ops, u32 self, u64 virt, u64 pages) {
+        return run_on(ops, self, ~u64{0}, virt, pages);
     }
 
     // Carries out every request that waits for CPU self. For the shootdown
@@ -134,6 +146,11 @@ private:
 // not call from an interrupt handler; interrupts may be on or off. A CPU that
 // does not answer ends in a panic.
 void tlb_shootdown(u64 virt, u64 pages);
+
+// As tlb_shootdown, for the CPUs in cpus only: for tables no other CPU
+// uses, such as a program's private window. The library lock may be held:
+// a CPU waiting for it answers through relax.
+void tlb_shootdown_cpus(u64 cpus, u64 virt, u64 pages);
 
 // What the shootdown interrupt does.
 void tlb_answer();

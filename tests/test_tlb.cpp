@@ -107,6 +107,52 @@ void a_lone_cpu_flushes_only_itself() {
     CHECK_EQ(cpu.irq_depth, 0u);
 }
 
+void only_the_targets_are_asked() {
+    Machine machine;
+    machine.online = 0b1111;
+    std::atomic<bool> stop{false};
+    std::thread other([&machine, &stop] {
+        Cpu cpu{machine, 2};
+        u32 seen = 0;
+        while (!stop) {
+            if (machine.interrupts[2] != seen) {
+                seen = machine.interrupts[2];
+                machine.shootdown.answer(cpu, 2);
+            }
+            std::this_thread::yield();
+        }
+    });
+    Cpu cpu{machine, 0};
+    const bool done = machine.shootdown.run_on(cpu, 0, 0b0100, 0x5000, 2);
+    stop = true;
+    other.join();
+    CHECK(done);
+    // The sender is not among the targets, so it keeps its translations.
+    CHECK_EQ(machine.flushes[0].load(), 0u);
+    CHECK_EQ(machine.flushes[2].load(), 1u);
+    CHECK_EQ(machine.last_virt[2].load(), 0x5000u);
+    CHECK_EQ(machine.interrupts[1].load(), 0u);
+    CHECK_EQ(machine.interrupts[3].load(), 0u);
+}
+
+void an_offline_target_is_not_waited_for() {
+    Machine machine;
+    machine.online = 0b0011;
+    Cpu cpu{machine, 0};
+    CHECK(machine.shootdown.run_on(cpu, 0, 0b1000, 0x5000, 2));
+    CHECK_EQ(machine.interrupts[3].load(), 0u);
+    CHECK_EQ(machine.flushes[0].load(), 0u);
+    CHECK_EQ(machine.flushes[3].load(), 0u);
+}
+
+void a_target_that_sends_flushes_itself() {
+    Machine machine;
+    Cpu cpu{machine, 0};
+    CHECK(machine.shootdown.run_on(cpu, 0, 0b0001, 0x7000, 4));
+    CHECK_EQ(machine.flushes[0].load(), 1u);
+    CHECK_EQ(machine.last_pages[0].load(), 4u);
+}
+
 void every_online_cpu_has_flushed_when_run_returns() {
     Machine machine;
     // CPU 3 is not online.
@@ -350,6 +396,9 @@ void a_cpu_that_goes_offline_is_not_waited_for() {
 
 int main() {
     a_lone_cpu_flushes_only_itself();
+    only_the_targets_are_asked();
+    an_offline_target_is_not_waited_for();
+    a_target_that_sends_flushes_itself();
     every_online_cpu_has_flushed_when_run_returns();
     answering_with_nothing_asked_flushes_nothing();
     senders_with_interrupts_off_do_not_deadlock();

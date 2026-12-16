@@ -179,19 +179,23 @@ bool remap_and_check(PhysAllocator& pages, u64 first, u64 second) {
 
 }
 
-void tlb_shootdown(u64 virt, u64 pages) {
+void tlb_shootdown_cpus(u64 cpus, u64 virt, u64 pages) {
     if (pages == 0) {
         return;
     }
     LocalCpu cpu;
     const u32 self = this_cpu().cpu_id;
-    if (!shootdown.run(cpu, self, virt, pages)) {
+    if (!shootdown.run_on(cpu, self, cpus, virt, pages)) {
         panic_begin();
         serial::write("tlb: no answer from cpu mask 0x");
         serial::write_hex(shootdown.waiting(self));
         serial::write("\n");
         panic();
     }
+}
+
+void tlb_shootdown(u64 virt, u64 pages) {
+    tlb_shootdown_cpus(~0ull, virt, pages);
 }
 
 void tlb_answer() {
