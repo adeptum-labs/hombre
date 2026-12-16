@@ -50,6 +50,7 @@ namespace graphics_detail {
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
 inline constexpr u32 gb_ChipRevBits0 = 236;
+inline constexpr u32 gb_MemType = 237;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
 // normal display in lines and hires pixels, and a line's length in
 // microseconds times 256.

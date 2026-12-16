@@ -131,6 +131,12 @@ constexpr u8 chip_rev_bits(Chipset chipset) {
     return 0x0;
 }
 
+// GfxBase MemType for ChipRevBits0: BANDWIDTH_4X, a 32-bit bus with double
+// CAS cycles, with GFXF_AA_ALICE; BANDWIDTH_1X otherwise.
+constexpr u8 chip_memory_type(u8 chip_rev_bits) {
+    return (chip_rev_bits & 0x4) != 0 ? 3 : 0;
+}
+
 // The BPLCON0 bits an original Agnus and Denise have: 15 to 8, and LPEN,
 // LACE and ERSY in 3 to 1 (HRM App. A p. 271, App. C p. 300). ECSENA,
 // SHRES and UHRES came with ECS, BPU3 and BYPASS with AGA.

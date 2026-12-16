@@ -45,6 +45,10 @@ void chip_sets_add_up() {
     CHECK_EQ(static_cast<u32>(agnus_id_of(Chipset::Hombre, VideoStandard::Ntsc)), 0x33u);
     CHECK_EQ(static_cast<u32>(denise_id_of(Chipset::Hombre)), 0xF8u);
     CHECK_EQ(static_cast<u32>(chip_rev_bits(Chipset::Hombre)), 0xFu);
+    CHECK_EQ(static_cast<u32>(chip_memory_type(0xF)), 3u);
+    CHECK_EQ(static_cast<u32>(chip_memory_type(0x3)), 0u);
+    CHECK_EQ(static_cast<u32>(chip_memory_type(0)), 0u);
+    CHECK_EQ(static_cast<u32>(chip_memory_type(0x4)), 3u);
 }
 
 void pal_lines_are_all_227_clocks() {

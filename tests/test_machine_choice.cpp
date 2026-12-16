@@ -128,6 +128,7 @@ void the_choices_name_the_machine() {
     CHECK_EQ(static_cast<u32>(chip_rev_bits(hardware_chipset(ChipsetChoice::Ocs))), 0u);
     CHECK_EQ(static_cast<u32>(chip_rev_bits(hardware_chipset(ChipsetChoice::Ecs))), 3u);
     CHECK_EQ(static_cast<u32>(chip_rev_bits(hardware_chipset(ChipsetChoice::Hombre))), 0xFu);
+    CHECK_EQ(static_cast<u32>(chip_rev_bits(hardware_chipset(ChipsetChoice::Aga))), 0xFu);
 }
 
 void describe_fills_the_snapshot() {

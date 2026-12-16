@@ -3568,13 +3568,18 @@ void set_chip_rev_reports_the_chips_set() {
     GfxRig r;
     const u32 base = r.base(Base::Graphics);
     CHECK_EQ(r.get8(base + 236), 0xFu);
+    CHECK_EQ(r.get8(base + 237), 3u);
     r.graphics.set_chip_rev_bits(3);
     CHECK_EQ(r.get8(base + 236), 3u);
+    CHECK_EQ(r.get8(base + 237), 0u);
     r.cpu().d[0] = 0xFFFFFFFF;  // SETCHIPREV_BEST
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 3u);
     r.graphics.set_chip_rev_bits(0);
+    CHECK_EQ(r.get8(base + 237), 0u);
     r.cpu().d[0] = 0xFFFFFFFF;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::SetChipRev), 0u);
+    r.graphics.set_chip_rev_bits(0xF);
+    CHECK_EQ(r.get8(base + 237), 3u);
 }
 
 u32 listed_modes(GfxRig& r) {

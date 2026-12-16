@@ -23,6 +23,7 @@
 
 #include "graphics_internal.hpp"
 
+#include "../../hardware/chipset.hpp"
 #include "../../hardware/custom_chips.hpp"
 #include "../rom_fonts.hpp"
 #include "../version.hpp"
@@ -401,6 +402,7 @@ void Graphics::set_chip_rev_bits(u8 bits) {
     if (machine_ != nullptr && base_ != 0) {
         Bus b(*machine_);
         b.w8(base_ + gb_ChipRevBits0, bits);
+        b.w8(base_ + gb_MemType, chip_memory_type(bits));
     }
 }
 
@@ -463,6 +465,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
     b.w8(base + gb_ChipRevBits0, chip_rev_bits_);
+    b.w8(base + gb_MemType, chip_memory_type(chip_rev_bits_));
     // The blitter interrupt is graphics': its data is GfxBase, where a
     // program that takes the machine over reads it, and SetIntVector gives
     // its Interrupt to the program that replaces it.
