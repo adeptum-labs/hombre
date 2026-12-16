@@ -1090,6 +1090,11 @@ void wifi_rows_are_left_aligned() {
         }
     }
     CHECK(ink);
+    for (i32 y = row->box.y0 + 2; y <= row->box.y1 - 2; ++y) {
+        for (i32 x = row->box.x0 + 2; x < row->box.x0 + 4; ++x) {
+            CHECK(pen_at(x, y) != chrome::kFrameDark);
+        }
+    }
 }
 
 void an_open_network_joins_at_once() {

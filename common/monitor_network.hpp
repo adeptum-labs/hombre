@@ -171,7 +171,7 @@ private:
     static constexpr Rect kKeysBox{26, 363, 613, 372};
     static constexpr Rect kLogBox{26, 374, 613, 383};
     static constexpr Rect kNetworksGroupBox{18, 31, 621, 348};
-    static constexpr Rect kNetworksHeaderBox{26, 45, 613, 54};
+    static constexpr Rect kNetworksHeaderBox{30, 45, 613, 54};
     static constexpr Rect kNetworksStatusBox{26, 262, 613, 271};
     static constexpr Rect kNameLabelBox{26, 280, 113, 289};
     static constexpr Rect kNameBox{122, 276, 400, 293};

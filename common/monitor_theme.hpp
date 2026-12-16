@@ -95,16 +95,19 @@ inline void label(const chrome::Surface& surface, const Rect& box, const char* t
                         static_cast<u32>(text_length(text)), pen, metrics);
 }
 
+inline constexpr i32 kFieldInset = 4;
+
 inline void button_label(const chrome::Surface& surface, const Rect& box, const char* text,
                          u8 pen, const chrome::Metrics& metrics, bool left) {
     if (left) {
-        left_text(surface, box, text, pen, metrics, 0);
+        // Clear of the bevel.
+        left_text(surface, Rect{box.x0 + kFieldInset, box.y0, box.x1, box.y1}, text, pen,
+                  metrics, 0);
     } else {
         label(surface, box, text, pen, metrics);
     }
 }
 
-inline constexpr i32 kFieldInset = 4;
 inline constexpr i32 kFieldCursorWidth = 8;
 
 inline u8 field_text_pen(const MonitorPart& part) {
