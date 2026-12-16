@@ -401,8 +401,20 @@ bool Core::attach(const Bus& bus, const PciFacts& pci, DmaBlock rings) {
         log("iwx: Prepare failed");
         return false;
     }
+    // Firmware from the boot loader, or from before a warm restart, may
+    // still be running. It is stopped and reset before the card may reach
+    // memory. The NIC lock that stopping takes needs the clock, and the reset
+    // drops what the first two steps set up.
     if (!apm_init_sync()) {
         log("iwx: ApmInit failed");
+        return false;
+    }
+    if (!stop_device_sync()) {
+        log("iwx: card did not stop");
+        return false;
+    }
+    if (!prepare_sync() || !apm_init_sync()) {
+        log("iwx: no clock after reset");
         return false;
     }
     if (!nic_lock_sync()) {

@@ -1104,6 +1104,25 @@ void leave_during_join_removes_what_was_added() {
     CHECK(radio.join(radio.ctx, make_join(config, 0)));
 }
 
+void attach_stops_firmware_left_running() {
+    FakeAx200 fake;
+    LoggingBus log(fake);
+    const RingLayout layout = ring_layout();
+    const DmaBlock rings =
+        fake.allocate(static_cast<u64>(layout.pages) * kPageBytes);
+    PciFacts pci{};
+    pci.hw_rev = fake.hw_rev;
+    fake.leave_running();
+    Core core;
+    CHECK(core.attach(log.outer, pci, rings));
+    CHECK(fake.dma_stopped());
+
+    fake.leave_running();
+    fake.stuck_master = true;
+    CHECK(!core.attach(log.outer, pci, rings));
+    CHECK(!core.attached());
+}
+
 int main() {
     brings_up_to_ready();
     no_alive_times_out_at_wait_alive();
@@ -1130,6 +1149,7 @@ int main() {
     quiesce_mid_copy_and_with_command_in_flight();
     station_sees_network_loss_and_restart();
     hardware_error_stops_for_good();
+    attach_stops_firmware_left_running();
     leave_during_join_removes_what_was_added();
     return check::finish("test_iwx_core");
 }

@@ -409,7 +409,6 @@ bool IwxAx200::attach(PciAddress address, PhysAllocator& pages, MmioMapper& mmio
     if (!ok) {
         return fail();
     }
-    pci_set_command(address, kPciCommandBusMaster, 0);
     attached_ = true;
     return true;
 }
@@ -469,6 +468,8 @@ void IwxAx200::take_firmware(PhysAllocator& pages, u64 phys, u32 bytes) {
         pages.free_pages(phys, file_pages);
         return;
     }
+    // Loading the firmware is the first thing the card needs memory for.
+    pci_set_command(address_, kPciCommandBusMaster, 0);
     if constexpr (kTrace) {
         Line().add("iwx: DMA rings ")
             .hex(rings_phys_)

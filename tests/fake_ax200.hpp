@@ -109,6 +109,8 @@ public:
     u16 lar_country() const;
     bool rf_killed() const;
     bool dma_stopped() const;
+    // Firmware from before this boot, still receiving into memory.
+    void leave_running();
     u32 rfh_widx_trg() const;
     u32 air_frames_delivered() const;
     bool have_last_beacon() const;
@@ -126,6 +128,7 @@ public:
     u32 hw_rev = 0x00000340u;
     bool no_alive = false;
     bool gone = false;
+    bool stuck_master = false;
     bool wrong_reply_index = false;
     bool oversized_packet = false;
     bool blank_mac = false;
@@ -674,6 +677,8 @@ inline u32 FakeAx200::frames_sent() const { return frames_sent_; }
 inline u16 FakeAx200::lar_country() const { return lar_country_; }
 inline bool FakeAx200::rf_killed() const { return rf_off_; }
 inline bool FakeAx200::dma_stopped() const { return rx_dma_idle_; }
+
+inline void FakeAx200::leave_running() { rx_dma_idle_ = false; }
 inline u32 FakeAx200::rfh_widx_trg() const { return rfh_widx_trg_; }
 inline u32 FakeAx200::air_frames_delivered() const { return air_frames_delivered_; }
 inline bool FakeAx200::have_last_beacon() const { return have_last_beacon_; }
@@ -909,7 +914,7 @@ inline void FakeAx200::write_reg(u32 offset, u32 value) {
             return;
         }
         reset_reg_ = value & ~kCsrResetRegFlagMasterDisabled;
-        if ((value & kCsrResetRegFlagStopMaster) != 0) {
+        if ((value & kCsrResetRegFlagStopMaster) != 0 && !stuck_master) {
             master_disabled_ = true;
         }
         return;
