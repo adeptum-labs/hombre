@@ -143,6 +143,16 @@ constexpr u32 AddMemHandler = 774;
 constexpr u32 RemMemHandler = 780;
 constexpr u32 NewMinList = 828;
 
+// Hombre's own, from exec 60.1, past every offset AmigaOS 3.2, MorphOS
+// and AmigaOS 4 give exec's 68000 jump table. Hombre keeps 3000 to 3594.
+constexpr u32 AllocPrivate = 3000;
+constexpr u32 FreePrivate = 3006;
+constexpr u32 CreatePrivateStore = 3012;
+constexpr u32 DeletePrivateStore = 3018;
+constexpr u32 MapPrivate = 3024;
+constexpr u32 UnmapPrivate = 3030;
+constexpr u32 PrivateInfo = 3036;
+
 }
 
 // The standard vectors every library starts with.

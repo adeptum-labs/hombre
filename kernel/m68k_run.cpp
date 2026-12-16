@@ -3445,7 +3445,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     // Programs look in the ROM for the system's version: the range shows a
     // header and exec's ID string, which now lie there.
-    if (install_rom_image(machine.mem, exec.exec_base(), kHombreLibVersion, kHombreLibRevision)) {
+    if (install_rom_image(machine.mem, exec.exec_base(), kHombreLibVersion, kExecRevision)) {
         amiga_hardware.set_rom(machine.mem.base + kRomStart);
     }
     exec.set_idle_hook(IdleHook{&hook_trampoline, nullptr});

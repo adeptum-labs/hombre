@@ -30,5 +30,7 @@ namespace hombre {
 // The version every native library reports: Hombre's own, the
 // equivalent of OS 6.0, not that of any Kickstart.
 constexpr u32 kHombreLibVersion = 60, kHombreLibRevision = 0;
+// exec alone is a revision ahead: 60.1 brought private memory.
+constexpr u32 kExecRevision = 1;
 
 }

@@ -1153,6 +1153,7 @@ void Exec::load_context(i32 slot) {
     poll_nest_ = tc.poll_nest;
     Bus b(*m_);
     load_identity(b, tc);
+    private_enter(slot);
 }
 
 void Exec::load_identity(Bus& b, const TaskContext& tc) {
@@ -1174,6 +1175,7 @@ void Exec::reap_removed() {
         }
         end_sleep(i);
         sched_.release(id);
+        private_.end(u64{1} << 32 | i);
         for (const TaskContext::Owned& block : tasks_[i].owned) {
             free(block.address, block.bytes);
         }

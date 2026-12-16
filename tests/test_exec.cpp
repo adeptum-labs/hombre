@@ -28,6 +28,7 @@
 #include "hardware/address_map.hpp"
 #include "hardware/rom_image.hpp"
 #include "failing_memory.hpp"
+#include "fake_private.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -52,6 +53,7 @@ namespace {
 void version_is_hombres_own() {
     CHECK_EQ(kHombreLibVersion, 60u);
     CHECK_EQ(kHombreLibRevision, 0u);
+    CHECK_EQ(kExecRevision, 1u);
 }
 
 void layout_matches_the_ndk() {
@@ -299,14 +301,14 @@ void exec_base_is_built() {
     CHECK_EQ(r.get8(base + LN_TYPE), NT_LIBRARY);
     CHECK(r.read_str(r.get32(base + LN_NAME)) == "exec.library");
     CHECK_EQ(r.get16(base + LIB_VERSION), 60u);
-    CHECK_EQ(r.get16(base + LIB_REVISION), 0u);
-    CHECK_EQ(r.get16(base + SoftVer), 0u);
+    CHECK_EQ(r.get16(base + LIB_REVISION), 1u);
+    CHECK_EQ(r.get16(base + SoftVer), 1u);
     CHECK_EQ(r.get16(base + AttnFlags), 0u);
     CHECK_EQ(r.get16(base + LIB_POSSIZE), SYSBASESIZE);
     CHECK_EQ(r.get8(base + IDNestCnt), 0xFFu);
     CHECK_EQ(r.get8(base + TDNestCnt), 0xFFu);
     CHECK_EQ(r.get32(base + ThisTask), 0u);
-    CHECK(r.read_str(r.get32(base + LIB_IDSTRING)) == "exec 60.0 (Hombre)\r\n");
+    CHECK(r.read_str(r.get32(base + LIB_IDSTRING)) == "exec 60.1 (Hombre)\r\n");
 
     // exec is on its own library list, the memory headers on the memory list
     // by priority: fast memory, then chip memory.
@@ -363,7 +365,7 @@ void exec_base_is_built() {
     CHECK_EQ(r.get8(tag + RT_TYPE), NT_LIBRARY);
     CHECK_EQ(r.get8(tag + RT_PRI), 0u);
     CHECK_EQ(r.get32(tag + RT_NAME), r.get32(base + LN_NAME));
-    CHECK(r.read_str(r.get32(tag + RT_IDSTRING)) == "exec 60.0 (Hombre)\r\n");
+    CHECK(r.read_str(r.get32(tag + RT_IDSTRING)) == "exec 60.1 (Hombre)\r\n");
     CHECK_EQ(r.get32(tag + RT_INIT), 0u);
     // No low memory handler yet, and the private handler pointer is clear.
     CHECK(r.walk(base + ex_MemHandlers).empty());
@@ -6176,6 +6178,25 @@ void a_program_frees_an_unaligned_absolute_block_once() {
     CHECK(r.chunks() == before);
 }
 
+void a_program_end_gives_its_private_memory_back() {
+    fake_private::FakeMmu mmu(8, nullptr);
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    g_exec.set_private_host(mmu.host(), 8);
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    r.cpu().d[0] = 4u << 20;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AllocPrivate), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kPrivateWindowStart);
+    CHECK_EQ(mmu.taken(), 2u);
+    end_boot_code_from_the_monitor(r, boot);
+    g_exec.end_program(boot);
+    CHECK_EQ(mmu.taken(), 0u);
+    CHECK(logged_containing("a program ended holding 4 MiB of private memory"));
+}
+
 void a_refused_free_keeps_the_program_its_record() {
     Rig r;
     FakeHostState host{};
@@ -9615,6 +9636,72 @@ void device_create_open_do_send_check_wait_abort() {
     g_exec.delete_port(port);
 }
 
+struct PrivateIoRig {
+    fake_private::FakeMmu mmu{8, nullptr};
+    Rig r;
+    FakeHostState host{};
+    FakeDevState dev_state{};
+    u32 port = 0;
+    u32 req = 0;
+    u32 dev = 0;
+
+    PrivateIoRig() {
+        g_exec.set_task_host(make_fake_host(host));
+        make_test_task(r, kData);
+        const NativeVector fns[] = {
+            {fake_dev_open, "Open"},
+            {fake_dev_close, "Close"},
+            {nullptr, "Expunge"},
+            {nullptr, "Reserved"},
+            {fake_dev_begin_io, "BeginIO"},
+            {fake_dev_abort_io, "AbortIO"},
+        };
+        dev = g_exec.make_native_device("fake.device", 40, fns, 6, &dev_state);
+        CHECK(dev != 0);
+        CHECK_EQ(r.exec(exec_lvo::CreateMsgPort), ExitReason::Halt);
+        port = r.cpu().d[0];
+        CHECK(port != 0);
+        r.cpu().a[0] = port;
+        r.cpu().d[0] = IOSTD_SIZE;
+        CHECK_EQ(r.exec(exec_lvo::CreateIORequest), ExitReason::Halt);
+        req = r.cpu().d[0];
+        CHECK(req != 0);
+        r.cpu().a[0] = r.str(kNames, "fake.device");
+        r.cpu().d[0] = 0;
+        r.cpu().a[1] = req;
+        r.cpu().d[1] = 0;
+        CHECK_EQ(r.exec(exec_lvo::OpenDevice), ExitReason::Halt);
+        CHECK_EQ(r.get32(req + io_Device), dev);
+        g_exec.set_private_host(mmu.host(), 8);
+        r.cpu().d[0] = 1;
+        r.cpu().d[1] = 0;
+        CHECK_EQ(r.exec(exec_lvo::AllocPrivate), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], kPrivateWindowStart);
+        r.put16(req + mn_Length, IOSTD_SIZE);
+        r.put32(req + io_Data, kPrivateWindowStart);
+    }
+};
+
+void do_io_refuses_a_private_buffer() {
+    PrivateIoRig t;
+    const u32 begin_calls = t.dev_state.begin_calls;
+    t.r.cpu().a[1] = t.req;
+    CHECK_EQ(t.r.exec(exec_lvo::DoIO), ExitReason::Halt);
+    CHECK_EQ(t.r.cpu().d[0], 0xFFFFFFFBu);
+    CHECK_EQ(t.r.get8(t.req + io_Error), 0xFBu);
+    CHECK_EQ(t.dev_state.begin_calls, begin_calls);
+}
+
+void send_io_refuses_a_private_buffer() {
+    PrivateIoRig t;
+    const u32 begin_calls = t.dev_state.begin_calls;
+    t.r.cpu().a[1] = t.req;
+    CHECK_EQ(t.r.exec(exec_lvo::SendIO), ExitReason::Halt);
+    CHECK_EQ(t.dev_state.begin_calls, begin_calls);
+    CHECK_EQ(t.r.get8(t.req + io_Error), 0xFBu);
+    CHECK_EQ(g_exec.get_message(t.port), t.req);
+}
+
 // A device whose Open vector is exec's own OpenDevice stub: each Open call
 // opens the device again, so the nesting limit must end the run instead of
 // recursing until the host stack runs out.
@@ -11223,6 +11310,7 @@ int main() {
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
     a_program_frees_an_unaligned_absolute_block_once();
+    a_program_end_gives_its_private_memory_back();
     a_program_ends_with_its_root_unless_it_detached();
     a_refused_free_keeps_the_program_its_record();
     an_ended_commodity_keeps_its_port_deaf();
@@ -11241,6 +11329,8 @@ int main() {
     blocks_there_is_no_memory_to_record_stay();
     ending_a_shell_stops_its_command_and_keeps_the_shell();
     device_create_open_do_send_check_wait_abort();
+    do_io_refuses_a_private_buffer();
+    send_io_refuses_a_private_buffer();
     device_loaded_through_the_segment_loader();
     a_device_that_cannot_be_loaded_is_no_device();
     the_serial_device_is_not_loaded();

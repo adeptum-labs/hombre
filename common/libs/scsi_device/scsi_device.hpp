@@ -113,9 +113,6 @@ constexpr u32 nsdqr_SupportedCommands = 12;
 constexpr u32 NSDQR_SIZE = 16;
 constexpr u16 NSDEVTYPE_TRACKDISK = 5;
 
-// Device errors exec/io.h leaves out.
-constexpr i8 IOERR_BADADDRESS = -5;
-
 }
 
 class ScsiDevice {

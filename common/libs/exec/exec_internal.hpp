@@ -362,6 +362,18 @@ struct ExecOps {
     static void enqueue_node(void*, Machine& m);
     static void find_name_node(void*, Machine& m);
 
+    // Private memory, exec 60.1 (exec_private.cpp).
+    static void alloc_private(void* ctx, Machine& m);
+    static void free_private(void* ctx, Machine& m);
+    static void create_private_store(void* ctx, Machine& m);
+    static void delete_private_store(void* ctx, Machine& m);
+    static void map_private(void* ctx, Machine& m);
+    static void unmap_private(void* ctx, Machine& m);
+    static void private_info(void* ctx, Machine& m);
+    // Whether an I/O request names a private buffer, which no device may
+    // be given.
+    static bool private_buffer(Exec& e, Bus& b, u32 io);
+
     // --- tasks and signals -----------------------------------------------
 
     static void preempt_hook(void* ctx) { of(ctx).maybe_preempt(); }

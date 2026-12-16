@@ -471,6 +471,12 @@ void ExecOps::do_io_lvo(void* ctx, Machine& m) {
         fault_null(b);
         return;
     }
+    // No device reaches private memory: the request fails at once.
+    if (private_buffer(e, b, io_raw)) {
+        b.w8(io_raw + io_Error, static_cast<u8>(IOERR_BADADDRESS));
+        native::set_result(m, 0xFFFFFFFB);
+        return;
+    }
     b.w8(io_raw + io_Flags, IOF_QUICK);
     b.w8(io_raw + LN_TYPE, NT_MESSAGE);
     if (!b.ok()) {
@@ -511,6 +517,13 @@ void ExecOps::send_io_lvo(void* ctx, Machine& m) {
     }
     if (native::guest_address(m, dev) == 0) {
         fault_null(b);
+        return;
+    }
+    // No device reaches private memory: the request fails at once.
+    if (private_buffer(e, b, io_raw)) {
+        b.w8(io_raw + io_Error, static_cast<u8>(IOERR_BADADDRESS));
+        b.w8(io_raw + LN_TYPE, NT_MESSAGE);
+        (void)reply_msg(e, b, io_raw);
         return;
     }
     b.w8(io_raw + io_Flags, 0);

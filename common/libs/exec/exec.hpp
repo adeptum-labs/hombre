@@ -26,6 +26,7 @@
 #include "../../library_lock.hpp"
 #include "../../m68k_cpu.hpp"
 #include "../../m68k_jit.hpp"
+#include "../../private_spaces.hpp"
 #include "../../sched.hpp"
 #include "../../addr_index.hpp"
 #include "../../nothrow_array.hpp"
@@ -281,6 +282,7 @@ constexpr i8 IOERR_OPENFAIL = -1;
 constexpr i8 IOERR_ABORTED = -2;
 constexpr i8 IOERR_NOCMD = -3;
 constexpr i8 IOERR_BADLENGTH = -4;
+constexpr i8 IOERR_BADADDRESS = -5;
 
 // Node types
 constexpr u8 NT_TASK = 1;
@@ -660,6 +662,11 @@ public:
 
     // Supplies the host context-switch and timer callbacks. Kept across init.
     void set_task_host(const TaskHost& host) { task_host_ = host; }  // helper: sets Hombre up
+
+    // Gives exec the machine's private memory, a program holding at most
+    // limit_units of it; a host without take_block turns it off. What the
+    // old host gave goes back to it first.
+    void set_private_host(const PrivateHost& host, u32 limit_units);  // helper: sets Hombre up
 
     static constexpr u32 kMaxTimerHooks = 8;
 
@@ -1768,6 +1775,13 @@ private:
     // The index of the region that holds [addr, addr + bytes), region_count_
     // if none does.
     u32 region_holding(u32 addr, u32 bytes) const;
+
+    // Private memory (exec_private.cpp).
+    u64 private_key(i32 slot) const;
+    void private_enter(i32 slot);
+    bool private_caller(u64& key) const;
+    static u8* reach_private(void* ctx, u32 addr, u32 bytes);
+    PrivateSpaces private_;
 
     m68k::Machine* m_ = nullptr;
     u32 base_ = 0;

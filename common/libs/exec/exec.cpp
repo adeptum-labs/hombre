@@ -69,7 +69,7 @@ constexpr u32 kExecNegSize = 32768;
 constexpr u32 kExecStrings = 104;
 constexpr u32 kExecBlock = kExecNegSize + SYSBASESIZE + kExecStrings;
 constexpr char kExecName[] = "exec.library";
-constexpr char kExecIdString[] = "exec 60.0 (Hombre)\r\n";
+constexpr char kExecIdString[] = "exec 60.1 (Hombre)\r\n";
 constexpr char kChipName[] = "chip memory";
 constexpr char kFastName[] = "expansion memory";
 constexpr u8 kFastPriority = 0;
@@ -562,6 +562,13 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::AddTail, ExecOps::add_tail_node, "AddTail"},
     {exec_lvo::Remove, ExecOps::remove_node, "Remove"},
     {exec_lvo::NewMinList, ExecOps::new_min_list, "NewMinList"},
+    {exec_lvo::AllocPrivate, ExecOps::alloc_private, "AllocPrivate"},
+    {exec_lvo::FreePrivate, ExecOps::free_private, "FreePrivate"},
+    {exec_lvo::CreatePrivateStore, ExecOps::create_private_store, "CreatePrivateStore"},
+    {exec_lvo::DeletePrivateStore, ExecOps::delete_private_store, "DeletePrivateStore"},
+    {exec_lvo::MapPrivate, ExecOps::map_private, "MapPrivate"},
+    {exec_lvo::UnmapPrivate, ExecOps::unmap_private, "UnmapPrivate"},
+    {exec_lvo::PrivateInfo, ExecOps::private_info, "PrivateInfo"},
     {exec_lvo::RemHead, ExecOps::rem_head_node, "RemHead"},
     {exec_lvo::RemTail, ExecOps::rem_tail_node, "RemTail"},
     {exec_lvo::Enqueue, ExecOps::enqueue_node, "Enqueue"},
@@ -818,6 +825,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         return false;
     }
     m_ = &m;
+    set_private_host(PrivateHost{}, 0);
     free_start_ = free_start;
     Bus b(m);
     if ((fast_end > chip_end &&
@@ -918,9 +926,9 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w16(base_ + LIB_NEGSIZE, kExecNegSize);
     b.w16(base_ + LIB_POSSIZE, SYSBASESIZE);
     b.w16(base_ + LIB_VERSION, kHombreLibVersion);
-    b.w16(base_ + LIB_REVISION, kHombreLibRevision);
+    b.w16(base_ + LIB_REVISION, kExecRevision);
     b.w32(base_ + LIB_IDSTRING, id_string);
-    b.w16(base_ + SoftVer, kHombreLibRevision);  // SoftVer is the revision
+    b.w16(base_ + SoftVer, kExecRevision);  // SoftVer is the revision
     b.w8(base_ + IDNestCnt, 0xFF);
     b.w8(base_ + TDNestCnt, 0xFF);
     b.w16(base_ + AttnFlags,

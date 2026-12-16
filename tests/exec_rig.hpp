@@ -26,6 +26,7 @@
 #include "libs/exec/exec.hpp"
 #include "hardware/rom_image.hpp"
 #include "check.hpp"
+#include "private_spaces.hpp"
 #include "test_guest.hpp"
 
 #include <cstdio>
@@ -107,6 +108,7 @@ public:
     ~Rig() {
         // While the task host still says which processor this is.
         g_jit.set_reach_limit(0);
+        g_exec.set_private_host(PrivateHost{}, 0);
         g_exec.set_this_task(0);
         g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
         g_exec.set_idle_hook(IdleHook{nullptr, nullptr});

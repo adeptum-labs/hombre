@@ -301,6 +301,7 @@ u32 Exec::begin_program(u32 task, u32 seglist, bool fresh) {
     (void)program_index_.add(p.id, entry);
     tc.program = p.id;
     tc.program_root = true;
+    private_enter(sched_.current());
     return p.id;
 }
 
@@ -325,6 +326,7 @@ void Exec::end_program(u32 task) {
     }
     release_holds(native::guest_address(*m_, tasks_[id].task_addr), program);
     settle_program(program);
+    private_enter(sched_.current());
 }
 
 void Exec::claim_for_program(u32 addr, u32 bytes, u8 release) {
@@ -455,6 +457,15 @@ void Exec::settle_program(u32 id) {
     Program* p = find_program(id);
     if (p == nullptr || program_alive(id)) {
         return;
+    }
+    // Nothing of the program runs any more, so its private memory goes,
+    // whether it ended, crashed or was ended.
+    const u32 private_units = private_.end(id);
+    if (private_units != 0) {
+        LogLine().text("exec: a program ended holding ")
+            .dec(private_units * 2)
+            .text(" MiB of private memory")
+            .send();
     }
     const bool doomed = p->doomed;
     const bool keep_ports = p->uses_commodities;
