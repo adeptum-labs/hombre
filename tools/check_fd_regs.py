@@ -23,6 +23,11 @@
 
 The FD files of the Amiga developer kit, under docs/NDK, are only read. The
 check is skipped where they are absent.
+
+It also checks the offsets of the FD files of Hombre's own functions, under
+sdk/fd, against the library's offsets in common/libs, and that they lie past
+what the developer kits' FD files reserve, the NDK's and MorphOS's, when those
+are present.
 """
 
 import argparse
@@ -34,6 +39,9 @@ DEFINITION = re.compile(
     r"FunctionDef\s+\w+\s*\{\s*(\w+)_lvo::\w+\s*,\s*\"(\w+)\"\s*,[^,]+,\s*(\d+)\s*,\s*"
     r"\{([^}]*)\}")
 FUNCTION = re.compile(r"^(\w+)\([^)]*\)\(([^)]*)\)")
+LVO = re.compile(r"constexpr\s+u32\s+(\w+)\s*=\s*(\d+)\s*;")
+# MorphOS's FD files, read only, when its SDK is there.
+MOS_FD = Path("docs") / "MOS-SDK" / "Development" / "gg" / "os-include" / "fd"
 # The libraries whose FD file is not named after them.
 FD_NAMES = {"workbench": "wb"}
 # Functions the FD files list only as private, with no registers to compare.
@@ -50,6 +58,61 @@ def fd_registers(path):
     return found
 
 
+def fd_offsets(path):
+    """The offset of each function of an FD file, by name, and the
+    largest offset the file uses or reserves."""
+    offsets = {}
+    bias = 30
+    highest = 0
+    for line in path.read_text(encoding="latin-1").split("\n"):
+        line = line.strip()
+        if line.startswith("##bias"):
+            bias = int(line.split()[1])
+            highest = max(highest, bias)
+            continue
+        match = FUNCTION.match(line)
+        if match and not line.startswith("*"):
+            offsets[match.group(1)] = bias
+            highest = max(highest, bias)
+            bias += 6
+    return offsets, highest
+
+
+def hombre_findings(root, kits):
+    findings = []
+    for path in sorted((root / "sdk" / "fd").glob("*_hombre_lib.fd")):
+        fd = path.name
+        library = fd[:-len("_hombre_lib.fd")]
+        offsets, _ = fd_offsets(path)
+        lvo_name = "%s_lvo.hpp" % library
+        lvo_path = root / "common" / "libs" / library / lvo_name
+        known = {}
+        if lvo_path.exists():
+            known = {name: int(value) for name, value in
+                     LVO.findall(lvo_path.read_text(encoding="utf-8"))}
+        where = str(path.relative_to(root))
+        for name, offset in offsets.items():
+            if name not in known:
+                findings.append("%s: %s: not in %s" % (where, name, lvo_name))
+            elif known[name] != offset:
+                findings.append("%s: %s: -%d in %s, -%d in %s"
+                                % (where, name, offset, fd, known[name], lvo_name))
+        for kit in kits:
+            kit_fd = kit / ("%s_lib.fd" % FD_NAMES.get(library, library))
+            if not kit_fd.exists() or not offsets:
+                continue
+            theirs, reserved = fd_offsets(kit_fd)
+            for name in offsets:
+                if name in theirs:
+                    findings.append("%s: %s: in both %s and %s"
+                                    % (where, name, kit_fd.name, fd))
+            lowest = min(offsets.values())
+            if lowest <= reserved:
+                findings.append("%s: %s starts at -%d, inside the -%d %s reserves"
+                                % (where, fd, lowest, reserved, kit_fd.name))
+    return findings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     root_default = Path(__file__).resolve().parent.parent
@@ -58,11 +121,14 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     fd_dir = (args.ndk or root / "docs" / "NDK") / "FD"
+    kits = [d for d in (fd_dir, root / MOS_FD) if d.is_dir()]
+    findings = hombre_findings(root, kits)
     if not fd_dir.is_dir():
         print("check_fd_regs: skipped, no docs/NDK")
-        return 0
+        for finding in findings:
+            print(finding)
+        return 1 if findings else 0
     libraries = {}
-    findings = []
     for path in sorted((root / "common").rglob("*.cpp")):
         text = path.read_text(encoding="utf-8")
         for match in DEFINITION.finditer(text):

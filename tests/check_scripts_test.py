@@ -180,5 +180,68 @@ class Registers(unittest.TestCase):
         self.assertIn("check_fd_regs: skipped, no docs/NDK", result.stdout)
 
 
+HOMBRE_FD = """* thing, Hombre's own
+##base _ThingBase
+##bias 3000
+##public
+MakeMore(size)(d0)
+Drop(thing)(a0)
+##end
+"""
+
+LVO_HEADER = """namespace thing_lvo {
+constexpr u32 Make = 30;
+constexpr u32 MakeMore = 3000;
+constexpr u32 Drop = 3006;
+}
+"""
+
+
+class HombreOffsets(unittest.TestCase):
+    def tree(self, fd=HOMBRE_FD, lvo=LVO_HEADER, ndk=FD):
+        tree = Tree(fd=ndk)
+        tree.write("sdk/fd/thing_hombre_lib.fd", fd)
+        tree.write("common/libs/thing/thing_lvo.hpp", lvo)
+        return tree
+
+    def test_matching_offsets_pass(self):
+        result = self.tree().run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_wrong_offset_fails(self):
+        result = self.tree(lvo=LVO_HEADER.replace("3006", "3012")).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Drop: -3006 in thing_hombre_lib.fd, -3012 in thing_lvo.hpp",
+                      result.stdout)
+
+    def test_a_missing_constant_fails(self):
+        lvo = LVO_HEADER.replace("constexpr u32 Drop = 3006;\n", "")
+        result = self.tree(lvo=lvo).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Drop: not in thing_lvo.hpp", result.stdout)
+
+    def test_a_name_the_ndk_has_fails(self):
+        fd = HOMBRE_FD.replace("MakeMore", "Make")
+        lvo = LVO_HEADER.replace("constexpr u32 Make = 30;\n", "").replace("MakeMore", "Make")
+        result = self.tree(fd=fd, lvo=lvo).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Make: in both thing_lib.fd and thing_hombre_lib.fd", result.stdout)
+
+    def test_offsets_inside_the_ndk_fail(self):
+        fd = HOMBRE_FD.replace("##bias 3000", "##bias 30")
+        lvo = LVO_HEADER.replace("3000", "30").replace("3006", "36")
+        result = self.tree(fd=fd, lvo=lvo).run("check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("thing_hombre_lib.fd starts at -30, inside the -30 thing_lib.fd reserves",
+                      result.stdout)
+
+    def test_it_runs_without_the_ndk(self):
+        result = self.tree(lvo=LVO_HEADER.replace("3006", "3012"), ndk=None).run(
+            "check_fd_regs.py")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Drop: -3006 in thing_hombre_lib.fd", result.stdout)
+        self.assertIn("check_fd_regs: skipped, no docs/NDK", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
