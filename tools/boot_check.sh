@@ -140,7 +140,8 @@
 #
 # --hmp-after <marker> "<commands>", which may be given more than once,
 # sends the ';'-separated HMP commands to the QEMU monitor 0.25 s apart once
-# <marker> shows on the serial console, after any --keys were sent. Each
+# <marker> shows on the serial console, after any --keys were sent. Commands
+# joined by '&' go in one write, with no pause for the guest between them. Each
 # one waits for its turn, and for its marker on a line after the one the
 # marker of the one before matched, so
 #   --hmp-after "shell: ready" "drive_add 0 if=none,id=hp0,file=stick.img,format=raw;device_add usb-storage,id=hp0dev,drive=hp0,bus=xhci.0"
@@ -762,7 +763,7 @@ run_hmp_steps() {
         IFS=';' read -ra cmds <<< "${hmp_commands[hmp_next]}"
         hmp_next=$((hmp_next + 1))
         for cmd in "${cmds[@]}"; do
-            [[ -n $cmd ]] && monitor_send "$cmd"
+            [[ -n $cmd ]] && monitor_send "${cmd//&/$'\n'}"
         done
     done
 }
