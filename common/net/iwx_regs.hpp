@@ -455,6 +455,8 @@ inline constexpr u32 kFhRscsrFrameAlign = 0x40;
 inline constexpr u32 kRxMpduMflg2Pad = 0x20;
 inline constexpr u32 kRxMpduResStatusCrcOk = 1u << 0;
 inline constexpr u32 kRxMpduResStatusOverrunOk = 1u << 1;
+inline constexpr u32 kRxMpduResStatusSecEncMsk = 7u << 8;
+inline constexpr u32 kRxMpduResStatusSecCcmEnc = 2u << 8;
 inline constexpr u32 kCmdFailedMsk = 0x40;
 inline constexpr u32 kStatisticsFlgClear = 0x01;
 
