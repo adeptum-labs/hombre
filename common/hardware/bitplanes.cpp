@@ -55,6 +55,14 @@ constexpr u16 kLineBit7 = 0x8000;
 constexpr u32 kPf2Offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};
 constexpr u32 kChunk = 8;
 
+// Copies bytes, rounded up to the next 8, eight at a time: the kernel's memcpy
+// goes byte by byte, which is slow for the rows compared every frame.
+void copy_eights(void* to, const void* from, u32 bytes) {
+    for (u32 at = 0; at < bytes; at += 8) {
+        __builtin_memcpy(static_cast<u8*>(to) + at, static_cast<const u8*>(from) + at, 8);
+    }
+}
+
 u32 fetch_factor(u16 fmode) {
     const u32 bits = fmode & 3;
     return bits == 3 ? 2 : bits != 0 ? 1 : 0;
@@ -231,10 +239,10 @@ void copy_shown(BitplaneLine& to, const BitplaneLine& from) {
     if (from.planes == 0) {
         return;
     }
-    __builtin_memcpy(&to, &from, __builtin_offsetof(BitplaneLine, palette));
-    __builtin_memcpy(to.palette, from.palette, line_colours(from) * sizeof(u32));
+    copy_eights(&to, &from, __builtin_offsetof(BitplaneLine, palette));
+    copy_eights(to.palette, from.palette, line_colours(from) * sizeof(u32));
     for (u32 plane = 0; plane < from.planes; ++plane) {
-        __builtin_memcpy(to.data[plane], from.data[plane], from.words * sizeof(u16));
+        copy_eights(to.data[plane], from.data[plane], from.words * sizeof(u16));
     }
 }
 
