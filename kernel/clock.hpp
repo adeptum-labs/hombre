@@ -23,9 +23,12 @@
 
 #pragma once
 
+#include "../common/clock_source.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
+
+class MmioMapper;
 
 // The PIT input clock, in Hz. One count lasts 1/1193182 s.
 inline constexpr u64 kPitHz = 1193182;
@@ -91,9 +94,17 @@ void clock_keep_monotonic();
 // Waits at least `us` microseconds. Returns at once when no rate is known.
 void delay_us(u64 us);
 
-// Measures the TSC against a 10 ms one-shot of PIT channel 2. Returns false,
-// leaving the clock unset, when the timer does not fire or the rate measured
-// twice lies outside 100 MHz to 10 GHz.
+// Measures the TSC against the PIT, the HPET, the ACPI PM timer or CPUID,
+// in that order, and logs the source. Returns false, leaving the clock unset,
+// when no source gives a rate between 100 MHz and 10 GHz.
+bool clock_start(MmioMapper& mmio);
+
+// The source clock_start measured the TSC with, or None.
+clock_source::Source clock_source_used();
+
+// Measures the TSC against a 10 ms one-shot of PIT channel 2 when clock_start
+// has not run. Returns true when a rate is known; a PIT that failed is not
+// polled again.
 bool clock_init();
 
 inline Deadline deadline_in_us(u64 us) {

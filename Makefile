@@ -698,7 +698,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(BOOT_CHECK) --no-ps2 --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
 	    "gdt loaded" "idt loaded" "breakpoint ok" "lower half unmapped" "cpu0 percpu ok" \
-	    "apic: timer 1000 Hz" \
+	    "apic: timer 1000 Hz" "kHz from pit" \
 	    "framebuffer: " "pci: " "virtio-blk: $$sectors sectors" "virtio-blk: read ok" \
 	    "disk: DMS SIMPLE, 80 tracks" "volume: HombreTest (OFS)" "  S/" "  C/" "  Hello" \
 	    "S:Startup-Sequence:" "  Echo \"Hombre test startup\"" "usb: no controller" \
@@ -1592,6 +1592,12 @@ check-desktop: image image-bios $(TEST_DISK)
 	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
 	    "usable memory: 81" "apic: x2apic" "apic: timer 1000 Hz" "smp: 4 cpus online" \
 	    "usb: keyboard ready" "usb: mouse ready" "m68k: C:Version returned 0"
+	$(BOOT_CHECK) --no-pit --no-ps2 --usb-kbd --disk $(TEST_DISK) --absent "panic:" \
+	    "kHz from hpet" "apic: timer 1000 Hz" "usb: keyboard ready" \
+	    "m68k: C:Version returned 0"
+	$(BOOT_CHECK) --no-pit --no-hpet --no-ps2 --usb-kbd --disk $(TEST_DISK) \
+	    --absent "panic:" "acpi: no hpet" "kHz from pm timer" "apic: timer 1000 Hz" \
+	    "usb: keyboard ready" "m68k: C:Version returned 0"
 
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \

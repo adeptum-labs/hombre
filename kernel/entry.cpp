@@ -273,7 +273,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
 #endif
         splash_progress(1, kSplashKernelSteps);
         pic_mask_all();
-        clock_init();
+        clock_start(mmio);
         // Before anything draws a random number, and before the timer and
         // the other CPUs start, so that the samples run undisturbed.
         entropy_init(*info);
