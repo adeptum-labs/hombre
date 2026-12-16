@@ -302,7 +302,8 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
+        check-mp check-idle check-copper check-sprites check-screens check-direct-draw \
+        check-smc check-cpu020 check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
@@ -1004,6 +1005,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-fastmem
 	$(MAKE) --no-print-directory check-highmem
 	$(MAKE) --no-print-directory check-private
+	$(MAKE) --no-print-directory check-direct-draw
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1863,6 +1865,21 @@ check-screens: image $(TEST_DISK)
 	        python3 -I tools/ppm_colours.py $(SCREENS_SHOTS)-2.ppm FF0000 00FF00 || exit 1; \
 	    done; \
 	done
+
+# Runs directdraw from the shell: a borderless backdrop window on its own
+# screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
+# the red pen 1 it filled with the processor.
+DIRECT_SHOT := $(BUILD)/directdraw
+
+check-direct-draw: image $(TEST_DISK)
+	rm -f $(DIRECT_SHOT).ppm
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "d i r e c t d r a w ret" \
+	    --hmp-after "directdraw: drawn" "screendump $(DIRECT_SHOT).ppm" \
+	    --absent "panic:" --absent "directdraw: wrong" \
+	    "directdraw: window draws into the screen's bitmap" \
+	    "directdraw: drawn" "m68k: C:directdraw returned 0"
+	python3 -I tools/ppm_colours.py $(DIRECT_SHOT).ppm FF0000
 
 # Runs smctest from the shell on one and four processors: the program stores
 # a branch into its own code and runs it in the same basic block, so it counts
@@ -3072,7 +3089,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest wbtask
+                 hightest privtest wbtask directdraw
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
