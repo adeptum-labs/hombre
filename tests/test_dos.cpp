@@ -26,6 +26,7 @@
 #include "libs/timer_device/timer_device.hpp"
 #include "check.hpp"
 #include "failing_memory.hpp"
+#include "fake_private.hpp"
 #include "fs_check.hpp"
 #include "high_store.hpp"
 #include "ofs_writer.hpp"
@@ -6109,6 +6110,28 @@ u32 exec_call(Rig& r, u32 lvo, u32 d0 = 0, u32 d1 = 0, u32 a1 = 0) {
     r.cpu().pc = kCall;
     CHECK_EQ(g_jit.run(kBlocks), ExitReason::Halt);
     return r.cpu().d[0];
+}
+
+// A buffer in private memory goes through dos's own buffer, in pieces.
+void read_and_write_take_private_buffers() {
+    std::vector<u8> window(1u << 20, 0);
+    Rig r;
+    r.m.reach = m68k::PrivateReach{&fake_private::buffer_reach, &window};
+    for (u32 i = 0; i < 200000; ++i) {
+        window[i] = static_cast<u8>(i * 13);
+    }
+    r.str(kData, "RAM:priv");
+    const u32 out = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+    CHECK(out != 0);
+    CHECK_EQ(r.call(dos_lvo::Write, out, kPrivateWindowStart, 200000), 200000u);
+    r.call(dos_lvo::Close, out);
+    const u32 in = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK(in != 0);
+    CHECK_EQ(r.call(dos_lvo::Read, in, kPrivateWindowStart + 0x80000, 200000), 200000u);
+    r.call(dos_lvo::Close, in);
+    CHECK(std::memcmp(window.data(), window.data() + 0x80000, 200000) == 0);
+    CHECK_EQ(r.call(dos_lvo::DeleteFile, kData), DOSTRUE);
+    r.m.reach = m68k::PrivateReach{};
 }
 
 // A library or device exec looks for on disk and does not find leaves the
@@ -12712,6 +12735,7 @@ int main() {
     default_assigns_resolve();
     assign_lock_and_remove();
     ram_files_live_past_the_guest();
+    read_and_write_take_private_buffers();
     assigning_env_seeds_screenmode_prefs();
     assigning_env_without_sys_still_seeds_screenmode_prefs();
     assign_add_multi_directory();

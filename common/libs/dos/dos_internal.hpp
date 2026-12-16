@@ -810,6 +810,7 @@ struct DosOps {
     static void end_notify(void* ctx, Machine& m);
     static void close(void* ctx, Machine& m);
     static bool read_setup(Dos& d, Bus& b, u32 fh, u32 length, u32& slot, u32& n, u32& error);
+    static void read_into_private(Dos& d, Bus& b, u32 slot, u32 buffer, u32 n);
 
     // Overlay loaders read code over code and jump to it without a cache
     // clear.
@@ -821,6 +822,7 @@ struct DosOps {
 
     static void read(void* ctx, Machine& m);
     static void write_to_fh(Dos& d, Bus& b, u32 fh, u32 buffer, u32 length, const char* what);
+    static void write_from_private(Dos& d, Bus& b, u32 slot, u32 buffer, u32 n);
     static void write(void* ctx, Machine& m);
     static void write_chars(void* ctx, Machine& m);
     static bool seek_setup(Dos& d, Bus& b, u32 fh, i32 offset, u32 mode, u32& old, u32& error);

@@ -23,6 +23,8 @@
 
 #include "dos_internal.hpp"
 
+#include "../../private_spaces.hpp"
+#include "../../table_memory.hpp"
 #include "../con_handler.hpp"
 
 namespace hombre {
@@ -813,6 +815,80 @@ bool DosOps::read_setup(Dos& d, Bus& b, u32 fh, u32 length, u32& slot, u32& n, u
     return false;
 }
 
+namespace {
+
+// What dos copies private memory through.
+constexpr u32 kStagingBytes = 64u << 10;
+
+}  // namespace
+
+// Reads into private memory through a buffer of its own: a handler may
+// wait, and meanwhile another task of the program may unmap the memory, so
+// each piece goes in only after its read, with the memory looked up again.
+void DosOps::read_into_private(Dos& d, Bus& b, u32 slot, u32 buffer, u32 n) {
+    if (b.bytes_at(buffer, n) == nullptr) {
+        return;
+    }
+    u8* staging = static_cast<u8*>(TableMemory::take(kStagingBytes));
+    if (staging == nullptr) {
+        set_io_err(d, b, ERROR_NO_FREE_STORE);
+        native::set_result(b.machine(), 0xFFFFFFFF);
+        return;
+    }
+    u32 done = 0;
+    bool ok = true;
+    while (done < n) {
+        const u32 want = n - done < kStagingBytes ? n - done : kStagingBytes;
+        u32 got = 0;
+        ok = read_from_slot(d, b, slot, staging, want, got);
+        if (!ok) {
+            break;
+        }
+        u8* to = got != 0 ? b.bytes_at(buffer + done, got) : nullptr;
+        if (got != 0 && to == nullptr) {
+            TableMemory::give(staging);
+            return;
+        }
+        if (got != 0) {
+            __builtin_memcpy(to, staging, got);
+        }
+        done += got;
+        if (got < want) {
+            break;
+        }
+    }
+    TableMemory::give(staging);
+    native::set_result(b.machine(), ok ? done : 0xFFFFFFFF);
+}
+
+// Writes from private memory the same way: each piece is copied out under
+// the lock before the handler may wait.
+void DosOps::write_from_private(Dos& d, Bus& b, u32 slot, u32 buffer, u32 n) {
+    u8* staging = static_cast<u8*>(TableMemory::take(kStagingBytes));
+    if (staging == nullptr) {
+        fail(d, b, ERROR_NO_FREE_STORE, 0xFFFFFFFF);
+        return;
+    }
+    u32 done = 0;
+    while (done < n) {
+        const u32 piece = n - done < kStagingBytes ? n - done : kStagingBytes;
+        const u8* from = b.bytes_at(buffer + done, piece);
+        if (from == nullptr) {
+            TableMemory::give(staging);
+            return;
+        }
+        __builtin_memcpy(staging, from, piece);
+        if (!write_slot(d, b, slot, staging, piece)) {
+            TableMemory::give(staging);
+            native::set_result(b.machine(), 0xFFFFFFFF);
+            return;
+        }
+        done += piece;
+    }
+    TableMemory::give(staging);
+    native::set_result(b.machine(), n);
+}
+
 void DosOps::read(void* ctx, Machine& m) {
     Dos& d = of(ctx);
     Bus b(m);
@@ -825,6 +901,11 @@ void DosOps::read(void* ctx, Machine& m) {
     }
     if (n == 0) {
         native::set_result(m, 0);
+        return;
+    }
+    if (in_private_window(native::guest_address(m, m.cpu.d[2]))) {
+        b.allow_private();
+        read_into_private(d, b, slot, m.cpu.d[2], n);
         return;
     }
     u8* to = b.bytes_at(m.cpu.d[2], n);
@@ -846,6 +927,11 @@ void DosOps::write_to_fh(Dos& d, Bus& b, u32 fh, u32 buffer, u32 length, const c
     }
     if ((length & 0x80000000) != 0) {
         fail(d, b, ERROR_BAD_NUMBER, 0xFFFFFFFF);
+        return;
+    }
+    if (length != 0 && in_private_window(native::guest_address(b.machine(), buffer))) {
+        b.allow_private();
+        write_from_private(d, b, static_cast<u32>(slot), buffer, length);
         return;
     }
     const u8* from = length != 0 ? b.bytes_at(buffer, length) : nullptr;
