@@ -199,6 +199,29 @@ public:
         return true;
     }
 
+    // Gives virt's 2 MiB slot a PD, with the tables above it, mapping
+    // nothing. False when a table cannot be had or a large page is in the
+    // way.
+    bool ensure_pd(u64 virt) { return ensure_pd_slot(virt) != nullptr; }
+
+    // Gives each empty slot of the top table from first to last an empty
+    // table, so that a copy of the top table made now sees every mapping
+    // made later in that range. False when memory runs out.
+    bool fill_top_level(u32 first, u32 last) {
+        using namespace paging_detail;
+        u64* root = table_at(allocator_, root_);
+        for (u32 i = first; i <= last && i < 512; ++i) {
+            if ((root[i] & Present) == 0) {
+                const u64 child = new_table();
+                if (child == 0) {
+                    return false;
+                }
+                root[i] = child | Present | Writable;
+            }
+        }
+        return true;
+    }
+
     // Sets the flags in `set` and clears those in `clear` on every 2 MiB
     // page of [virt, virt + bytes). virt and bytes must be 2 MiB aligned,
     // bytes non-zero, and Present is not one of the flags. Unless every page

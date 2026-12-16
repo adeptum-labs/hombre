@@ -517,6 +517,50 @@ void map_runs_stops_at_an_existing_mapping() {
     CHECK(translates_to(tables, kGuestWindow + 2 * kMiB, 0x7000000));
 }
 
+void ensure_pd_adds_tables_and_maps_nothing() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    const u64 guest = 0xFFFFC20000000000ull;
+    CHECK(tables.ensure_pd(guest));
+    CHECK(tables.ensure_pd(guest + (1ull << 30)));
+    // The root, the slot's table and two PDs.
+    CHECK_EQ(arena.allocated, 4u);
+    CHECK(tables.ensure_pd(guest + 4096));
+    CHECK_EQ(arena.allocated, 4u);
+    CHECK(!is_mapped(tables, guest));
+    CHECK(tables.map_2m(guest, 0x200000, k2M, Present | Writable));
+    CHECK(translates_to(tables, guest, 0x200000));
+    CHECK_EQ(arena.allocated, 4u);
+}
+
+void fill_top_level_gives_each_slot_a_table() {
+    arena.reset();
+    PageTables tables(arena.allocator());
+    CHECK(tables.map_2m(kDirectMap, 0, k2M, Present | Writable));
+    CHECK_EQ(arena.allocated, 3u);
+    // Slots 257 to 300 have none yet; 256 has the direct map's.
+    CHECK(tables.fill_top_level(256, 300));
+    CHECK_EQ(arena.allocated, 3u + 44u);
+    const u64* root = reinterpret_cast<const u64*>(tables.root());
+    for (u32 i = 256; i <= 300; ++i) {
+        CHECK((root[i] & Present) != 0);
+    }
+    CHECK_EQ(root[301], 0u);
+    CHECK(translates_to(tables, kDirectMap, 0));
+    // A later mapping in a filled slot leaves the top table as it was.
+    const u64 slot290 = root[290];
+    CHECK(tables.map_2m(0xFFFF910000000000ull, 0x400000, k2M, Present | Writable));
+    CHECK_EQ(root[290], slot290);
+    CHECK(translates_to(tables, 0xFFFF910000000000ull, 0x400000));
+}
+
+void fill_top_level_says_when_memory_runs_out() {
+    arena.reset(5);
+    PageTables tables(arena.allocator());
+    CHECK(tables.map_2m(kDirectMap, 0, k2M, Present | Writable));
+    CHECK(!tables.fill_top_level(256, 300));
+}
+
 void dummy_task_entry(void*) {}
 
 // What TaskStacks asks of the TLB and the page allocator, in order.
@@ -739,5 +783,8 @@ int main() {
     map_runs_stops_after_the_bytes_asked_for();
     map_runs_refuses_bad_runs_before_mapping();
     map_runs_stops_at_an_existing_mapping();
+    ensure_pd_adds_tables_and_maps_nothing();
+    fill_top_level_gives_each_slot_a_table();
+    fill_top_level_says_when_memory_runs_out();
     return check::finish("test_paging");
 }
