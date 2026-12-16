@@ -224,6 +224,7 @@ void detach(const HostRef& ref, const xhci::DeviceRoute& route) {
     }
     bool had_storage = false;
     if (ref.xhci != nullptr) {
+        ref.xhci->retire_storage(route);
         const u32 count = ref.xhci->storage_count();
         for (u32 i = 0; i < count; ++i) {
             const Xhci::StorageDevice* entry = ref.xhci->storage_entry(i);
