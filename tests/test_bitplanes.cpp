@@ -102,6 +102,7 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
     line.half = line.planes == CustomChips::kBitplanes && !line.hires && !line.dual &&
                 noise.next(2) != 0;
     line.lisa = noise.next(2) != 0;
+    line.bplam = static_cast<u8>(noise.next(3) == 0 ? noise.next(0x100) : 0);
     // Few words often, so that the data ends inside what is asked for.
     line.words =
         static_cast<u8>(noise.next(noise.next(4) == 0 ? 4 : kMaxFetchWords + 1));
@@ -333,6 +334,165 @@ void begin_line_takes_dual_playfield_and_priority() {
     CHECK(!single.pf2pri);
 }
 
+// BPLCON4's BPLAM and the chip set's halving are taken when the fetch starts.
+void begin_line_takes_bplam_and_lisa() {
+    const auto set_up = [](CustomChips& chips) {
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+        chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        chips.write_word(CustomChips::DDFSTRT, 0x0038);
+        chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+        chips.write_word(CustomChips::BPLCON3, 0x2C00);
+        chips.write_word(CustomChips::COLOR00, 0x000F);
+        chips.write_word(CustomChips::COLOR00 + 2, 0x00F0);
+        chips.write_word(CustomChips::BPLCON3, 0x0C00);
+        chips.write_word(CustomChips::COLOR00, 0);
+        chips.write_word(CustomChips::COLOR00 + 2, 0x0F00);
+        chips.write_word(CustomChips::BPLCON0, 0x1200);
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        set_up(chips);
+        BitplaneLine line{};
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK(line.lisa);
+        CHECK_EQ(line.bplam, 0);
+        CHECK_EQ(line.palette[1], 0xFF0000u);
+        chips.write_word(CustomChips::BPLCON4, 0x2011);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(line.bplam, 0x20);
+        CHECK_EQ(line.palette[0], 0x0000FFu);
+        CHECK_EQ(line.palette[1], 0x00FF00u);
+        chips.write_word(CustomChips::BPLCON0, 0x6200);
+        chips.write_word(CustomChips::BPLCON4, 0xE011);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK(line.half);
+        CHECK_EQ(line.palette[1], 0xFF0000u);
+    }
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Ecs);
+    set_up(chips);
+    chips.write_word(CustomChips::BPLCON4, 0x2011);
+    BitplaneLine line{};
+    begin_line(chips, plane_fetch(chips), line);
+    CHECK(!line.lisa);
+    CHECK_EQ(line.bplam, 0);
+}
+
+// A line from Lisa halves each 8-bit level, not each 4-bit one.
+void lisa_halves_each_eight_bit_level() {
+    BitplaneLine line{};
+    line.planes = 6;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.half = true;
+    line.lisa = true;
+    line.data[0][0] = 0x8000;
+    line.data[5][0] = 0xC000;
+    line.palette[1] = 0xFF9933;
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, 0x886644};
+    const DisplayWindow window{0, 1, 0x81, 3};
+    u32 rgb[6]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x7F4C19u);
+    CHECK_EQ(rgb[2], 0x443322u);
+    CHECK_EQ(rgb[4], 0x886644u);
+}
+
+// BPLAM's bit 5 swaps which extra half bright pixels are halved.
+void bplam_bit_5_swaps_the_halves() {
+    BitplaneLine line{};
+    line.planes = 6;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.half = true;
+    line.lisa = true;
+    line.bplam = 0x20;
+    line.data[0][0] = 0x8000;
+    line.data[5][0] = 0xC000;
+    line.palette[0] = 0x80A0C0;
+    line.palette[1] = 0x204060;
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, 0x886644};
+    const DisplayWindow window{0, 1, 0x80, 4};
+    u32 rgb[8]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x886644u);
+    CHECK_EQ(rgb[2], 0x204060u);
+    CHECK_EQ(rgb[4], 0x80A0C0u);
+    CHECK_EQ(rgb[6], 0x405060u);
+}
+
+// With BPLAM set, zero pixels show entry 0 from the first fetched pixel on.
+void bplam_starts_at_the_first_fetched_pixel() {
+    BitplaneLine line{};
+    line.planes = 1;
+    line.words = 1;
+    line.first = 0x91;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.bplam = 0x20;
+    line.data[0][0] = 0x8000;
+    line.palette[0] = 0x0000FF;
+    line.palette[1] = 0x00FF00;
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, 0x112233};
+    const DisplayWindow window{0, 1, 0x80, 0x20};
+    u32 rgb[64]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x112233u);
+    CHECK_EQ(rgb[2], 0x112233u);
+    CHECK_EQ(rgb[34], 0x00FF00u);
+    CHECK_EQ(rgb[36], 0x0000FFu);
+
+    line.bplam = 0;
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[36], 0x112233u);
+
+    SpriteLine sprites{};
+    sprites.count = 1;
+    sprites.window_start = 0x81;
+    sprites.window_stop = 0x1C1;
+    sprites.palette[1] = 0xFF0000;
+    sprites.starts[0] = SpriteStart{0x91, 0x8000, 0x0000, 0, 0};
+    window_row(copper, line, window, rgb, sprites);
+    CHECK_EQ(rgb[36], 0xFF0000u);
+}
+
+// Lines that pick their colours with BPLAM differ in entry 0 too.
+void line_equality_sees_bplam() {
+    BitplaneLine first{};
+    first.planes = 1;
+    first.words = 1;
+    first.window_start = 0x81;
+    first.window_stop = 0x1C1;
+    BitplaneLine second = first;
+    CHECK(first == second);
+    second.bplam = 0x20;
+    CHECK(!(first == second));
+    second.bplam = 0;
+    second.palette[0] = 0x123456;
+    CHECK(first == second);
+    first.bplam = 0x20;
+    second.bplam = 0x20;
+    CHECK(!(first == second));
+    second.palette[0] = first.palette[0];
+    CHECK(first == second);
+    second.lisa = true;
+    CHECK(!(first == second));
+}
+
 // Plane 6 halves the colour the other five pick, the background too, and
 // only where six low resolution planes make one playfield without HAM.
 void extra_half_bright_halves_colours() {
@@ -388,6 +548,10 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
     reference_pixels(planes, window.left * 2, columns, pixels);
     u32 next = 1;
     u32 background = line.segments[0].rgb;
+    const u32 bplam = planes.planes != 0 ? planes.bplam : 0;
+    const u32 first =
+        2 * (planes.first > planes.window_start ? planes.first : planes.window_start);
+    const u32 stop = u32{planes.window_stop} * 2;
     const bool half = planes.planes != 0 && planes.half;
     const bool lisa = planes.planes != 0 && planes.lisa;
     for (u32 x = 0; x < columns; ++x) {
@@ -395,14 +559,16 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
             background = line.segments[next].rgb;
         }
+        const u32 pos = window.left * 2 + x;
         const u32 code = pixels[x];
-        if (code == 0) {
+        const bool inside = planes.planes != 0 && pos >= first && pos < stop;
+        if (code == 0 && !(bplam != 0 && inside)) {
             rgb[x] = background;
             continue;
         }
         const u32 number = code % kPlaneColours;
-        const u32 base = number != 0 ? planes.palette[number] : background;
-        const bool dim = half && code >= kPlaneColours;
+        const u32 base = (bplam == 0 && number == 0) ? background : planes.palette[number];
+        const bool dim = half && (((code >> 5) ^ (bplam >> 5)) & 1) != 0;
         rgb[x] = dim ? (lisa ? halved_lisa(base) : halved_denise(base)) : base;
     }
 }
@@ -449,6 +615,11 @@ int main() {
     dual_playfields_map_colours_and_priority();
     dual_playfields_scroll_apart();
     begin_line_takes_dual_playfield_and_priority();
+    begin_line_takes_bplam_and_lisa();
+    lisa_halves_each_eight_bit_level();
+    bplam_bit_5_swaps_the_halves();
+    bplam_starts_at_the_first_fetched_pixel();
+    line_equality_sees_bplam();
     extra_half_bright_halves_colours();
     random_lines_give_the_same_rows();
     return check::finish("test_bitplanes");

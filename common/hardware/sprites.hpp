@@ -58,11 +58,12 @@
 // line. A match loads SPRnDATA and SPRnDATB and shows 16 low resolution
 // pixels, the MSB first, on positions HSTART + 1 to HSTART + 16. A position
 // rewritten later in the line matches again, and the new match cuts a copy
-// still showing. Pixels show only inside the window, in COLOR17 to COLOR31:
-// an unattached sprite n has the value of its two data bits and the colour
-// 16 + 4 * (n / 2) + value, 0 transparent; an odd sprite with ATTACH set
-// joins its even partner, and the pair's four bits choose COLOR17 to
-// COLOR31. A lower numbered sprite is in front of a higher one, the even
+// still showing. Pixels show only inside the window, in the even sprites'
+// colours ESPRM * 16 + 4 * pair + value and the odd sprites' OSPRM * 16 +
+// 4 * pair + value, 0 transparent; an odd sprite with ATTACH set joins its
+// even partner, and the pair's four bits choose the odd bank's colour
+// OSPRM * 16 + value 1 to 15. Both banks are 1 unless BPLCON4 says otherwise
+// under AGA. A lower numbered sprite is in front of a higher one, the even
 // sprite of an unattached pair in front of its odd one. BPLCON2's PF1P and
 // PF2P put pair p in front of playfield 1 and playfield 2 when p is below
 // their codes, PF2P alone counting without dual playfields, and a playfield
@@ -81,6 +82,7 @@ struct CopperMemory;
 
 inline constexpr u32 kMaxSpriteStarts = 16;
 inline constexpr u32 kSpriteColours = 16;      // COLOR16 to COLOR31
+inline constexpr u32 kSpritePalette = 2 * kSpriteColours;
 // Window row pixels at or above this are sprite colours: kSpritePixelBase
 // + the colour register minus 16.
 inline constexpr u32 kSpritePixelBase = 64;
@@ -119,16 +121,19 @@ struct SpriteStart {
 // The sprites a line shows: their starts, each sprite's in the order it
 // matched, and from the first start on the window's horizontal start and
 // stop in lores positions, BPLCON2's codes for playfields 1 and 2, 0 to 4,
-// whether the line is in dual playfield mode, and COLOR16 to COLOR31. A line
-// with no start shows no sprite.
+// whether the line is in dual playfield mode, and the sprite colours:
+// entries 0 to 15 are the even sprites' bank and 16 to 31 the odd sprites'
+// and attached pairs' bank, filled only when odd_offset is set. A line with
+// no start shows no sprite.
 struct SpriteLine {
     u8 count;
     u8 front_pairs1;
     u8 front_pairs2;
     bool dual;
+    u8 odd_offset;
     u16 window_start;
     u16 window_stop;
-    u32 palette[kSpriteColours];
+    u32 palette[kSpritePalette];
     SpriteStart starts[kMaxSpriteStarts];
 
     // Equal when the lines show the same sprites: what neither shows is

@@ -64,6 +64,9 @@ constexpr u32 kPalOverscanFirstLine = 0x1A;
 constexpr u32 kPalOverscanHeight = 0x138 - kPalOverscanFirstLine;
 constexpr u32 kNtscOverscanFirstLine = 0x15;
 constexpr u32 kNtscOverscanHeight = 0x106 - kNtscOverscanFirstLine;
+// Window row pixel code for a zero playfield pixel inside the window when
+// BPLAM is set: shown in the colour of palette entry 0.
+constexpr u32 kWindowZero = kSpritePixelBase + kSpritePalette;
 
 u32 halved(u32 rgb, bool lisa) { return lisa ? halved_lisa(rgb) : halved_denise(rgb); }
 
@@ -623,14 +626,20 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
                                                              : kMaxWindowColumns;
     plane_pixels(planes, window.left * 2, columns, pixels);
     // The planes' and sprites' colours hold for the line: each is worked out once.
-    u32 colours[kSpritePixelBase + kSpriteColours];
+    u32 colours[kWindowZero + 1];
     const bool shown = planes.planes != 0;
     const bool half = shown && planes.half;
     const bool lisa = shown && planes.lisa;
+    const bool swap = half && (planes.bplam & 0x20) != 0;
+    const bool masked = shown && planes.bplam != 0;
     for (u32 i = 0; i < kPlaneColours; ++i) {
-        colours[i] = planes.palette[i];
-        if (half) {
-            colours[kPlaneColours + i] = halved(planes.palette[i], lisa);
+        const u32 full = planes.palette[i];
+        if (!half) {
+            colours[i] = full;
+        } else {
+            const u32 dim = halved(full, lisa);
+            colours[i] = swap ? dim : full;
+            colours[kPlaneColours + i] = swap ? full : dim;
         }
     }
     if (sprites.count != 0) {
@@ -638,11 +647,32 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
         for (u32 i = 1; i < kSpriteColours; ++i) {
             colours[kSpritePixelBase + i] = sprites.palette[i];
         }
+        if (sprites.odd_offset != 0) {
+            for (u32 i = kSpriteColours + 1; i < kSpritePalette; ++i) {
+                colours[kSpritePixelBase + i] = sprites.palette[i];
+            }
+        }
+    }
+    const u32 left = window.left * 2;
+    if (masked) {
+        colours[kWindowZero] = colours[0];
+        const u32 first = planes.first > planes.window_start ? planes.first : planes.window_start;
+        const u32 start = u32{first} * 2;
+        const u32 stop = u32{planes.window_stop} * 2;
+        const u32 zero_from = start > left ? start - left : 0;
+        const u32 zero_to = stop > left ? stop - left : 0;
+        const u32 zero_end = zero_to < columns ? zero_to : columns;
+        for (u32 zero = zero_from < columns ? zero_from : columns; zero < zero_end; ++zero) {
+            if (pixels[zero] == 0) {
+                pixels[zero] = kWindowZero;
+            }
+        }
     }
     // A segment's columns at a time, its background as the colour of pixel 0.
-    const u32 left = window.left * 2;
     colours[0] = line.segments[0].rgb;
-    colours[kPlaneColours] = halved(line.segments[0].rgb, lisa);
+    if (!masked) {
+        colours[kPlaneColours] = halved(line.segments[0].rgb, lisa);
+    }
     u32 x = 0;
     for (u32 next = 1; x < columns; ++next) {
         u32 end = columns;
@@ -658,7 +688,9 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
         }
         if (next < line.count) {
             colours[0] = line.segments[next].rgb;
-            colours[kPlaneColours] = halved(line.segments[next].rgb, lisa);
+            if (!masked) {
+                colours[kPlaneColours] = halved(line.segments[next].rgb, lisa);
+            }
         }
     }
 }

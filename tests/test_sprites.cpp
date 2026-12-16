@@ -524,6 +524,103 @@ void the_tracker_sees_sprite_changes() {
     CHECK(first == second);
 }
 
+void sprite_colours_follow_their_banks() {
+    const auto shown = [](Chipset chipset, bool banked) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.enable_sprite_dma();
+        r.put(0x2000, {0x2C40, 0x2D00, 0x8000, 0, 0, 0});
+        r.put(0x2100, {0x2C48, 0x2D00, 0x8000, 0, 0, 0});
+        put_prefix(r);
+        put_moves(r, {0x0106, 0x2C00, 0x01A2, 0x0F00, 0x0106, 0x4C00, 0x01A2, 0x00F0,
+                      0x0106, 0x0C00, 0x01A2, 0x000F, 0x010C,
+                      static_cast<u16>(banked ? 0x0035 : 0x0011), 0x0120, 0, 0x0122, 0x2000,
+                      0x0124, 0, 0x0126, 0x2100, 0xFFFF, 0xFFFE});
+        r.run();
+        const std::vector<u32> row = row_of(r, 0x2C);
+        return std::pair<u32, u32>{row[0], row[16]};
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        const std::pair<u32, u32> banked = shown(chipset, true);
+        CHECK_EQ(banked.first, 0xFF0000u);
+        CHECK_EQ(banked.second, 0x00FF00u);
+        const std::pair<u32, u32> same = shown(chipset, false);
+        CHECK_EQ(same.first, 0x0000FFu);
+        CHECK_EQ(same.second, 0x0000FFu);
+    }
+    const std::pair<u32, u32> ecs = shown(Chipset::Ecs, true);
+    CHECK_EQ(ecs.first, 0x0000FFu);
+    CHECK_EQ(ecs.second, 0x0000FFu);
+}
+
+void odd_and_attached_sprites_take_the_odd_bank() {
+    SpriteLine line{};
+    line.count = 2;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.odd_offset = 16;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0x0000, 0, 0};
+    line.starts[1] = SpriteStart{0x80, 0x4000, 0x0000, 1, 0};
+    u8 pixels[640]{};
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{pixels[2]}, kSpritePixelBase + 17);
+
+    line.starts[0].attached = 1;
+    line.starts[1].attached = 1;
+    line.starts[0].data_a = 0x8000;
+    line.starts[1].data_a = 0x8000;
+    __builtin_memset(pixels, 0, sizeof pixels);
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 16 + 5);
+
+    line.palette[16 + 5] = 0xFFFF00;
+    CopperLine copper{};
+    copper.count = 1;
+    const BitplaneLine planes{};
+    const DisplayWindow window = display_window(VideoStandard::Pal);
+    std::vector<u32> row(window.columns());
+    window_row(copper, planes, window, row.data(), line);
+    CHECK_EQ(row[0], 0xFFFF00u);
+
+    line.odd_offset = 0;
+    line.starts[0].attached = 0;
+    line.starts[1].attached = 0;
+    line.starts[0].data_a = 0x8000;
+    line.starts[1].data_a = 0x4000;
+    __builtin_memset(pixels, 0, sizeof pixels);
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{pixels[2]}, kSpritePixelBase + 1);
+
+    line.starts[0].attached = 1;
+    line.starts[1].attached = 1;
+    line.starts[0].data_a = 0x8000;
+    line.starts[1].data_a = 0x8000;
+    __builtin_memset(pixels, 0, sizeof pixels);
+    add_sprite_pixels(line, 0x81 * 2, 640, pixels);
+    CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 5);
+}
+
+void sprite_equality_sees_the_odd_bank() {
+    SpriteLine first{};
+    first.count = 1;
+    first.window_start = 0x81;
+    first.window_stop = 0x1C1;
+    first.starts[0] = SpriteStart{0x80, 0x8000, 0x0000, 0, 0};
+    SpriteLine second = first;
+    CHECK(first == second);
+    second.odd_offset = 16;
+    CHECK(!(first == second));
+    first.odd_offset = 16;
+    CHECK(first == second);
+    second.palette[17] = 0xFF0000;
+    CHECK(!(first == second));
+    first.odd_offset = 0;
+    second.odd_offset = 0;
+    CHECK(first == second);
+}
+
 void sprites_in_the_border_need_the_overscan_window() {
     Rig r;
     put_prefix(r, 0x2C58);
@@ -561,6 +658,9 @@ int main() {
     an_early_fetch_takes_the_last_sprites();
     a_static_frame_shows_a_manual_sprite();
     the_tracker_sees_sprite_changes();
+    sprite_colours_follow_their_banks();
+    odd_and_attached_sprites_take_the_odd_bank();
+    sprite_equality_sees_the_odd_bank();
     sprites_in_the_border_need_the_overscan_window();
     return check::finish("test_sprites");
 }

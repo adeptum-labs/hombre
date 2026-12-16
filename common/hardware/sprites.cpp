@@ -207,8 +207,21 @@ void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
         out.front_pairs2 =
             front_pairs(static_cast<u16>((con2 >> kFrontShift) & kFrontBits));
         out.dual = (chips_->bplcon0() & CustomChips::kDualPlayfield) != 0;
+        u32 even = 1;
+        u32 odd = 1;
+        if (chips_->has_aga()) {
+            const u16 con4 = chips_->bplcon4();
+            even = (con4 >> 4) & 0xF;
+            odd = con4 & 0xF;
+        }
+        out.odd_offset = static_cast<u8>(even == odd ? 0 : kSpriteColours);
         for (u32 i = 0; i < kSpriteColours; ++i) {
-            out.palette[i] = chips_->colour_rgb(16 + i);
+            out.palette[i] = chips_->colour_rgb(even * 16 + i);
+        }
+        if (out.odd_offset != 0) {
+            for (u32 i = 0; i < kSpriteColours; ++i) {
+                out.palette[kSpriteColours + i] = chips_->colour_rgb(odd * 16 + i);
+            }
         }
     }
     out.starts[out.count++] =
@@ -225,13 +238,20 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
         return true;
     }
     if (front_pairs1 != other.front_pairs1 || front_pairs2 != other.front_pairs2 ||
-        dual != other.dual || window_start != other.window_start ||
-        window_stop != other.window_stop) {
+        dual != other.dual || odd_offset != other.odd_offset ||
+        window_start != other.window_start || window_stop != other.window_stop) {
         return false;
     }
     for (u32 i = 1; i < kSpriteColours; ++i) {
         if (palette[i] != other.palette[i]) {
             return false;
+        }
+    }
+    if (odd_offset != 0) {
+        for (u32 i = kSpriteColours + 1; i < kSpritePalette; ++i) {
+            if (palette[i] != other.palette[i]) {
+                return false;
+            }
         }
     }
     const u32 kept = count;
@@ -304,7 +324,9 @@ void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) 
                 continue;
             }
             const u32 value = (b & 3) != 0 ? (b & 3) : (b >> 2);
-            colour[x - lo] = static_cast<u8>(attached ? b : 4 * p + value);
+            colour[x - lo] = static_cast<u8>(
+                attached ? b + line.odd_offset
+                         : 4 * p + value + ((b & 3) == 0 ? line.odd_offset : 0));
             pair_of[x - lo] = static_cast<u8>(p);
         }
     }

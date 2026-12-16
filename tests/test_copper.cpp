@@ -1757,9 +1757,132 @@ void the_colours_and_the_display_show_from_the_beam() {
     CHECK(!CustomChips::shows_from_the_beam(CustomChips::BPL1PTH, 4));
 }
 
+// A list that writes colours through BPLCON3's bank and LOCT reaches entries
+// past the first 32.
+void a_banked_list_loads_the_palette() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.put(kList, {0x0106, 0x6C00, 0x0180, 0x0F00, 0x0106, 0x6E00, 0x0180, 0x0012,
+                      0x0106, 0x0C00, 0xFFFF, 0xFFFE});
+        r.run();
+        CHECK_EQ(r.chips.colour_rgb(96), 0xF00102u);
+        CHECK_EQ(r.chips.colour_rgb(0), 0u);
+        CHECK_EQ(r.frame->line[100].count, 1u);
+        CHECK_EQ(r.rgb_at(100, kVisible), 0u);
+    }
+}
+
+// A COLOR00 MOVE makes a segment only from entry 0, the bank 0 colour.
+void colour00_moves_make_segments_only_in_bank_0() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.put(kList, {0x2C07, 0xFFFE, 0x0180, 0x0F00, 0x0106, 0x0E00, 0x0180, 0x0080,
+                      0x0106, 0x0C00, 0x0106, 0x2C00, 0x0180, 0x000F, 0x0106, 0x0C00,
+                      0xFFFF, 0xFFFE});
+        r.run();
+        CHECK_EQ(r.frame->line[0x2C].count, 3u);
+        CHECK_EQ(r.frame->line[0x2C].segments[0].rgb, 0u);
+        CHECK_EQ(r.frame->line[0x2C].segments[1].rgb, 0xFF0000u);
+        CHECK_EQ(r.frame->line[0x2C].segments[2].rgb, 0xF00800u);
+        CHECK_EQ(r.rgb_at(0x2C, 0xE2), 0xF00800u);
+        CHECK_EQ(r.chips.colour_rgb(32), 0x0000FFu);
+    }
+    Rig r;
+    r.chips.set_chipset(Chipset::Ecs);
+    r.put(kList, {0x2C07, 0xFFFE, 0x0180, 0x0F00, 0x0106, 0x0E00, 0x0180, 0x0080,
+                  0x0106, 0x0C00, 0x0106, 0x2C00, 0x0180, 0x000F, 0x0106, 0x0C00,
+                  0xFFFF, 0xFFFE});
+    r.run();
+    CHECK_EQ(r.rgb_at(0x2C, 0xE2), 0x0000FFu);
+}
+
+// A list of the OCS years shows the same on every chip set.
+void an_old_list_shows_alike_on_every_chip_set() {
+    const DisplayWindow window = display_window(VideoStandard::Pal, true);
+    std::vector<u32> first;
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | CustomChips::kDmaEnable |
+                                                     CustomChips::kCopperDma | 0x0100);
+        r.put(0x4000, {0xF0F0, 0xFF00});
+        r.put(0x4100, {0xCCCC, 0x0FF0});
+        r.put(kList, {0x0100, 0x2200, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0092, 0x0038,
+                      0x0094, 0x00D0, 0x0108, 0, 0x010A, 0, 0x00E0, 0, 0x00E2, 0x4000,
+                      0x00E4, 0, 0x00E6, 0x4100, 0x0180, 0x0123, 0x0182, 0x0F93,
+                      0x0184, 0x00F8, 0x0186, 0x0ABC, 0x2C07, 0xFFFE, 0x0180, 0x0F00,
+                      0x2E07, 0xFFFE, 0x0180, 0, 0xFFFF, 0xFFFE});
+        r.run(kPalTiming);
+        std::vector<u32> shown;
+        for (u32 line = 0x2B; line <= 0x2F; ++line) {
+            std::vector<u32> row(window.columns());
+            window_row(r.frame->line[line], r.frame->bitplanes[line], window, row.data(),
+                       r.frame->sprites[line]);
+            if (line == 0x2C) {
+                CHECK_EQ(row[2 * (0x81 - 0x58)], 0xAABBCCu);
+            }
+            shown.insert(shown.end(), row.begin(), row.end());
+        }
+        if (first.empty()) {
+            first = shown;
+        } else {
+            CHECK(shown == first);
+        }
+    }
+}
+
+// BPLAM XORs the playfield's colour index with BPLCON4's high byte.
+void bplam_moves_the_playfield_colours() {
+    const DisplayWindow window = display_window(VideoStandard::Pal, true);
+    const auto show = [](Chipset chipset, u16 con4) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | CustomChips::kDmaEnable |
+                                                     CustomChips::kCopperDma | 0x0100);
+        r.put(0x4000, {0xFF00});
+        r.put(kList, {0x0106, 0x2C00, 0x0180, 0x000F, 0x0182, 0x00F0, 0x0106, 0x0C00,
+                      0x0180, 0, 0x0182, 0x0F00, 0x010C, con4, 0x0100, 0x1200, 0x008E,
+                      0x2C81, 0x0090, 0x2CC1, 0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0,
+                      0x00E0, 0, 0x00E2, 0x4000, 0xFFFF, 0xFFFE});
+        r.run(kPalTiming);
+        const DisplayWindow over = display_window(VideoStandard::Pal, true);
+        std::vector<u32> rows(2 * over.columns());
+        window_row(r.frame->line[0x2B], r.frame->bitplanes[0x2B], over, rows.data());
+        window_row(r.frame->line[0x2C], r.frame->bitplanes[0x2C], over,
+                   rows.data() + over.columns());
+        return rows;
+    };
+    const auto c = [](u32 p) { return 2 * (p - 0x58); };
+    const u32 second = window.columns();
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        const std::vector<u32> rows = show(chipset, 0x2011);
+        for (u32 x = 0; x < window.columns(); ++x) {
+            CHECK_EQ(rows[x], 0u);
+        }
+        CHECK_EQ(rows[second + c(0x80)], 0u);
+        CHECK_EQ(rows[second + c(0x81)], 0x00FF00u);
+        CHECK_EQ(rows[second + c(0x89)], 0x0000FFu);
+        CHECK_EQ(rows[second + c(0x1C0)], 0x0000FFu);
+        CHECK_EQ(rows[second + c(0x1C1)], 0u);
+
+        const std::vector<u32> same = show(chipset, 0x0011);
+        CHECK_EQ(same[second + c(0x81)], 0xFF0000u);
+        CHECK_EQ(same[second + c(0x89)], 0u);
+    }
+    const std::vector<u32> ecs = show(Chipset::Ecs, 0x2011);
+    CHECK_EQ(ecs[second + c(0x81)], 0xFF0000u);
+    CHECK_EQ(ecs[second + c(0x89)], 0u);
+}
+
 int main() {
     the_dma_pointers_and_modulos_move_with_the_beam();
     the_colours_and_the_display_show_from_the_beam();
+    a_banked_list_loads_the_palette();
+    colour00_moves_make_segments_only_in_bank_0();
+    an_old_list_shows_alike_on_every_chip_set();
+    bplam_moves_the_playfield_colours();
     an_empty_list_keeps_the_colour_the_register_holds();
     wait_and_move_make_a_bar();
     lines_past_255_need_a_wait_for_line_255();
