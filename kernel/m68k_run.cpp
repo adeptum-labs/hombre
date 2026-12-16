@@ -92,6 +92,7 @@
 #include "g80/g80_display_api.hpp"
 #include "gfx_select.hpp"
 #include "guest_map.hpp"
+#include "high_memory.hpp"
 #include "clock.hpp"
 #include "code_region.hpp"
 #include "kheap.hpp"
@@ -3358,6 +3359,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                                           : "m68k: processor 68020");
     serial::write(auto_cpu ? "\n" : ", as chosen\n");
     vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
+    // What the guest cannot reach goes to RAM:, the disk caches and
+    // private memory.
+    (void)high_memory_claim(pages, keep_pages);
     // The machine starts as an NTSC one, the standard of the default
     // monitor's modes, until a PAL screen comes to the front. A boot block
     // starts the machine as a PAL one.
