@@ -2979,7 +2979,8 @@ M68K_LD       := m68k-linux-gnu-ld
 M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest cgxtest \
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
-                 blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest
+                 blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
+                 hightest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
