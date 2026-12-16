@@ -322,9 +322,10 @@ constexpr u8 port_id(const Trb& trb) {
     return static_cast<u8>((trb.parameter >> 24) & 0xFFu);
 }
 
-struct KeyboardInterface {
+struct BootHid {
     u8 configuration_value;
     u8 interface_number;
+    u8 protocol;
     u8 endpoint_address;
     u16 max_packet;
     u8 interval;
@@ -410,52 +411,62 @@ constexpr const char* speed_name(u8 speed) {
     }
 }
 
-// Walks the length and type pairs of a configuration descriptor and reports the
-// first HID boot interface with class 3, subclass 1 and `protocol` (1 keyboard,
-// 2 mouse), followed by its interrupt IN endpoint. A descriptor shorter than
-// two bytes or one that reaches past the buffer makes the whole descriptor
-// invalid.
-constexpr bool find_boot_hid(const u8* config, u32 length, u8 protocol, KeyboardInterface& out) {
+// Walks the length and type pairs of the first configuration's descriptor
+// and reports every boot HID interface (class 3, subclass 1, protocol 1
+// keyboard or 2 mouse, alternate setting 0) with its first interrupt IN
+// endpoint, in descriptor order. A descriptor shorter than two bytes, of
+// length 0 or one that reaches past the buffer ends the walk. Returns the
+// number of entries written, at most `capacity`.
+constexpr u32 find_boot_hids(const u8* config, u32 length, BootHid* out, u32 capacity) {
+    if (config == nullptr || out == nullptr || capacity == 0) {
+        return 0;
+    }
+    u32 found = 0;
     u32 offset = 0;
     u8 configuration_value = 0;
     u8 interface_number = 0;
+    u8 protocol = 0;
     bool boot_interface = false;
     while (offset < length) {
         if (length - offset < 2u) {
-            return false;
+            break;
         }
         const u8 descriptor_length = config[offset];
         const u8 descriptor_type = config[offset + 1];
         if (descriptor_length < 2 || static_cast<u32>(descriptor_length) > length - offset) {
-            return false;
+            break;
         }
         if (descriptor_type == kDescriptorConfiguration && descriptor_length >= 9) {
             configuration_value = config[offset + 5];
         } else if (descriptor_type == kDescriptorInterface) {
-            boot_interface = descriptor_length >= 9 && config[offset + 5] == kHidClass &&
-                             config[offset + 6] == kBootSubclass &&
-                             config[offset + 7] == protocol;
-            if (boot_interface) {
+            boot_interface = false;
+            if (descriptor_length >= 9 && config[offset + 3] == 0 &&
+                config[offset + 5] == kHidClass && config[offset + 6] == kBootSubclass &&
+                (config[offset + 7] == kKeyboardProtocol ||
+                 config[offset + 7] == kMouseProtocol)) {
+                boot_interface = true;
                 interface_number = config[offset + 2];
+                protocol = config[offset + 7];
             }
         } else if (descriptor_type == kDescriptorEndpoint && boot_interface &&
                    descriptor_length >= 7 &&
                    (config[offset + 3] & kEndpointInterrupt) == kEndpointInterrupt &&
                    (config[offset + 2] & kEndpointIn) != 0) {
-            out.configuration_value = configuration_value;
-            out.interface_number = interface_number;
-            out.endpoint_address = config[offset + 2];
-            out.max_packet = static_cast<u16>(config[offset + 4] | (config[offset + 5] << 8));
-            out.interval = config[offset + 6];
-            return true;
+            if (found < capacity) {
+                out[found].configuration_value = configuration_value;
+                out[found].interface_number = interface_number;
+                out[found].protocol = protocol;
+                out[found].endpoint_address = config[offset + 2];
+                out[found].max_packet =
+                    static_cast<u16>(config[offset + 4] | (config[offset + 5] << 8));
+                out[found].interval = config[offset + 6];
+                ++found;
+            }
+            boot_interface = false;
         }
         offset += descriptor_length;
     }
-    return false;
-}
-
-constexpr bool find_boot_keyboard(const u8* config, u32 length, KeyboardInterface& out) {
-    return find_boot_hid(config, length, kKeyboardProtocol, out);
+    return found;
 }
 
 // Fixed-capacity FIFO of boot HID reports. When full, pushing a new report

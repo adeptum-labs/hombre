@@ -161,7 +161,6 @@ constexpr const char* kErrorDeviceDescriptor = "device descriptor read failed";
 constexpr const char* kErrorConfigurationDescriptor = "configuration descriptor read failed";
 constexpr const char* kErrorConfigurationInvalid = "configuration descriptor is invalid";
 constexpr const char* kErrorSetConfiguration = "set configuration failed";
-constexpr const char* kErrorSetProtocol = "set protocol failed";
 constexpr const char* kErrorConfigureEndpoint = "configure endpoint command failed";
 constexpr const char* kErrorStorageSetup = "mass storage setup failed";
 constexpr const char* kErrorPortDown = "port does not come up";
@@ -282,6 +281,30 @@ void build_input_context(u8* input, u32 context_size, u8 speed, u32 port, u32 en
     config.average_trb = endpoint.average_trb;
     config.max_esit = endpoint.max_esit;
     xhci::fill_endpoint_context(context_dwords(input, endpoint.dci, context_size), config);
+}
+
+// Builds the input context that adds the slot and every endpoint in
+// `endpoints`, with the slot's Context Entries set to the highest DCI.
+void build_hid_input_context(u8* input, u32 context_size, u8 speed, u32 port,
+                             const EndpointSetup* endpoints, u32 count, u8 entries) {
+    __builtin_memset(input, 0, kPageBytes);
+    u32 add = 1u;
+    for (u32 i = 0; i < count; ++i) {
+        add |= 1u << endpoints[i].dci;
+    }
+    reinterpret_cast<u32*>(input)[1] = add;
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), speed, entries, port);
+    for (u32 i = 0; i < count; ++i) {
+        xhci::EndpointConfig config;
+        config.type = endpoints[i].type;
+        config.max_packet = endpoints[i].max_packet;
+        config.interval = endpoints[i].interval;
+        config.dequeue = endpoints[i].dequeue;
+        config.average_trb = endpoints[i].average_trb;
+        config.max_esit = endpoints[i].max_esit;
+        xhci::fill_endpoint_context(context_dwords(input, endpoints[i].dci, context_size),
+                                    config);
+    }
 }
 
 u32 cpu_number() {
@@ -713,17 +736,16 @@ void Xhci::handle_event(const xhci::Trb& event) {
     }
     const u8 slot = xhci::event_slot(event);
     const u8 endpoint = xhci::event_endpoint(event);
-    if (keyboard_.state == HidDevice::State::Ready && slot == keyboard_.slot &&
-        endpoint == keyboard_.dci) {
-        handle_hid_transfer(keyboard_, event);
-    } else if (mouse_.state == HidDevice::State::Ready && slot == mouse_.slot &&
-               endpoint == mouse_.dci) {
-        handle_hid_transfer(mouse_, event);
-    } else {
-        // Anything nobody waits for, such as the event of a TD a timeout
-        // gave up on, is dropped here.
-        completions_.record(event);
+    for (HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Ready && slot == device.slot &&
+            endpoint == device.dci) {
+            handle_hid_transfer(device, event);
+            return;
+        }
     }
+    // Anything nobody waits for, such as the event of a TD a timeout
+    // gave up on, is dropped here.
+    completions_.record(event);
 }
 
 void Xhci::handle_hid_transfer(HidDevice& device, const xhci::Trb& event) {
@@ -769,13 +791,15 @@ void Xhci::handle_port_change(u32 port) {
     }
     const u32 bit = port - 1;
     __atomic_fetch_or(&port_changes_[bit >> 5], 1u << (bit & 31), __ATOMIC_RELAXED);
-    const bool key_port = keyboard_.state == HidDevice::State::Ready && port == keyboard_.port;
-    const bool mouse_port = mouse_.state == HidDevice::State::Ready && port == mouse_.port;
+    bool hid_port = false;
+    for (const HidDevice& device : hid_) {
+        hid_port = hid_port || (device.state == HidDevice::State::Ready && port == device.port);
+    }
     bool storage_port = false;
     for (u32 i = 0; i < storage_count_; ++i) {
         storage_port = storage_port || (storage_[i].present && storage_[i].port == port);
     }
-    if (!key_port && !mouse_port && !storage_port) {
+    if (!hid_port && !storage_port) {
         return;
     }
     const u32 offset = port_offset(port);
@@ -784,11 +808,10 @@ void Xhci::handle_port_change(u32 port) {
     if ((status & kPortConnected) != 0) {
         return;
     }
-    if (key_port) {
-        keyboard_.state = HidDevice::State::Lost;
-    }
-    if (mouse_port) {
-        mouse_.state = HidDevice::State::Lost;
+    for (HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Ready && port == device.port) {
+            device.state = HidDevice::State::Lost;
+        }
     }
     for (u32 i = 0; i < storage_count_; ++i) {
         if (storage_[i].in_use && storage_[i].port == port) {
@@ -964,6 +987,8 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     const u64 ep0_phys = pages.alloc_pages(1);
     const u64 data_phys = pages.alloc_pages(1);
     u8 slot = 0;
+    u64 hid_pages[2 * kMaxHid] = {};
+    u32 hid_page_count = 0;
     // Gives the device's pages back once the controller let go of the slot.
     // A slot the controller does not confirm disabled keeps its pages, which
     // it may still write.
@@ -976,6 +1001,9 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             if (phys != 0) {
                 pages.free_pages(phys, 1);
             }
+        }
+        for (u32 i = 0; i < hid_page_count; ++i) {
+            pages.free_pages(hid_pages[i], 1);
         }
         return result;
     };
@@ -1042,140 +1070,176 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         return fail(kErrorConfigurationDescriptor);
     }
     const u32 total = static_cast<u32>(data[2]) | (static_cast<u32>(data[3]) << 8);
-    if (total < 9 || total > kControlBufferBytes) {
+    if (total < 9) {
         return fail(kErrorConfigurationInvalid);
     }
-    const ControlResult config =
-        control_transfer(slot, ep0_ring, data_phys,
-                         get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(total)));
-    if (!config.ok || config.received < total) {
+    const u32 config_bytes = total < kPageBytes ? total : static_cast<u32>(kPageBytes);
+    const ControlResult config = control_transfer(
+        slot, ep0_ring, data_phys,
+        get_descriptor(kDescriptorConfiguration, 0, static_cast<u16>(config_bytes)));
+    if (!config.ok || config.received < config_bytes) {
         return fail(kErrorConfigurationDescriptor);
     }
     const xhci::ConfigSummary summary = xhci::summarize_configuration(data, config.received);
     write_device_line(port, speed, descriptor.vendor, descriptor.product, summary);
 
-    xhci::KeyboardInterface info{};
-    HidDevice* hid = nullptr;
-    u8 protocol = 0;
-    if (!storage_only && keyboard_.state == HidDevice::State::Absent &&
-        xhci::find_boot_hid(data, config.received, xhci::kKeyboardProtocol, info)) {
-        hid = &keyboard_;
-        protocol = xhci::kKeyboardProtocol;
-    } else if (!storage_only && mouse_.state == HidDevice::State::Absent &&
-               xhci::find_boot_hid(data, config.received, xhci::kMouseProtocol, info)) {
-        hid = &mouse_;
-        protocol = xhci::kMouseProtocol;
-    } else {
-        const MassStorageInterface storage = find_mass_storage(data, config.received);
-        u32 entry = kNoStorage;
-        for (u32 i = 0; i < kMaxStorage && entry == kNoStorage && storage.found; ++i) {
-            if (!storage_[i].in_use) {
-                entry = i;
+    if (!storage_only) {
+        xhci::BootHid hids[kMaxHid] = {};
+        const u32 found = xhci::find_boot_hids(data, config.received, hids, kMaxHid);
+        u32 free_slots[kMaxHid] = {};
+        u32 free_count = 0;
+        for (u32 i = 0; i < kMaxHid; ++i) {
+            if (hid_[i].state == HidDevice::State::Absent) {
+                free_slots[free_count++] = i;
             }
         }
-        if (!storage.found || entry == kNoStorage) {
-            if (storage.found) {
-                error = kErrorNoRoom;
-                write_port_error(port, error);
-                return release(Scan::Failed);
+        if (found != 0 && free_count != 0) {
+            const ControlResult configured = control_transfer(
+                slot, ep0_ring, data_phys, set_configuration(hids[0].configuration_value));
+            if (!configured.ok) {
+                return fail(kErrorSetConfiguration);
             }
-            return release(descriptor.device_class == 9 ? Scan::OnlyHub : Scan::NoKeyboard);
-        }
-        StorageDevice& found = storage_[entry];
-        // The pump looks at the entries from the interrupt: it sees the
-        // entry either free or taken, never half written.
-        u64 saved = lock_.lock(cpu_number());
-        found = StorageDevice{};
-        found.in_use = true;
-        if (entry >= storage_count_) {
-            storage_count_ = entry + 1;
-        }
-        lock_.unlock(saved);
-        found.owner = this;
-        found.port = port;
-        found.slot = slot;
-        found.speed = speed;
-        found.input_phys = input_phys;
-        found.input = input;
-        found.ep0_phys = ep0_phys;
-        found.ep0 = ep0_ring;
-        found.data_phys = data_phys;
-        found.data = data;
-        found.output_phys = output_phys;
-        if (!configure_storage(found, storage)) {
-            const u64 rings[] = {found.in.ring_phys, found.out.ring_phys};
-            saved = lock_.lock(cpu_number());
-            found = StorageDevice{};
-            lock_.unlock(saved);
-            error = kErrorStorageSetup;
-            write_port_error(port, error);
-            if (!disable_slot(slot)) {
-                return Scan::Failed;
-            }
-            slot = 0;
-            for (u64 ring : rings) {
-                if (ring != 0) {
-                    pages.free_pages(ring, 1);
+            struct Assignment {
+                xhci::BootHid info;
+                u64 ring_phys;
+                u64 report_phys;
+                u16 report_bytes;
+                u8 dci;
+            };
+            EndpointSetup endpoints[kMaxHid] = {};
+            Assignment chosen[kMaxHid] = {};
+            u32 active = 0;
+            u8 highest_dci = 0;
+            for (u32 i = 0; i < found && active < free_count; ++i) {
+                const ControlResult boot_protocol = control_transfer(
+                    slot, ep0_ring, data_phys,
+                    SetupPacket{0x21, 0x0B, 0, hids[i].interface_number, 0});
+                if (!boot_protocol.ok) {
+                    continue;
                 }
+                // A boot HID device may stall SET_IDLE; EP0 is recovered by
+                // the failed transfer.
+                control_transfer(slot, ep0_ring, data_phys,
+                                 SetupPacket{0x21, 0x0A, 0, hids[i].interface_number, 0});
+                const u16 endpoint_max = hids[i].max_packet & 0x7FFu;
+                const u16 min_report = hids[i].protocol == xhci::kKeyboardProtocol ? 8 : 3;
+                if (endpoint_max < min_report) {
+                    continue;
+                }
+                const u64 ring_phys = pages.alloc_pages(1);
+                if (ring_phys == 0) {
+                    return fail(kErrorDeviceMemory);
+                }
+                hid_pages[hid_page_count++] = ring_phys;
+                const u64 report_phys = pages.alloc_pages(1);
+                if (report_phys == 0) {
+                    return fail(kErrorDeviceMemory);
+                }
+                hid_pages[hid_page_count++] = report_phys;
+                const u8 dci = static_cast<u8>(2 * (hids[i].endpoint_address & 0x0Fu) + 1);
+                endpoints[active] = EndpointSetup{
+                    dci, kEndpointInterruptIn, endpoint_max,
+                    xhci::endpoint_interval(speed, hids[i].interval), ring_phys, endpoint_max,
+                    endpoint_max};
+                chosen[active] = Assignment{
+                    hids[i], ring_phys, report_phys,
+                    xhci::interrupt_transfer_length(hids[i].max_packet), dci};
+                if (dci > highest_dci) {
+                    highest_dci = dci;
+                }
+                ++active;
             }
+            if (active == 0) {
+                return release(Scan::NoInput);
+            }
+            build_hid_input_context(input, context_size_, speed, port, endpoints, active,
+                                    highest_dci);
+            if (!command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
+                xhci::completion_code(completion) != 1) {
+                return fail(kErrorConfigureEndpoint);
+            }
+            for (u32 i = 0; i < active; ++i) {
+                HidDevice& entry = hid_[free_slots[i]];
+                entry = HidDevice{};
+                entry.port = port;
+                entry.slot = slot;
+                entry.dci = chosen[i].dci;
+                entry.protocol = chosen[i].info.protocol;
+                entry.report_bytes = chosen[i].report_bytes;
+                entry.ring_phys = chosen[i].ring_phys;
+                entry.ring.init(
+                    reinterpret_cast<xhci::Trb*>(pages.to_ptr(chosen[i].ring_phys)), kRingTrbs,
+                    chosen[i].ring_phys);
+                entry.report = pages.to_ptr(chosen[i].report_phys);
+                entry.report_phys = chosen[i].report_phys;
+                entry.queue.clear();
+                // The transfers are queued only once every port is enumerated:
+                // one a key or a move completed meanwhile would end in another
+                // device's event loop, unseen.
+                entry.state = HidDevice::State::Ready;
+            }
+            return Scan::Input;
+        }
+    }
+
+    const MassStorageInterface storage = find_mass_storage(data, config.received);
+    u32 entry = kNoStorage;
+    for (u32 i = 0; i < kMaxStorage && entry == kNoStorage && storage.found; ++i) {
+        if (!storage_[i].in_use) {
+            entry = i;
+        }
+    }
+    if (!storage.found || entry == kNoStorage) {
+        if (storage.found) {
+            error = kErrorNoRoom;
+            write_port_error(port, error);
             return release(Scan::Failed);
         }
-        if (storage_index != nullptr) {
-            *storage_index = entry;
+        return release(descriptor.device_class == 9 ? Scan::OnlyHub : Scan::NoInput);
+    }
+    StorageDevice& found = storage_[entry];
+    // The pump looks at the entries from the interrupt: it sees the entry
+    // either free or taken, never half written.
+    u64 saved = lock_.lock(cpu_number());
+    found = StorageDevice{};
+    found.in_use = true;
+    if (entry >= storage_count_) {
+        storage_count_ = entry + 1;
+    }
+    lock_.unlock(saved);
+    found.owner = this;
+    found.port = port;
+    found.slot = slot;
+    found.speed = speed;
+    found.input_phys = input_phys;
+    found.input = input;
+    found.ep0_phys = ep0_phys;
+    found.ep0 = ep0_ring;
+    found.data_phys = data_phys;
+    found.data = data;
+    found.output_phys = output_phys;
+    if (!configure_storage(found, storage)) {
+        const u64 rings[] = {found.in.ring_phys, found.out.ring_phys};
+        saved = lock_.lock(cpu_number());
+        found = StorageDevice{};
+        lock_.unlock(saved);
+        error = kErrorStorageSetup;
+        write_port_error(port, error);
+        if (!disable_slot(slot)) {
+            return Scan::Failed;
         }
-        return Scan::NoKeyboard;
+        slot = 0;
+        for (u64 ring : rings) {
+            if (ring != 0) {
+                pages.free_pages(ring, 1);
+            }
+        }
+        return release(Scan::Failed);
     }
-
-    const ControlResult configured = control_transfer(
-        slot, ep0_ring, data_phys, set_configuration(info.configuration_value));
-    if (!configured.ok) {
-        return fail(kErrorSetConfiguration);
+    if (storage_index != nullptr) {
+        *storage_index = entry;
     }
-    const ControlResult boot_protocol = control_transfer(
-        slot, ep0_ring, data_phys, SetupPacket{0x21, 0x0B, 0, info.interface_number, 0});
-    if (!boot_protocol.ok) {
-        return fail(kErrorSetProtocol);
-    }
-    // A boot HID device may stall SET_IDLE; EP0 is recovered by the failed transfer.
-    control_transfer(slot, ep0_ring, data_phys,
-                     SetupPacket{0x21, 0x0A, 0, info.interface_number, 0});
-
-    const u64 ring_phys = pages.alloc_pages(1);
-    const u64 report_phys = pages.alloc_pages(1);
-    if (ring_phys == 0 || report_phys == 0) {
-        return fail(kErrorDeviceMemory);
-    }
-    const u16 endpoint_max = info.max_packet & 0x7FFu;
-    const u16 min_report = protocol == xhci::kKeyboardProtocol ? 8 : 3;
-    if (endpoint_max < min_report) {
-        return fail(kErrorConfigurationInvalid);
-    }
-    const u16 report_bytes = xhci::interrupt_transfer_length(info.max_packet);
-    const u8 dci = static_cast<u8>(2 * (info.endpoint_address & 0x0Fu) + 1);
-    const EndpointSetup endpoint{dci, kEndpointInterruptIn, endpoint_max,
-                                 xhci::endpoint_interval(speed, info.interval), ring_phys,
-                                 endpoint_max, endpoint_max};
-    build_input_context(input, context_size_, speed, port, dci, 1u | (1u << dci), endpoint);
-    if (!command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
-        xhci::completion_code(completion) != 1) {
-        return fail(kErrorConfigureEndpoint);
-    }
-
-    hid->port = port;
-    hid->slot = slot;
-    hid->dci = dci;
-    hid->protocol = protocol;
-    hid->report_bytes = report_bytes;
-    hid->ring.init(reinterpret_cast<xhci::Trb*>(pages.to_ptr(ring_phys)), kRingTrbs,
-                   ring_phys);
-    hid->report = pages.to_ptr(report_phys);
-    hid->report_phys = report_phys;
-    hid->queue.clear();
-    // The transfers are queued only once every port is enumerated: one a
-    // key or a move completed meanwhile would end in another device's
-    // event loop, unseen.
-    hid->state = HidDevice::State::Ready;
-    return protocol == xhci::kKeyboardProtocol ? Scan::Keyboard : Scan::NoKeyboard;
+    return Scan::NoInput;
 }
 
 // Selects the configuration and the interface setting, asks for the number
@@ -1450,9 +1514,10 @@ PortSample Xhci::sample_port(u32 port) {
     sample.connected = (status & kPortConnected) != 0;
     sample.changed = (status & kPortConnectChange) != 0;
     sample.overcurrent = (status & kPortOverCurrent) != 0;
-    const bool hid_port =
-        (keyboard_.state != HidDevice::State::Absent && keyboard_.port == port) ||
-        (mouse_.state != HidDevice::State::Absent && mouse_.port == port);
+    bool hid_port = false;
+    for (const HidDevice& device : hid_) {
+        hid_port = hid_port || (device.state != HidDevice::State::Absent && device.port == port);
+    }
     sample.ours = !hid_port;
     for (u32 i = 0; i < storage_count_; ++i) {
         const StorageDevice& device = storage_[i];
@@ -1534,8 +1599,9 @@ bool Xhci::detach_port(u32 port) {
 
 Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
     error = nullptr;
-    keyboard_ = HidDevice{};
-    mouse_ = HidDevice{};
+    for (HidDevice& device : hid_) {
+        device = HidDevice{};
+    }
     storage_count_ = 0;
     ring_pages_ = &pages;
     bool hub = false;
@@ -1569,35 +1635,43 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
             failure = port_error;
         }
     }
-    if (keyboard_.state == HidDevice::State::Ready) {
+    bool any_ready = false;
+    for (const HidDevice& device : hid_) {
+        any_ready = any_ready || device.state == HidDevice::State::Ready;
+    }
+    if (any_ready) {
         const u64 saved = lock_.lock(cpu_number());
-        bool queued = queue_reports(keyboard_);
-        if (queued && mouse_.state == HidDevice::State::Ready && !queue_reports(mouse_)) {
-            mouse_ = HidDevice{};
+        bool queued = true;
+        for (HidDevice& device : hid_) {
+            if (device.state == HidDevice::State::Ready && !queue_reports(device)) {
+                queued = false;
+                break;
+            }
         }
         if (queued) {
             memory_fence();
-            doorbells_[keyboard_.slot] = keyboard_.dci;
-            if (mouse_.state == HidDevice::State::Ready) {
-                doorbells_[mouse_.slot] = mouse_.dci;
+            for (const HidDevice& device : hid_) {
+                if (device.state == HidDevice::State::Ready) {
+                    doorbells_[device.slot] = device.dci;
+                }
             }
         } else {
-            keyboard_ = HidDevice{};
-            mouse_ = HidDevice{};
+            for (HidDevice& device : hid_) {
+                device = HidDevice{};
+            }
         }
         lock_.unlock(saved);
         if (!queued) {
             error = kErrorDeviceMemory;
             return Scan::Failed;
         }
-        return Scan::Keyboard;
+        return Scan::Input;
     }
-    mouse_ = HidDevice{};
     if (failure != nullptr) {
         error = failure;
         return Scan::Failed;
     }
-    return hub ? Scan::OnlyHub : Scan::NoKeyboard;
+    return hub ? Scan::OnlyHub : Scan::NoInput;
 }
 
 void Xhci::pump_events() {
@@ -1627,14 +1701,34 @@ Xhci::KeyEvent Xhci::poll_hid(HidDevice& device, u8* report, u32& length) {
     return result;
 }
 
-Xhci::KeyEvent Xhci::poll_keyboard(u8 report[8]) {
-    __builtin_memset(report, 0, 8);
-    u32 length = 0;
-    const KeyEvent event = poll_hid(keyboard_, report, length);
-    if (event == KeyEvent::Lost) {
-        keyboard_.state = HidDevice::State::Absent;
+u32 Xhci::hid_count() const {
+    u32 count = 0;
+    for (u32 i = 0; i < kMaxHid; ++i) {
+        if (hid_[i].state != HidDevice::State::Absent) {
+            count = i + 1;
+        }
     }
-    return event;
+    return count;
+}
+
+bool Xhci::has_keyboard() const {
+    for (const HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Ready &&
+            device.protocol == xhci::kKeyboardProtocol) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Xhci::has_mouse() const {
+    for (const HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Ready &&
+            device.protocol == xhci::kMouseProtocol) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }

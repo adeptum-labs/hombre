@@ -66,10 +66,10 @@ public:
 
     // How far a scan of the ports got.
     enum class Scan {
-        Keyboard,   // a boot keyboard is configured and delivering reports
-        OnlyHub,    // a hub was found and nothing else
-        NoKeyboard, // devices were seen but none is a boot keyboard
-        Failed      // a step failed; `error` says which
+        Input,    // a keyboard or a mouse is configured and delivering reports
+        OnlyHub,  // a hub was found and nothing else
+        NoInput,  // devices were seen but none is a boot keyboard or mouse
+        Failed    // a step failed; `error` says which
     };
 
     // What polling a HID endpoint found.
@@ -91,6 +91,7 @@ public:
         u8 dci = 0;
         u8 protocol = 0;
         u16 report_bytes = 0;
+        u64 ring_phys = 0;
         xhci::ProducerRing ring{};
         // kTransfers buffers of kBufferStride bytes, one per queued transfer,
         // so reports keep arriving while the kernel is busy elsewhere.
@@ -149,6 +150,7 @@ public:
     };
 
     static constexpr u32 kMaxStorage = 8;
+    static constexpr u32 kMaxHid = 8;
 
     // Brings the controller up. On failure returns false and points `error`
     // at a static description; on success `error` is null.
@@ -200,12 +202,11 @@ public:
     bool command(xhci::Trb trb, xhci::Trb& completion);
 
     // Scans every port: each connected device is reset if it sits on a USB 2
-    // port, addressed, and asked for its descriptors. The first boot keyboard
-    // and the first boot mouse (when a keyboard is also present) are
-    // configured and left delivering reports; mass storage devices with a
-    // Bulk-Only interface are configured for it. Every other device has its
-    // slot disabled again. `error` describes a Failed scan and is null
-    // otherwise.
+    // port, addressed, and asked for its descriptors. Every boot keyboard and
+    // mouse interface is configured and left delivering reports; mass storage
+    // devices with a Bulk-Only interface are configured for it. Every other
+    // device has its slot disabled again. `error` describes a Failed scan and
+    // is null otherwise.
     Scan scan(PhysAllocator& pages, const char*& error);
 
     // Pops every pending event from the event ring and routes it, unless
@@ -264,14 +265,13 @@ public:
                          u32& transferred);
     bool storage_clear_halt(StorageDevice& device, u8 endpoint);
 
-    // Takes one pending report from the configured keyboard.
-    KeyEvent poll_keyboard(u8 report[8]);
-
-    HidDevice& keyboard() { return keyboard_; }
-    const HidDevice& keyboard() const { return keyboard_; }
-    HidDevice& mouse() { return mouse_; }
-    const HidDevice& mouse() const { return mouse_; }
-    bool mouse_present() const { return mouse_.state == HidDevice::State::Ready; }
+    // The HID entries of this controller. Entries from 0 to hid_count() - 1
+    // may be absent; a lost entry is still counted.
+    u32 hid_count() const;
+    HidDevice& hid(u32 i) { return hid_[i]; }
+    const HidDevice& hid(u32 i) const { return hid_[i]; }
+    bool has_keyboard() const;
+    bool has_mouse() const;
 
 private:
     struct ControlResult {
@@ -324,8 +324,7 @@ private:
     u32 usb3_ports_[8] = {};
     bool ac64_ = false;
     bool running_ = false;
-    HidDevice keyboard_{};
-    HidDevice mouse_{};
+    HidDevice hid_[kMaxHid]{};
 
     IrqSpinLock<> lock_{};
     SpinLock command_lock_{};

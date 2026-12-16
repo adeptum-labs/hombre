@@ -1602,6 +1602,11 @@ check-desktop: image image-bios $(TEST_DISK)
 	$(BOOT_CHECK) --no-pit --no-hpet --no-ps2 --usb-kbd --disk $(TEST_DISK) \
 	    --absent "panic:" "acpi: no hpet" "kHz from pm timer" "apic: timer 1000 Hz" \
 	    "usb: keyboard ready" "m68k: C:Version returned 0"
+	$(BOOT_CHECK) --no-ps2 --usb-kbd --usb-device usb-kbd,id=kbd1 --no-startup \
+	    --disk $(TEST_DISK) --keys "e c h o spc h i ret" "usb: keyboard ready" \
+	    "shell: builtin echo returned 0"
+	$(BOOT_CHECK) --usb-device usb-mouse --disk $(TEST_DISK) "ps2: keyboard ok" \
+	    "usb: mouse ready" "usb: no keyboard found"
 
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \

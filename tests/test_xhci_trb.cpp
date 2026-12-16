@@ -244,53 +244,6 @@ void event_decoding() {
     CHECK_EQ(xhci::completion_code(command), 1u);
 }
 
-constexpr u8 kQemuKeyboard[] = {
-    9, 2, 34, 0, 1, 1, 0, 0x80, 50,
-    9, 4, 0, 0, 1, 3, 1, 1, 0,
-    9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0,
-    7, 5, 0x81, 3, 8, 0, 10,
-};
-
-void find_boot_keyboard_in_a_qemu_style_descriptor() {
-    xhci::KeyboardInterface keyboard = {};
-    CHECK(xhci::find_boot_keyboard(kQemuKeyboard, sizeof(kQemuKeyboard), keyboard));
-    CHECK_EQ(keyboard.configuration_value, 1);
-    CHECK_EQ(keyboard.interface_number, 0);
-    CHECK_EQ(keyboard.endpoint_address, 0x81);
-    CHECK_EQ(keyboard.max_packet, 8);
-    CHECK_EQ(keyboard.interval, 10);
-}
-
-constexpr u8 kQemuMouse[] = {
-    9, 2, 34, 0, 1, 1, 0, 0x80, 50,
-    9, 4, 0, 0, 1, 3, 1, 2, 0,
-    9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0,
-    7, 5, 0x81, 3, 8, 0, 10,
-};
-
-void find_boot_keyboard_rejects_other_hid() {
-    xhci::KeyboardInterface keyboard = {};
-    CHECK(!xhci::find_boot_keyboard(kQemuMouse, sizeof(kQemuMouse), keyboard));
-}
-
-void find_boot_keyboard_rejects_truncated_and_zero_length_descriptors() {
-    xhci::KeyboardInterface keyboard = {};
-    CHECK(!xhci::find_boot_keyboard(kQemuKeyboard, 20, keyboard));
-
-    constexpr u8 kZeroLengthDescriptor[] = {
-        9, 2, 18, 0, 1, 1, 0, 0x80, 50,
-        0, 4,
-    };
-    CHECK(!xhci::find_boot_keyboard(kZeroLengthDescriptor, sizeof(kZeroLengthDescriptor),
-                                    keyboard));
-
-    constexpr u8 kHalfDescriptor[] = {
-        9, 2, 10, 0, 1, 1, 0, 0x80, 50,
-        4,
-    };
-    CHECK(!xhci::find_boot_keyboard(kHalfDescriptor, sizeof(kHalfDescriptor), keyboard));
-}
-
 void endpoint_interval_conversion() {
     CHECK_EQ(static_cast<u32>(xhci::endpoint_interval(1, 10)), 6u);
     CHECK_EQ(static_cast<u32>(xhci::endpoint_interval(1, 16)), 7u);
@@ -302,32 +255,156 @@ void endpoint_interval_conversion() {
     CHECK_EQ(static_cast<u32>(xhci::endpoint_interval(4, 16)), 15u);
 }
 
-constexpr u8 kBootMouse[] = {
-    9, 2, 34, 0, 1, 1, 0, 0x80, 50,
-    9, 4, 0, 0, 1, 3, 1, 2, 0,
-    9, 0x21, 0x11, 0x01, 0, 1, 0x22, 50, 0,
-    7, 5, 0x81, 3, 4, 0, 10,
-};
-
-void find_boot_hid_finds_a_mouse_interface() {
-    xhci::KeyboardInterface mouse = {};
-    CHECK(xhci::find_boot_hid(kBootMouse, sizeof(kBootMouse), xhci::kMouseProtocol, mouse));
-    CHECK_EQ(mouse.configuration_value, 1);
-    CHECK_EQ(mouse.interface_number, 0);
-    CHECK_EQ(mouse.endpoint_address, 0x81);
-    CHECK_EQ(mouse.max_packet, 4);
-    CHECK_EQ(mouse.interval, 10);
+void receiver_gives_keyboard_and_mouse() {
+    constexpr u8 kReceiver[] = {
+        9, 2, 41, 0, 2, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 1, 1, 0,
+        7, 5, 0x81, 3, 8, 0, 10,
+        9, 4, 1, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x82, 3, 4, 0, 10,
+    };
+    xhci::BootHid out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(kReceiver, sizeof(kReceiver), out, 4), 2u);
+    CHECK_EQ(out[0].configuration_value, 1);
+    CHECK_EQ(out[0].interface_number, 0);
+    CHECK_EQ(out[0].protocol, 1);
+    CHECK_EQ(out[0].endpoint_address, 0x81);
+    CHECK_EQ(out[0].max_packet, 8);
+    CHECK_EQ(out[0].interval, 10);
+    CHECK_EQ(out[1].configuration_value, 1);
+    CHECK_EQ(out[1].interface_number, 1);
+    CHECK_EQ(out[1].protocol, 2);
+    CHECK_EQ(out[1].endpoint_address, 0x82);
+    CHECK_EQ(out[1].max_packet, 4);
+    CHECK_EQ(out[1].interval, 10);
 }
 
-void find_boot_hid_rejects_the_other_protocol() {
-    xhci::KeyboardInterface out = {};
-    CHECK(!xhci::find_boot_hid(kQemuKeyboard, sizeof(kQemuKeyboard), xhci::kMouseProtocol, out));
-    CHECK(!xhci::find_boot_hid(kBootMouse, sizeof(kBootMouse), xhci::kKeyboardProtocol, out));
+void mouse_with_keyboard_interface() {
+    constexpr u8 kMouseFirst[] = {
+        9, 2, 41, 0, 2, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x81, 3, 4, 0, 10,
+        9, 4, 1, 0, 1, 3, 1, 1, 0,
+        7, 5, 0x82, 3, 8, 0, 10,
+    };
+    xhci::BootHid out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(kMouseFirst, sizeof(kMouseFirst), out, 4), 2u);
+    CHECK_EQ(out[0].interface_number, 0);
+    CHECK_EQ(out[0].protocol, 2);
+    CHECK_EQ(out[0].endpoint_address, 0x81);
+    CHECK_EQ(out[1].interface_number, 1);
+    CHECK_EQ(out[1].protocol, 1);
+    CHECK_EQ(out[1].endpoint_address, 0x82);
 }
 
-void find_boot_keyboard_still_rejects_a_mouse() {
-    xhci::KeyboardInterface out = {};
-    CHECK(!xhci::find_boot_keyboard(kBootMouse, sizeof(kBootMouse), out));
+u8 g_long_configuration[4096] = {};
+
+void build_long_configuration(u32 total) {
+    for (u32 i = 0; i < total; ++i) {
+        g_long_configuration[i] = 0;
+    }
+    g_long_configuration[0] = 9;
+    g_long_configuration[1] = 2;
+    g_long_configuration[2] = static_cast<u8>(total & 0xFF);
+    g_long_configuration[3] = static_cast<u8>(total >> 8);
+    g_long_configuration[4] = 1;
+    g_long_configuration[5] = 1;
+    u32 offset = 9;
+    const u8 keyboard_interface[9] = {9, 4, 0, 0, 1, 3, 1, 1, 0};
+    for (u32 i = 0; i < 9; ++i) {
+        g_long_configuration[offset + i] = keyboard_interface[i];
+    }
+    offset += 9;
+    const u8 keyboard_endpoint[7] = {7, 5, 0x81, 3, 8, 0, 10};
+    for (u32 i = 0; i < 7; ++i) {
+        g_long_configuration[offset + i] = keyboard_endpoint[i];
+    }
+    offset += 7;
+    for (u32 n = 0; n < 20; ++n) {
+        const u8 vendor_interface[9] = {9, 4, static_cast<u8>(n + 1), 0, 0, 0xFF, 0, 0, 0};
+        for (u32 i = 0; i < 9; ++i) {
+            g_long_configuration[offset + i] = vendor_interface[i];
+        }
+        offset += 9;
+    }
+    while (offset < total) {
+        u32 length = total - offset;
+        if (length > 255) {
+            length = 255;
+        }
+        g_long_configuration[offset] = static_cast<u8>(length);
+        g_long_configuration[offset + 1] = 0xFF;
+        offset += length;
+    }
+}
+
+void boot_hids_in_a_long_configuration() {
+    build_long_configuration(1200);
+    xhci::BootHid out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(g_long_configuration, 1200, out, 4), 1u);
+    CHECK_EQ(out[0].interface_number, 0);
+    CHECK_EQ(out[0].protocol, 1);
+    CHECK_EQ(out[0].endpoint_address, 0x81);
+    CHECK_EQ(out[0].max_packet, 8);
+    CHECK_EQ(out[0].interval, 10);
+
+    build_long_configuration(4096);
+    xhci::BootHid long_out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(g_long_configuration, 4096, long_out, 4), 1u);
+    CHECK_EQ(long_out[0].interface_number, 0);
+    CHECK_EQ(long_out[0].protocol, 1);
+    CHECK_EQ(long_out[0].endpoint_address, 0x81);
+    CHECK_EQ(long_out[0].max_packet, 8);
+    CHECK_EQ(long_out[0].interval, 10);
+}
+
+void capacity_limits_the_entries() {
+    constexpr u8 kThreeHids[] = {
+        9, 2, 57, 0, 3, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 1, 1, 0,
+        7, 5, 0x81, 3, 8, 0, 10,
+        9, 4, 1, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x82, 3, 4, 0, 10,
+        9, 4, 2, 0, 1, 3, 1, 1, 0,
+        7, 5, 0x83, 3, 8, 0, 10,
+    };
+    xhci::BootHid out[3] = {};
+    CHECK_EQ(xhci::find_boot_hids(kThreeHids, sizeof(kThreeHids), out, 2), 2u);
+    CHECK_EQ(out[0].interface_number, 0);
+    CHECK_EQ(out[0].protocol, 1);
+    CHECK_EQ(out[1].interface_number, 1);
+    CHECK_EQ(out[1].protocol, 2);
+    CHECK_EQ(out[2].protocol, 0);
+}
+
+void interface_without_interrupt_in_is_skipped() {
+    constexpr u8 kNoInterruptIn[] = {
+        9, 2, 41, 0, 2, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 1, 1, 0,
+        7, 5, 0x01, 3, 8, 0, 10,
+        9, 4, 1, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x81, 3, 4, 0, 10,
+    };
+    xhci::BootHid out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(kNoInterruptIn, sizeof(kNoInterruptIn), out, 4), 1u);
+    CHECK_EQ(out[0].interface_number, 1);
+    CHECK_EQ(out[0].protocol, 2);
+    CHECK_EQ(out[0].endpoint_address, 0x81);
+}
+
+void alternate_setting_1_is_skipped() {
+    constexpr u8 kAlternateSetting[] = {
+        9, 2, 41, 0, 2, 1, 0, 0x80, 50,
+        9, 4, 0, 1, 1, 3, 1, 1, 0,
+        7, 5, 0x81, 3, 8, 0, 10,
+        9, 4, 1, 0, 1, 3, 1, 2, 0,
+        7, 5, 0x82, 3, 4, 0, 10,
+    };
+    xhci::BootHid out[4] = {};
+    CHECK_EQ(xhci::find_boot_hids(kAlternateSetting, sizeof(kAlternateSetting), out, 4), 1u);
+    CHECK_EQ(out[0].interface_number, 1);
+    CHECK_EQ(out[0].protocol, 2);
+    CHECK_EQ(out[0].endpoint_address, 0x82);
 }
 
 void report_queue_is_fifo() {
@@ -537,12 +614,12 @@ int main() {
     producer_ring_rejects_tiny_rings();
     event_ring_pops_in_order_and_wraps();
     event_decoding();
-    find_boot_keyboard_in_a_qemu_style_descriptor();
-    find_boot_keyboard_rejects_other_hid();
-    find_boot_keyboard_rejects_truncated_and_zero_length_descriptors();
-    find_boot_hid_finds_a_mouse_interface();
-    find_boot_hid_rejects_the_other_protocol();
-    find_boot_keyboard_still_rejects_a_mouse();
+    receiver_gives_keyboard_and_mouse();
+    mouse_with_keyboard_interface();
+    boot_hids_in_a_long_configuration();
+    capacity_limits_the_entries();
+    interface_without_interrupt_in_is_skipped();
+    alternate_setting_1_is_skipped();
     report_queue_is_fifo();
     report_queue_drops_the_oldest_when_full();
     report_queue_truncates_long_reports_and_rejects_empty_ones();

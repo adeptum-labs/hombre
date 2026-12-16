@@ -43,9 +43,9 @@ struct UsbResult {
     const char* message;
 };
 
-// Brings every xHCI controller up and scans its root ports. The first USB
-// boot keyboard found is left delivering 8-byte reports, and every mass
-// storage device is configured for usb_storage_pipes. The message of the
+// Brings every xHCI controller up and scans its root ports. Every USB boot
+// keyboard and mouse found is left delivering reports, and every mass storage
+// device is configured for usb_storage_pipes. The message of the
 // result is also written to the serial console.
 UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages);
 
