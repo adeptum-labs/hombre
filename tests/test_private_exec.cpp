@@ -24,6 +24,7 @@
 #include "check.hpp"
 #include "exec_rig.hpp"
 #include "fake_private.hpp"
+#include "failing_memory.hpp"
 
 using namespace hombre;
 using namespace hombre::m68k;
@@ -180,6 +181,26 @@ void without_a_host_there_is_none() {
     CHECK_EQ(call(r, exec_lvo::PrivateInfo), 0u);
 }
 
+// With no memory for the books, AllocPrivate and CreatePrivateStore answer
+// 0, take no block, and work again once there is memory.
+void no_memory_for_the_books_answers_zero() {
+    Reservation res(kTestGuestBytes);
+    FakeMmu mmu(8, res.base);
+    Rig r(res.base);
+    g_exec.set_private_host(mmu.host(), 8);
+    {
+        const FailingMemory none(0);
+        CHECK_EQ(alloc_private(r, 1, 0), 0u);
+        r.cpu().d[0] = kPrivateUnit;
+        r.cpu().d[1] = 0;
+        CHECK_EQ(call(r, exec_lvo::CreatePrivateStore), 0u);
+        CHECK(FailingMemory::refused() > 0);
+    }
+    CHECK_EQ(mmu.taken(), 0u);
+    CHECK_EQ(alloc_private(r, 1, 0), kPrivateWindowStart);
+    CHECK_EQ(mmu.taken(), 1u);
+}
+
 void exec_says_60_1() {
     Rig r;
     CHECK_EQ(r.get16(r.base() + LIB_VERSION), 60u);
@@ -195,6 +216,7 @@ int main() {
     a_store_switches_banks();
     private_info_fills_what_fits();
     without_a_host_there_is_none();
+    no_memory_for_the_books_answers_zero();
     exec_says_60_1();
     return check::finish("test_private_exec");
 }
