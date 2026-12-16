@@ -84,7 +84,7 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
                     value = playfield[0];
                 }
                 if (playfield[1] != 0 && (line.pf2pri || playfield[0] == 0)) {
-                    value = 8 | playfield[1];
+                    value = kPlayfield2Code | playfield[1];
                 }
             }
         }
@@ -245,8 +245,8 @@ void set_dual_pixel(BitplaneLine& line, u32 pixel, u32 pf1, u32 pf2) {
     }
 }
 
-// Odd planes give playfield 1 colours 1 to 7 and even ones playfield 2
-// colours 9 to 15; 0 is transparent, and PF2PRI settles both showing.
+// Odd planes give playfield 1 colours 1 to 15 and even ones playfield 2
+// 16 plus their value; 0 is transparent, and PF2PRI settles both showing.
 void dual_playfields_map_colours_and_priority() {
     BitplaneLine line{};
     line.dual = true;
@@ -265,8 +265,8 @@ void dual_playfields_map_colours_and_priority() {
     plane_pixels(line, 0x81 * 2, 10, pixels);
     CHECK_EQ(u32{pixels[0]}, 3u);
     CHECK_EQ(u32{pixels[1]}, 3u);
-    CHECK_EQ(u32{pixels[2]}, 13u);
-    CHECK_EQ(u32{pixels[3]}, 13u);
+    CHECK_EQ(u32{pixels[2]}, 21u);
+    CHECK_EQ(u32{pixels[3]}, 21u);
     CHECK_EQ(u32{pixels[4]}, 3u);
     CHECK_EQ(u32{pixels[5]}, 3u);
     CHECK_EQ(u32{pixels[6]}, 0u);
@@ -275,13 +275,13 @@ void dual_playfields_map_colours_and_priority() {
     CHECK_EQ(u32{pixels[9]}, 7u);
     line.pf2pri = true;
     plane_pixels(line, 0x81 * 2, 10, pixels);
-    CHECK_EQ(u32{pixels[0]}, 13u);
-    CHECK_EQ(u32{pixels[1]}, 13u);
-    CHECK_EQ(u32{pixels[2]}, 13u);
+    CHECK_EQ(u32{pixels[0]}, 21u);
+    CHECK_EQ(u32{pixels[1]}, 21u);
+    CHECK_EQ(u32{pixels[2]}, 21u);
     CHECK_EQ(u32{pixels[4]}, 3u);
     CHECK_EQ(u32{pixels[6]}, 0u);
-    CHECK_EQ(u32{pixels[8]}, 15u);
-    CHECK_EQ(u32{pixels[9]}, 15u);
+    CHECK_EQ(u32{pixels[8]}, 23u);
+    CHECK_EQ(u32{pixels[9]}, 23u);
 }
 
 // The playfields take BPLCON1's odd and even delays apart.
@@ -301,8 +301,8 @@ void dual_playfields_scroll_apart() {
     plane_pixels(line, 0x81 * 2, 12, pixels);
     CHECK_EQ(u32{pixels[0]}, 0u);
     CHECK_EQ(u32{pixels[1]}, 0u);
-    CHECK_EQ(u32{pixels[2]}, 9u);
-    CHECK_EQ(u32{pixels[3]}, 9u);
+    CHECK_EQ(u32{pixels[2]}, 17u);
+    CHECK_EQ(u32{pixels[3]}, 17u);
     CHECK_EQ(u32{pixels[4]}, 0u);
     CHECK_EQ(u32{pixels[5]}, 0u);
     CHECK_EQ(u32{pixels[6]}, 1u);
@@ -429,6 +429,53 @@ void aga_scroll_takes_eight_bits() {
         CHECK_EQ(u32{odd}, 30u);
         CHECK_EQ(u32{even}, 30u);
     }
+}
+
+// BPLCON3's PF2OF moves playfield 2's palette entries under AGA; OCS and
+// ECS keep the offset of 8.
+void begin_line_takes_pf2of() {
+    const auto set_up = [](CustomChips& chips) {
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+        chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        chips.write_word(CustomChips::DDFSTRT, 0x0038);
+        chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+        chips.write_word(CustomChips::COLOR00 + 2 * 1, 0x000F);
+        chips.write_word(CustomChips::COLOR00 + 2 * 9, 0x00F0);
+        chips.write_word(CustomChips::COLOR00 + 2 * 17, 0x0F00);
+        chips.write_word(CustomChips::COLOR00 + 2 * 8, 0x0FF0);
+        chips.write_word(CustomChips::BPLCON0, 0x0610);
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        set_up(chips);
+        BitplaneLine line{};
+        chips.write_word(CustomChips::BPLCON3, 0x1000);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(line.palette[1], 0x0000FFu);
+        CHECK_EQ(line.palette[17], 0xFF0000u);
+        chips.write_word(CustomChips::BPLCON3, 0x0C00);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(line.palette[17], 0x00FF00u);
+        chips.write_word(CustomChips::BPLCON3, 0x0000);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(line.palette[17], 0x0000FFu);
+        chips.write_word(CustomChips::BPLCON3, 0x0C00);
+        chips.write_word(CustomChips::BPLCON4, 0x0111);
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(line.palette[17], 0xFFFF00u);
+    }
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Ecs);
+    set_up(chips);
+    chips.write_word(CustomChips::BPLCON0, 0x2600);
+    chips.write_word(CustomChips::BPLCON3, 0x1000);
+    BitplaneLine line{};
+    begin_line(chips, plane_fetch(chips), line);
+    CHECK_EQ(line.palette[17], 0x00FF00u);
 }
 
 // A line from Lisa halves each 8-bit level, not each 4-bit one.
@@ -666,6 +713,7 @@ int main() {
     begin_line_takes_dual_playfield_and_priority();
     begin_line_takes_bplam_and_lisa();
     aga_scroll_takes_eight_bits();
+    begin_line_takes_pf2of();
     lisa_halves_each_eight_bit_level();
     bplam_bit_5_swaps_the_halves();
     bplam_starts_at_the_first_fetched_pixel();

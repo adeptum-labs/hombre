@@ -55,7 +55,7 @@ u8 front_pairs(u16 code) {
 }
 
 // Whether a sprite of pair is in front of a playfield pixel: playfield 1 is
-// 1 to 7, playfield 2 is 8 to 15, and 0 is the background.
+// 1 to 15, playfield 2 is 17 to 31, and 0 is the background.
 bool sprite_in_front(u8 playfield, u32 pair, const SpriteLine& line) {
     if (playfield == 0) {
         return true;
@@ -63,7 +63,7 @@ bool sprite_in_front(u8 playfield, u32 pair, const SpriteLine& line) {
     if (!line.dual) {
         return pair < line.front_pairs2;
     }
-    return pair < (playfield < 8 ? line.front_pairs1 : line.front_pairs2);
+    return pair < (playfield < kPlayfield2Code ? line.front_pairs1 : line.front_pairs2);
 }
 
 }

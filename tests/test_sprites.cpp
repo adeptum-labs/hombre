@@ -355,19 +355,19 @@ void dual_playfields_keep_their_own_sprite_priority() {
     const auto draw = [&] {
         __builtin_memset(pixels, 0, sizeof pixels);
         pixels[0] = pixels[1] = 3;
-        pixels[2] = pixels[3] = 9;
+        pixels[2] = pixels[3] = 17;
         add_sprite_pixels(line, 0x81 * 2, 640, pixels);
     };
     line.front_pairs1 = 0;
     line.front_pairs2 = 0;
     draw();
     CHECK_EQ(u32{pixels[0]}, 3u);
-    CHECK_EQ(u32{pixels[2]}, 9u);
+    CHECK_EQ(u32{pixels[2]}, 17u);
     line.front_pairs1 = 1;
     draw();
     CHECK_EQ(u32{pixels[0]}, kSpritePixelBase + 1);
     CHECK_EQ(u32{pixels[1]}, kSpritePixelBase + 1);
-    CHECK_EQ(u32{pixels[2]}, 9u);
+    CHECK_EQ(u32{pixels[2]}, 17u);
     line.front_pairs1 = 0;
     line.front_pairs2 = 1;
     draw();
