@@ -281,6 +281,8 @@ void Core::reset_software() {
     fw_copied_ = 0;
     phase_ = 0;
     attempts_ = 0;
+    reset_link_state();
+    quiesced_ = false;
 }
 
 void Core::enter(Step next, u64 now) {
@@ -418,7 +420,15 @@ void Core::run_commands(u64 now) {
     }
     if (in_flight_) {
         if (now >= cmd_started_us_ && now - cmd_started_us_ >= kCommandUs) {
-            fail_command(command_name(cmd_wide_id_), "timed out, status timeout");
+            if (is_link_command(cmd_wide_id_)) {
+                const u32 id = cmd_wide_id_;
+                in_flight_ = false;
+                link_command_done(id, false, nullptr, 0, now);
+                log_command(id, "timed out, status timeout");
+            } else {
+                fail_command(command_name(cmd_wide_id_),
+                             "timed out, status timeout");
+            }
         }
         return;
     }
@@ -426,7 +436,6 @@ void Core::run_commands(u64 now) {
 }
 
 void Core::handle_command_reply(const Packet& packet, u64 now) {
-    (void)now;
     if (!in_flight_) {
         log("iwx: ignored reply without a command");
         return;
@@ -435,12 +444,26 @@ void Core::handle_command_reply(const Packet& packet, u64 now) {
         log("iwx: ignored reply with the wrong index");
         return;
     }
-    const char* const name = command_name(cmd_wide_id_);
+    const u32 done_id = cmd_wide_id_;
+    const char* const name = command_name(done_id);
+    const bool link = is_link_command(done_id);
     if ((packet.group & kCmdFailedMsk) != 0) {
+        if (link) {
+            in_flight_ = false;
+            link_command_done(done_id, false, nullptr, 0, now);
+            log_command(done_id, "failed, status 0x40");
+            return;
+        }
         fail_command(name, "failed, status 0x40");
         return;
     }
     if (packet.bytes > sizeof reply_) {
+        if (link) {
+            in_flight_ = false;
+            link_command_done(done_id, false, nullptr, 0, now);
+            log_command(done_id, "failed, status bad length");
+            return;
+        }
         fail_command(name, "failed, status bad length");
         return;
     }
@@ -448,20 +471,15 @@ void Core::handle_command_reply(const Packet& packet, u64 now) {
         std::memcpy(reply_, packet.payload, packet.bytes);
     }
     reply_len_ = packet.bytes;
-    last_reply_wide_ = cmd_wide_id_;
-    const u32 done_id = cmd_wide_id_;
+    last_reply_wide_ = done_id;
     in_flight_ = false;
+    if (link) {
+        const char* const status =
+            link_command_done(done_id, true, reply_, reply_len_, now);
+        log_command(done_id, status != nullptr ? status : "ok");
+        return;
+    }
     log_command(done_id, "ok");
-}
-
-void Core::handle_rx_mpdu(const Packet& packet, u64 now) {
-    (void)packet;
-    (void)now;
-}
-
-void Core::handle_tx_cmd(const Packet& packet, u64 now) {
-    (void)packet;
-    (void)now;
 }
 
 void Core::handle_notification(const Packet& packet, u64 now) {
@@ -493,12 +511,7 @@ void Core::handle_notification(const Packet& packet, u64 now) {
         log("iwx: notification INIT_COMPLETE_NOTIF");
         return;
     }
-    if (packet.code == kReplyRxMpduCmd) {
-        handle_rx_mpdu(packet, now);
-        return;
-    }
-    if (packet.code == kTxCmd) {
-        handle_tx_cmd(packet, now);
+    if (handle_link_notification(packet, now)) {
         return;
     }
     log(Line().text("iwx: notification ")
@@ -508,15 +521,19 @@ void Core::handle_notification(const Packet& packet, u64 now) {
             .finish());
 }
 
-void Core::handle_packet(const Packet& packet, u64 now) {
+bool Core::handle_packet(const Packet& packet, u64 now) {
     if (state_ == wifi::RadioState::Failed) {
-        return;
+        return true;
     }
     if (packet.qid == kDqaCmdQueue) {
         handle_command_reply(packet, now);
-        return;
+        return true;
+    }
+    if (packet.code == kReplyRxMpduCmd) {
+        return handle_rx_mpdu(packet, now);
     }
     handle_notification(packet, now);
+    return true;
 }
 
 bool Core::process_rx(u64 now) {
@@ -539,13 +556,38 @@ bool Core::process_rx(u64 now) {
             rx_scratch_[i] = source[i];
         }
         compiler_barrier();
+        const u32 skip = rx_resume_;
+        u32 index = 0;
+        u32 next = skip;
+        bool stalled = false;
+        bool failed = false;
         walk_buffer(rx_scratch_, cmd_narrow_,
-                    [this, now](const Packet& packet) {
-                        handle_packet(packet, now);
+                    [&](const Packet& packet) {
+                        const u32 at = index++;
+                        if (stalled || failed) {
+                            return;
+                        }
+                        if (at < skip) {
+                            return;
+                        }
+                        if (!handle_packet(packet, now)) {
+                            stalled = true;
+                            return;
+                        }
+                        if (state_ == wifi::RadioState::Failed) {
+                            failed = true;
+                            return;
+                        }
+                        next = at + 1u;
                     });
-        if (state_ == wifi::RadioState::Failed) {
+        if (failed || state_ == wifi::RadioState::Failed) {
             return false;
         }
+        if (stalled) {
+            rx_resume_ = next;
+            break;
+        }
+        rx_resume_ = 0;
         rx_cur_ = (rx_cur_ + 1u) & (kRxMqRingCount - 1u);
         ++processed;
     }
@@ -583,12 +625,11 @@ bool Core::check_interrupts(u64 now) {
     }
     if ((causes & kCsrIntBitSwErr) != 0) {
         log("iwx: firmware error");
-        fail_step(step_name(step_), "firmware error");
+        error_restart(now, "firmware error");
         return false;
     }
     if ((causes & kCsrIntBitHwErr) != 0) {
-        log("iwx: hardware error");
-        fail_step(step_name(step_), "hardware error");
+        stop_for_good("hardware error");
         return false;
     }
     return process_rx(now);
@@ -597,9 +638,10 @@ bool Core::check_interrupts(u64 now) {
 void Core::switch_off(u64 now) {
     log("iwx: radio switched off by its switch");
     switch_on_ = false;
-    if (nic_locked_) {
-        nic_unlock();
-    }
+    stop_device_sync();
+    reset_software();
+    // The reset drops the enable that lets the switch still be read.
+    set_bits(kCsrGpCntrl, kCsrGpCntrlRegFlagRfkillWakeL1aEn);
     state_ = wifi::RadioState::SwitchedOff;
     step_ = Step::SwitchedOff;
     phase_ = 0;
@@ -753,11 +795,7 @@ void Core::step_rfkill(u64 now) {
     const u32 gp = read(kCsrGpCntrl);
     switch_on_ = (gp & kCsrGpCntrlRegFlagHwRfKillSw) != 0;
     if (!switch_on_) {
-        log("iwx: radio switched off by its switch");
-        state_ = wifi::RadioState::SwitchedOff;
-        step_ = Step::SwitchedOff;
-        phase_ = 0;
-        step_since_us_ = now;
+        switch_off(now);
         return;
     }
     enter(Step::CopySections, now);
@@ -1124,6 +1162,9 @@ wifi::RadioState Core::service(u64 now) {
         state_ == wifi::RadioState::SwitchedOff) {
         return state_;
     }
+    if (state_ == wifi::RadioState::Ready) {
+        service_link(now);
+    }
     run_commands(now);
     return state_;
 }
@@ -1134,46 +1175,6 @@ wifi::RadioState Core::service_entry(void* ctx) {
         return self.state_;
     }
     return self.service(self.now_us());
-}
-
-bool Core::busy() const {
-    return false;
-}
-
-bool Core::scan(const wifi::Ssid* ssid) {
-    (void)ssid;
-    return false;
-}
-
-bool Core::join(const wifi::JoinParams& params) {
-    (void)params;
-    return false;
-}
-
-bool Core::associate(const wifi::JoinParams& params) {
-    (void)params;
-    return false;
-}
-
-bool Core::leave() {
-    return false;
-}
-
-bool Core::send(const u8* frame, u32 bytes) {
-    (void)frame;
-    (void)bytes;
-    return false;
-}
-
-u32 Core::receive(u8* out, u32 capacity, wifi::RxInfo& info) {
-    (void)out;
-    (void)capacity;
-    (void)info;
-    return 0;
-}
-
-u32 Core::missed_beacons() const {
-    return 0;
 }
 
 bool Core::busy_entry(void* ctx) {

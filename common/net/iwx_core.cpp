@@ -372,6 +372,8 @@ bool Core::attach(const Bus& bus, const PciFacts& pci, DmaBlock rings) {
     have_firmware_ = false;
     mac_known_ = false;
     nic_locked_ = false;
+    quiesced_ = false;
+    restart_count_ = 0;
     state_ = wifi::RadioState::Failed;
     step_ = Step::Idle;
     if (bus_.read32 == nullptr || bus_.write32 == nullptr) {
@@ -510,22 +512,15 @@ bool Core::stop_device_sync() {
     write(kCsrIntMask, 0);
     write(kCsrInt, 0xffffffffu);
     write(kCsrFhIntStatus, 0xffffffffu);
-    bool stopped = true;
     if (nic_lock_sync()) {
         write_prph(kRfhRxfDmaCfg, 0);
-        bool idle = false;
-        for (u32 i = 0; i < kMaxRxDmaTries && !idle; ++i) {
-            idle = (read_prph(kRfhGenStatus) & kRxfDmaIdle) != 0;
-            if (!idle) {
-                wait_us(kSpinStepUs);
+        for (u32 i = 0; i < kMaxRxDmaTries; ++i) {
+            if ((read_prph(kRfhGenStatus) & kRxfDmaIdle) != 0) {
+                break;
             }
-        }
-        if (!idle) {
-            stopped = false;
+            wait_us(kSpinStepUs);
         }
         nic_unlock();
-    } else {
-        stopped = false;
     }
     clear_bits(kCsrGpCntrl, kCsrGpCntrlRegFlagMacAccessReq);
     nic_locked_ = false;
@@ -536,22 +531,170 @@ bool Core::stop_device_sync() {
     clear_bits(kCsrDbgLinkPwrMgmtReg, kCsrResetLinkPwrMgmtDisabled);
     wait_us(kSwResetUs);
     set_bits(kCsrReset, kCsrResetRegFlagStopMaster);
-    wait_bit(kCsrReset, kCsrResetRegFlagMasterDisabled,
-             kCsrResetRegFlagMasterDisabled, kMasterUs);
+    const bool stopped =
+        wait_bit(kCsrReset, kCsrResetRegFlagMasterDisabled,
+                 kCsrResetRegFlagMasterDisabled, kMasterUs);
     clear_bits(kCsrGpCntrl, kCsrGpCntrlRegFlagInitDone);
     set_bits(kCsrReset, kCsrResetRegFlagSwReset);
     wait_us(kSwResetUs);
+    write(kCsrIntMask, 0);
+    write(kCsrInt, 0xffffffffu);
+    write(kCsrFhIntStatus, 0xffffffffu);
     return stopped;
 }
 
+const char* error_description(u32 error_id) {
+    switch (error_id & 0x0fffffffu) {
+    case 0x34: return "NMI_INTERRUPT_WDG";
+    case 0x35: return "SYSASSERT";
+    case 0x37: return "UCODE_VERSION_MISMATCH";
+    case 0x38: return "BAD_COMMAND";
+    case 0x39: return "BAD_COMMAND";
+    case 0x3c: return "NMI_INTERRUPT_DATA_ACTION_PT";
+    case 0x3d: return "FATAL_ERROR";
+    case 0x46: return "NMI_TRM_HW_ERR";
+    case 0x4c: return "NMI_INTERRUPT_TRM";
+    case 0x54: return "NMI_INTERRUPT_BREAK_POINT";
+    case 0x5c: return "NMI_INTERRUPT_WDG_RXF_FULL";
+    case 0x64: return "NMI_INTERRUPT_WDG_NO_RBD_RXF_FULL";
+    case 0x66: return "NMI_INTERRUPT_HOST";
+    case 0x70: return "NMI_INTERRUPT_LMAC_FATAL";
+    case 0x71: return "NMI_INTERRUPT_UMAC_FATAL";
+    case 0x73: return "NMI_INTERRUPT_OTHER_LMAC_FATAL";
+    case 0x7c: return "NMI_INTERRUPT_ACTION_PT";
+    case 0x84: return "NMI_INTERRUPT_UNKNOWN";
+    case 0x86: return "NMI_INTERRUPT_INST_ACTION_PT";
+    default: return "ADVANCED_SYSASSERT";
+    }
+}
+
+void Core::log_error_tables() {
+    constexpr u32 kMinBase = 0x400000;
+    constexpr u32 kLmacWords = 38;
+    constexpr u32 kUmacWords = 15;
+    const auto readable = [](u32 base, u32 words) -> bool {
+        return base >= kMinBase && base <= 0xffffffffu - words * 4u;
+    };
+    // The memory window only answers while the card is held awake.
+    if (!nic_lock_quick()) {
+        log("iwx: no NIC lock, error log not read");
+        return;
+    }
+    const auto read_words = [this](u32 base, u32* out, u32 words) {
+        for (u32 i = 0; i < words; ++i) {
+            out[i] = read_mem(base + i * 4u);
+        }
+    };
+    log("iwx: dumping device error log");
+    const u32 lmac = alive_.lmac_error_table[0];
+    if (!readable(lmac, kLmacWords)) {
+        log(Line().text("iwx: invalid LMAC error log pointer ")
+                .hex(lmac)
+                .finish());
+    } else {
+        u32 table[kLmacWords]{};
+        read_words(lmac, table, kLmacWords);
+        if (table[0] == 0) {
+            log("iwx: LMAC errlog not found, skipping");
+        } else {
+            log(Line().text("iwx: LMAC error ").hex(table[1])
+                    .text(" ").text(error_description(table[1]))
+                    .finish());
+            log(Line().text("iwx: LMAC trm ").hex(table[2])
+                    .text(" ").hex(table[3])
+                    .text(" data ").hex(table[7])
+                    .text(" ").hex(table[8])
+                    .text(" ").hex(table[9])
+                    .finish());
+            log(Line().text("iwx: LMAC tsf ").hex(table[11])
+                    .text(" ").hex(table[12])
+                    .text(" hw ").hex(table[18])
+                    .finish());
+        }
+    }
+    const u32 umac = alive_.umac_error_table;
+    if (umac == 0) {
+        nic_unlock();
+        return;
+    }
+    if (!readable(umac, kUmacWords)) {
+        log(Line().text("iwx: invalid UMAC error log pointer ")
+                .hex(umac)
+                .finish());
+        nic_unlock();
+        return;
+    }
+    u32 table[kUmacWords]{};
+    read_words(umac, table, kUmacWords);
+    log("iwx: Start UMAC Error Log Dump");
+    log(Line().text("iwx: UMAC error ").hex(table[1])
+            .text(" ").text(error_description(table[1]))
+            .finish());
+    log(Line().text("iwx: UMAC link ").hex(table[2])
+            .text(" ").hex(table[3])
+            .text(" data ").hex(table[6])
+            .text(" ").hex(table[7])
+            .text(" ").hex(table[8])
+            .finish());
+    nic_unlock();
+}
+
+void Core::error_restart(u64 now, const char* why) {
+    log(Line().text("iwx: ").text(why).finish());
+    log_error_tables();
+    stop_device_sync();
+    u64 kept[3]{};
+    u32 count = 0;
+    for (u32 i = 0; i < restart_count_; ++i) {
+        if (now >= restarts_[i] && now - restarts_[i] < kRestartWindowUs) {
+            kept[count++] = restarts_[i];
+        }
+    }
+    restart_count_ = count;
+    for (u32 i = 0; i < count; ++i) {
+        restarts_[i] = kept[i];
+    }
+    if (restart_count_ >= kMaxRestarts) {
+        log("iwx: Failed: too many restarts");
+        reset_software();
+        state_ = wifi::RadioState::Failed;
+        step_ = Step::Failed;
+        phase_ = 0;
+        step_since_us_ = now;
+        return;
+    }
+    restarts_[restart_count_++] = now;
+    reset_software();
+    state_ = wifi::RadioState::Starting;
+    enter(Step::Prepare, now);
+}
+
+// A hardware error or a critical temperature leaves the card off until the
+// next boot.
+void Core::stop_for_good(const char* why) {
+    log(Line().text("iwx: ").text(why).text(", stopping the card").finish());
+    stop_device_sync();
+    reset_software();
+    state_ = wifi::RadioState::Failed;
+    step_ = Step::Failed;
+    phase_ = 0;
+}
+
 bool Core::quiesce() {
+    if (quiesced_) {
+        return true;
+    }
     if (bus_.write32 == nullptr || rings_.virt == nullptr) {
+        quiesced_ = true;
         return true;
     }
     const bool stopped = stop_device_sync();
     reset_software();
+    nic_locked_ = false;
     state_ = wifi::RadioState::Failed;
     step_ = Step::Failed;
+    phase_ = 0;
+    quiesced_ = true;
     return stopped;
 }
 

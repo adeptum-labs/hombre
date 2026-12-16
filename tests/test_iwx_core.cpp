@@ -24,6 +24,10 @@
 #include "check.hpp"
 #include "fake_ax200.hpp"
 #include "net/iwx_core.hpp"
+#include "net/iwx_dma.hpp"
+#include "net/iwx_regs.hpp"
+#include "net/wifi_sim.hpp"
+#include "net/wifi_station.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -34,6 +38,8 @@ using namespace hombre;
 using namespace hombre::net::iwx;
 using hombre::net::wifi::Radio;
 using hombre::net::wifi::RadioState;
+
+namespace wifi = hombre::net::wifi;
 
 namespace {
 
@@ -55,6 +61,8 @@ struct LoggingBus {
     Bus outer;
     std::vector<std::string> lines;
     u32 max_spin = 0;
+    u32 reads = 0;
+    u32 writes = 0;
 
     explicit LoggingBus(FakeAx200& f) : inner(f.bus()) {
         outer = Bus{this, &LoggingBus::read, &LoggingBus::write,
@@ -69,11 +77,13 @@ struct LoggingBus {
 
     static u32 read(void* ctx, u32 reg) {
         LoggingBus& bus = self(ctx);
+        ++bus.reads;
         return bus.inner.read32(bus.inner.ctx, reg);
     }
 
     static void write(void* ctx, u32 reg, u32 value) {
         LoggingBus& bus = self(ctx);
+        ++bus.writes;
         bus.inner.write32(bus.inner.ctx, reg, value);
     }
 
@@ -200,6 +210,80 @@ struct Rig {
         return state;
     }
 };
+
+wifi::ApSimConfig make_ap(const char* name, u8 channel, u8 id, i8 signal,
+                          u16 interval = 100) {
+    wifi::ApSimConfig config{};
+    const usize length = std::strlen(name);
+    config.ssid.length = static_cast<u8>(length <= wifi::kSsidBytes
+                                            ? length
+                                            : wifi::kSsidBytes);
+    std::memcpy(config.ssid.bytes, name, config.ssid.length);
+    const u8 bssid[6] = {0x02, 0x00, 0x00, 0x00, 0x00, id};
+    std::memcpy(config.bssid, bssid, sizeof bssid);
+    config.channel = channel;
+    config.kind = wifi::ApKind::Open;
+    config.signal_dbm = signal;
+    config.beacon_interval = interval;
+    return config;
+}
+
+wifi::JoinParams make_join(const wifi::ApSimConfig& ap, u8 aid) {
+    wifi::JoinParams params{};
+    std::memcpy(params.bssid, ap.bssid, sizeof params.bssid);
+    params.channel = ap.channel;
+    params.five_ghz = ap.channel > 14;
+    const u8 rates[] = {0x02, 0x04, 0x0b, 0x16, 0x0c, 0x12,
+                        0x18, 0x24, 0x30, 0x48, 0x60, 0x6c};
+    std::memcpy(params.rates, rates, sizeof rates);
+    params.rate_count = static_cast<u8>(sizeof rates);
+    params.short_preamble = true;
+    params.short_slot = true;
+    params.beacon_interval = ap.beacon_interval;
+    params.aid = aid;
+    return params;
+}
+
+bool run_while_busy(Rig& rig, Radio& radio, u32 ticks = 3000) {
+    for (u32 i = 0; i < ticks; ++i) {
+        const RadioState state = radio.service(radio.ctx);
+        if (state == RadioState::Failed ||
+            state == RadioState::SwitchedOff) {
+            return false;
+        }
+        if (!radio.busy(radio.ctx)) {
+            return true;
+        }
+        rig.fake.advance(1000);
+    }
+    return false;
+}
+
+u32 drain_radio(Radio& radio, u8* frame, u32 capacity, wifi::RxInfo& info) {
+    return radio.receive(radio.ctx, frame, capacity, info);
+}
+
+struct StationCapture {
+    Rig* rig = nullptr;
+    std::vector<std::string> lines;
+};
+
+StationCapture* station_capture = nullptr;
+
+u64 station_clock() {
+    return station_capture->rig->log.now();
+}
+
+void station_random(void* out, usize bytes) {
+    u8* const bytes_out = static_cast<u8*>(out);
+    for (usize i = 0; i < bytes; ++i) {
+        bytes_out[i] = static_cast<u8>(i * 37u + 11u);
+    }
+}
+
+void station_log(const char* line) {
+    station_capture->lines.emplace_back(line);
+}
 
 void brings_up_to_ready() {
     Rig rig;
@@ -393,6 +477,631 @@ void blank_mac_is_read_again_before_ready() {
     }
 }
 
+void restrict_to_channel(Rig& rig, u8 channel, bool five_ghz) {
+    for (const wifi::RadioChannel& c : kIwxChannels) {
+        rig.fake.set_nvm_channel(c.number, c.five_ghz, false);
+    }
+    rig.fake.set_nvm_channel(channel, five_ghz, true, true, false);
+}
+
+void scan_receives_three_access_points() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    wifi::ApSim aps[3];
+    const wifi::ApSimConfig configs[3] = {
+        make_ap("one", 1, 1, -40), make_ap("six", 6, 2, -55),
+        make_ap("high", 36, 3, -60)};
+    for (u32 i = 0; i < 3; ++i) {
+        aps[i].configure(configs[i]);
+        rig.fake.add_ap(aps[i]);
+    }
+    Radio radio = rig.core.radio();
+    CHECK(radio.scan(radio.ctx, nullptr));
+    bool seen[3] = {false, false, false};
+    i8 signal[3] = {0, 0, 0};
+    u8 frame[2400]{};
+    for (u32 ticks = 0; ticks < 4000; ++ticks) {
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+        for (;;) {
+            wifi::RxInfo info{};
+            const u32 bytes = drain_radio(radio, frame, sizeof frame, info);
+            if (bytes == 0) {
+                break;
+            }
+            if (frame[0] != 0x80) {
+                continue;
+            }
+            for (u32 i = 0; i < 3; ++i) {
+                if (info.channel == configs[i].channel) {
+                    seen[i] = true;
+                    signal[i] = info.signal_dbm;
+                }
+            }
+        }
+        if (!radio.busy(radio.ctx)) {
+            break;
+        }
+    }
+    CHECK(!radio.busy(radio.ctx));
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK(seen[i]);
+        const int diff = static_cast<int>(signal[i]) -
+                         static_cast<int>(configs[i].signal_dbm);
+        CHECK(diff >= -1 && diff <= 1);
+    }
+}
+
+void directed_scan_carries_ssid() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::Ssid ssid{};
+    ssid.length = 4;
+    std::memcpy(ssid.bytes, "test", 4);
+    CHECK(radio.scan(radio.ctx, &ssid));
+    const scan_req_umac_v14* const req = reinterpret_cast<const scan_req_umac_v14*>(
+        rig.rings.virt + rig.layout.large_command);
+    CHECK_EQ(req->scan_params.probe_params.direct_scan[0].id,
+             static_cast<u8>(0));
+    CHECK_EQ(req->scan_params.probe_params.direct_scan[0].len,
+             ssid.length);
+    CHECK(std::memcmp(req->scan_params.probe_params.direct_scan[0].ssid,
+                      ssid.bytes, ssid.length) == 0);
+    CHECK((req->scan_params.channel_params.channel_config[0].flags & 1u) != 0);
+    for (u32 ticks = 0; ticks < 4000 && radio.busy(radio.ctx); ++ticks) {
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+    }
+    CHECK(!radio.busy(radio.ctx));
+}
+
+void frame_queue_full_stalls_without_loss() {
+    Rig rig;
+    restrict_to_channel(rig, 1, false);
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("flood", 1, 4, -45, 1);
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    Radio radio = rig.core.radio();
+    CHECK(radio.scan(radio.ctx, nullptr));
+    u8 frame[2400]{};
+    u32 received = 0;
+    std::vector<bool> seen_seq(4096, false);
+    u32 trigger = 0;
+    bool trigger_stable = true;
+    bool have_trigger = false;
+    for (u32 ticks = 0; ticks < 260; ++ticks) {
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+        if (ticks >= 42 && ticks < 47) {
+            const u32 current = rig.fake.rfh_widx_trg();
+            CHECK((current & 7u) == 0);
+            if (!have_trigger) {
+                trigger = current;
+                have_trigger = true;
+            } else if (current != trigger) {
+                trigger_stable = false;
+            }
+        }
+        if (ticks >= 46) {
+            for (;;) {
+                wifi::RxInfo info{};
+                const u32 bytes = drain_radio(radio, frame, sizeof frame, info);
+                if (bytes == 0) {
+                    break;
+                }
+                ++received;
+                CHECK(bytes >= 24);
+                const u16 seq =
+                    static_cast<u16>((static_cast<u32>(frame[22]) |
+                                      (static_cast<u32>(frame[23]) << 8)) >>
+                                     4) &
+                    0x0fffu;
+                CHECK(!seen_seq[seq]);
+                seen_seq[seq] = true;
+            }
+        }
+        if (ticks >= 46 && !radio.busy(radio.ctx)) {
+            break;
+        }
+    }
+    for (;;) {
+        wifi::RxInfo info{};
+        const u32 bytes = drain_radio(radio, frame, sizeof frame, info);
+        if (bytes == 0) {
+            break;
+        }
+        ++received;
+        CHECK(bytes >= 24);
+        const u16 seq =
+            static_cast<u16>((static_cast<u32>(frame[22]) |
+                              (static_cast<u32>(frame[23]) << 8)) >>
+                             4) &
+            0x0fffu;
+        CHECK(!seen_seq[seq]);
+        seen_seq[seq] = true;
+    }
+    CHECK(!radio.busy(radio.ctx));
+    CHECK(have_trigger);
+    CHECK(trigger_stable);
+    CHECK_EQ(received, rig.fake.air_frames_delivered());
+    CHECK_EQ(rig.fake.error_count(), 0u);
+}
+
+void scan_without_completion_aborts_after_ten_seconds() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    rig.fake.drop_reply(wide_id(kLegacyGroup, kScanCompleteUmac));
+    Radio radio = rig.core.radio();
+    CHECK(radio.scan(radio.ctx, nullptr));
+    const u64 start = rig.log.now();
+    u64 ended = 0;
+    for (u32 ticks = 0; ticks < 12000; ++ticks) {
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+        if (!radio.busy(radio.ctx)) {
+            ended = rig.log.now();
+            break;
+        }
+    }
+    CHECK(ended != 0);
+    CHECK(ended >= start + 10000000);
+    CHECK(ended < start + 10000000 + 5000);
+    CHECK(rig.fake.logged("SCAN_ABORT_UMAC"));
+    rig.fake.advance(1000);
+    radio.service(radio.ctx);
+}
+
+void oversized_packet_mid_buffer_keeps_earlier_frames() {
+    Rig rig;
+    restrict_to_channel(rig, 1, false);
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("middle", 1, 5, -45, 1);
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    Radio radio = rig.core.radio();
+    CHECK(radio.scan(radio.ctx, nullptr));
+    rig.fake.advance(1000);
+    radio.service(radio.ctx);
+    rig.fake.advance(1000);
+    rig.fake.oversized_packet = true;
+    rig.fake.advance(2000);
+    rig.fake.oversized_packet = false;
+    rig.fake.advance(1000);
+    radio.service(radio.ctx);
+    u8 frame[2400]{};
+    wifi::RxInfo info{};
+    const u32 bytes = drain_radio(radio, frame, sizeof frame, info);
+    CHECK(bytes >= 24);
+    CHECK_EQ(frame[0], static_cast<u8>(0x80));
+}
+
+void join_open(Rig& rig, Radio& radio, wifi::ApSim& ap,
+               const wifi::ApSimConfig& config) {
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    const wifi::JoinParams params = make_join(config, 0);
+    CHECK(radio.join(radio.ctx, params));
+    CHECK(run_while_busy(rig, radio));
+}
+
+void associate_open(Rig& rig, Radio& radio, const wifi::ApSimConfig& config) {
+    const wifi::JoinParams params = make_join(config, 1);
+    CHECK(radio.associate(radio.ctx, params));
+    CHECK(run_while_busy(rig, radio));
+}
+
+void join_associate_leave_match_model_state() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("order", 6, 6, -50);
+    const usize before = command_names(rig.log.lines).size();
+    join_open(rig, radio, ap, config);
+    CHECK(rig.fake.phy_active());
+    CHECK(rig.fake.mac_active());
+    CHECK(rig.fake.binding_active());
+    CHECK(rig.fake.station_active());
+    CHECK(rig.fake.queue1_active());
+    CHECK(rig.fake.session_active());
+    CHECK(!rig.fake.associated());
+    associate_open(rig, radio, config);
+    CHECK(rig.fake.associated());
+    CHECK(rig.fake.last_mac_assoc());
+    CHECK_EQ(rig.fake.last_mac_assoc_id(), 1u);
+    CHECK(rig.fake.have_last_beacon());
+    CHECK_EQ(rig.fake.last_mac_dtim_tsf(), rig.fake.last_beacon_tsf());
+    CHECK_EQ(rig.fake.last_mac_dtim_time(), rig.fake.last_beacon_gp2());
+    CHECK_EQ(rig.fake.last_mac_dtim_interval(),
+             static_cast<u32>(config.beacon_interval) * 1u);
+    CHECK(radio.leave(radio.ctx));
+    CHECK(run_while_busy(rig, radio));
+    CHECK(!rig.fake.phy_active());
+    CHECK(!rig.fake.mac_active());
+    CHECK(!rig.fake.binding_active());
+    CHECK(!rig.fake.station_active());
+    CHECK(!rig.fake.queue1_active());
+    CHECK(!rig.fake.session_active());
+    CHECK(!rig.fake.associated());
+    const std::vector<std::string> expected = {
+        "PHY_CONTEXT", "RLC_CONFIG", "MAC_CONTEXT", "BINDING",
+        "ADD_STA", "SCD_QUEUE_CONFIG", "STATISTICS_CMD", "SESSION_PROTECTION",
+        "ADD_STA", "MAC_CONTEXT", "SF_CFG", "MCAST_FILTER",
+        "MAC_PM_POWER_TABLE", "TLC_MNG_CONFIG", "TX_PATH_FLUSH",
+        "SF_CFG", "MAC_CONTEXT", "SESSION_PROTECTION", "SCD_QUEUE_CONFIG",
+        "REMOVE_STA", "BINDING", "MAC_CONTEXT", "PHY_CONTEXT"};
+    const std::vector<std::string> seen = command_names(rig.log.lines);
+    CHECK_EQ(seen.size() - before, expected.size());
+    for (usize i = 0; i < expected.size() && before + i < seen.size(); ++i) {
+        CHECK(seen[before + i] == expected[i]);
+    }
+}
+
+void failed_binding_add_skips_binding_removal() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    const wifi::ApSimConfig config = make_ap("fail", 6, 7, -50);
+    wifi::ApSim ap;
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    rig.fake.set_command_status(wide_id(kLongGroup, kBindingContextCmd), 1);
+    CHECK(radio.join(radio.ctx, make_join(config, 0)));
+    CHECK(run_while_busy(rig, radio));
+    CHECK(!radio.busy(radio.ctx));
+    CHECK(rig.fake.phy_active());
+    CHECK(rig.fake.mac_active());
+    CHECK(!rig.fake.binding_active());
+    CHECK(!rig.fake.station_active());
+    const usize before = command_names(rig.log.lines).size();
+    CHECK(radio.leave(radio.ctx));
+    CHECK(run_while_busy(rig, radio));
+    const std::vector<std::string> expected = {"MAC_CONTEXT", "PHY_CONTEXT"};
+    const std::vector<std::string> seen = command_names(rig.log.lines);
+    CHECK_EQ(seen.size() - before, expected.size());
+    for (usize i = 0; i < expected.size() && before + i < seen.size(); ++i) {
+        CHECK(seen[before + i] == expected[i]);
+    }
+    CHECK(!rig.fake.phy_active());
+    CHECK(!rig.fake.mac_active());
+    CHECK(!rig.fake.binding_active());
+}
+
+void send_refuses_at_high_mark_and_resumes() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("traffic", 6, 8, -50);
+    join_open(rig, radio, ap, config);
+    associate_open(rig, radio, config);
+    u8 frame[36]{};
+    frame[0] = 0x08;
+    frame[1] = 0x01;
+    std::memcpy(frame + 4, config.bssid, 6);
+    std::memcpy(frame + 10, radio.mac, 6);
+    std::memcpy(frame + 16, config.bssid, 6);
+    rig.fake.tx_batch = 10;
+    u32 accepted = 0;
+    u32 first_refused = 0;
+    bool resumed = false;
+    for (u32 ticks = 0; ticks < 2000 && accepted < 300; ++ticks) {
+        while (accepted < 300) {
+            if (radio.send(radio.ctx, frame, sizeof frame)) {
+                ++accepted;
+                if (first_refused != 0) {
+                    resumed = true;
+                }
+                continue;
+            }
+            if (first_refused == 0) {
+                first_refused = accepted;
+            }
+            break;
+        }
+        if (accepted >= 300) {
+            break;
+        }
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+    }
+    CHECK_EQ(accepted, 300u);
+    CHECK_EQ(first_refused, 224u);
+    CHECK(resumed);
+    CHECK_EQ(rig.fake.frames_sent(), 300u);
+    CHECK_EQ(rig.fake.error_count(), 0u);
+}
+
+void missed_beacons_reset_on_beacon() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("beacon", 6, 9, -50);
+    join_open(rig, radio, ap, config);
+    associate_open(rig, radio, config);
+    rig.fake.set_missed_beacons(8);
+    rig.fake.advance(1000);
+    radio.service(radio.ctx);
+    CHECK_EQ(radio.missed_beacons(radio.ctx), 8u);
+    rig.fake.advance(200000);
+    radio.service(radio.ctx);
+    CHECK_EQ(radio.missed_beacons(radio.ctx), 0u);
+}
+
+void firmware_error_logs_tables_and_restarts() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("recover", 6, 10, -50);
+    join_open(rig, radio, ap, config);
+    associate_open(rig, radio, config);
+    rig.fake.software_error();
+    rig.fake.advance(1000);
+    const RadioState first = radio.service(radio.ctx);
+    CHECK(first == RadioState::Starting);
+    CHECK(rig.fake.logged("NMI_INTERRUPT_WDG"));
+    CHECK(rig.fake.logged("NMI_INTERRUPT_UMAC_FATAL"));
+    const usize mark = rig.log.lines.size();
+    std::vector<u32> copies;
+    RadioState state = RadioState::Starting;
+    for (u32 ticks = 0; ticks < 4000; ++ticks) {
+        rig.fake.advance(1000);
+        state = radio.service(radio.ctx);
+        collect_copies(rig.log, mark, copies);
+        if (state == RadioState::Ready || state == RadioState::Failed) {
+            break;
+        }
+    }
+    CHECK(state == RadioState::Ready);
+    CHECK(!copies.empty());
+    CHECK_EQ(rig.fake.error_count(), 0u);
+}
+
+void four_errors_within_minute_fail() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    for (u32 n = 0; n < 4; ++n) {
+        rig.fake.software_error();
+        rig.fake.advance(1000);
+        RadioState state = radio.service(radio.ctx);
+        if (n < 3) {
+            CHECK(state == RadioState::Starting);
+            for (u32 ticks = 0; ticks < 4000; ++ticks) {
+                rig.fake.advance(1000);
+                state = radio.service(radio.ctx);
+                if (state == RadioState::Ready ||
+                    state == RadioState::Failed) {
+                    break;
+                }
+            }
+            CHECK(state == RadioState::Ready);
+        } else {
+            CHECK(state == RadioState::Failed);
+            CHECK(rig.core.step() == Step::Failed);
+        }
+    }
+    for (u32 ticks = 0; ticks < 50; ++ticks) {
+        rig.fake.advance(1000);
+        CHECK(radio.service(radio.ctx) == RadioState::Failed);
+    }
+}
+
+void rf_kill_stops_and_resumes() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("switch", 6, 11, -50);
+    join_open(rig, radio, ap, config);
+    associate_open(rig, radio, config);
+    rig.fake.rf_kill(true);
+    RadioState state = RadioState::Ready;
+    for (u32 ticks = 0; ticks < 20; ++ticks) {
+        rig.fake.advance(1000);
+        state = radio.service(radio.ctx);
+        if (state == RadioState::SwitchedOff) {
+            break;
+        }
+    }
+    CHECK(state == RadioState::SwitchedOff);
+    CHECK(rig.core.step() == Step::SwitchedOff);
+    CHECK(rig.fake.dma_stopped());
+    rig.fake.rf_kill(false);
+    for (u32 ticks = 0; ticks < 4000; ++ticks) {
+        rig.fake.advance(1000);
+        state = radio.service(radio.ctx);
+        if (state == RadioState::Ready || state == RadioState::Failed) {
+            break;
+        }
+    }
+    CHECK(state == RadioState::Ready);
+    CHECK(rig.core.step() == Step::Ready);
+    CHECK_EQ(rig.fake.error_count(), 0u);
+}
+
+void quiesce_stops_in_every_step() {
+    const Step steps[] = {
+        Step::Prepare,     Step::PersistenceBit, Step::SwReset,
+        Step::ApmInit,     Step::ClockWait,      Step::MsiMode,
+        Step::RfKillCheck, Step::CopySections,   Step::NicInit,
+        Step::ContextInfo, Step::WaitAlive,      Step::FillRx,
+        Step::WaitAliveNotif, Step::PostAlive,   Step::InitConfig,
+        Step::WaitInitComplete, Step::NvmGetInfo, Step::Runtime,
+        Step::Ready,
+    };
+    for (const Step target : steps) {
+        Rig rig;
+        CHECK(rig.attached);
+        CHECK(rig.firmware);
+        Radio radio = rig.core.radio();
+        bool reached = false;
+        if (target == Step::Ready) {
+            reached = rig.run_to_ready() == RadioState::Ready;
+        } else {
+            for (u32 ticks = 0; ticks < 4000; ++ticks) {
+                rig.fake.advance(1000);
+                radio.service(radio.ctx);
+                if (rig.core.step() == target) {
+                    reached = true;
+                    break;
+                }
+                if (rig.core.step() == Step::Failed ||
+                    rig.core.step() == Step::SwitchedOff) {
+                    break;
+                }
+            }
+        }
+        CHECK(reached);
+        CHECK(rig.core.quiesce());
+        CHECK(rig.fake.dma_stopped());
+        const u32 reads = rig.log.reads;
+        const u32 writes = rig.log.writes;
+        const u32 errors = rig.fake.error_count();
+        const u32 commands = rig.fake.commands_processed();
+        const u32 frames = rig.fake.frames_sent();
+        for (u32 i = 0; i < 3; ++i) {
+            radio.service(radio.ctx);
+        }
+        CHECK(!radio.busy(radio.ctx));
+        u8 frame[64]{};
+        wifi::RxInfo info{};
+        CHECK_EQ(radio.receive(radio.ctx, frame, sizeof frame, info), 0u);
+        CHECK(!radio.send(radio.ctx, frame, 24));
+        CHECK_EQ(rig.log.reads, reads);
+        CHECK_EQ(rig.log.writes, writes);
+        CHECK_EQ(rig.fake.error_count(), errors);
+        CHECK_EQ(rig.fake.commands_processed(), commands);
+        CHECK_EQ(rig.fake.frames_sent(), frames);
+    }
+}
+
+void quiesce_mid_copy_and_with_command_in_flight() {
+    {
+        Rig rig;
+        CHECK(rig.attached);
+        CHECK(rig.firmware);
+        Radio radio = rig.core.radio();
+        for (u32 ticks = 0; ticks < 4000 && rig.core.step() != Step::CopySections;
+             ++ticks) {
+            rig.fake.advance(1000);
+            radio.service(radio.ctx);
+        }
+        for (u32 ticks = 0; ticks < 2 && rig.core.step() == Step::CopySections;
+             ++ticks) {
+            rig.fake.advance(1000);
+            radio.service(radio.ctx);
+        }
+        CHECK(rig.core.step() == Step::CopySections);
+        CHECK(rig.core.quiesce());
+        CHECK(rig.fake.dma_stopped());
+    }
+    {
+        Rig rig;
+        CHECK(rig.run_to_ready() == RadioState::Ready);
+        Radio radio = rig.core.radio();
+        const wifi::ApSimConfig config = make_ap("flight", 6, 12, -50);
+        CHECK(radio.join(radio.ctx, make_join(config, 0)));
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+        CHECK(rig.core.quiesce());
+        CHECK(rig.fake.dma_stopped());
+        const u32 writes = rig.log.writes;
+        rig.fake.advance(1000);
+        CHECK(radio.service(radio.ctx) == RadioState::Failed);
+        CHECK_EQ(rig.log.writes, writes);
+    }
+}
+
+void station_sees_network_loss_and_restart() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("station", 6, 13, -45);
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    StationCapture capture;
+    capture.rig = &rig;
+    station_capture = &capture;
+    wifi::StationHooks hooks{};
+    hooks.now_us = &station_clock;
+    hooks.random = &station_random;
+    hooks.log = &station_log;
+    wifi::Station station;
+    station.attach(radio, hooks);
+    CHECK(station.choose(config.ssid, nullptr));
+    bool connected = false;
+    for (u32 ticks = 0; ticks < 12000; ++ticks) {
+        rig.fake.advance(1000);
+        station.poll();
+        wifi::WifiStatus status{};
+        station.status(status);
+        if (status.state == wifi::WifiState::Connected &&
+            !radio.busy(radio.ctx)) {
+            connected = true;
+            break;
+        }
+    }
+    CHECK(connected);
+    CHECK(station.link().up);
+    rig.fake.software_error();
+    rig.fake.advance(1000);
+    station.poll();
+    CHECK(!station.link().up);
+    wifi::WifiStatus lost{};
+    station.status(lost);
+    CHECK(lost.state != wifi::WifiState::Connected);
+    bool ready_again = false;
+    for (u32 ticks = 0; ticks < 4000; ++ticks) {
+        rig.fake.advance(1000);
+        station.poll();
+        if (rig.core.step() == Step::Ready) {
+            ready_again = true;
+            break;
+        }
+    }
+    CHECK(ready_again);
+}
+
+}
+
+void hardware_error_stops_for_good() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    rig.fake.hardware_error();
+    for (u32 ticks = 0; ticks < 100; ++ticks) {
+        rig.fake.advance(1000);
+        CHECK(radio.service(radio.ctx) == RadioState::Failed);
+    }
+    CHECK(rig.core.step() == Step::Failed);
+}
+
+void leave_during_join_removes_what_was_added() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("abort", 6, 11, -50);
+    ap.configure(config);
+    rig.fake.add_ap(ap);
+    CHECK(radio.join(radio.ctx, make_join(config, 0)));
+    rig.fake.advance(1000);
+    radio.service(radio.ctx);
+    CHECK(radio.leave(radio.ctx));
+    CHECK(run_while_busy(rig, radio));
+    CHECK(!rig.fake.phy_active());
+    CHECK(!rig.fake.mac_active());
+    CHECK(!rig.fake.binding_active());
+    CHECK(!rig.fake.station_active());
+    CHECK(radio.join(radio.ctx, make_join(config, 0)));
 }
 
 int main() {
@@ -405,5 +1114,22 @@ int main() {
     nvm_without_5ghz_only_offers_2ghz();
     dropped_nvm_reply_fails_at_one_second();
     blank_mac_is_read_again_before_ready();
+    scan_receives_three_access_points();
+    directed_scan_carries_ssid();
+    frame_queue_full_stalls_without_loss();
+    scan_without_completion_aborts_after_ten_seconds();
+    oversized_packet_mid_buffer_keeps_earlier_frames();
+    join_associate_leave_match_model_state();
+    failed_binding_add_skips_binding_removal();
+    send_refuses_at_high_mark_and_resumes();
+    missed_beacons_reset_on_beacon();
+    firmware_error_logs_tables_and_restarts();
+    four_errors_within_minute_fail();
+    rf_kill_stops_and_resumes();
+    quiesce_stops_in_every_step();
+    quiesce_mid_copy_and_with_command_in_flight();
+    station_sees_network_loss_and_restart();
+    hardware_error_stops_for_good();
+    leave_during_join_removes_what_was_added();
     return check::finish("test_iwx_core");
 }

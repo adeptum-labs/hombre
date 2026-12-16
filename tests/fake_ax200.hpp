@@ -70,9 +70,12 @@ public:
     void set_blank_mac(bool on = true);
     void rf_kill(bool off);
     void software_error();
+    void hardware_error();
     void drop_reply(u32 wide_id);
     void clear_drop_replies();
     void set_missed_beacons(u32 n);
+    void fail_next_command(u32 wide_id);
+    void set_command_status(u32 wide_id, u32 status);
     void set_nvm_channel(u8 number, bool five_ghz, bool valid, bool active = true,
                          bool radar = false);
     void set_nvm_channel_flags(u8 number, bool five_ghz, u32 flags);
@@ -105,6 +108,17 @@ public:
     u32 frames_sent() const;
     u16 lar_country() const;
     bool rf_killed() const;
+    bool dma_stopped() const;
+    u32 rfh_widx_trg() const;
+    u32 air_frames_delivered() const;
+    bool have_last_beacon() const;
+    u64 last_beacon_tsf() const;
+    u32 last_beacon_gp2() const;
+    bool last_mac_assoc() const;
+    u32 last_mac_assoc_id() const;
+    u64 last_mac_dtim_tsf() const;
+    u32 last_mac_dtim_time() const;
+    u32 last_mac_dtim_interval() const;
 
     u64 clock_delay_us = 1000;
     u64 nic_ready_delay_us = 1000;
@@ -120,6 +134,7 @@ public:
     bool nvm_band_24 = true;
     bool nvm_band_52 = true;
     bool lar_enabled = true;
+    u32 tx_batch = 1;
 
 private:
     std::vector<std::string> logs_;
@@ -201,6 +216,7 @@ private:
     void post_command_reply(u8 group, u8 opcode, u8 idx, const u8* cmd,
                             u32 cmd_bytes);
     void post_missed_beacons();
+    bool take_command_status(u8 group, u8 opcode, u32& status);
 
     void handle_wrptr(u32 value);
     bool command_size(u8 group, u8 opcode, u8 version, u32& size) const;
@@ -251,6 +267,8 @@ private:
     u32 unknown_reads_ = 0;
     std::vector<std::string> errors_;
     std::set<u32> dropped_;
+    std::set<u32> fail_next_;
+    std::map<u32, u32> status_overrides_;
 
     u32 mac_otp0_ = 0;
     u32 mac_otp1_ = 0;
@@ -305,6 +323,17 @@ private:
     u32 frames_sent_ = 0;
     u32 missed_count_ = 0;
     bool missed_pending_ = false;
+    bool tx_slot_pending_[kTxRingCount]{};
+    u32 tx_batch_pending_ = 0;
+    u32 air_frames_delivered_ = 0;
+    bool have_last_beacon_ = false;
+    u64 last_beacon_tsf_ = 0;
+    u32 last_beacon_gp2_ = 0;
+    bool last_mac_assoc_ = false;
+    u32 last_mac_assoc_id_ = 0;
+    u64 last_mac_dtim_tsf_ = 0;
+    u32 last_mac_dtim_time_ = 0;
+    u32 last_mac_dtim_interval_ = 0;
 };
 
 inline FakeAx200::FakeAx200() : sram_(kFakeSramBytes, 0) {
@@ -490,6 +519,10 @@ inline void FakeAx200::rf_kill(bool off) {
     csr_int_ |= kCsrIntBitRfKill;
 }
 
+inline void FakeAx200::hardware_error() {
+    csr_int_ |= kCsrIntBitHwErr;
+}
+
 inline void FakeAx200::software_error() {
     csr_int_ |= kCsrIntBitSwErr;
     write_sram_word(kFakeLmacErrorPtr, 1);
@@ -522,6 +555,40 @@ inline void FakeAx200::set_missed_beacons(u32 n) {
     if (alive_posted_) {
         post_missed_beacons();
     }
+}
+
+inline void FakeAx200::fail_next_command(u32 wide_id) {
+    const u32 key = wide_id & 0xffffu;
+    fail_next_.insert(key);
+    const u8 group = static_cast<u8>(key >> 8);
+    if (group == kLegacyGroup) {
+        fail_next_.insert((static_cast<u32>(kLongGroup) << 8) | (key & 0xffu));
+    } else if (group == kLongGroup) {
+        fail_next_.insert(key & 0xffu);
+    }
+}
+
+inline void FakeAx200::set_command_status(u32 wide_id, u32 status) {
+    const u32 key = wide_id & 0xffffu;
+    status_overrides_[key] = status;
+    const u8 group = static_cast<u8>(key >> 8);
+    if (group == kLegacyGroup) {
+        status_overrides_[(static_cast<u32>(kLongGroup) << 8) |
+                          (key & 0xffu)] = status;
+    } else if (group == kLongGroup) {
+        status_overrides_[key & 0xffu] = status;
+    }
+}
+
+inline bool FakeAx200::take_command_status(u8 group, u8 opcode, u32& status) {
+    const u32 key = wide_id(group, opcode) & 0xffffu;
+    const auto it = status_overrides_.find(key);
+    if (it == status_overrides_.end()) {
+        return false;
+    }
+    status = it->second;
+    status_overrides_.erase(it);
+    return true;
 }
 
 inline void FakeAx200::set_nvm_channel(u8 number, bool five_ghz, bool valid,
@@ -606,6 +673,17 @@ inline u32 FakeAx200::commands_processed() const { return commands_processed_; }
 inline u32 FakeAx200::frames_sent() const { return frames_sent_; }
 inline u16 FakeAx200::lar_country() const { return lar_country_; }
 inline bool FakeAx200::rf_killed() const { return rf_off_; }
+inline bool FakeAx200::dma_stopped() const { return rx_dma_idle_; }
+inline u32 FakeAx200::rfh_widx_trg() const { return rfh_widx_trg_; }
+inline u32 FakeAx200::air_frames_delivered() const { return air_frames_delivered_; }
+inline bool FakeAx200::have_last_beacon() const { return have_last_beacon_; }
+inline u64 FakeAx200::last_beacon_tsf() const { return last_beacon_tsf_; }
+inline u32 FakeAx200::last_beacon_gp2() const { return last_beacon_gp2_; }
+inline bool FakeAx200::last_mac_assoc() const { return last_mac_assoc_; }
+inline u32 FakeAx200::last_mac_assoc_id() const { return last_mac_assoc_id_; }
+inline u64 FakeAx200::last_mac_dtim_tsf() const { return last_mac_dtim_tsf_; }
+inline u32 FakeAx200::last_mac_dtim_time() const { return last_mac_dtim_time_; }
+inline u32 FakeAx200::last_mac_dtim_interval() const { return last_mac_dtim_interval_; }
 
 inline u32 FakeAx200::read_cb(void* ctx, u32 offset) {
     return static_cast<FakeAx200*>(ctx)->read_reg(offset);
@@ -1125,6 +1203,7 @@ inline void FakeAx200::start_firmware_load() {
     alive_posted_ = false;
     alive_irq_ = false;
     loading_ = true;
+    rx_dma_idle_ = false;
     alive_due_ = now_us_ + alive_delay_us;
 }
 
@@ -1711,6 +1790,13 @@ inline void FakeAx200::process_command_slot(u32 slot_idx) {
         fail("command payload size");
         return;
     }
+    const u32 command_key = wide_id(group, opcode) & 0xffffu;
+    if (fail_next_.erase(command_key) != 0) {
+        post_packet(static_cast<u8>(group | kCmdFailedMsk), opcode,
+                    static_cast<u8>(slot_idx), 0, nullptr, 0);
+        ++commands_processed_;
+        return;
+    }
     handle_command(group, opcode, slot_idx,
                    raw + sizeof(cmd_header_wide), payload_bytes);
     ++commands_processed_;
@@ -1993,6 +2079,11 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
                 return;
             }
             mac_associated_ = assoc;
+            last_mac_assoc_ = assoc;
+            last_mac_assoc_id_ = cmd.sta.assoc_id;
+            last_mac_dtim_tsf_ = cmd.sta.dtim_tsf;
+            last_mac_dtim_time_ = cmd.sta.dtim_time;
+            last_mac_dtim_interval_ = cmd.sta.dtim_interval;
             post_command_reply(group, opcode, idx, data, bytes);
             return;
         }
@@ -2011,6 +2102,13 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
     if (group == kLongGroup && opcode == kBindingContextCmd) {
         binding_cmd cmd{};
         std::memcpy(&cmd, data, sizeof cmd);
+        u32 forced = 0;
+        if (take_command_status(group, opcode, forced) && forced != 0) {
+            u8 payload[sizeof(u32)]{};
+            store32(payload, forced);
+            post_packet(group, opcode, idx, 0, payload, sizeof payload);
+            return;
+        }
         if (!require(cmd.id_and_color == 0, "binding id")) {
             return;
         }
@@ -2049,6 +2147,14 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
     if (group == kLongGroup && opcode == kAddSta) {
         add_sta_cmd cmd{};
         std::memcpy(&cmd, data, sizeof cmd);
+        u32 forced = 0;
+        if (take_command_status(group, opcode, forced) &&
+            (forced & kAddStaStatusMask) != kAddStaSuccess) {
+            u8 payload[sizeof(u32)]{};
+            store32(payload, forced);
+            post_packet(group, opcode, idx, 0, payload, sizeof payload);
+            return;
+        }
         if (!require(cmd.sta_id == kStationId &&
                          cmd.station_type == kStaLink &&
                          cmd.mac_id_n_color == 0,
@@ -2136,6 +2242,8 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
             queue1_bc_phys_ = bc_addr;
             queue1_tid_ = cmd.u.add.tid;
             queue1_head_ = 0;
+            std::fill(tx_slot_pending_, tx_slot_pending_ + kTxRingCount, false);
+            tx_batch_pending_ = 0;
             queue1_enabled_ = true;
             post_command_reply(group, opcode, idx, data, bytes);
             return;
@@ -2153,6 +2261,8 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
             queue1_tfd_phys_ = 0;
             queue1_bc_phys_ = 0;
             queue1_head_ = 0;
+            std::fill(tx_slot_pending_, tx_slot_pending_ + kTxRingCount, false);
+            tx_batch_pending_ = 0;
             post_command_reply(group, opcode, idx, data, bytes);
             return;
         }
@@ -2195,6 +2305,13 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
     if (group == kLongGroup && opcode == kReplySfCfgCmd) {
         sf_cfg_cmd cmd{};
         std::memcpy(&cmd, data, sizeof cmd);
+        u32 forced = 0;
+        if (take_command_status(group, opcode, forced) && forced != 0) {
+            u8 payload[sizeof(u32)]{};
+            store32(payload, forced);
+            post_packet(group, opcode, idx, 0, payload, sizeof payload);
+            return;
+        }
         if (!require(cmd.state == kSfFullOn || cmd.state == kSfInitOff,
                      "SF config state")) {
             return;
@@ -2281,6 +2398,10 @@ inline void FakeAx200::handle_command(u8 group, u8 opcode, u8 idx,
 inline void FakeAx200::process_tx_slot(u32 slot_idx) {
     if (queue1_tfd_phys_ == 0 || queue1_bc_phys_ == 0) {
         fail("queue 1 addresses not set");
+        return;
+    }
+    if (tx_slot_pending_[slot_idx]) {
+        fail("TX slot reused before completion");
         return;
     }
     const u64 tfd_addr =
@@ -2481,14 +2602,26 @@ inline void FakeAx200::process_tx_slot(u32 slot_idx) {
         }
     }
     ++frames_sent_;
-    u8 resp[sizeof(tx_resp) + sizeof(u32)]{};
-    resp[offsetof(tx_resp, frame_count)] = 1;
-    store16(resp + offsetof(tx_resp, status) + offsetof(agg_tx_status, status),
-            static_cast<u16>(kTxStatusSuccess));
-    const u32 next = (slot_idx + 1u) % kTxRingCount;
-    store32(resp + offsetof(tx_resp, status) + sizeof(agg_tx_status), next);
-    post_packet(kLegacyGroup, kTxCmd, static_cast<u8>(slot_idx),
-                static_cast<u8>(kDqaMgmtQueue), resp, sizeof resp);
+    tx_slot_pending_[slot_idx] = true;
+    ++tx_batch_pending_;
+    if (tx_batch <= 1 || tx_batch_pending_ >= tx_batch) {
+        u8 resp[sizeof(tx_resp) + sizeof(u32)]{};
+        resp[offsetof(tx_resp, frame_count)] = 1;
+        store16(resp + offsetof(tx_resp, status) +
+                    offsetof(agg_tx_status, status),
+                static_cast<u16>(kTxStatusSuccess));
+        const u32 next = (slot_idx + 1u) % kTxRingCount;
+        store32(resp + offsetof(tx_resp, status) + sizeof(agg_tx_status), next);
+        post_packet(kLegacyGroup, kTxCmd, static_cast<u8>(slot_idx),
+                    static_cast<u8>(kDqaMgmtQueue), resp, sizeof resp);
+        const u32 count = tx_batch <= 1 ? 1u : tx_batch_pending_;
+        for (u32 i = 0; i < count; ++i) {
+            const u32 index =
+                (slot_idx + kTxRingCount - i) & (kTxRingCount - 1u);
+            tx_slot_pending_[index] = false;
+        }
+        tx_batch_pending_ = 0;
+    }
 }
 
 inline void FakeAx200::finish_scan() {
@@ -2577,6 +2710,12 @@ inline void FakeAx200::deliver_air_frame(wifi::ApSim& ap, const u8* frame,
     } else {
         std::memcpy(mpdu, frame, bytes);
     }
+    if (bytes >= 24 && frame[0] == 0x80) {
+        have_last_beacon_ = true;
+        last_beacon_tsf_ = now_us_;
+        last_beacon_gp2_ = static_cast<u32>(now_us_);
+    }
+    ++air_frames_delivered_;
     post_packet(kLegacyGroup, kReplyRxMpduCmd, 0, 0x80, payload,
                 kRxDescSizeV1 + mpdu_len);
 }
@@ -2604,7 +2743,7 @@ inline void FakeAx200::reset_device() {
     reset_reg_ = 0;
     master_disabled_ = false;
     chick_msi_ = false;
-    rx_dma_idle_ = false;
+    rx_dma_idle_ = true;
     wrptr_ = 0;
     rfh_widx_trg_ = 0;
     ctxt_info_ba_ = 0;
@@ -2642,6 +2781,17 @@ inline void FakeAx200::reset_device() {
     queue1_tfd_phys_ = 0;
     queue1_bc_phys_ = 0;
     queue1_head_ = 0;
+    std::fill(tx_slot_pending_, tx_slot_pending_ + kTxRingCount, false);
+    tx_batch_pending_ = 0;
+    air_frames_delivered_ = 0;
+    have_last_beacon_ = false;
+    last_beacon_tsf_ = 0;
+    last_beacon_gp2_ = 0;
+    last_mac_assoc_ = false;
+    last_mac_assoc_id_ = 0;
+    last_mac_dtim_tsf_ = 0;
+    last_mac_dtim_time_ = 0;
+    last_mac_dtim_interval_ = 0;
     session_present_ = false;
     lar_country_ = 0;
     init_extended_sent_ = false;

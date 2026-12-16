@@ -168,6 +168,10 @@ public:
 
 private:
     static constexpr u32 kCommandResponseBytes = 1024;
+    static constexpr u32 kRestartWindowUs = 60000000;
+    static constexpr u32 kMaxRestarts = 3;
+
+    enum class LinkOp : u8 { None, Join, Associate, Leave };
 
     static wifi::RadioState service_entry(void* ctx);
     static bool busy_entry(void* ctx);
@@ -242,13 +246,16 @@ private:
 
     bool check_interrupts(u64 now);
     bool process_rx(u64 now);
-    void handle_packet(const Packet& packet, u64 now);
+    bool handle_packet(const Packet& packet, u64 now);
     void handle_notification(const Packet& packet, u64 now);
     void handle_command_reply(const Packet& packet, u64 now);
-    void handle_rx_mpdu(const Packet& packet, u64 now);
+    bool handle_rx_mpdu(const Packet& packet, u64 now);
     void handle_tx_cmd(const Packet& packet, u64 now);
     void switch_off(u64 now);
     void poll_switch(u64 now);
+    void log_error_tables();
+    void error_restart(u64 now, const char* why);
+    void stop_for_good(const char* why);
 
     bool push_command(u32 wide_id, const void* payload, u32 bytes);
     void run_commands(u64 now);
@@ -267,6 +274,25 @@ private:
     bool send(const u8* frame, u32 bytes);
     u32 receive(u8* out, u32 capacity, wifi::RxInfo& info);
     u32 missed_beacons() const;
+
+    bool is_link_command(u32 wide_id) const;
+    const char* link_command_done(u32 wide_id, bool ok, const u8* data, u32 bytes,
+                                  u64 now);
+    void update_sta(const wifi::JoinParams& params);
+    bool handle_link_notification(const Packet& packet, u64 now);
+    void service_link(u64 now);
+    void leave_stage_done(bool ok, const u8* data, u32 bytes);
+    void push_link_step(u64 now);
+    void reset_link_state();
+    void reset_rx_queue();
+    void finish_join(u64 now);
+    void fail_link(const char* name, const char* status);
+    bool build_leave_step(u32 step, u32& wide_id, u8* payload, u32& bytes);
+    u32 build_join_step(u32 step, u32& wide_id, u8* payload);
+    u32 build_associate_step(u32 step, u32& wide_id, u8* payload);
+    void tx_reset_ring();
+    bool tx_advance(u32 ssn);
+    u32 lowest_basic_rate() const;
 
     Bus bus_{};
     PciFacts pci_{};
@@ -317,6 +343,47 @@ private:
     u32 last_reply_wide_ = 0;
     u32 reply_len_ = 0;
     u8 reply_[kCommandResponseBytes]{};
+
+    bool quiesced_ = false;
+    bool leave_pending_ = false;
+    u64 restarts_[3]{};
+    u32 restart_count_ = 0;
+
+    u32 rx_resume_ = 0;
+    u16 frame_bytes_[kFrameQueueSlots]{};
+    i8 frame_signal_[kFrameQueueSlots]{};
+    u8 frame_channel_[kFrameQueueSlots]{};
+    u32 frame_head_ = 0;
+    u32 frame_count_ = 0;
+
+    u32 tx_cur_ = 0;
+    u32 tx_tail_ = 0;
+    u32 tx_queued_ = 0;
+    bool tx_full_ = false;
+
+    bool scan_active_ = false;
+    u64 scan_started_us_ = 0;
+    LinkOp link_op_ = LinkOp::None;
+    u32 link_stage_ = 0;
+    u64 link_wait_started_us_ = 0;
+    bool join_notif_seen_ = false;
+    bool joined_ = false;
+    bool associated_ = false;
+    bool phy_active_ = false;
+    bool mac_active_ = false;
+    bool binding_active_ = false;
+    bool sta_active_ = false;
+    bool queue_active_ = false;
+    bool session_active_ = false;
+    bool sf_on_ = false;
+    bool beacon_seen_ = false;
+    bool have_target_ = false;
+    u8 dtim_count_ = 0;
+    u8 dtim_period_ = 1;
+    u64 beacon_tsf_ = 0;
+    u32 beacon_gp2_ = 0;
+    u32 missed_beacons_ = 0;
+    StaParams sta_{};
 };
 
 }
