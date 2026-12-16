@@ -46,6 +46,13 @@ public:
 
     T exchange(T written) { return __atomic_exchange_n(&value_, written, __ATOMIC_RELAXED); }
 
+    // Writes written if the value still is expected and says so; otherwise
+    // expected receives the value as it is.
+    bool compare_exchange(T& expected, T written) {
+        return __atomic_compare_exchange_n(&value_, &expected, written, false, __ATOMIC_RELAXED,
+                                           __ATOMIC_RELAXED);
+    }
+
     void fetch_or(T bits) { static_cast<void>(__atomic_fetch_or(&value_, bits, __ATOMIC_RELAXED)); }
 
     void fetch_and(T bits) {

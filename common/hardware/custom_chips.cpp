@@ -73,6 +73,8 @@ void CustomChips::reset() {
     bplcon0_.store(0);
     bplcon1_.store(0);
     bplcon2_.store(0);
+    bplcon3_.store(kBplcon3Reset);
+    bplcon4_.store(kBplcon4Reset);
     diwstrt_.store(0);
     diwstop_.store(0);
     ddfstrt_.store(0);
@@ -89,8 +91,9 @@ void CustomChips::reset() {
     }
     sprites_armed_.store(0);
     beamcon0_.store(0);
-    for (Relaxed<u16>& colour : colours_) {
-        colour.store(0);
+    fmode_.store(0);
+    for (Relaxed<u32>& entry : palette_) {
+        entry.store(0);
     }
     clxcon_.store(0);
     clxdat_.store(0);
@@ -343,6 +346,16 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         case BPLCON2:
             bplcon2_.store(value & kBplcon2Mask);
             break;
+        case BPLCON3:
+            if (has_aga()) {
+                bplcon3_.store(value & kBplcon3Mask);
+            }
+            break;
+        case BPLCON4:
+            if (has_aga()) {
+                bplcon4_.store(value);
+            }
+            break;
         case BPL1MOD:
             bpl1mod_.store(value & kModuloMask);
             break;
@@ -364,6 +377,11 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                 beamcon0_.store(value & kBeamconMask);
             }
             break;
+        case FMODE:
+            if (has_aga()) {
+                fmode_.store(value & kFmodeMask);
+            }
+            break;
         default:
             if (reg >= BLTCON0 && reg <= BLTADAT) {
                 if (blitter_.write_word(reg, value)) {
@@ -380,13 +398,30 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             } else if (reg >= SPR0POS && reg <= SPR7DATB) {
                 write_sprite(reg, value);
             } else if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
-                colours_[(reg - COLOR00) / 2].store(value & kColourMask);
+                write_colour((reg - COLOR00) / 2, value);
             } else if (reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) {
                 if (paula_.write(reg, value)) {
                     changed();
                 }
             }
             break;
+    }
+}
+
+void CustomChips::write_colour(u32 n, u16 value) {
+    if (!has_aga()) {
+        palette_[n].store(rgb12(value));
+        return;
+    }
+    const u16 con3 = bplcon3_.load();
+    Relaxed<u32>& entry = palette_[(con3 >> kBankShift) * kColours + n];
+    if ((con3 & kLoct) == 0) {
+        entry.store(rgb12(value));
+        return;
+    }
+    const u32 low = rgb12_low(value);
+    u32 held = entry.load();
+    while (!entry.compare_exchange(held, (held & 0xF0F0F0) | low)) {
     }
 }
 

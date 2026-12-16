@@ -28,6 +28,7 @@
 #include "blitter.hpp"
 #include "chipset.hpp"
 #include "floppy.hpp"
+#include "palette.hpp"
 #include "paula.hpp"
 #include "relaxed.hpp"
 #include "video_timing.hpp"
@@ -39,10 +40,12 @@
 // the display and the sprites: they read zero, as on the chips, and keep what
 // was written, by the processor or by the copper, for the copper, the
 // blitter, the display and the sprite DMA to read, and CLXDAT, which a read
-// clears, with the collisions the display finds. Of the DMA bits the
-// copper's, the audio channels' and the sprites' are acted on; of the
-// interrupt bits the vertical blank request follows the frames and the
-// audio requests the blocks Paula plays.
+// clears, with the collisions the display finds. Under AGA the COLORxx
+// registers reach Lisa's 256 colours by BPLCON3's bank and LOCT; BPLCON3,
+// BPLCON4 and FMODE are kept. Of the DMA bits the copper's, the audio
+// channels' and the sprites' are acted on; of the interrupt bits the
+// vertical blank request follows the frames and the audio requests the
+// blocks Paula plays.
 
 namespace hombre {
 
@@ -119,8 +122,10 @@ public:
     static constexpr u32 BPLCON0 = 0x100;
     static constexpr u32 BPLCON1 = 0x102;
     static constexpr u32 BPLCON2 = 0x104;
+    static constexpr u32 BPLCON3 = 0x106;
     static constexpr u32 BPL1MOD = 0x108;
     static constexpr u32 BPL2MOD = 0x10A;
+    static constexpr u32 BPLCON4 = 0x10C;
     static constexpr u32 SPR0PTH = 0x120;
     static constexpr u32 SPR7PTL = 0x13E;
     static constexpr u32 SPR0POS = 0x140;
@@ -130,7 +135,9 @@ public:
     static constexpr u32 SPR7DATB = 0x17E;
     static constexpr u32 COLOR00 = 0x180;
     static constexpr u32 BEAMCON0 = 0x1DC;
+    static constexpr u32 FMODE = 0x1FC;
     static constexpr u32 kColours = 32;
+    static constexpr u32 kPaletteEntries = 256;
     static constexpr u32 kBitplanes = 6;
     static constexpr u32 kSprites = 8;
 
@@ -139,7 +146,12 @@ public:
     static constexpr u16 kDmaconMask = 0x07FF;
     static constexpr u16 kIntMask = 0x7FFF;
     static constexpr u16 kAdkconMask = 0x7FFF;
-    static constexpr u16 kColourMask = 0x0FFF;
+    static constexpr u16 kBplcon3Mask = 0xFEF7;
+    static constexpr u16 kFmodeMask = 0xC00F;
+    static constexpr u16 kBplcon3Reset = 0x0C00;
+    static constexpr u16 kBplcon4Reset = 0x0011;
+    static constexpr u16 kLoct = 0x0200;
+    static constexpr u32 kBankShift = 13;
     static constexpr u16 kPointerMask = 0xFFFE;
     static constexpr u16 kBplcon1Mask = 0x00FF;
     static constexpr u16 kBplcon2Mask = 0x7CFF;
@@ -323,13 +335,14 @@ public:
     }
     // Whether a write of bytes at offset reg reaches a register the display
     // takes for a line as the beam comes to it: the display window, the
-    // data fetch, BPLCON0 to BPLCON2 or a colour.
+    // data fetch, BPLCON0 to BPLCON4, FMODE or a colour.
     static constexpr bool shows_from_the_beam(u32 reg, u32 bytes) {
         const auto reaches = [reg, bytes](u32 first, u32 end) {
             return reg < end && reg + bytes > first;
         };
         return reaches(DIWSTRT, DDFSTOP + 2) || reaches(BPLCON0, BPLCON2 + 2) ||
-               reaches(COLOR00, COLOR00 + 2 * kColours);
+               reaches(BPLCON3, BPLCON3 + 2) || reaches(BPLCON4, BPLCON4 + 2) ||
+               reaches(FMODE, FMODE + 2) || reaches(COLOR00, COLOR00 + 2 * kColours);
     }
     // The level 3 handler was entered for frame's request.
     void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
@@ -343,6 +356,9 @@ public:
     u16 bplcon0() { return bplcon0_.load(); }
     u16 bplcon1() { return bplcon1_.load(); }
     u16 bplcon2() { return bplcon2_.load(); }
+    u16 bplcon3() { return bplcon3_.load(); }
+    u16 bplcon4() { return bplcon4_.load(); }
+    u16 fmode() { return fmode_.load(); }
     u16 diwstrt() { return diwstrt_.load(); }
     u16 diwstop() { return diwstop_.load(); }
     u16 ddfstrt() { return ddfstrt_.load(); }
@@ -385,7 +401,10 @@ public:
         const u16 needed = kDmaEnable | kSpriteDma;
         return (dmacon() & needed) == needed;
     }
-    u16 colour(u32 index) { return colours_[index % kColours].load(); }
+    // Palette entry index as 0xRRGGBB; entries 0 to 31 are all OCS and ECS have.
+    u32 colour_rgb(u32 index) { return palette_[index % kPaletteEntries].load(); }
+    // Its high 4 bits of each level, 0x0RGB: the whole colour under OCS and ECS.
+    u16 colour(u32 index) { return rgb12_of(colour_rgb(index)); }
     // Collision detection (collisions.hpp): CLXCON as written, and the
     // CLXDAT bits found since it was last read, which a read of it takes.
     // Only once a program has read CLXDAT are collisions looked for, so that
@@ -410,6 +429,7 @@ private:
     void write_dsklen(u16 value, const VideoNow& video);
     void start_disk_dma(u16 value, const VideoNow& video);
     void write_sprite(u32 reg, u16 value);
+    void write_colour(u32 n, u16 value);
     void changed() {
         if (change_ != nullptr) {
             change_(change_ctx_);
@@ -443,6 +463,8 @@ private:
     Relaxed<u16> bplcon0_;
     Relaxed<u16> bplcon1_;
     Relaxed<u16> bplcon2_;
+    Relaxed<u16> bplcon3_;
+    Relaxed<u16> bplcon4_;
     Relaxed<u16> diwstrt_;
     Relaxed<u16> diwstop_;
     Relaxed<u16> ddfstrt_;
@@ -456,9 +478,10 @@ private:
     Relaxed<u16> sprdatb_[kSprites];
     Relaxed<u16> sprites_armed_;
     Relaxed<u16> beamcon0_;
+    Relaxed<u16> fmode_;
     Relaxed<u8> chipset_;
     Relaxed<u8> floppy_turbo_;
-    Relaxed<u16> colours_[kColours];
+    Relaxed<u32> palette_[kPaletteEntries];
     Relaxed<u16> clxcon_;
     Relaxed<u16> clxdat_;
     Relaxed<u8> collisions_wanted_;

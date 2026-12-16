@@ -131,6 +131,100 @@ void ocs_has_no_ecs_registers() {
     }
 }
 
+void colour_levels_convert() {
+    CHECK_EQ(rgb12(0x0F93), 0xFF9933u);
+    CHECK_EQ(rgb12(0xFFFF), 0xFFFFFFu);
+    CHECK_EQ(rgb12_low(0x0F93), 0x0F0903u);
+    CHECK_EQ(static_cast<u32>(rgb12_of(0xFE00A5)), 0x0F0Au);
+    CHECK_EQ(halved_denise(0xFF9933), 0x774411u);
+    CHECK_EQ(halved_lisa(0xFF9933), 0x7F4C19u);
+}
+
+void aga_registers_start_as_old_programs_need() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        CHECK_EQ(chips.bplcon3(), CustomChips::kBplcon3Reset);
+        CHECK_EQ(chips.bplcon4(), CustomChips::kBplcon4Reset);
+        CHECK_EQ(chips.fmode(), 0);
+        chips.write_word(CustomChips::BPLCON3, 0xFFFF);
+        chips.write_word(CustomChips::BPLCON4, 0xFFFF);
+        chips.write_word(CustomChips::FMODE, 0xFFFF);
+        CHECK_EQ(chips.bplcon3(), 0xFEF7);
+        CHECK_EQ(chips.bplcon4(), 0xFFFF);
+        CHECK_EQ(chips.fmode(), 0xC00F);
+        CHECK_EQ(word(chips.read_word(CustomChips::BPLCON3, kStart)), 0u);
+        CHECK_EQ(word(chips.read_word(CustomChips::BPLCON4, kStart)), 0u);
+        CHECK_EQ(word(chips.read_word(CustomChips::FMODE, kStart)), 0u);
+    }
+}
+
+void ocs_and_ecs_have_no_aga_registers() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPLCON3, 0xE200);
+        chips.write_word(CustomChips::BPLCON4, 0xFF00);
+        chips.write_word(CustomChips::FMODE, 3);
+        CHECK_EQ(chips.bplcon3(), CustomChips::kBplcon3Reset);
+        CHECK_EQ(chips.bplcon4(), CustomChips::kBplcon4Reset);
+        CHECK_EQ(chips.fmode(), 0);
+    }
+}
+
+void colour_writes_set_both_nibbles() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::COLOR00 + 2, 0x0F93);
+        CHECK_EQ(chips.colour_rgb(1), 0xFF9933u);
+        CHECK_EQ(chips.colour(1), 0x0F93);
+        chips.write_word(CustomChips::COLOR00 + 2, 0xFFFF);
+        CHECK_EQ(chips.colour_rgb(1), 0xFFFFFFu);
+        CHECK_EQ(chips.colour(1), 0x0FFF);
+    }
+}
+
+void aga_colour_writes_go_by_bank_and_loct() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPLCON3, 0x2C00);
+        chips.write_word(CustomChips::COLOR00, 0x0123);
+        CHECK_EQ(chips.colour_rgb(32), 0x112233u);
+        CHECK_EQ(chips.colour_rgb(0), 0u);
+        chips.write_word(CustomChips::BPLCON3, 0xEC00);
+        chips.write_word(CustomChips::COLOR00 + 62, 0x0ABC);
+        CHECK_EQ(chips.colour_rgb(255), 0xAABBCCu);
+        chips.write_word(CustomChips::BPLCON3, 0x2E00);
+        chips.write_word(CustomChips::COLOR00, 0x0456);
+        CHECK_EQ(chips.colour_rgb(32), 0x142536u);
+        CHECK_EQ(chips.colour(32), 0x0123);
+        chips.write_word(CustomChips::BPLCON3, 0x2C00);
+        chips.write_word(CustomChips::COLOR00, 0x0789);
+        CHECK_EQ(chips.colour_rgb(32), 0x778899u);
+        chips.write_word(CustomChips::BPLCON3, 0x0C00);
+        chips.write_word(CustomChips::COLOR00 + 10, 0x0F0A);
+        chips.write_word(CustomChips::BPLCON3, 0x0E00);
+        chips.write_word(CustomChips::COLOR00 + 10, 0x0E05);
+        CHECK_EQ(chips.colour_rgb(5), 0xFE00A5u);
+    }
+}
+
+void ecs_ignores_the_bank() {
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Ecs);
+    chips.reset();
+    chips.write_word(CustomChips::BPLCON3, 0x2E00);
+    chips.write_word(CustomChips::COLOR00, 0x0456);
+    CHECK_EQ(chips.colour_rgb(0), 0x445566u);
+    CHECK_EQ(chips.colour_rgb(32), 0u);
+}
+
 void pulled_up_inputs_read_high() {
     CustomChips chips{};
     chips.reset();
@@ -224,6 +318,12 @@ int main() {
     deniseid_is_fc();
     the_chip_set_names_its_chips();
     ocs_has_no_ecs_registers();
+    colour_levels_convert();
+    aga_registers_start_as_old_programs_need();
+    ocs_and_ecs_have_no_aga_registers();
+    colour_writes_set_both_nibbles();
+    aga_colour_writes_go_by_bank_and_loct();
+    ecs_ignores_the_bank();
     pulled_up_inputs_read_high();
     dmacon_sets_clears_and_masks();
     interrupt_and_audio_registers_mirror_and_mask();
