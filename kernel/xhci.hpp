@@ -25,6 +25,7 @@
 
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
+#include "../common/usb_pipe_gate.hpp"
 #include "../common/usb_port_watch.hpp"
 #include "../common/xhci_transfer.hpp"
 #include "../common/xhci_trb.hpp"
@@ -305,6 +306,10 @@ public:
     // one, and its pages are kept. The pipe's user must be done with
     // storage, see usb_storage_detach.
     bool detach_route(const xhci::DeviceRoute& route);
+    void set_bulk_timeout(StorageDevice& device, u32 generation, u64 timeout_us);
+    // Frees the entries kept because a call was still on them, once it has
+    // returned.
+    void reap_storage();
     // Fails the pipes of the storage devices at and below the route from now
     // on, and ends the wait of a transfer in flight. Before usb_storage_detach.
     void retire_storage(const xhci::DeviceRoute& route);
@@ -320,11 +325,11 @@ public:
     const HubDevice* hub_on_route(const xhci::DeviceRoute& route) const;
 
     // What the pipe of a storage device runs; see UsbPipe.
-    UsbXfer storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
+    UsbXfer storage_control(StorageDevice& device, u32 generation, const SetupPacket& setup, u8* data,
                             u32& transferred);
-    UsbXfer storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
+    UsbXfer storage_bulk(StorageDevice& device, u32 generation, bool in, u64 phys, u32 length,
                          u32& transferred);
-    bool storage_clear_halt(StorageDevice& device, u8 endpoint);
+    bool storage_clear_halt(StorageDevice& device, u32 generation, u8 endpoint);
 
     // The HID entries of this controller. Entries from 0 to hid_count() - 1
     // may be absent; a lost entry is still counted.
@@ -355,20 +360,17 @@ private:
     bool hub_feature(HubDevice& hub, bool set, u8 port, u16 feature);
     bool hub_get_status(HubDevice& hub, u8 port, xhci::HubPortStatus& out);
     bool hub_reset_port(HubDevice& hub, u8 port, bool debounce, u8& speed);
-    // Counts a pipe call in and out of an entry's users.
-    class PipeUse {
-    public:
-        explicit PipeUse(u32& users) : users_(users) {
-            __atomic_add_fetch(&users_, 1, __ATOMIC_SEQ_CST);
-        }
-        ~PipeUse() { __atomic_sub_fetch(&users_, 1, __ATOMIC_SEQ_CST); }
-        PipeUse(const PipeUse&) = delete;
-        PipeUse& operator=(const PipeUse&) = delete;
-
-    private:
-        u32& users_;
+    // The slot and pages of a device that was let go of.
+    struct Released {
+        u8 slot = 0;
+        u8 depth = 0;
+        u32 page_count = 0;
+        u64 pages[6] = {};
     };
-    u32& users_of(const StorageDevice& device) { return storage_users_[&device - storage_]; }
+    PipeGate& gate_of(const StorageDevice& device) { return storage_gates_[&device - storage_]; }
+    // Lets go of an entry no call is on, and says what its slot held.
+    Released take_storage(StorageDevice& device);
+    bool stop_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);
     bool configure_storage(StorageDevice& device, const MassStorageInterface& info);
     bool configure_bulk(StorageDevice& device, u32 drop, u32 add);
     bool reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);
@@ -425,9 +427,9 @@ private:
     // Ports whose Port Status Change event came and was not yet looked at.
     u32 port_changes_[8] = {};
     StorageDevice storage_[kMaxStorage]{};
-    // The pipe calls running on each entry. Kept apart from the entries, which
-    // are cleared while a late caller may still be on its way out.
-    u32 storage_users_[kMaxStorage] = {};
+    // Kept apart from the entries, which are cleared and taken again while a
+    // late caller may still come with the old pipe.
+    PipeGate storage_gates_[kMaxStorage]{};
     HubDevice hubs_[kMaxHubs]{};
     Deadline hub_deadline_{};
     // Where the bulk rings come from, as scan() was given.

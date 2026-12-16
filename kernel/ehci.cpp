@@ -284,22 +284,22 @@ u32 stop_companions(PciAddress ehci) {
     return stopped;
 }
 
-UsbXfer pipe_control(void* ctx, const SetupPacket& setup, u8* data, u32& transferred) {
+UsbXfer pipe_control(void* ctx, u32, const SetupPacket& setup, u8* data, u32& transferred) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
     return device.owner->storage_control(device, setup, data, transferred);
 }
 
-UsbXfer pipe_bulk(void* ctx, bool in, u64 phys, u32 length, u32& transferred) {
+UsbXfer pipe_bulk(void* ctx, u32, bool in, u64 phys, u32 length, u32& transferred) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
     return device.owner->storage_bulk(device, in, phys, length, transferred);
 }
 
-bool pipe_clear_halt(void* ctx, u8 endpoint) {
+bool pipe_clear_halt(void* ctx, u32, u8 endpoint) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
     return device.owner->storage_clear_halt(device, endpoint);
 }
 
-void pipe_set_bulk_timeout(void* ctx, u64 timeout_us) {
+void pipe_set_bulk_timeout(void* ctx, u32, u64 timeout_us) {
     static_cast<Ehci::Device*>(ctx)->bulk_timeout_us = timeout_us;
 }
 
@@ -767,6 +767,9 @@ void Ehci::log_failure(u32 port, u32 attempt) {
             break;
         case UsbXfer::Timeout:
             serial::write("timeout");
+            break;
+        case UsbXfer::Stuck:
+            serial::write("stuck");
             break;
         }
         if (f.result.result != UsbXfer::Ok) {

@@ -33,7 +33,8 @@ enum class UsbXfer : u8 {
     Ok,      // done; fewer bytes than asked for is still Ok
     Stall,   // the endpoint answered STALL and is halted until cleared
     Error,   // any other failure; the host side of the endpoint is reset
-    Timeout  // no answer in time; the transfer is cancelled
+    Timeout, // no answer in time; the transfer is cancelled
+    Stuck    // could not be cancelled: the buffer may still be written
 };
 
 // The endpoints of one configured USB mass storage interface, whatever host
@@ -44,25 +45,27 @@ enum class UsbXfer : u8 {
 // one pipe must not overlap.
 struct UsbPipe {
     void* ctx = nullptr;
+    // Which of the devices that ctx has stood for this pipe reaches.
+    u32 generation = 0;
 
     // A control transfer on the default endpoint. `data` is ordinary memory
     // of at least setup.length bytes, copied through the controller's own
     // buffer; at most kUsbControlMaxBytes.
-    UsbXfer (*control)(void* ctx, const SetupPacket& setup, u8* data, u32& transferred) = nullptr;
+    UsbXfer (*control)(void* ctx, u32 generation, const SetupPacket& setup, u8* data, u32& transferred) = nullptr;
 
     // A bulk transfer of `length` bytes at physical address `phys`, which
     // must be contiguous and lie below dma_limit. `in` picks the bulk IN
     // endpoint, otherwise the bulk OUT one.
-    UsbXfer (*bulk)(void* ctx, bool in, u64 phys, u32 length, u32& transferred) = nullptr;
+    UsbXfer (*bulk)(void* ctx, u32 generation, bool in, u64 phys, u32 length, u32& transferred) = nullptr;
 
     // Clears a halt on the endpoint with that address, on the host side
     // (which also restarts its data toggle or sequence number) and with
     // CLEAR_FEATURE(ENDPOINT_HALT) on the device. True when both took.
-    bool (*clear_halt)(void* ctx, u8 endpoint) = nullptr;
+    bool (*clear_halt)(void* ctx, u32 generation, u8 endpoint) = nullptr;
 
     // Sets how long each later bulk transfer is waited for before it is
     // cancelled and reported as a Timeout: kUsbBulkTimeoutUs until set.
-    void (*set_bulk_timeout)(void* ctx, u64 timeout_us) = nullptr;
+    void (*set_bulk_timeout)(void* ctx, u32 generation, u64 timeout_us) = nullptr;
 
     // Buffers for bulk must end at or below this physical address.
     u64 dma_limit = 0;

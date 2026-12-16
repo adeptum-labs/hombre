@@ -553,6 +553,9 @@ void usb_hotplug_poll(PhysAllocator& pages) {
             for (u32 n = 0; n < kMaxControllers; ++n) {
                 HostRef ref;
                 if (host_ref(kind, n, ref)) {
+                    if (ref.xhci != nullptr) {
+                        ref.xhci->reap_storage();
+                    }
                     sample(ref, now, worked);
                 }
             }

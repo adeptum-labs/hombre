@@ -83,6 +83,10 @@ public:
     // recovery at once, so the command fails without retries.
     bool give_up_on_timeout = false;
     bool timed_out = false;
+    // A transfer could not be cancelled: the controller may still write the
+    // disk's buffers, so nothing more goes through them and they are never
+    // handed to another device.
+    bool stuck = false;
 
     u8 bulk_in_endpoint() const { return pipe->bulk_in; }
     u8 bulk_out_endpoint() const { return pipe->bulk_out; }
@@ -120,7 +124,7 @@ public:
     }
 
     bool clear_halt(u8 endpoint) {
-        return !given_up() && pipe->clear_halt(pipe->ctx, endpoint);
+        return !given_up() && pipe->clear_halt(pipe->ctx, pipe->generation, endpoint);
     }
 
     // Bulk-Only Mass Storage Reset, then the halts of both endpoints
@@ -130,7 +134,8 @@ public:
             return false;
         }
         u32 moved = 0;
-        const bool reset = pipe->control(pipe->ctx, bulk_only_mass_storage_reset(pipe->interface_number),
+        const bool reset = pipe->control(pipe->ctx, pipe->generation,
+                                         bulk_only_mass_storage_reset(pipe->interface_number),
                                          nullptr, moved) == UsbXfer::Ok;
         const bool in = clear_halt(pipe->bulk_in);
         const bool out = clear_halt(pipe->bulk_out);
@@ -138,14 +143,15 @@ public:
     }
 
 private:
-    bool given_up() const { return give_up_on_timeout && timed_out; }
+    bool given_up() const { return stuck || (give_up_on_timeout && timed_out); }
 
     UsbXfer transfer(bool in, u64 phys, u32 length, u32& moved) {
         moved = 0;
         if (given_up()) {
             return UsbXfer::Timeout;
         }
-        const UsbXfer result = pipe->bulk(pipe->ctx, in, phys, length, moved);
+        const UsbXfer result = pipe->bulk(pipe->ctx, pipe->generation, in, phys, length, moved);
+        stuck = result == UsbXfer::Stuck;
         if (result == UsbXfer::Timeout) {
             timed_out = true;
         }
@@ -421,7 +427,7 @@ const char* read_capacity(UsbDisk& disk) {
 
 void set_bulk_timeout(UsbDisk& disk, u64 timeout_us) {
     if (disk.pipe.set_bulk_timeout != nullptr) {
-        disk.pipe.set_bulk_timeout(disk.pipe.ctx, timeout_us);
+        disk.pipe.set_bulk_timeout(disk.pipe.ctx, disk.pipe.generation, timeout_us);
     }
 }
 
@@ -467,6 +473,10 @@ const char* begin_disk(UsbDisk& disk, u32 number, const UsbPipe& pipe, PhysAlloc
     disk.last_lba = 0;
     disk.blocks = UsbBlocks{};
     disk.sectors = MsdSectorAdapter<UsbBlocks>{};
+    if (disk.transport.stuck) {
+        disk.transport.data_phys = 0;
+        disk.transport.stuck = false;
+    }
     if (disk.transport.data_phys != 0 &&
         (disk.transport.data_phys + kDataBytes > pipe.dma_limit ||
          disk.transport.small_phys + kPageBytes > pipe.dma_limit)) {

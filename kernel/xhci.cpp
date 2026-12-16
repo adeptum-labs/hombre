@@ -357,23 +357,25 @@ bool queue_reports(Xhci::HidDevice& hid) {
     return true;
 }
 
-UsbXfer pipe_control(void* ctx, const SetupPacket& setup, u8* data, u32& transferred) {
+UsbXfer pipe_control(void* ctx, u32 generation, const SetupPacket& setup, u8* data,
+                     u32& transferred) {
     Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
-    return device.owner->storage_control(device, setup, data, transferred);
+    return device.owner->storage_control(device, generation, setup, data, transferred);
 }
 
-UsbXfer pipe_bulk(void* ctx, bool in, u64 phys, u32 length, u32& transferred) {
+UsbXfer pipe_bulk(void* ctx, u32 generation, bool in, u64 phys, u32 length, u32& transferred) {
     Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
-    return device.owner->storage_bulk(device, in, phys, length, transferred);
+    return device.owner->storage_bulk(device, generation, in, phys, length, transferred);
 }
 
-bool pipe_clear_halt(void* ctx, u8 endpoint) {
+bool pipe_clear_halt(void* ctx, u32 generation, u8 endpoint) {
     Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
-    return device.owner->storage_clear_halt(device, endpoint);
+    return device.owner->storage_clear_halt(device, generation, endpoint);
 }
 
-void pipe_set_bulk_timeout(void* ctx, u64 timeout_us) {
-    static_cast<Xhci::StorageDevice*>(ctx)->bulk_timeout_us = timeout_us;
+void pipe_set_bulk_timeout(void* ctx, u32 generation, u64 timeout_us) {
+    Xhci::StorageDevice& device = *static_cast<Xhci::StorageDevice*>(ctx);
+    device.owner->set_bulk_timeout(device, generation, timeout_us);
 }
 
 void write_hex4(u32 value) {
@@ -1367,7 +1369,7 @@ Xhci::Scan Xhci::enumerate_device(const xhci::DeviceRoute& route, u8 speed,
     const MassStorageInterface storage = find_mass_storage(data, config.received);
     u32 entry = kNoStorage;
     for (u32 i = 0; i < kMaxStorage && entry == kNoStorage && storage.found; ++i) {
-        if (!storage_[i].in_use && __atomic_load_n(&storage_users_[i], __ATOMIC_SEQ_CST) == 0) {
+        if (!storage_[i].in_use && storage_gates_[i].idle()) {
             entry = i;
         }
     }
@@ -1383,13 +1385,12 @@ Xhci::Scan Xhci::enumerate_device(const xhci::DeviceRoute& route, u8 speed,
     // The pump looks at the entries from the interrupt: it sees the entry
     // either free or taken, never half written.
     u64 saved = lock_.lock(cpu_number());
-    found = StorageDevice{};
+    found = StorageDevice{.owner = this};
     found.in_use = true;
     if (entry >= storage_count_) {
         storage_count_ = entry + 1;
     }
     lock_.unlock(saved);
-    found.owner = this;
     found.route = route;
     found.slot = slot;
     found.speed = speed;
@@ -1527,9 +1528,10 @@ bool Xhci::configure_bulk(StorageDevice& device, u32 drop, u32 add) {
 // output context tells. When the controller does not answer, or the
 // endpoint still runs, its ring is left alone and the device fails: the
 // controller may still be reading the ring.
-bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
-    if (!__atomic_load_n(&device.present, __ATOMIC_ACQUIRE) || device.slot == 0 ||
-        endpoint.ring_phys == 0) {
+// Takes the TD of an endpoint back from the controller, also for a device
+// being let go of, whose slot is still enabled while a call is on it.
+bool Xhci::stop_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
+    if (device.slot == 0 || endpoint.ring_phys == 0) {
         return false;
     }
     xhci::Trb completion{};
@@ -1548,6 +1550,13 @@ bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
     u64 saved = lock_.lock(cpu_number());
     completions_.disarm(device.slot, endpoint.dci);
     lock_.unlock(saved);
+    return true;
+}
+
+bool Xhci::reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint) {
+    if (!stop_bulk(device, endpoint) || !__atomic_load_n(&device.present, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
     // The endpoint is stopped now, so its ring is the host's alone.
     xhci::Trb* trbs = reinterpret_cast<xhci::Trb*>(ring_pages_->to_ptr(endpoint.ring_phys));
     __builtin_memset(trbs, 0, kPageBytes);
@@ -1572,6 +1581,7 @@ bool Xhci::storage_pipe(u32 index, UsbPipe& out) {
     StorageDevice& device = storage_[index];
     out = UsbPipe{};
     out.ctx = &device;
+    out.generation = gate_of(device).generation();
     out.control = &pipe_control;
     out.bulk = &pipe_bulk;
     out.clear_halt = &pipe_clear_halt;
@@ -1588,11 +1598,11 @@ bool Xhci::storage_pipe(u32 index, UsbPipe& out) {
     return true;
 }
 
-UsbXfer Xhci::storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
+UsbXfer Xhci::storage_control(StorageDevice& device, u32 generation, const SetupPacket& setup, u8* data,
                               u32& transferred) {
     transferred = 0;
-    const PipeUse use(users_of(device));
-    if (!__atomic_load_n(&device.present, __ATOMIC_SEQ_CST) || setup.length > kControlBufferBytes ||
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current() || !device.present || setup.length > kControlBufferBytes ||
         (setup.length != 0 && data == nullptr)) {
         return UsbXfer::Error;
     }
@@ -1613,12 +1623,12 @@ UsbXfer Xhci::storage_control(StorageDevice& device, const SetupPacket& setup, u
     return UsbXfer::Ok;
 }
 
-UsbXfer Xhci::storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
+UsbXfer Xhci::storage_bulk(StorageDevice& device, u32 generation, bool in, u64 phys, u32 length,
                            u32& transferred) {
     transferred = 0;
     StorageDevice::Bulk& endpoint = in ? device.in : device.out;
-    const PipeUse use(users_of(device));
-    if (!__atomic_load_n(&device.present, __ATOMIC_SEQ_CST)) {
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current() || !__atomic_load_n(&device.present, __ATOMIC_ACQUIRE)) {
         return UsbXfer::Error;
     }
     if (endpoint.halted) {
@@ -1653,6 +1663,11 @@ UsbXfer Xhci::storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
     xhci::TransferCompletion done;
     if (!wait_transfer(device.slot, endpoint.dci, device.bulk_timeout_us, done,
                        &device.present)) {
+        // The TD is still the controller's: the buffer is the caller's again
+        // only once the endpoint has stopped.
+        if (!stop_bulk(device, endpoint)) {
+            return UsbXfer::Stuck;
+        }
         reset_bulk(device, endpoint);
         return UsbXfer::Timeout;
     }
@@ -1670,8 +1685,11 @@ UsbXfer Xhci::storage_bulk(StorageDevice& device, bool in, u64 phys, u32 length,
     return UsbXfer::Error;
 }
 
-bool Xhci::storage_clear_halt(StorageDevice& device, u8 endpoint) {
-    const PipeUse use(users_of(device));
+bool Xhci::storage_clear_halt(StorageDevice& device, u32 generation, u8 endpoint) {
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current()) {
+        return false;
+    }
     StorageDevice::Bulk* bulk = nullptr;
     if (endpoint == device.in.address) {
         bulk = &device.in;
@@ -1958,14 +1976,8 @@ bool Xhci::device_on_route(const xhci::DeviceRoute& route) const {
 }
 
 bool Xhci::detach_route(const xhci::DeviceRoute& route) {
-    struct Pending {
-        u8 slot;
-        u8 depth;
-        u32 page_count;
-        u64 pages[6];
-    };
     constexpr u32 kMaxPending = kMaxHid + kMaxStorage + kMaxHubs;
-    Pending pending[kMaxPending] = {};
+    Released pending[kMaxPending] = {};
     u32 pending_count = 0;
     bool released = true;
     retire_storage(route);
@@ -1975,27 +1987,12 @@ bool Xhci::detach_route(const xhci::DeviceRoute& route) {
             continue;
         }
         // Its fields and pages stay until no call is on it any more.
-        if (!io_wait([&] { return __atomic_load_n(&storage_users_[i], __ATOMIC_SEQ_CST) == 0; },
-                     kStorageDrainUs)) {
+        if (!io_wait([&] { return storage_gates_[i].idle(); }, kStorageDrainUs)) {
             device.retired = true;
             released = false;
             continue;
         }
-        const u64 saved = lock_.lock(cpu_number());
-        completions_.disarm(device.slot, 1);
-        completions_.disarm(device.slot, device.in.dci);
-        completions_.disarm(device.slot, device.out.dci);
-        Pending& item = pending[pending_count++];
-        item.slot = device.slot;
-        item.depth = device.route.depth;
-        const u64 pages[] = {device.output_phys, device.input_phys,   device.ep0_phys,
-                             device.data_phys,   device.in.ring_phys, device.out.ring_phys};
-        for (u32 n = 0; n < 6; ++n) {
-            item.pages[n] = pages[n];
-        }
-        item.page_count = 6;
-        device = StorageDevice{};
-        lock_.unlock(saved);
+        pending[pending_count++] = take_storage(device);
     }
     {
         const u64 saved = lock_.lock(cpu_number());
@@ -2004,7 +2001,7 @@ bool Xhci::detach_route(const xhci::DeviceRoute& route) {
                 !xhci::route_under(device.route, route)) {
                 continue;
             }
-            Pending& item = pending[pending_count++];
+            Released& item = pending[pending_count++];
             item.slot = device.slot;
             item.depth = device.route.depth;
             item.pages[0] = device.output_phys;
@@ -2021,7 +2018,7 @@ bool Xhci::detach_route(const xhci::DeviceRoute& route) {
                 continue;
             }
             completions_.disarm(hub.slot, 1);
-            Pending& item = pending[pending_count++];
+            Released& item = pending[pending_count++];
             item.slot = hub.slot;
             item.depth = hub.route.depth;
             const u64 pages[] = {hub.output_phys, hub.input_phys, hub.ep0_phys, hub.data_phys};
@@ -2079,9 +2076,51 @@ void Xhci::retire_storage(const xhci::DeviceRoute& route) {
     for (u32 i = 0; i < storage_count_; ++i) {
         if (storage_[i].in_use && xhci::route_under(storage_[i].route, route)) {
             __atomic_store_n(&storage_[i].present, false, __ATOMIC_SEQ_CST);
+            storage_gates_[i].revoke();
         }
     }
     lock_.unlock(saved);
+}
+
+Xhci::Released Xhci::take_storage(StorageDevice& device) {
+    const u64 saved = lock_.lock(cpu_number());
+    completions_.disarm(device.slot, 1);
+    completions_.disarm(device.slot, device.in.dci);
+    completions_.disarm(device.slot, device.out.dci);
+    const Released item{device.slot,
+                        device.route.depth,
+                        6,
+                        {device.output_phys, device.input_phys, device.ep0_phys, device.data_phys,
+                         device.in.ring_phys, device.out.ring_phys}};
+    // The owner stays: a late caller of the old pipe reads it.
+    device = StorageDevice{.owner = this};
+    lock_.unlock(saved);
+    return item;
+}
+
+void Xhci::reap_storage() {
+    for (u32 i = 0; i < storage_count_; ++i) {
+        StorageDevice& device = storage_[i];
+        if (!device.in_use || !device.retired || !storage_gates_[i].idle()) {
+            continue;
+        }
+        const Released item = take_storage(device);
+        if (!disable_slot(item.slot) || ring_pages_ == nullptr) {
+            continue;
+        }
+        for (u32 n = 0; n < item.page_count; ++n) {
+            if (item.pages[n] != 0) {
+                ring_pages_->free_pages(item.pages[n], 1);
+            }
+        }
+    }
+}
+
+void Xhci::set_bulk_timeout(StorageDevice& device, u32 generation, u64 timeout_us) {
+    const PipeGate::Use use(gate_of(device), generation);
+    if (use.current()) {
+        device.bulk_timeout_us = timeout_us;
+    }
 }
 
 bool Xhci::detach_port(u32 port) {
