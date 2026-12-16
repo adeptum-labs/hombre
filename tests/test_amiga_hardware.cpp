@@ -831,6 +831,58 @@ void a_cpu_blit_requests_blit_as_it_ends() {
     CHECK_EQ(r.hardware.interrupt_requests(now), 0);
 }
 
+// A processor's line is drawn at once, keeps BBUSY set for 4 colour clocks
+// a pixel, HRM's eight ticks, and requests BLIT as it ends. One the copper
+// starts requests BLIT as its last pixel runs.
+void a_cpu_line_keeps_bbusy_for_its_pixels() {
+    const auto line_registers = [](Rig& r) {
+        r.hardware.write(0xDFF074, 2, 0x8000);      // BLTADAT
+        r.hardware.write(0xDFF072, 2, 0xFFFF);      // BLTBDAT
+        r.hardware.write(0xDFF044, 4, 0xFFFFFFFF);  // BLTAFWM, BLTALWM
+        r.hardware.write(0xDFF048, 4, 0x1000);      // BLTCPT
+        r.hardware.write(0xDFF054, 4, 0x1000);      // BLTDPT
+        r.hardware.write(0xDFF052, 2, 0xFFFE);      // BLTAPTL
+        r.hardware.write(0xDFF060, 2, 40);          // BLTCMOD
+        r.hardware.write(0xDFF062, 2, 0);           // BLTBMOD
+        r.hardware.write(0xDFF064, 2, 0);           // BLTAMOD
+        r.hardware.write(0xDFF040, 2, 0x0BCA);
+        r.hardware.write(0xDFF042, 2, 0x0041);  // LINE, SIGN, straight down
+    };
+    Rig r;
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kMasterEnable |
+                                      CustomChips::kBlitterInterrupt));
+    line_registers(r);
+    r.clock.now = 1000;
+    r.hardware.write(0xDFF058, 2, (100 << 6) | 2);
+    CHECK_EQ(r.get(0x1000), 0x8000u);
+    CHECK_EQ(r.get(0x1000 + 99 * 40), 0x8000u);
+    CHECK_EQ(r.get(0x1000 + 100 * 40), 0u);
+    // 100 pixels are 400 colour clocks, 112.8 us on PAL.
+    r.clock.now = 1112;
+    CHECK_EQ(r.hardware.interrupt_requests(r.timing.at(r.clock.now)), 0);
+    CHECK(blitter_busy(r, 1112));
+    CHECK(!blitter_busy(r, 1113));
+    CHECK_EQ(r.hardware.interrupt_requests(r.timing.at(r.clock.now)),
+             CustomChips::kBlitterInterrupt);
+
+    // 111.7 us on NTSC.
+    Rig n(VideoStandard::Ntsc);
+    line_registers(n);
+    n.clock.now = 1000;
+    n.hardware.write(0xDFF058, 2, (100 << 6) | 2);
+    CHECK(blitter_busy(n, 1111));
+    CHECK(!blitter_busy(n, 1112));
+
+    Rig c;
+    line_registers(c);
+    c.hardware.custom().start_blit((100 << 6) | 2);
+    u32 budget = 0x100;
+    CHECK(!c.hardware.custom().run_blit(budget));
+    CHECK((c.hardware.custom().intreq() & CustomChips::kBlitterInterrupt) != 0);
+    CHECK_EQ(c.get(0x1000 + 99 * 40), 0x8000u);
+}
+
 // A program's interrupts given back: INTENA as it was before, CIA-B with
 // its timers stopped and no source enabled or pending.
 void interrupts_given_back_leave_nothing_requested() {
@@ -1382,6 +1434,7 @@ int main() {
     the_blitter_runs_from_cpu_writes();
     a_cpu_blit_keeps_bbusy_for_its_cycles();
     a_cpu_blit_requests_blit_as_it_ends();
+    a_cpu_line_keeps_bbusy_for_its_pixels();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
     interrupt_requests_follow_intena_intreq_and_frames();
