@@ -26,6 +26,7 @@
 #include "../common/ehci_regs.hpp"
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
+#include "../common/usb_pipe_gate.hpp"
 #include "../common/usb_port_watch.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
@@ -124,6 +125,9 @@ public:
         // Cleared once the device or the controller failed for good, or
         // the device was pulled out.
         bool present = false;
+        // Let go of, but a call was still on it: it is kept for a later
+        // detach or reap to free, and no longer stands for its port.
+        bool retired = false;
         // A queue head was taken out of the schedule and the controller
         // never confirmed it let go: the page must be left alone.
         bool stuck = false;
@@ -200,12 +204,20 @@ public:
     // False when the page is kept. The pipe's user must be done with it,
     // see usb_storage_detach.
     bool detach_port(u32 port);
+    // Fails the pipe of the storage device on the port from now on, and
+    // ends the wait of a transfer in flight. Before usb_storage_detach.
+    void retire_storage(u32 port);
+    // Frees the entries kept because a call was still on them, once it has
+    // returned.
+    void reap_storage();
 
     // What the pipe of a storage device runs; see UsbPipe.
-    UsbXfer storage_control(Device& device, const SetupPacket& setup, u8* data,
+    UsbXfer storage_control(Device& device, u32 generation, const SetupPacket& setup, u8* data,
                             u32& transferred);
-    UsbXfer storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& transferred);
-    bool storage_clear_halt(Device& device, u8 endpoint);
+    UsbXfer storage_bulk(Device& device, u32 generation, bool in, u64 phys, u32 length,
+                         u32& transferred);
+    bool storage_clear_halt(Device& device, u32 generation, u8 endpoint);
+    void set_bulk_timeout(Device& device, u32 generation, u64 timeout_us);
 
 private:
     struct ControlResult {
@@ -246,16 +258,18 @@ private:
     u8 take_address();
     bool configure_storage(Device& device, const MassStorageInterface& info);
     bool prepare_device(Device& device, u32 port, PhysAllocator& pages);
-    void release_device(Device& device, PhysAllocator& pages);
+    bool release_device(Device& device, PhysAllocator& pages);
+    PipeGate& gate_of(const Device& device) { return storage_gates_[&device - storage_]; }
     void init_queue(Queue& queue, Device& device, u32 qh_offset, u32 qtd_offset, u32 qtds,
                     u32 characteristics, u16 max_packet);
     ControlResult control_transfer(Device& device, const SetupPacket& setup);
     // Hands the chain at `first` to the idle queue head.
     void start_queue(Queue& queue, u32 first);
     // Polls the chain's tokens until it ends or `timeout_us` pass. False on
-    // a timeout or a controller that stopped.
+    // a timeout or a controller that stopped. With `present`, also gives up
+    // once it is false.
     bool wait_chain(const Queue& queue, const u32* lengths, u32 count, bool short_ends,
-                    u64 timeout_us, ehci::ChainStatus& out);
+                    u64 timeout_us, ehci::ChainStatus& out, const bool* present = nullptr);
     // Takes the queue head out of the schedule, waits for the controller to
     // let go of it, clears its overlay and, unless `relink` is false, puts it
     // back. `toggle_reset` also restarts the data toggle. False when the
@@ -298,6 +312,9 @@ private:
     u8 port_address_[kMaxPorts] = {};
     PhysAllocator* pages_ = nullptr;
     Device storage_[kMaxStorage]{};
+    // Kept apart from the entries, which are cleared and taken again while a
+    // late caller may still come with the old pipe.
+    PipeGate storage_gates_[kMaxStorage]{};
     u32 storage_count_ = 0;
 };
 

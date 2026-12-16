@@ -135,6 +135,22 @@ struct HostRef {
         return ehci->detach_port(static_cast<u32>(route.root_port) - 1u);
     }
 
+    void retire(const xhci::DeviceRoute& route) const {
+        if (xhci != nullptr) {
+            xhci->retire_storage(route);
+        } else if (route.depth == 0 && route.root_port != 0) {
+            ehci->retire_storage(static_cast<u32>(route.root_port) - 1u);
+        }
+    }
+
+    void reap() const {
+        if (xhci != nullptr) {
+            xhci->reap_storage();
+        } else {
+            ehci->reap_storage();
+        }
+    }
+
     bool pipe(u32 index, UsbPipe& out) const {
         return xhci != nullptr ? xhci->storage_pipe(index, out)
                                : ehci->storage_pipe(index, out);
@@ -222,9 +238,9 @@ void detach(const HostRef& ref, const xhci::DeviceRoute& route) {
     if (job_under(ref, route)) {
         job.stage = Stage::None;
     }
+    ref.retire(route);
     bool had_storage = false;
     if (ref.xhci != nullptr) {
-        ref.xhci->retire_storage(route);
         const u32 count = ref.xhci->storage_count();
         for (u32 i = 0; i < count; ++i) {
             const Xhci::StorageDevice* entry = ref.xhci->storage_entry(i);
@@ -553,9 +569,7 @@ void usb_hotplug_poll(PhysAllocator& pages) {
             for (u32 n = 0; n < kMaxControllers; ++n) {
                 HostRef ref;
                 if (host_ref(kind, n, ref)) {
-                    if (ref.xhci != nullptr) {
-                        ref.xhci->reap_storage();
-                    }
+                    ref.reap();
                     sample(ref, now, worked);
                 }
             }

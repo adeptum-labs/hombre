@@ -94,6 +94,7 @@ constexpr u64 kAddressRecoveryUs = 10000;
 constexpr u64 kAsyncAdvanceTimeoutUs = 100000;
 // 9.2.6.4 gives a device 5 s for a whole request, as Linux waits.
 constexpr u64 kControlTimeoutUs = 5000000;
+constexpr u64 kStorageDrainUs = 2000000;
 constexpr u8 kMaxAddress = 127;
 
 // A device that fails while it is brought up is reset and tried again, with
@@ -284,23 +285,25 @@ u32 stop_companions(PciAddress ehci) {
     return stopped;
 }
 
-UsbXfer pipe_control(void* ctx, u32, const SetupPacket& setup, u8* data, u32& transferred) {
+UsbXfer pipe_control(void* ctx, u32 generation, const SetupPacket& setup, u8* data,
+                     u32& transferred) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
-    return device.owner->storage_control(device, setup, data, transferred);
+    return device.owner->storage_control(device, generation, setup, data, transferred);
 }
 
-UsbXfer pipe_bulk(void* ctx, u32, bool in, u64 phys, u32 length, u32& transferred) {
+UsbXfer pipe_bulk(void* ctx, u32 generation, bool in, u64 phys, u32 length, u32& transferred) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
-    return device.owner->storage_bulk(device, in, phys, length, transferred);
+    return device.owner->storage_bulk(device, generation, in, phys, length, transferred);
 }
 
-bool pipe_clear_halt(void* ctx, u32, u8 endpoint) {
+bool pipe_clear_halt(void* ctx, u32 generation, u8 endpoint) {
     Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
-    return device.owner->storage_clear_halt(device, endpoint);
+    return device.owner->storage_clear_halt(device, generation, endpoint);
 }
 
-void pipe_set_bulk_timeout(void* ctx, u32, u64 timeout_us) {
-    static_cast<Ehci::Device*>(ctx)->bulk_timeout_us = timeout_us;
+void pipe_set_bulk_timeout(void* ctx, u32 generation, u64 timeout_us) {
+    Ehci::Device& device = *static_cast<Ehci::Device*>(ctx);
+    device.owner->set_bulk_timeout(device, generation, timeout_us);
 }
 
 struct FindState {
@@ -615,7 +618,7 @@ void Ehci::start_queue(Queue& queue, u32 first) {
 }
 
 bool Ehci::wait_chain(const Queue& queue, const u32* lengths, u32 count, bool short_ends,
-                      u64 timeout_us, ChainStatus& out) {
+                      u64 timeout_us, ChainStatus& out, const bool* present) {
     u32 tokens[kBulkQtds] = {};
     const bool finished = io_wait(
         [&] {
@@ -623,7 +626,8 @@ bool Ehci::wait_chain(const Queue& queue, const u32* lengths, u32 count, bool sh
                 tokens[i] = load(queue.qtds[i].qtd.token);
             }
             out = chain_status(tokens, lengths, count, short_ends);
-            return out.state != ChainState::Busy || !controller_alive();
+            const bool gone = present != nullptr && !__atomic_load_n(present, __ATOMIC_ACQUIRE);
+            return out.state != ChainState::Busy || !controller_alive() || gone;
         },
         timeout_us);
     if (!finished || !controller_alive()) {
@@ -694,7 +698,7 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
     result.stage = status.stop == 0 ? 0 : status.stop == status_index ? 2 : 1;
     if (!ended) {
         if (!reset_queue(queue, false, true)) {
-            device.present = false;
+            __atomic_store_n(&device.present, false, __ATOMIC_SEQ_CST);
             device.stuck = true;
         }
         result.result = UsbXfer::Timeout;
@@ -704,7 +708,7 @@ Ehci::ControlResult Ehci::control_transfer(Device& device, const SetupPacket& se
         // The default endpoint takes the next SETUP whatever it answered
         // before; only the host side needs to be put back.
         if (!reset_queue(queue, false, true)) {
-            device.present = false;
+            __atomic_store_n(&device.present, false, __ATOMIC_SEQ_CST);
             device.stuck = true;
         }
         result.result = halt_is_stall(status.token) ? UsbXfer::Stall : UsbXfer::Error;
@@ -844,7 +848,7 @@ void Ehci::log_firmware() const {
 }
 
 bool Ehci::prepare_device(Device& device, u32 port, PhysAllocator& pages) {
-    device = Device{};
+    device = Device{.owner = this};
     const u64 page = pages.alloc_pages(1);
     if (page == 0) {
         return false;
@@ -853,7 +857,6 @@ bool Ehci::prepare_device(Device& device, u32 port, PhysAllocator& pages) {
         pages.free_pages(page, 1);
         return false;
     }
-    device.owner = this;
     device.port = port;
     device.page_phys = page;
     device.page = pages.to_ptr(page);
@@ -874,16 +877,16 @@ bool Ehci::prepare_device(Device& device, u32 port, PhysAllocator& pages) {
     init_queue(device.ep0, device, kEp0QhOffset, kControlQtdOffset, kControlQtds,
                qh_characteristics(0, 0, 64, true, false), 64);
     link_queue(device.ep0);
-    device.present = true;
+    __atomic_store_n(&device.present, true, __ATOMIC_SEQ_CST);
     return true;
 }
 
 // Takes the device's queue heads out of the schedule and gives its page
 // back. A controller that does not confirm it let go keeps the page, which
 // it may still read.
-void Ehci::release_device(Device& device, PhysAllocator& pages) {
+bool Ehci::release_device(Device& device, PhysAllocator& pages) {
     if (device.page == nullptr) {
-        return;
+        return true;
     }
     // A stuck device lost a queue head the controller never confirmed it
     // let go of.
@@ -897,7 +900,9 @@ void Ehci::release_device(Device& device, PhysAllocator& pages) {
     if (released) {
         pages.free_pages(device.page_phys, 1);
     }
-    device = Device{};
+    // The owner stays: a late caller of the old pipe reads it.
+    device = Device{.owner = this};
+    return released;
 }
 
 // Resets a port. True when the reset ended; `after` then says what the
@@ -1068,27 +1073,43 @@ Ehci::Attach Ehci::attach_port(u32 port, u32& index) {
 
 const void* Ehci::port_storage(u32 port) const {
     for (u32 i = 0; i < storage_count_; ++i) {
-        if (storage_[i].page != nullptr && storage_[i].port == port) {
+        if (storage_[i].page != nullptr && !storage_[i].retired && storage_[i].port == port) {
             return &storage_[i];
         }
     }
     return nullptr;
 }
 
+void Ehci::retire_storage(u32 port) {
+    for (u32 i = 0; i < storage_count_; ++i) {
+        Device& device = storage_[i];
+        if (device.page == nullptr || device.port != port) {
+            continue;
+        }
+        __atomic_store_n(&device.present, false, __ATOMIC_SEQ_CST);
+        storage_gates_[i].revoke();
+    }
+}
+
 bool Ehci::detach_port(u32 port) {
+    retire_storage(port);
     bool released = true;
     for (u32 i = 0; i < storage_count_; ++i) {
         Device& device = storage_[i];
         if (device.page == nullptr || device.port != port) {
             continue;
         }
-        // Unplugged, not stuck: the queue heads still leave the schedule
-        // through the doorbell handshake before the page goes back.
-        device.present = false;
-        released = !device.stuck;
-        if (pages_ != nullptr) {
-            release_device(device, *pages_);
+        if (!io_wait([&] { return storage_gates_[i].idle(); }, kStorageDrainUs)) {
+            device.retired = true;
+            released = false;
+            continue;
         }
+        if (pages_ == nullptr) {
+            device.retired = true;
+            released = false;
+            continue;
+        }
+        released = release_device(device, *pages_) && released;
     }
     if (port < kMaxPorts && port_address_[port] != 0) {
         const u8 address = port_address_[port];
@@ -1096,6 +1117,19 @@ bool Ehci::detach_port(u32 port) {
         port_address_[port] = 0;
     }
     return released;
+}
+
+void Ehci::reap_storage() {
+    if (pages_ == nullptr) {
+        return;
+    }
+    for (u32 i = 0; i < storage_count_; ++i) {
+        Device& device = storage_[i];
+        if (device.page == nullptr || !device.retired || !storage_gates_[i].idle()) {
+            continue;
+        }
+        release_device(device, *pages_);
+    }
 }
 
 // Addresses the high speed device on `port` and reads its descriptors. A
@@ -1107,7 +1141,7 @@ Ehci::Try Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index, u32 a
     failure_ = StepFailure{};
     u32 entry = kMaxStorage;
     for (u32 i = 0; i < kMaxStorage && entry == kMaxStorage; ++i) {
-        if (storage_[i].page == nullptr) {
+        if (storage_[i].page == nullptr && storage_gates_[i].idle()) {
             entry = i;
         }
     }
@@ -1115,6 +1149,7 @@ Ehci::Try Ehci::enumerate_port(u32 port, PhysAllocator& pages, u32& index, u32 a
         fail_step("setup", "no room for another device", ControlResult{}, 0);
         return Try::Failed;
     }
+    storage_gates_[entry].revoke();
     Device& device = storage_[entry];
     // The device's page goes back on every failure; a device whose queue
     // head the controller kept is not tried again.
@@ -1281,12 +1316,13 @@ bool Ehci::configure_storage(Device& device, const MassStorageInterface& info) {
 }
 
 bool Ehci::storage_pipe(u32 index, UsbPipe& out) {
-    if (index >= storage_count_ || !storage_[index].present) {
+    if (index >= storage_count_ || !storage_[index].present || storage_[index].retired) {
         return false;
     }
     Device& device = storage_[index];
     out = UsbPipe{};
     out.ctx = &device;
+    out.generation = gate_of(device).generation();
     out.control = &pipe_control;
     out.bulk = &pipe_bulk;
     out.clear_halt = &pipe_clear_halt;
@@ -1303,10 +1339,12 @@ bool Ehci::storage_pipe(u32 index, UsbPipe& out) {
     return true;
 }
 
-UsbXfer Ehci::storage_control(Device& device, const SetupPacket& setup, u8* data,
+UsbXfer Ehci::storage_control(Device& device, u32 generation, const SetupPacket& setup, u8* data,
                               u32& transferred) {
     transferred = 0;
-    if (!device.present || !controller_alive() || setup.length > kControlBufferBytes ||
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current() || !__atomic_load_n(&device.present, __ATOMIC_ACQUIRE) ||
+        !controller_alive() || setup.length > kControlBufferBytes ||
         (setup.length != 0 && data == nullptr)) {
         return UsbXfer::Error;
     }
@@ -1325,11 +1363,17 @@ UsbXfer Ehci::storage_control(Device& device, const SetupPacket& setup, u8* data
     return UsbXfer::Ok;
 }
 
-UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& transferred) {
+UsbXfer Ehci::storage_bulk(Device& device, u32 generation, bool in, u64 phys, u32 length,
+                           u32& transferred) {
     transferred = 0;
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current() || !__atomic_load_n(&device.present, __ATOMIC_ACQUIRE) ||
+        !controller_alive()) {
+        return UsbXfer::Error;
+    }
     Queue& queue = in ? device.in : device.out;
     bool& halted = in ? device.in_halted : device.out_halted;
-    if (!device.present || !controller_alive() || !queue.linked) {
+    if (!queue.linked) {
         return UsbXfer::Error;
     }
     if (halted) {
@@ -1366,9 +1410,10 @@ UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& t
     start_queue(queue, queue.qtds_phys);
 
     ChainStatus status;
-    if (!wait_chain(queue, lengths, static_cast<u32>(count), true, device.bulk_timeout_us, status)) {
+    if (!wait_chain(queue, lengths, static_cast<u32>(count), true, device.bulk_timeout_us, status,
+                    &device.present)) {
         if (!reset_queue(queue, false, true)) {
-            device.present = false;
+            __atomic_store_n(&device.present, false, __ATOMIC_SEQ_CST);
             device.stuck = true;
             return UsbXfer::Stuck;
         }
@@ -1384,7 +1429,11 @@ UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& t
     return halt_is_stall(status.token) ? UsbXfer::Stall : UsbXfer::Error;
 }
 
-bool Ehci::storage_clear_halt(Device& device, u8 endpoint) {
+bool Ehci::storage_clear_halt(Device& device, u32 generation, u8 endpoint) {
+    const PipeGate::Use use(gate_of(device), generation);
+    if (!use.current()) {
+        return false;
+    }
     Queue* queue = nullptr;
     bool* halted = nullptr;
     if (endpoint == device.bulk_in) {
@@ -1394,19 +1443,27 @@ bool Ehci::storage_clear_halt(Device& device, u8 endpoint) {
         queue = &device.out;
         halted = &device.out_halted;
     }
-    if (queue == nullptr || !device.present || !controller_alive()) {
+    if (queue == nullptr || !__atomic_load_n(&device.present, __ATOMIC_ACQUIRE) ||
+        !controller_alive()) {
         return false;
     }
     // CLEAR_FEATURE(ENDPOINT_HALT) restarts the device's toggle at DATA0;
     // the host side starts there too.
     const bool host = reset_queue(*queue, true, true);
     if (!host) {
-        device.present = false;
+        __atomic_store_n(&device.present, false, __ATOMIC_SEQ_CST);
         device.stuck = true;
         return false;
     }
     *halted = false;
     return control_transfer(device, clear_endpoint_halt(endpoint)).result == UsbXfer::Ok;
+}
+
+void Ehci::set_bulk_timeout(Device& device, u32 generation, u64 timeout_us) {
+    const PipeGate::Use use(gate_of(device), generation);
+    if (use.current()) {
+        device.bulk_timeout_us = timeout_us;
+    }
 }
 
 namespace {
