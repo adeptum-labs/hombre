@@ -566,7 +566,7 @@ void display_registers_store_with_their_masks() {
     CHECK_EQ(custom.beamcon0(), 0x1FFFu);
 
     // The pointers are even and written as a high and a low word.
-    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+    for (u32 plane = 0; plane < CustomChips::kOcsBitplanes; ++plane) {
         r.hardware.write(0xDFF0E0 + plane * 4, 4, 0x00012345u);
         CHECK_EQ(custom.bplpt(plane), 0x00012344u);
     }

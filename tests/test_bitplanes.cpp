@@ -95,11 +95,11 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
 // A line of noise whose window and fetch lie anywhere from well left of a
 // display window to well right of it, empty windows among them.
 void noise_planes(Noise& noise, BitplaneLine& line) {
-    line.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
+    line.planes = static_cast<u8>(noise.next(CustomChips::kOcsBitplanes + 1));
     line.hires = noise.next(2) != 0;
     line.dual = noise.next(3) == 0;
     line.pf2pri = noise.next(2) != 0;
-    line.half = line.planes == CustomChips::kBitplanes && !line.hires && !line.dual &&
+    line.half = line.planes == CustomChips::kOcsBitplanes && !line.hires && !line.dual &&
                 noise.next(2) != 0;
     line.lisa = noise.next(2) != 0;
     line.bplam = static_cast<u8>(noise.next(3) == 0 ? noise.next(0x100) : 0);
@@ -158,7 +158,7 @@ void every_delay_pair_gives_the_same_pixels() {
     Noise noise(2);
     auto line = std::make_unique<BitplaneLine>();
     for (u32 hires = 0; hires < 2; ++hires) {
-        for (u32 planes = 0; planes <= CustomChips::kBitplanes; ++planes) {
+        for (u32 planes = 0; planes <= CustomChips::kOcsBitplanes; ++planes) {
             for (u32 odd = 0; odd < 16; ++odd) {
                 for (u32 even = 0; even < 16; ++even) {
                     noise_planes(noise, *line);
@@ -179,7 +179,7 @@ void every_first_position_and_word_count_give_the_same_pixels() {
     for (u32 hires = 0; hires < 2; ++hires) {
         for (u32 first = 0; first < 0x200; ++first) {
             noise_planes(noise, *line);
-            line->planes = static_cast<u8>(1 + noise.next(CustomChips::kBitplanes));
+            line->planes = static_cast<u8>(1 + noise.next(CustomChips::kOcsBitplanes));
             line->hires = hires != 0;
             line->first = static_cast<u16>(first);
             line->window_start = 0x58;

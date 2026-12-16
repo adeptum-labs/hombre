@@ -31,7 +31,6 @@ namespace {
 
 constexpr u16 kBitplaneDma = 0x0100;  // DMACON BPLEN
 constexpr u16 kHires = 0x8000;        // BPLCON0 HIRES
-constexpr u16 kSuperHires = 0x0040;   // BPLCON0 SHRES
 constexpr u32 kPlaneCountShift = 12;  // BPLCON0 BPU2-0
 constexpr u32 kPlaneCountBits = 7;
 constexpr u16 kPlayfield2Priority = 0x0040;  // BPLCON2 PF2PRI
@@ -181,13 +180,13 @@ PlaneFetch plane_fetch(CustomChips& chips) {
     const u32 start = fetch_start(chips);
     const u32 stop = chips.ddfstop() < kLatestFetch ? chips.ddfstop() : kLatestFetch;
     if ((chips.dmacon() & needed) != needed || planes == 0 ||
-        planes > CustomChips::kBitplanes || stop < start) {
+        planes > CustomChips::kOcsBitplanes || stop < start) {
         return PlaneFetch{};
     }
     const bool hires = (con0 & kHires) != 0;
     const u32 blocks = (stop - start + kBlockClocks - 1) / kBlockClocks + 1;
     const bool shown =
-        (con0 & kSuperHires) == 0 && planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
+        (con0 & CustomChips::kSuperHires) == 0 && planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
     return PlaneFetch{planes, hires ? blocks * 2 : blocks, shown,
                       start * 2 + (hires ? kHiresFetchDelay : kFetchDelay), hires};
 }
@@ -211,7 +210,7 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.hires = fetch.hires;
     out.dual = (chips.bplcon0() & CustomChips::kDualPlayfield) != 0;
     out.pf2pri = (chips.bplcon2() & kPlayfield2Priority) != 0;
-    out.half = fetch.planes == CustomChips::kBitplanes && !fetch.hires && !out.dual &&
+    out.half = fetch.planes == CustomChips::kOcsBitplanes && !fetch.hires && !out.dual &&
                (chips.bplcon0() & CustomChips::kHoldAndModify) == 0;
     const bool aga = chips.has_aga();
     out.lisa = aga;

@@ -341,10 +341,11 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                                      : static_cast<u16>(value & kOcsBplcon0Mask));
             break;
         case BPLCON1:
-            bplcon1_.store(value & kBplcon1Mask);
+            bplcon1_.store(has_aga() ? value : static_cast<u16>(value & kBplcon1Mask));
             break;
         case BPLCON2:
-            bplcon2_.store(value & kBplcon2Mask);
+            bplcon2_.store(has_aga() ? static_cast<u16>(value & kAgaBplcon2Mask)
+                                     : static_cast<u16>(value & kBplcon2Mask));
             break;
         case BPLCON3:
             if (has_aga()) {
@@ -387,10 +388,12 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
                 if (blitter_.write_word(reg, value)) {
                     blit_request_.store_release(1);
                 }
-            } else if (reg >= BPL1PTH && reg <= BPL6PTL) {
-                const u32 offset = reg - BPL1PTH;
-                const bool low = (offset & 2) != 0;
-                bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
+            } else if (reg >= BPL1PTH && reg <= BPL8PTL) {
+                if (reg <= BPL6PTL || has_aga()) {
+                    const u32 offset = reg - BPL1PTH;
+                    const bool low = (offset & 2) != 0;
+                    bplpt_[offset / 4][low ? 1 : 0].store(low ? (value & kPointerMask) : value);
+                }
             } else if (reg >= SPR0PTH && reg <= SPR7PTL) {
                 const u32 offset = reg - SPR0PTH;
                 const bool low = (offset & 2) != 0;

@@ -298,6 +298,56 @@ void sprite_registers_keep_their_words_and_arm() {
     CHECK_EQ(word(chips.read_word(CustomChips::SPR0DATA + 40, kStart)), 0u);
 }
 
+// Under AGA the eight plane pointers take their own registers; OCS and ECS
+// keep the first six.
+void aga_has_eight_plane_pointers() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPL7PTH, 0x0001);
+        chips.write_word(CustomChips::BPL7PTL, 0x2345);
+        CHECK_EQ(chips.bplpt(6), 0x00012344u);
+        chips.write_word(CustomChips::BPL8PTH, 0x0002);
+        chips.write_word(CustomChips::BPL8PTL, 0x6789);
+        CHECK_EQ(chips.bplpt(7), 0x00026788u);
+    }
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPL7PTH, 0x0001);
+        chips.write_word(CustomChips::BPL7PTL, 0x2345);
+        chips.write_word(CustomChips::BPL8PTH, 0x0002);
+        chips.write_word(CustomChips::BPL8PTL, 0x6789);
+        CHECK_EQ(chips.bplpt(6), 0u);
+        CHECK_EQ(chips.bplpt(7), 0u);
+    }
+    CHECK(CustomChips::moves_with_the_beam(CustomChips::BPL8PTL, 2));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPLCON0, 2));
+}
+
+// Under AGA BPLCON1 keeps all eight scroll bits of each playfield and
+// BPLCON2 keeps KILLEHB; other chip sets keep the bits they had.
+void aga_keeps_every_scroll_bit_and_killehb() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPLCON1, 0xFFFF);
+        chips.write_word(CustomChips::BPLCON2, 0xFFFF);
+        CHECK_EQ(word(chips.bplcon1()), 0xFFFFu);
+        CHECK_EQ(word(chips.bplcon2()), 0x7EFFu);
+    }
+    CustomChips chips{};
+    chips.set_chipset(Chipset::Ecs);
+    chips.reset();
+    chips.write_word(CustomChips::BPLCON1, 0xFFFF);
+    chips.write_word(CustomChips::BPLCON2, 0xFFFF);
+    CHECK_EQ(word(chips.bplcon1()), 0x00FFu);
+    CHECK_EQ(word(chips.bplcon2()), 0x7CFFu);
+}
+
 void unmodelled_registers_and_writes_do_nothing() {
     CustomChips chips{};
     chips.reset();
@@ -328,6 +378,8 @@ int main() {
     dmacon_sets_clears_and_masks();
     interrupt_and_audio_registers_mirror_and_mask();
     sprite_registers_keep_their_words_and_arm();
+    aga_has_eight_plane_pointers();
+    aga_keeps_every_scroll_bit_and_killehb();
     unmodelled_registers_and_writes_do_nothing();
     return check::finish("test_custom_chips");
 }

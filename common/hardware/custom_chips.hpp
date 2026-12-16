@@ -40,12 +40,12 @@
 // the display and the sprites: they read zero, as on the chips, and keep what
 // was written, by the processor or by the copper, for the copper, the
 // blitter, the display and the sprite DMA to read, and CLXDAT, which a read
-// clears, with the collisions the display finds. Under AGA the COLORxx
-// registers reach Lisa's 256 colours by BPLCON3's bank and LOCT; BPLCON3,
-// BPLCON4 and FMODE are kept. Of the DMA bits the copper's, the audio
-// channels' and the sprites' are acted on; of the interrupt bits the
-// vertical blank request follows the frames and the audio requests the
-// blocks Paula plays.
+// clears, with the collisions the display finds. Under AGA there are eight
+// plane pointers and the COLORxx registers reach Lisa's 256 colours by
+// BPLCON3's bank and LOCT; BPLCON3, BPLCON4 and FMODE are kept. Of the DMA
+// bits the copper's, the audio channels' and the sprites' are acted on; of
+// the interrupt bits the vertical blank request follows the frames and the
+// audio requests the blocks Paula plays.
 
 namespace hombre {
 
@@ -119,6 +119,10 @@ public:
     static constexpr u32 BPL5PTL = 0x0F2;
     static constexpr u32 BPL6PTH = 0x0F4;
     static constexpr u32 BPL6PTL = 0x0F6;
+    static constexpr u32 BPL7PTH = 0x0F8;
+    static constexpr u32 BPL7PTL = 0x0FA;
+    static constexpr u32 BPL8PTH = 0x0FC;
+    static constexpr u32 BPL8PTL = 0x0FE;
     static constexpr u32 BPLCON0 = 0x100;
     static constexpr u32 BPLCON1 = 0x102;
     static constexpr u32 BPLCON2 = 0x104;
@@ -138,7 +142,8 @@ public:
     static constexpr u32 FMODE = 0x1FC;
     static constexpr u32 kColours = 32;
     static constexpr u32 kPaletteEntries = 256;
-    static constexpr u32 kBitplanes = 6;
+    static constexpr u32 kBitplanes = 8;
+    static constexpr u32 kOcsBitplanes = 6;  // the planes an OCS or ECS Agnus fetches
     static constexpr u32 kSprites = 8;
 
     static constexpr u16 kLongFrame = 0x8000;
@@ -155,9 +160,14 @@ public:
     static constexpr u16 kPointerMask = 0xFFFE;
     static constexpr u16 kBplcon1Mask = 0x00FF;
     static constexpr u16 kBplcon2Mask = 0x7CFF;
+    static constexpr u16 kAgaBplcon2Mask = 0x7EFF;
     static constexpr u16 kModuloMask = 0xFFFE;
     static constexpr u16 kFetchMask = 0x00FC;
     static constexpr u16 kBeamconMask = 0x1FFF;
+    static constexpr u16 kBpu3 = 0x0010;           // BPLCON0 BPU3
+    static constexpr u16 kSuperHires = 0x0040;     // BPLCON0 SHRES
+    static constexpr u16 kKillEhb = 0x0200;        // BPLCON2 KILLEHB
+    static constexpr u16 kBscan2 = 0x4000;         // FMODE BSCAN2
     static constexpr u16 kDmaEnable = 0x0200;     // DMAEN
     static constexpr u16 kCopperDma = 0x0080;     // COPEN
     static constexpr u16 kDiskDma = 0x0010;       // DSKEN
@@ -330,7 +340,7 @@ public:
         const auto reaches = [reg, bytes](u32 first, u32 end) {
             return reg < end && reg + bytes > first;
         };
-        return reaches(BPL1PTH, BPL6PTL + 2) || reaches(BPL1MOD, BPL2MOD + 2) ||
+        return reaches(BPL1PTH, BPL8PTL + 2) || reaches(BPL1MOD, BPL2MOD + 2) ||
                reaches(SPR0PTH, SPR7PTL + 2);
     }
     // Whether a write of bytes at offset reg reaches a register the display

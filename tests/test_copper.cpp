@@ -203,7 +203,7 @@ void copper_writes_display_registers_with_their_masks() {
     CHECK_EQ(r.chips.bpl1mod(), 0xFFFEu);
     CHECK_EQ(r.chips.bpl2mod(), 0x0004u);
     CHECK_EQ(r.chips.beamcon0(), 0x1FFFu);
-    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+    for (u32 plane = 0; plane < CustomChips::kOcsBitplanes; ++plane) {
         const u32 low = (0x2345u + plane * 2) & CustomChips::kPointerMask;
         CHECK_EQ(r.chips.bplpt(plane), (plane + 1) << 16 | low);
     }
@@ -1725,7 +1725,7 @@ void the_dma_pointers_and_modulos_move_with_the_beam() {
     CHECK(CustomChips::moves_with_the_beam(CustomChips::BPLCON2 + 2, 4));
     CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPLCON0, 4));
     CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPLCON2, 2));
-    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPL6PTL + 2, 2));
+    CHECK(!CustomChips::moves_with_the_beam(CustomChips::BPL8PTL + 2, 2));
     CHECK(!CustomChips::moves_with_the_beam(CustomChips::SPR0POS, 4));
     CHECK(!CustomChips::moves_with_the_beam(CustomChips::COLOR00, 2));
     CHECK(!CustomChips::moves_with_the_beam(CustomChips::ADKCON, 2));
