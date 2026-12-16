@@ -171,6 +171,43 @@ void show(Rows rows) {
                                  [&rows](auto put, bool whole) { rows(put, whole); });
 }
 
+// The AGA scene: eight planes or HAM8, 256 colours, scrolling in super high
+// resolution pixels.
+void set_up_aga(u16 con0) {
+    chips.set_chipset(Chipset::Aga);
+    set_up_chips();
+    write(CustomChips::BPLCON0, con0);
+    write(CustomChips::FMODE, 3);
+    write(CustomChips::DDFSTRT, 0x0018);
+    write(CustomChips::DDFSTOP, 0x00B8);
+    write(CustomChips::BPL1MOD, 0);
+    write(CustomChips::BPL2MOD, 0);
+    for (u32 bank = 0; bank < 8; ++bank) {
+        write(CustomChips::BPLCON3, (bank << 13) | 0x0C00);
+        for (u32 i = 0; i < 32; ++i) {
+            write(CustomChips::COLOR00 + i * 2,
+                  static_cast<u16>(((bank * 32 + i) * 0x123) & 0xFFF));
+        }
+    }
+    write(CustomChips::BPLCON3, 0x0C00);
+}
+
+void scroll_aga(u32 frame) {
+    const u32 s = (15 - frame) * 16;
+    write(CustomChips::BPLCON1, (((s >> 2) & 0xF) * 0x11) | (((s >> 6) & 3) * 0x4400));
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u32 at = kPlaneStart + plane * kPlaneBytes;
+        write(CustomChips::BPL1PTH + plane * 4, at >> 16);
+        write(CustomChips::BPL1PTH + plane * 4 + 2, at & 0xFFFF);
+    }
+}
+
+void fetch_aga(u32 frame) {
+    scroll_aga(frame);
+    static_copper_frame(CopperMemory{chip, kChipBytes}, chips, timing_of(VideoStandard::Pal),
+                        frames[frame]);
+}
+
 }
 
 int main() {
@@ -250,4 +287,29 @@ int main() {
     });
     std::printf("host pixels stored a frame: %llu\n",
                 static_cast<unsigned long long>(stored / (u64{kRounds} * kFrames)));
+    set_up_aga(0x0210);
+    for (u32 frame = 0; frame < kFrames; ++frame) {
+        fetch_aga(frame);
+    }
+    time_stage("AGA 8 planes: comparing the rows", [](u32 frame) {
+        for (u32 row = 0; row < kHeight; ++row) {
+            (void)tracker.changed(row, line_of(frame, row), planes_of(frame, row));
+        }
+    });
+    time_stage("AGA 8 planes: window_row", [](u32 frame) {
+        for (u32 row = 0; row < kHeight; ++row) {
+            window_row(line_of(frame, row), planes_of(frame, row), kWindow, row_rgb);
+            asm volatile("" : : : "memory");
+        }
+    });
+    set_up_aga(0x0A10);
+    for (u32 frame = 0; frame < kFrames; ++frame) {
+        fetch_aga(frame);
+    }
+    time_stage("AGA HAM8: window_row", [](u32 frame) {
+        for (u32 row = 0; row < kHeight; ++row) {
+            window_row(line_of(frame, row), planes_of(frame, row), kWindow, row_rgb);
+            asm volatile("" : : : "memory");
+        }
+    });
 }
