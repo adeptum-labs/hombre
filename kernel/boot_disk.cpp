@@ -533,7 +533,9 @@ BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& vo
     const BootDiskVerdict verdict = classify_boot_disk(image.data, image.bytes, volume);
     serial::write(prefix);
     if (verdict.kind == BootDiskKind::BootBlock) {
-        serial::write("disk: boot block disk, no file system\n");
+        serial::write("disk: ");
+        serial::write(boot_disk_reason(verdict));
+        serial::write("\n");
         return verdict;
     }
     if (verdict.kind == BootDiskKind::NotBootable) {

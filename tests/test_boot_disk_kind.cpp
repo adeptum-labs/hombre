@@ -94,6 +94,34 @@ void a_dos_boot_block_without_a_volume_is_a_boot_block_disk() {
     CHECK_EQ(verdict.mount_error, FsError::BadBlock);
 }
 
+// Puts boot code on a formatted disk, as a game's loader or Install would.
+std::vector<u8> booting_volume(const char* code,
+                               const std::vector<AdfFile>& files) {
+    std::vector<u8> image = build_adf("Empty", false, files);
+    std::memcpy(image.data() + 12, code, std::strlen(code));
+    fix_bootblock_sum(image);
+    return image;
+}
+
+void a_loader_on_an_empty_volume_is_a_boot_block_disk() {
+    const BootDiskVerdict verdict = classify(booting_volume("loader", {}));
+    CHECK(verdict.kind == BootDiskKind::BootBlock);
+    CHECK_EQ(verdict.mount_error, FsError::Ok);
+    CHECK(drive_disk(verdict) == DriveDisk::Volume);
+    CHECK(std::strcmp(boot_disk_reason(verdict), "a boot block disk") == 0);
+}
+
+void an_installed_disk_stays_a_volume() {
+    const BootDiskVerdict verdict = classify(booting_volume("Cz dos.library", {}));
+    CHECK(verdict.kind == BootDiskKind::Volume);
+}
+
+void a_disk_with_a_startup_sequence_stays_a_volume() {
+    const BootDiskVerdict verdict =
+        classify(booting_volume("virus killer", {{"S/Startup-Sequence", {'e', 'c', 'h', 'o', '\n'}}}));
+    CHECK(verdict.kind == BootDiskKind::Volume);
+}
+
 void a_changed_boot_block_is_not_bootable() {
     std::vector<u8> image = bootblock_image();
     image[100] ^= 0x55;
@@ -192,6 +220,9 @@ int main() {
     a_formatted_image_is_a_volume();
     a_dos_boot_block_without_a_volume_is_a_boot_block_disk();
     a_changed_boot_block_is_not_bootable();
+    a_loader_on_an_empty_volume_is_a_boot_block_disk();
+    an_installed_disk_stays_a_volume();
+    a_disk_with_a_startup_sequence_stays_a_volume();
     a_damaged_root_keeps_its_mount_error();
     kickstart_bytes_are_not_a_dos_disk();
     a_short_image_is_not_read_past_its_end();

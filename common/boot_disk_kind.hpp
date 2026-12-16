@@ -37,16 +37,43 @@ enum class BootDiskKind : u8 {
 
 struct BootDiskVerdict {
     BootDiskKind kind;
-    FsError mount_error;  // FsError::Ok for a Volume, else why it did not mount
+    FsError mount_error;  // FsError::Ok when it mounted, else why it did not
 };
+
+// A game loader on a disk that also mounts: its boot code never asks for
+// dos.library, and there is no Startup-Sequence for dos to run. The
+// Kickstart starts such a disk from the boot block.
+inline bool starts_its_own_loader(const u8* image, const AdfVolume& volume) {
+    constexpr usize kCode = 12;
+    constexpr usize kEnd = 2 * amiga_fs_detail::block_bytes;
+    constexpr char kDosName[] = "dos.library";
+    constexpr usize kDosNameLength = sizeof kDosName - 1;
+    if (!volume.bootblock_checksum_ok || (image[kCode] == 0 && image[kCode + 1] == 0)) {
+        return false;
+    }
+    for (usize at = kCode; at + kDosNameLength <= kEnd; ++at) {
+        usize n = 0;
+        while (n < kDosNameLength && image[at + n] == static_cast<u8>(kDosName[n])) {
+            ++n;
+        }
+        if (n == kDosNameLength) {
+            return false;
+        }
+    }
+    DirEntry startup{};
+    return adf_find(volume, "S/Startup-Sequence", startup) == FsError::NotFound;
+}
 
 // Mounts the image into volume when it holds one. An image of a floppy's
 // size whose first block starts "DOS" and whose boot block checksum holds
 // is a boot block disk when it does not mount: a game disk, as the
-// Kickstart would boot it.
+// Kickstart would boot it. So is a volume that starts its own loader.
 inline BootDiskVerdict classify_boot_disk(const u8* image, usize bytes, AdfVolume& volume) {
     const FsError error = adf_mount(image, bytes, volume);
     if (error == FsError::Ok) {
+        if (starts_its_own_loader(image, volume)) {
+            return {BootDiskKind::BootBlock, error};
+        }
         return {BootDiskKind::Volume, FsError::Ok};
     }
     if (error != FsError::ImageSize && image[0] == 'D' && image[1] == 'O' && image[2] == 'S' &&
@@ -66,7 +93,7 @@ enum class DriveDisk : u8 {
 };
 
 inline constexpr DriveDisk drive_disk(const BootDiskVerdict& verdict) {
-    if (verdict.kind == BootDiskKind::Volume) {
+    if (verdict.mount_error == FsError::Ok) {
         return DriveDisk::Volume;
     }
     const bool unusable =
@@ -103,7 +130,8 @@ inline constexpr ThemeVolume theme_volume(bool df0_volume, bool df0_boot_block, 
 // "DF0: " prefix and without a newline.
 inline const char* boot_disk_reason(const BootDiskVerdict& verdict) {
     if (verdict.kind == BootDiskKind::BootBlock) {
-        return "a boot block disk with no file system";
+        return verdict.mount_error == FsError::Ok ? "a boot block disk"
+                                                  : "a boot block disk with no file system";
     }
     return fs_error_name(verdict.mount_error);
 }
