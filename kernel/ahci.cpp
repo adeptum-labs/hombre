@@ -37,6 +37,8 @@ namespace {
 constexpr u8 kPciClassOffset = 0x08;
 constexpr u8 kPciBar5Offset = 0x24;
 constexpr u32 kClassShift = 8;
+constexpr u32 kRaidClassCode = 0x0104;
+constexpr u16 kIntelVendor = 0x8086;
 
 // Generic host control registers, at the start of ABAR.
 constexpr u32 kCap = 0x00;
@@ -219,6 +221,11 @@ void log_controller(PciAddress address, const char* reason) {
     serial::write(": ");
     serial::write(reason);
     serial::write_char('\n');
+}
+
+void log_raid_mode(PciAddress address) {
+    write_controller_prefix(address);
+    serial::write(" is in RAID mode; set SATA mode to AHCI in firmware setup\n");
 }
 
 void log_port(u32 port, const char* reason) {
@@ -779,8 +786,12 @@ struct OpenState {
     u32 opened;
 };
 
-bool open_controller_at(void* ctx, PciAddress address, u16, u16) {
-    if ((pci_read32(address, kPciClassOffset) >> kClassShift) != kAhciClassCode) {
+bool open_controller_at(void* ctx, PciAddress address, u16 vendor, u16) {
+    const u32 class_code = pci_read32(address, kPciClassOffset) >> kClassShift;
+    if (class_code != kAhciClassCode) {
+        if (vendor == kIntelVendor && (class_code >> 8) == kRaidClassCode) {
+            log_raid_mode(address);
+        }
         return false;
     }
     OpenState& state = *static_cast<OpenState*>(ctx);
