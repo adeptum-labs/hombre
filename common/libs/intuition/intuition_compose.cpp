@@ -761,7 +761,7 @@ u32 Intuition::backdrop_rastport(u32 screen) const {
     return rec != nullptr ? rec->backdrop_rp : 0;
 }
 
-void Intuition::on_damage(void* ctx, Machine&, u32 bitmap, const Rect& rect) {
+void Intuition::on_damage(void* ctx, Machine&, u32 bitmap, u32, const Rect& rect) {
     if (ctx == nullptr || bitmap == 0 || rect.x1 < rect.x0 || rect.y1 < rect.y0) {
         return;
     }

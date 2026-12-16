@@ -1392,10 +1392,13 @@ void Intuition::report_image_damage(const raster::RastPortView& view, const Rect
         if (display_->sink.refresh != nullptr) {
             display_->sink.refresh(display_->sink.ctx, *machine_, shown, rect);
         }
-        return;
+        if (view.layer == 0) {
+            return;
+        }
     }
     if (display_->damage.damaged != nullptr) {
-        display_->damage.damaged(display_->damage.ctx, *machine_, view.bitmap_addr, rect);
+        display_->damage.damaged(display_->damage.ctx, *machine_, view.bitmap_addr,
+                                 view.layer, rect);
     }
 }
 

@@ -56,9 +56,10 @@ struct PlaneHold {
     void* ctx;
 };
 
-// Where a draw reports changes to any bitmap, the front screen's too.
+// Where a draw reports changes to any bitmap, the front screen's too. The
+// layer is the one drawn through, 0 for a draw into a bitmap.
 struct DamageSink {
-    void (*damaged)(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
+    void (*damaged)(void* ctx, m68k::Machine& m, u32 bitmap, u32 layer, const Rect& rect);
     void* ctx;
 };
 

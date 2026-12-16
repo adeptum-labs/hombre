@@ -114,7 +114,7 @@ inline void report(const DisplayState* display, Machine& m, const View& v, const
         display->sink.refresh(display->sink.ctx, m, shown, changed);
     }
     if (display->damage.damaged != nullptr) {
-        display->damage.damaged(display->damage.ctx, m, v.bitmap_addr, changed);
+        display->damage.damaged(display->damage.ctx, m, v.bitmap_addr, v.layer, changed);
     }
 }
 

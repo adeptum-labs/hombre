@@ -230,6 +230,7 @@ struct RastPortView {
     i32 origin_x = 0;
     i32 origin_y = 0;
     u32 bitmap_addr = 0;
+    u32 layer = 0;
     bool ok = false;
 };
 
@@ -458,6 +459,7 @@ inline RastPortView load_rastport(native::Bus& bus, u32 rp) {
         return view;
     }
     view.bitmap_addr = bitmap;
+    view.layer = layer;
     if (layer != 0) {
         const i32 min_x = static_cast<i16>(bus.r16(layer + ndk::ly_MinX));
         const i32 min_y = static_cast<i16>(bus.r16(layer + ndk::ly_MinY));

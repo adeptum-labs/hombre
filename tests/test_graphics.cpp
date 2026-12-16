@@ -2085,11 +2085,12 @@ void a_programs_own_layer_draws_inside_its_bounds() {
 
 struct RecordedDamage {
     u32 bitmap;
+    u32 layer;
     Rect rect;
 };
 
-void record_damage(void* ctx, Machine&, u32 bitmap, const Rect& rect) {
-    static_cast<std::vector<RecordedDamage>*>(ctx)->push_back({bitmap, rect});
+void record_damage(void* ctx, Machine&, u32 bitmap, u32 layer, const Rect& rect) {
+    static_cast<std::vector<RecordedDamage>*>(ctx)->push_back({bitmap, layer, rect});
 }
 
 void damage_sink_gets_private_bitmap_rect() {
@@ -2104,10 +2105,16 @@ void damage_sink_gets_private_bitmap_rect() {
     CHECK(r.refreshes.empty());
     CHECK_EQ(damages.size(), 1u);
     CHECK_EQ(damages[0].bitmap, s.bitmap);
+    CHECK_EQ(damages[0].layer, r.get32(s.rp + rp_Layer));
     CHECK_EQ(damages[0].rect.x0, 0);
     CHECK_EQ(damages[0].rect.y0, 0);
     CHECK_EQ(damages[0].rect.x1, 9);
     CHECK_EQ(damages[0].rect.y1, 9);
+
+    damages.clear();
+    CHECK_EQ(r.graphics.blt_bitmap(s.bitmap, 0, 0, s.bitmap, 0, 0, 8, 8, 0xC0, 0xFF), 2u);
+    CHECK_EQ(damages.size(), 1u);
+    CHECK_EQ(damages[0].layer, 0u);
 }
 
 void superbitmap_bad_pointer_is_bus_error() {

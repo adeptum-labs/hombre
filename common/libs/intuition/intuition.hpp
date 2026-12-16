@@ -1045,7 +1045,7 @@ private:
     enum class Drag : u8 { None = 0, Move = 1, Size = 2, Prop = 3, Screen = 4 };
 
     static void reply_message(void* ctx, u32 message);
-    static void on_damage(void* ctx, m68k::Machine& m, u32 bitmap, const Rect& rect);
+    static void on_damage(void* ctx, m68k::Machine& m, u32 bitmap, u32 layer, const Rect& rect);
 
     // --- the locks ------------------------------------------------------------
     //
