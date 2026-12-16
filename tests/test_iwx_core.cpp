@@ -1123,6 +1123,21 @@ void attach_stops_firmware_left_running() {
     CHECK(!core.attached());
 }
 
+void unanswered_command_at_runtime_restarts_the_card() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    rig.fake.drop_reply(wide_id(kLongGroup, kScanReqUmac));
+    CHECK(radio.scan(radio.ctx, nullptr));
+    RadioState state = RadioState::Ready;
+    for (u32 ticks = 0; ticks < 2000 && state == RadioState::Ready; ++ticks) {
+        rig.fake.advance(1000);
+        state = radio.service(radio.ctx);
+    }
+    CHECK(state == RadioState::Starting);
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+}
+
 int main() {
     brings_up_to_ready();
     no_alive_times_out_at_wait_alive();
@@ -1150,6 +1165,7 @@ int main() {
     station_sees_network_loss_and_restart();
     hardware_error_stops_for_good();
     attach_stops_firmware_left_running();
+    unanswered_command_at_runtime_restarts_the_card();
     leave_during_join_removes_what_was_added();
     return check::finish("test_iwx_core");
 }

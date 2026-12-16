@@ -420,11 +420,11 @@ void Core::run_commands(u64 now) {
     }
     if (in_flight_) {
         if (now >= cmd_started_us_ && now - cmd_started_us_ >= kCommandUs) {
-            if (is_link_command(cmd_wide_id_)) {
-                const u32 id = cmd_wide_id_;
-                in_flight_ = false;
-                link_command_done(id, false, nullptr, 0, now);
-                log_command(id, "timed out, status timeout");
+            // A card that stops answering once it runs is started again; one
+            // that never came up is not.
+            if (state_ == wifi::RadioState::Ready) {
+                log_command(cmd_wide_id_, "timed out, status timeout");
+                error_restart(now, "command timed out");
             } else {
                 fail_command(command_name(cmd_wide_id_),
                              "timed out, status timeout");
@@ -473,6 +473,12 @@ void Core::handle_command_reply(const Packet& packet, u64 now) {
     reply_len_ = packet.bytes;
     last_reply_wide_ = done_id;
     in_flight_ = false;
+    // With LAR the firmware's regulatory answer, not the NVM, says which
+    // channels may be used.
+    if (done_id == wide_id(kLegacyGroup, kMccUpdateCmd) &&
+        !apply_mcc_response(reply_, reply_len_, nvm_)) {
+        log("iwx: MCC_UPDATE reply not understood");
+    }
     if (link) {
         const char* const status =
             link_command_done(done_id, true, reply_, reply_len_, now);

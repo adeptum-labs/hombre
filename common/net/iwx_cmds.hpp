@@ -221,6 +221,8 @@ struct McNote {
 bool parse_alive(const u8* data, u32 bytes, AliveInfo& out);
 bool parse_nvm_info(const u8* data, u32 bytes, NvmInfo& out);
 bool parse_mcc_response(const u8* data, u32 bytes, McNote& out);
+// Replaces the NVM's channel flags with those of an MCC_UPDATE reply.
+bool apply_mcc_response(const u8* data, u32 bytes, NvmInfo& info);
 bool mac_from_csr(u32 strap0, u32 strap1, u32 otp0, u32 otp1, u8 out[6]);
 u32 allowed_channels(const NvmInfo& info, RadioChannel out[kMaxChannels]);
 

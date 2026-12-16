@@ -309,6 +309,15 @@ void parses_mcc_responses() {
     CHECK_EQ(note.mcc, u16v(0x5a5a));
     CHECK_EQ(note.n_channels, 2u);
 
+    // The reply's flags replace the NVM's: the first channel is now barred.
+    NvmInfo nvm{};
+    nvm.channels[0].valid = true;
+    put_le32(buffer + sizeof(mcc_update_resp_v4) + sizeof(u32),
+             kNvmChannelValid);
+    CHECK(apply_mcc_response(buffer, sizeof buffer, nvm));
+    CHECK(!nvm.channels[0].valid);
+    CHECK(nvm.channels[1].valid);
+
     put_le32(buffer + offsetof(mcc_update_resp_v4, n_channels), 3);
     CHECK(!parse_mcc_response(buffer, sizeof buffer, note));
     CHECK(!parse_mcc_response(buffer, sizeof(mcc_update_resp_v4) - 1, note));

@@ -514,6 +514,12 @@ bool parse_alive(const u8* data, u32 bytes, AliveInfo& out) {
     return true;
 }
 
+static void set_channel_flags(NvmChannel& channel, u32 flags) {
+    channel.valid = (flags & kNvmChannelValid) != 0;
+    channel.active = (flags & kNvmChannelActive) != 0;
+    channel.radar = (flags & kNvmChannelRadar) != 0;
+}
+
 bool parse_nvm_info(const u8* data, u32 bytes, NvmInfo& out) {
     out = NvmInfo{};
     if (data == nullptr || bytes < sizeof(nvm_get_info_rsp)) {
@@ -543,9 +549,7 @@ bool parse_nvm_info(const u8* data, u32 bytes, NvmInfo& out) {
             channel.number = kNvm5ghzChannels[i - 14];
             channel.five_ghz = true;
         }
-        channel.valid = (flags & kNvmChannelValid) != 0;
-        channel.active = (flags & kNvmChannelActive) != 0;
-        channel.radar = (flags & kNvmChannelRadar) != 0;
+        set_channel_flags(channel, flags);
     }
     return true;
 }
@@ -564,6 +568,19 @@ bool parse_mcc_response(const u8* data, u32 bytes, McNote& out) {
     out.status = le32(data + offsetof(mcc_update_resp_v4, status));
     out.mcc = le16(data + offsetof(mcc_update_resp_v4, mcc));
     out.n_channels = n_channels;
+    return true;
+}
+
+bool apply_mcc_response(const u8* data, u32 bytes, NvmInfo& info) {
+    McNote note{};
+    if (!parse_mcc_response(data, bytes, note)) {
+        return false;
+    }
+    const u8* const flags = data + sizeof(mcc_update_resp_v4);
+    for (u32 i = 0; i < note.n_channels && i < kMappedChannels && i < kNumChannels;
+         ++i) {
+        set_channel_flags(info.channels[i], le32(flags + i * sizeof(u32)));
+    }
     return true;
 }
 

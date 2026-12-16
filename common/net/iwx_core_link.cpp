@@ -127,6 +127,8 @@ namespace hombre::net::iwx {
 namespace {
 
 constexpr u64 kScanTimeoutUs = 10000000;
+constexpr u64 kTxStallUs = 15000000;
+constexpr u64 kDrainUs = 100000;
 constexpr u64 kSessionWaitUs = 500000;
 constexpr u8 kBeaconFc = 0x80;
 constexpr u32 kLeaveStages = 9;
@@ -210,6 +212,8 @@ void Core::reset_link_state() {
     scan_started_us_ = 0;
     link_op_ = LinkOp::None;
     leave_pending_ = false;
+    timing_stale_ = false;
+    drain_since_us_ = 0;
     link_stage_ = 0;
     link_wait_started_us_ = 0;
     join_notif_seen_ = false;
@@ -330,6 +334,7 @@ bool Core::handle_rx_mpdu(const Packet& packet, u64 now) {
     if (!parse_mpdu(packet, info) || info.bytes > kTxPayloadBytes) {
         return true;
     }
+    last_gp2_ = info.gp2;
     if (have_target_ && info.bytes >= 24 && frame[0] == kBeaconFc &&
         std::memcmp(frame + 10, sta_.bssid, sizeof sta_.bssid) == 0 &&
         std::memcmp(frame + 16, sta_.bssid, sizeof sta_.bssid) == 0) {
@@ -383,7 +388,6 @@ u32 Core::missed_beacons() const {
 }
 
 void Core::handle_tx_cmd(const Packet& packet, u64 now) {
-    (void)now;
     if ((packet.qid & 0x7fu) != kDqaMgmtQueue) {
         return;
     }
@@ -398,7 +402,9 @@ void Core::handle_tx_cmd(const Packet& packet, u64 now) {
     }
     if (!tx_advance(ssn)) {
         log("iwx: TX completion outside queued slots");
+        return;
     }
+    tx_progress_us_ = now;
 }
 
 bool Core::handle_link_notification(const Packet& packet, u64 now) {
@@ -474,7 +480,7 @@ bool Core::handle_link_notification(const Packet& packet, u64 now) {
         log("iwx: DTS_MEASUREMENT_NOTIFICATION");
         return true;
     }
-    if (packet.code == kCtKillNotification) {
+    if (packet.group == kPhyOpsGroup && packet.code == kCtKillNotification) {
         log("iwx: CT_KILL_NOTIFICATION");
         stop_for_good("critical temperature");
         return true;
@@ -723,7 +729,7 @@ bool Core::join(const wifi::JoinParams& params) {
     dtim_count_ = 0;
     dtim_period_ = 1;
     beacon_tsf_ = 0;
-    beacon_gp2_ = static_cast<u32>(now_us());
+    beacon_gp2_ = last_gp2_;
     missed_beacons_ = 0;
     have_target_ = true;
     update_sta(params);
@@ -737,8 +743,9 @@ bool Core::associate(const wifi::JoinParams& params) {
         return false;
     }
     update_sta(params);
+    timing_stale_ = !beacon_seen_;
     if (!beacon_seen_) {
-        beacon_gp2_ = static_cast<u32>(now_us());
+        beacon_gp2_ = last_gp2_;
         sta_.beacon_gp2 = beacon_gp2_;
     }
     associated_ = false;
@@ -778,6 +785,7 @@ bool Core::leave() {
     }
     link_op_ = LinkOp::Leave;
     link_stage_ = 0;
+    drain_since_us_ = 0;
     return true;
 }
 
@@ -812,6 +820,9 @@ bool Core::send(const u8* frame, u32 bytes) {
     bc_at[1] = static_cast<u8>(bc >> 8);
     const u32 next = (slot + 1u) & (kTxRingCount - 1u);
     tx_cur_ = next;
+    if (tx_queued_ == 0) {
+        tx_progress_us_ = now_us();
+    }
     ++tx_queued_;
     if (tx_queued_ >= kTxRingHimark) {
         tx_full_ = true;
@@ -936,10 +947,6 @@ const char* Core::link_command_done(u32 id, bool ok, const u8* data, u32 bytes,
             sta_.associated = true;
             break;
         case 2:
-            if (bytes >= sizeof(u32) && le32(data) != 0) {
-                fail_link("SF_CFG", "failed, status SF_CFG");
-                return "failed, status SF_CFG";
-            }
             sf_on_ = true;
             break;
         case 3:
@@ -967,9 +974,6 @@ void Core::leave_stage_done(bool ok, const u8* data, u32 bytes) {
         break;
     case 1:
         sf_on_ = false;
-        if (refused) {
-            log("iwx: SF_CFG removal refused");
-        }
         break;
     case 2:
         associated_ = false;
@@ -1072,11 +1076,37 @@ void Core::push_link_step(u64 now) {
 }
 
 void Core::service_link(u64 now) {
+    if (tx_queued_ != 0 && now >= tx_progress_us_ &&
+        now - tx_progress_us_ >= kTxStallUs) {
+        error_restart(now, "transmit queue stuck");
+        return;
+    }
     if (leave_pending_ && commands_idle()) {
         leave_pending_ = false;
         joined_ = false;
         link_op_ = LinkOp::Leave;
         link_stage_ = 0;
+        drain_since_us_ = 0;
+    }
+    // The goodbye the station has just queued goes out before the flush.
+    if (link_op_ == LinkOp::Leave && link_stage_ == 0 && tx_queued_ != 0) {
+        if (drain_since_us_ == 0) {
+            drain_since_us_ = now;
+        }
+        if (now - drain_since_us_ < kDrainUs) {
+            return;
+        }
+    }
+    // Associated before any beacon was heard: the first one carries the
+    // timing the firmware could not be given.
+    if (timing_stale_ && beacon_seen_ && associated_ &&
+        link_op_ == LinkOp::None && commands_idle()) {
+        mac_ctx_cmd cmd{};
+        const u32 size = mac_context(sta_, kFwCtxtActionModify, true, cmd);
+        if (script_.push(wide_id(kLongGroup, kMacContextCmd), &cmd, size)) {
+            timing_stale_ = false;
+        }
+        return;
     }
     if (scan_active_ && now >= scan_started_us_ &&
         now - scan_started_us_ >= kScanTimeoutUs) {
