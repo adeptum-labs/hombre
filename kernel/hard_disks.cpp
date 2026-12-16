@@ -24,6 +24,8 @@
 #include "hard_disks.hpp"
 
 #include "../common/block_cache.hpp"
+#include "../common/high_pool.hpp"
+#include "../common/paging.hpp"
 #include "../common/pc_partitions.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
@@ -34,6 +36,11 @@ namespace {
 
 constexpr u32 kCacheEntries = 4096;
 constexpr u64 kPageBytes = 4096;
+// The kernel's window for caches in the high pool, PML4 slot 389, one
+// gigabyte for each disk.
+constexpr u64 kHighCacheBase = 0xFFFFC28000000000ull;
+constexpr u64 kHighCacheStride = 1ull << 30;
+constexpr u32 kMostCacheBlocks = 256;  // 512 MiB
 
 constexpr u64 pages_for(u64 bytes) {
     return (bytes + kPageBytes - 1) / kPageBytes;
@@ -83,7 +90,14 @@ struct CacheMemory {
     BlockCache::Entry* entries;
     u32* buckets;
     u8* data;
+    u64 entries_phys = 0;
+    u64 buckets_phys = 0;
+    u64 data_phys = 0;
 };
+
+constinit CacheMemory disk_cache_memory[kMaxHardDisks]{};
+// The blocks of the cache being built.
+constinit PhysRun cache_runs[kMostCacheBlocks]{};
 
 // Takes the pages for one disk's cache. Returns false when one of them is
 // not free; the pages taken before that are kept.
@@ -96,10 +110,29 @@ bool alloc_cache_memory(PhysAllocator& pages, CacheMemory& out) {
     if (entries == 0 || buckets == 0 || data == 0) {
         return false;
     }
+    out.entries_phys = entries;
+    out.buckets_phys = buckets;
+    out.data_phys = data;
     out.entries = reinterpret_cast<BlockCache::Entry*>(pages.to_ptr(entries));
     out.buckets = reinterpret_cast<u32*>(pages.to_ptr(buckets));
     out.data = pages.to_ptr(data);
     return true;
+}
+
+void free_cache_memory(PhysAllocator& pages, const CacheMemory& memory) {
+    pages.free_pages(memory.entries_phys, pages_for(sizeof(BlockCache::Entry) * kCacheEntries));
+    pages.free_pages(memory.buckets_phys,
+                     pages_for(sizeof(u32) * BlockCache::buckets_for(kCacheEntries)));
+    pages.free_pages(memory.data_phys,
+                     pages_for(static_cast<u64>(BlockCache::kSectorBytes) * kCacheEntries));
+}
+
+u64 alloc_table_page(void* ctx) {
+    return static_cast<PhysAllocator*>(ctx)->alloc_pages(1);
+}
+
+u64* table_page_ptr(void* ctx, u64 phys) {
+    return reinterpret_cast<u64*>(static_cast<PhysAllocator*>(ctx)->to_ptr(phys));
 }
 
 bool read_through_cache(void* ctx, u64 sector, u8* out) {
@@ -300,6 +333,56 @@ void assign_device(const HardVolume* volumes, u32 count, const char* name, char*
 
 }
 
+void hard_disks_use_high_memory(PhysAllocator& pages, HighPool& pool) {
+    u32 disks = 0;
+    for (u32 n = 0; n < kMaxHardDisks; ++n) {
+        disks += disk_cache_ready[n] ? 1 : 0;
+    }
+    const u64 each = disk_cache_share(u64{pool.total_blocks()} * HighPool::kBlockBytes, disks);
+    if (each == 0) {
+        return;
+    }
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    const PageAllocator table_pages{&alloc_table_page, &table_page_ptr, &pages};
+    PageTables tables = PageTables::adopt(table_pages, cr3 & paging_detail::table_addr_mask);
+    const u32 blocks = static_cast<u32>(each / HighPool::kBlockBytes);
+    for (u32 n = 0; n < kMaxHardDisks; ++n) {
+        if (!disk_cache_ready[n]) {
+            continue;
+        }
+        u32 got = 0;
+        for (; got < blocks && got < kMostCacheBlocks; ++got) {
+            const u64 phys = pool.take(false);
+            if (phys == 0) {
+                break;
+            }
+            cache_runs[got] = PhysRun{phys, HighPool::kBlockBytes / kPageBytes};
+        }
+        const u64 bytes = u64{got} * HighPool::kBlockBytes;
+        const u64 window = kHighCacheBase + u64{n} * kHighCacheStride;
+        const BlockCache::Layout layout = BlockCache::layout_for(bytes);
+        if (got == 0 || layout.count == 0 ||
+            !map_runs(tables, window, cache_runs, got, bytes, Present | Writable | NoExecute)) {
+            for (u32 i = 0; i < got; ++i) {
+                pool.give(cache_runs[i].phys);
+            }
+            write_prefix(n);
+            serial::write("cache stays in kernel memory\n");
+            continue;
+        }
+        u8* base = reinterpret_cast<u8*>(window);
+        disk_caches[n].init(mounted_disks[n].dev, reinterpret_cast<BlockCache::Entry*>(base),
+                            reinterpret_cast<u32*>(base + layout.buckets_at),
+                            base + layout.data_at, layout.count);
+        free_cache_memory(pages, disk_cache_memory[n]);
+        write_prefix(n);
+        serial::write("cache ");
+        serial::write_dec((u64{layout.count} * BlockCache::kSectorBytes) >> 20);
+        serial::write(" MiB in high memory\n");
+    }
+}
+
 u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, HardVolume* out,
                      u32 max, DiskUnits& units) {
     units.count = 0;
@@ -324,6 +407,7 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
         BlockCache& cache = disk_caches[n];
         cache.init(disk.dev, memory.entries, memory.buckets, memory.data, kCacheEntries);
         disk_cache_ready[n] = true;
+        disk_cache_memory[n] = memory;
 
         AmigaPartitions partitions{};
         const RdbError scan =

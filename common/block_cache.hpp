@@ -70,6 +70,32 @@ public:
         return n;
     }
 
+    // Where count entries, their buckets and their data lie in bytes of
+    // memory: the entries first, the buckets after them, the data from a
+    // 512-byte boundary. count is the most that fit, 0 when none does.
+    struct Layout {
+        u32 count = 0;
+        u64 buckets_at = 0;
+        u64 data_at = 0;
+    };
+
+    static constexpr Layout layout_for(u64 bytes) {
+        u64 count = bytes / (kSectorBytes + sizeof(Entry) + 2 * sizeof(u32));
+        if (count > 0x40000000u) {
+            count = 0x40000000u;
+        }
+        for (; count > 0; --count) {
+            const u64 buckets_at = (count * sizeof(Entry) + 7) & ~u64{7};
+            const u64 data_at =
+                (buckets_at + u64{buckets_for(static_cast<u32>(count))} * sizeof(u32) +
+                 kSectorBytes - 1) & ~u64{kSectorBytes - 1};
+            if (data_at + count * kSectorBytes <= bytes) {
+                return Layout{static_cast<u32>(count), buckets_at, data_at};
+            }
+        }
+        return Layout{};
+    }
+
     void init(const SectorDevice& device, Entry* entries, u32* buckets, u8* data, u32 count) {
         device_ = device;
         entries_ = entries;

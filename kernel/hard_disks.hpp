@@ -62,6 +62,14 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
 // reader of the disk goes through, or null when it has none.
 BlockCache* hard_disk_cache(u32 n);
 
+class HighPool;
+
+// Rebuilds each mounted hard disk's cache in memory of the pool, mapped at
+// a window of the kernel's own, and gives back the kernel pages it had.
+// The caches start empty: they only ever held what the disks hold. Runs
+// before tasks start.
+void hard_disks_use_high_memory(PhysAllocator& pages, HighPool& pool);
+
 // The first FAT volume hard_disks_with_serial found, and whether it may be
 // written.
 struct HardBootVolume {

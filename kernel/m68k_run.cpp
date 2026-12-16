@@ -91,6 +91,7 @@
 #include "boot_log.hpp"
 #include "g80/g80_display_api.hpp"
 #include "gfx_select.hpp"
+#include "hard_disks.hpp"
 #include "guest_map.hpp"
 #include "high_memory.hpp"
 #include "clock.hpp"
@@ -3362,6 +3363,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     // What the guest cannot reach goes to RAM:, the disk caches and
     // private memory.
     (void)high_memory_claim(pages, keep_pages);
+    if (HighPool* pool = high_pool(); pool != nullptr) {
+        hard_disks_use_high_memory(pages, *pool);
+    }
     // The machine starts as an NTSC one, the standard of the default
     // monitor's modes, until a PAL screen comes to the front. A boot block
     // starts the machine as a PAL one.

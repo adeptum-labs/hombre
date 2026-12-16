@@ -230,6 +230,20 @@ void forgetting_reads_the_disk_again() {
     CHECK_EQ(r.disk.reads, 6u);
 }
 
+void a_layout_fits_the_bytes() {
+    static_assert(sizeof(BlockCache::Entry) == 24);
+    const BlockCache::Layout two = BlockCache::layout_for(2u << 20);
+    CHECK_EQ(two.count, 3855u);
+    CHECK_EQ(two.buckets_at, 92520u);
+    CHECK_EQ(two.data_at, 109056u);
+    const BlockCache::Layout one = BlockCache::layout_for(1024);
+    CHECK_EQ(one.count, 1u);
+    CHECK_EQ(one.buckets_at, 24u);
+    CHECK_EQ(one.data_at, 512u);
+    CHECK_EQ(BlockCache::layout_for(1023).count, 0u);
+    CHECK_EQ(BlockCache::layout_for(0).count, 0u);
+}
+
 }
 
 int main() {
@@ -242,5 +256,6 @@ int main() {
     flush_reaches_the_disk();
     one_entry_and_many_sectors();
     forgetting_reads_the_disk_again();
+    a_layout_fits_the_bytes();
     return check::finish("test_block_cache");
 }
