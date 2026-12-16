@@ -25,6 +25,8 @@
 
 #include "../../scsi_disk.hpp"
 
+#include <cstring>
+
 namespace hombre {
 
 using m68k::Machine;
@@ -268,6 +270,11 @@ struct ScsiOps {
         complete_now(d, b, io_raw, flags, 0);
     }
 
+    static bool extended(u16 cmd) {
+        return cmd == ETD_READ || cmd == ETD_WRITE || cmd == ETD_UPDATE || cmd == ETD_CLEAR ||
+               cmd == ETD_MOTOR || cmd == ETD_SEEK || cmd == ETD_FORMAT;
+    }
+
     static void begin_io(void* ctx, Machine& m) {
         ScsiDevice& d = of(ctx);
         Bus b(m);
@@ -276,18 +283,30 @@ struct ScsiOps {
             fault_null(b);
             return;
         }
-        const u16 cmd = static_cast<u16>(b.r16(io_raw + io_Command));
+        const u16 raw_cmd = static_cast<u16>(b.r16(io_raw + io_Command));
         const u8 flags = static_cast<u8>(b.r8(io_raw + io_Flags));
         const u32 unit_val = b.r32(io_raw + io_Unit);
         if (!b.ok()) {
             return;
         }
+        const bool is_extended = extended(raw_cmd);
+        const u16 cmd = is_extended ? static_cast<u16>(raw_cmd & ~TDF_EXTCOM) : raw_cmd;
         u32 unit = 0;
         if (!decode_unit(d, unit_val, unit)) {
             complete_now(d, b, io_raw, flags, TDERR_BadUnitNum);
             return;
         }
         const DiskUnit& u = d.units_->unit[unit];
+        if (is_extended) {
+            const u32 count = b.r32(io_raw + iotd_Count);
+            if (!b.ok()) {
+                return;
+            }
+            if (u.changes > count) {
+                complete_now(d, b, io_raw, flags, TDERR_DiskChanged);
+                return;
+            }
+        }
 
         switch (cmd) {
         case CMD_RESET:
@@ -344,6 +363,25 @@ struct ScsiOps {
         case CMD_READ:
         case TD_READ64:
         case NSCMD_TD_READ64: {
+            if (is_extended) {
+                const u32 label_addr = b.r32(io_raw + iotd_SecLabel);
+                const u32 length = b.r32(io_raw + io_Length);
+                if (!b.ok()) {
+                    return;
+                }
+                const u32 label_bytes = length / kSectorSize * TD_LABELSIZE;
+                if (label_addr != 0 && label_bytes != 0) {
+                    u8* labels = b.bytes_at(label_addr, label_bytes);
+                    if (!b.ok()) {
+                        return;
+                    }
+                    std::memset(labels, 0, label_bytes);
+                    // The labels may lie over code that has run.
+                    if (b.machine().jit != nullptr) {
+                        b.machine().jit->memory_written(label_addr, label_bytes);
+                    }
+                }
+            }
             const u32 high = cmd == CMD_READ ? 0 : b.r32(io_raw + io_Actual);
             const u32 low = b.r32(io_raw + io_Offset);
             if (!b.ok()) {
@@ -428,7 +466,9 @@ constexpr u16 kSupportedCommands[] = {
     TD_GETNUMTRACKS,     TD_ADDCHANGEINT,     TD_REMCHANGEINT,     TD_GETGEOMETRY,
     TD_EJECT,            TD_READ64,           TD_WRITE64,          TD_SEEK64,
     TD_FORMAT64,         HD_SCSICMD,          NSCMD_DEVICEQUERY,   NSCMD_TD_READ64,
-    NSCMD_TD_WRITE64,    NSCMD_TD_SEEK64,     NSCMD_TD_FORMAT64,
+    NSCMD_TD_WRITE64,    NSCMD_TD_SEEK64,     NSCMD_TD_FORMAT64,   ETD_READ,
+    ETD_WRITE,           ETD_UPDATE,          ETD_CLEAR,           ETD_MOTOR,
+    ETD_SEEK,            ETD_FORMAT,
 };
 
 constexpr u32 kCommandListBytes =

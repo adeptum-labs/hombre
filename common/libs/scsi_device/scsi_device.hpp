@@ -56,6 +56,23 @@ constexpr u16 TD_WRITE64 = 25;
 constexpr u16 TD_SEEK64 = 26;
 constexpr u16 TD_FORMAT64 = 27;
 
+// The extended commands of devices/trackdisk.h: the plain command with
+// TDF_EXTCOM set, taking a struct IOExtTD.
+constexpr u16 TDF_EXTCOM = 1 << 15;
+constexpr u16 ETD_READ = CMD_READ | TDF_EXTCOM;
+constexpr u16 ETD_WRITE = CMD_WRITE | TDF_EXTCOM;
+constexpr u16 ETD_UPDATE = CMD_UPDATE | TDF_EXTCOM;
+constexpr u16 ETD_CLEAR = CMD_CLEAR | TDF_EXTCOM;
+constexpr u16 ETD_MOTOR = TD_MOTOR | TDF_EXTCOM;
+constexpr u16 ETD_SEEK = TD_SEEK | TDF_EXTCOM;
+constexpr u16 ETD_FORMAT = TD_FORMAT | TDF_EXTCOM;
+
+// struct IOExtTD of devices/trackdisk.h, and the size of a sector label.
+constexpr u32 iotd_Count = 48;
+constexpr u32 iotd_SecLabel = 52;
+constexpr u32 IOTD_SIZE = 56;
+constexpr u32 TD_LABELSIZE = 16;
+
 // struct DriveGeometry and its values.
 constexpr u32 dg_SectorSize = 0;
 constexpr u32 dg_TotalSectors = 4;
@@ -79,6 +96,7 @@ constexpr u8 DGF_REMOVABLE = 1;
 // Driver errors of devices/trackdisk.h.
 constexpr i8 TDERR_NotSpecified = 20;
 constexpr i8 TDERR_WriteProt = 28;
+constexpr i8 TDERR_DiskChanged = 29;
 constexpr i8 TDERR_BadUnitNum = 32;
 
 // HD_SCSICMD and struct SCSICmd of devices/scsidisk.h.

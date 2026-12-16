@@ -32,6 +32,7 @@ namespace {
 
 constexpr u32 kNames = 0x9800;
 constexpr u32 kGeometry = 0x9A00;
+constexpr u32 kLabels = 0x9C00;
 constexpr u32 kBuffer = 0x30000;
 constexpr u32 kSectorSize = 512;
 constexpr u32 kSectors = 1760;
@@ -42,12 +43,12 @@ u8 image_byte(u32 offset) {
     return static_cast<u8>((offset / kSectorSize) & 0xFF);
 }
 
-u32 create_request(Rig& r, u32& port) {
+u32 create_request(Rig& r, u32& port, u32 size = IOSTD_SIZE) {
     CHECK_EQ(r.exec(exec_lvo::CreateMsgPort), ExitReason::Halt);
     port = r.cpu().d[0];
     CHECK(port != 0);
     r.cpu().a[0] = port;
-    r.cpu().d[0] = IOSTD_SIZE;
+    r.cpu().d[0] = size;
     CHECK_EQ(r.exec(exec_lvo::CreateIORequest), ExitReason::Halt);
     const u32 req = r.cpu().d[0];
     CHECK(req != 0);
@@ -320,6 +321,132 @@ void reports_the_change_count() {
     close_request(r, req, port);
 }
 
+void extended_commands_check_the_change_count() {
+    Rig r;
+    make_every_library(r);
+    u32 port = 0;
+    const u32 req = create_request(r, port, IOTD_SIZE);
+    CHECK_EQ(open_device(r, req, 0), 0u);
+
+    for (u32 i = 0; i < 0x600; ++i) {
+        r.put8(kBuffer + i, 0xEE);
+    }
+    r.put16(req + io_Command, ETD_READ);
+    r.put32(req + io_Offset, 0x1600);
+    r.put32(req + io_Length, 0x600);
+    r.put32(req + io_Data, kBuffer);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + iotd_Count, 0);
+    r.put32(req + iotd_SecLabel, 0);
+    do_io(r, req);
+    CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(TDERR_DiskChanged));
+    CHECK_EQ(r.get8(req + io_Error), static_cast<u8>(TDERR_DiskChanged));
+    CHECK_EQ(r.get8(kBuffer), 0xEEu);
+
+    r.put32(req + iotd_Count, 1);
+    do_io(r, req);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.get32(req + io_Actual), 0x600u);
+    for (u32 i = 0; i < 0x600; ++i) {
+        CHECK_EQ(r.get8(kBuffer + i), image_byte(0x1600 + i));
+    }
+
+    r.put32(req + iotd_Count, 5);
+    r.put32(req + io_Actual, 0);
+    do_io(r, req);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.get32(req + io_Actual), 0x600u);
+
+    const u16 extended_commands[] = {ETD_UPDATE, ETD_CLEAR, ETD_MOTOR, ETD_SEEK};
+    for (const u16 command : extended_commands) {
+        r.put16(req + io_Command, command);
+        r.put32(req + iotd_Count, 1);
+        do_io(r, req);
+        CHECK_EQ(r.cpu().d[0], 0u);
+        r.put32(req + iotd_Count, 0);
+        do_io(r, req);
+        CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(TDERR_DiskChanged));
+    }
+
+    r.put16(req + io_Command, ETD_WRITE);
+    r.put32(req + io_Offset, 0x1600);
+    r.put32(req + io_Length, 0x200);
+    r.put32(req + io_Data, kBuffer);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + iotd_Count, 1);
+    do_io(r, req);
+    CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(TDERR_WriteProt));
+
+    close_request(r, req, port);
+}
+
+void extended_read_fills_sector_labels() {
+    Rig r;
+    make_every_library(r);
+    u32 port = 0;
+    const u32 req = create_request(r, port, IOTD_SIZE);
+    CHECK_EQ(open_device(r, req, 0), 0u);
+
+    for (u32 i = 0; i < 3 * TD_LABELSIZE + 4; ++i) {
+        r.put8(kLabels + i, 0xFF);
+    }
+    r.put16(req + io_Command, ETD_READ);
+    r.put32(req + io_Offset, 0x1600);
+    r.put32(req + io_Length, 0x600);
+    r.put32(req + io_Data, kBuffer);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + iotd_Count, 1);
+    r.put32(req + iotd_SecLabel, kLabels);
+    do_io(r, req);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    for (u32 i = 0; i < 3 * TD_LABELSIZE; ++i) {
+        CHECK_EQ(r.get8(kLabels + i), 0u);
+    }
+    for (u32 i = 3 * TD_LABELSIZE; i < 3 * TD_LABELSIZE + 4; ++i) {
+        CHECK_EQ(r.get8(kLabels + i), 0xFFu);
+    }
+
+    close_request(r, req, port);
+}
+
+void extended_write_changes_a_writable_floppy() {
+    Rig r;
+    make_every_library(r);
+    u32 port = 0;
+    const u32 req = create_request(r, port, IOTD_SIZE);
+    CHECK_EQ(open_device(r, req, 2), 0u);
+
+    for (u32 i = 0; i < 0x1600; ++i) {
+        r.put8(kBuffer + i, 0x5A);
+    }
+    r.put16(req + io_Command, ETD_WRITE);
+    r.put32(req + io_Offset, 0x1600);
+    r.put32(req + io_Length, 0x1600);
+    r.put32(req + io_Data, kBuffer);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + iotd_Count, 0);
+    r.put32(req + iotd_SecLabel, 0);
+    do_io(r, req);
+    CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(TDERR_DiskChanged));
+    CHECK(g_writable_floppy[0x1600] != 0x5A);
+
+    r.put32(req + iotd_Count, 1);
+    do_io(r, req);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(g_writable_floppy[0x1600], 0x5Au);
+    CHECK_EQ(g_writable_floppy[2 * 0x1600 - 1], 0x5Au);
+
+    r.put16(req + io_Command, ETD_FORMAT);
+    r.put32(req + io_Offset, 0x2C00);
+    r.put32(req + io_Length, 0x1600);
+    r.put32(req + io_Actual, 0);
+    r.put32(req + iotd_Count, 1);
+    do_io(r, req);
+    CHECK_EQ(r.cpu().d[0], 0u);
+
+    close_request(r, req, port);
+}
+
 void rejects_scsi_commands() {
     Rig r;
     make_every_library(r);
@@ -328,6 +455,11 @@ void rejects_scsi_commands() {
     CHECK_EQ(open_device(r, req, 0), 0u);
 
     r.put16(req + io_Command, HD_SCSICMD);
+    do_io(r, req);
+    CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(IOERR_NOCMD));
+
+    // TD_RAWREAD is 16, and its extended form is not answered.
+    r.put16(req + io_Command, 0x8010);
     do_io(r, req);
     CHECK_EQ(static_cast<i32>(r.cpu().d[0]), static_cast<i32>(IOERR_NOCMD));
 
@@ -345,6 +477,9 @@ int main() {
     writes_and_formats_a_writable_floppy();
     reports_floppy_properties();
     reports_the_change_count();
+    extended_commands_check_the_change_count();
+    extended_read_fills_sector_labels();
+    extended_write_changes_a_writable_floppy();
     rejects_scsi_commands();
     return check::finish("test_trackdisk_device");
 }
