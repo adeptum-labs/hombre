@@ -112,6 +112,13 @@ void write_hex4(u32 value) {
     serial::write(text);
 }
 
+void write_version(u16 version) {
+    serial::write_dec(version >> 8);
+    serial::write_char('.');
+    serial::write_dec((version >> 4) & 0xFu);
+    serial::write_dec(version & 0xFu);
+}
+
 void write_line(const char* message) {
     serial::write(message);
     serial::write_char('\n');
@@ -204,7 +211,16 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
         write_hex4(ids & 0xFFFFu);
         serial::write_char(':');
         write_hex4((ids >> 16) & 0xFFFFu);
-        serial::write_char('\n');
+        serial::write(" version ");
+        write_version(controllers[i].version());
+        serial::write(", ");
+        serial::write_dec(controllers[i].port_count());
+        serial::write(" ports, ");
+        serial::write_dec(controllers[i].slot_count());
+        serial::write(" slots, ");
+        serial::write_dec(controllers[i].context_size());
+        serial::write("-byte contexts, ");
+        serial::write(controllers[i].addressing_64() ? "64-bit\n" : "32-bit\n");
 
         const char* port_error = nullptr;
         const Xhci::Scan scan = controllers[i].scan(pages, port_error);

@@ -342,6 +342,74 @@ inline constexpr u8 kMouseProtocol = 2;
 inline constexpr u8 kEndpointInterrupt = 3;
 inline constexpr u8 kEndpointIn = 0x80;
 
+inline constexpr u8 kStorageClass = 8;
+inline constexpr u8 kHubClass = 9;
+
+struct ConfigSummary {
+    u8 interfaces = 0;
+    u8 boot_keyboards = 0;  // HID class 3, subclass 1, protocol 1
+    u8 boot_mice = 0;       // HID class 3, subclass 1, protocol 2
+    u8 other_hid = 0;
+    u8 storage = 0;  // class 8
+    u8 hubs = 0;     // class 9
+};
+
+// Counts the interface descriptors of the first configuration with alternate
+// setting 0. A descriptor of length 0 or one that runs past `length` ends
+// the walk.
+constexpr ConfigSummary summarize_configuration(const u8* config, u32 length) {
+    ConfigSummary summary{};
+    if (config == nullptr) {
+        return summary;
+    }
+    u32 offset = 0;
+    while (offset < length) {
+        const u8 descriptor_length = config[offset];
+        if (descriptor_length < 2 || static_cast<u32>(descriptor_length) > length - offset) {
+            break;
+        }
+        const u8 descriptor_type = config[offset + 1];
+        if (descriptor_type == kDescriptorInterface && descriptor_length >= 9 &&
+            config[offset + 3] == 0) {
+            ++summary.interfaces;
+            const u8 interface_class = config[offset + 5];
+            if (interface_class == kHidClass) {
+                const bool boot = config[offset + 6] == kBootSubclass;
+                if (boot && config[offset + 7] == kKeyboardProtocol) {
+                    ++summary.boot_keyboards;
+                } else if (boot && config[offset + 7] == kMouseProtocol) {
+                    ++summary.boot_mice;
+                } else {
+                    ++summary.other_hid;
+                }
+            } else if (interface_class == kStorageClass) {
+                ++summary.storage;
+            } else if (interface_class == kHubClass) {
+                ++summary.hubs;
+            }
+        }
+        offset += descriptor_length;
+    }
+    return summary;
+}
+
+constexpr const char* speed_name(u8 speed) {
+    switch (speed) {
+    case 1:
+        return "full-speed";
+    case 2:
+        return "low-speed";
+    case 3:
+        return "high-speed";
+    case 4:
+        return "super-speed";
+    case 5:
+        return "super-speed-plus";
+    default:
+        return "unknown-speed";
+    }
+}
+
 // Walks the length and type pairs of a configuration descriptor and reports the
 // first HID boot interface with class 3, subclass 1 and `protocol` (1 keyboard,
 // 2 mouse), followed by its interrupt IN endpoint. A descriptor shorter than

@@ -24,6 +24,8 @@
 #include "check.hpp"
 #include "xhci_trb.hpp"
 
+#include <cstring>
+
 using namespace hombre;
 
 namespace {
@@ -438,6 +440,91 @@ void interrupt_transfer_length_is_the_masked_max_packet_capped_at_64() {
     CHECK_EQ(xhci::interrupt_transfer_length(static_cast<u16>((2u << 11) | 128u)), 64);
 }
 
+constexpr u8 kReceiverConfiguration[] = {
+    9, 2, 36, 0, 3, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 1, 3, 1, 1, 0,
+    9, 4, 1, 0, 1, 3, 1, 2, 0,
+    9, 4, 2, 0, 1, 3, 0, 0, 0,
+};
+
+void summary_of_a_receiver() {
+    const xhci::ConfigSummary summary =
+        xhci::summarize_configuration(kReceiverConfiguration, sizeof(kReceiverConfiguration));
+    CHECK_EQ(summary.interfaces, 3);
+    CHECK_EQ(summary.boot_keyboards, 1);
+    CHECK_EQ(summary.boot_mice, 1);
+    CHECK_EQ(summary.other_hid, 1);
+    CHECK_EQ(summary.storage, 0);
+    CHECK_EQ(summary.hubs, 0);
+}
+
+constexpr u8 kStorageConfiguration[] = {
+    9, 2, 18, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 2, 8, 6, 0x50, 0,
+};
+
+void summary_of_a_stick() {
+    const xhci::ConfigSummary summary =
+        xhci::summarize_configuration(kStorageConfiguration, sizeof(kStorageConfiguration));
+    CHECK_EQ(summary.interfaces, 1);
+    CHECK_EQ(summary.boot_keyboards, 0);
+    CHECK_EQ(summary.boot_mice, 0);
+    CHECK_EQ(summary.other_hid, 0);
+    CHECK_EQ(summary.storage, 1);
+    CHECK_EQ(summary.hubs, 0);
+}
+
+constexpr u8 kHubConfiguration[] = {
+    9, 2, 18, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 1, 9, 0, 0, 0,
+};
+
+void summary_of_a_hub() {
+    const xhci::ConfigSummary summary =
+        xhci::summarize_configuration(kHubConfiguration, sizeof(kHubConfiguration));
+    CHECK_EQ(summary.interfaces, 1);
+    CHECK_EQ(summary.hubs, 1);
+    CHECK_EQ(summary.storage, 0);
+}
+
+constexpr u8 kAlternateSettingsConfiguration[] = {
+    9, 2, 27, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 1, 3, 1, 1, 0,
+    9, 4, 0, 1, 1, 3, 1, 2, 0,
+};
+
+void summary_skips_alternate_settings() {
+    const xhci::ConfigSummary summary = xhci::summarize_configuration(
+        kAlternateSettingsConfiguration, sizeof(kAlternateSettingsConfiguration));
+    CHECK_EQ(summary.interfaces, 1);
+    CHECK_EQ(summary.boot_keyboards, 1);
+    CHECK_EQ(summary.boot_mice, 0);
+}
+
+constexpr u8 kZeroLengthConfiguration[] = {
+    9, 2, 18, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 1, 3, 1, 1, 0,
+    0, 4,
+    9, 4, 1, 0, 1, 3, 1, 2, 0,
+};
+
+void summary_stops_at_a_zero_length_descriptor() {
+    const xhci::ConfigSummary summary = xhci::summarize_configuration(
+        kZeroLengthConfiguration, sizeof(kZeroLengthConfiguration));
+    CHECK_EQ(summary.interfaces, 1);
+    CHECK_EQ(summary.boot_keyboards, 1);
+    CHECK_EQ(summary.boot_mice, 0);
+}
+
+void speed_names() {
+    CHECK(std::strcmp(xhci::speed_name(1), "full-speed") == 0);
+    CHECK(std::strcmp(xhci::speed_name(2), "low-speed") == 0);
+    CHECK(std::strcmp(xhci::speed_name(3), "high-speed") == 0);
+    CHECK(std::strcmp(xhci::speed_name(4), "super-speed") == 0);
+    CHECK(std::strcmp(xhci::speed_name(5), "super-speed-plus") == 0);
+    CHECK(std::strcmp(xhci::speed_name(6), "unknown-speed") == 0);
+}
+
 }
 
 int main() {
@@ -463,5 +550,11 @@ int main() {
     endpoint_interval_conversion();
     default_ep0_max_packet();
     interrupt_transfer_length_is_the_masked_max_packet_capped_at_64();
+    summary_of_a_receiver();
+    summary_of_a_stick();
+    summary_of_a_hub();
+    summary_skips_alternate_settings();
+    summary_stops_at_a_zero_length_descriptor();
+    speed_names();
     return check::finish("test_xhci_trb");
 }

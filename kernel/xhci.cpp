@@ -23,6 +23,8 @@
 
 #include "xhci.hpp"
 
+#include "../common/format.hpp"
+#include "../common/serial.hpp"
 #include "clock.hpp"
 #include "io_wait.hpp"
 #include "nap.hpp"
@@ -318,6 +320,48 @@ void pipe_set_bulk_timeout(void* ctx, u64 timeout_us) {
     static_cast<Xhci::StorageDevice*>(ctx)->bulk_timeout_us = timeout_us;
 }
 
+void write_hex4(u32 value) {
+    char text[5];
+    const usize count = format_u64(text, sizeof(text), value, 16);
+    for (usize i = count; i < 4; ++i) {
+        serial::write_char('0');
+    }
+    serial::write(text);
+}
+
+void write_port_error(u32 port, const char* text) {
+    serial::write("usb: port ");
+    serial::write_dec(port);
+    serial::write(": ");
+    serial::write(text);
+    serial::write_char('\n');
+}
+
+void write_device_line(u32 port, u8 speed, u16 vendor, u16 product,
+                       const xhci::ConfigSummary& summary) {
+    serial::write("usb: port ");
+    serial::write_dec(port);
+    serial::write_char(' ');
+    serial::write(xhci::speed_name(speed));
+    serial::write_char(' ');
+    write_hex4(vendor);
+    serial::write_char(':');
+    write_hex4(product);
+    serial::write(" interfaces ");
+    serial::write_dec(summary.interfaces);
+    serial::write(" (keyboard ");
+    serial::write_dec(summary.boot_keyboards);
+    serial::write(", mouse ");
+    serial::write_dec(summary.boot_mice);
+    serial::write(", hid ");
+    serial::write_dec(summary.other_hid);
+    serial::write(", storage ");
+    serial::write_dec(summary.storage);
+    serial::write(", hub ");
+    serial::write_dec(summary.hubs);
+    serial::write(")\n");
+}
+
 struct FindState {
     PciAddress* out;
     u32 capacity;
@@ -391,6 +435,8 @@ bool Xhci::init(PciAddress address, MmioMapper& mmio, PhysAllocator& pages,
     }
 
     const u32 caplength = read32(registers, kCapLength) & 0xFFu;
+    // Read with CAPLENGTH: not every controller answers a 16-bit read.
+    version_ = static_cast<u16>(read32(registers, kCapLength) >> 16);
     const u32 hcsparams1 = read32(registers, kHcsParams1);
     const u32 hcsparams2 = read32(registers, kHcsParams2);
     const u32 hccparams1 = read32(registers, kHccParams1);
@@ -935,6 +981,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     };
     auto fail = [&](const char* reason) {
         error = reason;
+        write_port_error(port, reason);
         return release(Scan::Failed);
     };
     if (output_phys == 0 || input_phys == 0 || ep0_phys == 0 || data_phys == 0) {
@@ -972,7 +1019,6 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     if (!device.ok || device.received < 8) {
         return fail(kErrorDeviceDescriptor);
     }
-    const u8 device_class = data[4];
     if (speed == 1 && data[7] != ep0_max_packet) {
         const u64 dequeue = ep0_ring.physical_of(ep0_ring.enqueue_index());
         const EndpointSetup updated{1, kEndpointControl, data[7], 0, dequeue, 8, 0};
@@ -981,6 +1027,13 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             xhci::completion_code(completion) != 1) {
             return fail(kErrorEvaluateContext);
         }
+    }
+
+    const ControlResult full_device = control_transfer(
+        slot, ep0_ring, data_phys, get_descriptor(kDescriptorDevice, 0, 18));
+    DeviceDescriptor descriptor;
+    if (!full_device.ok || !parse_device_descriptor(data, full_device.received, descriptor)) {
+        return fail(kErrorDeviceDescriptor);
     }
 
     const ControlResult header = control_transfer(
@@ -998,6 +1051,8 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     if (!config.ok || config.received < total) {
         return fail(kErrorConfigurationDescriptor);
     }
+    const xhci::ConfigSummary summary = xhci::summarize_configuration(data, config.received);
+    write_device_line(port, speed, descriptor.vendor, descriptor.product, summary);
 
     xhci::KeyboardInterface info{};
     HidDevice* hid = nullptr;
@@ -1021,9 +1076,10 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         if (!storage.found || entry == kNoStorage) {
             if (storage.found) {
                 error = kErrorNoRoom;
+                write_port_error(port, error);
                 return release(Scan::Failed);
             }
-            return release(device_class == 9 ? Scan::OnlyHub : Scan::NoKeyboard);
+            return release(descriptor.device_class == 9 ? Scan::OnlyHub : Scan::NoKeyboard);
         }
         StorageDevice& found = storage_[entry];
         // The pump looks at the entries from the interrupt: it sees the
@@ -1052,6 +1108,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             found = StorageDevice{};
             lock_.unlock(saved);
             error = kErrorStorageSetup;
+            write_port_error(port, error);
             if (!disable_slot(slot)) {
                 return Scan::Failed;
             }
@@ -1500,6 +1557,7 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         }
         const u8 speed = bring_up_port(port, true);
         if (speed == 0) {
+            write_port_error(port, "does not come up");
             continue;
         }
         const char* port_error = nullptr;

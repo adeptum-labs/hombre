@@ -1587,13 +1587,17 @@ check-desktop: image image-bios $(TEST_DISK)
 	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
 	    "usable memory: 81" "acpi: 4 cpus, 4 enabled" "apic: x2apic" \
 	    "apic: timer 1000 Hz" "smp: 4 cpus online" "usb: keyboard ready" \
-	    "usb: mouse ready" "m68k: C:Version returned 0"
+	    "usb: mouse ready" "usb: xhci 1b36:000d version 1.00" \
+	    "usb: port 5 high-speed 0627:0001 interfaces 1 (keyboard 1, mouse 0" \
+	    "m68k: C:Version returned 0"
 	$(BIOS_CHECK) --cpu $(DESKTOP_CPU) --memory 8G --smp 4 --no-ps2 --boot-usb \
 	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
 	    "usable memory: 81" "apic: x2apic" "apic: timer 1000 Hz" "smp: 4 cpus online" \
 	    "usb: keyboard ready" "usb: mouse ready" "m68k: C:Version returned 0"
 	$(BOOT_CHECK) --no-pit --no-ps2 --usb-kbd --disk $(TEST_DISK) --absent "panic:" \
 	    "kHz from hpet" "apic: timer 1000 Hz" "usb: keyboard ready" \
+	    "usb: xhci 1b36:000d version 1.00" \
+	    "usb: port 5 high-speed 0627:0001 interfaces 1 (keyboard 1, mouse 0" \
 	    "m68k: C:Version returned 0"
 	$(BOOT_CHECK) --no-pit --no-hpet --no-ps2 --usb-kbd --disk $(TEST_DISK) \
 	    --absent "panic:" "acpi: no hpet" "kHz from pm timer" "apic: timer 1000 Hz" \

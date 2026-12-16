@@ -175,6 +175,12 @@ public:
     // Bytes per device context: 32, or 64 when the controller asks for it.
     u32 context_size() const { return context_size_; }
 
+    // The controller's HCIVERSION register, in BCD.
+    u16 version() const { return version_; }
+
+    // Whether HCCPARAMS1 says the controller addresses 64 bits of memory.
+    bool addressing_64() const { return ac64_; }
+
     // The operational register window (USBCMD, and the port register sets
     // at 0x400), the runtime window and the doorbell array.
     volatile u8* operational() const { return operational_; }
@@ -313,6 +319,7 @@ private:
     u64 dcbaa_phys_ = 0;
     u32 slots_ = 0;
     u32 ports_ = 0;
+    u16 version_ = 0;
     u32 context_size_ = 32;
     u32 usb3_ports_[8] = {};
     bool ac64_ = false;
