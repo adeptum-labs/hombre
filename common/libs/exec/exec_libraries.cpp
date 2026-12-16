@@ -43,6 +43,79 @@ bool fits_name(const char* name) {
     return false;
 }
 
+// The libraries Kickstart 1.2 and 1.3 list first behind exec.library, in
+// this order: their ROM modules start up by resident priority and add their
+// bases at the same node priority. Programs of that time take ExecBase's
+// second successor for graphics.library. A library's rank is its place here
+// counted from 1; 0 for any other.
+constexpr const char* kKickstartLibraries[] = {
+    "expansion.library",
+    "graphics.library",
+    "layers.library",
+    "intuition.library",
+};
+
+u8 kickstart_rank(const char* name) {
+    u8 rank = 0;
+    for (const char* library : kKickstartLibraries) {
+        ++rank;
+        if (same_name_text(name, library)) {
+            return rank;
+        }
+    }
+    return 0;
+}
+
+u8 node_kickstart_rank(Bus& b, u32 node) {
+    const u32 name = b.r32(node + LN_NAME);
+    if (!b.ok() || name == 0) {
+        return 0;
+    }
+    u8 rank = 0;
+    for (const char* library : kKickstartLibraries) {
+        ++rank;
+        if (b.equals(name, library)) {
+            return rank;
+        }
+    }
+    return 0;
+}
+
+// Inserts a library of a Kickstart rank behind exec.library and the
+// libraries of lower rank, before the first node that is neither.
+void insert_kickstart_library(Bus& b, u32 list, u32 exec, u32 node, u8 rank) {
+    u32 n = b.r32(list + LH_HEAD);
+    if (n == exec) {
+        n = b.r32(n + LN_SUCC);
+    }
+    for (u32 count = 0;; ++count) {
+        if (count == kMaxListNodes) {
+            log_endless_list(list);
+            return;
+        }
+        const u32 succ = b.r32(n + LN_SUCC);
+        if (!b.ok()) {
+            return;
+        }
+        if (succ == 0) {
+            break;
+        }
+        const u8 other = node_kickstart_rank(b, n);
+        if (!b.ok()) {
+            return;
+        }
+        if (other == 0 || other >= rank) {
+            break;
+        }
+        n = succ;
+    }
+    const u32 pred = b.r32(n + LN_PRED);
+    b.w32(node + LN_SUCC, n);
+    b.w32(node + LN_PRED, pred);
+    b.w32(pred + LN_SUCC, node);
+    b.w32(n + LN_PRED, node);
+}
+
 }
 
 // --- libraries -----------------------------------------------------------
@@ -874,7 +947,12 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
     b.w16(lib + LIB_POSSIZE, pos);
     b.w16(lib + LIB_VERSION, version);
     ExecOps::sum_library(b, lib);
-    enqueue(b, base_ + list_offset, lib);
+    const u8 rank = list_offset == LibList ? kickstart_rank(name) : 0;
+    if (rank == 0) {
+        enqueue(b, base_ + list_offset, lib);
+    } else {
+        insert_kickstart_library(b, base_ + LibList, base_, lib, rank);
+    }
     jit.flush();
     if (!b.ok()) {
         return 0;

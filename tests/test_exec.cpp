@@ -1968,6 +1968,35 @@ void native_library() {
     CHECK(g_exec.make_native_library("x.library", 1, nullptr, 3) == 0);
 }
 
+// Kickstart 1.2 and 1.3 list expansion, graphics, layers and intuition
+// behind exec.library, and programs of that time reach graphics.library
+// through ExecBase's second successor.
+void native_libraries_take_kickstart_places() {
+    Rig r;
+    const NativeVector fns[] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+                                {nullptr, nullptr}};
+    const u32 utility = g_exec.make_native_library("utility.library", 1, fns, 4);
+    const u32 layers = g_exec.make_native_library("layers.library", 1, fns, 4);
+    const u32 version = g_exec.make_native_library("version.library", 1, fns, 4);
+    const u32 expansion = g_exec.make_native_library("expansion.library", 1, fns, 4);
+    const u32 graphics = g_exec.make_native_library("graphics.library", 1, fns, 4);
+    const u32 intuition = g_exec.make_native_library("intuition.library", 1, fns, 4);
+    const u32 base = r.base();
+    CHECK(r.walk(base + LibList) ==
+          (std::vector<u32>{base, expansion, graphics, layers, intuition, utility, version}));
+
+    // MOVEA.L 4.W,A6 ; MOVEA.L (A6),A6 ; MOVEA.L (A6),A6 ; JMP $400.w
+    r.code(kCode, {0x2C78, 0x0004, 0x2C56, 0x2C56, 0x4EF8, 0x0400});
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[6], graphics);
+
+    // A library of another name goes at the tail.
+    const u32 other = g_exec.make_native_library("other.library", 1, fns, 4);
+    CHECK(r.walk(base + LibList) ==
+          (std::vector<u32>{base, expansion, graphics, layers, intuition, utility, version,
+                            other}));
+}
+
 // C++ calls a library function through its vector: a native one straight
 // away, one SetFunction put 68000 code on as a nested run; every register
 // stays as it was.
@@ -11065,6 +11094,7 @@ int main() {
     open_exec_library();
     unknown_library_without_loader();
     native_library();
+    native_libraries_take_kickstart_places();
     call_library_calls_native_and_68000_vectors();
     call_library_passes_every_register();
     call_library_refuses_softly_when_too_deep();
