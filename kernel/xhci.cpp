@@ -851,7 +851,8 @@ void Xhci::handle_port_change(u32 port) {
         return;
     }
     const u32 bit = port - 1;
-    __atomic_fetch_or(&port_changes_[bit >> 5], 1u << (bit & 31), __ATOMIC_RELAXED);
+    const u32 mask = 1u << (bit & 31);
+    __atomic_fetch_or(&port_changes_[bit >> 5], mask, __ATOMIC_RELAXED);
     bool hid_port = false;
     for (const HidDevice& device : hid_) {
         hid_port = hid_port ||
@@ -871,6 +872,9 @@ void Xhci::handle_port_change(u32 port) {
     }
     const u32 offset = port_offset(port);
     const u32 status = read32(operational_, offset);
+    if ((status & kPortConnectChange) != 0) {
+        __atomic_fetch_or(&port_connects_[bit >> 5], mask, __ATOMIC_RELAXED);
+    }
     write32(operational_, offset, status & (kPortPower | kPortChanges));
     if ((status & kPortConnected) != 0) {
         return;
@@ -894,6 +898,15 @@ bool Xhci::take_port_change(u32 port) {
     const u32 bit = port - 1;
     const u32 mask = 1u << (bit & 31);
     return (__atomic_fetch_and(&port_changes_[bit >> 5], ~mask, __ATOMIC_RELAXED) & mask) != 0;
+}
+
+bool Xhci::take_port_connect(u32 port) {
+    if (port == 0 || port > kMaxPorts) {
+        return false;
+    }
+    const u32 bit = port - 1;
+    const u32 mask = 1u << (bit & 31);
+    return (__atomic_fetch_and(&port_connects_[bit >> 5], ~mask, __ATOMIC_RELAXED) & mask) != 0;
 }
 
 bool Xhci::wait_transfer(u8 slot, u8 dci, u64 timeout_us, xhci::TransferCompletion& out,
@@ -1720,7 +1733,9 @@ PortSample Xhci::sample_port(u32 port) {
         write32(operational_, offset, (status & kPortPower) | taken);
     }
     sample.connected = (status & kPortConnected) != 0;
-    sample.changed = (status & kPortConnectChange) != 0;
+    // Taken whatever the register says, so that one change is told once.
+    const bool cleared = take_port_connect(port);
+    sample.changed = cleared || (status & kPortConnectChange) != 0;
     sample.overcurrent = (status & kPortOverCurrent) != 0;
     sample.ours = true;
     for (u32 i = 0; i < storage_count_; ++i) {
@@ -2137,6 +2152,9 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         storage_count_ = 0;
         for (HubDevice& hub : hubs_) {
             hub = HubDevice{};
+        }
+        for (u32 i = 0; i < 8; ++i) {
+            port_connects_[i] = 0;
         }
         lock_.unlock(saved);
     }

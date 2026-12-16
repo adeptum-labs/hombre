@@ -1451,6 +1451,11 @@ check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
 	    --hmp-after "usb: hub on port 6" "device_add usb-kbd,bus=xhci.0,port=2.3,id=late" \
 	    --hmp-after "usb: xhci 0 port 6.3: keyboard" "device_del kbd0;sendkey f12" \
 	    "usb: xhci 0 port 6.3: keyboard" "monitor: open"
+	$(BOOT_CHECK) --no-ps2 --usb-kbd --usb-device usb-hub,bus=xhci.0,port=2,id=hub0 \
+	    --disk $(TEST_DISK) \
+	    --hmp-after "shell: ready" "device_del hub0;device_add usb-hub,bus=xhci.0,port=2,id=hub1" \
+	    --hmp-after "usb: hub on port 6" "sendkey f12" \
+	    "usb: hub on port 6" "monitor: open"
 
 # IDE disks on a PIIX3 controller, the slave of its secondary channel behind
 # an empty CD-ROM drive, which is passed over: on the pc machine under UEFI

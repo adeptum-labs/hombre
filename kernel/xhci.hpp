@@ -279,7 +279,8 @@ public:
     //
     // sample_port reads a root port's status and clears its Connect Status
     // Change and Over-current Change, under the lock the event pump takes.
-    // A storage device on the port that the pump saw go counts as a change.
+    // A connect change the pump saw and cleared counts, as does a storage
+    // device on the port that the pump saw go.
     PortSample sample_port(u32 port);
     // Reads a port of a configured hub with GET_STATUS and clears its
     // Connect Status Change. False when the hub is gone or does not answer.
@@ -390,6 +391,7 @@ private:
     void handle_hid_transfer(HidDevice& device, const xhci::Trb& event);
     void handle_port_change(u32 port);
     bool take_port_change(u32 port);
+    bool take_port_connect(u32 port);
     // Queues the endpoint's report transfers and rings its doorbell, with
     // lock_ held.
     bool start_hid_transfers(HidDevice& device);
@@ -426,6 +428,8 @@ private:
     bool command_done_ = false;
     // Ports whose Port Status Change event came and was not yet looked at.
     u32 port_changes_[8] = {};
+    // Ports whose Connect Status Change the event pump cleared by hand.
+    u32 port_connects_[8] = {};
     StorageDevice storage_[kMaxStorage]{};
     // Kept apart from the entries, which are cleared and taken again while a
     // late caller may still come with the old pipe.
