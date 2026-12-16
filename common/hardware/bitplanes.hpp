@@ -32,18 +32,31 @@
 // pixels that come of it.
 //
 // A line inside the vertical window fetches, with bitplane and master DMA
-// on, BPLCON0's 1 to 6 planes from DDFSTRT to DDFSTOP: a word per plane in
-// each block of 8 colour clocks in low resolution, two in high resolution,
-// the block DDFSTOP falls inside counted whole in both.
+// on, BPLCON0's 1 to 6 planes from OCS and ECS and 1 to 8 under AGA, from
+// DDFSTRT to DDFSTOP; under AGA BPU3 adds 8 to the plane count. FMODE bits
+// 1 to 0 pick the width of a plane fetch under AGA: 16 bits with 00, 32
+// with 01 or 10 and 64 with 11; OCS and ECS fetch 16 bits. A fetch cycle is
+// 8 colour clocks in low resolution, 4 in high resolution and 2 in super
+// high resolution, doubled by the fetch width; a fetch unit is the longer
+// of that cycle and 8 colour clocks, and each unit fetches as many words
+// per plane as fill it per 16 bits. The units from DDFSTRT to DDFSTOP
+// count whole, DDFSTOP's included, and the fetch ends 8 colour clocks into
+// the last unit. The first fetched pixel lands on low resolution position
+// 2 * DDFSTRT + 17 in low resolution, and on 2 * DDFSTRT + 9 in high
+// resolution and super high resolution, so that DDFSTRT 0x38 or 0x3C lines
+// up with the usual DIWSTRT of 0x81.
 // Each plane pointer then moves on by the words fetched and the modulo,
-// BPL1MOD for the odd planes and BPL2MOD for the even ones. The first
-// fetched pixel lands on low resolution position 2 * DDFSTRT + 17, so
-// DDFSTRT 0x38 lines up with the usual DIWSTRT of 0x81, and in high
-// resolution on 2 * DDFSTRT + 9, so that 0x3C does. BPLCON1 delays the odd
-// planes by its bits 3 to 0 and the even ones by bits 7 to 4, in low
-// resolution pixels; in high resolution by bits 2 to 0 and 6 to 4, each a
-// low resolution pixel too. The horizontal window clips the pixels, and
-// outside it, or past the data, they are 0, the background.
+// BPL1MOD for the odd planes and BPL2MOD for the even ones; under AGA with
+// FMODE's BSCAN2 set every other line uses BPL1MOD and the rest BPL2MOD. A
+// wide fetch reads from the pointer rounded down to its fetch width, 4
+// bytes for 32 bits and 8 for 64. BPLCON1 delays the odd planes and the
+// even ones: under OCS and ECS by its bits 3 to 0 and 7 to 4 in low
+// resolution pixels, and in high resolution by bits 2 to 0 and 6 to 4, each
+// a low resolution pixel too; under AGA by an 8-bit delay per playfield in
+// SHRES pixels, limited to the bits the resolution and fetch width show and
+// taken as high resolution pixels on low and high resolution lines. The
+// horizontal window clips the pixels, and outside it, or past the data,
+// they are 0, the background.
 //
 // Positions count high resolution pixels, half a low resolution one: a
 // low resolution pixel covers two. A line shows one playfield of plain
@@ -65,16 +78,22 @@
 // window, from low resolution position max(first, window_start) up to
 // window_stop, shows entry 0 rather than the background; outside, or before
 // the first fetched pixel, the border is COLOR00 as the beam meets it.
-// Lines of more planes than the resolution fetches, and super high
-// resolution ones, fetch, so the pointers move as on the chips, but show
-// only the background.
-// TODO: hold-and-modify.
+// Under OCS and ECS lines of more planes than the resolution fetches, and
+// super high resolution ones, fetch, so the pointers move as on the chips,
+// but show only the background. Under AGA lines of more planes than the
+// resolution and fetch width can fetch do not fetch at all, and lines of
+// more than six planes within it or super high resolution lines fetch but
+// show only the background.
+// TODO: hold-and-modify, super high resolution lines, a window of super
+// high resolution columns, Lisa's scroll offset when DDFSTRT is not a
+// multiple of the fetch unit, and pointer arithmetic for misaligned wide
+// fetches.
 
 namespace hombre {
 
-// High resolution words per plane from DDFSTRT 0x18 to DDFSTOP 0xD8, the
-// most the chips fetch.
-inline constexpr u32 kMaxFetchWords = 50;
+// Super high resolution words per plane from DDFSTRT 0x18 to DDFSTOP
+// 0xD8, the most the chips fetch.
+inline constexpr u32 kMaxFetchWords = 100;
 inline constexpr u32 kPlaneColours = 32;
 
 // The fetch of a line as the registers set it up.
@@ -86,7 +105,13 @@ struct PlaneFetch {
     // first pixel fetched.
     bool shown;
     u32 first;
+    // The line's resolution, super high resolution only under AGA.
     bool hires;
+    bool shres;
+    // FMODE's fetch width: 0 for 16 bits, 1 for 32 and 2 for 64.
+    u32 factor;
+    // The colour clocks from the fetch start to its end.
+    u32 clocks;
 };
 
 PlaneFetch plane_fetch(CustomChips& chips);

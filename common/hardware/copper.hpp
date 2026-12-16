@@ -212,10 +212,11 @@ private:
     // How far the beam has gone looking for the fetches' starts.
     u64 checked_ = 0;
     // How many planes the last line's fetch has still to add the modulos to,
-    // and the clock its fetch ends at: a BPLxPT the copper writes between the
-    // two gets the written value plus the modulo here, where the chips would
-    // also add the words yet to fetch.
+    // the clock its fetch ends at and the line it fetched: a BPLxPT the
+    // copper writes between the two gets the written value plus the modulo
+    // here, where the chips would also add the words yet to fetch.
     u32 pending_planes_ = 0;
+    u32 pending_line_ = 0;
     u64 pending_end_ = 0;
     // The colour clocks the last line's fetch took.
     u32 busy_ = 0;

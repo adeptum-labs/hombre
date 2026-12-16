@@ -739,6 +739,86 @@ void a_high_resolution_fetch_counts_a_partial_block() {
     CHECK_EQ(plane_fetch(chips).words, 38u);
 }
 
+// Under AGA the planes, fetch width and fetch end follow BPLCON0's BPU3,
+// FMODE and the resolution; OCS and ECS fetch 16 bits and stop at six planes.
+void the_aga_fetch_follows_fmode() {
+    const auto set_up = [](CustomChips& chips, Chipset chipset) {
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+    };
+    const auto query = [](CustomChips& chips, u16 con0, u16 start, u16 stop, u16 fmode) {
+        chips.write_word(CustomChips::BPLCON0, con0);
+        chips.write_word(CustomChips::DDFSTRT, start);
+        chips.write_word(CustomChips::DDFSTOP, stop);
+        chips.write_word(CustomChips::FMODE, fmode);
+        return plane_fetch(chips);
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        set_up(chips, chipset);
+        PlaneFetch fetch = query(chips, 0x0210, 0x38, 0xD0, 0);
+        CHECK_EQ(fetch.planes, 8u);
+        CHECK_EQ(fetch.words, 20u);
+        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.factor, 0u);
+        CHECK_EQ(fetch.clocks, 160u);
+        fetch = query(chips, 0x0210, 0x38, 0xB8, 3);
+        CHECK_EQ(fetch.planes, 8u);
+        CHECK_EQ(fetch.words, 20u);
+        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.factor, 2u);
+        CHECK_EQ(fetch.clocks, 136u);
+        fetch = query(chips, 0x0210, 0x38, 0xD0, 3);
+        CHECK_EQ(fetch.words, 24u);
+        CHECK_EQ(fetch.clocks, 168u);
+        CHECK_EQ(query(chips, 0x0210, 0x38, 0xA0, 3).words, 20u);
+        CHECK_EQ(query(chips, 0x0210, 0x38, 0x98, 3).words, 16u);
+        fetch = query(chips, 0x0210, 0x38, 0xC8, 1);
+        CHECK_EQ(fetch.words, 20u);
+        CHECK_EQ(fetch.clocks, 152u);
+        CHECK_EQ(query(chips, 0x0210, 0x38, 0xD0, 1).words, 22u);
+        CHECK_EQ(query(chips, 0x8210, 0x38, 0xD0, 0).planes, 0u);
+        fetch = query(chips, 0x8210, 0x3C, 0xCC, 3);
+        CHECK_EQ(fetch.planes, 8u);
+        CHECK_EQ(fetch.words, 40u);
+        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.factor, 2u);
+        CHECK_EQ(fetch.clocks, 152u);
+        CHECK_EQ(query(chips, 0x8210, 0x3C, 0xD4, 3).words, 44u);
+        CHECK_EQ(query(chips, 0x8210, 0x3C, 0xD4, 1).words, 40u);
+        fetch = query(chips, 0x0250, 0x3C, 0xD4, 3);
+        CHECK_EQ(fetch.planes, 8u);
+        CHECK_EQ(fetch.words, 80u);
+        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.factor, 2u);
+        CHECK_EQ(fetch.clocks, 160u);
+        CHECK(fetch.shres);
+        CHECK(!fetch.hires);
+        fetch = query(chips, 0x2240, 0x3C, 0xD4, 0);
+        CHECK_EQ(fetch.planes, 2u);
+        CHECK_EQ(fetch.words, 80u);
+        CHECK_EQ(query(chips, 0x3240, 0x3C, 0xD4, 0).planes, 0u);
+        CHECK_EQ(query(chips, 0x4240, 0x3C, 0xD4, 1).words, 80u);
+        CHECK_EQ(query(chips, 0x5240, 0x3C, 0xD4, 1).planes, 0u);
+        CHECK_EQ(query(chips, 0x2240, 0x18, 0xD8, 0).words, 100u);
+        CHECK_EQ(query(chips, 0x0210, 0x18, 0xD8, 3).words, 28u);
+        CHECK_EQ(query(chips, 0x8210, 0x18, 0xD8, 3).words, 52u);
+        CHECK_EQ(query(chips, 0x1210, 0x18, 0xD8, 0).planes, 0u);
+    }
+    CustomChips ecs{};
+    set_up(ecs, Chipset::Ecs);
+    PlaneFetch fetch = query(ecs, 0x2240, 0x3C, 0xD4, 3);
+    CHECK_EQ(fetch.planes, 2u);
+    CHECK_EQ(fetch.words, 20u);
+    CHECK(!fetch.shown);
+    fetch = query(ecs, 0x1200, 0x38, 0xD0, 3);
+    CHECK_EQ(fetch.words, 20u);
+    CHECK_EQ(fetch.factor, 0u);
+    CHECK_EQ(query(ecs, 0x0210, 0x38, 0xD0, 3).planes, 0u);
+}
+
 // A high resolution line puts a bit of each word in a column of its own,
 // from 2 * DDFSTRT + 9; BPLCON1 delays the odd planes by bits 3 to 0 and the
 // even ones by bits 7 to 4, in low resolution pixels, and in high
@@ -827,6 +907,70 @@ void a_wide_high_resolution_fetch_keeps_fifty_words() {
     const u32 last = 2 * 0x39 + 799 - 2 * 0x58;
     CHECK_EQ(row[last], 0xFFFFFFu);
     CHECK_EQ(row[last - 1], 0u);
+}
+
+// A wide fetch reads from the pointer rounded down to its width; the
+// pointer itself moves on from the value written.
+void wide_fetches_read_aligned_words() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r(0x10000);
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        r.put(kList, {0x01FC, 3, 0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                      0x0092, 0x0038, 0x0094, 0x00B8, 0x0108, 0, 0x010A, 0,
+                      0x00E0, 0, 0x00E2, 0x4004, 0x0182, 0x0F00, 0xFFFF, 0xFFFE});
+        r.memory[0x4000] = 0x80;
+        r.memory[0x4005] = 0x01;
+        r.run(kPalTiming);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        CHECK_EQ(row[0], 0xFF0000u);
+        CHECK_EQ(row[15], 0u);
+        CHECK_EQ(row[47], 0xFF0000u);
+        CHECK_EQ(r.chips.bplpt(0), 0x4004u + 256u * 40u);
+        r.put(kList, {0x01FC, 0});
+        r.run(kPalTiming);
+        const std::vector<u32> aligned = row_of(r, 0x2C);
+        CHECK_EQ(aligned[0], 0u);
+        CHECK_EQ(aligned[15], 0xFF0000u);
+    }
+}
+
+// With BSCAN2 under AGA the modulos alternate by line parity: the line
+// matching DIWSTRT's line parity takes BPL1MOD, the other BPL2MOD.
+void bscan2_takes_one_modulo_a_line() {
+    const auto run = [](Chipset chipset, u16 fmode, u16 mod1) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        r.put(kList, {0x01FC, fmode, 0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                      0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, mod1, 0x010A, 0,
+                      0x00E0, 0, 0x00E2, 0x4000, 0xFFFF, 0xFFFE});
+        r.memory[0x4000] = 0x12;
+        r.memory[0x4001] = 0x34;
+        r.memory[0x4028] = 0x56;
+        r.memory[0x4029] = 0x78;
+        r.run(kPalTiming);
+        std::vector<u16> firsts;
+        for (u32 line = 0x2C; line <= 0x2F; ++line) {
+            firsts.push_back(r.frame->bitplanes[line].data[0][0]);
+        }
+        return firsts;
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        const std::vector<u16> bscan2 = run(chipset, 0x4000, 0xFFD8);
+        CHECK_EQ(bscan2[0], 0x1234u);
+        CHECK_EQ(bscan2[1], 0x1234u);
+        CHECK_EQ(bscan2[2], 0x5678u);
+        CHECK_EQ(bscan2[3], 0x5678u);
+        const std::vector<u16> plain = run(chipset, 0, 0xFFD8);
+        for (u16 value : plain) {
+            CHECK_EQ(value, 0x1234u);
+        }
+    }
+    const std::vector<u16> ecs = run(Chipset::Ecs, 0x4000, 0xFFD8);
+    for (u16 value : ecs) {
+        CHECK_EQ(value, 0x1234u);
+    }
 }
 
 // The usual window needs no overscan; planes on a line above it do.
@@ -1913,6 +2057,9 @@ int main() {
     the_fetch_follows_the_registers();
     a_low_resolution_fetch_counts_a_partial_block();
     a_high_resolution_fetch_counts_a_partial_block();
+    the_aga_fetch_follows_fmode();
+    wide_fetches_read_aligned_words();
+    bscan2_takes_one_modulo_a_line();
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
     a_hold_stays_with_its_frame_and_its_handlers();

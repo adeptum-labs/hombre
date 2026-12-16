@@ -95,7 +95,7 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
 // A line of noise whose window and fetch lie anywhere from well left of a
 // display window to well right of it, empty windows among them.
 void noise_planes(Noise& noise, BitplaneLine& line) {
-    line.planes = static_cast<u8>(noise.next(CustomChips::kOcsBitplanes + 1));
+    line.planes = static_cast<u8>(noise.next(CustomChips::kBitplanes + 1));
     line.hires = noise.next(2) != 0;
     line.dual = noise.next(3) == 0;
     line.pf2pri = noise.next(2) != 0;
@@ -382,6 +382,55 @@ void begin_line_takes_bplam_and_lisa() {
     CHECK_EQ(line.bplam, 0);
 }
 
+// Under AGA BPLCON1 delays each playfield by all eight bits the resolution
+// and fetch width show; OCS-style values keep the old delays.
+void aga_scroll_takes_eight_bits() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+        chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        u8 odd = 0;
+        u8 even = 0;
+        const auto delays = [&](u16 con0, u16 start, u16 stop, u16 fmode, u16 con1) {
+            chips.write_word(CustomChips::BPLCON0, con0);
+            chips.write_word(CustomChips::DDFSTRT, start);
+            chips.write_word(CustomChips::DDFSTOP, stop);
+            chips.write_word(CustomChips::FMODE, fmode);
+            chips.write_word(CustomChips::BPLCON1, con1);
+            BitplaneLine line{};
+            begin_line(chips, plane_fetch(chips), line);
+            odd = line.delay[0];
+            even = line.delay[1];
+        };
+        delays(0x2200, 0x38, 0xD0, 0, 0xFFFF);
+        CHECK_EQ(u32{odd}, 31u);
+        CHECK_EQ(u32{even}, 31u);
+        delays(0x2200, 0x38, 0xD0, 3, 0xFFFF);
+        CHECK_EQ(u32{odd}, 127u);
+        CHECK_EQ(u32{even}, 127u);
+        delays(0x2200, 0x38, 0xD0, 0, 0x0200);
+        CHECK_EQ(u32{odd}, 1u);
+        delays(0x2200, 0x38, 0xD0, 0, 0x0100);
+        CHECK_EQ(u32{odd}, 0u);
+        delays(0x2200, 0x38, 0xD0, 0, 0x0400);
+        CHECK_EQ(u32{odd}, 0u);
+        delays(0x2200, 0x38, 0xD0, 1, 0x0400);
+        CHECK_EQ(u32{odd}, 32u);
+        delays(0x2200, 0x38, 0xD0, 3, 0x4000);
+        CHECK_EQ(u32{even}, 32u);
+        delays(0xA200, 0x3C, 0xD4, 1, 0xFFFF);
+        CHECK_EQ(u32{odd}, 31u);
+        CHECK_EQ(u32{even}, 31u);
+        delays(0x2200, 0x38, 0xD0, 0, 0x00FF);
+        CHECK_EQ(u32{odd}, 30u);
+        CHECK_EQ(u32{even}, 30u);
+    }
+}
+
 // A line from Lisa halves each 8-bit level, not each 4-bit one.
 void lisa_halves_each_eight_bit_level() {
     BitplaneLine line{};
@@ -616,6 +665,7 @@ int main() {
     dual_playfields_scroll_apart();
     begin_line_takes_dual_playfield_and_priority();
     begin_line_takes_bplam_and_lisa();
+    aga_scroll_takes_eight_bits();
     lisa_halves_each_eight_bit_level();
     bplam_bit_5_swaps_the_halves();
     bplam_starts_at_the_first_fetched_pixel();

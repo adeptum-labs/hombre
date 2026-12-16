@@ -83,16 +83,19 @@ bool reached(u64 pos, u16 first, u16 second) {
     return (beam_bits(pos) & enabled) >= (first & kPositionBits & enabled);
 }
 
-u16 plane_modulo(CustomChips& chips, u32 plane) {
+u16 plane_modulo(CustomChips& chips, u32 plane, u32 line, bool bscan2) {
+    if (bscan2) {
+        return ((line ^ (chips.diwstrt() >> 8)) & 1) == 0 ? chips.bpl1mod() : chips.bpl2mod();
+    }
     return plane % 2 == 0 ? chips.bpl1mod() : chips.bpl2mod();
 }
 
-// What a line's fetch did as far as its DMA goes: the colour clocks it took,
-// the planes it fetched and its blocks of 8 colour clocks, low resolution.
+// What a line's fetch did as far as its DMA goes: the fetch slots it took,
+// the planes it fetched and the colour clocks from its start to its end.
 struct FetchedPlanes {
     u32 clocks;
     u32 planes;
-    u32 blocks;
+    u32 span;
 };
 
 // Reads a line's planes, as far as it shows them, and moves each pointer on
@@ -108,15 +111,22 @@ FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow,
     }
     const PlaneFetch fetch = plane_fetch(chips);
     begin_line(chips, fetch, out);
-    const FetchedPlanes done{fetch.planes * fetch.words, fetch.planes,
-                             fetch.hires ? fetch.words / 2 : fetch.words};
+    const FetchedPlanes done{fetch.planes * (fetch.words >> fetch.factor), fetch.planes,
+                             fetch.clocks};
+    const u32 width_bytes = 2u << fetch.factor;
+    const bool bscan2 = chips.has_aga() && (chips.fmode() & CustomChips::kBscan2) != 0;
     for (u32 plane = 0; plane < fetch.planes; ++plane) {
         const u32 at = chips.bplpt(plane);
+        // A wide fetch reads whole 32 or 64-bit words: the pointer's low bits
+        // pick nothing.
+        // TODO: what Alice adds to misaligned pointers.
+        const u32 from = at & ~(width_bytes - 1);
         const BlitShadow* blits =
-            shadow != nullptr && shadow->touches(at, at + fetch.words * 2 - 2) ? shadow : nullptr;
+            shadow != nullptr && shadow->touches(from, from + fetch.words * 2 - 2) ? shadow
+                                                                                  : nullptr;
         for (u32 word = 0; out.planes != 0 && word < fetch.words; ++word) {
             u16 value = 0;
-            const u32 addr = at + word * 2;
+            const u32 addr = from + word * 2;
             if ((blits == nullptr || !blits->unwritten(addr, value)) &&
                 !memory.read_word(addr, value)) {
                 value = 0;
@@ -125,7 +135,8 @@ FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow,
         }
         u32 step = fetch.words * 2;
         if (add_modulo) {
-            step += static_cast<u32>(static_cast<i16>(plane_modulo(chips, plane)));
+            step += static_cast<u32>(
+                static_cast<i16>(plane_modulo(chips, plane, line, bscan2)));
         }
         chips.set_bplpt(plane, at + step);
     }
@@ -151,6 +162,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     done_lines_ = 0;
     checked_ = 0;
     pending_planes_ = 0;
+    pending_line_ = 0;
     pending_end_ = 0;
     busy_ = 0;
     skip_ = false;
@@ -454,8 +466,10 @@ void CopperBeam::fetch_lines_before(u64 pos) {
 // Adds the modulos the registers hold now to the pointers the last fetch left:
 // the chips add them as its last fetch of the line ends.
 void CopperBeam::apply_pending_modulo() {
+    const bool bscan2 = chips_->has_aga() && (chips_->fmode() & CustomChips::kBscan2) != 0;
     for (u32 plane = 0; plane < pending_planes_; ++plane) {
-        const u32 step = static_cast<u32>(static_cast<i16>(plane_modulo(*chips_, plane)));
+        const u32 step = static_cast<u32>(
+            static_cast<i16>(plane_modulo(*chips_, plane, pending_line_, bscan2)));
         chips_->set_bplpt(plane, chips_->bplpt(plane) + step);
     }
     pending_planes_ = 0;
@@ -479,7 +493,8 @@ void CopperBeam::fetch_line(u32 line, bool started) {
     busy_ = fetched.clocks;
     if (fetched.planes != 0) {
         pending_planes_ = fetched.planes;
-        pending_end_ = u64{line} * kLineClocks + fetch_start(*chips_) + fetched.blocks * 8;
+        pending_line_ = line;
+        pending_end_ = u64{line} * kLineClocks + fetch_start(*chips_) + fetched.span;
     }
 }
 

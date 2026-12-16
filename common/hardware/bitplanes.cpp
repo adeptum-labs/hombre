@@ -58,6 +58,11 @@ static_assert(1u << kColourPlanes == kPlaneColours);
 constexpr u32 kDualColours = 16;
 constexpr u32 kChunk = 8;
 
+u32 fetch_factor(u16 fmode) {
+    const u32 bits = fmode & 3;
+    return bits == 3 ? 2 : bits != 0 ? 1 : 0;
+}
+
 // Four bits with each one doubled: a nibble of a low resolution plane as
 // the eight high resolution pixels it covers.
 constexpr u8 kDoubled[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
@@ -175,20 +180,41 @@ u32 fetch_start(CustomChips& chips) {
 
 PlaneFetch plane_fetch(CustomChips& chips) {
     const u16 needed = CustomChips::kDmaEnable | kBitplaneDma;
+    const bool aga = chips.has_aga();
     const u16 con0 = chips.bplcon0();
-    const u32 planes = (con0 >> kPlaneCountShift) & kPlaneCountBits;
+    u32 planes = (con0 >> kPlaneCountShift) & kPlaneCountBits;
+    if (aga && (con0 & CustomChips::kBpu3) != 0) {
+        planes += 8;
+    }
     const u32 start = fetch_start(chips);
     const u32 stop = chips.ddfstop() < kLatestFetch ? chips.ddfstop() : kLatestFetch;
     if ((chips.dmacon() & needed) != needed || planes == 0 ||
-        planes > CustomChips::kOcsBitplanes || stop < start) {
+        planes > (aga ? CustomChips::kBitplanes : CustomChips::kOcsBitplanes) ||
+        stop < start) {
         return PlaneFetch{};
     }
-    const bool hires = (con0 & kHires) != 0;
-    const u32 blocks = (stop - start + kBlockClocks - 1) / kBlockClocks + 1;
-    const bool shown =
-        (con0 & CustomChips::kSuperHires) == 0 && planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
-    return PlaneFetch{planes, hires ? blocks * 2 : blocks, shown,
-                      start * 2 + (hires ? kHiresFetchDelay : kFetchDelay), hires};
+    const bool shres = aga && (con0 & CustomChips::kSuperHires) != 0;
+    const bool hires = !shres && (con0 & kHires) != 0;
+    const u32 res = shres ? 2 : hires ? 1 : 0;
+    const u32 f = aga ? fetch_factor(chips.fmode()) : 0;
+    const u32 cycle = (kBlockClocks >> res) << f;
+    const u32 unit = cycle > kBlockClocks ? cycle : kBlockClocks;
+    const u32 units = (stop - start + unit - 1) / unit + 1;
+    const u32 words = units * ((unit / cycle) << f);
+    bool shown;
+    if (aga) {
+        const u32 most = res <= f ? 8 : 8u >> (res - f);
+        if (planes > most) {
+            return PlaneFetch{};
+        }
+        shown = planes <= CustomChips::kOcsBitplanes && !shres;
+    } else {
+        shown = (con0 & CustomChips::kSuperHires) == 0 &&
+                planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
+    }
+    const u32 first = start * 2 + (res == 0 ? kFetchDelay : kHiresFetchDelay);
+    return PlaneFetch{planes, words, shown, first, hires, shres, f,
+                      (units - 1) * unit + kBlockClocks};
 }
 
 bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line) {
@@ -216,10 +242,22 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.lisa = aga;
     out.bplam = aga ? static_cast<u8>(chips.bplcon4() >> 8) : 0;
     const u16 con1 = chips.bplcon1();
-    const u16 bits = fetch.hires ? kHiresDelayBits : kDelayBits;
-    // A low resolution pixel of delay is two high resolution ones.
-    out.delay[0] = static_cast<u8>((con1 & bits) * 2);
-    out.delay[1] = static_cast<u8>(((con1 >> kEvenDelayShift) & bits) * 2);
+    if (aga) {
+        const u32 res = fetch.shres ? 2 : fetch.hires ? 1 : 0;
+        const u32 mask = (0x40u << fetch.factor >> res) - 1;
+        const u32 odd = ((con1 & 0x000Fu) << 2) | ((con1 >> 8) & 3u) |
+                        (((con1 >> 10) & 3u) << 6);
+        const u32 even = (((con1 >> 4) & 0x000Fu) << 2) | ((con1 >> 12) & 3u) |
+                         (((con1 >> 14) & 3u) << 6);
+        const u32 shift = fetch.shres ? 0 : 1;
+        out.delay[0] = static_cast<u8>((odd & mask) >> shift);
+        out.delay[1] = static_cast<u8>((even & mask) >> shift);
+    } else {
+        const u16 bits = fetch.hires ? kHiresDelayBits : kDelayBits;
+        // A low resolution pixel of delay is two high resolution ones.
+        out.delay[0] = static_cast<u8>((con1 & bits) * 2);
+        out.delay[1] = static_cast<u8>(((con1 >> kEvenDelayShift) & bits) * 2);
+    }
     // On an extra half bright line BPLAM's bit 5 swaps which pixels are halved, and its bits 7 and 6
     // pick nothing: the colour comes from the first 32 (window_row).
     const u32 mask = out.half ? (out.bplam & 0x1Fu) : out.bplam;
