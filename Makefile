@@ -962,6 +962,13 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "dos: process wbtest ended, returned 0" "workbench: wbtest ended"
 	bash tools/log_order.sh build/serial.log "workbench: started wbtest" "shell: new shell" \
 	    "dos: process wbtest ended, returned 0" "workbench: wbtest ended"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "w b t a s k ret" \
+	    "m68k: C:wbtask returned 0" "workbench: started" \
+	    "dos: process workbench.task ended, returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "w b t a s k spc o l d ret" \
+	    --absent "ended task workbench.task" \
+	    "m68k: C:wbtask returned 0" "workbench: started" \
+	    "dos: process workbench.task ended, returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "n e w s h e l l ret v e r s i o n ret" \
 	    "shell: new shell 2" "shell: builtin newshell returned 0" \
@@ -3065,7 +3072,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest
+                 hightest privtest wbtask
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
