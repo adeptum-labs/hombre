@@ -47,7 +47,6 @@ enum class MonitorPartKind : u8 {
     Speaker,
     Tab,
     Preview,
-    Notice,
     Field
 };
 
@@ -77,7 +76,6 @@ enum class MonitorAction : u8 {
     Volume,
     Mute,
     Theme,
-    DismissNotice,
     Tab,
     // The page buttons of the previews: index 0 is back, 1 is on.
     PreviewPage,

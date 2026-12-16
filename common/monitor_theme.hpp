@@ -322,17 +322,12 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             paint_speaker(surface, part, chrome::kTitleInactive, 2);
             break;
         case MonitorPartKind::Dialog:
-        case MonitorPartKind::Notice:
             fill(surface, b.x0, b.y0, b.x1, b.y1, 0);
             outline(surface, b, 1);
             bevel(surface, Rect{b.x0 + 1, b.y0 + 1, b.x1 - 1, b.y1 - 1}, 2, 1);
-            if (part.kind == MonitorPartKind::Dialog) {
-                bevel(surface, Rect{b.x0 + 8, b.y0 + 6, b.x1 - 8, b.y0 + 31}, 1, 2);
-                left_text(surface, Rect{b.x0 + 16, b.y0 + 10, b.x1 - 16, b.y0 + 26}, part.text,
-                          chrome::kTitleInactive, workbench::kMetrics, 0);
-            } else {
-                label(surface, b, part.text, chrome::kTitleInactive, workbench::kMetrics);
-            }
+            bevel(surface, Rect{b.x0 + 8, b.y0 + 6, b.x1 - 8, b.y0 + 31}, 1, 2);
+            left_text(surface, Rect{b.x0 + 16, b.y0 + 10, b.x1 - 16, b.y0 + 26}, part.text,
+                      chrome::kTitleInactive, workbench::kMetrics, 0);
             break;
         case MonitorPartKind::Tab:
         case MonitorPartKind::Preview:
@@ -394,7 +389,7 @@ inline void window(const chrome::Surface& surface, const chrome::Look& look,
 }
 
 inline void dialog(const chrome::Surface& surface, const chrome::Look& look,
-                   const MonitorPart& part, bool notice) {
+                   const MonitorPart& part) {
     const Rect& b = part.box;
     fill(surface, b.x1 + 1, b.y0 + 3, b.x1 + 2, b.y1 + 2, look(kShadow));
     fill(surface, b.x0 + 3, b.y1 + 1, b.x1 + 2, b.y1 + 2, look(kShadow));
@@ -404,12 +399,8 @@ inline void dialog(const chrome::Surface& surface, const chrome::Look& look,
     fill(surface, b.x0 + 1, b.y0 + 1, b.x0 + 1, b.y1 - 1, look(chrome::kFrameLight));
     fill(surface, b.x0 + 1, b.y1 - 1, b.x1 - 1, b.y1 - 1, look(chrome::kInactiveBar5));
     fill(surface, b.x1 - 1, b.y0 + 1, b.x1 - 1, b.y1 - 1, look(chrome::kInactiveBar5));
-    if (notice) {
-        label(surface, b, part.text, look(chrome::kCloseRing), kMetrics);
-    } else {
-        left_text(surface, Rect{b.x0 + 16, b.y0 + 10, b.x1 - 16, b.y0 + 26}, part.text,
-                  look(chrome::kFrameDark), kMetrics, 0);
-    }
+    left_text(surface, Rect{b.x0 + 16, b.y0 + 10, b.x1 - 16, b.y0 + 26}, part.text,
+              look(chrome::kFrameDark), kMetrics, 0);
 }
 
 }
@@ -510,10 +501,7 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
             paint_speaker(surface, part, look(chrome::kFrameDark), look(chrome::kTrack));
             break;
         case MonitorPartKind::Dialog:
-            os4::dialog(surface, look, part, false);
-            break;
-        case MonitorPartKind::Notice:
-            os4::dialog(surface, look, part, true);
+            os4::dialog(surface, look, part);
             break;
         case MonitorPartKind::Tab:
         case MonitorPartKind::Preview:
@@ -528,7 +516,6 @@ inline const chrome::Metrics kMetrics{1, 8, 5, 6};
 inline constexpr u8 kAa = 9;
 inline constexpr u8 kAaAccent = 10;
 inline constexpr u8 kAaWindow = 11;
-inline constexpr u8 kAaToast = 12;
 inline constexpr u8 kShadow = 5;
 inline constexpr u8 kDialogShadow0 = 13;
 inline constexpr u8 kDialogShadow1 = 14;
@@ -733,14 +720,6 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
                       look(chrome::kFrameDark), elementary::kMetrics, 0);
             break;
         }
-        case MonitorPartKind::Notice:
-            chrome::el_box(surface, look, b, chrome::kFrameDark, true,
-                           elementary::face(chrome::kFrameDark),
-                           chrome::ElAa{true, elementary::kAaToast},
-                           chrome::kElAllCorners);
-            label(surface, b, part.text, look(chrome::kMenuPaperPen),
-                  elementary::kMetrics);
-            break;
         case MonitorPartKind::Tab:
         case MonitorPartKind::Preview:
             break;

@@ -219,11 +219,39 @@ void the_tab_shows_the_choices() {
     CHECK(shows_text_part(rig.view, "real drive does.", Rect{232, 228, 613, 237}, false));
     CHECK(shows(rig.view,
                 "Amiga modes reach 256 colours; AGA's new registers are not emulated yet."));
-    CHECK(!shows(rig.view,
-                 "Not saved: ENVARC: is not available. A restart with R still keeps it."));
-    rig.snapshot.hardware_failures = 1;
+}
+
+const MonitorPart* find_text(const MonitorView& view, const char* text) {
+    for (u32 i = 0; i < view.count; ++i) {
+        if (std::string(view.parts[i].text) == text) {
+            return &view.parts[i];
+        }
+    }
+    return nullptr;
+}
+
+void the_save_status_line_has_its_three_texts() {
+    Rig rig;
+    rig.open_hardware();
+    CHECK(shows(rig.view, "Settings last until the machine is switched off."));
+    CHECK(!shows(rig.view, "Settings are kept on the boot medium."));
+
+    rig.snapshot.network.saved_on_boot_volume = true;
     rig.layout();
-    CHECK(shows(rig.view, "Not saved: ENVARC: is not available. A restart with R still keeps it."));
+    CHECK(shows(rig.view, "Settings are kept on the boot medium."));
+    CHECK(!shows(rig.view, "Settings last until the machine is switched off."));
+
+    rig.snapshot.network.saved_on_boot_volume = false;
+    rig.snapshot.network.save_failures = 1;
+    rig.layout();
+    const MonitorPart* failed =
+        find_text(rig.view, "Saving the settings on the boot medium failed.");
+    CHECK(failed != nullptr);
+    if (failed != nullptr) {
+        CHECK(failed->warning);
+        CHECK(failed->kind == MonitorPartKind::Text);
+    }
+    CHECK(!shows(rig.view, "Settings last until the machine is switched off."));
 }
 
 void the_joystick_choice_has_its_group_and_tags() {
@@ -335,6 +363,7 @@ void keys_step_the_choices() {
 int main() {
     four_opens_the_hardware_tab();
     the_tab_shows_the_choices();
+    the_save_status_line_has_its_three_texts();
     the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();
     keys_step_the_choices();

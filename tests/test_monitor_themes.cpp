@@ -40,7 +40,6 @@ using namespace hombre;
 
 namespace {
 
-constexpr u8 kUsageA = 0x04;
 constexpr u8 kUsageR = 0x15;
 constexpr u8 kUsageT = 0x17;
 constexpr u8 kUsage1 = 0x1E;
@@ -123,11 +122,6 @@ struct Rig {
     const MonitorPart* tab_part(u32 index) {
         layout();
         return view.find(MonitorAction::Tab, index);
-    }
-
-    const MonitorPart* notice() {
-        layout();
-        return view.find(MonitorAction::DismissNotice);
     }
 };
 
@@ -505,72 +499,43 @@ void the_previews_keep_to_their_pens_and_boxes() {
     chrome::set_theme(chrome::Theme::Hombre);
 }
 
-void the_warning_shows_after_a_failed_save() {
-    Rig rig;
-    CHECK(rig.notice() == nullptr);
-    rig.snapshot.theme_failures = 1;
-    const MonitorPart* notice = rig.notice();
-    CHECK(notice != nullptr);
-    CHECK(notice->kind == MonitorPartKind::Notice);
-    CHECK(notice->action == MonitorAction::DismissNotice);
-    CHECK_EQ(notice->box.x0, 110);
-    CHECK_EQ(notice->box.y0, 299);
-    CHECK_EQ(notice->box.x1, 529);
-    CHECK_EQ(notice->box.y1, 319);
-    CHECK(std::string(notice->text) ==
-          "Theme cannot be saved: ENVARC: is not available");
-
-    const i32 x = (notice->box.x0 + notice->box.x1) / 2;
-    const i32 y = (notice->box.y0 + notice->box.y1) / 2;
-    CHECK(click_point(rig, x, y, 0).op == MonitorOp::None);
-    CHECK(rig.notice() == nullptr);
-
-    // A new failure comes again, and any key puts it away.
-    rig.snapshot.theme_failures = 2;
-    CHECK(rig.notice() != nullptr);
-    CHECK(key_press(rig.ui, rig.snapshot, kUsageA).op == MonitorOp::None);
-    CHECK(rig.notice() == nullptr);
-
-    // It goes away by itself after ten seconds.
-    rig.snapshot.theme_failures = 3;
-    CHECK(rig.notice() != nullptr);
-    rig.snapshot.uptime_us += 9999999;
-    CHECK(rig.notice() != nullptr);
-    rig.snapshot.uptime_us += 1;
-    CHECK(rig.notice() == nullptr);
-    rig.layout();
-    CHECK(rig.notice() == nullptr);
-
-    // A pick clears it and awaits the new save's result.
-    rig.snapshot.theme_failures = 4;
-    CHECK(rig.notice() != nullptr);
-    CHECK(key_press(rig.ui, rig.snapshot, kUsageT).op == MonitorOp::SetTheme);
-    CHECK(rig.notice() == nullptr);
-    rig.snapshot.theme_failures = 5;
-    CHECK(rig.notice() != nullptr);
-
-    // The warning sits in the same place on the Settings tab.
-    rig.open_settings();
-    rig.snapshot.theme_failures = 6;
-    const MonitorPart* settings_notice = rig.notice();
-    CHECK(settings_notice != nullptr);
-    CHECK(settings_notice->kind == MonitorPartKind::Notice);
-    CHECK_EQ(settings_notice->box.x0, 110);
-    CHECK_EQ(settings_notice->box.y0, 299);
-    CHECK(click_point(rig, (settings_notice->box.x0 + settings_notice->box.x1) / 2,
-                      (settings_notice->box.y0 + settings_notice->box.y1) / 2, 20000)
-              .op == MonitorOp::None);
-    CHECK(rig.notice() == nullptr);
-    rig.open_monitor();
+const MonitorPart* find_text_part(const MonitorView& view, const char* text) {
+    for (u32 i = 0; i < view.count; ++i) {
+        if (view.parts[i].kind == MonitorPartKind::Text &&
+            std::string(view.parts[i].text) == text) {
+            return &view.parts[i];
+        }
+    }
+    return nullptr;
 }
 
-void a_failure_before_the_monitor_opened_is_not_shown() {
+void the_save_status_line_has_its_three_texts() {
     Rig rig;
-    rig.snapshot.theme_failures = 4;
+    rig.open_settings();
+    const MonitorPart* saved =
+        find_text_part(rig.view, "Settings last until the machine is switched off.");
+    CHECK(saved != nullptr);
+    if (saved != nullptr) {
+        CHECK(!saved->warning);
+    }
+
+    rig.snapshot.network.saved_on_boot_volume = true;
     rig.layout();
-    rig.ui.reset();
+    CHECK(find_text_part(rig.view, "Settings are kept on the boot medium.") != nullptr);
+    CHECK(find_text_part(rig.view, "Settings last until the machine is switched off.") ==
+          nullptr);
+
+    rig.snapshot.network.saved_on_boot_volume = false;
+    rig.snapshot.network.save_failures = 1;
     rig.layout();
-    CHECK(rig.notice() == nullptr);
+    const MonitorPart* failed =
+        find_text_part(rig.view, "Saving the settings on the boot medium failed.");
+    CHECK(failed != nullptr);
+    if (failed != nullptr) {
+        CHECK(failed->warning);
+    }
+    CHECK(find_text_part(rig.view, "Settings last until the machine is switched off.") ==
+          nullptr);
 }
 
 void the_shipped_themes_paint_their_backdrops_bars_and_tabs() {
@@ -656,26 +621,6 @@ void a_held_current_tab_keeps_its_look() {
         }
         CHECK(changed != 0);
         rig.ui.mouse(MonitorMouse{sx, sy, 0, 0, 1000}, rig.snapshot, rig.view);
-    }
-    chrome::set_theme(chrome::Theme::Hombre);
-}
-
-void the_warning_is_painted_in_each_shipped_theme() {
-    for (const MonitorTheme theme : shipped_themes()) {
-        Rig rig;
-        rig.ui.set_theme(theme);
-        rig.layout();
-        rig.snapshot.theme_failures = 1;
-        const MonitorPart* notice = rig.notice();
-        CHECK(notice != nullptr);
-        const std::vector<u8> pens = paint(rig.view);
-        const u8 corner = theme == MonitorTheme::Hombre       ? chrome::kFrameLight
-                          : theme == MonitorTheme::Workbench31 ? 1
-                          : theme == MonitorTheme::OS4    ? chrome::kFrameDark
-                                                               : chrome::kFrameDark;
-        CHECK_EQ(pen_at(pens, notice->box.x0 + (theme == MonitorTheme::Elementary ? 4 : 0),
-                        notice->box.y0),
-                 corner);
     }
     chrome::set_theme(chrome::Theme::Hombre);
 }
@@ -828,20 +773,6 @@ void the_elementary_bar_is_square_where_the_frame_is() {
     }
 }
 
-// A save that fails after the monitor closed is not shown when it opens
-// again: only a failure while it is open is.
-void a_failure_after_the_monitor_closed_is_not_shown() {
-    Rig rig;
-    rig.layout();
-    CHECK(key_press(rig.ui, rig.snapshot, kUsageT).op == MonitorOp::SetTheme);
-    rig.layout();
-    rig.snapshot.theme_failures = 1;
-    rig.ui.reset();
-    CHECK(rig.notice() == nullptr);
-    rig.snapshot.theme_failures = 2;
-    CHECK(rig.notice() != nullptr);
-}
-
 // FNV-1a over the bytes of a pen buffer or the words of a palette.
 u32 fnv_step(u32 hash, u32 byte) {
     return (hash ^ (byte & 0xFF)) * 16777619u;
@@ -922,12 +853,15 @@ const FrameGolden kFrameGoldens[] = {
     {"elementary", "settings", true, 0xf08a58b4, 0x64784d7e},
 };
 
-// The page buttons and their number are all that more themes add to a
-// frame of the Settings tab; the goldens are of the frame without them.
+// The page buttons and their number, and the save status line, are what
+// the snapshot rather than the theme puts on the Settings tab; the goldens
+// are of the theme's own frame without them.
 bool is_page_control(const MonitorPart& part) {
     return part.action == MonitorAction::PreviewPage ||
            (part.kind == MonitorPartKind::Text && part.box.x0 >= 520 && part.box.y0 >= 174 &&
-            part.box.y1 <= 191);
+            part.box.y1 <= 191) ||
+           (part.kind == MonitorPartKind::Text && part.box.x0 == 26 && part.box.y0 == 204 &&
+            part.box.x1 == 613 && part.box.y1 == 213);
 }
 
 MonitorView without_page_controls(const MonitorView& view) {
@@ -991,15 +925,12 @@ int main() {
     the_settings_tab_holds_the_previews_and_their_buttons();
     the_settings_tab_takes_its_own_keys();
     the_previews_keep_to_their_pens_and_boxes();
-    the_warning_shows_after_a_failed_save();
-    a_failure_before_the_monitor_opened_is_not_shown();
+    the_save_status_line_has_its_three_texts();
     the_shipped_themes_paint_their_backdrops_bars_and_tabs();
     a_held_current_tab_keeps_its_look();
-    the_warning_is_painted_in_each_shipped_theme();
     every_theme_lays_the_parts_out_alike();
     the_monitor_paint_does_not_follow_the_system_theme();
     font_one_is_six_pixels_wide();
-    a_failure_after_the_monitor_closed_is_not_shown();
     a_short_elementary_knob_is_a_bar();
     the_monitor_frames_of_every_shipped_theme_keep_their_pixels_and_palettes();
     the_elementary_bar_is_square_where_the_frame_is();

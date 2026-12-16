@@ -121,8 +121,6 @@ private:
                                                 {467, 12, 542, 24}, {543, 12, 626, 24}};
     static constexpr const char* kTabText[kTabCount] = {"System Monitor", "Settings",
                                                         "Network", "Hardware"};
-    static constexpr Rect kNoticeBox{110, 299, 529, 319};
-    static constexpr u64 kNoticeUs = 10000000;
     // The Settings tab: four previews of 132 x 84 with a button each.
     static constexpr i32 kPreviewLeft = 26;
     static constexpr i32 kPreviewGap = 152;
@@ -406,8 +404,6 @@ private:
     static u32 floppy_of(const MonitorSnapshot& snapshot);
     static u32 joystick_of(const MonitorSnapshot& snapshot);
     void mark_pressed(MonitorView& view) const;
-    bool notice_showing(const MonitorSnapshot& snapshot) const;
-    void dismiss_notice(const MonitorSnapshot& snapshot);
     MonitorRequest theme_request(const MonitorSnapshot& snapshot, u32 theme);
     MonitorRequest page_request(bool forward);
     static const char* theme_name(u32 theme);
@@ -470,15 +466,6 @@ private:
     MonitorTheme theme_ = chrome::kDefaultTheme;
     PreviewPages pages_{chrome::kThemeCount};
     u32 preview_first_ = 0;
-    // The failures the snapshot last held and those taken as read, and the
-    // warning shown since it first appeared.
-    u32 theme_failures_ = 0;
-    u32 theme_failures_seen_ = 0;
-    bool theme_notice_ = false;
-    u64 theme_notice_us_ = 0;
-    // Whether a snapshot has been seen since the window opened: the
-    // failures it already holds came while it was closed and are not shown.
-    bool theme_failures_known_ = false;
 
     friend struct MonitorUiTest;
 };
@@ -518,10 +505,6 @@ inline void MonitorUi::reset() {
     click_action_ = MonitorAction::None;
     click_key_ = 0;
     click_us_ = 0;
-    theme_failures_seen_ = theme_failures_;
-    theme_notice_ = false;
-    theme_notice_us_ = 0;
-    theme_failures_known_ = false;
     // The theme in force is kept, so the page that shows it comes back.
     preview_first_ = pages_.first_of(static_cast<u32>(theme_));
 }
@@ -829,11 +812,6 @@ inline MonitorRequest MonitorUi::key_report(const u8 report[8],
     u8 decoded[32];
     const usize count = decoder_.feed(report, decoded, sizeof decoded);
     usize index = 0;
-    if (count != 0) {
-        theme_failures_seen_ = snapshot.theme_failures;
-        theme_notice_ = false;
-        theme_notice_us_ = 0;
-    }
     // One request, returned from one place, so that it is built where the
     // caller keeps it, and the caller's wipe reaches the passphrase a join
     // carries.
@@ -1386,13 +1364,10 @@ inline void MonitorUi::layout_settings(MonitorView& view, const MonitorSnapshot&
         add_button(view, kPageOn, ">", MonitorAction::PreviewPage, false);
         view.parts[view.count - 1].index = 1;
     }
+    add_text_part(view, Rect{26, 204, 613, 213},
+                  network_page_detail::save_status_text(snapshot.network),
+                  snapshot.network.save_failures > 0);
     add_tabs(view);
-    if (notice_showing(snapshot)) {
-        if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
-            part->action = MonitorAction::DismissNotice;
-            copy_into(part->text, "Theme cannot be saved: ENVARC: is not available");
-        }
-    }
 }
 
 // The Network tab: the wired page, then the tabs.
@@ -1560,26 +1535,13 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     add_text_part(view, beside(310), kJoystickText[joystick][0], false);
     add_text_part(view, beside(310 + kChoiceTextPitch), kJoystickText[joystick][1], false);
 
-    if (snapshot.hardware_failures > 0) {
-        add_text_part(view, line(344),
-                      "Not saved: ENVARC: is not available. A restart with R still keeps it.",
-                      true);
-    }
+    add_text_part(view, line(344),
+                  network_page_detail::save_status_text(snapshot.network),
+                  snapshot.network.save_failures > 0);
     add_text_part(view, line(372),
                   "Pick with the mouse, the arrow keys, or p, P, c, C, f, j. Esc goes back.",
                   false);
     add_tabs(view);
-}
-
-inline bool MonitorUi::notice_showing(const MonitorSnapshot& snapshot) const {
-    return theme_notice_ && snapshot.uptime_us >= theme_notice_us_ &&
-           snapshot.uptime_us - theme_notice_us_ < kNoticeUs;
-}
-
-inline void MonitorUi::dismiss_notice(const MonitorSnapshot& snapshot) {
-    theme_failures_seen_ = snapshot.theme_failures;
-    theme_notice_ = false;
-    theme_notice_us_ = 0;
 }
 
 inline const char* MonitorUi::theme_name(u32 theme) {
@@ -1593,12 +1555,9 @@ inline MonitorRequest MonitorUi::page_request(bool forward) {
     return request;
 }
 
-inline MonitorRequest MonitorUi::theme_request(const MonitorSnapshot& snapshot, u32 theme) {
+inline MonitorRequest MonitorUi::theme_request(const MonitorSnapshot&, u32 theme) {
     theme_ = static_cast<MonitorTheme>(theme % pages_.themes);
     preview_first_ = pages_.first_of(static_cast<u32>(theme_));
-    theme_failures_seen_ = snapshot.theme_failures;
-    theme_notice_ = false;
-    theme_notice_us_ = 0;
     MonitorRequest request{};
     request.op = MonitorOp::SetTheme;
     request.theme = static_cast<u8>(theme_);
@@ -1875,20 +1834,6 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
 
     view.count = 0;
     view.theme = theme_;
-    theme_failures_ = snapshot.theme_failures;
-    if (!theme_failures_known_) {
-        theme_failures_known_ = true;
-        theme_failures_seen_ = snapshot.theme_failures;
-    }
-    if (snapshot.theme_failures > theme_failures_seen_ && !theme_notice_) {
-        theme_notice_ = true;
-        theme_notice_us_ = snapshot.uptime_us;
-    }
-    if (theme_notice_ && snapshot.uptime_us >= theme_notice_us_ &&
-        snapshot.uptime_us - theme_notice_us_ >= kNoticeUs) {
-        theme_notice_ = false;
-        theme_failures_seen_ = snapshot.theme_failures;
-    }
     if (tab_ == Tab::Settings) {
         layout_settings(view, snapshot);
         mark_pressed(view);
@@ -2163,12 +2108,6 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
                   status.text, warning);
     add_volume(view, snapshot);
     add_tabs(view);
-    if (notice_showing(snapshot)) {
-        if (MonitorPart* part = add_part(view, MonitorPartKind::Notice, kNoticeBox)) {
-            part->action = MonitorAction::DismissNotice;
-            copy_into(part->text, "Theme cannot be saved: ENVARC: is not available");
-        }
-    }
 
     if (confirm_ != Confirm::None) {
         const i32 left = static_cast<i32>(kMonitorWidth) / 2 - kDialogWidth / 2;
@@ -2581,9 +2520,6 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
         if (index != static_cast<u32>(theme_)) {
             return theme_request(snapshot, index);
         }
-        return MonitorRequest{};
-    case MonitorAction::DismissNotice:
-        dismiss_notice(snapshot);
         return MonitorRequest{};
     case MonitorAction::Tab:
         if (index < kTabCount) {

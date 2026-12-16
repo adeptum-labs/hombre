@@ -27,7 +27,10 @@
 #include "net.hpp"
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
+#include "hda.hpp"
+#include "m68k_run.hpp"
 #include "monitor.hpp"
+#include "monitor_store.hpp"
 
 #include "../common/libs/chrome_theme.hpp"
 #include "../common/machine_choice.hpp"
@@ -43,11 +46,10 @@ namespace {
 constinit const BootInfo* screen_info = nullptr;
 constinit volatile bool screen_taken = false;
 constinit volatile u32 poll_count = 0;
-// Here there is no dos to save a theme with, so every pick fails at once.
-constinit u32 theme_failures = 0;
-// The user picked a theme at the sad disk: a disk mounted later does not
-// replace it with the one it saved.
+// The user picked a theme or the volume at the sad disk: a disk mounted
+// later does not replace it with the value it saved.
 constinit volatile bool picked = false;
+constinit volatile bool volume_chosen = false;
 
 // No task runs while the sad disk is on screen.
 bool current_task(u32, i32& slot, u32& task_addr) {
@@ -92,7 +94,6 @@ u32 polls() {
 void snapshot(MonitorSnapshot& out) {
     new (&out) MonitorSnapshot{};
     out.task_cores = 1;
-    out.theme_failures = theme_failures;
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
         out.drives[i].inserted = boot_disk_has_image(i);
         if (out.drives[i].inserted) {
@@ -101,6 +102,11 @@ void snapshot(MonitorSnapshot& out) {
     }
     boot_disk_snapshot(out);
     net_snapshot(out.network);
+    monitor_prefs::Volume volume;
+    (void)chosen_master_volume(volume);
+    out.volume = volume.level;
+    out.muted = volume.muted;
+    out.sound_present = hda_ready();
     describe(g_machine_choice, out);
 }
 
@@ -114,17 +120,23 @@ void disk(const MonitorRequest& request) {
 }
 
 // Nothing but the boot runs yet, so the theme the system starts with is
-// set at once; only the save fails.
+// set at once; the boot store saves the pick.
 void theme(chrome::Theme chosen) {
     chrome::set_theme(chosen);
     picked = true;
-    ++theme_failures;
+    monitor_store_theme(chosen);
 }
 
-// Nothing has started: the pick is for the disk that starts next, and is
-// saved once a system with dos runs.
+// Nothing has started: the pick is for the disk that starts next, saved from
+// the next poll.
 void hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
     g_machine_choice.pick(cpu, chipset, floppy, joystick);
+}
+
+void volume(u32 level, bool muted) {
+    set_master_volume({level, muted});
+    volume_chosen = true;
+    monitor_store_volume({level, muted});
 }
 
 MonitorHost host() {
@@ -139,6 +151,7 @@ MonitorHost host() {
     host.tasks = &tasks;
     host.disk = &disk;
     host.theme = &theme;
+    host.volume = &volume;
     host.network = &net_request;
     host.hardware = &hardware;
     return host;
@@ -174,6 +187,10 @@ void poll() {
 
 bool theme_picked() {
     return picked;
+}
+
+bool volume_picked() {
+    return volume_chosen;
 }
 
 }

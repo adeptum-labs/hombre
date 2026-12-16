@@ -216,14 +216,6 @@ inline void paint_dialog(const chrome::Surface& surface, const MonitorPart& part
                     part.text, chrome::kFrameDark, metrics, 0);
 }
 
-inline void paint_notice(const chrome::Surface& surface, const MonitorPart& part,
-                         const chrome::BoxPens& pens, const chrome::Metrics& metrics) {
-    chrome::paint_box(surface, part.box, pens, false);
-    chrome::paint_label(surface, part.box, reinterpret_cast<const u8*>(part.text),
-                        static_cast<u32>(paint_text_length(part.text)), chrome::kCloseRing,
-                        metrics);
-}
-
 // The Hombre look: the backdrop, then every part but the tabs and the
 // previews, which the dispatch paints after it.
 inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view,
@@ -276,9 +268,6 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
             break;
         case MonitorPartKind::Speaker:
             monitor_look::paint_speaker(surface, part);
-            break;
-        case MonitorPartKind::Notice:
-            monitor_look::paint_notice(surface, part, pens, metrics);
             break;
         case MonitorPartKind::Tab:
         case MonitorPartKind::Preview:

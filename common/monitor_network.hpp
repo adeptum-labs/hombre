@@ -115,6 +115,16 @@ inline void add_text(MonitorView& view, const Rect& box, const char* text, bool 
     }
 }
 
+// What the Network, Theme and Hardware tabs say of where their settings
+// live.
+inline const char* save_status_text(const MonitorNetwork& network) {
+    if (network.save_failures > 0) {
+        return "Saving the settings on the boot medium failed.";
+    }
+    return network.saved_on_boot_volume ? "Settings are kept on the boot medium."
+                                        : "Settings last until the machine is switched off.";
+}
+
 }
 
 // The Network tab: the wired and wireless cards' state and address, the four
@@ -729,16 +739,9 @@ inline void NetworkPage::add_main(MonitorView& view, const MonitorSnapshot& snap
         network_page_detail::copy_into(part->text, "Apply");
     }
     add_card(view, snapshot);
-    if (snapshot.network.save_failures > 0) {
-        network_page_detail::add_text(view, kSaveBox,
-                                      "Saving the settings on the boot medium failed.", true);
-    } else if (snapshot.network.saved_on_boot_volume) {
-        network_page_detail::add_text(view, kSaveBox, "Settings are kept on the boot medium.",
-                                      false);
-    } else {
-        network_page_detail::add_text(
-            view, kSaveBox, "Settings last until the machine is switched off.", false);
-    }
+    network_page_detail::add_text(view, kSaveBox,
+                                  network_page_detail::save_status_text(snapshot.network),
+                                  snapshot.network.save_failures > 0);
     if (refused_) {
         network_page_detail::add_text(
             view, kWarningBox, "The address, netmask or gateway is not valid.", true);

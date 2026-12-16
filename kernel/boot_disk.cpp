@@ -69,6 +69,7 @@
 #include "gfx_select.hpp"
 #include "m68k_run.hpp"
 #include "monitor.hpp"
+#include "monitor_store.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 #include "pci.hpp"
@@ -565,16 +566,15 @@ bool read_prefs_file(const AdfVolume& volume, const char* path, u8 (&line)[64], 
     return adf_read(volume, file, 0, line, sizeof line, read) == FsError::Ok;
 }
 
-// The monitor's prefs file in the volume, if it holds one. The first line
-// names the theme; anything else means Hombre, as a missing file does.
+// The monitor's prefs file in the volume, if it holds a line that names a
+// theme.
 bool read_theme_file(const AdfVolume& volume, chrome::Theme& theme) {
     u8 line[64]{};
     u32 read = 0;
     if (!read_prefs_file(volume, "Prefs/Env-Archive/Sys/monitor.prefs", line, read)) {
         return false;
     }
-    theme = monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read);
-    return true;
+    return monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read, theme);
 }
 
 // The saved master volume of the volume; a file that does not hold one counts
@@ -592,6 +592,14 @@ void log_master_volume(const char* from) {
     serial::write("sound: volume ");
     serial::write_dec(volume.level);
     serial::write(volume.muted ? "% muted, " : "%, ");
+    serial::write(from);
+    serial::write("\n");
+}
+
+void log_theme(chrome::Theme theme, const char* from) {
+    serial::write("theme: ");
+    serial::write(monitor_prefs::theme_name(theme));
+    serial::write(", ");
     serial::write(from);
     serial::write("\n");
 }
@@ -1835,28 +1843,53 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         return false;
     };
     chrome::Theme theme = chrome::kDefaultTheme;
-    if (find_prefs([&](const AdfVolume& volume) { return read_theme_file(volume, theme); })) {
+    const bool theme_in_store = monitor_store::load_theme(boot_store_text(), theme);
+    if (theme_in_store) {
         chrome::set_theme(theme);
         monitor_set_theme(theme);
+        log_theme(theme, "saved");
+    } else if (find_prefs([&](const AdfVolume& volume) {
+                   return read_theme_file(volume, theme);
+               })) {
+        chrome::set_theme(theme);
+        monitor_set_theme(theme);
+        monitor_store_theme(theme);
+        log_theme(theme, "saved");
+    } else {
+        log_theme(theme, "default");
     }
     monitor_prefs::Volume saved;
+    const bool volume_in_store = monitor_store::load_volume(boot_store_text(), saved);
     if (volume_carried) {
+        if (!volume_in_store || saved.level != carried.level || saved.muted != carried.muted) {
+            monitor_store_volume(carried, true);
+        }
         log_master_volume("carried over the restart");
+    } else if (volume_in_store) {
+        set_master_volume(saved);
+        log_master_volume("saved");
     } else if (find_prefs([&](const AdfVolume& volume) {
                    return read_volume_file(volume, saved);
                })) {
         set_master_volume(saved);
         log_master_volume("saved");
+        monitor_store_volume(saved, true);
     } else {
         log_master_volume("default");
     }
     monitor_prefs::Hardware saved_hardware;
+    const bool hardware_in_store =
+        !hardware_carried && monitor_store::load_hardware(boot_store_text(), saved_hardware);
     if (hardware_carried) {
         log_hardware(g_machine_choice.chosen(), "carried over the restart");
+    } else if (hardware_in_store) {
+        g_machine_choice.set_saved(saved_hardware);
+        log_hardware(g_machine_choice.chosen(), "saved");
     } else if (find_prefs([&](const AdfVolume& volume) {
                    return read_hardware_file(volume, saved_hardware);
                })) {
         g_machine_choice.set_saved(saved_hardware);
+        g_machine_choice.mark_unsaved();
         log_hardware(g_machine_choice.chosen(), "saved");
     } else {
         log_hardware(g_machine_choice.chosen(), "default");
@@ -1881,20 +1914,27 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             boot_boot_block(info, phys_pages, mmio, drives, present);
         }
         diskless = waited.kind == BootDiskKind::NotBootable;
-        // The disk the system now starts from names the theme, unless the
-        // user picked one at the sad disk.
-        if (!diskless && !boot_monitor::theme_picked() &&
+        // The disk the system now starts from names the theme and the other
+        // choices, unless the boot store or a carried value already has them
+        // or the user picked one at the sad disk.
+        if (!diskless && !theme_in_store && !boot_monitor::theme_picked() &&
             read_theme_file(drive_volumes[0], theme)) {
             chrome::set_theme(theme);
             monitor_set_theme(theme);
+            monitor_store_theme(theme);
+            log_theme(theme, "saved");
         }
-        if (!diskless && !volume_carried && read_volume_file(drive_volumes[0], saved)) {
+        if (!diskless && !volume_carried && !volume_in_store &&
+            !boot_monitor::volume_picked() && read_volume_file(drive_volumes[0], saved)) {
             set_master_volume(saved);
             log_master_volume("saved");
+            monitor_store_volume(saved, true);
         }
-        if (!diskless && !hardware_carried && !g_machine_choice.picked() &&
+        if (!diskless && !hardware_carried && !hardware_in_store &&
+            !g_machine_choice.picked() &&
             read_hardware_file(drive_volumes[0], saved_hardware)) {
             g_machine_choice.set_saved(saved_hardware);
+            g_machine_choice.mark_unsaved();
             log_hardware(g_machine_choice.chosen(), "saved");
         }
         df0 = !diskless;
@@ -2744,6 +2784,7 @@ void boot_disk_poll(Dos* dos) {
     waiting_published = false;
     devlink_disk_waits(nullptr);
     net_poll_save();
+    monitor_store_poll();
     // The dev link's change goes first: the PC waits for its answer.
     DevLinkDiskJob link_job{};
     if (devlink_take_disk_job(link_job)) {

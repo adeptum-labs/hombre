@@ -95,8 +95,9 @@ public:
     // pick made after it is saved again; true when it was set.
     bool take_unsaved() { return __atomic_exchange_n(&unsaved_, false, __ATOMIC_ACQ_REL); }
 
-    void count_failure() { __atomic_add_fetch(&failures_, 1, __ATOMIC_RELAXED); }
-    u32 failures() const { return __atomic_load_n(&failures_, __ATOMIC_RELAXED); }
+    // A choice read from an old prefs file, kept in the boot store from the
+    // next save.
+    void mark_unsaved() { __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE); }
 
     // What the session that started has: the processor Auto resolved to.
     void set_running(monitor_prefs::CpuChoice cpu, bool automatic,
@@ -144,7 +145,6 @@ private:
     u16 running_ = encode({});
     bool running_auto_ = false;
     bool running_known_ = false;
-    u32 failures_ = 0;
 };
 
 inline constinit MachineChoice g_machine_choice{};
@@ -197,7 +197,6 @@ inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
     out.running_auto = running.automatic;
     out.running_chipset = static_cast<u8>(running.chipset);
     out.running_floppy = static_cast<u8>(running.floppy);
-    out.hardware_failures = choice.failures();
 }
 
 }

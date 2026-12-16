@@ -45,7 +45,6 @@ void a_new_choice_is_auto_ecs_and_turbo() {
     CHECK(!choice.unsaved());
     MachineChoice::Running running;
     CHECK(!choice.running(running));
-    CHECK_EQ(choice.failures(), 0u);
 }
 
 void a_pick_stays_unsaved_until_taken() {
@@ -101,7 +100,7 @@ void a_carried_choice_keeps_whether_it_was_saved() {
     CHECK(!saved.unsaved());
 }
 
-void the_running_session_and_the_failures_are_told() {
+void the_running_session_is_told() {
     MachineChoice choice;
     choice.set_running(CpuChoice::M68020, true, ChipsetChoice::Ecs, FloppyChoice::Normal);
     MachineChoice::Running running;
@@ -110,9 +109,6 @@ void the_running_session_and_the_failures_are_told() {
     CHECK(running.automatic);
     CHECK(running.chipset == ChipsetChoice::Ecs);
     CHECK(running.floppy == FloppyChoice::Normal);
-    choice.count_failure();
-    choice.count_failure();
-    CHECK_EQ(choice.failures(), 2u);
 }
 
 void the_choices_name_the_machine() {
@@ -137,7 +133,6 @@ void describe_fills_the_snapshot() {
     MachineChoice choice;
     choice.pick(2, 0, 0, 0);
     choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo);
-    choice.count_failure();
     static MonitorSnapshot snapshot{};
     describe(choice, snapshot);
     CHECK_EQ(static_cast<u32>(snapshot.cpu_choice), 2u);
@@ -149,7 +144,6 @@ void describe_fills_the_snapshot() {
     CHECK(!snapshot.running_auto);
     CHECK_EQ(static_cast<u32>(snapshot.running_chipset), 1u);
     CHECK_EQ(static_cast<u32>(snapshot.running_floppy), 1u);
-    CHECK_EQ(snapshot.hardware_failures, 1u);
 }
 
 }
@@ -159,7 +153,7 @@ int main() {
     a_pick_stays_unsaved_until_taken();
     a_saved_choice_does_not_replace_a_pick();
     a_carried_choice_keeps_whether_it_was_saved();
-    the_running_session_and_the_failures_are_told();
+    the_running_session_is_told();
     the_choices_name_the_machine();
     describe_fills_the_snapshot();
     return check::finish("test_machine_choice");

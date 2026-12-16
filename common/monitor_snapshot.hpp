@@ -184,16 +184,13 @@ struct MonitorSnapshot {
     u32 failure_lines = 0;
     char failure[kFailureLines][kFailureColumns]{};
     u64 uptime_us = 0;
-    // How many saves of a theme change the host failed.
-    u32 theme_failures = 0;
     // A program has the chip set's display: the figures of its last whole
     // second there.
     bool chipset_shown = false;
     ChipsetFigures chipset{};
     // The Hardware tab: the processor, chip set and floppy speed chosen for
     // the next start and the keyboard joystick choice in force, as
-    // monitor_prefs codes; what the session that started has, if one has; and
-    // how many saves of a choice failed.
+    // monitor_prefs codes; and what the session that started has, if one has.
     u8 cpu_choice = 0;
     u8 chipset_choice = 1;
     u8 floppy_choice = 1;
@@ -203,7 +200,6 @@ struct MonitorSnapshot {
     bool running_auto = false;
     u8 running_chipset = 1;
     u8 running_floppy = 1;
-    u32 hardware_failures = 0;
 };
 
 }
