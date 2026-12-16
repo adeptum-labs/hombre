@@ -65,17 +65,7 @@ constexpr u32 kPalOverscanHeight = 0x138 - kPalOverscanFirstLine;
 constexpr u32 kNtscOverscanFirstLine = 0x15;
 constexpr u32 kNtscOverscanHeight = 0x106 - kNtscOverscanFirstLine;
 
-// Each of the colour's three levels halved.
-u16 halved(u16 colour) {
-    return static_cast<u16>((colour >> 1) & 0x777);
-}
-
-u32 rgb_of(u16 colour) {
-    const u32 red = ((colour >> 8) & 0xF) * 0x11;
-    const u32 green = ((colour >> 4) & 0xF) * 0x11;
-    const u32 blue = (colour & 0xF) * 0x11;
-    return (red << 16) | (green << 8) | blue;
-}
+u32 halved(u32 rgb, bool lisa) { return lisa ? halved_lisa(rgb) : halved_denise(rgb); }
 
 u16 beam_bits(u64 pos) {
     const u64 line = pos / kLineClocks;
@@ -151,7 +141,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
                                                         : kCopperMaxLines} *
            kLineClocks;
     pc_ = chips.cop1lc();
-    colour_ = chips.colour(0);
+    colour_ = chips.colour_rgb(0);
     pos_ = 0;
     line_ = 0;
     fetched_ = 0;
@@ -390,7 +380,7 @@ bool CopperBeam::move(u32 reg, u16 value) {
         }
     }
     if (reg == CustomChips::COLOR00) {
-        change_colour(chips_->colour(0));
+        change_colour(chips_->colour_rgb(0));
     }
     return reg != CustomChips::DMACON || chips_->copper_dma_on();
 }
@@ -490,7 +480,7 @@ void CopperBeam::fetch_line(u32 line, bool started) {
     }
 }
 
-void CopperBeam::change_colour(u16 colour) {
+void CopperBeam::change_colour(u32 colour) {
     const u32 line = static_cast<u32>(pos_ / kLineClocks);
     start_lines_to(line);
     colour_ = colour;
@@ -518,8 +508,8 @@ bool CopperMemory::read_word(u32 addr, u16& out) const {
     return true;
 }
 
-u16 CopperLine::colour_at(u32 hpos) const {
-    u16 colour = segments[0].rgb;
+u32 CopperLine::colour_at(u32 hpos) const {
+    u32 colour = segments[0].rgb;
     for (u32 i = 1; i < count && segments[i].hpos <= hpos; ++i) {
         colour = segments[i].rgb;
     }
@@ -585,7 +575,7 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
         timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame : kCopperMaxLines;
     out.lines = lines;
     out.instructions = 0;
-    const u16 colour = chips.colour(0);
+    const u32 colour = chips.colour_rgb(0);
     for (u32 line = 0; line < lines; ++line) {
         CopperLine& at = out.line[line];
         at.count = 1;
@@ -634,23 +624,25 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     plane_pixels(planes, window.left * 2, columns, pixels);
     // The planes' and sprites' colours hold for the line: each is worked out once.
     u32 colours[kSpritePixelBase + kSpriteColours];
-    const bool half = planes.planes != 0 && planes.half;
+    const bool shown = planes.planes != 0;
+    const bool half = shown && planes.half;
+    const bool lisa = shown && planes.lisa;
     for (u32 i = 0; i < kPlaneColours; ++i) {
-        colours[i] = rgb_of(planes.palette[i]);
+        colours[i] = planes.palette[i];
         if (half) {
-            colours[kPlaneColours + i] = rgb_of(halved(planes.palette[i]));
+            colours[kPlaneColours + i] = halved(planes.palette[i], lisa);
         }
     }
     if (sprites.count != 0) {
         add_sprite_pixels(sprites, window.left * 2, columns, pixels);
         for (u32 i = 1; i < kSpriteColours; ++i) {
-            colours[kSpritePixelBase + i] = rgb_of(sprites.palette[i]);
+            colours[kSpritePixelBase + i] = sprites.palette[i];
         }
     }
     // A segment's columns at a time, its background as the colour of pixel 0.
     const u32 left = window.left * 2;
-    colours[0] = rgb_of(line.segments[0].rgb);
-    colours[kPlaneColours] = rgb_of(halved(line.segments[0].rgb));
+    colours[0] = line.segments[0].rgb;
+    colours[kPlaneColours] = halved(line.segments[0].rgb, lisa);
     u32 x = 0;
     for (u32 next = 1; x < columns; ++next) {
         u32 end = columns;
@@ -665,8 +657,8 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
             rgb[x] = colours[pixels[x]];
         }
         if (next < line.count) {
-            colours[0] = rgb_of(line.segments[next].rgb);
-            colours[kPlaneColours] = rgb_of(halved(line.segments[next].rgb));
+            colours[0] = line.segments[next].rgb;
+            colours[kPlaneColours] = halved(line.segments[next].rgb, lisa);
         }
     }
 }

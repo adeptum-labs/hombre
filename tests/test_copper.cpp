@@ -69,7 +69,8 @@ struct Rig {
                          timing, *frame);
     }
 
-    u16 at(u32 line, u32 hpos) const { return frame->line[line].colour_at(hpos); }
+    u16 at(u32 line, u32 hpos) const { return rgb12_of(frame->line[line].colour_at(hpos)); }
+    u32 rgb_at(u32 line, u32 hpos) const { return frame->line[line].colour_at(hpos); }
 };
 
 // The visible part of a line, from colour clock 0x40 on.
@@ -181,7 +182,7 @@ void an_endless_list_ends_with_the_frame() {
     // the next line starts with it.
     const u16 last = r.at(100, 0xE2);
     CHECK(last == kRed || last == kBlue);
-    CHECK_EQ(r.frame->line[101].segments[0].rgb, last);
+    CHECK_EQ(rgb12_of(r.frame->line[101].segments[0].rgb), last);
 }
 
 // The copper writes the display registers as the processor does, with the
@@ -295,8 +296,8 @@ void a_window_row_shows_the_line_colours() {
     CHECK_EQ(display_window(VideoStandard::Ntsc, true).first_line, 0x15u);
     CopperLine line{};
     line.count = 2;
-    line.segments[0] = CopperSegment{0, 0x0F00};
-    line.segments[1] = CopperSegment{0x90, 0x00F8};
+    line.segments[0] = CopperSegment{0, rgb12(0x0F00)};
+    line.segments[1] = CopperSegment{0x90, rgb12(0x00F8)};
     const BitplaneLine none{};
     u32 row[kMaxWindowColumns]{};
     window_row(line, none, ntsc, row);
@@ -318,7 +319,7 @@ void the_tracker_reports_changed_lines() {
     CopperLine black{};
     black.count = 1;
     CopperLine red = black;
-    red.segments[0].rgb = kRed;
+    red.segments[0].rgb = rgb12(kRed);
     const BitplaneLine none{};
     CHECK(tracker->changed(0, black, none));
     CHECK(!tracker->changed(0, black, none));
@@ -335,16 +336,16 @@ void the_tracker_reports_changed_lines() {
     planes.words = 2;
     planes.window_start = 0x81;
     planes.window_stop = 0x1C1;
-    planes.palette[1] = kBlue;
+    planes.palette[1] = rgb12(kBlue);
     CHECK(tracker->changed(1, red, planes));
     CHECK(!tracker->changed(1, red, planes));
     planes.data[0][1] = 0x8000;
     CHECK(tracker->changed(1, red, planes));
-    planes.palette[2] = kGreen;
+    planes.palette[2] = rgb12(kGreen);
     planes.data[0][2] = 0x1234;
     planes.data[1][0] = 0x1234;
     CHECK(!tracker->changed(1, red, planes));
-    planes.palette[1] = kGreen;
+    planes.palette[1] = rgb12(kGreen);
     CHECK(tracker->changed(1, red, planes));
 }
 
@@ -1132,10 +1133,10 @@ void a_served_request_holds_the_copper_until_released() {
     beam.run_to_line(0xA0);
     CHECK_EQ(beam.held(), 0);
     CHECK_EQ(beam.lines_done(), 0xA0u);
-    CHECK_EQ(r.frame->bitplanes[0x7F].palette[1], kRed);
-    CHECK_EQ(r.frame->bitplanes[0x7F].palette[2], kRed);
-    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], kGreen);
-    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], kBlue);
+    CHECK_EQ(r.frame->bitplanes[0x7F].palette[1], rgb12(kRed));
+    CHECK_EQ(r.frame->bitplanes[0x7F].palette[2], rgb12(kRed));
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], rgb12(kGreen));
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], rgb12(kBlue));
 
     // Held again, the frame's end runs the copper to the end.
     r.chips.write_word(CustomChips::COLOR00 + 4, kRed);
@@ -1146,7 +1147,7 @@ void a_served_request_holds_the_copper_until_released() {
     CHECK_EQ(beam.held(), kCopper);
     beam.finish();
     CHECK_EQ(beam.lines_done(), 313u);
-    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], kBlue);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[2], rgb12(kBlue));
 
     // With INTENA's bit off, or none to hold at, the copper runs on.
     for (const u16 intena : {kCopper, CustomChips::kMasterEnable}) {
@@ -1567,9 +1568,9 @@ void a_poll_that_loses_its_processor_still_splits_at_its_line() {
     beam.uncap();
     CHECK(!beam.capped());
     beam.run_to_line(0x90);
-    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], kRed);
-    CHECK_EQ(r.frame->bitplanes[0x81].palette[1], kGreen);
-    CHECK_EQ(r.frame->bitplanes[0x8C].palette[1], kGreen);
+    CHECK_EQ(r.frame->bitplanes[0x80].palette[1], rgb12(kRed));
+    CHECK_EQ(r.frame->bitplanes[0x81].palette[1], rgb12(kGreen));
+    CHECK_EQ(r.frame->bitplanes[0x8C].palette[1], rgb12(kGreen));
     beam.finish();
 
     // Reads far apart are no poll; a read the copper does not wait for, or

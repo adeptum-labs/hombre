@@ -213,13 +213,14 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.pf2pri = (chips.bplcon2() & kPlayfield2Priority) != 0;
     out.half = fetch.planes == CustomChips::kBitplanes && !fetch.hires && !out.dual &&
                (chips.bplcon0() & CustomChips::kHoldAndModify) == 0;
+    out.lisa = chips.has_aga();
     const u16 con1 = chips.bplcon1();
     const u16 bits = fetch.hires ? kHiresDelayBits : kDelayBits;
     // A low resolution pixel of delay is two high resolution ones.
     out.delay[0] = static_cast<u8>((con1 & bits) * 2);
     out.delay[1] = static_cast<u8>(((con1 >> kEvenDelayShift) & bits) * 2);
     for (u32 i = 1; i < kPlaneColours; ++i) {
-        out.palette[i] = chips.colour(i);
+        out.palette[i] = chips.colour_rgb(i);
     }
 }
 
@@ -232,8 +233,8 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
     }
     if (words != other.words || first != other.first || window_start != other.window_start ||
         window_stop != other.window_stop || hires != other.hires || dual != other.dual ||
-        (dual && pf2pri != other.pf2pri) || half != other.half || delay[0] != other.delay[0] ||
-        delay[1] != other.delay[1]) {
+        (dual && pf2pri != other.pf2pri) || half != other.half || lisa != other.lisa ||
+        delay[0] != other.delay[0] || delay[1] != other.delay[1]) {
         return false;
     }
     const u32 colours =

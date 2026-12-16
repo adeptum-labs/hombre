@@ -657,7 +657,7 @@ ChipsetLine noise_line(u64 seed) {
     u32 hpos = 0;
     for (u32 i = 0; i < made.line.count; ++i) {
         made.line.segments[i] =
-            CopperSegment{static_cast<u8>(hpos), static_cast<u16>(noise.next(0x1000))};
+            CopperSegment{static_cast<u8>(hpos), noise.next(0x1000000)};
         hpos += noise.next(32);
     }
     BitplaneLine& planes = made.planes;
@@ -669,8 +669,8 @@ ChipsetLine noise_line(u64 seed) {
     planes.window_stop = static_cast<u16>(0x180 + noise.next(0x59));
     planes.delay[0] = static_cast<u8>(noise.next(16));
     planes.delay[1] = static_cast<u8>(noise.next(16));
-    for (u16& colour : planes.palette) {
-        colour = static_cast<u16>(noise.next(0x1000));
+    for (u32& colour : planes.palette) {
+        colour = noise.next(0x1000000);
     }
     for (auto& plane : planes.data) {
         for (u16& word : plane) {
@@ -682,20 +682,16 @@ ChipsetLine noise_line(u64 seed) {
 
 // The window's row worked out a column at a time, each colour on its own.
 void reference_window_row(const ChipsetLine& from, const DisplayWindow& window, u32* rgb) {
-    const auto rgb_of = [](u16 colour) {
-        return (((colour >> 8) & 0xFu) * 0x11u << 16) | (((colour >> 4) & 0xFu) * 0x11u << 8) |
-               ((colour & 0xFu) * 0x11u);
-    };
     u8 pixels[kMaxWindowColumns];
     plane_pixels(from.planes, window.left * 2, window.columns(), pixels);
     u32 next = 1;
-    u32 value = rgb_of(from.line.segments[0].rgb);
+    u32 value = from.line.segments[0].rgb;
     for (u32 x = 0; x < window.columns(); ++x) {
         const u32 hpos = (window.left * 2 + x) / 4;
         for (; next < from.line.count && from.line.segments[next].hpos <= hpos; ++next) {
-            value = rgb_of(from.line.segments[next].rgb);
+            value = from.line.segments[next].rgb;
         }
-        rgb[x] = pixels[x] != 0 ? rgb_of(from.planes.palette[pixels[x]]) : value;
+        rgb[x] = pixels[x] != 0 ? from.planes.palette[pixels[x]] : value;
     }
 }
 

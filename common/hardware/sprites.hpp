@@ -128,7 +128,7 @@ struct SpriteLine {
     bool dual;
     u16 window_start;
     u16 window_stop;
-    u16 palette[kSpriteColours];
+    u32 palette[kSpriteColours];
     SpriteStart starts[kMaxSpriteStarts];
 
     // Equal when the lines show the same sprites: what neither shows is

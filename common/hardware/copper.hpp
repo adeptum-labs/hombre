@@ -57,7 +57,7 @@
 // blitter-finished-disable bit is clear; it waits up to the line it was
 // asked to run to, and goes on from there in a later call.
 //
-// What the frame shows is, for each line, the background colour, COLOR00,
+// What the frame shows is, for each line, the background colour, 0xRRGGBB,
 // as segments of the line, and over it the bitplanes the line fetches, in
 // the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
 // moves the plane pointers on line by line as on the chips, so a list
@@ -84,7 +84,7 @@ struct CopperMemory {
 // The colour from colour clock hpos of its line on.
 struct CopperSegment {
     u8 hpos;
-    u16 rgb;
+    u32 rgb;
 
     bool operator==(const CopperSegment&) const = default;
 };
@@ -95,7 +95,7 @@ struct CopperLine {
     u32 count;
     CopperSegment segments[kCopperMaxSegments];
 
-    u16 colour_at(u32 hpos) const;
+    u32 colour_at(u32 hpos) const;
     bool operator==(const CopperLine& other) const;
 };
 
@@ -193,7 +193,7 @@ private:
     void fetch_line(u32 line, bool started);
     void apply_pending_modulo();
     void collide_lines_to(u32 last);
-    void change_colour(u16 colour);
+    void change_colour(u32 colour);
     CopperLine plain_line() const;
 
     CopperMemory memory_{};
@@ -204,7 +204,7 @@ private:
     u64 frame_ = 0;
     u64 end_ = 0;
     u32 pc_ = 0;
-    u16 colour_ = 0;
+    u32 colour_ = 0;
     u64 pos_ = 0;
     u32 line_ = 0;
     u32 fetched_ = 0;

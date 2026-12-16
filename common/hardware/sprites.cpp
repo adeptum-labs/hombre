@@ -208,7 +208,7 @@ void SpriteChannels::compare(u32 line, u32 sprite, u32 from, u32 to) {
             front_pairs(static_cast<u16>((con2 >> kFrontShift) & kFrontBits));
         out.dual = (chips_->bplcon0() & CustomChips::kDualPlayfield) != 0;
         for (u32 i = 0; i < kSpriteColours; ++i) {
-            out.palette[i] = chips_->colour(16 + i);
+            out.palette[i] = chips_->colour_rgb(16 + i);
         }
     }
     out.starts[out.count++] =

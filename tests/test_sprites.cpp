@@ -239,7 +239,7 @@ void a_later_start_cuts_the_one_before() {
     line.count = 2;
     line.window_start = 0x81;
     line.window_stop = 0x1C1;
-    line.palette[1] = 0x0F00;
+    line.palette[1] = 0xFF0000;
     line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
     line.starts[1] = SpriteStart{0x88, 0x0000, 0x0000, 0, 0};
 
@@ -272,7 +272,7 @@ void sprites_show_only_inside_the_window() {
     line.count = 1;
     line.window_start = 0x81;
     line.window_stop = 0x1C1;
-    line.palette[1] = 0x0F00;
+    line.palette[1] = 0xFF0000;
     line.starts[0] = SpriteStart{0x78, 0xFFFF, 0x0000, 0, 0};
     u8 pixels[640]{};
     add_sprite_pixels(line, 0x81 * 2, 640, pixels);
@@ -334,7 +334,7 @@ void priority_puts_pairs_in_front_of_or_behind_the_playfield() {
     line.count = 1;
     line.window_start = 0x81;
     line.window_stop = 0x1C1;
-    line.palette[1] = 0x0F00;
+    line.palette[1] = 0xFF0000;
     line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
     u8 pixels[640]{};
     add_sprite_pixels(line, 0x81 * 2, 640, pixels);
@@ -348,7 +348,7 @@ void dual_playfields_keep_their_own_sprite_priority() {
     line.dual = true;
     line.window_start = 0x81;
     line.window_stop = 0x1C1;
-    line.palette[1] = 0x0F00;
+    line.palette[1] = 0xFF0000;
     line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
 
     u8 pixels[640];
@@ -413,9 +413,9 @@ void attached_pairs_take_fifteen_colours() {
     line.count = 2;
     line.window_start = 0x81;
     line.window_stop = 0x1C1;
-    line.palette[3] = 0x000F;
-    line.palette[4] = 0x0F00;
-    line.palette[7] = 0x0ABC;
+    line.palette[3] = 0x0000FF;
+    line.palette[4] = 0xFF0000;
+    line.palette[7] = 0xAABBCC;
     line.starts[0] = SpriteStart{0x80, 0x8000, 0x8000, 0, 1};
     line.starts[1] = SpriteStart{0x80, 0xC000, 0x0000, 1, 1};
 
@@ -510,7 +510,7 @@ void the_tracker_sees_sprite_changes() {
     sprites.count = 1;
     sprites.window_start = 0x81;
     sprites.window_stop = 0x1C1;
-    sprites.palette[1] = 0x0F00;
+    sprites.palette[1] = 0xFF0000;
     sprites.starts[0] = SpriteStart{0x80, 0x8000, 0x0000, 0, 0};
     CHECK(tracker->changed(1, line, planes, sprites));
     CHECK(!tracker->changed(1, line, planes, sprites));
@@ -520,7 +520,7 @@ void the_tracker_sees_sprite_changes() {
     // A line without sprites shows nothing of its palette.
     const SpriteLine first{};
     SpriteLine second{};
-    second.palette[1] = 0x0FFF;
+    second.palette[1] = 0xFFFFFF;
     CHECK(first == second);
 }
 

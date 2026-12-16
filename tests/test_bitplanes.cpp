@@ -92,11 +92,6 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     }
 }
 
-u32 rgb_of(u16 colour) {
-    return (((colour >> 8) & 0xFu) * 0x11u << 16) | (((colour >> 4) & 0xFu) * 0x11u << 8) |
-           ((colour & 0xFu) * 0x11u);
-}
-
 // A line of noise whose window and fetch lie anywhere from well left of a
 // display window to well right of it, empty windows among them.
 void noise_planes(Noise& noise, BitplaneLine& line) {
@@ -106,6 +101,7 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
     line.pf2pri = noise.next(2) != 0;
     line.half = line.planes == CustomChips::kBitplanes && !line.hires && !line.dual &&
                 noise.next(2) != 0;
+    line.lisa = noise.next(2) != 0;
     // Few words often, so that the data ends inside what is asked for.
     line.words =
         static_cast<u8>(noise.next(noise.next(4) == 0 ? 4 : kMaxFetchWords + 1));
@@ -117,8 +113,8 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
     // A low resolution line is delayed by up to 30 high resolution pixels.
     line.delay[0] = static_cast<u8>(noise.next(31));
     line.delay[1] = static_cast<u8>(noise.next(4) == 0 ? line.delay[0] : noise.next(31));
-    for (u16& colour : line.palette) {
-        colour = static_cast<u16>(noise.next(0x1000));
+    for (u32& colour : line.palette) {
+        colour = noise.next(0x1000000);
     }
     for (auto& plane : line.data) {
         for (u16& word : plane) {
@@ -349,7 +345,7 @@ void extra_half_bright_halves_colours() {
     line.half = true;
     line.data[0][0] = 0x8000;
     line.data[5][0] = 0xC000;
-    line.palette[1] = 0xF93;
+    line.palette[1] = rgb12(0xF93);
     u8 pixels[6]{};
     plane_pixels(line, 0x81 * 2, 6, pixels);
     CHECK_EQ(u32{pixels[0]}, 33u);
@@ -357,7 +353,7 @@ void extra_half_bright_halves_colours() {
     CHECK_EQ(u32{pixels[4]}, 0u);
     CopperLine copper{};
     copper.count = 1;
-    copper.segments[0] = CopperSegment{0, 0x864};
+    copper.segments[0] = CopperSegment{0, rgb12(0x864)};
     const DisplayWindow window{0, 1, 0x81, 3};
     u32 rgb[6]{};
     window_row(copper, line, window, rgb);
@@ -391,16 +387,23 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
     u8 pixels[kMaxWindowColumns];
     reference_pixels(planes, window.left * 2, columns, pixels);
     u32 next = 1;
-    u32 value = rgb_of(line.segments[0].rgb);
+    u32 background = line.segments[0].rgb;
+    const bool half = planes.planes != 0 && planes.half;
+    const bool lisa = planes.planes != 0 && planes.lisa;
     for (u32 x = 0; x < columns; ++x) {
         const u32 hpos = (window.left * 2 + x) / 4;
         for (; next < line.count && line.segments[next].hpos <= hpos; ++next) {
-            value = rgb_of(line.segments[next].rgb);
+            background = line.segments[next].rgb;
         }
-        const u32 number = pixels[x] % kPlaneColours;
-        const u32 whole = number != 0 ? rgb_of(planes.palette[number]) : value;
-        // Half of each level of a 4 bit colour, in the 8 bits it spreads to.
-        rgb[x] = pixels[x] < kPlaneColours ? whole : ((whole >> 4 & 0x0E0E0E) >> 1) * 0x11;
+        const u32 code = pixels[x];
+        if (code == 0) {
+            rgb[x] = background;
+            continue;
+        }
+        const u32 number = code % kPlaneColours;
+        const u32 base = number != 0 ? planes.palette[number] : background;
+        const bool dim = half && code >= kPlaneColours;
+        rgb[x] = dim ? (lisa ? halved_lisa(base) : halved_denise(base)) : base;
     }
 }
 
@@ -418,7 +421,7 @@ void random_lines_give_the_same_rows() {
         for (u32 s = 0; s < line.count; ++s) {
             line.segments[s] =
                 CopperSegment{static_cast<u8>(i % 16 == 0 ? noise.next(0x100) : hpos),
-                              static_cast<u16>(noise.next(0x1000))};
+                              noise.next(0x1000000)};
             hpos += noise.next(apart);
             hpos = hpos < 0xFF ? hpos : 0xFF;
         }

@@ -54,7 +54,8 @@
 // both are, and BPLCON2's PF2PRI puts playfield 2 in front when both show.
 // Six low resolution planes of one playfield without HAM are extra half
 // bright: plane 6 set shows the colour the other five pick at half its
-// level, so such pixels are numbered kPlaneColours and up.
+// level, so such pixels are numbered kPlaneColours and up. A line from Lisa
+// halves each 8-bit level; on OCS and ECS Denise halves each 4-bit level.
 // Lines of more planes than the resolution fetches, and super high
 // resolution ones, fetch, so the pointers move as on the chips, but show
 // only the background.
@@ -93,11 +94,11 @@ bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
 // resolution when hires, the first pixel at low resolution position first,
 // the odd planes' delayed by delay[0] and the even ones' by delay[1] high
 // resolution pixels, inside the horizontal window from low resolution
-// position window_start up to window_stop, in the colours of palette, whose
-// entry 0 is not used: the background comes from COLOR00 as the beam meets
-// it. With dual the odd planes are playfield 1 and the even ones playfield
-// 2, pf2pri putting playfield 2 in front. With half, plane 6 halves the
-// colour.
+// position window_start up to window_stop, in the colours of palette,
+// 0xRRGGBB, whose entry 0 is not used: the background comes from COLOR00 as
+// the beam meets it. With dual the odd planes are playfield 1 and the even
+// ones playfield 2, pf2pri putting playfield 2 in front. With half, plane 6
+// halves the colour: each 8-bit level when lisa, each 4-bit level otherwise.
 struct BitplaneLine {
     u8 planes;
     u8 words;
@@ -108,8 +109,9 @@ struct BitplaneLine {
     bool dual;
     bool pf2pri;
     bool half;
+    bool lisa;
     u8 delay[2];
-    u16 palette[kPlaneColours];
+    u32 palette[kPlaneColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];
 
     // Equal when the lines show the same pixels in the same colours: what
