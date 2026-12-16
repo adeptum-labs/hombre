@@ -63,6 +63,10 @@ Xhci* usb_xhci_controller(u32 i);
 
 UsbStatus usb_keyboard_status();
 
+// True when a keyboard is ready or an xHCI controller runs, so that a
+// keyboard can still be plugged in.
+bool usb_keyboard_possible();
+
 // The outcome of usb_keyboard_start, or of the keyboard since: its status
 // and the "usb: ..." line that says why. Before a start, the line says so.
 UsbResult usb_keyboard_result();

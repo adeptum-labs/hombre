@@ -97,10 +97,10 @@ void relax(void*) {
 bool halt(void*, const u32* kicks, u32 seen) {
     if ((irq_save() & kRflagsInterrupt) == 0) {
         relax(nullptr);
-        return usb_keyboard_status() == UsbStatus::Ready;
+        return usb_keyboard_possible();
     }
     halt_while([&] { return __atomic_load_n(kicks, __ATOMIC_ACQUIRE) == seen; });
-    return usb_keyboard_status() == UsbStatus::Ready;
+    return usb_keyboard_possible();
 }
 
 void slow_tick(void*, bool slow) {

@@ -303,6 +303,19 @@ UsbStatus usb_keyboard_status() {
     return status;
 }
 
+bool usb_keyboard_possible() {
+    if (status == UsbStatus::Ready) {
+        return true;
+    }
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < started; ++i) {
+        if (controllers[i].running()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 UsbResult usb_keyboard_result() {
     return UsbResult{status, last_message != nullptr ? last_message : "usb: not started"};
 }

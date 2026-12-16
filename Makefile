@@ -1434,14 +1434,18 @@ check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
 	    "usb: storage 0 ready 81920 sectors QEMU QEMU HARDDISK" \
 	    "usb: storage 0: USB0: FAT volume, 79872 sectors"
 	$(BOOT_CHECK) --no-ps2 --usb-kbd --disk $(TEST_DISK) \
-	    --hmp-after "usb: keyboard ready" "device_del kbd0" \
+	    --hmp-after "shell: ready" "device_del kbd0" \
 	    --hmp-after "usb: keyboard removed" "device_add usb-kbd,bus=xhci.0,port=1,id=kbd2" \
-	    --hmp-after "usb: xhci 0 port 5: keyboard" "sendkey f12" \
-	    "usb: keyboard removed" "usb: xhci 0 port 5: keyboard" "monitor: open"
+	    --hmp-after "usb: xhci 0 port 5: keyboard" "sendkey w;sendkey h;sendkey y;sendkey ret" \
+	    --hmp-after "shell: builtin why returned 0" "sendkey f12" \
+	    "usb: keyboard removed" "usb: xhci 0 port 5: keyboard" \
+	    "shell: builtin why returned 0" "monitor: open"
 	$(BOOT_CHECK) --no-ps2 --usb-device usb-mouse --disk $(TEST_DISK) \
-	    --hmp-after "usb: no keyboard found" "device_add usb-kbd,bus=xhci.0,id=late" \
-	    --hmp-after "usb: keyboard ready" "sendkey f12" \
-	    "usb: no keyboard found" "usb: keyboard ready" "monitor: open"
+	    --hmp-after "shell: ready" "device_add usb-kbd,bus=xhci.0,id=late" \
+	    --hmp-after "usb: keyboard ready" "sendkey w;sendkey h;sendkey y;sendkey ret" \
+	    --hmp-after "shell: builtin why returned 0" "sendkey f12" \
+	    "usb: no keyboard found" "usb: keyboard ready" \
+	    "shell: builtin why returned 0" "monitor: open"
 	$(BOOT_CHECK) --no-ps2 --usb-kbd --usb-device usb-hub,bus=xhci.0,port=2,id=hub0 \
 	    --disk $(TEST_DISK) \
 	    --hmp-after "usb: hub on port 6" "device_add usb-kbd,bus=xhci.0,port=2.3,id=late" \

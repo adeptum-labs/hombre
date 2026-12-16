@@ -1100,10 +1100,10 @@ bool shell_closing(const Console& c) {
 }
 
 // Whether a task that waits on the console has something to go on with: keys,
-// or a keyboard that is gone, and for the shell at its prompt its end or a
+// or no keyboard can come, and for the shell at its prompt its end or a
 // move of its window.
 bool console_has_news(const Console& c, bool prompt) {
-    if (c.key_count > 0 || usb_keyboard_status() != UsbStatus::Ready) {
+    if (c.key_count > 0 || !usb_keyboard_possible()) {
         return true;
     }
     return prompt && (shell_closing(c) || (c.index != 0 && !c.shell.is_open()) ||
@@ -1542,7 +1542,7 @@ void wake_for_chip_keys() {
 // the bytes.
 void poll_keys() {
     follow_chip_input();
-    if (usb_keyboard_status() != UsbStatus::Ready) {
+    if (!usb_keyboard_possible()) {
         return;
     }
     // The boot processor's tick takes the keys to the chips meanwhile, and
@@ -1985,8 +1985,9 @@ bool hook_trampoline(void*) {
         apic_resume_timer();
         monitor_core_slowed(false);
     }
-    // Without a keyboard nothing could stop a blocked program: let the run end.
-    return usb_keyboard_status() == UsbStatus::Ready;
+    // Without a possible keyboard nothing could stop a blocked program: let
+    // the run end.
+    return usb_keyboard_possible();
 }
 
 void task_entry(void* arg) {
@@ -3119,7 +3120,7 @@ u32 console_read(void* ctx, u8* buf, u32 size) {
         }
         u8 ch = 0;
         if (!key_queue_pop(c, ch)) {
-            if (usb_keyboard_status() != UsbStatus::Ready) {
+            if (!usb_keyboard_possible()) {
                 if (len > 0) {
                     c.shell.end_line();
                 }
@@ -3163,7 +3164,7 @@ bool console_ready(void* ctx, u32 timeout_us) {
     if (c.key_count > 0) {
         return true;
     }
-    if (usb_keyboard_status() != UsbStatus::Ready) {
+    if (!usb_keyboard_possible()) {
         return false;
     }
     poll_mouse();
@@ -3183,7 +3184,7 @@ bool console_ready(void* ctx, u32 timeout_us) {
         if (jit.stop_requested()) {
             return false;
         }
-        if (usb_keyboard_status() != UsbStatus::Ready) {
+        if (!usb_keyboard_possible()) {
             return false;
         }
         c.input_wait = true;
@@ -4307,7 +4308,7 @@ void end_boot_shell(Console& boot) {
     boot.shell.close();
     boot.open = false;
     log_line("shell: boot shell ended");
-    while (usb_keyboard_status() == UsbStatus::Ready) {
+    while (usb_keyboard_possible()) {
         task_host_poll(nullptr);
         key_queue_clear(boot);
         wait_for_work(boot, false);
@@ -4334,7 +4335,7 @@ void shell_loop(Console& c) {
         c.line_editor.key('\n');
         c.line_mode = true;
     }
-    while (usb_keyboard_status() == UsbStatus::Ready &&
+    while (usb_keyboard_possible() &&
            (c.index == 0 || c.shell.is_open()) && !shell_closing(c)) {
         if (c.index == 0 && reopen_boot_shell(c)) {
             write_shell_prompt(c);
@@ -4366,7 +4367,7 @@ void shell_loop(Console& c) {
     if (c.index == 0 && (c.commands.ended() || shell_closing(c))) {
         end_boot_shell(c);
     }
-    if (c.index == 0) {
+    if (c.index == 0 && !usb_keyboard_possible()) {
         c.shell.print_line(usb_keyboard_result().message);
         rest_boot_task("shell: the boot shell has no keyboard");
     }
@@ -4646,7 +4647,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     (void)reopen_boot_shell(boot);
     if (boot.shell.is_open()) {
         write_shell_prompt(boot);
-        if (usb_keyboard_status() == UsbStatus::Ready) {
+        if (usb_keyboard_possible()) {
             shell_loop(boot);
         }
         // No keyboard: the window says why, and the boot ends as it always did.
