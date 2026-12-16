@@ -71,12 +71,13 @@ u32 PrivateSpaces::make_space(u64 key) {
         if (window == nullptr) {
             return kNone;
         }
-        if (!host_.create(host_.ctx, i)) {
+        void* tables = host_.create(host_.ctx);
+        if (tables == nullptr) {
             TableMemory::give(window);
             return kNone;
         }
         __builtin_memset(window, 0, sizeof(u32) * kPrivateUnits);
-        spaces_[i] = Space{key, window, 0, true};
+        spaces_[i] = Space{key, window, tables, 0, true};
         ++used_;
         return i;
     }
@@ -162,14 +163,14 @@ void PrivateSpaces::show(u32 space, u32 store, u32 from, u32 count, u32 first) {
     for (u32 i = 0; i < count; ++i) {
         spaces_[space].window[first + i] = entry(store, from + i);
         p[from + i] = static_cast<u16>(first + i);
-        host_.map(host_.ctx, space, first + i, st.phys[from + i]);
+        host_.map(host_.ctx, spaces_[space].tables, first + i, st.phys[from + i]);
     }
 }
 
 // The host hides the units, everywhere, before the books say they are
 // free: no block goes back while a processor may still reach it.
 void PrivateSpaces::hide(u32 space, u32 first, u32 count) {
-    host_.unmap(host_.ctx, space, first, count);
+    host_.unmap(host_.ctx, spaces_[space].tables, first, count);
     u32* window = spaces_[space].window;
     for (u32 u = first; u < first + count; ++u) {
         if (window[u] != 0) {
@@ -374,7 +375,7 @@ u32 PrivateSpaces::enter(u64 key) {
     if (space == kNone) {
         return 0;
     }
-    host_.install(host_.ctx, space);
+    host_.install(host_.ctx, spaces_[space].tables);
     return kPrivateWindowEnd;
 }
 
@@ -386,7 +387,7 @@ u32 PrivateSpaces::end(u64 key) {
     const u32 units = spaces_[space].units;
     // The tables go first, from every processor: then nothing reaches the
     // blocks any more.
-    host_.destroy(host_.ctx, space);
+    host_.destroy(host_.ctx, spaces_[space].tables);
     for (u32 i = 0; i < stores_.size(); ++i) {
         if (stores_[i].handle != 0 && stores_[i].space == space) {
             drop_store(i);

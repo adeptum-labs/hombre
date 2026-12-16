@@ -181,6 +181,7 @@ void ending_a_key_gives_everything_back() {
     CHECK(mmu.calls.back() == "destroy 0");
     CHECK_EQ(mmu.taken(), 0u);
     CHECK_EQ(s.spaces(), 0u);
+    CHECK_EQ(mmu.live_tables(), 0u);
     CHECK_EQ(s.end(7), 0u);
     CHECK(s.alloc(7, 1, 0) != 0);
     CHECK(mmu.calls.back() == "create 0");
@@ -206,6 +207,7 @@ void a_refused_space_takes_nothing() {
     CHECK_EQ(s.create_store(7, 1, 0), 0u);
     CHECK_EQ(mmu.taken(), 0u);
     CHECK_EQ(s.spaces(), 0u);
+    CHECK_EQ(mmu.live_tables(), 0u);
 }
 
 void the_space_table_is_bounded() {

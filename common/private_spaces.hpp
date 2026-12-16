@@ -40,8 +40,9 @@ inline bool in_private_window(u32 addr) {
 }
 
 // The machine's side of private memory: 2 MiB blocks of memory the guest
-// cannot otherwise reach, and the page tables that show them. A space is a
-// window's tables, numbered below PrivateSpaces::kMaxSpaces.
+// cannot otherwise reach, and the page tables that show them. Each space
+// has tables of its own: create makes them, the other calls name them,
+// and after destroy they are named no more.
 struct PrivateHost {
     void* ctx = nullptr;
     // A cleared block, 0 when none is left; one given back; how many are
@@ -49,18 +50,19 @@ struct PrivateHost {
     u64 (*take_block)(void* ctx) = nullptr;
     void (*give_block)(void* ctx, u64 phys) = nullptr;
     u32 (*blocks_left)(void* ctx) = nullptr;
-    // Empty tables for the space; false when there is no memory for them.
-    bool (*create)(void* ctx, u32 space) = nullptr;
-    // Shows the block at the space's unit, where nothing showed.
-    void (*map)(void* ctx, u32 space, u32 unit, u64 phys) = nullptr;
+    // Empty tables for a new space; nullptr when there is no memory for
+    // them.
+    void* (*create)(void* ctx) = nullptr;
+    // Shows the block at the unit of the tables, where nothing showed.
+    void (*map)(void* ctx, void* tables, u32 unit, u64 phys) = nullptr;
     // Hides count units from first, and returns once no processor can
     // reach them any more.
-    void (*unmap)(void* ctx, u32 space, u32 first, u32 count) = nullptr;
-    // Takes the space off every processor and frees its tables, with the
-    // same guarantee.
-    void (*destroy)(void* ctx, u32 space) = nullptr;
-    // Makes the calling processor show the space.
-    void (*install)(void* ctx, u32 space) = nullptr;
+    void (*unmap)(void* ctx, void* tables, u32 first, u32 count) = nullptr;
+    // Takes the tables off every processor and frees them, with the same
+    // guarantee.
+    void (*destroy)(void* ctx, void* tables) = nullptr;
+    // Makes the calling processor show the tables.
+    void (*install)(void* ctx, void* tables) = nullptr;
 };
 
 // What PrivateInfo tells, in units.
@@ -84,7 +86,6 @@ public:
     static constexpr u32 kMaxSpaces = 64;
     static constexpr u32 kMaxStores = 4096;
     static constexpr u32 kMaxStoreUnits = 2048;
-    static constexpr u32 kNoSpace = 0xFFFFFFFFu;
 
     constexpr PrivateSpaces() = default;
     // Frees the tables of the books; the blocks are the host's to reclaim.
@@ -121,8 +122,9 @@ public:
 private:
     struct Space {
         u64 key = 0;
-        u32* window = nullptr;  // kPrivateUnits entries, 0 for a free unit
-        u32 units = 0;          // held by its stores, shown or not
+        u32* window = nullptr;   // kPrivateUnits entries, 0 for a free unit
+        void* tables = nullptr;  // the host's, from create
+        u32 units = 0;           // held by its stores, shown or not
         bool used = false;
     };
     struct Store {

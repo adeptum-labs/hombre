@@ -31,6 +31,7 @@
 
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -56,29 +57,34 @@ struct Reservation {
     u8* base = nullptr;
 };
 
-// The machine's side of private memory: 2 MiB blocks of a memfd, shown in
-// a reservation as the kernel's tables show them, or only recorded when
-// there is no reservation. Blocks start full of 0xEE, so that a block
-// handed out uncleared shows.
+// The machine's side of private memory: 2 MiB blocks, shown in a
+// reservation as the kernel's tables show them. With a reservation the
+// blocks are those of a memfd and start full of 0xEE, so that a block
+// handed out uncleared shows; without one they are only numbers and the
+// tables only recorded, so that a test may use thousands of them.
 class FakeMmu {
 public:
     static constexpr u64 kFirstPhys = 0x100000000ull;
 
     FakeMmu(u32 blocks, u8* guest) : blocks_(blocks), guest_(guest) {
-        fd_ = memfd_create("private", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(bytes())) == 0);
-        void* view = mmap(nullptr, bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        CHECK(view != MAP_FAILED);
-        view_ = static_cast<u8*>(view);
-        std::memset(view_, 0xEE, bytes());
+        if (guest_ != nullptr) {
+            fd_ = memfd_create("private", 0);
+            CHECK(fd_ >= 0);
+            CHECK(ftruncate(fd_, static_cast<off_t>(bytes())) == 0);
+            void* view = mmap(nullptr, bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+            CHECK(view != MAP_FAILED);
+            view_ = static_cast<u8*>(view);
+            std::memset(view_, 0xEE, bytes());
+        }
         for (u32 i = blocks; i-- > 0;) {
             free_.push_back(kFirstPhys + u64{i} * kPrivateUnit);
         }
     }
     ~FakeMmu() {
-        munmap(view_, bytes());
-        close(fd_);
+        if (view_ != nullptr) {
+            munmap(view_, bytes());
+            close(fd_);
+        }
     }
     FakeMmu(const FakeMmu&) = delete;
     FakeMmu& operator=(const FakeMmu&) = delete;
@@ -88,21 +94,52 @@ public:
     }
 
     u32 taken() const { return blocks_ - static_cast<u32>(free_.size()); }
-    // The block unit of space shows, 0 for none.
+    // Tables made and not yet destroyed.
+    u32 live_tables() const { return static_cast<u32>(tables_.size()); }
+    // The block unit of the tables numbered space shows, 0 for none.
     u64 phys_at(u32 space, u32 unit) const {
-        const auto found = spaces_[space].find(unit);
-        return found == spaces_[space].end() ? 0 : found->second;
+        const Tables* t = numbered(space);
+        if (t == nullptr) {
+            return 0;
+        }
+        const auto found = t->units.find(unit);
+        return found == t->units.end() ? 0 : found->second;
     }
 
-    // "create S", "unmap S FIRST COUNT", "destroy S" and "install S", in
-    // order.
+    // "create N", "unmap N FIRST COUNT", "destroy N" and "install N", in
+    // order. N numbers the tables: the lowest number no live tables had
+    // when they were made.
     std::vector<std::string> calls;
     bool refuse_create = false;
 
 private:
+    struct Tables {
+        u32 number = 0;
+        std::map<u32, u64> units;
+    };
+
     u64 bytes() const { return u64{blocks_} * kPrivateUnit; }
     static FakeMmu& of(void* ctx) { return *static_cast<FakeMmu*>(ctx); }
     u8* at(u32 unit) const { return guest_ + kPrivateWindowStart + u64{unit} * kPrivateUnit; }
+
+    const Tables* numbered(u32 number) const {
+        for (const auto& t : tables_) {
+            if (t->number == number) {
+                return t.get();
+            }
+        }
+        return nullptr;
+    }
+
+    // The tables a call names, which must be live.
+    Tables& live(void* tables) {
+        for (const auto& t : tables_) {
+            if (t.get() == tables) {
+                return *t;
+            }
+        }
+        check::fail(__FILE__, __LINE__, "tables that are not live");
+    }
 
     void show(u32 unit, u64 phys) {
         if (guest_ != nullptr) {
@@ -126,15 +163,17 @@ private:
         }
         const u64 phys = f.free_.back();
         f.free_.pop_back();
-        std::memset(f.view_ + (phys - kFirstPhys), 0, kPrivateUnit);
+        if (f.view_ != nullptr) {
+            std::memset(f.view_ + (phys - kFirstPhys), 0, kPrivateUnit);
+        }
         return phys;
     }
 
-    // A block goes back only once no space shows it.
+    // A block goes back only once no tables show it.
     static void give(void* ctx, u64 phys) {
         FakeMmu& f = of(ctx);
-        for (const auto& space : f.spaces_) {
-            for (const auto& [unit, shown] : space) {
+        for (const auto& t : f.tables_) {
+            for (const auto& [unit, shown] : t->units) {
                 CHECK(shown != phys);
             }
         }
@@ -143,58 +182,70 @@ private:
 
     static u32 left(void* ctx) { return static_cast<u32>(of(ctx).free_.size()); }
 
-    static bool create(void* ctx, u32 space) {
+    static void* create(void* ctx) {
         FakeMmu& f = of(ctx);
-        f.calls.push_back("create " + std::to_string(space));
-        f.spaces_[space].clear();
-        return !f.refuse_create;
+        u32 number = 0;
+        while (f.numbered(number) != nullptr) {
+            ++number;
+        }
+        f.calls.push_back("create " + std::to_string(number));
+        if (f.refuse_create) {
+            return nullptr;
+        }
+        f.tables_.push_back(std::make_unique<Tables>());
+        f.tables_.back()->number = number;
+        return f.tables_.back().get();
     }
 
-    static void map(void* ctx, u32 space, u32 unit, u64 phys) {
+    static void map(void* ctx, void* tables, u32 unit, u64 phys) {
         FakeMmu& f = of(ctx);
-        f.spaces_[space][unit] = phys;
-        if (f.shown_ == space) {
+        Tables& t = f.live(tables);
+        t.units[unit] = phys;
+        if (f.shown_ == &t) {
             f.show(unit, phys);
         }
     }
 
-    static void unmap(void* ctx, u32 space, u32 first, u32 count) {
+    static void unmap(void* ctx, void* tables, u32 first, u32 count) {
         FakeMmu& f = of(ctx);
-        f.calls.push_back("unmap " + std::to_string(space) + " " + std::to_string(first) + " " +
+        Tables& t = f.live(tables);
+        f.calls.push_back("unmap " + std::to_string(t.number) + " " + std::to_string(first) + " " +
                           std::to_string(count));
         for (u32 unit = first; unit < first + count; ++unit) {
-            f.spaces_[space].erase(unit);
-            if (f.shown_ == space) {
+            t.units.erase(unit);
+            if (f.shown_ == &t) {
                 f.hide(unit);
             }
         }
     }
 
-    static void destroy(void* ctx, u32 space) {
+    static void destroy(void* ctx, void* tables) {
         FakeMmu& f = of(ctx);
-        f.calls.push_back("destroy " + std::to_string(space));
-        if (f.shown_ == space) {
-            for (const auto& [unit, phys] : f.spaces_[space]) {
+        Tables& t = f.live(tables);
+        f.calls.push_back("destroy " + std::to_string(t.number));
+        if (f.shown_ == &t) {
+            for (const auto& [unit, phys] : t.units) {
                 f.hide(unit);
             }
-            f.shown_ = PrivateSpaces::kNoSpace;
+            f.shown_ = nullptr;
         }
-        f.spaces_[space].clear();
+        std::erase_if(f.tables_, [&t](const std::unique_ptr<Tables>& p) { return p.get() == &t; });
     }
 
-    static void install(void* ctx, u32 space) {
+    static void install(void* ctx, void* tables) {
         FakeMmu& f = of(ctx);
-        f.calls.push_back("install " + std::to_string(space));
-        if (f.shown_ == space) {
+        Tables& t = f.live(tables);
+        f.calls.push_back("install " + std::to_string(t.number));
+        if (f.shown_ == &t) {
             return;
         }
-        if (f.shown_ != PrivateSpaces::kNoSpace) {
-            for (const auto& [unit, phys] : f.spaces_[f.shown_]) {
+        if (f.shown_ != nullptr) {
+            for (const auto& [unit, phys] : f.shown_->units) {
                 f.hide(unit);
             }
         }
-        f.shown_ = space;
-        for (const auto& [unit, phys] : f.spaces_[space]) {
+        f.shown_ = &t;
+        for (const auto& [unit, phys] : t.units) {
             f.show(unit, phys);
         }
     }
@@ -204,8 +255,8 @@ private:
     int fd_ = -1;
     u8* view_ = nullptr;
     std::vector<u64> free_;
-    std::map<u32, u64> spaces_[PrivateSpaces::kMaxSpaces];
-    u32 shown_ = PrivateSpaces::kNoSpace;
+    std::vector<std::unique_ptr<Tables>> tables_;
+    Tables* shown_ = nullptr;
 };
 
 // A reach over a reservation whose first window unit the test made

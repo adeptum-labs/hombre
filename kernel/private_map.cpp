@@ -26,7 +26,9 @@
 #include "../common/high_pool.hpp"
 #include "../common/paging.hpp"
 #include "../common/serial.hpp"
+#include "../common/table_memory.hpp"
 #include "guest_map.hpp"
+#include "kheap.hpp"
 #include "page_alloc.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -46,23 +48,26 @@ constexpr u64 kTableFlags = Present | Writable;
 constexpr u64 kUnitFlags = Present | Writable | NoExecute | paging_detail::entry_large;
 constexpr u32 kNoCore = ~u32{0};
 
-// A processor's own tables, and the space it shows.
-struct View {
-    u64 root = 0;
-    u64* guest = nullptr;  // its table for the guest's slot
-    u32 shown = PrivateSpaces::kNoSpace;
-};
-
-// A space's two PDs, and the processors that show it.
+// A space's two PDs, and the processors that show it. Each lives in a
+// block of its own from create to destroy, so a view that names it always
+// names live tables.
 struct SpaceTables {
     u64 pd[kTables]{};
     u64 cpus = 0;
 };
 
+// A processor's own tables, and the tables of the space it shows.
+struct View {
+    u64 root = 0;
+    u64* guest = nullptr;  // its table for the guest's slot
+    SpaceTables* shown = nullptr;
+};
+
+static_assert(kMaxCpus <= 64, "a space's processors are a 64-bit mask");
+
 constinit PhysAllocator* allocator = nullptr;
 constinit HighPool* pool = nullptr;
 constinit View views[kMaxCpus]{};
-constinit SpaceTables spaces[PrivateSpaces::kMaxSpaces]{};
 constinit bool ready = false;
 
 u64* table(u64 phys) {
@@ -101,8 +106,12 @@ u64 window_virt(u32 unit) {
     return kGuestBase + kPrivateWindowStart + u64{unit} * kPrivateUnit;
 }
 
-u64& unit_entry(u32 space, u32 unit) {
-    return table(spaces[space].pd[unit / 512])[unit % 512];
+SpaceTables& tables_of(void* tables) {
+    return *static_cast<SpaceTables*>(tables);
+}
+
+u64& unit_entry(SpaceTables& s, u32 unit) {
+    return table(s.pd[unit / 512])[unit % 512];
 }
 
 // A processor runs tasks if it is this one, or task_cores gave it a core.
@@ -126,43 +135,52 @@ u32 blocks_left(void*) {
     return pool->free_blocks();
 }
 
-bool create(void*, u32 space) {
-    SpaceTables& s = spaces[space];
+// The PDs come only from above the kernel's floor: programs may make as
+// many spaces as they like, and the floor is for allocations that cannot
+// fail.
+void* create(void*) {
+    void* memory = TableMemory::take(sizeof(SpaceTables));
+    if (memory == nullptr) {
+        return nullptr;
+    }
+    SpaceTables* s = ::new (memory) SpaceTables{};
     for (u32 i = 0; i < kTables; ++i) {
-        s.pd[i] = cleared_page();
-        if (s.pd[i] == 0) {
+        s->pd[i] = allocator->alloc_pages_above_floor(1, kKernelFloorPages);
+        if (s->pd[i] == 0) {
             for (u32 j = 0; j < i; ++j) {
-                allocator->free_pages(s.pd[j], 1);
+                allocator->free_pages(s->pd[j], 1);
             }
-            s = SpaceTables{};
-            return false;
+            TableMemory::give(memory);
+            return nullptr;
         }
     }
-    s.cpus = 0;
-    return true;
+    return s;
 }
 
 // A unit where none showed: nothing is cached for it anywhere.
-void map(void*, u32 space, u32 unit, u64 phys) {
-    unit_entry(space, unit) = phys | kUnitFlags;
+void map(void*, void* tables, u32 unit, u64 phys) {
+    unit_entry(tables_of(tables), unit) = phys | kUnitFlags;
 }
 
-void unmap(void*, u32 space, u32 first, u32 count) {
+void unmap(void*, void* tables, u32 first, u32 count) {
+    SpaceTables& s = tables_of(tables);
     for (u32 unit = first; unit < first + count; ++unit) {
-        unit_entry(space, unit) = 0;
+        unit_entry(s, unit) = 0;
     }
-    if (spaces[space].cpus != 0) {
-        tlb_shootdown_cpus(spaces[space].cpus, window_virt(first), u64{count} * kPagesPerUnit);
+    if (s.cpus != 0) {
+        tlb_shootdown_cpus(s.cpus, window_virt(first), u64{count} * kPagesPerUnit);
     }
 }
 
-void destroy(void*, u32 space) {
-    SpaceTables& s = spaces[space];
+// Every view that shows the tables has its bit in cpus, so none names
+// them afterwards.
+void destroy(void*, void* tables) {
+    SpaceTables& s = tables_of(tables);
     for (u32 cpu = 0; cpu < kMaxCpus; ++cpu) {
         if ((s.cpus >> cpu & 1) != 0) {
             views[cpu].guest[kFirstEntry] = 0;
             views[cpu].guest[kFirstEntry + 1] = 0;
-            views[cpu].shown = PrivateSpaces::kNoSpace;
+            views[cpu].shown = nullptr;
         }
     }
     if (s.cpus != 0) {
@@ -173,25 +191,26 @@ void destroy(void*, u32 space) {
             allocator->free_pages(pd, 1);
         }
     }
-    s = SpaceTables{};
+    TableMemory::give(&s);
 }
 
 // Shows the space here. A processor keeps showing the last space until
 // another replaces it: tasks without one are kept out by their limit.
-void install(void*, u32 space) {
+void install(void*, void* tables) {
+    SpaceTables* s = static_cast<SpaceTables*>(tables);
     const u32 cpu = this_cpu().cpu_id;
     View& v = views[cpu];
-    if (v.guest == nullptr || v.shown == space) {
+    if (v.guest == nullptr || v.shown == s) {
         return;
     }
     const u64 bit = u64{1} << cpu;
-    if (v.shown != PrivateSpaces::kNoSpace) {
-        spaces[v.shown].cpus &= ~bit;
+    if (v.shown != nullptr) {
+        v.shown->cpus &= ~bit;
     }
-    v.guest[kFirstEntry] = spaces[space].pd[0] | kTableFlags;
-    v.guest[kFirstEntry + 1] = spaces[space].pd[1] | kTableFlags;
-    v.shown = space;
-    spaces[space].cpus |= bit;
+    v.guest[kFirstEntry] = s->pd[0] | kTableFlags;
+    v.guest[kFirstEntry + 1] = s->pd[1] | kTableFlags;
+    v.shown = s;
+    s->cpus |= bit;
     // Drops what this processor cached of the space it showed before.
     load_root(v.root);
 }
@@ -239,7 +258,7 @@ bool private_map_init(PhysAllocator& pages, HighPool& high) {
         g[0] = guest[0];
         g[1] = guest[1];
         r[kGuestSlot] = own_guest | (root[kGuestSlot] & ~paging_detail::table_addr_mask);
-        views[cpu] = View{own_root, g, PrivateSpaces::kNoSpace};
+        views[cpu] = View{own_root, g, nullptr};
         ++count;
     }
     ready = true;
