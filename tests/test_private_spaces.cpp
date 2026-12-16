@@ -23,7 +23,12 @@
 
 #include "check.hpp"
 #include "fake_private.hpp"
+#include "failing_memory.hpp"
 #include "private_spaces.hpp"
+
+#include <algorithm>
+#include <string>
+#include <vector>
 
 using namespace hombre;
 using fake_private::FakeMmu;
@@ -210,17 +215,6 @@ void a_refused_space_takes_nothing() {
     CHECK_EQ(mmu.live_tables(), 0u);
 }
 
-void the_space_table_is_bounded() {
-    FakeMmu mmu(70, nullptr);
-    PrivateSpaces s;
-    s.reset(mmu.host(), 70);
-    for (u64 key = 1; key <= PrivateSpaces::kMaxSpaces; ++key) {
-        CHECK(s.alloc(key, 1, 0) != 0);
-    }
-    CHECK_EQ(s.alloc(PrivateSpaces::kMaxSpaces + 1, 1, 0), 0u);
-    CHECK_EQ(mmu.taken(), PrivateSpaces::kMaxSpaces);
-}
-
 void figures_tell_the_window_and_the_pool() {
     FakeMmu mmu(10, nullptr);
     PrivateSpaces s;
@@ -260,6 +254,115 @@ void without_a_host_nothing_is_given() {
     CHECK_EQ(s.enter(7), 0u);
 }
 
+// More keys than a fixed table would hold, made in no order: each finds
+// its own space, with memory at the start of its own window.
+void spaces_are_not_bounded() {
+    constexpr u32 kKeys = 200;
+    FakeMmu mmu(kKeys + 1, nullptr);
+    PrivateSpaces s;
+    s.reset(mmu.host(), 1);
+    // 37 and 200 share no factor, so these are the keys 1 to 200 shuffled.
+    const auto key_of = [](u32 i) { return u64{(i * 37) % kKeys + 1}; };
+    for (u32 i = 0; i < kKeys; ++i) {
+        CHECK_EQ(s.alloc(key_of(i), 1, 0), kPrivateWindowStart);
+    }
+    CHECK_EQ(s.spaces(), kKeys);
+    CHECK_EQ(mmu.live_tables(), kKeys);
+    CHECK_EQ(mmu.taken(), kKeys);
+    for (u32 i = 0; i < kKeys; ++i) {
+        CHECK_EQ(s.enter(key_of(i)), kPrivateWindowEnd);
+        CHECK(mmu.calls.back() == "install " + std::to_string(i));
+        CHECK_EQ(s.figures(key_of(i)).program_units, 1u);
+    }
+    CHECK_EQ(s.enter(kKeys + 1), 0u);
+    // Ending one in the middle leaves the others as they were.
+    CHECK_EQ(s.end(key_of(100)), 1u);
+    CHECK(mmu.calls.back() == "destroy 100");
+    CHECK_EQ(s.spaces(), kKeys - 1);
+    CHECK(!s.reaches(key_of(100), kPrivateWindowStart, 4));
+    CHECK(s.reaches(key_of(99), kPrivateWindowStart, 4));
+    CHECK(s.reaches(key_of(101), kPrivateWindowStart, 4));
+    CHECK_EQ(s.alloc(kKeys + 1, 1, 0), kPrivateWindowStart);
+    CHECK_EQ(s.spaces(), kKeys);
+    s.end_all();
+    CHECK_EQ(s.spaces(), 0u);
+    CHECK_EQ(mmu.live_tables(), 0u);
+    CHECK_EQ(mmu.taken(), 0u);
+}
+
+// More stores than a fixed table would hold, in one key, until the pool
+// runs out; each keeps a handle of its own.
+void stores_are_not_bounded() {
+    constexpr u32 kStores = 5000;
+    FakeMmu mmu(kStores, nullptr);
+    PrivateSpaces s;
+    s.reset(mmu.host(), kStores + 1);
+    std::vector<u32> handles;
+    for (u32 i = 0; i < kStores; ++i) {
+        const u32 h = s.create_store(7, 1, 0);
+        CHECK(h != 0);
+        handles.push_back(h);
+    }
+    CHECK_EQ(mmu.taken(), kStores);
+    CHECK_EQ(s.figures(7).program_units, kStores);
+    // The pool is empty: the next store fails and takes nothing.
+    CHECK_EQ(s.create_store(7, 1, 0), 0u);
+    CHECK_EQ(mmu.taken(), kStores);
+    std::vector<u32> sorted = handles;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+    // The last store shows its own block.
+    CHECK_EQ(s.map(7, handles.back(), 0, kPrivateUnit, 0), kPrivateWindowStart);
+    CHECK_EQ(mmu.phys_at(0, 0), FakeMmu::kFirstPhys + u64{kStores - 1} * kPrivateUnit);
+    CHECK(s.unmap(7, kPrivateWindowStart, kPrivateUnit));
+    CHECK(mmu.calls.back() == "unmap 0 0 1");
+    for (u32 i = 0; i < kStores; i += 2) {
+        s.delete_store(7, handles[i]);
+    }
+    CHECK_EQ(mmu.taken(), kStores / 2);
+    // A deleted handle is gone; its neighbour is not.
+    CHECK_EQ(s.map(7, handles[0], 0, kPrivateUnit, 0), 0u);
+    CHECK_EQ(s.map(7, handles[1], 0, kPrivateUnit, 0), kPrivateWindowStart);
+    CHECK_EQ(s.end(7), kStores / 2);
+    CHECK_EQ(mmu.taken(), 0u);
+    CHECK_EQ(mmu.live_tables(), 0u);
+}
+
+// The books take memory four times for a key's first memory and once for
+// each store after that: the room for another space, the space, the room
+// for its stores, then each store. Whatever runs out, the call answers 0,
+// takes no block, and the key works once there is memory again.
+void running_out_of_table_memory_fails_cleanly() {
+    for (u32 allowed = 0; allowed <= 5; ++allowed) {
+        FakeMmu mmu(8, nullptr);
+        PrivateSpaces s;
+        s.reset(mmu.host(), 8);
+        u32 a = 0;
+        u32 h = 0;
+        {
+            const FailingMemory memory(allowed);
+            a = s.alloc(7, 4 * kMiB, 0);
+            h = s.create_store(7, 2 * kMiB, 0);
+            CHECK_EQ(FailingMemory::refused() > 0, allowed < 5);
+        }
+        CHECK_EQ(a != 0, allowed >= 4);
+        CHECK_EQ(h != 0, allowed >= 5);
+        CHECK_EQ(mmu.taken(), (a != 0 ? 2u : 0u) + (h != 0 ? 1u : 0u));
+        CHECK_EQ(s.figures(7).program_units, mmu.taken());
+        // The space stays once its tables are made, as after any failed
+        // call, until the key ends.
+        CHECK_EQ(s.spaces(), allowed >= 2 ? 1u : 0u);
+        CHECK_EQ(mmu.live_tables(), s.spaces());
+        if (allowed < 2) {
+            CHECK(mmu.calls.empty());
+        }
+        CHECK(s.alloc(7, 2 * kMiB, 0) != 0);
+        s.end_all();
+        CHECK_EQ(mmu.taken(), 0u);
+        CHECK_EQ(mmu.live_tables(), 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -276,7 +379,9 @@ int main() {
     ending_a_key_gives_everything_back();
     end_all_ends_every_key();
     a_refused_space_takes_nothing();
-    the_space_table_is_bounded();
+    spaces_are_not_bounded();
+    stores_are_not_bounded();
+    running_out_of_table_memory_fails_cleanly();
     figures_tell_the_window_and_the_pool();
     reaches_checks_every_unit();
     without_a_host_nothing_is_given();

@@ -80,15 +80,17 @@ struct PrivateFigures {
 // units of its stores. A store is up to 4 GiB of the key's memory that
 // shows wholly, partly or not at all; what alloc gives is a store that
 // always shows where alloc put it. A store's unit shows in one place at
-// most. Callers hold the library lock.
+// most. Spaces and stores take memory for their books as they are made,
+// as many as memory allows; a call that finds none answers 0 and changes
+// nothing. Callers hold the library lock, and nothing else reads the
+// books.
 class PrivateSpaces {
 public:
-    static constexpr u32 kMaxSpaces = 64;
-    static constexpr u32 kMaxStores = 4096;
+    // A store's size is a ULONG: 4 GiB at most.
     static constexpr u32 kMaxStoreUnits = 2048;
 
     constexpr PrivateSpaces() = default;
-    // Frees the tables of the books; the blocks are the host's to reclaim.
+    // Frees the books; the blocks and tables are the host's to reclaim.
     ~PrivateSpaces() { reset(PrivateHost{}, 0); }
     PrivateSpaces(const PrivateSpaces&) = delete;
     PrivateSpaces& operator=(const PrivateSpaces&) = delete;
@@ -98,7 +100,7 @@ public:
     // may hold limit_units. A host without take_block turns it off.
     void reset(const PrivateHost& host, u32 limit_units);
     bool enabled() const { return host_.take_block != nullptr; }
-    u32 spaces() const { return used_; }
+    u32 spaces() const { return spaces_.size(); }
 
     // The functions of exec, for the key of the calling task.
     u32 alloc(u64 key, u32 bytes, u32 flags);
@@ -120,49 +122,55 @@ public:
     void end_all();
 
 private:
-    struct Space {
-        u64 key = 0;
-        u32* window = nullptr;   // kPrivateUnits entries, 0 for a free unit
-        void* tables = nullptr;  // the host's, from create
-        u32 units = 0;           // held by its stores, shown or not
-        bool used = false;
-    };
+    struct Space;
+    // A store, in a block of its own that never moves. After it in the
+    // block come its units' blocks (units u64), then where each unit shows
+    // (units u16, kHidden where it does not).
     struct Store {
-        u32 handle = 0;  // 0 for a free entry
-        u32 space = 0;
+        Space* space = nullptr;
+        u32 handle = 0;
         u32 units = 0;
         bool anonymous = false;  // from alloc
-        u64* phys = nullptr;     // units blocks, then units u16 places
+
+        u64* phys() { return reinterpret_cast<u64*>(this + 1); }
+        const u64* phys() const { return reinterpret_cast<const u64*>(this + 1); }
+        u16* places() { return reinterpret_cast<u16*>(phys() + units); }
+        const u16* places() const { return reinterpret_cast<const u16*>(phys() + units); }
+    };
+    // A key's space, in a block of its own that never moves.
+    struct Space {
+        u64 key = 0;
+        void* tables = nullptr;       // the host's, from create
+        u32 units = 0;                // held by its stores, shown or not
+        NothrowArray<Store*> stores;  // by handle
+        // What shows at each unit of the window: which store, nullptr for
+        // a free unit, and which of its units.
+        Store* shown[kPrivateUnits]{};
+        u16 shown_unit[kPrivateUnits]{};
     };
     static constexpr u16 kHidden = 0xFFFF;
     static constexpr u32 kNone = 0xFFFFFFFFu;
+    static_assert(sizeof(Store) % alignof(u64) == 0);
+    static_assert(kPrivateUnits <= kHidden && kMaxStoreUnits <= 0x10000u);
 
-    // A window entry names the store and its unit: (store + 1) << 11 | unit.
-    static u32 entry(u32 store, u32 unit) { return (store + 1) << 11 | unit; }
-    static u32 store_in(u32 entry) { return (entry >> 11) - 1; }
-    static u32 unit_in(u32 entry) { return entry & 0x7FF; }
-    static u16* places(Store& s) { return reinterpret_cast<u16*>(s.phys + s.units); }
-    static const u16* places(const Store& s) {
-        return reinterpret_cast<const u16*>(s.phys + s.units);
-    }
     static u32 units_for(u32 bytes);
-
-    u32 space_of(u64 key) const;
-    u32 make_space(u64 key);
-    void drop_space(u32 space);
-    u32 store_of(u32 space, u32 handle) const;
-    u32 make_store(u32 space, u32 units, bool anonymous);
-    void drop_store(u32 store);
-    u32 find_run(const Space& s, u32 units) const;
-    void show(u32 space, u32 store, u32 from, u32 count, u32 first);
-    void hide(u32 space, u32 first, u32 count);
-    void hide_store(u32 store);
+    static u32 handle_place(const Space& s, u32 handle);
+    static Store* store_of(const Space& s, u32 handle);
+    static u32 find_run(const Space& s, u32 units);
+    u32 key_place(u64 key) const;
+    Space* space_of(u64 key) const;
+    Space* make_space(u64 key);
+    u32 new_handle(const Space& s);
+    Store* make_store(Space& s, u32 units, bool anonymous);
+    void give_blocks(const Store& st);
+    void drop_store(Store* st);
+    void show(Store* st, u32 from, u32 count, u32 first);
+    void hide(Space& s, u32 first, u32 count);
+    void hide_store(Store* st);
 
     PrivateHost host_{};
     u32 limit_ = 0;
-    Space spaces_[kMaxSpaces]{};
-    u32 used_ = 0;
-    NothrowArray<Store> stores_;
+    NothrowArray<Space*> spaces_;  // by key
     u32 next_handle_ = 1;
 };
 
