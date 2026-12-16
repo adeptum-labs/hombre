@@ -72,6 +72,9 @@ struct Radio {
     bool (*send)(void* ctx, const u8* frame, u32 bytes) = nullptr;   // false when full
     u32 (*receive)(void* ctx, u8* out, u32 capacity, RxInfo& info) = nullptr;  // 0 when none
     u32 (*missed_beacons)(void* ctx) = nullptr;           // consecutive, as the radio counts them
+    // For a card that learns its address and channels only as it starts:
+    // copies them in once it is Ready. Null when they are known from the first.
+    void (*refresh)(void* ctx, Radio& radio) = nullptr;
 };
 
 }

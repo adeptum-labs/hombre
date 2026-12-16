@@ -203,7 +203,9 @@ struct Rig {
         CHECK(core.attach(bus, pci, rings));
         CHECK(core.take_firmware(file.data(), static_cast<u32>(file.size()),
                                  fw_block) == FwError::Ok);
-        Radio r = core.radio();
+        // Taken before bring-up, as the kernel takes it.
+        inner = core.radio();
+        Radio r = inner;
         bool ready = false;
         for (u32 ticks = 0; ticks < 4000; ++ticks) {
             fake.advance(1000);
@@ -239,7 +241,6 @@ struct Rig {
         probe_responses = 0;
         sent_frames = 0;
         fake.add_ap(ap);
-        inner = core.radio();
         Radio r = inner;
         r.service = &Rig::wrap_service;
         r.scan = &Rig::wrap_scan;

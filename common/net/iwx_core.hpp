@@ -182,6 +182,8 @@ private:
     static bool send_entry(void* ctx, const u8* frame, u32 bytes);
     static u32 receive_entry(void* ctx, u8* out, u32 capacity, wifi::RxInfo& info);
     static u32 missed_beacons_entry(void* ctx);
+    static void refresh_entry(void* ctx, wifi::Radio& out);
+    void copy_identity(wifi::Radio& out) const;
 
     u32 read(u32 reg);
     void write(u32 reg, u32 value);
@@ -346,6 +348,10 @@ private:
 
     bool quiesced_ = false;
     bool leave_pending_ = false;
+    bool timing_stale_ = false;
+    u32 last_gp2_ = 0;
+    u64 drain_since_us_ = 0;
+    u64 tx_progress_us_ = 0;
     u64 restarts_[3]{};
     u32 restart_count_ = 0;
 

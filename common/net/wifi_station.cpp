@@ -375,6 +375,9 @@ void Station::track_radio(RadioState state) {
     }
     radio_state_ = state;
     if (!was_ready && ready) {
+        if (radio_.refresh != nullptr) {
+            radio_.refresh(radio_.ctx, radio_);
+        }
         scanning_ = false;
         retry_index_ = 0;
         if (phase_ == Phase::Searching) {

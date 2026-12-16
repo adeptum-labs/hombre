@@ -490,10 +490,7 @@ FwError Core::take_firmware(const u8* file, u32 bytes, DmaBlock fw) {
     return FwError::Ok;
 }
 
-wifi::Radio Core::radio() {
-    wifi::Radio out{};
-    out.ctx = this;
-    out.name = "Intel Wi-Fi 6 AX200";
+void Core::copy_identity(wifi::Radio& out) const {
     if (mac_known_) {
         for (u32 i = 0; i < 6; ++i) {
             out.mac[i] = mac_[i];
@@ -505,6 +502,18 @@ wifi::Radio Core::radio() {
         out.channels[i] = channels_[i];
     }
     out.channel_count = count;
+}
+
+void Core::refresh_entry(void* ctx, wifi::Radio& out) {
+    static_cast<const Core*>(ctx)->copy_identity(out);
+}
+
+wifi::Radio Core::radio() {
+    wifi::Radio out{};
+    out.ctx = this;
+    out.name = "Intel Wi-Fi 6 AX200";
+    copy_identity(out);
+    out.refresh = &Core::refresh_entry;
     out.service = &Core::service_entry;
     out.busy = &Core::busy_entry;
     out.scan = &Core::scan_entry;
