@@ -27,6 +27,7 @@
 #include "check.hpp"
 #include "failing_memory.hpp"
 #include "fs_check.hpp"
+#include "high_store.hpp"
 #include "ofs_writer.hpp"
 #include "test_guest.hpp"
 
@@ -57,6 +58,8 @@ constexpr u32 kArray = 0xC000;   // ReadArgs result arrays
 constexpr u32 kOut = 0xC800;     // what test commands store
 constexpr u32 kTemplate = 0xD000;
 constexpr u32 kFreeStart = 0x10000;
+constexpr u64 kBase = 0x100000000ull;
+constexpr u64 kBlock = HighStore::kBlockBytes;
 constexpr u64 kBlocks = 1000000;
 
 // Static storage, as the kernel keeps them.
@@ -93,6 +96,40 @@ bool logged_containing(const std::string& text) {
     }
     return false;
 }
+
+struct FakeSource {
+    explicit FakeSource(u32 blocks) : memory(blocks * kBlock, 0xEE) {
+        for (u32 i = blocks; i-- > 0;) {
+            free.push_back(kBase + i * kBlock);
+        }
+    }
+    std::vector<u8> memory;
+    std::vector<u64> free;
+    u32 out = 0;
+
+    static u64 take(void* ctx) {
+        FakeSource& s = *static_cast<FakeSource*>(ctx);
+        if (s.free.empty()) {
+            return 0;
+        }
+        const u64 block = s.free.back();
+        s.free.pop_back();
+        ++s.out;
+        return block;
+    }
+    static void give(void* ctx, u64 phys) {
+        FakeSource& s = *static_cast<FakeSource*>(ctx);
+        CHECK(phys >= kBase && (phys - kBase) % kBlock == 0);
+        s.free.push_back(phys);
+        --s.out;
+    }
+    static u8* at(void* ctx, u64 phys) {
+        FakeSource& s = *static_cast<FakeSource*>(ctx);
+        CHECK(phys >= kBase && phys - kBase < s.memory.size());
+        return s.memory.data() + (phys - kBase);
+    }
+    HighBlockSource source() { return HighBlockSource{this, &take, &give, &at}; }
+};
 
 u16 disp(u32 offset) {
     return static_cast<u16>(0x10000 - offset);
@@ -1029,6 +1066,7 @@ public:
     }
 
     ~Rig() {
+        g_dos.set_high_store(nullptr);
         g_exec.set_this_task(0);
         g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
         g_exec.set_task_host(TaskHost{});
@@ -7710,6 +7748,39 @@ void assign_lock_and_remove() {
     CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
 }
 
+// With a store past the guest, a file in RAM: takes no guest memory.
+void ram_files_live_past_the_guest() {
+    FakeSource src(8);
+    HighStore store;
+    CHECK(store.init(src.source(), RamFs::kMaxNodes));
+    g_dos.set_high_store(&store);
+    Rig r;
+    const u32 out = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);
+    const u32 in = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);
+    CHECK(out != 0 && in != 0);
+    for (u32 i = 0; i < 65536; ++i) {
+        r.put8(out + i, (i * 7) & 0xFF);
+    }
+    r.str(kData, "RAM:big");
+    const u32 fh = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+    CHECK(fh != 0);
+    const u32 avail = exec_call(r, exec_lvo::AvailMem, 0, MEMF_PUBLIC);
+    CHECK_EQ(r.call(dos_lvo::Write, fh, out, 65536), 65536u);
+    CHECK_EQ(exec_call(r, exec_lvo::AvailMem, 0, MEMF_PUBLIC), avail);
+    // 16 data pages and the page of addresses above them.
+    CHECK_EQ(store.pages_used(), 17u);
+    CHECK(r.call(dos_lvo::Close, fh) != 0);
+    const u32 back = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK(back != 0);
+    CHECK_EQ(r.call(dos_lvo::Read, back, in, 65536), 65536u);
+    r.call(dos_lvo::Close, back);
+    for (u32 i = 0; i < 65536; ++i) {
+        CHECK_EQ(r.get8(in + i), (i * 7) & 0xFFu);
+    }
+    CHECK_EQ(r.call(dos_lvo::DeleteFile, kData), DOSTRUE);
+    CHECK_EQ(store.pages_used(), 0u);
+}
+
 // With no Sys drawer in ENV: yet, the seed makes it.
 void assigning_env_without_sys_still_seeds_screenmode_prefs() {
     Rig r;
@@ -12640,6 +12711,7 @@ int main() {
     compare_dates_sign();
     default_assigns_resolve();
     assign_lock_and_remove();
+    ram_files_live_past_the_guest();
     assigning_env_seeds_screenmode_prefs();
     assigning_env_without_sys_still_seeds_screenmode_prefs();
     assign_add_multi_directory();

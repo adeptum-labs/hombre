@@ -547,14 +547,22 @@ struct DosOps {
                                       const char*& leaf);
 
     static u32 ram_alloc(void* ctx, u32 bytes) {
-        return of(ctx).exec_->alloc_mem(bytes, MEMF_PUBLIC);
+        Dos& d = of(ctx);
+        return d.high_ != nullptr ? d.high_->create(bytes) : d.exec_->alloc_mem(bytes, MEMF_PUBLIC);
     }
 
     static void ram_free(void* ctx, u32 addr, u32 bytes) {
         Dos& d = of(ctx);
-        if (addr != 0 && d.m_ != nullptr) {
+        if (d.high_ != nullptr) {
+            d.high_->destroy(addr);
+        } else if (addr != 0 && d.m_ != nullptr) {
             d.exec_->free_mem(native::guest_address(*d.m_, addr), bytes);
         }
+    }
+
+    static bool ram_grow(void* ctx, u32 data, u32 bytes) {
+        Dos& d = of(ctx);
+        return d.high_ != nullptr && d.high_->grow(data, bytes);
     }
 
     static void ram_read(void* ctx, u32 addr, u32 pos, u8* dst, u32 n);

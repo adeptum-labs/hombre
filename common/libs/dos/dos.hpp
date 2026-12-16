@@ -30,6 +30,7 @@
 #include "../../disk_unit.hpp"
 #include "../../dos_pattern.hpp"
 #include "../../guest_chunks.hpp"
+#include "../../high_store.hpp"
 #include "../../m68k_cpu.hpp"
 #include "../../m68k_jit.hpp"
 #include "../../ram_fs.hpp"
@@ -550,6 +551,8 @@ public:
     // helper: sets Hombre up
     void set_clock(u64 (*now_ticks)());
 
+    void set_high_store(HighStore* store) { high_ = store; }  // helper: sets Hombre up
+
     // Changes the process's current directory to path ("/" parent, ":"
     // volume root, relative, or volume/assign-qualified). Must be a
     // directory (ERROR_OBJECT_WRONG_TYPE otherwise). Updates pr_CurrentDir
@@ -1028,6 +1031,9 @@ private:
     FloppyMedium floppy_medium_{};
     ImageFile image_files_[kFloppyDrives]{};
     RamFs ram_{};
+    // Where RAM: keeps its files when the machine has memory past the
+    // guest; null for guest memory.
+    HighStore* high_ = nullptr;
     bool ram_defaults_deferred_ = false;
     ConsoleBinding consoles_[kConsoleSlots]{};
     ConHandler* con_ = nullptr;

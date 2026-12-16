@@ -3567,6 +3567,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     // A Startup-Sequence makes T: and ENV: itself; make_ram_defaults sees
     // to them once it is over, or when there is none.
     dos.defer_ram_defaults();
+    // RAM:'s files go past the guest when the machine has memory there.
+    if (HighStore* store = high_memory_ram_store(); store != nullptr) {
+        dos.set_high_store(store);
+    }
     if (!dos.init(machine, exec, drives, &console_write, &consoles[0])) {
         fail("dos init failed");
         return false;

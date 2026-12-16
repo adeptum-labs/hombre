@@ -28,6 +28,7 @@
 
 namespace hombre {
 
+class HighStore;
 class PhysAllocator;
 
 // Claims every whole free 2 MiB block left after the guest, keeping
@@ -38,5 +39,8 @@ bool high_memory_claim(PhysAllocator& pages, u64 keep_pages);
 
 // The pool, or null when there is none.
 HighPool* high_pool();
+
+// The store RAM: keeps its files in, over the pool; null without a pool.
+HighStore* high_memory_ram_store();
 
 }

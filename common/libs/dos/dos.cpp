@@ -533,7 +533,11 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         DosOps::ram_read,
         DosOps::ram_write,
         DosOps::ram_now,
+        high_ != nullptr ? DosOps::ram_grow : nullptr,
     });
+    if (high_ != nullptr) {
+        LogLine().text("dos: RAM: keeps its files in high memory").send();
+    }
 
     Bus b(m);
     const u32 info = block_ + kInfoAt;

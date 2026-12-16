@@ -23,6 +23,8 @@
 
 #include "high_memory.hpp"
 
+#include "../common/high_store.hpp"
+#include "../common/ram_fs.hpp"
 #include "../common/serial.hpp"
 #include "page_alloc.hpp"
 
@@ -41,10 +43,20 @@ constexpr u64 kBlockPages = HighPool::kBlockBytes / kPageBytes;
 constexpr u64 kFourGiBPage = (4ull << 30) / kPageBytes;
 
 constinit HighPool pool;
+constinit HighStore ram_store;
 constinit PhysAllocator* allocator = nullptr;
+constinit bool ram_store_ready = false;
 
 u8* phys_at(void*, u64 phys) {
     return allocator->to_ptr(phys);
+}
+
+u64 store_take(void*) {
+    return pool.take(false);
+}
+
+void store_give(void*, u64 phys) {
+    pool.give(phys);
 }
 
 }  // namespace
@@ -80,6 +92,17 @@ bool high_memory_claim(PhysAllocator& pages, u64 keep_pages) {
 
 HighPool* high_pool() {
     return pool.ready() ? &pool : nullptr;
+}
+
+HighStore* high_memory_ram_store() {
+    if (!pool.ready()) {
+        return nullptr;
+    }
+    if (!ram_store_ready) {
+        ram_store_ready = ram_store.init(
+            HighBlockSource{nullptr, &store_take, &store_give, &phys_at}, RamFs::kMaxNodes);
+    }
+    return ram_store_ready ? &ram_store : nullptr;
 }
 
 }
