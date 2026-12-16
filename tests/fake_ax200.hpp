@@ -1181,6 +1181,9 @@ inline void FakeAx200::handle_widx(u32 value) {
         return;
     }
     if (alive_posted_) {
+        rx_buffer_active_ = false;
+        rx_current_packets_ = 0;
+        rx_current_offset_ = 0;
         return;
     }
     if (free_ring_entries() < 8) {
