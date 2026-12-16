@@ -130,7 +130,8 @@ bool g84_window_reads_back(u8* window, u64 start, u64 bytes) {
 bool open_g84_window(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pages,
                      u32 ram_bytes, bool ram_at_guest_base,
                      const gfx_select::G84Window& window) {
-    if (!ram_at_guest_base || static_cast<u64>(ram_bytes) + window.bytes > 0xFFFFFFFFu ||
+    if (!ram_at_guest_base ||
+        static_cast<u64>(ram_bytes) + window.bytes > m68k::kGuestPointerLimit ||
         !guest_map_vram(pages, ram_bytes, window.phys, window.bytes)) {
         return false;
     }
@@ -176,9 +177,9 @@ void vram_window_open(m68k::Machine& machine, m68k::Jit& jit, PhysAllocator& pag
     }
     const BochsVram vram = bochs_vga_vram();
     const u64 reserve = gfx::screen_reserve(vram.bytes, vram.max_mode_bytes);
-    const u64 bytes = gfx::window_bytes(vram.bytes, reserve);
-    if (bytes == 0 || static_cast<u64>(ram_bytes) + bytes > 0xFFFFFFFFu ||
-        !guest_map_vram(pages, ram_bytes, vram.phys + reserve, bytes)) {
+    const u64 bytes = gfx::window_fit(gfx::window_bytes(vram.bytes, reserve), ram_bytes,
+                                      m68k::kGuestPointerLimit);
+    if (bytes == 0 || !guest_map_vram(pages, ram_bytes, vram.phys + reserve, bytes)) {
         log_failed();
         return;
     }

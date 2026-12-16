@@ -34,10 +34,11 @@ namespace hombre {
 // be mapped to follow the guest's RAM without a gap.
 inline constexpr u64 kGuestBase = 0xFFFFC20000000000ull;
 
-// Maps the 2 MiB-aligned physical range [phys, phys + bytes) writable and
-// no-execute at kGuestBase and returns it there, or nullptr when the range
-// is not aligned or no page table can be had. Once only.
-u8* guest_map(PhysAllocator& pages, u64 phys, u64 bytes);
+// Maps the first `bytes` of the runs, one after another, writable and
+// no-execute at kGuestBase, and returns kGuestBase, or nullptr when a run
+// is not made of whole 2 MiB pages, the runs hold too little or no page
+// table can be had. Once only.
+u8* guest_map(PhysAllocator& pages, const PhysRun* runs, u32 count, u64 bytes);
 
 // Maps the 2 MiB-aligned physical range [phys, phys + bytes) write-combining
 // and no-execute at kGuestBase + ram_bytes, right after the guest's RAM.

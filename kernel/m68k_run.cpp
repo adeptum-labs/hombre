@@ -127,13 +127,16 @@ constexpr u64 code_region_bytes = 2ull << 20;
 // Guest memory reaches far above 16 MiB, so addresses are 32 bits wide, as
 // on a 68020 or later Amiga.
 constexpr u32 address_mask = 0xFFFFFFFF;
-// Physical memory left to the kernel after the guest takes its share: the
-// translator's code, task stacks and device buffers come from it.
+// Physical memory the kernel keeps when the guest takes the rest, besides
+// the display's shadow: the translator's code, task stacks, device buffers,
+// disk images and the heap's growth come from it. It stays below 4 GiB,
+// where some controllers need their buffers.
 constexpr u64 kernel_reserve_bytes = 64ull << 20;
-// Fast memory shrinks in steps of this size on a PC with too little memory.
-constexpr u32 fast_step_bytes = 64u << 20;
 constexpr u64 kGuestAlignPages = (2ull << 20) / page_size;
-static_assert((m68k::kChipBytes | fast_step_bytes | m68k::kFastBytes) % (2u << 20) == 0);
+static_assert((m68k::kChipBytes | m68k::kFastBytes) % (2u << 20) == 0);
+// The guest is laid over at most this many runs of physical memory.
+constexpr u32 kGuestRunCapacity = 32;
+constexpr u64 kFourGiBPage = (4ull << 30) / page_size;
 // The stack exec and dos start on; commands run on a stack dos allocates.
 constexpr u32 boot_stack = 0x8000;
 // A program owns the first megabyte, as a boot block's does: exec's memory
@@ -3247,37 +3250,72 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("no memory for the shells");
         return false;
     }
-    // As much fast memory as the PC can spare, chip memory always.
-    u32 fast_bytes = m68k::kFastBytes;
-    u64 guest = 0;
-    u64 guest_pages = 0;
-    for (;;) {
-        guest_pages = (m68k::kChipBytes + static_cast<u64>(fast_bytes)) / page_size;
-        if (pages.free_page_count() >= guest_pages + kernel_reserve_bytes / page_size) {
-            // On a 2 MiB boundary, for guest_map.
-            guest = pages.alloc_pages_aligned(guest_pages, kGuestAlignPages);
-        }
-        if (guest != 0 || fast_bytes == 0) {
-            break;
-        }
-        fast_bytes = fast_bytes > fast_step_bytes ? fast_bytes - fast_step_bytes : 0;
+    m68k::CodeRegion region{};
+    if (!code_region_create(info, pages, code_region_bytes, region)) {
+        fail("no code region");
+        return false;
     }
-    if (guest == 0) {
+    // The watch on stores to code, sized for the most guest memory there
+    // can be.
+    constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
+    const u64 marks = pages.alloc_pages(marks_pages);
+    if (marks == 0) {
+        fail("code watch init failed");
+        return false;
+    }
+    // All the memory the PC can spare, up to the guest's limit, in whole
+    // 2 MiB blocks from the top down, so the kernel keeps the memory below
+    // 4 GiB that some controllers need.
+    const u64 shadow_bytes =
+        (u64{info.fb.width} * info.fb.height * 4 + (2ull << 20) - 1) & ~((2ull << 20) - 1);
+    const u64 keep_pages = (kernel_reserve_bytes + shadow_bytes) / page_size;
+    PhysRun guest_runs[kGuestRunCapacity];
+    u32 run_count = 0;
+    const u64 clear_start = clock_us();
+    const u64 guest_pages =
+        pages.claim_high_blocks(m68k::kGuestBytes / page_size, kGuestAlignPages, keep_pages,
+                                keep_pages, kFourGiBPage, guest_runs, kGuestRunCapacity, run_count);
+    const u64 clear_ms = (clock_us() - clear_start) / 1000;
+    auto release_guest = [&] {
+        for (u32 i = 0; i < run_count; ++i) {
+            pages.free_pages(guest_runs[i].phys, guest_runs[i].pages);
+        }
+    };
+    if (guest_pages * page_size < m68k::kChipBytes) {
+        release_guest();
         fail("no memory for the guest");
         return false;
     }
-    const u32 guest_bytes = m68k::kChipBytes + fast_bytes;
+    const u32 guest_bytes = static_cast<u32>(guest_pages * page_size);
+    const u32 fast_bytes = guest_bytes - m68k::kChipBytes;
+    u64 high_bytes = 0;
+    for (u32 i = 0; i < run_count; ++i) {
+        if (guest_runs[i].phys >= (4ull << 30)) {
+            high_bytes += guest_runs[i].pages * page_size;
+        }
+    }
     serial::write("memory: chip ");
     serial::write_dec(m68k::kChipRamBytes >> 20);
     serial::write(" MiB, fast ");
     serial::write_dec(fast_bytes >> 20);
     serial::write(" MiB\n");
-    m68k::CodeRegion region{};
-    if (!code_region_create(info, pages, code_region_bytes, region)) {
-        pages.free_pages(guest, guest_pages);
-        fail("no code region");
-        return false;
+    serial::write("memory: guest in ");
+    serial::write_dec(run_count);
+    serial::write(run_count == 1 ? " range" : " ranges");
+    if (high_bytes != 0) {
+        serial::write(", ");
+        serial::write_dec(high_bytes >> 20);
+        serial::write(" MiB above 4 GiB");
     }
+    serial::write("\n");
+    serial::write(guest_bytes == m68k::kGuestBytes
+                      ? "memory: fast memory at the guest's limit\n"
+                      : "memory: fast memory limited by the PC's memory\n");
+    serial::write("memory: cleared ");
+    serial::write_dec(guest_bytes >> 20);
+    serial::write(" MiB in ");
+    serial::write_dec(clear_ms);
+    serial::write(" ms\n");
 
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
     // The top 2 MiB of fast memory stay unmapped and out of exec's list,
@@ -3286,11 +3324,17 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
 #else
     constexpr u32 kHoleBytes = 0;
 #endif
-    u8* const guest_base = guest_map(pages, guest, guest_bytes - kHoleBytes);
+    u8* const guest_base = guest_map(pages, guest_runs, run_count, guest_bytes - kHoleBytes);
     u8* guest_ptr = guest_base;
     if (guest_ptr == nullptr) {
+        // The direct map reaches one run as one block, several not.
+        if (run_count != 1) {
+            release_guest();
+            fail("no memory for the guest map");
+            return false;
+        }
         serial::write("memory: guest left in the direct map\n");
-        guest_ptr = pages.to_ptr(guest);
+        guest_ptr = pages.to_ptr(guest_runs[0].phys);
     }
 
     m68k::decode_init();
@@ -3476,8 +3520,6 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     // Any program may store a branch into its own code and run it in the same
     // block, without a CacheClearU, so stores to code are watched for every
     // program, not only for a boot block.
-    constexpr u64 marks_pages = (sizeof(m68k::Jit::CodeMarks) + 4095) / 4096;
-    const u64 marks = page_allocator->alloc_pages(marks_pages);
     if (marks == 0 ||
         !jit.set_code_watch(
             reinterpret_cast<m68k::Jit::CodeMarks*>(page_allocator->to_ptr(marks)))) {

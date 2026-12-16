@@ -27,6 +27,7 @@
 #include "../common/gfx/g80/g80_layout.hpp"
 #include "../common/gfx/vram_window.hpp"
 #include "../common/libs/raster.hpp"
+#include "../common/m68k_cpu.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
 #include "g80/g80_device.hpp"
@@ -43,6 +44,7 @@ using gfx::g80::G80Probe;
 using gfx::g80::G80Refusal;
 
 constexpr u64 kWindowCap = 64ull << 20;
+static_assert(kWindowCap <= m68k::kVideoWindowRoom);
 // How long a careful boot shows the native mode before it puts the
 // firmware's back.
 constexpr u64 kKeepModeUs = 10'000'000;

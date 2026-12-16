@@ -37,27 +37,29 @@ u64* table_page_ptr(void* ctx, u64 phys) {
     return reinterpret_cast<u64*>(static_cast<PhysAllocator*>(ctx)->to_ptr(phys));
 }
 
-bool map_at(PhysAllocator& pages, u64 virt, u64 phys, u64 bytes, u64 flags) {
+PageTables live_tables(PhysAllocator& pages) {
     u64 cr3;
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
     const PageAllocator table_pages{&alloc_table_page, &table_page_ptr, &pages};
-    PageTables tables = PageTables::adopt(table_pages, cr3 & 0x000FFFFFFFFFF000ull);
-    // The window's addresses never held a translation, so no flush.
-    return tables.map_2m(virt, phys, bytes, flags);
+    return PageTables::adopt(table_pages, cr3 & 0x000FFFFFFFFFF000ull);
 }
 
 }
 
-u8* guest_map(PhysAllocator& pages, u64 phys, u64 bytes) {
-    if (!map_at(pages, kGuestBase, phys, bytes, Present | Writable | NoExecute)) {
+// The window's addresses never held a translation, so neither function
+// flushes.
+u8* guest_map(PhysAllocator& pages, const PhysRun* runs, u32 count, u64 bytes) {
+    PageTables tables = live_tables(pages);
+    if (!map_runs(tables, kGuestBase, runs, count, bytes, Present | Writable | NoExecute)) {
         return nullptr;
     }
     return reinterpret_cast<u8*>(kGuestBase);
 }
 
 bool guest_map_vram(PhysAllocator& pages, u32 ram_bytes, u64 phys, u64 bytes) {
-    return map_at(pages, kGuestBase + ram_bytes, phys, bytes,
-                  Present | Writable | WriteThrough | NoExecute);
+    PageTables tables = live_tables(pages);
+    return tables.map_2m(kGuestBase + ram_bytes, phys, bytes,
+                         Present | Writable | WriteThrough | NoExecute);
 }
 
 }

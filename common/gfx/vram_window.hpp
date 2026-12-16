@@ -54,4 +54,11 @@ constexpr u64 window_span(u64 start, u64 end, u64 cap) {
     return free < allowed ? free : allowed;
 }
 
+// The part of a window of `bytes` that fits between the end of the guest's
+// RAM, at ram_bytes, and limit, in whole pages.
+constexpr u64 window_fit(u64 bytes, u64 ram_bytes, u64 limit) {
+    const u64 room = limit > ram_bytes ? (limit - ram_bytes) / kVramPageBytes * kVramPageBytes : 0;
+    return bytes < room ? bytes : room;
+}
+
 }

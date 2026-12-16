@@ -190,13 +190,21 @@ struct GuestMemory {
 };
 
 // Amiga programs see chip memory from address 0 and fast memory right
-// above it, in one guest buffer. The fast part shrinks on a PC with too
-// little memory; kGuestBytes is the most there can be.
+// above it, in one guest window. Fast memory is what the PC can spare, up
+// to kGuestRamCeiling: every address a program can be given, the video
+// window's included, stays below kGuestPointerLimit, as old programs
+// compare pointers and sizes as signed numbers and exec marks list links
+// and failures with bit 31.
 // The chip memory is 64 MiB; the hardware's addresses lie inside it and are
 // not memory, so the area it spans ends that much further up.
+constexpr u32 kGuestPointerLimit = 0x80000000u;
+constexpr u32 kVideoWindowRoom = 64u << 20;
+constexpr u32 kGuestRamCeiling = kGuestPointerLimit - kVideoWindowRoom;
 constexpr u32 kChipRamBytes = 64u << 20;
 constexpr u32 kChipBytes = kChipRamBytes + (kHardwareEnd - kHardwareStart);
-constexpr u32 kFastBytes = 512u << 20;
-constexpr u32 kGuestBytes = kChipBytes + kFastBytes;
+constexpr u32 kGuestBytes = kGuestRamCeiling;
+constexpr u32 kFastBytes = kGuestBytes - kChipBytes;
+static_assert(kGuestBytes % (2u << 20) == 0 && kChipBytes % (2u << 20) == 0);
+static_assert(kFastBytes == 1914u << 20);
 
 }

@@ -68,6 +68,17 @@ void the_window_between_two_bounds_is_whole_pages_up_to_the_cap() {
     CHECK_EQ(gfx::window_span(0, 64 * kMiB, 64 * kMiB), 64u * kMiB);
 }
 
+void the_window_fits_below_the_limit() {
+    static_assert(gfx::window_fit(64 * kMiB, 0x7C000000, 0x80000000) == 64 * kMiB);
+    CHECK_EQ(gfx::window_fit(64 * kMiB, 0x7C000000, 0x80000000), 64u * kMiB);
+    CHECK_EQ(gfx::window_fit(128 * kMiB, 0x7C000000, 0x80000000), 64u * kMiB);
+    CHECK_EQ(gfx::window_fit(16 * kMiB, 0x24600000, 0x80000000), 16u * kMiB);
+    // 47 MiB of room give 46 MiB of whole 2 MiB pages.
+    CHECK_EQ(gfx::window_fit(64 * kMiB, 0x7D100000, 0x80000000), 46u * kMiB);
+    CHECK_EQ(gfx::window_fit(8 * kMiB, 0x80000000, 0x80000000), 0u);
+    CHECK_EQ(gfx::window_fit(8 * kMiB, 0x90000000, 0x80000000), 0u);
+}
+
 void put_be32(u8* bytes, u32 value) {
     bytes[0] = static_cast<u8>(value >> 24);
     bytes[1] = static_cast<u8>(value >> 16);
@@ -135,6 +146,7 @@ int main() {
     screen_reserve_is_at_most_half_the_video_memory();
     the_window_is_the_free_pages_that_remain();
     the_window_between_two_bounds_is_whole_pages_up_to_the_cap();
+    the_window_fits_below_the_limit();
     the_directory_gives_a_file_its_selector_and_size();
     a_directory_that_lies_about_its_entries_finds_nothing();
     a_name_without_a_terminator_is_no_name();
