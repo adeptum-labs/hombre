@@ -56,31 +56,36 @@
 // While a sprite is armed its comparator matches each time the beam reaches
 // its HSTART, at colour clock HSTART / 2, unless that clock lies past the
 // line. A match loads SPRnDATA and SPRnDATB and shows 16 low resolution
-// pixels, the MSB first, on positions HSTART + 1 to HSTART + 16. A position
-// rewritten later in the line matches again, and the new match cuts a copy
-// still showing. Pixels show only inside the window, in the even sprites'
-// colours ESPRM * 16 + 4 * pair + value and the odd sprites' OSPRM * 16 +
-// 4 * pair + value, 0 transparent; an odd sprite with ATTACH set joins its
-// even partner, and the pair's four bits choose the odd bank's colour
-// OSPRM * 16 + value 1 to 15. Both banks are 1 unless BPLCON4 says otherwise
-// under AGA.
+// pixels (OCS and ECS), the MSB first, on positions HSTART + 1 to HSTART +
+// 16. A position rewritten later in the line matches again, and the new match
+// cuts a copy still showing. Pixels show only inside the window, in the even
+// sprites' colours ESPRM * 16 + 4 * pair + value and the odd sprites'
+// OSPRM * 16 + 4 * pair + value, 0 transparent; an odd sprite with ATTACH
+// set joins its even partner, and the pair's four bits choose the odd bank's
+// colour OSPRM * 16 + value 1 to 15. Both banks are 1 unless BPLCON4 says
+// otherwise under AGA.
 //
 // Under AGA and Hombre, SPAGEM and SPR32 make each fetch read 32 bits (01 or
 // 10) or 64 bits (11) from the pointer with its low 2 or 3 bits cleared, and
 // move the pointer on 4 or 8 bytes. A sprite is then 32 or 64 pixels wide.
 // Of a control fetch only the first word of each read counts, POS then CTL. A
 // 32-bit read fills the register with its two words twice. A 16-bit write
-// fills words 1 and 3 when sprites are 16 wide, otherwise all four. With
-// SSCAN2 the comparators ignore SH10, matching at HSTART & 0xFF and 0x100
-// positions later. A sprite with SH10 set fetches data only on lines of its
-// VSTART's parity and shows the line before's data on the others.
+// fills words 1 and 3 when sprites are 16 wide, otherwise all four. SH1 and
+// SH0 move a sprite by 70 and 35 ns. SPRES makes the pixels low, high or
+// super high resolution. 00 keeps low resolution except on super high
+// resolution lines, where they are high. With SSCAN2 the comparators ignore
+// SH10, matching at HSTART & 0xFF and 0x100 positions later. A sprite with
+// SH10 set fetches data only on lines of its VSTART's parity and shows the
+// line before's data on the others. A window column shows the left of its
+// two super high resolution positions, the right one when the left is clear.
 //
 // A lower numbered sprite is in front of a higher one, the even
 // sprite of an unattached pair in front of its odd one. BPLCON2's PF1P and
 // PF2P put pair p in front of playfield 1 and playfield 2 when p is below
 // their codes, PF2P alone counting without dual playfields, and a playfield
-// colour 0 is always behind every sprite. Sprites are low resolution pixels
-// over two high resolution columns, in high resolution displays too.
+// colour 0 is always behind every sprite. On OCS and ECS sprites are low
+// resolution pixels over two high resolution columns, in high resolution
+// displays too.
 //
 // A line keeps its matches with the data each loaded. At its first match it
 // also takes the window's horizontal start and stop, COLOR16 to COLOR31 and
@@ -154,9 +159,10 @@ struct SpriteLine {
     u8 front_pairs2;
     bool dual;
     u8 odd_offset;
-    // Under AGA, from the first start on: 16 << wide pixels wide; 0 on OCS
-    // and ECS.
+    // Under AGA, from the first start on: the width, 16 << wide pixels, and
+    // the pixels' resolution, 0 low, 1 high and 2 super high. 0 on OCS and ECS.
     u8 wide;
+    u8 res;
     u16 window_start;
     u16 window_stop;
     u32 palette[kSpritePalette];

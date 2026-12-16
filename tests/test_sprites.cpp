@@ -97,6 +97,14 @@ std::vector<u32> row_of(const Rig& r, u32 line) {
     return row_of(*r.frame, line);
 }
 
+std::vector<u32> columns_of(const Rig& r, u32 line) {
+    const DisplayWindow window = display_window(VideoStandard::Pal);
+    std::vector<u32> columns(window.columns());
+    window_row(r.frame->line[line], r.frame->bitplanes[line], window, columns.data(),
+               r.frame->sprites[line]);
+    return columns;
+}
+
 void sprite_positions_decode() {
     CHECK_EQ(sprite_hstart(0x2C40, 0x3007), 0x81u);
     CHECK_EQ(sprite_vstart(0x2C40, 0x3007), 0x12Cu);
@@ -677,6 +685,44 @@ void sprite_colours_follow_their_banks() {
     CHECK_EQ(ecs.second, 0x0000FFu);
 }
 
+void bank_colours_reach_wide_and_fine_sprites() {
+    const auto set_up = [](Rig& r, u16 ctl0, u16 con4) {
+        r.chips.set_chipset(Chipset::Aga);
+        r.enable_sprite_dma();
+        r.chips.write_word(CustomChips::FMODE, 0x0004);
+        r.put(0x2000, {0x2C40, 0, ctl0, 0, 0x8000, 0, 0, 0});
+        r.put(0x2100, {0x2C48, 0, 0x2D00, 0, 0x8000, 0, 0, 0});
+        put_prefix(r);
+        put_moves(r, {0x0106, 0x2C00, 0x01A2, 0x0F00, 0x0106, 0x4C00, 0x01A2, 0x00F0,
+                      0x0106, 0x0C00, 0x01A2, 0x000F, 0x010C, con4, 0x0120, 0, 0x0122,
+                      0x2000, 0x0124, 0, 0x0126, 0x2100, 0xFFFF, 0xFFFE});
+        r.run();
+    };
+    {
+        Rig r;
+        set_up(r, 0x2D00, 0x0035);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        CHECK_EQ(row[0], 0xFF0000u);
+        CHECK_EQ(row[16], 0x00FF00u);
+    }
+    {
+        Rig r;
+        set_up(r, 0x2D00, 0x0011);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        CHECK_EQ(row[0], 0x0000FFu);
+        CHECK_EQ(row[16], 0x0000FFu);
+    }
+    {
+        Rig r;
+        set_up(r, 0x2D10, 0x0035);
+        const std::vector<u32> columns = columns_of(r, 0x2C);
+        CHECK_EQ(columns[0], 0u);
+        CHECK_EQ(columns[1], 0xFF0000u);
+        CHECK_EQ(columns[2], 0xFF0000u);
+        CHECK_EQ(columns[3], 0u);
+    }
+}
+
 void odd_and_attached_sprites_take_the_odd_bank() {
     SpriteLine line{};
     line.count = 2;
@@ -775,6 +821,155 @@ void wide_sprites_cut_and_ignore_words_past_their_width() {
     CHECK_EQ(u32{pixels[32]}, 0u);
 }
 
+void fine_positions_and_resolutions_place_the_pixels() {
+    SpriteLine line{};
+    line.count = 1;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.palette[1] = 0xFF0000;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0, 0, 0};
+    u8 p[640]{};
+    const auto draw = [&] {
+        __builtin_memset(p, 0, sizeof p);
+        add_sprite_pixels(line, 0x81 * 2, 640, p);
+    };
+
+    line.starts[0].fine = 2;
+    draw();
+    CHECK_EQ(u32{p[0]}, 0u);
+    CHECK_EQ(u32{p[1]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[2]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[3]}, 0u);
+
+    line.starts[0].fine = 1;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[2]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[3]}, 0u);
+
+    line.starts[0].fine = 0;
+    line.res = 1;
+    line.starts[0].data_a = 0xC000;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[2]}, 0u);
+    line.starts[0].data_a = 0x8000;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, 0u);
+
+    line.res = 2;
+    line.starts[0].data_a = 0xA000;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[2]}, 0u);
+    line.starts[0].data_a = 0x4000;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, 0u);
+
+    line.res = 0;
+    line.starts[0].data_a = 0x8000;
+    line.starts[0].fine = 2;
+    line.window_start = 0x82;
+    draw();
+    CHECK_EQ(u32{p[1]}, 0u);
+    CHECK_EQ(u32{p[2]}, kSpritePixelBase + 1);
+    line.window_start = 0x81;
+    line.starts[0].fine = 0;
+
+    line.res = 1;
+    line.count = 2;
+    line.starts[0] = SpriteStart{0x80, 0xFFFF, 0, 0, 0};
+    line.starts[1] = SpriteStart{0x84, 0, 0, 0, 0};
+    draw();
+    for (u32 x = 0; x < 8; ++x) {
+        CHECK_EQ(u32{p[x]}, kSpritePixelBase + 1);
+    }
+    for (u32 x = 8; x < 16; ++x) {
+        CHECK_EQ(u32{p[x]}, 0u);
+    }
+    line.count = 1;
+    draw();
+    for (u32 x = 0; x < 16; ++x) {
+        CHECK_EQ(u32{p[x]}, kSpritePixelBase + 1);
+    }
+    CHECK_EQ(u32{p[16]}, 0u);
+
+    line.odd_offset = 16;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0, 0, 0};
+    line.starts[1] = SpriteStart{0x80, 0x4000, 0, 1, 0};
+    line.count = 2;
+    draw();
+    CHECK_EQ(u32{p[0]}, kSpritePixelBase + 1);
+    CHECK_EQ(u32{p[1]}, kSpritePixelBase + 17);
+
+    line = SpriteLine{};
+    line.count = 1;
+    line.res = 1;
+    line.window_start = 0x81;
+    line.window_stop = 0x1C1;
+    line.front_pairs2 = 0;
+    line.starts[0] = SpriteStart{0x80, 0x8000, 0, 0, 0};
+    u8 playfield[640];
+    __builtin_memset(playfield, 1, sizeof playfield);
+    u8 codes[640]{};
+    add_sprite_codes(line, 0x81 * 2, 640, playfield, codes);
+    CHECK_EQ(u32{codes[0]}, 0u);
+    line.front_pairs2 = 1;
+    __builtin_memset(codes, 0, sizeof codes);
+    add_sprite_codes(line, 0x81 * 2, 640, playfield, codes);
+    CHECK_EQ(u32{codes[0]}, kSpritePixelBase + 1);
+}
+
+void sprite_resolution_and_fine_position_follow_bplcon3_and_sprctl() {
+    const auto shown = [](Chipset chipset, u16 con0, u16 con3, u16 ctl) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        put_prefix(r);
+        put_moves(r, {0x0100, con0, 0x0106, con3, 0xFFFF, 0xFFFE});
+        r.chips.write_word(CustomChips::SPR0POS, 0x2C40);
+        r.chips.write_word(CustomChips::SPR0CTL, ctl);
+        r.chips.write_word(CustomChips::SPR0DATB, 0);
+        r.chips.write_word(CustomChips::SPR0DATA, 0x8000);
+        r.run();
+        CHECK_EQ(r.frame->sprites[0x2C].count, 1u);
+        return r.frame->sprites[0x2C];
+    };
+
+    SpriteLine line = shown(Chipset::Aga, 0x0200, 0x0C00, 0);
+    CHECK_EQ(line.res, 0u);
+    CHECK_EQ(line.starts[0].fine, 0u);
+    CHECK_EQ(line.starts[0].hstart, 0x80u);
+
+    line = shown(Chipset::Aga, 0x0240, 0x0C00, 0);
+    CHECK_EQ(line.res, 1u);
+    line = shown(Chipset::Aga, 0x0240, 0x0C40, 0);
+    CHECK_EQ(line.res, 0u);
+    line = shown(Chipset::Aga, 0x0200, 0x0C80, 0);
+    CHECK_EQ(line.res, 1u);
+    line = shown(Chipset::Aga, 0x0200, 0x0CC0, 0);
+    CHECK_EQ(line.res, 2u);
+    line = shown(Chipset::Hombre, 0x0200, 0x0CC0, 0);
+    CHECK_EQ(line.res, 2u);
+
+    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0010);
+    CHECK_EQ(line.starts[0].fine, 2u);
+    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0008);
+    CHECK_EQ(line.starts[0].fine, 1u);
+    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0019);
+    CHECK_EQ(line.starts[0].fine, 3u);
+    CHECK_EQ(line.starts[0].hstart, 0x81u);
+
+    line = shown(Chipset::Ecs, 0x0240, 0x0CC0, 0x0019);
+    CHECK_EQ(line.res, 0u);
+    CHECK_EQ(line.starts[0].fine, 0u);
+    CHECK_EQ(line.starts[0].hstart, 0x81u);
+}
+
 void sprite_span_covers_wide_and_fine_sprites() {
     SpriteLine line{};
     line.count = 1;
@@ -789,7 +984,26 @@ void sprite_span_covers_wide_and_fine_sprites() {
     span = sprite_span(line);
     CHECK_EQ(span.first, 0x81u);
     CHECK_EQ(span.stop, 0xC1u);
+    line.wide = 0;
 
+    line.res = 1;
+    span = sprite_span(line);
+    CHECK_EQ(span.first, 0x81u);
+    CHECK_EQ(span.stop, 0x89u);
+
+    line.res = 2;
+    span = sprite_span(line);
+    CHECK_EQ(span.first, 0x81u);
+    CHECK_EQ(span.stop, 0x85u);
+
+    line.starts[0].fine = 3;
+    span = sprite_span(line);
+    CHECK_EQ(span.first, 0x81u);
+    CHECK_EQ(span.stop, 0x86u);
+    line.starts[0].fine = 0;
+    line.res = 0;
+
+    line.wide = 2;
     line.starts[0].data_a = 0;
     line.starts[0].more_b[2] = 1;
     span = sprite_span(line);
@@ -817,6 +1031,12 @@ void sprite_equality_sees_width_resolution_and_fine_bits() {
     CHECK(!(first == second));
     second.starts[0].more_a[0] = 0;
     CHECK(first == second);
+    second.res = 2;
+    CHECK(!(first == second));
+    second.res = 0;
+    CHECK(first == second);
+    second.starts[0].fine = 1;
+    CHECK(!(first == second));
 }
 
 void sprites_in_the_border_need_the_overscan_window() {
@@ -860,9 +1080,12 @@ int main() {
     a_static_frame_shows_a_manual_sprite();
     the_tracker_sees_sprite_changes();
     sprite_colours_follow_their_banks();
+    bank_colours_reach_wide_and_fine_sprites();
     odd_and_attached_sprites_take_the_odd_bank();
     sprite_equality_sees_the_odd_bank();
     wide_sprites_cut_and_ignore_words_past_their_width();
+    fine_positions_and_resolutions_place_the_pixels();
+    sprite_resolution_and_fine_position_follow_bplcon3_and_sprctl();
     sprite_span_covers_wide_and_fine_sprites();
     sprite_equality_sees_width_resolution_and_fine_bits();
     sprites_in_the_border_need_the_overscan_window();

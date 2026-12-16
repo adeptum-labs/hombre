@@ -96,7 +96,7 @@
 // pixel. A super high resolution line counts its positions in super high
 // resolution pixels, four to a low resolution pixel; a window column shows
 // the mean, rounded down, of its two super high resolution pixels, and
-// sprites stay low resolution pixels over two columns.
+// sprites show at the resolution SPRES gives them.
 // TODO: a window of super high resolution columns, Lisa's scroll offset
 // when DDFSTRT is not a multiple of the fetch unit, and pointer arithmetic
 // for misaligned wide fetches.

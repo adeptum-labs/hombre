@@ -49,6 +49,23 @@ u8 sprite_bits(const SpriteStart& s, u32 pixel) {
                            (((data_word(s, w, true) >> shift) & 1) << 1));
 }
 
+// SPRES: 00 follows the line's resolution, 01 low, 10 high and 11 super high.
+u8 sprite_resolution(bool aga, u16 con0, u16 con3) {
+    if (!aga) {
+        return 0;
+    }
+    switch ((con3 >> CustomChips::kSpriteResShift) & 3) {
+    case 0:
+        return (con0 & CustomChips::kSuperHires) != 0 ? 1 : 0;
+    case 2:
+        return 1;
+    case 3:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
 // The code past which every pair is in front.
 u8 front_pairs(u16 code) {
     return static_cast<u8>(code > kFrontPairs ? kFrontPairs : code);
@@ -248,6 +265,9 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
     if (at < from || at >= to) {
         return;
     }
+    const bool aga = chips_->has_aga();
+    const u16 con0 = chips_->bplcon0();
+    const u16 con3 = chips_->bplcon3();
     const u16 diwstrt = chips_->diwstrt();
     const u16 diwstop = chips_->diwstop();
     if (!in_vertical_window(diwstrt, diwstop, line)) {
@@ -264,10 +284,10 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
         out.front_pairs1 = front_pairs(static_cast<u16>(con2 & kFrontBits));
         out.front_pairs2 =
             front_pairs(static_cast<u16>((con2 >> kFrontShift) & kFrontBits));
-        out.dual = (chips_->bplcon0() & CustomChips::kDualPlayfield) != 0;
+        out.dual = (con0 & CustomChips::kDualPlayfield) != 0;
         u32 even = 1;
         u32 odd = 1;
-        if (chips_->has_aga()) {
+        if (aga) {
             const u16 con4 = chips_->bplcon4();
             even = (con4 >> 4) & 0xF;
             odd = con4 & 0xF;
@@ -283,17 +303,19 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
         }
         const u32 words = CustomChips::sprite_words_of(chips_->fmode());
         out.wide = static_cast<u8>(words == 1 ? 0 : words == 2 ? 1 : 2);
+        out.res = sprite_resolution(aga, con0, con3);
     }
     const u64 a = chips_->sprite_data_a(sprite);
     const u64 b = chips_->sprite_data_b(sprite);
     const u32 words = 1u << out.wide;
+    const u16 ctl = chips_->sprctl(sprite);
     SpriteStart s{};
     s.hstart = static_cast<u16>(h);
     s.data_a = static_cast<u16>(a >> 48);
     s.data_b = static_cast<u16>(b >> 48);
     s.sprite = static_cast<u8>(sprite);
     s.attached = static_cast<u8>((chips_->sprctl(sprite | 1) & kAttach) != 0);
-    s.fine = 0;
+    s.fine = aga ? static_cast<u8>(2 * ((ctl >> 4) & 1) + ((ctl >> 3) & 1)) : 0;
     for (u32 i = 0; i < 3; ++i) {
         s.more_a[i] = i + 1 < words ? static_cast<u16>(a >> (48 - 16 * (i + 1))) : 0;
         s.more_b[i] = i + 1 < words ? static_cast<u16>(b >> (48 - 16 * (i + 1))) : 0;
@@ -310,7 +332,8 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
     }
     if (front_pairs1 != other.front_pairs1 || front_pairs2 != other.front_pairs2 ||
         dual != other.dual || odd_offset != other.odd_offset || wide != other.wide ||
-        window_start != other.window_start || window_stop != other.window_stop) {
+        res != other.res || window_start != other.window_start ||
+        window_stop != other.window_stop) {
         return false;
     }
     for (u32 i = 1; i < kSpriteColours; ++i) {
@@ -336,8 +359,105 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
 
 namespace {
 
+// Turns the pair bits of each position into its sprite colour and pair.
+void sprite_colours(const u8* bits, u32 count, u32 p, bool attached, u8 odd_offset,
+                    u8* colour, u8* pair_of) {
+    for (u32 i = 0; i < count; ++i) {
+        const u32 b = bits[i];
+        if (b == 0) {
+            continue;
+        }
+        const u32 value = (b & 3) != 0 ? (b & 3) : (b >> 2);
+        colour[i] = static_cast<u8>(
+            attached ? b + odd_offset
+                     : 4 * p + value + ((b & 3) == 0 ? odd_offset : 0));
+        pair_of[i] = static_cast<u8>(p);
+    }
+}
+
+[[gnu::noinline]] void put_fine_sprites(const SpriteLine& line, u32 left, u32 count,
+                                        const u8* playfield, u8* out) {
+    const u32 window_start = line.window_start;
+    const u32 window_stop = line.window_stop;
+    const u32 first_pos = 2 * left;
+    const u32 last_pos = 2 * (left + count);
+    const u32 lo = first_pos > 4 * window_start ? first_pos : 4 * window_start;
+    const u32 hi = last_pos < 4 * window_stop ? last_pos : 4 * window_stop;
+    if (lo >= hi) {
+        return;
+    }
+    u8 colour[2 * kMaxWindowColumns];
+    u8 pair_of[2 * kMaxWindowColumns];
+    u8 bits[2 * kMaxWindowColumns];
+    const u32 starts = line.count;
+    const u32 span_shift = 2u - line.res;
+    const u32 width = (16u << line.wide) << span_shift;
+    __builtin_memset(colour, 0, hi - lo);
+    for (u32 p = kSpritePairs; p-- > 0u;) {
+        bool found = false;
+        bool attached = false;
+        for (u32 k = 0; k < starts; ++k) {
+            const SpriteStart& start = line.starts[k];
+            const u32 sprite = start.sprite;
+            if (sprite / 2 != p) {
+                continue;
+            }
+            if (!found) {
+                __builtin_memset(bits, 0, hi - lo);
+                found = true;
+                attached = start.attached != 0;
+            }
+            const u32 shift = (sprite & 1) != 0 ? 2 : 0;
+            const u32 from = 4 * (u32{start.hstart} + kSpritePixelDelay) + start.fine;
+            u32 length = width;
+            for (u32 j = k + 1; j < starts; ++j) {
+                const SpriteStart& later = line.starts[j];
+                if (static_cast<u32>(later.sprite) == sprite) {
+                    const u32 later_from =
+                        4 * (u32{later.hstart} + kSpritePixelDelay) + later.fine;
+                    const u32 cut = later_from - from;
+                    length = cut < width ? cut : width;
+                    break;
+                }
+            }
+            const u32 first_q = from > lo ? from : lo;
+            const u32 last_q = from + length < hi ? from + length : hi;
+            const u8 keep = static_cast<u8>(~(3u << shift));
+            for (u32 q = first_q; q < last_q; ++q) {
+                const u32 value = sprite_bits(start, (q - from) >> span_shift);
+                bits[q - lo] = static_cast<u8>((bits[q - lo] & keep) |
+                                               static_cast<u8>(value << shift));
+            }
+        }
+        if (!found) {
+            continue;
+        }
+        sprite_colours(bits, hi - lo, p, attached, line.odd_offset, colour, pair_of);
+    }
+    for (u32 c = lo / 2 - left; c < hi / 2 - left; ++c) {
+        u32 q = 2 * (left + c) - lo;
+        if (colour[q] == 0) {
+            ++q;
+        }
+        const u8 value = colour[q];
+        if (value == 0 || !sprite_in_front(playfield[c], pair_of[q], line)) {
+            continue;
+        }
+        out[c] = static_cast<u8>(kSpritePixelBase + value);
+    }
+}
+
 void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfield, u8* out) {
     if (line.count == 0) {
+        return;
+    }
+    const u32 starts = line.count;
+    bool needs_fine = line.res != 0;
+    for (u32 i = 0; i < starts && !needs_fine; ++i) {
+        needs_fine = line.starts[i].fine != 0;
+    }
+    if (needs_fine) {
+        put_fine_sprites(line, left, count, playfield, out);
         return;
     }
     const u32 window_start = line.window_start;
@@ -352,7 +472,6 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
     u8 colour[kMaxWindowColumns / 2];
     u8 pair_of[kMaxWindowColumns / 2];
     u8 bits[kMaxWindowColumns / 2];
-    const u32 starts = line.count;
     const u32 width = 16u << line.wide;
     __builtin_memset(colour, 0, hi - lo);
     for (u32 p = kSpritePairs; p-- > 0u;) {
@@ -392,17 +511,7 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
         if (!found) {
             continue;
         }
-        for (u32 x = lo; x < hi; ++x) {
-            const u32 b = bits[x - lo];
-            if (b == 0) {
-                continue;
-            }
-            const u32 value = (b & 3) != 0 ? (b & 3) : (b >> 2);
-            colour[x - lo] = static_cast<u8>(
-                attached ? b + line.odd_offset
-                         : 4 * p + value + ((b & 3) == 0 ? line.odd_offset : 0));
-            pair_of[x - lo] = static_cast<u8>(p);
-        }
+        sprite_colours(bits, hi - lo, p, attached, line.odd_offset, colour, pair_of);
     }
     for (u32 x = lo; x < hi; ++x) {
         const u8 value = colour[x - lo];
@@ -434,7 +543,7 @@ PlaneSpan sprite_span(const SpriteLine& line) {
     const u32 starts = line.count;
     const u32 window_start = line.window_start;
     const u32 window_stop = line.window_stop;
-    const u32 width = 16u << line.wide;
+    const u32 width = (16u << line.wide) * (4u >> line.res);
     const u32 words = 1u << line.wide;
     for (u32 i = 0; i < starts; ++i) {
         const SpriteStart& sprite = line.starts[i];
@@ -448,9 +557,11 @@ PlaneSpan sprite_span(const SpriteLine& line) {
             continue;
         }
         const u32 start = u32{sprite.hstart} + kSpritePixelDelay;
-        const u32 end = start + width;
+        const u32 p0 = 4 * start + sprite.fine;
+        const u32 end = p0 + width;
+        const u32 clip_end = (end + 3) / 4;
         const u32 from = start > window_start ? start : window_start;
-        const u32 to = end < window_stop ? end : window_stop;
+        const u32 to = clip_end < window_stop ? clip_end : window_stop;
         if (from >= to) {
             continue;
         }
