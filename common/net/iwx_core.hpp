@@ -171,7 +171,7 @@ private:
     static constexpr u32 kRestartWindowUs = 60000000;
     static constexpr u32 kMaxRestarts = 3;
 
-    enum class LinkOp : u8 { None, Join, Associate, Leave };
+    enum class LinkOp : u8 { None, Join, Associate, Leave, Timing };
 
     static wifi::RadioState service_entry(void* ctx);
     static bool busy_entry(void* ctx);

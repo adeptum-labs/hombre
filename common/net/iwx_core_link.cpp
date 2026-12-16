@@ -766,9 +766,10 @@ bool Core::leave() {
     if (scan_active_) {
         return false;
     }
-    // A command of the join or association is still out: undo what there is
-    // once it has been answered.
-    if (link_op_ == LinkOp::Join || link_op_ == LinkOp::Associate) {
+    // A command of an operation is still out: undo what there is once it has
+    // been answered.
+    if (link_op_ == LinkOp::Join || link_op_ == LinkOp::Associate ||
+        link_op_ == LinkOp::Timing) {
         leave_pending_ = true;
         joined_ = false;
         return true;
@@ -879,6 +880,10 @@ const char* Core::link_command_done(u32 id, bool ok, const u8* data, u32 bytes,
         link_op_ = LinkOp::None;
         link_stage_ = 0;
         return "failed";
+    }
+    if (link_op_ == LinkOp::Timing) {
+        link_op_ = LinkOp::None;
+        return nullptr;
     }
     if (link_op_ == LinkOp::Join) {
         switch (link_stage_) {
@@ -1105,6 +1110,7 @@ void Core::service_link(u64 now) {
         const u32 size = mac_context(sta_, kFwCtxtActionModify, true, cmd);
         if (script_.push(wide_id(kLongGroup, kMacContextCmd), &cmd, size)) {
             timing_stale_ = false;
+            link_op_ = LinkOp::Timing;
         }
         return;
     }

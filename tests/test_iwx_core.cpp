@@ -1138,6 +1138,36 @@ void unanswered_command_at_runtime_restarts_the_card() {
     CHECK(rig.run_to_ready() == RadioState::Ready);
 }
 
+void leave_during_timing_update_runs_every_step() {
+    Rig rig;
+    CHECK(rig.run_to_ready() == RadioState::Ready);
+    Radio radio = rig.core.radio();
+    wifi::ApSim ap;
+    const wifi::ApSimConfig config = make_ap("late", 6, 12, -50);
+    ap.configure(config);
+    // The access point is heard only after the association, so the timing
+    // follows in a command of its own.
+    CHECK(radio.join(radio.ctx, make_join(config, 0)));
+    CHECK(run_while_busy(rig, radio));
+    associate_open(rig, radio, config);
+    rig.fake.add_ap(ap);
+    const u32 processed = rig.fake.commands_processed();
+    for (u32 ticks = 0;
+         ticks < 3000 && rig.fake.commands_processed() == processed; ++ticks) {
+        rig.fake.advance(1000);
+        radio.service(radio.ctx);
+    }
+    CHECK(rig.fake.commands_processed() != processed);
+    const usize mark = rig.log.lines.size();
+    CHECK(radio.leave(radio.ctx));
+    CHECK(run_while_busy(rig, radio));
+    CHECK(has_line({rig.log.lines.begin() + mark, rig.log.lines.end()},
+                   "TX_PATH_FLUSH"));
+    CHECK(!rig.fake.station_active());
+    CHECK(!rig.fake.phy_active());
+    CHECK_EQ(rig.fake.error_count(), 0u);
+}
+
 int main() {
     brings_up_to_ready();
     no_alive_times_out_at_wait_alive();
@@ -1166,6 +1196,7 @@ int main() {
     hardware_error_stops_for_good();
     attach_stops_firmware_left_running();
     unanswered_command_at_runtime_restarts_the_card();
+    leave_during_timing_update_runs_every_step();
     leave_during_join_removes_what_was_added();
     return check::finish("test_iwx_core");
 }
