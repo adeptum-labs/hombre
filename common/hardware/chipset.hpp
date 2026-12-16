@@ -29,8 +29,8 @@
 // colour clock: a PAL line is 227 colour clocks and a frame 313 lines; NTSC
 // lines alternate between 228 and 227 colour clocks and a frame is 263
 // lines. Every frame is a long one. The E clock runs at a fifth of the
-// colour clock. The chips answer as OCS, ECS or AGA, as the machine was set
-// up (CustomChips::set_chipset).
+// colour clock. The chips answer as OCS, ECS or AGA, and Hombre's chips
+// answer as AGA, as the machine was set up (CustomChips::set_chipset).
 
 namespace hombre {
 
@@ -68,21 +68,41 @@ enum class Chipset : u8 {
     Ecs = 0,
     Ocs = 1,
     Aga = 2,
+    // Hombre's chips: AGA to every program, with what Hombre adds on top.
+    Hombre = 3,
 };
+
+// The chip sets in the order each adds to the one before: OCS, ECS, AGA,
+// Hombre. A machine has every feature of the levels below its own.
+constexpr u32 chipset_level(Chipset chipset) {
+    switch (chipset) {
+    case Chipset::Ocs:
+        return 0;
+    case Chipset::Ecs:
+        return 1;
+    case Chipset::Aga:
+        return 2;
+    case Chipset::Hombre:
+        return 3;
+    }
+    return 1;
+}
+constexpr bool chipset_at_least(Chipset chips, Chipset level) {
+    return chipset_level(chips) >= chipset_level(level);
+}
 
 // The Agnus or Alice in VPOSR bits 14 to 8 (HRM App. C p. 299; AGA
 // specification, VPOSR): an original Agnus, 8367 PAL or 8361 NTSC, is 0x00
 // or 0x10; an ECS 8372 0x20 or 0x30; Alice, revisions 3 and 4, 0x23 or 0x33.
 constexpr u16 agnus_id_of(Chipset chipset, VideoStandard standard) {
     const bool pal = standard == VideoStandard::Pal;
-    switch (chipset) {
-    case Chipset::Ocs:
-        return pal ? 0x00 : 0x10;
-    case Chipset::Aga:
+    if (chipset_at_least(chipset, Chipset::Aga)) {
         return pal ? 0x23 : 0x33;
-    default:
+    }
+    if (chipset_at_least(chipset, Chipset::Ecs)) {
         return timing_of(standard).agnus_id;
     }
+    return pal ? 0x00 : 0x10;
 }
 
 // DENISEID (HRM App. C p. 299; AGA specification, LISAID): the ECS Denise
@@ -90,27 +110,25 @@ constexpr u16 agnus_id_of(Chipset chipset, VideoStandard standard) {
 // AGA features. The original Denise has no register there; a read gets
 // 0xFFFF, which has neither.
 constexpr u16 denise_id_of(Chipset chipset) {
-    switch (chipset) {
-    case Chipset::Ocs:
-        return 0xFFFF;
-    case Chipset::Aga:
+    if (chipset_at_least(chipset, Chipset::Aga)) {
         return 0x00F8;
-    default:
+    }
+    if (chipset_at_least(chipset, Chipset::Ecs)) {
         return 0x00FC;
     }
+    return 0xFFFF;
 }
 
 // GfxBase ChipRevBits0 for the chips: GFXF_HR_AGNUS and GFXF_HR_DENISE for
 // ECS, with GFXF_AA_ALICE and GFXF_AA_LISA for AGA.
 constexpr u8 chip_rev_bits(Chipset chipset) {
-    switch (chipset) {
-    case Chipset::Ocs:
-        return 0x0;
-    case Chipset::Aga:
+    if (chipset_at_least(chipset, Chipset::Aga)) {
         return 0xF;
-    default:
+    }
+    if (chipset_at_least(chipset, Chipset::Ecs)) {
         return 0x3;
     }
+    return 0x0;
 }
 
 // The BPLCON0 bits an original Agnus and Denise have: 15 to 8, and LPEN,

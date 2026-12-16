@@ -129,6 +129,10 @@ void the_chip_reads_follow_the_chip_set() {
     CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA301u);
     CHECK_EQ(r.hardware.read(0xDFF07C, 2), 0x00F8u);
     CHECK_EQ(r.hardware.steady_while(0xDFF004, 2, ecs_agnus), 0u);
+    r.hardware.custom().set_chipset(Chipset::Hombre);
+    CHECK_EQ(r.hardware.read(0xDFF004, 2), 0xA301u);
+    CHECK_EQ(r.hardware.read(0xDFF07C, 2), 0x00F8u);
+    CHECK_EQ(r.hardware.steady_while(0xDFF004, 2, ecs_agnus), 0u);
 }
 
 void long_beam_read_is_consistent_and_samples_once() {

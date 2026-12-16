@@ -334,9 +334,8 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             ddfstop_.store(value & kFetchMask);
             break;
         case BPLCON0:
-            bplcon0_.store(chipset() == Chipset::Ocs
-                               ? static_cast<u16>(value & kOcsBplcon0Mask)
-                               : value);
+            bplcon0_.store(has_ecs() ? value
+                                     : static_cast<u16>(value & kOcsBplcon0Mask));
             break;
         case BPLCON1:
             bplcon1_.store(value & kBplcon1Mask);

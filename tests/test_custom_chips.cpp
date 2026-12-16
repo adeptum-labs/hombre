@@ -100,8 +100,13 @@ void the_chip_set_names_its_chips() {
     CHECK_EQ(vposr(VideoStandard::Ntsc) & 0x7F00u, 0x3300u);
     CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0x00F8u);
 
+    chips.set_chipset(Chipset::Hombre);
+    CHECK_EQ(vposr(VideoStandard::Pal), 0xA301u);
+    CHECK_EQ(vposr(VideoStandard::Ntsc) & 0x7F00u, 0x3300u);
+    CHECK_EQ(word(chips.read_word(CustomChips::DENISEID, kStart)), 0x00F8u);
+
     chips.reset();
-    CHECK(chips.chipset() == Chipset::Aga);
+    CHECK(chips.chipset() == Chipset::Hombre);
 }
 
 // An original Agnus and Denise have no BEAMCON0 and none of BPLCON0's later
@@ -115,7 +120,7 @@ void ocs_has_no_ecs_registers() {
     CHECK_EQ(word(chips.beamcon0()), 0u);
     chips.write_word(CustomChips::BPLCON0, 0xFFFF);
     CHECK_EQ(word(chips.bplcon0()), 0xFF0Eu);
-    for (const Chipset later : {Chipset::Ecs, Chipset::Aga}) {
+    for (const Chipset later : {Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
         chips.set_chipset(later);
         CHECK(chips.has_beamcon0());
         chips.write_word(CustomChips::BEAMCON0, CustomChips::kBeamconPal);

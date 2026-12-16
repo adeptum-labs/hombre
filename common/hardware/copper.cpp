@@ -356,7 +356,7 @@ bool CopperBeam::move(u32 reg, u16 value) {
     // never lets it below the blitter's registers (HRM ch. 2 p. 26).
     if (reg < kFirstFreeRegister) {
         const bool danger = (chips_->copcon() & CustomChips::kCopperDanger) != 0;
-        if (!danger || (reg < kFirstDangerRegister && chips_->chipset() == Chipset::Ocs)) {
+        if (!danger || (reg < kFirstDangerRegister && !chips_->has_ecs())) {
             return false;
         }
     }

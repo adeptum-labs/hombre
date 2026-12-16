@@ -363,8 +363,10 @@ public:
     }
     // VPOSR bits 14 to 8 of the chips at the standard.
     u16 agnus_id(VideoStandard standard) { return agnus_id_of(chipset(), standard); }
+    bool has_ecs() { return chipset_at_least(chipset(), Chipset::Ecs); }
+    bool has_aga() { return chipset_at_least(chipset(), Chipset::Aga); }
     // BEAMCON0 came with the ECS Agnus.
-    bool has_beamcon0() { return chipset() != Chipset::Ocs; }
+    bool has_beamcon0() { return has_ecs(); }
     u32 bplpt(u32 index) { return long_of(bplpt_[index % kBitplanes]); }
     // Moves bitplane pointer index on to addr, as the bitplane DMA does.
     void set_bplpt(u32 index, u32 addr);

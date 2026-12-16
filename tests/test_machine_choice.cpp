@@ -119,7 +119,8 @@ void the_choices_name_the_machine() {
     CHECK(hardware_chipset(ChipsetChoice::Ocs) == Chipset::Ocs);
     CHECK(hardware_chipset(ChipsetChoice::Ecs) == Chipset::Ecs);
     CHECK(hardware_chipset(ChipsetChoice::Aga) == Chipset::Aga);
-    CHECK(hardware_chipset(ChipsetChoice::Hombre) == Chipset::Aga);
+    CHECK(hardware_chipset(ChipsetChoice::Hombre) == Chipset::Hombre);
+    CHECK(chipset_at_least(hardware_chipset(ChipsetChoice::Hombre), Chipset::Aga));
     CHECK(chip_limit_of(ChipsetChoice::Ocs) == display_modes::ChipLimit::Ocs);
     CHECK(chip_limit_of(ChipsetChoice::Ecs) == display_modes::ChipLimit::Ecs);
     CHECK(chip_limit_of(ChipsetChoice::Aga) == display_modes::ChipLimit::Aa);

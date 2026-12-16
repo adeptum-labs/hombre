@@ -159,14 +159,15 @@ constexpr monitor_prefs::CpuChoice resolve_cpu(monitor_prefs::CpuChoice choice,
     return boot_block ? monitor_prefs::CpuChoice::M68000 : monitor_prefs::CpuChoice::M68020;
 }
 
-// The chips programs find: Hombre's chip set is AGA's to them.
+// The chips programs find: Hombre's chips are AGA's to programs, plus more.
 constexpr Chipset hardware_chipset(monitor_prefs::ChipsetChoice choice) {
     switch (choice) {
     case monitor_prefs::ChipsetChoice::Ocs:
         return Chipset::Ocs;
     case monitor_prefs::ChipsetChoice::Aga:
-    case monitor_prefs::ChipsetChoice::Hombre:
         return Chipset::Aga;
+    case monitor_prefs::ChipsetChoice::Hombre:
+        return Chipset::Hombre;
     default:
         return Chipset::Ecs;
     }

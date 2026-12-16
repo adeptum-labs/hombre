@@ -32,6 +32,21 @@ void denise_is_ecs() {
     CHECK_EQ(static_cast<u32>(denise_id_of(Chipset::Ecs)), 0xFCu);
 }
 
+void chip_sets_add_up() {
+    CHECK(!chipset_at_least(Chipset::Ocs, Chipset::Ecs));
+    CHECK(chipset_at_least(Chipset::Ecs, Chipset::Ecs));
+    CHECK(chipset_at_least(Chipset::Aga, Chipset::Ecs));
+    CHECK(chipset_at_least(Chipset::Hombre, Chipset::Ecs));
+    CHECK(!chipset_at_least(Chipset::Ecs, Chipset::Aga));
+    CHECK(chipset_at_least(Chipset::Hombre, Chipset::Aga));
+    CHECK(!chipset_at_least(Chipset::Aga, Chipset::Hombre));
+    CHECK(chipset_at_least(Chipset::Ocs, Chipset::Ocs));
+    CHECK_EQ(static_cast<u32>(agnus_id_of(Chipset::Hombre, VideoStandard::Pal)), 0x23u);
+    CHECK_EQ(static_cast<u32>(agnus_id_of(Chipset::Hombre, VideoStandard::Ntsc)), 0x33u);
+    CHECK_EQ(static_cast<u32>(denise_id_of(Chipset::Hombre)), 0xF8u);
+    CHECK_EQ(static_cast<u32>(chip_rev_bits(Chipset::Hombre)), 0xFu);
+}
+
 void pal_lines_are_all_227_clocks() {
     const LineCount start = lines_after(kPalTiming, 0);
     CHECK_EQ(start.lines, 0u);
@@ -119,6 +134,7 @@ void a_window_below_the_ntsc_frame_picks_pal() {
 
 int main() {
     denise_is_ecs();
+    chip_sets_add_up();
     pal_lines_are_all_227_clocks();
     ntsc_lines_take_turns_at_228_and_227_clocks();
     beamcon_follows_the_system_until_the_program_changes_it();
