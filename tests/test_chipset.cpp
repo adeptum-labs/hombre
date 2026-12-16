@@ -81,6 +81,40 @@ void beamcon_follows_the_system_until_the_program_changes_it() {
     CHECK(program_standard_step(true, kPal, true, kNtsc) == Pick);
 }
 
+// DIWSTOP's line bit 8 is the complement of its bit 7.
+void window_stop_line_has_v8_opposite_v7() {
+    CHECK_EQ(window_stop_line(0x2BC8), 0x12Bu);
+    CHECK_EQ(window_stop_line(0xF4C1), 0xF4u);
+    CHECK_EQ(window_stop_line(0x2CC1), 0x12Cu);
+    CHECK_EQ(window_stop_line(0x0000), 0x100u);
+    CHECK_EQ(window_stop_line(0x06C1), 0x106u);
+    CHECK_EQ(window_stop_line(0x07C1), 0x107u);
+    CHECK_EQ(window_stop_line(0xFFC1), 0xFFu);
+}
+
+// A window stopping below the NTSC frame picks PAL, and a window that made
+// the machine PAL keeps it until the program writes the bit itself.
+void a_window_below_the_ntsc_frame_picks_pal() {
+    using enum WindowStep;
+    constexpr VideoStandard kPal = VideoStandard::Pal;
+    constexpr VideoStandard kNtsc = VideoStandard::Ntsc;
+    // A window from line 0x2B to 0x12B, past the 263 lines of an NTSC frame.
+    CHECK(program_window_step(0x2BC8, false, false, kNtsc) == PickPal);
+    // A window ending at line 0xF4, inside the NTSC frame.
+    CHECK(program_window_step(0xF4C1, false, false, kNtsc) == Bit);
+    // A window stopping at line 263, the whole NTSC frame.
+    CHECK(program_window_step(0x07C1, false, false, kNtsc) == Bit);
+    // A window stopping one line past the NTSC frame.
+    CHECK(program_window_step(0x08C1, false, false, kNtsc) == PickPal);
+    // An NTSC-frame window on a PAL machine leaves the bit to decide.
+    CHECK(program_window_step(0x2BC8, false, false, kPal) == Bit);
+    // A window that made the machine PAL keeps it, whatever it opens next.
+    CHECK(program_window_step(0xF4C1, false, true, kPal) == Keep);
+    // The program wrote BEAMCON0's bit itself.
+    CHECK(program_window_step(0x2BC8, true, false, kNtsc) == Bit);
+    CHECK(program_window_step(0x2BC8, true, true, kPal) == Bit);
+}
+
 }  // namespace
 
 int main() {
@@ -88,5 +122,7 @@ int main() {
     pal_lines_are_all_227_clocks();
     ntsc_lines_take_turns_at_228_and_227_clocks();
     beamcon_follows_the_system_until_the_program_changes_it();
+    window_stop_line_has_v8_opposite_v7();
+    a_window_below_the_ntsc_frame_picks_pal();
     return check::finish("test_chipset");
 }

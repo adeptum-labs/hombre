@@ -4841,9 +4841,11 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
 // The tick alone changes these; a program that gives the copper back reads
 // them, to give the system's standard back at once (give_back_standard_soon).
 // beamcon_standard is the standard whose bit the system last wrote, NTSC's
-// as the chips reset. Under the OCS chips there is no BEAMCON0, and the
-// system's standard stands.
+// as the chips reset. window_took_pal says the program's display window,
+// not BEAMCON0's bit, picked PAL. Under the OCS chips there is no BEAMCON0,
+// and only a display window can pick PAL.
 constinit bool standard_taken = false;
+constinit bool window_took_pal = false;
 constinit VideoStandard system_standard = VideoStandard::Ntsc;
 constinit VideoStandard beamcon_standard = VideoStandard::Ntsc;
 
@@ -4884,6 +4886,7 @@ void follow_system_standard() {
             return;
         }
         __atomic_store_n(&standard_taken, false, __ATOMIC_RELEASE);
+        window_took_pal = false;
         monitor_log("display: system video standard back");
     }
     // An original Agnus has no BEAMCON0 to keep in step.
@@ -4900,14 +4903,39 @@ void follow_system_standard() {
 // The system's standard may have changed in the tick before the program
 // took the copper, or since: a bit the program left as the system wrote it
 // follows the system's standard, and only one it changed picks its own.
+// A display window that stops below the NTSC frame picks PAL too.
 void follow_program_standard() {
-    // Without BEAMCON0 a program cannot pick a standard.
-    if (!amiga_hardware.custom().has_beamcon0()) {
+    CustomChips& chips = amiga_hardware.custom();
+    const bool beamcon = chips.has_beamcon0();
+    const bool pal = beamcon && (chips.beamcon0() & CustomChips::kBeamconPal) != 0;
+    const VideoStandard standard = g_video_timing.standard();
+    // The program changed the bit from what the system wrote, or picked a
+    // standard with it before.
+    const bool bit_changed = beamcon &&
+        (pal != (beamcon_standard == VideoStandard::Pal) ||
+         (standard_taken && !window_took_pal));
+    const WindowStep window = program_window_step(chips.diwstop(), bit_changed,
+                                                  window_took_pal, standard);
+    if (window == WindowStep::Keep) {
         return;
     }
-    const bool pal = (amiga_hardware.custom().beamcon0() & CustomChips::kBeamconPal) != 0;
+    if (window == WindowStep::PickPal) {
+        if (!standard_taken) {
+            system_standard = standard;
+        }
+        if (select_standard(VideoStandard::Pal)) {
+            __atomic_store_n(&standard_taken, true, __ATOMIC_RELEASE);
+            window_took_pal = true;
+            monitor_log("display: program's window picked PAL");
+        }
+        return;
+    }
+    window_took_pal = false;
+    // Without BEAMCON0 a program cannot pick a standard.
+    if (!beamcon) {
+        return;
+    }
     const VideoStandard wanted = pal ? VideoStandard::Pal : VideoStandard::Ntsc;
-    const VideoStandard standard = g_video_timing.standard();
     const StandardStep step = program_standard_step(pal, beamcon_standard, standard_taken,
                                                     standard);
     if (step == StandardStep::FollowSystem) {

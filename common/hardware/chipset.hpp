@@ -165,4 +165,40 @@ constexpr StandardStep program_standard_step(bool pal, VideoStandard written, bo
     return wanted == current ? StandardStep::Keep : StandardStep::Pick;
 }
 
+// The line DIWSTOP's window stops before: bits 15 to 8, plus 0x100 when bit
+// 15 is clear, V8 the complement of V7 (HRM, DIWSTOP).
+constexpr u32 window_stop_line(u16 diwstop) {
+    return (diwstop >> 8) + ((diwstop & 0x8000) != 0 ? 0 : 0x100);
+}
+
+// What a program's display window does to the machine's standard while the
+// program has the copper.
+enum class WindowStep : u8 {
+    Bit,      // BEAMCON0's bit or the system decides, as program_standard_step says
+    Keep,     // the window made the machine PAL and it stays so
+    PickPal,  // the window makes an NTSC machine PAL
+};
+
+// A program that has the copper and has not picked a standard with BEAMCON0
+// asks for PAL with a display window that stops below the last line of an
+// NTSC frame, the only way a program of the OCS years had of saying it was
+// made for PAL; once the window made the machine PAL it stays PAL while the
+// program has the copper, whatever window it opens next, as a PAL Amiga
+// would, until the program writes the bit itself (bit_changed). window_took
+// says the window already made the machine PAL.
+constexpr WindowStep program_window_step(u16 diwstop, bool bit_changed, bool window_took,
+                                         VideoStandard current) {
+    if (bit_changed) {
+        return WindowStep::Bit;
+    }
+    if (window_took) {
+        return WindowStep::Keep;
+    }
+    if (current == VideoStandard::Ntsc &&
+        window_stop_line(diwstop) > kNtscTiming.lines_per_frame) {
+        return WindowStep::PickPal;
+    }
+    return WindowStep::Bit;
+}
+
 }
