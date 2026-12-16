@@ -208,6 +208,22 @@ void fetch_aga(u32 frame) {
                         frames[frame]);
 }
 
+void set_up_aga_sprites(u16 ctl, u16 con3) {
+    set_up_aga(0x0210);
+    write(CustomChips::FMODE, 0x000F);
+    write(CustomChips::BPLCON3, con3);
+    for (u32 sprite : {0u, 2u, 4u, 6u}) {
+        const u32 regs = CustomChips::SPR0POS + sprite * 8;
+        write(regs, 0x0040 + sprite * 0x10);
+        write(regs + 2, ctl);
+        write(regs + 6, 0x0F0F);
+        write(regs + 4, 0xF0F0);
+    }
+    for (u32 frame = 0; frame < kFrames; ++frame) {
+        fetch_aga(frame);
+    }
+}
+
 }
 
 int main() {
@@ -311,5 +327,29 @@ int main() {
             window_row(line_of(frame, row), planes_of(frame, row), kWindow, row_rgb);
             asm volatile("" : : : "memory");
         }
+    });
+    set_up_aga_sprites(0, 0x0C00);
+    time_stage("AGA 64-pixel sprites, lores: window_row", [](u32 frame) {
+        for (u32 row = 0; row < kHeight; ++row) {
+            window_row(line_of(frame, row), planes_of(frame, row), kWindow, row_rgb,
+                       frames[frame].sprites[kWindow.first_line + row]);
+            asm volatile("" : : : "memory");
+        }
+    });
+    set_up_aga_sprites(0x0018, 0x0CC0);
+    time_stage("AGA 64-pixel sprites, SHRES: window_row", [](u32 frame) {
+        for (u32 row = 0; row < kHeight; ++row) {
+            window_row(line_of(frame, row), planes_of(frame, row), kWindow, row_rgb,
+                       frames[frame].sprites[kWindow.first_line + row]);
+            asm volatile("" : : : "memory");
+        }
+    });
+    time_stage("AGA sprites: line_collisions", [](u32 frame) {
+        u16 found = 0;
+        for (u32 line = 0; line < frames[frame].lines; ++line) {
+            found |= line_collisions(frames[frame].bitplanes[line], frames[frame].sprites[line],
+                                     0x0FFF, 0, 0x00C3);
+        }
+        asm volatile("" : : "r"(found) : "memory");
     });
 }
