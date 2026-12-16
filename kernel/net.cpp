@@ -42,6 +42,7 @@
 #include "clock.hpp"
 #include "devlink.hpp"
 #include "iwn4965.hpp"
+#include "iwx.hpp"
 #include "monitor.hpp"
 #include "nap.hpp"
 #include "panic.hpp"
@@ -374,10 +375,17 @@ void apply_requests() {
 #ifndef HOMBRE_WIFI_SIM
 namespace {
 
-constexpr char kFirmwarePath[] = "firmware/iwlwifi-4965-2.ucode";
-constexpr u64 kFirmwareMostBytes = 262144;
+constexpr char kFirmware4965Path[] = "firmware/iwlwifi-4965-2.ucode";
+constexpr u64 kFirmware4965MostBytes = 262144;
+constexpr char kFirmwareAx200Path[] = "firmware/iwlwifi-cc-a0-77.ucode";
+constexpr u64 kFirmwareAx200MostBytes = 2'097'152;
+constexpr bool kBootBringUp = false;
 
+enum class WifiCard : u8 { None, Iwn4965, Ax200 };
+
+constinit WifiCard wifi_card = WifiCard::None;
 constinit Iwn4965 iwn_card;
+constinit IwxAx200 iwx_card;
 
 #ifdef HOMBRE_IWN_TRACE
 constexpr u64 kShowStickProblemUs = 60'000'000;
@@ -419,40 +427,77 @@ void show_stick_problem(const BootInfo& info) {
 }
 #endif
 
-// The 4965's firmware from the boot volume, once it is open. Without
+// The chosen card's firmware from the boot volume, once it is open. Without
 // it the radio stays NoFirmware.
-void load_wifi_firmware([[maybe_unused]] const BootInfo& info, PhysAllocator& pages) {
-    if (!iwn_card.attached()) {
-        return;
+bool load_wifi_firmware([[maybe_unused]] const BootInfo& info, PhysAllocator& pages) {
+    const char* path = nullptr;
+    u64 most_bytes = 0;
+    if (wifi_card == WifiCard::Iwn4965) {
+        if (!iwn_card.attached()) {
+            return false;
+        }
+        path = kFirmware4965Path;
+        most_bytes = kFirmware4965MostBytes;
+    } else if (wifi_card == WifiCard::Ax200) {
+        if (!iwx_card.attached()) {
+            return false;
+        }
+        path = kFirmwareAx200Path;
+        most_bytes = kFirmwareAx200MostBytes;
+    } else {
+        return false;
     }
     u64 phys = 0;
     u32 bytes = 0;
-    if (!boot_store_read_file(kFirmwarePath, pages, kFirmwareMostBytes, phys, bytes)) {
-        serial::write("iwn: no firmware/iwlwifi-4965-2.ucode on the boot volume\n");
+    if (!boot_store_read_file(path, pages, most_bytes, phys, bytes)) {
+        serial::write(wifi_card == WifiCard::Ax200 ? "iwx: no " : "iwn: no ");
+        serial::write(path);
+        serial::write(" on the boot volume\n");
 #ifdef HOMBRE_IWN_TRACE
         show_stick_problem(info);
 #endif
-        return;
-    }
-    iwn_card.take_firmware(pages, phys, bytes);
-}
-
-}
-
-// A 4965 whose attach fails is still the machine's radio, a failed one, so
-// that the Network tab says so and the log can be saved to the stick.
-bool wifi_radio_start(PhysAllocator&, MmioMapper& mmio, net::wifi::Radio& out) {
-    PciAddress address{};
-    if (!iwn4965_find(address)) {
         return false;
     }
-    iwn_card.attach(address, mmio);
-    out = iwn_card.radio();
+    if (wifi_card == WifiCard::Iwn4965) {
+        iwn_card.take_firmware(pages, phys, bytes);
+    } else {
+        iwx_card.take_firmware(pages, phys, bytes);
+    }
     return true;
 }
 
+}
+
+// A card whose attach fails is still the machine's radio, a failed one, so
+// that the Network tab says so and the log can be saved to the stick.
+bool wifi_radio_start(PhysAllocator& pages, MmioMapper& mmio, net::wifi::Radio& out) {
+    PciAddress address{};
+    wifi_card = WifiCard::None;
+    if (iwn4965_find(address)) {
+        wifi_card = WifiCard::Iwn4965;
+        iwn_card.attach(address, mmio);
+        out = iwn_card.radio();
+        return true;
+    }
+    if (iwx_find(address)) {
+        wifi_card = WifiCard::Ax200;
+        iwx_card.attach(address, pages, mmio);
+        out = iwx_card.radio();
+        return true;
+    }
+    return false;
+}
+
 bool wifi_radio_quiesce() {
-    return iwn_card.quiesce();
+    switch (wifi_card) {
+    case WifiCard::Iwn4965:
+        return iwn_card.quiesce();
+    case WifiCard::Ax200:
+        return iwx_card.quiesce();
+    case WifiCard::None:
+        return true;
+    }
+    return true;
 }
 #endif
 
@@ -503,7 +548,30 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     crypto::secure_zero(&link, sizeof link);
 #ifndef HOMBRE_WIFI_SIM
     if (has_radio) {
-        load_wifi_firmware(info, pages);
+        const bool firmware_loaded = load_wifi_firmware(info, pages);
+        if constexpr (kBootBringUp) {
+            if (wifi_card == WifiCard::Ax200 && firmware_loaded &&
+                !iwx_card.mac_ready()) {
+                net::wifi::Radio radio = iwx_card.radio();
+                const u64 start = clock_us();
+                for (;;) {
+                    const net::wifi::RadioState state = radio.service(radio.ctx);
+                    if (state == net::wifi::RadioState::Ready ||
+                        state == net::wifi::RadioState::Failed) {
+                        break;
+                    }
+                    if (clock_us() - start >= 5'000'000) {
+                        break;
+                    }
+                    sleep_us(1000);
+                }
+            }
+        }
+        if (wifi_card == WifiCard::Iwn4965) {
+            wifi_radio = iwn_card.radio();
+        } else if (wifi_card == WifiCard::Ax200) {
+            wifi_radio = iwx_card.radio();
+        }
     }
 #endif
     loaded = settings;
