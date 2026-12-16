@@ -1745,6 +1745,12 @@ PortSample Xhci::sample_port(u32 port) {
             sample.changed = true;
         }
     }
+    const xhci::DeviceRoute root = root_route(port);
+    for (const HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Lost && xhci::route_same(device.route, root)) {
+            sample.changed = true;
+        }
+    }
     lock_.unlock(saved);
     return sample;
 }
@@ -1772,6 +1778,11 @@ bool Xhci::sample_hub_port(const xhci::DeviceRoute& hub_route, u8 port, PortSamp
         const StorageDevice& device = storage_[i];
         if (device.in_use && !device.retired && xhci::route_same(device.route, child) &&
             !device.present) {
+            sample.changed = true;
+        }
+    }
+    for (const HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Lost && xhci::route_same(device.route, child)) {
             sample.changed = true;
         }
     }
