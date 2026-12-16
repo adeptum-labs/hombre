@@ -378,6 +378,7 @@ void ExecOps::free_pooled(void* ctx, Machine& m) {
 
 void ExecOps::copy_mem(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     const u32 src = m.cpu.a[0];
     const u32 dst = m.cpu.a[1];
     const u32 bytes = m.cpu.d[0];

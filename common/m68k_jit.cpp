@@ -3504,6 +3504,7 @@ void Jit::swap_paused(u32 opcode) {
     const u32 bytes = bytes_of(in.size);
     CasSpec spec[2]{};
     u32 at[2]{};
+    u8* where[2]{};
     u32 old[2]{};
     for (u32 i = 0; i < operands; ++i) {
         spec[i] = cas_spec(in.extra[i]);
@@ -3512,8 +3513,15 @@ void Jit::swap_paused(u32 opcode) {
                                               : cpu.d[spec[i].reg];
         at[i] = address & address_mask_;
         const u64 end = u64{at[i]} + bytes;
-        if (end > mem.size ||
-            (hardware_.present() && at[i] < hardware_.end && end > hardware_.start)) {
+        const bool hardware =
+            hardware_.present() && at[i] < hardware_.end && end > hardware_.start;
+        if (!hardware && end <= mem.size) {
+            where[i] = mem.base + at[i];
+        } else if (!hardware && own_core().limit != 0 && machine_->reach.fn != nullptr) {
+            // The private memory of the task's program.
+            where[i] = machine_->reach.fn(machine_->reach.ctx, at[i], bytes);
+        }
+        if (where[i] == nullptr) {
             cpu.exit = ExitReason::BusError;
             cpu.trap_number = 2;
             cpu.fault_addr = address;
@@ -3521,7 +3529,7 @@ void Jit::swap_paused(u32 opcode) {
             return;
         }
         for (u32 k = 0; k < bytes; ++k) {
-            old[i] = old[i] << 8 | __atomic_load_n(mem.base + at[i] + k, __ATOMIC_RELAXED);
+            old[i] = old[i] << 8 | __atomic_load_n(where[i] + k, __ATOMIC_RELAXED);
         }
     }
     u32 ccr = 0;
@@ -3536,7 +3544,7 @@ void Jit::swap_paused(u32 opcode) {
         for (u32 i = 0; i < operands; ++i) {
             const u32 value = cpu.d[spec[i].update];
             for (u32 k = 0; k < bytes; ++k) {
-                __atomic_store_n(mem.base + at[i] + k,
+                __atomic_store_n(where[i] + k,
                                  static_cast<u8>(value >> (8 * (bytes - 1 - k))),
                                  __ATOMIC_RELAXED);
                 own = own || (window_ != 0 && window_own(at[i] + k - window_));
@@ -3695,7 +3703,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
         ++core.entered;
         --left;
         const u32 entered = chain.cpu.pc;
-        aline = enter(&chain.cpu, base, size, code);
+        aline = enter(&chain.cpu, base, core.limit != 0 ? core.limit : size, code);
         if (may_idle) {
             if (aline != 0 || chain.cpu.exit != ExitReason::None) {
                 idle_in = 0;

@@ -77,12 +77,22 @@ public:
     // has already ended inside a call into 68000 code.
     void stop() { ok_ = false; }
 
+    // Lets this native reach the calling task's private memory too: for
+    // natives that copy bytes or link nodes, under the lock, with no wait
+    // between the check and the access.
+    void allow_private() { private_ = true; }
+
     m68k::Machine& machine() const { return m_; }
 
     u32 r8(u32 addr) {
         u32 v = 0;
         if (ok_ && !m_.mem.read8(addr & mask_, v)) {
-            fault(addr, false);
+            const u8* p = private_at(addr & mask_, 1);
+            if (p != nullptr) {
+                v = p[0];
+            } else {
+                fault(addr, false);
+            }
         }
         return v;
     }
@@ -90,7 +100,12 @@ public:
     u32 r16(u32 addr) {
         u32 v = 0;
         if (ok_ && ((addr & 1) != 0 || !m_.mem.read16(addr & mask_, v))) {
-            fault(addr, true);
+            const u8* p = (addr & 1) == 0 ? private_at(addr & mask_, 2) : nullptr;
+            if (p != nullptr) {
+                v = u32{p[0]} << 8 | p[1];
+            } else {
+                fault(addr, true);
+            }
         }
         return v;
     }
@@ -98,26 +113,50 @@ public:
     u32 r32(u32 addr) {
         u32 v = 0;
         if (ok_ && ((addr & 1) != 0 || !m_.mem.read32(addr & mask_, v))) {
-            fault(addr, true);
+            const u8* p = (addr & 1) == 0 ? private_at(addr & mask_, 4) : nullptr;
+            if (p != nullptr) {
+                v = u32{p[0]} << 24 | u32{p[1]} << 16 | u32{p[2]} << 8 | p[3];
+            } else {
+                fault(addr, true);
+            }
         }
         return v;
     }
 
     void w8(u32 addr, u32 v) {
         if (ok_ && !m_.mem.write8(addr & mask_, v)) {
-            fault(addr, false);
+            u8* p = private_at(addr & mask_, 1);
+            if (p != nullptr) {
+                p[0] = static_cast<u8>(v);
+            } else {
+                fault(addr, false);
+            }
         }
     }
 
     void w16(u32 addr, u32 v) {
         if (ok_ && ((addr & 1) != 0 || !m_.mem.write16(addr & mask_, v))) {
-            fault(addr, true);
+            u8* p = (addr & 1) == 0 ? private_at(addr & mask_, 2) : nullptr;
+            if (p != nullptr) {
+                p[0] = static_cast<u8>(v >> 8);
+                p[1] = static_cast<u8>(v);
+            } else {
+                fault(addr, true);
+            }
         }
     }
 
     void w32(u32 addr, u32 v) {
         if (ok_ && ((addr & 1) != 0 || !m_.mem.write32(addr & mask_, v))) {
-            fault(addr, true);
+            u8* p = (addr & 1) == 0 ? private_at(addr & mask_, 4) : nullptr;
+            if (p != nullptr) {
+                p[0] = static_cast<u8>(v >> 24);
+                p[1] = static_cast<u8>(v >> 16);
+                p[2] = static_cast<u8>(v >> 8);
+                p[3] = static_cast<u8>(v);
+            } else {
+                fault(addr, true);
+            }
         }
     }
 
@@ -132,6 +171,10 @@ public:
         const u32 at = addr & mask_;
         if (m_.mem.range_ok(at, bytes)) {
             return m_.mem.base + at;
+        }
+        u8* const private_bytes = private_at(at, bytes);
+        if (private_bytes != nullptr) {
+            return private_bytes;
         }
         fault(at >= m_.mem.size ? addr : addr + (m_.mem.size - at), false);
         return nullptr;
@@ -194,9 +237,16 @@ private:
         cpu.fault_addr = addr;
     }
 
+    // The program's private memory at at, or null.
+    u8* private_at(u32 at, u32 bytes) const {
+        return private_ && m_.reach.fn != nullptr ? m_.reach.fn(m_.reach.ctx, at, bytes)
+                                                  : nullptr;
+    }
+
     m68k::Machine& m_;
     u32 mask_;
     bool ok_ = true;
+    bool private_ = false;
 };
 
 // Whether the running task's 68000 code has ended while a native was in

@@ -89,36 +89,31 @@ class Rig {
 public:
     explicit Rig(u32 first_free = kFreeStart, CpuModel model = CpuModel::M68000)
         : memory_(kTestGuestBytes) {
-        fd_ = memfd_create("exec", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_jit.set_cpu_model(model);
-        g_lines.clear();
-        g_log = capture;
-        CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));
-        CHECK(install_system_vectors(m.mem));
-        m.cpu.a[7] = kStack;
+        guest_ = memory_.data();
+        setup(first_free, model);
+    }
+
+    // Over memory the test owns: kTestGuestBytes of it readable and
+    // writable from guest, such as the start of a reservation of the whole
+    // 32-bit space.
+    Rig(u8* guest, u32 first_free = kFreeStart, CpuModel model = CpuModel::M68000)
+        : memory_(0) {
+        guest_ = guest;
+        setup(first_free, model);
     }
 
     // exec keeps the task, the loader and the idle hook across init: the next
     // rig starts without them.
     ~Rig() {
+        // While the task host still says which processor this is.
+        g_jit.set_reach_limit(0);
         g_exec.set_this_task(0);
         g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
         g_exec.set_idle_hook(IdleHook{nullptr, nullptr});
         g_exec.set_task_host(TaskHost{});
         g_exec.set_forbid_watch(ForbidWatch{});
         g_exec.set_reply_handler(0, nullptr, nullptr);
+        m.reach = m68k::PrivateReach{};
         g_log = nullptr;
         munmap(rw_, kRegion);
         munmap(const_cast<u8*>(rx_), kRegion);
@@ -133,7 +128,7 @@ public:
     CpuState& cpu() { return m.cpu; }
     u32 base() const { return g_exec.exec_base(); }
 
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
+    void put8(u32 at, u32 v) { guest_[at] = static_cast<u8>(v); }
 
     void put16(u32 at, u32 v) {
         put8(at, v >> 8);
@@ -145,7 +140,7 @@ public:
         put16(at + 2, v);
     }
 
-    u32 get8(u32 at) const { return memory_[at]; }
+    u32 get8(u32 at) const { return guest_[at]; }
     u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
     u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
 
@@ -166,8 +161,8 @@ public:
 
     std::string read_str(u32 at) const {
         std::string s;
-        while (memory_[at] != 0) {
-            s += static_cast<char>(memory_[at++]);
+        while (guest_[at] != 0) {
+            s += static_cast<char>(guest_[at++]);
         }
         return s;
     }
@@ -242,7 +237,30 @@ public:
     }
 
 private:
+    void setup(u32 first_free, CpuModel model) {
+        fd_ = memfd_create("exec", 0);
+        CHECK(fd_ >= 0);
+        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
+        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
+        CHECK(rw != MAP_FAILED);
+        CHECK(rx != MAP_FAILED);
+        rw_ = static_cast<u8*>(rw);
+        rx_ = static_cast<const u8*>(rx);
+        m.cpu = CpuState{};
+        m.mem = GuestMemory{guest_, kTestGuestBytes};
+        m.jit = nullptr;
+        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
+        g_jit.set_cpu_model(model);
+        g_lines.clear();
+        g_log = capture;
+        CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));
+        CHECK(install_system_vectors(m.mem));
+        m.cpu.a[7] = kStack;
+    }
+
     static constexpr usize kRegion = 1 << 20;
+    u8* guest_ = nullptr;
     std::vector<u8> memory_;
     int fd_ = -1;
     u8* rw_ = nullptr;

@@ -342,22 +342,26 @@ void ExecOps::stack_swap(void* ctx, Machine& m) {
 
 void ExecOps::insert_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     insert(b, m.cpu.a[0], m.cpu.a[1], m.cpu.a[2]);
 }
 
 void ExecOps::add_head_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     add_head(b, m.cpu.a[0], m.cpu.a[1]);
 }
 
 void ExecOps::add_tail_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     add_tail(b, m.cpu.a[0], m.cpu.a[1]);
 }
 
 // NewMinList: a MinList is the three pointers of a List, with no type.
 void ExecOps::new_min_list(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     const u32 list = m.cpu.a[0];
     if (list == 0) {
         fault_null(b);
@@ -370,6 +374,7 @@ void ExecOps::new_min_list(void*, Machine& m) {
 
 void ExecOps::remove_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     remove(b, m.cpu.a[1]);
 }
 
@@ -400,11 +405,13 @@ void ExecOps::open_resource_lvo(void* ctx, Machine& m) {
 
 void ExecOps::rem_head_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     native::set_result(m, rem_head(b, m.cpu.a[0]));
 }
 
 void ExecOps::rem_tail_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     native::set_result(m, rem_tail(b, m.cpu.a[0]));
 }
 
@@ -491,11 +498,13 @@ void ExecOps::cause(void* ctx, Machine& m) {
 
 void ExecOps::enqueue_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     enqueue(b, m.cpu.a[0], m.cpu.a[1]);
 }
 
 void ExecOps::find_name_node(void*, Machine& m) {
     Bus b(m);
+    b.allow_private();
     const u32 name = m.cpu.a[1];
     const u32 found =
         name == 0 ? 0 : find_node(b, m.cpu.a[0], [&](u32 n) { return b.equals(n, name); });

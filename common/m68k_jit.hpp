@@ -469,6 +469,12 @@ public:
     // addresses they are given, so that they see what translated code sees.
     u32 address_mask() const { return address_mask_; }
 
+    // The limit of the calling processor's translated code: bytes, or the
+    // end of guest memory for 0. Fetches and the code watch keep to guest
+    // memory either way.
+    void set_reach_limit(u32 bytes) { own_core().limit = bytes; }
+    u32 reach_limit() { return own_core().limit; }
+
     // Has translated code send the accesses of a range to hardware, instead
     // of to guest memory, which may lack the range altogether. Instruction
     // fetches and natives still reach memory. Call after init, which removes
@@ -696,6 +702,11 @@ private:
         // and when it first did.
         u32 idle_pc;
         u64 idle_since_us;
+        // How far its translated code reaches into the guest, 0 for the end
+        // of guest memory: past it to the end of the private window while
+        // a task of a program with private memory runs. Set by exec when it
+        // loads a task.
+        u32 limit;
         // Shared with the other processors, on a cache line the blocks do not
         // write.
         alignas(64) u32 events;
@@ -857,10 +868,19 @@ private:
     u32 idle_count_ = 0;
 };
 
+// The private memory of the task that runs, for the natives that may take
+// it: the bytes [addr, addr + bytes) when they all show for the task's
+// program, else null. Exec sets it on a machine that has private memory.
+struct PrivateReach {
+    u8* (*fn)(void* ctx, u32 addr, u32 bytes) = nullptr;
+    void* ctx = nullptr;
+};
+
 struct Machine {
     CpuState cpu;
     GuestMemory mem;
     Jit* jit;
+    PrivateReach reach{};
 };
 
 }
