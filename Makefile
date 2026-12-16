@@ -298,7 +298,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
-        check-audio check-tracktest check-alerttest check-fastmem \
+        check-audio check-tracktest check-alerttest check-fastmem check-highmem \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -990,6 +990,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-tracktest
 	$(MAKE) --no-print-directory check-alerttest
 	$(MAKE) --no-print-directory check-fastmem
+	$(MAKE) --no-print-directory check-highmem
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1951,6 +1952,27 @@ check-fastmem: image image-bios $(WARM_IMAGE) $(TEST_DISK)
 	    $(FASTMEM_MARKERS) $(FASTMEM_FULL)
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) --memory 3G \
 	    --disk $(TEST_DISK) --keys "f12 r y" $(WARM_MARKERS) "memory: chip 64 MiB, fast 1914 MiB"
+
+# Memory past the guest holds RAM: and the hard disk caches: on a 3 GiB
+# machine a 512 MiB file in RAM: leaves fast memory alone and the disk's
+# cache grows to about 100 MiB; on a 2 GiB one, with nothing past the
+# guest, RAM: stays in fast memory as before.
+HIGHMEM_KEYS := "h i g h t e s t ret"
+HIGHMEM_MARKERS := --absent "panic:" --absent "hightest: wrong" \
+    "hightest: 512 MiB read back" "m68k: C:hightest returned 0"
+
+check-highmem: image $(TEST_DISK) $(TEST_HDF)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 3G --disk $(TEST_DISK) \
+	    --keys $(HIGHMEM_KEYS) $(HIGHMEM_MARKERS) "memory: high pool" \
+	    "dos: RAM: keeps its files in high memory" "hightest: RAM: left fast memory alone"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 2G --disk $(TEST_DISK) \
+	    --keys $(HIGHMEM_KEYS) $(HIGHMEM_MARKERS) "memory: no high pool" \
+	    "hightest: RAM: took fast memory"
+	cp $(TEST_HDF) $(BUILD)/highmem-check.hdf
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --machine pc --memory 3G --no-disk \
+	    --hdf $(BUILD)/highmem-check.hdf --hdf-bus ide --absent "panic:" \
+	    "MiB in high memory" "startup: ended, returned 0"
+	rm -f $(BUILD)/highmem-check.hdf
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
