@@ -1370,6 +1370,7 @@ UsbXfer Ehci::storage_bulk(Device& device, bool in, u64 phys, u32 length, u32& t
         if (!reset_queue(queue, false, true)) {
             device.present = false;
             device.stuck = true;
+            return UsbXfer::Stuck;
         }
         return UsbXfer::Timeout;
     }
