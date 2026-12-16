@@ -68,6 +68,10 @@ UsbStatus usb_keyboard_status();
 // and the "usb: ..." line that says why. Before a start, the line says so.
 UsbResult usb_keyboard_result();
 
+// Recomputes the input status and the pump after a device is attached or
+// detached, and releases what a removed device held.
+void usb_input_changed();
+
 // Sees the reports in the interrupt before anything else does: false keeps a
 // report back. A mouse report is at least 3 bytes long.
 struct UsbFilter {

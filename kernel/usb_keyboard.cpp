@@ -47,6 +47,7 @@ namespace {
 constexpr u32 kMaxControllers = 4;
 constexpr u32 kSourcesPerController = 8;
 static_assert(kSourcesPerController == Xhci::kMaxHid);
+static_assert(kMaxControllers * kSourcesPerController <= 32);
 static_assert(1 + kMaxControllers * kSourcesPerController <= hid::kMergeSources);
 
 constinit Xhci controllers[kMaxControllers];
@@ -102,10 +103,13 @@ void note_mouse_report(const u8 report[4]) {
 
 // The controller is the interrupt's from the moment the keyboard is ready.
 volatile bool pumping = false;
-volatile bool keyboard_lost = false;
 // A PS/2 keyboard or mouse is attached beside any USB ones.
 constinit bool ps2_keyboard = false;
 constinit bool ps2_mouse = false;
+constinit bool input_keyboard = false;
+// Sources with a keyboard or mouse entry at the last input change.
+constinit u32 keyboard_sources = 0;
+constinit u32 mouse_sources = 0;
 constinit const char* last_message = nullptr;
 
 void write_hex4(u32 value) {
@@ -134,22 +138,6 @@ UsbResult publish(UsbStatus result, const char* message) {
     last_message = message;
     write_line(message);
     return UsbResult{result, message};
-}
-
-void check_mouse_lost() {
-    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
-    for (u32 c = 0; c < started && c < kMaxControllers; ++c) {
-        Xhci& controller = controllers[c];
-        const u32 entries = controller.hid_count();
-        for (u32 i = 0; i < entries; ++i) {
-            Xhci::HidDevice& device = controller.hid(i);
-            if (device.protocol == xhci::kMouseProtocol &&
-                device.state == Xhci::HidDevice::State::Lost) {
-                device.state = Xhci::HidDevice::State::Absent;
-                write_line("usb: mouse lost");
-            }
-        }
-    }
 }
 
 // Builds the "usb: " line of a driver failure in `failure_text`, which then
@@ -198,7 +186,6 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
     bool hub = false;
     const char* scan_failure = nullptr;
     const char* init_failure = nullptr;
-    bool any_ready = false;
     // Every controller is brought up and scanned, for the storage devices on
     // it, before input is reported.
     for (u32 i = 0; i < count; ++i) {
@@ -241,21 +228,31 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
         if (scan == Xhci::Scan::Failed && scan_failure == nullptr) {
             scan_failure = port_error;
         }
-        const u32 entries = controllers[i].hid_count();
-        for (u32 e = 0; e < entries; ++e) {
-            any_ready = any_ready ||
-                        controllers[i].hid(e).state == Xhci::HidDevice::State::Ready;
-        }
     }
     __atomic_store_n(&controllers_started, count, __ATOMIC_RELEASE);
-    asm volatile("" : : : "memory");
-    pumping = any_ready;
     bool usb_keyboard = false;
     bool usb_mouse = false;
+    u32 new_keyboards = 0;
+    u32 new_mice = 0;
     for (u32 i = 0; i < count; ++i) {
-        usb_keyboard = usb_keyboard || controllers[i].has_keyboard();
-        usb_mouse = usb_mouse || controllers[i].has_mouse();
+        Xhci& controller = controllers[i];
+        usb_keyboard = usb_keyboard || controller.has_keyboard();
+        usb_mouse = usb_mouse || controller.has_mouse();
+        for (u32 e = 0; e < Xhci::kMaxHid; ++e) {
+            const u8 protocol = controller.hid_protocol(e);
+            const u32 bit = 1u << (i * kSourcesPerController + e);
+            if (protocol == xhci::kKeyboardProtocol) {
+                new_keyboards |= bit;
+            } else if (protocol == xhci::kMouseProtocol) {
+                new_mice |= bit;
+            }
+        }
     }
+    keyboard_sources = new_keyboards;
+    mouse_sources = new_mice;
+    input_keyboard = usb_keyboard;
+    asm volatile("" : : : "memory");
+    pumping = usb_keyboard || usb_mouse;
     UsbResult keyboard_result{};
     if (usb_keyboard) {
         keyboard_result = publish(UsbStatus::Ready, "usb: keyboard ready");
@@ -330,6 +327,7 @@ void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
     ps2_mouse = mouse;
     if (keyboard) {
         ps2_keyboard = true;
+        input_keyboard = true;
         if (status != UsbStatus::Ready) {
             status = UsbStatus::Ready;
             last_message = keyboard_line;
@@ -372,16 +370,6 @@ bool usb_keys_held() {
 
 namespace {
 
-bool any_ready_keyboard() {
-    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
-    for (u32 i = 0; i < started && i < kMaxControllers; ++i) {
-        if (controllers[i].has_keyboard()) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // What a lost keyboard held comes up, while the other keyboards keep theirs.
 void release_keys_of(u32 source) {
     KeyReport report{};
@@ -406,24 +394,25 @@ void pump_xhci(const UsbFilter* filter) {
         Xhci& controller = controllers[c];
         const u32 entries = controller.hid_count();
         for (u32 e = 0; e < entries; ++e) {
-            Xhci::HidDevice& device = controller.hid(e);
             const u32 source = 1 + c * kSourcesPerController + e;
-            if (device.protocol == xhci::kKeyboardProtocol) {
-                for (u32 n = 0; n < xhci::ReportQueue::kCapacity; ++n) {
-                    u8 raw[xhci::ReportQueue::kMaxReport] = {};
-                    u32 length = 0;
-                    const Xhci::KeyEvent event = controller.poll_hid(device, raw, length);
-                    if (event == Xhci::KeyEvent::Lost) {
-                        device.state = Xhci::HidDevice::State::Absent;
+            for (u32 n = 0; n < xhci::ReportQueue::kCapacity; ++n) {
+                u8 raw[xhci::ReportQueue::kMaxReport] = {};
+                u32 length = 0;
+                u8 protocol = 0;
+                const Xhci::KeyEvent event = controller.poll_hid(e, raw, length, protocol);
+                if (event == Xhci::KeyEvent::Lost) {
+                    if (protocol == xhci::kKeyboardProtocol) {
                         release_keys_of(source);
-                        if (!ps2_keyboard && !any_ready_keyboard()) {
-                            keyboard_lost = true;
-                        }
-                        break;
+                    } else if (protocol == xhci::kMouseProtocol) {
+                        release_buttons_of(source);
+                        (void)serial::write_line_from_interrupt("usb: mouse lost");
                     }
-                    if (event != Xhci::KeyEvent::Report) {
-                        break;
-                    }
+                    break;
+                }
+                if (event != Xhci::KeyEvent::Report) {
+                    break;
+                }
+                if (protocol == xhci::kKeyboardProtocol) {
                     // A report that finds the queue full is dropped, as the
                     // controller's own queue drops one.
                     if (filter == nullptr || filter->key(raw)) {
@@ -436,18 +425,7 @@ void pump_xhci(const UsbFilter* filter) {
                             note_key_report(merged);
                         }
                     }
-                }
-            } else if (device.protocol == xhci::kMouseProtocol) {
-                for (u32 n = 0; n < xhci::ReportQueue::kCapacity; ++n) {
-                    u8 raw[xhci::ReportQueue::kMaxReport] = {};
-                    u32 length = 0;
-                    const Xhci::KeyEvent event = controller.poll_hid(device, raw, length);
-                    if (event == Xhci::KeyEvent::Lost) {
-                        release_buttons_of(source);
-                    }
-                    if (event != Xhci::KeyEvent::Report) {
-                        break;
-                    }
+                } else if (protocol == xhci::kMouseProtocol) {
                     if (length < 3 || (filter != nullptr && !filter->mouse(raw, length))) {
                         continue;
                     }
@@ -466,6 +444,60 @@ void pump_xhci(const UsbFilter* filter) {
     }
 }
 
+}
+
+void usb_input_changed() {
+    const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);
+    bool usb_keyboard = false;
+    bool any_ready = false;
+    u32 new_keyboards = 0;
+    u32 new_mice = 0;
+    for (u32 c = 0; c < started && c < kMaxControllers; ++c) {
+        Xhci& controller = controllers[c];
+        const bool has_keyboard = controller.has_keyboard();
+        usb_keyboard = usb_keyboard || has_keyboard;
+        any_ready = any_ready || has_keyboard || controller.has_mouse();
+        for (u32 e = 0; e < Xhci::kMaxHid; ++e) {
+            const u8 protocol = controller.hid_protocol(e);
+            const u32 bit = 1u << (c * kSourcesPerController + e);
+            if (protocol == xhci::kKeyboardProtocol) {
+                new_keyboards |= bit;
+            } else if (protocol == xhci::kMouseProtocol) {
+                new_mice |= bit;
+            }
+        }
+    }
+    // The merges and the report queues belong to the timer's pump.
+    const u64 flags = irq_save();
+    const u32 gone_keyboards = keyboard_sources & ~new_keyboards;
+    const u32 gone_mice = mouse_sources & ~new_mice;
+    for (u32 bit = 0; bit < kMaxControllers * kSourcesPerController; ++bit) {
+        if ((gone_keyboards & (1u << bit)) != 0) {
+            release_keys_of(bit + 1);
+        }
+        if ((gone_mice & (1u << bit)) != 0) {
+            release_buttons_of(bit + 1);
+        }
+    }
+    irq_restore(flags);
+    keyboard_sources = new_keyboards;
+    mouse_sources = new_mice;
+    const bool keyboard = ps2_keyboard || usb_keyboard;
+    const bool was_keyboard = input_keyboard;
+    input_keyboard = keyboard;
+    asm volatile("" : : : "memory");
+    pumping = any_ready;
+    if (keyboard) {
+        if (!was_keyboard || status != UsbStatus::Ready) {
+            publish(UsbStatus::Ready, "usb: keyboard ready");
+        } else {
+            status = UsbStatus::Ready;
+        }
+    } else if (was_keyboard || status == UsbStatus::Ready) {
+        publish(UsbStatus::NoKeyboard, "usb: keyboard removed");
+    } else {
+        status = UsbStatus::NoKeyboard;
+    }
 }
 
 void usb_pump_from_interrupt(const UsbFilter* filter) {
@@ -530,7 +562,6 @@ bool usb_keyboard_poll(u8 report[8]) {
     if (!apic_active()) {
         usb_pump_from_interrupt(nullptr);
     }
-    check_mouse_lost();
     KeyReport next{};
     const u64 saved = key_takers.lock(this_cpu().cpu_id);
     const bool taken = key_reports.pop(next);
@@ -540,9 +571,6 @@ bool usb_keyboard_poll(u8 report[8]) {
         return true;
     }
     __builtin_memset(report, 0, sizeof next.bytes);
-    if (keyboard_lost && !ps2_keyboard) {
-        publish(UsbStatus::Failed, "usb: keyboard lost");
-    }
     return false;
 }
 
@@ -577,7 +605,6 @@ bool usb_key_waiting() {
 }
 
 bool usb_mouse_present() {
-    check_mouse_lost();
     if (ps2_mouse) {
         return true;
     }
@@ -603,7 +630,6 @@ void usb_mouse_service() {
     if (!apic_active()) {
         usb_pump_from_interrupt(nullptr);
     }
-    check_mouse_lost();
 }
 
 bool usb_mouse_take(u8 report[4]) {

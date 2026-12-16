@@ -1088,10 +1088,14 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         const u32 found = xhci::find_boot_hids(data, config.received, hids, kMaxHid);
         u32 free_slots[kMaxHid] = {};
         u32 free_count = 0;
-        for (u32 i = 0; i < kMaxHid; ++i) {
-            if (hid_[i].state == HidDevice::State::Absent) {
-                free_slots[free_count++] = i;
+        {
+            const u64 saved = lock_.lock(cpu_number());
+            for (u32 i = 0; i < kMaxHid; ++i) {
+                if (hid_[i].state == HidDevice::State::Absent) {
+                    free_slots[free_count++] = i;
+                }
             }
+            lock_.unlock(saved);
         }
         if (found != 0 && free_count != 0) {
             const ControlResult configured = control_transfer(
@@ -1158,6 +1162,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
                 xhci::completion_code(completion) != 1) {
                 return fail(kErrorConfigureEndpoint);
             }
+            const u64 saved = lock_.lock(cpu_number());
             for (u32 i = 0; i < active; ++i) {
                 HidDevice& entry = hid_[free_slots[i]];
                 entry = HidDevice{};
@@ -1178,6 +1183,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
                 // device's event loop, unseen.
                 entry.state = HidDevice::State::Ready;
             }
+            lock_.unlock(saved);
             return Scan::Input;
         }
     }
@@ -1514,11 +1520,7 @@ PortSample Xhci::sample_port(u32 port) {
     sample.connected = (status & kPortConnected) != 0;
     sample.changed = (status & kPortConnectChange) != 0;
     sample.overcurrent = (status & kPortOverCurrent) != 0;
-    bool hid_port = false;
-    for (const HidDevice& device : hid_) {
-        hid_port = hid_port || (device.state != HidDevice::State::Absent && device.port == port);
-    }
-    sample.ours = !hid_port;
+    sample.ours = true;
     for (u32 i = 0; i < storage_count_; ++i) {
         const StorageDevice& device = storage_[i];
         if (device.in_use && device.port == port && !device.present) {
@@ -1527,6 +1529,15 @@ PortSample Xhci::sample_port(u32 port) {
     }
     lock_.unlock(saved);
     return sample;
+}
+
+bool Xhci::start_hid_transfers(HidDevice& device) {
+    if (!queue_reports(device)) {
+        return false;
+    }
+    memory_fence();
+    doorbells_[device.slot] = device.dci;
+    return true;
 }
 
 Xhci::Attach Xhci::attach_port(u32 port, u32& index, const char*& error) {
@@ -1542,9 +1553,27 @@ Xhci::Attach Xhci::attach_port(u32 port, u32& index, const char*& error) {
         return Attach::Failed;
     }
     u32 found = kNoStorage;
-    const Scan result = enumerate_port(port, speed, *ring_pages_, error, true, &found);
+    const Scan result = enumerate_port(port, speed, *ring_pages_, error, false, &found);
     if (result == Scan::Failed) {
         return Attach::Failed;
+    }
+    if (result == Scan::Input) {
+        const u64 saved = lock_.lock(cpu_number());
+        bool queued = true;
+        for (HidDevice& device : hid_) {
+            if (device.port == port && device.state == HidDevice::State::Ready &&
+                !start_hid_transfers(device)) {
+                queued = false;
+                break;
+            }
+        }
+        lock_.unlock(saved);
+        if (!queued) {
+            error = kErrorDeviceMemory;
+            detach_port(port);
+            return Attach::Failed;
+        }
+        return Attach::Input;
     }
     if (found != kNoStorage) {
         index = found;
@@ -1562,8 +1591,61 @@ const void* Xhci::port_storage(u32 port) const {
     return nullptr;
 }
 
+bool Xhci::hid_on_port(u32 port) const {
+    for (const HidDevice& device : hid_) {
+        if (device.state != HidDevice::State::Absent && device.port == port) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Xhci::detach_port(u32 port) {
     bool released = true;
+    u64 ring_pages[kMaxHid] = {};
+    u64 report_pages[kMaxHid] = {};
+    u8 entry_slots[kMaxHid] = {};
+    u8 slots[kMaxHid] = {};
+    u32 entry_count = 0;
+    u32 slot_count = 0;
+    {
+        const u64 saved = lock_.lock(cpu_number());
+        for (HidDevice& device : hid_) {
+            if (device.state == HidDevice::State::Absent || device.port != port) {
+                continue;
+            }
+            ring_pages[entry_count] = device.ring_phys;
+            report_pages[entry_count] = device.report_phys;
+            entry_slots[entry_count] = device.slot;
+            ++entry_count;
+            bool known = false;
+            for (u32 i = 0; i < slot_count; ++i) {
+                known = known || slots[i] == device.slot;
+            }
+            if (!known) {
+                slots[slot_count++] = device.slot;
+            }
+            device = HidDevice{};
+        }
+        lock_.unlock(saved);
+    }
+    for (u32 s = 0; s < slot_count; ++s) {
+        if (!disable_slot(slots[s])) {
+            released = false;
+            continue;
+        }
+        for (u32 i = 0; i < entry_count; ++i) {
+            if (entry_slots[i] != slots[s] || ring_pages_ == nullptr) {
+                continue;
+            }
+            if (ring_pages[i] != 0) {
+                ring_pages_->free_pages(ring_pages[i], 1);
+            }
+            if (report_pages[i] != 0) {
+                ring_pages_->free_pages(report_pages[i], 1);
+            }
+        }
+    }
     for (u32 i = 0; i < storage_count_; ++i) {
         StorageDevice& device = storage_[i];
         if (!device.in_use || device.port != port) {
@@ -1599,10 +1681,14 @@ bool Xhci::detach_port(u32 port) {
 
 Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
     error = nullptr;
-    for (HidDevice& device : hid_) {
-        device = HidDevice{};
+    {
+        const u64 saved = lock_.lock(cpu_number());
+        for (HidDevice& device : hid_) {
+            device = HidDevice{};
+        }
+        storage_count_ = 0;
+        lock_.unlock(saved);
     }
-    storage_count_ = 0;
     ring_pages_ = &pages;
     bool hub = false;
     const char* failure = nullptr;
@@ -1635,32 +1721,27 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
             failure = port_error;
         }
     }
+    const u64 saved = lock_.lock(cpu_number());
     bool any_ready = false;
     for (const HidDevice& device : hid_) {
         any_ready = any_ready || device.state == HidDevice::State::Ready;
     }
+    bool queued = true;
     if (any_ready) {
-        const u64 saved = lock_.lock(cpu_number());
-        bool queued = true;
         for (HidDevice& device : hid_) {
-            if (device.state == HidDevice::State::Ready && !queue_reports(device)) {
+            if (device.state == HidDevice::State::Ready && !start_hid_transfers(device)) {
                 queued = false;
                 break;
             }
         }
-        if (queued) {
-            memory_fence();
-            for (const HidDevice& device : hid_) {
-                if (device.state == HidDevice::State::Ready) {
-                    doorbells_[device.slot] = device.dci;
-                }
-            }
-        } else {
+        if (!queued) {
             for (HidDevice& device : hid_) {
                 device = HidDevice{};
             }
         }
-        lock_.unlock(saved);
+    }
+    lock_.unlock(saved);
+    if (any_ready) {
         if (!queued) {
             error = kErrorDeviceMemory;
             return Scan::Failed;
@@ -1680,8 +1761,9 @@ void Xhci::pump_events() {
     }
 }
 
-Xhci::KeyEvent Xhci::poll_hid(HidDevice& device, u8* report, u32& length) {
-    if (device.state == HidDevice::State::Absent || !running_) {
+Xhci::KeyEvent Xhci::poll_hid(u32 index, u8* report, u32& length, u8& protocol) {
+    protocol = 0;
+    if (index >= kMaxHid || !running_) {
         return KeyEvent::None;
     }
     // Whoever holds the lock now moves the reports into the queue; they are
@@ -1691,16 +1773,25 @@ Xhci::KeyEvent Xhci::poll_hid(HidDevice& device, u8* report, u32& length) {
         return KeyEvent::None;
     }
     drain_locked();
+    HidDevice& device = hid_[index];
     KeyEvent result = KeyEvent::None;
     if (device.state == HidDevice::State::Lost) {
-        result = KeyEvent::Lost;
-    } else if (device.queue.pop(report, length)) {
+        if (!device.lost_reported) {
+            device.lost_reported = true;
+            protocol = device.protocol;
+            result = KeyEvent::Lost;
+        }
+    } else if (device.state == HidDevice::State::Ready && device.queue.pop(report, length)) {
+        protocol = device.protocol;
         result = KeyEvent::Report;
     }
     lock_.unlock(saved);
     return result;
 }
 
+// The queries below read single bytes without lock_: the timer asks them, and
+// must not wait for a lock a stopped CPU holds. A report is routed only by
+// poll_hid, which takes it.
 u32 Xhci::hid_count() const {
     u32 count = 0;
     for (u32 i = 0; i < kMaxHid; ++i) {
@@ -1709,6 +1800,10 @@ u32 Xhci::hid_count() const {
         }
     }
     return count;
+}
+
+u8 Xhci::hid_protocol(u32 i) const {
+    return i < kMaxHid && hid_[i].state != HidDevice::State::Absent ? hid_[i].protocol : 0;
 }
 
 bool Xhci::has_keyboard() const {

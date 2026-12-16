@@ -78,6 +78,8 @@ struct HostRef {
         return xhci != nullptr ? xhci->port_storage(i + 1) : ehci->port_storage(i);
     }
 
+    bool input(u32 i) const { return xhci != nullptr && xhci->hid_on_port(i + 1); }
+
     bool detach(u32 i) const {
         return xhci != nullptr ? xhci->detach_port(i + 1) : ehci->detach_port(i);
     }
@@ -162,6 +164,31 @@ void detach(const HostRef& ref, u32 i) {
         write_line(ref, i, released ? "device removed"
                                     : "device removed; the controller keeps its memory");
     }
+    usb_input_changed();
+}
+
+void log_input(const HostRef& ref, u32 i) {
+    bool keyboard = false;
+    bool mouse = false;
+    const u32 port = i + 1;
+    const u32 entries = ref.xhci->hid_count();
+    for (u32 e = 0; e < entries; ++e) {
+        const Xhci::HidDevice& device = ref.xhci->hid(e);
+        if (device.port != port || device.state == Xhci::HidDevice::State::Absent) {
+            continue;
+        }
+        if (device.protocol == xhci::kKeyboardProtocol) {
+            keyboard = true;
+        } else if (device.protocol == xhci::kMouseProtocol) {
+            mouse = true;
+        }
+    }
+    if (keyboard) {
+        write_line(ref, i, "keyboard");
+    }
+    if (mouse) {
+        write_line(ref, i, "mouse");
+    }
 }
 
 // Brings the device on the port up. True when it is a mass storage device,
@@ -175,6 +202,10 @@ bool attach(const HostRef& ref, u32 i, u64 now) {
         case Xhci::Attach::Storage:
             storage = true;
             break;
+        case Xhci::Attach::Input:
+            log_input(ref, i);
+            usb_input_changed();
+            return true;
         case Xhci::Attach::Hub:
             write_line(ref, i, "hub; devices behind hubs are not supported");
             break;
@@ -214,13 +245,19 @@ bool attach(const HostRef& ref, u32 i, u64 now) {
     return true;
 }
 
-void prime(const HostRef& ref) {
+// A device plugged in since the boot's scan still has its change bit, and is
+// brought up as one plugged in later.
+void prime(const HostRef& ref, u64 now) {
     for (u32 i = 0; i < ref.ports(); ++i) {
         const PortSample sample = ref.sample(i);
         PortWatch& watch = ref.host->ports[i];
-        watch.prime(sample.connected, ref.storage(i) != nullptr);
-        if (!sample.ours) {
+        const bool input = ref.input(i);
+        const bool held = ref.storage(i) != nullptr || input;
+        watch.prime(sample.connected, held);
+        if (!sample.ours && !input) {
             watch.prime(sample.connected, false);
+        } else if (!held && sample.changed && sample.connected) {
+            (void)watch.step(sample, now);
         }
     }
     ref.host->primed = true;
@@ -229,7 +266,7 @@ void prime(const HostRef& ref) {
 // Looks at every port once. At most one device is brought up per call.
 void sample(const HostRef& ref, u64 now, bool& attached_one) {
     if (!ref.host->primed) {
-        prime(ref);
+        prime(ref, now);
         return;
     }
     for (u32 i = 0; i < ref.ports(); ++i) {

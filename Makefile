@@ -1426,6 +1426,15 @@ check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
 	    "usb: ehci 0 port 3: mass storage 46f4:0001" \
 	    "usb: storage 0 ready 81920 sectors QEMU QEMU HARDDISK" \
 	    "usb: storage 0: USB0: FAT volume, 79872 sectors"
+	$(BOOT_CHECK) --no-ps2 --usb-kbd --disk $(TEST_DISK) \
+	    --hmp-after "usb: keyboard ready" "device_del kbd0" \
+	    --hmp-after "usb: keyboard removed" "device_add usb-kbd,bus=xhci.0,port=1,id=kbd2" \
+	    --hmp-after "usb: xhci 0 port 5: keyboard" "sendkey f12" \
+	    "usb: keyboard removed" "usb: xhci 0 port 5: keyboard" "monitor: open"
+	$(BOOT_CHECK) --no-ps2 --usb-device usb-mouse --disk $(TEST_DISK) \
+	    --hmp-after "usb: no keyboard found" "device_add usb-kbd,bus=xhci.0,id=late" \
+	    --hmp-after "usb: keyboard ready" "sendkey f12" \
+	    "usb: no keyboard found" "usb: keyboard ready" "monitor: open"
 
 # IDE disks on a PIIX3 controller, the slave of its secondary channel behind
 # an empty CD-ROM drive, which is passed over: on the pc machine under UEFI

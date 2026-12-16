@@ -49,7 +49,7 @@ struct PortSample {
     bool connected = false;  // Current Connect Status
     bool changed = false;    // Connect Status Change, or a device lost
     // False when the port is not the hot plug's to look after: handed to a
-    // companion controller, or holding the boot keyboard or mouse.
+    // companion controller, or a storage device the pump saw go.
     bool ours = true;
     // Over-current Active: the port is not powered, so nothing on it is
     // brought up.

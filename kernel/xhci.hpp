@@ -101,6 +101,7 @@ public:
         u8* report = nullptr;
         xhci::ReportQueue queue{};
         State state = State::Absent;
+        bool lost_reported = false;
     };
 
     // A USB mass storage device configured for its Bulk-Only interface.
@@ -144,6 +145,7 @@ public:
     // What attach_port found on a port.
     enum class Attach {
         Storage,  // a mass storage device, configured
+        Input,    // a keyboard or mouse, configured and its transfers queued
         Hub,      // a hub, left alone
         Other,    // any other device, left alone
         Failed    // a step failed; `error` says which
@@ -214,8 +216,10 @@ public:
     // interrupt as much as for task context.
     void pump_events();
 
-    // Pumps pending events and pops one queued report for `device`.
-    KeyEvent poll_hid(HidDevice& device, u8* report, u32& length);
+    // Pumps pending events and pops one queued report for entry `index`.
+    // `protocol` is the protocol of the entry the event or report came from,
+    // or 0 when there was none.
+    KeyEvent poll_hid(u32 index, u8* report, u32& length, u8& protocol);
 
     // For the failsafe, whose CPU alone runs from now on: the locks the
     // stopped work held are freed, so the keyboard reaches it again. True
@@ -237,26 +241,28 @@ public:
     u32 storage_count() const { return storage_count_; }
     bool storage_pipe(u32 index, UsbPipe& out);
 
-    // For the hot plug of mass storage devices after boot, from task
-    // context. Ports count from 1.
+    // For the hot plug of devices after boot, from task context. Ports count
+    // from 1.
     //
     // sample_port reads the port's status and clears its Connect Status
     // Change and Over-current Change, under the lock the event pump takes.
-    // A storage device on the port that the pump saw go counts as a change;
-    // ports of the boot keyboard and mouse are not ours.
+    // A storage device on the port that the pump saw go counts as a change.
     PortSample sample_port(u32 port);
     // Resets the port, unless it is a USB 3 one, and brings its device up
-    // as scan() does a mass storage device. No keyboard or mouse is taken
-    // on; a hub and any other device have their slot disabled again. Takes
-    // up to about a second on a device that does not answer.
+    // as scan() does: a boot keyboard or mouse is configured and its
+    // transfers start, a mass storage device is configured, and a hub and
+    // any other device have their slot disabled again. Takes up to about a
+    // second on a device that does not answer.
     Attach attach_port(u32 port, u32& index, const char*& error);
     // The context of the pipe of the storage device on the port, or null.
     const void* port_storage(u32 port) const;
-    // Lets go of the storage device on the port: its slot is disabled and,
-    // once the controller confirmed it, its pages are given back. False
+    // Lets go of the devices on the port: their slots are disabled and,
+    // once the controller confirmed them, their pages are given back. False
     // when the controller did not confirm, and the pages are kept. The
-    // pipe's user must be done with it, see usb_storage_detach.
+    // pipe's user must be done with storage, see usb_storage_detach.
     bool detach_port(u32 port);
+    // True when a HID entry lives on the root port `port`.
+    bool hid_on_port(u32 port) const;
 
     // What the pipe of a storage device runs; see UsbPipe.
     UsbXfer storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
@@ -268,6 +274,8 @@ public:
     // The HID entries of this controller. Entries from 0 to hid_count() - 1
     // may be absent; a lost entry is still counted.
     u32 hid_count() const;
+    // The protocol of entry i when it holds a device, Lost or Ready, else 0.
+    u8 hid_protocol(u32 i) const;
     HidDevice& hid(u32 i) { return hid_[i]; }
     const HidDevice& hid(u32 i) const { return hid_[i]; }
     bool has_keyboard() const;
@@ -303,6 +311,9 @@ private:
     void handle_hid_transfer(HidDevice& device, const xhci::Trb& event);
     void handle_port_change(u32 port);
     bool take_port_change(u32 port);
+    // Queues the endpoint's report transfers and rings its doorbell, with
+    // lock_ held.
+    bool start_hid_transfers(HidDevice& device);
     // Waits until the TD armed for the endpoint is over or `timeout_us`
     // pass. On a timeout the entry is disarmed and false returned.
     bool wait_transfer(u8 slot, u8 dci, u64 timeout_us, xhci::TransferCompletion& out);
