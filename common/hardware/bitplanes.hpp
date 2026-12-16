@@ -66,32 +66,36 @@
 // whose value 1 to 15 picks entry 16 plus its value; a value of 0 is
 // transparent, the background shows when both are, and BPLCON2's PF2PRI
 // puts playfield 2 in front when both show.
-// Six low resolution planes of one playfield without HAM are extra half
-// bright: plane 6 set shows the colour the other five pick at half its
-// level, so such pixels are numbered kPlaneColours and up. A line from Lisa
-// halves each 8-bit level; on OCS and ECS Denise halves each 4-bit level.
 // Under AGA and Hombre BPLCON4's BPLAM XORs a pixel's colour value with its
-// high byte: a plain line (also a HAM line, which still shows as plain)
-// shows entry v ^ BPLAM, and a dual playfield line shows playfield 1's
-// value v1 as entry v1 ^ BPLAM and playfield 2's value v2 as entry
-// ((v2 + PF2OF) & 0xFF) ^ BPLAM, where PF2OF is BPLCON3 bits 12 to 10's
-// choice of 0, 2, 4, 8, 16, 32, 64 or 128 under AGA and 8 on OCS and ECS.
-// Extra half bright uses
-// r = v ^ BPLAM and shows entry r & 0x1F, halved when r bit 5 is set; bits 7
-// and 6 of BPLAM pick nothing. With BPLAM set a zero pixel inside the
-// window, from low resolution position max(first, window_start) up to
-// window_stop, shows entry 0 rather than the background; outside, or before
-// the first fetched pixel, the border is COLOR00 as the beam meets it.
+// high byte: a plain line shows entry v ^ BPLAM, and a dual playfield line
+// shows playfield 1's value v1 as entry v1 ^ BPLAM and playfield 2's value
+// v2 as entry ((v2 + PF2OF) & 0xFF) ^ BPLAM, where PF2OF is BPLCON3 bits
+// 12 to 10's choice of 0, 2, 4, 8, 16, 32, 64 or 128 under AGA and 8 on
+// OCS and ECS. With BPLAM set a zero pixel inside the window, from low
+// resolution position max(first, window_start) up to window_stop, shows
+// entry 0 rather than the background; outside, or before the first fetched
+// pixel, the border is COLOR00 as the beam meets it.
+// Six planes of one playfield are extra half bright when BPLCON0's HAM bit
+// is clear and, under AGA, BPLCON2's KILLEHB is clear: plane 6 set shows
+// the colour the other five pick at half its level, so such pixels are
+// numbered kPlaneColours and up. Under OCS and ECS extra half bright is low
+// resolution only; under AGA it shows in every resolution. A line from Lisa
+// halves each 8-bit level; on OCS and ECS Denise halves each 4-bit level.
+// With BPLCON0's HAM bit set and DBLPF clear, a line of six planes or fewer
+// is HAM6: control 00 of the XORed value selects palette entry level, and
+// control 01, 10 or 11 replace the blue, red or green level with level
+// times 0x11. A line of 7 or 8 planes is HAM8: a 2-bit control selects
+// palette entry level 0 to 63 or replaces the top six bits of the blue,
+// red or green level. Hold-and-modify shows in every resolution under AGA
+// and in low resolution only on OCS and ECS; dual playfield wins over HAM.
 // Under OCS and ECS lines of more planes than the resolution fetches, and
 // super high resolution ones, fetch, so the pointers move as on the chips,
 // but show only the background. Under AGA lines of more planes than the
-// resolution and fetch width can fetch do not fetch at all, and lines of
-// more than six planes within it or super high resolution lines fetch but
-// show only the background.
-// TODO: hold-and-modify, super high resolution lines, a window of super
-// high resolution columns, Lisa's scroll offset when DDFSTRT is not a
-// multiple of the fetch unit, and pointer arithmetic for misaligned wide
-// fetches.
+// resolution and fetch width can fetch do not fetch at all, and super high
+// resolution lines fetch but show only the background.
+// TODO: super high resolution lines, a window of super high resolution
+// columns, Lisa's scroll offset when DDFSTRT is not a multiple of the fetch
+// unit, and pointer arithmetic for misaligned wide fetches.
 
 namespace hombre {
 
@@ -99,6 +103,7 @@ namespace hombre {
 // 0xD8, the most the chips fetch.
 inline constexpr u32 kMaxFetchWords = 100;
 inline constexpr u32 kPlaneColours = 32;
+inline constexpr u32 kLineColours = 256;
 // A dual playfield line's playfield 2 pixels are this plus their value.
 inline constexpr u32 kPlayfield2Code = 16;
 
@@ -135,16 +140,20 @@ bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
 // the odd planes' delayed by delay[0] and the even ones' by delay[1] high
 // resolution pixels, inside the horizontal window from low resolution
 // position window_start up to window_stop, in the colours of palette,
-// 0xRRGGBB: entry i is the colour pixel value i picks, bplam already
-// applied, and entry 0 is the colour of a zero pixel inside the window,
-// used only when bplam is set; otherwise the background comes from COLOR00
-// as the beam meets it. With dual the odd planes are playfield 1 and the
-// even ones playfield 2, whose pixels are numbered kPlayfield2Code plus
-// their value; entry 1 to 15 is playfield 1's colour and entry 16 + v is
-// playfield 2's colour v, pf2pri putting playfield 2 in front. With half,
-// plane 6 halves the colour: each 8-bit level when lisa, each 4-bit level
-// otherwise. bplam is BPLCON4's BPLAM when the fetch started under AGA or
-// Hombre, else 0.
+// 0xRRGGBB. On plain and extra half bright lines entry i is the colour
+// value i picks, bplam applied (extra half bright: i ^ (bplam & 0x1F)).
+// With dual, entries 1 to 15 are playfield 1's values and entry 16 + v is
+// playfield 2's value v, PF2OF and bplam applied; entry 16 is filled and
+// never shown. On a hold-and-modify line entries are the base colours as
+// the registers hold them, and the decoder XORs bplam into the pixel value.
+// Entry 0 is the colour of a zero pixel inside the window, filled and
+// compared only when bplam is not 0; otherwise the background comes from
+// COLOR00 as the beam meets it. With dual the odd planes are playfield 1
+// and the even ones playfield 2, whose pixels are numbered
+// kPlayfield2Code plus their value, pf2pri putting playfield 2 in front.
+// With half, plane 6 halves the colour: each 8-bit level when lisa, each
+// 4-bit level otherwise. With ham the pixels hold-and-modify. bplam is
+// BPLCON4's BPLAM when the fetch started under AGA or Hombre, else 0.
 struct BitplaneLine {
     u8 planes;
     u8 words;
@@ -155,10 +164,11 @@ struct BitplaneLine {
     bool dual;
     bool pf2pri;
     bool half;
+    bool ham;
     bool lisa;
     u8 bplam;
     u8 delay[2];
-    u32 palette[kPlaneColours];
+    u32 palette[kLineColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];
 
     // Equal when the lines show the same pixels in the same colours: what
@@ -166,14 +176,22 @@ struct BitplaneLine {
     bool operator==(const BitplaneLine& other) const;
 };
 
+// The palette entries a line uses: 16 or 64 HAM base colours, 32 on dual
+// playfield and extra half bright lines, else one for each value.
+u32 line_colours(const BitplaneLine& line);
+
+// Copies into to what from shows: everything operator== compares.
+void copy_shown(BitplaneLine& to, const BitplaneLine& from);
+
 // Starts out as the line fetch shows, as the window and colour registers
 // stand: everything but the data, which the fetch reads. A fetch that is
 // not shown leaves planes 0.
 void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out);
 
 // The colour registers of count high resolution pixels of line from high
-// resolution position left on; 0 for the background. On a dual playfield
-// line playfield 1 is 1 to 15 and playfield 2 is kPlayfield2Code plus its
+// resolution position left on; 0 for the background. The values are the
+// planes' bits, plane 1 the low bit, up to 8 bits; a dual playfield line
+// gives playfield 1 as 1 to 15 and playfield 2 as kPlayfield2Code plus its
 // value.
 void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out);
 

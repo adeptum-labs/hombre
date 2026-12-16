@@ -973,6 +973,128 @@ void bscan2_takes_one_modulo_a_line() {
     }
 }
 
+// Eight planes show colours from all 256 entries under AGA; OCS and ECS
+// fetch none of them.
+void eight_planes_show_their_colours() {
+    const auto put_list = [](Rig& r) {
+        std::vector<u16> list{0x01FC, 3, 0x0100, 0x0210, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                              0x0092, 0x0038, 0x0094, 0x00B8, 0x0108, 0, 0x010A, 0};
+        for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+            const u32 at = kPlanes + plane * kPlaneBytes;
+            const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+            list.insert(list.end(), {reg, static_cast<u16>(at >> 16),
+                                     static_cast<u16>(reg + 2), static_cast<u16>(at)});
+        }
+        list.insert(list.end(), {0x0106, 0xEC00, 0x01BE, 0x0F80, 0x0106, 0x8C00,
+                                 0x018A, 0x00F0, 0x0106, 0x0C00, 0xFFFF, 0xFFFE});
+        u32 at = kList;
+        for (u16 word : list) {
+            r.put(at, {word});
+            at += 2;
+        }
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r(0x40000);
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        put_list(r);
+        set_pixel(r, 8, 0, 0, 255);
+        set_pixel(r, 8, 1, 0, 133);
+        r.run(kPalTiming);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        CHECK_EQ(row[0], 0xFF8800u);
+        CHECK_EQ(row[1], 0x00FF00u);
+        CHECK_EQ(row[2], 0u);
+        CHECK_EQ(r.chips.bplpt(0), kPlanes + 256u * 40u);
+        CHECK_EQ(r.chips.bplpt(7), kPlanes + 7u * kPlaneBytes + 256u * 40u);
+    }
+    Rig r(0x40000);
+    r.chips.set_chipset(Chipset::Ecs);
+    enable_bitplanes(r);
+    put_list(r);
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x2C].planes, 0u);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0u);
+    CHECK_EQ(r.chips.bplpt(0), kPlanes);
+    CHECK_EQ(r.chips.bplpt(6), 0u);
+}
+
+// HAM6 shows the same on every chip set.
+void ham6_shows_alike_on_every_chip_set() {
+    const u32 expected[7] = {0x112233, 0x1122AA, 0x5522AA, 0x55CCAA,
+                             0x445566, 0x445577, 0x445566};
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        Rig r(0x20000);
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        std::vector<u16> list{0x0100, 0x6A00, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                              0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0, 0x010A, 0};
+        for (u32 plane = 0; plane < 6; ++plane) {
+            const u32 at = kPlanes + plane * kPlaneBytes;
+            const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+            list.insert(list.end(), {reg, static_cast<u16>(at >> 16),
+                                     static_cast<u16>(reg + 2), static_cast<u16>(at)});
+        }
+        list.insert(list.end(), {0x0180, 0x0456, 0x0186, 0x0123, 0xFFFF, 0xFFFE});
+        u32 at = kList;
+        for (u16 word : list) {
+            r.put(at, {word});
+            at += 2;
+        }
+        const u32 pixels[5][2] = {{0, 0x03}, {1, 0x1A}, {2, 0x25}, {3, 0x3C}, {5, 0x17}};
+        for (const auto& pixel : pixels) {
+            set_pixel(r, 6, pixel[0], 0, pixel[1]);
+        }
+        r.run(kPalTiming);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        for (u32 i = 0; i < 7; ++i) {
+            CHECK_EQ(row[i], expected[i]);
+        }
+    }
+}
+
+// HAM8 shows its base colours under AGA and nowhere else.
+void ham8_shows_under_aga() {
+    const auto put_list = [](Rig& r) {
+        std::vector<u16> list{0x01FC, 0, 0x0100, 0x0A10, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                              0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0, 0x010A, 0};
+        for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+            const u32 at = kPlanes + plane * kPlaneBytes;
+            const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+            list.insert(list.end(), {reg, static_cast<u16>(at >> 16),
+                                     static_cast<u16>(reg + 2), static_cast<u16>(at)});
+        }
+        list.insert(list.end(), {0x018A, 0x0321, 0xFFFF, 0xFFFE});
+        u32 at = kList;
+        for (u16 word : list) {
+            r.put(at, {word});
+            at += 2;
+        }
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r(0x40000);
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        put_list(r);
+        const u32 pixels[4][2] = {{0, 0x14}, {1, 0xFD}, {2, 0x82}, {3, 0x43}};
+        for (const auto& pixel : pixels) {
+            set_pixel(r, 8, pixel[0], 0, pixel[1]);
+        }
+        r.run(kPalTiming);
+        const std::vector<u32> row = row_of(r, 0x2C);
+        CHECK_EQ(row[0], 0x332211u);
+        CHECK_EQ(row[1], 0x3322FDu);
+        CHECK_EQ(row[2], 0x8322FDu);
+        CHECK_EQ(row[3], 0x8342FDu);
+    }
+    Rig r(0x40000);
+    r.chips.set_chipset(Chipset::Ecs);
+    enable_bitplanes(r);
+    put_list(r);
+    r.run(kPalTiming);
+    CHECK_EQ(row_of(r, 0x2C)[0], 0u);
+}
+
 // The usual window needs no overscan; planes on a line above it do.
 void overscan_follows_the_lines_with_planes() {
     Rig r(0x40000);
@@ -1241,7 +1363,7 @@ void a_served_request_holds_the_copper_until_released() {
     constexpr u16 kCopper = CustomChips::kCopperInterrupt;
     Rig r(0x40000);
     enable_bitplanes(r);
-    r.chips.write_word(CustomChips::BPLCON0, 0x1200);
+    r.chips.write_word(CustomChips::BPLCON0, 0x2200);
     r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
     r.chips.write_word(CustomChips::DDFSTRT + 2, 0x00D0);
     r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
@@ -2060,6 +2182,9 @@ int main() {
     the_aga_fetch_follows_fmode();
     wide_fetches_read_aligned_words();
     bscan2_takes_one_modulo_a_line();
+    eight_planes_show_their_colours();
+    ham6_shows_alike_on_every_chip_set();
+    ham8_shows_under_aga();
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
     a_hold_stays_with_its_frame_and_its_handlers();

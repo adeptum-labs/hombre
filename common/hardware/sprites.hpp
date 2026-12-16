@@ -83,8 +83,9 @@ struct CopperMemory;
 inline constexpr u32 kMaxSpriteStarts = 16;
 inline constexpr u32 kSpriteColours = 16;      // COLOR16 to COLOR31
 inline constexpr u32 kSpritePalette = 2 * kSpriteColours;
-// Window row pixels at or above this are sprite colours: kSpritePixelBase
-// + the colour register minus 16.
+// Window row pixels at or above this are sprite colours on lines of at most
+// 6 planes, without HAM and not SHRES: kSpritePixelBase + the colour
+// register minus 16.
 inline constexpr u32 kSpritePixelBase = 64;
 inline constexpr u32 kSpritePixelDelay = 1;
 
@@ -180,6 +181,11 @@ private:
 // sprite pixel shows gets kSpritePixelBase plus its colour register minus
 // 16; the others keep the playfield's colour register.
 void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels);
+
+// As add_sprite_pixels, for playfield values that reach kSpritePixelBase:
+// the sprite codes go to codes, whose count bytes the caller cleared, and
+// pixels stay as they are.
+void add_sprite_codes(const SpriteLine& line, u32 left, u32 count, const u8* pixels, u8* codes);
 
 // The lores positions from first up to stop where the line shows sprites
 // inside its window; first == stop when none.

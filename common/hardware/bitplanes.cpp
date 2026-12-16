@@ -52,9 +52,6 @@ constexpr u16 kHiresDelayBits = 0x7;
 constexpr u32 kWindowStopHigh = 0x100;
 constexpr u32 kLineHigh = 0x100;
 constexpr u16 kLineBit7 = 0x8000;
-// The planes that make up a colour register's number.
-constexpr u32 kColourPlanes = 5;
-static_assert(1u << kColourPlanes == kPlaneColours);
 constexpr u32 kPf2Offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};
 constexpr u32 kChunk = 8;
 
@@ -207,9 +204,7 @@ PlaneFetch plane_fetch(CustomChips& chips) {
         if (planes > most) {
             return PlaneFetch{};
         }
-        shown = !shres &&
-                (planes <= CustomChips::kOcsBitplanes ||
-                 (con0 & CustomChips::kDualPlayfield) != 0);
+        shown = !shres;
     } else {
         shown = (con0 & CustomChips::kSuperHires) == 0 &&
                 planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
@@ -225,6 +220,25 @@ bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line) {
     return line >= first && line < stop;
 }
 
+u32 line_colours(const BitplaneLine& line) {
+    if (line.ham) {
+        return line.planes > CustomChips::kOcsBitplanes ? 64 : 16;
+    }
+    return line.dual || line.half ? 32 : 1u << line.planes;
+}
+
+void copy_shown(BitplaneLine& to, const BitplaneLine& from) {
+    to.planes = from.planes;
+    if (from.planes == 0) {
+        return;
+    }
+    __builtin_memcpy(&to, &from, __builtin_offsetof(BitplaneLine, palette));
+    __builtin_memcpy(to.palette, from.palette, line_colours(from) * sizeof(u32));
+    for (u32 plane = 0; plane < from.planes; ++plane) {
+        __builtin_memcpy(to.data[plane], from.data[plane], from.words * sizeof(u16));
+    }
+}
+
 void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) {
     if (!fetch.shown || fetch.words > kMaxFetchWords) {
         out.planes = 0;
@@ -236,11 +250,15 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.window_start = chips.diwstrt() & 0xFF;
     out.window_stop = static_cast<u16>((chips.diwstop() & 0xFF) | kWindowStopHigh);
     out.hires = fetch.hires;
-    out.dual = (chips.bplcon0() & CustomChips::kDualPlayfield) != 0;
-    out.pf2pri = (chips.bplcon2() & kPlayfield2Priority) != 0;
-    out.half = fetch.planes == CustomChips::kOcsBitplanes && !fetch.hires && !out.dual &&
-               (chips.bplcon0() & CustomChips::kHoldAndModify) == 0;
     const bool aga = chips.has_aga();
+    const u16 con0 = chips.bplcon0();
+    out.dual = (con0 & CustomChips::kDualPlayfield) != 0;
+    out.pf2pri = (chips.bplcon2() & kPlayfield2Priority) != 0;
+    const bool lores = !fetch.hires && !fetch.shres;
+    const bool ham_bit = (con0 & CustomChips::kHoldAndModify) != 0;
+    out.ham = ham_bit && !out.dual && (aga || lores);
+    out.half = fetch.planes == CustomChips::kOcsBitplanes && !out.dual && !ham_bit &&
+               (aga ? (chips.bplcon2() & CustomChips::kKillEhb) == 0 : lores);
     out.lisa = aga;
     out.bplam = aga ? static_cast<u8>(chips.bplcon4() >> 8) : 0;
     const u16 con1 = chips.bplcon1();
@@ -260,9 +278,15 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
         out.delay[0] = static_cast<u8>((con1 & bits) * 2);
         out.delay[1] = static_cast<u8>(((con1 >> kEvenDelayShift) & bits) * 2);
     }
-    if (out.dual) {
+    const u32 from = out.bplam != 0 ? 0 : 1;
+    const u32 colours = line_colours(out);
+    if (out.ham) {
+        for (u32 i = from; i < colours; ++i) {
+            out.palette[i] = chips.colour_rgb(i);
+        }
+    } else if (out.dual) {
         const u32 pf2of = aga ? kPf2Offsets[(chips.bplcon3() >> 10) & 7] : 8;
-        for (u32 i = out.bplam != 0 ? 0 : 1; i < 16; ++i) {
+        for (u32 i = from; i < 16; ++i) {
             out.palette[i] = chips.colour_rgb(i ^ out.bplam);
         }
         for (u32 v = 0; v < 16; ++v) {
@@ -272,7 +296,7 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
         // On an extra half bright line BPLAM's bit 5 swaps which pixels are halved, and its bits 7 and 6
         // pick nothing: the colour comes from the first 32 (window_row).
         const u32 mask = out.half ? (out.bplam & 0x1Fu) : out.bplam;
-        for (u32 i = out.bplam != 0 ? 0 : 1; i < kPlaneColours; ++i) {
+        for (u32 i = from; i < colours; ++i) {
             out.palette[i] = chips.colour_rgb(i ^ mask);
         }
     }
@@ -287,12 +311,12 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
     }
     if (words != other.words || first != other.first || window_start != other.window_start ||
         window_stop != other.window_stop || hires != other.hires || dual != other.dual ||
-        (dual && pf2pri != other.pf2pri) || half != other.half || lisa != other.lisa ||
-        bplam != other.bplam || delay[0] != other.delay[0] || delay[1] != other.delay[1]) {
+        (dual && pf2pri != other.pf2pri) || half != other.half || ham != other.ham ||
+        lisa != other.lisa || bplam != other.bplam || delay[0] != other.delay[0] ||
+        delay[1] != other.delay[1]) {
         return false;
     }
-    const u32 colours =
-        dual ? kPlaneColours : (planes < kColourPlanes ? 1u << planes : kPlaneColours);
+    const u32 colours = line_colours(*this);
     for (u32 i = bplam != 0 ? 0 : 1; i < colours; ++i) {
         if (palette[i] != other.palette[i]) {
             return false;
@@ -326,9 +350,8 @@ void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
         }
         return;
     }
-    // The planes past the last that has a colour register change no pixel,
-    // but for the sixth of a half bright line.
-    const u32 planes = line.half || line.planes < kColourPlanes ? line.planes : kColourPlanes;
+    const u32 planes =
+        line.planes < CustomChips::kBitplanes ? line.planes : CustomChips::kBitplanes;
     // Planes delayed alike go in together.
     const bool alike = line.delay[0] == line.delay[1];
     const u32 groups = alike || planes == 1 ? 1 : 2;

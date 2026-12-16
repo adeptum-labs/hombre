@@ -263,7 +263,9 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
     return true;
 }
 
-void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) {
+namespace {
+
+void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfield, u8* out) {
     if (line.count == 0) {
         return;
     }
@@ -337,11 +339,21 @@ void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) 
         }
         const u32 first = 2 * x - left;
         for (u32 column = first; column < first + 2; ++column) {
-            if (sprite_in_front(pixels[column], pair_of[x - lo], line)) {
-                pixels[column] = static_cast<u8>(kSpritePixelBase + value);
+            if (sprite_in_front(playfield[column], pair_of[x - lo], line)) {
+                out[column] = static_cast<u8>(kSpritePixelBase + value);
             }
         }
     }
+}
+
+}
+
+void add_sprite_pixels(const SpriteLine& line, u32 left, u32 count, u8* pixels) {
+    put_sprites(line, left, count, pixels, pixels);
+}
+
+void add_sprite_codes(const SpriteLine& line, u32 left, u32 count, const u8* pixels, u8* codes) {
+    put_sprites(line, left, count, pixels, codes);
 }
 
 PlaneSpan sprite_span(const SpriteLine& line) {

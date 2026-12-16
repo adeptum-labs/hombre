@@ -342,7 +342,8 @@ DisplayWindow display_window(VideoStandard standard, bool overscan = false);
 bool needs_overscan(const CopperFrame& frame, VideoStandard standard);
 
 // The 0xRRGGBB colours of the window's columns a line shows: its
-// background, its bitplanes and its sprites.
+// background, its bitplanes (hold-and-modify and lines of more than six
+// planes included) and its sprites.
 void window_row(const CopperLine& line, const BitplaneLine& planes, const DisplayWindow& window,
                 u32* rgb, const SpriteLine& sprites = kNoSprites);
 
