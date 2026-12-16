@@ -183,7 +183,6 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
     }
     const u32 count = found < kMaxControllers ? found : kMaxControllers;
     bool controller_ready = false;
-    bool hub = false;
     const char* scan_failure = nullptr;
     const char* init_failure = nullptr;
     // Every controller is brought up and scanned, for the storage devices on
@@ -222,9 +221,6 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
 
         const char* port_error = nullptr;
         const Xhci::Scan scan = controllers[i].scan(pages, port_error);
-        if (scan == Xhci::Scan::OnlyHub) {
-            hub = true;
-        }
         if (scan == Xhci::Scan::Failed && scan_failure == nullptr) {
             scan_failure = port_error;
         }
@@ -273,10 +269,6 @@ UsbResult usb_keyboard_start(MmioMapper& mmio, PhysAllocator& pages) {
     }
     if (scan_failure != nullptr) {
         return publish(UsbStatus::Failed, with_prefix(scan_failure));
-    }
-    if (hub) {
-        return publish(UsbStatus::OnlyHub,
-                       "usb: only a hub is attached; hubs are not supported");
     }
     return publish(UsbStatus::NoKeyboard, "usb: no keyboard found");
 }

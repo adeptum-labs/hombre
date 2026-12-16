@@ -346,6 +346,56 @@ inline constexpr u8 kEndpointIn = 0x80;
 inline constexpr u8 kStorageClass = 8;
 inline constexpr u8 kHubClass = 9;
 
+inline constexpr u8 kDescriptorHub = 0x29;
+
+struct HubDescriptor {
+    u8 ports = 0;
+    u16 characteristics = 0;
+    u8 power_on_2ms = 0;
+};
+
+// The fields of a USB 2.0 hub descriptor, at least the nine bytes the hub
+// class requests. A descriptor that names another type or a shorter length
+// is refused.
+constexpr bool parse_hub_descriptor(const u8* data, u32 length, HubDescriptor& out) {
+    out = HubDescriptor{};
+    if (data == nullptr || length < 9 || data[0] < 9 || data[1] != kDescriptorHub) {
+        return false;
+    }
+    out.ports = data[2];
+    out.characteristics = static_cast<u16>(data[3] | (data[4] << 8));
+    out.power_on_2ms = data[5];
+    return true;
+}
+
+struct HubPortStatus {
+    bool connected = false;
+    bool enabled = false;
+    bool reset = false;
+    bool powered = false;
+    u8 speed = 0;
+    bool connect_change = false;
+    bool reset_change = false;
+};
+
+// Decodes the four bytes a hub's GET_STATUS port request returns, with the
+// speed in xHCI ids: 2 low-speed, 3 high-speed, else 1 full-speed.
+constexpr HubPortStatus decode_hub_port_status(const u8 data[4]) {
+    const u16 status = static_cast<u16>(data[0] | (data[1] << 8));
+    const u16 change = static_cast<u16>(data[2] | (data[3] << 8));
+    HubPortStatus out{};
+    out.connected = (status & (1u << 0)) != 0;
+    out.enabled = (status & (1u << 1)) != 0;
+    out.reset = (status & (1u << 4)) != 0;
+    out.powered = (status & (1u << 8)) != 0;
+    out.speed = static_cast<u8>((status & (1u << 9)) != 0
+                                    ? 2
+                                    : ((status & (1u << 10)) != 0 ? 3 : 1));
+    out.connect_change = (change & (1u << 0)) != 0;
+    out.reset_change = (change & (1u << 4)) != 0;
+    return out;
+}
+
 struct ConfigSummary {
     u8 interfaces = 0;
     u8 boot_keyboards = 0;  // HID class 3, subclass 1, protocol 1

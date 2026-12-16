@@ -67,7 +67,6 @@ public:
     // How far a scan of the ports got.
     enum class Scan {
         Input,    // a keyboard or a mouse is configured and delivering reports
-        OnlyHub,  // a hub was found and nothing else
         NoInput,  // devices were seen but none is a boot keyboard or mouse
         Failed    // a step failed; `error` says which
     };
@@ -86,11 +85,17 @@ public:
             Lost
         };
 
-        u32 port = 0;
+        xhci::DeviceRoute route{};
         u8 slot = 0;
         u8 dci = 0;
         u8 protocol = 0;
         u16 report_bytes = 0;
+        // The device's pages, held once by its first HID entry and freed
+        // with it when its slot goes.
+        u64 output_phys = 0;
+        u64 input_phys = 0;
+        u64 ep0_phys = 0;
+        u64 data_phys = 0;
         u64 ring_phys = 0;
         xhci::ProducerRing ring{};
         // kTransfers buffers of kBufferStride bytes, one per queued transfer,
@@ -118,7 +123,7 @@ public:
         };
 
         Xhci* owner = nullptr;
-        u32 port = 0;
+        xhci::DeviceRoute route{};
         u8 slot = 0;
         u8 speed = 0;
         u8 interface_number = 0;
@@ -135,24 +140,43 @@ public:
         u8* data = nullptr;
         u64 output_phys = 0;
         // The entry holds a device, from its configuration until
-        // detach_port lets go of it.
+        // detach_route lets go of it.
         bool in_use = false;
         // Cleared when the port reports the device gone.
         bool present = false;
         u64 bulk_timeout_us = kUsbBulkTimeoutUs;
     };
 
+    // A USB 2 hub configured at boot or plugged in later. Its control
+    // endpoint stays for the port status polling and port reset requests.
+    struct HubDevice {
+        xhci::DeviceRoute route{};
+        u8 slot = 0;
+        u8 speed = 0;
+        u8 ports = 0;
+        u8 think_time = 0;
+        u8 power_on_2ms = 0;
+        u64 output_phys = 0;
+        u64 input_phys = 0;
+        u64 ep0_phys = 0;
+        u64 data_phys = 0;
+        xhci::ProducerRing ep0{};
+        u8* data = nullptr;
+        bool in_use = false;
+    };
+
     // What attach_port found on a port.
     enum class Attach {
         Storage,  // a mass storage device, configured
         Input,    // a keyboard or mouse, configured and its transfers queued
-        Hub,      // a hub, left alone
+        Hub,      // a hub, configured with the devices behind it
         Other,    // any other device, left alone
         Failed    // a step failed; `error` says which
     };
 
     static constexpr u32 kMaxStorage = 8;
     static constexpr u32 kMaxHid = 8;
+    static constexpr u32 kMaxHubs = 8;
 
     // Brings the controller up. On failure returns false and points `error`
     // at a static description; on success `error` is null.
@@ -206,9 +230,10 @@ public:
     // Scans every port: each connected device is reset if it sits on a USB 2
     // port, addressed, and asked for its descriptors. Every boot keyboard and
     // mouse interface is configured and left delivering reports; mass storage
-    // devices with a Bulk-Only interface are configured for it. Every other
-    // device has its slot disabled again. `error` describes a Failed scan and
-    // is null otherwise.
+    // devices with a Bulk-Only interface are configured for it, and hubs are
+    // configured with the devices behind them brought up below their ports.
+    // Every other device has its slot disabled again. `error` describes a
+    // Failed scan and is null otherwise.
     Scan scan(PhysAllocator& pages, const char*& error);
 
     // Pops every pending event from the event ring and routes it, unless
@@ -237,32 +262,53 @@ public:
 #endif
 
     // The mass storage devices scan() and attach_port configured, and the
-    // pipe of one. Entries from 0 to storage_count() - 1 may be free.
+    // pipe of one. Entries from 0 to storage_count() - 1 may be free. A
+    // device behind a hub is named by its route, as for attach_port.
     u32 storage_count() const { return storage_count_; }
     bool storage_pipe(u32 index, UsbPipe& out);
 
     // For the hot plug of devices after boot, from task context. Ports count
-    // from 1.
+    // from 1; a route names a device on a root port or behind a hub.
     //
-    // sample_port reads the port's status and clears its Connect Status
+    // sample_port reads a root port's status and clears its Connect Status
     // Change and Over-current Change, under the lock the event pump takes.
     // A storage device on the port that the pump saw go counts as a change.
     PortSample sample_port(u32 port);
-    // Resets the port, unless it is a USB 3 one, and brings its device up
-    // as scan() does: a boot keyboard or mouse is configured and its
-    // transfers start, a mass storage device is configured, and a hub and
-    // any other device have their slot disabled again. Takes up to about a
-    // second on a device that does not answer.
+    // Reads a port of a configured hub with GET_STATUS and clears its
+    // Connect Status Change. False when the hub is gone or does not answer.
+    bool sample_hub_port(const xhci::DeviceRoute& hub, u8 port, PortSample& sample);
+    // Resets the root port, unless it is a USB 3 one, and brings its device
+    // up as scan() does: a boot keyboard or mouse is configured and its
+    // transfers start, a mass storage device is configured, a hub is
+    // configured with its devices, and any other device has its slot
+    // disabled again. Takes up to about a second on a device that does not
+    // answer.
     Attach attach_port(u32 port, u32& index, const char*& error);
-    // The context of the pipe of the storage device on the port, or null.
+    // Resets `port` of a configured hub and brings the device behind it up
+    // as attach_port does for a root port.
+    Attach attach_hub_port(const xhci::DeviceRoute& hub, u8 port, u32& index,
+                           const char*& error);
+    // The context of the pipe of the storage device at the route, or null.
+    const void* storage_on_route(const xhci::DeviceRoute& route) const;
     const void* port_storage(u32 port) const;
-    // Lets go of the devices on the port: their slots are disabled and,
-    // once the controller confirmed them, their pages are given back. False
-    // when the controller did not confirm, and the pages are kept. The
-    // pipe's user must be done with storage, see usb_storage_detach.
+    // The storage entry at `index`, or null when that entry is free.
+    const StorageDevice* storage_entry(u32 index) const;
+    // Lets go of the devices at the route and everything below a hub there:
+    // their slots are disabled and, once the controller confirmed them,
+    // their pages are given back. False when the controller did not confirm
+    // one, and its pages are kept. The pipe's user must be done with
+    // storage, see usb_storage_detach.
+    bool detach_route(const xhci::DeviceRoute& route);
     bool detach_port(u32 port);
-    // True when a HID entry lives on the root port `port`.
+    // True when a HID entry lives at the route.
+    bool hid_on_route(const xhci::DeviceRoute& route) const;
+    // True when a HID entry lives on the root port itself.
     bool hid_on_port(u32 port) const;
+    // True when any device the driver configured lives at the route.
+    bool device_on_route(const xhci::DeviceRoute& route) const;
+    // The configured hubs and the one at a route, or null.
+    const HubDevice* hub(u32 index) const;
+    const HubDevice* hub_on_route(const xhci::DeviceRoute& route) const;
 
     // What the pipe of a storage device runs; see UsbPipe.
     UsbXfer storage_control(StorageDevice& device, const SetupPacket& setup, u8* data,
@@ -290,8 +336,16 @@ private:
     u8 bring_up_port(u32 port, bool debounce);
     void set_usb3(u32 first, u32 count);
     bool is_usb3(u32 port) const;
-    Scan enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error,
-                        bool storage_only, u32* storage_index);
+    Scan enumerate_device(const xhci::DeviceRoute& route, u8 speed, PhysAllocator& pages,
+                          const char*& error, bool storage_only, u32* storage_index,
+                          u8* hub_ports);
+    Attach complete_attach(const xhci::DeviceRoute& route, Scan result, u32 found,
+                           u8 hub_ports, u32& index, const char*& error);
+    HubDevice* hub_on_route_mut(const xhci::DeviceRoute& route);
+    ControlResult hub_transfer(HubDevice& hub, const SetupPacket& setup);
+    bool hub_feature(HubDevice& hub, bool set, u8 port, u16 feature);
+    bool hub_get_status(HubDevice& hub, u8 port, xhci::HubPortStatus& out);
+    bool hub_reset_port(HubDevice& hub, u8 port, bool debounce, u8& speed);
     bool configure_storage(StorageDevice& device, const MassStorageInterface& info);
     bool configure_bulk(StorageDevice& device, u32 drop, u32 add);
     bool reset_bulk(StorageDevice& device, StorageDevice::Bulk& endpoint);
@@ -346,6 +400,7 @@ private:
     // Ports whose Port Status Change event came and was not yet looked at.
     u32 port_changes_[8] = {};
     StorageDevice storage_[kMaxStorage]{};
+    HubDevice hubs_[kMaxHubs]{};
     // Where the bulk rings come from, as scan() was given.
     PhysAllocator* ring_pages_ = nullptr;
     u32 storage_count_ = 0;

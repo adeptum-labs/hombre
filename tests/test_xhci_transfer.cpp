@@ -190,12 +190,111 @@ void an_interrupt_endpoint_context_keeps_the_old_layout() {
 }
 
 void a_slot_context_and_input_offsets() {
-    u32 slot[2] = {};
-    fill_slot_context(slot, 3, 5, 7);
+    u32 slot[3] = {};
+    DeviceRoute route{};
+    route.root_port = 7;
+    fill_slot_context(slot, route, 3, 5);
     CHECK_EQ(slot[0], (3u << 20) | (5u << 27));
     CHECK_EQ(slot[1], 7u << 16);
+    CHECK_EQ(slot[2], 0u);
     CHECK_EQ(input_context_offset(0, 32), 32u);
     CHECK_EQ(input_context_offset(3, 64), 256u);
+}
+
+void root_port_device_has_no_route() {
+    u32 slot[3] = {};
+    DeviceRoute route{};
+    route.root_port = 3;
+    fill_slot_context(slot, route, 3, 4);
+    CHECK_EQ(slot[0], (3u << 20) | (4u << 27));
+    CHECK_EQ(slot[1], 3u << 16);
+    CHECK_EQ(slot[2], 0u);
+}
+
+void route_below_a_root_hub_port() {
+    DeviceRoute hub{};
+    hub.root_port = 1;
+    const DeviceRoute child = route_below(hub, 4, 1, 3);
+    CHECK_EQ(child.route, 3u);
+    CHECK_EQ(child.depth, 1);
+    CHECK_EQ(child.root_port, 1);
+}
+
+void route_two_tiers_down() {
+    DeviceRoute hub{};
+    hub.root_port = 1;
+    const DeviceRoute first = route_below(hub, 4, 1, 3);
+    const DeviceRoute second = route_below(first, 5, 1, 4);
+    CHECK_EQ(second.route, 0x43u);
+    CHECK_EQ(second.depth, 2);
+    CHECK_EQ(second.root_port, 1);
+}
+
+void port_above_15_is_clamped() {
+    DeviceRoute hub{};
+    hub.root_port = 2;
+    const DeviceRoute child = route_below(hub, 1, 1, 20);
+    CHECK_EQ(child.route, 15u);
+    CHECK_EQ(child.depth, 1);
+}
+
+void low_speed_behind_high_speed_hub_names_the_tt() {
+    DeviceRoute hub{};
+    hub.root_port = 1;
+    const DeviceRoute child = route_below(hub, 5, 3, 2);
+    CHECK_EQ(child.tt_slot, 5);
+    CHECK_EQ(child.tt_port, 2);
+    u32 slot[3] = {};
+    fill_slot_context(slot, child, 2, 1);
+    CHECK_EQ(slot[2], (2u << 8) | 5u);
+}
+
+void full_speed_behind_full_speed_hub_has_no_tt() {
+    DeviceRoute hub{};
+    hub.root_port = 1;
+    const DeviceRoute child = route_below(hub, 5, 1, 2);
+    CHECK_EQ(child.tt_slot, 0);
+    CHECK_EQ(child.tt_port, 0);
+    u32 slot[3] = {};
+    fill_slot_context(slot, child, 1, 1);
+    CHECK_EQ(slot[2], 0u);
+}
+
+void tt_is_inherited_below_a_full_speed_hub() {
+    DeviceRoute hub{};
+    hub.root_port = 1;
+    const DeviceRoute full_speed_hub = route_below(hub, 5, 3, 2);
+    const DeviceRoute device = route_below(full_speed_hub, 9, 1, 4);
+    CHECK_EQ(device.tt_slot, 5);
+    CHECK_EQ(device.tt_port, 2);
+    u32 slot[3] = {};
+    fill_slot_context(slot, device, 2, 1);
+    CHECK_EQ(slot[2], (2u << 8) | 5u);
+}
+
+void hub_fields_set_hub_bit_ports_and_think_time() {
+    u32 slot[3] = {};
+    fill_hub_fields(slot, 8, 1);
+    CHECK((slot[0] & (1u << 26)) != 0);
+    CHECK_EQ(slot[1], 8u << 24);
+    CHECK_EQ(slot[2], 1u << 16);
+}
+
+void routes_match_and_nest() {
+    DeviceRoute root{};
+    root.root_port = 1;
+    const DeviceRoute hub = route_below(root, 5, 3, 2);
+    const DeviceRoute child = route_below(hub, 6, 1, 3);
+    CHECK(route_same(root, root));
+    CHECK(!route_same(root, hub));
+    CHECK(route_under(root, root));
+    CHECK(route_under(hub, root));
+    CHECK(route_under(child, root));
+    CHECK(route_under(child, hub));
+    CHECK(!route_under(hub, child));
+    DeviceRoute other{};
+    other.root_port = 2;
+    CHECK(!route_under(child, other));
 }
 
 Trb transfer_event(u64 trb, u32 code, u32 residue, u8 slot, u8 dci) {
@@ -379,6 +478,15 @@ int main() {
     a_bulk_endpoint_context();
     an_interrupt_endpoint_context_keeps_the_old_layout();
     a_slot_context_and_input_offsets();
+    root_port_device_has_no_route();
+    route_below_a_root_hub_port();
+    route_two_tiers_down();
+    port_above_15_is_clamped();
+    low_speed_behind_high_speed_hub_names_the_tt();
+    full_speed_behind_full_speed_hub_has_no_tt();
+    tt_is_inherited_below_a_full_speed_hub();
+    hub_fields_set_hub_bit_ports_and_think_time();
+    routes_match_and_nest();
     the_last_trb_ends_the_td();
     other_endpoints_and_idle_entries_are_left_alone();
     an_event_outside_the_td_is_ignored();

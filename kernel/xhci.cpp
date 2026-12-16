@@ -139,6 +139,23 @@ constexpr u64 kResetRecoveryUs = 10000;
 constexpr u64 kAddressRecoveryUs = 2000;
 constexpr u64 kResetSettleUs = 1000;
 constexpr u64 kControlTimeoutUs = 500000;
+// A root port and four hub ports below it make five tiers; deeper devices
+// are not enumerated.
+constexpr u8 kMaxRouteDepth = 4;
+constexpr u64 kHubPowerMinUs = 100000;
+constexpr u64 kHubPowerScaleUs = 2000;
+constexpr u8 kHubRequestDescriptor = 6;
+constexpr u16 kHubDescriptorValue = 0x2900;
+constexpr u8 kHubRequestSetFeature = 3;
+constexpr u8 kHubRequestClearFeature = 1;
+constexpr u8 kHubRequestGetStatus = 0;
+constexpr u8 kHubRequestTypeOut = 0x23;
+constexpr u8 kHubRequestTypeIn = 0xA3;
+constexpr u8 kHubRequestTypeDescriptor = 0xA0;
+constexpr u16 kHubPortReset = 4;
+constexpr u16 kHubPortPower = 8;
+constexpr u16 kHubPortConnectionChange = 16;
+constexpr u16 kHubPortResetChange = 20;
 // The endpoint state field of an endpoint context, and its Running value.
 constexpr u32 kEndpointStateMask = 7;
 constexpr u32 kEndpointRunning = 1;
@@ -162,6 +179,8 @@ constexpr const char* kErrorConfigurationDescriptor = "configuration descriptor 
 constexpr const char* kErrorConfigurationInvalid = "configuration descriptor is invalid";
 constexpr const char* kErrorSetConfiguration = "set configuration failed";
 constexpr const char* kErrorConfigureEndpoint = "configure endpoint command failed";
+constexpr const char* kErrorHubDescriptor = "hub descriptor read failed";
+constexpr const char* kErrorHubNoRoom = "no room for another hub";
 constexpr const char* kErrorStorageSetup = "mass storage setup failed";
 constexpr const char* kErrorPortDown = "port does not come up";
 constexpr const char* kErrorNoRoom = "no room for another mass storage device";
@@ -218,6 +237,16 @@ constexpr u32 port_offset(u32 port) {
     return kPortRegisters + kPortRegisterBytes * (port - 1);
 }
 
+xhci::DeviceRoute root_route(u32 port) {
+    xhci::DeviceRoute route{};
+    route.root_port = static_cast<u8>(port);
+    return route;
+}
+
+bool on_root(const xhci::DeviceRoute& route, u32 port) {
+    return static_cast<u32>(route.root_port) == port;
+}
+
 // Takes the legacy capability at `offset`: OS ownership on, BIOS ownership
 // off, then SMI generation off. A BIOS bit the firmware does not drop in
 // time is cleared here, as Linux does.
@@ -267,12 +296,12 @@ u32* context_dwords(u8* input, u8 dci, u32 context_size) {
 
 // Builds the input context a command hands to the controller: the input
 // control context, the slot context and the context of one endpoint.
-void build_input_context(u8* input, u32 context_size, u8 speed, u32 port, u32 entries,
-                         u32 add_flags, const EndpointSetup& endpoint) {
+void build_input_context(u8* input, u32 context_size, const xhci::DeviceRoute& route, u8 speed,
+                         u32 entries, u32 add_flags, const EndpointSetup& endpoint) {
     __builtin_memset(input, 0, kPageBytes);
     reinterpret_cast<u32*>(input)[1] = add_flags;
-    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), speed,
-                            static_cast<u8>(entries), port);
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), route, speed,
+                            static_cast<u8>(entries));
     xhci::EndpointConfig config;
     config.type = endpoint.type;
     config.max_packet = endpoint.max_packet;
@@ -285,15 +314,15 @@ void build_input_context(u8* input, u32 context_size, u8 speed, u32 port, u32 en
 
 // Builds the input context that adds the slot and every endpoint in
 // `endpoints`, with the slot's Context Entries set to the highest DCI.
-void build_hid_input_context(u8* input, u32 context_size, u8 speed, u32 port,
-                             const EndpointSetup* endpoints, u32 count, u8 entries) {
+void build_hid_input_context(u8* input, u32 context_size, const xhci::DeviceRoute& route,
+                             u8 speed, const EndpointSetup* endpoints, u32 count, u8 entries) {
     __builtin_memset(input, 0, kPageBytes);
     u32 add = 1u;
     for (u32 i = 0; i < count; ++i) {
         add |= 1u << endpoints[i].dci;
     }
     reinterpret_cast<u32*>(input)[1] = add;
-    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), speed, entries, port);
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size), route, speed, entries);
     for (u32 i = 0; i < count; ++i) {
         xhci::EndpointConfig config;
         config.type = endpoints[i].type;
@@ -352,18 +381,26 @@ void write_hex4(u32 value) {
     serial::write(text);
 }
 
-void write_port_error(u32 port, const char* text) {
+void write_route_path(const xhci::DeviceRoute& route) {
+    serial::write_dec(static_cast<u32>(route.root_port));
+    for (u32 i = 0; i < static_cast<u32>(route.depth); ++i) {
+        serial::write_char('.');
+        serial::write_dec((route.route >> (4 * i)) & 0xFu);
+    }
+}
+
+void write_port_error(const xhci::DeviceRoute& route, const char* text) {
     serial::write("usb: port ");
-    serial::write_dec(port);
+    write_route_path(route);
     serial::write(": ");
     serial::write(text);
     serial::write_char('\n');
 }
 
-void write_device_line(u32 port, u8 speed, u16 vendor, u16 product,
+void write_device_line(const xhci::DeviceRoute& route, u8 speed, u16 vendor, u16 product,
                        const xhci::ConfigSummary& summary) {
     serial::write("usb: port ");
-    serial::write_dec(port);
+    write_route_path(route);
     serial::write_char(' ');
     serial::write(xhci::speed_name(speed));
     serial::write_char(' ');
@@ -383,6 +420,24 @@ void write_device_line(u32 port, u8 speed, u16 vendor, u16 product,
     serial::write(", hub ");
     serial::write_dec(summary.hubs);
     serial::write(")\n");
+}
+
+void write_hub_line(const xhci::DeviceRoute& route, u8 ports, u8 speed) {
+    serial::write("usb: hub on port ");
+    write_route_path(route);
+    serial::write(" with ");
+    serial::write_dec(ports);
+    serial::write(" ports (");
+    if (speed == 3) {
+        serial::write("high-speed, single TT");
+    } else {
+        serial::write(xhci::speed_name(speed));
+    }
+    serial::write(")\n");
+}
+
+SetupPacket hub_port_request(u8 request, u16 feature, u8 port) {
+    return SetupPacket{kHubRequestTypeOut, request, feature, port, 0};
 }
 
 struct FindState {
@@ -793,13 +848,19 @@ void Xhci::handle_port_change(u32 port) {
     __atomic_fetch_or(&port_changes_[bit >> 5], 1u << (bit & 31), __ATOMIC_RELAXED);
     bool hid_port = false;
     for (const HidDevice& device : hid_) {
-        hid_port = hid_port || (device.state == HidDevice::State::Ready && port == device.port);
+        hid_port = hid_port ||
+                   (device.state == HidDevice::State::Ready && on_root(device.route, port));
     }
     bool storage_port = false;
     for (u32 i = 0; i < storage_count_; ++i) {
-        storage_port = storage_port || (storage_[i].present && storage_[i].port == port);
+        storage_port = storage_port ||
+                       (storage_[i].present && on_root(storage_[i].route, port));
     }
-    if (!hid_port && !storage_port) {
+    bool hub_port = false;
+    for (const HubDevice& hub : hubs_) {
+        hub_port = hub_port || (hub.in_use && on_root(hub.route, port));
+    }
+    if (!hid_port && !storage_port && !hub_port) {
         return;
     }
     const u32 offset = port_offset(port);
@@ -809,12 +870,12 @@ void Xhci::handle_port_change(u32 port) {
         return;
     }
     for (HidDevice& device : hid_) {
-        if (device.state == HidDevice::State::Ready && port == device.port) {
+        if (device.state == HidDevice::State::Ready && on_root(device.route, port)) {
             device.state = HidDevice::State::Lost;
         }
     }
     for (u32 i = 0; i < storage_count_; ++i) {
-        if (storage_[i].in_use && storage_[i].port == port) {
+        if (storage_[i].in_use && on_root(storage_[i].route, port)) {
             storage_[i].present = false;
         }
     }
@@ -975,13 +1036,18 @@ u8 Xhci::bring_up_port(u32 port, bool debounce) {
     return static_cast<u8>((status >> kPortSpeedShift) & kPortSpeedMask);
 }
 
-// Brings the device on `port` up far enough to tell what it is. The first boot
-// keyboard and the first boot mouse are left configured, their transfers
-// queued once the scan is over; a Bulk-Only mass storage device is left
-// configured with its bulk endpoints. Any other device, and one that fails
-// on the way, has its slot disabled and its pages returned.
-Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const char*& error,
-                                bool storage_only, u32* storage_index) {
+// Brings the device at `route` up far enough to tell what it is. Boot HID
+// interfaces are left configured, their transfers queued by the caller; a
+// Bulk-Only mass storage device is left configured with its bulk endpoints;
+// a hub is configured and its connected ports brought up below its route.
+// Any other device, and one that fails on the way, has its slot disabled and
+// its pages returned.
+Xhci::Scan Xhci::enumerate_device(const xhci::DeviceRoute& route, u8 speed,
+                                  PhysAllocator& pages, const char*& error,
+                                  bool storage_only, u32* storage_index, u8* hub_ports) {
+    if (hub_ports != nullptr) {
+        *hub_ports = 0;
+    }
     const u64 output_phys = pages.alloc_pages(1);
     const u64 input_phys = pages.alloc_pages(1);
     const u64 ep0_phys = pages.alloc_pages(1);
@@ -1009,7 +1075,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     };
     auto fail = [&](const char* reason) {
         error = reason;
-        write_port_error(port, reason);
+        write_port_error(route, reason);
         return release(Scan::Failed);
     };
     if (output_phys == 0 || input_phys == 0 || ep0_phys == 0 || data_phys == 0) {
@@ -1031,7 +1097,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
 
     const u16 ep0_max_packet = speed == 1 ? 8 : xhci::default_ep0_max_packet(speed);
     const EndpointSetup ep0{1, kEndpointControl, ep0_max_packet, 0, ep0_phys, 8, 0};
-    build_input_context(input, context_size_, speed, port, 1, 1u | (1u << 1), ep0);
+    build_input_context(input, context_size_, route, speed, 1, 1u | (1u << 1), ep0);
     dcbaa_[slot] = output_phys;
     if (!command(xhci::make_address_device(input_phys, slot, false), completion) ||
         xhci::completion_code(completion) != 1) {
@@ -1050,7 +1116,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     if (speed == 1 && data[7] != ep0_max_packet) {
         const u64 dequeue = ep0_ring.physical_of(ep0_ring.enqueue_index());
         const EndpointSetup updated{1, kEndpointControl, data[7], 0, dequeue, 8, 0};
-        build_input_context(input, context_size_, speed, port, 1, 1u << 1, updated);
+        build_input_context(input, context_size_, route, speed, 1, 1u << 1, updated);
         if (!command(xhci::make_evaluate_context(input_phys, slot), completion) ||
             xhci::completion_code(completion) != 1) {
             return fail(kErrorEvaluateContext);
@@ -1081,7 +1147,101 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         return fail(kErrorConfigurationDescriptor);
     }
     const xhci::ConfigSummary summary = xhci::summarize_configuration(data, config.received);
-    write_device_line(port, speed, descriptor.vendor, descriptor.product, summary);
+    write_device_line(route, speed, descriptor.vendor, descriptor.product, summary);
+
+    if (descriptor.device_class == 9) {
+        const u8 config_value = data[5];
+        const ControlResult configured = control_transfer(
+            slot, ep0_ring, data_phys, set_configuration(config_value));
+        if (!configured.ok) {
+            return fail(kErrorSetConfiguration);
+        }
+        const ControlResult descriptor_result = control_transfer(
+            slot, ep0_ring, data_phys,
+            SetupPacket{kHubRequestTypeDescriptor, kHubRequestDescriptor, kHubDescriptorValue, 0,
+                        9});
+        xhci::HubDescriptor hub_desc{};
+        if (!descriptor_result.ok ||
+            !xhci::parse_hub_descriptor(data, descriptor_result.received, hub_desc)) {
+            return fail(kErrorHubDescriptor);
+        }
+        const u8 think_time = static_cast<u8>((hub_desc.characteristics >> 5) & 3u);
+        __builtin_memset(input, 0, kPageBytes);
+        reinterpret_cast<u32*>(input)[1] = 1u;
+        u32* slot_ctx = reinterpret_cast<u32*>(input + context_size_);
+        xhci::fill_slot_context(slot_ctx, route, speed, 1);
+        xhci::fill_hub_fields(slot_ctx, hub_desc.ports, think_time);
+        if (!command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
+            xhci::completion_code(completion) != 1) {
+            return fail(kErrorConfigureEndpoint);
+        }
+        HubDevice hub{};
+        hub.route = route;
+        hub.slot = slot;
+        hub.speed = speed;
+        hub.ports = hub_desc.ports;
+        hub.think_time = think_time;
+        hub.power_on_2ms = hub_desc.power_on_2ms;
+        hub.output_phys = output_phys;
+        hub.input_phys = input_phys;
+        hub.ep0_phys = ep0_phys;
+        hub.data_phys = data_phys;
+        hub.ep0 = ep0_ring;
+        hub.data = data;
+        u32 hub_index = kMaxHubs;
+        {
+            const u64 saved = lock_.lock(cpu_number());
+            for (u32 i = 0; i < kMaxHubs; ++i) {
+                if (!hubs_[i].in_use) {
+                    hub_index = i;
+                    break;
+                }
+            }
+            if (hub_index != kMaxHubs) {
+                hub.in_use = true;
+                hubs_[hub_index] = hub;
+            }
+            lock_.unlock(saved);
+        }
+        if (hub_index == kMaxHubs) {
+            return fail(kErrorHubNoRoom);
+        }
+        HubDevice& live = hubs_[hub_index];
+        const u32 port_count = hub_desc.ports;
+        for (u32 p = 1; p <= port_count; ++p) {
+            (void)hub_feature(live, true, static_cast<u8>(p), kHubPortPower);
+        }
+        const u64 power_us = static_cast<u64>(hub_desc.power_on_2ms) * kHubPowerScaleUs;
+        sleep_us(power_us < kHubPowerMinUs ? kHubPowerMinUs : power_us);
+        // A hub plugged in after boot leaves its ports to the hot plug watch,
+        // which brings the devices up one at a time, as on root ports.
+        if (hub_ports == nullptr) {
+            for (u32 p = 1; p <= port_count; ++p) {
+                xhci::HubPortStatus status{};
+                if (!hub_get_status(live, static_cast<u8>(p), status) || !status.connected) {
+                    continue;
+                }
+                u8 child_speed = 0;
+                if (!hub_reset_port(live, static_cast<u8>(p), true, child_speed)) {
+                    continue;
+                }
+                const xhci::DeviceRoute child =
+                    xhci::route_below(route, slot, speed, static_cast<u8>(p));
+                if (child.depth > kMaxRouteDepth) {
+                    write_port_error(child, "too deep");
+                    continue;
+                }
+                const char* child_error = nullptr;
+                (void)enumerate_device(child, child_speed, pages, child_error, false, nullptr,
+                                       nullptr);
+            }
+        }
+        write_hub_line(route, hub_desc.ports, speed);
+        if (hub_ports != nullptr) {
+            *hub_ports = hub_desc.ports;
+        }
+        return Scan::NoInput;
+    }
 
     if (!storage_only) {
         xhci::BootHid hids[kMaxHid] = {};
@@ -1156,7 +1316,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             if (active == 0) {
                 return release(Scan::NoInput);
             }
-            build_hid_input_context(input, context_size_, speed, port, endpoints, active,
+            build_hid_input_context(input, context_size_, route, speed, endpoints, active,
                                     highest_dci);
             if (!command(xhci::make_configure_endpoint(input_phys, slot), completion) ||
                 xhci::completion_code(completion) != 1) {
@@ -1166,11 +1326,17 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
             for (u32 i = 0; i < active; ++i) {
                 HidDevice& entry = hid_[free_slots[i]];
                 entry = HidDevice{};
-                entry.port = port;
+                entry.route = route;
                 entry.slot = slot;
                 entry.dci = chosen[i].dci;
                 entry.protocol = chosen[i].info.protocol;
                 entry.report_bytes = chosen[i].report_bytes;
+                if (i == 0) {
+                    entry.output_phys = output_phys;
+                    entry.input_phys = input_phys;
+                    entry.ep0_phys = ep0_phys;
+                    entry.data_phys = data_phys;
+                }
                 entry.ring_phys = chosen[i].ring_phys;
                 entry.ring.init(
                     reinterpret_cast<xhci::Trb*>(pages.to_ptr(chosen[i].ring_phys)), kRingTrbs,
@@ -1198,10 +1364,10 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     if (!storage.found || entry == kNoStorage) {
         if (storage.found) {
             error = kErrorNoRoom;
-            write_port_error(port, error);
+            write_port_error(route, error);
             return release(Scan::Failed);
         }
-        return release(descriptor.device_class == 9 ? Scan::OnlyHub : Scan::NoInput);
+        return release(Scan::NoInput);
     }
     StorageDevice& found = storage_[entry];
     // The pump looks at the entries from the interrupt: it sees the entry
@@ -1214,7 +1380,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
     }
     lock_.unlock(saved);
     found.owner = this;
-    found.port = port;
+    found.route = route;
     found.slot = slot;
     found.speed = speed;
     found.input_phys = input_phys;
@@ -1230,7 +1396,7 @@ Xhci::Scan Xhci::enumerate_port(u32 port, u8 speed, PhysAllocator& pages, const 
         found = StorageDevice{};
         lock_.unlock(saved);
         error = kErrorStorageSetup;
-        write_port_error(port, error);
+        write_port_error(route, error);
         if (!disable_slot(slot)) {
             return Scan::Failed;
         }
@@ -1319,8 +1485,8 @@ bool Xhci::configure_bulk(StorageDevice& device, u32 drop, u32 add) {
     // The slot context comes along, as some controllers require.
     control[1] = add | 1u;
     const u8 entries = device.in.dci > device.out.dci ? device.in.dci : device.out.dci;
-    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size_), device.speed,
-                            entries, device.port);
+    xhci::fill_slot_context(reinterpret_cast<u32*>(input + context_size_), device.route,
+                            device.speed, entries);
     StorageDevice::Bulk* const bulks[] = {&device.in, &device.out};
     for (StorageDevice::Bulk* bulk : bulks) {
         if ((add & (1u << bulk->dci)) == 0) {
@@ -1523,12 +1689,42 @@ PortSample Xhci::sample_port(u32 port) {
     sample.ours = true;
     for (u32 i = 0; i < storage_count_; ++i) {
         const StorageDevice& device = storage_[i];
-        if (device.in_use && device.port == port && !device.present) {
+        if (device.in_use && device.route.depth == 0 && on_root(device.route, port) &&
+            !device.present) {
             sample.changed = true;
         }
     }
     lock_.unlock(saved);
     return sample;
+}
+
+bool Xhci::sample_hub_port(const xhci::DeviceRoute& hub_route, u8 port, PortSample& sample) {
+    sample = PortSample{};
+    HubDevice* hub = hub_on_route_mut(hub_route);
+    if (hub == nullptr || port == 0 || port > hub->ports) {
+        sample.ours = false;
+        return false;
+    }
+    xhci::HubPortStatus status{};
+    if (!hub_get_status(*hub, port, status) ||
+        (status.connect_change && !hub_feature(*hub, false, port, kHubPortConnectionChange))) {
+        sample.ours = false;
+        return false;
+    }
+    sample.connected = status.connected;
+    sample.changed = status.connect_change;
+    sample.ours = true;
+    sample.overcurrent = false;
+    const xhci::DeviceRoute child = xhci::route_below(hub->route, hub->slot, hub->speed, port);
+    const u64 saved = lock_.lock(cpu_number());
+    for (u32 i = 0; i < storage_count_; ++i) {
+        const StorageDevice& device = storage_[i];
+        if (device.in_use && xhci::route_same(device.route, child) && !device.present) {
+            sample.changed = true;
+        }
+    }
+    lock_.unlock(saved);
+    return true;
 }
 
 bool Xhci::start_hid_transfers(HidDevice& device) {
@@ -1538,6 +1734,115 @@ bool Xhci::start_hid_transfers(HidDevice& device) {
     memory_fence();
     doorbells_[device.slot] = device.dci;
     return true;
+}
+
+Xhci::ControlResult Xhci::hub_transfer(HubDevice& hub, const SetupPacket& setup) {
+    return control_transfer(hub.slot, hub.ep0, hub.data_phys, setup);
+}
+
+bool Xhci::hub_feature(HubDevice& hub, bool set, u8 port, u16 feature) {
+    const SetupPacket setup = hub_port_request(
+        set ? kHubRequestSetFeature : kHubRequestClearFeature, feature, port);
+    return hub_transfer(hub, setup).ok;
+}
+
+bool Xhci::hub_get_status(HubDevice& hub, u8 port, xhci::HubPortStatus& out) {
+    const ControlResult result = hub_transfer(
+        hub, SetupPacket{kHubRequestTypeIn, kHubRequestGetStatus, 0, port, 4});
+    if (!result.ok || result.received < 4) {
+        return false;
+    }
+    out = xhci::decode_hub_port_status(hub.data);
+    return true;
+}
+
+bool Xhci::hub_reset_port(HubDevice& hub, u8 port, bool debounce, u8& speed) {
+    if (!hub_feature(hub, false, port, kHubPortConnectionChange)) {
+        return false;
+    }
+    if (debounce) {
+        sleep_us(kPortDebounceUs);
+    }
+    if (!hub_feature(hub, true, port, kHubPortReset)) {
+        return false;
+    }
+    const Deadline end = deadline_in_us(kPortResetTimeoutUs);
+    xhci::HubPortStatus status{};
+    bool reset = false;
+    for (;;) {
+        if (!hub_get_status(hub, port, status)) {
+            return false;
+        }
+        if (status.reset_change && status.enabled) {
+            reset = true;
+            break;
+        }
+        if (expired(end)) {
+            break;
+        }
+        sleep_us(kResetRecoveryUs);
+    }
+    if (!reset || !hub_feature(hub, false, port, kHubPortResetChange)) {
+        return false;
+    }
+    sleep_us(kResetRecoveryUs);
+    speed = status.speed;
+    return true;
+}
+
+Xhci::HubDevice* Xhci::hub_on_route_mut(const xhci::DeviceRoute& route) {
+    for (HubDevice& hub : hubs_) {
+        if (hub.in_use && xhci::route_same(hub.route, route)) {
+            return &hub;
+        }
+    }
+    return nullptr;
+}
+
+const Xhci::HubDevice* Xhci::hub_on_route(const xhci::DeviceRoute& route) const {
+    for (const HubDevice& hub : hubs_) {
+        if (hub.in_use && xhci::route_same(hub.route, route)) {
+            return &hub;
+        }
+    }
+    return nullptr;
+}
+
+const Xhci::HubDevice* Xhci::hub(u32 index) const {
+    return index < kMaxHubs && hubs_[index].in_use ? &hubs_[index] : nullptr;
+}
+
+Xhci::Attach Xhci::complete_attach(const xhci::DeviceRoute& route, Scan result, u32 found,
+                                   u8 hub_ports, u32& index, const char*& error) {
+    if (result == Scan::Failed) {
+        return Attach::Failed;
+    }
+    const u64 saved = lock_.lock(cpu_number());
+    bool queued = true;
+    for (HidDevice& device : hid_) {
+        if (device.state == HidDevice::State::Ready &&
+            xhci::route_under(device.route, route) && !start_hid_transfers(device)) {
+            queued = false;
+            break;
+        }
+    }
+    lock_.unlock(saved);
+    if (!queued) {
+        error = kErrorDeviceMemory;
+        detach_route(route);
+        return Attach::Failed;
+    }
+    if (result == Scan::Input) {
+        return Attach::Input;
+    }
+    if (hub_ports != 0) {
+        return Attach::Hub;
+    }
+    if (found != kNoStorage) {
+        index = found;
+        return Attach::Storage;
+    }
+    return Attach::Other;
 }
 
 Xhci::Attach Xhci::attach_port(u32 port, u32& index, const char*& error) {
@@ -1552,131 +1857,193 @@ Xhci::Attach Xhci::attach_port(u32 port, u32& index, const char*& error) {
         error = kErrorPortDown;
         return Attach::Failed;
     }
+    const xhci::DeviceRoute route = root_route(port);
     u32 found = kNoStorage;
-    const Scan result = enumerate_port(port, speed, *ring_pages_, error, false, &found);
-    if (result == Scan::Failed) {
-        return Attach::Failed;
-    }
-    if (result == Scan::Input) {
-        const u64 saved = lock_.lock(cpu_number());
-        bool queued = true;
-        for (HidDevice& device : hid_) {
-            if (device.port == port && device.state == HidDevice::State::Ready &&
-                !start_hid_transfers(device)) {
-                queued = false;
-                break;
-            }
-        }
-        lock_.unlock(saved);
-        if (!queued) {
-            error = kErrorDeviceMemory;
-            detach_port(port);
-            return Attach::Failed;
-        }
-        return Attach::Input;
-    }
-    if (found != kNoStorage) {
-        index = found;
-        return Attach::Storage;
-    }
-    return result == Scan::OnlyHub ? Attach::Hub : Attach::Other;
+    u8 hub_ports = 0;
+    const Scan result =
+        enumerate_device(route, speed, *ring_pages_, error, false, &found, &hub_ports);
+    return complete_attach(route, result, found, hub_ports, index, error);
 }
 
-const void* Xhci::port_storage(u32 port) const {
+Xhci::Attach Xhci::attach_hub_port(const xhci::DeviceRoute& hub_route, u8 port, u32& index,
+                                   const char*& error) {
+    error = nullptr;
+    if (!running_ || ring_pages_ == nullptr) {
+        error = kErrorPortDown;
+        return Attach::Failed;
+    }
+    HubDevice* hub = hub_on_route_mut(hub_route);
+    if (hub == nullptr || port == 0 || port > hub->ports) {
+        error = kErrorPortDown;
+        return Attach::Failed;
+    }
+    const xhci::DeviceRoute child =
+        xhci::route_below(hub->route, hub->slot, hub->speed, port);
+    if (child.depth > kMaxRouteDepth) {
+        error = "too deep";
+        write_port_error(child, error);
+        return Attach::Failed;
+    }
+    u8 speed = 0;
+    if (!hub_reset_port(*hub, port, false, speed)) {
+        error = kErrorPortDown;
+        return Attach::Failed;
+    }
+    u32 found = kNoStorage;
+    u8 hub_ports = 0;
+    const Scan result =
+        enumerate_device(child, speed, *ring_pages_, error, false, &found, &hub_ports);
+    return complete_attach(child, result, found, hub_ports, index, error);
+}
+
+const void* Xhci::storage_on_route(const xhci::DeviceRoute& route) const {
     for (u32 i = 0; i < storage_count_; ++i) {
-        if (storage_[i].in_use && storage_[i].port == port) {
+        if (storage_[i].in_use && xhci::route_same(storage_[i].route, route)) {
             return &storage_[i];
         }
     }
     return nullptr;
 }
 
-bool Xhci::hid_on_port(u32 port) const {
+const void* Xhci::port_storage(u32 port) const {
+    return storage_on_route(root_route(port));
+}
+
+const Xhci::StorageDevice* Xhci::storage_entry(u32 index) const {
+    if (index >= storage_count_ || !storage_[index].in_use) {
+        return nullptr;
+    }
+    return &storage_[index];
+}
+
+bool Xhci::hid_on_route(const xhci::DeviceRoute& route) const {
     for (const HidDevice& device : hid_) {
-        if (device.state != HidDevice::State::Absent && device.port == port) {
+        if (device.state != HidDevice::State::Absent &&
+            xhci::route_same(device.route, route)) {
             return true;
         }
     }
     return false;
 }
 
-bool Xhci::detach_port(u32 port) {
+bool Xhci::hid_on_port(u32 port) const {
+    return hid_on_route(root_route(port));
+}
+
+bool Xhci::device_on_route(const xhci::DeviceRoute& route) const {
+    return hid_on_route(route) || storage_on_route(route) != nullptr ||
+           hub_on_route(route) != nullptr;
+}
+
+bool Xhci::detach_route(const xhci::DeviceRoute& route) {
+    struct Pending {
+        u8 slot;
+        u8 depth;
+        u32 page_count;
+        u64 pages[6];
+    };
+    constexpr u32 kMaxPending = kMaxHid + kMaxStorage + kMaxHubs;
+    Pending pending[kMaxPending] = {};
+    u32 pending_count = 0;
     bool released = true;
-    u64 ring_pages[kMaxHid] = {};
-    u64 report_pages[kMaxHid] = {};
-    u8 entry_slots[kMaxHid] = {};
-    u8 slots[kMaxHid] = {};
-    u32 entry_count = 0;
-    u32 slot_count = 0;
     {
         const u64 saved = lock_.lock(cpu_number());
         for (HidDevice& device : hid_) {
-            if (device.state == HidDevice::State::Absent || device.port != port) {
+            if (device.state == HidDevice::State::Absent ||
+                !xhci::route_under(device.route, route)) {
                 continue;
             }
-            ring_pages[entry_count] = device.ring_phys;
-            report_pages[entry_count] = device.report_phys;
-            entry_slots[entry_count] = device.slot;
-            ++entry_count;
-            bool known = false;
-            for (u32 i = 0; i < slot_count; ++i) {
-                known = known || slots[i] == device.slot;
-            }
-            if (!known) {
-                slots[slot_count++] = device.slot;
-            }
+            Pending& item = pending[pending_count++];
+            item.slot = device.slot;
+            item.depth = device.route.depth;
+            item.pages[0] = device.output_phys;
+            item.pages[1] = device.input_phys;
+            item.pages[2] = device.ep0_phys;
+            item.pages[3] = device.data_phys;
+            item.pages[4] = device.ring_phys;
+            item.pages[5] = device.report_phys;
+            item.page_count = 6;
             device = HidDevice{};
         }
-        lock_.unlock(saved);
-    }
-    for (u32 s = 0; s < slot_count; ++s) {
-        if (!disable_slot(slots[s])) {
-            released = false;
-            continue;
-        }
-        for (u32 i = 0; i < entry_count; ++i) {
-            if (entry_slots[i] != slots[s] || ring_pages_ == nullptr) {
+        for (u32 i = 0; i < storage_count_; ++i) {
+            StorageDevice& device = storage_[i];
+            if (!device.in_use || !xhci::route_under(device.route, route)) {
                 continue;
             }
-            if (ring_pages[i] != 0) {
-                ring_pages_->free_pages(ring_pages[i], 1);
-            }
-            if (report_pages[i] != 0) {
-                ring_pages_->free_pages(report_pages[i], 1);
-            }
-        }
-    }
-    for (u32 i = 0; i < storage_count_; ++i) {
-        StorageDevice& device = storage_[i];
-        if (!device.in_use || device.port != port) {
-            continue;
-        }
-        u64 saved = lock_.lock(cpu_number());
-        device.present = false;
-        lock_.unlock(saved);
-        // Disable Slot stops every endpoint of the slot; once it completed
-        // the controller touches none of the device's memory.
-        if (disable_slot(device.slot)) {
-            saved = lock_.lock(cpu_number());
             completions_.disarm(device.slot, 1);
             completions_.disarm(device.slot, device.in.dci);
             completions_.disarm(device.slot, device.out.dci);
-            lock_.unlock(saved);
-            const u64 all[] = {device.output_phys, device.input_phys, device.ep0_phys,
-                               device.data_phys, device.in.ring_phys, device.out.ring_phys};
-            for (u64 phys : all) {
-                if (phys != 0 && ring_pages_ != nullptr) {
-                    ring_pages_->free_pages(phys, 1);
-                }
+            Pending& item = pending[pending_count++];
+            item.slot = device.slot;
+            item.depth = device.route.depth;
+            const u64 pages[] = {device.output_phys, device.input_phys, device.ep0_phys,
+                                 device.data_phys, device.in.ring_phys, device.out.ring_phys};
+            for (u32 n = 0; n < 6; ++n) {
+                item.pages[n] = pages[n];
             }
-        } else {
-            released = false;
+            item.page_count = 6;
+            device = StorageDevice{};
         }
-        saved = lock_.lock(cpu_number());
-        device = StorageDevice{};
+        for (HubDevice& hub : hubs_) {
+            if (!hub.in_use || !xhci::route_under(hub.route, route)) {
+                continue;
+            }
+            completions_.disarm(hub.slot, 1);
+            Pending& item = pending[pending_count++];
+            item.slot = hub.slot;
+            item.depth = hub.route.depth;
+            const u64 pages[] = {hub.output_phys, hub.input_phys, hub.ep0_phys, hub.data_phys};
+            for (u32 n = 0; n < 4; ++n) {
+                item.pages[n] = pages[n];
+            }
+            item.page_count = 4;
+            hub = HubDevice{};
+        }
         lock_.unlock(saved);
     }
+    u8 slots[kMaxPending] = {};
+    bool slot_ok[kMaxPending] = {};
+    u32 slot_count = 0;
+    u8 max_depth = 0;
+    for (u32 i = 0; i < pending_count; ++i) {
+        if (pending[i].depth > max_depth) {
+            max_depth = pending[i].depth;
+        }
+    }
+    const u32 depth_steps = static_cast<u32>(max_depth) + 1;
+    for (u32 step = 0; step < depth_steps; ++step) {
+        const u8 depth = static_cast<u8>(static_cast<u32>(max_depth) - step);
+        for (u32 i = 0; i < pending_count; ++i) {
+            if (pending[i].depth != depth) {
+                continue;
+            }
+            u32 s = 0;
+            while (s < slot_count && slots[s] != pending[i].slot) {
+                ++s;
+            }
+            if (s == slot_count) {
+                slots[slot_count] = pending[i].slot;
+                slot_ok[slot_count] = disable_slot(pending[i].slot);
+                if (!slot_ok[slot_count]) {
+                    released = false;
+                }
+                ++slot_count;
+            }
+            if (!slot_ok[s] || ring_pages_ == nullptr) {
+                continue;
+            }
+            for (u32 n = 0; n < pending[i].page_count; ++n) {
+                if (pending[i].pages[n] != 0) {
+                    ring_pages_->free_pages(pending[i].pages[n], 1);
+                }
+            }
+        }
+    }
     return released;
+}
+
+bool Xhci::detach_port(u32 port) {
+    return detach_route(root_route(port));
 }
 
 Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
@@ -1687,10 +2054,12 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
             device = HidDevice{};
         }
         storage_count_ = 0;
+        for (HubDevice& hub : hubs_) {
+            hub = HubDevice{};
+        }
         lock_.unlock(saved);
     }
     ring_pages_ = &pages;
-    bool hub = false;
     const char* failure = nullptr;
     // Ports report their devices late after Run; one window covers them all.
     const Deadline detect = deadline_in_us(kPortDetectTimeoutUs);
@@ -1709,14 +2078,12 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         }
         const u8 speed = bring_up_port(port, true);
         if (speed == 0) {
-            write_port_error(port, "does not come up");
+            write_port_error(root_route(port), "does not come up");
             continue;
         }
         const char* port_error = nullptr;
-        const Scan result = enumerate_port(port, speed, pages, port_error, false, nullptr);
-        if (result == Scan::OnlyHub) {
-            hub = true;
-        }
+        const Scan result = enumerate_device(root_route(port), speed, pages, port_error, false,
+                                             nullptr, nullptr);
         if (result == Scan::Failed && failure == nullptr) {
             failure = port_error;
         }
@@ -1734,15 +2101,13 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
                 break;
             }
         }
-        if (!queued) {
-            for (HidDevice& device : hid_) {
-                device = HidDevice{};
-            }
-        }
     }
     lock_.unlock(saved);
     if (any_ready) {
         if (!queued) {
+            for (u32 port = 1; port <= ports_; ++port) {
+                detach_route(root_route(port));
+            }
             error = kErrorDeviceMemory;
             return Scan::Failed;
         }
@@ -1752,7 +2117,7 @@ Xhci::Scan Xhci::scan(PhysAllocator& pages, const char*& error) {
         error = failure;
         return Scan::Failed;
     }
-    return hub ? Scan::OnlyHub : Scan::NoInput;
+    return Scan::NoInput;
 }
 
 void Xhci::pump_events() {

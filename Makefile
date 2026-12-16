@@ -1435,6 +1435,11 @@ check-usb-hotplug: image image-bios $(TEST_DISK) $(USB_STICK)
 	    --hmp-after "usb: no keyboard found" "device_add usb-kbd,bus=xhci.0,id=late" \
 	    --hmp-after "usb: keyboard ready" "sendkey f12" \
 	    "usb: no keyboard found" "usb: keyboard ready" "monitor: open"
+	$(BOOT_CHECK) --no-ps2 --usb-kbd --usb-device usb-hub,bus=xhci.0,port=2,id=hub0 \
+	    --disk $(TEST_DISK) \
+	    --hmp-after "usb: hub on port 6" "device_add usb-kbd,bus=xhci.0,port=2.3,id=late" \
+	    --hmp-after "usb: xhci 0 port 6.3: keyboard" "device_del kbd0;sendkey f12" \
+	    "usb: xhci 0 port 6.3: keyboard" "monitor: open"
 
 # IDE disks on a PIIX3 controller, the slave of its secondary channel behind
 # an empty CD-ROM drive, which is passed over: on the pc machine under UEFI
@@ -1616,6 +1621,11 @@ check-desktop: image image-bios $(TEST_DISK)
 	    "shell: builtin echo returned 0"
 	$(BOOT_CHECK) --usb-device usb-mouse --disk $(TEST_DISK) "ps2: keyboard ok" \
 	    "usb: mouse ready" "usb: no keyboard found"
+	$(BOOT_CHECK) --no-ps2 --usb-device usb-hub,bus=xhci.0,port=1 \
+	    --usb-device usb-kbd,bus=xhci.0,port=1.1 --usb-device usb-mouse,bus=xhci.0,port=1.2 \
+	    --disk $(TEST_DISK) --hmp-after "usb: keyboard ready" "sendkey f12" \
+	    "usb: hub on port 5 with 8 ports" "usb: port 5.1 full-speed 0627:0001" \
+	    "usb: keyboard ready" "usb: mouse ready" "monitor: open"
 
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \

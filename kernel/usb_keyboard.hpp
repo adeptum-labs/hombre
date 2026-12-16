@@ -33,7 +33,6 @@ namespace hombre {
 enum class UsbStatus {
     NoController,
     NoKeyboard,
-    OnlyHub,
     Failed,
     Ready
 };

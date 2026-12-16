@@ -161,11 +161,76 @@ constexpr void fill_endpoint_context(u32* ep, const EndpointConfig& config) {
     ep[4] = static_cast<u32>(config.average_trb) | ((config.max_esit & 0xFFFFu) << 16);
 }
 
-// Fills the first two dwords of a slot context for a device on a root
-// port: its speed, the last valid context index and the port number.
-constexpr void fill_slot_context(u32* slot, u8 speed, u8 entries, u32 port) {
-    slot[0] = (static_cast<u32>(speed) << 20) | (static_cast<u32>(entries) << 27);
-    slot[1] = (port & 0xFFu) << 16;
+// Where a device sits: the root port it hangs from, the route string of
+// hub ports below that port, and the TT of the nearest high-speed hub for
+// full- and low-speed devices behind one.
+struct DeviceRoute {
+    u32 route = 0;      // route string, 4 bits per tier below the root port
+    u8 root_port = 0;   // 1-based root hub port
+    u8 depth = 0;       // hubs between the root port and the device
+    u8 tt_slot = 0;     // slot of the nearest high-speed hub, for LS/FS devices behind one
+    u8 tt_port = 0;     // that hub's port leading to the device
+};
+
+// Whether two routes name the same device position.
+constexpr bool route_same(const DeviceRoute& a, const DeviceRoute& b) {
+    return a.root_port == b.root_port && a.depth == b.depth && a.route == b.route;
+}
+
+// Whether `route` names the device at `ancestor` or one below it.
+constexpr bool route_under(const DeviceRoute& route, const DeviceRoute& ancestor) {
+    if (route.root_port != ancestor.root_port || route.depth < ancestor.depth) {
+        return false;
+    }
+    if (route.depth == ancestor.depth) {
+        return route.route == ancestor.route;
+    }
+    if (ancestor.depth == 0) {
+        return true;
+    }
+    const u32 bits = 4u * static_cast<u32>(ancestor.depth);
+    const u32 mask = bits < 32u ? (u32{1} << bits) - 1u : ~u32{0};
+    return (route.route & mask) == (ancestor.route & mask);
+}
+
+// The route of a device on `port` of `hub`. A high-speed hub is the TT for
+// its children; a slower hub passes on the TT it inherited.
+constexpr DeviceRoute route_below(const DeviceRoute& hub, u8 hub_slot, u8 hub_speed, u8 port) {
+    DeviceRoute child{};
+    child.root_port = hub.root_port;
+    const u32 nibble = static_cast<u32>(port) < 15u ? static_cast<u32>(port) : 15u;
+    const u32 shift = 4u * static_cast<u32>(hub.depth);
+    child.route = (hub.route & ~(0xFu << shift)) | (nibble << shift);
+    child.depth = static_cast<u8>(hub.depth + 1);
+    if (hub_speed == 3) {
+        child.tt_slot = hub_slot;
+        child.tt_port = port;
+    } else {
+        child.tt_slot = hub.tt_slot;
+        child.tt_port = hub.tt_port;
+    }
+    return child;
+}
+
+// Fills the first three dwords of a slot context: the route string, speed,
+// last valid context index, root port, and for full- and low-speed devices
+// behind a high-speed hub the TT fields. MTT stays clear.
+constexpr void fill_slot_context(u32* slot, const DeviceRoute& route, u8 speed, u8 entries) {
+    slot[0] = (route.route & 0xFFFFFu) | (static_cast<u32>(speed) << 20) |
+              (static_cast<u32>(entries) << 27);
+    slot[1] = (slot[1] & ~(0xFFu << 16)) | (static_cast<u32>(route.root_port) << 16);
+    slot[2] &= ~0xFFFFu;
+    if ((speed == 1 || speed == 2) && route.tt_slot != 0) {
+        slot[2] |= static_cast<u32>(route.tt_slot) | (static_cast<u32>(route.tt_port) << 8);
+    }
+}
+
+// Marks a slot context as a single-TT hub with `ports` downstream ports and
+// the TT think time.
+constexpr void fill_hub_fields(u32* slot, u8 ports, u8 think_time) {
+    slot[0] |= 1u << 26;
+    slot[1] = (slot[1] & ~(0xFFu << 24)) | (static_cast<u32>(ports) << 24);
+    slot[2] = (slot[2] & ~(3u << 16)) | ((static_cast<u32>(think_time) & 3u) << 16);
 }
 
 // Where a context lies in an input context of `context_size` byte contexts:

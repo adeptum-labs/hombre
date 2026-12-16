@@ -497,6 +497,54 @@ void report_queue_pop_on_empty_returns_false() {
     CHECK(!queue.pop(out, length));
 }
 
+void hub_descriptor_of_four_ports() {
+    constexpr u8 kHubDescriptor[] = {0x09, 0x29, 0x04, 0xE0, 0x00, 0x32, 0x64, 0x00, 0xFF};
+    xhci::HubDescriptor hub{};
+    CHECK(xhci::parse_hub_descriptor(kHubDescriptor, sizeof(kHubDescriptor), hub));
+    CHECK_EQ(hub.ports, 4);
+    CHECK_EQ(hub.characteristics, 0x00E0);
+    CHECK_EQ(hub.power_on_2ms, 0x32);
+}
+
+void short_hub_descriptor_is_refused() {
+    constexpr u8 kShort[] = {0x09, 0x29, 0x04, 0xE0, 0x00};
+    xhci::HubDescriptor hub{};
+    CHECK(!xhci::parse_hub_descriptor(kShort, sizeof(kShort), hub));
+    CHECK(!xhci::parse_hub_descriptor(nullptr, 9, hub));
+    constexpr u8 kShortLength[] = {0x05, 0x29, 0x04, 0xE0, 0x00, 0x32, 0x00, 0x00, 0xFF};
+    CHECK(!xhci::parse_hub_descriptor(kShortLength, sizeof(kShortLength), hub));
+}
+
+void port_status_low_speed_connected() {
+    const u8 data[4] = {0x01, 0x03, 0x01, 0x00};
+    const xhci::HubPortStatus status = xhci::decode_hub_port_status(data);
+    CHECK(status.connected);
+    CHECK(!status.reset);
+    CHECK(status.powered);
+    CHECK_EQ(status.speed, 2);
+    CHECK(status.connect_change);
+    CHECK(!status.reset_change);
+}
+
+void port_status_high_speed() {
+    const u8 data[4] = {0x03, 0x05, 0x00, 0x00};
+    const xhci::HubPortStatus status = xhci::decode_hub_port_status(data);
+    CHECK(status.connected);
+    CHECK(status.enabled);
+    CHECK_EQ(status.speed, 3);
+    CHECK(!status.connect_change);
+}
+
+void port_status_reset_change() {
+    const u8 data[4] = {0x13, 0x05, 0x10, 0x00};
+    const xhci::HubPortStatus status = xhci::decode_hub_port_status(data);
+    CHECK(status.connected);
+    CHECK(status.enabled);
+    CHECK(status.reset);
+    CHECK(status.reset_change);
+    CHECK(!status.connect_change);
+}
+
 void default_ep0_max_packet() {
     CHECK_EQ(xhci::default_ep0_max_packet(2), 8);
     CHECK_EQ(xhci::default_ep0_max_packet(1), 64);
@@ -633,5 +681,10 @@ int main() {
     summary_skips_alternate_settings();
     summary_stops_at_a_zero_length_descriptor();
     speed_names();
+    hub_descriptor_of_four_ports();
+    short_hub_descriptor_is_refused();
+    port_status_low_speed_connected();
+    port_status_high_speed();
+    port_status_reset_change();
     return check::finish("test_xhci_trb");
 }

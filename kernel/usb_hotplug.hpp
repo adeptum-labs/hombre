@@ -29,8 +29,8 @@
 namespace hombre {
 
 // Hot plug of USB mass storage devices on the root ports of the xHCI and
-// EHCI controllers. Devices behind hubs are not seen; a hub plugged in is
-// logged and left alone.
+// EHCI controllers, and of keyboards, mice and USB 2 hubs on the xHCI ones,
+// with the devices on those hubs' ports. EHCI does not reach behind hubs.
 //
 // Every call looks at the ports at most every 100 ms: a connection that
 // stays for the debounce time is brought up as the boot's scan brings a
