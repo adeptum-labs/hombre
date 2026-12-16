@@ -2006,8 +2006,8 @@ check-highmem: image $(TEST_DISK) $(TEST_HDF)
 	rm -f $(BUILD)/highmem-check.hdf
 
 # Private memory on a machine with memory past the guest, on one and on
-# four processors; two programs at one address, each with its own; and
-# a machine without it.
+# four processors; two programs at one address, each with its own; eighty
+# programs holding it at once; and a machine without it.
 PRIVATE_MAIN := "privtest: exec offers private memory" \
     "privtest: 64 MiB of private memory hold their pattern" \
     "privtest: CopyMem reaches private memory" \
@@ -2032,6 +2032,9 @@ check-private: image $(TEST_DISK)
 	bash tools/log_order.sh $(BUILD)/serial.log "privtest: holding" \
 	    "privtest: another program's memory is not here" \
 	    "exec: a program ended holding 2 MiB of private memory"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 3G --smp 4 --disk $(TEST_DISK) \
+	    --keys "p r i v t e s t spc m ret" --absent "panic:" --absent "privtest: wrong" \
+	    "privtest: 80 programs hold private memory at once" "m68k: C:privtest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 1G --disk $(TEST_DISK) \
 	    --keys "p r i v t e s t ret" --absent "panic:" --absent "privtest: wrong" \
 	    "privtest: exec offers private memory" \

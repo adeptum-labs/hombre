@@ -27,6 +27,9 @@
 | them. With one that starts with p it waits a second, allocates 2 MiB of
 | its own at the same address, finds them clear, frees them and reads them
 | again, which ends it with a bus error.
+| With one that starts with m it starts 80 copies of itself with the
+| argument k, which each keep 2 MiB for a minute, and waits until the pool
+| shows all of them holding their memory at once.
 
         .set    AllocMem, -198
         .set    FreeMem, -210
@@ -51,6 +54,9 @@
         .set    DeleteFile, -72
         .set    Delay, -198
         .set    PutStr, -948
+        .set    Input, -54
+        .set    Output, -60
+        .set    SystemTagList, -606
 
         .set    LIB_VERSION, 20
         .set    LIB_REVISION, 22
@@ -70,6 +76,13 @@
         .set    MODE_NEWFILE, 1006
         .set    pi_Size, 0
         .set    INFO_BYTES, 36
+        .set    pi_PoolUnits, 24
+        .set    SYS_Input, 0x80000021
+        .set    SYS_Output, 0x80000022
+        .set    SYS_Asynch, 0x80000023
+        .set    TAG_DONE, 0
+        .set    PROGRAMS, 80
+        .set    KEEP_TICKS, 3000
 
         .set    WINDOW, 0x80000000
         .set    UNIT, 0x200000
@@ -97,6 +110,10 @@ _start:
         bsr     has_private
         tst.l   %d0
         beq     wrong
+        cmpi.b  #'k',%d6
+        beq     keep
+        cmpi.b  #'m',%d6
+        beq     many
         cmpi.b  #'h',%d6
         beq     hold
         cmpi.b  #'p',%d6
@@ -339,6 +356,69 @@ peek:
         move.l  (%a2),%d0
         bra     wrong
 
+| Keeps 2 MiB for a minute, with its task's address in them, for the m
+| mode; they must still hold it at the end.
+keep:
+        movea.l 4.w,%a6
+        move.l  #UNIT,%d0
+        moveq   #0,%d1
+        jsr     AllocPrivate(%a6)
+        cmpi.l  #WINDOW,%d0
+        bne     wrong
+        movea.l %d0,%a2
+        suba.l  %a1,%a1
+        jsr     FindTask(%a6)
+        move.l  %d0,%d5
+        move.l  %d0,(%a2)
+        movea.l %a5,%a6
+        move.l  #KEEP_TICKS,%d1
+        jsr     Delay(%a6)
+        cmp.l   (%a2),%d5
+        bne     wrong
+        moveq   #0,%d7
+        bra     done
+
+| Starts PROGRAMS copies of itself that keep memory, each a program of its
+| own, and waits up to 50 seconds for the pool to show all of them
+| holding it at once. D5 = the pool's units before them.
+many:
+        movea.l 4.w,%a6
+        bsr     pool_units
+        tst.l   %d0
+        beq     none
+        move.l  %d0,%d5
+        movea.l %a5,%a6
+        jsr     Input(%a6)
+        move.l  %d0,tags+4
+        jsr     Output(%a6)
+        move.l  %d0,tags+12
+        moveq   #PROGRAMS-1,%d4
+1:      lea     keepcmd(%pc),%a0
+        move.l  %a0,%d1
+        lea     tags,%a0
+        move.l  %a0,%d2
+        jsr     SystemTagList(%a6)
+        tst.l   %d0
+        bne     wrong
+        dbra    %d4,1b
+        move.l  #250,%d4
+2:      moveq   #10,%d1
+        jsr     Delay(%a6)
+        movea.l 4.w,%a6
+        bsr     pool_units
+        movea.l %a5,%a6
+        move.l  %d5,%d1
+        sub.l   %d0,%d1
+        cmpi.l  #PROGRAMS,%d1
+        bge.s   3f
+        subq.l  #1,%d4
+        bne.s   2b
+        bra     wrong
+3:      lea     msg_many(%pc),%a0
+        bsr     put
+        moveq   #0,%d7
+        bra     done
+
 none:   lea     msg_none(%pc),%a0
         bsr     put
         moveq   #0,%d7
@@ -364,6 +444,17 @@ unmap_a4:
         move.l  #UNIT,%d0
         jsr     UnmapPrivate(%a6)
         rts
+
+| D0 = the units left in the pool, 0 on a machine without private memory.
+| A6 = exec.
+pool_units:
+        lea     info,%a0
+        move.l  #INFO_BYTES,pi_Size(%a0)
+        jsr     PrivateInfo(%a6)
+        tst.l   %d0
+        beq.s   1f
+        move.l  info+pi_PoolUnits,%d0
+1:      rts
 
 | D0 = 1 when exec is Hombre's, 60.1 or later; 0 otherwise. A6 = exec.
 has_private:
@@ -410,6 +501,7 @@ dosname:        .asciz  "dos.library"
 hombre:         .asciz  "(Hombre)"
 ramname:        .asciz  "RAM:privtest.dat"
 childname:      .asciz  "privtest.child"
+keepcmd:        .asciz  "C:privtest k"
 msg_has:        .asciz  "privtest: exec offers private memory\n"
 msg_none:       .asciz  "privtest: no private memory on this machine\n"
 msg_pattern:    .asciz  "privtest: 64 MiB of private memory hold their pattern\n"
@@ -420,6 +512,7 @@ msg_dos:        .asciz  "privtest: dos reads and writes private memory\n"
 msg_holding:    .asciz  "privtest: holding\n"
 msg_not_here:   .asciz  "privtest: another program's memory is not here\n"
 msg_again:      .asciz  "privtest: freed, reading it again\n"
+msg_many:       .asciz  "privtest: 80 programs hold private memory at once\n"
 msg_wrong:      .asciz  "privtest: wrong\n"
         .even
         .data
@@ -427,3 +520,5 @@ msg_wrong:      .asciz  "privtest: wrong\n"
 priv_base:      .long   0
 parent_task:    .long   0
 info:           .space  INFO_BYTES
+| SystemTagList's tags; the handles go in at run time.
+tags:           .long   SYS_Input, 0, SYS_Output, 0, SYS_Asynch, 1, TAG_DONE
