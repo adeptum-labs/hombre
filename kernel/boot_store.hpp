@@ -42,10 +42,15 @@ namespace hombre {
 
 enum class BootStoreState : u8 { Memory, Volume };
 
-// Finds the boot volume by info's serial and reads HOMBRE.CFG into text when
-// it holds a valid slot; text is left alone otherwise. Logs one "settings:"
-// line, or two for a hard disk. Normal context, once, after usb_volumes_find.
-BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, settings::Text& text);
+// The settings text every writer changes before boot_store_save writes it,
+// and that boot_store_open fills from HOMBRE.CFG. Wiped by net_quiesce.
+settings::Text& boot_store_text();
+
+// Finds the boot volume by info's serial and reads HOMBRE.CFG into
+// boot_store_text when it holds a valid slot; the text is left alone
+// otherwise. Logs one "settings:" line, or two for a hard disk. Normal
+// context, once, after usb_volumes_find.
+BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages);
 
 // The boot volume for the floppy images in its root: false when the loader
 // named none, no disk or two carry its serial, or it may not be written.

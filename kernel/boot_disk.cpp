@@ -1676,6 +1676,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // The sticks' FAT volumes, for the monitor to insert floppy images from.
     usb_volumes_find(hard_disks, kMaxHardDisks);
     boot_target_found = boot_store_volume(info, boot_target);
+    boot_store_open(info, phys_pages);
     net_start(info, phys_pages, mmio);
     bool hard_boot = false;
     i32 hard_boot_priority = 0;

@@ -80,6 +80,7 @@ constinit const char* medium = kBootStick;
 constinit bool on_hard_disk = false;
 constinit Fat32Reader reader{};
 constinit Buffers* buffers = nullptr;
+constinit settings::Text stored_text{};
 // The boot volume was found, whether or not it can be written.
 constinit bool volume_found = false;
 constinit BootStoreState state = BootStoreState::Memory;
@@ -210,7 +211,11 @@ void fat_now(u16& date, u16& time) {
 
 }
 
-BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, settings::Text& text) {
+settings::Text& boot_store_text() {
+    return stored_text;
+}
+
+BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages) {
     const BootSearch search = find_boot_volume(info);
     if (!search.found) {
         memory_only(search.reason, search.more);
@@ -261,7 +266,7 @@ BootStoreState boot_store_open(const BootInfo& info, PhysAllocator& pages, setti
         }
         const settings::Choice choice = settings::choose(buffers->file, buffers->stored);
         if (choice.found) {
-            text = buffers->stored;
+            stored_text = buffers->stored;
             log_sequence("settings: read from ", choice.sequence);
             __atomic_store_n(&state, BootStoreState::Volume, __ATOMIC_RELAXED);
             return state;

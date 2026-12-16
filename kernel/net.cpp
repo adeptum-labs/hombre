@@ -120,8 +120,6 @@ constinit Unsaved unsaved{};
 constinit u32 saved_seq = 0;
 // The settings the boot volume held, kept for an interface without a card.
 constinit net::NetSettings loaded{};
-// The file's text as read, so that lines this kernel does not know are kept.
-constinit settings::Text stored_text{};
 
 // The log is to be saved to the boot volume: set by the tick, taken by the
 // disk poll.
@@ -539,10 +537,9 @@ void net_start(const BootInfo& info, PhysAllocator& pages, MmioMapper& mmio) {
     net::wifi::SavedNetwork saved{};
     devlink::LinkSettings link{};
     if (has_card || has_radio) {
-        boot_store_open(info, pages, stored_text);
-        net::load_settings(stored_text, settings);
-        net::load_wifi_network(stored_text, saved);
-        devlink::load_settings(stored_text, link);
+        net::load_settings(boot_store_text(), settings);
+        net::load_wifi_network(boot_store_text(), saved);
+        devlink::load_settings(boot_store_text(), link);
     }
     devlink_start(info, pages, link);
     crypto::secure_zero(&link, sizeof link);
@@ -670,9 +667,9 @@ void save_network_settings() {
         return;
     }
     if (boot_store_state() == BootStoreState::Volume &&
-        net::store_settings(copy.settings, stored_text) &&
-        (!copy.has_network || net::store_wifi_network(copy.network, stored_text))) {
-        boot_store_save(stored_text);
+        net::store_settings(copy.settings, boot_store_text()) &&
+        (!copy.has_network || net::store_wifi_network(copy.network, boot_store_text()))) {
+        boot_store_save(boot_store_text());
     }
     crypto::secure_zero(&copy, sizeof copy);
     __atomic_store_n(&saved_seq, seq, __ATOMIC_RELEASE);
@@ -685,7 +682,7 @@ void net_poll_save() {
         boot_store_save_log();
     }
     save_network_settings();
-    devlink_poll_normal(stored_text);
+    devlink_poll_normal(boot_store_text());
 }
 
 bool net_quiesce() {
@@ -702,7 +699,8 @@ bool net_quiesce() {
         station->wipe();
     }
     devlink_quiesce();
-    crypto::secure_zero(&stored_text, sizeof stored_text);
+    settings::Text& text = boot_store_text();
+    crypto::secure_zero(&text, sizeof text);
     crypto::secure_zero(&unsaved, sizeof unsaved);
     crypto::secure_zero(pending_passphrase, sizeof pending_passphrase);
     return bcm_stopped && virtio_stopped && radio_stopped;
