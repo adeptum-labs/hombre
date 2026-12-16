@@ -298,7 +298,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
-        check-audio check-tracktest check-alerttest check-fastmem check-highmem \
+        check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -991,6 +991,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-alerttest
 	$(MAKE) --no-print-directory check-fastmem
 	$(MAKE) --no-print-directory check-highmem
+	$(MAKE) --no-print-directory check-private
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1973,6 +1974,38 @@ check-highmem: image $(TEST_DISK) $(TEST_HDF)
 	    --hdf $(BUILD)/highmem-check.hdf --hdf-bus ide --absent "panic:" \
 	    "MiB in high memory" "startup: ended, returned 0"
 	rm -f $(BUILD)/highmem-check.hdf
+
+# Private memory on a machine with memory past the guest, on one and on
+# four processors; two programs at one address, each with its own; and
+# a machine without it.
+PRIVATE_MAIN := "privtest: exec offers private memory" \
+    "privtest: 64 MiB of private memory hold their pattern" \
+    "privtest: CopyMem reaches private memory" \
+    "privtest: a store keeps its contents across maps" \
+    "privtest: a task of the program shares it" \
+    "privtest: dos reads and writes private memory" "m68k: C:privtest returned 0"
+PRIVATE_TWO := "privtest: holding" "privtest: another program's memory is not here" \
+    "privtest: freed, reading it again" "dos: C:privtest ended with BusError" \
+    "exec: a program ended holding 2 MiB of private memory"
+
+check-private: image $(TEST_DISK)
+	for cores in 4 1; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 3G --smp $$cores \
+	        --disk $(TEST_DISK) --keys "p r i v t e s t ret" --absent "panic:" \
+	        --absent "privtest: wrong" "memory: private window 1792 MiB on $$cores" \
+	        $(PRIVATE_MAIN) || exit 1; \
+	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 3G --smp 4 --disk $(TEST_DISK) \
+	    --keys "r u n spc p r i v t e s t spc h ret p r i v t e s t spc p ret" \
+	    --absent "panic:" --absent "privtest: wrong" "m68k: #PF in translated code at rip" \
+	    $(PRIVATE_TWO)
+	bash tools/log_order.sh $(BUILD)/serial.log "privtest: holding" \
+	    "privtest: another program's memory is not here" \
+	    "exec: a program ended holding 2 MiB of private memory"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 1G --disk $(TEST_DISK) \
+	    --keys "p r i v t e s t ret" --absent "panic:" --absent "privtest: wrong" \
+	    "privtest: exec offers private memory" \
+	    "privtest: no private memory on this machine" "m68k: C:privtest returned 0"
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
