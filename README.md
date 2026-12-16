@@ -27,8 +27,10 @@ software, on modern hardware and in virtual machines.
   programs use TCP, UDP and host names with no stack to install. AmiSSL and
   the AWeb browser work over http and https. Raw sockets, IPv6 and reverse
   lookups are not there.
-- WiFi on the Intel 4965AGN card: 2.4 GHz, open and WPA2-Personal
-  networks, joined from the Network tab of the System screen.
+- WiFi with open and WPA2-Personal networks, joined from the Network tab of
+  the System screen, on the Intel 4965AGN card (2.4 GHz) and on the Intel
+  Wi-Fi 6 AX200 (2.4 and 5 GHz, at 802.11a/g rates and below; not yet tried
+  on a real card).
 - Resource tracking: a program that is killed gives back its windows, files
   and memory.
 - Boots from a USB stick or CD on UEFI or legacy BIOS PCs, offers the
