@@ -54,6 +54,11 @@ LISTVIEW_HDF := $(BUILD)/listview.hdf
 LISTVIEW_PPM := $(abspath $(BUILD))/listview
 # A hard disk image whose one partition, DH0:, holds the test disk's volume.
 TEST_HDF  := $(BUILD)/test.hdf
+# The old ENVARC: prefs files and hard disk of the saved-prefs boot check.
+SAVED_PREFS_MONITOR  := $(BUILD)/saved-prefs-monitor.prefs
+SAVED_PREFS_VOLUME   := $(BUILD)/saved-prefs-volume.prefs
+SAVED_PREFS_HARDWARE := $(BUILD)/saved-prefs-hardware.prefs
+SAVED_PREFS_HDF      := $(BUILD)/saved-prefs.hdf
 # The same partition inside a GPT of a disk with 4096 byte sectors.
 TEST_HDF4K := $(BUILD)/test-gpt4k.hdf
 # A bootable hard disk whose DH0: holds the test disk as Disks/test.dms.
@@ -995,6 +1000,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
+	$(MAKE) --no-print-directory check-saved-prefs
 
 # Failures that stop the machine: a page fault early in the boot, a double
 # fault on a stack that is not mapped, an interrupt no handler expects, a
@@ -3021,6 +3027,28 @@ $(LISTVIEW_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK)
 	$(MKPICDISK) --list-view $(LISTVIEW_DIR)
 	$(MKHDF) --add DH0:Disk.info=$(LISTVIEW_DIR)/Disk.info $@ $(TEST_DISK)
 
+# The old monitor prefs files the saved-prefs boot check reads from a hard
+# disk before they are written into the boot store.
+$(SAVED_PREFS_MONITOR):
+	@mkdir -p $(@D)
+	printf 'theme=os4\n' > $@
+
+$(SAVED_PREFS_VOLUME):
+	@mkdir -p $(@D)
+	printf 'volume=70\n' > $@
+
+$(SAVED_PREFS_HARDWARE):
+	@mkdir -p $(@D)
+	printf 'cpu=68000 chipset=ocs floppy=normal joystick=off\n' > $@
+
+$(SAVED_PREFS_HDF): $(MKHDF) $(SAVED_PREFS_MONITOR) $(SAVED_PREFS_VOLUME) \
+        $(SAVED_PREFS_HARDWARE)
+	$(MKHDF) --empty FFS Work \
+	    --add DH0:Prefs/Env-Archive/Sys/monitor.prefs=$(SAVED_PREFS_MONITOR) \
+	    --add DH0:Prefs/Env-Archive/Sys/volume.prefs=$(SAVED_PREFS_VOLUME) \
+	    --add DH0:Prefs/Env-Archive/Sys/hardware.prefs=$(SAVED_PREFS_HARDWARE) \
+	    $@
+
 ELF2HUNK := $(BUILD)/tools/elf2hunk
 
 $(ELF2HUNK): tools/elf2hunk.cpp
@@ -3243,6 +3271,39 @@ check-hd-settings: image image-bios $(TEST_DISK)
 	$(call hd_settings_check,$(BOOT_CHECK),hd-settings,ahci)
 	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios,ahci)
 	$(call hd_settings_check,$(BIOS_CHECK) --machine pc --timeout 600,hd-settings-ide,ide)
+
+# The monitor's theme, volume and hardware choices read from the old ENVARC:
+# files on a hard disk and written into the boot stick, then read from the
+# stick without the old files, picked at the sad disk, and read back from the
+# stick over the old files.
+.PHONY: check-saved-prefs
+check-saved-prefs: image $(TEST_DISK) $(SAVED_PREFS_HDF)
+	$(BOOT_CHECK) --boot-usb --no-disk --hdf $(SAVED_PREFS_HDF) \
+	    --absent "panic:" \
+	    "theme: os4, saved" "sound: volume 70%, saved" \
+	    "hardware: 68000, OCS, Normal, Off, saved" \
+	    "monitor: saved theme=os4" "monitor: saved volume=70" \
+	    "monitor: saved cpu=68000 chipset=ocs floppy=normal joystick=off" \
+	    "settings: saved to the boot stick"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/saved-prefs-stick.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/saved-prefs-stick.img \
+	    --absent "panic:" --absent "monitor: saved" \
+	    "theme: os4, saved" "sound: volume 70%, saved" \
+	    "hardware: 68000, OCS, Normal, Off, saved" "m68k: processor 68000, as chosen"
+	$(BOOT_CHECK) --boot-usb-file $(BUILD)/saved-prefs-stick.img --no-disk \
+	    --sound $(BUILD)/saved-prefs.wav \
+	    --hmp-after "disk: DF0: waiting for another disk" \
+	        "$(WAIT_1S);sendkey f12;$(WAIT_1S);sendkey t;sendkey m;sendkey 4;sendkey right" \
+	    --absent "panic:" \
+	    "monitor: saved theme=elementary" "monitor: saved volume=70 muted" \
+	    "monitor: saved cpu=68020 chipset=ocs floppy=normal joystick=off"
+	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/saved-prefs-picked.img
+	$(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(SAVED_PREFS_HDF) \
+	    --boot-usb-file $(BUILD)/saved-prefs-picked.img \
+	    --absent "panic:" --absent "monitor: saved" \
+	    "theme: elementary, saved" "sound: volume 70% muted, saved" \
+	    "hardware: 68020, OCS, Normal, Off, saved"
+	rm -f $(BUILD)/saved-prefs-stick.img $(BUILD)/saved-prefs-picked.img
 
 # WiFi against the simulated access points of the wifisim kernel: the
 # network chosen from the list and its password typed on the Network tab,
