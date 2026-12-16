@@ -2658,8 +2658,42 @@ u64 hardware_quiet_until(void*, const u16* values, u32 count) {
     return amiga_hardware.next_timed_request_us(now, values, count, program_interrupt_mask());
 }
 
+// The longest a vertical blank waits for the copper to start its frame: a
+// little over the tick's period, in which the tick starts it. A handler
+// kept longer would come too late for the first lines its frame shows.
+constexpr u64 kCopperStartWaitUs = 1250;
+
+// Whether the vertical blank of the frame now waits for the copper to
+// start that frame. On the chips the copper restarts at its list as each
+// frame begins and runs the moves at its top within a few colour clocks,
+// long before the processor takes the vertical blank raised at the same
+// moment, so a handler that rewrites the list, or the registers its top
+// loads, always acts after the copper read them. Here the tick starts the
+// frame, up to a millisecond after the beam did, and posts the interrupt
+// as it does.
+bool copper_frame_due(const VideoNow& now) {
+    const u64 frame = __atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED);
+    if (!program_copper_running() || frame == ~0ull || frame >= now.frames) {
+        return false;
+    }
+    const StandardTiming& timing = timing_of(now.standard);
+    return u64{now.line} * timing.line_pair_clocks * 1000000 <
+           kCopperStartWaitUs * 2 * timing.colour_clock_hz;
+}
+
+// Whether the program's next interrupt is a vertical blank that waits
+// for the copper to start its frame: level 3 is the highest of the
+// requests above the mask, and the vertical blank is among them.
+bool vertical_blank_waits(const VideoNow& now, u16 requests, u32 mask) {
+    return CustomChips::highest_interrupt_level(requests, mask) == 3 &&
+           (requests & CustomChips::kVerticalBlank) != 0 && copper_frame_due(now);
+}
+
 // The moment the running task's own next interrupt can come due by time
-// alone: ~0 for a task that takes none, 0 when one is due now.
+// alone: ~0 for a task that takes none, 0 when one is due now. While the
+// vertical blank waits for the copper to start its frame, the next request
+// a higher level could take by time is reported instead, level 3 and below
+// held as the vertical blank is.
 u64 hardware_interrupt_due(void*) {
     if (running_task() != interrupt_owner) {
         return ~0ull;
@@ -2669,7 +2703,14 @@ u64 hardware_interrupt_due(void*) {
     if (!g_video_timing.try_at(now_us, now)) {
         return 0;
     }
-    return amiga_hardware.next_timed_request_us(now, nullptr, 0, program_interrupt_mask());
+    const u64 due = amiga_hardware.next_timed_request_us(now, nullptr, 0,
+                                                           program_interrupt_mask());
+    if (due == 0 &&
+        vertical_blank_waits(now, amiga_hardware.interrupt_requests(now),
+                             program_interrupt_mask())) {
+        return amiga_hardware.next_timed_request_us(now, nullptr, 0, 3);
+    }
+    return due;
 }
 
 bool takes_the_copper(u32 address) {
@@ -2890,8 +2931,10 @@ void raise_program_interrupt() {
 
 // The translator's interrupt hook, with the lock held between two blocks:
 // the highest enabled request above the task's mask enters its autovector,
-// unless the program has not taken it from the system. The vertical blank
-// counts as taken only when its request was among those delivered.
+// unless the program has not taken it from the system. A vertical blank
+// waits until the copper has started its frame, so that its handler acts
+// after the copper read the top of its list, as on the chips. The vertical
+// blank counts as taken only when its request was among those delivered.
 void take_program_interrupt(void*) {
     const u32 owner = interrupt_owner;
     if (owner == 0 || running_task() != owner || exec.this_task() != owner) {
@@ -2903,6 +2946,9 @@ void take_program_interrupt(void*) {
         return;
     }
     const u32 mask = program_interrupt_mask();
+    if (vertical_blank_waits(now, requests, mask)) {
+        return;
+    }
     for (u32 level = CustomChips::highest_interrupt_level(requests, mask); level >= 1;
          --level) {
         if (level <= mask || (requests & CustomChips::level_requests(level)) == 0) {
