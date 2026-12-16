@@ -297,7 +297,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
-        check-audio check-tracktest check-alerttest \
+        check-audio check-tracktest check-alerttest check-fastmem \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -982,6 +982,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-bcpl
 	$(MAKE) --no-print-directory check-tracktest
 	$(MAKE) --no-print-directory check-alerttest
+	$(MAKE) --no-print-directory check-fastmem
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1853,6 +1854,36 @@ check-alerttest: image $(TEST_DISK)
 	        "m68k: C:alerttest returned 0" && \
 	    python3 -I tools/ppm_colours.py $(ALERT_SHOT) FFAA00 000000 || exit 1; \
 	done
+
+# Fast memory takes what the PC has left once the kernel has its share:
+# on 1 and 2 GiB machines more than the 512 MiB it once stopped at, on a
+# 3 GiB one all 1914 MiB the guest can address, part of it above 4 GiB,
+# through both loaders and after a warm restart. fasttest writes each 2 MiB
+# step of the largest block and reads it back.
+FASTMEM_KEYS := "f a s t t e s t ret"
+FASTMEM_MARKERS := --absent "panic:" --absent "fasttest: a step holds another" \
+    --absent "fasttest: no block" "fasttest: every 2 MiB step holds its own address" \
+    "m68k: C:fasttest returned 0"
+FASTMEM_FULL := "memory: chip 64 MiB, fast 1914 MiB" "memory: fast memory at the guest's limit" \
+    "MiB above 4 GiB" "fasttest: largest block over 1 GiB"
+
+check-fastmem: image image-bios $(WARM_IMAGE) $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys $(FASTMEM_KEYS) $(FASTMEM_MARKERS) \
+	        "memory: fast memory limited by the PC's memory" \
+	        "fasttest: largest block over 512 MiB" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --memory 3G \
+	        --disk $(TEST_DISK) --keys $(FASTMEM_KEYS) $(FASTMEM_MARKERS) \
+	        $(FASTMEM_FULL) || exit 1; \
+	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 2G --disk $(TEST_DISK) \
+	    --keys $(FASTMEM_KEYS) $(FASTMEM_MARKERS) \
+	    "memory: fast memory limited by the PC's memory" "fasttest: largest block over 1 GiB"
+	$(BIOS_CHECK) --memory 3G --disk $(TEST_DISK) --keys $(FASTMEM_KEYS) \
+	    $(FASTMEM_MARKERS) $(FASTMEM_FULL)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) --memory 3G \
+	    --disk $(TEST_DISK) --keys "f12 r y" $(WARM_MARKERS) "memory: chip 64 MiB, fast 1914 MiB"
 
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
