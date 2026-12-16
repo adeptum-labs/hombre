@@ -127,6 +127,7 @@ BIOS_OBJ   := $(BUILD)/bios/stage2_entry.o $(BIOS_SRC:%.cpp=$(BUILD)/%.o) $(BUIL
 STAGE1     := $(BUILD)/bios/stage1.bin
 STAGE2     := $(BUILD)/bios/stage2.bin
 IMAGE_BIOS := $(BUILD)/hombre-bios.img
+IMAGE_STICK := $(BUILD)/hombre-stick.img
 # The CD image (make iso) holds both disk images; its BIOS side needs a
 # stage 1 of its own.
 STAGE1_CD := $(BUILD)/bios/stage1-cd.bin
@@ -294,7 +295,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5 6
 
-.PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
+.PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem \
@@ -490,6 +491,7 @@ $(STAGE2): $(BUILD)/bios/stage2.elf
 	objcopy -O binary $< $@
 
 image-bios: $(IMAGE_BIOS)
+image-stick: $(IMAGE_STICK)
 
 $(BUILD)/bios/stage1-cd.o: bios/stage1.S bios/layout.h
 	@mkdir -p $(@D)
@@ -507,6 +509,11 @@ $(IMAGE_BIOS): $(STAGE1) $(STAGE2) $(KERNEL) tools/make_bios_image.sh $(DISKS_ST
                $(FIRMWARE_OK)
 	tools/make_bios_image.sh --firmware $(FIRMWARE_DIR) $@ $(STAGE1) $(STAGE2) \
 		$(KERNEL) $(DISKS)
+
+$(IMAGE_STICK): $(STAGE1) $(STAGE2) $(LOADER) $(KERNEL) tools/make_bios_image.sh \
+                $(DISKS_STAMP) $(FIRMWARE_OK)
+	tools/make_bios_image.sh --firmware $(FIRMWARE_DIR) --efi $(LOADER) $@ \
+		$(STAGE1) $(STAGE2) $(KERNEL) $(DISKS)
 
 # Both test disks as boot files, for the restart checks.
 WARM_IMAGE      := $(BUILD)/hombre-warm.img
@@ -1596,7 +1603,7 @@ check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(IMAGE_BIOS) $(TEST_DISK)
 
 DESKTOP_CPU := Skylake-Client-noTSX-IBRS,-pdpe1gb,+invtsc
 
-check-desktop: image image-bios $(TEST_DISK)
+check-desktop: image image-bios image-stick $(TEST_DISK)
 	$(BOOT_CHECK) --cpu $(DESKTOP_CPU) --memory 8G --smp 4 --no-ps2 --boot-usb \
 	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
 	    "usable memory: 81" "acpi: 4 cpus, 4 enabled" "apic: x2apic" \
@@ -1626,6 +1633,10 @@ check-desktop: image image-bios $(TEST_DISK)
 	    --disk $(TEST_DISK) --hmp-after "usb: keyboard ready" "sendkey f12" \
 	    "usb: hub on port 5 with 8 ports" "usb: port 5.1 full-speed 0627:0001" \
 	    "usb: keyboard ready" "usb: mouse ready" "monitor: open"
+	$(BOOT_CHECK) --image hombre-stick.img --boot-usb --disk $(TEST_DISK) \
+	    "Hombre loader" "m68k: C:Version returned 0"
+	$(BIOS_CHECK) --image hombre-stick.img --boot-usb --disk $(TEST_DISK) \
+	    "bios: " "m68k: C:Version returned 0"
 
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \

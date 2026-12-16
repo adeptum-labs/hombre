@@ -28,16 +28,30 @@
 # sector and their backups, and the kernel, when given, is KERNEL.ELF in its
 # root directory. Extra paths after it are copied into the root under their
 # base names. With --firmware, the files that directory's SHA256SUMS names
-# and the AX200 driver's notices go into /firmware.
+# and the AX200 driver's notices go into /firmware. With --efi, the UEFI
+# loader is copied to /EFI/BOOT/BOOTX64.EFI so that the one image boots under
+# either firmware.
 set -euo pipefail
 
 firmware=''
-if [[ ${1:-} == --firmware ]]; then
-    firmware=${2:?--firmware needs a directory}
-    shift 2
-fi
+efi=''
+while [[ $# -gt 0 ]]; do
+    case $1 in
+    --firmware)
+        firmware=${2:?--firmware needs a directory}
+        shift 2
+        ;;
+    --efi)
+        efi=${2:?--efi needs a loader}
+        shift 2
+        ;;
+    *)
+        break
+        ;;
+    esac
+done
 
-usage="usage: $0 [--firmware <dir>] <image> <stage1.bin> <stage2.bin> [KERNEL.ELF] [DISK...]"
+usage="usage: $0 [--firmware <dir>] [--efi <BOOTX64.EFI>] <image> <stage1.bin> <stage2.bin> [KERNEL.ELF] [DISK...]"
 [[ $# -ge 3 ]] || { echo "$usage" >&2; exit 2; }
 image=$1
 stage1=$2
@@ -74,6 +88,10 @@ printf 'label: dos\nstart=%d, type=c, bootable\n' "$partition_start_sector" |
 partition_sectors=$(( size_mib * 2048 - partition_start_sector ))
 fat="$image@@$partition_offset"
 mformat -i "$fat" -F -R "$reserved_sectors" -T "$partition_sectors" ::
+if [[ -n $efi ]]; then
+    mmd -i "$fat" ::/EFI ::/EFI/BOOT
+    mcopy -i "$fat" "$efi" ::/EFI/BOOT/BOOTX64.EFI
+fi
 if [[ -n $kernel ]]; then
     mcopy -i "$fat" "$kernel" ::/KERNEL.ELF
 fi
