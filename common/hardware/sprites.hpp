@@ -76,8 +76,10 @@
 // resolution lines, where they are high. With SSCAN2 the comparators ignore
 // SH10, matching at HSTART & 0xFF and 0x100 positions later. A sprite with
 // SH10 set fetches data only on lines of its VSTART's parity and shows the
-// line before's data on the others. A window column shows the left of its
-// two super high resolution positions, the right one when the left is clear.
+// line before's data on the others. With ECSENA and BRDSPRT set and BRDRBLNK
+// clear, sprites show outside the window. A window column shows the left of
+// its two super high resolution positions, the right one when the left is
+// clear.
 //
 // A lower numbered sprite is in front of a higher one, the even
 // sprite of an unattached pair in front of its odd one. BPLCON2's PF1P and

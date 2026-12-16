@@ -34,6 +34,8 @@ constexpr u32 kSpriteSlot = 0x15;
 constexpr u32 kSpriteSlotStep = 4;
 constexpr u32 kSecondSlot = 2;
 constexpr u32 kWindowStopHigh = 0x100;
+// Past every lores position a line reaches.
+constexpr u16 kNoWindowStop = 0x200;
 // BPLCON2's PF2P field, and the code past which every pair is in front.
 constexpr u32 kFrontShift = 3;
 constexpr u32 kFrontBits = 7;
@@ -268,9 +270,12 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
     const bool aga = chips_->has_aga();
     const u16 con0 = chips_->bplcon0();
     const u16 con3 = chips_->bplcon3();
+    const bool border = aga && (con0 & CustomChips::kEcsEnable) != 0 &&
+                        (con3 & CustomChips::kBorderSprites) != 0 &&
+                        (con3 & CustomChips::kBorderBlank) == 0;
     const u16 diwstrt = chips_->diwstrt();
     const u16 diwstop = chips_->diwstop();
-    if (!in_vertical_window(diwstrt, diwstop, line)) {
+    if (!border && !in_vertical_window(diwstrt, diwstop, line)) {
         return;
     }
     SpriteLine& out = out_[line];
@@ -278,8 +283,9 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
         return;
     }
     if (out.count == 0) {
-        out.window_start = static_cast<u16>(diwstrt & 0xFF);
-        out.window_stop = static_cast<u16>((diwstop & 0xFF) | kWindowStopHigh);
+        out.window_start = border ? u16{0} : static_cast<u16>(diwstrt & 0xFF);
+        out.window_stop = border ? kNoWindowStop
+                                 : static_cast<u16>((diwstop & 0xFF) | kWindowStopHigh);
         const u16 con2 = chips_->bplcon2();
         out.front_pairs1 = front_pairs(static_cast<u16>(con2 & kFrontBits));
         out.front_pairs2 =

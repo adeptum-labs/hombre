@@ -1056,6 +1056,52 @@ void sprites_in_the_border_need_the_overscan_window() {
     CHECK(!needs_overscan(*r.frame, VideoStandard::Pal));
 }
 
+void border_sprites_need_ecsena_and_no_border_blank() {
+    struct Shown {
+        u32 count;
+        bool overscan;
+        u16 window_start;
+        u16 window_stop;
+    };
+    const auto shown = [](Chipset chipset, u16 con0, u16 con3) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        put_prefix(r);
+        put_moves(r, {0x0100, con0, 0x0106, con3, 0xFFFF, 0xFFFE});
+        r.chips.write_word(CustomChips::SPR0POS, 0x2C30);
+        r.chips.write_word(CustomChips::SPR0CTL, 0);
+        r.chips.write_word(CustomChips::SPR0DATB, 0);
+        r.chips.write_word(CustomChips::SPR0DATA, 0x8000);
+        r.run();
+        return Shown{r.frame->sprites[0x20].count,
+                     needs_overscan(*r.frame, VideoStandard::Pal),
+                     r.frame->sprites[0x2C].window_start,
+                     r.frame->sprites[0x2C].window_stop};
+    };
+
+    Shown line = shown(Chipset::Aga, 0x0201, 0x0C02);
+    CHECK_EQ(line.count, 1u);
+    CHECK(line.overscan);
+    CHECK_EQ(line.window_start, 0u);
+    CHECK_EQ(line.window_stop, 0x200u);
+
+    line = shown(Chipset::Hombre, 0x0201, 0x0C02);
+    CHECK_EQ(line.count, 1u);
+    CHECK(line.overscan);
+
+    line = shown(Chipset::Aga, 0x0201, 0x0C22);
+    CHECK_EQ(line.count, 0u);
+    CHECK(!line.overscan);
+
+    line = shown(Chipset::Aga, 0x0200, 0x0C02);
+    CHECK_EQ(line.count, 0u);
+    CHECK(!line.overscan);
+
+    line = shown(Chipset::Ecs, 0x0201, 0x0C02);
+    CHECK_EQ(line.count, 0u);
+    CHECK(!line.overscan);
+}
+
 }  // namespace
 
 int main() {
@@ -1089,5 +1135,6 @@ int main() {
     sprite_span_covers_wide_and_fine_sprites();
     sprite_equality_sees_width_resolution_and_fine_bits();
     sprites_in_the_border_need_the_overscan_window();
+    border_sprites_need_ecsena_and_no_border_blank();
     return check::finish("test_sprites");
 }
