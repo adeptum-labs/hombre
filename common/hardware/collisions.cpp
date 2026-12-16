@@ -34,14 +34,15 @@ constexpr u32 kRowBits = 1024;
 constexpr u32 kWordBits = 64;
 constexpr u32 kRowWords = kRowBits / kWordBits;
 constexpr u32 kGroups = 4;
-constexpr u32 kSpriteWidth = 16;
-constexpr u32 kPlaneBits = 6;
+constexpr u32 kPlaneBits = 8;      // planes 1 to 8
 // CLXCON's fields.
 constexpr u32 kEnableShift = 6;
 constexpr u32 kOddSpriteShift = 12;
-constexpr u16 kPlaneMask = 0x3F;
-constexpr u16 kOddPlanes = 0x15;   // planes 1, 3 and 5
-constexpr u16 kEvenPlanes = 0x2A;  // planes 2, 4 and 6
+constexpr u16 kPlaneMask = 0x3F;   // CLXCON's 6-bit fields
+constexpr u16 kOddPlanes = 0x55;   // planes 1, 3, 5 and 7
+constexpr u16 kEvenPlanes = 0xAA;  // planes 2, 4, 6 and 8
+constexpr u16 kClxcon2Planes = 0xC0;
+constexpr u32 kClxcon2ValueShift = 6;
 // CLXDAT's fields.
 constexpr u16 kPlanesBits = 0x0001;
 constexpr u32 kOddPlanesShift = 1;
@@ -77,6 +78,17 @@ u32 doubled(u16 value) {
     x = (x | (x << 2)) & 0x33333333u;
     x = (x | (x << 1)) & 0x55555555u;
     return x | (x << 1);
+}
+
+// A 16-bit word over 8 super high resolution positions, each pair of bits
+// OR'd.
+u16 halved(u16 value) {
+    u32 x = value;
+    x = (x | (x >> 1)) & 0x5555;
+    x = (x | (x >> 1)) & 0x3333;
+    x = (x | (x >> 2)) & 0x0F0F;
+    x = (x | (x >> 4)) & 0x00FF;
+    return static_cast<u16>(x);
 }
 
 // The positions from from up to to, set.
@@ -129,11 +141,15 @@ void plane_row(const BitplaneLine& line, u32 plane, u32 lo, u32 hi, Row& row) {
     }
 }
 
-// The groups' pixels: each start shows its 16 pixels, or fewer when a later
-// start of its sprite cuts it, from one position past its HSTART on.
+// The groups' pixels: each start shows its 16 << wide pixels at its
+// resolution, from its fine position past its HSTART on, or fewer when a
+// later start of its sprite cuts it.
 u32 group_rows(const SpriteLine& sprites, u16 clxcon, Row* groups) {
     u32 present = 0;
     const u32 starts = sprites.count;
+    const u32 words = 1u << sprites.wide;
+    const u32 word_span = 32u >> sprites.res;
+    const u32 total = words * word_span;
     for (u32 k = 0; k < starts; ++k) {
         const SpriteStart& start = sprites.starts[k];
         const u32 sprite = start.sprite;
@@ -141,24 +157,46 @@ u32 group_rows(const SpriteLine& sprites, u16 clxcon, Row* groups) {
         if ((sprite & 1) != 0 && (clxcon >> (kOddSpriteShift + group) & 1) == 0) {
             continue;
         }
-        u32 length = kSpriteWidth;
+        const u32 at = 2 * (u32{start.hstart} + kSpritePixelDelay) + (start.fine >> 1);
+        u32 length = total;
         for (u32 j = k + 1; j < starts; ++j) {
-            if (u32{sprites.starts[j].sprite} == sprite) {
-                const u32 cut = u32{sprites.starts[j].hstart} - start.hstart;
-                length = cut < kSpriteWidth ? cut : kSpriteWidth;
+            const SpriteStart& later = sprites.starts[j];
+            if (u32{later.sprite} == sprite) {
+                const u32 later_at =
+                    2 * (u32{later.hstart} + kSpritePixelDelay) + (later.fine >> 1);
+                const u32 cut = later_at - at;
+                length = cut < total ? cut : total;
                 break;
             }
         }
-        const u32 shown = length == 0 ? 0 : (0xFFFFu << (kSpriteWidth - length)) & 0xFFFFu;
-        const u16 bits = static_cast<u16>((start.data_a | start.data_b) & shown);
-        if (bits == 0) {
-            continue;
+        for (u32 w = 0; w < words; ++w) {
+            const u32 off = w * word_span;
+            if (off >= length) {
+                break;
+            }
+            const u16 d = static_cast<u16>(data_word(start, w, false) |
+                                           data_word(start, w, true));
+            u64 bits = 0;
+            if (sprites.res == 0) {
+                bits = doubled(d);
+            } else if (sprites.res == 1) {
+                bits = d;
+            } else {
+                bits = halved(d);
+            }
+            const u32 keep = length - off < word_span ? length - off : word_span;
+            if (keep < word_span) {
+                bits &= ~((u64{1} << (word_span - keep)) - 1);
+            }
+            if (bits == 0) {
+                continue;
+            }
+            if ((present & (1u << group)) == 0) {
+                groups[group] = Row{};
+                present |= 1u << group;
+            }
+            put_bits(groups[group], at + off, bits, word_span);
         }
-        if ((present & (1u << group)) == 0) {
-            groups[group] = Row{};
-            present |= 1u << group;
-        }
-        put_bits(groups[group], (u32{start.hstart} + kSpritePixelDelay) * 2, doubled(bits), 32);
     }
     return present;
 }
@@ -166,7 +204,7 @@ u32 group_rows(const SpriteLine& sprites, u16 clxcon, Row* groups) {
 }
 
 u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 clxcon,
-                    u16 known, u16) {
+                    u16 known, u16 clxcon2) {
     // TODO: super high resolution lines collide.
     if (planes.planes == 0 || planes.shres) {
         return 0;
@@ -183,7 +221,10 @@ u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 c
     if (from >= sprites_to) {
         return 0;
     }
-    const u16 enables = (clxcon >> kEnableShift) & kPlaneMask;
+    const u16 enables = static_cast<u16>(((clxcon >> kEnableShift) & kPlaneMask) |
+                                         (clxcon2 & kClxcon2Planes));
+    const u16 values = static_cast<u16>((clxcon & kPlaneMask) |
+                                        ((clxcon2 & 0x03) << kClxcon2ValueShift));
     u16 found = 0;
     if (enables == 0 && from < planes_to) {
         found = kPlayfieldBits;
@@ -227,7 +268,7 @@ u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 c
     // nowhere; it needs no work, and the sets never meet.
     const u32 fetched = planes.planes < kPlaneBits ? planes.planes : kPlaneBits;
     const u16 impossible =
-        static_cast<u16>(enables & clxcon & kPlaneMask & ~((1u << fetched) - 1));
+        static_cast<u16>(enables & values & ~((1u << fetched) - 1) & 0xFF);
     const bool never[2] = {(impossible & kOddPlanes) != 0, (impossible & kEvenPlanes) != 0};
     // The words to look at: those the planes show, and only those where
     // a sprite is when the sets' meeting is not asked for.
@@ -264,10 +305,10 @@ u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 c
             set = Row{};
             continue;
         }
-        if ((enables >> plane & 1) == 0) {
+        if (((enables >> plane) & 1) == 0) {
             continue;
         }
-        const bool one = (clxcon >> plane & 1) != 0;
+        const bool one = ((values >> plane) & 1) != 0;
         if (plane < fetched) {
             plane_row(planes, plane, lo * kWordBits, hi * kWordBits, row);
         } else {

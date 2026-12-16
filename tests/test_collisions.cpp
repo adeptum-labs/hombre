@@ -303,6 +303,86 @@ void known_bits_skip_the_work_and_keep_the_rest() {
     }
 }
 
+void planes_seven_and_eight_collide_under_clxcon2() {
+    BitplaneLine planes = lores_line(8);
+    planes.data[6][0] = 0xFFFF;
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0x80}}), 0, 0, 0), 0x01FFu);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0xA0}}), 0, 0, 0), 0x01FFu);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0x80}}), 0, 0, 0x0041), 0x0023u);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0xA0}}), 0, 0, 0x0041), 0x0021u);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0x80}}), 0, 0, 0x0040), 0x0021u);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0xA0}}), 0, 0, 0x0040), 0x0023u);
+
+    planes.data[6][0] = 0;
+    planes.data[7][0] = 0xFFFF;
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0x80}}), 0, 0, 0x0082), 0x0023u);
+    CHECK_EQ(line_collisions(planes, sprites_at({{0, 0xA0}}), 0, 0, 0x0082), 0x0003u);
+
+    CHECK_EQ(line_collisions(lores_line(6), sprites_at({{0, 0x80}}), 0, 0, 0x0041),
+             0x0020u);
+}
+
+void wide_hires_shres_and_fine_sprites_collide_where_they_show() {
+    const BitplaneLine planes = lores_line();
+    {
+        SpriteLine sprites{};
+        sprites.wide = 2;
+        add_sprite(sprites, 0, 0x90, 0);
+        sprites.starts[0].more_a[2] = 1;
+        add_sprite(sprites, 2, 0xCF, 0x8000);
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0x0200u);
+        sprites.wide = 0;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+    }
+    {
+        SpriteLine sprites{};
+        sprites.res = 1;
+        add_sprite(sprites, 0, 0x90, 0x0001);
+        add_sprite(sprites, 2, 0x97, 0x4000);
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0x0200u);
+        sprites.starts[1].data_a = 0x2000;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+        sprites.res = 0;
+        sprites.starts[1].data_a = 0x4000;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+    }
+    {
+        SpriteLine sprites{};
+        sprites.res = 2;
+        add_sprite(sprites, 0, 0x90, 0x0001);
+        add_sprite(sprites, 2, 0x90, 0x0002);
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0x0200u);
+        sprites.starts[1].data_a = 0x0004;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+    }
+    {
+        SpriteLine sprites{};
+        add_sprite(sprites, 0, 0x90, 0x8000);
+        add_sprite(sprites, 2, 0x8F, 0x8000);
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+        sprites.starts[1].fine = 2;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0x0200u);
+        sprites.starts[1].fine = 1;
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+    }
+    {
+        SpriteLine sprites{};
+        sprites.wide = 1;
+        add_sprite(sprites, 0, 0x90, 0xFFFF);
+        sprites.starts[0].more_a[0] = 0xFFFF;
+        add_sprite(sprites, 0, 0xA0, 0);
+        add_sprite(sprites, 2, 0xA8, 0x8000);
+        CHECK_EQ(line_collisions(planes, sprites, kNoPlayfield), 0u);
+
+        SpriteLine whole{};
+        whole.wide = 1;
+        add_sprite(whole, 0, 0x90, 0xFFFF);
+        whole.starts[0].more_a[0] = 0xFFFF;
+        add_sprite(whole, 2, 0xA8, 0x8000);
+        CHECK_EQ(line_collisions(planes, whole, kNoPlayfield), 0x0200u);
+    }
+}
+
 // Copper frames that collide as the beam passes.
 constexpr u32 kList = 0x1000;
 constexpr u32 kPlane = 0x4000;
@@ -434,6 +514,30 @@ void a_beam_finds_the_lines_it_has_left() {
     CHECK_EQ(r.read_clxdat(), 0x8000u | kAllPlayfield | 0x0200u);
 }
 
+void a_frame_collides_under_clxcon2() {
+    Rig r;
+    r.chips.set_chipset(Chipset::Aga);
+    r.chips.write_word(CustomChips::CLXCON2, 0x0041);
+    r.list({0xFFFF, 0xFFFE});
+    r.chips.want_collisions();
+    run_copper_frame(r.copper_memory(), r.chips, kPalTiming, *r.frame);
+    CHECK_EQ(r.read_clxdat(), 0x8260u);
+}
+
+void a_copper_clxcon2_counts_from_its_line() {
+    Rig r;
+    r.chips.set_chipset(Chipset::Aga);
+    r.list({0x8001, 0xFFFE, 0x010E, 0x0041, 0xFFFF, 0xFFFE});
+    r.chips.want_collisions();
+    CopperBeam beam;
+    beam.start(r.copper_memory(), r.chips, kPalTiming, *r.frame, 0);
+    beam.run_to_line(0x80);
+    CHECK_EQ(r.read_clxdat(), 0x83FFu);
+    beam.run_to_line(0x82);
+    CHECK_EQ(r.read_clxdat(), 0x8260u);
+    beam.finish();
+}
+
 void frame_collisions_go_on_from_the_last_line_taken() {
     Rig r;
     r.list({0xFFFF, 0xFFFE});
@@ -506,10 +610,14 @@ int main() {
     a_later_start_cuts_the_one_before();
     nothing_collides_outside_the_window_or_before_the_data();
     known_bits_skip_the_work_and_keep_the_rest();
+    planes_seven_and_eight_collide_under_clxcon2();
+    wide_hires_shres_and_fine_sprites_collide_where_they_show();
     clxdat_reads_clear_it_and_bit_15_reads_one();
     clxcon2_is_aga_and_a_clxcon_write_clears_it();
     a_frame_collides_only_once_clxdat_is_read();
+    a_frame_collides_under_clxcon2();
     a_beam_finds_the_lines_it_has_left();
+    a_copper_clxcon2_counts_from_its_line();
     frame_collisions_go_on_from_the_last_line_taken();
     super_high_resolution_lines_collide_with_nothing();
     a_loop_over_clxdat_is_never_steady();

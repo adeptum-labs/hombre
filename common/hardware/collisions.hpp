@@ -29,8 +29,9 @@
 #include "custom_chips.hpp"
 #include "sprites.hpp"
 
-// The OCS and ECS collision detection: the bits of CLXDAT that the lines of
-// a frame set as the beam passes them, under CLXCON as it stands then.
+// The collision detection of OCS, ECS and AGA: the bits of CLXDAT that the
+// lines of a frame set as the beam passes them, under CLXCON and CLXCON2 as
+// they stand then.
 //
 // Sprites count in four groups: sprite 0 with sprite 1, 2 with 3, 4 with 5
 // and 6 with 7. A group holds the pixels of its even sprite whose two bits
@@ -56,12 +57,19 @@
 // besides only up to the end of the data the line fetched, delays included.
 // Nothing collides in the border, nor on lines without planes, as FS-UAE
 // shows; the manual does not say.
+//
+// Under AGA CLXCON2's ENBP7 and ENBP8 (bits 6 and 7) and MVBP7 and MVBP8
+// (bits 0 and 1) add planes 7 and 8: plane 7 to the odd set, plane 8 to the
+// even set. A CLXCON write clears CLXCON2. Sprites collide over their whole
+// width. A high resolution sprite pixel covers one position, and two super
+// high resolution sprite pixels share one. SH1 moves a sprite by one position
+// and SH0 is not seen.
 
 namespace hombre {
 
-// The CLXDAT bits line sets with planes and sprites under clxcon. Bits in
-// known are taken to be found already: work that finds only them is skipped,
-// and they may or may not come back.
+// The CLXDAT bits line sets with planes and sprites under clxcon and
+// clxcon2. Bits in known are taken to be found already: work that finds only
+// them is skipped, and they may or may not come back.
 u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 clxcon,
                     u16 known = 0, u16 clxcon2 = 0);
 

@@ -63,8 +63,9 @@
 // moves the plane pointers on line by line as on the chips, so a list
 // that does not load them again goes on where the last frame stopped.
 // Over them the sprites show as sprites.hpp describes. Once a line is final
-// its collisions go to CLXDAT, as collisions.hpp describes, under CLXCON as
-// the copper has it then: one the copper writes counts from the next line.
+// its collisions go to CLXDAT, as collisions.hpp describes, under CLXCON and
+// CLXCON2 as the copper has them then: a write to either counts from the
+// next line.
 
 namespace hombre {
 
