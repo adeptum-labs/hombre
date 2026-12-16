@@ -34,6 +34,14 @@
 # --smp <n>[,<option>...] gives the machine n processors, as -smp does to
 # QEMU; for example --smp 4,maxcpus=8 lists eight processors but enables four.
 #
+# --memory <size> gives the machine <size> of memory, as -m does to QEMU;
+# 1G when not given. --cpu <model> gives its processor model, as -cpu does;
+# host,-pdpe1gb when not given.
+#
+# --no-pit and --no-hpet leave out the machine's 8254 PIT and HPET, as a PC
+# whose firmware gates the PIT has none. --no-pit needs OVMF: SeaBIOS needs
+# the PIT.
+#
 # --net gives the machine a virtio network card on QEMU's user-mode network,
 # in PCI slot 0x9, in place of the card it otherwise has:
 # -nic none -netdev user,id=net0 -device
@@ -71,8 +79,11 @@
 # --no-ps2 leaves out the machine's PS/2 controller, which otherwise gives
 # every boot a keyboard: a boot without --usb-kbd then has none.
 #
-# --usb-kbd attaches an xHCI controller with a USB keyboard. --keys "<names>"
-# implies it, unless an EHCI stick is attached (see --usb-storage-ehci),
+# --usb-kbd attaches an xHCI controller with a USB keyboard (id kbd0).
+# --usb-device <spec>, which may be given more than once, attaches another
+# USB device to that controller with -device <spec>; it creates the
+# controller when nothing else does. --keys "<names>"
+# implies --usb-kbd, unless an EHCI stick is attached (see --usb-storage-ehci),
 # and, once "shell: ready" shows on the serial console, types the
 # space-separated QEMU key names (for example "v e r s i o n ret") through
 # the QEMU monitor, which needs socat. Key names are key positions: on the
@@ -155,13 +166,13 @@
 # --vram asks the kernel for a window onto the Bochs adapter's video memory
 # through fw_cfg and gives the adapter 64 MiB of it.
 # --mouse implies the USB devices of --usb-kbd and also attaches a USB mouse
-# (-device usb-mouse); once <marker> shows on the serial console and any
+# (-device usb-mouse,id=mouse0); once <marker> shows on the serial console and any
 # --keys have been sent, the ';'-separated HMP commands (for example
 # "mouse_move 10 10;mouse_button 1") are sent to the QEMU monitor 0.25 s
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--memory <size>] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -174,9 +185,12 @@ no_kernel=false
 machine=q35
 memory=1G
 machine_options=
+cpu_model=host,-pdpe1gb
+no_pit=false
 smp_args=()
 vga_args=()
 usb_args=()
+usb_devices=()
 sound_args=()
 usb_kbd=false
 usb_mouse=false
@@ -264,8 +278,23 @@ while [[ ${1:-} == --* ]]; do
             hdf_device_options=,bootindex=$2
             shift
             ;;
-        --no-ps2) machine_options=,i8042=off ;;
+        --no-ps2) machine_options+=,i8042=off ;;
+        --no-pit)
+            no_pit=true
+            machine_options+=,pit=off
+            ;;
+        --no-hpet) machine_options+=,hpet=off ;;
+        --cpu)
+            [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
+            cpu_model=$2
+            shift
+            ;;
         --usb-kbd) usb_kbd=true ;;
+        --usb-device)
+            [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
+            usb_devices+=("$2")
+            shift
+            ;;
         --usb-storage|--usb-storage-4k)
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
             usb_kbd=true
@@ -401,6 +430,10 @@ while [[ ${1:-} == --* ]]; do
 done
 [[ $# -gt 0 ]] || { echo "$usage" >&2; exit 2; }
 [[ (-z $mouse_after && -z $mouse) || (-n $mouse_after && -n $mouse) ]] || { echo "$usage" >&2; exit 2; }
+if [[ $no_pit == true && $bios == true ]]; then
+    echo "$0: --no-pit needs OVMF" >&2
+    exit 2
+fi
 if [[ $bios == true ]]; then
     [[ $image_name == hombre.img ]] || { echo "$0: --bios has no fault-test images" >&2; exit 2; }
     image_name=hombre-bios.img
@@ -420,10 +453,18 @@ fi
 keyboard_marker="ps2: keyboard ok"
 if [[ $usb_kbd == true ]]; then
     keyboard_marker="usb: keyboard ready"
-    usb_args=(-device qemu-xhci,id=xhci -device usb-kbd)
 fi
-if [[ $usb_mouse == true ]]; then
-    usb_args+=(-device usb-mouse)
+if [[ $usb_kbd == true || $usb_mouse == true || ${#usb_devices[@]} -gt 0 ]]; then
+    usb_args=(-device qemu-xhci,id=xhci)
+    if [[ $usb_kbd == true ]]; then
+        usb_args+=(-device usb-kbd,id=kbd0)
+    fi
+    if [[ $usb_mouse == true ]]; then
+        usb_args+=(-device usb-mouse,id=mouse0)
+    fi
+    for spec in "${usb_devices[@]}"; do
+        usb_args+=(-device "$spec")
+    done
 fi
 if [[ -n $usb_storage ]]; then
     [[ -f $usb_storage ]] || { echo "missing USB stick image $usb_storage" >&2; exit 1; }
@@ -624,7 +665,7 @@ fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine "$machine$machine_options" -m "$memory" \
+qemu-system-x86_64 -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" \
     "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \

@@ -295,7 +295,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios disk-image run check check-bios check-onecore check-sad-log check-smp \
-        check-warm check-floppy-write \
+        check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-smc check-cpu020 check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
@@ -1579,6 +1579,19 @@ check-warm: $(WARM_IMAGE) $(WARM_IMAGE_BIOS) $(IMAGE_BIOS) $(TEST_DISK)
 	    --absent "panic:" --after "warm: restart" --after "warm: restart" \
 	    "warm: started by a restart" "warm: DF0: test-disk2.dms" \
 	    "volume: HombreTwo (OFS)" "Hombre second startup" "startup: ended, returned 0"
+
+DESKTOP_CPU := Skylake-Client-noTSX-IBRS,-pdpe1gb,+invtsc
+
+check-desktop: image image-bios $(TEST_DISK)
+	$(BOOT_CHECK) --cpu $(DESKTOP_CPU) --memory 8G --smp 4 --no-ps2 --boot-usb \
+	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
+	    "usable memory: 81" "acpi: 4 cpus, 4 enabled" "apic: x2apic" \
+	    "apic: timer 1000 Hz" "smp: 4 cpus online" "usb: keyboard ready" \
+	    "usb: mouse ready" "m68k: C:Version returned 0"
+	$(BIOS_CHECK) --cpu $(DESKTOP_CPU) --memory 8G --smp 4 --no-ps2 --boot-usb \
+	    --usb-device usb-mouse --disk $(TEST_DISK) --absent "panic:" \
+	    "usable memory: 81" "apic: x2apic" "apic: timer 1000 Hz" "smp: 4 cpus online" \
+	    "usb: keyboard ready" "usb: mouse ready" "m68k: C:Version returned 0"
 
 check-smp: image image-fault5
 	tools/boot_check.sh --no-disk --smp 1 --absent "panic:" "acpi: 1 cpus, 1 enabled" \
