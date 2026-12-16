@@ -1709,7 +1709,9 @@ check-idle: image $(TEST_DISK)
 # Runs copperbars from the shell on one and four processors: the chip set's
 # display shows its bars, two screendumps a quarter of a second apart differ
 # as the bars move, and a click gives the shell back, drawn anew, with the
-# program returning 0.
+# program returning 0. One more boot runs copperbars with the pal argument,
+# whose 256-line display window picks PAL, and gives the shell back with the
+# system's standard restored.
 COPPER_SHOTS := $(BUILD)/copperbars
 COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
 
@@ -1725,6 +1727,14 @@ check-copper: image $(TEST_DISK)
 	    ! cmp -s $(COPPER_SHOTS)-1.ppm $(COPPER_SHOTS)-2.ppm && \
 	    ! cmp -s $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm || exit 1; \
 	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "c o p p e r b a r s spc p a l ret" \
+	    --mouse-after "display: program's window picked PAL" \
+	    --mouse "mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
+	    --absent "panic:" \
+	    "display: program's window picked PAL" \
+	    "display: system video standard back" \
+	    "m68k: C:copperbars returned 0"
 
 # Runs spritetest from the shell on one and four processors: the chip set's
 # display shows its magenta sprite and yellow attached pair, two screendumps

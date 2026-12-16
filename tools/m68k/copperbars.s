@@ -23,7 +23,10 @@
 | takes the copper over, runs under Forbid until the left mouse button is
 | pressed, then gives the display back to the system, calls Permit and
 | returns 0. It runs on any Amiga with a 68000 and Kickstart 1.2 or later,
-| from the Shell or from the Workbench.
+| from the Shell or from the Workbench. A Shell argument starting with P or
+| p gives the list a 256-line PAL display window, DIWSTOP 0x2CC1, instead of
+| NTSC's, 0xF4C1; the bars stay in the first 200 lines and BEAMCON0 is not
+| written.
 |
 | Seven bars, each a gradient of 15 lines, move up and down the display
 | along a sine. Every line of the display has a WAIT and a MOVE to COLOR00
@@ -80,6 +83,10 @@
         .set    LINES, 200
         .set    BAR_LINES, 15
         .set    BARS, 7
+| The display window's stop word: NTSC's, ending at line 0xF4, or PAL's,
+| ending at line 0x12C.
+        .set    DIWSTOP_NTSC, 0xF4C1
+        .set    DIWSTOP_PAL, 0x2CC1
 | How far apart the bars are on the sine, and its length, a power of two.
         .set    BAR_SPACING, 6
         .set    SINE_STEPS, 128
@@ -95,9 +102,14 @@
 
 | A5 = GfxBase, A4 = the copper list, A3 = the View shown before, A2 = the
 | custom chips, D7 = the Workbench's startup message, D6 = the return code,
-| D5 = DMACONR as it was, D4 = the bars' place on the sine.
+| D5 = DMACONR as it was, D4 = the bars' place on the sine, D3 = the
+| window's stop word until build_list has put it in the list, D2 and A3 =
+| the Shell's argument line, its length and its text, until it is read.
 _start:
         movem.l %d2-%d7/%a2-%a6,-(%sp)
+        move.l  %d0,%d2
+        movea.l %a0,%a3
+        move.w  #DIWSTOP_NTSC,%d3
         movea.l 4.w,%a6
         moveq   #0,%d7
         moveq   #RETURN_FAIL,%d6
@@ -105,12 +117,23 @@ _start:
         jsr     FindTask(%a6)
         movea.l %d0,%a2
         tst.l   pr_CLI(%a2)
-        bne.s   open_graphics
+        bne.s   shell_argument
         lea     pr_MsgPort(%a2),%a0
         jsr     WaitPort(%a6)
         lea     pr_MsgPort(%a2),%a0
         jsr     GetMsg(%a6)
         move.l  %d0,%d7
+        bra.s   open_graphics
+
+| Started from the Shell: the argument line is at A3, D2 bytes long.
+shell_argument:
+        tst.l   %d2
+        beq.s   open_graphics
+        move.b  (%a3),%d1
+        andi.b  #0xDF,%d1
+        cmpi.b  #'P',%d1
+        bne.s   open_graphics
+        move.w  #DIWSTOP_PAL,%d3
 
 open_graphics:
         lea     gfxname(%pc),%a1
@@ -213,14 +236,15 @@ beam_line:
         andi.w  #0x1FF,%d0
         rts
 
-| The fixed part of the list at A4: no bitplanes, the normal NTSC window,
-| black, a WAIT for the start of each line with its MOVE to COLOR00, then
-| black again below the display, and the end.
+| The fixed part of the list at A4: no bitplanes, the window whose stop word
+| is in D3, black, a WAIT for the start of each line with its MOVE to
+| COLOR00, then black again below the display, and the end.
 build_list:
         movea.l %a4,%a0
         move.l  #(BPLCON0 << 16) + 0x0200,(%a0)+
         move.l  #(DIWSTRT << 16) + 0x2C81,(%a0)+
-        move.l  #(DIWSTOP << 16) + 0xF4C1,(%a0)+
+        move.w  #DIWSTOP,(%a0)+
+        move.w  %d3,(%a0)+
         move.l  #(COLOR00 << 16),(%a0)+
         move.w  #FIRST_LINE,%d0
         move.w  #LINES-1,%d1
