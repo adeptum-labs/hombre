@@ -23,6 +23,7 @@
 
 #include "hda.hpp"
 
+#include "../common/hda_intel.hpp"
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
 #include "clock.hpp"
@@ -36,7 +37,9 @@ namespace {
 constexpr u8 kPciClassOffset = 0x08;
 constexpr u8 kPciBar0Offset = 0x10;
 constexpr u8 kPciTselOffset = 0x44;
+constexpr u8 kPciCgctlOffset = 0x48;
 constexpr u32 kPciTselMask = 0x7;
+constexpr u32 kPciCgctlBackboneClockGate = 1u << 6;
 constexpr u16 kIntelVendorId = 0x8086;
 // Class 0x04 (multimedia) and subclass 0x03 (High Definition Audio), above
 // the programming interface and the revision.
@@ -310,15 +313,32 @@ bool reset_controller() {
         !wait_for<u8>(regs, kRirbCtl, kRirbDmaEnable, 0, kResetTimeoutUs)) {
         return false;
     }
+    const u32 ids = pci_read32(hda.address, 0);
+    const bool gated = intel_hda_gates_backbone_clock(static_cast<u16>(ids),
+                                                      static_cast<u16>(ids >> 16));
+    const auto restore_gate = [&] {
+        if (gated) {
+            const u32 cgctl = pci_read32(hda.address, kPciCgctlOffset);
+            pci_write32(hda.address, kPciCgctlOffset, cgctl | kPciCgctlBackboneClockGate);
+        }
+    };
+    if (gated) {
+        const u32 cgctl = pci_read32(hda.address, kPciCgctlOffset);
+        pci_write32(hda.address, kPciCgctlOffset, cgctl & ~kPciCgctlBackboneClockGate);
+        log("backbone clock gating off for reset");
+    }
     write<u32>(regs, kGctl, 0);
     if (!wait_for<u32>(regs, kGctl, kGctlRunning, 0, kResetTimeoutUs)) {
+        restore_gate();
         return false;
     }
     delay_us(kLinkResetHoldUs);
     write<u32>(regs, kGctl, kGctlRunning);
     if (!wait_for<u32>(regs, kGctl, kGctlRunning, kGctlRunning, kResetTimeoutUs)) {
+        restore_gate();
         return false;
     }
+    restore_gate();
     write<u32>(regs, kIntctl, 0);
     return true;
 }
