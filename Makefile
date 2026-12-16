@@ -2774,7 +2774,8 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    --run-after "devlink: pairing code" \
 	      "for i in {1..100}; do grep -q '^Code: ' $(BUILD)/devlink-pair.out 2>/dev/null && break; sleep 0.1; done; sed -n 's/^Code: //p' $(BUILD)/devlink-pair.out | tr -d ' ' > $(BUILD)/devlink-code-pc.out; sed -n 's/.*devlink: pairing code \([0-9]*\) from.*/\1/p' \$$BOOT_CHECK_LOG | tail -n 1 > $(BUILD)/devlink-code-hombre.out; cmp -s $(BUILD)/devlink-code-pc.out $(BUILD)/devlink-code-hombre.out" \
 	    --hmp-after "devlink: pairing code" "sendkey y" \
-	    --absent "panic:" "devlink: paired with test-pc"
+	    --absent "panic:" "devlink: paired with test-pc" \
+	    "settings: saved to the boot stick, sequence 2"
 	grep -q "Paired." $(BUILD)/devlink-pair.out
 	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-stick.img
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
