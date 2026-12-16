@@ -738,7 +738,12 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     }
     const bool shown = block.box.x1 >= block.box.x0 && block.box.y1 >= block.box.y0;
 
-    // What the box covers, in a BitMap of the window's depth.
+    // What the box covers, in a BitMap of the window's depth. What was
+    // written into the screen's bitmap under the window is taken into its
+    // bitmap first, so the saved box holds what shows.
+    adopt_screen_writes(rec->screen,
+                        Rect{rec->left, rec->top, rec->left + rec->width - 1,
+                             rec->top + rec->height - 1});
     const u32 depth = rec->bitmap != 0 ? b.r8(rec->bitmap + ndk::bm_Depth) : 0;
     const i32 box_w = block.box.x1 - block.box.x0 + 1;
     const i32 box_h = block.box.y1 - block.box.y0 + 1;

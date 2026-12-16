@@ -868,6 +868,10 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->newsize_h = height;
     rec->zoom_box = a.zoom_box;
     place_layers(b, *rec);
+    // What was written into the screen's bitmap belongs to what showed it
+    // before the window came in front.
+    adopt_screen_writes(screen,
+                        window_damage_rect(srec->depth, left, top, width, height, a.flags));
     const u32 insert_after =
         (a.flags & ndk::WFLG_BACKDROP) != 0 ? last_normal_window(*srec) : 0;
     insert_window_after(*srec, *rec, insert_after);
@@ -1017,6 +1021,9 @@ void Intuition::destroy_window(u32 window) {
 
     ScreenRecord* srec = find_screen_record(screen);
     if (srec != nullptr) {
+        // What was written over the window goes with it.
+        adopt_screen_writes(screen,
+                            window_damage_rect(srec->depth, left, top, width, height, flags));
         if (srec->first_window == window) {
             srec->first_window = rec->next_window;
         } else {
