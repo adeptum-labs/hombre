@@ -409,6 +409,14 @@ struct WorkbenchNatives {
         native::set_result(m, of(ctx).start_body(m.cpu.d[0], m.cpu.d[1]));
     }
 
+    static void start_task_12(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).start_task_12());
+    }
+
+    static void start_task_13(void* ctx, Machine& m) {
+        native::set_result(m, of(ctx).start_task_13());
+    }
+
     // AddAppWindowA: d0 id, d1 userdata, a0 window, a1 msgport, a2 tags.
     static void add_app_window(void* ctx, Machine& m) {
         native::set_result(m, of(ctx).add_app_window_body(m.cpu.d[0], m.cpu.d[1], m.cpu.a[0],

@@ -1087,6 +1087,17 @@ private:
     void start_wbstartup();
 
     u32 start_body(u32 flags, u32 path);
+    // Builds workbench.task's ROM module, the resident tag and the 1.2 and
+    // 1.3 entry seglists, and adds it to exec's ResModules array. A failure
+    // logs one line and leaves the library itself working.
+    void make_task_resident(Exec& exec, u32 id_string);
+    // workbench.task's 1.2 entry: starts the Workbench and gives the process
+    // its exit code, 0 or 20.
+    u32 start_task_12();
+    // workbench.task's 1.3 entry: takes the startup message on the running
+    // process's port, starts the Workbench with its path and replies the
+    // message; the process's exit code, 0 or 20.
+    u32 start_task_13();
     bool update_workbench_body(u32 name);
     u32 add_app_window_body(u32 id, u32 user, u32 window, u32 msg_port, u32 tags);
     bool remove_app_window_body(u32 handle);

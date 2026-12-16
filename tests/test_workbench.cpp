@@ -987,6 +987,79 @@ void start_starts_the_workbench_once() {
     CHECK_EQ(r.workbench.process(), process);
 }
 
+u32 workbench_task_tag(Rig& r) {
+    r.m.cpu.a[1] = r.put_string(kData + 0x400, "workbench.task");
+    return r.result(g_exec.exec_base(), exec_lvo::FindResident);
+}
+
+void workbench_task_resident_is_on_the_array() {
+    Rig r;
+    const u32 tag = workbench_task_tag(r);
+    CHECK(tag != 0);
+    CHECK_EQ(tag % 4, 2u);
+    CHECK_EQ(r.get8(tag + RT_FLAGS), 0u);
+    CHECK_EQ(r.get32(tag + RT_INIT), 0u);
+    CHECK_EQ(r.get8(tag + RT_TYPE), NT_TASK);
+    CHECK(r.str(r.get32(tag + RT_NAME)) == "workbench.task");
+    for (const u32 entry : {26u, 34u, 42u}) {
+        CHECK_EQ(r.get32(tag + entry), 0u);
+        const u32 opcode = r.get16(tag + entry + 4);
+        CHECK(opcode >= 0xA000 && opcode <= 0xAFFF);
+        CHECK_EQ(r.get16(tag + entry + 6), 0x4E75u);
+    }
+    CHECK(g_exec.in_rom_resident(tag + 46));
+
+    r.m.cpu.a[1] = tag;
+    r.m.cpu.d[1] = 0;
+    CHECK_EQ(r.result(g_exec.exec_base(), exec_lvo::InitResident), 0u);
+    CHECK(!r.workbench.running());
+    CHECK_EQ(logged_count("workbench: started"), 0u);
+}
+
+void workbench_task_12_entry_starts_the_workbench() {
+    Rig r;
+    const u32 tag = workbench_task_tag(r);
+    CHECK(tag != 0);
+    r.m.cpu.a[7] = kStack - 4;
+    r.put32(kStack - 4, 0x400);
+    r.m.cpu.pc = tag + 30;
+    g_jit.flush();
+    CHECK_EQ(g_jit.run(1000000), ExitReason::Halt);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK(r.workbench.running());
+    CHECK(r.workbench.process() != 0);
+    CHECK_EQ(logged_count("workbench: started"), 1u);
+}
+
+void workbench_task_13_entry_starts_the_workbench_and_replies() {
+    Rig r;
+    const u32 tag = workbench_task_tag(r);
+    CHECK(tag != 0);
+    const u32 task = g_exec.this_task();
+    CHECK(task != 0);
+    CHECK_EQ(r.get8(task + LN_TYPE), NT_PROCESS);
+    const u32 port = task + pr_MsgPort;
+    const u32 reply = g_exec.create_port();
+    CHECK(reply != 0);
+    const u32 message = kData + 0x600;
+    for (u32 i = 0; i < MN_SIZE + 8; ++i) {
+        r.put8(message + i, 0);
+    }
+    r.put32(message + mn_ReplyPort, reply);
+    CHECK(g_exec.post_message(port, message));
+
+    r.m.cpu.a[7] = kStack - 4;
+    r.put32(kStack - 4, 0x400);
+    r.m.cpu.pc = tag + 46;
+    g_jit.flush();
+    CHECK_EQ(g_jit.run(1000000), ExitReason::Halt);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK(r.workbench.running());
+    CHECK_EQ(logged_count("workbench: started"), 1u);
+    CHECK_EQ(g_exec.get_message(reply), message);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+}
+
 // NoFastMem's AvailMem patch shows no fast memory on the title bar.
 void the_title_asks_avail_mem() {
     Rig r;
@@ -9030,6 +9103,9 @@ int main() {
     wb_config_wakes_the_workbench_for_the_backdrops();
     an_icon_font_draws_and_lays_out_the_labels();
     start_starts_the_workbench_once();
+    workbench_task_resident_is_on_the_array();
+    workbench_task_12_entry_starts_the_workbench();
+    workbench_task_13_entry_starts_the_workbench_and_replies();
     desktop_shows_the_volumes_and_their_menus();
     the_title_asks_avail_mem();
     drawer_icons_keep_their_positions_and_use_the_grid();
