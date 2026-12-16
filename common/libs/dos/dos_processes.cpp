@@ -1227,9 +1227,11 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     p.shell_console = spec.console != kNoConsole;
     m_->cpu.d[0] = length;
     m_->cpu.a[0] = args_at;
-    // A process that does not own its seglist shares its starter's code, so
-    // it ends with the command that started it.
-    const bool detached = spec.seglist != 0 && spec.free_seglist;
+    // A process that does not own its seglist and runs no ROM resident's
+    // code shares its starter's code, so it ends with the command that
+    // started it.
+    const bool detached =
+        spec.seglist != 0 && (spec.free_seglist || exec_->in_rom_resident(spec.seglist << 2));
     if (spec.start && exec_->spawn(process, entry, 0, detached) == 0) {
         no_memory = true;
         return rollback();

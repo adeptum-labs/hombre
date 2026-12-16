@@ -11328,6 +11328,44 @@ void a_passed_handle_belongs_to_the_child() {
     CHECK_EQ(as_signed(r.call(dos_lvo::Write, handle, kData + 0x100, 4)), -1);
 }
 
+// A process made on a ROM resident's seglist outlives the task that
+// started it, while one on a loaded seglist ends with it.
+void a_process_on_rom_resident_code_outlives_its_starter() {
+    Rig r;
+    use_noop_task_host();
+    const u32 tag = kData + 0x802;
+    for (u32 i = 0; i < RT_SIZE; ++i) {
+        r.put8(tag + i, 0);
+    }
+    r.put16(tag + RT_MATCHWORD, RTC_MATCHWORD);
+    r.put32(tag + RT_MATCHTAG, tag);
+    r.put32(tag + RT_ENDSKIP, tag + 40);
+    r.put32(tag + RT_NAME, r.str(kData + 0x880, "rom.task"));
+    r.put32(tag + 26, 0);
+    r.put16(tag + 30, 0x7000);  // MOVEQ #0,D0
+    r.put16(tag + 32, 0x4E75);  // RTS
+    CHECK(g_exec.add_rom_resident(tag));
+
+    r.str(kData + 0x400, "romproc");
+    const u32 rom_port = r.call(dos_lvo::CreateProc, kData + 0x400, 0, (tag + 26) >> 2, 4096);
+    CHECK(rom_port != 0);
+    const u32 rom_proc = rom_port - pr_MsgPort;
+
+    const u32 seglist = load_echo_seg(r);
+    r.str(kData + 0x420, "loaded");
+    const u32 port = r.call(dos_lvo::CreateProc, kData + 0x420, 0, seglist, 4096);
+    CHECK(port != 0);
+    const u32 proc = port - pr_MsgPort;
+
+    g_exec.end_tasks_of(r.proc());
+    CHECK(r.get8(rom_proc + TC_STATE) != TS_REMOVED);
+    CHECK_EQ(r.get8(proc + TC_STATE), TS_REMOVED);
+
+    r.cpu().a[1] = rom_proc;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    r.call(dos_lvo::UnLoadSeg, seglist);
+}
+
 // A child outlives a command that took its code over from the shell, and
 // is ended with one that did not.
 void a_detaching_command_leaves_its_child_running() {
@@ -12797,6 +12835,7 @@ int main() {
     processes_leave_the_parents_output_open();
     a_passed_handle_belongs_to_the_child();
     a_detaching_command_leaves_its_child_running();
+    a_process_on_rom_resident_code_outlives_its_starter();
     a_run_command_that_hands_over_its_code_leaves_it_loaded();
     stale_handle_bptrs_are_rejected();
     a_shell_console_pair_serves_its_children();
