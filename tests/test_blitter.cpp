@@ -35,6 +35,26 @@ constexpr u16 kACopy = 0x09F0;
 constexpr u16 kClear = 0x0100;
 constexpr u16 kAOrB = 0x0DFC;
 
+// A bitplane of 32 by 16 pixels for the lines, 4 bytes a row.
+constexpr u32 kPlane = 0x1000;
+constexpr u32 kPlaneEnd = kPlane + 16 * 4;
+constexpr i16 kRowBytes = 4;
+
+// A line as a program sets it up: BLTCON0 and BLTCON1, the error term in
+// BLTAPTL, the slopes in BLTAMOD and BLTBMOD, the word of the first pixel
+// in BLTCPT, and BLTSIZE.
+struct Line {
+    u16 con0;
+    u16 con1;
+    u16 aptl;
+    i16 amod;
+    i16 bmod;
+    u32 cpt;
+    u16 size;
+};
+
+using Words = std::vector<std::pair<u32, u16>>;
+
 struct Rig {
     std::vector<u8> memory = std::vector<u8>(0x10000);
     Blitter blitter;
@@ -68,6 +88,46 @@ struct Rig {
         blitter.write_word(Blitter::BLTCON0, con0);
         blitter.write_word(Blitter::BLTCON1, con1);
         blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((lines << 6) | words));
+    }
+
+    // What a line routine sets once: the pixel, the texture and the
+    // plane's modulos. The masks are $FFFF already.
+    void line_setup(u16 texture = 0xFFFF) {
+        blitter.write_word(Blitter::BLTADAT, 0x8000);
+        blitter.write_word(Blitter::BLTBDAT, texture);
+        set_modulo(Blitter::BLTCMOD, kRowBytes);
+        set_modulo(Blitter::BLTDMOD, kRowBytes);
+    }
+
+    // What it sets for each line, all but BLTSIZE; only BLTAPTL of BLTAPT.
+    void load(const Line& line, u32 dpt) {
+        blitter.write_word(Blitter::BLTCON0, line.con0);
+        blitter.write_word(Blitter::BLTCON1, line.con1);
+        blitter.write_word(Blitter::BLTAPTL, line.aptl);
+        set_modulo(Blitter::BLTAMOD, line.amod);
+        set_modulo(Blitter::BLTBMOD, line.bmod);
+        set_pointer(Blitter::BLTCPTH, line.cpt);
+        set_pointer(Blitter::BLTDPTH, dpt);
+    }
+
+    void draw(const Line& line, u32 dpt) {
+        load(line, dpt);
+        blitter.write_word(Blitter::BLTSIZE, line.size);
+    }
+
+    void draw(const Line& line) { draw(line, line.cpt); }
+
+    // Every word of the plane is as words has it, 0 where it has none.
+    void expect_plane(const Words& words) const {
+        for (u32 at = kPlane; at < kPlaneEnd; at += 2) {
+            u16 want = 0;
+            for (const auto& [addr, word] : words) {
+                if (addr == at) {
+                    want = word;
+                }
+            }
+            CHECK_EQ(get(at), want);
+        }
     }
 };
 
@@ -333,23 +393,270 @@ void fill_follows_a_shift_and_a_mask() {
     CHECK_EQ(r.get(0x200), 0xFFFFu);
 }
 
-// Line mode still writes nothing; FCI alone is no fill and leaves a plain
-// copy.
-void line_mode_writes_nothing() {
+// FCI alone is no fill and leaves a plain copy.
+void fci_alone_is_a_plain_copy() {
     Rig r;
     r.put(0x100, 0x1234);
-    for (const u16 con1 : {0x0001, 0x0003, 0x0005, 0x0019}) {
-        r.put(0x200, 0x5555);
-        r.set_pointer(Blitter::BLTAPTH, 0x100);
-        r.set_pointer(Blitter::BLTDPTH, 0x200);
-        r.run(kACopy, con1, 1, 1);
-        CHECK_EQ(r.get(0x200), 0x5555u);
-        CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x200u);
-    }
     r.set_pointer(Blitter::BLTAPTH, 0x100);
     r.set_pointer(Blitter::BLTDPTH, 0x200);
     r.run(kACopy, 0x0004, 1, 1);
     CHECK_EQ(r.get(0x200), 0x1234u);
+}
+
+// HRM Table 6-3's eight octants, each a line of 6 pixels, a major step of
+// 5 and a minor one of 2, across the plane's middle word boundary. The
+// pointers end one step past the last pixel; B's never moves.
+void lines_draw_in_every_octant() {
+    struct Case {
+        Line line;
+        Words words;
+        u32 end;
+    };
+    const Case cases[] = {
+        // SUD: right, sometimes down, (13,2) to (18,4).
+        {{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182},
+         {{0x1008, 0x0006}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1012, 0x6000}},
+         0x1012},
+        // SUD SUL: right, sometimes up, (13,6) to (18,4).
+        {{0xDBCA, 0x0059, 0xFFFE, -12, 8, 0x1018, 0x0182},
+         {{0x1012, 0x6000}, {0x1014, 0x0001}, {0x1016, 0x8000}, {0x1018, 0x0006}},
+         0x1012},
+        // SUD AUL: left, sometimes down, (18,2) to (13,4).
+        {{0x2BCA, 0x0055, 0xFFFE, -12, 8, 0x100A, 0x0182},
+         {{0x100A, 0x6000}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1010, 0x0006}},
+         0x1010},
+        // SUD SUL AUL: left, sometimes up, (18,6) to (13,4).
+        {{0x2BCA, 0x005D, 0xFFFE, -12, 8, 0x101A, 0x0182},
+         {{0x1010, 0x0006}, {0x1014, 0x0001}, {0x1016, 0x8000}, {0x101A, 0x6000}},
+         0x1010},
+        // None: down, sometimes right, (15,2) to (17,7).
+        {{0xFBCA, 0x0041, 0xFFFE, -12, 8, 0x1008, 0x0182},
+         {{0x1008, 0x0001}, {0x100C, 0x0001}, {0x1012, 0x8000}, {0x1016, 0x8000},
+          {0x101A, 0x4000}, {0x101E, 0x4000}},
+         0x1022},
+        // AUL: up, sometimes right, (15,7) to (17,2).
+        {{0xFBCA, 0x0045, 0xFFFE, -12, 8, 0x101C, 0x0182},
+         {{0x100A, 0x4000}, {0x100E, 0x4000}, {0x1012, 0x8000}, {0x1016, 0x8000},
+          {0x1018, 0x0001}, {0x101C, 0x0001}},
+         0x1006},
+        // SUL: down, sometimes left, (16,2) to (14,7).
+        {{0x0BCA, 0x0049, 0xFFFE, -12, 8, 0x100A, 0x0182},
+         {{0x100A, 0x8000}, {0x100E, 0x8000}, {0x1010, 0x0001}, {0x1014, 0x0001},
+          {0x1018, 0x0002}, {0x101C, 0x0002}},
+         0x1020},
+        // SUL AUL: up, sometimes left, (16,7) to (14,2).
+        {{0x0BCA, 0x004D, 0xFFFE, -12, 8, 0x101E, 0x0182},
+         {{0x1008, 0x0002}, {0x100C, 0x0002}, {0x1010, 0x0001}, {0x1014, 0x0001},
+          {0x101A, 0x8000}, {0x101E, 0x8000}},
+         0x1004},
+    };
+    for (const Case& c : cases) {
+        Rig r;
+        r.line_setup();
+        r.set_pointer(Blitter::BLTBPTH, 0x900);
+        r.draw(c.line);
+        r.expect_plane(c.words);
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), c.end);
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), c.end);
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH) & 0xFFFFu, 0x0006u);
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTBPTH), 0x900u);
+        CHECK(!r.blitter.zero());
+        CHECK(!r.blitter.busy());
+        // A line's words are no rectangle: the shadow keeps none of them.
+        CHECK_EQ(r.blitter.writes(c.line.size).words, 0u);
+    }
+}
+
+// SIGN decides the first step, whatever BLTAPTL holds: (0,0) to (4,2) with
+// BLTAPTL 0 steps down at once, and with SIGN set wrongly a pixel later.
+void sign_decides_the_first_step() {
+    const Line line{0x0BCA, 0x0011, 0x0000, -8, 8, 0x1000, 0x0142};
+    Rig r;
+    r.line_setup();
+    r.draw(line);
+    r.expect_plane({{0x1000, 0x8000}, {0x1004, 0x6000}, {0x1008, 0x1800}});
+    Rig s;
+    s.line_setup();
+    s.draw(Line{0x0BCA, 0x0051, 0x0000, -8, 8, 0x1000, 0x0142});
+    s.expect_plane({{0x1000, 0xC000}, {0x1004, 0x2000}, {0x1008, 0x1800}});
+    CHECK_EQ(s.blitter.pointer(Blitter::BLTCPTH), 0x100Cu);
+}
+
+// The first pixel goes where BLTDPT points, every later one to the word C
+// read for it: a spare word in BLTDPT leaves the first pixel out.
+void the_first_pixel_goes_to_bltdpt() {
+    Rig r;
+    std::vector<std::pair<u32, u32>> told;
+    r.blitter.set_written_hook(
+        [](void* ctx, u32 address, u32 bytes) {
+            static_cast<std::vector<std::pair<u32, u32>>*>(ctx)->push_back({address, bytes});
+        },
+        &told);
+    r.line_setup();
+    // Straight down from (5,0) to (5,3).
+    r.draw(Line{0x5BCA, 0x0041, 0xFFFA, -12, 0, 0x1000, 0x0102}, 0x800);
+    CHECK_EQ(r.get(0x800), 0x0400u);
+    r.expect_plane({{0x1004, 0x0400}, {0x1008, 0x0400}, {0x100C, 0x0400}});
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x1010u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x1010u);
+    CHECK((told ==
+           std::vector<std::pair<u32, u32>>{{0x800, 2}, {0x1004, 2}, {0x1008, 2}, {0x100C, 2}}));
+}
+
+// Pixels in a row that share a word are told of once.
+void a_lines_words_are_told_of_once_each() {
+    Rig r;
+    std::vector<std::pair<u32, u32>> told;
+    r.blitter.set_written_hook(
+        [](void* ctx, u32 address, u32 bytes) {
+            static_cast<std::vector<std::pair<u32, u32>>*>(ctx)->push_back({address, bytes});
+        },
+        &told);
+    r.line_setup();
+    r.draw(Line{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182});
+    CHECK((told ==
+           std::vector<std::pair<u32, u32>>{{0x1008, 2}, {0x100C, 2}, {0x100E, 2}, {0x1012, 2}}));
+}
+
+// SING draws the first pixel of each row only: (2,1) to (12,4).
+void sing_draws_one_pixel_a_row() {
+    Rig r;
+    r.line_setup();
+    r.draw(Line{0x2BCA, 0x0051, 0xFFF8, -28, 12, 0x1004, 0x02C2});
+    r.expect_plane({{0x1004, 0x3000}, {0x1008, 0x0E00}, {0x100C, 0x01E0}, {0x1010, 0x0018}});
+    Rig s;
+    s.line_setup();
+    s.draw(Line{0x2BCA, 0x0053, 0xFFF8, -28, 12, 0x1004, 0x02C2});
+    s.expect_plane({{0x1004, 0x2000}, {0x1008, 0x0800}, {0x100C, 0x0100}, {0x1010, 0x0010}});
+    CHECK_EQ(s.blitter.pointer(Blitter::BLTCPTH), 0x1010u);
+    // A line that steps a row every pixel draws them all.
+    Rig v;
+    v.line_setup();
+    v.draw(Line{0xFBCA, 0x0043, 0xFFFE, -12, 8, 0x1008, 0x0182});
+    v.expect_plane({{0x1008, 0x0001}, {0x100C, 0x0001}, {0x1012, 0x8000}, {0x1016, 0x8000},
+                    {0x101A, 0x4000}, {0x101E, 0x4000}});
+}
+
+// The texture: bit BSH of BLTBDAT for the first pixel, then one bit lower
+// a pixel, from bit 0 round to bit 15. (0,0) to (15,0).
+void the_texture_runs_down_from_bsh() {
+    const auto textured = [](u16 texture, u16 con1) {
+        Rig r;
+        r.line_setup(texture);
+        r.draw(Line{0x0BCA, con1, 0xFFE2, -60, 0, 0x1000, 0x0402});
+        CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x1002u);
+        return r.get(0x1000);
+    };
+    CHECK_EQ(textured(0xF0F0, 0xF051), 0xF0F0u);
+    CHECK_EQ(textured(0xFF00, 0xB051), 0xF00Fu);
+    CHECK_EQ(textured(0xFF00, 0x0051), 0x7F80u);
+    // (8,0) to (23,0) across two words.
+    Rig r;
+    r.line_setup(0xF0F0);
+    r.draw(Line{0x8BCA, 0xF051, 0xFFE2, -60, 0, 0x1000, 0x0402});
+    r.expect_plane({{0x1000, 0x00F0}, {0x1002, 0xF000}});
+}
+
+// The pointers, ASH, BSH and SIGN stay as the line leaves them: a second
+// BLTSIZE draws on as one longer line would. (1,0) to (21,7), 21 pixels,
+// split after 9, where SIGN is clear, ASH 10 and BSH 6.
+void a_second_bltsize_draws_the_line_on() {
+    const Line line{0x1BCA, 0xF051, 0xFFF4, -52, 28, 0x1000, 0x0542};
+    const Words words{{0x1000, 0x6000}, {0x1004, 0x1000}, {0x1008, 0x0200},
+                      {0x100C, 0x0060}, {0x1016, 0x8000}, {0x101A, 0x7000}};
+    Rig whole;
+    whole.line_setup(0xE4C1);
+    whole.draw(line);
+    whole.expect_plane(words);
+    Rig parts;
+    parts.line_setup(0xE4C1);
+    parts.draw(Line{0x1BCA, 0xF051, 0xFFF4, -52, 28, 0x1000, 0x0242});
+    parts.blitter.write_word(Blitter::BLTSIZE, 0x0302);
+    parts.expect_plane(words);
+    for (Rig* r : {&whole, &parts}) {
+        CHECK_EQ(r->blitter.pointer(Blitter::BLTCPTH), 0x101Eu);
+        CHECK_EQ(r->blitter.pointer(Blitter::BLTDPTH), 0x101Eu);
+        CHECK_EQ(r->blitter.pointer(Blitter::BLTAPTH) & 0xFFFFu, 0x0010u);
+    }
+}
+
+// The exclusive-or minterm draws over a set pixel by clearing it, and the
+// same line again leaves the plane as it was.
+void an_exclusive_or_line_drawn_twice_undoes_itself() {
+    const Line line{0xDB4A, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182};
+    Rig r;
+    r.line_setup();
+    r.put(0x1008, 0x0004);
+    r.draw(line);
+    r.expect_plane({{0x1008, 0x0002}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1012, 0x6000}});
+    r.draw(line);
+    r.expect_plane({{0x1008, 0x0004}});
+}
+
+// BZERO looks at every word D writes, C's bits too: minterm ~AC.
+void bzero_follows_a_lines_words() {
+    const Line line{0xDB0A, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182};
+    Rig r;
+    r.line_setup();
+    r.draw(line);
+    CHECK(r.blitter.zero());
+    r.expect_plane({});
+    r.put(0x100C, 0x0100);
+    r.draw(line);
+    CHECK(!r.blitter.zero());
+    r.expect_plane({{0x100C, 0x0100}});
+}
+
+// A height of 0 is 1024 pixels, 4 colour clocks each.
+void a_line_of_height_zero_is_1024_pixels() {
+    Rig r;
+    r.line_setup();
+    r.set_modulo(Blitter::BLTCMOD, 2);
+    r.draw(Line{0x0BCA, 0x0041, 0xFFFE, 0, 0, 0x2000, 0x0002});
+    for (u32 at = 0x2000; at < 0x2800; at += 2) {
+        CHECK_EQ(r.get(at), 0x8000u);
+    }
+    CHECK_EQ(r.get(0x2800), 0u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x2800u);
+    CHECK_EQ(r.blitter.cycles(), 4096u);
+}
+
+void a_one_pixel_line_draws_its_first_pixel() {
+    Rig r;
+    r.line_setup();
+    r.draw(Line{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0042});
+    r.expect_plane({{0x1008, 0x0004}});
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x1008u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH) & 0xFFFFu, 0x0006u);
+    CHECK_EQ(r.blitter.cycles(), 4u);
+}
+
+// Past the end of chip memory C reads 0 and D reaches nothing; the
+// pointer moves on. (0,0) to (19,0) from the last word.
+void a_line_past_chip_memory_reaches_nothing() {
+    Rig r;
+    r.line_setup();
+    r.draw(Line{0x0BCA, 0x0051, 0xFFDA, -76, 0, 0xFFFE, 0x0502});
+    CHECK_EQ(r.get(0xFFFE), 0xFFFFu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x10000u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x10000u);
+}
+
+// A line routine sets the pixel, the texture, the masks and the modulos
+// once: lines leave them, and an area blit after them finds them too.
+void a_line_leaves_the_data_registers_and_masks() {
+    Rig r;
+    r.line_setup();
+    r.draw(Line{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182});
+    r.draw(Line{0xFBCA, 0x0041, 0xFFFE, -12, 8, 0x1008, 0x0182});
+    r.expect_plane({{0x1008, 0x0007}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1012, 0xE000},
+                    {0x1016, 0x8000}, {0x101A, 0x4000}, {0x101E, 0x4000}});
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(0x01F0, 0, 1, 1);  // D enabled, minterm A: BLTADAT
+    CHECK_EQ(r.get(0x200), 0x8000u);
+    r.set_pointer(Blitter::BLTDPTH, 0x202);
+    r.run(0x01CC, 0, 1, 1);  // minterm B: BLTBDAT as written
+    CHECK_EQ(r.get(0x202), 0xFFFFu);
 }
 
 // A fill the copper starts runs whole rows a call, with its writes and time.
@@ -557,6 +864,46 @@ void a_blit_in_parts_carries_its_shift_across_them() {
     CHECK_EQ(r.get(0x202), 0x8000u);
 }
 
+// A line the copper starts runs whole pixels, two words of the budget
+// each, and ends as a whole one would.
+void a_started_line_runs_two_words_a_pixel() {
+    Rig r;
+    r.line_setup();
+    const Line line{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182};
+    r.load(line, line.cpt);
+    CHECK(r.blitter.start(line.size));
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.blitter.cycles(), 24u);
+    u32 budget = 5;
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(budget, 1u);
+    r.expect_plane({{0x1008, 0x0006}});
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTCPTH), 0x100Cu);
+    CHECK(r.blitter.busy());
+    u32 more = 100;
+    CHECK(r.blitter.run(more));
+    CHECK_EQ(more, 92u);
+    r.expect_plane({{0x1008, 0x0006}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1012, 0x6000}});
+    CHECK(!r.blitter.busy());
+    CHECK(!r.blitter.zero());
+    CHECK(!r.blitter.run(more));
+}
+
+// A row's pixel, drawn in one run, still counts in the next.
+void a_started_single_line_keeps_its_row_across_runs() {
+    Rig r;
+    r.line_setup();
+    const Line line{0x2BCA, 0x0053, 0xFFF8, -28, 12, 0x1004, 0x02C2};
+    r.load(line, line.cpt);
+    CHECK(r.blitter.start(line.size));
+    for (u32 pixel = 0; pixel < 11; ++pixel) {
+        u32 budget = 2;
+        CHECK_EQ(r.blitter.run(budget), pixel == 10);
+        CHECK_EQ(budget, 0u);
+    }
+    r.expect_plane({{0x1004, 0x2000}, {0x1008, 0x0800}, {0x100C, 0x0100}, {0x1010, 0x0010}});
+}
+
 }
 
 int main() {
@@ -574,7 +921,20 @@ int main() {
     fill_carries_across_a_rows_words();
     fill_starts_each_rows_carry_at_fci();
     fill_follows_a_shift_and_a_mask();
-    line_mode_writes_nothing();
+    fci_alone_is_a_plain_copy();
+    lines_draw_in_every_octant();
+    sign_decides_the_first_step();
+    the_first_pixel_goes_to_bltdpt();
+    a_lines_words_are_told_of_once_each();
+    sing_draws_one_pixel_a_row();
+    the_texture_runs_down_from_bsh();
+    a_second_bltsize_draws_the_line_on();
+    an_exclusive_or_line_drawn_twice_undoes_itself();
+    bzero_follows_a_lines_words();
+    a_line_of_height_zero_is_1024_pixels();
+    a_one_pixel_line_draws_its_first_pixel();
+    a_line_past_chip_memory_reaches_nothing();
+    a_line_leaves_the_data_registers_and_masks();
     a_started_fill_runs_rows_like_a_whole_one();
     disabled_a_masks_and_shifts_its_data_register();
     disabled_b_shifts_its_data_register_as_written();
@@ -585,5 +945,7 @@ int main() {
     pointers_wrap_where_told_to();
     a_started_blit_runs_rows_within_its_budget();
     a_blit_in_parts_carries_its_shift_across_them();
+    a_started_line_runs_two_words_a_pixel();
+    a_started_single_line_keeps_its_row_across_runs();
     return check::finish("test_blitter");
 }

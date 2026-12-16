@@ -47,6 +47,15 @@ constexpr u16 kUseD = 0x0100;
 
 constexpr u16 kDescending = 0x0002;
 constexpr u16 kLineMode = 0x0001;
+// BLTCON1 in line mode: SIGN, SUD, SUL and AUL, and SING.
+constexpr u16 kLineSign = 0x0040;
+constexpr u16 kSometimesUpDown = 0x0010;
+constexpr u16 kSometimesUpLeft = 0x0008;
+constexpr u16 kAlwaysUpLeft = 0x0004;
+constexpr u16 kLineSingle = 0x0002;
+// A pixel takes the words of BLTSIZE's width 2, and 4 colour clocks.
+constexpr u32 kLineWordsPerPixel = 2;
+constexpr u32 kLineCycles = 4;
 // FCI, and IFE and EFE, the inclusive and exclusive fills; FCI alone fills
 // nothing.
 constexpr u16 kFillCarry = 0x0004;
@@ -118,6 +127,26 @@ u32 next_row(u32 addr, u16 modulo, bool descending) {
     return descending ? addr - delta : addr + delta;
 }
 
+// A step across moves the pixel's bit within its word, and the pointer a
+// word on as the bit wraps.
+void step_across(u32& addr, u32& ash, bool left) {
+    if (!left && ash == 15) {
+        ash = 0;
+        addr += 2;
+    } else if (left && ash == 0) {
+        ash = 15;
+        addr -= 2;
+    } else {
+        ash = left ? ash - 1 : ash + 1;
+    }
+}
+
+// A step to another row moves the pointer by BLTCMOD, up or down.
+u32 step_row(u32 addr, u16 modulo, bool up) {
+    const u32 delta = static_cast<u32>(static_cast<i16>(modulo));
+    return up ? addr - delta : addr + delta;
+}
+
 }
 
 void Blitter::reset() {
@@ -146,6 +175,8 @@ void Blitter::reset() {
     carry_a_.store(0);
     carry_b_.store(0);
     running_zero_.store(0);
+    row_drawn_.store(0);
+    line_.store(0);
     base_ = nullptr;
     size_ = 0;
 }
@@ -208,12 +239,13 @@ bool Blitter::write_word(u32 reg, u16 value) {
             // The processor's blit runs whole on its own, apart from one the
             // copper started, which the tick may be running meanwhile.
             bltsize_.store(value);
-            if (!area_mode()) {
-                return false;
-            }
-            Progress whole{rows_of(value), 0, 0, true};
+            Progress whole{rows_of(value), 0, 0, true, false};
             u32 unbounded = ~0u;
-            run_rows(whole, unbounded);
+            if (line_mode()) {
+                run_line(whole, unbounded);
+            } else {
+                run_rows(whole, unbounded);
+            }
             zero_.store(whole.zero ? 1 : 0);
             return true;
         }
@@ -248,16 +280,14 @@ bool Blitter::write_word(u32 reg, u16 value) {
     }
 }
 
-bool Blitter::area_mode() {
-    // TODO: line mode
-    return (con1_.load() & kLineMode) == 0;
+bool Blitter::line_mode() {
+    return (con1_.load() & kLineMode) != 0;
 }
 
 u32 Blitter::cycles() {
-    constexpr u32 kLineCycles = 4;
     const u16 size = bltsize_.load();
     const u32 rows = rows_of(size);
-    if ((con1_.load() & kLineMode) != 0) {
+    if (line_mode()) {
         return rows * kLineCycles;
     }
     const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
@@ -267,7 +297,7 @@ u32 Blitter::cycles() {
 BlitWrites Blitter::writes(u16 size) {
     const u16 con0 = con0_.load();
     const i32 modulo = static_cast<i16>(modulos_[kChannelD].load());
-    if ((con0 & kUseD) == 0 || !area_mode()) {
+    if ((con0 & kUseD) == 0 || line_mode()) {
         return BlitWrites{};
     }
     const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
@@ -285,27 +315,30 @@ u32 Blitter::rows_of(u16 size) {
 
 bool Blitter::start(u16 size) {
     bltsize_.store(size);
-    if (!area_mode()) {
-        rows_left_.store(0);
-        return false;
-    }
     carry_a_.store(0);
     carry_b_.store(0);
     running_zero_.store(1);
+    row_drawn_.store(0);
+    line_.store(line_mode() ? 1 : 0);
     rows_left_.store(rows_of(size));
     return true;
 }
 
 bool Blitter::run(u32& budget) {
     Progress progress{rows_left_.load(), carry_a_.load(), carry_b_.load(),
-                      running_zero_.load() != 0};
+                      running_zero_.load() != 0, row_drawn_.load() != 0};
     if (progress.rows == 0) {
         return false;
     }
-    run_rows(progress, budget);
+    if (line_.load() != 0) {
+        run_line(progress, budget);
+    } else {
+        run_rows(progress, budget);
+    }
     carry_a_.store(progress.carry_a);
     carry_b_.store(progress.carry_b);
     running_zero_.store(progress.zero ? 1 : 0);
+    row_drawn_.store(progress.row_drawn ? 1 : 0);
     rows_left_.store(progress.rows);
     if (progress.rows != 0) {
         return false;
@@ -412,7 +445,86 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
     set_pointer(BLTBPTH, bpt);
     set_pointer(BLTCPTH, cpt);
     set_pointer(BLTDPTH, dpt);
-    progress = Progress{rows, carry_a, carry_b, zero};
+    progress = Progress{rows, carry_a, carry_b, zero, progress.row_drawn};
+}
+
+// Runs the pixels of a line while their words fit in budget.
+void Blitter::run_line(Progress& progress, u32& budget) {
+    const u16 con0 = con0_.load();
+    const u16 con1 = con1_.load();
+    const u32 minterm = con0 & kMintermMask;
+    u32 ash = (con0 >> kShiftShift) & kShiftMask;
+    u32 bsh = (con1 >> kShiftShift) & kShiftMask;
+    bool sign = (con1 & kLineSign) != 0;
+    const bool sing = (con1 & kLineSingle) != 0;
+    const bool sometimes_row = (con1 & kSometimesUpDown) != 0;
+    const bool sometimes_up_left = (con1 & kSometimesUpLeft) != 0;
+    const bool always_up_left = (con1 & kAlwaysUpLeft) != 0;
+    const u16 pixel = static_cast<u16>(data_[kChannelA].load() & afwm_.load() & alwm_.load());
+    const u16 texture = data_[kChannelB].load();
+    const u16 amod = modulos_[kChannelA].load();
+    const u16 bmod = modulos_[kChannelB].load();
+    const u16 cmod = modulos_[kChannelC].load();
+    u32 apt = pointer(BLTAPTH);
+    u32 cpt = pointer(BLTCPTH);
+    u32 dpt = pointer(BLTDPTH);
+    bool zero = progress.zero;
+    bool row_drawn = progress.row_drawn;
+    u32 told = 0;
+    bool telling = false;
+
+    u32 pixels = progress.rows;
+    for (; pixels > 0 && budget >= kLineWordsPerPixel; --pixels, budget -= kLineWordsPerPixel) {
+        u16 c = 0;
+        read_chip_word(cpt, c);
+        u16 a = static_cast<u16>(pixel >> ash);
+        if (sing && row_drawn) {
+            a = 0;
+        }
+        const u16 b = ((texture >> bsh) & 1) != 0 ? 0xFFFF : 0;
+        const u16 d = combine(minterm, a, b, c);
+        zero = zero && d == 0;
+        write_chip_word(dpt, d);
+        if (written_ != nullptr) {
+            const u32 at = dpt & ~ignored_.load();
+            if (telling && at != told) {
+                written_(written_ctx_, told, 2);
+            }
+            told = at;
+            telling = true;
+        }
+        row_drawn = true;
+        if (!sign) {
+            apt += static_cast<u32>(static_cast<i16>(amod));
+            if (sometimes_row) {
+                cpt = step_row(cpt, cmod, sometimes_up_left);
+                row_drawn = false;
+            } else {
+                step_across(cpt, ash, sometimes_up_left);
+            }
+        } else {
+            apt += static_cast<u32>(static_cast<i16>(bmod));
+        }
+        if (sometimes_row) {
+            step_across(cpt, ash, always_up_left);
+        } else {
+            cpt = step_row(cpt, cmod, always_up_left);
+            row_drawn = false;
+        }
+        sign = (apt & 0x8000) != 0;
+        bsh = (bsh - 1) & kShiftMask;
+        dpt = cpt;
+    }
+    if (written_ != nullptr && telling) {
+        written_(written_ctx_, told, 2);
+    }
+    set_pointer(BLTAPTH, apt);
+    set_pointer(BLTCPTH, cpt);
+    set_pointer(BLTDPTH, dpt);
+    con0_.store(static_cast<u16>((con0 & 0x0FFF) | (ash << kShiftShift)));
+    con1_.store(static_cast<u16>((con1 & 0x0FBF) | (bsh << kShiftShift) |
+                                 (sign ? kLineSign : 0)));
+    progress = Progress{pixels, progress.carry_a, progress.carry_b, zero, row_drawn};
 }
 
 }

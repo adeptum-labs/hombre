@@ -41,11 +41,22 @@
 // lines. A fetch or a write outside the memory reads zero or reaches
 // nothing, and every pointer still moves as the chips leave it.
 //
-// Line drawing is not done: a blit with BLTCON1's line mode set writes
-// nothing. Area fill, IFE and EFE, works on the D output in descending mode:
-// each row starts its carry at FCI, a set input bit turns the carry over, and
-// the carry runs on into the row's next word, at the next lower address.
-// TODO: line mode.
+// Line mode, BLTCON1's LINE bit, draws BLTSIZE's height in pixels, its width
+// unused. Each pixel reads the word at BLTCPT as C, takes BLTADAT through
+// both masks shifted right by ASH as A and bit BSH of BLTBDAT, all ones or
+// none, as B, and writes the minterm's word: the first pixel to BLTDPT, each
+// later one to the word it read. BLTAPT holds the error term: with SIGN clear
+// it takes BLTAMOD and the line its sometimes step, with SIGN set BLTBMOD;
+// SIGN follows bit 15 of the sum. SUD, SUL and AUL say which way each step
+// goes (HRM Table 6-3); a step across moves ASH, and BLTCPT a word as ASH
+// wraps, a step to another row moves BLTCPT by BLTCMOD. BSH counts down a
+// pixel at a time, and SING draws only the first pixel of each row. The
+// pointers, ASH, BSH and SIGN stay as the line leaves them, so another
+// BLTSIZE draws on; BLTCON0's channel bits do not matter.
+//
+// Area fill, IFE and EFE, works on the D output in descending mode: each row
+// starts its carry at FCI, a set input bit turns the carry over, and the
+// carry runs on into the row's next word, at the next lower address.
 
 namespace hombre {
 
@@ -53,7 +64,8 @@ namespace hombre {
 // words words a row for rows rows from first, each row step bytes on from
 // the one before, down through memory when descending; a step below twice
 // the words makes rows overlap. cycles is what the chips take over each
-// word. A blit that writes nothing has 0 words.
+// word. A blit that writes nothing, or a line, whose words are no rectangle,
+// has 0 words.
 struct BlitWrites {
     u32 first;
     u32 words;
@@ -97,17 +109,16 @@ public:
     // Pointers drive only the address bits below bytes, a power of two, so
     // that what points past it wraps, as on the chips; 0 for all of them.
     void set_wrap(u32 bytes) { ignored_.store(bytes == 0 ? 0 : ~(bytes - 1)); }
-    // Writes one of the registers; a BLTSIZE write of an area-mode blit
-    // runs it whole and true says it did.
+    // Writes one of the registers; a BLTSIZE write runs the blit whole, area
+    // or line, and true says it did.
     bool write_word(u32 reg, u16 value);
     // Starts the blit a BLTSIZE write of size asks for, without running any
-    // of it: run does, a part at a time. False for one that is not done,
-    // which then writes nothing.
+    // of it: run does, a part at a time; true says it started.
     bool start(u16 size);
-    // Runs whole rows of the blit started, as long as their words fit in
-    // budget, and takes the words it ran off it; the pointers, the shifters
-    // and BZERO stand as the chip would leave them. True when this call
-    // ended the blit.
+    // Runs whole rows of the blit started, or whole pixels of a line, as
+    // long as their words fit in budget, and takes the words it ran off it;
+    // the pointers, the shifters and BZERO stand as the chip would leave
+    // them. True when this call ended the blit.
     bool run(u32& budget);
     // Whether a blit started has rows left, as DMACONR's BBUSY shows.
     bool busy() { return rows_left_.load() != 0; }
@@ -129,17 +140,20 @@ private:
     bool read_chip_word(u32 addr, u16& out) const;
     void write_chip_word(u32 addr, u16 value) const;
     void set_pointer(u32 reg, u32 addr);
-    // A blit between two runs: its rows left, the shifters' last words and
-    // whether every word so far was zero.
+    // A blit between two runs: its rows left, pixels for a line, the
+    // shifters' last words, whether every word so far was zero, and whether
+    // a single-pixel line has drawn the pixel of the row it is in.
     struct Progress {
         u32 rows;
         u16 carry_a;
         u16 carry_b;
         bool zero;
+        bool row_drawn;
     };
-    bool area_mode();
+    bool line_mode();
     static u32 rows_of(u16 size);
     void run_rows(Progress& progress, u32& budget);
+    void run_line(Progress& progress, u32& budget);
 
     Relaxed<u16> con0_;
     Relaxed<u16> con1_;
@@ -163,6 +177,8 @@ private:
     Relaxed<u16> carry_a_;
     Relaxed<u16> carry_b_;
     Relaxed<u8> running_zero_;
+    Relaxed<u8> row_drawn_;
+    Relaxed<u8> line_;
     u8* base_;
     u32 size_;
 };
