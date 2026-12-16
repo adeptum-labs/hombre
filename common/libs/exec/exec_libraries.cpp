@@ -864,10 +864,10 @@ void Exec::add_resource_body(u32 node) {
 
 void Exec::add_resident(Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u8 type) {
     static_assert(kResidentStride >= RT_SIZE);
-    if (residents_ == 0 || slot >= kMaxLibraries) {
+    if (residents_ == 0 || slot >= kMaxLibraries || resident_count_ >= kResidentEntries) {
         return;
     }
-    const u32 tag = residents_ + (kMaxLibraries + 1) * 4 + slot * kResidentStride;
+    const u32 tag = residents_ + (kResidentEntries + 1) * 4 + slot * kResidentStride;
     b.w16(tag + RT_MATCHWORD, RTC_MATCHWORD);
     b.w32(tag + RT_MATCHTAG, tag);
     b.w32(tag + RT_ENDSKIP, tag + RT_SIZE);
@@ -878,8 +878,43 @@ void Exec::add_resident(Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u
     b.w32(tag + RT_NAME, name);
     b.w32(tag + RT_IDSTRING, id_string);
     b.w32(tag + RT_INIT, 0);
-    b.w32(residents_ + slot * 4, tag);
-    b.w32(residents_ + (slot + 1) * 4, 0);
+    b.w32(residents_ + resident_count_ * 4, tag);
+    ++resident_count_;
+    b.w32(residents_ + resident_count_ * 4, 0);
+}
+
+bool Exec::add_rom_resident(u32 tag) {
+    if (m_ == nullptr || residents_ == 0) {
+        LogLine().text("exec: no ResModules array for the ROM resident at ").hex(tag).send();
+        return false;
+    }
+    if (tag == 0 || (tag & 1) != 0 || !m_->mem.range_ok(tag, RT_SIZE)) {
+        LogLine().text("exec: ROM resident at ").hex(tag).text(" has no resident tag").send();
+        return false;
+    }
+    Bus b(*m_);
+    if (b.r16(tag + RT_MATCHWORD) != RTC_MATCHWORD || b.r32(tag + RT_MATCHTAG) != tag) {
+        LogLine().text("exec: ROM resident at ").hex(tag).text(" has no matching tag").send();
+        return false;
+    }
+    if (rom_resident_count_ >= kMaxRomResidents || resident_count_ >= kResidentEntries) {
+        LogLine().text("exec: ROM resident table full, ").hex(tag).text(" not added").send();
+        return false;
+    }
+    rom_residents_[rom_resident_count_++] = RomResident{tag, b.r32(tag + RT_ENDSKIP)};
+    b.w32(residents_ + resident_count_ * 4, tag);
+    ++resident_count_;
+    b.w32(residents_ + resident_count_ * 4, 0);
+    return true;
+}
+
+bool Exec::in_rom_resident(u32 addr) const {
+    for (u32 i = 0; i < rom_resident_count_; ++i) {
+        if (addr >= rom_residents_[i].tag && addr < rom_residents_[i].end) {
+            return true;
+        }
+    }
+    return false;
 }
 
 u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,

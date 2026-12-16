@@ -5626,6 +5626,7 @@ struct ExecTest {
     static void reap(Exec& e) { e.reap_removed(); }
     static void serve_interrupts(Exec& e) { e.serve_interrupts(false); }
     static u64 interrupts_due(Exec& e) { return e.interrupts_due_us(); }
+    static u32 max_rom_residents() { return Exec::kMaxRomResidents; }
 };
 }  // namespace hombre
 
@@ -10751,6 +10752,56 @@ void put_resident(Rig& r, u32 at, u32 name_at, const char* name) {
     r.put32(at + RT_NAME, name != nullptr ? r.str(name_at, name) : 0);
 }
 
+void rom_residents_join_the_array_and_are_remembered_as_code() {
+    Rig r;
+    const u32 modules = r.get32(r.base() + ResModules);
+    const u32 exec_tag = r.get32(modules);
+    const u32 tag = kData + 0x600;
+    put_resident(r, tag, kData + 0x680, "rom.task");
+    r.put32(tag + RT_ENDSKIP, tag + 40);
+    CHECK(g_exec.add_rom_resident(tag));
+    CHECK_EQ(find_resident(r, "rom.task"), tag);
+    CHECK_EQ(r.get32(modules + 4), tag);
+    CHECK_EQ(r.get32(modules + 8), 0u);
+    CHECK(g_exec.in_rom_resident(tag));
+    CHECK(g_exec.in_rom_resident(tag + 39));
+    CHECK(!g_exec.in_rom_resident(tag + 40));
+    CHECK(!g_exec.in_rom_resident(tag - 1));
+
+    // A native device made afterwards follows it on the array.
+    const u32 dev = g_exec.make_native_device("after.device", 3, nullptr, 0);
+    CHECK(dev != 0);
+    const u32 dev_tag = find_resident(r, "after.device");
+    CHECK(dev_tag != 0 && dev_tag != exec_tag && dev_tag != tag);
+    CHECK_EQ(r.get32(modules + 4), tag);
+    CHECK_EQ(r.get32(modules + 8), dev_tag);
+    CHECK_EQ(r.get32(modules + 12), 0u);
+
+    // A tag without the match word is refused, with a line in the log.
+    g_lines.clear();
+    const u32 bad = kData + 0x640;
+    put_resident(r, bad, kData + 0x6C0, "bad.task");
+    r.put16(bad + RT_MATCHWORD, 0);
+    CHECK(!g_exec.add_rom_resident(bad));
+    CHECK(logged_containing("ROM resident"));
+    CHECK_EQ(r.get32(modules + 4), tag);
+    CHECK_EQ(r.get32(modules + 8), dev_tag);
+    CHECK_EQ(r.get32(modules + 12), 0u);
+
+    // kMaxRomResidents tags are kept; the next valid one is refused.
+    const u32 max = ExecTest::max_rom_residents();
+    for (u32 i = 1; i < max; ++i) {
+        const u32 more = kData + 0x700 + i * 0x40;
+        put_resident(r, more, kData + 0x800 + i * 0x20, "more.task");
+        CHECK(g_exec.add_rom_resident(more));
+    }
+    g_lines.clear();
+    const u32 overflow = kData + 0x900;
+    put_resident(r, overflow, kData + 0x980, "full.task");
+    CHECK(!g_exec.add_rom_resident(overflow));
+    CHECK(logged_containing("ROM resident table full"));
+}
+
 void find_resident_follows_links_and_bounds_its_walk() {
     Rig r;
     const u32 first = kData + 0x600;
@@ -11398,6 +11449,7 @@ int main() {
     a_patched_debug_is_called();
     a_new_task_has_the_standard_trap_handler();
     find_resident_finds_exec_and_the_native_libraries();
+    rom_residents_join_the_array_and_are_remembered_as_code();
     find_resident_follows_links_and_bounds_its_walk();
     mem_handlers_are_added_and_taken_off();
     pools_and_entry_lists_run_the_low_memory_handlers();

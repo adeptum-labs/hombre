@@ -789,6 +789,11 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     library_count_ = 0;
     residents_ = 0;
+    resident_count_ = 0;
+    for (RomResident& r : rom_residents_) {
+        r = RomResident{};
+    }
+    rom_resident_count_ = 0;
     for (ProviderSlot& provider : providers_) {
         provider = ProviderSlot{};
     }

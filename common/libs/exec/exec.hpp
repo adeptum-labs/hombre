@@ -573,6 +573,18 @@ public:
     // kMaxLibraryProviders are kept; reset on init.
     bool add_library_provider(const LibraryProvider& provider);  // helper: sets Hombre up
 
+    // Puts the resident tag of a ROM module at tag on the ResModules array
+    // and remembers [tag, rt_EndSkip) as ROM code. Up to kMaxRomResidents
+    // are kept; reset on init. False, with one line in the log, when the
+    // tag is not valid or the room is used up.
+    // helper: sets Hombre up
+    bool add_rom_resident(u32 tag);
+
+    // Whether addr lies in the code of a ROM resident add_rom_resident
+    // kept.
+    // helper: reads exec's state
+    bool in_rom_resident(u32 addr) const;
+
     // Opens and closes a library as the OpenLibrary and CloseLibrary vectors
     // do, for C++ code running in a native of a task.
     u32 open_library(const char* name, u16 version);  // gate: OpenLibrary
@@ -1370,12 +1382,14 @@ private:
     };
 
     static constexpr u32 kMaxLibraries = 32;
+    static constexpr u32 kMaxRomResidents = 4;
     // The ResModules array in exec's block: a long for exec and each native
-    // library, then a 0, then their resident tags, kResidentStride bytes
-    // apart.
+    // library, room for kMaxRomResidents ROM residents, then a 0, then the
+    // native libraries' resident tags, kResidentStride bytes apart.
     static constexpr u32 kResidentStride = 28;
+    static constexpr u32 kResidentEntries = kMaxLibraries + kMaxRomResidents;
     static constexpr u32 kResidentsBytes =
-        (kMaxLibraries + 1) * 4 + kMaxLibraries * kResidentStride;
+        (kResidentEntries + 1) * 4 + kMaxLibraries * kResidentStride;
     static constexpr u32 kMaxLoaded = 1024;
     static constexpr u32 kMaxLibraryProviders = 8;
     static constexpr u32 kMaxDeviceLoads = 8;
@@ -1499,9 +1513,9 @@ private:
     u32 make_native_node(const char* name, u16 version, u8 node_type, u32 list_offset,
                          const NativeVector* fns, u32 count, void* ctx, u32 pos_size,
                          FunctionSlot* slots);
-    // Writes the resident tag of the native library in slot and puts it on
-    // the ResModules array: a tag that never initialises, so InitResident
-    // makes nothing of it.
+    // Writes the resident tag of the native library in slot into the tag
+    // area and appends it to the ResModules array: a tag that never
+    // initialises, so InitResident makes nothing of it.
     void add_resident(native::Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u8 type);
     void maybe_preempt();
     // Runs the software interrupts that wait, highest priority first and in
@@ -1930,8 +1944,17 @@ private:
     u16 reserved_id_ = 0;
     u32 task_exit_stub_ = 0;
     u32 trap_stub_ = 0;  // the default tc_TrapCode
-    // Where the ResModules array starts, 0 before init has made it.
+    // Where the ResModules array starts, 0 before init has made it, how
+    // many entries it holds, and the [tag, end) code ranges of the ROM
+    // residents add_rom_resident took.
     u32 residents_ = 0;
+    u32 resident_count_ = 0;
+    struct RomResident {
+        u32 tag = 0;
+        u32 end = 0;
+    };
+    RomResident rom_residents_[kMaxRomResidents]{};
+    u32 rom_resident_count_ = 0;
     // The lists of the server chains, made by the first AddIntServer, and
     // the task that calls the vertical blank servers once a frame.
     u32 server_lists_ = 0;
