@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/acpi_madt.hpp"
+#include "../common/acpi_timers.hpp"
 #include "../common/boot_info.hpp"
 
 namespace hombre {
@@ -34,5 +35,8 @@ void acpi_init(const BootInfo& info);
 
 // The processors the boot found; empty when there is no ACPI.
 const AcpiProcessorList& acpi_processors();
+
+// The HPET and the ACPI PM timer the boot found; empty when there are none.
+const AcpiTimers& acpi_timers();
 
 }

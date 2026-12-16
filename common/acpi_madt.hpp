@@ -165,8 +165,8 @@ inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
     return root.rsdt != 0 || root.xsdt != 0;
 }
 
-// The MADT the root table at `phys` lists, or nullptr.
-inline const u8* find_madt(u64 phys, bool extended, AcpiRead read) {
+// The table with `signature` that the root table at `phys` lists, or nullptr.
+inline const u8* find_listed(u64 phys, bool extended, AcpiRead read, const char* signature) {
     const u32 entry_bytes = extended ? 8 : 4;
     const u8* table = find_table(phys, read, extended ? "XSDT" : "RSDT");
     if (table == nullptr) {
@@ -175,12 +175,17 @@ inline const u8* find_madt(u64 phys, bool extended, AcpiRead read) {
     const u32 length = load_u32(table + 4);
     for (u32 offset = kSdtHeaderBytes; offset + entry_bytes <= length; offset += entry_bytes) {
         const u64 entry = extended ? load_u64(table + offset) : load_u32(table + offset);
-        const u8* madt = entry != 0 ? find_table(entry, read, "APIC") : nullptr;
-        if (madt != nullptr) {
-            return madt;
+        const u8* found = entry != 0 ? find_table(entry, read, signature) : nullptr;
+        if (found != nullptr) {
+            return found;
         }
     }
     return nullptr;
+}
+
+// The MADT the root table at `phys` lists, or nullptr.
+inline const u8* find_madt(u64 phys, bool extended, AcpiRead read) {
+    return find_listed(phys, extended, read, "APIC");
 }
 
 inline void note_processor(const AcpiProcessor& processor, AcpiProcessorList& list) {

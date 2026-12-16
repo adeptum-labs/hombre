@@ -31,6 +31,7 @@ namespace {
 
 constinit u64 direct_map_base = 0;
 constinit AcpiProcessorList processors{};
+constinit AcpiTimers timers{};
 
 // The tables are physical; the direct map makes all of physical memory
 // readable, so this only has to refuse a range that wraps.
@@ -46,15 +47,34 @@ const u8* read_phys(u64 phys, u32 bytes) {
 void acpi_init(const BootInfo& info) {
     direct_map_base = info.direct_map_base;
     processors = acpi_read_processors(info.rsdp_phys, &read_phys);
+    timers = acpi_read_timers(info.rsdp_phys, &read_phys);
     serial::write("acpi: ");
     serial::write_dec(processors.total);
     serial::write(" cpus, ");
     serial::write_dec(processors.enabled);
     serial::write(" enabled\n");
+    if (timers.hpet_base != 0) {
+        serial::write("acpi: hpet at 0x");
+        serial::write_hex(timers.hpet_base);
+        serial::write_char('\n');
+    } else {
+        serial::write("acpi: no hpet\n");
+    }
+    if (timers.pm_timer_port != 0) {
+        serial::write("acpi: pm timer at port 0x");
+        serial::write_hex(timers.pm_timer_port);
+        serial::write(timers.pm_timer_32bit ? ", 32-bit\n" : ", 24-bit\n");
+    } else {
+        serial::write("acpi: no pm timer\n");
+    }
 }
 
 const AcpiProcessorList& acpi_processors() {
     return processors;
+}
+
+const AcpiTimers& acpi_timers() {
+    return timers;
 }
 
 }
