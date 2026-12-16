@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace hombre;
@@ -46,6 +47,9 @@ struct FakeStore {
     u32 frees = 0;
     u32 live = 0;
     bool fail_alloc = false;
+    u32 slot_bytes = 0;
+    u32 grows = 0;
+    bool fail_grow = false;
     u32 days = kClockDays;
     u32 minute = kClockMinute;
     u32 tick = kClockTick;
@@ -66,33 +70,40 @@ u32 fake_alloc(void* ctx, u32 bytes) {
     if (store.fail_alloc) {
         return 0;
     }
-    if (static_cast<std::size_t>(store.bump) + bytes > store.mem.size()) {
+    if (store.slot_bytes != 0 && bytes > store.slot_bytes) {
+        return 0;
+    }
+    const u32 taken = store.slot_bytes != 0 ? store.slot_bytes : bytes;
+    if (static_cast<std::size_t>(store.bump) + taken > store.mem.size()) {
         return 0;
     }
     const u32 addr = store.bump;
-    store.bump += bytes;
+    store.bump += taken;
     ++store.allocs;
-    store.live += bytes;
+    store.live += taken;
     return addr;
 }
 
 void fake_free(void* ctx, u32, u32 bytes) {
     FakeStore& store = *static_cast<FakeStore*>(ctx);
+    if (store.slot_bytes != 0) {
+        bytes = store.slot_bytes;
+    }
     CHECK(store.live >= bytes);
     store.live -= bytes;
     ++store.frees;
 }
 
-void fake_read(void* ctx, u32 addr, u8* dst, u32 n) {
+void fake_read(void* ctx, u32 data, u32 pos, u8* dst, u32 n) {
     const FakeStore& store = *static_cast<FakeStore*>(ctx);
-    CHECK(static_cast<std::size_t>(addr) + n <= store.mem.size());
-    std::memcpy(dst, store.mem.data() + addr, n);
+    CHECK(static_cast<std::size_t>(data) + pos + n <= store.mem.size());
+    std::memcpy(dst, store.mem.data() + data + pos, n);
 }
 
-void fake_write(void* ctx, u32 addr, const u8* src, u32 n) {
+void fake_write(void* ctx, u32 data, u32 pos, const u8* src, u32 n) {
     FakeStore& store = *static_cast<FakeStore*>(ctx);
-    CHECK(static_cast<std::size_t>(addr) + n <= store.mem.size());
-    std::memcpy(store.mem.data() + addr, src, n);
+    CHECK(static_cast<std::size_t>(data) + pos + n <= store.mem.size());
+    std::memcpy(store.mem.data() + data + pos, src, n);
 }
 
 void fake_now(void* ctx, u32& days, u32& minute, u32& tick) {
@@ -101,6 +112,17 @@ void fake_now(void* ctx, u32& days, u32& minute, u32& tick) {
     minute = store.minute;
     tick = store.tick;
 }
+
+bool fake_grow(void* ctx, u32, u32 bytes) {
+    FakeStore& store = *static_cast<FakeStore*>(ctx);
+    if (store.fail_grow || bytes > store.slot_bytes) {
+        return false;
+    }
+    ++store.grows;
+    return true;
+}
+
+static_assert(std::is_same_v<decltype(RamFs{}.bytes_used()), u64>);
 
 RamFs::Store wire(FakeStore& store) {
     RamFs::Store wired;
@@ -504,6 +526,51 @@ void init_twice_frees_data() {
     CHECK(std::strcmp(f.fs.node(0).name, "Ram Disk") == 0);
 }
 
+void a_store_that_grows_in_place_keeps_one_block() {
+    FakeStore fake;
+    fake.slot_bytes = 65536;
+    RamFs::Store store = wire(fake);
+    store.grow = fake_grow;
+    RamFs fs;
+    fs.init(store);
+    const u32 file = make_file(fs, 0, "grow");
+    const std::vector<u8> piece(100, 'g');
+    for (u32 i = 0; i < 100; ++i) {
+        CHECK_EQ(fs.write(file, i * 100, piece.data(), 100), 0u);
+    }
+    // One block of 4096 bytes, grown to 8192 and 12288 where it is.
+    CHECK_EQ(fake.allocs, 1u);
+    CHECK_EQ(fake.frees, 0u);
+    CHECK_EQ(fake.grows, 2u);
+    CHECK_EQ(fs.bytes_used(), 12288u);
+    u8 back[100]{};
+    u32 got = 0;
+    CHECK_EQ(fs.read(file, 9900, back, 100, got), 0u);
+    CHECK_EQ(got, 100u);
+    CHECK_EQ(back[0], 'g');
+    CHECK_EQ(back[99], 'g');
+}
+
+void a_grow_that_fails_keeps_the_file() {
+    FakeStore fake;
+    fake.slot_bytes = 65536;
+    RamFs::Store store = wire(fake);
+    store.grow = fake_grow;
+    RamFs fs;
+    fs.init(store);
+    const u32 file = make_file(fs, 0, "keep");
+    CHECK_EQ(fs.write(file, 0, reinterpret_cast<const u8*>("abcd"), 4), 0u);
+    fake.fail_grow = true;
+    const std::vector<u8> big(5000, 'x');
+    CHECK_EQ(fs.write(file, 4, big.data(), 5000), ERROR_DISK_FULL);
+    u8 back[4]{};
+    u32 got = 0;
+    CHECK_EQ(fs.read(file, 0, back, 4, got), 0u);
+    CHECK_EQ(got, 4u);
+    CHECK(std::memcmp(back, "abcd", 4) == 0);
+    CHECK_EQ(fs.bytes_used(), 4096u);
+}
+
 }
 
 int main() {
@@ -532,5 +599,7 @@ int main() {
     next_child_in_index_order();
     read_dir_wrong_type();
     init_twice_frees_data();
+    a_store_that_grows_in_place_keeps_one_block();
+    a_grow_that_fails_keeps_the_file();
     return check::finish("test_ram_fs");
 }

@@ -227,13 +227,13 @@ void DosOps::split_parent_and_leaf(const char* resolved, char (&parent)[Dos::kMa
     }
 }
 
-void DosOps::ram_read(void* ctx, u32 addr, u8* dst, u32 n) {
+void DosOps::ram_read(void* ctx, u32 addr, u32 pos, u8* dst, u32 n) {
     Dos& d = of(ctx);
     if (n == 0 || d.m_ == nullptr) {
         return;
     }
     Bus b(*d.m_);
-    const u8* src = b.bytes_at(addr, n);
+    const u8* src = b.bytes_at(addr + pos, n);
     if (src != nullptr) {
         for (u32 i = 0; i < n; ++i) {
             dst[i] = src[i];
@@ -241,13 +241,13 @@ void DosOps::ram_read(void* ctx, u32 addr, u8* dst, u32 n) {
     }
 }
 
-void DosOps::ram_write(void* ctx, u32 addr, const u8* src, u32 n) {
+void DosOps::ram_write(void* ctx, u32 addr, u32 pos, const u8* src, u32 n) {
     Dos& d = of(ctx);
     if (n == 0 || d.m_ == nullptr) {
         return;
     }
     Bus b(*d.m_);
-    u8* dst = b.bytes_at(addr, n);
+    u8* dst = b.bytes_at(addr + pos, n);
     if (dst != nullptr) {
         for (u32 i = 0; i < n; ++i) {
             dst[i] = src[i];

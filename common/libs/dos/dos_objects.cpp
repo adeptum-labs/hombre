@@ -31,7 +31,10 @@ using namespace dos_detail;
 // Info reports them.
 void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used) {
     if (entry.volume == Dos::kVolRam) {
-        const u32 total = (d.ram_.bytes_used() + 511u) / 512u + d.ram_.used_nodes();
+        const u64 blocks_used =
+            (d.ram_.bytes_used() + 511u) / 512u + d.ram_.used_nodes();
+        const u32 total =
+            blocks_used > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(blocks_used);
         blocks = total > 1u ? total : 1u;
         used = blocks;
     } else if (entry.volume == Dos::kVolRomFonts) {

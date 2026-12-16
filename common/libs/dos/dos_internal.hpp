@@ -557,8 +557,8 @@ struct DosOps {
         }
     }
 
-    static void ram_read(void* ctx, u32 addr, u8* dst, u32 n);
-    static void ram_write(void* ctx, u32 addr, const u8* src, u32 n);
+    static void ram_read(void* ctx, u32 addr, u32 pos, u8* dst, u32 n);
+    static void ram_write(void* ctx, u32 addr, u32 pos, const u8* src, u32 n);
 
     static void ram_now(void* ctx, u32& days, u32& minute, u32& tick) {
         const DosStamp s = current_stamp(of(ctx));

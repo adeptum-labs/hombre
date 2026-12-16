@@ -29,7 +29,8 @@
 namespace hombre {
 
 // In-memory volume over a caller-provided store: the node table is fixed and
-// the contents live entirely in guest memory, so no heap is used.
+// the contents live in the store, in guest memory or in memory the guest
+// cannot reach, so no heap is used.
 class RamFs {
 public:
     static constexpr u32 kMaxNodes = 1024;
@@ -61,10 +62,15 @@ public:
     struct Store {
         void* ctx = nullptr;
         u32 (*alloc)(void* ctx, u32 bytes) = nullptr;
-        void (*free)(void* ctx, u32 addr, u32 bytes) = nullptr;
-        void (*read)(void* ctx, u32 addr, u8* dst, u32 n) = nullptr;
-        void (*write)(void* ctx, u32 addr, const u8* src, u32 n) = nullptr;
+        void (*free)(void* ctx, u32 data, u32 bytes) = nullptr;
+        // The n bytes at pos in the block data.
+        void (*read)(void* ctx, u32 data, u32 pos, u8* dst, u32 n) = nullptr;
+        void (*write)(void* ctx, u32 data, u32 pos, const u8* src, u32 n) = nullptr;
         void (*now)(void* ctx, u32& days, u32& minute, u32& tick) = nullptr;
+        // Gives the block data room for bytes where it is, so it is never
+        // copied; false when there is no memory. Null for a store whose
+        // blocks cannot grow: a file then moves to a block twice as large.
+        bool (*grow)(void* ctx, u32 data, u32 bytes) = nullptr;
     };
 
     constexpr RamFs() = default;
@@ -277,7 +283,7 @@ public:
         if (count > n) {
             count = n;
         }
-        store_.read(store_.ctx, f.data + pos, dst, count);
+        store_.read(store_.ctx, f.data, pos, dst, count);
         got = count;
         return 0;
     }
@@ -305,7 +311,7 @@ public:
         if (pos > f.size) {
             zero_fill(f, f.size, pos);
         }
-        store_.write(store_.ctx, f.data + pos, src, n);
+        store_.write(store_.ctx, f.data, pos, src, n);
         f.size = end > f.size ? end : f.size;
         stamp(f);
         return 0;
@@ -452,8 +458,8 @@ public:
         return count;
     }
 
-    u32 bytes_used() const {
-        u32 total = 0;
+    u64 bytes_used() const {
+        u64 total = 0;
         for (u32 i = 0; i < kMaxNodes; ++i) {
             if (nodes_[i].used && !nodes_[i].is_dir) {
                 total += nodes_[i].capacity;
@@ -464,6 +470,7 @@ public:
 
 private:
     static constexpr u32 kChunk = 256;
+    static constexpr u32 kPage = 4096;
     static constexpr u32 kMinCapacity = 256;
 
     static char lower_ascii(char c) {
@@ -539,10 +546,26 @@ private:
         if (needed <= f.capacity) {
             return 0;
         }
-        const u32 doubled = f.capacity <= kNone / 2u ? f.capacity * 2u : kNone;
-        u32 new_capacity = needed > doubled ? needed : doubled;
-        if (new_capacity < kMinCapacity) {
-            new_capacity = kMinCapacity;
+        // A store that grows in place gets whole pages, not twice the room.
+        const bool in_place = store_.grow != nullptr;
+        u32 new_capacity = 0;
+        if (in_place) {
+            new_capacity = needed > kNone - (kPage - 1)
+                               ? kNone
+                               : (needed + kPage - 1) & ~(kPage - 1);
+        } else {
+            const u32 doubled = f.capacity <= kNone / 2u ? f.capacity * 2u : kNone;
+            new_capacity = needed > doubled ? needed : doubled;
+            if (new_capacity < kMinCapacity) {
+                new_capacity = kMinCapacity;
+            }
+        }
+        if (in_place && f.data != 0) {
+            if (!store_.grow(store_.ctx, f.data, new_capacity)) {
+                return ERROR_DISK_FULL;
+            }
+            f.capacity = new_capacity;
+            return 0;
         }
         if (store_.alloc == nullptr) {
             return ERROR_DISK_FULL;
@@ -574,8 +597,8 @@ private:
             if (chunk > kChunk) {
                 chunk = kChunk;
             }
-            store_.read(store_.ctx, f.data + offset, buf, chunk);
-            store_.write(store_.ctx, addr + offset, buf, chunk);
+            store_.read(store_.ctx, f.data, offset, buf, chunk);
+            store_.write(store_.ctx, addr, offset, buf, chunk);
             offset += chunk;
         }
     }
@@ -587,7 +610,7 @@ private:
             if (chunk > kChunk) {
                 chunk = kChunk;
             }
-            store_.write(store_.ctx, f.data + from, zeros, chunk);
+            store_.write(store_.ctx, f.data, from, zeros, chunk);
             from += chunk;
         }
     }
