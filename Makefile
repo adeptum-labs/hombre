@@ -2614,14 +2614,14 @@ endif
 SAVE24_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 SAVE24_DUMP := screendump $(abspath $(BUILD))/save24
 SAVE24_MOUSE := mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
-    $(SAVE24_WAIT);mouse_move 0 33;$(SAVE24_WAIT);mouse_button 0;\
+    $(SAVE24_WAIT);mouse_move 0 26;$(SAVE24_WAIT);mouse_button 0;\
     $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
     sendkey r;sendkey a;sendkey m;sendkey shift-dot;\
     sendkey s;sendkey a;sendkey v;sendkey e;sendkey d;sendkey dot;sendkey i;sendkey l;\
     sendkey b;sendkey m;sendkey ret;$(SAVE24_WAIT);sendkey ret;\
     $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
     $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
-    mouse_move -11 -15;$(SAVE24_WAIT);$(SAVE24_DUMP)-png.ppm;\
+    mouse_move -11 -13;$(SAVE24_WAIT);$(SAVE24_DUMP)-png.ppm;\
     mouse_button 1;mouse_button 0;$(SAVE24_WAIT);$(SAVE24_WAIT);\
     sendkey shift-s;sendkey y;sendkey s;sendkey shift-dot;sendkey u;sendkey t;sendkey i;\
     sendkey l;sendkey i;sendkey t;sendkey i;sendkey e;sendkey s;sendkey shift-7;sendkey m;\
