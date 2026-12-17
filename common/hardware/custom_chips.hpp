@@ -158,7 +158,8 @@ public:
     static constexpr u16 kIntMask = 0x7FFF;
     static constexpr u16 kAdkconMask = 0x7FFF;
     static constexpr u16 kBplcon3Mask = 0xFEF7;
-    // ECS Denise: EXTBLKEN, EXTBLKZD, ZDCLKEN, BRDNTRAN, BRDRBLNK
+    // ECS Denise: EXTBLKEN, bit 1 kept as written (BRDSPRT under AGA),
+    // ZDCLKEN, BRDNTRAN, BRDRBLNK
     static constexpr u16 kEcsBplcon3Mask = 0x0037;
     static constexpr u16 kFmodeMask = 0xC00F;
     static constexpr u16 kBplcon3Reset = 0x0C00;
