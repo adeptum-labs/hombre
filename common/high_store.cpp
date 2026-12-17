@@ -37,13 +37,14 @@ u32 pages_for(u32 bytes) {
 
 }  // namespace
 
-bool HighStore::init(const HighBlockSource& source, u32 max_objects) {
+bool HighStore::init(const HighBlockSource& source) {
     source_ = source;
     objects_.clear();
+    free_.clear();
     chunks_.clear();
     hint_ = 0;
     pages_used_ = 0;
-    return objects_.resize(max_objects, Object{});
+    return true;
 }
 
 // The data pages a tree of that height holds.
@@ -70,15 +71,21 @@ const HighStore::Object* HighStore::object(u32 handle) const {
 }
 
 u32 HighStore::create(u32 bytes) {
-    u32 slot = 0;
-    while (slot < objects_.size() && objects_[slot].used) {
-        ++slot;
+    u32 handle = 0;
+    if (!free_.empty()) {
+        handle = free_.back();
+        free_.pop_back();
+        objects_[handle - 1] = Object{0, 0, 0, true};
+    } else {
+        if (!objects_.push_back(Object{0, 0, 0, true})) {
+            return 0;
+        }
+        if (!free_.reserve(objects_.size())) {
+            objects_.pop_back();
+            return 0;
+        }
+        handle = objects_.size();
     }
-    if (slot == objects_.size()) {
-        return 0;
-    }
-    objects_[slot] = Object{0, 0, 0, true};
-    const u32 handle = slot + 1;
     if (!grow(handle, bytes)) {
         destroy(handle);
         return 0;
@@ -109,6 +116,7 @@ void HighStore::destroy(u32 handle) {
         free_tree(o->root, o->height, o->pages);
     }
     *o = Object{};
+    free_.push_back(handle);
 }
 
 u64 HighStore::room(u32 handle) const {

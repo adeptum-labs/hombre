@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "high_store.hpp"
 
 #include <vector>
@@ -76,7 +77,7 @@ u8 pattern(u32 i) {
 void a_small_object_takes_one_page() {
     FakeSource src(2);
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     const u32 h = store.create(100);
     CHECK_EQ(h, 1u);
     CHECK_EQ(store.room(h), 4096u);
@@ -88,7 +89,7 @@ void a_small_object_takes_one_page() {
 void objects_share_a_block() {
     FakeSource src(2);
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     CHECK(store.create(1) != 0);
     CHECK(store.create(4096) != 0);
     CHECK(store.create(10) != 0);
@@ -99,7 +100,7 @@ void objects_share_a_block() {
 void contents_survive_growth_through_two_levels() {
     FakeSource src(4);
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     const u32 h = store.create(4096);
     std::vector<u8> data(3u << 20);
     for (u32 i = 0; i < data.size(); ++i) {
@@ -127,7 +128,7 @@ void contents_survive_growth_through_two_levels() {
 void a_failed_create_takes_nothing() {
     FakeSource src(1);  // 512 pages
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     // 256 data pages and a root each.
     CHECK(store.create(1u << 20) != 0);
     CHECK_EQ(store.pages_used(), 257u);
@@ -139,7 +140,7 @@ void a_failed_create_takes_nothing() {
 void a_failed_grow_keeps_the_contents() {
     FakeSource src(1);
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     const u32 h = store.create(4);
     store.write(h, 0, reinterpret_cast<const u8*>("abcd"), 4);
     CHECK(!store.grow(h, 4u << 20));
@@ -152,7 +153,7 @@ void a_failed_grow_keeps_the_contents() {
 void bad_handles_do_nothing() {
     FakeSource src(1);
     HighStore store;
-    CHECK(store.init(src.source(), 8));
+    CHECK(store.init(src.source()));
     u8 byte = 7;
     store.read(0, 0, &byte, 1);
     store.write(9, 0, &byte, 1);
@@ -168,13 +169,60 @@ void bad_handles_do_nothing() {
     CHECK_EQ(byte, 7u);
 }
 
-void the_table_has_a_limit() {
+void the_table_grows() {
+    FakeSource src(4);  // 2048 pages
+    HighStore store;
+    CHECK(store.init(src.source()));
+    std::vector<u32> handles;
+    for (u32 i = 0; i < 1500; ++i) {
+        const u32 h = store.create(1);
+        CHECK(h != 0);
+        handles.push_back(h);
+    }
+    CHECK_EQ(store.pages_used(), 1500u);
+    for (u32 i = 0; i < 10; ++i) {
+        store.destroy(handles[i]);
+    }
+    for (u32 i = 0; i < 10; ++i) {
+        CHECK_EQ(store.create(1), handles[9 - i]);
+    }
+    CHECK_EQ(store.pages_used(), 1500u);
+}
+
+void a_table_that_cannot_grow_takes_nothing() {
     FakeSource src(1);
     HighStore store;
-    CHECK(store.init(src.source(), 2));
-    CHECK(store.create(1) != 0);
-    CHECK(store.create(1) != 0);
-    CHECK_EQ(store.create(1), 0u);
+    CHECK(store.init(src.source()));
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK(store.create(1) != 0);
+    }
+    const u64 pages = store.pages_used();
+    {
+        FailingMemory none(0);
+        CHECK_EQ(store.create(1), 0u);
+    }
+    CHECK_EQ(store.pages_used(), pages);
+    CHECK_EQ(src.out, 1u);
+}
+
+void table_pages_count_as_used() {
+    FakeSource src(1);
+    HighStore store;
+    CHECK(store.init(src.source()));
+    const u64 page = store.take_table_page();
+    CHECK(page != 0);
+    CHECK_EQ(store.pages_used(), 1u);
+    CHECK_EQ(store.blocks_held(), 1u);
+    const u8* at = store.table_page(page);
+    CHECK(at != nullptr);
+    bool cleared = true;
+    for (u32 i = 0; i < HighStore::kPageBytes; ++i) {
+        cleared = cleared && at[i] == 0;
+    }
+    CHECK(cleared);
+    store.give_table_page(page);
+    CHECK_EQ(store.pages_used(), 0u);
+    CHECK_EQ(store.blocks_held(), 0u);
 }
 
 }  // namespace
@@ -186,6 +234,8 @@ int main() {
     a_failed_create_takes_nothing();
     a_failed_grow_keeps_the_contents();
     bad_handles_do_nothing();
-    the_table_has_a_limit();
+    the_table_grows();
+    a_table_that_cannot_grow_takes_nothing();
+    table_pages_count_as_used();
     return check::finish("test_high_store");
 }

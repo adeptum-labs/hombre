@@ -7848,7 +7848,7 @@ void assign_lock_and_remove() {
 void ram_files_live_past_the_guest() {
     FakeSource src(8);
     HighStore store;
-    CHECK(store.init(src.source(), RamFs::kMaxNodes));
+    CHECK(store.init(src.source()));
     g_dos.set_high_store(&store);
     Rig r;
     const u32 out = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);

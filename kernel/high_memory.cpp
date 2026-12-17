@@ -24,7 +24,6 @@
 #include "high_memory.hpp"
 
 #include "../common/high_store.hpp"
-#include "../common/ram_fs.hpp"
 #include "../common/serial.hpp"
 #include "page_alloc.hpp"
 
@@ -99,8 +98,8 @@ HighStore* high_memory_ram_store() {
         return nullptr;
     }
     if (!ram_store_ready) {
-        ram_store_ready = ram_store.init(
-            HighBlockSource{nullptr, &store_take, &store_give, &phys_at}, RamFs::kMaxNodes);
+        ram_store_ready =
+            ram_store.init(HighBlockSource{nullptr, &store_take, &store_give, &phys_at});
     }
     return ram_store_ready ? &ram_store : nullptr;
 }

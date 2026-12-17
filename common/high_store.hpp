@@ -53,8 +53,8 @@ public:
 
     constexpr HighStore() = default;
 
-    // Room for max_objects objects. False when the table finds no memory.
-    bool init(const HighBlockSource& source, u32 max_objects);
+    // The source of the objects' memory; the table grows as needed.
+    bool init(const HighBlockSource& source);
 
     // A new object with room for bytes, at least one page; 0 when memory
     // or the table ran out.
@@ -68,6 +68,13 @@ public:
     // object, nothing is read or written.
     void read(u32 handle, u32 pos, u8* dst, u32 n) const;
     void write(u32 handle, u32 pos, const u8* src, u32 n);
+
+    // A cleared page for its user's own tables, counted in pages_used; 0
+    // when memory ran out.
+    u64 take_table_page() { return take_page(true); }
+    void give_table_page(u64 phys) { give_page(phys); }
+    // The kernel's pointer to such a page.
+    u8* table_page(u64 phys) const { return page(phys); }
 
     u64 room(u32 handle) const;
     u32 blocks_held() const { return chunks_.size(); }
@@ -101,6 +108,7 @@ private:
 
     HighBlockSource source_{};
     NothrowArray<Object> objects_;
+    NothrowArray<u32> free_;      // handles of destroyed objects
     NothrowArray<Chunk> chunks_;  // in address order
     u32 hint_ = 0;
     u64 pages_used_ = 0;
