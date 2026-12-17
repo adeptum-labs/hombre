@@ -2311,7 +2311,9 @@ check-patch-selftest: $(TEST_DISK)
 # The last boot runs Palette three times, with IPrefs and no saved screen
 # mode: Quit chosen from a menu held open for a while, Quit by its command
 # key, and Use, after which the Workbench keeps its screen. Up and Return in
-# the shell run Palette again.
+# the shell run Palette again. A fourth boot assigns ENV: as the
+# Startup-Sequence does, so the seeded screenmode.prefs reaches IPrefs; under
+# ECS the Workbench must keep its screen and Palette must open on it.
 WBP_CLICK := mouse_button 1;mouse_button 0
 WBP_WAIT  := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 WBPATTERN_PICTURE_MOUSE := mouse_move -90 -139;$(WBP_CLICK);mouse_move 0 22;$(WBP_CLICK);\
@@ -2359,6 +2361,10 @@ check-wbpattern: image $(PIC_DISK)
 	test "$$(grep -c 'm68k: extras3.1:prefs/palette returned 0' build/serial.log)" -eq 3
 	bash tools/log_order.sh build/serial.log \
 	    "m68k: extras3.1:prefs/palette returned 0" "intuition: Workbench opened"
+	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
+	    --keys "a s s i g n spc e n v shift-dot spc r a m shift-dot e n v ret a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret i p r e f s ret l o a d w b ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 p a l e t t e ret" \
+	    --absent "intuition: Workbench screen " \
+	    "intuition: window Palette Preferences opened"
 else
 check-wbpattern:
 	@echo "set DISK=<Workbench disk> and DISK1=<Extras disk>" >&2; exit 1
