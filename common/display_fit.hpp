@@ -35,6 +35,8 @@ struct Fit {
     u32 y;
     u32 width;
     u32 height;
+
+    bool operator==(const Fit&) const = default;
 };
 
 constexpr Fit fit_square(u32 fb_width, u32 fb_height, u32 mode_width, u32 mode_height) {
@@ -47,6 +49,46 @@ constexpr Fit fit_square(u32 fb_width, u32 fb_height, u32 mode_width, u32 mode_h
     if (height > fb_height) {
         height = fb_height;
         width = u64{fb_height} * mode_width / mode_height;
+    }
+    return Fit{static_cast<u32>((fb_width - width) / 2), static_cast<u32>((fb_height - height) / 2),
+               static_cast<u32>(width), static_cast<u32>(height)};
+}
+
+// Where an Amiga screen goes: as large as the framebuffer holds, centred,
+// its shape between the mode's own (shape_width by shape_height, the shape
+// its pixels are square in) and 16:10, as near the framebuffer's shape as
+// that allows. A framebuffer 16:10 or wider gets the 16:10 box of every
+// mode; a narrower one gives a PAL mode (5:4) more of its height. The box
+// is kept within max_width by max_height, shape kept.
+constexpr Fit fit_amiga(u32 fb_width, u32 fb_height, u32 shape_width, u32 shape_height,
+                        u32 max_width, u32 max_height) {
+    if (fb_width == 0 || fb_height == 0 || shape_width == 0 || shape_height == 0 ||
+        max_width == 0 || max_height == 0) {
+        return Fit{0, 0, fb_width, fb_height};
+    }
+    constexpr u32 kShapeWidth = 16;
+    constexpr u32 kShapeHeight = 10;
+    const bool narrower = u64{shape_width} * kShapeHeight < u64{shape_height} * kShapeWidth;
+    const u32 lo_width = narrower ? shape_width : kShapeWidth;
+    const u32 lo_height = narrower ? shape_height : kShapeHeight;
+    const u32 hi_width = narrower ? kShapeWidth : shape_width;
+    const u32 hi_height = narrower ? kShapeHeight : shape_height;
+    u64 width = fb_width;
+    u64 height = fb_height;
+    if (u64{fb_width} * hi_height > u64{fb_height} * hi_width) {
+        height = fb_height;
+        width = u64{fb_height} * hi_width / hi_height;
+    } else if (u64{fb_width} * lo_height < u64{fb_height} * lo_width) {
+        width = fb_width;
+        height = u64{fb_width} * lo_height / lo_width;
+    }
+    if (width > max_width) {
+        height = height * max_width / width;
+        width = max_width;
+    }
+    if (height > max_height) {
+        width = width * max_height / height;
+        height = max_height;
     }
     return Fit{static_cast<u32>((fb_width - width) / 2), static_cast<u32>((fb_height - height) / 2),
                static_cast<u32>(width), static_cast<u32>(height)};

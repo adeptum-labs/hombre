@@ -68,6 +68,42 @@ void small_mode_scaled_up_centred() {
     CHECK_EQ(wide.y, 152u);
 }
 
+void same_fit(const Fit& f, u32 x, u32 y, u32 width, u32 height) {
+    CHECK_EQ(f.x, x);
+    CHECK_EQ(f.y, y);
+    CHECK_EQ(f.width, width);
+    CHECK_EQ(f.height, height);
+}
+
+void fit_amiga_boxes_for_pal_and_ntsc_shapes() {
+    same_fit(fit_amiga(1280, 800, 640, 512, 4096, 4096), 0, 0, 1280, 800);
+    same_fit(fit_amiga(1280, 800, 640, 400, 4096, 4096), 0, 0, 1280, 800);
+    same_fit(fit_amiga(1280, 1024, 640, 512, 4096, 4096), 0, 0, 1280, 1024);
+    same_fit(fit_amiga(1280, 1024, 640, 400, 4096, 4096), 0, 112, 1280, 800);
+    same_fit(fit_amiga(1920, 1080, 640, 512, 4096, 4096), 96, 0, 1728, 1080);
+    same_fit(fit_amiga(1920, 1080, 640, 400, 4096, 4096), 96, 0, 1728, 1080);
+    same_fit(fit_amiga(1024, 768, 640, 512, 4096, 4096), 0, 0, 1024, 768);
+    same_fit(fit_amiga(1024, 768, 640, 400, 4096, 4096), 0, 64, 1024, 640);
+    same_fit(fit_amiga(1600, 1200, 640, 512, 4096, 4096), 0, 0, 1600, 1200);
+    same_fit(fit_amiga(1600, 1200, 640, 400, 4096, 4096), 0, 100, 1600, 1000);
+    same_fit(fit_amiga(1000, 1000, 640, 512, 4096, 4096), 0, 100, 1000, 800);
+    same_fit(fit_amiga(1000, 1000, 640, 400, 4096, 4096), 0, 187, 1000, 625);
+}
+
+void fit_amiga_caps_the_box_and_centres_it() {
+    same_fit(fit_amiga(8192, 8192, 640, 512, 4096, 4096), 2048, 2458, 4096, 3276);
+    same_fit(fit_amiga(8192, 8192, 640, 400, 4096, 4096), 2048, 2816, 4096, 2560);
+}
+
+void fit_amiga_zero_side_returns_the_whole_framebuffer() {
+    same_fit(fit_amiga(0, 1024, 640, 512, 4096, 4096), 0, 0, 0, 1024);
+    same_fit(fit_amiga(1280, 0, 640, 512, 4096, 4096), 0, 0, 1280, 0);
+    same_fit(fit_amiga(1280, 1024, 0, 512, 4096, 4096), 0, 0, 1280, 1024);
+    same_fit(fit_amiga(1280, 1024, 640, 0, 4096, 4096), 0, 0, 1280, 1024);
+    same_fit(fit_amiga(1280, 1024, 640, 512, 0, 4096), 0, 0, 1280, 1024);
+    same_fit(fit_amiga(1280, 1024, 640, 512, 4096, 0), 0, 0, 1280, 1024);
+}
+
 }
 
 int main() {
@@ -75,5 +111,8 @@ int main() {
     shrink_1440p_on_1080p_keeps_the_shape();
     four_by_three_on_wide_screen_is_pillarboxed();
     small_mode_scaled_up_centred();
+    fit_amiga_boxes_for_pal_and_ntsc_shapes();
+    fit_amiga_caps_the_box_and_centres_it();
+    fit_amiga_zero_side_returns_the_whole_framebuffer();
     return check::finish("test_display_fit");
 }
