@@ -2665,30 +2665,32 @@ endif
 # Edit/Copy to clipboard unit 0, then shows RAM:Clipboards/0 with a second
 # MultiView run. The boot skips the Startup-Sequence, makes the LIBS:
 # assign and adds the datatypes, assigns CLIPS: to RAM:Clipboards for the
-# disk's clipboard.device, and opens the picture. On the 640x512 screen's
-# menu bar at y=4 the Project title is hit at 20,4; its 56-pixel name with
-# 8 columns either side is 72 pixels from the bar's 4-pixel inset, so Edit
-# comes next and is hit at 80,4. Edit's first item, Mark, is released at 80,22 and
-# its second, Copy, one 10-pixel row lower at 80,32.
-# Mark is chosen, a rectangle is dragged from 100,150 to 300,250 (200 by
+# disk's clipboard.device, and opens the picture. The pointer moves on an
+# 800-row grid, two units a count, so on the 640x512 screen a count moves
+# it 1.28 rows and from the top edge only some rows are reached. On the
+# menu bar the Project title is hit at 20,5; its 56-pixel name with 8
+# columns either side is 72 pixels from the bar's 4-pixel inset, so Edit
+# comes next and is hit at 80,5. Edit's first item, Mark, is released at
+# 80,23 and its second, Copy, at 80,32.
+# Mark is chosen, a rectangle is dragged from 100,149 to 300,249 (200 by
 # 100 pixels, the end corner left out), Copy is chosen, which the disk's
 # clipboard.device writes to CLIPS:0 once its unit's last opener closes
-# it, and the window's close gadget at 9,22 ends MultiView. With the shell
+# it, and the window's close gadget at 9,21 ends MultiView. With the shell
 # back, the directory is listed and the second MultiView command is typed
 # to show RAM:Clipboards/0. The copied ILBM must say 200 by 100 pixels in
 # both the copy line and the load line of the second run. The same close
 # gadget then ends that run too, typed as Sys: to tell it apart.
 COPY_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 COPY_MOUSE := $(COPY_WAIT);mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
-    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 18;$(COPY_WAIT);\
+    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 14;$(COPY_WAIT);\
     mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
-    mouse_move -2000 -2000;mouse_move 100 150;mouse_button 1;$(COPY_WAIT);\
-    mouse_move 200 100;$(COPY_WAIT);$(COPY_WAIT);mouse_button 0;\
+    mouse_move -2000 -2000;mouse_move 100 117;mouse_button 1;$(COPY_WAIT);\
+    mouse_move 200 78;$(COPY_WAIT);$(COPY_WAIT);mouse_button 0;\
     $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
     mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
-    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 28;$(COPY_WAIT);\
+    $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 21;$(COPY_WAIT);\
     mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
-    mouse_move -2000 -2000;mouse_move 9 22;mouse_button 1;mouse_button 0;\
+    mouse_move -2000 -2000;mouse_move 9 17;mouse_button 1;mouse_button 0;\
     $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
     sendkey l;sendkey i;sendkey s;sendkey t;sendkey spc;sendkey r;sendkey a;sendkey m;\
     sendkey shift-dot;sendkey c;sendkey l;sendkey i;sendkey p;sendkey b;sendkey o;\
@@ -2717,7 +2719,7 @@ check-copy: image $(IMAGETYPES_DISK)
 	    "png.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
 	    "picture.datatype: copied 200x100x24" \
 	    "ilbm24.datatype: 200x100 loaded" "picture.datatype: 200x100x24 on 8 planes" \
-	    "mouse: down 2 at 20,4" "mouse: down 1 at 100,150" "mouse: up 1 at 300,250" \
+	    "mouse: down 2 at 20,5" "mouse: down 1 at 100,149" "mouse: up 1 at 300,249" \
 	    "m68k: sys:utilities/multiview returned 0" \
 	    "m68k: Sys:utilities/multiview returned 0"
 	bash tools/log_order.sh build/serial.log \
