@@ -930,6 +930,28 @@ void movec_usp() {
     CHECK_EQ(r.cpu().usp, 0x12345678u);
 }
 
+// With banked stacks ISP is the supervisor stack pointer: A7, as S is set
+// where MOVEC runs. MSP stays a register of its own, and without banked
+// stacks so does ISP.
+void movec_isp_is_a7_with_banked_stacks() {
+    for (u32 banked : {1u, 0u}) {
+        Rig020 r;
+        // movec isp,d0 ; movec a1,isp ; movec msp,d2
+        r.program(kCode, {0x4E7A, 0x0804, 0x4E7B, 0x9804, 0x4E7A, 0x2803});
+        r.cpu().banked = banked;
+        r.cpu().sr = 0x2000;
+        r.cpu().a[7] = 0x7000;
+        r.cpu().a[1] = 0x6000;
+        g_jit020.control().isp = 0x1234;
+        g_jit020.control().msp = 0x5678;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], banked != 0 ? 0x7000u : 0x1234u);
+        CHECK_EQ(r.cpu().a[7], banked != 0 ? 0x6000u : 0x7000u);
+        CHECK_EQ(g_jit020.control().isp, banked != 0 ? 0x1234u : 0x6000u);
+        CHECK_EQ(r.cpu().d[2], 0x5678u);
+    }
+}
+
 void a_cacr_clear_runs_rewritten_code() {
     Rig020 r;
     r.program(0x20000, {0x7001});  // moveq #1,d0
@@ -1243,6 +1265,7 @@ int main() {
     movec_vbr_round_trip();
     movec_masks_sfc_and_cacr();
     movec_usp();
+    movec_isp_is_a7_with_banked_stacks();
     a_cacr_clear_runs_rewritten_code();
     movec_and_moves_need_supervisor();
     moves_moves_without_flags();

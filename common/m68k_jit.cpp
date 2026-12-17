@@ -1077,7 +1077,15 @@ u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
     case 0x801: move(control.vbr); break;
     case 0x802: move(control.caar); break;
     case 0x803: move(control.msp); break;
-    case 0x804: move(control.isp); break;
+    case 0x804:
+        // With banked stacks ISP is the supervisor stack pointer, which A7
+        // is wherever MOVEC runs.
+        if (cpu->banked != 0) {
+            move(cpu->a[7]);
+        } else {
+            move(control.isp);
+        }
+        break;
     default: break;
     }
     return 0;

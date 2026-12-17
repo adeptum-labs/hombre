@@ -96,8 +96,11 @@
 // MOVEC moves between a general register and one of the machine's control
 // registers (control()); a MOVEC to CACR that sets C or CE drops every
 // translated block before the next one runs, since the program may have
-// changed code the code watch did not see. MOVES moves between a register
-// and memory with the function codes ignored and the flags unchanged.
+// changed code the code watch did not see. With cpu.banked set ISP is A7,
+// the supervisor stack pointer while MOVEC runs; MSP is a register of its
+// own either way, as SR keeps M as data and no exception stacks on a
+// master stack. MOVES moves between a register and memory with the
+// function codes ignored and the flags unchanged.
 //
 // The code region is one set of pages seen through two views: generated
 // code is written through `write` and run from `exec`. When it is full, or
