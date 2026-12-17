@@ -82,8 +82,9 @@ constexpr const char* exit_reason_name(ExitReason why) {
 // With banked set, A7 is the stack pointer of the mode S gives, as on a
 // 68000: what clears S keeps A7 in ssp and takes A7 from usp, and an
 // exception taken in user mode keeps A7 in usp and stacks its frame from
-// ssp. A program that owns the machine runs so, as its interrupts must not
-// write below its user stack pointer, which it may point at its data.
+// ssp. Exec banks a task's stacks at its first entry into supervisor mode,
+// and a boot block's program from its start, as interrupts must not write
+// below a user stack pointer the program may point at its data.
 struct CpuState {
     u32 d[8];
     u32 a[8];

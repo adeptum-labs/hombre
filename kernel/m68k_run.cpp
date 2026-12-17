@@ -4541,9 +4541,11 @@ static void boot_task_body(void* arg) {
     machine.cpu.a[7] = stack_top;
     machine.cpu.sr = 0;
     machine.cpu.exit = ExitReason::None;
-    // A program that owns the machine has a supervisor stack of its own, as
-    // on a 68000: its interrupts must not write below its user stack
-    // pointer, which it may point at its data.
+    // A program that owns the machine has its supervisor stack from the
+    // start, allocated before it may take MemList's memory as its own; other
+    // tasks get theirs from exec at their first entry into supervisor mode.
+    // Its interrupts must not write below its user stack pointer, which it
+    // may point at its data.
     machine.cpu.ssp = supervisor_stack + kSupervisorStackBytes;
     machine.cpu.banked = 1;
     // A program written for a machine of its own counts on the blitter's
