@@ -235,6 +235,19 @@ void figures_tell_the_window_and_the_pool() {
     CHECK_EQ(none.program_units, 0u);
 }
 
+void units_held_counts_every_key() {
+    FakeMmu mmu(16, nullptr);
+    PrivateSpaces s;
+    s.reset(mmu.host(), 8);
+    CHECK(s.alloc(1, 5 * kMiB, 0) != 0);
+    CHECK(s.create_store(2, 10 * kMiB, 0) != 0);
+    CHECK_EQ(s.units_held(), 8u);
+    CHECK_EQ(s.end(1), 3u);
+    CHECK_EQ(s.units_held(), 5u);
+    s.end_all();
+    CHECK_EQ(s.units_held(), 0u);
+}
+
 void reaches_checks_every_unit() {
     FakeMmu mmu(4, nullptr);
     PrivateSpaces s;
@@ -383,6 +396,7 @@ int main() {
     stores_are_not_bounded();
     running_out_of_table_memory_fails_cleanly();
     figures_tell_the_window_and_the_pool();
+    units_held_counts_every_key();
     reaches_checks_every_unit();
     without_a_host_nothing_is_given();
     return check::finish("test_private_spaces");

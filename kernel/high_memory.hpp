@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/high_figures.hpp"
 #include "../common/high_pool.hpp"
 #include "../common/types.hpp"
 
@@ -42,5 +43,9 @@ HighPool* high_pool();
 
 // The store RAM: keeps its files in, over the pool; null without a pool.
 HighStore* high_memory_ram_store();
+
+// The figures of the memory past the guest, private memory left out; all 0
+// without a pool.
+void high_memory_figures(HighFigures& out);
 
 }

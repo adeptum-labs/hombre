@@ -991,6 +991,15 @@ u32 Exec::alloc_mem_low(u32 bytes, u32 flags, bool handlers) {
     return block;
 }
 
+void Exec::flush_memory() {
+    for (u32 i = 0; i < 10; ++i) {
+        const u32 block = alloc_mem_low(0x7FFFFFF0u, MEMF_PUBLIC, true);
+        if (block != 0) {
+            free_mem(block, 0x7FFFFFF0u);
+        }
+    }
+}
+
 // body of: AllocPooled
 u32 Exec::alloc_pooled_body(u32 pool, u32 bytes, bool handlers) {
     if (bytes == 0 || bytes > 0xFFFFFFFFu - 8 - kPooledHeader) {

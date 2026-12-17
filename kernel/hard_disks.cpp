@@ -50,6 +50,7 @@ constexpr u64 pages_for(u64 bytes) {
 // volumes keep pointers to them.
 constinit BlockCache disk_caches[kMaxHardDisks]{};
 constinit bool disk_cache_ready[kMaxHardDisks]{};
+constinit u64 high_cache_bytes = 0;
 
 struct PartitionWindow {
     BlockCache* cache;
@@ -375,6 +376,7 @@ void hard_disks_use_high_memory(PhysAllocator& pages, HighPool& pool) {
         disk_caches[n].init(mounted_disks[n].dev, reinterpret_cast<BlockCache::Entry*>(base),
                             reinterpret_cast<u32*>(base + layout.buckets_at),
                             base + layout.data_at, layout.count);
+        high_cache_bytes += bytes;
         free_cache_memory(pages, disk_cache_memory[n]);
         write_prefix(n);
         serial::write("cache ");
@@ -507,6 +509,10 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
 
 BlockCache* hard_disk_cache(u32 n) {
     return n < kMaxHardDisks && disk_cache_ready[n] ? &disk_caches[n] : nullptr;
+}
+
+u64 hard_disks_high_cache_bytes() {
+    return high_cache_bytes;
 }
 
 u32 hard_disks_with_serial(u32 serial, HardBootVolume& out) {

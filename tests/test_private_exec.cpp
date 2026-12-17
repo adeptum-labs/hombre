@@ -201,6 +201,53 @@ void no_memory_for_the_books_answers_zero() {
     CHECK_EQ(mmu.taken(), 1u);
 }
 
+struct FakeHighFigures {
+    static void read(void* ctx, HighFigures& out) {
+        const HighFigures& f = *static_cast<const HighFigures*>(ctx);
+        out.pool = f.pool;
+        out.free = f.free;
+        out.ram_disk = f.ram_disk;
+        out.ram_spare = f.ram_spare;
+        out.caches = f.caches;
+    }
+};
+
+void high_figures_add_private_memory() {
+    Reservation res(kTestGuestBytes);
+    FakeMmu mmu(8, res.base);
+    Rig r(res.base);
+    g_exec.set_private_host(mmu.host(), 8);
+    HighFigures source;
+    source.pool = 1ull << 30;
+    source.free = 512ull << 20;
+    source.ram_disk = 4096000;
+    source.ram_spare = 98304;
+    source.caches = 532676608;
+    g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighFigures::read});
+    CHECK_EQ(alloc_private(r, 5 * kMiB, 0), kPrivateWindowStart);
+    const HighFigures f = g_exec.high_figures();
+    CHECK_EQ(f.pool, source.pool);
+    CHECK_EQ(f.free, source.free);
+    CHECK_EQ(f.ram_disk, source.ram_disk);
+    CHECK_EQ(f.ram_spare, source.ram_spare);
+    CHECK_EQ(f.caches, source.caches);
+    CHECK_EQ(f.private_memory, 6291456ull);
+    PrivateFigures pf{};
+    CHECK(g_exec.private_figures(pf));
+    CHECK_EQ(pf.program_units, 3u);
+    g_exec.set_high_figures_source(HighFiguresSource{});
+    g_exec.set_private_host(PrivateHost{}, 0);
+    const HighFigures none = g_exec.high_figures();
+    CHECK_EQ(none.pool, 0u);
+    CHECK_EQ(none.free, 0u);
+    CHECK_EQ(none.ram_disk, 0u);
+    CHECK_EQ(none.ram_spare, 0u);
+    CHECK_EQ(none.caches, 0u);
+    CHECK_EQ(none.private_memory, 0u);
+    PrivateFigures nofigures{};
+    CHECK(!g_exec.private_figures(nofigures));
+}
+
 void exec_says_60_1() {
     Rig r;
     CHECK_EQ(r.get16(r.base() + LIB_VERSION), 60u);
@@ -217,6 +264,7 @@ int main() {
     private_info_fills_what_fits();
     without_a_host_there_is_none();
     no_memory_for_the_books_answers_zero();
+    high_figures_add_private_memory();
     exec_says_60_1();
     return check::finish("test_private_exec");
 }

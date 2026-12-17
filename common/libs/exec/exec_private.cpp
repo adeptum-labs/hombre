@@ -89,6 +89,24 @@ bool Exec::private_caller(u64& key) const {
     return true;
 }
 
+HighFigures Exec::high_figures() const {
+    HighFigures f;
+    if (high_source_.read != nullptr) {
+        high_source_.read(high_source_.ctx, f);
+    }
+    f.private_memory = u64{private_.units_held()} * kPrivateUnit;
+    return f;
+}
+
+bool Exec::private_figures(PrivateFigures& out) const {
+    u64 key = 0;
+    if (!private_caller(key)) {
+        return false;
+    }
+    out = private_.figures(key);
+    return true;
+}
+
 void ExecOps::alloc_private(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     u64 key = 0;

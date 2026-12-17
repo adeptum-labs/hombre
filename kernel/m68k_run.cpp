@@ -3424,6 +3424,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("exec init failed");
         return false;
     }
+    exec.set_high_figures_source(
+        HighFiguresSource{nullptr, [](void*, HighFigures& out) { high_memory_figures(out); }});
     // Programs that ask get private memory above 2 GiB, on a machine with
     // memory past the guest whose guest has its own tables.
     if (HighPool* pool = high_pool(); pool != nullptr && guest_base != nullptr &&

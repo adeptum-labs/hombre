@@ -110,6 +110,8 @@ public:
     u32 map(u64 key, u32 handle, u32 offset, u32 bytes, u32 address);
     bool unmap(u64 key, u32 address, u32 bytes);
     PrivateFigures figures(u64 key) const;
+    // The units all keys hold, mapped or not.
+    u32 units_held() const;
 
     // Whether every byte of [address, address + bytes) shows for key.
     bool reaches(u64 key, u32 address, u32 bytes) const;

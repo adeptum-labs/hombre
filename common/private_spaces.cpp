@@ -357,6 +357,14 @@ bool PrivateSpaces::unmap(u64 key, u32 address, u32 bytes) {
     return true;
 }
 
+u32 PrivateSpaces::units_held() const {
+    u32 total = 0;
+    for (const Space* s : spaces_) {
+        total += s->units;
+    }
+    return total;
+}
+
 PrivateFigures PrivateSpaces::figures(u64 key) const {
     PrivateFigures f;
     f.pool_units = enabled() ? host_.blocks_left(host_.ctx) : 0;

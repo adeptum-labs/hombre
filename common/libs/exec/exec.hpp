@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../high_figures.hpp"
 #include "../../library_lock.hpp"
 #include "../../m68k_cpu.hpp"
 #include "../../m68k_jit.hpp"
@@ -679,6 +680,27 @@ public:
     // limit_units of it; a host without take_block turns it off. What the
     // old host gave goes back to it first.
     void set_private_host(const PrivateHost& host, u32 limit_units);  // helper: sets Hombre up
+
+    // Gives exec the kernel's figures of the memory past the guest. Kept
+    // across init.
+    // helper: sets Hombre up
+    void set_high_figures_source(const HighFiguresSource& source) { high_source_ = source; }
+
+    // The memory past the guest: what the source reads, and the private
+    // memory every program holds. All 0 without a source and private memory.
+    // helper: Hombre's memory figures
+    HighFigures high_figures() const;
+
+    // What PrivateInfo would fill in for the running task, in units; false
+    // where it would return 0.
+    // helper: Hombre's memory figures
+    bool private_figures(PrivateFigures& out) const;
+
+    // Asks ten times for 0x7FFFFFF0 bytes of MEMF_PUBLIC memory, through the
+    // AllocMem gate and the memory handlers, as Avail's FLUSH does, and frees
+    // anything it gets.
+    // helper: the Avail command
+    void flush_memory();
 
     static constexpr u32 kMaxTimerHooks = 8;
 
@@ -1822,6 +1844,7 @@ private:
     bool private_caller(u64& key) const;
     static u8* reach_private(void* ctx, u32 addr, u32 bytes);
     PrivateSpaces private_;
+    HighFiguresSource high_source_{};
 
     m68k::Machine* m_ = nullptr;
     u32 base_ = 0;

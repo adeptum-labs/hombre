@@ -70,6 +70,9 @@ class HighPool;
 // before tasks start.
 void hard_disks_use_high_memory(PhysAllocator& pages, HighPool& pool);
 
+// The bytes of the pool the hard disks' caches hold.
+u64 hard_disks_high_cache_bytes();
+
 // The first FAT volume hard_disks_with_serial found, and whether it may be
 // written.
 struct HardBootVolume {

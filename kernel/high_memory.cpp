@@ -25,6 +25,7 @@
 
 #include "../common/high_store.hpp"
 #include "../common/serial.hpp"
+#include "hard_disks.hpp"
 #include "page_alloc.hpp"
 
 namespace hombre {
@@ -102,6 +103,25 @@ HighStore* high_memory_ram_store() {
             ram_store.init(HighBlockSource{nullptr, &store_take, &store_give, &phys_at});
     }
     return ram_store_ready ? &ram_store : nullptr;
+}
+
+void high_memory_figures(HighFigures& out) {
+    out.pool = 0;
+    out.free = 0;
+    out.ram_disk = 0;
+    out.ram_spare = 0;
+    out.caches = 0;
+    if (!pool.ready()) {
+        return;
+    }
+    out.pool = u64{pool.total_blocks()} * HighPool::kBlockBytes;
+    out.free = u64{pool.free_blocks()} * HighPool::kBlockBytes;
+    if (ram_store_ready) {
+        out.ram_disk = ram_store.pages_used() * HighStore::kPageBytes;
+        out.ram_spare =
+            u64{ram_store.blocks_held()} * HighStore::kBlockBytes - out.ram_disk;
+    }
+    out.caches = hard_disks_high_cache_bytes();
 }
 
 }
