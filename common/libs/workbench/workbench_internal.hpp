@@ -112,6 +112,7 @@ inline constexpr u32 kMinDrawerWidth = 90;
 inline constexpr u32 kMinDrawerHeight = 56;
 inline constexpr i32 kCascadeX = 40;
 inline constexpr u32 kMaxWindowTitle = 64;
+inline constexpr u32 kScreenTitleBytes = 96;
 inline constexpr u32 kClipBytes = ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
 
 // The room for a slider across its border: twelve pixels in each, a

@@ -1053,14 +1053,14 @@ void Workbench::refresh_title() {
         return;
     }
     if (title_buffer_ == 0) {
-        title_buffer_ = exec_->alloc_mem(kMaxWindowTitle, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        title_buffer_ = exec_->alloc_mem(kScreenTitleBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         root = find_window(kRootWindow);
         if (title_buffer_ == 0 || root == nullptr) {
             return;
         }
     }
-    char digits[16];
-    char text[kMaxWindowTitle];
+    char figure[24];
+    char text[kScreenTitleBytes];
     u32 at = 0;
     auto put = [&](const char* part) {
         for (u32 i = 0; part[i] != '\0' && at + 1 < sizeof text; ++i) {
@@ -1068,8 +1068,9 @@ void Workbench::refresh_title() {
         }
     };
     put("Hombre Workbench  ");
-    format_u64(digits, sizeof digits, exec_->avail_mem(ndk::MEMF_CHIP), 10);
-    put(digits);
+    const u32 chip = exec_->avail_mem(ndk::MEMF_CHIP);
+    format_memory(figure, sizeof figure, chip);
+    put(figure);
     put(" graphics mem  ");
     const u32 other = exec_->avail_mem(ndk::MEMF_FAST);
     // A patch on AvailMem may take the other memory away, and give it back.
@@ -1077,8 +1078,14 @@ void Workbench::refresh_title() {
         no_other_mem_ = other == 0;
         LogLine().text("workbench: title other mem ").text(no_other_mem_ ? "0" : "back").send();
     }
-    format_u64(digits, sizeof digits, other, 10);
-    put(digits);
+    // The memory past the guest counts as other memory; a patch that takes
+    // the other memory away takes it too.
+    u64 other_bytes = 0;
+    if (other != 0) {
+        other_bytes = u64{other} + exec_->high_figures().available();
+    }
+    format_memory(figure, sizeof figure, other_bytes);
+    put(figure);
     put(" other mem");
     text[at] = '\0';
     Bus b(*machine_);

@@ -158,6 +158,52 @@ u32 logged_count(const std::string& text) {
     return count;
 }
 
+struct FakeHighSource {
+    static void read(void* ctx, HighFigures& out) {
+        const HighFigures& f = *static_cast<const HighFigures*>(ctx);
+        out.pool = f.pool;
+        out.free = f.free;
+        out.ram_disk = f.ram_disk;
+        out.ram_spare = f.ram_spare;
+        out.caches = f.caches;
+    }
+};
+
+struct MemoryFigure {
+    u64 milli = 0;
+    u64 unit = 0;
+};
+
+MemoryFigure parse_memory_figure(const std::string& text) {
+    const usize dot = text.find('.');
+    CHECK(dot != std::string::npos && dot > 0);
+    const usize space = text.find(' ', dot);
+    CHECK(space != std::string::npos);
+    CHECK_EQ(space - dot - 1, 3u);
+    MemoryFigure f;
+    for (usize i = 0; i < dot; ++i) {
+        CHECK(text[i] >= '0' && text[i] <= '9');
+        f.milli = f.milli * 10 + static_cast<u64>(text[i] - '0');
+    }
+    u64 fraction = 0;
+    for (usize i = dot + 1; i < space; ++i) {
+        CHECK(text[i] >= '0' && text[i] <= '9');
+        fraction = fraction * 10 + static_cast<u64>(text[i] - '0');
+    }
+    f.milli = f.milli * 1000 + fraction;
+    const std::string suffix = text.substr(space + 1);
+    if (suffix == "KB") {
+        f.unit = 1024;
+    } else if (suffix == "MB") {
+        f.unit = u64{1024} * 1024;
+    } else if (suffix == "GB") {
+        f.unit = u64{1024} * 1024 * 1024;
+    } else {
+        CHECK(false);
+    }
+    return f;
+}
+
 // --- the .info files of the test disk ------------------------------------
 
 struct Info {
@@ -1076,10 +1122,39 @@ void the_title_asks_avail_mem() {
     CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::SetFunction, args, old));
     r.put32(code + 6, old);
     g_jit.flush();
+    HighFigures source;
+    source.pool = 3ull << 30;
+    source.free = 3ull << 30;
+    g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighSource::read});
     r.workbench.open_desktop();
     const std::string title = r.str(r.get32(r.screen + sc_Title));
-    CHECK(title.find(" graphics mem  0 other mem") != std::string::npos);
+    CHECK(title.find(" graphics mem  0.000 KB other mem") != std::string::npos);
     CHECK(logged("workbench: title other mem 0"));
+    g_exec.set_high_figures_source(HighFiguresSource{});
+}
+
+void the_title_counts_high_memory() {
+    Rig r;
+    const u32 code = g_exec.raw_alloc(8, ndk::MEMF_PUBLIC);
+    r.put16(code, 0x203C);  // MOVE.L #$00100000,D0
+    r.put32(code + 2, 0x00100000u);
+    r.put16(code + 6, 0x4E75);  // RTS
+    LibraryCall args;
+    args.a[1] = g_exec.exec_base();
+    args.a[0] = 0 - exec_lvo::AvailMem;
+    args.d[0] = code;
+    u32 old = 0;
+    CHECK(g_exec.call_library(g_exec.exec_base(), exec_lvo::SetFunction, args, old));
+    g_jit.flush();
+    HighFigures source;
+    source.pool = 3ull << 30;
+    source.free = 3ull << 30;
+    g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighSource::read});
+    r.workbench.open_desktop();
+    const std::string title = r.str(r.get32(r.screen + sc_Title));
+    CHECK(title == "Hombre Workbench  1.000 MB graphics mem  3.000 GB other mem");
+    g_exec.write_vector(g_exec.exec_base(), g_exec.exec_base() - exec_lvo::AvailMem, old);
+    g_exec.set_high_figures_source(HighFiguresSource{});
 }
 
 void desktop_shows_the_volumes_and_their_menus() {
@@ -1120,10 +1195,14 @@ void desktop_shows_the_volumes_and_their_menus() {
     CHECK(fast_end != std::string::npos);
     CHECK_EQ(fast_end + fast_label.size(), title.size());
     const usize chip_begin = prefix.size();
-    const u32 chip = static_cast<u32>(std::stoul(title.substr(chip_begin, chip_end - chip_begin)));
-    const u32 fast = static_cast<u32>(std::stoul(title.substr(fast_begin, fast_end - fast_begin)));
-    CHECK(chip > 0 && chip <= kTestChipEnd - kFreeStart);
-    CHECK(fast > 0 && fast <= kTestGuestBytes - kTestChipEnd);
+    const std::string chip_text = title.substr(chip_begin, chip_end - chip_begin);
+    const std::string fast_text = title.substr(fast_begin, fast_end - fast_begin);
+    const MemoryFigure chip = parse_memory_figure(chip_text);
+    const MemoryFigure other = parse_memory_figure(fast_text);
+    const u64 chip_bytes = chip.milli * chip.unit / 1000;
+    const u64 fast_bytes = other.milli * other.unit / 1000;
+    CHECK(chip_bytes > 0 && chip_bytes <= kTestChipEnd - kFreeStart);
+    CHECK(fast_bytes > 0 && fast_bytes <= kTestGuestBytes - kTestChipEnd);
 }
 
 void drawer_icons_keep_their_positions_and_use_the_grid() {
@@ -9108,6 +9187,7 @@ int main() {
     workbench_task_13_entry_starts_the_workbench_and_replies();
     desktop_shows_the_volumes_and_their_menus();
     the_title_asks_avail_mem();
+    the_title_counts_high_memory();
     drawer_icons_keep_their_positions_and_use_the_grid();
     clicks_select_and_double_click_opens();
     a_double_click_opens_when_the_button_comes_up();
