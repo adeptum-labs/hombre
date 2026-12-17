@@ -863,6 +863,15 @@ void register_bit_fields() {
     }
     {
         Rig020 r;
+        r.program(kCode, {0xE8C0, 0x8108});  // bftst d0{4:8}, bit 15 set
+        r.cpu().d[0] = 0x10045678;
+        r.cpu().sr = 0x2000;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().sr & kZ, kZ);
+        CHECK_EQ(r.cpu().sr & kN, 0);
+    }
+    {
+        Rig020 r;
         r.program(kCode, {0xECC1, 0x0885});  // bfclr d1{d2:5}
         r.cpu().d[1] = 0xFFFFFFFF;
         r.cpu().d[2] = 0;
@@ -1037,6 +1046,17 @@ void memory_bit_fields() {
     }
     {
         Rig020 r;
+        r.program(kCode, {0xE9D0, 0xB862});  // bfextu (a0){d1:d2},d3, bit 15 set
+        r.put32(kData, 0x12345678);
+        r.put8(kData + 4, 0x9A);
+        r.cpu().a[0] = kData;
+        r.cpu().d[1] = 4;
+        r.cpu().d[2] = 8;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[3], 0x23u);
+    }
+    {
+        Rig020 r;
         r.program(kCode, {0xE9D0, 0x3862});  // the same, four bits before the address
         r.put8(kData - 1, 0x0F);
         r.put8(kData, 0xF0);
@@ -1073,6 +1093,19 @@ void memory_bit_fields() {
         CHECK_EQ(r.go(), ExitReason::Halt);
         CHECK_EQ(r.get8(kData + 4), 0xC5u);
         CHECK_EQ(r.get8(kData + 5), 0x77u);
+    }
+    for (u16 ext : {0x5922u, 0xD922u}) {
+        Rig020 r;
+        r.program(kCode, {0xEFE9, ext, 0x0000});  // bfins d5,(a1){d4:d2}
+        r.put8(kData, 0x30);
+        r.cpu().a[1] = kData;
+        r.cpu().d[5] = 0xA;
+        r.cpu().d[4] = 0;
+        r.cpu().d[2] = 4;
+        r.cpu().sr = 0x2000 | kX;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        CHECK_EQ(r.get8(kData), 0xA0u);
+        CHECK_EQ(r.cpu().sr & 0x1F, kX | kN);
     }
     {
         Rig020 r;

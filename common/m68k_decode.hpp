@@ -1274,7 +1274,7 @@ inline bool known_control_code(u16 control) {
 
 // Whether the instruction's own extension words set a bit the manual leaves
 // zero, or name a control register the 68020 does not have. Such an
-// instruction is Illegal.
+// instruction is Illegal. Bit 15 of a bit field extension word is ignored.
 inline bool reserved_extra(Op op, const u16* extra) {
     switch (op) {
     case Op::MOVEC:
@@ -1286,14 +1286,10 @@ inline bool reserved_extra(Op op, const u16* extra) {
     case Op::CAS2: return ((extra[0] | extra[1]) & 0x0E38) != 0;
     case Op::CMP2:
     case Op::CHK2: return (extra[0] & 0x07FF) != 0;
-    case Op::BFEXTU:
-    case Op::BFEXTS:
-    case Op::BFFFO:
-    case Op::BFINS: return (extra[0] & 0x8000) != 0;
     case Op::BFTST:
     case Op::BFCHG:
     case Op::BFCLR:
-    case Op::BFSET: return (extra[0] & 0xF000) != 0;  // these name no register
+    case Op::BFSET: return (extra[0] & 0x7000) != 0;  // these name no register
     default: return false;
     }
 }

@@ -300,9 +300,75 @@ void arithmetic_and_field_instructions() {
     CHECK_EQ(bfset.words, 3u);
     check_operand(bfset.dst, {Mode::AbsW, 0, 0, 0x1000, 0, 4});
 
-    Insn field_reserved = decode020({0xE9C0, 0x97C0});
-    CHECK(field_reserved.op == Op::Illegal);
-    CHECK_EQ(field_reserved.words, 1u);
+    Insn field_extu = decode020({0xE9C0, 0x97C0});
+    CHECK(field_extu.op == Op::BFEXTU);
+    CHECK_EQ(field_extu.words, 2u);
+    check_operand(field_extu.dst, {Mode::Dn, 0, 0, 0, 0, 0});
+    check_field(field_extu, {1, false, 31, false, 0});
+
+    Insn bftst_top = decode020({0xE8C0, 0x8108});
+    CHECK(bftst_top.op == Op::BFTST);
+    CHECK_EQ(bftst_top.words, 2u);
+    check_operand(bftst_top.dst, {Mode::Dn, 0, 0, 0, 0, 0});
+    check_field(bftst_top, {0, false, 4, false, 8});
+
+    Insn bfexts_top = decode020({0xEBE9, 0xC780, 0x0002});
+    CHECK(bfexts_top.op == Op::BFEXTS);
+    CHECK_EQ(bfexts_top.words, 3u);
+    check_operand(bfexts_top.dst, {Mode::AnDisp, 1, 0, 2, 0, 4});
+    check_field(bfexts_top, {4, false, 30, false, 0});
+
+    Insn bfchg_top = decode020({0xEAD0, 0x81C2});
+    CHECK(bfchg_top.op == Op::BFCHG);
+    CHECK_EQ(bfchg_top.words, 2u);
+    check_operand(bfchg_top.dst, {Mode::AnInd, 0, 0, 0, 0, 0});
+    check_field(bfchg_top, {0, false, 7, false, 2});
+
+    Insn bfffo_top = decode020({0xEDC5, 0xE000});
+    CHECK(bfffo_top.op == Op::BFFFO);
+    CHECK_EQ(bfffo_top.words, 2u);
+    check_operand(bfffo_top.dst, {Mode::Dn, 5, 0, 0, 0, 0});
+    check_field(bfffo_top, {6, false, 0, false, 0});
+
+    Insn bfclr_top = decode020({0xECC1, 0x8885});
+    CHECK(bfclr_top.op == Op::BFCLR);
+    CHECK_EQ(bfclr_top.words, 2u);
+    check_operand(bfclr_top.dst, {Mode::Dn, 1, 0, 0, 0, 0});
+    check_field(bfclr_top, {0, true, 2, false, 5});
+
+    Insn bfset_top = decode020({0xEEF8, 0x8001, 0x1000});
+    CHECK(bfset_top.op == Op::BFSET);
+    CHECK_EQ(bfset_top.words, 3u);
+    check_operand(bfset_top.dst, {Mode::AbsW, 0, 0, 0x1000, 0, 4});
+    check_field(bfset_top, {0, false, 0, false, 1});
+
+    Insn bfins_top = decode020({0xEFE9, 0xD922, 0x0000});
+    CHECK(bfins_top.op == Op::BFINS);
+    CHECK_EQ(bfins_top.words, 3u);
+    check_operand(bfins_top.dst, {Mode::AnDisp, 1, 0, 0, 0, 4});
+    check_field(bfins_top, {5, true, 4, true, 2});
+
+    Insn bfins_plain = decode020({0xEFE9, 0x5922, 0x0000});
+    CHECK(bfins_plain.op == Op::BFINS);
+    CHECK_EQ(bfins_plain.words, 3u);
+    check_operand(bfins_plain.dst, {Mode::AnDisp, 1, 0, 0, 0, 4});
+    check_field(bfins_plain, {5, true, 4, true, 2});
+
+    Insn bftst_bit14 = decode020({0xE8C0, 0x4108});
+    CHECK(bftst_bit14.op == Op::Illegal);
+    CHECK_EQ(bftst_bit14.words, 1u);
+
+    Insn bfchg_bit14 = decode020({0xEAD0, 0x41C2});
+    CHECK(bfchg_bit14.op == Op::Illegal);
+    CHECK_EQ(bfchg_bit14.words, 1u);
+
+    Insn bfclr_bit14 = decode020({0xECC1, 0x4885});
+    CHECK(bfclr_bit14.op == Op::Illegal);
+    CHECK_EQ(bfclr_bit14.words, 1u);
+
+    Insn bfset_bit14 = decode020({0xEEF8, 0x4001, 0x1000});
+    CHECK(bfset_bit14.op == Op::Illegal);
+    CHECK_EQ(bfset_bit14.words, 1u);
 
     Insn field_pc = decode020({0xEAFA, 0x0000, 0x0004});
     CHECK(field_pc.op == Op::Illegal);
@@ -341,6 +407,7 @@ void arithmetic_and_field_instructions() {
     check_illegal_68000({0x0CFC, 0x80C1, 0x9102});
     check_illegal_68000({0x04D0, 0x3800});
     check_illegal_68000({0xE8C0, 0x0108});
+    check_illegal_68000({0xE8C0, 0x8108});
     check_illegal_68000({0x8348, 0x3030});
     check_illegal_68000({0x8782, 0x3030});
 }
@@ -783,6 +850,11 @@ void lengths_agree_with_objdump_020() {
         }
         Item item;
         item.words.assign(filler, filler + insn.words);
+        if (insn.op >= Op::BFTST && insn.op <= Op::BFINS) {
+            // objdump rejects a set bit 15 in a bit field extension word; the
+            // decoder ignores it, so the comparison leaves the bit clear.
+            item.words[1] &= 0x7FFF;
+        }
         items.push_back(item);
     }
     CHECK(items.size() > 20000);
