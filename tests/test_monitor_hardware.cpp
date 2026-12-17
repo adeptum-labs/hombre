@@ -218,7 +218,7 @@ void the_tab_shows_the_choices() {
                           Rect{232, 218, 613, 227}, false));
     CHECK(shows_text_part(rig.view, "real drive does.", Rect{232, 228, 613, 237}, false));
     CHECK(shows(rig.view,
-                "Amiga modes reach 256 colours; AGA's new registers are not emulated yet."));
+                "AGA registers, 256 colours, 8 bitplanes, HAM8, wide sprites are emulated."));
 }
 
 const MonitorPart* find_text(const MonitorView& view, const char* text) {

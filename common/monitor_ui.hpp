@@ -1468,7 +1468,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     const bool held = chipset <= static_cast<u32>(monitor_prefs::ChipsetChoice::Ecs);
     add_text_part(view, line(160),
                   held ? "Amiga display modes keep to what these chips show; HOMBRE modes do not."
-                       : "Amiga modes reach 256 colours; AGA's new registers are not emulated yet.",
+                       : "AGA registers, 256 colours, 8 bitplanes, HAM8, wide sprites are emulated.",
                   false);
     if (held) {
         add_text_part(view, line(171),
