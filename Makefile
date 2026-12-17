@@ -303,7 +303,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-direct-draw \
-        check-smc check-cpu020 check-bcpl check-bcpl-disk \
+        check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
@@ -1902,6 +1902,37 @@ check-cpu020: image $(TEST_DISK)
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
 	done
 
+# Runs ssptest from the shell on one and four processors and on a 68000:
+# a program that points its supervisor stack at its own memory in a TRAP
+# handler and its user stack at a table it reads with (SP)+ takes every
+# frame on a supervisor stack and none below its user stack pointer. The
+# shell runs a command after it on one A7 again.
+SSP_SAY := "ssptest: Supervisor ran on the supervisor stack" \
+    "ssptest: TRAP went to the supervisor stack" \
+    "ssptest: the program's supervisor stack took the next frame" \
+    "ssptest: interrupts kept off the table SP pointed at" "ssptest: done" \
+    "m68k: C:ssptest returned 0"
+SSP_IMAGE := $(BUILD)/ssp-warm.img
+
+check-ssp: image $(WARM_IMAGE) $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "s s p t e s t ret v e r s i o n ret" \
+	        --absent "panic:" --absent "ssptest: wrong" \
+	        --absent "exec: no supervisor stack" \
+	        "m68k: processor 68020" $(SSP_SAY) \
+	        "interrupts: given back for an ended program" \
+	        "m68k: C:version returned 0" || exit 1; \
+	done
+	cp $(WARM_IMAGE) $(SSP_IMAGE)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(SSP_IMAGE)) \
+	    --disk $(TEST_DISK) --keys "f12 4 right up 1 r y" --timeout 120 \
+	    --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	    --hmp-after "shell: ready" "$(call PS2_TYPE,s s p t e s t ret)" \
+	    --absent "panic:" --absent "ssptest: wrong" --after "warm: restart" \
+	    "m68k: processor 68000, as chosen" $(SSP_SAY)
+	rm -f $(SSP_IMAGE)
+
 # Runs bcpltest, a BCPL command made by hand, from the shell: its startup
 # builds its global vector from the system's, and the BCPL library prints
 # its arguments and gives its return code back.
@@ -3092,7 +3123,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest wbtask directdraw
+                 hightest privtest wbtask directdraw ssptest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
