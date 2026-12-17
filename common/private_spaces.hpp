@@ -161,7 +161,8 @@ private:
     static u32 find_run(const Space& s, u32 units);
     u32 key_place(u64 key) const;
     Space* space_of(u64 key) const;
-    Space* make_space(u64 key);
+    Space* make_space(u64 key, bool& made);
+    void drop_empty_space(Space* s);
     u32 new_handle(const Space& s);
     Store* make_store(Space& s, u32 units, bool anonymous);
     void give_blocks(const Store& st);

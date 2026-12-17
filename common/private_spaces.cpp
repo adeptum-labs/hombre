@@ -64,10 +64,12 @@ PrivateSpaces::Space* PrivateSpaces::space_of(u64 key) const {
     return at < spaces_.size() && spaces_[at]->key == key ? spaces_[at] : nullptr;
 }
 
-// The key's space, made when it has none; nullptr when there is no memory
-// for it, with nothing changed. The room in spaces_ comes first, so that
-// nothing fails once the host has made the tables.
-PrivateSpaces::Space* PrivateSpaces::make_space(u64 key) {
+// The key's space, made when it has none; made says whether this call made
+// it. nullptr when there is no memory for it, with nothing changed. The
+// room in spaces_ comes first, so that nothing fails once the host has
+// made the tables.
+PrivateSpaces::Space* PrivateSpaces::make_space(u64 key, bool& made) {
+    made = false;
     const u32 at = key_place(key);
     if (at < spaces_.size() && spaces_[at]->key == key) {
         return spaces_[at];
@@ -89,7 +91,18 @@ PrivateSpaces::Space* PrivateSpaces::make_space(u64 key) {
     s->tables = tables;
     // Cannot fail: the room is there.
     (void)spaces_.insert(at, s);
+    made = true;
     return s;
+}
+
+// Gives back a space with no stores: its tables off every processor, then
+// its books.
+void PrivateSpaces::drop_empty_space(Space* s) {
+    const u32 at = key_place(s->key);
+    host_.destroy(host_.ctx, s->tables);
+    s->~Space();
+    TableMemory::give(s);
+    spaces_.erase(at);
 }
 
 // Where handle is in the space's stores, or where it would go.
@@ -235,16 +248,17 @@ u32 PrivateSpaces::alloc(u64 key, u32 bytes, u32 flags) {
     if (!enabled() || flags != 0 || units == 0 || units > kPrivateUnits) {
         return 0;
     }
-    Space* s = make_space(key);
+    bool made = false;
+    Space* s = make_space(key, made);
     if (s == nullptr) {
         return 0;
     }
     const u32 first = find_run(*s, units);
-    if (first == kNone) {
-        return 0;
-    }
-    Store* st = make_store(*s, units, true);
+    Store* st = first == kNone ? nullptr : make_store(*s, units, true);
     if (st == nullptr) {
+        if (made) {
+            drop_empty_space(s);
+        }
         return 0;
     }
     show(st, 0, units, first);
@@ -271,12 +285,19 @@ u32 PrivateSpaces::create_store(u64 key, u32 bytes, u32 flags) {
     if (!enabled() || flags != 0 || units == 0) {
         return 0;
     }
-    Space* s = make_space(key);
+    bool made = false;
+    Space* s = make_space(key, made);
     if (s == nullptr) {
         return 0;
     }
     const Store* st = make_store(*s, units, false);
-    return st == nullptr ? 0 : st->handle;
+    if (st == nullptr) {
+        if (made) {
+            drop_empty_space(s);
+        }
+        return 0;
+    }
+    return st->handle;
 }
 
 void PrivateSpaces::delete_store(u64 key, u32 handle) {

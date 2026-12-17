@@ -344,7 +344,8 @@ void stores_are_not_bounded() {
 // The books take memory four times for a key's first memory and once for
 // each store after that: the room for another space, the space, the room
 // for its stores, then each store. Whatever runs out, the call answers 0,
-// takes no block, and the key works once there is memory again.
+// takes no block, leaves no empty space behind, and the key works once
+// there is memory again.
 void running_out_of_table_memory_fails_cleanly() {
     for (u32 allowed = 0; allowed <= 5; ++allowed) {
         FakeMmu mmu(8, nullptr);
@@ -362,9 +363,7 @@ void running_out_of_table_memory_fails_cleanly() {
         CHECK_EQ(h != 0, allowed >= 5);
         CHECK_EQ(mmu.taken(), (a != 0 ? 2u : 0u) + (h != 0 ? 1u : 0u));
         CHECK_EQ(s.figures(7).program_units, mmu.taken());
-        // The space stays once its tables are made, as after any failed
-        // call, until the key ends.
-        CHECK_EQ(s.spaces(), allowed >= 2 ? 1u : 0u);
+        CHECK_EQ(s.spaces(), allowed >= 4 ? 1u : 0u);
         CHECK_EQ(mmu.live_tables(), s.spaces());
         if (allowed < 2) {
             CHECK(mmu.calls.empty());
