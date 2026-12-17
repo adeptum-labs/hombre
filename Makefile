@@ -2392,11 +2392,11 @@ check-pngicons: image $(PNGICONS_HDF)
 # the volume's window opens as a list. The strip and a button face of its
 # toolbar are dumped, then a click on View Icons must switch the window to
 # icons.
-LISTVIEW_MOUSE := mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;\
+LISTVIEW_MOUSE := mouse_move 95 -85;mouse_move 95 -85;mouse_move 70 0;\
     mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
     $(PNGICONS_WAIT);$(PNGICONS_WAIT);$(PNGICONS_WAIT);\
     screendump $(LISTVIEW_PPM)-list.ppm;\
-    mouse_move -498 27;mouse_button 1;mouse_button 0;\
+    mouse_move -498 23;mouse_button 1;mouse_button 0;\
     $(PNGICONS_WAIT);screendump $(LISTVIEW_PPM)-icons.ppm
 check-listview: image $(LISTVIEW_HDF)
 	rm -f $(LISTVIEW_PPM)-list.ppm $(LISTVIEW_PPM)-icons.ppm
@@ -2408,7 +2408,7 @@ check-listview: image $(LISTVIEW_HDF)
 	    "workbench: opened " " viewed by name" " viewed by icon"
 	bash tools/log_order.sh build/serial.log \
 	    "workbench: opened " " viewed by name" " viewed by icon"
-	python3 -I tools/ppm_colours.py $(LISTVIEW_PPM)-list.ppm 999999@136,118 CCCCCC@147,118
+	python3 -I tools/ppm_colours.py $(LISTVIEW_PPM)-list.ppm 999999@136,93 CCCCCC@147,93
 
 # Boots a hard disk made from the Workbench 3.1 disk in DISK with the
 # pictures mkpicdisk writes in Pics: Tile.png, a 16 by 16 pixel picture
