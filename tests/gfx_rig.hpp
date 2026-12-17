@@ -121,8 +121,10 @@ public:
         machine.cpu.a[7] = kStack;
     }
 
-    // A PAL screen makes the machine a PAL one: the next rig starts as an
-    // NTSC machine again.
+    // The rigs run an NTSC machine, whose default-monitor sizes the tests
+    // expect, unless a test starts the timing as PAL before it builds one. A
+    // PAL screen makes the machine a PAL one: the next rig starts as an NTSC
+    // machine again.
     ~GfxRig() {
         hombre::g_video_timing.init(nullptr, nullptr, hombre::VideoStandard::Ntsc);
         hombre::g_log = nullptr;

@@ -7894,7 +7894,7 @@ void assigning_env_without_sys_still_seeds_screenmode_prefs() {
 }
 
 // Assigning ENV: leaves ENV:Sys/screenmode.prefs describing the Workbench
-// screen (NTSC:High Res Laced, its own size, 8 planes) when ENV: has none,
+// screen (PAL:High Res Laced, its own size, 8 planes) when ENV: has none,
 // and a screenmode.prefs that is there stays as it is.
 void assigning_env_seeds_screenmode_prefs() {
     Rig r;
@@ -7921,7 +7921,7 @@ void assigning_env_seeds_screenmode_prefs() {
         'P', 'R', 'H', 'D', 0, 0, 0, 6, 0, 0, 0, 0, 0, 0,  // the header chunk
         'S', 'C', 'R', 'M', 0, 0, 0, 28,                   // the screen mode chunk
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,    // four reserved longs
-        0x00, 0x01, 0x90, 0x04,                            // DisplayID 0x19004
+        0x00, 0x02, 0x90, 0x04,                            // DisplayID 0x29004
         0xFF, 0xFF, 0xFF, 0xFF,                            // Width and Height: its own size
         0x00, 0x08, 0x00, 0x01,                            // Depth 8, Control: autoscroll
     };

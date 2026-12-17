@@ -243,7 +243,7 @@ constinit CopperFrame* copper_frame = nullptr;
 constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
 constinit u64 copper_frame_number = ~0ull;
-constinit VideoStandard copper_standard = VideoStandard::Ntsc;
+constinit VideoStandard copper_standard = VideoStandard::Pal;
 constinit FrameDraw copper_draw{};
 constinit u64 copper_frame_ready_us = 0;
 constinit bool copper_overscan = false;
@@ -262,7 +262,7 @@ constinit bool chipset_figures_known = false;
 constinit bool chipset_note_shown = false;
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
-constinit VideoStandard copper_beam_standard = VideoStandard::Ntsc;
+constinit VideoStandard copper_beam_standard = VideoStandard::Pal;
 // The frame and line a processor last brought the copper up to, under the
 // copper's lock.
 constinit u64 caught_up_frame = ~0ull;
@@ -3347,11 +3347,11 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     if (HighPool* pool = high_pool(); pool != nullptr) {
         hard_disks_use_high_memory(pages, *pool);
     }
-    // The machine starts as an NTSC one, the standard of the default
-    // monitor's modes, until a PAL screen comes to the front. A boot block
-    // starts the machine as a PAL one.
-    g_video_timing.init(&task_host_now_us, nullptr,
-                        boot_block ? VideoStandard::Pal : VideoStandard::Ntsc);
+    // The machine starts as a PAL one, whatever boots: the default monitor's
+    // modes are then PAL's, and so is a program's display until an NTSC
+    // screen comes to the front or the program picks NTSC with BEAMCON0.
+    g_video_timing.init(&task_host_now_us, nullptr, VideoStandard::Pal);
+    serial::write("m68k: video standard PAL\n");
     amiga_hardware.init(g_video_timing, &task_host_now_us, nullptr);
     // The chips programs find, and what the display modes and GfxBase say
     // of them; Hombre's chip set is AGA's to programs.
@@ -4887,14 +4887,14 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
 //
 // The tick alone changes these; a program that gives the copper back reads
 // them, to give the system's standard back at once (give_back_standard_soon).
-// beamcon_standard is the standard whose bit the system last wrote, NTSC's
-// as the chips reset. window_took_pal says the program's display window,
-// not BEAMCON0's bit, picked PAL. Under the OCS chips there is no BEAMCON0,
+// beamcon_standard is the standard whose bit the system last wrote, PAL's as
+// the chips of this PAL machine reset. window_took_pal says the program's
+// display window, not BEAMCON0's bit, picked PAL. Under the OCS chips there is no BEAMCON0,
 // and only a display window can pick PAL.
 constinit bool standard_taken = false;
 constinit bool window_took_pal = false;
-constinit VideoStandard system_standard = VideoStandard::Ntsc;
-constinit VideoStandard beamcon_standard = VideoStandard::Ntsc;
+constinit VideoStandard system_standard = VideoStandard::Pal;
+constinit VideoStandard beamcon_standard = VideoStandard::Pal;
 
 void write_beamcon_standard(VideoStandard standard) {
     beamcon_standard = standard;
@@ -4950,7 +4950,8 @@ void follow_system_standard() {
 // The system's standard may have changed in the tick before the program
 // took the copper, or since: a bit the program left as the system wrote it
 // follows the system's standard, and only one it changed picks its own.
-// A display window that stops below the NTSC frame picks PAL too.
+// A display window that stops below the NTSC frame picks PAL too, on a
+// machine an NTSC screen made NTSC.
 void follow_program_standard() {
     CustomChips& chips = amiga_hardware.custom();
     const bool beamcon = chips.has_beamcon0();

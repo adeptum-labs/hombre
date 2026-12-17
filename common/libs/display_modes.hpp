@@ -31,6 +31,10 @@
 // their DisplayInfos carry, and after them the modes of the HOMBRE monitor:
 // PC sizes with square pixels in 8, 16 and 24-bit, as a graphics card has
 // them, which exist once the kernel has called configure_hombre.
+//
+// The default monitor's entries carry the NTSC monitor's sizes and names. On
+// a PAL machine, as Hombre starts, Intuition (on_this_machine) and
+// graphics.library (GetDisplayInfoData) give them the PAL monitor's.
 
 namespace hombre::display_modes {
 

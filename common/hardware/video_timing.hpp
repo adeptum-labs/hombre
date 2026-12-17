@@ -28,9 +28,9 @@
 #include "chipset.hpp"
 
 // The video standard the machine runs at, and the beam, the frames and
-// lines counted and the E clock that follow from it. The standard changes
-// when the front screen does, so Hombre is a PAL or an NTSC machine by
-// turns.
+// lines counted and the E clock that follow from it. Hombre starts as a PAL
+// machine; the standard changes when the front screen does, so it is a PAL or
+// an NTSC machine by turns.
 //
 // What has run under each standard is kept as an epoch: when it began and
 // the frames, lines and E clock ticks counted until then. A change of

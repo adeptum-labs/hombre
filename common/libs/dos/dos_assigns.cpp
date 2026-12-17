@@ -203,7 +203,7 @@ void DosOps::assign_lock(void* ctx, Machine& m) {
     }
 }
 
-// The Workbench screen opens in NTSC High Res Laced with 256 colours,
+// The Workbench screen opens in PAL High Res Laced with 256 colours,
 // not in the High Res, four colours ScreenMode prefs assumes when no
 // screenmode.prefs exists. Once ENV: is assigned, and if no saved
 // prefs were copied there, a screenmode.prefs describing the screen as
@@ -218,7 +218,7 @@ void DosOps::seed_screenmode_prefs(Dos& d) {
     // FORM PREF: a PRHD header and a SCRM chunk (struct
     // ScreenModePrefs: four reserved longs, DisplayID, Width, Height,
     // Depth, Control). Width and Height ~0 are the mode's standard size.
-    constexpr u32 kDisplayId = 0x00019004;
+    constexpr u32 kDisplayId = 0x00029004;
     constexpr u16 kStandard = 0xFFFF;
     constexpr u16 kDepth = 8;
     constexpr u16 kAutoScroll = 1;

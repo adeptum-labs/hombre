@@ -716,7 +716,8 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "disk: DMS SIMPLE, 80 tracks" "volume: HombreTest (OFS)" "  S/" "  C/" "  Hello" \
 	    "S:Startup-Sequence:" "  Echo \"Hombre test startup\"" "usb: no controller" \
 	    "ps2: no controller" \
-	    "intuition: screen opened 640x400" \
+	    "m68k: video standard PAL" \
+	    "intuition: screen opened 640x512" \
 	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
 	    "m68k: running C:Version" "Hombre test version 1" "m68k: C:Version returned 0" \
 	    "startup: ended, returned 0" \
@@ -821,7 +822,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "dos: CLI 2 ended" "exec: task C:spintest ended with Stopped" "dos: CLI 3 ended"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
-	    --mouse "$(MONITOR_STEP);$(MONITOR_CORNER);mouse_move 66 64;$(MONITOR_STEP);mouse_button 1;mouse_button 0;$(MONITOR_STEP)" \
+	    --mouse "$(MONITOR_STEP);$(MONITOR_CORNER);mouse_move 66 50;$(MONITOR_STEP);mouse_button 1;mouse_button 0;$(MONITOR_STEP)" \
 	    "exec: task HombreShell ended" "dos: CLI 2 ended"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "n e w s h e l l ret" \
 	    --mouse-after "shell: new shell 2" \
@@ -888,15 +889,15 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "shell: line: echo hi"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
-	    --mouse "mouse_move 10 10;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
+	    --mouse "mouse_move 10 -35;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
 	    "usb: mouse ready" "mousetest: ready" "mousetest: active" \
-	    "mousetest: move at 130,110" "mousetest: select down at 130,110" \
-	    "mousetest: select up at 130,110" "mousetest: break" \
-	    "mouse: down 1 at 330,210" "mouse: up 1 at 330,210" \
+	    "mousetest: move at 130,111" "mousetest: select down at 130,111" \
+	    "mousetest: select up at 130,111" "mousetest: break" \
+	    "mouse: down 1 at 330,211" "mouse: up 1 at 330,211" \
 	    "m68k: C:mousetest returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
-	    --mouse "mouse_move -100 -95;mouse_button 1;mouse_move 50 20;mouse_button 0;mouse_move 100 75;mouse_move 100 75;mouse_move 15 0;mouse_button 1;mouse_move -40 -30;mouse_button 0;sendkey ctrl-c" \
+	    --mouse "mouse_move -100 -117;mouse_button 1;mouse_move 50 16;mouse_button 0;mouse_move 100 58;mouse_move 100 58;mouse_move 15 0;mouse_button 1;mouse_move -40 -23;mouse_button 0;sendkey ctrl-c" \
 	    "mousetest: change at 250,120 size 240x160" "mousetest: newsize 200x130" \
 	    "mousetest: change at 250,120 size 200x130" "mousetest: break" \
 	    "m68k: C:mousetest returned 0"
@@ -981,15 +982,15 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "exec: Wait interrupted by Ctrl+C" \
 	    "m68k: Break at pc=" \
 	    "m68k: C:version returned 0"
-# Scrollback boot check: the full-screen shell shows 46 rows, so PageUp
-# steps 45 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
+# Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
+# steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
 # wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key
 # returns to the bottom.
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "$(shell awk 'BEGIN { for (i = 0; i < 100; i++) printf "ret " }')shift-up pgup" \
-	    --mouse-after "shell: view 46" \
-	    --mouse "mouse_move 0 0 1;sendkey x" \
-	    "shell: view 1" "shell: view 46" "shell: view 49" "shell: view 0"
+	    --keys "$(shell awk 'BEGIN { for (i = 0; i < 130; i++) printf "ret " }')" \
+	    --mouse-after "shell: line: " \
+	    --mouse "$(WAIT_4S);$(WAIT_4S);sendkey shift-up;$(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);mouse_move 0 0 1;$(MONITOR_STEP);sendkey x" \
+	    "shell: view 1" "shell: view 60" "shell: view 63" "shell: view 0"
 	$(BOOT_CHECK) --disk $(ZERO_DISK) "virtio-blk: 2 sectors" "disk: unknown format" \
 	    "halting"
 	$(BOOT_CHECK) --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
@@ -1238,9 +1239,9 @@ check-bios: image-bios $(IMAGE_BIOS_NOKERN) $(TEST_DISK)
 	    "m68k: C:version returned 0"
 	$(BIOS_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
-	    --mouse "mouse_move 10 10;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
-	    "usb: mouse ready" "mousetest: move at 130,110" \
-	    "mousetest: select down at 130,110" "mousetest: select up at 130,110" \
+	    --mouse "mouse_move 10 -35;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
+	    "usb: mouse ready" "mousetest: move at 130,111" \
+	    "mousetest: select down at 130,111" "mousetest: select up at 130,111" \
 	    "m68k: C:mousetest returned 0"
 	$(BIOS_CHECK) --disk $(TEST_DISK) --keys "l o a d w b ret" \
 	    "m68k: C:loadwb returned 0" "workbench: started" "workbench: volume HombreTest" \
@@ -1797,9 +1798,10 @@ check-idle: image $(TEST_DISK)
 # Runs copperbars from the shell on one and four processors: the chip set's
 # display shows its bars, two screendumps a quarter of a second apart differ
 # as the bars move, and a click gives the shell back, drawn anew, with the
-# program returning 0. One more boot runs copperbars with the pal argument,
-# whose 256-line display window picks PAL, and gives the shell back with the
-# system's standard restored.
+# program returning 0. Its display window fits an NTSC frame, and the PAL
+# machine stays PAL. One more boot runs copperbars with the ntsc argument,
+# whose write of 0 to BEAMCON0 picks NTSC, and gives the shell back with
+# the system's standard restored.
 COPPER_SHOTS := $(BUILD)/copperbars
 COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
 
@@ -1809,18 +1811,19 @@ check-copper: image $(TEST_DISK)
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
 	        --keys "c o p p e r b a r s ret" \
 	        --mouse-after "display: chip set shown" --mouse "$(COPPER_RUN)" \
-	        --absent "panic:" \
+	        --absent "panic:" --absent "display: program picked" \
+	        --absent "display: program's window picked PAL" \
 	        "display: chip set shown" "display: front screen back" \
 	        "m68k: C:copperbars returned 0" && \
 	    ! cmp -s $(COPPER_SHOTS)-1.ppm $(COPPER_SHOTS)-2.ppm && \
 	    ! cmp -s $(COPPER_SHOTS)-2.ppm $(COPPER_SHOTS)-3.ppm || exit 1; \
 	done
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
-	    --keys "c o p p e r b a r s spc p a l ret" \
-	    --mouse-after "display: program's window picked PAL" \
+	    --keys "c o p p e r b a r s spc n t s c ret" \
+	    --mouse-after "display: program picked NTSC" \
 	    --mouse "mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
 	    --absent "panic:" \
-	    "display: program's window picked PAL" \
+	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
 
@@ -2094,7 +2097,9 @@ check-audio: image $(TEST_DISK)
 # and the OCS chips, a 68020 and the AGA chips, and Auto and Hombre's chips, R
 # restarts Hombre each time, and chiptest finds what was picked; Hombre's
 # chips are AGA's to programs. The last two runs flip the floppy speed to
-# Normal and the keyboard joystick off, keeping the rest.
+# Normal and the keyboard joystick off, keeping the rest. Each time chiptest
+# also finds a PAL machine: VPOSR's chip identity, GfxBase's DisplayFlags
+# and ExecBase's VBlankFrequency.
 HARDWARE_PICK = --keys "f12 4 $(1) 1 r y" --timeout 120 \
     --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
     --hmp-after "shell: ready" "$(call PS2_TYPE,c h i p t e s t spc $(2) ret)" \
@@ -2197,7 +2202,7 @@ check-workbench: image
 	    "virtio-blk: read ok" "disk: DMS HEAVY2, 80 tracks" \
 	    "volume: Workbench3.1 (FFS)" "  S/" "  C/" "S:Startup-Sequence:" \
 	    "; Startup-Sequence for low-density floppies" "usb: no controller" \
-	    "intuition: screen opened 640x400" \
+	    "intuition: screen opened 640x512" \
 	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
 	    "m68k: running C:Version" "m68k: C:Version returned 0" "m68k: C:Assign returned 0" \
 	    "m68k: C:AddDataTypes returned 0" "m68k: C:IPrefs returned 0" "workbench: started" \
@@ -2634,7 +2639,7 @@ endif
 # Edit/Copy to clipboard unit 0, then shows RAM:Clipboards/0 with a second
 # MultiView run. The boot skips the Startup-Sequence, makes the LIBS:
 # assign and adds the datatypes, assigns CLIPS: to RAM:Clipboards for the
-# disk's clipboard.device, and opens the picture. On the 640x400 screen's
+# disk's clipboard.device, and opens the picture. On the 640x512 screen's
 # menu bar at y=4 the Project title is hit at 20,4; its 56-pixel name with
 # 8 columns either side is 72 pixels from the bar's 4-pixel inset, so Edit
 # comes next and is hit at 80,4. Edit's first item, Mark, is released at 80,22 and

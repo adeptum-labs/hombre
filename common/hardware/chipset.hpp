@@ -250,7 +250,9 @@ enum class WindowStep : u8 {
 // A program that has the copper and has not picked a standard with BEAMCON0
 // asks for PAL with a display window that stops below the last line of an
 // NTSC frame, the only way a program of the OCS years had of saying it was
-// made for PAL; once the window made the machine PAL it stays PAL while the
+// made for PAL; it matters once an NTSC screen has made the machine NTSC, as
+// the machine starts PAL. No window asks for NTSC: every NTSC window fits a
+// PAL frame; once the window made the machine PAL it stays PAL while the
 // program has the copper, whatever window it opens next, as a PAL Amiga
 // would, until the program writes the bit itself (bit_changed). window_took
 // says the window already made the machine PAL. stop_line is the line the

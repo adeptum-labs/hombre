@@ -93,6 +93,8 @@ void beamcon_follows_the_system_until_the_program_changes_it() {
     CHECK(program_standard_step(true, kPal, false, kPal) == Keep);
     CHECK(program_standard_step(true, kPal, false, kNtsc) == FollowSystem);
     // The program wrote the other standard's bit.
+    // On the PAL machine Hombre starts as, a program that clears the bit
+    // picks NTSC.
     CHECK(program_standard_step(false, kPal, false, kPal) == Pick);
     CHECK(program_standard_step(true, kNtsc, false, kNtsc) == Pick);
     // Picked: the bit stands even where it reads as the system wrote it.
@@ -127,6 +129,9 @@ void a_window_below_the_ntsc_frame_picks_pal() {
     CHECK(program_window_step(window_stop_line(0x08C1), false, false, kNtsc) == PickPal);
     // An NTSC-frame window on a PAL machine leaves the bit to decide.
     CHECK(program_window_step(window_stop_line(0x2BC8), false, false, kPal) == Bit);
+    // A window inside the NTSC frame on a PAL machine, as Hombre starts:
+    // no window asks for NTSC, so the bit decides.
+    CHECK(program_window_step(window_stop_line(0xF4C1), false, false, kPal) == Bit);
     // A window that made the machine PAL keeps it, whatever it opens next.
     CHECK(program_window_step(window_stop_line(0xF4C1), false, true, kPal) == Keep);
     // The program wrote BEAMCON0's bit itself.
