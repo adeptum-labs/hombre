@@ -55,11 +55,21 @@ struct Line {
 
 using Words = std::vector<std::pair<u32, u16>>;
 
+// The minterm's result a bit at a time, the slow way.
+u16 by_bits(u32 minterm, u16 a, u16 b, u16 c) {
+    u16 result = 0;
+    for (u32 bit = 0; bit < 16; ++bit) {
+        const u32 index = (((a >> bit) & 1) << 2) | (((b >> bit) & 1) << 1) | ((c >> bit) & 1);
+        result = static_cast<u16>(result | (((minterm >> index) & 1) << bit));
+    }
+    return result;
+}
+
 struct Rig {
-    std::vector<u8> memory = std::vector<u8>(0x10000);
+    std::vector<u8> memory;
     Blitter blitter;
 
-    Rig() {
+    explicit Rig(u32 bytes = 0x10000) : memory(bytes) {
         blitter.reset();
         blitter.set_memory(memory.data(), static_cast<u32>(memory.size()));
         blitter.write_word(Blitter::BLTAFWM, 0xFFFF);
@@ -1026,6 +1036,137 @@ void a_started_big_blit_runs_rows_within_its_budget() {
     CHECK_EQ(r.get(0x1FFE), 0u);
 }
 
+// Every minterm gives its bit for each value of A, B and C, all sixteen
+// bits at a time as the old one did a bit at a time.
+void every_minterm_gives_its_bit_for_each_a_b_and_c() {
+    const u16 triples[4][3] = {
+        {0xF0F0, 0xCCCC, 0xAAAA},
+        {0x1234, 0xABCD, 0x5A5A},
+        {0xFFFF, 0x0000, 0x8001},
+        {0x0F0F, 0x3333, 0x5555},
+    };
+    for (u32 t = 0; t < 4; ++t) {
+        Rig r;
+        const u16 a = triples[t][0];
+        const u16 b = triples[t][1];
+        const u16 c = triples[t][2];
+        r.put(0x100, a);
+        r.put(0x102, b);
+        r.put(0x104, c);
+        for (u32 minterm = 0; minterm < 256; ++minterm) {
+            r.set_pointer(Blitter::BLTAPTH, 0x100);
+            r.set_pointer(Blitter::BLTBPTH, 0x102);
+            r.set_pointer(Blitter::BLTCPTH, 0x104);
+            r.set_pointer(Blitter::BLTDPTH, 0x200);
+            r.run(static_cast<u16>(0x0F00 | minterm), 0, 1, 1);
+            CHECK_EQ(r.get(0x200), by_bits(minterm, a, b, c));
+            CHECK_EQ(r.blitter.zero(), r.get(0x200) == 0);
+            if (t == 0) {
+                CHECK_EQ(r.get(0x200), minterm * 0x0101u);
+            }
+        }
+    }
+}
+
+// A processor's write runs a big blit as far as the largest BLTSIZE asks,
+// 65536 words, and leaves the rows left to run.
+void a_write_runs_a_big_blit_as_far_as_the_largest_bltsize() {
+    Rig r(0x40000);
+    for (u32 at = 0x10000; at < 0x31002; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x10000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, kClear);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    r.blitter.write_word(Blitter::BLTSIZV, 33);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 0));
+    CHECK(r.blitter.busy());
+    CHECK(!r.blitter.zero());
+    CHECK_EQ(r.get(0x2FFFE), 0u);
+    CHECK_EQ(r.get(0x30000), 0xFFFFu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x30000u);
+    CHECK_EQ(r.blitter.cycles(), 135168u);
+    u32 short_of_a_row = 2047;
+    CHECK(!r.blitter.run(short_of_a_row));
+    CHECK_EQ(short_of_a_row, 2047u);
+    CHECK(r.blitter.busy());
+    u32 budget = 4096;
+    CHECK(r.blitter.run(budget));
+    CHECK_EQ(budget, 2048u);
+    CHECK(!r.blitter.busy());
+    CHECK(r.blitter.zero());
+    CHECK_EQ(r.get(0x30FFE), 0u);
+    CHECK_EQ(r.get(0x31000), 0xFFFFu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x31000u);
+
+    // The exact fit: 32 rows of 2048 words end with the write.
+    for (u32 at = 0x10000; at < 0x31002; at += 2) {
+        r.put(at, 0);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x10000);
+    r.blitter.write_word(Blitter::BLTCON0, 0x01FF);
+    r.blitter.write_word(Blitter::BLTSIZV, 32);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 0));
+    CHECK(!r.blitter.busy());
+    CHECK(!r.blitter.zero());
+    CHECK_EQ(r.get(0x10000), 0xFFFFu);
+    CHECK_EQ(r.get(0x2FFFE), 0xFFFFu);
+    CHECK_EQ(r.get(0x30000), 0u);
+}
+
+// The largest BLTSIZE blit and the largest line both end with their write.
+void a_write_ends_the_largest_bltsize_blit_and_line() {
+    Rig r(0x40000);
+    r.set_pointer(Blitter::BLTDPTH, 0x10000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, 0x01FF);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZE, 0));
+    CHECK(!r.blitter.busy());
+    CHECK_EQ(r.get(0x10000), 0xFFFFu);
+    CHECK_EQ(r.get(0x2FFFE), 0xFFFFu);
+    CHECK_EQ(r.get(0x30000), 0u);
+    CHECK_EQ(r.blitter.cycles(), 131072u);
+
+    r.line_setup();
+    const Line line{0x0BCA, 0x0011, 0x0000, -8, 8, 0x1000, 0x0142};
+    r.load(line, line.cpt);
+    r.blitter.write_word(Blitter::BLTSIZV, 0);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 2));
+    CHECK(!r.blitter.busy());
+    CHECK_EQ(r.blitter.cycles(), 131072u);
+}
+
+// A processor's write takes the place of a blit still running, dropping the
+// rows that blit had left.
+void a_write_takes_the_place_of_a_started_blit() {
+    Rig r;
+    for (u32 at = 0x1000; at < 0x1900; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x1000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, kClear);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(r.blitter.start(BlitSize{1, 1100}));
+    u32 budget = 100;
+    CHECK(!r.blitter.run(budget));
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.get(0x10C6), 0u);
+    CHECK_EQ(r.get(0x10C8), 0xFFFFu);
+    r.set_pointer(Blitter::BLTDPTH, 0x1800);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZE, (2 << 6) | 1));
+    CHECK(!r.blitter.busy());
+    CHECK_EQ(r.get(0x1800), 0u);
+    CHECK_EQ(r.get(0x1802), 0u);
+    CHECK_EQ(r.get(0x1804), 0xFFFFu);
+    CHECK_EQ(r.get(0x10C8), 0xFFFFu);
+    u32 more = 2000;
+    CHECK(!r.blitter.run(more));
+    CHECK_EQ(more, 2000u);
+}
+
 }
 
 int main() {
@@ -1076,5 +1217,9 @@ int main() {
     bltcon0l_writes_the_minterm_alone();
     a_line_takes_its_length_from_bltsizv();
     a_started_big_blit_runs_rows_within_its_budget();
+    every_minterm_gives_its_bit_for_each_a_b_and_c();
+    a_write_runs_a_big_blit_as_far_as_the_largest_bltsize();
+    a_write_ends_the_largest_bltsize_blit_and_line();
+    a_write_takes_the_place_of_a_started_blit();
     return check::finish("test_blitter");
 }

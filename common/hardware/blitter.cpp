@@ -53,6 +53,8 @@ constexpr u16 kLineSingle = 0x0002;
 // A pixel takes the words of BLTSIZE's width 2, and 4 colour clocks.
 constexpr u32 kLineWordsPerPixel = 2;
 constexpr u32 kLineCycles = 4;
+static_assert(kLargestBigBlit.rows * kLineWordsPerPixel <= kWriteBlitWords,
+              "a processor's line ends with its write");
 // FCI, and IFE and EFE, the inclusive and exclusive fills; FCI alone fills
 // nothing.
 constexpr u16 kFillCarry = 0x0004;
@@ -65,14 +67,42 @@ constexpr u32 kChannelB = 1;
 constexpr u32 kChannelA = 2;
 constexpr u32 kChannelD = 3;
 
-// The minterm's bit for each value of A, B and C, A the highest.
+// The minterm's bit for each value of A, B and C, A the highest: bit 7 for
+// A, B and C all set, down to bit 0 for none. Each of the eight terms takes
+// the bits whose A, B and C have its values, all sixteen at once.
 u16 combine(u32 minterm, u16 a, u16 b, u16 c) {
-    u16 result = 0;
-    for (u32 bit = 0; bit < 16; ++bit) {
-        const u32 index = (((a >> bit) & 1) << 2) | (((b >> bit) & 1) << 1) | ((c >> bit) & 1);
-        result = static_cast<u16>(result | (((minterm >> index) & 1) << bit));
+    const u32 ua = a;
+    const u32 ub = b;
+    const u32 uc = c;
+    const u32 na = ~ua;
+    const u32 nb = ~ub;
+    const u32 nc = ~uc;
+    u32 result = 0;
+    if ((minterm & 0x80) != 0) {
+        result |= ua & ub & uc;
     }
-    return result;
+    if ((minterm & 0x40) != 0) {
+        result |= ua & ub & nc;
+    }
+    if ((minterm & 0x20) != 0) {
+        result |= ua & nb & uc;
+    }
+    if ((minterm & 0x10) != 0) {
+        result |= ua & nb & nc;
+    }
+    if ((minterm & 0x08) != 0) {
+        result |= na & ub & uc;
+    }
+    if ((minterm & 0x04) != 0) {
+        result |= na & ub & nc;
+    }
+    if ((minterm & 0x02) != 0) {
+        result |= na & nb & uc;
+    }
+    if ((minterm & 0x01) != 0) {
+        result |= na & nb & nc;
+    }
+    return static_cast<u16>(result);
 }
 
 // The shifted word, with the bits shifted out of the last one carried in.
@@ -234,18 +264,13 @@ bool Blitter::write_word(u32 reg, u16 value) {
             return false;
         case BLTSIZE:
         case BLTSIZH: {
-            // The processor's blit runs whole on its own, apart from one the
-            // copper started, which the tick may be running meanwhile.
-            const BlitSize size = size_of(reg, value);
-            take_size(size);
-            Progress whole{size.rows, 0, 0, true, false};
-            u32 unbounded = ~0u;
-            if (line_mode()) {
-                run_line(whole, unbounded);
-            } else {
-                run_rows(whole, unbounded);
-            }
-            zero_.store(whole.zero ? 1 : 0);
+            // The processor's blit runs as far as kWriteBlitWords take it,
+            // all of it unless it is a bigger big blit, whose rows left run
+            // on in run. It takes the place of a blit still running, as a
+            // write while BBUSY shows spoils that one on the chips.
+            (void)start(size_of(reg, value));
+            u32 budget = kWriteBlitWords;
+            (void)run(budget);
             return true;
         }
         case BLTCON0L:
@@ -336,12 +361,13 @@ bool Blitter::start(const BlitSize& size) {
     running_zero_.store(1);
     row_drawn_.store(0);
     line_.store(line_mode() ? 1 : 0);
-    rows_left_.store(size.rows);
+    rows_left_.store_release(size.rows);
     return true;
 }
 
 bool Blitter::run(u32& budget) {
-    Progress progress{rows_left_.load(), carry_a_.load(), carry_b_.load(),
+    // Acquired: a processor's write on another core may have started it.
+    Progress progress{rows_left_.load_acquire(), carry_a_.load(), carry_b_.load(),
                       running_zero_.load() != 0, row_drawn_.load() != 0};
     if (progress.rows == 0) {
         return false;
@@ -355,11 +381,14 @@ bool Blitter::run(u32& budget) {
     carry_b_.store(progress.carry_b);
     running_zero_.store(progress.zero ? 1 : 0);
     row_drawn_.store(progress.row_drawn ? 1 : 0);
-    rows_left_.store(progress.rows);
     if (progress.rows != 0) {
+        rows_left_.store_release(progress.rows);
         return false;
     }
+    // BZERO before the end, so that a processor that sees BBUSY clear sees
+    // it, and the words written, with it.
     zero_.store(progress.zero ? 1 : 0);
+    rows_left_.store_release(0);
     return true;
 }
 

@@ -943,6 +943,90 @@ void a_big_blit_keeps_bbusy_for_its_cycles() {
     CHECK(!blitter_busy(o, 1000));
 }
 
+// The largest blit BLTSIZE asks for, 64 by 1024 words, still ends with its
+// write: D alone, 131072 colour clocks, 36954.0 us on PAL.
+void the_largest_bltsize_blit_ends_with_its_write() {
+    Rig r;
+    r.memory.assign(0x40000, 0xFF);
+    r.hardware.set_chip_memory(r.memory.data(), static_cast<u32>(r.memory.size()));
+    r.clock.now = 1000;
+    start_cpu_blit(r, 0x0100, 0, 0);
+    CHECK(!r.hardware.custom().blitter_busy());
+    CHECK_EQ(r.get(0x1000), 0u);
+    CHECK_EQ(r.get(0x20FFE), 0u);
+    CHECK_EQ(r.get(0x21000), 0xFFFFu);
+    CHECK(blitter_busy(r, 1000 + 36954));
+    CHECK(!blitter_busy(r, 1000 + 36955));
+}
+
+// A processor's big blit past the largest BLTSIZE one runs the rest of its
+// rows in run_blit, as the copper's does: 33 rows of 2048 words, D alone,
+// leave the last row to it. BBUSY and BLIT still come as the chips end it,
+// 135168 colour clocks, 38108.8 us on PAL, and not before its rows are
+// done; a wait for either halts until the change that ends them.
+void a_big_cpu_blit_runs_its_last_rows_on() {
+    Rig r;
+    r.memory.assign(0x40000, 0xFF);
+    r.hardware.set_chip_memory(r.memory.data(), static_cast<u32>(r.memory.size()));
+    u32 changes = 0;
+    r.hardware.set_change_hook([](void* ctx) { ++*static_cast<u32*>(ctx); }, &changes);
+    CustomChips& chips = r.hardware.custom();
+    r.hardware.write(0xDFF09A, 2,
+                     static_cast<u16>(CustomChips::kSetClear | CustomChips::kMasterEnable |
+                                      CustomChips::kBlitterInterrupt));
+    const auto start = [&r](u64 at) {
+        r.clock.now = at;
+        r.hardware.write(0xDFF054, 4, 0x10000);
+        r.hardware.write(0xDFF040, 2, 0x0100);
+        r.hardware.write(0xDFF042, 2, 0);
+        r.hardware.write(0xDFF066, 2, 0);
+        r.hardware.write(0xDFF05C, 2, 33);
+        r.hardware.write(0xDFF05E, 2, 0);
+    };
+    const auto blit_clear = [](u32 v) { return (v & CustomChips::kBlitterInterrupt) == 0; };
+    const auto busy = [](u32 v) { return (v & CustomChips::kBlitterBusy) != 0; };
+
+    // The rows are done before the chips' time is up.
+    start(1000);
+    CHECK(chips.blitter_busy());
+    CHECK_EQ(r.get(0x2FFFE), 0u);
+    CHECK_EQ(r.get(0x30000), 0xFFFFu);
+    CHECK_EQ(chips.blit_end_us(), 39109ull);
+    CHECK_EQ(r.hardware.next_timed_request_us(r.timing.at(1000)), ~0ull);
+    r.clock.now = 2000;
+    const u32 before = changes;
+    u32 budget = 4096;
+    CHECK(!chips.run_blit(budget));
+    CHECK_EQ(budget, 2048u);
+    CHECK_EQ(changes, before + 1);
+    CHECK_EQ(r.get(0x30FFE), 0u);
+    CHECK_EQ(r.get(0x31000), 0xFFFFu);
+    CHECK_EQ(chips.intreq() & CustomChips::kBlitterInterrupt, 0);
+    CHECK_EQ(r.hardware.next_timed_request_us(r.timing.at(2000)), 39109ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF01E, 2, blit_clear), 39109ull);
+    CHECK(blitter_busy(r, 39108));
+    CHECK(!blitter_busy(r, 39109));
+    CHECK_EQ(r.hardware.read(0xDFF01E, 2) & CustomChips::kBlitterInterrupt,
+             static_cast<u32>(CustomChips::kBlitterInterrupt));
+    CHECK((r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero) != 0);
+
+    // Rows are still left when the chips' time ends.
+    r.hardware.write(0xDFF09C, 2, CustomChips::kBlitterInterrupt);
+    start(50000);
+    r.clock.now = 88109;
+    const VideoNow late = r.timing.at(88109);
+    CHECK_EQ(r.hardware.interrupt_requests(late), 0);
+    CHECK_EQ(r.hardware.next_timed_request_us(late), ~0ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF002, 2, busy), ~0ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF01E, 2, blit_clear), ~0ull);
+    CHECK(blitter_busy(r, 88109));
+    budget = 4096;
+    CHECK(!chips.run_blit(budget));
+    CHECK(!blitter_busy(r, 88109));
+    CHECK_EQ(r.hardware.interrupt_requests(r.timing.at(88109)),
+             CustomChips::kBlitterInterrupt);
+}
+
 // A program's interrupts given back: INTENA as it was before, CIA-B with
 // its timers stopped and no source enabled or pending.
 void interrupts_given_back_leave_nothing_requested() {
@@ -1497,6 +1581,8 @@ int main() {
     a_cpu_blit_requests_blit_as_it_ends();
     a_cpu_line_keeps_bbusy_for_its_pixels();
     a_big_blit_keeps_bbusy_for_its_cycles();
+    the_largest_bltsize_blit_ends_with_its_write();
+    a_big_cpu_blit_runs_its_last_rows_on();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
     interrupt_requests_follow_intena_intreq_and_frames();

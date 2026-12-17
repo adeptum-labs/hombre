@@ -263,12 +263,19 @@ public:
     // starts_blit takes.
     BlitSize blit_size_of(u32 reg, u16 value) { return blitter_.size_of(reg, value); }
     // For the copper: starts a blit of size, which run_blit then runs. A
-    // processor's BLTSIZE write runs its blit whole instead, and does not
-    // wait for this one: a program waits for BBUSY first, as on the chips.
-    void start_blit(const BlitSize& size) { (void)blitter_.start(size); }
+    // processor's BLTSIZE write runs its blit itself as far as
+    // kWriteBlitWords take it and leaves the rest to run_blit. Neither waits
+    // for a blit still running: a program waits for BBUSY first, as on the
+    // chips.
+    void start_blit(const BlitSize& size) {
+        blit_by_processor_.store_release(0);
+        (void)blitter_.start(size);
+    }
     // Runs the blit started for as many of budget's words as its rows take,
-    // taking them off it, and requests BLIT when it ends. True while it has
-    // rows left.
+    // taking them off it. As it ends, one the copper started requests BLIT;
+    // a processor's has its request come through blit_request_, at
+    // blit_end_us or at once if that has passed. True while it has rows
+    // left.
     bool run_blit(u32& budget) {
         if (!blitter_.busy()) {
             return false;
@@ -276,12 +283,19 @@ public:
         const u32 before = budget;
         const u64 from = __builtin_ia32_rdtsc();
         if (blitter_.run(budget)) {
-            intreq_.fetch_or(kBlitterInterrupt);
+            if (blit_by_processor_.load_acquire() == 0) {
+                intreq_.fetch_or(kBlitterInterrupt);
+            }
             changed();
         }
         run_ticks_.store(run_ticks_.load() + (__builtin_ia32_rdtsc() - from));
         run_words_.store(run_words_.load() + (before - budget));
         return blitter_.busy();
+    }
+    // Whether a blit a processor started still has rows for run_blit to
+    // run: its BLIT request waits for them, and so does WaitBlit.
+    bool processor_blit_running() {
+        return blit_by_processor_.load_acquire() != 0 && blitter_.busy();
     }
     // The words run_blit has run so far, and the counter ticks it took, for
     // measurement.
@@ -303,16 +317,18 @@ public:
     u64 disk_dma_end_us() {
         return dsk_active_.load_acquire() != 0 ? dsk_end_us_.load_acquire() : ~0ull;
     }
-    // When the processor's last blit stops showing BBUSY, on the clock.
+    // When the processor's last blit stops showing BBUSY by time; one with
+    // rows left shows it until they are done too.
     u64 blit_end_us() { return blit_end_us_.load(); }
     // Raises BLIT for a processor's blit whose time has passed: the blit
-    // is done in memory as BLTSIZE is written, and its request comes as the
-    // chips would end it, whatever INTREQ was written meanwhile. A register
-    // read raises it, and so does the interrupt that delivers it: until then
-    // it shows only among the requests, as blit_request_due has it, so that
-    // a handler that starts the next blit and acknowledges the last one
-    // keeps the new request however long the host took in between. From
-    // any processor.
+    // runs in memory as BLTSIZE is written, the rows of a bigger big blit
+    // later in run_blit, and its request comes as the chips would end it
+    // and its rows are done, whatever INTREQ was written meanwhile. A
+    // register read raises it, and so does the interrupt that delivers it:
+    // until then it shows only among the requests, as blit_request_due has
+    // it, so that a handler that starts the next blit and acknowledges the
+    // last one keeps the new request however long the host took in between.
+    // From any processor.
     void poll_blit(u64 now_us);
     // Sets in INTREQ the audio requests that have come by now_us: a register
     // read does, and so does the interrupt that delivers them. Until then
@@ -323,13 +339,17 @@ public:
     // BLIT while a processor's blit has ended by now_us and its request is
     // not raised yet, else 0.
     u16 blit_request_due(u64 now_us) {
-        return blit_request_.load_acquire() != 0 && now_us >= blit_end_us_.load_acquire()
+        return blit_request_.load_acquire() != 0 && now_us >= blit_end_us_.load_acquire() &&
+                       !processor_blit_running()
                    ? kBlitterInterrupt
                    : 0;
     }
-    // When the processor's blit under way raises BLIT, ~0 for none.
+    // When the processor's blit under way raises BLIT, ~0 for none, and
+    // while it has rows left: their end comes as a change.
     u64 blit_request_us() {
-        return blit_request_.load_acquire() != 0 ? blit_end_us_.load_acquire() : ~0ull;
+        return blit_request_.load_acquire() != 0 && !processor_blit_running()
+                   ? blit_end_us_.load_acquire()
+                   : ~0ull;
     }
     // Whether a frame's vertical blank asks for the interrupt, set by
     // software in INTREQ or raised by a frame that its handler has neither
@@ -536,6 +556,9 @@ private:
     // A processor's blit has ended in memory and its BLIT request waits for
     // blit_end_us_.
     Relaxed<u8> blit_request_;
+    // Whether the blit last started was a processor's: its BLIT request is
+    // blit_request_'s, which waits for its rows too, not run_blit's.
+    Relaxed<u8> blit_by_processor_;
     Relaxed<u16> potgor_;
     Relaxed<u16> joy0dat_;
     Relaxed<u16> joy1dat_;

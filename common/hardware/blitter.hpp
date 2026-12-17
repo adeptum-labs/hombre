@@ -28,9 +28,10 @@
 #include "relaxed.hpp"
 
 // The blitter's area-mode copy, from the registers at 0xDFF040. A write of
-// BLTSIZE, or of an ECS Agnus's BLTSIZH, runs the whole blit at once over
-// the chip memory the blitter is given; for the copper, start begins one
-// that run goes on with a number of rows at a time, busy until it ends.
+// BLTSIZE, or of an ECS Agnus's BLTSIZH, starts a blit over the chip memory
+// the blitter is given and runs it at once as far as kWriteBlitWords take
+// it; run goes on with the rows of a bigger one, as with one the copper
+// begins with start, a number of rows at a time, busy until it ends.
 // Channels A, B and C fetch from their pointers, or from their data
 // registers when disabled, the minterm combines them, and channel D writes
 // the result. A and B are shifted with the bits of the previous word
@@ -93,6 +94,13 @@ struct BlitSize {
 inline constexpr BlitSize kLargestBltsize{64, 1024};
 inline constexpr BlitSize kLargestBigBlit{2048, 32768};
 
+// The words of its blit a processor's write of BLTSIZE or BLTSIZH runs at
+// once: those of the largest blit BLTSIZE asks for. Every such blit, and
+// every line, up to 32768 pixels of 2 words, ends with its write; the rows
+// of a bigger big blit run on in run, a number at a time, as the copper's
+// do.
+inline constexpr u32 kWriteBlitWords = kLargestBltsize.words * kLargestBltsize.rows;
+
 // The size a BLTSIZE value asks for: the width in bits 5 to 0, the height
 // in bits 15 to 6, a field of 0 being the largest.
 constexpr BlitSize bltsize_of(u16 value) {
@@ -139,8 +147,10 @@ public:
     // Pointers drive only the address bits below bytes, a power of two, so
     // that what points past it wraps, as on the chips; 0 for all of them.
     void set_wrap(u32 bytes) { ignored_.store(bytes == 0 ? 0 : ~(bytes - 1)); }
-    // Writes one of the registers; a BLTSIZE or BLTSIZH write runs the blit
-    // whole, area or line, and true says it did.
+    // Writes one of the registers. A BLTSIZE or BLTSIZH write starts a blit,
+    // area or line, in place of any still running, and runs it as far as
+    // kWriteBlitWords take it; true says it started one, and busy says
+    // whether run has rows of it left.
     bool write_word(u32 reg, u16 value);
     // The size of the blit a write of value to reg, BLTSIZE or BLTSIZH,
     // starts: BLTSIZH's height is the one BLTSIZV or BLTSIZE set last.
@@ -153,8 +163,9 @@ public:
     // the pointers, the shifters and BZERO stand as the chip would leave
     // them. True when this call ended the blit.
     bool run(u32& budget);
-    // Whether a blit started has rows left, as DMACONR's BBUSY shows.
-    bool busy() { return rows_left_.load() != 0; }
+    // Whether a blit started has rows left, as DMACONR's BBUSY shows. Acquired:
+    // a processor that sees it end sees the words it wrote and BZERO.
+    bool busy() { return rows_left_.load_acquire() != 0; }
     // The colour clocks the chips take over the blit last started, with no
     // other DMA competing: HRM Table 6-2's cycles a word for the channels
     // BLTCON0 uses, or 4 a pixel for a line.

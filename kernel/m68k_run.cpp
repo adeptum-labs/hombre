@@ -294,12 +294,13 @@ constinit IrqSpinLock<> copper_beam_lock{};
 constinit FrameCollisions static_collisions{};
 constinit bool static_frame_live = false;
 // The processor's blits as the copper's bitplane fetches see them run, in
-// buffers from the heap: kBlitShadowWords words, as many as the largest
-// blit BLTSIZE asks for writes, 64 by 1024, and room for kBlitShadowBlits
-// blits, some frames' worth of a game's. An ECS Agnus's bigger blits show
-// done at once (BlitShadow::record), which keeps the buffer at a size worth
-// holding.
-constexpr u32 kBlitShadowWords = 64 * 1024;
+// buffers from the heap: kBlitShadowWords words, as many as a processor's
+// write runs at once (kWriteBlitWords), the largest blit BLTSIZE asks for,
+// and room for kBlitShadowBlits blits, some frames' worth of a game's. An
+// ECS Agnus's bigger blits run on in memory a tick at a time, which the
+// fetches see as they go; the shadow keeps none of them
+// (BlitShadow::record), which keeps the buffer at a size worth holding.
+constexpr u32 kBlitShadowWords = kWriteBlitWords;
 constexpr u32 kBlitShadowBlits = 512;
 constinit BlitShadow blit_shadow{};
 // A boot-block program owns the machine: its chip set picture stays shown
@@ -612,6 +613,12 @@ void view_loaded(void*) {
     give_back_standard_soon();
 }
 
+// WaitBlit: whether a big blit a processor started still has rows for the
+// tick to run.
+bool blit_rows_left(void*) {
+    return amiga_hardware.custom().processor_blit_running();
+}
+
 // The copper and DMA as the system has them on an Amiga: the system's list
 // at COP1LC and the display's DMA on.
 void start_system_copper() {
@@ -648,6 +655,7 @@ void open_amiga_screen(const BootInfo& info) {
     theme_system_ready = true;
     graphics.set_video_memory(vram_video_memory());
     graphics.set_view_loaded(&view_loaded, nullptr);
+    graphics.set_blitter_busy(&blit_rows_left, nullptr);
     // datatypes/picture.datatype, unless the disk has a newer one.
     if (!picture_datatype.init(machine, exec, graphics, intuition)) {
         fail("picture.datatype failed");
@@ -2333,10 +2341,11 @@ void catch_up_beam(u64 asked_us = 0) {
     copper_beam_lock.unlock(saved);
 }
 
-// Before a processor's BLTSIZE write of size runs its blit whole: the beam
-// comes up to now, and the bitplane fetches see the blit run from now on,
-// after the ones before it, as the chips would run it (BlitShadow). While
-// the chip set's picture is not the copper's, they see memory as it is.
+// Before a processor's BLTSIZE write of size runs its blit, whole unless it
+// is bigger than kWriteBlitWords: the beam comes up to now, and the bitplane
+// fetches see the blit run from now on, after the ones before it, as the
+// chips would run it (BlitShadow). While the chip set's picture is not the
+// copper's, they see memory as it is.
 void begin_processor_blit(const BlitSize& size) {
     if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
         return;
@@ -2783,11 +2792,14 @@ void post_program_interrupt() {
     jit.raise_interrupt(core);
 }
 
-// A write that has a processor's blit of size run, timed.
+// A write that has a processor's blit of size run, timed: the words of it
+// the write runs, kWriteBlitWords at most; run_blit counts the rest.
 void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, const BlitSize& size) {
     const u64 from = __builtin_ia32_rdtsc();
     static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
-    chipset_meter.blit_ran(u64{size.words} * size.rows, __builtin_ia32_rdtsc() - from);
+    const u64 words = u64{size.words} * size.rows;
+    chipset_meter.blit_ran(words < kWriteBlitWords ? words : kWriteBlitWords,
+                           __builtin_ia32_rdtsc() - from);
 }
 
 // Whether the program that owns INTENA has its own handler at the level 4
@@ -3553,6 +3565,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         }
         graphics.set_video_memory(vram_video_memory());
         graphics.set_view_loaded(&view_loaded, nullptr);
+        graphics.set_blitter_busy(&blit_rows_left, nullptr);
         start_system_copper();
         start_amiga_display(info, 0);
         return true;
@@ -4675,9 +4688,13 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     raise_program_interrupt();
 }
 
-// The words of the copper's blits a tick runs at most, about half a
-// millisecond's work; a blit of 64 by 1024 words takes 16 ticks, and a row of
-// the widest big blit fits one. The copper waits for the rest, as for a
+// The words of a blit the tick runs at most, one the copper started or the
+// rows of a processor's past what its write ran (kWriteBlitWords), about
+// half a millisecond's work; a blit of 64 by 1024 words takes 16 ticks, and
+// a row of the widest big blit fits one. At 1000 ticks a second that is
+// more than twice the words the chips' fastest blit, 2 colour clocks a
+// word, gets through, so a processor's rows are done before its BBUSY
+// time ends unless ticks are lost. The copper waits for the rest, as for a
 // blitter that is still busy.
 constexpr u32 kBlitWordsPerTick = 4096;
 static_assert(kBlitWordsPerTick >= kLargestBigBlit.words,
@@ -4753,9 +4770,10 @@ void finish_copper_frame() {
 // then runs on to the beam, and a handler that comes later still finds the
 // lines before it fetched. Nor is one that exec cannot call meanwhile,
 // under a task's lasting Disable or for a line whose handler left its
-// request.
-void run_copper(const VideoNow& now) {
-    copper_beam.allow_blit_words(kBlitWordsPerTick);
+// request. The copper's blits have blit_words, what the tick left of the
+// blitter's words.
+void run_copper(const VideoNow& now, u32 blit_words) {
+    copper_beam.allow_blit_words(blit_words);
     const u64 now_us = clock_us();
     const u16 served = exec.served_vector_lines(now_us);
     copper_beam.hold_at_requests(served);
@@ -5042,10 +5060,13 @@ void chipset_tick() {
     // A processor holds the copper's lock only to bring the copper up to
     // the beam, with its interrupts off.
     const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    // The blitter runs on a tick's words at a time, whatever the copper
+    // does: a blit the copper started, or the rows of a processor's left
+    // after its write, still ends, as on the chips. The copper has what is
+    // left of the words for the blits it starts.
+    u32 blit_words = kBlitWordsPerTick;
+    (void)amiga_hardware.custom().run_blit(blit_words);
     if (!chipset_wanted()) {
-        // A blit the copper started still ends, as on the chips.
-        u32 blit_words = kBlitWordsPerTick;
-        (void)amiga_hardware.custom().run_blit(blit_words);
         if (chipset_shown && amiga_display.end_chipset_if_idle()) {
             chipset_shown = false;
             put_sprites_away();
@@ -5088,7 +5109,7 @@ void chipset_tick() {
     const u64 copper_from = __builtin_ia32_rdtsc();
     const bool beam = program_copper_running();
     if (beam) {
-        run_copper(now);
+        run_copper(now, blit_words);
     } else {
         run_static_copper(now);
     }
@@ -5283,8 +5304,23 @@ bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {
     return true;
 }
 
+// The blitter's tick while no chip set display runs it: a blit a processor
+// or the copper started still ends, as on the chips, and one that ends asks
+// for level 3.
+void run_blitter_without_display() {
+    if (!amiga_hardware.custom().blitter_busy()) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    u32 blit_words = kBlitWordsPerTick;
+    (void)amiga_hardware.custom().run_blit(blit_words);
+    copper_beam_lock.unlock(saved);
+    post_program_interrupt();
+}
+
 void m68k_pointer_tick() {
     if (!amiga_display_ready) {
+        run_blitter_without_display();
         return;
     }
     follow_chip_input();

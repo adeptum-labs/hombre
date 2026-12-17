@@ -29,12 +29,14 @@
 
 // Chip memory as the bitplane DMA sees it while the processor's blits run.
 //
-// Hombre does a processor's blit whole when BLTSIZE is written. The chips
-// write its destination a word at a time, one blit after the other, on the
-// bus cycles the bitplane DMA and the memory refresh leave them, so a line
-// the beam reaches meanwhile shows the words the blitter has not reached as
-// they were. A game that redraws a buffer still on show below the beam
-// counts on that: the blitter stays behind the beam.
+// Hombre does a processor's blit whole when BLTSIZE is written, up to
+// kWriteBlitWords (blitter.hpp); the rows of a bigger one run on in memory a
+// tick at a time. The chips write its destination a word at a time, one
+// blit after the other, on the bus cycles the bitplane DMA and the memory
+// refresh leave them, so a line the beam reaches meanwhile shows the words
+// the blitter has not reached as they were. A game that redraws a buffer
+// still on show below the beam counts on that: the blitter stays behind the
+// beam.
 //
 // The shadow keeps the words each recorded blit overwrites as they were
 // before it, and runs the blits one after the other in beam time as the

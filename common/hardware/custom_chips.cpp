@@ -57,6 +57,7 @@ void CustomChips::reset(VideoStandard standard) {
     vblank_taken_.store(0);
     blit_end_us_.store(0);
     blit_request_.store(0);
+    blit_by_processor_.store(0);
     potgor_.store(kPotgorIdle);
     joy0dat_.store(0);
     joy1dat_.store(0);
@@ -211,12 +212,13 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
     poll_blit(video.now_us);
     poll_audio(video.now_us);
     switch (reg) {
-        case DMACONR:
-            return static_cast<u16>(dmacon_.load() |
-                                    (blitter_.zero() ? kBlitterZero : 0) |
-                                    (blitter_.busy() || video.now_us < blit_end_us_.load()
-                                         ? kBlitterBusy
-                                         : 0));
+        case DMACONR: {
+            // BBUSY before BZERO: a blit that ends on another processor
+            // stores BZERO first.
+            const bool busy = blitter_.busy() || video.now_us < blit_end_us_.load();
+            return static_cast<u16>(dmacon_.load() | (blitter_.zero() ? kBlitterZero : 0) |
+                                    (busy ? kBlitterBusy : 0));
+        }
         case VPOSR: {
             const u16 id = static_cast<u16>(agnus_id(video.standard) << 8);
             return static_cast<u16>(kLongFrame | id | ((video.line >> 8) & 1u));
@@ -278,9 +280,9 @@ void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
         write_word(reg, value, video.frames);
     }
     if (blit) {
-        // The blit is done in memory already; BBUSY shows it running for
-        // its cycles, rounded up to whole microseconds, and its BLIT
-        // request comes as they end.
+        // The blit has run in memory, or runs its rows left on in run_blit;
+        // BBUSY shows it running for its cycles, rounded up to whole
+        // microseconds, and its BLIT request comes as they end.
         constexpr u64 kMicroPerSec = 1000000;
         const u64 hz = timing_of(video.standard).colour_clock_hz;
         blit_end_us_.store_release(video.now_us +
@@ -413,8 +415,15 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             if (reg >= BLTCON0 && reg <= BLTADAT) {
                 // BLTCON0L, BLTSIZV and BLTSIZH are an ECS Agnus's.
                 const bool ecs_only = reg >= BLTCON0L && reg <= BLTSIZH;
-                if ((!ecs_only || has_ecs()) && blitter_.write_word(reg, value)) {
-                    blit_request_.store_release(1);
+                if (!ecs_only || has_ecs()) {
+                    // Before the blit starts: run_blit may end its rows on
+                    // another processor at once.
+                    if (starts_blit(reg)) {
+                        blit_by_processor_.store_release(1);
+                    }
+                    if (blitter_.write_word(reg, value)) {
+                        blit_request_.store_release(1);
+                    }
                 }
             } else if (reg >= BPL1PTH && reg <= BPL8PTL) {
                 if (reg <= BPL6PTL || has_aga()) {
@@ -528,7 +537,7 @@ void CustomChips::start_disk_dma(u16 value, const VideoNow& video) {
 
 void CustomChips::poll_blit(u64 now_us) {
     if (blit_request_.load_acquire() == 0 || now_us < blit_end_us_.load_acquire() ||
-        blit_request_.exchange(0) == 0) {
+        processor_blit_running() || blit_request_.exchange(0) == 0) {
         return;
     }
     intreq_.fetch_or(kBlitterInterrupt);
