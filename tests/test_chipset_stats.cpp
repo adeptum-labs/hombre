@@ -40,13 +40,6 @@ u64 tenths(u64 time) {
     return time / 10;
 }
 
-void a_blit_size_gives_its_words() {
-    CHECK_EQ(blit_words_of(static_cast<u16>((20 << 6) | 21)), 420u);
-    CHECK_EQ(blit_words_of(0), 65536u);
-    CHECK_EQ(blit_words_of(1), 1024u);
-    CHECK_EQ(blit_words_of(1 << 6), 64u);
-}
-
 void frames_count_once_however_many_rows_change() {
     ChipsetMeter meter;
     meter.frame_ready(false);
@@ -279,7 +272,6 @@ void f11_is_a_key_of_its_own() {
 }
 
 int main() {
-    a_blit_size_gives_its_words();
     frames_count_once_however_many_rows_change();
     times_are_turned_into_microseconds_a_second();
     a_span_starts_from_nothing();

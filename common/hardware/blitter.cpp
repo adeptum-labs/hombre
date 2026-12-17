@@ -32,11 +32,6 @@ namespace {
 constexpr u16 kPointerMask = 0xFFFE;
 constexpr u16 kModuloMask = 0xFFFE;
 
-constexpr u32 kWidthMask = 0x3F;
-constexpr u32 kHeightShift = 6;
-constexpr u32 kFullWidth = 64;
-constexpr u32 kFullHeight = 1024;
-
 constexpr u32 kMintermMask = 0x00FF;
 constexpr u32 kShiftShift = 12;
 constexpr u32 kShiftMask = 0x0F;
@@ -159,7 +154,7 @@ void Blitter::reset() {
             word.store(0);
         }
     }
-    bltsize_.store(0);
+    take_size(kLargestBltsize);
     for (Relaxed<u16>& modulo : modulos_) {
         modulo.store(0);
     }
@@ -238,8 +233,9 @@ bool Blitter::write_word(u32 reg, u16 value) {
         case BLTSIZE: {
             // The processor's blit runs whole on its own, apart from one the
             // copper started, which the tick may be running meanwhile.
-            bltsize_.store(value);
-            Progress whole{rows_of(value), 0, 0, true, false};
+            const BlitSize size = bltsize_of(value);
+            take_size(size);
+            Progress whole{size.rows, 0, 0, true, false};
             u32 unbounded = ~0u;
             if (line_mode()) {
                 run_line(whole, unbounded);
@@ -285,42 +281,40 @@ bool Blitter::line_mode() {
 }
 
 u32 Blitter::cycles() {
-    const u16 size = bltsize_.load();
-    const u32 rows = rows_of(size);
+    const u32 rows = rows_.load();
     if (line_mode()) {
         return rows * kLineCycles;
     }
-    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
-    return rows * words * cycles_per_word(con0_.load());
+    return rows * words_.load() * cycles_per_word(con0_.load());
 }
 
-BlitWrites Blitter::writes(u16 size) {
+BlitWrites Blitter::writes(const BlitSize& size) {
     const u16 con0 = con0_.load();
     const i32 modulo = static_cast<i16>(modulos_[kChannelD].load());
     if ((con0 & kUseD) == 0 || line_mode()) {
         return BlitWrites{};
     }
-    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
     return BlitWrites{pointer(BLTDPTH) & ~ignored_.load(),
-                      words,
-                      rows_of(size),
-                      static_cast<i32>(words * 2) + modulo,
+                      size.words,
+                      size.rows,
+                      static_cast<i32>(size.words * 2) + modulo,
                       (con1_.load() & kDescending) != 0,
                       cycles_per_word(con0)};
 }
 
-u32 Blitter::rows_of(u16 size) {
-    return (size >> kHeightShift) == 0 ? kFullHeight : (size >> kHeightShift);
+void Blitter::take_size(const BlitSize& size) {
+    words_.store(size.words);
+    rows_.store(size.rows);
 }
 
-bool Blitter::start(u16 size) {
-    bltsize_.store(size);
+bool Blitter::start(const BlitSize& size) {
+    take_size(size);
     carry_a_.store(0);
     carry_b_.store(0);
     running_zero_.store(1);
     row_drawn_.store(0);
     line_.store(line_mode() ? 1 : 0);
-    rows_left_.store(rows_of(size));
+    rows_left_.store(size.rows);
     return true;
 }
 
@@ -352,8 +346,7 @@ void Blitter::run_rows(Progress& progress, u32& budget) {
     u32 rows = progress.rows;
     const u16 con0 = con0_.load();
     const u16 con1 = con1_.load();
-    const u16 size = bltsize_.load();
-    const u32 words = (size & kWidthMask) == 0 ? kFullWidth : (size & kWidthMask);
+    const u32 words = words_.load();
     const u32 minterm = con0 & kMintermMask;
     const u32 ashift = (con0 >> kShiftShift) & kShiftMask;
     const u32 bshift = (con1 >> kShiftShift) & kShiftMask;

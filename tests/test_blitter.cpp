@@ -463,7 +463,7 @@ void lines_draw_in_every_octant() {
         CHECK(!r.blitter.zero());
         CHECK(!r.blitter.busy());
         // A line's words are no rectangle: the shadow keeps none of them.
-        CHECK_EQ(r.blitter.writes(c.line.size).words, 0u);
+        CHECK_EQ(r.blitter.writes(bltsize_of(c.line.size)).words, 0u);
     }
 }
 
@@ -669,8 +669,8 @@ void a_started_fill_runs_rows_like_a_whole_one() {
     r.blitter.write_word(Blitter::BLTCON0, kACopy);
     r.blitter.write_word(Blitter::BLTCON1, 0x0012);
     const u16 size = static_cast<u16>((2 << 6) | 1);
-    CHECK(r.blitter.start(size));
-    const BlitWrites writes = r.blitter.writes(size);
+    CHECK(r.blitter.start(bltsize_of(size)));
+    const BlitWrites writes = r.blitter.writes(bltsize_of(size));
     CHECK_EQ(writes.first, 0x202u);
     CHECK_EQ(writes.words, 1u);
     CHECK_EQ(writes.rows, 2u);
@@ -804,7 +804,7 @@ void pointers_wrap_where_told_to() {
     // Where a blit will write is told as wrapped too.
     r.set_pointer(Blitter::BLTDPTH, 0x400200);
     r.blitter.write_word(Blitter::BLTCON0, kACopy);
-    CHECK_EQ(r.blitter.writes(0x0041).first, 0x200u);
+    CHECK_EQ(r.blitter.writes(bltsize_of(0x0041)).first, 0x200u);
 }
 
 void a_started_blit_runs_rows_within_its_budget() {
@@ -816,7 +816,7 @@ void a_started_blit_runs_rows_within_its_budget() {
     r.set_pointer(Blitter::BLTDPTH, 0x400);
     r.blitter.write_word(Blitter::BLTCON0, kACopy);
     r.blitter.write_word(Blitter::BLTCON1, 0);
-    CHECK(r.blitter.start(static_cast<u16>((8 << 6) | 4)));
+    CHECK(r.blitter.start(bltsize_of(static_cast<u16>((8 << 6) | 4))));
     CHECK(r.blitter.busy());
     CHECK_EQ(r.get(0x400), 0u);
 
@@ -855,7 +855,7 @@ void a_blit_in_parts_carries_its_shift_across_them() {
     r.set_pointer(Blitter::BLTDPTH, 0x200);
     r.blitter.write_word(Blitter::BLTCON0, static_cast<u16>(kACopy | 0x1000));
     r.blitter.write_word(Blitter::BLTCON1, 0);
-    CHECK(r.blitter.start(static_cast<u16>((2 << 6) | 1)));
+    CHECK(r.blitter.start(bltsize_of(static_cast<u16>((2 << 6) | 1))));
     u32 one = 1;
     CHECK(!r.blitter.run(one));
     u32 another = 1;
@@ -871,7 +871,7 @@ void a_started_line_runs_two_words_a_pixel() {
     r.line_setup();
     const Line line{0xDBCA, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182};
     r.load(line, line.cpt);
-    CHECK(r.blitter.start(line.size));
+    CHECK(r.blitter.start(bltsize_of(line.size)));
     CHECK(r.blitter.busy());
     CHECK_EQ(r.blitter.cycles(), 24u);
     u32 budget = 5;
@@ -895,7 +895,7 @@ void a_started_single_line_keeps_its_row_across_runs() {
     r.line_setup();
     const Line line{0x2BCA, 0x0053, 0xFFF8, -28, 12, 0x1004, 0x02C2};
     r.load(line, line.cpt);
-    CHECK(r.blitter.start(line.size));
+    CHECK(r.blitter.start(bltsize_of(line.size)));
     for (u32 pixel = 0; pixel < 11; ++pixel) {
         u32 budget = 2;
         CHECK_EQ(r.blitter.run(budget), pixel == 10);
@@ -904,9 +904,18 @@ void a_started_single_line_keeps_its_row_across_runs() {
     r.expect_plane({{0x1004, 0x2000}, {0x1008, 0x0800}, {0x100C, 0x0100}, {0x1010, 0x0010}});
 }
 
+// A BLTSIZE value's width and height, a field of 0 being the largest.
+void bltsize_gives_words_and_rows() {
+    CHECK((bltsize_of(static_cast<u16>((20 << 6) | 21)) == BlitSize{21, 20}));
+    CHECK((bltsize_of(0) == BlitSize{64, 1024}));
+    CHECK((bltsize_of(1) == BlitSize{1, 1024}));
+    CHECK((bltsize_of(1 << 6) == BlitSize{64, 1}));
+}
+
 }
 
 int main() {
+    bltsize_gives_words_and_rows();
     a_plain_blit_copies_a_to_d();
     clear_writes_zero_and_sets_bzero();
     a_or_b_shifts_carries_between_words_and_masks_a();

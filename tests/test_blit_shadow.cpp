@@ -108,8 +108,8 @@ struct Rig {
         chips.write_word(CustomChips::BLTAMOD, 0);
         chips.write_word(CustomChips::BLTDMOD, 0);
         const u16 size = static_cast<u16>(kRows << 6 | kWords);
-        shadow.record(memory.data(), static_cast<u32>(memory.size()), chips.blit_writes(size),
-                      beam_clock(kPalTiming, 0, line, hpos));
+        shadow.record(memory.data(), static_cast<u32>(memory.size()),
+                      chips.blit_writes(bltsize_of(size)), beam_clock(kPalTiming, 0, line, hpos));
         chips.write_word(CustomChips::BLTSIZE, size, VideoNow{});
     }
 

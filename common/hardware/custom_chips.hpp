@@ -245,11 +245,10 @@ public:
     // The switches of the joystick in port 2, as JOY1DAT encodes them. True
     // when the register changed.
     bool set_joystick(bool up, bool down, bool left, bool right);
-    // For the copper: starts the blit a BLTSIZE write of size asks for,
-    // which run_blit then runs. A processor's BLTSIZE write runs its blit
-    // whole instead, and does not wait for this one: a program waits for
-    // BBUSY first, as on the chips.
-    void start_blit(u16 size) { (void)blitter_.start(size); }
+    // For the copper: starts a blit of size, which run_blit then runs. A
+    // processor's BLTSIZE write runs its blit whole instead, and does not
+    // wait for this one: a program waits for BBUSY first, as on the chips.
+    void start_blit(const BlitSize& size) { (void)blitter_.start(size); }
     // Runs the blit started for as many of budget's words as its rows take,
     // taking them off it, and requests BLIT when it ends. True while it has
     // rows left.
@@ -273,8 +272,8 @@ public:
     u64 run_blit_ticks() { return run_ticks_.load(); }
     bool blitter_busy() { return blitter_.busy(); }
     void set_blitter_wrap(u32 bytes) { blitter_.set_wrap(bytes); }
-    // The words a BLTSIZE write of size would have the blit write.
-    BlitWrites blit_writes(u16 size) { return blitter_.writes(size); }
+    // The words a blit of size would have the blit write.
+    BlitWrites blit_writes(const BlitSize& size) { return blitter_.writes(size); }
 
     u16 dmacon() { return dmacon_.load(); }
     Paula& paula() { return paula_; }

@@ -33,14 +33,6 @@
 
 namespace hombre {
 
-// The words a blit of a BLTSIZE write of size moves, a field of 0 being the
-// largest: 64 words, 1024 rows.
-constexpr u32 blit_words_of(u16 size) {
-    const u32 words = (size & 0x3F) == 0 ? 64 : size & 0x3F;
-    const u32 rows = (size >> 6) == 0 ? 1024 : size >> 6;
-    return words * rows;
-}
-
 // A second of the chip set's display. Frames: emulated by the copper, with a
 // row that changed, drawn to their last row, and replaced by the next one
 // before that. Rows and host pixels stored. Microseconds spent drawing, in

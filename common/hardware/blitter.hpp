@@ -75,6 +75,28 @@ struct BlitWrites {
     u32 cycles;
 };
 
+// The size of a blit: words a row, and rows, which a line draws as pixels.
+struct BlitSize {
+    u32 words;
+    u32 rows;
+
+    bool operator==(const BlitSize&) const = default;
+};
+
+// The largest blit BLTSIZE asks for, with fields of 0, and the largest an
+// ECS Agnus's BLTSIZV and BLTSIZH ask for.
+inline constexpr BlitSize kLargestBltsize{64, 1024};
+inline constexpr BlitSize kLargestBigBlit{2048, 32768};
+
+// The size a BLTSIZE value asks for: the width in bits 5 to 0, the height
+// in bits 15 to 6, a field of 0 being the largest.
+constexpr BlitSize bltsize_of(u16 value) {
+    const u32 words = value & 0x3Fu;
+    const u32 rows = value >> 6;
+    return BlitSize{words != 0 ? words : kLargestBltsize.words,
+                    rows != 0 ? rows : kLargestBltsize.rows};
+}
+
 class Blitter {
 public:
     static constexpr u32 BLTCON0 = 0x040;
@@ -112,9 +134,9 @@ public:
     // Writes one of the registers; a BLTSIZE write runs the blit whole, area
     // or line, and true says it did.
     bool write_word(u32 reg, u16 value);
-    // Starts the blit a BLTSIZE write of size asks for, without running any
-    // of it: run does, a part at a time; true says it started.
-    bool start(u16 size);
+    // Starts the blit of size a write asks for, without running any of it:
+    // run does, a part at a time; true says it started.
+    bool start(const BlitSize& size);
     // Runs whole rows of the blit started, or whole pixels of a line, as
     // long as their words fit in budget, and takes the words it ran off it;
     // the pointers, the shifters and BZERO stand as the chip would leave
@@ -122,13 +144,13 @@ public:
     bool run(u32& budget);
     // Whether a blit started has rows left, as DMACONR's BBUSY shows.
     bool busy() { return rows_left_.load() != 0; }
-    // The colour clocks the chips take over the blit last written to
-    // BLTSIZE, with no other DMA competing: HRM Table 6-2's cycles a word
-    // for the channels BLTCON0 uses, or 4 a pixel for a line.
+    // The colour clocks the chips take over the blit last started, with no
+    // other DMA competing: HRM Table 6-2's cycles a word for the channels
+    // BLTCON0 uses, or 4 a pixel for a line.
     u32 cycles();
-    // The words a BLTSIZE write of size would have the blit write, as the
+    // The words a blit of size started now would have the blit write, as the
     // registers stand.
-    BlitWrites writes(u16 size);
+    BlitWrites writes(const BlitSize& size);
     // Whether every result word of the last blit was zero, as DMACONR's
     // BZERO shows.
     bool zero() { return zero_.load() != 0; }
@@ -151,7 +173,7 @@ private:
         bool row_drawn;
     };
     bool line_mode();
-    static u32 rows_of(u16 size);
+    void take_size(const BlitSize& size);
     void run_rows(Progress& progress, u32& budget);
     void run_line(Progress& progress, u32& budget);
 
@@ -161,7 +183,9 @@ private:
     Relaxed<u16> alwm_;
     // C, B, A and D pointers, high word first.
     Relaxed<u16> pointers_[4][2];
-    Relaxed<u16> bltsize_;
+    // The size of the blit last started.
+    Relaxed<u32> words_;
+    Relaxed<u32> rows_;
     // C, B, A and D modulos.
     Relaxed<u16> modulos_[4];
     // C, B and A data registers, and B's as its write shifted it.

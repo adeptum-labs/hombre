@@ -876,7 +876,7 @@ void a_cpu_line_keeps_bbusy_for_its_pixels() {
 
     Rig c;
     line_registers(c);
-    c.hardware.custom().start_blit((100 << 6) | 2);
+    c.hardware.custom().start_blit(bltsize_of((100 << 6) | 2));
     u32 budget = 0x100;
     CHECK(!c.hardware.custom().run_blit(budget));
     CHECK((c.hardware.custom().intreq() & CustomChips::kBlitterInterrupt) != 0);
@@ -1296,7 +1296,7 @@ void a_change_of_the_hardware_reaches_the_hook() {
     // A blit the copper started tells the hook when it ends.
     r.hardware.custom().write_word(CustomChips::BLTCON0, 0x09F0);
     r.hardware.custom().write_word(CustomChips::BLTCON1, 0);
-    r.hardware.custom().start_blit(0x0042);
+    r.hardware.custom().start_blit(bltsize_of(0x0042));
     u32 budget = 0x100;
     CHECK(!r.hardware.custom().run_blit(budget));
     CHECK_EQ(changes, 15u);

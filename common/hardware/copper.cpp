@@ -480,7 +480,7 @@ bool CopperBeam::move(u32 reg, u16 value) {
         collide_lines_to(left < fetched_ ? left : fetched_);
     }
     if (reg == CustomChips::BLTSIZE) {
-        chips_->start_blit(value);
+        chips_->start_blit(bltsize_of(value));
         (void)chips_->run_blit(blit_words_);
         return true;
     }

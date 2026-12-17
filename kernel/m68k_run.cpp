@@ -2326,7 +2326,7 @@ void catch_up_beam(u64 asked_us = 0) {
 // comes up to now, and the bitplane fetches see the blit run from now on,
 // after the ones before it, as the chips would run it (BlitShadow). While
 // the chip set's picture is not the copper's, they see memory as it is.
-void begin_processor_blit(u16 size) {
+void begin_processor_blit(const BlitSize& size) {
     if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
         return;
     }
@@ -2773,10 +2773,10 @@ void post_program_interrupt() {
 }
 
 // A write that has a processor's blit of size run, timed.
-void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, u16 size) {
+void write_blit_size(void* ctx, u32 address, u32 bytes, u32 value, const BlitSize& size) {
     const u64 from = __builtin_ia32_rdtsc();
     static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
-    chipset_meter.blit_ran(blit_words_of(size), __builtin_ia32_rdtsc() - from);
+    chipset_meter.blit_ran(u64{size.words} * size.rows, __builtin_ia32_rdtsc() - from);
 }
 
 // Whether the program that owns INTENA has its own handler at the level 4
@@ -2828,12 +2828,13 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     wait_for_cia(address);
     const u32 reg = address - kCustomBase;
     if (reg == CustomChips::BLTSIZE) {
-        begin_processor_blit(static_cast<u16>(bytes == 4 ? value >> 16 : value));
+        begin_processor_blit(bltsize_of(static_cast<u16>(bytes == 4 ? value >> 16 : value)));
     } else if (reg + 2 == CustomChips::BLTSIZE && bytes == 4) {
         // BLTDPTL and BLTSIZE in one write: the blit's pointer first.
         static_cast<AmigaHardware*>(ctx)->write(address, 2, value >> 16);
-        begin_processor_blit(static_cast<u16>(value));
-        write_blit_size(ctx, address + 2, 2, value & 0xFFFF, static_cast<u16>(value));
+        begin_processor_blit(bltsize_of(static_cast<u16>(value)));
+        write_blit_size(ctx, address + 2, 2, value & 0xFFFF,
+                        bltsize_of(static_cast<u16>(value)));
         if (exec.vector_lines() != 0) {
             exec.ask_interrupts();
         }
@@ -2862,7 +2863,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
     if (reg == CustomChips::BLTSIZE) {
         write_blit_size(ctx, address, bytes, value,
-                        static_cast<u16>(bytes == 4 ? value >> 16 : value));
+                        bltsize_of(static_cast<u16>(bytes == 4 ? value >> 16 : value)));
     } else {
         static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
     }
