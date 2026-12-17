@@ -2580,25 +2580,25 @@ check-image-datatypes: image $(IMAGETYPES_DISK)
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
-	    --mouse "mouse_move -311 -178;mouse_button 1;mouse_button 0" \
+	    --mouse "mouse_move -311 -183;mouse_button 1;mouse_button 0" \
 	    --absent "nested too deep" --absent "unimplemented LVO" \
 	    --absent "Unknown data type" --absent "png.datatype: could not load" \
 	    --absent "exec: FreeMem of" \
 	    "volume: Images (OFS)" "m68k: C:adddatatypes returned 0" \
 	    "m68k: running sys:utilities/multiview" "intuition: window Loading... opened" \
 	    "png.datatype: 640x480 loaded" "picture.datatype: 640x480x24 on 8 planes" \
-	    "mouse: down 1 at 9,22" "m68k: sys:utilities/multiview returned 0"
+	    "mouse: down 1 at 9,21" "m68k: sys:utilities/multiview returned 0"
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot p h o t o dot j p g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
-	    --mouse "mouse_move -311 -178;mouse_button 1;mouse_button 0" \
+	    --mouse "mouse_move -311 -183;mouse_button 1;mouse_button 0" \
 	    --absent "nested too deep" --absent "unimplemented LVO" \
 	    --absent "Unknown data type" --absent "jpeg.datatype: could not load" \
 	    --absent "exec: FreeMem of" \
 	    "volume: Images (OFS)" "m68k: C:adddatatypes returned 0" \
 	    "m68k: running sys:utilities/multiview" "intuition: window Loading... opened" \
 	    "jpeg.datatype: 41x33 loaded" "picture.datatype: 41x33x24 on 8 planes" \
-	    "mouse: down 1 at 9,22" "m68k: sys:utilities/multiview returned 0"
+	    "mouse: down 1 at 9,21" "m68k: sys:utilities/multiview returned 0"
 else
 check-image-datatypes:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
