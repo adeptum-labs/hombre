@@ -2424,7 +2424,7 @@ check-listview: image $(LISTVIEW_HDF)
 # window and Tile.png for the drawers, and checks those.
 BACKDROPS_PPM  := $(abspath $(BUILD))/backdrops.ppm
 BACKDROPS_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
-BACKDROPS_MOUSE := mouse_move 95 -80;mouse_move 95 -80;mouse_move 70 0;\
+BACKDROPS_MOUSE := mouse_move 95 -85;mouse_move 95 -85;mouse_move 70 0;\
     mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
     $(BACKDROPS_WAIT);$(BACKDROPS_WAIT);$(BACKDROPS_WAIT);screendump $(BACKDROPS_PPM)
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
