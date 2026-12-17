@@ -166,6 +166,8 @@
 # whose sound QEMU writes to the WAV file <wav>.
 # --vram asks the kernel for a window onto the Bochs adapter's video memory
 # through fw_cfg and gives the adapter 64 MiB of it.
+# --res <W>x<H> makes the adapter name that size as the monitor's preferred
+# one, which the firmware takes as the framebuffer size (the default is 1280x800).
 # --mouse implies the USB devices of --usb-kbd and also attaches a USB mouse
 # (-device usb-mouse,id=mouse0); once <marker> shows on the serial console and any
 # --keys have been sent, the ';'-separated HMP commands (for example
@@ -173,7 +175,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--res <W>x<H>] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -231,6 +233,8 @@ run_done=()
 keys_want_usb=false
 no_startup=false
 vram=false
+res=
+no_gop=false
 reboot_args=(-no-reboot)
 absent=()
 after=()
@@ -388,6 +392,11 @@ while [[ ${1:-} == --* ]]; do
             shift
             ;;
         --vram) vram=true ;;
+        --res)
+            [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]] || { echo "$usage" >&2; exit 2; }
+            res=$2
+            shift
+            ;;
         --reboot) reboot_args=() ;;
         --timeout)
             [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*$ ]] || { echo "$usage" >&2; exit 2; }
@@ -414,7 +423,7 @@ while [[ ${1:-} == --* ]]; do
         # Without a display adapter the q35 machine has no GOP, or no VBE
         # under the BIOS, so the loader hands over a BootInfo without a
         # framebuffer.
-        --no-gop) vga_args=(-vga none) ;;
+        --no-gop) vga_args=(-vga none); no_gop=true ;;
         --fault-test)
             [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "$usage" >&2; exit 2; }
             image_name=hombre-fault$2.img
@@ -491,12 +500,19 @@ if [[ -n $usb_storage_ehci ]]; then
 elif [[ $usb_ehci == true ]]; then
     usb_args+=(-device usb-ehci,id=ehci)
 fi
+# -global VGA.vgamem_mb would leave the machine without its default adapter,
+# so an adapter with properties is named, in the slot of the default one, which
+# the network card would otherwise take.
+vga_props=()
 if [[ $vram == true ]]; then
-    # -global VGA.vgamem_mb would leave the machine without its default
-    # adapter, so the adapter is named, in the slot of the default one, which the network
-    # card would otherwise take.
-    vga_args+=(-fw_cfg name=opt/hombre/vram,string=force
-               -vga none -nic none -device VGA,vgamem_mb=64,addr=0x1)
+    vga_args+=(-fw_cfg name=opt/hombre/vram,string=force)
+    vga_props+=(vgamem_mb=64)
+fi
+[[ -z $res ]] || vga_props+=("xres=${res%x*}" "yres=${res#*x}")
+if (( ${#vga_props[@]} > 0 )); then
+    [[ $no_gop == false ]] || { echo "--no-gop cannot be combined with --vram or --res" >&2; exit 2; }
+    vga_props_joined=$(IFS=,; echo "${vga_props[*]}")
+    vga_args+=(-vga none -nic none -device "VGA,addr=0x1,$vga_props_joined")
 fi
 
 # The network card sits in PCI slot 0x9; -nic none keeps the machine from
