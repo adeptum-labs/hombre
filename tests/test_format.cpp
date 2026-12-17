@@ -162,6 +162,42 @@ void rejects_unsupported_bases() {
     CHECK(g.guards_intact());
 }
 
+void format_memory_units() {
+    struct Case {
+        u64 bytes;
+        const char* text;
+    };
+    const Case cases[] = {
+        {0, "0.000 KB"},
+        {1023, "0.999 KB"},
+        {1024, "1.000 KB"},
+        {524288, "512.000 KB"},
+        {1048575, "1023.999 KB"},
+        {1048576, "1.000 MB"},
+        {39059456, "37.250 MB"},
+        {66012200, "62.954 MB"},
+        {1073741823, "1023.999 MB"},
+        {1073741824, "1.000 GB"},
+        {1654636152, "1.541 GB"},
+        {4294967296, "4.000 GB"},
+        {7249584128, "6.751 GB"},
+        {0xFFFFFFFFFFFFFFFFull, "17179869183.999 GB"},
+    };
+    for (const Case& c : cases) {
+        Guarded g(24);
+        CHECK_EQ(format_memory(g.data(), g.capacity, c.bytes), std::strlen(c.text));
+        CHECK(std::strcmp(g.data(), c.text) == 0);
+        CHECK(g.guards_intact());
+    }
+
+    Guarded small(8);
+    CHECK_EQ(format_memory(small.data(), small.capacity, 1073741824), 0u);
+    for (usize i = 0; i < small.capacity; ++i) {
+        CHECK(small.data()[i] == 0x5A);
+    }
+    CHECK(small.guards_intact());
+}
+
 }
 
 int main() {
@@ -172,5 +208,6 @@ int main() {
     formats_what_the_writers_print();
     rejects_small_buffer();
     rejects_unsupported_bases();
+    format_memory_units();
     return check::finish("test_format");
 }

@@ -55,4 +55,45 @@ inline usize format_u64(char* buf, usize capacity, u64 value, unsigned base) {
     return count;
 }
 
+// Writes bytes for people to read: 1024-based KB under 1 MiB, MB under
+// 1 GiB, GB from there, always with three decimals, cut rather than
+// rounded ("512.000 KB", "37.250 MB", "1.541 GB"). Returns the length
+// written, or 0, leaving buf alone, when capacity is too small; 24 bytes
+// always suffice.
+inline usize format_memory(char* buf, usize capacity, u64 bytes) {
+    if (buf == nullptr) {
+        return 0;
+    }
+    unsigned shift = 10;
+    const char* unit = "KB";
+    if (bytes >= (u64{1} << 30)) {
+        shift = 30;
+        unit = "GB";
+    } else if (bytes >= (u64{1} << 20)) {
+        shift = 20;
+        unit = "MB";
+    }
+    const u64 whole = bytes >> shift;
+    const u32 thousandths =
+        static_cast<u32>(((bytes & ((u64{1} << shift) - 1)) * 1000) >> shift);
+
+    char text[24];
+    usize length = format_u64(text, sizeof text, whole, 10);
+    text[length++] = '.';
+    text[length++] = static_cast<char>('0' + thousandths / 100);
+    text[length++] = static_cast<char>('0' + (thousandths / 10) % 10);
+    text[length++] = static_cast<char>('0' + thousandths % 10);
+    text[length++] = ' ';
+    text[length++] = unit[0];
+    text[length++] = unit[1];
+    if (length >= capacity) {
+        return 0;
+    }
+    text[length] = '\0';
+    for (usize i = 0; i <= length; ++i) {
+        buf[i] = text[i];
+    }
+    return length;
+}
+
 }
