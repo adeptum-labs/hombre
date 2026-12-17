@@ -2317,27 +2317,27 @@ check-patch-selftest: $(TEST_DISK)
 # ECS the Workbench must keep its screen and Palette must open on it.
 WBP_CLICK := mouse_button 1;mouse_button 0
 WBP_WAIT  := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
-WBPATTERN_PICTURE_MOUSE := mouse_move -90 -139;$(WBP_CLICK);mouse_move 0 22;$(WBP_CLICK);\
-    $(WBP_WAIT);$(WBP_WAIT);mouse_move 0 61;$(WBP_CLICK);\
+WBPATTERN_PICTURE_MOUSE := mouse_move -90 -153;$(WBP_CLICK);mouse_move 0 17;$(WBP_CLICK);\
+    $(WBP_WAIT);$(WBP_WAIT);mouse_move 0 47;$(WBP_CLICK);\
     sendkey shift-p;sendkey i;sendkey c;sendkey s;sendkey shift-dot;sendkey ret;\
-    $(WBP_WAIT);$(WBP_WAIT);mouse_move -160 -102;$(WBP_CLICK);$(WBP_CLICK);\
+    $(WBP_WAIT);$(WBP_WAIT);mouse_move -160 -78;$(WBP_CLICK);$(WBP_CLICK);\
     $(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT);\
-    mouse_move 262 13;mouse_button 1;mouse_move 0 50;mouse_move 0 50;mouse_button 0;\
-    $(WBP_WAIT);mouse_move -262 -32;$(WBP_CLICK);$(WBP_WAIT);\
-    mouse_move 0 56;$(WBP_CLICK);$(WBP_WAIT);$(WBP_WAIT);\
-    mouse_move 248 -36;$(WBP_CLICK)
+    mouse_move 262 10;mouse_button 1;mouse_move 0 39;mouse_move 0 39;mouse_button 0;\
+    $(WBP_WAIT);mouse_move -262 -25;$(WBP_CLICK);$(WBP_WAIT);\
+    mouse_move 0 41;$(WBP_CLICK);$(WBP_WAIT);$(WBP_WAIT);\
+    mouse_move 248 -25;$(WBP_CLICK)
 PALETTE_AGAIN := $(WBP_WAIT);sendkey up;sendkey ret;$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT)
 PALETTE_MOUSE := $(WBP_WAIT);mouse_move -127 -127;mouse_move -127 -68;mouse_move -46 0;\
-    mouse_button 2;$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT);mouse_move 5 42;mouse_button 0;\
+    mouse_button 2;$(WBP_WAIT);$(WBP_WAIT);$(WBP_WAIT);mouse_move 5 32;mouse_button 0;\
     $(PALETTE_AGAIN);sendkey meta_r-q;\
-    $(PALETTE_AGAIN);mouse_move 127 127;mouse_move 127 29;mouse_move 30 0;$(WBP_CLICK)
+    $(PALETTE_AGAIN);mouse_move 127 123;mouse_move 127 0;mouse_move 30 0;$(WBP_CLICK)
 
 ifneq ($(and $(strip $(DISK)),$(strip $(DISK1))),)
 check-wbpattern: image $(PIC_DISK)
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
 	    --keys "a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 w b p a t t e r n ret l o a d w b ret" \
 	    --mouse-after "intuition: window WBPattern Preferences opened" \
-	    --mouse "mouse_move 50 -88;mouse_button 1;mouse_button 0;mouse_move -52 31;mouse_button 1;mouse_button 0" \
+	    --mouse "mouse_move 50 -117;mouse_button 1;mouse_button 0;mouse_move -52 29;mouse_button 1;mouse_button 0" \
 	    "intuition: window WBPattern Preferences opened" \
 	    "m68k: extras3.1:prefs/wbpattern returned 0" \
 	    "workbench: backdrop patterns read"
