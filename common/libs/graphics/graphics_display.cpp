@@ -153,7 +153,8 @@ u32 GraphicsNatives::make_monitor_spec(Graphics& g, Bus& b, const char* name, u3
 }
 
 // The MonitorSpec of the default, NTSC or PAL monitor, made on first
-// use.
+// use. The default monitor's is the one of the standard the machine runs
+// at: its rows are set again each time it is handed out.
 u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
     if (monitor == display_modes::kHombreMonitorId) {
         if (g.hombre_monitor_ == 0) {
@@ -163,12 +164,15 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
     }
     const bool ntsc = monitor == display_modes::kNtscMonitorId;
     const bool pal = monitor == display_modes::kPalMonitorId;
+    const bool pal_rows = pal || (!ntsc && g_video_timing.standard() == VideoStandard::Pal);
     u32& spec = pal ? g.pal_monitor_ : ntsc ? g.ntsc_monitor_ : g.monitor_;
     if (spec == 0) {
         spec = make_monitor_spec(
             g, b,
             pal ? "pal.monitor" : ntsc ? "ntsc.monitor" : "default.monitor",
-            pal ? 312 : 262, pal || ntsc ? 227 : 226);
+            pal_rows ? 312 : 262, pal || ntsc ? 227 : 226);
+    } else if (!pal && !ntsc) {
+        b.w16(spec + ms_total_rows, pal_rows ? 312 : 262);
     }
     return spec;
 }
@@ -327,8 +331,8 @@ void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
         native::set_result(m, 0);
         return;
     }
-    // The default monitor's modes have the lines and the names of the
-    // standard the machine runs at.
+    // The default monitor's modes have the lines, the names and the PAL flag
+    // of the standard the machine runs at.
     const display_modes::Mode* sized = mode;
     if (monitor_of(mode->id) == display_modes::kDefaultMonitorId &&
         g_video_timing.standard() == VideoStandard::Pal) {
@@ -359,7 +363,7 @@ void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
     if (tag == kDisp) {
         bytes = 56;
         put16(16, display_modes::available(*mode) ? 0 : kDiAvailNoChips);  // NotAvailable
-        put32(18, display_modes::property_flags(*mode));                     // PropertyFlags
+        put32(18, display_modes::property_flags(*sized));                    // PropertyFlags
         put16(22, mode->res_x);  // Resolution: ticks a pixel across
         put16(24, mode->res_y);  // and down
         const u32 pixel_speed = mode->width == 1280 ? 18 : mode->width == 640 ? 35 : 70;

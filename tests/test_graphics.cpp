@@ -4152,6 +4152,35 @@ void monitor_info_gives_standard_rows_and_clocks() {
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
+// On a PAL machine, as Hombre starts, a default-monitor mode's DisplayInfo
+// says DIPF_IS_PAL and the default MonitorSpec has a PAL frame's rows; once
+// the machine is NTSC they are NTSC's again.
+void the_default_monitor_is_pal_on_a_pal_machine() {
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Pal);
+    GfxRig r;
+    constexpr u32 kInfo = kData + 0xE00;
+    constexpr u32 kDisp = 0x80000000;
+    constexpr u32 kIsPal = 0x20;
+    constexpr u32 kTotalRows = 34;  // MonitorSpec ms_total_rows
+    display_record(r, 0x8004, kDisp, 56, kInfo);
+    CHECK_EQ(r.get32(kInfo + 18) & kIsPal, kIsPal);
+    display_record(r, 0x19004, kDisp, 56, kInfo);
+    CHECK_EQ(r.get32(kInfo + 18) & kIsPal, 0u);
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = 0;
+    const u32 spec = r.result(Base::Graphics, graphics_lvo::OpenMonitor);
+    CHECK(spec != 0);
+    CHECK_EQ(r.get16(spec + kTotalRows), 312u);
+
+    CHECK(g_video_timing.select(VideoStandard::Ntsc));
+    display_record(r, 0x8004, kDisp, 56, kInfo);
+    CHECK_EQ(r.get32(kInfo + 18) & kIsPal, 0u);
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::OpenMonitor), spec);
+    CHECK_EQ(r.get16(spec + kTotalRows), 262u);
+}
+
 void display_info_presents_hombre_modes() {
     GfxRig r;
     constexpr u32 kDisplayInfo = kData + 0xE00;
@@ -4228,6 +4257,7 @@ int main() {
     change_vp_bitmap_replies_at_the_next_frame();
     load_view_and_the_system_copper_list();
     monitor_info_gives_standard_rows_and_clocks();
+    the_default_monitor_is_pal_on_a_pal_machine();
     display_info_presents_hombre_modes();
     set_soft_style_keeps_the_drawn_styles();
     exec_base_holds_gfx_base_for_the_blitter_interrupt();
