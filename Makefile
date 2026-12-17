@@ -2386,7 +2386,7 @@ check-pngicons: image $(PNGICONS_HDF)
 	    --absent "unimplemented LVO" --absent "panic:" \
 	    "workbench: started" "workbench: started wbpng" \
 	    "workbench: root window drawn"
-	python3 -I tools/ppm_colours.py $(PNGICONS_PPM) FFFFFF@1158,86 AAAAAA@1128,64
+	python3 -I tools/ppm_colours.py $(PNGICONS_PPM) FFFFFF@1158,67 AAAAAA@1128,50
 
 # Boots a hard disk whose Disk.info keeps View By Name and Show All Files:
 # the volume's window opens as a list. The strip and a button face of its
