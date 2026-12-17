@@ -220,7 +220,9 @@ public:
 
     using ChangeFn = void (*)(void* ctx);
 
-    void reset();
+    // Every register as the chips come out of reset: BEAMCON0 has its PAL
+    // bit set on a PAL machine, as the Agnus's PAL pin sets it.
+    void reset(VideoStandard standard = VideoStandard::Pal);
     // The chip memory the blitter works on and the disk DMA writes to, from
     // address 0.
     void set_chip_memory(u8* base, u32 size);
@@ -426,7 +428,9 @@ public:
     u16 ddfstop() { return ddfstop_.load(); }
     u16 bpl1mod() { return bpl1mod_.load(); }
     u16 bpl2mod() { return bpl2mod_.load(); }
-    u16 beamcon0() { return beamcon0_.load(); }
+    // BEAMCON0 as written, or as the chips reset; 0 on an original Agnus,
+    // which has no BEAMCON0.
+    u16 beamcon0() { return has_beamcon0() ? beamcon0_.load() : 0; }
     // The chips the machine has: ECS unless set otherwise before a program
     // runs. A reset keeps them.
     void set_chipset(Chipset chipset) { chipset_.store(static_cast<u8>(chipset)); }

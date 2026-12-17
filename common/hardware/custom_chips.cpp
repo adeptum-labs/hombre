@@ -42,7 +42,7 @@ void apply_set_clear(Relaxed<u16>& reg, u16 value, u16 mask) {
 
 }
 
-void CustomChips::reset() {
+void CustomChips::reset(VideoStandard standard) {
     blitter_.reset();
     run_words_.store(0);
     run_ticks_.store(0);
@@ -91,7 +91,7 @@ void CustomChips::reset() {
         sprdatb_[sprite].store(0);
     }
     sprites_armed_.store(0);
-    beamcon0_.store(0);
+    beamcon0_.store(standard == VideoStandard::Pal ? kBeamconPal : 0);
     fmode_.store(0);
     for (Relaxed<u32>& entry : palette_) {
         entry.store(0);

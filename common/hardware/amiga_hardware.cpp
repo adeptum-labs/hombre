@@ -90,7 +90,7 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     chip_input_.store(0);
     joystick_read_.store(0);
     set_beam_lag_us(0);
-    custom_.reset();
+    custom_.reset(timing.standard());
     custom_.paula().set_clock(clock, ctx);
     cia_a_.reset(kCiaAInputMask, kCiaAInputLevels);
     cia_b_.reset(kCiaBInputMask, kCiaBInputLevels);

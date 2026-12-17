@@ -132,6 +132,21 @@ void ocs_has_no_ecs_registers() {
     }
 }
 
+// A PAL Agnus comes out of reset with BEAMCON0's PAL bit set, an NTSC one
+// with it clear; an original Agnus has no BEAMCON0 and reads none.
+void beamcon0_resets_to_the_machines_standard() {
+    CustomChips chips{};
+    chips.reset();
+    CHECK_EQ(word(chips.beamcon0()), word(CustomChips::kBeamconPal));
+    chips.reset(VideoStandard::Ntsc);
+    CHECK_EQ(word(chips.beamcon0()), 0u);
+    chips.reset(VideoStandard::Pal);
+    chips.set_chipset(Chipset::Ocs);
+    CHECK_EQ(word(chips.beamcon0()), 0u);
+    chips.set_chipset(Chipset::Aga);
+    CHECK_EQ(word(chips.beamcon0()), word(CustomChips::kBeamconPal));
+}
+
 void colour_levels_convert() {
     CHECK_EQ(rgb12(0x0F93), 0xFF9933u);
     CHECK_EQ(rgb12(0xFFFF), 0xFFFFFFu);
@@ -488,6 +503,7 @@ int main() {
     deniseid_is_fc();
     the_chip_set_names_its_chips();
     ocs_has_no_ecs_registers();
+    beamcon0_resets_to_the_machines_standard();
     colour_levels_convert();
     aga_registers_start_as_old_programs_need();
     ocs_and_ecs_have_no_aga_registers();

@@ -101,6 +101,14 @@ void beam_reads_follow_the_clock() {
     CHECK_EQ(r.hardware.read(0xDFF006, 2), 0x0000u);
 }
 
+// The chips start with BEAMCON0's bit for the standard the timing has.
+void the_chips_start_with_the_timings_standard() {
+    Rig pal;
+    CHECK_EQ(pal.hardware.custom().beamcon0(), CustomChips::kBeamconPal);
+    Rig ntsc(VideoStandard::Ntsc);
+    CHECK_EQ(ntsc.hardware.custom().beamcon0(), 0u);
+}
+
 void vposr_holds_id_long_frame_and_v8() {
     Rig r;
     r.clock.now = 0;
@@ -1457,6 +1465,7 @@ int main() {
     vertical_blank_request_follows_the_frames();
     display_registers_store_with_their_masks();
     beam_reads_follow_the_clock();
+    the_chips_start_with_the_timings_standard();
     vposr_holds_id_long_frame_and_v8();
     the_chip_reads_follow_the_chip_set();
     long_beam_read_is_consistent_and_samples_once();
