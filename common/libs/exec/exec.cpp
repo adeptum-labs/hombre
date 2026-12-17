@@ -207,10 +207,10 @@ void ExecOps::debug(void*, Machine& m) {
 // privilege violation exec could not deliver. Called in supervisor
 // mode, or by a task no supervisor stack could be had for, the frame
 // takes the return address's place on the caller's stack and reaches
-// below it, and one that would go below the task's stack ends the run
-// the same way. The registers are the function's to use and to give
-// back. A function at an odd address or outside memory ends it at the
-// fetch, as on a 68000.
+// below it, and one that would go below the task's stack, or below the
+// supervisor stack when A7 is on it, ends the run the same way. The
+// registers are the function's to use and to give back. A function at
+// an odd address or outside memory ends it at the fetch, as on a 68000.
 void ExecOps::supervisor(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     CpuState& cpu = m.cpu;
@@ -228,11 +228,12 @@ void ExecOps::supervisor(void* ctx, Machine& m) {
     const u32 frame_bytes = m68k::exception_frame(model, 0, 0, 8, 0).bytes;
     // The frame replaces the return address and reaches below it.
     const u32 frame_at = banked ? cpu.ssp - frame_bytes : sp + 4 - frame_bytes;
-    bool full = banked && e.overflows_supervisor_stack(cpu.ssp, frame_bytes);
+    bool full = banked ? e.overflows_supervisor_stack(cpu.ssp, frame_bytes)
+                       : e.overflows_supervisor_stack(sp + 4, frame_bytes);
     if (e.task_ != 0 && !banked) {
         const u32 lower = b.r32(e.task_ + TC_SPLOWER);
         const u32 upper = b.r32(e.task_ + TC_SPUPPER);
-        full = b.ok() && sp >= lower && sp <= upper && frame_at < lower;
+        full = full || (b.ok() && sp >= lower && sp <= upper && frame_at < lower);
     }
     if (full) {
         cpu.banked = was_banked;

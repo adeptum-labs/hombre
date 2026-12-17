@@ -7254,6 +7254,39 @@ void supervisor_ends_at_a_bad_function_or_a_full_stack() {
     CHECK_EQ(r.get32(kStack - 8), 0x12345678u);
 }
 
+// Called in supervisor mode with A7 on the supervisor stack exec gave the
+// task, a frame that would go below it ends the run as a privilege
+// violation; with room there, the function runs and RTE returns.
+void supervisor_stops_at_the_bottom_of_the_supervisor_stack() {
+    Rig r;
+    make_test_task(r);
+    // MOVEQ #5,D0 ; RTE
+    r.code(kSub, {0x7005, 0x4E73});
+    r.cpu().a[5] = kSub;
+    r.cpu().sr = 0;
+    CHECK(ExecTest::bank(g_exec));
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+    r.put32(lower - 4, 0x12345678);
+    r.put32(lower - 8, 0x9ABCDEF0);
+    r.cpu().sr = 0x2000;
+    r.cpu().a[7] = upper;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 5u);
+    CHECK_EQ(r.cpu().a[7], upper);
+    CHECK_EQ(r.cpu().sr, 0x2000u);
+
+    r.cpu().a[7] = lower + 4;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Privilege);
+    CHECK_EQ(r.cpu().trap_number, 8u);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK_EQ(r.get32(lower - 4), 0x12345678u);
+    CHECK_EQ(r.get32(lower - 8), 0x9ABCDEF0u);
+}
+
 void a_patched_supervisor_is_called() {
     Rig r;
     // MOVEQ #99,D0 ; RTS
@@ -11850,6 +11883,7 @@ int main() {
     supervisor_nests();
     a_supervisor_function_may_take_an_exception();
     supervisor_ends_at_a_bad_function_or_a_full_stack();
+    supervisor_stops_at_the_bottom_of_the_supervisor_stack();
     a_patched_supervisor_is_called();
     super_state_runs_privileged_code_on_the_callers_stack();
     super_state_from_supervisor_mode_gives_0();
