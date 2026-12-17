@@ -9608,6 +9608,48 @@ void open_workbench_keeps_the_screen_for_a_mode_it_cannot_have() {
     unchanged();
 }
 
+// Hombre starts as a PAL machine: ExecBase and GfxBase say so from the
+// start, and the Workbench the kernel opens, of no mode and the standard
+// size, is PAL:High Res Laced at 640x512. The screen mode DOS seeds for it
+// leaves it as it is; a mode of the default monitor that IPrefs sends is
+// the PAL monitor's, and so is QueryOverscan's rectangle for one.
+void a_pal_machine_opens_a_pal_workbench() {
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Pal);
+    GfxRig r;
+    CHECK_EQ(r.get8(r.base(Base::Exec) + 530), 50u);         // VBlankFrequency
+    CHECK_EQ(r.get16(r.base(Base::Graphics) + 206), 0x14u);  // DisplayFlags
+    put_new_screen(r, kNewScreen, 0xFFFF, 0xFFFF, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    CHECK_EQ(r.get16(screen + sc_Width), 640u);
+    CHECK_EQ(r.get16(screen + sc_Height), 512u);
+    CHECK_EQ(r.intuition.screen_mode_id(screen), kModePalHiresLace);
+    CHECK_EQ(r.display.mode_height, 512u);
+    CHECK_EQ(g_video_timing.standard(), VideoStandard::Pal);
+
+    const u32 planes = r.get32(screen + sc_BitMap + bm_Planes);
+    send_screen_mode(r, kModePalHiresLace, 0xFFFF, 0xFFFF, 8, 1);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get32(screen + sc_BitMap + bm_Planes), planes);
+    CHECK_EQ(r.get16(screen + sc_Height), 512u);
+
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 2);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get16(screen + sc_Height), 256u);
+    CHECK_EQ(r.intuition.screen_mode_id(screen), 0x29000u);
+    CHECK_EQ(r.display.mode_height, 256u);
+    CHECK_EQ(g_video_timing.standard(), VideoStandard::Pal);
+
+    constexpr u32 kRectAt = kData + 0x3900;
+    r.cpu().a[0] = kModeHighRes;
+    r.cpu().a[1] = kRectAt;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::QueryOverscan), 1u);
+    CHECK_EQ(r.get16(kRectAt + 4), 639u);
+    CHECK_EQ(r.get16(kRectAt + 6), 255u);
+}
+
 void open_workbench_keeps_the_screen_when_memory_runs_out() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -11860,6 +11902,21 @@ void a_dead_end_alert_returns_at_once_and_takes_the_input() {
     release(r, 150, 150);
     CHECK(queued_classes(r, window) ==
           std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
+}
+
+// On a PAL machine an alert's High Res screen is the PAL monitor's and as
+// tall as its 256 lines.
+void an_alert_on_a_pal_machine_has_the_pal_lines() {
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Pal);
+    GfxRig r;
+    (void)open_requester_screen(r);
+    put_alert_text(r);
+    CHECK_EQ(display_alert(r, DEADEND_ALERT, kAlertText, 40), 0u);
+    const u32 alert = IntuitionTest::alert_screen(r.intuition);
+    CHECK(alert != 0);
+    CHECK_EQ(r.get16(alert + sc_Height), 256u);
+    CHECK_EQ(r.intuition.screen_mode_id(alert), 0x29000u);
+    CHECK_EQ(r.display.mode_height, 256u);
 }
 
 // 3. Alerts block each other out, and a recovery alert is refused while
@@ -15211,6 +15268,7 @@ int main() {
     open_workbench_lets_a_size_hook_close_a_window();
     open_workbench_keeps_a_screen_that_has_the_mode_of_the_prefs();
     open_workbench_keeps_the_screen_for_a_mode_it_cannot_have();
+    a_pal_machine_opens_a_pal_workbench();
     open_workbench_keeps_the_screen_when_memory_runs_out();
     shallow_screens_draw_the_chrome_in_the_classic_pens();
     chrome_palette_follows_the_default_screen_pens();
@@ -15270,6 +15328,7 @@ int main() {
     easy_request_ends_on_the_classes_its_idcmp_pointer_holds();
     a_recovery_alert_answers_with_the_button_pressed();
     a_dead_end_alert_returns_at_once_and_takes_the_input();
+    an_alert_on_a_pal_machine_has_the_pal_lines();
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();
     an_alert_goes_with_its_task_or_its_screen();

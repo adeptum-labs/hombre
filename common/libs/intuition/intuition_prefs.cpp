@@ -303,9 +303,10 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         display_ == nullptr) {
         return;
     }
-    // On a listed HOMBRE mode the colours chosen pick the format.
-    const display_modes::Mode* mode =
-        display_modes::find(display_modes::resolve(wb_mode_.mode_id, wb_mode_.depth));
+    // On a listed HOMBRE mode the colours chosen pick the format; a mode of
+    // the default monitor is the machine's own, as for OpenScreen.
+    const display_modes::Mode* mode = display_modes::find(
+        display_modes::resolve(on_this_machine(wb_mode_.mode_id), wb_mode_.depth));
     const bool known = mode != nullptr;
     // A HOMBRE mode makes the screen deep, with 256 pens.
     const Surface surface = known ? Surface{mode->deep, mode->pixfmt} : Surface{};

@@ -1222,11 +1222,12 @@ void IntuitionNatives::remove_glist(void* ctx, Machine& m) {
 }
 
 // QueryOverscan(displayID A0, rect A1, oScanType D0): the overscan
-// rectangle of the mode, 0,0,w-1,h-1 for every overscan type, as
-// GetDisplayInfoData gives it. FALSE for an unknown mode.
+// rectangle of the mode, a default-monitor mode's of the machine's
+// standard, 0,0,w-1,h-1 for every overscan type, as GetDisplayInfoData
+// gives it. FALSE for an unknown mode.
 void IntuitionNatives::query_overscan(void*, Machine& m) {
     const u32 rect = m.cpu.a[1];
-    const display_modes::Mode* mode = display_modes::find(m.cpu.a[0]);
+    const display_modes::Mode* mode = display_modes::find(on_this_machine(m.cpu.a[0]));
     if (mode == nullptr || rect == 0) {
         native::set_result(m, 0);
         return;

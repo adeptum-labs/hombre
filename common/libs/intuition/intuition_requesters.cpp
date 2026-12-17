@@ -1178,7 +1178,8 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
 // The alert's display: a quiet High Res screen of one plane in front of
 // the others, as tall as the mode or the alert, whichever is taller.
 u32 Intuition::open_alert_screen(u32 height) {
-    const display_modes::Mode* mode = display_modes::find(display_modes::kHires);
+    const display_modes::Mode* mode =
+        display_modes::find(on_this_machine(display_modes::kHires));
     const u32 rows = mode != nullptr && mode->height > height ? mode->height : height;
     constexpr u32 kTags = 8;
     const u32 items[kTags][2] = {
