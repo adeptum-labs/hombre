@@ -104,6 +104,8 @@ struct IntuitionTest {
         return g.wb_mode_;
     }
 
+    static void show_front_mode(Intuition& g, u32 mode_id) { g.show_front_mode(mode_id); }
+
     // Whether the screen has seen the display's last palette change, and
     // how many changes wait.
     static bool palette_seen(const Intuition& g, u32 screen) {
@@ -1213,6 +1215,8 @@ void display_mode_geometry_follows_the_front_screen() {
     CHECK_EQ(r.display.mode_width, 640u);
     CHECK_EQ(r.display.mode_height, 400u);
     CHECK_EQ(r.display.mode_flags, display_modes::find(kModeHiresLace)->flags);
+    CHECK_EQ(r.display.mode_ticks_x, 22u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     const u32 tags = r.tags(kTagList, {{SA_DisplayID, kModePalSuperLace}, {SA_Depth, 2},
                                        {TAG_DONE, 0}});
@@ -1221,24 +1225,36 @@ void display_mode_geometry_follows_the_front_screen() {
     CHECK_EQ(r.display.mode_width, 1280u);
     CHECK_EQ(r.display.mode_height, 512u);
     CHECK_EQ(r.display.mode_flags, display_modes::find(kModePalSuperLace)->flags);
+    CHECK_EQ(r.display.mode_ticks_x, 11u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     r.intuition.screen_to_front(hires);
     CHECK_EQ(r.display.mode_width, 640u);
     CHECK_EQ(r.display.mode_height, 400u);
+    CHECK_EQ(r.display.mode_ticks_x, 22u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     r.intuition.screen_to_front(super);
     CHECK_EQ(r.display.mode_width, 1280u);
+    CHECK_EQ(r.display.mode_ticks_x, 11u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     // The mode of the screen that comes to the front when the front one closes.
     r.cpu().a[0] = super;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
     CHECK_EQ(r.display.mode_width, 640u);
     CHECK_EQ(r.display.mode_height, 400u);
+    CHECK_EQ(r.display.mode_ticks_x, 22u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     r.cpu().a[0] = hires;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
     CHECK_EQ(r.display.mode_width, 640u);
     CHECK_EQ(r.display.mode_flags, 0u);
+
+    IntuitionTest::show_front_mode(r.intuition, kModeUnknown);
+    CHECK_EQ(r.display.mode_ticks_x, 22u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 }
 
 void open_screen_dclip_sets_the_standard_size() {
@@ -4758,6 +4774,8 @@ void screen_larger_than_its_mode_is_shown_whole() {
     CHECK(first != 0 && large != 0);
     CHECK_EQ(r.display.mode_width, 800u);
     CHECK_EQ(r.display.mode_height, 600u);
+    CHECK_EQ(r.display.mode_ticks_x, 22u);
+    CHECK_EQ(r.display.mode_ticks_y, 22u);
 
     r.cpu().a[0] = first;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);

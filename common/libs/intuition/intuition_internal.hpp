@@ -218,6 +218,8 @@ inline void set_front_mode(DisplayState& display, u32 mode_id) {
     display.mode_width = mode != nullptr ? mode->width : 640;
     display.mode_height = mode != nullptr ? mode->height : 400;
     display.mode_flags = mode != nullptr ? mode->flags : 0;
+    display.mode_ticks_x = mode != nullptr && mode->res_x != 0 ? mode->res_x : 22;
+    display.mode_ticks_y = mode != nullptr && mode->res_y != 0 ? mode->res_y : 22;
     display.mode_deep = mode != nullptr && mode->deep;
     display.mode_fmt = mode != nullptr ? mode->pixfmt : PixFmt::Lut8;
 }

@@ -93,6 +93,10 @@ struct DisplayState {
     // the display fits that area to the monitor. 640x400 without a screen.
     u16 mode_width = 640;
     u16 mode_height = 400;
+    // The DisplayInfo Resolution ticks of the front screen's mode: its pixel
+    // shape, square when the two are equal.
+    u16 mode_ticks_x = 22;
+    u16 mode_ticks_y = 22;
     u32 mode_flags = 0;
     // A HOMBRE mode: the screen's bitmap is deep in mode_fmt, and its
     // pixels are square.
