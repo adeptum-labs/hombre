@@ -316,6 +316,14 @@ public:
         view_loaded_ = loaded;
         view_loaded_ctx_ = ctx;
     }
+    // Whether a blit a processor started on the chips still has rows to run,
+    // which WaitBlit waits for; without one WaitBlit returns at once.
+    using BlitterBusy = bool (*)(void* ctx);
+    // helper: sets Hombre up
+    void set_blitter_busy(BlitterBusy busy, void* ctx) {
+        blitter_busy_ = busy;
+        blitter_busy_ctx_ = ctx;
+    }
     // Where the pixels of display bitmaps go: the guest's window onto the
     // adapter's video memory, when it has one. Without it every pixel comes
     // from exec's memory, as before.
@@ -456,6 +464,8 @@ private:
     void* text_backdrop_ctx_ = nullptr;
     ViewLoaded view_loaded_ = nullptr;
     void* view_loaded_ctx_ = nullptr;
+    BlitterBusy blitter_busy_ = nullptr;
+    void* blitter_busy_ctx_ = nullptr;
     gfx::VideoMemory video_memory_{};
     bool video_full_logged_ = false;
     bool in_video_memory(u32 address) const {

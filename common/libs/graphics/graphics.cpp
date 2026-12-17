@@ -131,6 +131,19 @@ void GraphicsNatives::wait_tof(void* ctx, Machine&) {
     }
 }
 
+// The tick runs a big blit's rows a millisecond apart: WaitBlit looks again
+// after each.
+constexpr u64 kBlitWaitUs = 1000;
+
+// WaitBlit(): sleeps while a big blit a processor started still has rows to
+// run, for as long as the task may sleep.
+void GraphicsNatives::wait_blit(void* ctx, Machine&) {
+    Graphics& g = of(ctx);
+    while (g.blitter_busy_ != nullptr && g.blitter_busy_(g.blitter_busy_ctx_) &&
+           g.exec_->sleep_turn(kBlitWaitUs)) {
+    }
+}
+
 // LoadView(view A1): the view to show. The display shows the front
 // screen whichever it is, so ActiView follows, and COP2LC goes back to
 // the system's end, as LoadView writes it on an Amiga: a program that

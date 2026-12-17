@@ -3918,6 +3918,36 @@ void wait_tof_waits_for_the_next_frame() {
     g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
 }
 
+// WaitBlit sleeps a millisecond at a time while a big blit a processor
+// started still has rows to run, and returns at once when none has.
+void wait_blit_waits_for_a_big_blits_rows() {
+    GfxRig r;
+    static FrameHost host;
+    host = FrameHost{};
+    r.exec.set_task_host(TaskHost{frame_create, frame_switch, frame_destroy, frame_slice_over,
+                                  frame_poll, frame_idle, frame_now, &host});
+    u32 busy_turns = 0;
+    r.graphics.set_blitter_busy(
+        [](void* ctx) {
+            u32& turns = *static_cast<u32*>(ctx);
+            if (turns == 0) {
+                return false;
+            }
+            --turns;
+            return true;
+        },
+        &busy_turns);
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBlit), ExitReason::Halt);
+    CHECK_EQ(host.now_us, 1000u);
+    busy_turns = 3;
+    r.cpu().d[0] = 0x1234;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBlit), ExitReason::Halt);
+    CHECK_EQ(busy_turns, 0u);
+    CHECK(host.now_us >= 4000u);
+    CHECK(host.now_us < 5000u);
+    CHECK_EQ(r.cpu().d[0], 0x1234u);
+}
+
 // WaitBOVP returns once the beam has reached the bottom of the ViewPort:
 // its DyOffset and DHeight below line 0x2C, both halved in an interlaced
 // Amiga mode, and no further down than the frame's last line. It returns
@@ -4253,6 +4283,7 @@ int main() {
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
     wait_tof_waits_for_the_next_frame();
+    wait_blit_waits_for_a_big_blits_rows();
     wait_bovp_waits_for_the_bottom_of_the_viewport();
     change_vp_bitmap_replies_at_the_next_frame();
     load_view_and_the_system_copper_list();

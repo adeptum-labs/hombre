@@ -344,9 +344,10 @@ struct GraphicsNatives {
 
     static void draw_ellipse(void* ctx, Machine& m);
 
-    // Drawing finishes before each call returns: there is no blitter to
-    // wait for.
-    static void wait_blit(void*, Machine&) {}
+    // Returns once a big blit a processor started on the chips has run its
+    // rows; every other blit, and all of the native drawing, finishes before
+    // the call that started it returns.
+    static void wait_blit(void* ctx, Machine&);
 
     // OwnBlitter() and DisownBlitter(): the native drawing does not use the
     // chip's blitter, so there is nothing to take or give back.
