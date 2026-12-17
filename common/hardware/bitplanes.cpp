@@ -22,6 +22,7 @@
  */
 
 #include "bitplanes.hpp"
+#include "sprites.hpp"
 
 #include "../bit_spread.hpp"
 
@@ -238,6 +239,17 @@ void copy_shown(BitplaneLine& to, const BitplaneLine& from) {
     for (u32 plane = 0; plane < from.planes; ++plane) {
         copy_eights(to.data[plane], from.data[plane], from.words * sizeof(u16));
     }
+}
+
+void copy_shown(SpriteLine& to, const SpriteLine& from) {
+    static_assert((kMaxSpriteStarts * sizeof(SpriteStart)) % 8 == 0,
+                  "copy_eights rounds the copied starts up inside their array");
+    copy_eights(&to, &from, __builtin_offsetof(SpriteLine, palette));
+    if (from.count == 0) {
+        return;
+    }
+    copy_eights(to.palette, from.palette, sizeof from.palette);
+    copy_eights(to.starts, from.starts, from.count * sizeof(SpriteStart));
 }
 
 void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) {

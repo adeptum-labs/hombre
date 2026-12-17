@@ -192,8 +192,13 @@ struct BitplaneLine {
 // playfield and extra half bright lines, else one for each value.
 u32 line_colours(const BitplaneLine& line);
 
+struct SpriteLine;
+
 // Copies into to what from shows: everything operator== compares.
 void copy_shown(BitplaneLine& to, const BitplaneLine& from);
+
+// Copies into to what from shows: everything operator== compares.
+void copy_shown(SpriteLine& to, const SpriteLine& from);
 
 // Starts out as the line fetch shows, as the window and colour registers
 // stand: everything but the data, which the fetch reads. A fetch that is

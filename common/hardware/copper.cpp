@@ -913,7 +913,7 @@ bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine&
     }
     rows_[row] = line;
     copy_shown(planes_[row], planes);
-    sprites_[row] = sprites;
+    copy_shown(sprites_[row], sprites);
     known_[row] = true;
     return true;
 }
