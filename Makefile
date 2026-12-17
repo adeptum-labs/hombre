@@ -667,6 +667,12 @@ $(eval $(call KERNEL_VARIANT,ballast,HOMBRE_DEVLINK_BALLAST))
 AUDIODEV ?= pa
 # SMP is the number of processors run gives the machine.
 SMP ?= 4
+# RES is the size of the display run gives the machine: its VGA adapter names
+# it as the monitor's preferred size, which OVMF and the BIOS loader take.
+# 1280x1024 shows a PAL screen (640x512) at exactly twice its size and an
+# NTSC one (640x400) the same with bars above and below. RES=1280x800 is the
+# size the boot checks run at; RES= alone leaves the firmware's own.
+RES ?= 1280x1024
 # CORES is the number of processors make check and the disk checks give the
 # machine: 4, as a PC has several, or another number, as in make check CORES=1.
 # Boots that name a number of their own keep it, so the one-processor boots of
@@ -687,6 +693,10 @@ run: image disk-image
 	        extra="$$extra -device virtio-blk-pci,disable-legacy=on,drive=disk$$n,addr=0x1$$n"; \
 	    fi; \
 	done; \
+	vga=; if [ -n "$(RES)" ]; then \
+	    case "$(RES)" in [1-9]*x[1-9]*) ;; *) echo "RES must be <width>x<height>" >&2; exit 1 ;; esac; \
+	    res="$(RES)"; vga="-vga none -device VGA,addr=0x1,xres=$${res%x*},yres=$${res#*x}"; \
+	fi; \
 	snap=; if [ -n "$$HDF_SNAPSHOT" ]; then snap=",snapshot=on"; fi; \
 	set --; n=0; \
 	[ "$$HDF_BUS" != ide ] || set -- -device piix3-ide,id=pide,addr=0xb; \
@@ -705,7 +715,7 @@ run: image disk-image
 	    n=$$((n + 1)); \
 	done; \
 	qemu-system-x86_64 -enable-kvm -cpu host,-pdpe1gb -machine q35 -m 1G \
-	    -smp $(SMP) -serial stdio \
+	    -smp $(SMP) $$vga -serial stdio \
 	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)/OVMF_CODE_4M.fd \
 	    -drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS-run.fd \
 	    -drive format=raw,snapshot=on,file=$(IMAGE) \
