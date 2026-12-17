@@ -29,6 +29,9 @@ namespace hombre {
 
 using namespace dos_detail;
 
+static_assert(Exec::kMaxSupervisorStackBytes == Dos::kMaxStackBytes,
+              "a supervisor stack is never larger than a command's stack");
+
 namespace {
 
 // Ends the run unless it has ended already.
@@ -1710,6 +1713,9 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         return false;
     }
     p.running = false;
+    // A command that entered supervisor mode leaves it with its stacks: the
+    // next one starts on one A7 in user mode, as a fresh task does.
+    exec_->end_banked_stacks();
     // The process is back on its own stack: what runs in it from here on
     // does not touch the command's, which goes at the end.
     if (own_stack != 0) {

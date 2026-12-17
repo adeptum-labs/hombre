@@ -173,6 +173,14 @@ public:
         return *this;
     }
 
+    // BRA label
+    Asm& bra(const std::string& name) {
+        words_.push_back(0x6000);
+        fixups_.emplace_back(words_.size(), name);
+        words_.push_back(0);
+        return *this;
+    }
+
     Asm& moveq(i32 value, unsigned dreg) {
         return op({static_cast<u16>(0x7000 | (dreg << 9) | (static_cast<u32>(value) & 0xFF))});
     }
@@ -889,6 +897,43 @@ std::vector<u8> stack_span_command() {
     a.op({0x23CF, 0x0000, 0xC81C});          // MOVE.L A7,kOut+28
     a.op({0x23EF, 0x0004, 0x0000, 0xC820});  // MOVE.L 4(A7),kOut+32
     a.op({0x23E8, 0x0084, 0x0000, 0xC824});  // MOVE.L pr_StackSize(A0),kOut+36
+    a.moveq(0, 0).rts();
+    return hunk_file(a.build());
+}
+
+// Switches to its own supervisor stack in a TRAP #0 handler, clears S and
+// goes on in user mode with the caller's vector put back.
+std::vector<u8> trap_stack_command() {
+    Asm a;
+    a.op({0x2C78, 0x0004});  // MOVEA.L 4.W,A6
+    a.op({0x2F38, 0x0080});  // MOVE.L $80.W,-(SP)
+    a.lea(0, "handler");     // LEA handler(PC),A0
+    a.op({0x21C8, 0x0080});  // MOVE.L A0,$80.W
+    a.op({0x4E40});          // TRAP #0
+    a.label("back");
+    a.op({0x21DF, 0x0080});  // MOVE.L (SP)+,$80.W
+    a.moveq(0, 0).rts();
+    a.label("handler");
+    a.lea(7, "top");         // LEA top(PC),A7
+    a.op({0x46FC, 0x0000});  // MOVE.W #0,SR
+    a.bra("back");
+    for (u32 i = 0; i < 64; ++i) {
+        a.op({0});
+    }
+    a.label("top");
+    return hunk_file(a.build());
+}
+
+// Returns to the shell still in supervisor mode, its function returning on
+// the user stack the caller came in on.
+std::vector<u8> super_return_command() {
+    Asm a;
+    a.op({0x2C78, 0x0004});  // MOVEA.L 4.W,A6
+    a.lea(5, "fn");          // LEA fn(PC),A5
+    a.op({0x4EAE, 0xFFE2});  // JSR Supervisor(A6)
+    a.label("fn");
+    a.op({0x4E68});  // MOVE.L USP,A0
+    a.op({0x2E48});  // MOVEA.L A0,SP
     a.moveq(0, 0).rts();
     return hunk_file(a.build());
 }
@@ -2587,6 +2632,34 @@ void command_entry_state() {
     // An argument line that already ends in a newline keeps just that one.
     CHECK(g_dos.run_command("C:Entry", "x\n", result, kBlocks));
     CHECK(r.read_str(r.get32(kOut)) == "x\n");
+}
+
+// A command that entered supervisor mode, on a supervisor stack of exec's
+// or its own, ends on one A7 in user mode with its supervisor stack given
+// back, so the next command starts as a fresh task does.
+void a_command_that_banked_its_stacks_ends_on_one() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/TrapStack", trap_stack_command()});
+    files.push_back({"C/SuperReturn", super_return_command()});
+    Rig r(files);
+    const u32 free_before = g_exec.avail_mem(0);
+    for (const char* path : {"C:TrapStack", "C:SuperReturn"}) {
+        u32 result = 1;
+        CHECK(g_dos.run_command(path, "", result, kBlocks));
+        CHECK_EQ(result, 0u);
+        CHECK_EQ(r.cpu().banked, 0u);
+        CHECK_EQ(r.cpu().ssp, 0u);
+        CHECK_EQ(r.cpu().sr & 0xF700u, 0u);
+        u32 lower = 0;
+        u32 upper = 0;
+        CHECK(!g_exec.supervisor_stack_of(0, lower, upper));
+        CHECK_EQ(g_exec.avail_mem(0), free_before);
+        result = 1;
+        CHECK(g_dos.run_command("C:Entry", "one two", result, kBlocks));
+        CHECK_EQ(result, 0u);
+        const u32 sp = r.get32(kOut + 12);
+        CHECK_EQ(r.get32(r.proc() + TC_SPUPPER), sp + 8);
+    }
 }
 
 void exit_ends_the_command() {
@@ -12697,6 +12770,7 @@ int main() {
     a_cli_stack_size_gives_commands_their_stack();
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
+    a_command_that_banked_its_stacks_ends_on_one();
     exit_ends_the_command();
     unknown_vector_ends_the_run();
     commands_that_cannot_run();
