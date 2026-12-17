@@ -215,10 +215,7 @@ PlaneFetch plane_fetch(CustomChips& chips) {
     }
     // Plane 1's first fetch ends min(cycle, 8) colour clocks after DDFSTRT:
     // a cycle of 8 or more uses the 8-slot order with plane 1 last.
-    // TODO: a super high resolution 16-bit fetch, plane 1 in its second
-    // clock, would start 4 low resolution pixels earlier.
-    const u32 most = cycle < kBlockClocks ? cycle : kBlockClocks;
-    const u32 lead = most < 4 ? 4 : most;
+    const u32 lead = cycle < kBlockClocks ? cycle : kBlockClocks;
     const u32 first = start * 2 + lead * 2 + kOutputDelay;
     return PlaneFetch{planes, words, shown, first, hires, shres, f,
                       (units - 1) * unit + kBlockClocks};

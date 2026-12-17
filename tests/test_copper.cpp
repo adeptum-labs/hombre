@@ -850,6 +850,7 @@ void the_aga_fetch_follows_fmode() {
         fetch = query(chips, 0x2240, 0x3C, 0xD4, 0);
         CHECK_EQ(fetch.planes, 2u);
         CHECK_EQ(fetch.words, 80u);
+        CHECK_EQ(fetch.first, 0x7Du);
         CHECK_EQ(query(chips, 0x3240, 0x3C, 0xD4, 0).planes, 0u);
         CHECK_EQ(query(chips, 0x4240, 0x3C, 0xD4, 1).words, 80u);
         CHECK_EQ(query(chips, 0x4240, 0x3C, 0xD4, 1).first, 0x81u);
@@ -1161,8 +1162,10 @@ void super_high_resolution_lines_show_under_aga() {
                       0x0094, 0x00D4, 0x0108, 0, 0x010A, 0, 0x00E0, 0, 0x00E2, 0x4000,
                       0x00E4, 0x0001, 0x00E6, 0, 0x0182, 0x0F00, 0x0184, 0x000F,
                       0xFFFF, 0xFFFE});
-        r.memory[0x4000] = 0x80;
-        r.memory[0x10000] = 0x40;
+        // The first SHRES pixel lands at 0x7D, 4 lores pixels left of the
+        // 0x81 window, so the test pixels sit 16 SHRES pixels in.
+        r.memory[0x4002] = 0x80;
+        r.memory[0x10002] = 0x40;
     };
     for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
         Rig r(0x40000);

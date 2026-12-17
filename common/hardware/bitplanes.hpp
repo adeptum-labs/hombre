@@ -46,9 +46,10 @@
 // first min(cycle, 8) colour clocks: 2 * DDFSTRT + 17 in low resolution
 // and in high resolution with a 32- or 64-bit fetch, 2 * DDFSTRT + 9 in
 // high resolution with a 16-bit fetch and in super high resolution with a
-// 16- or 32-bit one, and 2 * DDFSTRT + 17 in super high resolution with a
-// 64-bit fetch, so that DDFSTRT 0x38, or 0x3C for a 16-bit high resolution
-// fetch, lines up with the usual DIWSTRT of 0x81.
+// 32-bit one, 2 * DDFSTRT + 5 in super high resolution with a 16-bit
+// fetch and 2 * DDFSTRT + 17 in super high resolution with a 64-bit fetch,
+// so that DDFSTRT 0x38, or 0x3C for a 16-bit high resolution fetch, lines up
+// with the usual DIWSTRT of 0x81.
 // Each plane pointer then moves on by the words fetched and the modulo,
 // BPL1MOD for the odd planes and BPL2MOD for the even ones; under AGA with
 // FMODE's BSCAN2 set every other line uses BPL1MOD and the rest BPL2MOD. A
