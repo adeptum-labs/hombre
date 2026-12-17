@@ -5298,6 +5298,28 @@ void the_public_calls_change_paths_on_ram_and_partitions() {
     CHECK(!g_dos.rename_path("DF0:C/Echo", "DF0:C/Moved", error));
     CHECK_EQ(error, ERROR_DISK_WRITE_PROTECTED);
 
+    // A renamed drawer's whole subtree must keep paths that fit: siblings
+    // come before a deep chain, and the deepest name decides.
+    {
+        const std::string name30 = "abcdefghijklmnopqrstuvwxyz0123";
+        CHECK(g_dos.make_dir("RAM:Q", error));
+        CHECK(g_dos.make_dir("RAM:Q/s1", error));
+        CHECK(g_dos.make_dir("RAM:Q/s2", error));
+        std::string chain = "RAM:Q";
+        for (u32 i = 0; i < 7; ++i) {
+            chain += "/" + name30;
+            CHECK(g_dos.make_dir(chain.c_str(), error));
+        }
+        CHECK(g_dos.write_file((chain + "/" + name30).c_str(), x, 1, error));
+        CHECK(!g_dos.rename_path("RAM:Q", ("RAM:" + name30).c_str(), error));
+        CHECK_EQ(error, ERROR_INVALID_COMPONENT_NAME);
+        CHECK(g_dos.examine("RAM:Q").kind == Dos::TargetKind::Dir);
+        CHECK(g_dos.examine((chain + "/" + name30).c_str()).kind == Dos::TargetKind::File);
+        CHECK(g_dos.rename_path("RAM:Q", "RAM:Qq", error));
+        CHECK_EQ(error, 0u);
+        CHECK(g_dos.examine("RAM:Qq/s2").kind == Dos::TargetKind::Dir);
+    }
+
     // set_protection_bits and set_file_comment: kept where Examine shows
     // them, refused for a missing object, and for a disk that cannot be
     // written.

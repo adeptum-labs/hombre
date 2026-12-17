@@ -172,20 +172,28 @@ bool DosOps::ram_subtree_paths_fit(const RamFs& ram, u32 root) {
     if (!ram.valid(root)) {
         return true;
     }
+    // Walks the subtree in pre-order with one path buffer, by first child,
+    // next sibling and parent, so a deep tree takes no stack.
     char path[Dos::kMaxPath];
-    if (!ram_node_path(ram, root, path)) {
-        return false;
-    }
-    if (!ram.node(root).is_dir) {
-        return true;
-    }
-    for (u32 child = ram.next_child(root, RamFs::kNone); child != RamFs::kNone;
-         child = ram.next_child(root, child)) {
-        if (!ram_subtree_paths_fit(ram, child)) {
+    u32 cur = root;
+    for (;;) {
+        if (!ram_node_path(ram, cur, path)) {
             return false;
         }
+        u32 next = RamFs::kNone;
+        if (ram.node(cur).is_dir) {
+            next = ram.next_child(cur, RamFs::kNone);
+        }
+        while (next == RamFs::kNone) {
+            if (cur == root) {
+                return true;
+            }
+            const u32 parent = ram.node(cur).parent;
+            next = ram.next_child(parent, cur);
+            cur = parent;
+        }
+        cur = next;
     }
-    return true;
 }
 
 void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
