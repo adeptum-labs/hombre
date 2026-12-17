@@ -402,6 +402,8 @@ public:
     u16 fmode() { return fmode_.load(); }
     u16 diwstrt() { return diwstrt_.load(); }
     u16 diwstop() { return diwstop_.load(); }
+    // The display window as the registers give it.
+    WindowEdges window_edges() { return window_edges_of(diwstrt(), diwstop(), 0, false); }
     u16 ddfstrt() { return ddfstrt_.load(); }
     u16 ddfstop() { return ddfstop_.load(); }
     u16 bpl1mod() { return bpl1mod_.load(); }

@@ -118,20 +118,62 @@ void a_window_below_the_ntsc_frame_picks_pal() {
     constexpr VideoStandard kPal = VideoStandard::Pal;
     constexpr VideoStandard kNtsc = VideoStandard::Ntsc;
     // A window from line 0x2B to 0x12B, past the 263 lines of an NTSC frame.
-    CHECK(program_window_step(0x2BC8, false, false, kNtsc) == PickPal);
+    CHECK(program_window_step(window_stop_line(0x2BC8), false, false, kNtsc) == PickPal);
     // A window ending at line 0xF4, inside the NTSC frame.
-    CHECK(program_window_step(0xF4C1, false, false, kNtsc) == Bit);
+    CHECK(program_window_step(window_stop_line(0xF4C1), false, false, kNtsc) == Bit);
     // A window stopping at line 263, the whole NTSC frame.
-    CHECK(program_window_step(0x07C1, false, false, kNtsc) == Bit);
+    CHECK(program_window_step(window_stop_line(0x07C1), false, false, kNtsc) == Bit);
     // A window stopping one line past the NTSC frame.
-    CHECK(program_window_step(0x08C1, false, false, kNtsc) == PickPal);
+    CHECK(program_window_step(window_stop_line(0x08C1), false, false, kNtsc) == PickPal);
     // An NTSC-frame window on a PAL machine leaves the bit to decide.
-    CHECK(program_window_step(0x2BC8, false, false, kPal) == Bit);
+    CHECK(program_window_step(window_stop_line(0x2BC8), false, false, kPal) == Bit);
     // A window that made the machine PAL keeps it, whatever it opens next.
-    CHECK(program_window_step(0xF4C1, false, true, kPal) == Keep);
+    CHECK(program_window_step(window_stop_line(0xF4C1), false, true, kPal) == Keep);
     // The program wrote BEAMCON0's bit itself.
-    CHECK(program_window_step(0x2BC8, true, false, kNtsc) == Bit);
-    CHECK(program_window_step(0x2BC8, true, true, kPal) == Bit);
+    CHECK(program_window_step(window_stop_line(0x2BC8), true, false, kNtsc) == Bit);
+    CHECK(program_window_step(window_stop_line(0x2BC8), true, true, kPal) == Bit);
+    // A window whose DIWHIGH stop line is 0x108, past the NTSC frame, and
+    // one that DIWHIGH stops at line 8, which the old scheme would make 0x108.
+    CHECK(program_window_step(window_edges_of(0x2C81, 0x08C1, 0x2100, true).stop_line, false,
+                              false, kNtsc) == PickPal);
+    CHECK(program_window_step(window_edges_of(0x2C81, 0x08C1, 0x2000, true).stop_line, false,
+                              false, kNtsc) == Bit);
+}
+
+// The window's edges on the old scheme, and with DIWHIGH's bits.
+void the_window_edges_take_diwhigh_when_it_holds() {
+    CHECK((window_edges_of(0x2C81, 0x2CC1, 0xFFFF, false) ==
+           WindowEdges{0x2C, 0x12C, 0x81, 0x1C1, 0, 0}));
+    CHECK((window_edges_of(0x2C81, 0xF4C1, 0, false) ==
+           WindowEdges{0x2C, 0xF4, 0x81, 0x1C1, 0, 0}));
+    // Both V8s, the stop's H8.
+    CHECK((window_edges_of(0x2C81, 0x2CC1, 0x2101, true) ==
+           WindowEdges{0x12C, 0x12C, 0x81, 0x1C1, 0, 0}));
+    // V8 of the start, V9 of the stop, no H8 anywhere.
+    CHECK((window_edges_of(0x0C81, 0x40C1, 0x0201, true) ==
+           WindowEdges{0x10C, 0x240, 0x81, 0xC1, 0, 0}));
+    // AGA's H1 and H0 of both edges.
+    CHECK((window_edges_of(0x2C81, 0x2CC1, 0x3818, true) ==
+           WindowEdges{0x2C, 0x2C, 0x81, 0x1C1, 3, 3}));
+    // The start's H8, the stop's H1 alone.
+    CHECK((window_edges_of(0x2C81, 0x2CC1, 0x1020, true) ==
+           WindowEdges{0x2C, 0x2C, 0x181, 0xC1, 0, 2}));
+    CHECK(in_vertical_window(WindowEdges{0x12C, 0x130, 0, 0, 0, 0}, 0x12F));
+    CHECK(!in_vertical_window(WindowEdges{0x12C, 0x130, 0, 0, 0, 0}, 0x130));
+    CHECK(!in_vertical_window(WindowEdges{0x12C, 0x130, 0, 0, 0, 0}, 0x2C));
+}
+
+// A column is inside from the first one whose left edge is at or past the
+// window's edge.
+void a_window_edge_falls_on_the_next_pixel() {
+    CHECK_EQ(window_edge(0x81, 0, 2), 0x102u);
+    CHECK_EQ(window_edge(0x81, 1, 2), 0x103u);
+    CHECK_EQ(window_edge(0x81, 2, 2), 0x103u);
+    CHECK_EQ(window_edge(0x81, 3, 2), 0x104u);
+    CHECK_EQ(window_edge(0x81, 1, 4), 0x205u);
+    CHECK_EQ(window_edge(0x81, 3, 4), 0x207u);
+    CHECK_EQ(window_edge(0x81, 0, 1), 0x81u);
+    CHECK_EQ(window_edge(0x81, 3, 1), 0x82u);
 }
 
 }  // namespace
@@ -144,5 +186,7 @@ int main() {
     beamcon_follows_the_system_until_the_program_changes_it();
     window_stop_line_has_v8_opposite_v7();
     a_window_below_the_ntsc_frame_picks_pal();
+    the_window_edges_take_diwhigh_when_it_holds();
+    a_window_edge_falls_on_the_next_pixel();
     return check::finish("test_chipset");
 }

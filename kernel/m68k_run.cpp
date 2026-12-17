@@ -4950,7 +4950,7 @@ void follow_program_standard() {
     const bool bit_changed = beamcon &&
         (pal != (beamcon_standard == VideoStandard::Pal) ||
          (standard_taken && !window_took_pal));
-    const WindowStep window = program_window_step(chips.diwstop(), bit_changed,
+    const WindowStep window = program_window_step(chips.window_edges().stop_line, bit_changed,
                                                   window_took_pal, standard);
     if (window == WindowStep::Keep) {
         return;

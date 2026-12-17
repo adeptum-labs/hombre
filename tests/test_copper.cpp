@@ -700,12 +700,12 @@ void the_fetch_follows_the_registers() {
     chips.write_word(CustomChips::DMACON, 0x0100);
     CHECK_EQ(plane_fetch(chips).planes, 0u);
 
-    CHECK(in_vertical_window(0x2C81, 0x2CC1, 0x2C));
-    CHECK(in_vertical_window(0x2C81, 0x2CC1, 0x12B));
-    CHECK(!in_vertical_window(0x2C81, 0x2CC1, 0x12C));
-    CHECK(!in_vertical_window(0x2C81, 0x2CC1, 0x2B));
-    CHECK(in_vertical_window(0x2C81, 0xF4C1, 0xF3));
-    CHECK(!in_vertical_window(0x2C81, 0xF4C1, 0xF4));
+    CHECK(in_vertical_window(window_edges_of(0x2C81, 0x2CC1, 0, false), 0x2C));
+    CHECK(in_vertical_window(window_edges_of(0x2C81, 0x2CC1, 0, false), 0x12B));
+    CHECK(!in_vertical_window(window_edges_of(0x2C81, 0x2CC1, 0, false), 0x12C));
+    CHECK(!in_vertical_window(window_edges_of(0x2C81, 0x2CC1, 0, false), 0x2B));
+    CHECK(in_vertical_window(window_edges_of(0x2C81, 0xF4C1, 0, false), 0xF3));
+    CHECK(!in_vertical_window(window_edges_of(0x2C81, 0xF4C1, 0, false), 0xF4));
 }
 
 // A low resolution fetch counts the block its stop falls in.

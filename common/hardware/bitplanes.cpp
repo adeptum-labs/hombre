@@ -49,9 +49,6 @@ constexpr u32 kMostHiresPlanes = 4;
 constexpr u32 kEvenDelayShift = 4;
 constexpr u16 kDelayBits = 0xF;
 constexpr u16 kHiresDelayBits = 0x7;
-constexpr u32 kWindowStopHigh = 0x100;
-constexpr u32 kLineHigh = 0x100;
-constexpr u16 kLineBit7 = 0x8000;
 constexpr u32 kPf2Offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};
 constexpr u32 kChunk = 8;
 
@@ -221,12 +218,6 @@ PlaneFetch plane_fetch(CustomChips& chips) {
                       (units - 1) * unit + kBlockClocks};
 }
 
-bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line) {
-    const u32 first = diwstrt >> 8;
-    const u32 stop = (diwstop >> 8) | ((diwstop & kLineBit7) != 0 ? 0 : kLineHigh);
-    return line >= first && line < stop;
-}
-
 u32 line_colours(const BitplaneLine& line) {
     if (line.ham) {
         return line.planes > CustomChips::kOcsBitplanes ? 64 : 16;
@@ -254,8 +245,9 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     out.planes = static_cast<u8>(fetch.planes);
     out.words = static_cast<u8>(fetch.words);
     out.first = static_cast<u16>(fetch.first);
-    out.window_start = chips.diwstrt() & 0xFF;
-    out.window_stop = static_cast<u16>((chips.diwstop() & 0xFF) | kWindowStopHigh);
+    const WindowEdges edges = chips.window_edges();
+    out.window_start = static_cast<u16>(edges.start);
+    out.window_stop = static_cast<u16>(edges.stop);
     out.hires = fetch.hires;
     out.shres = fetch.shres;
     const bool aga = chips.has_aga();

@@ -195,6 +195,50 @@ constexpr u32 window_stop_line(u16 diwstop) {
     return (diwstop >> 8) + ((diwstop & 0x8000) != 0 ? 0 : 0x100);
 }
 
+// The display window: its first line and the line it stops before, its left
+// and right edges in low resolution positions, and AGA's fine bits, H1 and
+// H0, which move each edge on by quarters of a low resolution pixel.
+struct WindowEdges {
+    u32 first_line;
+    u32 stop_line;
+    u32 start;
+    u32 stop;
+    u32 start_fine;
+    u32 stop_fine;
+
+    bool operator==(const WindowEdges&) const = default;
+};
+
+// The window DIWSTRT and DIWSTOP give, with diwhigh's bits when high, DIWHIGH
+// in effect (HRM Appendix C). Without it the old scheme holds: the start's
+// V8 and H8 are 0, the stop's H8 is 1 and its V8 the complement of its V7.
+constexpr WindowEdges window_edges_of(u16 diwstrt, u16 diwstop, u16 diwhigh, bool high) {
+    const u32 start = diwstrt & 0xFFu;
+    const u32 stop = diwstop & 0xFFu;
+    if (!high) {
+        return WindowEdges{u32{diwstrt} >> 8, window_stop_line(diwstop), start, stop | 0x100u,
+                           0, 0};
+    }
+    return WindowEdges{(u32{diwstrt} >> 8) | ((diwhigh & 7u) << 8),
+                       (u32{diwstop} >> 8) | (((diwhigh >> 8) & 7u) << 8),
+                       start | (((diwhigh >> 5) & 1u) << 8),
+                       stop | (((diwhigh >> 13) & 1u) << 8),
+                       (diwhigh >> 3) & 3u,
+                       (diwhigh >> 11) & 3u};
+}
+
+// Whether line lies inside the window's lines.
+constexpr bool in_vertical_window(const WindowEdges& edges, u32 line) {
+    return line >= edges.first_line && line < edges.stop_line;
+}
+
+// The first pixel, of scale to a low resolution pixel (1 low, 2 high, 4
+// super high resolution), whose left edge lies at or past a window edge
+// at low resolution position edge and fine quarters on.
+constexpr u32 window_edge(u32 edge, u32 fine, u32 scale) {
+    return edge * scale + (fine * scale + 3) / 4;
+}
+
 // What a program's display window does to the machine's standard while the
 // program has the copper.
 enum class WindowStep : u8 {
@@ -209,8 +253,9 @@ enum class WindowStep : u8 {
 // made for PAL; once the window made the machine PAL it stays PAL while the
 // program has the copper, whatever window it opens next, as a PAL Amiga
 // would, until the program writes the bit itself (bit_changed). window_took
-// says the window already made the machine PAL.
-constexpr WindowStep program_window_step(u16 diwstop, bool bit_changed, bool window_took,
+// says the window already made the machine PAL. stop_line is the line the
+// window stops before (WindowEdges).
+constexpr WindowStep program_window_step(u32 stop_line, bool bit_changed, bool window_took,
                                          VideoStandard current) {
     if (bit_changed) {
         return WindowStep::Bit;
@@ -218,8 +263,7 @@ constexpr WindowStep program_window_step(u16 diwstop, bool bit_changed, bool win
     if (window_took) {
         return WindowStep::Keep;
     }
-    if (current == VideoStandard::Ntsc &&
-        window_stop_line(diwstop) > kNtscTiming.lines_per_frame) {
+    if (current == VideoStandard::Ntsc && stop_line > kNtscTiming.lines_per_frame) {
         return WindowStep::PickPal;
     }
     return WindowStep::Bit;

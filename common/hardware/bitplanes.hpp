@@ -134,10 +134,6 @@ PlaneFetch plane_fetch(CustomChips& chips);
 // The colour clock the line's fetch starts at.
 u32 fetch_start(CustomChips& chips);
 
-// Whether line lies inside the vertical window: from DIWSTRT's line to
-// DIWSTOP's, whose bit 8 is the inverse of its bit 7.
-bool in_vertical_window(u16 diwstrt, u16 diwstop, u32 line);
-
 // What a line shows of the planes. A line with planes 0 shows only the
 // background; otherwise words words of each plane were fetched, in high
 // resolution when hires or super high resolution when shres, the first

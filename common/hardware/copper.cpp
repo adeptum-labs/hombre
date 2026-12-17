@@ -209,7 +209,7 @@ struct FetchedPlanes {
 FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips,
                            u32 line, BitplaneLine& out, bool add_modulo = true) {
     out.planes = 0;
-    if (!in_vertical_window(chips.diwstrt(), chips.diwstop(), line)) {
+    if (!in_vertical_window(chips.window_edges(), line)) {
         return FetchedPlanes{};
     }
     const PlaneFetch fetch = plane_fetch(chips);
