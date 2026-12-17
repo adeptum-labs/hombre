@@ -258,6 +258,38 @@ struct ArgResult {
     i64 multi_item;           // the template's /M item, or -1
 };
 
+// Parses the template into the item flags and modifier flags; 0, or
+// ERROR_BAD_TEMPLATE.
+u32 compile_template(const char* tmpl, ArgResult& r) {
+    r.items = 1;
+    u32 length = 0;
+    for (;; ++length) {
+        if (length == kMaxTemplate) {
+            return ERROR_BAD_TEMPLATE;
+        }
+        const char c = tmpl[length];
+        r.tmpl[length] = c;
+        if (c == '\0') {
+            break;
+        }
+        r.items += c == ',' ? 1 : 0;
+    }
+    if (r.items > kMaxItems) {
+        return ERROR_BAD_TEMPLATE;
+    }
+    for (u8& f : r.flags) {
+        f = 0;
+    }
+    for (u32 i = 0, item = 0; i < length; ++i) {
+        if (r.tmpl[i] == ',') {
+            ++item;
+        } else if (r.tmpl[i] == '/') {
+            r.flags[item] |= modifier_flags(r.tmpl[i + 1]);  // tmpl[length] is the NUL
+        }
+    }
+    return 0;
+}
+
 // Fills result from the line; 0, or the IoErr code.
 u32 parse_args(ArgLine& line, ArgResult& r) {
     for (u32 i = 0; i <= r.items; ++i) {
@@ -423,8 +455,7 @@ void DosOps::read_args(void* ctx, Machine& m) {
     const u32 array = m.cpu.d[2];
     u32 rdargs = m.cpu.d[3];
 
-    ArgResult r;
-    r.items = 1;
+    char tmpl[kMaxTemplate];
     u32 tl = 0;
     for (;; ++tl) {
         if (tl == kMaxTemplate) {
@@ -435,25 +466,16 @@ void DosOps::read_args(void* ctx, Machine& m) {
         if (!b.ok()) {
             return;
         }
-        r.tmpl[tl] = static_cast<char>(c);
+        tmpl[tl] = static_cast<char>(c);
         if (c == 0) {
             break;
         }
-        r.items += c == ',' ? 1 : 0;
     }
-    if (r.items > kMaxItems) {
-        fail(d, b, ERROR_BAD_TEMPLATE, 0);
+    ArgResult r;
+    const u32 template_error = compile_template(tmpl, r);
+    if (template_error != 0) {
+        fail(d, b, template_error, 0);
         return;
-    }
-    for (u8& f : r.flags) {
-        f = 0;
-    }
-    for (u32 i = 0, item = 0; i < tl; ++i) {
-        if (r.tmpl[i] == ',') {
-            ++item;
-        } else if (r.tmpl[i] == '/') {
-            r.flags[item] |= modifier_flags(r.tmpl[i + 1]);  // tmpl[tl] is the NUL
-        }
     }
 
     ArgLine line;
@@ -625,6 +647,70 @@ void DosOps::read_args(void* ctx, Machine& m) {
     }
     *result = Dos::ArgBlock{rdargs, block, bytes, make_rdargs, d.cur_owner()};
     native::set_result(m, rdargs);
+}
+
+u32 Dos::parse_switches(const char* tmpl, const char* line, bool* set, u32 count,
+                        bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
+                        void* ctx) {
+    if (tmpl == nullptr) {
+        return ERROR_BAD_TEMPLATE;
+    }
+    ArgResult r;
+    const u32 template_error = compile_template(tmpl, r);
+    if (template_error != 0) {
+        return template_error;
+    }
+    ArgLine arg;
+    arg.pos = 0;
+    arg.used = 0;
+    auto set_line = [&](const char* text) -> u32 {
+        u32 n = 0;
+        while (n < kMaxLine && text[n] != '\0') {
+            arg.text[n] = text[n];
+            ++n;
+        }
+        if (n == kMaxLine) {
+            return ERROR_LINE_TOO_LONG;
+        }
+        arg.text[n++] = '\n';
+        arg.length = n;
+        arg.pos = 0;
+        arg.used = 0;
+        return 0;
+    };
+    u32 error = set_line(line == nullptr ? "" : line);
+    if (error != 0) {
+        return error;
+    }
+    char prompt[kMaxTemplate + 3];
+    u32 prompt_len = 0;
+    while (r.tmpl[prompt_len] != '\0') {
+        prompt[prompt_len] = r.tmpl[prompt_len];
+        ++prompt_len;
+    }
+    prompt[prompt_len++] = ':';
+    prompt[prompt_len++] = ' ';
+    prompt[prompt_len] = '\0';
+    for (u32 n = 0; n < kMaxPrompts && DosOps::is_question(arg); ++n) {
+        char next[kMaxLine + 1];
+        next[0] = '\0';
+        if (ask != nullptr && ask(ctx, prompt, next, sizeof next)) {
+            error = set_line(next);
+        } else {
+            error = set_line("");
+        }
+        if (error != 0) {
+            return error;
+        }
+    }
+    error = parse_args(arg, r);
+    if (error != 0) {
+        return error;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        set[i] = i < r.items && r.set[i];
+    }
+    return 0;
 }
 
 void DosOps::free_args(void* ctx, Machine& m) {

@@ -707,6 +707,28 @@ public:
     RamFs& ram() { return ram_; }                      // helper: reads dos's state
     const RamFs& ram() const { return ram_; }          // helper: reads dos's state
 
+    // helper: reads dos's state
+    Exec* exec() const { return exec_; }
+
+    // Whether Resident made name a command whose file is still there.
+    // helper: finds commands as the shell does
+    bool has_resident(const char* name);
+
+    // Writes the Resident list through print, a line at a time, each ending
+    // in '\n': the header, the commands Resident made, then the shell's own.
+    // helper: runs the Hombre shell
+    void list_residents(void (*print)(void* ctx, const char* line), void* ctx);
+
+    // Parses line against tmpl, a template of count /S items, as ReadArgs
+    // does: set[i] tells whether item i was given. A lone "?" is answered as
+    // ReadArgs answers it: ask gets "<tmpl>: " to print and returns the next
+    // line, at most four times; ask returning false leaves an empty line.
+    // Returns 0 or the IoErr code ReadArgs would set.
+    // helper: parses a native command's arguments
+    static u32 parse_switches(const char* tmpl, const char* line, bool* set, u32 count,
+                              bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
+                              void* ctx);
+
 private:
     friend struct DosOps;
 

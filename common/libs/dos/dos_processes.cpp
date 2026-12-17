@@ -41,6 +41,28 @@ void end_run(Machine& m, ExitReason why) {
     }
 }
 
+// True when args holds only blanks.
+bool only_blanks(const char* args) {
+    for (; *args != '\0'; ++args) {
+        if (*args != ' ' && *args != '\t' && *args != '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct ResidentOut {
+    Dos& d;
+    u32 fh;
+};
+
+void write_resident_line(void* ctx, const char* line) {
+    ResidentOut& out = *static_cast<ResidentOut*>(ctx);
+    if (out.fh != 0) {
+        (void)out.d.write_handle(out.fh, reinterpret_cast<const u8*>(line), length_of(line));
+    }
+}
+
 }
 
 // --- the command -----------------------------------------------------------
@@ -596,10 +618,6 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
     if (word[0] == '\0') {
         return false;
     }
-    if (same_name(word, w, "RESIDENT")) {
-        rc = d.resident_command(s);
-        return true;
-    }
     // The new shell reads its own window; the window and FROM script
     // the arguments may name are left to the shell's defaults.
     if (same_name(word, w, "NEWSHELL") && d.new_shell_ != nullptr) {
@@ -615,6 +633,29 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
     } else {
         redirect_in[0] = '\0';
         redirect_out[0] = '\0';
+    }
+    if (same_name(word, w, "RESIDENT")) {
+        if (only_blanks(s)) {
+            u32 opened = 0;
+            if (redirect_out[0] != '\0') {
+                opened = d.open_redirection(redirect_out, true, append);
+                if (opened == 0) {
+                    return false;
+                }
+            }
+            const u32 target =
+                opened != 0 ? opened
+                            : output != 0 ? output : b.r32(d.cur().process + pr_COS);
+            ResidentOut out{d, target};
+            d.list_residents(&write_resident_line, &out);
+            if (opened != 0) {
+                d.close_redirection(opened);
+            }
+            rc = 0;
+            return true;
+        }
+        rc = d.resident_command(s);
+        return true;
     }
     char path[Dos::kMaxPath];
     if (!d.find_command(word, path, sizeof path, d.cur().process)) {

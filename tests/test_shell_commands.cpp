@@ -807,6 +807,29 @@ void resident_keeps_commands() {
     CHECK(out.empty());
 }
 
+void resident_lists() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    g_dos.set_return_code(5);
+    CHECK(cmds.run("resident", ""));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out.starts_with("NAME                       USECOUNT\n"));
+    CHECK(out.find("Avail                      INTERNAL\n") != std::string::npos);
+    CHECK(out.find("CD                         INTERNAL\n") != std::string::npos);
+    out.clear();
+    CHECK(cmds.run("Resident", "RunMe C:RunMe"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out.empty());
+    out.clear();
+    CHECK(cmds.run("resident", ""));
+    const usize runme = out.find("RunMe                      0\n");
+    const usize ask = out.find("Ask                        INTERNAL\n");
+    CHECK(runme != std::string::npos);
+    CHECK(ask != std::string::npos);
+    CHECK(runme < ask);
+}
+
 void set_process_uses_that_cli() {
     Rig rig;
     std::string out;
@@ -879,6 +902,7 @@ int main() {
     newshell_without_a_hook_fails();
     endcli_ends_the_boot_shell();
     resident_keeps_commands();
+    resident_lists();
     set_process_uses_that_cli();
     return check::finish("test_shell_commands");
 }

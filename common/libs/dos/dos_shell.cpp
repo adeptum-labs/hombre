@@ -23,6 +23,8 @@
 
 #include "dos_internal.hpp"
 
+#include "../../shell_commands.hpp"
+
 namespace hombre {
 
 using namespace dos_detail;
@@ -32,6 +34,28 @@ namespace {
 // dos's gated functions.
 constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::current_dir, 1,
                                   {Reg::D1}, false, 0, false};
+
+// Writes one line of the Resident list: name in 27 columns, or with one
+// blank after a longer name, then value and a newline.
+void write_resident_line(void (*print)(void* ctx, const char* line), void* ctx,
+                         const char* name, const char* value) {
+    char line[Dos::kMaxPath + 16];
+    u32 n = 0;
+    const u32 len = length_of(name);
+    for (u32 i = 0; i < len; ++i) {
+        line[n++] = name[i];
+    }
+    const u32 pad = len < 27 ? 27 - len : 1;
+    for (u32 i = 0; i < pad; ++i) {
+        line[n++] = ' ';
+    }
+    for (const char* v = value; *v != '\0'; ++v) {
+        line[n++] = *v;
+    }
+    line[n++] = '\n';
+    line[n] = '\0';
+    print(ctx, line);
+}
 
 }
 
@@ -569,6 +593,45 @@ u32 Dos::resident_command(const char* args) {
     }
     *slot = made;
     return 0;
+}
+
+bool Dos::has_resident(const char* name) {
+    if (m_ == nullptr || name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    const u32 name_len = length_of(name);
+    if (name_len >= kMaxName) {
+        return false;
+    }
+    Bus b(*m_);
+    const ProcContext& p = cur();
+    for (const ResidentEntry& r : residents_) {
+        if (!same_name(name, name_len, r.name)) {
+            continue;
+        }
+        u8 vol = kVolDf0;
+        char resolved[kMaxPath];
+        DirEntry entry{};
+        u32 error = 0;
+        if (DosOps::locate(*this, b, r.path, vol, resolved, entry, error, p.process) &&
+            !entry.is_dir) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Dos::list_residents(void (*print)(void* ctx, const char* line), void* ctx) {
+    if (print == nullptr) {
+        return;
+    }
+    write_resident_line(print, ctx, "NAME", "USECOUNT");
+    for (const ResidentEntry& r : residents_) {
+        write_resident_line(print, ctx, r.name, "0");
+    }
+    for (const char* name : kShellInternalCommands) {
+        write_resident_line(print, ctx, name, "INTERNAL");
+    }
 }
 
 bool Dos::find_command(const char* word, char* out, u32 size, u32 process) {

@@ -666,6 +666,17 @@ void ShellCommands::cmd_endcli() {
 // Resident: dos keeps the resident commands, which Execute and System find
 // as well.
 void ShellCommands::cmd_resident(const char* args) {
+    const char* p = args;
+    char name[Dos::kMaxPath];
+    if (!next_token(p, name, sizeof name)) {
+        dos_->list_residents(
+            [](void* ctx, const char* line) {
+                static_cast<const ShellCommands*>(ctx)->emit(line);
+            },
+            this);
+        dos_->set_return_code(0);
+        return;
+    }
     dos_->set_return_code(dos_->resident_command(args));
 }
 

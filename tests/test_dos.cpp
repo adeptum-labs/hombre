@@ -6169,6 +6169,71 @@ void read_args_survives_any_input() {
     }
 }
 
+struct SwitchAsker {
+    std::string prompts;
+    std::vector<std::string> lines;
+    usize next = 0;
+
+    static bool ask(void* ctx, const char* prompt, char* out, u32 size) {
+        SwitchAsker& a = *static_cast<SwitchAsker*>(ctx);
+        a.prompts += prompt;
+        if (a.next >= a.lines.size()) {
+            if (size > 0) {
+                out[0] = '\0';
+            }
+            return false;
+        }
+        const std::string& line = a.lines[a.next++];
+        const u32 n = static_cast<u32>(std::min<usize>(line.size(), size > 0 ? size - 1 : 0));
+        if (n > 0) {
+            std::memcpy(out, line.data(), n);
+        }
+        if (size > 0) {
+            out[n] = '\0';
+        }
+        return true;
+    }
+};
+
+void parse_switches_reads_switches_and_prompts() {
+    constexpr const char* kTmpl = "CHIP/S,FAST/S,TOTAL/S,FLUSH/S";
+    bool set[4] = {};
+    CHECK_EQ(Dos::parse_switches(kTmpl, "fast FLUSH", set, 4, nullptr, nullptr), 0u);
+    CHECK(!set[0]);
+    CHECK(set[1]);
+    CHECK(!set[2]);
+    CHECK(set[3]);
+    // A word the template does not name is an unknown argument (118).
+    CHECK_EQ(Dos::parse_switches(kTmpl, "bogus", set, 4, nullptr, nullptr),
+             ERROR_TOO_MANY_ARGS);
+    CHECK_EQ(ERROR_TOO_MANY_ARGS, 118u);
+    // A lone "?" asks for the template, then parses the answer.
+    SwitchAsker asker;
+    asker.lines = {"CHIP"};
+    for (bool& flag : set) {
+        flag = true;
+    }
+    CHECK_EQ(Dos::parse_switches(kTmpl, "?", set, 4, &SwitchAsker::ask, &asker), 0u);
+    CHECK(asker.prompts == "CHIP/S,FAST/S,TOTAL/S,FLUSH/S: ");
+    CHECK(set[0]);
+    CHECK(!set[1]);
+    CHECK(!set[2]);
+    CHECK(!set[3]);
+    // An ask that has no line leaves an empty one.
+    asker.lines.clear();
+    asker.next = 0;
+    asker.prompts.clear();
+    for (bool& flag : set) {
+        flag = true;
+    }
+    CHECK_EQ(Dos::parse_switches(kTmpl, "?", set, 4, &SwitchAsker::ask, &asker), 0u);
+    CHECK(asker.prompts == "CHIP/S,FAST/S,TOTAL/S,FLUSH/S: ");
+    CHECK(!set[0] && !set[1] && !set[2] && !set[3]);
+    const std::string too_long(Dos::kMaxArgs + 1, 'a');
+    CHECK_EQ(Dos::parse_switches(kTmpl, too_long.c_str(), set, 4, nullptr, nullptr),
+             ERROR_LINE_TOO_LONG);
+}
+
 u32 exec_call(Rig& r, u32 lvo, u32 d0 = 0, u32 d1 = 0, u32 a1 = 0) {
     r.cpu().d[0] = d0;
     r.cpu().d[1] = d1;
@@ -11636,6 +11701,36 @@ void resident_commands_are_found_by_name() {
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident REMOVE Nosuch"), 0), 20u);
 }
 
+void append_resident_line(void* ctx, const char* line) {
+    *static_cast<std::string*>(ctx) += line;
+}
+
+void resident_list_and_system_resident() {
+    Rig r;
+    std::string list;
+    g_dos.list_residents(append_resident_line, &list);
+    CHECK(list.starts_with("NAME                       USECOUNT\n"));
+    CHECK(list.find("Avail                      INTERNAL\n") != std::string::npos);
+    CHECK(list.find("CD                         INTERNAL\n") != std::string::npos);
+    CHECK_EQ(g_dos.resident_command("RunMe C:Hello"), 0u);
+    CHECK(g_dos.has_resident("RunMe"));
+    CHECK(!g_dos.has_resident("Avail"));
+    list.clear();
+    g_dos.list_residents(append_resident_line, &list);
+    const usize runme = list.find("RunMe                      0\n");
+    const usize ask = list.find("Ask                        INTERNAL\n");
+    CHECK(runme != std::string::npos);
+    CHECK(ask != std::string::npos);
+    CHECK(runme < ask);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident"), 0), 0u);
+    CHECK(g_console == list);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident >RAM:list"), 0), 0u);
+    CHECK(g_console.empty());
+    CHECK(read_whole(r, "RAM:list").starts_with("NAME                       USECOUNT\n"));
+}
+
 u32 g_deepest_preempted = 0;
 
 // The deepest run the preempt hook is called in, in place of exec's own, while
@@ -12816,6 +12911,7 @@ int main() {
     read_args_templates_and_limits();
     free_args_returns_the_memory();
     read_args_survives_any_input();
+    parse_switches_reads_switches_and_prompts();
     add_part_file_part_path_part();
     name_from_lock_and_parent_dir();
     same_lock_and_dup_lock_from_fh();
@@ -12919,6 +13015,7 @@ int main() {
     system_opens_a_new_shell();
     system_redirects_output_to_a_file();
     resident_commands_are_found_by_name();
+    resident_list_and_system_resident();
     commands_run_by_calls_are_preempted();
     commands_that_need_the_others_kept_out_are_not_preempted();
     console_star_follows_the_process_console();
