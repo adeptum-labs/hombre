@@ -295,8 +295,10 @@ constinit FrameCollisions static_collisions{};
 constinit bool static_frame_live = false;
 // The processor's blits as the copper's bitplane fetches see them run, in
 // buffers from the heap: kBlitShadowWords words, as many as the largest
-// blit writes, 64 by 1024, and room for kBlitShadowBlits blits, some
-// frames' worth of a game's.
+// blit BLTSIZE asks for writes, 64 by 1024, and room for kBlitShadowBlits
+// blits, some frames' worth of a game's. An ECS Agnus's bigger blits show
+// done at once (BlitShadow::record), which keeps the buffer at a size worth
+// holding.
 constexpr u32 kBlitShadowWords = 64 * 1024;
 constexpr u32 kBlitShadowBlits = 512;
 constinit BlitShadow blit_shadow{};
@@ -2824,22 +2826,55 @@ bool moves_audio_requests(u32 reg, u32 bytes, u32 value) {
            Paula::moves_requests(reg) || (bytes == 4 && Paula::moves_requests(reg + 2));
 }
 
+// The register a write starts a blit at, BLTSIZE or BLTSIZH, and the word it
+// writes there. A byte reaches its word with the byte in both halves, as on
+// the 68000's bus; a long write reaches two words, second after the first.
+struct BlitStart {
+    bool starts;
+    bool second;
+    u32 reg;
+    u16 value;
+};
+
+BlitStart blit_start_of(CustomChips& chips, u32 reg, u32 bytes, u32 value) {
+    if (bytes == 1) {
+        const u32 word = reg & ~1u;
+        if (chips.starts_blit(word)) {
+            return BlitStart{true, false, word, static_cast<u16>((value & 0xFF) * 0x0101)};
+        }
+        return BlitStart{false, false, 0, 0};
+    }
+    if (chips.starts_blit(reg)) {
+        return BlitStart{true, false, reg, static_cast<u16>(bytes == 4 ? value >> 16 : value)};
+    }
+    if (bytes == 4 && chips.starts_blit(reg + 2)) {
+        return BlitStart{true, true, reg + 2, static_cast<u16>(value)};
+    }
+    return BlitStart{false, false, 0, 0};
+}
+
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     wait_for_cia(address);
     const u32 reg = address - kCustomBase;
-    if (reg == CustomChips::BLTSIZE) {
-        begin_processor_blit(bltsize_of(static_cast<u16>(bytes == 4 ? value >> 16 : value)));
-    } else if (reg + 2 == CustomChips::BLTSIZE && bytes == 4) {
-        // BLTDPTL and BLTSIZE in one write: the blit's pointer first.
+    CustomChips& chips = amiga_hardware.custom();
+    const BlitStart blit = blit_start_of(chips, reg, bytes, value);
+    if (blit.starts && blit.second) {
+        // BLTDPTL and BLTSIZE, or BLTSIZV and BLTSIZH, in one write: the
+        // first word goes in before the blit starts and takes its size.
         static_cast<AmigaHardware*>(ctx)->write(address, 2, value >> 16);
-        begin_processor_blit(bltsize_of(static_cast<u16>(value)));
-        write_blit_size(ctx, address + 2, 2, value & 0xFFFF,
-                        bltsize_of(static_cast<u16>(value)));
+        const BlitSize size = chips.blit_size_of(blit.reg, blit.value);
+        begin_processor_blit(size);
+        write_blit_size(ctx, address + 2, 2, value & 0xFFFF, size);
         if (exec.vector_lines() != 0) {
             exec.ask_interrupts();
         }
         post_program_interrupt();
         return;
+    }
+    BlitSize size{0, 0};
+    if (blit.starts) {
+        size = chips.blit_size_of(blit.reg, blit.value);
+        begin_processor_blit(size);
     }
     if (reg == CustomChips::INTENA && interrupt_owner == 0) {
         system_intena = amiga_hardware.custom().intena();
@@ -2861,9 +2896,8 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
         CustomChips::shows_from_the_beam(reg, bytes)) {
         catch_up_beam();
     }
-    if (reg == CustomChips::BLTSIZE) {
-        write_blit_size(ctx, address, bytes, value,
-                        bltsize_of(static_cast<u16>(bytes == 4 ? value >> 16 : value)));
+    if (blit.starts) {
+        write_blit_size(ctx, address, bytes, value, size);
     } else {
         static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
     }
@@ -2892,7 +2926,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     // blit's, or a channel's, which is due at once when a word or a block
     // starts.
     if (reg == CustomChips::INTENA || reg == CustomChips::INTREQ ||
-        reg == CustomChips::BLTSIZE || audio) {
+        blit.starts || audio) {
         post_program_interrupt();
     }
     // A timer started, a mask or INTENA changed: a handler the CIA
@@ -2905,7 +2939,7 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     // The same for the handlers SetIntVector put in place: a request, an
     // enable, a blit or a disk read that starts, whose request comes later.
     if ((reg <= CustomChips::INTREQ && reg + bytes > CustomChips::INTENA) ||
-        reg == CustomChips::BLTSIZE || reg == CustomChips::DSKLEN) {
+        blit.starts || reg == CustomChips::DSKLEN) {
         if (exec.vector_lines() != 0) {
             exec.ask_interrupts();
         }
@@ -4629,9 +4663,12 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
 }
 
 // The words of the copper's blits a tick runs at most, about half a
-// millisecond's work; a blit of 64 by 1024 words takes 16 ticks. The copper
-// waits for the rest, as for a blitter that is still busy.
+// millisecond's work; a blit of 64 by 1024 words takes 16 ticks, and a row of
+// the widest big blit fits one. The copper waits for the rest, as for a
+// blitter that is still busy.
 constexpr u32 kBlitWordsPerTick = 4096;
+static_assert(kBlitWordsPerTick >= kLargestBigBlit.words,
+              "a tick runs at least a row of the widest blit");
 
 // Whether a program has the copper on a list of its own: in COP1LC, or in
 // COP2LC, which the system's list jumps to.
