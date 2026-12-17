@@ -601,6 +601,8 @@ ExitReason Exec::call_interrupt_code(u32 code, u32 data, u32 chips, u32 level, u
     m_->cpu.a[6] = base_;
     if (interrupt_stack_top_ != 0) {
         m_->cpu.a[7] = interrupt_stack_top_;
+    } else if (level != 0) {
+        m_->cpu.a[7] = m68k::exception_stack(saved);
     }
     ExitReason why = ExitReason::None;
     {
@@ -774,8 +776,11 @@ void Exec::run_softints() {
     // The handlers run on the vertical blank servers' stack where there is
     // one, as the Amiga runs them on the system stack: never while a server
     // runs, nor on another processor meanwhile, as the raised Disable keeps
-    // the others out. A task's own stack may be too small for them.
-    const u32 stack = vertb_stack_top_ != 0 ? vertb_stack_top_ : m_->cpu.a[7];
+    // the others out. A task's own stack may be too small for them. Before
+    // that stack is there they take the one an exception would, a banked
+    // task's supervisor stack in user mode.
+    const u32 stack =
+        vertb_stack_top_ != 0 ? vertb_stack_top_ : m68k::exception_stack(m_->cpu);
     bool drained = false;
     for (u32 count = 0; count < kMaxPerRun; ++count) {
         u32 node = 0;

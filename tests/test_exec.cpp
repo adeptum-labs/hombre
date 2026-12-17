@@ -5625,6 +5625,7 @@ struct ExecTest {
     static ExitReason task_exit(const Exec& e, u32 id) { return e.tasks_[id].cpu.exit; }
     static void reap(Exec& e) { e.reap_removed(); }
     static bool bank(Exec& e) { return e.bank_stacks(e.m_->cpu); }
+    static u32 vertb_stack_top(const Exec& e) { return e.vertb_stack_top_; }
     static void serve_interrupts(Exec& e) { e.serve_interrupts(false); }
     static u64 interrupts_due(Exec& e) { return e.interrupts_due_us(); }
     static u32 max_rom_residents() { return Exec::kMaxRomResidents; }
@@ -7600,6 +7601,46 @@ void a_software_interrupt_runs_on_the_servers_stack() {
     CHECK(sp != 0);
     CHECK(sp > kStack || sp < kStack - 0x100);
     CHECK_EQ(r.cpu().a[7], kStack);
+}
+
+// A software interrupt on a banked task in user mode takes its frame and
+// its registers off the task's stack: on the vertical blank servers' stack
+// when there is one, otherwise on the task's supervisor stack.
+void a_software_interrupt_runs_on_a_banked_tasks_supervisor_stack() {
+    Rig r;
+    make_test_task(r);
+    constexpr u32 kSsp = kStack - 0x400;
+    constexpr u32 kSeen = kData + 0x3C0;
+    constexpr u32 kNode = kData + 0x400;
+    for (u32 at = kStack - 20; at < kStack - 4; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
+    // MOVE.L SP,kSeen.l ; MOVEM.L D0-D7,-(SP) ;
+    // MOVEM.L (SP)+,D0-D7 ; RTS
+    r.code(kSub, {0x23CF, 0x0000, static_cast<u16>(kSeen), 0x48E7, 0xFF00, 0x4CDF, 0x00FF,
+                  0x4E75});
+    make_softint(r, kNode, 0, 0, kSub);
+    r.cpu().banked = 1;
+    r.cpu().ssp = kSsp;
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.exec(exec_lvo::Disable), ExitReason::Halt);
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::Cause), ExitReason::Halt);
+    CHECK_EQ(r.exec(exec_lvo::Enable), ExitReason::Halt);
+    const u32 seen = r.get32(kSeen);
+    const u32 top = ExecTest::vertb_stack_top(g_exec);
+    if (top == 0) {
+        CHECK_EQ(seen, kSsp - 4);
+    } else {
+        CHECK(seen <= top && top - seen <= 8192);
+    }
+    for (u32 at = kStack - 20; at < kStack - 4; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
+    CHECK_EQ(r.cpu().banked, 1u);
+    CHECK_EQ(r.cpu().ssp, kSsp);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().sr, 0x0004u);
 }
 
 // A software interrupt that cannot run as the run is being stopped is not
@@ -11821,6 +11862,7 @@ int main() {
     cause_waits_for_the_interrupt_level_to_drop();
     a_software_interrupt_a_server_causes_runs_after_the_chain();
     a_software_interrupt_runs_on_the_servers_stack();
+    a_software_interrupt_runs_on_a_banked_tasks_supervisor_stack();
     a_software_interrupt_waits_while_the_run_stops();
     cause_calls_the_handler_with_the_interrupt_registers();
     cause_on_a_bad_interrupt_pointer_faults();
