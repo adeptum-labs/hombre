@@ -22,7 +22,10 @@
 | Checks that the chips and the processor are the ones the monitor's
 | Hardware tab chose. The first character of the argument names the chip
 | set: o for OCS, e for ECS, a for AGA, as Hombre's chip set also reads.
-| The second names the processor: 0 for a 68000, 2 for a 68020.
+| The second names the processor: 0 for a 68000, 2 for a 68020. It also
+| checks that the machine is a PAL one: VPOSR names a PAL Agnus or Alice,
+| GfxBase's DisplayFlags say PAL and not NTSC, and ExecBase's
+| VBlankFrequency is 50.
 |
 | Returns 0, or the number of the first check that failed.
 
@@ -34,6 +37,10 @@
         .set    CHIPREVBITS0, 236
         .set    VPOSR, 0x004
         .set    DENISEID, 0x07C
+        .set    DISPLAYFLAGS, 206
+        .set    DISPLAYFLAGS_NTSC, 0x01
+        .set    DISPLAYFLAGS_PAL, 0x04
+        .set    VBLANKFREQUENCY, 530
 
         .text
         .globl  _start
@@ -139,6 +146,21 @@ _start:
         moveq   #3,%d1
 .Lattn:
         cmp.w   %d1,%d0
+        bne.s   .Lclose_failed
+
+        moveq   #8,%d7                  | VPOSR: a PAL Agnus or Alice, bit 12 clear
+        move.w  VPOSR(%a5),%d0
+        andi.w  #0x1000,%d0
+        bne.s   .Lclose_failed
+
+        moveq   #9,%d7                  | GfxBase DisplayFlags: PAL, not NTSC
+        move.w  DISPLAYFLAGS(%a4),%d0
+        andi.w  #DISPLAYFLAGS_PAL+DISPLAYFLAGS_NTSC,%d0
+        cmpi.w  #DISPLAYFLAGS_PAL,%d0
+        bne.s   .Lclose_failed
+
+        moveq   #10,%d7                 | ExecBase VBlankFrequency: 50
+        cmpi.b  #50,VBLANKFREQUENCY(%a6)
         bne.s   .Lclose_failed
 
         movea.l %a4,%a1
