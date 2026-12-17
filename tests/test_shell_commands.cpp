@@ -127,6 +127,36 @@ struct FakeReader {
     usize index = 0;
 };
 
+struct FakeHighSource {
+    static void read(void* ctx, HighFigures& out) {
+        const HighFigures& f = *static_cast<const HighFigures*>(ctx);
+        out.pool = f.pool;
+        out.free = f.free;
+        out.ram_disk = f.ram_disk;
+        out.ram_spare = f.ram_spare;
+        out.caches = f.caches;
+    }
+};
+
+std::vector<std::string> split_fields(const std::string& line) {
+    std::vector<std::string> out;
+    usize i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && line[i] == ' ') {
+            ++i;
+        }
+        if (i >= line.size()) {
+            break;
+        }
+        const usize start = i;
+        while (i < line.size() && line[i] != ' ') {
+            ++i;
+        }
+        out.push_back(line.substr(start, i - start));
+    }
+    return out;
+}
+
 u32 read_fake_line(void* ctx, u8* buf, u32 size) {
     FakeReader& r = *static_cast<FakeReader*>(ctx);
     if (r.index >= r.lines.size() || size == 0) {
@@ -807,6 +837,138 @@ void resident_keeps_commands() {
     CHECK(out.empty());
 }
 
+void avail_prints_the_classic_table() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("avail", ""));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    std::vector<std::string> lines;
+    usize start = 0;
+    while (start < out.size()) {
+        const usize nl = out.find('\n', start);
+        CHECK(nl != std::string::npos);
+        lines.push_back(out.substr(start, nl - start));
+        start = nl + 1;
+    }
+    CHECK_EQ(lines.size(), 4u);
+    CHECK(lines[0] == "Type  Available    In-Use   Maximum   Largest");
+    const u32 chip_total = g_exec.avail_mem(MEMF_CHIP | MEMF_TOTAL);
+    const u32 chip_free = g_exec.avail_mem(MEMF_CHIP);
+    const u32 chip_largest = g_exec.avail_mem(MEMF_CHIP | MEMF_LARGEST);
+    const u32 fast_total = g_exec.avail_mem(MEMF_FAST | MEMF_TOTAL);
+    const u32 fast_free = g_exec.avail_mem(MEMF_FAST);
+    const u32 fast_largest = g_exec.avail_mem(MEMF_FAST | MEMF_LARGEST);
+    const std::vector<std::string> chip = split_fields(lines[1]);
+    CHECK_EQ(chip.size(), 5u);
+    CHECK(chip[0] == "chip");
+    CHECK(chip[1] == std::to_string(chip_free));
+    CHECK(chip[2] == std::to_string(chip_total - chip_free));
+    CHECK(chip[3] == std::to_string(chip_total));
+    CHECK(chip[4] == std::to_string(chip_largest));
+    const std::vector<std::string> fast = split_fields(lines[2]);
+    CHECK_EQ(fast.size(), 5u);
+    CHECK(fast[0] == "fast");
+    CHECK(fast[1] == std::to_string(fast_free));
+    CHECK(fast[2] == std::to_string(fast_total - fast_free));
+    CHECK(fast[3] == std::to_string(fast_total));
+    CHECK(fast[4] == std::to_string(fast_largest));
+    const u32 total_free = chip_free + fast_free;
+    const u32 total_max = chip_total + fast_total;
+    const u32 total_largest = chip_largest > fast_largest ? chip_largest : fast_largest;
+    const std::vector<std::string> total = split_fields(lines[3]);
+    CHECK_EQ(total.size(), 5u);
+    CHECK(total[0] == "total");
+    CHECK(total[1] == std::to_string(total_free));
+    CHECK(total[2] == std::to_string(total_max - total_free));
+    CHECK(total[3] == std::to_string(total_max));
+    CHECK(total[4] == std::to_string(total_largest));
+}
+
+void avail_switches_and_errors() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("avail", "chip"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out == std::to_string(g_exec.avail_mem(MEMF_CHIP)) + "\n");
+    out.clear();
+    CHECK(cmds.run("avail", "FAST"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out == std::to_string(g_exec.avail_mem(MEMF_FAST)) + "\n");
+    out.clear();
+    CHECK(cmds.run("avail", "total"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out ==
+          std::to_string(g_exec.avail_mem(MEMF_CHIP) + g_exec.avail_mem(MEMF_FAST)) + "\n");
+    out.clear();
+    CHECK(cmds.run("avail", "chip fast"));
+    CHECK_EQ(g_dos.last_return_code(), 5u);
+    CHECK(out == "only one of CHIP, FAST, or TOTAL allowed\n");
+    out.clear();
+    CHECK(cmds.run("avail", "bogus"));
+    CHECK_EQ(g_dos.last_return_code(), 20u);
+    CHECK(out == "wrong number of arguments\n");
+    CHECK_EQ(g_dos.last_error(), 118u);
+    out.clear();
+    CHECK(cmds.run("why", ""));
+    CHECK(out.find("wrong number of arguments") != std::string::npos);
+    out.clear();
+    CHECK(cmds.run("C:Avail", "chip"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out == std::to_string(g_exec.avail_mem(MEMF_CHIP)) + "\n");
+    out.clear();
+    CHECK(cmds.run("avail", "flush"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(std::count(out.begin(), out.end(), '\n') == 4);
+    CHECK(out.starts_with("Type  Available    In-Use   Maximum   Largest\n"));
+}
+
+void avail_shows_high_memory() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    HighFigures source;
+    source.pool = 1073741824;
+    source.free = 536870912;
+    source.ram_disk = 4096000;
+    source.ram_spare = 98304;
+    source.caches = 532676608;
+    g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighSource::read});
+    CHECK(cmds.run("avail", ""));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out.find("\nhigh  536969216 536772608 1073741824         0\n") != std::string::npos);
+    CHECK(out.find("High memory in use:\n"
+                   "  Ram Disk             4096000\n"
+                   "  disk caches        532676608\n"
+                   "  private memory             0\n") != std::string::npos);
+    CHECK(out.find("Private memory,") == std::string::npos);
+    g_exec.set_high_figures_source(HighFiguresSource{});
+}
+
+void run_avail_runs_at_once() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("run", "avail chip"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(out == std::to_string(g_exec.avail_mem(MEMF_CHIP)) + "\n");
+    CHECK(out.find("[CLI") == std::string::npos);
+}
+
+void a_resident_avail_file_wins() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("Resident", "Avail C:RunMe"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(!cmds.run("avail", ""));
+    CHECK(cmds.run("Resident", "REMOVE Avail"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(cmds.run("avail", ""));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+}
+
 void resident_lists() {
     Rig rig;
     std::string out;
@@ -902,6 +1064,11 @@ int main() {
     newshell_without_a_hook_fails();
     endcli_ends_the_boot_shell();
     resident_keeps_commands();
+    avail_prints_the_classic_table();
+    avail_switches_and_errors();
+    avail_shows_high_memory();
+    run_avail_runs_at_once();
+    a_resident_avail_file_wins();
     resident_lists();
     set_process_uses_that_cli();
     return check::finish("test_shell_commands");

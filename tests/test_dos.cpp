@@ -2935,8 +2935,8 @@ void io_err_and_faults() {
     r.str(kData, "Copy");
     CHECK_EQ(r.call(dos_lvo::Fault, 205, kData, kData + 0x100, 80), 31u);
     CHECK(r.read_str(kData + 0x100) == "Copy: no such file or directory");
-    CHECK_EQ(r.call(dos_lvo::Fault, 118, 0, kData + 0x100, 80), 18u);
-    CHECK(r.read_str(kData + 0x100) == "too many arguments");
+    CHECK_EQ(r.call(dos_lvo::Fault, 118, 0, kData + 0x100, 80), 25u);
+    CHECK(r.read_str(kData + 0x100) == "wrong number of arguments");
     CHECK_EQ(r.call(dos_lvo::Fault, 205, kData, kData + 0x100, 7), 6u);
     CHECK(r.read_str(kData + 0x100) == "Copy: ");
     r.put8(kData + 0x100, 0xEE);
@@ -7965,6 +7965,75 @@ void ram_files_live_past_the_guest() {
     CHECK_EQ(store.pages_used(), tables);
 }
 
+struct FakeHighFiguresSource {
+    FakeSource* source;
+    HighStore* store;
+    u64 blocks;
+
+    static void read(void* ctx, HighFigures& out) {
+        FakeHighFiguresSource& s = *static_cast<FakeHighFiguresSource*>(ctx);
+        const u64 block = HighStore::kBlockBytes;
+        out.pool = s.blocks * block;
+        out.free = static_cast<u64>(s.source->free.size()) * block;
+        out.ram_disk = s.store->pages_used() * HighStore::kPageBytes;
+        out.ram_spare = u64{s.store->blocks_held()} * block - out.ram_disk;
+    }
+};
+
+void ram_writes_lower_the_high_figures() {
+    FakeSource src(8);
+    HighStore store;
+    CHECK(store.init(src.source()));
+    g_dos.set_high_store(&store);
+    Rig r;
+    FakeHighFiguresSource ctx{&src, &store, 8};
+    g_exec.set_high_figures_source(HighFiguresSource{&ctx, &FakeHighFiguresSource::read});
+    const u64 before = g_exec.high_figures().available();
+    const u32 out = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);
+    CHECK(out != 0);
+    for (u32 i = 0; i < 65536; ++i) {
+        r.put8(out + i, static_cast<u8>(i * 7));
+    }
+    r.str(kData, "RAM:big");
+    const u32 fh = r.call(dos_lvo::Open, kData, MODE_NEWFILE);
+    CHECK(fh != 0);
+    CHECK_EQ(r.call(dos_lvo::Write, fh, out, 65536), 65536u);
+    CHECK_EQ(g_exec.high_figures().available(), before - 69632);
+    CHECK(r.call(dos_lvo::Close, fh) != 0);
+    CHECK_EQ(r.call(dos_lvo::DeleteFile, kData), DOSTRUE);
+    CHECK_EQ(g_exec.high_figures().available(), before);
+    g_exec.set_high_figures_source(HighFiguresSource{});
+}
+
+void system_runs_avail() {
+    Rig r;
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail CHIP"), 0), 0u);
+    CHECK(g_console == std::to_string(g_exec.avail_mem(MEMF_CHIP)) + "\n");
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "C:Avail FAST"), 0), 0u);
+    CHECK(g_console == std::to_string(g_exec.avail_mem(MEMF_FAST)) + "\n");
+    g_console.clear();
+    r.set_io_err(0);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail BOGUS"), 0), 20u);
+    CHECK(g_console == "wrong number of arguments\n");
+    CHECK_EQ(r.io_err(), 118u);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail >RAM:a"), 0), 0u);
+    CHECK(g_console.empty());
+    const std::string table = read_file_of(r, "RAM:a");
+    CHECK(std::count(table.begin(), table.end(), '\n') == 4);
+    CHECK(table.starts_with("Type  Available    In-Use   Maximum   Largest\n"));
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident Avail C:Hello"), 0), 0u);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail"), 0), 3u);
+    CHECK(g_console == "hi\n");
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident REMOVE Avail"), 0), 0u);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail CHIP"), 0), 0u);
+    CHECK(g_console == std::to_string(g_exec.avail_mem(MEMF_CHIP)) + "\n");
+}
+
 // With no Sys drawer in ENV: yet, the seed makes it.
 void assigning_env_without_sys_still_seeds_screenmode_prefs() {
     Rig r;
@@ -12966,6 +13035,8 @@ int main() {
     default_assigns_resolve();
     assign_lock_and_remove();
     ram_files_live_past_the_guest();
+    ram_writes_lower_the_high_figures();
+    system_runs_avail();
     read_and_write_take_private_buffers();
     assigning_env_seeds_screenmode_prefs();
     assigning_env_without_sys_still_seeds_screenmode_prefs();

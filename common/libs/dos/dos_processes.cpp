@@ -23,6 +23,7 @@
 
 #include "dos_internal.hpp"
 
+#include "../../avail_command.hpp"
 #include "../../hunk.hpp"
 
 namespace hombre {
@@ -61,6 +62,46 @@ void write_resident_line(void* ctx, const char* line) {
     if (out.fh != 0) {
         (void)out.d.write_handle(out.fh, reinterpret_cast<const u8*>(line), length_of(line));
     }
+}
+
+struct AvailIoState {
+    Dos& d;
+    u32 out;
+    u32 in;
+};
+
+void write_avail_text(void* ctx, const char* text) {
+    AvailIoState& state = *static_cast<AvailIoState*>(ctx);
+    if (state.out == 0 || text == nullptr) {
+        return;
+    }
+    (void)state.d.write_handle(state.out, reinterpret_cast<const u8*>(text), length_of(text));
+}
+
+bool read_avail_line(void* ctx, char* out, u32 size) {
+    AvailIoState& state = *static_cast<AvailIoState*>(ctx);
+    if (out == nullptr || size == 0) {
+        return false;
+    }
+    u32 n = 0;
+    bool any = false;
+    for (;;) {
+        u8 c = 0;
+        u32 got = 0;
+        u32 error = 0;
+        if (!state.d.read_handle(state.in, &c, 1, got, error) || got == 0) {
+            break;
+        }
+        any = true;
+        if (c == '\n') {
+            break;
+        }
+        if (n + 1 < size) {
+            out[n++] = static_cast<char>(c);
+        }
+    }
+    out[n] = '\0';
+    return any;
 }
 
 }
@@ -655,6 +696,37 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
             return true;
         }
         rc = d.resident_command(s);
+        return true;
+    }
+    if ((same_name(word, w, "AVAIL") || same_name(word, w, "C:AVAIL")) &&
+        !d.has_resident("Avail")) {
+        u32 opened_in = 0;
+        u32 opened_out = 0;
+        if (redirect_in[0] != '\0') {
+            opened_in = d.open_redirection(redirect_in, false, false);
+            if (opened_in == 0) {
+                return false;
+            }
+            input = opened_in;
+        }
+        if (redirect_out[0] != '\0') {
+            opened_out = d.open_redirection(redirect_out, true, append);
+            if (opened_out == 0) {
+                d.close_redirection(opened_in);
+                return false;
+            }
+            output = opened_out;
+        }
+        const u32 out_fh = output != 0 ? output : b.r32(d.cur().process + pr_COS);
+        const u32 in_fh = input != 0 ? input : b.r32(d.cur().process + pr_CIS);
+        AvailIoState state{d, out_fh, in_fh};
+        AvailIo io;
+        io.ctx = &state;
+        io.write = &write_avail_text;
+        io.read_line = &read_avail_line;
+        rc = run_avail(d, *d.exec_, s, io);
+        d.close_redirection(opened_in);
+        d.close_redirection(opened_out);
         return true;
     }
     char path[Dos::kMaxPath];

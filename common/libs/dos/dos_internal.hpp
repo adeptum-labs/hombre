@@ -122,7 +122,7 @@ inline constexpr FaultText kFaults[] = {
     {ERROR_BAD_NUMBER, "not a valid number"},
     {ERROR_REQUIRED_ARG_MISSING, "mandatory argument not given"},
     {ERROR_KEY_NEEDS_ARG, "keyword given without its value"},
-    {ERROR_TOO_MANY_ARGS, "too many arguments"},
+    {ERROR_TOO_MANY_ARGS, "wrong number of arguments"},
     {ERROR_UNMATCHED_QUOTES, "quote left open"},
     {ERROR_LINE_TOO_LONG, "command line too long or malformed"},
     {ERROR_FILE_NOT_OBJECT, "not a loadable program"},

@@ -305,6 +305,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-mp check-idle check-copper check-sprites check-screens check-direct-draw \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
+        check-avail \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
@@ -1006,6 +1007,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-fastmem
 	$(MAKE) --no-print-directory check-highmem
 	$(MAKE) --no-print-directory check-private
+	$(MAKE) --no-print-directory check-avail
 	$(MAKE) --no-print-directory check-direct-draw
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
@@ -2074,6 +2076,22 @@ check-private: image $(TEST_DISK)
 	    "privtest: exec offers private memory" \
 	    "privtest: no private memory on this machine" "m68k: C:privtest returned 0"
 
+# Hombre's own Avail: on a 3 GiB machine it shows the memory past the guest
+# and what private memory can get, and Resident lists it; on a 2 GiB one,
+# with no pool, it prints the 3.1 table alone. The test disk has no C:Avail.
+check-avail: image $(TEST_DISK)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 3G --disk $(TEST_DISK) \
+	    --keys "a v a i l ret a v a i l spc c h i p spc f a s t ret r e s i d e n t ret" \
+	    --absent "panic:" --absent "shell: unknown command" \
+	    "Type  Available    In-Use   Maximum   Largest" "High memory in use:" \
+	    "Private memory, for AllocPrivate and CreatePrivateStore:" \
+	    "shell: builtin avail returned 0" "only one of CHIP, FAST, or TOTAL allowed" \
+	    "shell: builtin avail returned 5" "Avail                      INTERNAL"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --memory 2G --disk $(TEST_DISK) \
+	    --keys "a v a i l ret" --absent "panic:" --absent "High memory in use:" \
+	    "memory: no high pool" "Type  Available    In-Use   Maximum   Largest" \
+	    "shell: builtin avail returned 0"
+
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
 # and to a program's own at the level 4 autovector, which also takes a word
@@ -2261,10 +2279,11 @@ check-nofastmem: image
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "l o a d w b ret w a i t spc 3 ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret a v a i l ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret e c h o spc d o n e ret" \
 	    --absent "original run" --absent "patch on" \
-	    "workbench: title other mem 0" "m68k: C:avail returned 0" \
+	    "workbench: title other mem 0" "shell: builtin avail returned 0" \
+	    "fast          0         0         0         0" \
 	    "workbench: title other mem back" "shell: builtin echo returned 0"
 	bash tools/log_order.sh build/serial.log "workbench: title other mem 0" \
-	    "m68k: C:avail returned 0" "workbench: title other mem back"
+	    "shell: builtin avail returned 0" "workbench: title other mem back"
 else
 check-nofastmem:
 	@echo "set DISK=<path to a Workbench .dms or .adf>" >&2; exit 1

@@ -23,6 +23,7 @@
 
 #include "shell_commands.hpp"
 
+#include "avail_command.hpp"
 #include "format.hpp"
 #include "libs/dos/dos.hpp"
 
@@ -205,6 +206,13 @@ bool ShellCommands::run(const char* word, const char* args) {
         return false;
     }
     const char* a = args != nullptr ? args : "";
+    if (eq_nocase(word, "AVAIL") || eq_nocase(word, "C:AVAIL")) {
+        if (dos_->has_resident("Avail")) {
+            return false;
+        }
+        cmd_avail(a);
+        return true;
+    }
     if (eq_nocase(word, "RUN")) {
         cmd_run(a);
         return true;
@@ -617,6 +625,14 @@ void ShellCommands::cmd_run(const char* args) {
         dos_->set_return_code(10);
         return;
     }
+    if ((eq_nocase(word, "AVAIL") || eq_nocase(word, "C:AVAIL")) &&
+        !dos_->has_resident("Avail")) {
+        while (is_blank(*p)) {
+            ++p;
+        }
+        cmd_avail(p);
+        return;
+    }
     if (is_builtin_word(word)) {
         unknown(word);
         return;
@@ -678,6 +694,18 @@ void ShellCommands::cmd_resident(const char* args) {
         return;
     }
     dos_->set_return_code(dos_->resident_command(args));
+}
+
+void ShellCommands::cmd_avail(const char* args) {
+    AvailIo io;
+    io.ctx = this;
+    io.write = [](void* ctx, const char* text) {
+        static_cast<const ShellCommands*>(ctx)->emit(text);
+    };
+    io.read_line = [](void* ctx, char* out, u32 size) {
+        return static_cast<ShellCommands*>(ctx)->dos_->read_console_line(out, size);
+    };
+    dos_->set_return_code(run_avail(*dos_, *dos_->exec(), args, io));
 }
 
 void ShellCommands::cmd_set_var(const char* args, bool global) {

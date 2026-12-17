@@ -128,7 +128,7 @@ for line in "$@"; do
             sleep 0.1
         done
         monitor "sendkey ret"
-        wait_for "m68k: .* (returned|at pc=)|could not load|budget exhausted|shell: unknown" 30 ||
+        wait_for "m68k: .* (returned|at pc=)|could not load|budget exhausted|shell: unknown|shell: builtin .* returned" 30 ||
             echo "(no end within 30 s)"
         sleep 0.5
         if [[ -n ${PROBE_MOUSE:-} ]]; then
