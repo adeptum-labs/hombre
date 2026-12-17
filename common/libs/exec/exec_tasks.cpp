@@ -1448,9 +1448,9 @@ bool Exec::bank_stacks(CpuState& cpu) {
         const bool read = m_->mem.read32(task_ + TC_SPLOWER, lower) &&
                           m_->mem.read32(task_ + TC_SPUPPER, upper);
         u32 bytes = kMinSupervisorStackBytes;
-        if (read && upper > lower && upper - lower > bytes &&
-            upper - lower <= kMaxSupervisorStackBytes) {
-            bytes = round8(upper - lower);
+        if (read && upper > lower && upper - lower <= kMaxSupervisorStackBytes) {
+            bytes = round8(std::min(std::max(upper - lower, kMinSupervisorStackBytes),
+                                    kSupervisorStackCapBytes));
         }
         u32 stack = alloc(bytes, MEMF_PUBLIC);
         if (stack == 0 && bytes > kMinSupervisorStackBytes) {

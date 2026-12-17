@@ -998,10 +998,14 @@ public:
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
 
     // The supervisor stack a task gets at its first entry into supervisor
-    // mode is as large as its stack, but no smaller than this: room for
-    // every interrupt level nested with its handler's registers, and the
-    // size a boot block's program runs on.
+    // mode is as large as its stack, between this and
+    // kSupervisorStackCapBytes, rounded up to 8: room for every interrupt
+    // level nested with its handler's registers, and the size a boot
+    // block's program runs on.
     static constexpr u32 kMinSupervisorStackBytes = 8192;
+    // Supervisor code needs little: a real Amiga gives it about 6 KiB, and
+    // a larger task stack does not make a larger supervisor stack.
+    static constexpr u32 kSupervisorStackCapBytes = 64u << 10;
     // Stack bounds further apart than this are no stack the system gave: the
     // largest a command gets.
     static constexpr u32 kMaxSupervisorStackBytes = 16u << 20;

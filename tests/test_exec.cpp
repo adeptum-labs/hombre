@@ -6574,10 +6574,10 @@ void a_banked_program_takes_exceptions_on_its_supervisor_stack() {
     r.cpu().banked = 0;
 }
 
-// The supervisor stack a task gets is as large as the stack the task
-// declares, never less than 8192 bytes, and 8192 for bounds that name no
-// stack the system gave.
-void the_supervisor_stack_is_as_large_as_the_tasks_stack() {
+// The supervisor stack a task gets is the size of the stack the task
+// declares, between 8192 and 65536 bytes, rounded up to 8, and 8192 for
+// bounds that name no stack the system gave.
+void the_supervisor_stack_is_the_tasks_stack_up_to_sixty_four_kilobytes() {
     Rig r;
     const u32 task = make_test_task(r);
     const u32 before = g_exec.free_bytes();
@@ -6589,6 +6589,7 @@ void the_supervisor_stack_is_as_large_as_the_tasks_stack() {
     const Case cases[] = {
         {0, 0, 8192},
         {kStack, kStack + 0x10000, 0x10000},
+        {kStack, kStack + 0x400000, 0x10000},
         {kStack - 1000, kStack, 8192},
         {kStack, kStack - 0x100, 8192},
         {0x100000, 0x100000 + (32u << 20), 8192},
@@ -11829,7 +11830,7 @@ int main() {
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
     a_banked_program_takes_exceptions_on_its_supervisor_stack();
-    the_supervisor_stack_is_as_large_as_the_tasks_stack();
+    the_supervisor_stack_is_the_tasks_stack_up_to_sixty_four_kilobytes();
     end_banked_stacks_puts_a_supervisor_mode_task_back_on_its_user_stack();
     a_task_without_memory_for_a_supervisor_stack_stays_unbanked();
     a_removed_task_gives_its_supervisor_stack_back();
