@@ -77,11 +77,13 @@ private:
 };
 
 // Draws the front screen's bitplanes into the framebuffer. The nominal area
-// of the screen's display mode fills the box, the largest 16:10 rectangle the
-// framebuffer holds, centred. Each host pixel shows the screen pixel it falls
-// in, so a mode that does not divide the box evenly has some pixels one host
-// pixel wider than others. The rest of the framebuffer, and the part of the
-// box a smaller screen does not cover, is in the border colour.
+// of the screen's display mode fills the box: as large as the framebuffer
+// holds, centred, its shape between the mode's pixel shape and 16:10, as near
+// the framebuffer's shape as that allows. Each host pixel shows the screen
+// pixel it falls in, so a mode that does not divide the box evenly has some
+// pixels one host pixel wider than others. The rest of the framebuffer, and
+// the part of the box a smaller screen does not cover, is in the border
+// colour.
 //
 // The pointer lies over the screen like a sprite. With a shadow, a copy in
 // memory of the box as drawn without the pointer, a move puts back the
@@ -115,11 +117,22 @@ public:
         fb_ = fb;
         home_width_ = fb_.width();
         home_height_ = fb_.height();
-        fit_amiga_box();
+        const Fit box = fit_amiga(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
+                                  kDefaultModeWidth * kDefaultTicks,
+                                  kDefaultModeHeight * kDefaultTicks, kMaxBoxWidth,
+                                  kMaxBoxHeight);
+        box_x_ = box.x;
+        box_y_ = box.y;
+        box_width_ = box.width;
+        box_height_ = box.height;
+        pointer_pixel_width_ = at_least_one(box_width_ / kPointerPixelsAcross);
+        pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
         applied_deep_ = false;
         applied_screen_ = 0;
         applied_width_ = kDefaultModeWidth;
         applied_height_ = kDefaultModeHeight;
+        applied_ticks_x_ = kDefaultTicks;
+        applied_ticks_y_ = kDefaultTicks;
         map_mode();
         clear(kBorder, true);
     }
@@ -130,31 +143,6 @@ public:
     using ModeSwitch = bool (*)(u32 width, u32 height, Framebuffer& out);
     void set_mode_switch(ModeSwitch mode_switch) { mode_switch_ = mode_switch; }
 
-private:
-    // The 16:10 box of the current framebuffer, for Amiga screens.
-    void fit_amiga_box() {
-        const u64 width = fb_.width();
-        const u64 height = fb_.height();
-        u64 box_width = width;
-        u64 box_height = width * kBoxHeightUnits / kBoxWidthUnits;
-        if (box_height > height) {
-            box_height = height;
-            box_width = height * kBoxWidthUnits / kBoxHeightUnits;
-        }
-        if (box_width > kMaxBoxWidth) {
-            box_width = kMaxBoxWidth;
-            box_height = kMaxBoxHeight;
-        }
-        box_width_ = static_cast<u32>(box_width);
-        box_height_ = static_cast<u32>(box_height);
-        box_x_ = centred(width, box_width);
-        box_y_ = centred(height, box_height);
-        amiga_box_ = Fit{box_x_, box_y_, box_width_, box_height_};
-        pointer_pixel_width_ = at_least_one(box_width_ / kPointerPixelsAcross);
-        pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
-    }
-
-public:
     // While covered, as by the system monitor, nothing is drawn; the owner
     // refreshes the front screen after uncovering it. An interrupt may cover
     // the display, which then stops at the row it is on.
@@ -176,16 +164,16 @@ public:
     PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
-    // and fits the mode state publishes for the front screen to the box.
+    // and makes the box follow the mode state publishes for the front screen.
     void follow_pointer_shape(const DisplayState& state) { state_ = &state; }
 
     // Draws the pixels of dirty, clipped to the part of the screen inside its
     // band. The display draws the screens Intuition lays out, each on its band;
     // a refresh of a screen not shown draws nothing. A change of layout draws
-    // every band; a change of the screen or mode first clears the box to the
-    // border colour, so the caller redraws the whole screen then. Screen 0
-    // clears the framebuffer to the border colour, and a screen larger than
-    // 4096 pixels on a side is ignored.
+    // every band; a change of the screen or mode first clears the box, or the
+    // whole framebuffer when the box moves, to the border colour, so the caller
+    // redraws the whole screen then. Screen 0 clears the framebuffer to the
+    // border colour, and a screen larger than 4096 pixels on a side is ignored.
     static void refresh(void* ctx, m68k::Machine& m, u32 screen, const Rect& dirty) {
         AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
         if (display.covered_) {
@@ -361,16 +349,17 @@ private:
     static constexpr u32 kBoxHeightUnits = 10;
     // The tables below bound the box; framebuffers beyond it get a box of this size.
     static constexpr u32 kMaxBoxWidth = 4096;
-    static constexpr u32 kMaxBoxHeight = kMaxBoxWidth * kBoxHeightUnits / kBoxWidthUnits;
+    static constexpr u32 kMaxSide = 4096;
+    static constexpr u32 kMaxBoxHeight = kMaxSide;
     // The widest nominal mode size, which the row buffer holds: the widest
     // HOMBRE mode, and a native one of a monitor up to 4096 pixels across.
     static constexpr u32 kMaxModeWidth = 4096;
     static constexpr u32 kDefaultModeWidth = 640;
     static constexpr u32 kDefaultModeHeight = 400;
+    static constexpr u32 kDefaultTicks = 22;
     // The pointer pixel is a High Res Laced pixel of the box.
     static constexpr u32 kPointerPixelsAcross = 640;
     static constexpr u32 kPointerPixelsDown = 400;
-    static constexpr u32 kMaxSide = 4096;
     static constexpr u32 kMaxPlanes = 8;
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;
@@ -1065,22 +1054,40 @@ private:
         return at_least_one(height < kMaxSide ? height : kMaxSide);
     }
 
-    // Makes the box show screen in the mode of the state. A change of either
-    // clears the box to the border colour, and the pointer keeps its place on
-    // the monitor, not its screen pixel. True when it changed.
+    u32 mode_ticks_x() const {
+        const u32 ticks = state_ != nullptr ? state_->mode_ticks_x : kDefaultTicks;
+        return ticks != 0 ? ticks : kDefaultTicks;
+    }
+
+    u32 mode_ticks_y() const {
+        const u32 ticks = state_ != nullptr ? state_->mode_ticks_y : kDefaultTicks;
+        return ticks != 0 ? ticks : kDefaultTicks;
+    }
+
+    // Makes the box show screen in the mode and pixel shape of the state. A
+    // change of them clears the box to the border colour, or the whole
+    // framebuffer when the box moved or the kind changed, and the pointer
+    // keeps its place on the monitor, not its screen pixel. True when it
+    // changed.
     bool adopt_front(u32 screen) {
         const u32 width = mode_width();
         const u32 height = mode_height();
+        const u32 ticks_x = mode_ticks_x();
+        const u32 ticks_y = mode_ticks_y();
         const bool deep = state_ != nullptr && state_->mode_deep;
         if (screen == applied_screen_ && width == applied_width_ && height == applied_height_ &&
+            ticks_x == applied_ticks_x_ && ticks_y == applied_ticks_y_ &&
             deep == applied_deep_) {
             return false;
         }
+        const Fit before{box_x_, box_y_, box_width_, box_height_};
         pointer_x_ = static_cast<i32>(static_cast<i64>(pointer_x_) * width / applied_width_);
         pointer_y_ = static_cast<i32>(static_cast<i64>(pointer_y_) * height / applied_height_);
         applied_screen_ = screen;
         applied_width_ = width;
         applied_height_ = height;
+        applied_ticks_x_ = ticks_x;
+        applied_ticks_y_ = ticks_y;
         copy_valid_ = false;
         // With an adapter that changes mode, the display takes a deep
         // screen's own size, and the size it started in for an Amiga one.
@@ -1103,22 +1110,29 @@ private:
             }
             if (switched) {
                 fb_ = next;
-                fit_amiga_box();
                 kind_changed = true;
             }
             switching_ = false;
         }
         // A deep screen's pixels are square: it fills as much of the
         // framebuffer as its shape allows, with black beside it. An Amiga
-        // screen fills the 16:10 box, with the border colour beside it.
+        // screen gets the box its pixel shape allows between it and 16:10,
+        // with the border colour beside it.
         applied_deep_ = deep;
-        const Fit box = deep ? fit_square(static_cast<u32>(fb_.width()),
-                                          static_cast<u32>(fb_.height()), width, height)
-                             : amiga_box_;
+        const u32 shape_width = static_cast<u32>(u64{width} * ticks_x);
+        const u32 shape_height = static_cast<u32>(u64{height} * ticks_y);
+        Fit box = deep ? fit_square(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
+                                    width, height)
+                       : fit_amiga(static_cast<u32>(fb_.width()),
+                                   static_cast<u32>(fb_.height()), shape_width, shape_height,
+                                   kMaxBoxWidth, kMaxBoxHeight);
+        box.width = box.width < kMaxBoxWidth ? box.width : kMaxBoxWidth;
+        box.height = box.height < kMaxBoxHeight ? box.height : kMaxBoxHeight;
+        const bool box_moved = !(box == before);
         box_x_ = box.x;
         box_y_ = box.y;
-        box_width_ = box.width < kMaxBoxWidth ? box.width : kMaxBoxWidth;
-        box_height_ = box.height < kMaxBoxHeight ? box.height : kMaxBoxHeight;
+        box_width_ = box.width;
+        box_height_ = box.height;
         if (deep) {
             pointer_pixel_width_ = at_least_one(box_width_ / width);
             pointer_pixel_height_ = at_least_one(box_height_ / height);
@@ -1128,7 +1142,7 @@ private:
         }
         map_mode();
         // The chip set's display may have drawn outside the box.
-        clear(deep ? kBars : kBorder, deep || kind_changed || chipset_left_);
+        clear(deep ? kBars : kBorder, deep || kind_changed || chipset_left_ || box_moved);
         chipset_left_ = false;
         return true;
     }
@@ -1408,14 +1422,6 @@ private:
         }
     }
 
-    // The offset of a box that fits wholly in the framebuffer, 0 when it
-    // does not.
-    static u32 centred(u64 framebuffer_side, u64 screen_side) {
-        return screen_side < framebuffer_side
-                   ? static_cast<u32>((framebuffer_side - screen_side) / 2)
-                   : 0;
-    }
-
     static i32 at_most(i32 value, u32 side) {
         const i32 maximum = static_cast<i32>(side) - 1;
         return value < maximum ? value : maximum;
@@ -1452,7 +1458,6 @@ private:
     u32 home_width_ = 0;
     u32 home_height_ = 0;
     ModeSwitch mode_switch_ = nullptr;
-    Fit amiga_box_{};
     u32 row_[kMaxModeWidth]{};
     // One host row of the box as the framebuffer holds it, without and with
     // the pointer.
@@ -1460,6 +1465,8 @@ private:
     u32 with_pointer_[kMaxBoxWidth]{};
     u32 applied_width_ = kDefaultModeWidth;
     u32 applied_height_ = kDefaultModeHeight;
+    u32 applied_ticks_x_ = kDefaultTicks;
+    u32 applied_ticks_y_ = kDefaultTicks;
     u16 column_x_[kMaxBoxWidth]{};
     u16 row_y_[kMaxBoxHeight]{};
     Layout applied_layout_{};

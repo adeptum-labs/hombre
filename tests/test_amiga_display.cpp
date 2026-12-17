@@ -487,6 +487,236 @@ void framebuffer_smaller_than_the_screen_shows_all_of_it_downscaled() {
     CHECK(fb.guards_intact());
 }
 
+DisplayState pal_state() {
+    DisplayState state;
+    state.mode_width = 640;
+    state.mode_height = 512;
+    state.mode_ticks_x = 22;
+    state.mode_ticks_y = 22;
+    return state;
+}
+
+void a_pal_screen_doubles_exactly_on_1280x1024() {
+    Screen fb(1280, 1024, 1280 * 4, kBgrx);
+    Guest guest(2, 640, 512);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = pal_state();
+    display.follow_pointer_shape(state);
+    constexpr u32 kPen0 = 0x112233;
+    constexpr u32 kPen1 = 0;
+    guest.set_rgb24(0, kPen0);
+    constexpr u32 kRows[] = {0, 1, 255, 510, 511};
+    constexpr u32 kColumns[] = {0, 1, 639};
+    for (const u32 y : kRows) {
+        for (const u32 x : kColumns) {
+            guest.set_pixel(x, y, 1);
+        }
+    }
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 511});
+    CHECK_EQ(display.box_x(), 0u);
+    CHECK_EQ(display.box_y(), 0u);
+    CHECK_EQ(display.box_width(), 1280u);
+    CHECK_EQ(display.box_height(), 1024u);
+    const auto is_set = [&](u32 x, u32 y) {
+        for (const u32 py : kRows) {
+            for (const u32 px : kColumns) {
+                if (x == px && y == py) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    for (u32 y = 0; y < 1024; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, y), is_set(x / 2, y / 2) ? kPen1 : kPen0);
+            if ((y & 1) == 0) {
+                CHECK_EQ(fb.pixel(x, y), fb.pixel(x, y + 1));
+            }
+        }
+    }
+    for (u32 x = 0; x < 640; ++x) {
+        for (u32 y = 0; y < 1024; ++y) {
+            CHECK_EQ(fb.pixel(2 * x, y), fb.pixel(2 * x + 1, y));
+        }
+    }
+    CHECK(fb.guards_intact());
+}
+
+void an_ntsc_screen_is_letterboxed_on_1280x1024() {
+    Screen fb(1280, 1024, 1280 * 4, kBgrx);
+    Guest guest(2, 640, 400);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state;
+    state.mode_width = 640;
+    state.mode_height = 400;
+    display.follow_pointer_shape(state);
+    constexpr u32 kPen0 = 0x112233;
+    guest.set_rgb24(0, kPen0);
+    guest.set_pixel(0, 0, 1);
+    guest.set_pixel(10, 255, 1);
+    guest.set_pixel(639, 399, 1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(display.box_x(), 0u);
+    CHECK_EQ(display.box_y(), 112u);
+    CHECK_EQ(display.box_width(), 1280u);
+    CHECK_EQ(display.box_height(), 800u);
+    for (u32 y = 0; y < 112; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, y), kBorder);
+        }
+    }
+    for (u32 y = 912; y < 1024; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, y), kBorder);
+        }
+    }
+    for (u32 y = 0; y < 400; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, 112 + 2 * y), fb.pixel(x, 113 + 2 * y));
+        }
+    }
+    CHECK_EQ(fb.pixel(0, 112), 0u);
+    CHECK_EQ(fb.pixel(1, 113), 0u);
+    CHECK_EQ(fb.pixel(20, 112 + 2 * 255), 0u);
+    CHECK_EQ(fb.pixel(21, 112 + 2 * 255 + 1), 0u);
+    CHECK_EQ(fb.pixel(1278, 112 + 2 * 399), 0u);
+    CHECK_EQ(fb.pixel(1279, 112 + 2 * 399 + 1), 0u);
+    CHECK_EQ(fb.pixel(100, 112), kPen0);
+    CHECK(fb.guards_intact());
+}
+
+void a_pal_screen_fills_1280x800_as_before() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(2, 640, 512);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = pal_state();
+    display.follow_pointer_shape(state);
+    guest.set_all_pixels(1);
+    for (u32 y = 1; y < 512; y += 2) {
+        for (u32 x = 0; x < 640; ++x) {
+            guest.set_pixel(x, y, 2);
+        }
+    }
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 511});
+    CHECK_EQ(display.box_x(), 0u);
+    CHECK_EQ(display.box_y(), 0u);
+    CHECK_EQ(display.box_width(), 1280u);
+    CHECK_EQ(display.box_height(), 800u);
+    constexpr u32 kRowsPerScreenRow[16] = {2, 2, 1, 2, 1, 2, 1, 2, 2, 1, 2, 1, 2, 1, 2, 1};
+    u32 doubles = 0;
+    u32 singles = 0;
+    u32 screen_row = 0;
+    u32 y = 0;
+    while (y < 800) {
+        const u32 colour = fb.pixel(0, y);
+        u32 run = 1;
+        while (y + run < 800 && fb.pixel(0, y + run) == colour) {
+            ++run;
+        }
+        CHECK_EQ(run, kRowsPerScreenRow[screen_row % 16]);
+        doubles += run == 2 ? 1 : 0;
+        singles += run == 1 ? 1 : 0;
+        ++screen_row;
+        y += run;
+    }
+    CHECK_EQ(screen_row, 512u);
+    CHECK_EQ(doubles, 288u);
+    CHECK_EQ(singles, 224u);
+    CHECK(fb.guards_intact());
+}
+
+void a_pal_then_ntsc_screen_clears_the_rows_outside_the_new_box() {
+    Screen fb(1280, 1024, 1280 * 4, kBgrx);
+    Guest pal(2, 640, 512);
+    Guest ntsc(2, 640, 400);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = pal_state();
+    display.follow_pointer_shape(state);
+    pal.set_all_pixels(1);
+    refresh(display, pal.machine(), kScreen, Rect{0, 0, 639, 511});
+    CHECK_EQ(fb.pixel(0, 0), 0u);
+    CHECK_EQ(fb.pixel(1279, 1023), 0u);
+    state.mode_height = 400;
+    ntsc.set_all_pixels(2);
+    refresh(display, ntsc.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(display.box_y(), 112u);
+    CHECK_EQ(display.box_height(), 800u);
+    for (u32 y = 0; y < 112; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, y), kBorder);
+        }
+    }
+    for (u32 y = 912; y < 1024; ++y) {
+        for (u32 x = 0; x < 1280; ++x) {
+            CHECK_EQ(fb.pixel(x, y), kBorder);
+        }
+    }
+    CHECK_EQ(fb.pixel(0, 112), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(1279, 911), 0xFFFFFFu);
+    CHECK(fb.guards_intact());
+}
+
+void the_pointer_lands_on_the_5_4_box() {
+    Screen fb(1280, 1024, 1280 * 4, kBgrx);
+    Guest guest(2, 640, 512);
+    Machine& m = guest.machine();
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    DisplayState state = pal_state();
+    display.follow_pointer_shape(state);
+    guest.set_all_pixels(3);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 511});
+    display.set_pointer_visible(m, kScreen, true);
+    display.move_pointer(m, kScreen, 320, 256);
+    for (u32 y = 512; y <= 513; ++y) {
+        for (u32 x = 640; x <= 641; ++x) {
+            CHECK_EQ(fb.pixel(x, y), 0xE04040u);
+        }
+        for (u32 x = 642; x <= 643; ++x) {
+            CHECK_EQ(fb.pixel(x, y), 0xE0E0C0u);
+        }
+    }
+    for (u32 y = 514; y <= 515; ++y) {
+        for (u32 x = 640; x <= 641; ++x) {
+            CHECK_EQ(fb.pixel(x, y), 0x000000u);
+        }
+    }
+    CHECK_EQ(fb.pixel(642, 514), 0xE04040u);
+    CHECK_EQ(fb.pixel(639, 512), 0x6688BBu);
+    CHECK_EQ(fb.pixel(644, 512), 0x6688BBu);
+    CHECK_EQ(fb.pixel(648, 514), 0x6688BBu);
+    CHECK(fb.guards_intact());
+}
+
+void the_watch_draws_pairs_on_the_5_4_box() {
+    Screen fb(1280, 1024, 1280 * 4, kBgrx);
+    Guest guest(2, 640, 512);
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanes * (kScreenWidth / 8) * 512);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    DisplayState state = pal_state();
+    display.follow_pointer_shape(state);
+    guest.set_all_pixels(1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 511});
+    guest.set_pixel(10, 10, 2);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1ull << 30));
+    for (u32 y = 20; y <= 21; ++y) {
+        CHECK_EQ(fb.pixel(20, y), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(21, y), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, y), 0u);
+        CHECK_EQ(fb.pixel(1279, y), 0u);
+    }
+    CHECK_EQ(fb.pixel(20, 19), 0u);
+    CHECK_EQ(fb.pixel(20, 22), 0u);
+    CHECK(fb.guards_intact());
+}
+
 // A program's writes straight into the planes are drawn by the watch, a
 // few rows at a time; what a refresh drew already is not drawn again.
 void the_watch_draws_what_was_written_into_the_planes() {
@@ -2081,6 +2311,12 @@ int main() {
     wide_framebuffer_gets_a_centred_box_with_border_colour_beside_it();
     tall_framebuffer_gets_a_centred_box_with_border_colour_above_and_below_it();
     framebuffer_smaller_than_the_screen_shows_all_of_it_downscaled();
+    a_pal_screen_doubles_exactly_on_1280x1024();
+    an_ntsc_screen_is_letterboxed_on_1280x1024();
+    a_pal_screen_fills_1280x800_as_before();
+    a_pal_then_ntsc_screen_clears_the_rows_outside_the_new_box();
+    the_pointer_lands_on_the_5_4_box();
+    the_watch_draws_pairs_on_the_5_4_box();
     refresh_draws_pens_through_the_palette();
     dirty_rect_only_touches_its_blocks();
     dirty_rect_is_clipped_to_the_screen();
