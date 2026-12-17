@@ -280,7 +280,7 @@ struct ExecOps {
     static void set_sr(void*, Machine& m);
     static void debug(void*, Machine& m);
     static void supervisor(void* ctx, Machine& m);
-    static void super_state(void*, Machine& m);
+    static void super_state(void* ctx, Machine& m);
     static void user_state(void* ctx, Machine& m);
     static void stack_swap(void* ctx, Machine& m);
 
@@ -398,7 +398,7 @@ struct ExecOps {
         }
     }
 
-    static bool machine_exception(Machine& m);
+    static bool machine_exception(Exec& e, Machine& m);
     static bool exception_hook(void* ctx);
 
     // What the translator asks of exec with several processors.

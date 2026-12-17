@@ -6474,20 +6474,30 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     r.code(kCode, {0x7201, 0x4EF8, 0x0400});  // MOVEQ #1,D1 ; JMP $400.w
     r.code(kSub, {0x40C2, 0x7606, 0x4E73});   // MOVE SR,D2 ; MOVEQ #6,D3 ; RTE
     r.put32(0x78, kSub);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
     r.cpu().sr = 0x0004;
     r.cpu().pc = kCode;
     CHECK(g_exec.enter_interrupt(6));
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
     CHECK_EQ(r.cpu().pc, kSub);
-    CHECK_EQ(r.cpu().a[7], kStack - 6);
+    CHECK_EQ(r.cpu().a[7], upper - 6);
     CHECK_EQ(r.cpu().usp, kStack);
-    CHECK_EQ(r.get16(kStack - 6), 0x0004u);
-    CHECK_EQ(r.get32(kStack - 4), kCode);
+    CHECK_EQ(r.get16(upper - 6), 0x0004u);
+    CHECK_EQ(r.get32(upper - 4), kCode);
     CHECK_EQ(r.go(r.cpu().pc), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2600u);
     CHECK_EQ(r.cpu().d[3], 6u);
     CHECK_EQ(r.cpu().d[1], 1u);
     CHECK_EQ(r.cpu().sr & 0xFF00u, 0u);
     CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().ssp, upper);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
 
     // The mask holds it off, no handler or an odd one takes nothing, nor
     // does a stack without room for the frame.
@@ -6506,10 +6516,11 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     r.put32(0x78, kSub);
     r.put32(task + TC_SPLOWER, kStack - 4);
     r.put32(task + TC_SPUPPER, kStack + 0x100);
+    r.cpu().sr = 0x2000;
     CHECK(!g_exec.enter_interrupt(6));
     CHECK_EQ(r.cpu().pc, kCode);
     CHECK_EQ(r.cpu().a[7], kStack);
-    CHECK_EQ(r.cpu().sr, 0u);
+    CHECK_EQ(r.cpu().sr, 0x2000u);
 }
 
 // With banked stacks, as a program that owns the machine runs, interrupts
@@ -6747,6 +6758,172 @@ void a_removed_task_gives_its_supervisor_stack_back() {
     CHECK_EQ(g_exec.free_bytes(), before);
 }
 
+// A task's first exception from user mode gives it a supervisor stack as
+// large as its stack: the TRAP's frame goes there and nothing below the
+// user stack pointer is written. A handler that points SP at a stack of
+// the program's and clears S goes on in user mode on the user stack, and
+// the program's stack takes the next frame.
+void a_trap_gives_the_task_a_supervisor_stack_of_its_own() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    r.put32(task + TC_SPLOWER, kStack - 0x4000);
+    r.put32(task + TC_SPUPPER, kStack);
+    constexpr u32 kOwnSsp = kData + 0x800;
+    for (u32 at = kStack - 32; at < kStack; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
+    // TRAP #0 ; MOVEQ #1,D1 ; TRAP #1 ; MOVEQ #2,D2 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x7201, 0x4E41, 0x7402, 0x4EF8, 0x0400});
+    // MOVE.L SP,D4 ; LEA kOwnSsp.l,SP ; MOVE.W #0,SR ; JMP kCode+2.w
+    r.code(kSub, {0x280F, 0x4FF9, 0x0000, static_cast<u16>(kOwnSsp), 0x46FC, 0x0000, 0x4EF8,
+                  kCode + 2});
+    // MOVE.L SP,D5 ; RTE
+    r.code(kSub + 0x40, {0x2A0F, 0x4E73});
+    r.put32(0x80, kSub);
+    r.put32(0x84, kSub + 0x40);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+    CHECK_EQ(upper - lower, 0x4000u);
+    CHECK_EQ(r.cpu().d[4], upper - 6);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[5], kOwnSsp - 6);
+    CHECK_EQ(r.cpu().d[2], 2u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().banked, 1u);
+    CHECK_EQ(r.cpu().ssp, kOwnSsp);
+    for (u32 at = kStack - 32; at < kStack; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
+}
+
+// A program that points SP at a table of its own and reads it with (SP)+
+// keeps the table when an interrupt arrives: the frame and the handler's
+// registers go on the supervisor stack, and the table takes only the
+// program's own pops.
+void a_takeover_reads_a_table_through_sp_while_interrupts_come() {
+    Rig r;
+    make_test_task(r);
+    constexpr u32 kOwnSsp = kData + 0x800;
+    constexpr u32 kTable = 0xB000;
+    // TRAP #0 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x4EF8, 0x0400});
+    // LEA kOwnSsp.l,SP ; MOVE.W #0,SR ; JMP kCode+2.w
+    r.code(kSub, {0x4FF9, 0x0000, static_cast<u16>(kOwnSsp), 0x46FC, 0x0000, 0x4EF8, kCode + 2});
+    r.put32(0x80, kSub);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().banked, 1u);
+    CHECK_EQ(r.cpu().ssp, kOwnSsp);
+
+    for (u32 i = 0; i < 16u; ++i) {
+        r.put32(kTable + 4u * i, i * 0x01010101u + 1u);
+    }
+    for (u32 at = kTable - 64; at < kTable; ++at) {
+        r.put8(at, 0xA5);
+    }
+    const u32 level3 = kSub + 0x80;
+    // MOVEM.L D0-D7/A0-A6,-(SP) ; MOVEM.L (SP)+,D0-D7/A0-A6 ; RTE
+    r.code(level3, {0x48E7, 0xFFFE, 0x4CDF, 0x7FFF, 0x4E73});
+    r.put32(0x6C, level3);
+
+    // MOVEA.L #kTable,SP ; MOVE.L (SP)+,D0 ; JMP $400.w
+    r.code(kCode, {0x2E7C, 0x0000, static_cast<u16>(kTable), 0x201F, 0x4EF8, 0x0400});
+    g_jit.flush();
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().a[7], kTable + 4);
+
+    // MOVE.L (SP)+,D2 ; JMP $400.w
+    r.code(kCode + 0x40, {0x241F, 0x4EF8, 0x0400});
+    r.cpu().pc = kCode + 0x40;
+    CHECK(g_exec.enter_interrupt(3));
+    CHECK_EQ(r.cpu().a[7], kOwnSsp - 6);
+    CHECK_EQ(r.cpu().usp, kTable + 4);
+    CHECK_EQ(r.go(r.cpu().pc), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[2], r.get32(kTable + 4));
+    CHECK_EQ(r.cpu().a[7], kTable + 8);
+    CHECK_EQ(r.cpu().ssp, kOwnSsp);
+    for (u32 i = 0; i < 16u; ++i) {
+        CHECK_EQ(r.get32(kTable + 4u * i), i * 0x01010101u + 1u);
+    }
+    for (u32 at = kTable - 64; at < kTable; ++at) {
+        CHECK_EQ(r.get8(at), 0xA5u);
+    }
+}
+
+// A program that stays in user mode is given no supervisor stack and its
+// free memory is as it was.
+void a_task_that_stays_in_user_mode_gets_no_supervisor_stack() {
+    Rig r;
+    make_test_task(r);
+    const u32 before = g_exec.free_bytes();
+    // MOVEQ #1,D1 ; JSR Forbid(A6) ; JSR Permit(A6) ; ILLEGAL
+    r.code(kCode, {0x7201, 0x4EAE, disp(exec_lvo::Forbid), 0x4EAE, disp(exec_lvo::Permit),
+                   0x4AFC});
+    r.cpu().a[6] = r.base();
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+    CHECK_EQ(r.cpu().banked, 0u);
+    CHECK_EQ(r.cpu().ssp, 0u);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(!g_exec.supervisor_stack_of(0, lower, upper));
+    CHECK_EQ(g_exec.free_bytes(), before);
+}
+
+// A handler that faults again and again stops at the bottom of the
+// supervisor stack instead of running down through exec's heap.
+void a_handler_that_faults_again_stops_at_the_bottom_of_the_supervisor_stack() {
+    {
+        Rig r;
+        const u32 task = make_test_task(r);
+        // ILLEGAL for the program and its tc_TrapCode handler alike.
+        r.code(kCode, {0x4AFC});
+        r.code(kSub, {0x4AFC});
+        r.put32(task + TC_TRAPCODE, kSub);
+        r.cpu().sr = 0;
+        CHECK_EQ(r.exec(exec_lvo::SuperState), ExitReason::Halt);
+        CHECK_EQ(r.exec(exec_lvo::UserState), ExitReason::Halt);
+        u32 lower = 0;
+        u32 upper = 0;
+        CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+        r.put32(lower - 4, 0x12345678);
+        r.put32(lower - 8, 0x9ABCDEF0);
+        r.cpu().a[7] = kStack;
+        r.cpu().sr = 0;
+        CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+        CHECK(r.cpu().a[7] - lower < 10);
+        CHECK_EQ(r.get32(lower - 4), 0x12345678u);
+        CHECK_EQ(r.get32(lower - 8), 0x9ABCDEF0u);
+    }
+    {
+        Rig r;
+        const u32 task = make_test_task(r);
+        r.code(kCode, {0x4AFC});
+        r.code(kSub, {0x4AFC});
+        r.put32(0x10, kSub);
+        r.put32(task + TC_TRAPCODE, 0);
+        r.cpu().sr = 0;
+        CHECK_EQ(r.exec(exec_lvo::SuperState), ExitReason::Halt);
+        CHECK_EQ(r.exec(exec_lvo::UserState), ExitReason::Halt);
+        u32 lower = 0;
+        u32 upper = 0;
+        CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+        r.put32(lower - 4, 0x12345678);
+        r.put32(lower - 8, 0x9ABCDEF0);
+        r.cpu().a[7] = kStack;
+        r.cpu().sr = 0;
+        g_lines.clear();
+        CHECK_EQ(r.go(kCode), ExitReason::Illegal);
+        CHECK(r.cpu().a[7] - lower < 6);
+        CHECK_EQ(r.get32(lower - 4), 0x12345678u);
+        CHECK_EQ(r.get32(lower - 8), 0x9ABCDEF0u);
+        CHECK(logged_containing("overflows the supervisor stack"));
+    }
+}
+
 // The vertical blank, level 3, enters the handler at $6C; a level 6
 // handler's mask holds it off, and level 6 comes in over a level 3 one.
 void level_three_enters_at_its_vector_below_level_six() {
@@ -6814,14 +6991,23 @@ void a_trap_goes_through_its_vector() {
     // MOVE SR,D2 ; RTE
     r.code(kSub, {0x40C2, 0x4E73});
     r.put32(0x80, kSub);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
     r.cpu().sr = 0x0004;
     CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
     CHECK_EQ(r.cpu().d[1], 1u);
     CHECK_EQ(r.cpu().d[2] & 0xFF00u, 0x2000u);
     CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
     CHECK_EQ(r.cpu().a[7], kStack);
-    CHECK_EQ(r.get16(kStack - 6), 0x0004u);
-    CHECK_EQ(r.get32(kStack - 4), kCode + 2);
+    CHECK_EQ(r.get16(upper - 6), 0x0004u);
+    CHECK_EQ(r.get32(upper - 4), kCode + 2);
+    for (u32 at = kStack - 16; at < kStack; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
 }
 
 // ILLEGAL enters its vector with the illegal instruction's address in the
@@ -6938,10 +7124,18 @@ void a_trap_handler_may_read_usp_pass_on_or_fail() {
     r.put32(task + TC_SPLOWER, kStack - 64);
     r.put32(task + TC_SPUPPER, kStack);
     r.put32(kStack - 68, 0x12345678);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+    const u32 g1 = r.get32(lower - 4);
+    const u32 g2 = r.get32(lower - 8);
     r.cpu().sr = 0;
     r.cpu().a[7] = kStack;
     CHECK_EQ(r.go(kCode), ExitReason::Illegal);
-    CHECK(r.cpu().a[7] >= kStack - 64);
+    CHECK(r.cpu().a[7] >= lower && r.cpu().a[7] <= upper);
+    CHECK(r.cpu().a[7] - lower < 10);
+    CHECK_EQ(r.get32(lower - 4), g1);
+    CHECK_EQ(r.get32(lower - 8), g2);
     CHECK_EQ(r.get32(kStack - 68), 0x12345678u);
 }
 
@@ -7018,8 +7212,8 @@ void a_supervisor_function_may_take_an_exception() {
 }
 
 // A function at an odd address, or outside memory, ends the run as the
-// 68000 would, at the fetch; exec goes on. So does a call whose frame
-// would go below the task's stack.
+// 68000 would, at the fetch; exec goes on. So does a call in supervisor
+// mode whose frame would go below the task's stack.
 void supervisor_ends_at_a_bad_function_or_a_full_stack() {
     Rig r;
     r.cpu().a[5] = kSub + 1;
@@ -7045,10 +7239,16 @@ void supervisor_ends_at_a_bad_function_or_a_full_stack() {
     r.put32(kStack - 8, 0x12345678);
     r.cpu().d[0] = 0;
     r.cpu().sr = 0;
+    CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 5u);
+    CHECK_EQ(r.get32(kStack - 8), 0x12345678u);
+
+    r.cpu().d[0] = 0;
+    r.cpu().sr = 0x2000;
     CHECK_EQ(r.exec(exec_lvo::Supervisor), ExitReason::Privilege);
     CHECK_EQ(r.cpu().trap_number, 8u);
     CHECK_EQ(r.cpu().d[0], 0u);
-    CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+    CHECK_EQ(r.cpu().sr & 0x2000u, 0x2000u);
     CHECK_EQ(r.get32(kStack - 8), 0x12345678u);
 }
 
@@ -11592,6 +11792,10 @@ int main() {
     end_banked_stacks_puts_a_supervisor_mode_task_back_on_its_user_stack();
     a_task_without_memory_for_a_supervisor_stack_stays_unbanked();
     a_removed_task_gives_its_supervisor_stack_back();
+    a_trap_gives_the_task_a_supervisor_stack_of_its_own();
+    a_takeover_reads_a_table_through_sp_while_interrupts_come();
+    a_task_that_stays_in_user_mode_gets_no_supervisor_stack();
+    a_handler_that_faults_again_stops_at_the_bottom_of_the_supervisor_stack();
     level_three_enters_at_its_vector_below_level_six();
     level_two_enters_at_its_vector();
     an_interrupt_does_not_enter_the_system_handler();

@@ -965,13 +965,14 @@ public:
 
     // Takes a hardware interrupt of the level, 1 to 7, as a 68000 does
     // between two instructions, into the handler at the level's autovector,
-    // which the program put there: the pc and SR go on the running task's
-    // A7, below which there must be room on its stack, and the handler runs
-    // in supervisor mode with the mask at the level. False, changing
-    // nothing, while the mask holds the level off, while Disable does (below
-    // level 7), or when the vector names no code or still the system's
-    // handler, which the processor never runs. The program's handler returns
-    // with RTE.
+    // which the program put there: the pc and SR go, taken in user mode, on
+    // the task's supervisor stack, which exec gives it the first time, and
+    // in supervisor mode on A7, below which there must be room on its
+    // stack, and the handler runs in supervisor mode with the mask at the
+    // level. False, changing nothing, while the mask holds the level off,
+    // while Disable does (below level 7), or when the vector names no code
+    // or still the system's handler, which the processor never runs. The
+    // program's handler returns with RTE.
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
 
     // The supervisor stack a task gets at its first entry into supervisor

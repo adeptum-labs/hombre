@@ -306,12 +306,15 @@ bool Exec::has_stack_room() const {
         !m_->mem.read32(sp - kPatchStackRoom, word) || !m_->mem.read32(sp - 4, word)) {
         return false;
     }
-    // Inside the stack the task declares, the room must be inside it too.
+    // Inside the stack the task declares, the room must be inside it too,
+    // and so it must be inside the supervisor stack exec gave the task.
     u32 lower = 0;
     u32 upper = 0;
-    return task_ == 0 || !m_->mem.read32(task_ + TC_SPLOWER, lower) ||
-           !m_->mem.read32(task_ + TC_SPUPPER, upper) || sp <= lower || sp > upper ||
-           sp - kPatchStackRoom >= lower;
+    const bool in_task =
+        task_ == 0 || !m_->mem.read32(task_ + TC_SPLOWER, lower) ||
+        !m_->mem.read32(task_ + TC_SPUPPER, upper) || sp <= lower || sp > upper ||
+        sp - kPatchStackRoom >= lower;
+    return in_task && !overflows_supervisor_stack(sp, kPatchStackRoom);
 }
 
 CallResult Exec::call_patched(const FunctionSlot& slot, const FunctionDef& f, u32 base,

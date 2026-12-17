@@ -160,11 +160,51 @@ void an_interrupt_stacks_a_format_0_frame() {
     r.cpu().sr = 0x0004;
     r.cpu().pc = kCode;
     CHECK(g_exec.enter_interrupt(6));
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
     CHECK_EQ(r.cpu().pc, kSub);
-    CHECK_EQ(r.cpu().a[7], kStack - 8);
-    CHECK_EQ(r.get16(kStack - 2), 0x0078u);
+    CHECK_EQ(r.cpu().a[7], upper - 8);
+    CHECK_EQ(r.get16(upper - 2), 0x0078u);
     CHECK_EQ(r.go(r.cpu().pc), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[1], 0x0078u);
+}
+
+void a_68020_trap_banks_with_a_format_0_frame() {
+    Rig r(kFreeStart, CpuModel::M68020);
+    const u32 task = make_test_task(r);
+    r.put32(task + TC_SPLOWER, kStack - 0x4000);
+    r.put32(task + TC_SPUPPER, kStack);
+    constexpr u32 kOwnSsp = kData + 0x800;
+    for (u32 at = kStack - 32; at < kStack; at += 4) {
+        r.put32(at, 0x5A5A5A5A);
+    }
+    // TRAP #0 ; MOVEQ #1,D1 ; TRAP #1 ; MOVEQ #2,D2 ; JMP $400.w
+    r.code(kCode, {0x4E40, 0x7201, 0x4E41, 0x7402, 0x4EF8, 0x0400});
+    // MOVE.L SP,D4 ; LEA kOwnSsp.l,SP ; MOVE.W #0,SR ; JMP kCode+2.w
+    r.code(kSub, {0x280F, 0x4FF9, 0x0000, static_cast<u16>(kOwnSsp), 0x46FC, 0x0000, 0x4EF8,
+                  kCode + 2});
+    // MOVE.L SP,D5 ; RTE
+    r.code(kSub + 0x40, {0x2A0F, 0x4E73});
+    r.put32(0x80, kSub);
+    r.put32(0x84, kSub + 0x40);
+    r.cpu().sr = 0x0004;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+    CHECK_EQ(upper - lower, 0x4000u);
+    CHECK_EQ(r.cpu().d[4], upper - 8);
+    CHECK_EQ(r.get16(upper - 2), 0x0080u);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[5], kOwnSsp - 8);
+    CHECK_EQ(r.cpu().d[2], 2u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+    CHECK_EQ(r.cpu().banked, 1u);
+    CHECK_EQ(r.cpu().ssp, kOwnSsp);
+    for (u32 at = kStack - 32; at < kStack; at += 4) {
+        CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
+    }
 }
 
 void cache_control_clears_and_keeps_cacr() {
@@ -195,6 +235,7 @@ int main() {
     the_vbr_moves_the_vector_table();
     trap_code_gets_the_number_on_a_68020_frame();
     an_interrupt_stacks_a_format_0_frame();
+    a_68020_trap_banks_with_a_format_0_frame();
     cache_control_clears_and_keeps_cacr();
     return check::finish("test_exec_020");
 }

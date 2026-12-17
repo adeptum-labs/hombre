@@ -86,17 +86,28 @@ bool Exec::enter_interrupt(u32 level) {
     Bus b(*m_);
     const u32 vector = 24 + level;
     const u32 handler = b.r32(ExecOps::vector_table(*m_) + kAutovectors + level * 4);
+    if (!b.ok() || handler == 0 ||
+        (handler >= kSystemHandler && handler < kSystemHandlersEnd) || (handler & 1) != 0 ||
+        b.bytes_at(handler, kHandlerBytes) == nullptr) {
+        return false;
+    }
+    const u32 was_banked = cpu.banked;
+    const u32 was_ssp = cpu.ssp;
+    if ((cpu.sr & 0x2000) == 0) {
+        (void)bank_stacks(cpu);
+    }
     const m68k::ExceptionFrame frame = m68k::exception_frame(
         ExecOps::exception_model(*m_), cpu.sr, cpu.pc, vector, cpu.insn_pc);
     const u32 top = m68k::exception_stack(cpu);
     const u32 sp = top - frame.bytes;
     const u32 lower = b.r32(task_ + TC_SPLOWER);
     const u32 upper = b.r32(task_ + TC_SPUPPER);
-    const bool overflows = top >= lower && top <= upper && sp < lower;
-    if (!b.ok() || handler == 0 ||
-        (handler >= kSystemHandler && handler < kSystemHandlersEnd) || (handler & 1) != 0 ||
-        b.bytes_at(handler, kHandlerBytes) == nullptr || overflows || (sp & 1) != 0 ||
+    const bool overflows = (top >= lower && top <= upper && sp < lower) ||
+                           overflows_supervisor_stack(top, frame.bytes);
+    if (!b.ok() || overflows || (sp & 1) != 0 ||
         b.bytes_at(sp, frame.bytes) == nullptr) {
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         return false;
     }
     if ((cpu.sr & 0x2000) == 0) {

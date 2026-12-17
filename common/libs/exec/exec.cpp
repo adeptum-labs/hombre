@@ -179,10 +179,10 @@ void ExecOps::get_cc(void*, Machine& m) {
 
 // SetSR: the condition codes change and the old register comes back in
 // D0. The supervisor bit and the interrupt level stay as the kernel has
-// them: the model banks no A7 and delivers no guest interrupt, so a
-// caller that switched either would only lock itself out of privileged
-// instructions or belie the level translated code sees. The trace bit is
-// not modelled either, so it stays too. Bits 5 to 7 are no 68000 bits.
+// them: a caller that switched either would only lock itself out of
+// privileged instructions or belie the level translated code sees. The
+// trace bit is not modelled either, so it stays too. Bits 5 to 7 are no
+// 68000 bits.
 void ExecOps::set_sr(void*, Machine& m) {
     const u32 old = m.cpu.sr;
     const u32 change = m.cpu.d[1] & 0x1F;
@@ -200,39 +200,53 @@ void ExecOps::debug(void*, Machine& m) {
 // the caller's SR and its return address, so that its RTE goes back to
 // the caller with that SR. That is a 68000's 6-byte frame; a 68020's
 // answer is format 0 with vector 8, 8 bytes. Called in supervisor mode,
-// it is the same. A7 is not banked: the frame takes the return address's
-// place on the caller's stack and reaches below it, and USP holds A7
-// as the caller has it once the call is over. The registers are the
-// function's to use and to give back. A frame that would go below the
-// task's stack ends the run as the privilege violation exec could not
-// deliver; a function at an odd address or outside memory ends it at
-// the fetch, as on a 68000. With banked stacks, called in user mode, the
-// frame lies on the supervisor stack instead, and the call's return
-// address comes off the caller's.
+// it is the same. Called in user mode, the frame lies on the task's
+// supervisor stack, which exec gives it the first time, and the call's
+// return address comes off the caller's stack, which USP then holds; a
+// frame that would go below that supervisor stack ends the run as the
+// privilege violation exec could not deliver. Called in supervisor
+// mode, or by a task no supervisor stack could be had for, the frame
+// takes the return address's place on the caller's stack and reaches
+// below it, and one that would go below the task's stack ends the run
+// the same way. The registers are the function's to use and to give
+// back. A function at an odd address or outside memory ends it at the
+// fetch, as on a 68000.
 void ExecOps::supervisor(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     CpuState& cpu = m.cpu;
     Bus b(m);
     const u32 sp = cpu.a[7];
-    const bool banked = cpu.banked != 0 && (cpu.sr & 0x2000) == 0;
+    const bool from_user = (cpu.sr & 0x2000) == 0;
+    const u32 was_banked = cpu.banked;
+    const u32 was_ssp = cpu.ssp;
+    if (from_user) {
+        (void)e.bank_stacks(cpu);
+    }
+    const bool banked = cpu.banked != 0 && from_user;
     const CpuModel model = exception_model(m);
     // The size of a format 0 frame, which the pc it stacks does not change.
     const u32 frame_bytes = m68k::exception_frame(model, 0, 0, 8, 0).bytes;
     // The frame replaces the return address and reaches below it.
     const u32 frame_at = banked ? cpu.ssp - frame_bytes : sp + 4 - frame_bytes;
+    bool full = banked && e.overflows_supervisor_stack(cpu.ssp, frame_bytes);
     if (e.task_ != 0 && !banked) {
         const u32 lower = b.r32(e.task_ + TC_SPLOWER);
         const u32 upper = b.r32(e.task_ + TC_SPUPPER);
-        if (b.ok() && sp >= lower && sp <= upper && frame_at < lower) {
-            cpu.trap_number = 8;
-            end_run(m, ExitReason::Privilege);
-            return;
-        }
+        full = b.ok() && sp >= lower && sp <= upper && frame_at < lower;
+    }
+    if (full) {
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
+        cpu.trap_number = 8;
+        end_run(m, ExitReason::Privilege);
+        return;
     }
     const u32 caller = b.r32(sp);
     const m68k::ExceptionFrame frame = m68k::exception_frame(model, cpu.sr, caller, 8, 0);
     stack_frame(b, frame_at, frame);
     if (!b.ok() || m.jit == nullptr) {
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         return;
     }
     const u16 sr = cpu.sr;
@@ -247,27 +261,29 @@ void ExecOps::supervisor(void* ctx, Machine& m) {
         cpu.a[7] = sp;
         cpu.usp = usp;
         cpu.sr = sr;
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         end_run(m, ExitReason::Unimplemented);
     }
 }
 
-// SuperState: supervisor mode on the caller's stack. A7 is not banked, so
-// the stack the caller is on is the one it goes on with in supervisor
-// mode, and USP holds it as the caller has it once the call is over, as
-// after Supervisor. With no system stack apart from it, that stack is
-// also what comes back as the old system stack, for UserState: never 0,
-// which tells a caller that was in supervisor mode already. Called in
-// supervisor mode, it changes nothing and gives 0. With banked stacks
-// the caller's stack becomes the supervisor stack as well, and the
-// supervisor stack pointer it had comes back.
-void ExecOps::super_state(void*, Machine& m) {
+// SuperState: supervisor mode on the caller's stack. The stack the
+// caller is on is the one it goes on with in supervisor mode, and USP
+// holds it as the caller has it once the call is over, as after
+// Supervisor. What comes back for UserState is the task's supervisor
+// stack pointer, at the top of the stack exec gives it the first time;
+// the caller's stack where none could be had. Never 0, which tells a
+// caller that was in supervisor mode already. Called in supervisor
+// mode, it changes nothing and gives 0.
+void ExecOps::super_state(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
     CpuState& cpu = m.cpu;
     if ((cpu.sr & 0x2000) != 0) {
         native::set_result(m, 0);
         return;
     }
     const u32 stack = cpu.a[7] + 4;
-    const u32 system = cpu.banked != 0 && cpu.ssp != 0 ? cpu.ssp : stack;
+    const u32 system = e.bank_stacks(cpu) && cpu.ssp != 0 ? cpu.ssp : stack;
     cpu.usp = stack;
     cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
     native::set_result(m, system);
@@ -275,8 +291,8 @@ void ExecOps::super_state(void*, Machine& m) {
 
 // UserState: back to user mode on the stack the caller is on, with the
 // interrupt level and condition codes as they are. The system stack in
-// D0 has nothing to go back to, A7 not being banked. Called in user
-// mode, which the autodoc forbids, it leaves the state alone.
+// D0 becomes the supervisor stack pointer. Called in user mode, which
+// the autodoc forbids, it leaves the state alone.
 void ExecOps::user_state(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     CpuState& cpu = m.cpu;
@@ -289,8 +305,7 @@ void ExecOps::user_state(void* ctx, Machine& m) {
     }
     cpu.usp = cpu.a[7] + 4;
     cpu.sr = static_cast<u16>(cpu.sr & ~0x2000);
-    // With banked stacks the caller goes on on the stack it is on, and
-    // the supervisor stack pointer is the one D0 gives back.
+    // With banked stacks the caller goes on on the stack it is on.
     if (cpu.banked != 0 && cpu.d[0] != 0) {
         cpu.ssp = cpu.d[0];
     }
@@ -300,11 +315,12 @@ void ExecOps::user_state(void* ctx, Machine& m) {
 // StackSwapStruct at A0. The return address is taken off the old stack
 // first, so the call returns on the new one, and the struct keeps the
 // pointer as the caller has it once the call is over: the same struct
-// swaps back. A7 is not banked, so supervisor mode swaps it alike. As
-// documented, no bound is checked. A null struct, one the 68000 could
-// not read, and a pointer it could not push on end the run at the call
-// with nothing changed. The lock every native holds keeps the scheduler
-// and the other processors from seeing the task half swapped.
+// swaps back. Called in supervisor mode it swaps the supervisor stack
+// pointer alike. As documented, no bound is checked. A null struct, one
+// the 68000 could not read, and a pointer it could not push on end the
+// run at the call with nothing changed. The lock every native holds
+// keeps the scheduler and the other processors from seeing the task
+// half swapped.
 void ExecOps::stack_swap(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     CpuState& cpu = m.cpu;

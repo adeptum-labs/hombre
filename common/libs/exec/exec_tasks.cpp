@@ -55,24 +55,44 @@ ExitReason ExecOps::exit_of_vector(u32 vector) {
 // An exception whose vector table entry a program took goes through the
 // vector table with the frame RTE expects of the model: 6 bytes on a
 // 68000, and on a 68020 the 8 or 12 of its format. The frame lies on
-// the task's current stack, or with banked stacks on the supervisor
-// stack. A vector that is missing or odd ends the run as the exception
-// would have.
-bool ExecOps::machine_exception(Machine& m) {
+// the task's current stack, or, taken in user mode, on the supervisor
+// stack exec gives the task the first time. A vector that is missing or
+// odd ends the run as the exception would have.
+bool ExecOps::machine_exception(Exec& e, Machine& m) {
     CpuState& cpu = m.cpu;
     const u32 vector = cpu.trap_number;
-    const m68k::ExceptionFrame frame = m68k::exception_frame(
-        exception_model(m), cpu.sr, cpu.pc, vector, cpu.insn_pc);
-    const u32 sp = m68k::exception_stack(cpu) - frame.bytes;
     Bus b(m);
     const u32 handler = b.r32(vector_table(m) + vector * 4);
-    if (!b.ok() || handler == 0 || (handler & 1) != 0 || (sp & 1) != 0 ||
-        b.bytes_at(sp, frame.bytes) == nullptr) {
+    if (!b.ok() || handler == 0 || (handler & 1) != 0) {
         LogLine().text("exec: exception ").dec(vector).text(" has no vector").send();
+        return false;
+    }
+    const u32 was_banked = cpu.banked;
+    const u32 was_ssp = cpu.ssp;
+    if ((cpu.sr & 0x2000) == 0) {
+        (void)e.bank_stacks(cpu);
+    }
+    const m68k::ExceptionFrame frame = m68k::exception_frame(
+        exception_model(m), cpu.sr, cpu.pc, vector, cpu.insn_pc);
+    const u32 top = m68k::exception_stack(cpu);
+    const u32 sp = top - frame.bytes;
+    if (e.overflows_supervisor_stack(top, frame.bytes)) {
+        LogLine().text("exec: exception ").dec(vector)
+            .text(" overflows the supervisor stack").send();
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
+        return false;
+    }
+    if ((sp & 1) != 0 || b.bytes_at(sp, frame.bytes) == nullptr) {
+        LogLine().text("exec: exception ").dec(vector).text(" has no vector").send();
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         return false;
     }
     stack_frame(b, sp, frame);
     if (!b.ok()) {
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         return false;
     }
     if ((cpu.sr & 0x2000) == 0) {
@@ -89,12 +109,13 @@ bool ExecOps::machine_exception(Machine& m) {
 // tc_TrapCode, which finds what exec gives it: supervisor mode, and on
 // A7 the vector number, then the frame of the model (6 bytes on a
 // 68000, 8 or 12 on a 68020). The handler takes the number off and
-// returns with RTE. A7 is not banked, so the frame lies on the task's
-// own stack; USP holds A7 as it was in user mode. A task with no handler
-// of its own ends, and so does one whose stack has no room for the
-// frame. On a boot-block machine only the program that owns the machine
-// takes the table: the tasks it starts keep their tc_TrapCode, as
-// before.
+// returns with RTE. Taken in user mode, the frame lies on the task's
+// supervisor stack, which exec gives it the first time, and USP holds
+// A7 as it was in user mode; taken in supervisor mode, on A7. A task
+// with no handler of its own ends, and so does one whose stack has no
+// room for the frame. On a boot-block machine only the program that
+// owns the machine takes the table: the tasks it starts keep their
+// tc_TrapCode, as before.
 bool ExecOps::exception_hook(void* ctx) {
     Exec& e = of(ctx);
     if (e.exception_declined_) {
@@ -110,10 +131,18 @@ bool ExecOps::exception_hook(void* ctx) {
     if (e.machine_owner_ == 0 || e.task_ == e.machine_owner_) {
         const u32 vector_handler = b.r32(vector_table(m) + cpu.trap_number * 4);
         if (!b.ok() || vector_handler != kSystemHandler) {
-            return machine_exception(m);
+            return machine_exception(e, m);
         }
     }
     const u32 handler = b.r32(e.task_ + TC_TRAPCODE);
+    if (!b.ok() || handler == 0 || handler == e.trap_stub_) {
+        return false;
+    }
+    const u32 was_banked = cpu.banked;
+    const u32 was_ssp = cpu.ssp;
+    if ((cpu.sr & 0x2000) == 0) {
+        (void)e.bank_stacks(cpu);
+    }
     const m68k::ExceptionFrame frame = m68k::exception_frame(
         exception_model(m), cpu.sr, cpu.pc, cpu.trap_number, cpu.insn_pc);
     const u32 top = m68k::exception_stack(cpu);
@@ -122,9 +151,12 @@ bool ExecOps::exception_hook(void* ctx) {
     const u32 upper = b.r32(e.task_ + TC_SPUPPER);
     // A handler that faults again would otherwise stack frames below the
     // task's stack until memory ran out.
-    const bool overflows = top >= lower && top <= upper && sp < lower;
-    if (!b.ok() || handler == 0 || handler == e.trap_stub_ || overflows || (sp & 1) != 0 ||
+    const bool overflows = (top >= lower && top <= upper && sp < lower) ||
+                           e.overflows_supervisor_stack(top, 4 + frame.bytes);
+    if (!b.ok() || overflows || (sp & 1) != 0 ||
         b.bytes_at(sp, 4 + frame.bytes) == nullptr) {
+        cpu.banked = was_banked;
+        cpu.ssp = was_ssp;
         return false;
     }
     if ((cpu.sr & 0x2000) == 0) {
