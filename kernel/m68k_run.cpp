@@ -687,8 +687,9 @@ void open_amiga_screen(const BootInfo& info) {
     for (u32 i = 0; i < sizeof(title); ++i) {
         bus.w8(title_at + i, static_cast<u8>(title[i]));
     }
-    bus.w16(new_screen + ndk::ns_Width, 640);
-    bus.w16(new_screen + ndk::ns_Height, 400);
+    // The standard size: the mode's own, 640x512 on the PAL machine.
+    bus.w16(new_screen + ndk::ns_Width, 0xFFFF);
+    bus.w16(new_screen + ndk::ns_Height, 0xFFFF);
     bus.w16(new_screen + ndk::ns_Depth, 8);
     bus.w16(new_screen + ndk::ns_Type, ndk::CUSTOMSCREEN);
     bus.w32(new_screen + ndk::ns_DefaultTitle, title_at);
@@ -700,7 +701,11 @@ void open_amiga_screen(const BootInfo& info) {
         return;
     }
     intuition.set_default_screen(amiga_screen);
-    serial::write("intuition: screen opened 640x400\n");
+    serial::write("intuition: screen opened ");
+    serial::write_dec(bus.r16(amiga_screen + ndk::sc_Width));
+    serial::write("x");
+    serial::write_dec(bus.r16(amiga_screen + ndk::sc_Height));
+    serial::write("\n");
     splash_progress(9, kSplashKernelSteps);
 }
 
@@ -1074,13 +1079,17 @@ void make_room_for_workbench(Console& c) {
         return;
     }
     made_room = true;
-    // The Workbench screen is 640 x 400.
-    constexpr i32 kScreenWidth = 640;
-    constexpr i32 kScreenHeight = 400;
-    constexpr i32 kHeight = kScreenHeight / 3;
     const u32 window = c.shell.window();
-    intuition.size_window_to(window, kScreenWidth - 80, kHeight);
-    intuition.move_window_to(window, 0, kScreenHeight - kHeight);
+    native::Bus bus(machine);
+    const u32 screen = intuition.window_screen(window);
+    if (screen == 0) {
+        return;
+    }
+    const i32 width = static_cast<i32>(bus.r16(screen + ndk::sc_Width));
+    const i32 height = static_cast<i32>(bus.r16(screen + ndk::sc_Height));
+    const i32 shell_height = height / 3;
+    intuition.size_window_to(window, width - 80, shell_height);
+    intuition.move_window_to(window, 0, height - shell_height);
 }
 
 // Halts the processor until an interrupt. With several processors the lock is
