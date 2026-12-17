@@ -247,6 +247,42 @@ FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow,
     return done;
 }
 
+// The border of line as the registers stand: blanked under BRDRBLNK, the
+// background showing only inside the display window.
+void take_border(CustomChips& chips, u32 line, CopperLine& out) {
+    out.blank = chips.border_blank();
+    out.shown_from = 0;
+    out.shown_to = 0;
+    if (!out.blank) {
+        return;
+    }
+    const WindowEdges edges = chips.window_edges();
+    if (!in_vertical_window(edges, line)) {
+        return;
+    }
+    const u32 from = window_edge(edges.start, edges.start_fine, 2);
+    const u32 to = window_edge(edges.stop, edges.stop_fine, 2);
+    out.shown_from = static_cast<u16>(from);
+    out.shown_to = static_cast<u16>(to > from ? to : from);
+}
+
+// Blacks out the columns of a blanked line outside the window, left being
+// column 0's high resolution position.
+void blank_border(const CopperLine& line, u32 left, u32 columns, u32* rgb) {
+    if (!line.blank) {
+        return;
+    }
+    const u32 from = line.shown_from > left ? line.shown_from - left : 0;
+    const u32 to = line.shown_to > left ? line.shown_to - left : 0;
+    const u32 shown_from = from < columns ? from : columns;
+    const u32 shown_to = to < columns ? to : columns;
+    for (u32 x = 0; x < columns; ++x) {
+        if (x < shown_from || x >= shown_to) {
+            rgb[x] = 0;
+        }
+    }
+}
+
 }
 
 void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
@@ -363,6 +399,11 @@ void CopperBeam::finish() {
     hold_lines_ = lines;
     apply_pending_modulo();
     start_lines_to(out_->lines - 1);
+    // A fetch the frame ended before, from a DDFSTRT past the line's end,
+    // leaves its line the border as the registers stand.
+    for (u32 line = fetched_; line < out_->lines; ++line) {
+        take_border(*chips_, line, out_->line[line]);
+    }
     done_lines_ = out_->lines;
     collide_lines_to(done_lines_);
     out_ = nullptr;
@@ -582,8 +623,11 @@ void CopperBeam::apply_pending_modulo() {
 // A processor's blits run on to where the line's fetch starts, through the
 // line before, which leaves them what its own fetch did not take. A line
 // that misses its fetch shows no planes and leaves the pointers as they
-// are.
+// are. The line takes its border as its fetch starts, as it takes its
+// window.
 void CopperBeam::fetch_line(u32 line, bool started) {
+    start_lines_to(line);
+    take_border(*chips_, line, out_->line[line]);
     if (shadow_ != nullptr) {
         shadow_->run_to(frame_ * end_ + u64{line} * kLineClocks + fetch_start(*chips_), busy_);
     }
@@ -639,6 +683,9 @@ u32 CopperLine::colour_at(u32 hpos) const {
 }
 
 bool CopperLine::operator==(const CopperLine& other) const {
+    if (blank != other.blank || shown_from != other.shown_from || shown_to != other.shown_to) {
+        return false;
+    }
     if (count != other.count) {
         return false;
     }
@@ -702,6 +749,7 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
         CopperLine& at = out.line[line];
         at.count = 1;
         at.segments[0] = CopperSegment{0, colour};
+        take_border(chips, line, at);
         (void)fetch_planes(memory, nullptr, chips, line, out.bitplanes[line]);
     }
     SpriteChannels sprites;
@@ -746,6 +794,7 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     if (planes.planes != 0 &&
         (planes.planes > CustomChips::kOcsBitplanes || planes.ham || planes.shres)) {
         wide_window_row(line, planes, window.left * 2, columns, rgb, sprites);
+        blank_border(line, window.left * 2, columns, rgb);
         return;
     }
     plane_pixels(planes, window.left * 2, columns, pixels);
@@ -823,6 +872,7 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
             }
         }
     }
+    blank_border(line, window.left * 2, columns, rgb);
 }
 
 void RowSweep::restart(u32 rows) {

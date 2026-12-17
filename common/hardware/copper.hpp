@@ -92,9 +92,15 @@ struct CopperSegment {
 
 // A line's segments, in order; the first starts at colour clock 0. A line
 // with more changes than it keeps has its last change in its last segment.
+// With blank, BRDRBLNK as the line's fetch started, the border is black: the
+// line shows only from high resolution position shown_from up to shown_to,
+// the display window, and nothing when they are equal.
 struct CopperLine {
     u32 count;
     CopperSegment segments[kCopperMaxSegments];
+    bool blank;
+    u16 shown_from;
+    u16 shown_to;
 
     u32 colour_at(u32 hpos) const;
     bool operator==(const CopperLine& other) const;

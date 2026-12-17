@@ -460,6 +460,26 @@ void diwhigh_gives_the_window_its_high_bits() {
     }
 }
 
+// An ECS Denise keeps BPLCON3's genlock and border bits alone, and blanks
+// the border only with ECSENA; an original Denise has neither.
+void ecs_bplcon3_holds_the_border_bits() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        const bool ecs = chipset != Chipset::Ocs;
+        const bool aga = chipset == Chipset::Aga || chipset == Chipset::Hombre;
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPLCON3, 0xFFFF);
+        CHECK_EQ(word(chips.bplcon3()), aga ? 0xFEF7u : ecs ? 0x0C37u : 0x0C00u);
+        chips.write_word(CustomChips::BPLCON3, 0x0020);
+        CHECK(!chips.border_blank());
+        chips.write_word(CustomChips::BPLCON0, 0x0201);
+        CHECK_EQ(chips.border_blank(), ecs);
+        chips.write_word(CustomChips::BPLCON3, 0x0000);
+        CHECK(!chips.border_blank());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -485,5 +505,6 @@ int main() {
     unmodelled_registers_and_writes_do_nothing();
     big_blits_need_an_ecs_agnus();
     diwhigh_gives_the_window_its_high_bits();
+    ecs_bplcon3_holds_the_border_bits();
     return check::finish("test_custom_chips");
 }

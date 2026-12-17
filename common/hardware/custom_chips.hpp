@@ -158,6 +158,8 @@ public:
     static constexpr u16 kIntMask = 0x7FFF;
     static constexpr u16 kAdkconMask = 0x7FFF;
     static constexpr u16 kBplcon3Mask = 0xFEF7;
+    // ECS Denise: EXTBLKEN, EXTBLKZD, ZDCLKEN, BRDNTRAN, BRDRBLNK
+    static constexpr u16 kEcsBplcon3Mask = 0x0037;
     static constexpr u16 kFmodeMask = 0xC00F;
     static constexpr u16 kBplcon3Reset = 0x0C00;
     static constexpr u16 kBplcon4Reset = 0x0011;
@@ -402,6 +404,11 @@ public:
     u16 bplcon1() { return bplcon1_.load(); }
     u16 bplcon2() { return bplcon2_.load(); }
     u16 bplcon3() { return bplcon3_.load(); }
+    // Whether the border shows black: BPLCON3's BRDRBLNK, which an ECS
+    // Denise or later takes only with BPLCON0's ECSENA.
+    bool border_blank() {
+        return has_ecs() && (bplcon0() & kEcsEnable) != 0 && (bplcon3() & kBorderBlank) != 0;
+    }
     u16 bplcon4() { return bplcon4_.load(); }
     u16 fmode() { return fmode_.load(); }
     u16 diwstrt() { return diwstrt_.load(); }

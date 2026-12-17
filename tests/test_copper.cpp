@@ -1831,6 +1831,81 @@ void a_tick_draws_to_its_floor_and_catches_up_to_its_ceiling() {
     CHECK(!keeps_drawing(400, 12, 12, pace));
 }
 
+// A blanked line is black outside the columns of its window, on the plain
+// path and on the wide one alike, and all black when nothing is inside.
+void a_blanked_line_is_black_outside_its_window() {
+    const DisplayWindow over = display_window(VideoStandard::Pal, true);
+    CopperLine line{};
+    line.count = 1;
+    line.segments[0] = CopperSegment{0, 0xFF0000};
+    line.blank = true;
+    line.shown_from = 0x102;
+    line.shown_to = 0x382;
+    const auto check_row = [&](const BitplaneLine& planes) {
+        u32 row[kMaxWindowColumns]{};
+        window_row(line, planes, over, row);
+        CHECK_EQ(row[0], 0u);
+        CHECK_EQ(row[0x51], 0u);
+        CHECK_EQ(row[0x52], 0xFF0000u);
+        CHECK_EQ(row[0x2D1], 0xFF0000u);
+        CHECK_EQ(row[0x2D2], 0u);
+        CHECK_EQ(row[over.columns() - 1], 0u);
+    };
+    const BitplaneLine none{};
+    check_row(none);
+    BitplaneLine wide{};
+    wide.planes = 1;
+    wide.shres = true;
+    wide.first = 0x81;
+    wide.window_start = 0x81;
+    wide.window_stop = 0x1C1;
+    check_row(wide);
+    line.shown_to = line.shown_from;
+    u32 row[kMaxWindowColumns]{};
+    window_row(line, none, over, row);
+    for (u32 x = 0; x < over.columns(); ++x) {
+        CHECK_EQ(row[x], 0u);
+    }
+}
+
+// BPLCON3's BRDRBLNK, with BPLCON0's ECSENA, shows the border black: the
+// lines above and below the display window and the columns either side of
+// it. Inside, COLOR00 shows. An original Denise has neither bit.
+void brdrblnk_shows_the_border_black() {
+    const DisplayWindow window = display_window(VideoStandard::Pal, true);
+    const u32 from = 2 * 0x81 - 2 * window.left;
+    const u32 to = 2 * 0x1C1 - 2 * window.left;
+    const auto row = [&window](Chipset chipset, u16 con0, u32 line) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.put(kList, {0x0180, kRed, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0100, con0,
+                      0x0106, 0x0020, 0xFFFF, 0xFFFE});
+        r.run(kPalTiming);
+        std::vector<u32> columns(window.columns());
+        window_row(r.frame->line[line], r.frame->bitplanes[line], window, columns.data());
+        return columns;
+    };
+    for (const Chipset chipset : {Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        for (const u32 line : {0x2Bu, 0x12Cu}) {
+            for (const u32 colour : row(chipset, 0x0201, line)) {
+                CHECK_EQ(colour, 0u);
+            }
+        }
+        for (const u32 line : {0x2Cu, 0x12Bu}) {
+            const std::vector<u32> shown = row(chipset, 0x0201, line);
+            CHECK_EQ(shown[0], 0u);
+            CHECK_EQ(shown[from - 1], 0u);
+            CHECK_EQ(shown[from], 0xFF0000u);
+            CHECK_EQ(shown[to - 1], 0xFF0000u);
+            CHECK_EQ(shown[to], 0u);
+        }
+        // Without ECSENA the border shows COLOR00.
+        CHECK_EQ(row(chipset, 0x0200, 0x2B)[0], 0xFF0000u);
+    }
+    CHECK_EQ(row(Chipset::Ocs, 0x0201, 0x2B)[0], 0xFF0000u);
+    CHECK_EQ(row(Chipset::Ocs, 0x0201, 0x2C)[0], 0xFF0000u);
+}
+
 }  // namespace
 
 // Without a copper list the frame is the registers themselves: each line
@@ -1848,6 +1923,27 @@ void a_static_frame_shows_the_registers() {
     static_copper_frame(CopperMemory{r.memory.data(), static_cast<u32>(r.memory.size())}, r.chips,
                         kNtscTiming, *r.frame);
     CHECK_EQ(r.at(100, 0x60), kBlue);
+}
+
+// A frame without a list takes the border from the registers too.
+void a_static_frame_blanks_the_border() {
+    Rig r;
+    r.chips.write_word(CustomChips::COLOR00, kRed);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    r.chips.write_word(CustomChips::BPLCON0, 0x0201);
+    r.chips.write_word(CustomChips::BPLCON3, 0x0020);
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK(r.frame->line[0x2B].blank);
+    CHECK_EQ(u32{r.frame->line[0x2B].shown_from}, u32{r.frame->line[0x2B].shown_to});
+    CHECK(r.frame->line[0x2C].blank);
+    CHECK_EQ(u32{r.frame->line[0x2C].shown_from}, 0x102u);
+    CHECK_EQ(u32{r.frame->line[0x2C].shown_to}, 0x382u);
+    r.chips.write_word(CustomChips::BPLCON3, 0);
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK(!r.frame->line[0x2C].blank);
+    CHECK_EQ(u32{r.frame->line[0x2C].shown_to}, 0u);
 }
 
 // A handler that polls the beam for the line after its request, to split
@@ -2257,6 +2353,8 @@ int main() {
     the_dma_pointers_and_modulos_move_with_the_beam();
     the_colours_and_the_display_show_from_the_beam();
     diwhigh_moves_the_window_past_the_old_range();
+    a_blanked_line_is_black_outside_its_window();
+    brdrblnk_shows_the_border_black();
     a_banked_list_loads_the_palette();
     colour00_moves_make_segments_only_in_bank_0();
     an_old_list_shows_alike_on_every_chip_set();
@@ -2312,6 +2410,7 @@ int main() {
     rows_come_due_through_the_frame();
     a_tick_draws_to_its_floor_and_catches_up_to_its_ceiling();
     a_static_frame_shows_the_registers();
+    a_static_frame_blanks_the_border();
     the_lines_the_beam_left_are_final();
     a_line_whose_fetch_is_yet_to_start_is_not_final();
     the_row_sweep_restarts_at_the_top();

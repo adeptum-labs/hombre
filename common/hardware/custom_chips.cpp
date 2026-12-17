@@ -357,6 +357,10 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
         case BPLCON3:
             if (has_aga()) {
                 bplcon3_.store(value & kBplcon3Mask);
+            } else if (has_ecs()) {
+                // An ECS Denise has the genlock and border bits alone; the
+                // rest read as after a reset.
+                bplcon3_.store(static_cast<u16>(kBplcon3Reset | (value & kEcsBplcon3Mask)));
             }
             break;
         case BPLCON4:

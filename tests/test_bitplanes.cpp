@@ -1073,6 +1073,10 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
             }
         }
         rgb[x] = fine == 2 ? blend_ref(shown[0], shown[1]) : shown[0];
+        const u32 pos = window.left * 2 + x;
+        if (line.blank && (pos < u32{line.shown_from} || pos >= u32{line.shown_to})) {
+            rgb[x] = 0;
+        }
     }
 }
 
@@ -1094,6 +1098,9 @@ void random_lines_give_the_same_rows() {
             hpos += noise.next(apart);
             hpos = hpos < 0xFF ? hpos : 0xFF;
         }
+        line.blank = noise.next(4) == 0;
+        line.shown_from = static_cast<u16>(noise.next(0x400));
+        line.shown_to = static_cast<u16>(noise.next(0x400));
         DisplayWindow window{0, 1, noise.next(0x200), noise.next(kMaxWindowColumns / 2 + 8)};
         if (noise.next(2) != 0) {
             window = display_window(VideoStandard::Pal, noise.next(2) != 0);
