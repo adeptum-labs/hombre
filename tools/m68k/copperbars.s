@@ -19,14 +19,16 @@
 | Website: https://www.adeptum.se
 | Contact: info@adeptum.se
 
-| Copper bars on a 320x200 NTSC display, as a demo shows them: the program
+| Copper bars on a 320x200 display, as a demo shows them: the program
 | takes the copper over, runs under Forbid until the left mouse button is
 | pressed, then gives the display back to the system, calls Permit and
 | returns 0. It runs on any Amiga with a 68000 and Kickstart 1.2 or later,
 | from the Shell or from the Workbench. A Shell argument starting with P or
 | p gives the list a 256-line PAL display window, DIWSTOP 0x2CC1, instead of
-| NTSC's, 0xF4C1; the bars stay in the first 200 lines and BEAMCON0 is not
-| written.
+| NTSC's, 0xF4C1; the bars stay in the first 200 lines. One starting with N
+| or n writes 0 to BEAMCON0 once the copper is the program's, which makes
+| the ECS and AGA chips NTSC; the system sets the register again when it
+| has the display back.
 |
 | Seven bars, each a gradient of 15 lines, move up and down the display
 | along a sine. Every line of the display has a WAIT and a MOVE to COLOR00
@@ -67,6 +69,7 @@
         .set    DIWSTOP, 0x090
         .set    DMACON, 0x096
         .set    BPLCON0, 0x100
+        .set    BEAMCON0, 0x1DC
         .set    COLOR00, 0x180
         .set    CIAA_PRA, 0xBFE001
 
@@ -112,6 +115,7 @@ _start:
         move.w  #DIWSTOP_NTSC,%d3
         movea.l 4.w,%a6
         moveq   #0,%d7
+        sf      ntsc_wanted
         moveq   #RETURN_FAIL,%d6
         suba.l  %a1,%a1
         jsr     FindTask(%a6)
@@ -131,7 +135,11 @@ shell_argument:
         beq.s   open_graphics
         move.b  (%a3),%d1
         andi.b  #0xDF,%d1
-        cmpi.b  #'P',%d1
+        cmpi.b  #'N',%d1
+        bne.s   1f
+        st      ntsc_wanted
+        bra.s   open_graphics
+1:      cmpi.b  #'P',%d1
         bne.s   open_graphics
         move.w  #DIWSTOP_PAL,%d3
 
@@ -167,6 +175,12 @@ open_graphics:
         move.l  %a4,COP1LC(%a2)
         move.w  %d0,COPJMP1(%a2)
         move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER,DMACON(%a2)
+
+        | NTSC asked for: BEAMCON0's PAL bit clear. A move, as the 68000's
+        | clr reads the register first.
+        tst.b   ntsc_wanted
+        beq.s   frame
+        move.w  #0,BEAMCON0(%a2)
 
 frame:
         bsr     wait_vertical_blank
@@ -329,3 +343,5 @@ bar_colours:
 | The colour of each line of the display, the bars drawn in.
 line_colours:
         .space  LINES * 2
+ntsc_wanted:
+        .space  2
