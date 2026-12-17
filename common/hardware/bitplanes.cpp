@@ -39,9 +39,9 @@ constexpr u16 kPlayfield2Priority = 0x0040;  // BPLCON2 PF2PRI
 constexpr u32 kEarliestFetch = 0x18;
 constexpr u32 kLatestFetch = 0xD8;
 constexpr u32 kBlockClocks = 8;
-// Low resolution pixels from the start of the fetch to its first pixel.
-constexpr u32 kFetchDelay = 17;
-constexpr u32 kHiresFetchDelay = 9;
+// Low resolution pixels from the end of plane 1's first fetch slot to
+// the first pixel it shows.
+constexpr u32 kOutputDelay = 1;
 constexpr u32 kMostLoresPlanes = 6;
 constexpr u32 kMostHiresPlanes = 4;
 // BPLCON1's delay of the odd and of the even planes, and the bits of it a
@@ -213,7 +213,13 @@ PlaneFetch plane_fetch(CustomChips& chips) {
         shown = (con0 & CustomChips::kSuperHires) == 0 &&
                 planes <= (hires ? kMostHiresPlanes : kMostLoresPlanes);
     }
-    const u32 first = start * 2 + (res == 0 ? kFetchDelay : kHiresFetchDelay);
+    // Plane 1's first fetch ends min(cycle, 8) colour clocks after DDFSTRT:
+    // a cycle of 8 or more uses the 8-slot order with plane 1 last.
+    // TODO: a super high resolution 16-bit fetch, plane 1 in its second
+    // clock, would start 4 low resolution pixels earlier.
+    const u32 most = cycle < kBlockClocks ? cycle : kBlockClocks;
+    const u32 lead = most < 4 ? 4 : most;
+    const u32 first = start * 2 + lead * 2 + kOutputDelay;
     return PlaneFetch{planes, words, shown, first, hires, shres, f,
                       (units - 1) * unit + kBlockClocks};
 }

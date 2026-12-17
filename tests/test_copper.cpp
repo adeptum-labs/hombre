@@ -833,15 +833,16 @@ void the_aga_fetch_follows_fmode() {
         fetch = query(chips, 0x8210, 0x3C, 0xCC, 3);
         CHECK_EQ(fetch.planes, 8u);
         CHECK_EQ(fetch.words, 40u);
-        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.first, 0x89u);
         CHECK_EQ(fetch.factor, 2u);
         CHECK_EQ(fetch.clocks, 152u);
         CHECK_EQ(query(chips, 0x8210, 0x3C, 0xD4, 3).words, 44u);
         CHECK_EQ(query(chips, 0x8210, 0x3C, 0xD4, 1).words, 40u);
+        CHECK_EQ(query(chips, 0x8210, 0x3C, 0xD4, 1).first, 0x89u);
         fetch = query(chips, 0x0250, 0x3C, 0xD4, 3);
         CHECK_EQ(fetch.planes, 8u);
         CHECK_EQ(fetch.words, 80u);
-        CHECK_EQ(fetch.first, 0x81u);
+        CHECK_EQ(fetch.first, 0x89u);
         CHECK_EQ(fetch.factor, 2u);
         CHECK_EQ(fetch.clocks, 160u);
         CHECK(fetch.shres);
@@ -851,7 +852,14 @@ void the_aga_fetch_follows_fmode() {
         CHECK_EQ(fetch.words, 80u);
         CHECK_EQ(query(chips, 0x3240, 0x3C, 0xD4, 0).planes, 0u);
         CHECK_EQ(query(chips, 0x4240, 0x3C, 0xD4, 1).words, 80u);
+        CHECK_EQ(query(chips, 0x4240, 0x3C, 0xD4, 1).first, 0x81u);
         CHECK_EQ(query(chips, 0x5240, 0x3C, 0xD4, 1).planes, 0u);
+        // 48 words of 16 hires pixels end at 0x61 + 384 = 0x1E1, the
+        // DIWSTOP such a program sets.
+        fetch = query(chips, 0xE200, 0x28, 0xD0, 3);
+        CHECK_EQ(fetch.planes, 6u);
+        CHECK_EQ(fetch.words, 48u);
+        CHECK_EQ(fetch.first, 0x61u);
         CHECK_EQ(query(chips, 0x2240, 0x18, 0xD8, 0).words, 100u);
         CHECK_EQ(query(chips, 0x0210, 0x18, 0xD8, 3).words, 28u);
         CHECK_EQ(query(chips, 0x8210, 0x18, 0xD8, 3).words, 52u);
