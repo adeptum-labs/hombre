@@ -84,7 +84,8 @@ bool ExecOps::machine_exception(Exec& e, Machine& m) {
         return false;
     }
     if ((sp & 1) != 0 || b.bytes_at(sp, frame.bytes) == nullptr) {
-        LogLine().text("exec: exception ").dec(vector).text(" has no vector").send();
+        LogLine().text("exec: exception ").dec(vector)
+            .text(": no room for its frame at ").hex(sp).send();
         cpu.banked = was_banked;
         cpu.ssp = was_ssp;
         return false;
