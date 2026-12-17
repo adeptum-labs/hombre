@@ -209,8 +209,8 @@ u16 line_collisions(const BitplaneLine& planes, const SpriteLine& sprites, u16 c
     if (planes.planes == 0 || planes.shres) {
         return 0;
     }
-    const u32 window_from = u32{planes.window_start} * 2;
-    const u32 window_to = u32{planes.window_stop} * 2;
+    const u32 window_from = window_edge(planes.window_start, planes.window_start_fine, 2);
+    const u32 window_to = window_edge(planes.window_stop, planes.window_stop_fine, 2);
     const u32 data_from = u32{planes.first} * 2;
     const u32 words = planes.words < kMaxFetchWords ? planes.words : kMaxFetchWords;
     const u32 delay = planes.delay[0] > planes.delay[1] ? planes.delay[0] : planes.delay[1];

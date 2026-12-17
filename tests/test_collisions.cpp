@@ -586,6 +586,21 @@ void a_loop_over_clxdat_is_never_steady() {
     CHECK_EQ(hardware.custom().clxcon(), 0x0041u);
 }
 
+// A fine window edge cuts the sprites' meeting where it cuts the playfield.
+void a_fine_window_edge_cuts_collisions() {
+    BitplaneLine planes = lores_line();
+    SpriteLine line{};
+    add_sprite(line, 0, 0x80, 0x8000);
+    add_sprite(line, 2, 0x80, 0x8000);
+    CHECK_EQ(line_collisions(planes, line, kNoPlayfield), 0x0200u);
+    // From high resolution 0x103: the pixel's right half is inside.
+    planes.window_start_fine = 2;
+    CHECK_EQ(line_collisions(planes, line, kNoPlayfield), 0x0200u);
+    // From 0x104: the pixel lies outside.
+    planes.window_start_fine = 3;
+    CHECK_EQ(line_collisions(planes, line, kNoPlayfield), 0u);
+}
+
 // Super high resolution lines collide with nothing yet.
 void super_high_resolution_lines_collide_with_nothing() {
     BitplaneLine planes = lores_line();
@@ -619,6 +634,7 @@ int main() {
     a_beam_finds_the_lines_it_has_left();
     a_copper_clxcon2_counts_from_its_line();
     frame_collisions_go_on_from_the_last_line_taken();
+    a_fine_window_edge_cuts_collisions();
     super_high_resolution_lines_collide_with_nothing();
     a_loop_over_clxdat_is_never_steady();
     return check::finish("test_collisions");

@@ -283,6 +283,8 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
     if (out.count == 0) {
         out.window_start = border ? u16{0} : static_cast<u16>(edges.start);
         out.window_stop = border ? kNoWindowStop : static_cast<u16>(edges.stop);
+        out.window_start_fine = border ? 0 : static_cast<u8>(edges.start_fine);
+        out.window_stop_fine = border ? 0 : static_cast<u8>(edges.stop_fine);
         const u16 con2 = chips_->bplcon2();
         out.front_pairs1 = front_pairs(static_cast<u16>(con2 & kFrontBits));
         out.front_pairs2 =
@@ -336,7 +338,9 @@ bool SpriteLine::operator==(const SpriteLine& other) const {
     if (front_pairs1 != other.front_pairs1 || front_pairs2 != other.front_pairs2 ||
         dual != other.dual || odd_offset != other.odd_offset || wide != other.wide ||
         res != other.res || window_start != other.window_start ||
-        window_stop != other.window_stop) {
+        window_stop != other.window_stop ||
+        window_start_fine != other.window_start_fine ||
+        window_stop_fine != other.window_stop_fine) {
         return false;
     }
     for (u32 i = 1; i < kSpriteColours; ++i) {
@@ -380,12 +384,12 @@ void sprite_colours(const u8* bits, u32 count, u32 p, bool attached, u8 odd_offs
 
 [[gnu::noinline]] void put_fine_sprites(const SpriteLine& line, u32 left, u32 count,
                                         const u8* playfield, u8* out) {
-    const u32 window_start = line.window_start;
-    const u32 window_stop = line.window_stop;
+    const u32 window_start = window_edge(line.window_start, line.window_start_fine, 4);
+    const u32 window_stop = window_edge(line.window_stop, line.window_stop_fine, 4);
     const u32 first_pos = 2 * left;
     const u32 last_pos = 2 * (left + count);
-    const u32 lo = first_pos > 4 * window_start ? first_pos : 4 * window_start;
-    const u32 hi = last_pos < 4 * window_stop ? last_pos : 4 * window_stop;
+    const u32 lo = first_pos > window_start ? first_pos : window_start;
+    const u32 hi = last_pos < window_stop ? last_pos : window_stop;
     if (lo >= hi) {
         return;
     }
@@ -437,16 +441,28 @@ void sprite_colours(const u8* bits, u32 count, u32 p, bool attached, u8 odd_offs
         }
         sprite_colours(bits, hi - lo, p, attached, line.odd_offset, colour, pair_of);
     }
-    for (u32 c = lo / 2 - left; c < hi / 2 - left; ++c) {
+    // A column shows the sprite pixel of its left half, else of its right
+    // half; a half outside the window shows none.
+    const auto put = [&](u32 c, u32 q) {
+        const u8 value = colour[q];
+        if (value != 0 && sprite_in_front(playfield[c], pair_of[q], line)) {
+            out[c] = static_cast<u8>(kSpritePixelBase + value);
+        }
+    };
+    // The columns with both halves inside, then the ones an edge cuts.
+    const u32 whole_end = hi / 2 - left;
+    for (u32 c = (lo + 1) / 2 - left; c < whole_end; ++c) {
         u32 q = 2 * (left + c) - lo;
         if (colour[q] == 0) {
             ++q;
         }
-        const u8 value = colour[q];
-        if (value == 0 || !sprite_in_front(playfield[c], pair_of[q], line)) {
-            continue;
-        }
-        out[c] = static_cast<u8>(kSpritePixelBase + value);
+        put(c, q);
+    }
+    if (lo % 2 != 0) {
+        put(lo / 2 - left, 0);
+    }
+    if (hi % 2 != 0) {
+        put(hi / 2 - left, hi - 1 - lo);
     }
 }
 
@@ -455,7 +471,7 @@ void put_sprites(const SpriteLine& line, u32 left, u32 count, const u8* playfiel
         return;
     }
     const u32 starts = line.count;
-    bool needs_fine = line.res != 0;
+    bool needs_fine = line.res != 0 || line.window_start_fine != 0 || line.window_stop_fine != 0;
     for (u32 i = 0; i < starts && !needs_fine; ++i) {
         needs_fine = line.starts[i].fine != 0;
     }
@@ -545,7 +561,7 @@ PlaneSpan sprite_span(const SpriteLine& line) {
     u32 stop = 0;
     const u32 starts = line.count;
     const u32 window_start = line.window_start;
-    const u32 window_stop = line.window_stop;
+    const u32 window_stop = window_edge(line.window_stop, line.window_stop_fine, 1);
     const u32 width = (16u << line.wide) * (4u >> line.res);
     const u32 words = 1u << line.wide;
     for (u32 i = 0; i < starts; ++i) {

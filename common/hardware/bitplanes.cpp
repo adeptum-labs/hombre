@@ -248,6 +248,8 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
     const WindowEdges edges = chips.window_edges();
     out.window_start = static_cast<u16>(edges.start);
     out.window_stop = static_cast<u16>(edges.stop);
+    out.window_start_fine = static_cast<u8>(edges.start_fine);
+    out.window_stop_fine = static_cast<u8>(edges.stop_fine);
     out.hires = fetch.hires;
     out.shres = fetch.shres;
     const bool aga = chips.has_aga();
@@ -310,8 +312,10 @@ bool BitplaneLine::operator==(const BitplaneLine& other) const {
         return true;
     }
     if (words != other.words || first != other.first || window_start != other.window_start ||
-        window_stop != other.window_stop || hires != other.hires || shres != other.shres ||
-        dual != other.dual ||
+        window_stop != other.window_stop ||
+        window_start_fine != other.window_start_fine ||
+        window_stop_fine != other.window_stop_fine || hires != other.hires ||
+        shres != other.shres || dual != other.dual ||
         (dual && pf2pri != other.pf2pri) || half != other.half || ham != other.ham ||
         lisa != other.lisa || bplam != other.bplam || delay[0] != other.delay[0] ||
         delay[1] != other.delay[1]) {
@@ -337,8 +341,8 @@ void plane_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     __builtin_memset(out, 0, count);
     // The positions asked for that lie inside the horizontal window.
     const u32 scale = line.shres ? 4 : 2;
-    const u32 window_start = u32{line.window_start} * scale;
-    const u32 window_stop = u32{line.window_stop} * scale;
+    const u32 window_start = window_edge(line.window_start, line.window_start_fine, scale);
+    const u32 window_stop = window_edge(line.window_stop, line.window_stop_fine, scale);
     const u32 origin = u32{line.first} * scale;
     const PixelRange range{left > window_start ? left : window_start,
                            left + count < window_stop ? left + count : window_stop, left, out};
@@ -379,7 +383,8 @@ PlaneSpan plane_span(const BitplaneLine& line) {
     const u32 start_delay = line.shres ? (delay + 3) / 4 : (delay + 1) / 2;
     const u32 data_stop = line.first + lores_bits + start_delay;
     const u32 first = line.first > line.window_start ? line.first : line.window_start;
-    const u32 stop = data_stop < line.window_stop ? data_stop : line.window_stop;
+    const u32 window_stop = window_edge(line.window_stop, line.window_stop_fine, 1);
+    const u32 stop = data_stop < window_stop ? data_stop : window_stop;
     return first < stop ? PlaneSpan{first, stop} : PlaneSpan{0, 0};
 }
 

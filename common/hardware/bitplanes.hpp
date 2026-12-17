@@ -141,7 +141,9 @@ u32 fetch_start(CustomChips& chips);
 // delay[0] and the even ones' by delay[1] high resolution pixels (super
 // high resolution pixels on a super high resolution line), inside the
 // horizontal window from low resolution position window_start up to
-// window_stop, in the colours of palette, 0xRRGGBB. On plain and extra half
+// window_stop, each moved on by window_start_fine and window_stop_fine
+// quarters of a low resolution pixel (AGA's H1 and H0; window_edge), in the
+// colours of palette, 0xRRGGBB. On plain and extra half
 // bright lines entry i is the colour value i picks, bplam applied (extra
 // half bright: i ^ (bplam & 0x1F)). With dual, entries 1 to 15 are
 // playfield 1's values and entry 16 + v is playfield 2's value v, PF2OF and
@@ -171,6 +173,8 @@ struct BitplaneLine {
     bool lisa;
     u8 bplam;
     u8 delay[2];
+    u8 window_start_fine;
+    u8 window_stop_fine;
     u32 palette[kLineColours];
     u16 data[CustomChips::kBitplanes][kMaxFetchWords];
 

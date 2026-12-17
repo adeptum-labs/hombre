@@ -405,6 +405,7 @@ void put_high_window_list(Rig& r, u16 high) {
 void diwhigh_moves_the_window_past_the_old_range() {
     for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga}) {
         const bool ecs = chipset != Chipset::Ocs;
+        const bool aga = chipset == Chipset::Aga;
         Rig r;
         r.chips.set_chipset(chipset);
         enable_bitplanes(r);
@@ -422,6 +423,11 @@ void diwhigh_moves_the_window_past_the_old_range() {
         CHECK_EQ(r.frame->bitplanes[0x30].planes != 0, !ecs);
         CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_start}, ecs ? 0x181u : 0x81u);
         CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_stop}, 0x1C1u);
+        // AGA's H1 and H0 of both edges; the stop's V8 and H8 kept.
+        put_high_window_list(r, 0x3918);
+        r.run(kPalTiming);
+        CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_start_fine}, aga ? 3u : 0u);
+        CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_stop_fine}, aga ? 3u : 0u);
     }
 }
 

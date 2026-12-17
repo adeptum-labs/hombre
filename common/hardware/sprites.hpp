@@ -150,7 +150,9 @@ inline u16 data_word(const SpriteStart& s, u32 w, bool b) {
 
 // The sprites a line shows: their starts, each sprite's in the order it
 // matched, and from the first start on the window's horizontal start and
-// stop in lores positions, BPLCON2's codes for playfields 1 and 2, 0 to 4,
+// stop in lores positions, each moved on by window_start_fine and
+// window_stop_fine quarters of a low resolution pixel (AGA's H1 and H0;
+// window_edge), BPLCON2's codes for playfields 1 and 2, 0 to 4,
 // whether the line is in dual playfield mode, and the sprite colours:
 // entries 0 to 15 are the even sprites' bank and 16 to 31 the odd sprites'
 // and attached pairs' bank, filled only when odd_offset is set. A line with
@@ -167,6 +169,8 @@ struct SpriteLine {
     u8 res;
     u16 window_start;
     u16 window_stop;
+    u8 window_start_fine;
+    u8 window_stop_fine;
     u32 palette[kSpritePalette];
     SpriteStart starts[kMaxSpriteStarts];
 

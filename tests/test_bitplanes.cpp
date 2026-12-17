@@ -57,12 +57,14 @@ void reference_pixels(const BitplaneLine& line, u32 left, u32 count, u8* out) {
     const u32 scale = line.shres ? 4 : 2;
     const u32 shift = line.hires || line.shres ? 0 : 1;
     const u32 first = u32{line.first} * scale;
-    const u32 window_start = u32{line.window_start} * scale;
-    const u32 window_stop = u32{line.window_stop} * scale;
+    const u32 window_start = u32{line.window_start};
+    const u32 window_stop = u32{line.window_stop};
     for (u32 i = 0; i < count; ++i) {
         const u32 pos = left + i;
         u32 value = 0;
-        if (planes != 0 && pos >= window_start && pos < window_stop) {
+        if (planes != 0 &&
+            pos * 4 >= (4 * window_start + line.window_start_fine) * scale &&
+            pos * 4 < (4 * window_stop + line.window_stop_fine) * scale) {
             u32 playfield[2] = {0, 0};
             for (u32 plane = 0; plane < planes; ++plane) {
                 const u32 start = first + line.delay[plane % 2];
@@ -115,6 +117,8 @@ void noise_planes(Noise& noise, BitplaneLine& line) {
         static_cast<u16>(noise.next(2) != 0 ? line.first + noise.next(32) : noise.next(0x300));
     line.window_stop =
         static_cast<u16>(noise.next(2) != 0 ? 0x100 + noise.next(0x100) : noise.next(0x400));
+    line.window_start_fine = static_cast<u8>(noise.next(4));
+    line.window_stop_fine = static_cast<u8>(noise.next(4));
     // A line is delayed by up to 63 super high resolution or 127 high
     // resolution pixels.
     const u32 delays = line.shres ? 64 : 128;
@@ -1016,9 +1020,12 @@ void reference_row(const CopperLine& line, const BitplaneLine& planes,
     const u32 fine = planes.planes && planes.shres ? 2 : 1;
     const u32 start = window.left * 2 * fine;
     u8 pixels[2 * kMaxWindowColumns];
-    const u32 first =
-        2 * fine * (planes.first > planes.window_start ? planes.first : planes.window_start);
-    const u32 stop = 2 * fine * u32{planes.window_stop};
+    const u32 data_first = 2 * fine * u32{planes.first};
+    const u32 window_first =
+        ((4 * u32{planes.window_start} + planes.window_start_fine) * 2 * fine + 3) / 4;
+    const u32 first = data_first > window_first ? data_first : window_first;
+    const u32 stop =
+        ((4 * u32{planes.window_stop} + planes.window_stop_fine) * 2 * fine + 3) / 4;
     const u32 bplam = planes.planes != 0 ? planes.bplam : 0;
     const bool half = planes.planes != 0 && planes.half;
     const bool ham = planes.planes != 0 && planes.ham;
@@ -1101,6 +1108,78 @@ void random_lines_give_the_same_rows() {
     }
 }
 
+// The window's fine edges fall between pixels: a column shows the planes
+// when its left edge lies inside; a super high resolution line shows the
+// half that does.
+void the_window_edges_fall_between_pixels() {
+    constexpr u32 R = 0xFF0000;
+    constexpr u32 B = 0x0000FF;
+    BitplaneLine line{};
+    line.planes = 1;
+    line.words = 1;
+    line.first = 0x81;
+    line.window_start = 0x81;
+    line.window_stop = 0x83;
+    line.data[0][0] = 0xFFFF;
+    line.palette[1] = R;
+    CopperLine copper{};
+    copper.count = 1;
+    copper.segments[0] = CopperSegment{0, B};
+    const DisplayWindow window{0, 1, 0x81, 3};
+    struct Case {
+        u8 start_fine;
+        u8 stop_fine;
+        u32 want[6];
+    };
+    const Case cases[] = {{0, 0, {R, R, R, R, B, B}},
+                          {1, 1, {B, R, R, R, R, B}},
+                          {2, 2, {B, R, R, R, R, B}},
+                          {3, 3, {B, B, R, R, R, R}}};
+    for (const Case& c : cases) {
+        line.window_start_fine = c.start_fine;
+        line.window_stop_fine = c.stop_fine;
+        u32 rgb[6]{};
+        window_row(copper, line, window, rgb);
+        for (u32 x = 0; x < 6; ++x) {
+            CHECK_EQ(rgb[x], c.want[x]);
+        }
+    }
+    // Super high resolution: column 0 is half background, half plane.
+    line.shres = true;
+    line.window_start_fine = 1;
+    line.window_stop_fine = 0;
+    u32 rgb[6]{};
+    window_row(copper, line, window, rgb);
+    CHECK_EQ(rgb[0], 0x7F007Fu);
+    CHECK_EQ(rgb[1], R);
+    CHECK_EQ(rgb[3], R);
+    CHECK_EQ(rgb[4], B);
+}
+
+// The fine bits come with the window as the fetch starts, under AGA alone.
+void begin_line_takes_the_fine_window_edges() {
+    for (const Chipset chipset : {Chipset::Ecs, Chipset::Aga}) {
+        const bool aga = chipset == Chipset::Aga;
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+        chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        chips.write_word(CustomChips::DIWHIGH, 0x3918);
+        chips.write_word(CustomChips::DDFSTRT, 0x0038);
+        chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+        chips.write_word(CustomChips::BPLCON0, 0x1200);
+        BitplaneLine line{};
+        begin_line(chips, plane_fetch(chips), line);
+        CHECK_EQ(u32{line.window_start}, 0x81u);
+        CHECK_EQ(u32{line.window_stop}, 0x1C1u);
+        CHECK_EQ(u32{line.window_start_fine}, aga ? 3u : 0u);
+        CHECK_EQ(u32{line.window_stop_fine}, aga ? 3u : 0u);
+    }
+}
+
 }
 
 int main() {
@@ -1130,5 +1209,7 @@ int main() {
     killehb_and_ehb_by_chip_set();
     line_equality_sees_the_new_fields();
     random_lines_give_the_same_rows();
+    the_window_edges_fall_between_pixels();
+    begin_line_takes_the_fine_window_edges();
     return check::finish("test_bitplanes");
 }

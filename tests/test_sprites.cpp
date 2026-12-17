@@ -423,7 +423,7 @@ void sprites_show_only_inside_the_window() {
 
 // The sprites show in the window DIWHIGH gives, as the planes do.
 void sprites_follow_diwhigh() {
-    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs}) {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga}) {
         Rig r;
         r.chips.set_chipset(chipset);
         r.enable_sprite_dma();
@@ -433,13 +433,46 @@ void sprites_follow_diwhigh() {
         put_prefix(r);
         // The start's H8 and the stop's, the stop's V8: from 0x181 to 0x1C1,
         // lines 0x2C to 0x12B.
-        put_moves(r, {0x01E4, 0x2120, 0x0120, 0x0000, 0x0122, 0x2000, 0xFFFF, 0xFFFE});
+        put_moves(r, {0x01E4, 0x2138, 0x0120, 0x0000, 0x0122, 0x2000, 0xFFFF, 0xFFFE});
         r.run();
         CHECK_EQ(r.frame->sprites[0x2C].count, 1u);
         CHECK_EQ(u32{r.frame->sprites[0x2C].window_start},
                  chipset == Chipset::Ocs ? 0x81u : 0x181u);
         CHECK_EQ(u32{r.frame->sprites[0x2C].window_stop}, 0x1C1u);
+        CHECK_EQ(u32{r.frame->sprites[0x2C].window_start_fine},
+                 chipset == Chipset::Aga ? 3u : 0u);
+        CHECK_EQ(u32{r.frame->sprites[0x2C].window_stop_fine}, 0u);
     }
+}
+
+// A fine window edge cuts a sprite between two high resolution columns: a
+// column shows a sprite pixel of either half that lies inside.
+void sprites_stop_at_the_fine_window_edges() {
+    SpriteLine line{};
+    line.count = 1;
+    line.window_start = 0x81;
+    line.window_stop = 0x83;
+    line.palette[1] = 0xFF0000;
+    line.starts[0] = SpriteStart{0x80, 0xFFFF, 0x0000, 0, 0};
+    const auto shown = [&line](u8 start_fine, u8 stop_fine) {
+        line.window_start_fine = start_fine;
+        line.window_stop_fine = stop_fine;
+        u8 pixels[6]{};
+        add_sprite_pixels(line, 0x81 * 2, 6, pixels);
+        u32 columns = 0;
+        for (u32 x = 0; x < 6; ++x) {
+            if (u32{pixels[x]} == kSpritePixelBase + 1) {
+                columns |= 1u << x;
+            }
+        }
+        return columns;
+    };
+    CHECK_EQ(shown(0, 0), 0x0Fu);
+    CHECK_EQ(shown(1, 0), 0x0Fu);
+    CHECK_EQ(shown(2, 0), 0x0Eu);
+    CHECK_EQ(shown(3, 0), 0x0Eu);
+    CHECK_EQ(shown(0, 1), 0x1Fu);
+    CHECK_EQ(shown(0, 3), 0x3Fu);
 }
 
 std::unique_ptr<CopperFrame> priority_frame(u16 bplcon2) {
@@ -1139,6 +1172,7 @@ int main() {
     a_later_start_cuts_the_one_before();
     sprites_show_only_inside_the_window();
     sprites_follow_diwhigh();
+    sprites_stop_at_the_fine_window_edges();
     priority_puts_pairs_in_front_of_or_behind_the_playfield();
     dual_playfields_keep_their_own_sprite_priority();
     a_sprite_meets_each_dual_playfield_apart();

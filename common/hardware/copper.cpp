@@ -105,9 +105,10 @@ constexpr u32 blend(u32 a, u32 b) { return (a & b) + (((a ^ b) & 0xFEFEFE) >> 1)
                                        const SpriteLine& sprites) {
     const u32 fine = planes.shres ? 2 : 1;
     const u32 scale = 2 * fine;
-    const u32 first = planes.first > planes.window_start ? planes.first : planes.window_start;
-    const u32 inside_from = first * scale;
-    const u32 inside_to = u32{planes.window_stop} * scale;
+    const u32 data_from = u32{planes.first} * scale;
+    const u32 window_from = window_edge(planes.window_start, planes.window_start_fine, scale);
+    const u32 inside_from = data_from > window_from ? data_from : window_from;
+    const u32 inside_to = window_edge(planes.window_stop, planes.window_stop_fine, scale);
     const u32 start = left * fine;
     u8 values[2 * kMaxWindowColumns];
     u32 held = 0;
@@ -784,9 +785,10 @@ void window_row(const CopperLine& line, const BitplaneLine& planes, const Displa
     const u32 left = window.left * 2;
     if (masked) {
         colours[kWindowZero] = colours[0];
-        const u32 first = planes.first > planes.window_start ? planes.first : planes.window_start;
-        const u32 start = u32{first} * 2;
-        const u32 stop = u32{planes.window_stop} * 2;
+        const u32 data_start = 2 * u32{planes.first};
+        const u32 window_start = window_edge(planes.window_start, planes.window_start_fine, 2);
+        const u32 start = data_start > window_start ? data_start : window_start;
+        const u32 stop = window_edge(planes.window_stop, planes.window_stop_fine, 2);
         const u32 zero_from = start > left ? start - left : 0;
         const u32 zero_to = stop > left ? stop - left : 0;
         const u32 zero_end = zero_to < columns ? zero_to : columns;
