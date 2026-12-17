@@ -2222,7 +2222,8 @@ check-workbench: image
 	    "; Startup-Sequence for low-density floppies" "usb: no controller" \
 	    "intuition: screen opened 640x512" \
 	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
-	    "m68k: running C:Version" "m68k: C:Version returned 0" "m68k: C:Assign returned 0" \
+	    "m68k: running C:Version" "m68k: C:Version returned 0" \
+	    "m68k: Workbench3.1:C/Assign returned 0" \
 	    "m68k: C:AddDataTypes returned 0" "m68k: C:IPrefs returned 0" "workbench: started" \
 	    "intuition: window Workbench opened" "shell: builtin EndCLI returned 0" \
 	    "startup: ended, returned 0" "shell: boot shell ended" \
