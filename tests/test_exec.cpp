@@ -5624,6 +5624,7 @@ struct ExecTest {
     static bool task_stop(const Exec& e, u32 id) { return e.tasks_[id].run_state.stop; }
     static ExitReason task_exit(const Exec& e, u32 id) { return e.tasks_[id].cpu.exit; }
     static void reap(Exec& e) { e.reap_removed(); }
+    static bool bank(Exec& e) { return e.bank_stacks(e.m_->cpu); }
     static void serve_interrupts(Exec& e) { e.serve_interrupts(false); }
     static u64 interrupts_due(Exec& e) { return e.interrupts_due_us(); }
     static u32 max_rom_residents() { return Exec::kMaxRomResidents; }
@@ -6559,6 +6560,191 @@ void a_banked_program_takes_exceptions_on_its_supervisor_stack() {
         CHECK_EQ(r.get32(at), 0x5A5A5A5Au);
     }
     r.cpu().banked = 0;
+}
+
+// The supervisor stack a task gets is as large as the stack the task
+// declares, never less than 8192 bytes, and 8192 for bounds that name no
+// stack the system gave.
+void the_supervisor_stack_is_as_large_as_the_tasks_stack() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    const u32 before = g_exec.free_bytes();
+    struct Case {
+        u32 lower;
+        u32 upper;
+        u32 bytes;
+    };
+    const Case cases[] = {
+        {0, 0, 8192},
+        {kStack, kStack + 0x10000, 0x10000},
+        {kStack - 1000, kStack, 8192},
+        {kStack, kStack - 0x100, 8192},
+        {0x100000, 0x100000 + (32u << 20), 8192},
+        {kStack - 10001, kStack, 10008},
+    };
+    for (const Case& c : cases) {
+        r.put32(task + TC_SPLOWER, c.lower);
+        r.put32(task + TC_SPUPPER, c.upper);
+        r.cpu().sr = 0;
+        CHECK(ExecTest::bank(g_exec));
+        CHECK_EQ(r.cpu().banked, 1u);
+        u32 lower = 0;
+        u32 upper = 0;
+        CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+        CHECK_EQ(upper - lower, c.bytes);
+        CHECK_EQ(r.cpu().ssp, upper);
+        CHECK_EQ(upper % 8, 0u);
+        g_exec.end_banked_stacks();
+        CHECK_EQ(r.cpu().banked, 0u);
+        CHECK_EQ(r.cpu().ssp, 0u);
+        CHECK(!g_exec.supervisor_stack_of(0, lower, upper));
+        CHECK_EQ(g_exec.free_bytes(), before);
+    }
+}
+
+// A command's end puts a banked CPU back on one A7 in user mode: a task in
+// supervisor mode returns to its user stack, one in user mode keeps its
+// stack, and a CPU that is not banked is left as it was.
+void end_banked_stacks_puts_a_supervisor_mode_task_back_on_its_user_stack() {
+    Rig r;
+    make_test_task(r);
+    r.cpu().sr = 0;
+    CHECK(ExecTest::bank(g_exec));
+    r.cpu().sr = 0x2704;
+    r.cpu().usp = 0x5550;
+    r.cpu().a[7] = 0x6000;
+    g_exec.end_banked_stacks();
+    CHECK_EQ(r.cpu().a[7], 0x5550u);
+    CHECK_EQ(r.cpu().sr, 0x0004u);
+    CHECK_EQ(r.cpu().banked, 0u);
+    CHECK_EQ(r.cpu().ssp, 0u);
+
+    CHECK(ExecTest::bank(g_exec));
+    r.cpu().sr = 0x0704;
+    r.cpu().usp = 0x5550;
+    r.cpu().a[7] = 0x6000;
+    g_exec.end_banked_stacks();
+    CHECK_EQ(r.cpu().a[7], 0x6000u);
+    CHECK_EQ(r.cpu().sr, 0x0004u);
+    CHECK_EQ(r.cpu().banked, 0u);
+    CHECK_EQ(r.cpu().ssp, 0u);
+
+    r.cpu().sr = 0x2704;
+    r.cpu().usp = 0x5550;
+    r.cpu().a[7] = 0x6000;
+    g_exec.end_banked_stacks();
+    CHECK_EQ(r.cpu().a[7], 0x6000u);
+    CHECK_EQ(r.cpu().usp, 0x5550u);
+    CHECK_EQ(r.cpu().ssp, 0u);
+    CHECK_EQ(r.cpu().sr, 0x2704u);
+    CHECK_EQ(r.cpu().banked, 0u);
+}
+
+// A task is left as it was when no memory is left for its supervisor
+// stack, and exec logs that once. Memory given back lets the task bank.
+void a_task_without_memory_for_a_supervisor_stack_stays_unbanked() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    std::vector<std::pair<u32, u32>> held;
+    for (u32 size = 1u << 24; size >= 8; size /= 2) {
+        u32 block = g_exec.raw_alloc(size, MEMF_PUBLIC);
+        while (block != 0) {
+            held.emplace_back(block, size);
+            block = g_exec.raw_alloc(size, MEMF_PUBLIC);
+        }
+    }
+    const auto refusals = [] {
+        u32 count = 0;
+        for (const std::string& line : g_lines) {
+            if (line.find("exec: no supervisor stack for ") != std::string::npos) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    r.cpu().sr = 0;
+    CHECK(!ExecTest::bank(g_exec));
+    CHECK_EQ(r.cpu().banked, 0u);
+    CHECK(logged_containing("exec: no supervisor stack for "));
+    CHECK_EQ(refusals(), 1u);
+    CHECK(!ExecTest::bank(g_exec));
+    CHECK_EQ(refusals(), 1u);
+
+    usize freed = held.size();
+    for (usize i = 0; i < held.size(); ++i) {
+        if (held[i].second == 8192) {
+            g_exec.raw_free(held[i].first, held[i].second);
+            freed = i;
+            break;
+        }
+    }
+    CHECK(freed < held.size());
+    r.put32(task + TC_SPLOWER, 0x100000);
+    r.put32(task + TC_SPUPPER, 0x200000);
+    CHECK(ExecTest::bank(g_exec));
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(0, lower, upper));
+    CHECK_EQ(upper - lower, 8192u);
+    g_exec.end_banked_stacks();
+    for (usize i = 0; i < held.size(); ++i) {
+        if (i != freed) {
+            g_exec.raw_free(held[i].first, held[i].second);
+        }
+    }
+}
+
+// A task made the amiga.lib CreateTask way ends itself with a banked
+// supervisor stack: RemTask(0) gives its Task, its stack and the
+// supervisor stack back once the task is off its stack.
+void a_removed_task_gives_its_supervisor_stack_back() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    make_test_task(r, kData);
+    const u32 before = g_exec.free_bytes();
+
+    constexpr u32 kStackBytes = 1024;
+    const u32 list = kData + 0x500;
+    r.put16(list + ML_NUMENTRIES, 2);
+    r.put32(list + ML_ME, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put32(list + ML_ME + ME_LENGTH, TC_SIZE);
+    r.put32(list + ML_ME + ME_SIZE, MEMF_CLEAR);
+    r.put32(list + ML_ME + ME_SIZE + ME_LENGTH, kStackBytes);
+    r.cpu().a[0] = list;
+    CHECK_EQ(r.exec(exec_lvo::AllocEntry), ExitReason::Halt);
+    const u32 memlist = r.cpu().d[0];
+    CHECK(memlist != 0);
+    const u32 task = r.get32(memlist + ML_ME);
+    const u32 stack = r.get32(memlist + ML_ME + ME_SIZE);
+    CHECK(task != 0 && stack != 0);
+    setup_child_task(r, task, stack + kStackBytes, 5, nullptr, 0);
+    r.put32(task + kTaskMemEntry + LH_HEAD, memlist);
+    r.put32(task + kTaskMemEntry + LH_TAIL, 0);
+    r.put32(task + kTaskMemEntry + LH_TAILPRED, memlist);
+    r.put32(memlist + LN_SUCC, task + kTaskMemEntry + LH_TAIL);
+    r.put32(memlist + LN_PRED, task + kTaskMemEntry);
+    r.cpu().a[1] = task;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+    CHECK_EQ(g_exec.this_task(), task);
+
+    r.cpu().sr = 0;
+    CHECK(ExecTest::bank(g_exec));
+    const i32 slot = g_exec.scheduler().find(task);
+    CHECK(slot >= 0);
+    u32 lower = 0;
+    u32 upper = 0;
+    CHECK(g_exec.supervisor_stack_of(static_cast<u32>(slot), lower, upper));
+
+    // The task, now running, removes itself.
+    r.cpu().a[1] = 0;
+    r.exec(exec_lvo::RemTask);
+    CHECK_EQ(g_exec.this_task(), kData);
+    // The task that runs next frees what the ended one owned.
+    ExecTest::reap(g_exec);
+    CHECK_EQ(g_exec.free_bytes(), before);
 }
 
 // The vertical blank, level 3, enters the handler at $6C; a level 6
@@ -11402,6 +11588,10 @@ int main() {
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
     a_banked_program_takes_exceptions_on_its_supervisor_stack();
+    the_supervisor_stack_is_as_large_as_the_tasks_stack();
+    end_banked_stacks_puts_a_supervisor_mode_task_back_on_its_user_stack();
+    a_task_without_memory_for_a_supervisor_stack_stays_unbanked();
+    a_removed_task_gives_its_supervisor_stack_back();
     level_three_enters_at_its_vector_below_level_six();
     level_two_enters_at_its_vector();
     an_interrupt_does_not_enter_the_system_handler();

@@ -1399,6 +1399,89 @@ void Exec::reset_nest_counts() {
     reset_task_state(tasks_[0].task_addr != 0 ? tasks_[0].task_addr : task_);
 }
 
+bool Exec::bank_stacks(CpuState& cpu) {
+    if (cpu.banked != 0) {
+        return true;
+    }
+    const i32 slot = sched_.current();
+    if (m_ == nullptr || task_ == 0 || slot < 0) {
+        return false;
+    }
+    TaskContext& tc = tasks_[slot];
+    if (tc.super_stack == 0) {
+        // Bounds that cannot be read give the smallest stack, not a fault.
+        u32 lower = 0;
+        u32 upper = 0;
+        const bool read = m_->mem.read32(task_ + TC_SPLOWER, lower) &&
+                          m_->mem.read32(task_ + TC_SPUPPER, upper);
+        u32 bytes = kMinSupervisorStackBytes;
+        if (read && upper > lower && upper - lower > bytes &&
+            upper - lower <= kMaxSupervisorStackBytes) {
+            bytes = round8(upper - lower);
+        }
+        u32 stack = alloc(bytes, MEMF_PUBLIC);
+        if (stack == 0 && bytes > kMinSupervisorStackBytes) {
+            bytes = kMinSupervisorStackBytes;
+            stack = alloc(bytes, MEMF_PUBLIC);
+        }
+        if (stack == 0) {
+            if (!tc.super_stack_refused) {
+                tc.super_stack_refused = true;
+                char name[kMaxName];
+                read_task_name(*m_, task_, name);
+                LogLine().text("exec: no supervisor stack for ").text(name).send();
+            }
+            return false;
+        }
+        tc.super_stack = stack;
+        tc.super_stack_bytes = bytes;
+    }
+    cpu.ssp = tc.super_stack + tc.super_stack_bytes;
+    cpu.banked = 1;
+    return true;
+}
+
+void Exec::end_banked_stacks() {
+    const i32 slot = sched_.current();
+    if (m_ == nullptr || slot < 0) {
+        return;
+    }
+    CpuState& cpu = m_->cpu;
+    if (cpu.banked != 0) {
+        if ((cpu.sr & 0x2000) != 0) {
+            cpu.a[7] = cpu.usp;
+        }
+        cpu.sr = static_cast<u16>(cpu.sr & 0x001F);
+        cpu.banked = 0;
+        cpu.ssp = 0;
+    }
+    TaskContext& tc = tasks_[slot];
+    if (tc.super_stack != 0) {
+        free(tc.super_stack, tc.super_stack_bytes);
+    }
+    tc.super_stack = 0;
+    tc.super_stack_bytes = 0;
+    tc.super_stack_refused = false;
+}
+
+bool Exec::supervisor_stack_of(u32 slot, u32& lower, u32& upper) const {
+    const TaskContext* const tc = tasks_.get(slot);
+    if (tc == nullptr || tc->super_stack == 0) {
+        return false;
+    }
+    lower = tc->super_stack;
+    upper = tc->super_stack + tc->super_stack_bytes;
+    return true;
+}
+
+bool Exec::overflows_supervisor_stack(u32 top, u32 bytes) const {
+    const i32 slot = sched_.current();
+    u32 lower = 0;
+    u32 upper = 0;
+    return slot >= 0 && supervisor_stack_of(static_cast<u32>(slot), lower, upper) &&
+           top >= lower && top <= upper && top - lower < bytes;
+}
+
 bool Exec::enter_nested_run() {
     // Two levels stay free, so the innermost program can still make calls
     // that go into 68000 code, such as opening a library.

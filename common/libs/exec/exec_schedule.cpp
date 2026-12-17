@@ -1180,6 +1180,12 @@ void Exec::reap_removed() {
             free(block.address, block.bytes);
         }
         tasks_[i].owned.clear();
+        if (tasks_[i].super_stack != 0) {
+            free(tasks_[i].super_stack, tasks_[i].super_stack_bytes);
+        }
+        tasks_[i].super_stack = 0;
+        tasks_[i].super_stack_bytes = 0;
+        tasks_[i].super_stack_refused = false;
         if (Program* p = find_program(tasks_[i].program)) {
             p->lost_task = true;
             lost = true;

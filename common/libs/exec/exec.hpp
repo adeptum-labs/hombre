@@ -974,6 +974,25 @@ public:
     // with RTE.
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
 
+    // The supervisor stack a task gets at its first entry into supervisor
+    // mode is as large as its stack, but no smaller than this: room for
+    // every interrupt level nested with its handler's registers, and the
+    // size a boot block's program runs on.
+    static constexpr u32 kMinSupervisorStackBytes = 8192;
+    // Stack bounds further apart than this are no stack the system gave: the
+    // largest a command gets.
+    static constexpr u32 kMaxSupervisorStackBytes = 16u << 20;
+
+    // The supervisor stack exec gave the task in slot, as [lower, upper).
+    // False for a task that has none.
+    bool supervisor_stack_of(u32 slot, u32& lower, u32& upper) const;  // helper: reads exec's state
+
+    // As a command the running task ran ends: a task with banked stacks
+    // goes back to one A7, in user mode at level 0 on its user stack, and
+    // the supervisor stack exec gave it is freed, so that the next command
+    // starts as a fresh task does.
+    void end_banked_stacks();  // helper: scheduler internals
+
     // Adds task to the scheduler, starting at init_pc; final_pc is written
     // where its final RTS returns, the exit stub when it is 0. A detached
     // task outlives the command that started it: end_child_tasks leaves it
@@ -1469,6 +1488,12 @@ private:
             u32 bytes;
         };
         std::vector<Owned> owned;
+        // The supervisor stack exec gave the task at its first entry into
+        // supervisor mode, 0 for none, and its size; and whether exec logged
+        // that none could be had.
+        u32 super_stack = 0;
+        u32 super_stack_bytes = 0;
+        bool super_stack_refused = false;
     };
 
     struct Program {
@@ -1934,6 +1959,16 @@ private:
     // The room a 68000 patch gets below the stack pointer at least.
     static constexpr u32 kPatchStackRoom = 256;
     bool has_stack_room() const;
+
+    // Gives the running task banked stacks as it enters supervisor mode from
+    // user mode: cpu.ssp at the top of a supervisor stack of its own, which
+    // is allocated the first time. True when cpu is banked now, as it may
+    // have been already; false, with cpu as it was, without a task or the
+    // memory for a stack.
+    bool bank_stacks(m68k::CpuState& cpu);
+    // Whether a frame of bytes below top reaches under the supervisor stack
+    // exec gave the running task, top lying inside it.
+    bool overflows_supervisor_stack(u32 top, u32 bytes) const;
     friend class SchedBusy;
     friend class ForbidScope;
     friend class PollScope;
