@@ -320,7 +320,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-copper check-sprites check-screens check-direct-draw \
+        check-mp check-idle check-copper check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1053,6 +1053,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-private
 	$(MAKE) --no-print-directory check-avail
 	$(MAKE) --no-print-directory check-direct-draw
+	$(MAKE) --no-print-directory check-pal-display
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -1929,6 +1930,23 @@ check-direct-draw: image $(TEST_DISK)
 	    "directdraw: window draws into the screen's bitmap" \
 	    "directdraw: drawn" "m68k: C:directdraw returned 0"
 	python3 -I tools/ppm_colours.py $(DIRECT_SHOT).ppm FF0000
+
+# The PAL boot screen (640x512) on a 1280x1024 display fills it, each pixel
+# two by two host pixels, and on the 1280x800 one the checks use it fills that,
+# each screen row one or two host rows high. The pointer sits in the middle,
+# drawn at host resolution, so the 1280x800 picture leaves its place out.
+PAL_SHOT := $(BUILD)/pal-display
+
+check-pal-display: image $(TEST_DISK)
+	rm -f $(PAL_SHOT)-1024.ppm $(PAL_SHOT)-800.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --res 1280x1024 --disk $(TEST_DISK) --keys "e c h o spc h i ret" \
+	    --hmp-after "shell: builtin echo returned 0" "info status;info status;screendump $(PAL_SHOT)-1024.ppm" \
+	    "framebuffer: 1280x1024" "intuition: screen opened 640x512" "shell: builtin echo returned 0"
+	python3 -I tools/ppm_scale.py $(PAL_SHOT)-1024.ppm 640 512
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) --keys "e c h o spc h i ret" \
+	    --hmp-after "shell: builtin echo returned 0" "info status;info status;screendump $(PAL_SHOT)-800.ppm" \
+	    "framebuffer: 1280x800" "intuition: screen opened 640x512" "shell: builtin echo returned 0"
+	python3 -I tools/ppm_scale.py $(PAL_SHOT)-800.ppm 640 512 --ignore 620 390 80 80
 
 # Runs smctest from the shell on one and four processors: the program stores
 # a branch into its own code and runs it in the same basic block, so it counts
