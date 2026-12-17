@@ -9540,6 +9540,27 @@ void open_workbench_lets_a_size_hook_close_a_window() {
     CHECK(r.exec.free_bytes() > free_before);
 }
 
+// Under ECS, IPrefs holds the depth of screenmode.prefs to the four planes
+// GetDisplayInfoData gives for High Res Laced. The Workbench is not held to
+// the chips, so that depth keeps the mode's eight; fewer are a choice.
+void open_workbench_is_not_held_to_the_chips_by_iprefs() {
+    GfxRig r;
+    const ChipLimitFor held(display_modes::ChipLimit::Ecs);
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+
+    send_screen_mode(r, kModePalHiresLace, 0xFFFF, 0xFFFF, 4);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get16(screen + sc_Height), 512u);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 8u);
+
+    send_screen_mode(r, kModePalHiresLace, 0xFFFF, 0xFFFF, 3);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 3u);
+}
+
 void open_workbench_keeps_a_screen_that_has_the_mode_of_the_prefs() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -15263,6 +15284,7 @@ int main() {
     the_mode_iprefs_starts_with_keeps_the_workbench_screen();
     close_workbench_does_not_wait_for_a_window_marked_to_stay();
     open_workbench_rebuilds_the_screen_for_the_mode_of_the_prefs();
+    open_workbench_is_not_held_to_the_chips_by_iprefs();
     a_shorter_mode_keeps_a_moved_screen_on_the_view();
     open_workbench_fits_its_windows_to_a_smaller_screen();
     open_workbench_lets_a_size_hook_close_a_window();

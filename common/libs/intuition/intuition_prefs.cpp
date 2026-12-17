@@ -310,7 +310,14 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     const bool known = mode != nullptr;
     // A HOMBRE mode makes the screen deep, with 256 pens.
     const Surface surface = known ? Surface{mode->deep, mode->pixfmt} : Surface{};
-    const u32 depth = surface.deep && wb_mode_.depth != 0 ? 8 : wb_mode_.depth;
+    u32 depth = surface.deep && wb_mode_.depth != 0 ? 8 : wb_mode_.depth;
+    // IPrefs holds the depth to the MaxDepth GetDisplayInfoData gives, which
+    // under OCS and ECS is what the chips show. The Workbench is not held to
+    // the chips, so a depth at their limit asks for the mode's own deepest.
+    if (known && depth != 0 && depth == display_modes::depth_limit(*mode) &&
+        depth < mode->max_depth) {
+        depth = mode->max_depth;
+    }
     const u32 width = known && wb_mode_.width == kModeOwnSize ? mode->width : wb_mode_.width;
     const u32 height = known && wb_mode_.height == kModeOwnSize ? mode->height : wb_mode_.height;
     // The Workbench is Hombre's own screen: the chips' limit on the Amiga
