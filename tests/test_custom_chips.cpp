@@ -428,6 +428,38 @@ void big_blits_need_an_ecs_agnus() {
     }
 }
 
+// DIWHIGH is an ECS Agnus and Denise's: an original pair ignores it, ECS
+// keeps H8 and V10 to V8, AGA H1 and H0 too. A later DIWSTRT or DIWSTOP
+// puts the window back on the old scheme.
+void diwhigh_gives_the_window_its_high_bits() {
+    const WindowEdges old{0x2C, 0x12C, 0x81, 0x1C1, 0, 0};
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        const bool ecs = chipset != Chipset::Ocs;
+        const bool aga = chipset == Chipset::Aga || chipset == Chipset::Hombre;
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        CHECK((chips.window_edges() == old));
+        chips.write_word(CustomChips::DIWHIGH, 0xFFFF);
+        CHECK_EQ(word(chips.diwhigh()), aga ? 0x3F3Fu : ecs ? 0x2727u : 0u);
+        CHECK_EQ(word(chips.read_word(CustomChips::DIWHIGH, kStart)), 0u);
+        const WindowEdges high{0x72C, 0x72C, 0x181, 0x1C1, aga ? 3u : 0u, aga ? 3u : 0u};
+        CHECK((chips.window_edges() == (ecs ? high : old)));
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        CHECK((chips.window_edges() == old));
+        CHECK_EQ(word(chips.diwhigh()), 0u);
+        // DIWHIGH of 0 holds too: the window stops at line 0x2C and
+        // position 0xC1.
+        chips.write_word(CustomChips::DIWHIGH, 0);
+        const WindowEdges low{0x2C, 0x2C, 0x81, 0xC1, 0, 0};
+        CHECK((chips.window_edges() == (ecs ? low : old)));
+        chips.reset();
+        CHECK_EQ(word(chips.diwhigh()), 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -452,5 +484,6 @@ int main() {
     aga_keeps_every_scroll_bit_and_killehb();
     unmodelled_registers_and_writes_do_nothing();
     big_blits_need_an_ecs_agnus();
+    diwhigh_gives_the_window_its_high_bits();
     return check::finish("test_custom_chips");
 }

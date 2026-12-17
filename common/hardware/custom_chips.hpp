@@ -144,6 +144,7 @@ public:
     static constexpr u32 SPR7DATB = 0x17E;
     static constexpr u32 COLOR00 = 0x180;
     static constexpr u32 BEAMCON0 = 0x1DC;
+    static constexpr u32 DIWHIGH = 0x1E4;
     static constexpr u32 FMODE = 0x1FC;
     static constexpr u32 kColours = 32;
     static constexpr u32 kPaletteEntries = 256;
@@ -162,6 +163,8 @@ public:
     static constexpr u16 kBplcon4Reset = 0x0011;
     static constexpr u16 kLoct = 0x0200;
     static constexpr u16 kClxcon2Mask = 0x00C3;
+    static constexpr u16 kEcsDiwhighMask = 0x2727;  // H8 and V10-V8 of both edges
+    static constexpr u16 kAgaDiwhighMask = 0x3F3F;  // H1 and H0 too
     static constexpr u32 kBankShift = 13;
     static constexpr u16 kPointerMask = 0xFFFE;
     static constexpr u16 kBplcon1Mask = 0x00FF;
@@ -383,7 +386,8 @@ public:
         };
         return reaches(DIWSTRT, DDFSTOP + 2) || reaches(BPLCON0, BPLCON2 + 2) ||
                reaches(BPLCON3, BPLCON3 + 2) || reaches(BPLCON4, BPLCON4 + 2) ||
-               reaches(FMODE, FMODE + 2) || reaches(COLOR00, COLOR00 + 2 * kColours);
+               reaches(DIWHIGH, DIWHIGH + 2) || reaches(FMODE, FMODE + 2) ||
+               reaches(COLOR00, COLOR00 + 2 * kColours);
     }
     // The level 3 handler was entered for frame's request.
     void take_vertical_blank(u64 frame) { vblank_taken_.store(frame); }
@@ -402,8 +406,15 @@ public:
     u16 fmode() { return fmode_.load(); }
     u16 diwstrt() { return diwstrt_.load(); }
     u16 diwstop() { return diwstop_.load(); }
+    // DIWHIGH as written, masked to the chip set's bits, while it holds; 0
+    // once DIWSTRT or DIWSTOP is written after it.
+    u16 diwhigh() { return static_cast<u16>(diwhigh_.load()); }
     // The display window as the registers give it.
-    WindowEdges window_edges() { return window_edges_of(diwstrt(), diwstop(), 0, false); }
+    WindowEdges window_edges() {
+        const u32 high = diwhigh_.load();
+        return window_edges_of(diwstrt(), diwstop(), static_cast<u16>(high),
+                               (high & kDiwhighSet) != 0);
+    }
     u16 ddfstrt() { return ddfstrt_.load(); }
     u16 ddfstop() { return ddfstop_.load(); }
     u16 bpl1mod() { return bpl1mod_.load(); }
@@ -476,6 +487,7 @@ public:
     void stop_collisions() { collisions_wanted_.store(0); }
 
 private:
+    static constexpr u32 kDiwhighSet = 0x10000;
     static constexpr u16 kDiskStart = 0x8000;   // DSKLEN DMAEN
     static constexpr u16 kDiskWrite = 0x4000;   // DSKLEN WRITE
     static constexpr u16 kDiskLength = 0x3FFF;
@@ -526,6 +538,10 @@ private:
     Relaxed<u16> bplcon4_;
     Relaxed<u16> diwstrt_;
     Relaxed<u16> diwstop_;
+    // DIWHIGH, masked, with kDiwhighSet while it holds: a write of DIWSTRT
+    // or DIWSTOP after it puts the window back on the old scheme (taken so
+    // from HRM Appendix C; the chips' exact rule is unverified).
+    Relaxed<u32> diwhigh_;
     Relaxed<u16> ddfstrt_;
     Relaxed<u16> ddfstop_;
     Relaxed<u16> bpl1mod_;

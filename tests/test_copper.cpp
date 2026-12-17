@@ -381,6 +381,50 @@ void enable_bitplanes(Rig& r) {
     r.chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | 0x0100);
 }
 
+// A list of one low resolution plane at kPlanes, the window from DIWSTRT
+// 0x2C81 to DIWSTOP 0x30C1, then DIWHIGH high when it is not 0.
+void put_high_window_list(Rig& r, u16 high) {
+    std::vector<u16> list{0x0100, 0x1200, 0x0092, 0x0038, 0x0094, 0x00D0,
+                          0x008E, 0x2C81, 0x0090, 0x30C1, 0x0108, 0x0000,
+                          0x00E0, static_cast<u16>(kPlanes >> 16), 0x00E2,
+                          static_cast<u16>(kPlanes)};
+    if (high != 0) {
+        list.insert(list.end(), {0x01E4, high});
+    }
+    list.insert(list.end(), {0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+}
+
+// DIWHIGH gives the window's edges their high bits: V10 to V8 of its first
+// and stop lines and H8 of its left and right edges, on an ECS Agnus and
+// Denise or later; an original pair ignores it.
+void diwhigh_moves_the_window_past_the_old_range() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga}) {
+        const bool ecs = chipset != Chipset::Ocs;
+        Rig r;
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        // Both V8s set and the stop's H8: lines 0x12C to 0x12F.
+        put_high_window_list(r, 0x2101);
+        r.run(kPalTiming);
+        CHECK_EQ(r.frame->bitplanes[0x2C].planes != 0, !ecs);
+        CHECK(r.frame->bitplanes[0x12C].planes != 0);
+        CHECK(r.frame->bitplanes[0x12F].planes != 0);
+        CHECK(r.frame->bitplanes[0x130].planes == 0);
+        // Both H8s set, the V8s clear: lines 0x2C to 0x2F, from position 0x181.
+        put_high_window_list(r, 0x2020);
+        r.run(kPalTiming);
+        CHECK(r.frame->bitplanes[0x2C].planes != 0);
+        CHECK_EQ(r.frame->bitplanes[0x30].planes != 0, !ecs);
+        CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_start}, ecs ? 0x181u : 0x81u);
+        CHECK_EQ(u32{r.frame->bitplanes[0x2C].window_stop}, 0x1C1u);
+    }
+}
+
 // Sets pixel x of line y (from the window's top) to colour in the planes at
 // kPlanes.
 void set_pixel(Rig& r, u32 planes, u32 x, u32 y, u32 colour) {
@@ -2043,6 +2087,9 @@ void the_colours_and_the_display_show_from_the_beam() {
     CHECK(CustomChips::shows_from_the_beam(CustomChips::BPLCON4, 2));
     CHECK(CustomChips::shows_from_the_beam(CustomChips::FMODE, 2));
     CHECK(CustomChips::shows_from_the_beam(CustomChips::DIWSTRT, 4));
+    CHECK(CustomChips::shows_from_the_beam(CustomChips::DIWHIGH, 2));
+    CHECK(!CustomChips::shows_from_the_beam(CustomChips::DIWHIGH + 2, 2));
+    CHECK(!CustomChips::shows_from_the_beam(CustomChips::DIWHIGH - 2, 2));
     CHECK(CustomChips::shows_from_the_beam(CustomChips::DDFSTOP, 2));
     // A long write that ends in one.
     CHECK(CustomChips::shows_from_the_beam(CustomChips::COLOR00 - 2, 4));
@@ -2203,6 +2250,7 @@ void copper_bltsizh_starts_a_big_blit() {
 int main() {
     the_dma_pointers_and_modulos_move_with_the_beam();
     the_colours_and_the_display_show_from_the_beam();
+    diwhigh_moves_the_window_past_the_old_range();
     a_banked_list_loads_the_palette();
     colour00_moves_make_segments_only_in_bank_0();
     an_old_list_shows_alike_on_every_chip_set();

@@ -421,6 +421,27 @@ void sprites_show_only_inside_the_window() {
     CHECK_EQ(span.first, span.stop);
 }
 
+// The sprites show in the window DIWHIGH gives, as the planes do.
+void sprites_follow_diwhigh() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs}) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.enable_sprite_dma();
+        r.put(0x2000, {0x2840, 0x3000, 0xFFFF, 0x0000, 0xFFFF, 0x0000, 0xFFFF, 0x0000,
+                       0xFFFF, 0x0000, 0xFFFF, 0x0000, 0xFFFF, 0x0000, 0xFFFF, 0x0000,
+                       0xFFFF, 0x0000});
+        put_prefix(r);
+        // The start's H8 and the stop's, the stop's V8: from 0x181 to 0x1C1,
+        // lines 0x2C to 0x12B.
+        put_moves(r, {0x01E4, 0x2120, 0x0120, 0x0000, 0x0122, 0x2000, 0xFFFF, 0xFFFE});
+        r.run();
+        CHECK_EQ(r.frame->sprites[0x2C].count, 1u);
+        CHECK_EQ(u32{r.frame->sprites[0x2C].window_start},
+                 chipset == Chipset::Ocs ? 0x81u : 0x181u);
+        CHECK_EQ(u32{r.frame->sprites[0x2C].window_stop}, 0x1C1u);
+    }
+}
+
 std::unique_ptr<CopperFrame> priority_frame(u16 bplcon2) {
     Rig r;
     r.chips.write_word(CustomChips::DMACON,
@@ -1117,6 +1138,7 @@ int main() {
     a_position_rewritten_in_the_line_shows_the_sprite_twice();
     a_later_start_cuts_the_one_before();
     sprites_show_only_inside_the_window();
+    sprites_follow_diwhigh();
     priority_puts_pairs_in_front_of_or_behind_the_playfield();
     dual_playfields_keep_their_own_sprite_priority();
     a_sprite_meets_each_dual_playfield_apart();

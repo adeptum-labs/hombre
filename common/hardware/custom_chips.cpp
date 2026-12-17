@@ -77,6 +77,7 @@ void CustomChips::reset() {
     bplcon4_.store(kBplcon4Reset);
     diwstrt_.store(0);
     diwstop_.store(0);
+    diwhigh_.store(0);
     ddfstrt_.store(0);
     ddfstop_.store(0);
     bpl1mod_.store(0);
@@ -371,9 +372,18 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             break;
         case DIWSTRT:
             diwstrt_.store(value);
+            diwhigh_.store(0);
             break;
         case DIWSTOP:
             diwstop_.store(value);
+            diwhigh_.store(0);
+            break;
+        case DIWHIGH:
+            // An ECS Agnus and Denise's: H8 and V10 to V8, AGA's H1 and H0.
+            if (has_ecs()) {
+                diwhigh_.store(kDiwhighSet |
+                               (value & (has_aga() ? kAgaDiwhighMask : kEcsDiwhighMask)));
+            }
             break;
         case CLXCON:
             clxcon_.store(value);
