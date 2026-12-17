@@ -169,16 +169,19 @@ bool DosOps::resolve_from_lock(Dos& d, Bus& b, u32 base_lock, const char* name, 
 
 // True if the path of root and of everything below it fits in kMaxPath.
 bool DosOps::ram_subtree_paths_fit(const RamFs& ram, u32 root) {
+    if (!ram.valid(root)) {
+        return true;
+    }
     char path[Dos::kMaxPath];
-    for (u32 i = 0; i < RamFs::kMaxNodes; ++i) {
-        if (!ram.valid(i)) {
-            continue;
-        }
-        u32 cur = i;
-        while (cur != root && cur != RamFs::kNone) {
-            cur = ram.parent(cur);
-        }
-        if (cur == root && !ram_node_path(ram, i, path)) {
+    if (!ram_node_path(ram, root, path)) {
+        return false;
+    }
+    if (!ram.node(root).is_dir) {
+        return true;
+    }
+    for (u32 child = ram.next_child(root, RamFs::kNone); child != RamFs::kNone;
+         child = ram.next_child(root, child)) {
+        if (!ram_subtree_paths_fit(ram, child)) {
             return false;
         }
     }

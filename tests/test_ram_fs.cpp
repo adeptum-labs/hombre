@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "ram_fs.hpp"
 
 #include <cstddef>
@@ -427,17 +428,174 @@ void a_write_made_during_an_alloc_keeps_its_data() {
     CHECK_EQ(f.fake.live, f.fs.node(file).capacity);
 }
 
-void node_table_full() {
+void thousands_of_nodes() {
     Fixture f;
-    for (u32 i = 0; i + 1 < RamFs::kMaxNodes; ++i) {
+    const u32 drawer = make_dir(f.fs, 0, "drawer");
+    for (u32 i = 0; i < 300; ++i) {
+        const std::string name = "d" + std::to_string(i);
+        u32 out = RamFs::kNone;
+        CHECK_EQ(f.fs.create_file(drawer, name.c_str(), out), 0u);
+    }
+    for (u32 i = 0; i < 5000; ++i) {
         const std::string name = "f" + std::to_string(i);
         u32 out = RamFs::kNone;
         CHECK_EQ(f.fs.create_file(0, name.c_str(), out), 0u);
     }
-    CHECK_EQ(f.fs.used_nodes(), RamFs::kMaxNodes);
-    u32 out = RamFs::kNone;
-    CHECK_EQ(f.fs.create_file(0, "overflow", out), ERROR_DISK_FULL);
-    CHECK_EQ(f.fs.used_nodes(), RamFs::kMaxNodes);
+    CHECK_EQ(f.fs.used_nodes(), 5302u);
+    u32 last = 0;
+    u32 count = 0;
+    for (u32 child = f.fs.next_child(0, RamFs::kNone); child != RamFs::kNone;
+         child = f.fs.next_child(0, child)) {
+        CHECK(child > last);
+        last = child;
+        ++count;
+    }
+    CHECK_EQ(count, 5001u);
+}
+
+void lowest_free_index_first() {
+    Fixture f;
+    const u32 a = make_file(f.fs, 0, "a");
+    const u32 b = make_file(f.fs, 0, "b");
+    const u32 c = make_file(f.fs, 0, "c");
+    const u32 d = make_file(f.fs, 0, "d");
+    CHECK_EQ(f.fs.remove(b), 0u);
+    CHECK_EQ(f.fs.remove(d), 0u);
+    const u32 again_b = make_file(f.fs, 0, "e");
+    const u32 again_d = make_file(f.fs, 0, "g");
+    CHECK_EQ(again_b, b);
+    CHECK_EQ(again_d, d);
+    const u32 expected[4] = {a, b, c, d};
+    u32 node = f.fs.next_child(0, RamFs::kNone);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK_EQ(node, expected[i]);
+        node = f.fs.next_child(0, node);
+    }
+    CHECK_EQ(node, RamFs::kNone);
+}
+
+void a_stale_cursor_still_lists() {
+    Fixture f;
+    const u32 a = make_file(f.fs, 0, "a");
+    const u32 b = make_file(f.fs, 0, "b");
+    const u32 c = make_file(f.fs, 0, "c");
+    const u32 child = f.fs.next_child(0, a);
+    CHECK_EQ(child, b);
+    CHECK_EQ(f.fs.remove(child), 0u);
+    CHECK_EQ(f.fs.next_child(0, child), c);
+}
+
+void rename_keeps_index_order() {
+    Fixture f;
+    const u32 low = make_file(f.fs, 0, "low");
+    const u32 drawer = make_dir(f.fs, 0, "drawer");
+    const u32 high1 = make_file(f.fs, drawer, "one");
+    const u32 high2 = make_file(f.fs, drawer, "two");
+    CHECK_EQ(f.fs.rename(low, drawer, "moved"), 0u);
+    const u32 expected[3] = {low, high1, high2};
+    u32 node = f.fs.next_child(drawer, RamFs::kNone);
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK_EQ(node, expected[i]);
+        node = f.fs.next_child(drawer, node);
+    }
+    CHECK_EQ(node, RamFs::kNone);
+}
+
+void no_table_memory_fails_cleanly() {
+    Fixture f;
+    for (u32 i = 1; i < RamFs::kNodesPerPage; ++i) {
+        const std::string name = "f" + std::to_string(i);
+        u32 out = RamFs::kNone;
+        CHECK_EQ(f.fs.create_file(0, name.c_str(), out), 0u);
+    }
+    CHECK_EQ(f.fs.table_pages(), 1u);
+    CHECK_EQ(f.fs.used_nodes(), RamFs::kNodesPerPage);
+    std::vector<u32> before;
+    for (u32 child = f.fs.next_child(0, RamFs::kNone); child != RamFs::kNone;
+         child = f.fs.next_child(0, child)) {
+        before.push_back(child);
+    }
+    {
+        FailingMemory none(0);
+        u32 out = RamFs::kNone;
+        CHECK_EQ(f.fs.create_file(0, "overflow", out), ERROR_DISK_FULL);
+    }
+    CHECK_EQ(f.fs.table_pages(), 1u);
+    CHECK_EQ(f.fs.used_nodes(), RamFs::kNodesPerPage);
+    std::vector<u32> after;
+    for (u32 child = f.fs.next_child(0, RamFs::kNone); child != RamFs::kNone;
+         child = f.fs.next_child(0, child)) {
+        after.push_back(child);
+    }
+    CHECK(after == before);
+}
+
+struct FakeTable {
+    RamFs::Node* pages[4]{};
+    bool live[4]{};
+    u32 live_count = 0;
+    u32 takes = 0;
+    u32 gives = 0;
+
+    ~FakeTable() {
+        for (RamFs::Node* page : pages) {
+            delete[] page;
+        }
+    }
+
+    static bool take(void* ctx, void*& at, u64& id) {
+        FakeTable& t = *static_cast<FakeTable*>(ctx);
+        for (u32 i = 0; i < 4; ++i) {
+            if (!t.live[i]) {
+                if (t.pages[i] == nullptr) {
+                    t.pages[i] = new RamFs::Node[RamFs::kNodesPerPage]();
+                }
+                t.live[i] = true;
+                at = t.pages[i];
+                id = i + 1;
+                ++t.live_count;
+                ++t.takes;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void give(void* ctx, u64 id) {
+        FakeTable& t = *static_cast<FakeTable*>(ctx);
+        CHECK(id >= 1u && id <= 4u);
+        const u32 slot = static_cast<u32>(id - 1);
+        CHECK(t.live[slot]);
+        t.live[slot] = false;
+        --t.live_count;
+        ++t.gives;
+    }
+};
+
+void store_pages_hold_the_table() {
+    FakeTable table;
+    RamFs::Store store{};
+    store.ctx = &table;
+    store.take_table = FakeTable::take;
+    store.give_table = FakeTable::give;
+    RamFs fs;
+    CHECK(fs.init(store));
+    CHECK_EQ(fs.table_pages(), 1u);
+    CHECK_EQ(table.live_count, 1u);
+    CHECK_EQ(table.takes, 1u);
+    for (u32 i = 0; i < RamFs::kNodesPerPage; ++i) {
+        const std::string name = "f" + std::to_string(i);
+        u32 out = RamFs::kNone;
+        CHECK_EQ(fs.create_file(0, name.c_str(), out), 0u);
+    }
+    CHECK_EQ(fs.table_pages(), 2u);
+    CHECK_EQ(table.live_count, 2u);
+    CHECK_EQ(table.takes, 2u);
+    CHECK(fs.init(RamFs::Store{}));
+    CHECK_EQ(table.live_count, 0u);
+    CHECK_EQ(table.gives, 2u);
+    CHECK_EQ(fs.table_pages(), 1u);
+    CHECK_EQ(fs.used_nodes(), 1u);
 }
 
 void comment_limit() {
@@ -592,7 +750,12 @@ int main() {
     rename_case_only_keeps_node();
     alloc_failure_keeps_file();
     a_write_made_during_an_alloc_keeps_its_data();
-    node_table_full();
+    thousands_of_nodes();
+    lowest_free_index_first();
+    a_stale_cursor_still_lists();
+    rename_keeps_index_order();
+    no_table_memory_fails_cleanly();
+    store_pages_hold_the_table();
     comment_limit();
     protection_and_date_stored();
     new_nodes_stamped();

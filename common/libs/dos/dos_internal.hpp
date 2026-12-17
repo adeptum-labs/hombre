@@ -565,6 +565,27 @@ struct DosOps {
         return d.high_ != nullptr && d.high_->grow(data, bytes);
     }
 
+    static bool ram_take_table(void* ctx, void*& at, u64& id) {
+        Dos& d = of(ctx);
+        if (d.high_ == nullptr) {
+            return false;
+        }
+        const u64 phys = d.high_->take_table_page();
+        if (phys == 0) {
+            return false;
+        }
+        at = d.high_->table_page(phys);
+        id = phys;
+        return true;
+    }
+
+    static void ram_give_table(void* ctx, u64 id) {
+        Dos& d = of(ctx);
+        if (d.high_ != nullptr) {
+            d.high_->give_table_page(id);
+        }
+    }
+
     static void ram_read(void* ctx, u32 addr, u32 pos, u8* dst, u32 n);
     static void ram_write(void* ctx, u32 addr, u32 pos, const u8* src, u32 n);
 

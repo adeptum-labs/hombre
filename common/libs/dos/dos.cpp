@@ -526,7 +526,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     // list under Forbid alone waits for its writers instead.
     (void)exec.add_forbid_gate(ForbidGate{"the DOS list", &DosOps::forbid_gate_semaphores, this});
 
-    ram_.init(RamFs::Store{
+    const RamFs::Store ram_store{
         this,
         DosOps::ram_alloc,
         DosOps::ram_free,
@@ -534,7 +534,12 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         DosOps::ram_write,
         DosOps::ram_now,
         high_ != nullptr ? DosOps::ram_grow : nullptr,
-    });
+        high_ != nullptr ? DosOps::ram_take_table : nullptr,
+        high_ != nullptr ? DosOps::ram_give_table : nullptr,
+    };
+    if (!ram_.init(ram_store)) {
+        LogLine().text("dos: RAM: has no memory for its table").send();
+    }
     if (high_ != nullptr) {
         LogLine().text("dos: RAM: keeps its files in high memory").send();
     }

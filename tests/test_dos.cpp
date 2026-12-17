@@ -7851,6 +7851,7 @@ void ram_files_live_past_the_guest() {
     CHECK(store.init(src.source()));
     g_dos.set_high_store(&store);
     Rig r;
+    const u64 tables = store.pages_used();
     const u32 out = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);
     const u32 in = exec_call(r, exec_lvo::AllocMem, 65536, MEMF_PUBLIC);
     CHECK(out != 0 && in != 0);
@@ -7864,7 +7865,7 @@ void ram_files_live_past_the_guest() {
     CHECK_EQ(r.call(dos_lvo::Write, fh, out, 65536), 65536u);
     CHECK_EQ(exec_call(r, exec_lvo::AvailMem, 0, MEMF_PUBLIC), avail);
     // 16 data pages and the page of addresses above them.
-    CHECK_EQ(store.pages_used(), 17u);
+    CHECK_EQ(store.pages_used(), tables + 17u);
     CHECK(r.call(dos_lvo::Close, fh) != 0);
     const u32 back = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
     CHECK(back != 0);
@@ -7874,7 +7875,7 @@ void ram_files_live_past_the_guest() {
         CHECK_EQ(r.get8(in + i), (i * 7) & 0xFFu);
     }
     CHECK_EQ(r.call(dos_lvo::DeleteFile, kData), DOSTRUE);
-    CHECK_EQ(store.pages_used(), 0u);
+    CHECK_EQ(store.pages_used(), tables);
 }
 
 // With no Sys drawer in ENV: yet, the seed makes it.

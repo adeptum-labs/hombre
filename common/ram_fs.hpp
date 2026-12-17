@@ -24,19 +24,27 @@
 #pragma once
 
 #include "dos_errors.hpp"
+#include "nothrow_array.hpp"
+#include "table_memory.hpp"
 #include "types.hpp"
+
+#include <new>
 
 namespace hombre {
 
-// In-memory volume over a caller-provided store: the node table is fixed and
+// In-memory volume over a caller-provided store: the node table lives in
+// pages of nodes, from the store past the guest or from table memory, and
 // the contents live in the store, in guest memory or in memory the guest
-// cannot reach, so no heap is used.
+// cannot reach.
 class RamFs {
 public:
-    static constexpr u32 kMaxNodes = 1024;
+    // fib_DiskKey is node + 1 and dos keeps keys from 0xFFF00000 up for its
+    // built-in files.
+    static constexpr u32 kMaxNodes = 0xFFF00000u - 1;
     static constexpr u32 kMaxName = 30;
     static constexpr u32 kMaxComment = 79;
     static constexpr u32 kNone = 0xFFFFFFFF;
+    static constexpr u32 kTableBytes = 4096;
 
     struct Date {
         u32 days = 0;
@@ -48,6 +56,10 @@ public:
         bool used = false;
         bool is_dir = false;
         u32 parent = kNone;
+        u32 first_child = kNone;   // a directory's children, in ascending index order
+        u32 last_child = kNone;
+        u32 next_sibling = kNone;
+        u32 prev_sibling = kNone;
         char name[kMaxName + 1]{};
         u32 protection = 0;  // Amiga semantics: a set low bit denies access
         Date date;
@@ -58,6 +70,8 @@ public:
         u32 open_count = 0;
         u32 owner = 0;  // owner UID in the high word, GID in the low word
     };
+
+    static constexpr u32 kNodesPerPage = kTableBytes / sizeof(Node);
 
     struct Store {
         void* ctx = nullptr;
@@ -71,39 +85,79 @@ public:
         // copied; false when there is no memory. Null for a store whose
         // blocks cannot grow: a file then moves to a block twice as large.
         bool (*grow)(void* ctx, u32 data, u32 bytes) = nullptr;
+        // A cleared page of kTableBytes for the node table: its address in at
+        // and a number that names it to give_table. False when there is no
+        // memory. Null take_table: the pages come from TableMemory.
+        bool (*take_table)(void* ctx, void*& at, u64& id) = nullptr;
+        void (*give_table)(void* ctx, u64 id) = nullptr;
     };
 
     constexpr RamFs() = default;
-
-    // Forgets every node and the store without freeing anything, for a
-    // store whose memory is gone. Clears in place: a RamFs is too large for
-    // a temporary on a kernel stack.
-    void reset() {
-        for (u32 i = 0; i < kMaxNodes; ++i) {
-            nodes_[i] = Node{};
+    ~RamFs() {
+        for (const Page& page : pages_) {
+            give_page(page);
         }
+    }
+    RamFs(const RamFs&) = delete;
+    RamFs& operator=(const RamFs&) = delete;
+
+    // Forgets store pages without giving them back (their memory is gone),
+    // gives TableMemory pages back and empties everything. valid(0) is then
+    // false.
+    void reset() {
+        for (const Page& page : pages_) {
+            if (!page.from_store) {
+                TableMemory::give(page.nodes);
+            }
+        }
+        pages_.clear();
+        free_.clear();
+        count_ = 0;
+        used_ = 0;
+        bytes_ = 0;
         store_ = Store{};
         ++dir_changes_;
     }
 
-    void init(const Store& store) {
+    // Frees the old volume, gives every table page back and makes a new
+    // root. False when there is no page for the root; every call then
+    // answers as for an empty table.
+    bool init(const Store& store) {
         if (store_.free != nullptr) {
-            for (u32 i = 0; i < kMaxNodes; ++i) {
-                free_data(nodes_[i]);
+            for (u32 i = 0; i < count_; ++i) {
+                if (at(i).used) {
+                    free_data(at(i));
+                }
             }
         }
-        for (u32 i = 0; i < kMaxNodes; ++i) {
-            nodes_[i] = Node{};
+        for (const Page& page : pages_) {
+            give_page(page);
         }
+        pages_.clear();
+        free_.clear();
+        count_ = 0;
+        used_ = 0;
+        bytes_ = 0;
         store_ = store;
         ++dir_changes_;
-        Node& root = nodes_[0];
+        Page page{};
+        if (!take_page(page)) {
+            return false;
+        }
+        if (!free_.reserve(kNodesPerPage) || !pages_.push_back(page)) {
+            give_page(page);
+            return false;
+        }
+        count_ = 1;
+        used_ = 1;
+        Node& root = at(0);
         root.used = true;
         root.is_dir = true;
         root.parent = kNone;
         root.protection = 0;
         copy_text(root.name, kMaxName, "Ram Disk");
         stamp(root);
+        return true;
     }
 
     u32 find(u32 dir, const char* name, u32& out) const {
@@ -146,7 +200,7 @@ public:
                 out = child;
                 return 0;
             }
-            if (error != 0 || !nodes_[child].is_dir) {
+            if (error != 0 || !at(child).is_dir) {
                 return ERROR_DIR_NOT_FOUND;
             }
             dir = child;
@@ -161,7 +215,7 @@ public:
         }
         u32 existing = kNone;
         if (find_child(dir, name, existing) == 0) {
-            Node& f = nodes_[existing];
+            Node& f = at(existing);
             if (f.is_dir) {
                 return ERROR_OBJECT_EXISTS;
             }
@@ -178,11 +232,14 @@ public:
         if (!take_free_node(index)) {
             return ERROR_DISK_FULL;
         }
-        Node& f = nodes_[index];
+        Node& f = at(index);
+        f = Node{};
         f.used = true;
         f.parent = dir;
         copy_text(f.name, kMaxName, name);
         stamp(f);
+        link_child(dir, index);
+        ++used_;
         out = index;
         return 0;
     }
@@ -200,12 +257,15 @@ public:
         if (!take_free_node(index)) {
             return ERROR_DISK_FULL;
         }
-        Node& d = nodes_[index];
+        Node& d = at(index);
+        d = Node{};
         d.used = true;
         d.is_dir = true;
         d.parent = dir;
         copy_text(d.name, kMaxName, name);
         stamp(d);
+        link_child(dir, index);
+        ++used_;
         out = index;
         ++dir_changes_;
         return 0;
@@ -215,21 +275,25 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        Node& n = nodes_[node];
+        Node& n = at(node);
         if (node == 0 || n.open_count > 0) {
             return ERROR_OBJECT_IN_USE;
         }
         if ((n.protection & 1u) != 0) {
             return ERROR_DELETE_PROTECTED;
         }
-        if (n.is_dir && next_child(node, kNone) != kNone) {
+        if (n.is_dir && n.first_child != kNone) {
             return ERROR_DIRECTORY_NOT_EMPTY;
         }
         if (n.is_dir) {
             ++dir_changes_;
         }
+        const u32 parent = n.parent;
+        unlink_child(parent, node);
         free_data(n);
-        nodes_[node] = Node{};
+        at(node) = Node{};
+        free_push(node);
+        --used_;
         return 0;
     }
 
@@ -244,7 +308,7 @@ public:
         if (error != 0) {
             return error;
         }
-        for (u32 dir = new_dir; dir != kNone; dir = nodes_[dir].parent) {
+        for (u32 dir = new_dir; dir != kNone; dir = at(dir).parent) {
             if (dir == node) {
                 return ERROR_OBJECT_IN_USE;
             }
@@ -253,8 +317,12 @@ public:
         if (find_child(new_dir, new_name, existing) == 0 && existing != node) {
             return ERROR_OBJECT_EXISTS;
         }
-        Node& n = nodes_[node];
-        n.parent = new_dir;
+        Node& n = at(node);
+        if (new_dir != n.parent) {
+            unlink_child(n.parent, node);
+            n.parent = new_dir;
+            link_child(new_dir, node);
+        }
         copy_text(n.name, kMaxName, new_name);
         if (n.is_dir) {
             ++dir_changes_;
@@ -272,7 +340,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        const Node& f = nodes_[node];
+        const Node& f = at(node);
         if (f.is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
@@ -292,7 +360,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        Node& f = nodes_[node];
+        Node& f = at(node);
         if (f.is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
@@ -321,7 +389,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        Node& f = nodes_[node];
+        Node& f = at(node);
         if (f.is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
@@ -346,7 +414,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        nodes_[node].protection = protection;
+        at(node).protection = protection;
         return 0;
     }
 
@@ -354,7 +422,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        nodes_[node].owner = owner;
+        at(node).owner = owner;
         return 0;
     }
 
@@ -372,7 +440,7 @@ public:
             }
             ++length;
         }
-        copy_text(nodes_[node].comment, kMaxComment, comment);
+        copy_text(at(node).comment, kMaxComment, comment);
         return 0;
     }
 
@@ -380,7 +448,7 @@ public:
         if (!valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        Node& n = nodes_[node];
+        Node& n = at(node);
         n.date.days = days;
         n.date.minute = minute;
         n.date.tick = tick;
@@ -396,8 +464,8 @@ public:
         u32 minute = 0;
         u32 tick = 0;
         store_.now(store_.ctx, days, minute, tick);
-        for (u32 i = 0; i < kMaxNodes; ++i) {
-            Node& n = nodes_[i];
+        for (u32 i = 0; i < count_; ++i) {
+            Node& n = at(i);
             if (n.used && n.date.days == 0 && n.date.minute == 0 && n.date.tick == 0) {
                 n.date.days = days;
                 n.date.minute = minute;
@@ -408,70 +476,79 @@ public:
 
     void retain(u32 node) {
         if (valid(node)) {
-            ++nodes_[node].open_count;
+            ++at(node).open_count;
         }
     }
 
     void release(u32 node) {
-        if (valid(node) && nodes_[node].open_count > 0) {
-            --nodes_[node].open_count;
+        if (valid(node) && at(node).open_count > 0) {
+            --at(node).open_count;
         }
     }
 
-    bool valid(u32 node) const { return node < kMaxNodes && nodes_[node].used; }
+    bool valid(u32 node) const { return node < count_ && at(node).used; }
 
-    const Node& node(u32 idx) const { return nodes_[idx]; }
+    const Node& node(u32 idx) const { return idx < count_ ? at(idx) : empty_node(); }
 
-    u32 parent(u32 node) const { return valid(node) ? nodes_[node].parent : kNone; }
+    u32 parent(u32 node) const { return valid(node) ? at(node).parent : kNone; }
 
     template <class F>
     void list(u32 dir, F&& visit) const {
-        if (!valid(dir) || !nodes_[dir].is_dir) {
+        if (!valid(dir) || !at(dir).is_dir) {
             return;
         }
-        for (u32 i = 1; i < kMaxNodes; ++i) {
-            if (nodes_[i].used && nodes_[i].parent == dir) {
-                visit(i);
-            }
+        for (u32 i = at(dir).first_child; i != kNone; i = at(i).next_sibling) {
+            visit(i);
         }
     }
 
     u32 next_child(u32 dir, u32 after) const {
-        if (!valid(dir) || !nodes_[dir].is_dir) {
+        if (!valid(dir) || !at(dir).is_dir) {
             return kNone;
         }
-        for (u32 i = after == kNone ? 1u : after + 1u; i < kMaxNodes; ++i) {
-            if (nodes_[i].used && nodes_[i].parent == dir) {
+        const Node& d = at(dir);
+        if (after == kNone) {
+            return d.first_child;
+        }
+        if (valid(after) && at(after).parent == dir) {
+            return at(after).next_sibling;
+        }
+        for (u32 i = d.first_child; i != kNone; i = at(i).next_sibling) {
+            if (i > after) {
                 return i;
             }
         }
         return kNone;
     }
 
-    u32 used_nodes() const {
-        u32 count = 0;
-        for (u32 i = 0; i < kMaxNodes; ++i) {
-            if (nodes_[i].used) {
-                ++count;
-            }
-        }
-        return count;
-    }
+    u32 used_nodes() const { return used_; }
 
-    u64 bytes_used() const {
-        u64 total = 0;
-        for (u32 i = 0; i < kMaxNodes; ++i) {
-            if (nodes_[i].used && !nodes_[i].is_dir) {
-                total += nodes_[i].capacity;
-            }
-        }
-        return total;
-    }
+    u64 bytes_used() const { return bytes_; }
+
+    u32 table_pages() const { return pages_.size(); }
 
 private:
+    struct Page {
+        Node* nodes;
+        u64 id;
+        bool from_store;
+    };
+
     static constexpr u32 kChunk = 256;
     static constexpr u32 kPage = 4096;
     static constexpr u32 kMinCapacity = 256;
+
+    static const Node& empty_node() {
+        static const Node empty{};
+        return empty;
+    }
+
+    Node& at(u32 index) {
+        return pages_[index / kNodesPerPage].nodes[index % kNodesPerPage];
+    }
+    const Node& at(u32 index) const {
+        return pages_[index / kNodesPerPage].nodes[index % kNodesPerPage];
+    }
 
     static char lower_ascii(char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
@@ -509,11 +586,128 @@ private:
         dst[i] = '\0';
     }
 
+    bool take_page(Page& page) {
+        if (store_.take_table != nullptr) {
+            void* at_page = nullptr;
+            u64 id = 0;
+            if (!store_.take_table(store_.ctx, at_page, id)) {
+                return false;
+            }
+            page = Page{static_cast<Node*>(at_page), id, true};
+        } else {
+            void* block = TableMemory::take(kTableBytes);
+            if (block == nullptr) {
+                return false;
+            }
+            page = Page{static_cast<Node*>(block), 0, false};
+        }
+        for (u32 i = 0; i < kNodesPerPage; ++i) {
+            ::new (page.nodes + i) Node{};
+        }
+        return true;
+    }
+
+    void give_page(const Page& page) {
+        if (!page.from_store) {
+            TableMemory::give(page.nodes);
+        } else if (store_.give_table != nullptr) {
+            store_.give_table(store_.ctx, page.id);
+        }
+    }
+
+    void free_push(u32 index) {
+        free_.push_back(index);
+        u32 i = free_.size() - 1;
+        while (i > 0) {
+            const u32 parent = (i - 1) / 2;
+            if (free_[parent] <= free_[i]) {
+                break;
+            }
+            const u32 swap = free_[parent];
+            free_[parent] = free_[i];
+            free_[i] = swap;
+            i = parent;
+        }
+    }
+
+    u32 free_pop() {
+        const u32 top = free_[0];
+        const u32 last = free_.back();
+        free_.pop_back();
+        if (!free_.empty()) {
+            free_[0] = last;
+            u32 i = 0;
+            while (true) {
+                const u32 left = 2 * i + 1;
+                if (left >= free_.size()) {
+                    break;
+                }
+                u32 smallest = left;
+                if (left + 1 < free_.size() && free_[left + 1] < free_[left]) {
+                    smallest = left + 1;
+                }
+                if (free_[i] <= free_[smallest]) {
+                    break;
+                }
+                const u32 swap = free_[i];
+                free_[i] = free_[smallest];
+                free_[smallest] = swap;
+                i = smallest;
+            }
+        }
+        return top;
+    }
+
+    void link_child(u32 dir, u32 child) {
+        Node& d = at(dir);
+        Node& c = at(child);
+        u32 prev = kNone;
+        u32 next = d.first_child;
+        if (d.last_child != kNone && child < d.last_child) {
+            while (next != kNone && next < child) {
+                prev = next;
+                next = at(next).next_sibling;
+            }
+        } else if (d.last_child != kNone) {
+            prev = d.last_child;
+            next = kNone;
+        }
+        c.prev_sibling = prev;
+        c.next_sibling = next;
+        if (prev == kNone) {
+            d.first_child = child;
+        } else {
+            at(prev).next_sibling = child;
+        }
+        if (next == kNone) {
+            d.last_child = child;
+        } else {
+            at(next).prev_sibling = child;
+        }
+    }
+
+    void unlink_child(u32 dir, u32 child) {
+        Node& d = at(dir);
+        Node& c = at(child);
+        if (c.prev_sibling == kNone) {
+            d.first_child = c.next_sibling;
+        } else {
+            at(c.prev_sibling).next_sibling = c.next_sibling;
+        }
+        if (c.next_sibling == kNone) {
+            d.last_child = c.prev_sibling;
+        } else {
+            at(c.next_sibling).prev_sibling = c.prev_sibling;
+        }
+        c.prev_sibling = kNone;
+        c.next_sibling = kNone;
+    }
+
     u32 check_parent(u32 dir, const char* name) const {
         if (!valid(dir)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        if (!nodes_[dir].is_dir) {
+        if (!at(dir).is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
         if (!valid_name(name)) {
@@ -523,8 +717,8 @@ private:
     }
 
     u32 find_child(u32 dir, const char* name, u32& out) const {
-        for (u32 i = 1; i < kMaxNodes; ++i) {
-            if (nodes_[i].used && nodes_[i].parent == dir && same_name(nodes_[i].name, name)) {
+        for (u32 i = at(dir).first_child; i != kNone; i = at(i).next_sibling) {
+            if (same_name(at(i).name, name)) {
                 out = i;
                 return 0;
             }
@@ -532,14 +726,30 @@ private:
         return ERROR_OBJECT_NOT_FOUND;
     }
 
-    bool take_free_node(u32& index) const {
-        for (u32 i = 1; i < kMaxNodes; ++i) {
-            if (!nodes_[i].used) {
-                index = i;
-                return true;
+    bool take_free_node(u32& index) {
+        if (!free_.empty()) {
+            index = free_pop();
+            return true;
+        }
+        if (count_ == kMaxNodes) {
+            return false;
+        }
+        if (count_ == pages_.size() * kNodesPerPage) {
+            Page page{};
+            if (!take_page(page)) {
+                return false;
+            }
+            if (!free_.reserve(count_ + kNodesPerPage)) {
+                give_page(page);
+                return false;
+            }
+            if (!pages_.push_back(page)) {
+                give_page(page);
+                return false;
             }
         }
-        return false;
+        index = count_++;
+        return true;
     }
 
     u32 reserve(Node& f, u32 needed) {
@@ -564,6 +774,7 @@ private:
             if (!store_.grow(store_.ctx, f.data, new_capacity)) {
                 return ERROR_DISK_FULL;
             }
+            bytes_ += new_capacity - f.capacity;
             f.capacity = new_capacity;
             return 0;
         }
@@ -584,6 +795,8 @@ private:
         if (f.data != 0 && f.capacity > 0) {
             store_.free(store_.ctx, f.data, f.capacity);
         }
+        bytes_ -= f.capacity;
+        bytes_ += new_capacity;
         f.data = addr;
         f.capacity = new_capacity;
         return 0;
@@ -616,8 +829,11 @@ private:
     }
 
     void free_data(Node& f) {
-        if (f.used && !f.is_dir && f.data != 0 && f.capacity > 0) {
-            store_.free(store_.ctx, f.data, f.capacity);
+        if (f.used && !f.is_dir) {
+            if (f.data != 0 && f.capacity > 0) {
+                store_.free(store_.ctx, f.data, f.capacity);
+            }
+            bytes_ -= f.capacity;
         }
         f.data = 0;
         f.capacity = 0;
@@ -630,8 +846,12 @@ private:
     }
 
     Store store_{};
+    NothrowArray<Page> pages_;
+    NothrowArray<u32> free_;
     u32 dir_changes_ = 0;
-    Node nodes_[kMaxNodes]{};
+    u32 count_ = 0;
+    u32 used_ = 0;
+    u64 bytes_ = 0;
 };
 
 }  // namespace hombre
