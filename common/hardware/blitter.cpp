@@ -33,6 +33,8 @@ constexpr u16 kPointerMask = 0xFFFE;
 constexpr u16 kModuloMask = 0xFFFE;
 
 constexpr u32 kMintermMask = 0x00FF;
+constexpr u32 kBltsizvMask = 0x7FFF;
+constexpr u32 kBltsizhMask = 0x07FF;
 constexpr u32 kShiftShift = 12;
 constexpr u32 kShiftMask = 0x0F;
 constexpr u16 kUseA = 0x0800;
@@ -230,10 +232,11 @@ bool Blitter::write_word(u32 reg, u16 value) {
         case BLTALWM:
             alwm_.store(value);
             return false;
-        case BLTSIZE: {
+        case BLTSIZE:
+        case BLTSIZH: {
             // The processor's blit runs whole on its own, apart from one the
             // copper started, which the tick may be running meanwhile.
-            const BlitSize size = bltsize_of(value);
+            const BlitSize size = size_of(reg, value);
             take_size(size);
             Progress whole{size.rows, 0, 0, true, false};
             u32 unbounded = ~0u;
@@ -244,6 +247,15 @@ bool Blitter::write_word(u32 reg, u16 value) {
             }
             zero_.store(whole.zero ? 1 : 0);
             return true;
+        }
+        case BLTCON0L:
+            // The minterm alone; the shifts and channels stay.
+            con0_.store(static_cast<u16>((con0_.load() & ~kMintermMask) | (value & kMintermMask)));
+            return false;
+        case BLTSIZV: {
+            const u32 rows = value & kBltsizvMask;
+            height_.store(rows != 0 ? rows : kLargestBigBlit.rows);
+            return false;
         }
         case BLTCMOD:
         case BLTBMOD:
@@ -276,6 +288,15 @@ bool Blitter::write_word(u32 reg, u16 value) {
     }
 }
 
+BlitSize Blitter::size_of(u32 reg, u16 value) {
+    if (reg != BLTSIZH) {
+        return bltsize_of(value);
+    }
+    // A field of 0 taken as the largest, as BLTSIZE's is.
+    const u32 words = value & kBltsizhMask;
+    return BlitSize{words != 0 ? words : kLargestBigBlit.words, height_.load()};
+}
+
 bool Blitter::line_mode() {
     return (con1_.load() & kLineMode) != 0;
 }
@@ -305,6 +326,7 @@ BlitWrites Blitter::writes(const BlitSize& size) {
 void Blitter::take_size(const BlitSize& size) {
     words_.store(size.words);
     rows_.store(size.rows);
+    height_.store(size.rows);
 }
 
 bool Blitter::start(const BlitSize& size) {

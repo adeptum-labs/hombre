@@ -912,6 +912,120 @@ void bltsize_gives_words_and_rows() {
     CHECK((bltsize_of(1 << 6) == BlitSize{64, 1}));
 }
 
+// An ECS Agnus's BLTSIZV holds the height and BLTSIZH starts the blit with
+// it: 1100 rows of one word, more than BLTSIZE can ask for.
+void bltsizh_starts_a_blit_of_bltsizv_rows() {
+    Rig r;
+    for (u32 at = 0x1000; at < 0x1900; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x1000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, kClear);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(!r.blitter.write_word(Blitter::BLTSIZV, 1100));
+    CHECK_EQ(r.get(0x1000), 0xFFFFu);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 1));
+    CHECK_EQ(r.get(0x1000), 0u);
+    CHECK_EQ(r.get(0x1000 + 1099 * 2), 0u);
+    CHECK_EQ(r.get(0x1000 + 1100 * 2), 0xFFFFu);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), 0x1000u + 1100 * 2);
+    // D alone: 2 cycles a word.
+    CHECK_EQ(r.blitter.cycles(), 2200u);
+    CHECK(r.blitter.zero());
+}
+
+// Fields of 0 are the largest; the bits above each field are not part of it.
+void the_big_size_registers_take_their_largest_at_0() {
+    Rig r;
+    r.blitter.write_word(Blitter::BLTSIZV, 0);
+    CHECK((r.blitter.size_of(Blitter::BLTSIZH, 0) == BlitSize{2048, 32768}));
+    r.blitter.write_word(Blitter::BLTSIZV, 0x8005);
+    CHECK((r.blitter.size_of(Blitter::BLTSIZH, 0xF801) == BlitSize{1, 5}));
+    CHECK((r.blitter.size_of(Blitter::BLTSIZE, 0) == BlitSize{64, 1024}));
+}
+
+// BLTSIZE sets the height a later BLTSIZH alone starts its blit with.
+void bltsize_sets_the_height_for_bltsizh() {
+    Rig r;
+    for (u32 at = 0x2000; at < 0x2010; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x1000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.run(kClear, 0, 1, 3);
+    r.set_pointer(Blitter::BLTDPTH, 0x2000);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 2));
+    CHECK_EQ(r.get(0x200A), 0u);
+    CHECK_EQ(r.get(0x200C), 0xFFFFu);
+}
+
+// BLTCON0L writes the minterm alone: with A's channel kept, minterm $0F
+// gives not A. All of the word would turn A off, none of it copy A.
+void bltcon0l_writes_the_minterm_alone() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    r.blitter.write_word(Blitter::BLTCON0L, 0xA50F);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    r.blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((1 << 6) | 1));
+    CHECK_EQ(r.get(0x200), 0xEDCBu);
+}
+
+// A line takes its length from BLTSIZV when BLTSIZH starts it.
+void a_line_takes_its_length_from_bltsizv() {
+    const Line line{0x0BCA, 0x0011, 0x0000, -8, 8, 0x1000, 0x0142};
+    Rig r;
+    r.line_setup();
+    r.load(line, line.cpt);
+    r.blitter.write_word(Blitter::BLTSIZV, 5);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 2));
+    r.expect_plane({{0x1000, 0x8000}, {0x1004, 0x6000}, {0x1008, 0x1800}});
+    CHECK_EQ(r.blitter.cycles(), 20u);
+}
+
+// A started big blit runs whole rows within its budget, and a row of 2048
+// words runs only on a budget that holds all of it.
+void a_started_big_blit_runs_rows_within_its_budget() {
+    Rig r;
+    for (u32 at = 0x1000; at < 0x2000; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x1000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, kClear);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    const BlitWrites writes = r.blitter.writes(BlitSize{1, 1100});
+    CHECK_EQ(writes.words, 1u);
+    CHECK_EQ(writes.rows, 1100u);
+    CHECK_EQ(writes.step, 2);
+    CHECK(r.blitter.start(BlitSize{1, 1100}));
+    u32 budget = 1000;
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(budget, 0u);
+    CHECK_EQ(r.get(0x1000 + 999 * 2), 0u);
+    CHECK_EQ(r.get(0x1000 + 1000 * 2), 0xFFFFu);
+    u32 more = 200;
+    CHECK(r.blitter.run(more));
+    CHECK_EQ(more, 100u);
+    CHECK_EQ(r.get(0x1000 + 1099 * 2), 0u);
+
+    for (u32 at = 0x1000; at < 0x2000; at += 2) {
+        r.put(at, 0xFFFF);
+    }
+    r.set_pointer(Blitter::BLTDPTH, 0x1000);
+    CHECK(r.blitter.start(BlitSize{2048, 1}));
+    u32 short_of_a_row = 2047;
+    CHECK(!r.blitter.run(short_of_a_row));
+    CHECK_EQ(short_of_a_row, 2047u);
+    CHECK_EQ(r.get(0x1000), 0xFFFFu);
+    u32 a_row = 2048;
+    CHECK(r.blitter.run(a_row));
+    CHECK_EQ(r.get(0x1FFE), 0u);
+}
+
 }
 
 int main() {
@@ -956,5 +1070,11 @@ int main() {
     a_blit_in_parts_carries_its_shift_across_them();
     a_started_line_runs_two_words_a_pixel();
     a_started_single_line_keeps_its_row_across_runs();
+    bltsizh_starts_a_blit_of_bltsizv_rows();
+    the_big_size_registers_take_their_largest_at_0();
+    bltsize_sets_the_height_for_bltsizh();
+    bltcon0l_writes_the_minterm_alone();
+    a_line_takes_its_length_from_bltsizv();
+    a_started_big_blit_runs_rows_within_its_budget();
     return check::finish("test_blitter");
 }

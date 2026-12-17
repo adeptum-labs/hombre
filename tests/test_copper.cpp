@@ -2175,6 +2175,31 @@ void bplam_moves_the_playfield_colours() {
     CHECK_EQ(ecs[second + c(0x89)], 0u);
 }
 
+// On an ECS Agnus a MOVE to BLTSIZH starts a blit of BLTSIZV's height, as
+// a MOVE to BLTSIZE does; an original Agnus ignores both.
+void copper_bltsizh_starts_a_big_blit() {
+    constexpr u32 kTarget = 0x6000;
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga}) {
+        const bool ecs = chipset != Chipset::Ocs;
+        Rig r;
+        r.chips.set_chipset(chipset);
+        for (u32 i = 0; i < 0x900; ++i) {
+            r.put(kTarget + i * 2, {0xFFFF});
+        }
+        r.chips.set_chip_memory(r.memory.data(), static_cast<u32>(r.memory.size()));
+        r.chips.write_word(CustomChips::COPCON, CustomChips::kCopperDanger);
+        // Clear 1100 rows of one word, D only.
+        r.put(kList, {0x0040, 0x0100, 0x0042, 0x0000, 0x0054, 0x0000,
+                      0x0056, static_cast<u16>(kTarget), 0x0066, 0x0000,
+                      0x005C, 1100, 0x005E, 0x0001, 0xFFFF, 0xFFFE});
+        r.run(kPalTiming);
+        CHECK_EQ(u32{r.memory[kTarget]}, ecs ? 0u : 0xFFu);
+        CHECK_EQ(u32{r.memory[kTarget + 1099 * 2 + 1]}, ecs ? 0u : 0xFFu);
+        CHECK_EQ(u32{r.memory[kTarget + 1100 * 2]}, 0xFFu);
+        CHECK_EQ((r.chips.intreq() & CustomChips::kBlitterInterrupt) != 0, ecs);
+    }
+}
+
 int main() {
     the_dma_pointers_and_modulos_move_with_the_beam();
     the_colours_and_the_display_show_from_the_beam();
@@ -2226,6 +2251,7 @@ int main() {
     a_handler_that_works_between_its_reads_sees_the_beam_as_it_is();
     a_handler_lags_the_beam_by_a_little_at_most();
     copper_blits_run_within_the_words_allowed();
+    copper_bltsizh_starts_a_big_blit();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
     the_row_sweep_counts_the_rows_looked_at();

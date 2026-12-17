@@ -94,7 +94,7 @@ struct Rig {
 
     // The processor copies the source over plane, A to D, at colour clock
     // hpos of line: the shadow takes the blit, then the blit is done whole.
-    void blit_plane(u32 plane, u32 line, u32 hpos) {
+    void blit_plane(u32 plane, u32 line, u32 hpos, bool big = false) {
         beam.run_to_line(line);
         const u32 target = kPlanes + plane * kPlaneBytes;
         chips.write_word(CustomChips::BLTCON0, 0x09F0);
@@ -108,6 +108,14 @@ struct Rig {
         chips.write_word(CustomChips::BLTAMOD, 0);
         chips.write_word(CustomChips::BLTDMOD, 0);
         const u16 size = static_cast<u16>(kRows << 6 | kWords);
+        if (big) {
+            chips.write_word(CustomChips::BLTSIZV, static_cast<u16>(kRows));
+            shadow.record(memory.data(), static_cast<u32>(memory.size()),
+                          chips.blit_writes(chips.blit_size_of(CustomChips::BLTSIZH, kWords)),
+                          beam_clock(kPalTiming, 0, line, hpos));
+            chips.write_word(CustomChips::BLTSIZH, static_cast<u16>(kWords), VideoNow{});
+            return;
+        }
         shadow.record(memory.data(), static_cast<u32>(memory.size()),
                       chips.blit_writes(bltsize_of(size)), beam_clock(kPalTiming, 0, line, hpos));
         chips.write_word(CustomChips::BLTSIZE, size, VideoNow{});
@@ -144,6 +152,18 @@ void the_blitter_overtakes_the_beam() {
     // 15 words of 2 cycles a row on the 148 colour clocks a line leaves it:
     // about 4.9 rows a line, from row 0 at line 100, where the beam shows row
     // 40. The beam's row is overtaken near line 110.
+    CHECK_EQ(r.shown(100, 4), kOld);
+    CHECK_EQ(r.shown(105, 4), kOld);
+    CHECK_EQ(r.shown(115, 4), kNew);
+    CHECK_EQ(r.shown(kFirstLine + kRows - 1, 4), kNew);
+}
+
+// A big blit shows from the beam as a BLTSIZE one of its size does: the
+// shadow takes BLTSIZV's height.
+void a_big_blit_shows_from_the_beam_alike() {
+    Rig r;
+    r.blit_plane(4, 100, 0, true);
+    r.beam.finish();
     CHECK_EQ(r.shown(100, 4), kOld);
     CHECK_EQ(r.shown(105, 4), kOld);
     CHECK_EQ(r.shown(115, 4), kNew);
@@ -234,6 +254,7 @@ void a_descending_blit_runs_from_the_end() {
 int main() {
     a_blit_behind_the_beam_does_not_show();
     the_blitter_overtakes_the_beam();
+    a_big_blit_shows_from_the_beam_alike();
     blits_run_in_turn();
     a_descending_blit_runs_from_the_end();
     return check::finish("test_blit_shadow");

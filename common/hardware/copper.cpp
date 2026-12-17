@@ -479,8 +479,8 @@ bool CopperBeam::move(u32 reg, u16 value) {
         const u32 left = static_cast<u32>(pos_ / kLineClocks);
         collide_lines_to(left < fetched_ ? left : fetched_);
     }
-    if (reg == CustomChips::BLTSIZE) {
-        chips_->start_blit(bltsize_of(value));
+    if (chips_->starts_blit(reg)) {
+        chips_->start_blit(chips_->blit_size_of(reg, value));
         (void)chips_->run_blit(blit_words_);
         return true;
     }

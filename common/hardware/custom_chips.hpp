@@ -84,6 +84,9 @@ public:
     static constexpr u32 BLTDPTH = 0x054;
     static constexpr u32 BLTDPTL = 0x056;
     static constexpr u32 BLTSIZE = 0x058;
+    static constexpr u32 BLTCON0L = 0x05A;
+    static constexpr u32 BLTSIZV = 0x05C;
+    static constexpr u32 BLTSIZH = 0x05E;
     static constexpr u32 BLTCMOD = 0x060;
     static constexpr u32 BLTBMOD = 0x062;
     static constexpr u32 BLTAMOD = 0x064;
@@ -245,6 +248,12 @@ public:
     // The switches of the joystick in port 2, as JOY1DAT encodes them. True
     // when the register changed.
     bool set_joystick(bool up, bool down, bool left, bool right);
+    // Whether a write to reg starts a blit: BLTSIZE, or BLTSIZH on an ECS
+    // Agnus or later.
+    bool starts_blit(u32 reg) { return reg == BLTSIZE || (reg == BLTSIZH && has_ecs()); }
+    // The size of the blit a write of value to reg starts, reg one that
+    // starts_blit takes.
+    BlitSize blit_size_of(u32 reg, u16 value) { return blitter_.size_of(reg, value); }
     // For the copper: starts a blit of size, which run_blit then runs. A
     // processor's BLTSIZE write runs its blit whole instead, and does not
     // wait for this one: a program waits for BBUSY first, as on the chips.

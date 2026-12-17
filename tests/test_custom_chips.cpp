@@ -22,6 +22,7 @@
  */
 
 #include <initializer_list>
+#include <vector>
 
 #include "hardware/custom_chips.hpp"
 #include "check.hpp"
@@ -395,6 +396,38 @@ void unmodelled_registers_and_writes_do_nothing() {
     CHECK_EQ(word(chips.read_word(CustomChips::DMACONR, kStart)), 0u);
 }
 
+// BLTCON0L, BLTSIZV and BLTSIZH are an ECS Agnus's: an original one
+// ignores all three, and BLTSIZH starts no blit there.
+void big_blits_need_an_ecs_agnus() {
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
+        const bool ecs = chipset != Chipset::Ocs;
+        std::vector<u8> memory(0x4000, 0x55);
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.set_chip_memory(memory.data(), static_cast<u32>(memory.size()));
+        CHECK(chips.starts_blit(CustomChips::BLTSIZE));
+        CHECK_EQ(chips.starts_blit(CustomChips::BLTSIZH), ecs);
+        CHECK(!chips.starts_blit(CustomChips::BLTSIZV));
+        // D alone with minterm $FF; BLTCON0L then makes it $00.
+        chips.write_word(CustomChips::BLTCON0, 0x01FF);
+        chips.write_word(CustomChips::BLTCON1, 0);
+        chips.write_word(CustomChips::BLTDMOD, 0);
+        chips.write_word(CustomChips::BLTDPTH, 0);
+        chips.write_word(CustomChips::BLTDPTL, 0x1000);
+        chips.write_word(CustomChips::BLTCON0L, 0x0000);
+        chips.write_word(CustomChips::BLTSIZV, 3);
+        chips.write_word(CustomChips::BLTSIZH, 2);
+        CHECK_EQ(u32{memory[0x1000]}, ecs ? 0u : 0x55u);
+        CHECK_EQ(u32{memory[0x100B]}, ecs ? 0u : 0x55u);
+        CHECK_EQ(u32{memory[0x100C]}, 0x55u);
+        // BLTCON0L's minterm, or BLTCON0's own, decides a BLTSIZE blit.
+        chips.write_word(CustomChips::BLTDPTL, 0x2000);
+        chips.write_word(CustomChips::BLTSIZE, (1 << 6) | 1);
+        CHECK_EQ(u32{memory[0x2000]}, ecs ? 0u : 0xFFu);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -418,5 +451,6 @@ int main() {
     aga_has_eight_plane_pointers();
     aga_keeps_every_scroll_bit_and_killehb();
     unmodelled_registers_and_writes_do_nothing();
+    big_blits_need_an_ecs_agnus();
     return check::finish("test_custom_chips");
 }

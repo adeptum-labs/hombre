@@ -266,7 +266,8 @@ bool CustomChips::vertical_blank_requested(u64 frame) {
 }
 
 void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
-    if (reg == Blitter::BLTSIZE) {
+    const bool blit = starts_blit(reg);
+    if (blit) {
         // Busy, and its request not due, until the end is known.
         blit_end_us_.store_release(~0ull);
     }
@@ -275,7 +276,7 @@ void CustomChips::write_word(u32 reg, u16 value, const VideoNow& video) {
     } else {
         write_word(reg, value, video.frames);
     }
-    if (reg == Blitter::BLTSIZE) {
+    if (blit) {
         // The blit is done in memory already; BBUSY shows it running for
         // its cycles, rounded up to whole microseconds, and its BLIT
         // request comes as they end.
@@ -396,7 +397,9 @@ void CustomChips::write_word(u32 reg, u16 value, u64 frame) {
             break;
         default:
             if (reg >= BLTCON0 && reg <= BLTADAT) {
-                if (blitter_.write_word(reg, value)) {
+                // BLTCON0L, BLTSIZV and BLTSIZH are an ECS Agnus's.
+                const bool ecs_only = reg >= BLTCON0L && reg <= BLTSIZH;
+                if ((!ecs_only || has_ecs()) && blitter_.write_word(reg, value)) {
                     blit_request_.store_release(1);
                 }
             } else if (reg >= BPL1PTH && reg <= BPL8PTL) {

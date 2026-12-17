@@ -883,6 +883,58 @@ void a_cpu_line_keeps_bbusy_for_its_pixels() {
     CHECK_EQ(c.get(0x1000 + 99 * 40), 0x8000u);
 }
 
+// A big blit keeps BBUSY for its cycles as any blit does: 1100 rows of one
+// word, D only, 2200 colour clocks, 620.3 us on PAL. A long write at
+// BLTSIZV writes BLTSIZH after it, and a byte at BLTCON0L's odd address
+// writes the minterm. An original Agnus ignores all of it.
+void a_big_blit_keeps_bbusy_for_its_cycles() {
+    Rig r;
+    const auto fill = [&r](u16 value) {
+        for (u32 at = 0x1000; at < 0x1900; at += 2) {
+            r.put(at, value);
+        }
+    };
+    fill(0xFFFF);
+    r.clock.now = 1000;
+    r.hardware.write(0xDFF054, 4, 0x1000);  // BLTDPT
+    r.hardware.write(0xDFF040, 2, 0x0100);
+    r.hardware.write(0xDFF042, 2, 0);
+    r.hardware.write(0xDFF066, 2, 0);  // BLTDMOD
+    r.hardware.write(0xDFF05C, 2, 1100);  // BLTSIZV
+    CHECK(!blitter_busy(r, 1000));
+    r.hardware.write(0xDFF05E, 2, 1);  // BLTSIZH
+    CHECK_EQ(r.get(0x1000 + 1099 * 2), 0u);
+    CHECK_EQ(r.get(0x1000 + 1100 * 2), 0xFFFFu);
+    CHECK(blitter_busy(r, 1000 + 620));
+    CHECK(!blitter_busy(r, 1000 + 621));
+
+    fill(0x1234);
+    r.clock.now = 2000;
+    r.hardware.write(0xDFF054, 4, 0x1000);
+    r.hardware.write(0xDFF05B, 1, 0xFF);  // BLTCON0L: minterm $FF
+    r.hardware.write(0xDFF05C, 4, (1100u << 16) | 1);
+    CHECK_EQ(r.get(0x1000), 0xFFFFu);
+    CHECK_EQ(r.get(0x1000 + 1099 * 2), 0xFFFFu);
+    CHECK_EQ(r.get(0x1000 + 1100 * 2), 0x1234u);
+    CHECK_EQ(r.hardware.read(0xDFF002, 2) & CustomChips::kBlitterZero, 0u);
+    CHECK(blitter_busy(r, 2000 + 620));
+    CHECK(!blitter_busy(r, 2000 + 621));
+
+    Rig o;
+    o.hardware.custom().set_chipset(Chipset::Ocs);
+    for (u32 at = 0x1000; at < 0x1900; at += 2) {
+        o.put(at, 0xFFFF);
+    }
+    o.clock.now = 1000;
+    o.hardware.write(0xDFF054, 4, 0x1000);
+    o.hardware.write(0xDFF040, 2, 0x0100);
+    o.hardware.write(0xDFF042, 2, 0);
+    o.hardware.write(0xDFF066, 2, 0);
+    o.hardware.write(0xDFF05C, 4, (1100u << 16) | 1);
+    CHECK_EQ(o.get(0x1000), 0xFFFFu);
+    CHECK(!blitter_busy(o, 1000));
+}
+
 // A program's interrupts given back: INTENA as it was before, CIA-B with
 // its timers stopped and no source enabled or pending.
 void interrupts_given_back_leave_nothing_requested() {
@@ -1435,6 +1487,7 @@ int main() {
     a_cpu_blit_keeps_bbusy_for_its_cycles();
     a_cpu_blit_requests_blit_as_it_ends();
     a_cpu_line_keeps_bbusy_for_its_pixels();
+    a_big_blit_keeps_bbusy_for_its_cycles();
     interrupts_given_back_leave_nothing_requested();
     the_vertical_blank_interrupt_comes_once_a_frame();
     interrupt_requests_follow_intena_intreq_and_frames();

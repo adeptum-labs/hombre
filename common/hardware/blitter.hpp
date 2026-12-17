@@ -28,20 +28,25 @@
 #include "relaxed.hpp"
 
 // The blitter's area-mode copy, from the registers at 0xDFF040. A write of
-// BLTSIZE runs the whole blit at once over the chip memory the blitter is
-// given; for the copper, start begins one that run goes on with a number of
-// rows at a time, busy until it ends. Channels A, B and C fetch from their
-// pointers, or from their data registers when disabled, the minterm
-// combines them, and channel D writes the result. A and B are shifted with
-// the bits of the previous word carried in, and A's first and last words
-// take their masks, BLTADAT's too when A is disabled. A disabled B takes
-// BLTBDAT as its write shifted it, by BLTCON1's shift then and with zeros
-// shifted in. The modulos step the pointers to the next row, descending
-// runs from the bottom right up, and a size of 0 means 64 words of 1024
-// lines. A fetch or a write outside the memory reads zero or reaches
-// nothing, and every pointer still moves as the chips leave it.
+// BLTSIZE, or of an ECS Agnus's BLTSIZH, runs the whole blit at once over
+// the chip memory the blitter is given; for the copper, start begins one
+// that run goes on with a number of rows at a time, busy until it ends.
+// Channels A, B and C fetch from their pointers, or from their data
+// registers when disabled, the minterm combines them, and channel D writes
+// the result. A and B are shifted with the bits of the previous word
+// carried in, and A's first and last words take their masks, BLTADAT's too
+// when A is disabled. A disabled B takes BLTBDAT as its write shifted it,
+// by BLTCON1's shift then and with zeros shifted in. The modulos step the
+// pointers to the next row, descending runs from the bottom right up, and a
+// BLTSIZE field of 0 means 64 words or 1024 lines. A fetch or a write
+// outside the memory reads zero or reaches nothing, and every pointer still
+// moves as the chips leave it. An ECS Agnus's big blits take their height
+// from BLTSIZV, which BLTSIZE sets too, and their width from BLTSIZH, which
+// starts them: up to 32768 rows of 2048 words, a field of 0 the largest.
+// BLTCON0L writes BLTCON0's minterm alone. The blitter takes these
+// registers whatever the chip set; CustomChips keeps them from it below ECS.
 //
-// Line mode, BLTCON1's LINE bit, draws BLTSIZE's height in pixels, its width
+// Line mode, BLTCON1's LINE bit, draws the blit's height in pixels, its width
 // unused. Each pixel reads the word at BLTCPT as C, takes BLTADAT through
 // both masks shifted right by ASH as A and bit BSH of BLTBDAT, all ones or
 // none, as B, and writes the minterm's word: the first pixel to BLTDPT, each
@@ -112,6 +117,9 @@ public:
     static constexpr u32 BLTDPTH = 0x054;
     static constexpr u32 BLTDPTL = 0x056;
     static constexpr u32 BLTSIZE = 0x058;
+    static constexpr u32 BLTCON0L = 0x05A;
+    static constexpr u32 BLTSIZV = 0x05C;
+    static constexpr u32 BLTSIZH = 0x05E;
     static constexpr u32 BLTCMOD = 0x060;
     static constexpr u32 BLTBMOD = 0x062;
     static constexpr u32 BLTAMOD = 0x064;
@@ -131,9 +139,12 @@ public:
     // Pointers drive only the address bits below bytes, a power of two, so
     // that what points past it wraps, as on the chips; 0 for all of them.
     void set_wrap(u32 bytes) { ignored_.store(bytes == 0 ? 0 : ~(bytes - 1)); }
-    // Writes one of the registers; a BLTSIZE write runs the blit whole, area
-    // or line, and true says it did.
+    // Writes one of the registers; a BLTSIZE or BLTSIZH write runs the blit
+    // whole, area or line, and true says it did.
     bool write_word(u32 reg, u16 value);
+    // The size of the blit a write of value to reg, BLTSIZE or BLTSIZH,
+    // starts: BLTSIZH's height is the one BLTSIZV or BLTSIZE set last.
+    BlitSize size_of(u32 reg, u16 value);
     // Starts the blit of size a write asks for, without running any of it:
     // run does, a part at a time; true says it started.
     bool start(const BlitSize& size);
@@ -186,6 +197,9 @@ private:
     // The size of the blit last started.
     Relaxed<u32> words_;
     Relaxed<u32> rows_;
+    // The height BLTSIZH starts a blit with: BLTSIZV's, or the last blit's
+    // (the chips keep one height register; unverified on an ECS Agnus).
+    Relaxed<u32> height_;
     // C, B, A and D modulos.
     Relaxed<u16> modulos_[4];
     // C, B and A data registers, and B's as its write shifted it.
