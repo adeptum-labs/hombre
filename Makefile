@@ -3154,6 +3154,11 @@ $(ARCHIVE_CHECK): tools/archive_check.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HO
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) \
 	    $(LHASA_HOBJ) -o $@
 
+# The LZX archive the archive boot checks mount, written with the test writer.
+$(BUILD)/tools/lzx_fixture: tools/lzx_fixture.cpp tests/lzx_writer.hpp
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< -o $@
+
 .PHONY: test-archives
 test-archives: $(ARCHIVE_CHECK)
 	@test -n "$$ARCHIVE_DIR" || { echo "set ARCHIVE_DIR=<folder of archives>" >&2; exit 1; }
