@@ -792,6 +792,48 @@ void shortening_many_with_one_prefix() {
     CHECK_EQ(fs.used_nodes(), kNames + 1u);
 }
 
+// Names that differ in the case of Latin-1 letters within the first 19
+// characters fold to one name in the file system, so they share one set of
+// numbered forms; the build must not rescan them per name.
+void shortening_many_latin1_case_variants() {
+    static const char kUpper[] = {'\xC9', '\xC5', '\xD6', '\xDC'};
+    constexpr u32 kNames = 1500;
+    auto full_name = [&](u32 i) {
+        std::string name;
+        for (u32 k = 0; k < 8; ++k) {
+            const char upper = kUpper[k % 4];
+            name += ((i >> k) & 1u) != 0 ? upper : static_cast<char>(upper + 0x20);
+        }
+        name += std::string(11, 'q') + std::string(8, 'r') + "-" + std::to_string(i);
+        return name;
+    };
+    std::vector<u8> archive = info_header();
+    for (u32 i = 0; i < kNames; ++i) {
+        append_stored(archive, lzx_entry(full_name(i), bytes_of(std::to_string(i))));
+    }
+    const auto started = std::chrono::steady_clock::now();
+    Mount m(archive, 26u, "latin1_case.lzx");
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(m.result.error == ArchiveError::None);
+    CHECK_EQ(m.result.files, kNames);
+    CHECK(elapsed < std::chrono::seconds(10));
+    const RamFs& fs = m.volume.fs();
+    std::vector<std::string> short_names;
+    for (u32 i = 0; i < kNames; ++i) {
+        char path[RamFs::kMaxName + 1]{};
+        const u32 length = m.volume.item_path(i, path, sizeof path);
+        const std::string short_name(path);
+        CHECK_EQ(length, static_cast<u32>(short_name.size()));
+        CHECK(!short_name.empty() && short_name.size() <= RamFs::kMaxName);
+        u32 node = RamFs::kNone;
+        CHECK_EQ(fs.find_path(short_name.c_str(), node), 0u);
+        CHECK(read_node(fs, node) == bytes_of(std::to_string(i)));
+        short_names.push_back(short_name);
+    }
+    std::sort(short_names.begin(), short_names.end());
+    CHECK(std::adjacent_find(short_names.begin(), short_names.end()) == short_names.end());
+}
+
 // Names that share their first 27 characters but differ in the next three
 // share almost all numbered forms; the build must not rescan them per name.
 // Directories are scanned linearly, so the count stays moderate; with a hint
@@ -1151,6 +1193,7 @@ int main() {
     shortening();
     shortening_many_with_one_prefix();
     shortening_many_names_sharing_27_characters();
+    shortening_many_latin1_case_variants();
     overlong_path_skipped();
     stats_after_write_and_delete();
     source_behaviour();

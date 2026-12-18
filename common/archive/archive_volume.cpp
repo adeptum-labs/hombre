@@ -36,8 +36,10 @@ namespace hombre {
 
 namespace {
 
+// The fold RamFs applies when it looks a name up, so a hint key or a table
+// comparison agrees with what the file system treats as the same name.
 char lower_ascii(char c) {
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+    return static_cast<char>(detail::dos_to_lower(static_cast<u8>(c)));
 }
 
 u32 text_length(const char* text) {
