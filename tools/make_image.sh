@@ -25,17 +25,46 @@
 # kernel as KERNEL.ELF in the root directory. Extra paths after it are
 # copied into the root under their base names. With --firmware, the files
 # that directory's SHA256SUMS names and the AX200 driver's notices go into
-# /firmware.
+# /firmware. Each --archive DEV PATH puts the archive file at PATH in
+# /ARCHIVES/DEV/, where DEV is an archive device such as LH0 or LZ1; the
+# image grows to hold them.
 set -euo pipefail
 
 firmware=''
-if [[ ${1:-} == --firmware ]]; then
-    firmware=${2:?--firmware needs a directory}
-    shift 2
-fi
+archive_devices=()
+archive_files=()
+archive_bytes=0
+fat_illegal='"*:<>?\\|'
+while [[ ${1:-} == --firmware || ${1:-} == --archive ]]; do
+    if [[ $1 == --firmware ]]; then
+        firmware=${2:?--firmware needs a directory}
+        shift 2
+        continue
+    fi
+    device=${2:?--archive needs a device and a file}
+    file=${3:?--archive needs a device and a file}
+    [[ $device =~ ^L[HZ][0-9]+$ ]] || {
+        echo "$0: --archive device must be LH<n> or LZ<n>, not '$device'" >&2
+        exit 2
+    }
+    [[ -f $file ]] || {
+        echo "$0: archive file '$file' does not exist" >&2
+        exit 2
+    }
+    name=${file##*/}
+    # What FAT cannot hold in a name.
+    if [[ $name == *[$fat_illegal]* ]]; then
+        echo "$0: archive file name '$name' has a character FAT cannot hold" >&2
+        exit 2
+    fi
+    archive_devices+=("$device")
+    archive_files+=("$file")
+    archive_bytes=$((archive_bytes + $(stat -c %s -- "$file")))
+    shift 3
+done
 
 [[ $# -ge 2 ]] || {
-    echo "usage: $0 [--firmware <dir>] <image> <BOOTX64.EFI> [KERNEL.ELF] [DISK...]" >&2
+    echo "usage: $0 [--firmware <dir>] [--archive <DEV> <file>]... <image> <BOOTX64.EFI> [KERNEL.ELF] [DISK...]" >&2
     exit 2
 }
 image=$1
@@ -47,7 +76,11 @@ if [[ $# -gt 0 ]]; then
     shift
 fi
 
+# 64 MiB, the archives rounded up to whole MiB, and room for the FAT.
 size_mib=64
+if [[ ${#archive_devices[@]} -gt 0 ]]; then
+    size_mib=$((64 + (archive_bytes + 1048575) / 1048576 + 8))
+fi
 partition_start_sector=2048
 partition_offset=$((partition_start_sector * 512))
 
@@ -76,4 +109,13 @@ if [[ -n $firmware ]]; then
 fi
 for disk in "$@"; do
     mcopy -i "$fat" "$disk" "::/${disk##*/}"
+done
+if [[ ${#archive_devices[@]} -gt 0 ]]; then
+    mmd -i "$fat" ::/ARCHIVES
+fi
+for i in "${!archive_devices[@]}"; do
+    device=${archive_devices[$i]}
+    file=${archive_files[$i]}
+    mmd -i "$fat" "::/ARCHIVES/$device"
+    mcopy -i "$fat" -- "$file" "::/ARCHIVES/$device/${file##*/}"
 done

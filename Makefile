@@ -74,6 +74,22 @@ ADFTOOL   := $(BUILD)/tools/adftool
 BLANK_ADF := $(BUILD)/blank.adf
 DISK      ?= $(TEST_DISK)
 export DISK DISK1 DISK2 DISK3
+
+# LH0, LZ12 and the like from the command line or the environment, as DISK
+# and DISK1 are: the archives make run mounts at boot. Each may be any path,
+# spaces and & included; they reach the recipes through the environment.
+# Only LH or LZ and then digits count, as make_image.sh takes them: LHA, LH,
+# LZX, LH0X and LZLH3 are no archive.
+archive_digits = $(if $(1),$(if $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1))))))))))),,yes))
+archive_num    = $(if $(filter LH%,$(1)),$(patsubst LH%,%,$(1)),$(patsubst LZ%,%,$(1)))
+archive_var    = $(if $(call archive_digits,$(call archive_num,$(1))),$(1))
+ARCHIVE_VARS  := $(sort $(foreach v,$(filter LH% LZ%,$(.VARIABLES)),\
+                   $(if $(filter command environment,$(firstword $(origin $(v)))),$(call archive_var,$(v)))))
+export $(ARCHIVE_VARS)
+# The boot image with those archives under ARCHIVES/, made afresh for each
+# run that has any: the files may have changed.
+ARCHIVE_IMAGE := $(BUILD)/hombre-archives.img
+BOOT_IMAGE    := $(if $(ARCHIVE_VARS),$(ARCHIVE_IMAGE),$(IMAGE))
 DISK_IMG  := $(BUILD)/disk.img
 # Extra disk images copied into the boot partition's root, space separated;
 # each keeps its base name so the monitor lists it under BOOT:.
@@ -320,7 +336,7 @@ KERNEL     := $(BUILD)/KERNEL.ELF
 # HOMBRE_FAULT_TEST. Each is built into its own directory.
 FAULT_TESTS := 1 2 3 4 5 6
 
-.PHONY: all image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
+.PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-copper check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
@@ -519,6 +535,11 @@ $(FIRMWARE_OK): $(FIRMWARE_FILES) $(FIRMWARE_DIR)/SHA256SUMS \
 $(IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP) $(FIRMWARE_OK)
 	tools/make_image.sh --firmware $(FIRMWARE_DIR) $@ $(LOADER) $(KERNEL) $(DISKS)
 
+archive-image: $(if $(ARCHIVE_VARS),$(ARCHIVE_IMAGE))
+$(ARCHIVE_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(DISKS_STAMP) $(FIRMWARE_OK) FORCE
+	set --; for v in $(ARCHIVE_VARS); do eval "src=\$$$$v"; set -- "$$@" --archive "$$v" "$$src"; done; \
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) "$$@" $@ $(LOADER) $(KERNEL) $(DISKS)
+
 # A boot stick with the empty floppy in its root, a boot file.
 FLOPPY_IMAGE := $(BUILD)/hombre-floppy.img
 $(FLOPPY_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(BLANK_ADF) $(FIRMWARE_OK)
@@ -682,7 +703,7 @@ RES ?= 1280x1024
 CORES ?= 4
 BOOT_CHECK := tools/boot_check.sh $(if $(CORES),--smp $(CORES))
 
-run: image disk-image
+run: image disk-image archive-image
 	cp $(OVMF)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS-run.fd
 	extra=; \
 	if [ -z "$(NO_DF0)" ]; then \
@@ -720,7 +741,7 @@ run: image disk-image
 	    -smp $(SMP) $$vga -serial stdio \
 	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)/OVMF_CODE_4M.fd \
 	    -drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS-run.fd \
-	    -drive format=raw,snapshot=on,file=$(IMAGE) \
+	    -drive format=raw,snapshot=on,file=$(BOOT_IMAGE) \
 	    $$extra "$$@" \
 	    -nic none -netdev user,id=net0 -device virtio-net-pci,disable-legacy=on,netdev=net0 \
 	    -device qemu-xhci -device usb-kbd -device usb-mouse \
