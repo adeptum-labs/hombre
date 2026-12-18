@@ -939,9 +939,26 @@ private:
         if (store_.read_source == nullptr) {
             return ERROR_NOT_A_DOS_DISK;
         }
+        const u32 source = f.source;
         const u32 error = reserve(f, bytes);
         if (error != 0) {
             return error;
+        }
+        // reserve() may run code that wrote to, replaced or deleted the file.
+        if (!f.used) {
+            return ERROR_OBJECT_NOT_FOUND;
+        }
+        if (f.source == kNone) {
+            return 0;
+        }
+        if (f.source != source || f.is_dir) {
+            return ERROR_OBJECT_IN_USE;
+        }
+        if (bytes > f.size) {
+            bytes = f.size;
+        }
+        if (bytes > f.capacity) {
+            bytes = f.capacity;
         }
         u8 buf[kCopyChunk];
         u32 offset = 0;
@@ -959,8 +976,11 @@ private:
             store_.write(store_.ctx, f.data, offset, buf, chunk);
             offset += chunk;
         }
-        backed_ -= f.size;
-        f.source = kNone;
+        // Only what this call made plain leaves the backed count.
+        if (f.used && f.source == source) {
+            backed_ -= f.size;
+            f.source = kNone;
+        }
         return 0;
     }
 

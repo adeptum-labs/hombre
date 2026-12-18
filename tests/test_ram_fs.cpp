@@ -1009,6 +1009,27 @@ void init_forgets_backed_files() {
     CHECK_EQ(f.fs.used_nodes(), 1u);
 }
 
+// The alloc a copy-up needs may write to the backed file itself: the copy-up
+// then finds the file plain already and takes nothing from the backed count a
+// second time.
+void a_write_during_a_copy_up_alloc() {
+    BackedFixture f;
+    u32 node = RamFs::kNone;
+    CHECK_EQ(f.fs.create_backed(0, "a", 3000, 0, node), 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 3000ull);
+    f.fake.fs = &f.fs;
+    f.fake.nested_node = node;
+    f.fake.nested_bytes = 300;
+    write_text(f.fs, node, 0, "xx");
+    CHECK_EQ(f.fs.backed_bytes(), 0ull);
+    CHECK_EQ(f.fs.node(node).source, RamFs::kNone);
+    CHECK_EQ(f.fs.node(node).size, 3000u);
+    const std::vector<u8> back = read_all(f.fs, node);
+    CHECK_EQ(back[0], 'x');
+    CHECK_EQ(back[1], 'x');
+    CHECK_EQ(back[2], 'b');
+}
+
 // What the files hold goes back to the store when the volume goes.
 void destructor_frees_file_data() {
     FakeStore fake;
@@ -1028,6 +1049,7 @@ void destructor_frees_file_data() {
 }
 
 int main() {
+    a_write_during_a_copy_up_alloc();
     destructor_frees_file_data();
     CHECK(!constinit_probe.valid(0));
     CHECK_EQ(constinit_probe.used_nodes(), 0u);
