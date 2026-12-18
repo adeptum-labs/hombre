@@ -101,7 +101,7 @@ compare_fs() {
     fi
 
     if ! "$adftool" ls "$file" 2>"$log" | cut -c13- | LC_ALL=C sort >"$names" ||
-       [ -s "$log" ]; then
+       grep -qv '^adftool: [0-9]* tracks hold no data' "$log"; then
         fs_reason="adftool ls: $(tr '\n' ' ' <"$log")"
         return
     fi

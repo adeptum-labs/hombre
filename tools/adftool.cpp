@@ -85,6 +85,13 @@ bool write_file(const char* path, const u8* data, usize length) {
     return true;
 }
 
+void report_filler_tracks(const DmsInfo& info) {
+    if (info.filler_tracks != 0) {
+        std::fprintf(stderr, "adftool: %u tracks hold no data (DMS!!ERR), the first track %u\n",
+                     info.filler_tracks, info.first_filler_track);
+    }
+}
+
 int unpack(const char* in_path, const char* out_path) {
     std::vector<u8> in;
     if (!read_file(in_path, in)) {
@@ -102,6 +109,7 @@ int unpack(const char* in_path, const char* out_path) {
         std::fprintf(stderr, "\n");
         return 1;
     }
+    report_filler_tracks(info);
     return write_file(out_path, image.data(), info.image_bytes) ? 0 : 1;
 }
 
@@ -128,6 +136,7 @@ bool load_image(const char* path, std::vector<u8>& image) {
             std::fprintf(stderr, "\n");
             return false;
         }
+        report_filler_tracks(info);
         image.resize(info.image_bytes);
         return true;
     }
