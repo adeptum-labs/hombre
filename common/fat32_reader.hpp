@@ -83,6 +83,11 @@ struct Fat32File {
     u32 first_cluster = 0;
     u32 size = 0;
     u8 attributes = 0;
+    // The entry's last write as FAT stores it (local time): the date as
+    // year-1980 << 9 | month << 5 | day, the time as hour << 11 | minute << 5
+    // | second / 2. Both 0 for the root and for a file found by no entry.
+    u16 write_date = 0;
+    u16 write_time = 0;
 };
 
 // Where the parts of a mounted volume lie, in sectors counted from the
@@ -822,6 +827,8 @@ private:
             file.first_cluster = u32{u16_at(entry + 20)} << 16 | u16_at(entry + 26);
             file.size = u32_at(entry + 28);
             file.attributes = attributes;
+            file.write_time = u16_at(entry + 22);
+            file.write_date = u16_at(entry + 24);
             char16_t short_text[13];
             short_name_text(entry, short_text);
             const bool has_long = long_name_complete(entry);

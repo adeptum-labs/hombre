@@ -280,6 +280,26 @@ void reads_a_file_at_a_partition_offset() {
     CHECK(read_back(disk, 2048, "kernel.elf", error) == kernel);
 }
 
+void reports_the_entrys_write_date_and_time() {
+    const std::string volume = make_volume("dates.img", 40, 2048, 1);
+    const std::string host = scratch + "/payload";
+    save(host, pattern(100, 3));
+    run("TZ=UTC touch -d '2021-03-04 05:06:08' " + host);
+    run("TZ=UTC mcopy -m -i " + volume + " " + host + " ::/DATED.BIN");
+    Disk disk{scratch + "/dates.img"};
+    Fat32Reader reader;
+    CHECK_EQ(reader.mount(disk.device(), 2048, 512), Fat32Error::Ok);
+    Fat32File file;
+    CHECK_EQ(reader.find_in_root("DATED.BIN", file), Fat32Error::Ok);
+    CHECK_EQ(file.write_date, (2021 - 1980) << 9 | 3 << 5 | 4);
+    CHECK_EQ(file.write_time, 5 << 11 | 6 << 5 | 8 / 2);
+    // A file found along a path carries them too.
+    Fat32File by_path;
+    CHECK_EQ(reader.find_path("/dated.bin", by_path), Fat32Error::Ok);
+    CHECK_EQ(by_path.write_date, file.write_date);
+    CHECK_EQ(by_path.write_time, file.write_time);
+}
+
 void reads_contiguous_clusters_in_few_requests() {
     const std::string volume = make_volume("runs.img", 300, 0, 8);
     const std::vector<u8> kernel = pattern(2 * 1024 * 1024 + 77, 2);
@@ -991,6 +1011,7 @@ int main() {
     }
     scratch = dir;
     reads_a_file_at_a_partition_offset();
+    reports_the_entrys_write_date_and_time();
     reads_contiguous_clusters_in_few_requests();
     follows_a_fragmented_chain();
     finds_names_past_long_names_and_a_full_first_cluster();
