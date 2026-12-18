@@ -470,6 +470,14 @@ public:
     Source source() const { return source_; }
     // Whether every row of the frame drawn has been looked at.
     bool drawn() const { return sweep_.done(); }
+    // Whether the frame the beam has just left still has rows to draw, which
+    // are all drawn in the tick that finishes it, unpaced.
+    bool rushing() const { return rush_ && !sweep_.done(); }
+    // Whether the frame drawn is complete and not presented yet: true once
+    // per complete frame, which is whole and drawn to its last row.
+    bool take_complete();
+    // Whether take_complete would answer true.
+    bool complete() const { return source_ == Source::Whole && sweep_.done() && !taken_; }
     u32 looked() const { return sweep_.looked(); }
     // The row to look at next, which then counts as looked at; false when
     // there is none yet. A followed frame has only its first final_rows rows
@@ -479,6 +487,8 @@ public:
 private:
     RowSweep sweep_{};
     Source source_ = Source::None;
+    bool rush_ = false;
+    bool taken_ = true;
 };
 
 }

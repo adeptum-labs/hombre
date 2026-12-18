@@ -919,6 +919,7 @@ bool WindowTracker::changed(u32 row, const CopperLine& line, const BitplaneLine&
 }
 
 FrameDraw::Change FrameDraw::finished(u32 rows, bool same_window) {
+    taken_ = false;
     if (source_ == Source::Running) {
         // The followed frame is the one just finished: it goes on, or stays
         // drawn, unless it now shows in another window.
@@ -926,8 +927,10 @@ FrameDraw::Change FrameDraw::finished(u32 rows, bool same_window) {
         if (!same_window) {
             sweep_.restart(rows);
         }
+        rush_ = !sweep_.done();
         return Change{false, false};
     }
+    rush_ = false;
     const bool undrawn = source_ == Source::Whole && !sweep_.done();
     source_ = Source::Whole;
     sweep_.restart(rows);
@@ -939,21 +942,36 @@ FrameDraw::Change FrameDraw::follow(u32 rows) {
         return Change{false, false};
     }
     source_ = Source::Running;
+    rush_ = false;
     sweep_.restart_at_top(rows);
     return Change{true, false};
 }
 
 void FrameDraw::redraw(u32 rows) {
+    taken_ = false;
     if (source_ == Source::Running) {
         sweep_.restart_at_top(rows);
     } else {
         sweep_.restart(rows);
+    }
+    if (sweep_.done()) {
+        rush_ = false;
     }
 }
 
 void FrameDraw::reset() {
     sweep_ = RowSweep{};
     source_ = Source::None;
+    rush_ = false;
+    taken_ = true;
+}
+
+bool FrameDraw::take_complete() {
+    if (!complete()) {
+        return false;
+    }
+    taken_ = true;
+    return true;
 }
 
 bool FrameDraw::next(u32 final_rows, u32& row) {
@@ -961,6 +979,9 @@ bool FrameDraw::next(u32 final_rows, u32& row) {
         return false;
     }
     row = sweep_.next();
+    if (sweep_.done()) {
+        rush_ = false;
+    }
     return true;
 }
 

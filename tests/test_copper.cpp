@@ -1863,6 +1863,117 @@ void a_frame_can_be_redrawn_and_forgotten() {
     CHECK(!change.undrawn);
 }
 
+// A followed frame the beam leaves with rows left rushes them out, and is
+// complete once they have all been looked at.
+void a_followed_frame_left_unfinished_rushes_its_rest_out() {
+    FrameDraw draw;
+    u32 row = 0;
+    follow_two_rows(draw);
+    CHECK(!draw.rushing());
+    CHECK(!draw.take_complete());
+    const FrameDraw::Change change = draw.finished(4, true);
+    CHECK(!change.ready);
+    CHECK(draw.source() == FrameDraw::Source::Whole);
+    CHECK(draw.rushing());
+    CHECK(!draw.take_complete());
+    CHECK(!draw.take_complete());
+    CHECK(draw.next(0, row));
+    CHECK_EQ(row, 2u);
+    CHECK(draw.rushing());
+    CHECK(!draw.take_complete());
+    CHECK(draw.next(0, row));
+    CHECK_EQ(row, 3u);
+    CHECK(!draw.rushing());
+    CHECK(draw.drawn());
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+}
+
+// A whole frame is complete once its sweep has looked at every row, and is
+// taken once for presenting; the next frame is complete in turn once its
+// sweep ends.
+void a_whole_frame_is_complete_once_its_sweep_is_done() {
+    FrameDraw draw;
+    u32 row = 0;
+    CHECK(!draw.take_complete());
+    const FrameDraw::Change first = draw.finished(4, true);
+    CHECK(first.ready);
+    CHECK(!first.undrawn);
+    CHECK(!draw.take_complete());
+    for (u32 want = 0; want < 4; ++want) {
+        CHECK(!draw.take_complete());
+        CHECK(draw.next(0, row));
+        CHECK_EQ(row, want);
+    }
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+    const FrameDraw::Change second = draw.finished(4, true);
+    CHECK(second.ready);
+    CHECK(!second.undrawn);
+    CHECK(!draw.take_complete());
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(draw.next(0, row));
+    }
+    CHECK(draw.drawn());
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+}
+
+// A whole frame replaced before its last row is never complete; only the
+// frame that replaces it is, once its sweep ends.
+void a_frame_replaced_before_its_sweep_ends_is_never_complete() {
+    FrameDraw draw;
+    u32 row = 0;
+    (void)draw.finished(4, true);
+    CHECK(draw.next(0, row));
+    CHECK(draw.next(0, row));
+    CHECK(!draw.take_complete());
+    const FrameDraw::Change change = draw.finished(4, true);
+    CHECK(change.ready);
+    CHECK(change.undrawn);
+    CHECK(!draw.take_complete());
+    for (u32 want : {2u, 3u, 0u, 1u}) {
+        CHECK(!draw.take_complete());
+        CHECK(draw.next(0, row));
+        CHECK_EQ(row, want);
+    }
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+}
+
+// A frame followed as the beam passes is never complete, even when all its
+// rows have been looked at; redrawing a complete frame makes it complete
+// again once its sweep ends.
+void a_running_frame_is_never_complete_and_a_redraw_is_taken_again() {
+    FrameDraw draw;
+    u32 row = 0;
+    (void)draw.finished(4, true);
+    while (draw.next(0, row)) {
+    }
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+    draw.redraw(4);
+    CHECK(!draw.take_complete());
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(!draw.take_complete());
+        CHECK(draw.next(0, row));
+    }
+    CHECK(draw.take_complete());
+    CHECK(!draw.take_complete());
+
+    FrameDraw running;
+    (void)running.finished(4, true);
+    while (running.next(0, row)) {
+    }
+    (void)running.follow(4);
+    CHECK(running.source() == FrameDraw::Source::Running);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(running.next(4, row));
+    }
+    CHECK(running.drawn());
+    CHECK(!running.take_complete());
+}
+
 // The rows due grow evenly through the frame, and are all of them by the
 // tick that ends with it, or later.
 void rows_come_due_through_the_frame() {
@@ -2478,5 +2589,9 @@ int main() {
     a_whole_frame_replaced_unfinished_counts_as_undrawn();
     a_followed_frame_of_another_window_is_drawn_again();
     a_frame_can_be_redrawn_and_forgotten();
+    a_followed_frame_left_unfinished_rushes_its_rest_out();
+    a_whole_frame_is_complete_once_its_sweep_is_done();
+    a_frame_replaced_before_its_sweep_ends_is_never_complete();
+    a_running_frame_is_never_complete_and_a_redraw_is_taken_again();
     return check::finish("test_copper");
 }

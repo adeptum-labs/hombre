@@ -4899,11 +4899,12 @@ void run_static_copper(const VideoNow& now) {
 constexpr DrawPace kChipsetDrawPace{300, 750};
 
 // Draws the window's lines the frame changed, all of them when whole, as
-// long as kChipsetDrawPace lets the tick. While the drawing follows the
-// frame the copper runs through, those are the rows of its first
-// beam_lines lines, which the beam has left, from its top; otherwise the
-// last whole frame's, the sweep going on from the row the last tick, or the
-// last frame, stopped at.
+// long as kChipsetDrawPace lets the tick; the rest of a frame the beam has
+// just left is drawn unpaced. While the drawing follows the frame the
+// copper runs through, those are the rows of its first beam_lines lines,
+// which the beam has left, from its top; otherwise the last whole frame's,
+// the sweep going on from the row the last tick, or the last frame, stopped
+// at.
 template <typename Put>
 void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
@@ -4917,11 +4918,14 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     const CopperFrame& frame = running ? *copper_next : *copper_frame;
     u32 final_rows = window.height;
     u32 due = window.height;
+    DrawPace pace = kChipsetDrawPace;
     if (running) {
         // A row is due as soon as the beam has left it.
         const u32 past = beam_lines > window.first_line ? beam_lines - window.first_line : 0;
         final_rows = past < window.height ? past : window.height;
         due = final_rows;
+    } else if (copper_draw.rushing()) {
+        pace = DrawPace{0, ~0ull};
     } else {
         // The pace has every row looked at by three quarters of the frame:
         // the rows that changed may all come last in the sweep, after rows
@@ -4937,7 +4941,7 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     const u64 from = __builtin_ia32_rdtsc();
     u32 row = 0;
     while (keeps_drawing(clock_ticks_to_us(__builtin_ia32_rdtsc() - from), copper_draw.looked(),
-                         due, kChipsetDrawPace) &&
+                         due, pace) &&
            copper_draw.next(final_rows, row)) {
         const CopperLine& line = frame.line[window.first_line + row];
         const BitplaneLine& planes = frame.bitplanes[window.first_line + row];
@@ -5179,28 +5183,37 @@ void chipset_tick() {
         return;
     }
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    const auto draw_step = [&window](u32 beam_lines) {
+        const bool drawn_before = copper_draw.drawn();
+        const u64 draw_from = __builtin_ia32_rdtsc();
+        const bool drew = amiga_display.draw_chipset_if_idle(
+            window.columns(), window.height, window.width,
+            [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
+        if (copper_draw.take_complete()) {
+            chipset_meter.pixels_presented(amiga_display.present_chipset_if_idle());
+        }
+        chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
+        if (amiga_display.take_unbuffered_note()) {
+            monitor_log("display: no back buffer, rows drawn as they come");
+        }
+        if (!drawn_before && copper_draw.drawn()) {
+            chipset_meter.frame_drawn();
+        }
+        if (drew && !chipset_shown) {
+            chipset_shown = true;
+            monitor_log("display: chip set shown");
+        }
+    };
+    if (copper_draw.rushing() || copper_draw.complete()) {
+        draw_step(beam_lines);
+    }
     if (beam && beam_frame) {
         note_frame_change(copper_draw.follow(window.height));
     }
     if (copper_draw.drawn()) {
         return;
     }
-    const u64 draw_from = __builtin_ia32_rdtsc();
-    const bool drew = amiga_display.draw_chipset_if_idle(
-        window.columns(), window.height, window.width,
-        [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
-    chipset_meter.pixels_presented(amiga_display.present_chipset_if_idle());
-    chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
-    if (amiga_display.take_unbuffered_note()) {
-        monitor_log("display: no back buffer, rows drawn as they come");
-    }
-    if (copper_draw.drawn()) {
-        chipset_meter.frame_drawn();
-    }
-    if (drew && !chipset_shown) {
-        chipset_shown = true;
-        monitor_log("display: chip set shown");
-    }
+    draw_step(beam_lines);
 }
 
 constexpr u64 kChipsetSpanUs = 1000000;
