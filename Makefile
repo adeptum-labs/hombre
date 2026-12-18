@@ -2913,12 +2913,13 @@ endif
 CHECK_NEXUS7_IMAGE := $(BUILD)/check-nexus7.img
 
 ifneq ($(strip $(LH0)),)
-$(CHECK_NEXUS7_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK)
-	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 '$(LH0)' $@ $(LOADER) $(KERNEL)
+# The archive path reaches the recipe through the exported LH0, so a quote
+# or a space in it breaks nothing.
+$(CHECK_NEXUS7_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) FORCE
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 "$$LH0" $@ $(LOADER) $(KERNEL)
 
-check-nexus7: image $(TEST_DISK)
-	rm -f $(CHECK_NEXUS7_IMAGE) $(BUILD)/nexus7-shots/*.ppm
-	$(MAKE) $(CHECK_NEXUS7_IMAGE) LH0='$(LH0)'
+check-nexus7: image $(TEST_DISK) $(CHECK_NEXUS7_IMAGE)
+	rm -f $(BUILD)/nexus7-shots/*.ppm
 	tools/check_nexus7.sh $(notdir $(CHECK_NEXUS7_IMAGE)) $(TEST_DISK) $(BUILD)/nexus7-shots \
 	    'lh0:nexus7'
 else
@@ -2937,11 +2938,11 @@ CHECK_ARCHIVES_REAL_IMAGE := $(BUILD)/check-archives-real.img
 
 ifneq ($(and $(strip $(LZ0)),$(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-archives-real: image $(TEST_HDF) $(ADFTOOL)
-	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LZ0 '$(LZ0)' \
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LZ0 "$$LZ0" \
 	    $(CHECK_ARCHIVES_REAL_IMAGE) $(LOADER) $(KERNEL)
 	mkdir -p $(BUILD)/archives-real-expect
-	unar -q -f -D -o $(BUILD)/archives-real-expect '$(LZ0)' > /dev/null
-	lsar '$(LZ0)' 2> /dev/null | sed 1d > $(BUILD)/archives-real.names
+	unar -q -f -D -o $(BUILD)/archives-real-expect "$$LZ0" > /dev/null
+	lsar "$$LZ0" 2> /dev/null | sed 1d > $(BUILD)/archives-real.names
 	cp $(TEST_HDF) $(BUILD)/archives-real.hdf
 	$(BOOT_CHECK) --image $(notdir $(CHECK_ARCHIVES_REAL_IMAGE)) --no-startup --disk "$$DISK" \
 	    --hdf $(BUILD)/archives-real.hdf --timeout 120 \
