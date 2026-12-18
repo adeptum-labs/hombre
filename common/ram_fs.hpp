@@ -69,6 +69,9 @@ public:
         u32 capacity = 0;
         u32 open_count = 0;
         u32 owner = 0;  // owner UID in the high word, GID in the low word
+        // A file whose bytes still lie in a source: data and capacity are 0
+        // and size is the length there. kNone for every other node.
+        u32 source = kNone;
     };
 
     static constexpr u32 kNodesPerPage = kTableBytes / sizeof(Node);
@@ -90,6 +93,12 @@ public:
         // memory. Null take_table: the pages come from TableMemory.
         bool (*take_table)(void* ctx, void*& at, u64& id) = nullptr;
         void (*give_table)(void* ctx, u64 id) = nullptr;
+        // The n bytes at pos of the source a backed file names, to dst; an
+        // error code of dos_errors.hpp, 0 when all n were read. It gets
+        // source_ctx, not ctx, which the other hooks share with their owner.
+        // Both are null for a volume without backed files.
+        void* source_ctx = nullptr;
+        u32 (*read_source)(void* source_ctx, u32 source, u32 pos, u8* dst, u32 n) = nullptr;
     };
 
     constexpr RamFs() = default;
@@ -115,6 +124,7 @@ public:
         count_ = 0;
         used_ = 0;
         bytes_ = 0;
+        backed_ = 0;
         store_ = Store{};
         ++dir_changes_;
     }
@@ -122,7 +132,7 @@ public:
     // Frees the old volume, gives every table page back and makes a new
     // root. False when there is no page for the root; every call then
     // answers as for an empty table.
-    bool init(const Store& store) {
+    bool init(const Store& store, const char* root_name = "Ram Disk") {
         if (store_.free != nullptr) {
             for (u32 i = 0; i < count_; ++i) {
                 if (at(i).used) {
@@ -138,6 +148,7 @@ public:
         count_ = 0;
         used_ = 0;
         bytes_ = 0;
+        backed_ = 0;
         store_ = store;
         ++dir_changes_;
         Page page{};
@@ -155,9 +166,16 @@ public:
         root.is_dir = true;
         root.parent = kNone;
         root.protection = 0;
-        copy_text(root.name, kMaxName, "Ram Disk");
+        copy_text(root.name, kMaxName, root_name);
         stamp(root);
         return true;
+    }
+
+    // Renames the root, which rename() leaves alone.
+    void set_root_name(const char* name) {
+        if (valid(0) && name != nullptr) {
+            copy_text(at(0).name, kMaxName, name);
+        }
     }
 
     u32 find(u32 dir, const char* name, u32& out) const {
@@ -241,6 +259,23 @@ public:
         link_child(dir, index);
         ++used_;
         out = index;
+        return 0;
+    }
+
+    // A file of size bytes that reads from source until it is written. An
+    // existing file of the name is replaced; a directory of it is not. The
+    // date is the clock's, for the caller to set.
+    u32 create_backed(u32 dir, const char* name, u32 size, u32 source, u32& out) {
+        u32 node = kNone;
+        const u32 error = create_file(dir, name, node);
+        if (error != 0) {
+            return error;
+        }
+        Node& f = at(node);
+        f.size = size;
+        f.source = source;
+        backed_ += size;
+        out = node;
         return 0;
     }
 
@@ -351,6 +386,17 @@ public:
         if (count > n) {
             count = n;
         }
+        if (f.source != kNone) {
+            if (store_.read_source == nullptr) {
+                return ERROR_NOT_A_DOS_DISK;
+            }
+            const u32 error = store_.read_source(store_.source_ctx, f.source, pos, dst, count);
+            if (error != 0) {
+                return error;
+            }
+            got = count;
+            return 0;
+        }
         store_.read(store_.ctx, f.data, pos, dst, count);
         got = count;
         return 0;
@@ -369,6 +415,10 @@ public:
         }
         if (n > kNone - pos) {
             return ERROR_DISK_FULL;
+        }
+        const u32 copied = copy_up(f, f.size);
+        if (copied != 0) {
+            return copied;
         }
         const u32 end = pos + n;
         const u32 needed = end > f.size ? end : f.size;
@@ -396,9 +446,19 @@ public:
         if (size == 0) {
             free_data(f);
             f.size = 0;
-        } else if (size <= f.size) {
+        } else if (size < f.size) {
+            const u32 error = copy_up(f, size);
+            if (error != 0) {
+                return error;
+            }
             f.size = size;
+        } else if (size == f.size) {
+            // Nothing moves: a backed file stays backed.
         } else {
+            const u32 copied = copy_up(f, f.size);
+            if (copied != 0) {
+                return copied;
+            }
             const u32 error = reserve(f, size);
             if (error != 0) {
                 return error;
@@ -523,7 +583,12 @@ public:
 
     u32 used_nodes() const { return used_; }
 
+    // Write-layer data only; a backed file counts nothing until it is
+    // written.
     u64 bytes_used() const { return bytes_; }
+
+    // The bytes of files that still read from their source.
+    u64 backed_bytes() const { return backed_; }
 
     u32 table_pages() const { return pages_.size(); }
 
@@ -537,6 +602,7 @@ private:
     static constexpr u32 kChunk = 256;
     static constexpr u32 kPage = 4096;
     static constexpr u32 kMinCapacity = 256;
+    static constexpr u32 kCopyChunk = 1024;
 
     static const Node& empty_node() {
         static const Node empty{};
@@ -791,7 +857,9 @@ private:
             store_.free(store_.ctx, addr, new_capacity);
             return f.used ? 0 : ERROR_OBJECT_NOT_FOUND;
         }
-        copy_data(addr, f);
+        if (f.capacity > 0) {
+            copy_data(addr, f);
+        }
         if (f.data != 0 && f.capacity > 0) {
             store_.free(store_.ctx, f.data, f.capacity);
         }
@@ -828,7 +896,16 @@ private:
         }
     }
 
+    // Gives the data back and drops the source of a backed file.
     void free_data(Node& f) {
+        release_capacity(f);
+        if (f.used && !f.is_dir && f.source != kNone) {
+            backed_ -= f.size;
+        }
+        f.source = kNone;
+    }
+
+    void release_capacity(Node& f) {
         if (f.used && !f.is_dir) {
             if (f.data != 0 && f.capacity > 0) {
                 store_.free(store_.ctx, f.data, f.capacity);
@@ -837,6 +914,41 @@ private:
         }
         f.data = 0;
         f.capacity = 0;
+    }
+
+    // Moves the first bytes of a backed file from its source into the write
+    // layer and makes it a plain file of that size, or does nothing for a
+    // plain file. On failure the file stays backed and unchanged.
+    u32 copy_up(Node& f, u32 bytes) {
+        if (f.source == kNone) {
+            return 0;
+        }
+        if (store_.read_source == nullptr) {
+            return ERROR_NOT_A_DOS_DISK;
+        }
+        const u32 error = reserve(f, bytes);
+        if (error != 0) {
+            return error;
+        }
+        u8 buf[kCopyChunk];
+        u32 offset = 0;
+        while (offset < bytes) {
+            u32 chunk = bytes - offset;
+            if (chunk > kCopyChunk) {
+                chunk = kCopyChunk;
+            }
+            const u32 failure =
+                store_.read_source(store_.source_ctx, f.source, offset, buf, chunk);
+            if (failure != 0) {
+                release_capacity(f);
+                return failure;
+            }
+            store_.write(store_.ctx, f.data, offset, buf, chunk);
+            offset += chunk;
+        }
+        backed_ -= f.size;
+        f.source = kNone;
+        return 0;
     }
 
     void stamp(Node& n) const {
@@ -852,6 +964,7 @@ private:
     u32 count_ = 0;
     u32 used_ = 0;
     u64 bytes_ = 0;
+    u64 backed_ = 0;
 };
 
 }  // namespace hombre

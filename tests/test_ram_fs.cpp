@@ -731,6 +731,267 @@ void a_grow_that_fails_keeps_the_file() {
 
 }
 
+// Files of bytes a backed node can name, and what the hook was asked.
+struct FakeSources {
+    std::vector<std::vector<u8>> files;
+    u32 error = 0;
+    u32 reads = 0;
+    u32 bytes_read = 0;
+    u32 furthest = 0;
+    void* seen_ctx = nullptr;
+};
+
+u32 fake_read_source(void* ctx, u32 source, u32 pos, u8* dst, u32 n) {
+    FakeSources& sources = *static_cast<FakeSources*>(ctx);
+    sources.seen_ctx = ctx;
+    ++sources.reads;
+    if (sources.error != 0) {
+        return sources.error;
+    }
+    CHECK(source < sources.files.size());
+    const std::vector<u8>& file = sources.files[source];
+    CHECK(static_cast<std::size_t>(pos) + n <= file.size());
+    std::memcpy(dst, file.data() + pos, n);
+    sources.bytes_read += n;
+    if (pos + n > sources.furthest) {
+        sources.furthest = pos + n;
+    }
+    return 0;
+}
+
+std::vector<u8> pattern(u32 n, u8 seed) {
+    std::vector<u8> out(n);
+    for (u32 i = 0; i < n; ++i) {
+        out[i] = static_cast<u8>(seed + i * 7);
+    }
+    return out;
+}
+
+struct BackedFixture {
+    FakeStore fake;
+    FakeSources sources;
+    RamFs fs;
+
+    BackedFixture() {
+        RamFs::Store wired = wire(fake);
+        wired.source_ctx = &sources;
+        wired.read_source = fake_read_source;
+        fs.init(wired);
+        sources.files.push_back(pattern(3000, 1));
+        sources.files.push_back(pattern(10, 50));
+    }
+
+    u32 backed(const char* name, u32 source) {
+        u32 node = RamFs::kNone;
+        CHECK_EQ(fs.create_backed(0, name, static_cast<u32>(sources.files[source].size()), source,
+                                  node), 0u);
+        return node;
+    }
+};
+
+void a_backed_node_reads_through_the_hook() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    CHECK_EQ(f.fs.node(node).size, 3000u);
+    CHECK_EQ(f.fs.node(node).source, 0u);
+    CHECK_EQ(f.fs.node(node).data, 0u);
+    CHECK_EQ(f.fs.node(node).capacity, 0u);
+    CHECK_EQ(f.fs.bytes_used(), 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 3000u);
+    u8 buf[100];
+    u32 got = 0;
+    CHECK_EQ(f.fs.read(node, 1234, buf, 100, got), 0u);
+    CHECK_EQ(got, 100u);
+    CHECK(std::memcmp(buf, f.sources.files[0].data() + 1234, 100) == 0);
+    // The hook gets its own context, not the store's.
+    CHECK(f.sources.seen_ctx == &f.sources);
+    CHECK(f.sources.seen_ctx != static_cast<void*>(&f.fake));
+    CHECK_EQ(f.fs.read(node, 2950, buf, 100, got), 0u);
+    CHECK_EQ(got, 50u);
+    CHECK_EQ(f.fs.read(node, 3000, buf, 100, got), 0u);
+    CHECK_EQ(got, 0u);
+    CHECK_EQ(f.fake.allocs, 0u);
+    f.sources.error = ERROR_NO_DISK;
+    CHECK_EQ(f.fs.read(node, 0, buf, 10, got), ERROR_NO_DISK);
+    CHECK_EQ(got, 0u);
+}
+
+void a_node_without_a_hook_cannot_read() {
+    Fixture f;
+    u32 node = RamFs::kNone;
+    CHECK_EQ(f.fs.create_backed(0, "a", 10, 0, node), 0u);
+    u8 buf[10];
+    u32 got = 7;
+    CHECK_EQ(f.fs.read(node, 0, buf, 10, got), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(got, 0u);
+    CHECK_EQ(f.fs.write(node, 0, buf, 10), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(f.fs.node(node).source, 0u);
+}
+
+void a_write_copies_the_file_up() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    write_text(f.fs, node, 1000, "HELLO");
+    CHECK_EQ(f.fs.node(node).source, RamFs::kNone);
+    CHECK_EQ(f.fs.node(node).size, 3000u);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    CHECK(f.fs.bytes_used() >= 3000u);
+    std::vector<u8> expected = f.sources.files[0];
+    std::memcpy(expected.data() + 1000, "HELLO", 5);
+    expect_bytes(read_all(f.fs, node), expected);
+}
+
+void a_write_past_the_end_extends_after_the_copy() {
+    BackedFixture f;
+    const u32 node = f.backed("b", 1);
+    write_text(f.fs, node, 12, "xy");
+    std::vector<u8> expected = f.sources.files[1];
+    expected.resize(12, 0);
+    expected.push_back('x');
+    expected.push_back('y');
+    expect_bytes(read_all(f.fs, node), expected);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+}
+
+void growing_copies_up_and_zero_fills() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    CHECK_EQ(f.fs.set_size(node, 3100), 0u);
+    CHECK_EQ(f.fs.node(node).source, RamFs::kNone);
+    std::vector<u8> expected = f.sources.files[0];
+    expected.resize(3100, 0);
+    expect_bytes(read_all(f.fs, node), expected);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+}
+
+void shrinking_copies_only_the_prefix() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    CHECK_EQ(f.fs.set_size(node, 500), 0u);
+    CHECK_EQ(f.fs.node(node).source, RamFs::kNone);
+    CHECK_EQ(f.fs.node(node).size, 500u);
+    CHECK_EQ(f.sources.bytes_read, 500u);
+    CHECK_EQ(f.sources.furthest, 500u);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    std::vector<u8> expected(f.sources.files[0].begin(), f.sources.files[0].begin() + 500);
+    expect_bytes(read_all(f.fs, node), expected);
+}
+
+void the_same_size_keeps_the_source() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    CHECK_EQ(f.fs.set_size(node, 3000), 0u);
+    CHECK_EQ(f.fs.node(node).source, 0u);
+    CHECK_EQ(f.sources.reads, 0u);
+}
+
+void truncating_drops_the_source_without_reading() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    CHECK_EQ(f.fs.set_size(node, 0), 0u);
+    CHECK_EQ(f.fs.node(node).source, RamFs::kNone);
+    CHECK_EQ(f.fs.node(node).size, 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    const u32 other = f.backed("b", 1);
+    u32 again = RamFs::kNone;
+    CHECK_EQ(f.fs.create_file(0, "b", again), 0u);
+    CHECK_EQ(again, other);
+    CHECK_EQ(f.fs.node(other).source, RamFs::kNone);
+    CHECK_EQ(f.fs.node(other).size, 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    CHECK_EQ(f.sources.reads, 0u);
+    CHECK_EQ(f.fake.allocs, 0u);
+}
+
+void a_failed_copy_leaves_the_node_backed() {
+    BackedFixture f;
+    const u32 node = f.backed("a", 0);
+    const u8 byte = 1;
+    f.sources.error = ERROR_NOT_A_DOS_DISK;
+    CHECK_EQ(f.fs.write(node, 5, &byte, 1), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(f.fs.set_size(node, 4000), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(f.fs.set_size(node, 100), ERROR_NOT_A_DOS_DISK);
+    CHECK_EQ(f.fs.node(node).source, 0u);
+    CHECK_EQ(f.fs.node(node).size, 3000u);
+    CHECK_EQ(f.fs.node(node).capacity, 0u);
+    CHECK_EQ(f.fs.bytes_used(), 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 3000u);
+    CHECK_EQ(f.fake.live, 0u);
+    f.sources.error = ERROR_NO_DISK;
+    CHECK_EQ(f.fs.write(node, 5, &byte, 1), ERROR_NO_DISK);
+    f.sources.error = 0;
+    f.fake.fail_alloc = true;
+    CHECK_EQ(f.fs.write(node, 5, &byte, 1), ERROR_DISK_FULL);
+    CHECK_EQ(f.fs.set_size(node, 4000), ERROR_DISK_FULL);
+    CHECK_EQ(f.fs.node(node).source, 0u);
+    CHECK_EQ(f.fs.node(node).size, 3000u);
+    CHECK_EQ(f.fs.backed_bytes(), 3000u);
+    CHECK_EQ(f.fake.live, 0u);
+    f.fake.fail_alloc = false;
+    std::vector<u8> expected = f.sources.files[0];
+    expect_bytes(read_all(f.fs, node), expected);
+}
+
+void remove_and_rename_act_on_the_node_alone() {
+    BackedFixture f;
+    const u32 a = f.backed("a", 0);
+    const u32 b = f.backed("b", 1);
+    CHECK_EQ(f.fs.backed_bytes(), 3010u);
+    CHECK_EQ(f.fs.rename(a, 0, "renamed"), 0u);
+    CHECK_EQ(f.fs.node(a).source, 0u);
+    expect_bytes(read_all(f.fs, a), f.sources.files[0]);
+    CHECK_EQ(f.fs.remove(b), 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 3000u);
+    u32 gone = RamFs::kNone;
+    CHECK_EQ(f.fs.find(0, "b", gone), ERROR_OBJECT_NOT_FOUND);
+    CHECK_EQ(f.fs.set_protection(a, 2), 0u);
+    CHECK_EQ(f.fs.set_comment(a, "note"), 0u);
+    CHECK_EQ(f.fs.set_date(a, 1, 2, 3), 0u);
+    CHECK_EQ(f.fs.node(a).source, 0u);
+    CHECK_EQ(f.fs.bytes_used(), 0u);
+    CHECK_EQ(f.fs.remove(a), 0u);
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    CHECK_EQ(f.fs.used_nodes(), 1u);
+}
+
+void a_backed_file_replaces_one_of_its_name() {
+    BackedFixture f;
+    const u32 first = f.backed("a", 0);
+    const u32 second = f.backed("A", 1);
+    CHECK_EQ(second, first);
+    CHECK_EQ(f.fs.node(first).size, 10u);
+    CHECK_EQ(f.fs.node(first).source, 1u);
+    CHECK_EQ(f.fs.backed_bytes(), 10u);
+    make_dir(f.fs, 0, "d");
+    u32 node = RamFs::kNone;
+    CHECK_EQ(f.fs.create_backed(0, "d", 10, 1, node), ERROR_OBJECT_EXISTS);
+    CHECK_EQ(f.fs.backed_bytes(), 10u);
+}
+
+void init_takes_a_root_name() {
+    FakeStore fake;
+    RamFs fs;
+    CHECK(fs.init(wire(fake), "Nexus7"));
+    CHECK(std::strcmp(fs.node(0).name, "Nexus7") == 0);
+    fs.set_root_name("A name that is longer than the thirty characters");
+    CHECK_EQ(std::strlen(fs.node(0).name), 30u);
+    fs.set_root_name("Other");
+    CHECK(std::strcmp(fs.node(0).name, "Other") == 0);
+    CHECK_EQ(fs.rename(0, 0, "Third"), ERROR_OBJECT_IN_USE);
+    CHECK(std::strcmp(fs.node(0).name, "Other") == 0);
+    CHECK(fs.init(wire(fake)));
+    CHECK(std::strcmp(fs.node(0).name, "Ram Disk") == 0);
+}
+
+void init_forgets_backed_files() {
+    BackedFixture f;
+    f.backed("a", 0);
+    RamFs::Store again = wire(f.fake);
+    CHECK(f.fs.init(again));
+    CHECK_EQ(f.fs.backed_bytes(), 0u);
+    CHECK_EQ(f.fs.used_nodes(), 1u);
+}
+
 int main() {
     CHECK(!constinit_probe.valid(0));
     CHECK_EQ(constinit_probe.used_nodes(), 0u);
@@ -764,5 +1025,18 @@ int main() {
     init_twice_frees_data();
     a_store_that_grows_in_place_keeps_one_block();
     a_grow_that_fails_keeps_the_file();
+    a_backed_node_reads_through_the_hook();
+    a_node_without_a_hook_cannot_read();
+    a_write_copies_the_file_up();
+    a_write_past_the_end_extends_after_the_copy();
+    growing_copies_up_and_zero_fills();
+    shrinking_copies_only_the_prefix();
+    the_same_size_keeps_the_source();
+    truncating_drops_the_source_without_reading();
+    a_failed_copy_leaves_the_node_backed();
+    remove_and_rename_act_on_the_node_alone();
+    a_backed_file_replaces_one_of_its_name();
+    init_takes_a_root_name();
+    init_forgets_backed_files();
     return check::finish("test_ram_fs");
 }
