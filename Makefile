@@ -3136,6 +3136,25 @@ $(MKPICDISK): tools/mkpicdisk.cpp tests/image_fixtures.hpp tests/png_writer.hpp 
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) $(LHASA_HOBJ) -o $@
 
+# Compares Hombre's reading of the archives under ARCHIVE_DIR with lsar and
+# unar. It is for local checks of real archives and is no part of make test.
+ARCHIVE_CHECK := $(BUILD)/tools/archive_check
+ARCHIVE_MATCH ?= *.lha
+export ARCHIVE_DIR ARCHIVE_MATCH ARCHIVE_SAMPLE ARCHIVE_BYTES
+
+$(ARCHIVE_CHECK): tools/archive_check.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) \
+        $(MONO_HOBJ) $(LHASA_HOBJ)
+	@mkdir -p $(@D)
+	$(HOSTCXX) $(HOSTCXXFLAGS) $< $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HOBJ) $(MONO_HOBJ) \
+	    $(LHASA_HOBJ) -o $@
+
+.PHONY: test-archives
+test-archives: $(ARCHIVE_CHECK)
+	@test -n "$$ARCHIVE_DIR" || { echo "set ARCHIVE_DIR=<folder of archives>" >&2; exit 1; }
+	python3 -I tools/archive_compare.py --dir "$$ARCHIVE_DIR" --match "$$ARCHIVE_MATCH" \
+	    $(if $(ARCHIVE_SAMPLE),--sample "$$ARCHIVE_SAMPLE") $(if $(ARCHIVE_BYTES),--bytes) \
+	    --tool $(ARCHIVE_CHECK)
+
 $(PIC_DISK): $(MKPICDISK)
 	$(MKPICDISK) $@
 
