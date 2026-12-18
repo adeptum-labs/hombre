@@ -94,6 +94,18 @@ def summarize_names(names):
     return shown
 
 
+LZX_NON_ASCII = re.compile(r"[^\x20-\x7e].*", re.S)
+
+
+def lsar_test_fails(archive):
+    """True when lsar -t reports a failed entry; its stderr warnings about dates do not count."""
+    rc, out, _, failure = run_command(["lsar", "-t", archive])
+    if failure is not None or rc != 0:
+        return True
+    found = re.search(rb"(\d+) failed", out)
+    return found is not None and int(found.group(1)) != 0
+
+
 def lzx_name(name):
     return str(name).strip("/")
 
@@ -204,13 +216,22 @@ def compare_list_lzx(entries, contents, damaged_ours, lsar_warned, lsar_fewer,
         if not isinstance(item, dict):
             continue
         name = lzx_name(item.get("XADFileName", ""))
-        if item.get("XADIsDirectory"):
+        size = int(item.get("XADFileSize") or 0)
+        # lsar lists some empty directories as empty files.
+        if item.get("XADIsDirectory") or (size == 0 and name in our_dirs):
             their_dirs.add(name)
             continue
-        size = int(item.get("XADFileSize") or 0)
         their_files.add((name, size))
         their_by_name.setdefault(name, item)
 
+    if any(LZX_NON_ASCII.search(n) for n in {n for n, _ in our_files | their_files} | our_dirs | their_dirs):
+        # lsar guesses a character set for bytes above 0x7f; compare the ASCII start of such names only.
+        our_files = {(LZX_NON_ASCII.sub("?", n), z) for n, z in our_files}
+        their_files = {(LZX_NON_ASCII.sub("?", n), z) for n, z in their_files}
+        our_dirs = {LZX_NON_ASCII.sub("?", n) for n in our_dirs}
+        their_dirs = {LZX_NON_ASCII.sub("?", n) for n in their_dirs}
+        our_by_name = {LZX_NON_ASCII.sub("?", n): e for n, e in our_by_name.items()}
+        their_by_name = {LZX_NON_ASCII.sub("?", n): e for n, e in their_by_name.items()}
     common_only = lsar_fewer
     if damaged_ours:
         if lsar_warned or lsar_fewer:
@@ -469,7 +490,7 @@ def check_archive(archive, tool, seed, do_bytes, stats, unlzx=None):
 
     lsar_rc, lsar_out, lsar_err, failure = run_command(["lsar", "-j", archive])
     lsar_ok = False
-    lsar_warned = bool(lsar_err.strip())
+    lsar_warned = False
     lsar_contents = []
     if failure == "timeout":
         stats["timeouts"] += 1
@@ -502,6 +523,7 @@ def check_archive(archive, tool, seed, do_bytes, stats, unlzx=None):
         if list_ok:
             if archive_format == "lzx":
                 lsar_fewer = len(lsar_contents) < len(list_data["entries"])
+                lsar_warned = bool(list_data.get("damaged")) and lsar_test_fails(archive)
                 compare_list_lzx(list_data["entries"], lsar_contents,
                                  bool(list_data.get("damaged")), lsar_warned,
                                  lsar_fewer, stats, notes)
@@ -537,12 +559,10 @@ def check_archive(archive, tool, seed, do_bytes, stats, unlzx=None):
                     if isinstance(path, str):
                         unsupported_paths.add(path)
             if verify_rc == 1 and lsar_ok:
-                lsar_test = run_command(["lsar", "-t", archive])
                 if archive_format == "lzx":
-                    confirmed = (lsar_warned or lsar_fewer or
-                                 lsar_test[0] not in (0, None))
+                    confirmed = lsar_fewer or lsar_test_fails(archive)
                 else:
-                    confirmed = lsar_test[0] not in (0, None)
+                    confirmed = run_command(["lsar", "-t", archive])[0] not in (0, None)
                 if confirmed:
                     stats["damaged_confirmed"] += 1
                     notes.append("damaged data, lsar -t agrees: " +
