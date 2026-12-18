@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "archive_mounts.hpp"
 #include "boot_disk.hpp"
 #include "devlink.hpp"
 #include "m68k_run.hpp"
@@ -3577,10 +3578,15 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     if (HighStore* store = high_memory_ram_store(); store != nullptr) {
         dos.set_high_store(store);
     }
+    // The archives' cache and sources take their blocks from the same pool.
+    archive_mounts_init(dos, high_pool(), pages);
     if (!dos.init(machine, exec, drives, &console_write, &consoles[0])) {
         fail("dos init failed");
         return false;
     }
+    // ARCHIVES/ on the boot volume: the devices exist before the startup
+    // sequence runs.
+    archive_mounts_boot(dos);
     // DEVS:DataTypes shows the descriptors of the pictures Hombre reads
     // itself, beside those the disk has.
     if (!datatype_descriptors::register_on(dos)) {

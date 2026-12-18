@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "archive_mounts.hpp"
 #include "boot_disk.hpp"
 #include "boot_store.hpp"
 #include "boot_framebuffer.hpp"
@@ -2826,6 +2827,9 @@ void boot_disk_poll(Dos* dos) {
 }
 
 void boot_disk_poll(Dos* dos, Exec& exec) {
+    // The archives are looked at on every pass, whatever else keeps the
+    // rest from running.
+    archive_mounts_poll(dos, dos != nullptr && !exec.forbidden() && dos->disk_change_possible());
     if (disk_allocator == nullptr) {
         return;
     }
@@ -2861,6 +2865,27 @@ void boot_disk_snapshot(MonitorSnapshot& out) {
     if (request_seq != handled_seq) {
         out.listing.loading = true;
     }
+}
+
+
+bool boot_disk_boot_volume(BootVolume& out) {
+    if (!boot_target_found) {
+        return false;
+    }
+    out = boot_target;
+    return true;
+}
+
+const AdfVolume* boot_disk_partition(const char* device, u32* index) {
+    return partition_volume(device, index);
+}
+
+u32 boot_disk_partition_volume_id(u32 index) {
+    return kFloppyDrives + index;
+}
+
+void boot_disk_publish_status(const char* text, bool loading) {
+    publish_status(text, loading);
 }
 
 }

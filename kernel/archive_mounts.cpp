@@ -1,0 +1,364 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "archive_mounts.hpp"
+
+#include "boot_disk.hpp"
+#include "../common/archive/archive_source.hpp"
+#include "../common/fat32_reader.hpp"
+#include "../common/fat_volumes.hpp"
+#include "../common/high_pool.hpp"
+#include "../common/high_store.hpp"
+#include "../common/libs/dos/dos.hpp"
+#include "../common/log.hpp"
+#include "../common/nothrow_array.hpp"
+#include "../common/rtc_decode.hpp"
+#include "kheap.hpp"
+#include <new>
+
+namespace hombre {
+
+namespace {
+
+constexpr u64 kPageBytes = 4096;
+constexpr u64 kBlockPages = HighStore::kBlockBytes / kPageBytes;
+
+// What the blocks come from. With a pool they are its blocks; without one,
+// runs of kernel pages above the floor the kernel needs for itself.
+constinit HighPool* block_pool = nullptr;
+constinit PhysAllocator* block_pages = nullptr;
+
+u64 block_take(void*) {
+    if (block_pool != nullptr) {
+        return block_pool->take(false);
+    }
+    return block_pages != nullptr ? block_pages->alloc_pages_above_floor(kBlockPages, kKernelFloorPages)
+                                  : 0;
+}
+
+void block_give(void*, u64 phys) {
+    if (block_pool != nullptr) {
+        block_pool->give(phys);
+    } else if (block_pages != nullptr) {
+        block_pages->free_pages(phys, kBlockPages);
+    }
+}
+
+u8* block_at(void*, u64 phys) {
+    return block_pages != nullptr ? block_pages->to_ptr(phys) : nullptr;
+}
+
+u64 block_free_bytes(void*) {
+    if (block_pool != nullptr) {
+        return u64{block_pool->free_blocks()} * HighPool::kBlockBytes;
+    }
+    if (block_pages == nullptr) {
+        return 0;
+    }
+    const u64 free = block_pages->free_page_count();
+    return free > kKernelFloorPages ? (free - kKernelFloorPages) * kPageBytes : 0;
+}
+
+// A FAT date and time as a DOS date stamp; false for a file with none.
+bool fat_stamp(u16 date, u16 time, DosStamp& out) {
+    const u32 month = (date >> 5) & 15;
+    const u32 day = date & 31;
+    if (date == 0 || month < 1 || month > 12 || day < 1) {
+        return false;
+    }
+    const u32 hour = time >> 11;
+    const u32 minute = (time >> 5) & 63;
+    const u32 second = (time & 31) * 2;
+    if (hour > 23 || minute > 59 || second > 59) {
+        return false;
+    }
+    out = dos_stamp_from_civil(CivilTime{1980u + (date >> 9), month, day, hour, minute, second});
+    return true;
+}
+
+// An archive file on a FAT volume: reads go through a reader of its own.
+// The volume's window is a copy, which the reader points into.
+class FatFileSource final : public ArchiveSource {
+public:
+    FatFileSource(const BootVolume& volume, const char* path) : volume_(volume) {
+        text_[0] = '\0';
+        usize n = 0;
+        for (const char* label = "BOOT:"; *label != '\0' && n + 1 < sizeof text_; ++label) {
+            text_[n++] = *label;
+        }
+        for (const char* p = path; *p != '\0' && n + 1 < sizeof text_; ++p) {
+            text_[n++] = *p;
+        }
+        text_[n] = '\0';
+    }
+
+    // Mounts the volume and finds the file; false when either fails.
+    bool open(const char* path) {
+        return fat_volume_mount(reader_, volume_.window, volume_.volume) == Fat32Error::Ok &&
+               reader_.find_path(path, file_) == Fat32Error::Ok && (file_.attributes & 0x10) == 0;
+    }
+
+    u64 size() const override { return file_.size; }
+
+    Status read(u64 pos, u8* dst, u32 n) override {
+        if (pos + n > file_.size) {
+            return Status::Error;
+        }
+        u32 got = 0;
+        if (reader_.read_at(file_, static_cast<u32>(pos), dst, n, got) != Fat32Error::Ok ||
+            got != n) {
+            return present() ? Status::Error : Status::Gone;
+        }
+        return Status::Ok;
+    }
+
+    // The boot volume stays as long as the system runs.
+    bool present() const override { return true; }
+
+    void describe(char* out, u32 cap) const override {
+        u32 n = 0;
+        for (; text_[n] != '\0' && n + 1 < cap; ++n) {
+            out[n] = text_[n];
+        }
+        if (cap != 0) {
+            out[n] = '\0';
+        }
+    }
+
+    bool date(DosStamp& out) const override {
+        return fat_stamp(file_.write_date, file_.write_time, out);
+    }
+
+private:
+    BootVolume volume_;
+    Fat32Reader reader_;
+    Fat32File file_{};
+    char text_[160];
+};
+
+// One entry of a FAT directory, named in ASCII.
+struct Listed {
+    char name[64];
+    bool directory;
+    bool ascii;
+};
+
+struct Listing {
+    NothrowArray<Listed> entries;
+    bool failed = false;
+};
+
+void collect(void* ctx, const char16_t* name, const Fat32File& file) {
+    Listing& listing = *static_cast<Listing*>(ctx);
+    Listed entry{};
+    entry.directory = (file.attributes & 0x10) != 0;
+    entry.ascii = true;
+    usize n = 0;
+    for (; name[n] != u'\0'; ++n) {
+        if (name[n] > 0x7E || name[n] < 0x20 || n + 1 >= sizeof entry.name) {
+            entry.ascii = false;
+            break;
+        }
+        entry.name[n] = static_cast<char>(name[n]);
+    }
+    entry.name[entry.ascii ? n : 0] = '\0';
+    if (!listing.entries.push_back(entry)) {
+        listing.failed = true;
+    }
+}
+
+bool list(Fat32Reader& reader, const char* path, Listing& out) {
+    Fat32File dir;
+    if (reader.find_path(path, dir) != Fat32Error::Ok || (dir.attributes & 0x10) == 0) {
+        return false;
+    }
+    return reader.list_dir(dir, &collect, &out) == Fat32Error::Ok && !out.failed;
+}
+
+// "LH3" or "LZ12": the kind letter and the number; false for anything else.
+bool device_name(const char* name, char& kind, u32& unit) {
+    if ((name[0] != 'L' && name[0] != 'l') ||
+        (name[1] != 'H' && name[1] != 'h' && name[1] != 'Z' && name[1] != 'z') ||
+        name[2] == '\0') {
+        return false;
+    }
+    u32 value = 0;
+    for (const char* p = name + 2; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9' || value > 100000) {
+            return false;
+        }
+        value = value * 10 + static_cast<u32>(*p - '0');
+    }
+    kind = (name[1] == 'H' || name[1] == 'h') ? 'H' : 'Z';
+    unit = value;
+    return true;
+}
+
+void skipped(const char* what, const char* why) {
+    LogLine().text("archive: ARCHIVES/").text(what).text(" skipped, ").text(why).send();
+}
+
+// Mounts the one file of ARCHIVES/<directory>.
+void mount_directory(Dos& dos, const BootVolume& volume, Fat32Reader& reader,
+                     const char* directory, char kind, u32 unit) {
+    char path[128];
+    usize n = 0;
+    for (const char* p = "ARCHIVES/"; *p != '\0'; ++p) {
+        path[n++] = *p;
+    }
+    for (const char* p = directory; *p != '\0' && n + 1 < sizeof path; ++p) {
+        path[n++] = *p;
+    }
+    path[n] = '\0';
+    Listing files;
+    if (!list(reader, path, files)) {
+        skipped(directory, "cannot be read");
+        return;
+    }
+    if (files.entries.size() != 1) {
+        skipped(directory, files.entries.size() == 0 ? "it holds no file"
+                                                     : "it holds more than one file");
+        return;
+    }
+    const Listed& file = files.entries[0];
+    if (file.directory || !file.ascii) {
+        skipped(directory, "its file has no usable name");
+        return;
+    }
+    char full[192];
+    usize m = 0;
+    for (const char* p = path; *p != '\0'; ++p) {
+        full[m++] = *p;
+    }
+    full[m++] = '/';
+    for (const char* p = file.name; *p != '\0' && m + 1 < sizeof full; ++p) {
+        full[m++] = *p;
+    }
+    full[m] = '\0';
+    FatFileSource* source = ::new (std::nothrow) FatFileSource(volume, full);
+    if (source == nullptr) {
+        LogLine().text("archive: no memory for ").text(full).send();
+        return;
+    }
+    if (!source->open(full)) {
+        delete source;
+        skipped(directory, "its file cannot be opened");
+        return;
+    }
+    const Dos::MountResult result =
+        dos.mount_archive(source, file.name, static_cast<i32>(unit), kind);
+    if (result.error != ArchiveError::None) {
+        LogLine().text("archive: ").text(full).text(" not mounted, ")
+            .text(result.error == ArchiveError::NotArchive ? "not an archive"
+                  : result.error == ArchiveError::NoMemory ? "no memory"
+                  : result.error == ArchiveError::Source   ? "read error"
+                                                           : "damaged")
+            .send();
+    }
+}
+
+// The mounts whose lost source was already said.
+constinit u32* said_gone = nullptr;
+constinit u32 said_gone_count = 0;
+
+// The serial of the mount whose lost source was said for the slot.
+u32* said_slot(u32 at) {
+    if (at >= said_gone_count) {
+        const u32 count = at + 8;
+        u32* grown = ::new (std::nothrow) u32[count];
+        if (grown == nullptr) {
+            return nullptr;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            grown[i] = i < said_gone_count ? said_gone[i] : 0;
+        }
+        delete[] said_gone;
+        said_gone = grown;
+        said_gone_count = count;
+    }
+    return &said_gone[at];
+}
+
+}  // namespace
+
+void archive_mounts_init(Dos& dos, HighPool* pool, PhysAllocator& pages) {
+    block_pool = pool;
+    block_pages = &pages;
+    dos.set_archive_memory(HighBlockSource{nullptr, &block_take, &block_give, &block_at,
+                                           &block_free_bytes});
+}
+
+void archive_mounts_boot(Dos& dos) {
+    BootVolume volume;
+    if (!boot_disk_boot_volume(volume)) {
+        LogLine().text("archive: no boot volume, ARCHIVES/ not read").send();
+        return;
+    }
+    Fat32Reader* reader = ::new (std::nothrow) Fat32Reader();
+    if (reader == nullptr) {
+        LogLine().text("archive: no memory to read ARCHIVES/").send();
+        return;
+    }
+    Listing directories;
+    if (fat_volume_mount(*reader, volume.window, volume.volume) == Fat32Error::Ok &&
+        list(*reader, "ARCHIVES", directories)) {
+        for (u32 i = 0; i < directories.entries.size(); ++i) {
+            const Listed& entry = directories.entries[i];
+            char kind = 'H';
+            u32 unit = 0;
+            if (!entry.ascii) {
+                skipped("?", "its name is not plain text");
+            } else if (!entry.directory || !device_name(entry.name, kind, unit)) {
+                skipped(entry.name, "not a directory named LH<n> or LZ<n>");
+            } else {
+                mount_directory(dos, volume, *reader, entry.name, kind, unit);
+            }
+        }
+    }
+    delete reader;
+}
+
+void archive_mounts_poll(Dos* dos, bool changes_ok) {
+    (void)changes_ok;
+    if (dos == nullptr) {
+        return;
+    }
+    for (VolumeId vol = dos->next_archive_volume(kNoVolume); vol != kNoVolume;
+         vol = dos->next_archive_volume(vol)) {
+        const Dos::ArchiveSlot* slot = dos->archive_slot(vol);
+        if (slot == nullptr || slot->volume == nullptr || slot->volume->source().present()) {
+            continue;
+        }
+        const u32 at = vol - Dos::kVolFirstArchive;
+        u32* said = said_slot(at);
+        if (said == nullptr) {
+            return;
+        }
+        if (*said != slot->serial) {
+            *said = slot->serial;
+            LogLine().text("archive: ").text(slot->device).text(": source gone").send();
+        }
+    }
+}
+
+}

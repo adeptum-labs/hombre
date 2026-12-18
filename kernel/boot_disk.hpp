@@ -23,8 +23,10 @@
 
 #pragma once
 
+#include "../common/amiga_fs.hpp"
 #include "../common/boot_info.hpp"
 #include "../common/warm_boot.hpp"
+#include "disk.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
 
@@ -75,6 +77,20 @@ void boot_disk_poll(Dos* dos);
 
 // Whether a floppy drive holds a disk.
 bool boot_disk_has_image(u32 drive);
+
+// A copy of the volume the system booted from; false while none was found.
+bool boot_disk_boot_volume(BootVolume& out);
+
+// The hard disk partition of that device name, and with index its number
+// among the partitions; nullptr when there is none.
+const AdfVolume* boot_disk_partition(const char* device, u32* index);
+
+// The DOS volume id of the partition with that number.
+u32 boot_disk_partition_volume_id(u32 index);
+
+// Puts a line in the monitor's status text; loading says the listing is
+// still being made.
+void boot_disk_publish_status(const char* text, bool loading);
 
 // For a warm restart, which may run in interrupt context with every other
 // CPU stopped: what each floppy drive holds and where it came from, the
