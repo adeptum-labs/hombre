@@ -1,0 +1,47 @@
+Test archives copied unmodified from lhasa 0.6.0 (tag v0.6.0, commit
+75ed83559f23e9538e0045c62f53f77ab03d03d6), directory test/archives.
+Licence: the ISC licence of the lhasa repository, in
+third_party/lhasa/COPYING.md ("Copyright (c) 2011-2025, Simon Howard").
+
+Path in this directory (the same as in lhasa's test/archives) and SHA-256:
+
+explzh_723/h2_lh7.lzh
+  3f9eecae589300770e00bdbaa4ccbbe888311458cc3f50d6565e3923312bb093
+larc333/initial.lzs
+  3d1a8bb82174986a0e4581d83763f22c5bdae42f5a34eb4841bdafb2f14a6f3e
+larc333/lz4.lzs
+  98f1a694411d13524b61be587bafc432f8206b24d2858aa58c686b2c6e3bbcd2
+larc333/lz5.lzs
+  ebacc5d6fa4f35ef4e2ff7176e9867e410e4dfc5922b5bcfb804185954e1ab89
+lha_amiga_122/level1.lzh
+  dae46e78a2709eb664abfb904e859a653d178f53abfac7255afec6e3fe2c340f
+lha_amiga_122/lh0_dirs_bug.lzh
+  6aa959e8cde1419925d3e85b95ff16b2963301df114fc8f2137c7af6b8f4f17a
+lha_amiga_122/lh0.lzh
+  25443492e770d341b63bbfa95b0980734864ee75b5cc69f4278268085920be36
+lha_amiga_122/lh4.lzh
+  287586d14f052cb1e128cc87f6277a3da6e88431369e65c815666a67718e065c
+lha_amiga_122/lh5.lzh
+  e1098fc6b6cf6bd31015e3516f58a7bfe2b5bbedba2dd6209c1a6e94626965ce
+lha_amiga_122/subdir.lzh
+  1e7baa11a940ff943f88daefb43026ca225f3366a21cbc61863f72e777463f28
+lha_amiga_212/level2.lzh
+  09a595059c9c71f410f41daf20eee46b74b4d5b3fdb6089feddc46df940d8334
+lha_amiga_212/lh1.lzh
+  4981a27f0e051b33d7813a630f970d820703f61c14f896dc5ed2a84f8240a836
+lha_amiga_212/lh6.lzh
+  1910a6d4dfe5db3b1ceaf0fb6f2ec5f245d084cc5262c04777c1889e6791afb0
+lha_os2_208/h3_lh5.lzh
+  d980d1ddc47323fc860b0fb7829d72ce26afbe1f3f59f89e52f0eda54f425212
+lha_os2_208/h3_subdir.lzh
+  201051c47213d0964c596d40f574486dbb683665b2ba2a27a81bae69e3a9b655
+morphos_lha_2717/h0_metadata.lzh
+  faa4901a35f62bdcdcb94aed73db94132251aa0ffc355aa335026087610dffc3
+morphos_lha_2717/h2_huge.lzh
+  6140cdb19b431a513783552329186972bcbd249533cee76033681797200edc79
+morphos_lha_2717/h2_metadata.lzh
+  a0c164fbbf87388249adfca0bfaefb550b0049ef068e123ab61d7f061f770549
+SOURCE
+  6f09d4a6ad78fdfd8fcb09d45caed1676ba2691bce19289ef5aab1e1388eb841
+unlha32/lh3.lzh
+  095f5675a1224db59db9f3c3075b234c2b62ee8710e34968882fccae4659e63e
