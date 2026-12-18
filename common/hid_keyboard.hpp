@@ -91,6 +91,8 @@ inline usize KeyDecoder::decode_key(u8 usage, u8 modifiers, bool caps_lock,
                                     u8 out[kMaxBytesPerKey]) {
     const bool shifted = (modifiers & (kModLShift | kModRShift)) != 0;
     switch (usage) {
+    case 0x49:
+        return write_csi(out, '4', '3', '~');
     case 0x4A:
         return write_csi(out, shifted ? '5' : '4', '4', '~');
     case 0x4B:

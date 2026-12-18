@@ -978,7 +978,7 @@ void paint_marks_selected_row_and_dialog() {
     CHECK_EQ(pens[0], 0);
 
     const Rect window = rig.view.parts[0].box;
-    const u8 title_pen = pens[(window.y0 + 5) * kMonitorWidth + window.x0 + 250];
+    const u8 title_pen = pens[(window.y0 + 5) * kMonitorWidth + window.x0 + 150];
     CHECK(title_pen >= chrome::kActiveBar0 && title_pen <= chrome::kActiveBar7);
 
     const MonitorPart* row = rig.view.find(MonitorAction::SelectTask, 0);

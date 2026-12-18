@@ -169,18 +169,18 @@ void the_monitor_opens_on_the_first_tab_with_four_tabs() {
     CHECK(second->kind == MonitorPartKind::Tab);
     CHECK(third->kind == MonitorPartKind::Tab);
     CHECK(fourth->kind == MonitorPartKind::Tab);
-    CHECK_EQ(first->box.x0, 259);
+    CHECK_EQ(first->box.x0, 199);
     CHECK_EQ(first->box.y0, 12);
-    CHECK_EQ(first->box.x1, 382);
+    CHECK_EQ(first->box.x1, 321);
     CHECK_EQ(first->box.y1, 24);
-    CHECK_EQ(second->box.x0, 383);
-    CHECK_EQ(second->box.x1, 466);
+    CHECK_EQ(second->box.x0, 322);
+    CHECK_EQ(second->box.x1, 405);
     CHECK_EQ(second->box.y1, 24);
-    CHECK_EQ(third->box.x0, 467);
-    CHECK_EQ(third->box.x1, 542);
+    CHECK_EQ(third->box.x0, 406);
+    CHECK_EQ(third->box.x1, 481);
     CHECK_EQ(third->box.y1, 24);
-    CHECK_EQ(fourth->box.x0, 543);
-    CHECK_EQ(fourth->box.x1, 626);
+    CHECK_EQ(fourth->box.x0, 482);
+    CHECK_EQ(fourth->box.x1, 565);
     CHECK_EQ(fourth->box.y1, 24);
     CHECK(std::string(first->text) == "System Monitor");
     CHECK(std::string(second->text) == "Settings");
@@ -835,22 +835,22 @@ struct FrameGolden {
 };
 
 const FrameGolden kFrameGoldens[] = {
-    {"hombre", "monitor", false, 0x19bf3eb3, 0x4c368531},
-    {"hombre", "monitor", true, 0x19bf3eb3, 0x8e2e4287},
-    {"hombre", "settings", false, 0xfaf4df60, 0x4c368531},
-    {"hombre", "settings", true, 0xe2c0b134, 0x8e2e4287},
-    {"workbench31", "monitor", false, 0xc3b17d5d, 0x90b1a545},
-    {"workbench31", "monitor", true, 0xc3b17d5d, 0xc6758e5d},
-    {"workbench31", "settings", false, 0x83cb7ac0, 0x90b1a545},
-    {"workbench31", "settings", true, 0xe98aba06, 0xc6758e5d},
-    {"os4", "monitor", false, 0xea091ab0, 0xec87ba04},
-    {"os4", "monitor", true, 0x7f7a62ab, 0xc20b1940},
-    {"os4", "settings", false, 0xa0f72570, 0xec87ba04},
-    {"os4", "settings", true, 0x83040996, 0xc20b1940},
-    {"elementary", "monitor", false, 0xe068ac72, 0xaa7e9c3c},
-    {"elementary", "monitor", true, 0xdd0b9c3f, 0x64784d7e},
-    {"elementary", "settings", false, 0xeed586a5, 0xaa7e9c3c},
-    {"elementary", "settings", true, 0xf08a58b4, 0x64784d7e},
+    {"hombre", "monitor", false, 0x532a6bf9, 0x4c368531},
+    {"hombre", "monitor", true, 0x532a6bf9, 0x8e2e4287},
+    {"hombre", "settings", false, 0xaf465b7c, 0x4c368531},
+    {"hombre", "settings", true, 0x43465b80, 0x8e2e4287},
+    {"workbench31", "monitor", false, 0xa995aa86, 0x90b1a545},
+    {"workbench31", "monitor", true, 0xa995aa86, 0xc6758e5d},
+    {"workbench31", "settings", false, 0x8d55a967, 0x90b1a545},
+    {"workbench31", "settings", true, 0x9451bead, 0xc6758e5d},
+    {"os4", "monitor", false, 0xd936453b, 0xec87ba04},
+    {"os4", "monitor", true, 0x0a55751d, 0xc20b1940},
+    {"os4", "settings", false, 0xb6e664da, 0xec87ba04},
+    {"os4", "settings", true, 0xac2cfb75, 0xc20b1940},
+    {"elementary", "monitor", false, 0xaac977fc, 0xaa7e9c3c},
+    {"elementary", "monitor", true, 0xfc5aeca1, 0x64784d7e},
+    {"elementary", "settings", false, 0x55acf1bb, 0xaa7e9c3c},
+    {"elementary", "settings", true, 0xde434076, 0x64784d7e},
 };
 
 // The page buttons and their number, and the save status line, are what

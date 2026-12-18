@@ -658,6 +658,7 @@ void relayout() {
         log_text(last_tab == MonitorUi::Tab::Settings  ? "monitor: tab settings"
                  : last_tab == MonitorUi::Tab::Network ? "monitor: tab network"
                  : last_tab == MonitorUi::Tab::Hardware ? "monitor: tab hardware"
+                 : last_tab == MonitorUi::Tab::Disks   ? "monitor: tab disks"
                                                        : "monitor: tab monitor");
     }
     repaint = true;

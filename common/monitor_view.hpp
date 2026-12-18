@@ -50,8 +50,9 @@ enum class MonitorPartKind : u8 {
     Field
 };
 
-// The tabs of the title bar: System Monitor, Settings, Network and Hardware.
-inline constexpr u32 kMonitorTabCount = 4;
+// The tabs of the title bar: System Monitor, Settings, Network, Hardware and
+// Disks.
+inline constexpr u32 kMonitorTabCount = 5;
 
 enum class MonitorAction : u8 {
     None,
@@ -101,7 +102,10 @@ enum class MonitorAction : u8 {
     HardwareCpu,
     HardwareChipset,
     HardwareFloppy,
-    HardwareJoystick
+    HardwareJoystick,
+    // A row of the Disks tab: index counts the floppy drives, then the
+    // archives, then the row that mounts one.
+    SelectDisk
 };
 
 // The speaker icon beside the volume slider.

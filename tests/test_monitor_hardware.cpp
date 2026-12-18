@@ -128,10 +128,10 @@ void four_opens_the_hardware_tab() {
     Rig rig;
     rig.open_hardware();
     CHECK(rig.ui.tab() == MonitorUi::Tab::Hardware);
-    const Rect boxes[4] = {{259, 12, 382, 24}, {383, 12, 466, 24}, {467, 12, 542, 24},
-                           {543, 12, 626, 24}};
-    const char* texts[4] = {"System Monitor", "Settings", "Network", "Hardware"};
-    for (u32 i = 0; i < 4; ++i) {
+    const Rect boxes[5] = {{199, 12, 321, 24}, {322, 12, 405, 24}, {406, 12, 481, 24},
+                           {482, 12, 565, 24}, {566, 12, 626, 24}};
+    const char* texts[5] = {"System Monitor", "Settings", "Network", "Hardware", "Disks"};
+    for (u32 i = 0; i < 5; ++i) {
         const MonitorPart* part = rig.view.find(MonitorAction::Tab, i);
         CHECK(part != nullptr);
         if (part == nullptr) {
@@ -142,7 +142,7 @@ void four_opens_the_hardware_tab() {
         CHECK(std::string(part->text) == texts[i]);
         CHECK_EQ(part->selected, i == 3);
     }
-    CHECK(rig.view.find(MonitorAction::Tab, 4) == nullptr);
+    CHECK(rig.view.find(MonitorAction::Tab, 5) == nullptr);
 }
 
 void the_tab_shows_the_choices() {

@@ -27,6 +27,7 @@
 #include "format.hpp"
 #include "hid_keyboard.hpp"
 #include "libs/chrome.hpp"
+#include "monitor_disks.hpp"
 #include "monitor_network.hpp"
 #include "monitor_prefs.hpp"
 #include "monitor_request.hpp"
@@ -43,7 +44,7 @@ class MonitorUi {
 public:
     static constexpr u32 kPathBytes = 256;
 
-    enum class Tab : u8 { Monitor, Settings, Network, Hardware };
+    enum class Tab : u8 { Monitor, Settings, Network, Hardware, Disks };
 
     void reset();
     MonitorRequest key_report(const u8 report[8], const MonitorSnapshot& snapshot);
@@ -71,7 +72,22 @@ private:
     enum class Mode : u8 { Main, Browser, Inspect };
     enum class Focus : u8 { Tasks, Drives };
     enum class Confirm : u8 { None, Suspend, End, Reboot, Eject };
-    enum class KeyCode : u8 { Up, Down, Left, Right, Tab, Enter, Escape, Backspace, Character };
+    enum class KeyCode : u8 {
+        Up,
+        Down,
+        Left,
+        Right,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Insert,
+        Tab,
+        Enter,
+        Escape,
+        Backspace,
+        Character
+    };
 
     static constexpr i32 kWindowMargin = 10;
     static constexpr i32 kWindowWidth = static_cast<i32>(kMonitorWidth) - 2 * kWindowMargin;
@@ -117,10 +133,11 @@ private:
     // The tabs at the right of the title bar and the warning laid over the
     // last rows of the list.
     static constexpr u32 kTabCount = kMonitorTabCount;
-    static constexpr Rect kTabBox[kTabCount] = {{259, 12, 382, 24}, {383, 12, 466, 24},
-                                                {467, 12, 542, 24}, {543, 12, 626, 24}};
-    static constexpr const char* kTabText[kTabCount] = {"System Monitor", "Settings",
-                                                        "Network", "Hardware"};
+    static constexpr Rect kTabBox[kTabCount] = {{199, 12, 321, 24}, {322, 12, 405, 24},
+                                                {406, 12, 481, 24}, {482, 12, 565, 24},
+                                                {566, 12, 626, 24}};
+    static constexpr const char* kTabText[kTabCount] = {"System Monitor", "Settings", "Network",
+                                                        "Hardware", "Disks"};
     // The Settings tab: four previews of 132 x 84 with a button each.
     static constexpr i32 kPreviewLeft = 26;
     static constexpr i32 kPreviewGap = 152;
@@ -375,6 +392,7 @@ private:
     MonitorRequest browser_enter(const MonitorSnapshot& snapshot);
     MonitorRequest browser_parent();
     void browser_cancel();
+    void leave_browser();
 
     template <u32 Capacity>
     static void copy_into(char (&destination)[Capacity], const char* source);
@@ -398,6 +416,10 @@ private:
     void layout_network(MonitorView& view, const MonitorSnapshot& snapshot);
     void layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot);
     MonitorRequest handle_hardware(const Key& key, const MonitorSnapshot& snapshot);
+    void layout_disks(MonitorView& view, const MonitorSnapshot& snapshot);
+    void add_confirm_dialog(MonitorView& view, const MonitorSnapshot& snapshot);
+    MonitorRequest handle_disks(const Key& key, const MonitorSnapshot& snapshot);
+    MonitorRequest disks_outcome(const DisksPage::Outcome& outcome, const MonitorSnapshot& snapshot);
     static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick);
     static u32 cpu_of(const MonitorSnapshot& snapshot);
     static u32 chipset_of(const MonitorSnapshot& snapshot);
@@ -463,6 +485,9 @@ private:
     u64 click_us_ = 0;
     Tab tab_ = Tab::Monitor;
     NetworkPage network_;
+    DisksPage disks_;
+    // The browser was opened from the Disks tab and returns to it.
+    bool browser_from_disks_ = false;
     MonitorTheme theme_ = chrome::kDefaultTheme;
     PreviewPages pages_{chrome::kThemeCount};
     u32 preview_first_ = 0;
@@ -474,6 +499,8 @@ inline void MonitorUi::reset() {
     decoder_.reset();
     tab_ = Tab::Monitor;
     network_.reset();
+    disks_.reset();
+    browser_from_disks_ = false;
     mode_ = Mode::Main;
     focus_ = Focus::Tasks;
     confirm_ = Confirm::None;
@@ -523,6 +550,34 @@ inline MonitorUi::Key MonitorUi::decode_key(const u8* data, usize count, usize& 
             return {KeyCode::Right, 0};
         case 'D':
             return {KeyCode::Left, 0};
+        default:
+            break;
+        }
+        // The keys of the editing pad: a number and a tilde, the first byte
+        // after the introducer already taken.
+        usize first = index - 1;
+        u32 number = 0;
+        while (first < count && data[first] >= '0' && data[first] <= '9') {
+            number = number * 10 + static_cast<u32>(data[first] - '0');
+            ++first;
+        }
+        if (first == index - 1 || first >= count || data[first] != '~') {
+            return {};
+        }
+        index = first + 1;
+        switch (number) {
+        case 41:
+            return {KeyCode::PageUp, 0};
+        case 42:
+            return {KeyCode::PageDown, 0};
+        case 43:
+            return {KeyCode::Insert, 0};
+        case 44:
+        case 54:
+            return {KeyCode::Home, 0};
+        case 45:
+        case 55:
+            return {KeyCode::End, 0};
         default:
             return {};
         }
@@ -853,6 +908,11 @@ inline NetworkPage::Key MonitorUi::page_key(KeyCode code) {
         return NetworkPage::Key::Backspace;
     case KeyCode::Left:
     case KeyCode::Right:
+    case KeyCode::Home:
+    case KeyCode::End:
+    case KeyCode::PageUp:
+    case KeyCode::PageDown:
+    case KeyCode::Insert:
     case KeyCode::Character:
         return NetworkPage::Key::Character;
     }
@@ -891,6 +951,10 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
             tab_ = Tab::Hardware;
             return MonitorRequest{};
         }
+        if (key.ch == '5') {
+            tab_ = Tab::Disks;
+            return MonitorRequest{};
+        }
         if (key.ch == 't') {
             return theme_request(snapshot, pages_.step(static_cast<u32>(theme_), true));
         }
@@ -918,6 +982,9 @@ inline MonitorRequest MonitorUi::handle_key(const Key& key, const MonitorSnapsho
     }
     if (tab_ == Tab::Hardware) {
         return handle_hardware(key, snapshot);
+    }
+    if (tab_ == Tab::Disks) {
+        return handle_disks(key, snapshot);
     }
     if (is_char(key, 'c') && snapshot.task_cores > 1) {
         return cores_request(snapshot);
@@ -1046,6 +1113,7 @@ inline MonitorRequest MonitorUi::browser_enter(const MonitorSnapshot& snapshot) 
     }
     mode_ = Mode::Main;
     focus_ = Focus::Drives;
+    leave_browser();
     return path_request(MonitorOp::Insert, browser_drive_, path.text);
 }
 
@@ -1064,6 +1132,15 @@ inline void MonitorUi::browser_cancel() {
     mode_ = Mode::Main;
     focus_ = Focus::Drives;
     follow_selection_ = true;
+    leave_browser();
+}
+
+// Back to the tab the browser was opened from.
+inline void MonitorUi::leave_browser() {
+    if (browser_from_disks_) {
+        browser_from_disks_ = false;
+        tab_ = Tab::Disks;
+    }
 }
 
 inline MonitorRequest MonitorUi::finish_confirm(const Key& key) {
@@ -1385,6 +1462,88 @@ inline void MonitorUi::layout_network(MonitorView& view, const MonitorSnapshot& 
     }
     network_.layout(view, snapshot);
     add_tabs(view);
+}
+
+// The Disks tab, then the tabs and the question of a confirm.
+inline void MonitorUi::layout_disks(MonitorView& view, const MonitorSnapshot& snapshot) {
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
+        copy_into(part->text, "System");
+    }
+    const Rect close = chrome::close_button_box();
+    const Rect window = window_box();
+    if (MonitorPart* part =
+            add_part(view, MonitorPartKind::Button,
+                     Rect{window.x0 + close.x0, window.y0 + close.y0, window.x0 + close.x1,
+                          window.y0 + close.y1})) {
+        part->action = MonitorAction::Close;
+    }
+    disks_.layout(view, snapshot);
+    add_tabs(view);
+    add_confirm_dialog(view, snapshot);
+}
+
+inline MonitorRequest MonitorUi::handle_disks(const Key& key, const MonitorSnapshot& snapshot) {
+    DisksPage::Key code = DisksPage::Key::Character;
+    switch (key.code) {
+    case KeyCode::Up:
+    case KeyCode::Left:
+        code = DisksPage::Key::Up;
+        break;
+    case KeyCode::Down:
+    case KeyCode::Right:
+        code = DisksPage::Key::Down;
+        break;
+    case KeyCode::Home:
+        code = DisksPage::Key::Home;
+        break;
+    case KeyCode::End:
+        code = DisksPage::Key::End;
+        break;
+    case KeyCode::PageUp:
+        code = DisksPage::Key::PageUp;
+        break;
+    case KeyCode::PageDown:
+        code = DisksPage::Key::PageDown;
+        break;
+    case KeyCode::Insert:
+        code = DisksPage::Key::Insert;
+        break;
+    case KeyCode::Enter:
+        code = DisksPage::Key::Enter;
+        break;
+    case KeyCode::Escape:
+        code = DisksPage::Key::Escape;
+        break;
+    case KeyCode::Tab:
+    case KeyCode::Backspace:
+    case KeyCode::Character:
+        break;
+    }
+    return disks_outcome(disks_.key(code, key.ch, snapshot), snapshot);
+}
+
+inline MonitorRequest MonitorUi::disks_outcome(const DisksPage::Outcome& outcome,
+                                               const MonitorSnapshot& snapshot) {
+    switch (outcome.act) {
+    case DisksPage::Act::Leave:
+        tab_ = Tab::Monitor;
+        break;
+    case DisksPage::Act::OpenFloppy: {
+        drive_index_ = outcome.drive;
+        const MonitorRequest request = open_browser(snapshot);
+        if (request.op != MonitorOp::None) {
+            browser_from_disks_ = true;
+            tab_ = Tab::Monitor;
+        }
+        return request;
+    }
+    case DisksPage::Act::Eject:
+        drive_index_ = outcome.drive;
+        return eject_selected(snapshot);
+    case DisksPage::Act::None:
+        break;
+    }
+    return MonitorRequest{};
 }
 
 // The Hardware tab: the processor, chip set and floppy speed the next start
@@ -1849,6 +2008,11 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
         mark_pressed(view);
         return;
     }
+    if (tab_ == Tab::Disks) {
+        layout_disks(view, snapshot);
+        mark_pressed(view);
+        return;
+    }
     const Rect window = window_box();
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window)) {
         copy_into(part->text, "System");
@@ -2109,6 +2273,13 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
     add_volume(view, snapshot);
     add_tabs(view);
 
+    add_confirm_dialog(view, snapshot);
+
+    mark_pressed(view);
+}
+
+// The question over the window, with its OK and Cancel, while one is open.
+inline void MonitorUi::add_confirm_dialog(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (confirm_ != Confirm::None) {
         const i32 left = static_cast<i32>(kMonitorWidth) / 2 - kDialogWidth / 2;
         const i32 top = static_cast<i32>(kMonitorHeight) / 2 - kDialogHeight / 2;
@@ -2129,8 +2300,6 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
                         button_y1},
                    "Cancel", MonitorAction::Dismiss, false);
     }
-
-    mark_pressed(view);
 }
 
 inline void MonitorUi::mark_pressed(MonitorView& view) const {
@@ -2309,6 +2478,7 @@ inline MonitorRequest MonitorUi::mouse_press(const MonitorMouse& mouse_state,
     case MonitorAction::SelectTask:
     case MonitorAction::SelectEntry:
     case MonitorAction::SelectDrive:
+    case MonitorAction::SelectDisk:
         return press_indexed(mouse_state, part->action, part->index, snapshot);
     case MonitorAction::Scroll:
         click_valid_ = false;
@@ -2358,6 +2528,12 @@ inline MonitorRequest MonitorUi::press_indexed(const MonitorMouse& mouse_state,
         drive_index_ = index;
         focus_ = Focus::Drives;
         break;
+    case MonitorAction::SelectDisk:
+        if (index >= disks_.rows(snapshot)) {
+            return MonitorRequest{};
+        }
+        disks_.select(index, snapshot);
+        break;
     default:
         return MonitorRequest{};
     }
@@ -2377,6 +2553,8 @@ inline MonitorRequest MonitorUi::press_indexed(const MonitorMouse& mouse_state,
         return inspect_selected(snapshot);
     case MonitorAction::SelectDrive:
         return open_browser(snapshot);
+    case MonitorAction::SelectDisk:
+        return disks_outcome(disks_.activate(snapshot), snapshot);
     default:
         return browser_enter(snapshot);
     }
