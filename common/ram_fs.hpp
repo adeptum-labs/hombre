@@ -24,6 +24,7 @@
 #pragma once
 
 #include "dos_errors.hpp"
+#include "dos_pattern.hpp"
 #include "nothrow_array.hpp"
 #include "table_memory.hpp"
 #include "types.hpp"
@@ -616,8 +617,11 @@ private:
         return pages_[index / kNodesPerPage].nodes[index % kNodesPerPage];
     }
 
+    // The case folding DOS applies to names: ASCII and Latin-1 letters, as
+    // the pattern matcher does, so a name that a pattern found is one the
+    // lookup finds too.
     static char lower_ascii(char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+        return static_cast<char>(detail::dos_to_lower(static_cast<u8>(c)));
     }
 
     static bool valid_name(const char* name) {

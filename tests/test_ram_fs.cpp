@@ -221,6 +221,23 @@ void find_path_nested_case_insensitive() {
     CHECK_EQ(out, 0u);
 }
 
+// Latin-1 letters fold as the pattern matcher folds them, and the multiply
+// and divide signs, which are not letters, do not.
+void find_path_folds_latin1() {
+    Fixture f;
+    const u32 dir = make_dir(f.fs, 0, "fran\xE7" "ais");
+    const u32 file = make_file(f.fs, dir, "\xC4rende");
+    const u32 sign = make_file(f.fs, dir, "a\xD7" "b");
+
+    CHECK_EQ(path_node(f.fs, "fran\xE7" "ais"), dir);
+    CHECK_EQ(path_node(f.fs, "FRAN\xC7" "AIS"), dir);
+    CHECK_EQ(path_node(f.fs, "FRAN\xC7" "AIS/\xE4RENDE"), file);
+    CHECK_EQ(path_node(f.fs, "fran\xE7" "ais/a\xD7" "B"), sign);
+
+    u32 out = RamFs::kNone;
+    CHECK_EQ(f.fs.find_path("fran\xE7" "ais/a\xF7" "b", out), ERROR_OBJECT_NOT_FOUND);
+}
+
 void invalid_names_rejected() {
     Fixture f;
     u32 out = RamFs::kNone;
@@ -997,6 +1014,7 @@ int main() {
     CHECK_EQ(constinit_probe.used_nodes(), 0u);
     root_is_ram_disk();
     find_path_nested_case_insensitive();
+    find_path_folds_latin1();
     invalid_names_rejected();
     write_in_pieces_reads_back();
     write_past_end_zero_fills();
