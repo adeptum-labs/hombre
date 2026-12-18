@@ -35,6 +35,7 @@ struct HighBlockSource {
     u64 (*take)(void* ctx) = nullptr;  // 0 when there is none
     void (*give)(void* ctx, u64 phys) = nullptr;
     u8* (*at)(void* ctx, u64 phys) = nullptr;
+    u64 (*free_bytes)(void* ctx) = nullptr;  // the bytes the source could still hand out
 };
 
 // Objects of up to 4 GiB in memory the guest cannot reach, for the files

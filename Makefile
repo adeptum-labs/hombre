@@ -200,7 +200,8 @@ KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
                     common/libs/*/*.cpp \
                     common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp \
-                    common/crypto/*.cpp common/devlink/*.cpp))
+                    common/crypto/*.cpp common/devlink/*.cpp \
+                    common/archive/*.cpp))
 COMMON_KOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/%.o)
 COMMON_HOBJ := $(COMMON_SRC:%.cpp=$(BUILD)/host/%.o)
 
