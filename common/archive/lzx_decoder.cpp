@@ -441,8 +441,9 @@ u32 LzxDecoder::read(u8* dst, u32 n) {
             }
             distance = kBase[pos_slot] + footer;
         }
-        if (distance == 0 || distance >= LzxState::kWindow ||
-            distance > state_.position) {
+        // A match may reach back before the first byte: the window starts
+        // as zeros and encoders use them.
+        if (distance == 0 || distance >= LzxState::kWindow) {
             fail(LzxStatus::Damaged);
             break;
         }

@@ -728,11 +728,12 @@ void damage_cases() {
         CHECK(crc32(bytes.data(), bytes.size()) != flipped_index.items[0].crc);
     }
     {
+        // A match before the first byte reads the zeroed window.
         const std::vector<Token> tokens = {Token::literal('a'), Token::match(3, 2)};
         Block block = block_from_tokens(2, tokens);
+        const std::vector<u8> expected = {'a', 0, 'a', 0};
         std::vector<u8> archive = info_header();
-        append_stream(archive, make_entry("bad-dist.bin", {'a', 'a', 'a', 'a'}),
-                      encode_blocks({block}));
+        append_stream(archive, make_entry("zero-window.bin", expected), encode_blocks({block}));
         ArchiveIndex index;
         CHECK_EQ(parse_data(archive, index), ArchiveError::None);
         const ArchiveItem& item = index.items[0];
@@ -741,23 +742,16 @@ void damage_cases() {
         LzxDecoder decoder;
         decoder.start(source, stream.data_offset, stream.packed_size, item.size);
         std::vector<u8> out(item.size);
-        u32 got = 0;
-        while (got < item.size) {
-            const u32 n = decoder.read(out.data() + got, item.size - got);
-            if (n == 0) {
-                break;
-            }
-            got += n;
-        }
-        CHECK_EQ(decoder.status(), LzxStatus::Damaged);
-        CHECK(!decoder.finished());
-        CHECK(got < item.size);
+        CHECK_EQ(decoder.read(out.data(), item.size), item.size);
+        CHECK_EQ(decoder.status(), LzxStatus::Ok);
+        CHECK(out == expected);
     }
     {
         const std::vector<Token> tokens = {Token::literal('b'), Token::match(3, 65535)};
         Block block = block_from_tokens(2, tokens);
+        const std::vector<u8> expected = {'b', 0, 0, 0};
         std::vector<u8> archive = info_header();
-        append_stream(archive, make_entry("far-dist.bin", {'b', 'b', 'b', 'b'}),
+        append_stream(archive, make_entry("far-dist.bin", expected),
                       encode_blocks({block}));
         ArchiveIndex index;
         CHECK_EQ(parse_data(archive, index), ArchiveError::None);
@@ -767,17 +761,9 @@ void damage_cases() {
         LzxDecoder decoder;
         decoder.start(source, stream.data_offset, stream.packed_size, item.size);
         std::vector<u8> out(item.size);
-        u32 got = 0;
-        while (got < item.size) {
-            const u32 n = decoder.read(out.data() + got, item.size - got);
-            if (n == 0) {
-                break;
-            }
-            got += n;
-        }
-        CHECK_EQ(decoder.status(), LzxStatus::Damaged);
-        CHECK(!decoder.finished());
-        CHECK(got < item.size);
+        CHECK_EQ(decoder.read(out.data(), item.size), item.size);
+        CHECK_EQ(decoder.status(), LzxStatus::Ok);
+        CHECK(out == expected);
     }
     {
         std::vector<Token> tokens(10, Token::literal('z'));
