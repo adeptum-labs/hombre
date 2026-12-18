@@ -210,6 +210,8 @@ private:
 
 // A file of a hard disk partition. Programs write to the partition, so each
 // read looks at the file's stamp first: a file that was replaced is gone.
+// The path text is the one the mount was given: the stamp holds only the
+// header block, so a file renamed afterwards still shows its old path.
 class PartitionFileSource final : public ArchiveSource {
 public:
     PartitionFileSource(const AdfVolume* volume, u32 index, const DirEntry& entry,
