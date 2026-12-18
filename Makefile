@@ -345,7 +345,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
@@ -2822,6 +2822,59 @@ check-copy:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
+# The archive boot check's fixtures: the LHA archive of the tree and an LZX
+# archive the test writer makes, each in the ARCHIVES/ drawer of an image of
+# the check's own, rebuilt only when an input changes.
+CHECK_ARCHIVES_IMAGE := $(BUILD)/check-archives.img
+LZX_CHECK_FIXTURE    := $(BUILD)/lzx-check.lzx
+LHA_CHECK_FIXTURE    := tests/fixtures/lha/lha_amiga_122/subdir.lzh
+LZX_FIXTURE_TOOL     := $(BUILD)/tools/lzx_fixture
+
+$(LZX_CHECK_FIXTURE): $(LZX_FIXTURE_TOOL)
+	$< $@
+
+$(CHECK_ARCHIVES_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) \
+        $(LHA_CHECK_FIXTURE) $(LZX_CHECK_FIXTURE)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 $(LHA_CHECK_FIXTURE) \
+	    --archive LZ0 $(LZX_CHECK_FIXTURE) $@ $(LOADER) $(KERNEL)
+
+# Archives mounted from ARCHIVES/ on the boot volume, read and written
+# through the Workbench disk's own commands: the listing, a copy out, a
+# file made in an archive, a delete in it and a member of the LZX archive's
+# merged group, the results landing on a blank partition for the host to
+# read. Needs DISK=<a Workbench 3.1 .dms or .adf> for C:List, C:Copy and
+# C:Delete.
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-archives: image $(CHECK_ARCHIVES_IMAGE) $(TEST_HDF) $(ADFTOOL) $(LZX_FIXTURE_TOOL)
+	mkdir -p $(BUILD)/lzx-expect
+	$(LZX_FIXTURE_TOOL) $(BUILD)/lzx-expect.lzx $(BUILD)/lzx-expect
+	cp $(TEST_HDF) $(BUILD)/archives-check.hdf
+	$(BOOT_CHECK) --image $(notdir $(CHECK_ARCHIVES_IMAGE)) --no-startup --disk "$$DISK" \
+	    --hdf $(BUILD)/archives-check.hdf \
+	    --keys "$$(tools/keys_of.sh \
+	        'list >dh0:l0 lh0: all' \
+	        'copy lh0:subdir/subdir2/hello.txt dh0:h' \
+	        'echo hej >lh0:note' \
+	        'copy lh0:note dh0:n' \
+	        'delete lh0:subdir/subdir2/hello.txt' \
+	        'list >dh0:l1 lh0: all' \
+	        'copy lz0:merged/one.txt dh0:z')" \
+	    --absent "CRC error" --absent "unimplemented LVO" --absent "exec: FreeMem of" \
+	    "archive: LH0: mounted" "archive: LZ0: mounted" \
+	    "m68k: C:list returned 0" "m68k: C:copy returned 0" \
+	    "shell: builtin echo returned 0" "m68k: C:delete returned 0"
+	test "$$($(ADFTOOL) cat $(BUILD)/archives-check.hdf h)" = "hello world"
+	test "$$($(ADFTOOL) cat $(BUILD)/archives-check.hdf n)" = "hej"
+	$(ADFTOOL) cat $(BUILD)/archives-check.hdf z > $(BUILD)/archives-check.z
+	cmp $(BUILD)/archives-check.z $(BUILD)/lzx-expect/merged_one.txt
+	$(ADFTOOL) cat $(BUILD)/archives-check.hdf l0 | grep -qi 'hello.txt'
+	! $(ADFTOOL) cat $(BUILD)/archives-check.hdf l1 | grep -qi 'hello.txt'
+	$(ADFTOOL) cat $(BUILD)/archives-check.hdf l1 | grep -qi 'note'
+else
+check-archives:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
 # Host unit tests: every tests/test_*.cpp is its own program, built with the
 # host compiler under the sanitizers and run in turn.
 HOSTCXX      := g++
@@ -3176,7 +3229,7 @@ $(ARCHIVE_CHECK): tools/archive_check.cpp $(COMMON_HOBJ) $(IMAGE_HOBJ) $(LWIP_HO
 	    $(LHASA_HOBJ) -o $@
 
 # The LZX archive the archive boot checks mount, written with the test writer.
-$(BUILD)/tools/lzx_fixture: tools/lzx_fixture.cpp tests/lzx_writer.hpp
+$(LZX_FIXTURE_TOOL): tools/lzx_fixture.cpp tests/lzx_writer.hpp
 	@mkdir -p $(@D)
 	$(HOSTCXX) $(HOSTCXXFLAGS) $< -o $@
 
