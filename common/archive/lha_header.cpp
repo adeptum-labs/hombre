@@ -509,7 +509,10 @@ ArchiveError lha_parse(ArchiveSource& source, const DosStamp& fallback_date, Arc
                                 method[3] == '0' && method[4] == '-';
         const bool amiga_dir = level >= 1 && method_lh0 && orig_size == 0 && packed_len == 0 &&
                                os_id == 'A' && name_len == 0 && ext.has_dir && ext.dir_len > 0;
-        const bool directory = method_lhd || amiga_dir;
+        // Amiga LhA writes an empty directory as an empty file whose name ends in a separator.
+        const bool marked_dir = orig_size == 0 && packed_len == 0 && name_len > 0 &&
+                                is_separator(name_ptr[name_len - 1]);
+        const bool directory = method_lhd || amiga_dir || marked_dir;
 
         const u32 orig32 = static_cast<u32>(orig_size);
         const u64 path_need = static_cast<u64>(dir_len) + (dir_len > 0 && name_len > 0 ? 1u : 0u) +

@@ -905,6 +905,28 @@ void empty_entry_needs_no_decoder() {
     CHECK_EQ(blocks.out, 0u);
 }
 
+// Amiga LhA writes an empty directory as an empty -lh0- entry whose name ends in a backslash.
+void empty_file_named_like_a_directory() {
+    const char name[] = "Dir\\";
+    std::vector<u8> data = {0, 0, '-', 'l', 'h', '0', '-', 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0x21, 0x00, 0x10, 0, 0};
+    data[0] = static_cast<u8>(22 + sizeof(name) - 1);
+    data[21] = static_cast<u8>(sizeof(name) - 1);
+    data.insert(data.end(), name, name + sizeof(name) - 1);
+    data.push_back(0);
+    data.push_back(0);
+    u8 sum = 0;
+    for (u32 i = 2; i < data.size(); ++i) {
+        sum = static_cast<u8>(sum + data[i]);
+    }
+    data[1] = sum;
+    ArchiveIndex index;
+    CHECK_EQ(parse_bytes(data, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 1u);
+    CHECK(index.items[0].directory);
+    CHECK_EQ(index.items[0].stream, kNoStream);
+}
+
 }  // namespace
 
 int main() {
@@ -931,5 +953,6 @@ int main() {
     refused_arena_reports_no_memory();
     stored_entry_slices();
     empty_entry_needs_no_decoder();
+    empty_file_named_like_a_directory();
     return check::finish("test_lha_archive");
 }
