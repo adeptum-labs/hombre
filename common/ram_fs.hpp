@@ -104,6 +104,15 @@ public:
 
     constexpr RamFs() = default;
     ~RamFs() {
+        // What the files hold goes back to the store; a reset() or a volume
+        // that never had a store leaves nothing to give.
+        if (store_.free != nullptr) {
+            for (u32 i = 0; i < count_; ++i) {
+                if (at(i).used) {
+                    free_data(at(i));
+                }
+            }
+        }
         for (const Page& page : pages_) {
             give_page(page);
         }

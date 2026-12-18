@@ -1009,7 +1009,26 @@ void init_forgets_backed_files() {
     CHECK_EQ(f.fs.used_nodes(), 1u);
 }
 
+// What the files hold goes back to the store when the volume goes.
+void destructor_frees_file_data() {
+    FakeStore fake;
+    {
+        RamFs fs;
+        CHECK(fs.init(wire(fake)));
+        const u32 dir = make_dir(fs, 0, "dir");
+        for (u32 i = 0; i < 100; ++i) {
+            char name[16];
+            std::snprintf(name, sizeof name, "f%u", i);
+            const u32 node = make_file(fs, i % 2 == 0 ? 0 : dir, name);
+            write_text(fs, node, 0, "some bytes");
+        }
+        CHECK(fake.live > 0u);
+    }
+    CHECK_EQ(fake.live, 0u);
+}
+
 int main() {
+    destructor_frees_file_data();
     CHECK(!constinit_probe.valid(0));
     CHECK_EQ(constinit_probe.used_nodes(), 0u);
     root_is_ram_disk();

@@ -204,6 +204,8 @@ void Dos::free_archives(bool guest_alive) {
 
 Dos::~Dos() {
     free_archives(false);
+    // RAM: lies in memory that goes with the machine, as at a restart.
+    ram_.reset();
 }
 
 Dos::MountResult Dos::mount_archive(ArchiveSource* source, const char* file_name,

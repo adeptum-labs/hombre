@@ -430,6 +430,20 @@ void cache_gives_way_to_ram() {
     CHECK(g_dos.read_file((std::string("LH0:") + names[0]).c_str(), data.data(), 65536, got,
                           error));
 }
+
+// What was written into an archive volume goes back with the volume.
+void unmount_gives_back_the_write_layer() {
+    Rig r(64);
+    const u32 before = r.blocks.out;
+    const Dos::MountResult mounted = mount(*g_second, "Second.lha");
+    CHECK(mounted.error == ArchiveError::None);
+    std::vector<u8> big(3u << 20, 0x5A);
+    u32 error = 0;
+    CHECK(g_dos.write_file("LH0:big", big.data(), static_cast<u32>(big.size()), error));
+    CHECK(r.blocks.out > before);
+    CHECK(g_dos.unmount_archive(mounted.vol));
+    CHECK_EQ(r.blocks.out, before);
+}
 }
 
 int main() {
@@ -438,6 +452,7 @@ int main() {
     g_hello = &hello;
     g_second = &second;
     mounts_reads_and_unmounts();
+    unmount_gives_back_the_write_layer();
     units_and_names();
     archive_file_is_kept();
     cache_gives_way_to_ram();
