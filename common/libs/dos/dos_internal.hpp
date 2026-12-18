@@ -586,9 +586,25 @@ struct DosOps {
     static void split_parent_and_leaf(const char* resolved, char (&parent)[Dos::kMaxPath],
                                       const char*& leaf);
 
+    // RAM: and every archive's write layer share the high pool with the
+    // archive cache: a request the pool cannot meet makes the cache give
+    // blocks back once, and then tries again. Without a pool the cache
+    // lives in other memory, so trimming it would not help.
+    static bool trim_for(Dos& d, u64 bytes) {
+        return d.high_ != nullptr && d.archive_cache_ != nullptr &&
+               d.archive_cache_->trim(bytes) != 0;
+    }
+
     static u32 ram_alloc(void* ctx, u32 bytes) {
         Dos& d = of(ctx);
-        return d.high_ != nullptr ? d.high_->create(bytes) : d.exec_->alloc_mem(bytes, MEMF_PUBLIC);
+        if (d.high_ == nullptr) {
+            return d.exec_->alloc_mem(bytes, MEMF_PUBLIC);
+        }
+        u32 handle = d.high_->create(bytes);
+        if (handle == 0 && trim_for(d, bytes)) {
+            handle = d.high_->create(bytes);
+        }
+        return handle;
     }
 
     static void ram_free(void* ctx, u32 addr, u32 bytes) {
@@ -602,7 +618,11 @@ struct DosOps {
 
     static bool ram_grow(void* ctx, u32 data, u32 bytes) {
         Dos& d = of(ctx);
-        return d.high_ != nullptr && d.high_->grow(data, bytes);
+        if (d.high_ == nullptr) {
+            return false;
+        }
+        return d.high_->grow(data, bytes) ||
+               (trim_for(d, bytes) && d.high_->grow(data, bytes));
     }
 
     static bool ram_take_table(void* ctx, void*& at, u64& id) {
@@ -610,7 +630,10 @@ struct DosOps {
         if (d.high_ == nullptr) {
             return false;
         }
-        const u64 phys = d.high_->take_table_page();
+        u64 phys = d.high_->take_table_page();
+        if (phys == 0 && trim_for(d, HighStore::kPageBytes)) {
+            phys = d.high_->take_table_page();
+        }
         if (phys == 0) {
             return false;
         }

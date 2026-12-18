@@ -24,6 +24,7 @@
 #include "archive/archive_source.hpp"
 #include "amiga_fs_write.hpp"
 #include "check.hpp"
+#include "high_store.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "ofs_writer.hpp"
@@ -81,16 +82,31 @@ std::vector<u8> load(const char* path) {
 
 struct HeapBlocks {
     u32 out = 0;
+    u32 limit = 0;  // 0: no limit
+    std::vector<void*> live;  // what RAM: still holds when the test ends is freed with us
+    ~HeapBlocks() {
+        for (void* block : live) {
+            std::free(block);
+        }
+    }
     static u64 take(void* ctx) {
+        if (static_cast<HeapBlocks*>(ctx)->limit != 0 &&
+            static_cast<HeapBlocks*>(ctx)->out >= static_cast<HeapBlocks*>(ctx)->limit) {
+            return 0;
+        }
         void* block = std::aligned_alloc(4096, 2u << 20);
         if (block == nullptr) {
             return 0;
         }
         ++static_cast<HeapBlocks*>(ctx)->out;
+        static_cast<HeapBlocks*>(ctx)->live.push_back(block);
         return static_cast<u64>(reinterpret_cast<usize>(block));
     }
     static void give(void* ctx, u64 phys) {
-        std::free(reinterpret_cast<void*>(static_cast<usize>(phys)));
+        void* block = reinterpret_cast<void*>(static_cast<usize>(phys));
+        std::vector<void*>& live = static_cast<HeapBlocks*>(ctx)->live;
+        live.erase(std::find(live.begin(), live.end(), block));
+        std::free(block);
         --static_cast<HeapBlocks*>(ctx)->out;
     }
     static u8* at(void*, u64 phys) { return reinterpret_cast<u8*>(static_cast<usize>(phys)); }
@@ -101,7 +117,9 @@ struct HeapBlocks {
 // A DOS over one floppy disk, with the archive memory of the test.
 class Rig {
 public:
-    Rig() : memory_(kTestGuestBytes), image_(1760 * 512) {
+    // block_limit: the blocks the high pool has, shared by RAM: and the
+    // archive cache; 0 leaves RAM: in guest memory.
+    explicit Rig(u32 block_limit = 0) : memory_(kTestGuestBytes), image_(1760 * 512) {
         fd_ = memfd_create("dos", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
@@ -142,12 +160,23 @@ public:
                          AmigaDate{1000, 0, 0}) == FsError::Ok);
         CHECK(adf_mount_partition(source, 0, static_cast<u32>(image_.size() / 512), 2, volume) ==
               FsError::Ok);
+        blocks.limit = block_limit;
         g_dos.set_archive_memory(blocks.source());
+        if (block_limit != 0) {
+            CHECK(high.init(blocks.source()));
+            g_dos.set_high_store(&high);
+        }
         CHECK(g_dos.init(m, g_exec, volume, console, nullptr));
         m.cpu.a[7] = kStack;
     }
 
     ~Rig() {
+        // What is mounted goes before the memory it lives in.
+        for (VolumeId v = g_dos.next_archive_volume(kNoVolume); v != kNoVolume;
+             v = g_dos.next_archive_volume(kNoVolume)) {
+            CHECK(g_dos.unmount_archive(v));
+        }
+        g_dos.set_high_store(nullptr);
         g_exec.set_this_task(0);
         g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
         g_exec.set_task_host(TaskHost{});
@@ -163,6 +192,7 @@ public:
     Machine m;
     AdfVolume volume{};
     HeapBlocks blocks;
+    HighStore high;
 
 private:
     static constexpr usize kRegion = 1 << 20;
@@ -369,6 +399,37 @@ void archive_file_is_kept() {
     CHECK(g_dos.write_file("DF0:z", more, sizeof more, error));
     CHECK(file_text("DF0:z") == "y");
 }
+
+void cache_gives_way_to_ram() {
+    // Two blocks: RAM: takes one for its table and data, the cache the other.
+    Rig r(2);
+    const Dos::MountResult mounted = mount(*g_second, "Second.lha");
+    CHECK(mounted.error == ArchiveError::None);
+    CHECK(std::strcmp(mounted.device, "LH0") == 0);
+    std::vector<u8> data(65536);
+    u32 got = 0;
+    u32 error = 0;
+    const std::vector<std::string> names = listing("LH0:");
+    CHECK(!names.empty());
+    CHECK(g_dos.read_file((std::string("LH0:") + names[0]).c_str(), data.data(), 65536, got,
+                          error));
+    CHECK_EQ(r.blocks.out, 2u);
+    // RAM: needs more than its one block holds: the cache is trimmed.
+    std::vector<u8> big(3u << 20, 0x5A);
+    CHECK(g_dos.write_file("RAM:big", big.data(), static_cast<u32>(big.size()), error));
+    CHECK(r.blocks.out <= 2u);
+    std::vector<u8> back(big.size());
+    CHECK(g_dos.read_file("RAM:big", back.data(), static_cast<u32>(back.size()), got, error));
+    CHECK_EQ(got, big.size());
+    CHECK(back == big);
+    // With RAM: holding both blocks the cache has no room: a read says so,
+    // and works again once the file is gone.
+    CHECK(!g_dos.read_file((std::string("LH0:") + names[0]).c_str(), data.data(), 65536, got,
+                           error));
+    CHECK(g_dos.delete_object("RAM:big", error));
+    CHECK(g_dos.read_file((std::string("LH0:") + names[0]).c_str(), data.data(), 65536, got,
+                          error));
+}
 }
 
 int main() {
@@ -379,5 +440,6 @@ int main() {
     mounts_reads_and_unmounts();
     units_and_names();
     archive_file_is_kept();
+    cache_gives_way_to_ram();
     return check::finish("test_archive_dos");
 }
