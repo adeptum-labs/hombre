@@ -435,9 +435,9 @@ bool Dos::volume_info_body(const char* name, VolumeInfo& out) {
     }
     DosOps::volume_blocks(*this, entry, out.blocks, out.used);
     u32 node = 0;
-    if (entry.volume == kVolRam) {
+    if (DosOps::ram_fs_of(*this, entry.volume) != nullptr) {
         out.block_bytes = 512;
-        node = ram_volume_node_;
+        node = DosOps::volume_node(*this, entry.volume);
     } else if (entry.volume == kVolRomFonts) {
         out.block_bytes = 512;
     } else {

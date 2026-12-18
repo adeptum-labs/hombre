@@ -31,7 +31,9 @@ using namespace dos_detail;
 // Info reports them.
 void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used) {
     if (const RamFs* fs = ram_fs_of(d, entry.volume)) {
-        const u64 blocks_used = (fs->bytes_used() + 511u) / 512u + fs->used_nodes();
+        // What a archive still holds in its source counts as used too.
+        const u64 blocks_used =
+            (fs->bytes_used() + fs->backed_bytes() + 511u) / 512u + fs->used_nodes();
         const u32 total =
             blocks_used > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(blocks_used);
         blocks = total > 1u ? total : 1u;
@@ -74,17 +76,20 @@ bool DosOps::fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
         return false;
     }
     b.w32(id + id_NumSoftErrors, 0);
-    b.w32(id + id_UnitNumber, is_drive(entry.volume) ? entry.volume : 0);
+    const Dos::ArchiveSlot* archive = archive_of(d, entry.volume);
+    b.w32(id + id_UnitNumber, is_drive(entry.volume) ? entry.volume
+                              : archive != nullptr    ? archive->unit
+                                                      : 0);
     u32 blocks = 0;
     u32 used = 0;
     volume_blocks(d, entry, blocks, used);
-    if (entry.volume == Dos::kVolRam) {
+    if (ram_fs_of(d, entry.volume) != nullptr) {
         b.w32(id + id_DiskState, ID_VALIDATED);
         b.w32(id + id_NumBlocks, blocks);
         b.w32(id + id_NumBlocksUsed, used);
         b.w32(id + id_BytesPerBlock, 512);
         b.w32(id + id_DiskType, ID_DOS_DISK);
-        b.w32(id + id_VolumeNode, d.ram_volume_node_ >> 2);
+        b.w32(id + id_VolumeNode, volume_node(d, entry.volume) >> 2);
     } else if (entry.volume == Dos::kVolRomFonts) {
         b.w32(id + id_DiskState, ID_WRITE_PROTECTED);
         b.w32(id + id_NumBlocks, blocks);
@@ -102,7 +107,8 @@ bool DosOps::fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
         b.w32(id + id_DiskType, ID_DOS_DISK | disk.dos_type);
         b.w32(id + id_VolumeNode, d.volume_node_[entry.volume] >> 2);
     }
-    b.w32(id + id_InUse, 0);
+    b.w32(id + id_InUse,
+          archive != nullptr && d.archive_busy(entry.volume).any() ? DOSTRUE : 0);
     if (b.ok()) {
         native::set_result(b.machine(), DOSTRUE);
         return true;

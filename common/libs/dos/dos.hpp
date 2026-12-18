@@ -25,6 +25,9 @@
 
 #include "../../addr_index.hpp"
 #include "../../amiga_fs.hpp"
+#include "../../archive/archive_cache.hpp"
+#include "../../archive/archive_source.hpp"
+#include "../../archive/archive_volume.hpp"
 #include "../../dos_date.hpp"
 #include "../../dos_errors.hpp"
 #include "../../disk_unit.hpp"
@@ -33,6 +36,7 @@
 #include "../../high_store.hpp"
 #include "../../m68k_cpu.hpp"
 #include "../../m68k_jit.hpp"
+#include "../../nothrow_array.hpp"
 #include "../../ram_fs.hpp"
 #include "../../rdb.hpp"
 #include "../../slot_list.hpp"
@@ -168,6 +172,9 @@ public:
     using ConsoleRead = hombre::ConsoleRead;
     using ConsoleReady = hombre::ConsoleReady;
 
+    Dos() = default;
+    ~Dos();
+
     // Volume ids: the floppy drives DF0: to DF3: are 0 to 3, so a
     // DirEntry's zero volume is DF0:, the hard disk partitions are 4 to 11,
     // and RAM: comes after them.
@@ -184,6 +191,9 @@ public:
     // of FONTS: finds no disk font and the fonts in memory are all there
     // is. An assign or a disk named Fonts takes the name over at once.
     static constexpr VolumeId kVolRomFonts = kMaxDrives + 1;
+    // Archive volumes follow the built-in ones: slot n of the archive table
+    // is volume kVolFirstArchive + n.
+    static constexpr VolumeId kVolFirstArchive = kVolRomFonts + 1;
     // The consoles of the shell windows, the boot console 0 among them.
     static constexpr u32 kMaxConsoles = 4;
     // The dev link's console, after the windows' and in no window: what the
@@ -393,8 +403,8 @@ public:
     // drive) and the device name it answers to, without the colon ("" for a
     // hard disk slot in no use).
     u32 drive_count() const { return kMaxDrives; }  // helper: reads dos's state
-    bool has_disk(u32 drive) const {  // helper: reads dos's state
-        return drive < kMaxDrives && drives_[drive].has_disk;
+    bool has_disk(VolumeId vol) const {  // helper: reads dos's state
+        return vol < kMaxDrives ? drives_[vol].has_disk : archive_slot(vol) != nullptr;
     }
 
     // Changes the disk in a floppy drive to the volume, which must stay
@@ -420,9 +430,96 @@ public:
 
     // Whether the drive holds a disk without a volume; has_disk is false
     // for it.
-    bool not_dos_disk(u32 drive) const {  // helper: reads dos's state
-        return drive < kMaxDrives && drives_[drive].not_dos;
+    bool not_dos_disk(VolumeId vol) const {  // helper: reads dos's state
+        return vol < kMaxDrives && drives_[vol].not_dos;
     }
+
+    // An archive mounted as a volume of its own, read-only apart from its
+    // write layer in memory.
+    struct ArchiveSlot {
+        bool used = false;
+        ArchiveVolume* volume = nullptr;   // owns its RamFs, index and source
+        char device[8]{};                  // "LH0", no colon
+        u32 unit = 0;                      // the number in the device name
+        char kind = 'H';                   // 'H' for LHA, 'Z' for LZX
+        u32 volume_node = 0, device_node = 0, port = 0;  // guest DosList nodes and MsgPort
+        u32 guest = 0, guest_bytes = 0;    // the one block those three lie in
+        VolumeId source_vol = kNoVolume;   // a partition the archive file lies on
+        u32 source_header = 0;             // its header block there
+        u32 serial = 0;                    // changes per mount, for Workbench
+        u32 files = 0;                     // file nodes the archive had
+        u32 damaged_after = 0;             // entries before damaged headers
+        bool damaged = false;
+    };
+
+    struct MountResult {
+        ArchiveError error = ArchiveError::None;
+        VolumeId vol = kNoVolume;
+        char device[8]{};
+        char volume[32]{};
+        u32 files = 0;
+        bool damaged = false;
+        u32 damaged_after = 0;  // 0 when every header read cleanly
+    };
+
+    // What holds an archive volume: user locks, open files, assign locks,
+    // match anchors and notifications that name it.
+    struct ArchiveBusy {
+        u32 locks = 0;
+        u32 files = 0;
+        u32 assign_locks = 0;
+        u32 anchors = 0;
+        u32 notifies = 0;
+        bool any() const { return locks + files + assign_locks + anchors + notifies != 0; }
+    };
+
+    // The archive (see ArchiveSource) becomes a volume with a device LH<n>
+    // or LZ<n>, by what it holds. It is owned from now on, also when the
+    // mount fails. unit_wanted is the number the caller asks for, wanted_kind
+    // the 'H' or 'Z' it came with (0 for any); a taken unit or the wrong
+    // kind gives the lowest free unit of the right kind. Nothing more than
+    // headers is read.
+    // helper: sets Hombre up
+    MountResult mount_archive(ArchiveSource* source, const char* file_name, i32 unit_wanted,
+                              char wanted_kind = 0);
+
+    // What holds the archive volume now; all zero for none or a free one.
+    // helper: reads dos's state
+    ArchiveBusy archive_busy(VolumeId vol) const;
+
+    // Takes an archive volume away with its write layer and its source.
+    // False, with nothing changed, while anything holds it or the DOS list
+    // cannot be changed now.
+    // helper: sets Hombre up
+    bool unmount_archive(VolumeId vol);
+
+    // The mounted archive of that volume id, null for any other.
+    // helper: reads dos's state
+    const ArchiveSlot* archive_slot(VolumeId vol) const;
+
+    // The archive volume whose device name ("LH0", with or without the
+    // colon) it is, or kNoVolume.
+    // helper: reads dos's state
+    VolumeId archive_by_device(const char* device) const;
+
+    // The disks in the order Workbench and the monitor list them: the
+    // drives, then the archives by unit. kNoVolume gives the first and
+    // follows the last.
+    // helper: reads dos's state
+    VolumeId next_disk_volume(VolumeId after) const;
+
+    // The archives by unit, LH0, LZ0, LH1 ...: kNoVolume gives the first
+    // and follows the last.
+    // helper: reads dos's state
+    VolumeId next_archive_volume(VolumeId after) const;
+
+    // Where the archive cache takes its memory; before init.
+    // helper: sets Hombre up
+    void set_archive_memory(const HighBlockSource& source);
+
+    // Gives memory back to the archive memory source; the bytes given.
+    // helper: sets Hombre up
+    u64 trim_archive_cache(u64 bytes);
 
     // Whether replace_disk could take the DOS list's locks now: it waits for
     // them where it may, else nobody may hold one.
@@ -431,14 +528,20 @@ public:
 
     // How many times the disk in the drive has changed since the start,
     // for those that watch the drives.
-    u32 disk_serial(u32 drive) const {  // helper: reads dos's state
-        return drive < kMaxDrives ? disk_serial_[drive] : 0;
+    u32 disk_serial(VolumeId vol) const {  // helper: reads dos's state
+        if (vol < kMaxDrives) {
+            return disk_serial_[vol];
+        }
+        const ArchiveSlot* slot = archive_slot(vol);
+        return slot != nullptr ? slot->serial : 0;
     }
-    const char* volume_name(u32 drive) const {  // helper: reads dos's state
-        return has_disk(drive) ? drives_[drive].volume.name : "";
-    }
-    const char* device_name(u32 drive) const {  // helper: reads dos's state
-        return drive < kMaxDrives ? drives_[drive].info.device : "";
+    const char* volume_name(VolumeId vol) const;  // helper: reads dos's state
+    const char* device_name(VolumeId vol) const {  // helper: reads dos's state
+        if (vol < kMaxDrives) {
+            return drives_[vol].info.device;
+        }
+        const ArchiveSlot* slot = archive_slot(vol);
+        return slot != nullptr ? slot->device : "";
     }
 
     // Visits every entry of the directory name, in the order ExNext gives
@@ -1056,6 +1159,15 @@ private:
     // Where RAM: keeps its files when the machine has memory past the
     // guest; null for guest memory.
     HighStore* high_ = nullptr;
+    // The archives mounted as volumes, the cache their reads share and
+    // where the cache takes its memory.
+    SlotTable<ArchiveSlot> archives_;
+    HighBlockSource archive_memory_{};
+    ArchiveCache* archive_cache_ = nullptr;
+    u32 archive_serial_ = 0;
+    // The store RAM: and every archive's write layer keep their data in.
+    RamFs::Store ram_store() const;
+    void free_archives(bool guest_alive);
     bool ram_defaults_deferred_ = false;
     ConsoleBinding consoles_[kConsoleSlots]{};
     ConHandler* con_ = nullptr;
@@ -1084,9 +1196,10 @@ private:
         u32 next_dropped = 0;
         // The DOS list's nodes as adoption read them, used under its locks;
         // a longer chain loops.
+        // The archive volumes add their own two nodes each.
         static constexpr u32 kMaxChain =
             2 * kMaxDrives + 2 + kMaxAssigns + kMaxUserEntries;
-        u32 chain[kMaxChain]{};
+        NothrowArray<u32> chain;
     };
     Bcpl bcpl_{};
     u32 root_ = 0;

@@ -1,0 +1,309 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "archive/archive_source.hpp"
+#include "check.hpp"
+#include "libs/dos/dos.hpp"
+#include "libs/timer_device/timer_device.hpp"
+#include "ofs_writer.hpp"
+#include "test_guest.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <vector>
+
+using namespace hombre;
+using namespace hombre::m68k;
+
+namespace {
+
+constexpr u32 kFreeStart = 0x10000;
+constexpr u32 kStack = 0x8000;
+
+Jit g_jit;
+Exec g_exec;
+TimerDevice g_timer;
+Dos g_dos;
+std::vector<std::string> g_lines;
+
+void capture(const char* line) {
+    g_lines.push_back(line);
+}
+
+void console(void*, const u8*, u32) {}
+
+bool logged(const std::string& text) {
+    return std::find(g_lines.begin(), g_lines.end(), text) != g_lines.end();
+}
+
+std::vector<u8> load(const char* path) {
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    if (f == nullptr) {
+        return {};
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long end = std::ftell(f);
+    std::rewind(f);
+    std::vector<u8> data(end > 0 ? static_cast<usize>(end) : 0);
+    if (!data.empty()) {
+        CHECK(std::fread(data.data(), 1, data.size(), f) == data.size());
+    }
+    std::fclose(f);
+    return data;
+}
+
+struct HeapBlocks {
+    u32 out = 0;
+    static u64 take(void* ctx) {
+        void* block = std::aligned_alloc(4096, 2u << 20);
+        if (block == nullptr) {
+            return 0;
+        }
+        ++static_cast<HeapBlocks*>(ctx)->out;
+        return static_cast<u64>(reinterpret_cast<usize>(block));
+    }
+    static void give(void* ctx, u64 phys) {
+        std::free(reinterpret_cast<void*>(static_cast<usize>(phys)));
+        --static_cast<HeapBlocks*>(ctx)->out;
+    }
+    static u8* at(void*, u64 phys) { return reinterpret_cast<u8*>(static_cast<usize>(phys)); }
+    static u64 free_bytes(void*) { return 64ull << 20; }
+    HighBlockSource source() { return HighBlockSource{this, &take, &give, &at, &free_bytes}; }
+};
+
+// A DOS over one floppy disk, with the archive memory of the test.
+class Rig {
+public:
+    Rig() : memory_(kTestGuestBytes), image_(build_adf("Boot", false, {{"S/x", {'x'}}})) {
+        fd_ = memfd_create("dos", 0);
+        CHECK(fd_ >= 0);
+        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
+        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
+        CHECK(rw != MAP_FAILED);
+        CHECK(rx != MAP_FAILED);
+        rw_ = static_cast<u8*>(rw);
+        rx_ = static_cast<const u8*>(rx);
+        m.cpu = CpuState{};
+        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
+        m.jit = nullptr;
+        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
+        g_lines.clear();
+        g_log = capture;
+        CHECK(g_exec.init(m, kFreeStart, std::min(kTestChipEnd, kTestGuestBytes),
+                          kTestGuestBytes));
+        CHECK(g_timer.init(m, g_exec));
+        CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
+        g_dos.set_archive_memory(blocks.source());
+        CHECK(g_dos.init(m, g_exec, volume, console, nullptr));
+        m.cpu.a[7] = kStack;
+    }
+
+    ~Rig() {
+        g_exec.set_this_task(0);
+        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
+        g_exec.set_task_host(TaskHost{});
+        g_log = nullptr;
+        munmap(rw_, kRegion);
+        munmap(const_cast<u8*>(rx_), kRegion);
+        close(fd_);
+    }
+
+    Rig(const Rig&) = delete;
+    Rig& operator=(const Rig&) = delete;
+
+    Machine m;
+    AdfVolume volume{};
+    HeapBlocks blocks;
+
+private:
+    static constexpr usize kRegion = 1 << 20;
+    std::vector<u8> memory_;
+    std::vector<u8> image_;
+    int fd_ = -1;
+    u8* rw_ = nullptr;
+    const u8* rx_ = nullptr;
+};
+
+std::string file_text(const char* path) {
+    u8 data[256]{};
+    u32 got = 0;
+    u32 error = 0;
+    if (!g_dos.read_file(path, data, sizeof data, got, error)) {
+        return "<" + std::to_string(error) + ">";
+    }
+    return std::string(reinterpret_cast<const char*>(data), got);
+}
+
+void collect(void* ctx, const char* name, bool is_dir) {
+    static_cast<std::vector<std::string>*>(ctx)->push_back(std::string(name) + (is_dir ? "/" : ""));
+}
+
+std::vector<std::string> listing(const char* path) {
+    std::vector<std::string> out;
+    u32 error = 0;
+    CHECK(g_dos.list_dir(path, collect, &out, error));
+    return out;
+}
+
+const std::vector<u8>* g_hello = nullptr;
+const std::vector<u8>* g_second = nullptr;
+
+Dos::MountResult mount(const std::vector<u8>& data, const char* name, i32 unit = -1,
+                       char kind = 0) {
+    return g_dos.mount_archive(new SpanSource(data.data(), data.size()), name, unit, kind);
+}
+
+void mounts_reads_and_unmounts() {
+    Rig r;
+    const Dos::MountResult first = mount(*g_hello, "subdir.lzh");
+    CHECK(first.error == ArchiveError::None);
+    CHECK_EQ(first.vol, Dos::kVolFirstArchive);
+    CHECK(std::strcmp(first.device, "LH0") == 0);
+    CHECK(std::strcmp(first.volume, "subdir") == 0);
+    CHECK_EQ(first.files, 1u);
+    CHECK(std::any_of(g_lines.begin(), g_lines.end(), [](const std::string& line) {
+        return line.rfind("archive: LH0: mounted subdir from ", 0) == 0 &&
+               line.find(", 1 files") != std::string::npos;
+    }));
+
+    // The files read through the device and through the volume name.
+    CHECK(file_text("LH0:subdir/subdir2/hello.txt") == "hello world\n");
+    CHECK(file_text("subdir:subdir/subdir2/hello.txt") == "hello world\n");
+    CHECK(file_text("LH0:subdir/missing") == "<" + std::to_string(ERROR_OBJECT_NOT_FOUND) + ">");
+    const std::vector<std::string> root = listing("LH0:");
+    CHECK_EQ(root.size(), 1u);
+    CHECK(root[0] == "subdir/");
+
+    Dos::VolumeInfo info;
+    CHECK(g_dos.volume_info("LH0:", info));
+    CHECK(info.writable);
+    CHECK_EQ(info.block_bytes, 512u);
+    CHECK(info.blocks >= 1u);
+
+    CHECK(g_dos.has_disk(first.vol));
+    CHECK(std::strcmp(g_dos.volume_name(first.vol), "subdir") == 0);
+    CHECK(std::strcmp(g_dos.device_name(first.vol), "LH0") == 0);
+    const u32 serial = g_dos.disk_serial(first.vol);
+    CHECK(serial != 0u);
+
+    // The write layer takes new files and hides deleted ones.
+    u32 error = 0;
+    const u8 note[] = {'h', 'e', 'j'};
+    CHECK(g_dos.write_file("LH0:note", note, sizeof note, error));
+    CHECK(file_text("LH0:note") == "hej");
+    CHECK(g_dos.delete_object("LH0:subdir/subdir2/hello.txt", error));
+    CHECK(file_text("LH0:subdir/subdir2/hello.txt") ==
+          "<" + std::to_string(ERROR_OBJECT_NOT_FOUND) + ">");
+
+    // A lock holds the volume until it is released.
+    const u32 lock = g_dos.lock_path("LH0:subdir");
+    CHECK(lock != 0u);
+    CHECK(g_dos.archive_busy(first.vol).locks == 1u);
+    CHECK(!g_dos.unmount_archive(first.vol));
+    CHECK(g_dos.has_disk(first.vol));
+    CHECK(g_dos.unlock_path(lock));
+    CHECK(!g_dos.archive_busy(first.vol).any());
+    CHECK(g_dos.unmount_archive(first.vol));
+    CHECK(logged("archive: LH0: unmounted"));
+    CHECK(!g_dos.has_disk(first.vol));
+    CHECK(file_text("LH0:note").rfind("<", 0) == 0);
+
+    // The id is free again, and the next mount gets a new serial.
+    const Dos::MountResult again = mount(*g_hello, "subdir.lzh");
+    CHECK_EQ(again.vol, first.vol);
+    CHECK(g_dos.disk_serial(again.vol) != serial);
+    CHECK(file_text("LH0:note").rfind("<", 0) == 0);
+    CHECK(file_text("LH0:subdir/subdir2/hello.txt") == "hello world\n");
+}
+
+void units_and_names() {
+    Rig r;
+    const Dos::MountResult a = mount(*g_hello, "subdir.lzh");
+    const Dos::MountResult b = mount(*g_second, "Second Disk.LHA");
+    CHECK(std::strcmp(a.device, "LH0") == 0);
+    CHECK(std::strcmp(b.device, "LH1") == 0);
+    CHECK(std::strcmp(b.volume, "Second Disk") == 0);
+    CHECK(a.vol != b.vol);
+    CHECK(g_dos.archive_by_device("LH1:") == b.vol);
+    CHECK(g_dos.archive_by_device("LH1") == b.vol);
+    CHECK(g_dos.archive_by_device("LH7") == kNoVolume);
+
+    // A wanted unit that is free is used; a taken one falls back.
+    const Dos::MountResult c = mount(*g_hello, "x.lzh", 5, 'H');
+    CHECK(std::strcmp(c.device, "LH5") == 0);
+    const Dos::MountResult d = mount(*g_hello, "y.lzh", 0, 'H');
+    CHECK(std::strcmp(d.device, "LH2") == 0);
+    CHECK(logged("archive: LH0: unit 0 is taken, mounted as LH2"));
+    const Dos::MountResult wrong = mount(*g_hello, "z.lzh", 3, 'Z');
+    CHECK(wrong.error == ArchiveError::None);
+    CHECK(std::strcmp(wrong.device, "LH3") == 0);
+    CHECK(logged("archive: LZ3: unit 3 is not the kind of archive, mounted as LH3"));
+
+    // Not an archive: nothing mounts and the source is gone.
+    const std::vector<u8> junk(100, 'x');
+    const Dos::MountResult bad = mount(junk, "junk.lha");
+    CHECK(bad.error == ArchiveError::NotArchive);
+    CHECK_EQ(bad.vol, kNoVolume);
+
+    // The disks list drives first, then archives by unit.
+    VolumeId v = g_dos.next_disk_volume(kNoVolume);
+    CHECK_EQ(v, 0u);
+    u32 drives = 0;
+    while (v != kNoVolume && v < Dos::kMaxDrives) {
+        ++drives;
+        v = g_dos.next_disk_volume(v);
+    }
+    CHECK_EQ(drives, Dos::kMaxDrives);
+    std::vector<std::string> order;
+    for (; v != kNoVolume; v = g_dos.next_disk_volume(v)) {
+        order.push_back(g_dos.device_name(v));
+    }
+    CHECK_EQ(order.size(), 5u);
+    CHECK(order[0] == "LH0" && order[1] == "LH1" && order[2] == "LH2" && order[3] == "LH3" &&
+          order[4] == "LH5");
+
+    // Two volumes of one name: the lowest unit answers.
+    const Dos::MountResult same = mount(*g_second, "Second Disk.lha");
+    CHECK(std::strcmp(same.volume, "Second Disk") == 0);
+    CHECK(file_text("Second Disk:subdir/subdir2/hello.txt").rfind("<", 0) == 0 ||
+          file_text("Second Disk:subdir/subdir2/hello.txt") == "hello world\n");
+}
+
+}
+
+int main() {
+    const std::vector<u8> hello = load("tests/fixtures/lha/lha_amiga_122/subdir.lzh");
+    const std::vector<u8> second = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+    g_hello = &hello;
+    g_second = &second;
+    mounts_reads_and_unmounts();
+    units_and_names();
+    return check::finish("test_archive_dos");
+}

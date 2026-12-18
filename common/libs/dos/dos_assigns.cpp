@@ -628,9 +628,17 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
     } else if (VolumeId drive = 0; drive_of_volume(d, name, colon, drive)) {
         dvp_port = d.port_[drive];
         dvp_node = d.volume_node_[drive];
+    } else if (const VolumeId archive = archive_of_volume(d, name, colon);
+               archive != kNoVolume) {
+        dvp_port = port_for_volume(d, archive);
+        dvp_node = volume_node(d, archive);
     } else if (drive_of_device(d, name, colon, drive)) {
         dvp_port = d.port_[drive];
         dvp_node = d.device_node_[drive];
+    } else if (const VolumeId archive_device = archive_of_device(d, name, colon);
+               archive_device != kNoVolume) {
+        dvp_port = port_for_volume(d, archive_device);
+        dvp_node = d.archive_slot(archive_device)->device_node;
     } else if (same_name(name, colon, "Ram Disk")) {
         dvp_port = d.ram_port_;
         dvp_node = d.ram_volume_node_;
@@ -951,6 +959,9 @@ void DosOps::add_buffers(void* ctx, Machine& m) {
 // drive: the boot blocks say DOS and the type, as Format without Install
 // leaves them. Returns the IoErr code.
 u32 DosOps::format_drive(Dos& d, VolumeId drive, const char* name, u32 dos_type) {
+    if (is_archive(d, drive)) {
+        return ERROR_DISK_WRITE_PROTECTED;  // an archive is never written
+    }
     if (drive >= kFloppyDrives) {
         return ERROR_ACTION_NOT_KNOWN;
     }
@@ -1001,7 +1012,9 @@ void DosOps::format(void* ctx, Machine& m) {
         ++colon;
     }
     VolumeId drive = 0;
-    if (device[colon] != ':' || !drive_of_device(d, device, colon, drive)) {
+    if (device[colon] != ':' ||
+        (!drive_of_device(d, device, colon, drive) &&
+         (drive = archive_of_device(d, device, colon)) == kNoVolume)) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
         return;
     }
@@ -1021,7 +1034,8 @@ void DosOps::format(void* ctx, Machine& m) {
 // volume or device with the name refuses it, the case of its own name
 // alone may change.
 u32 DosOps::relabel_drive(Dos& d, Bus& b, VolumeId drive, const char* name) {
-    if (!is_drive(drive) || !writable_disk(d, drive)) {
+    const Dos::ArchiveSlot* archive = archive_of(d, drive);
+    if (archive == nullptr && (!is_drive(drive) || !writable_disk(d, drive))) {
         return ERROR_DISK_WRITE_PROTECTED;
     }
     const u32 len = length_of(name);
@@ -1032,6 +1046,16 @@ u32 DosOps::relabel_drive(Dos& d, Bus& b, VolumeId drive, const char* name) {
     }
     if (len == 0 || len > amiga_fs_detail::name_max) {
         return ERROR_INVALID_COMPONENT_NAME;
+    }
+    if (archive != nullptr) {
+        // The name lives in memory only and goes at unmount.
+        if (!same_name(name, len, volume_name(d, drive)) && is_volume_or_device(d, name, len)) {
+            return ERROR_OBJECT_EXISTS;
+        }
+        archive->volume->fs().set_root_name(name);
+        put_bstr(b, archive->volume_node + DosList_SIZEOF, name, 30);
+        ++d.names_changed_;
+        return 0;
     }
     if (!same_name(name, len, d.drives_[drive].volume.name) &&
         is_volume_or_device(d, name, len)) {
@@ -1072,8 +1096,7 @@ void DosOps::relabel(void* ctx, Machine& m) {
         return;
     }
     VolumeId drive = 0;
-    if (drive_name[colon] != ':' || (!drive_of_device(d, drive_name, colon, drive) &&
-                                     !drive_of_volume(d, drive_name, colon, drive))) {
+    if (drive_name[colon] != ':' || !volume_of_name(d, drive_name, colon, drive)) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
         return;
     }
@@ -1171,12 +1194,11 @@ void DosOps::inhibit(void* ctx, Machine& m) {
         ++colon;
     }
     VolumeId drive = 0;
-    if (name[colon] != ':' || (!drive_of_device(d, name, colon, drive) &&
-                               !drive_of_volume(d, name, colon, drive))) {
+    if (name[colon] != ':' || !volume_of_name(d, name, colon, drive)) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
         return;
     }
-    if (!inhibit_drive(d, drive, m.cpu.d[2] != 0)) {
+    if (!is_drive(drive) || !inhibit_drive(d, drive, m.cpu.d[2] != 0)) {
         fail(d, b, ERROR_OBJECT_IN_USE, DOSFALSE);
         return;
     }

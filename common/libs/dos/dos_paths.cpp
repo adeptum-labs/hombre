@@ -97,9 +97,9 @@ bool DosOps::alloc_assign_lock(Dos& d, Bus& b, const char* path, const DirEntry&
 }
 
 // The volumes of the disks in the drives (floppy drives, then hard disk
-// partitions), the RAM: volume, the devices DF0: to DF3: and of the hard
-// disk partitions, RAM: and the assigns; DosInfo's list starts at the
-// first of them.
+// partitions), of the mounted archives and RAM:, the devices DF0: to DF3:
+// and of the hard disk partitions, of the archives, RAM: and the assigns;
+// DosInfo's list starts at the first of them.
 void DosOps::relink_dos_list(Dos& d, Bus& b) {
     ++d.names_changed_;
     u32 prev = 0;
@@ -116,11 +116,19 @@ void DosOps::relink_dos_list(Dos& d, Bus& b) {
             link(d.volume_node_[i]);
         }
     }
+    for (VolumeId v = d.next_archive_volume(kNoVolume); v != kNoVolume;
+         v = d.next_archive_volume(v)) {
+        link(d.archives_[v - Dos::kVolFirstArchive].volume_node);
+    }
     link(d.ram_volume_node_);
     for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
         if (has_device(d, i)) {
             link(d.device_node_[i]);
         }
+    }
+    for (VolumeId v = d.next_archive_volume(kNoVolume); v != kNoVolume;
+         v = d.next_archive_volume(v)) {
+        link(d.archives_[v - Dos::kVolFirstArchive].device_node);
     }
     link(d.ram_device_node_);
     for (const Dos::AssignEntry& e : d.assigns_) {
@@ -694,12 +702,26 @@ bool DosOps::resolve(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&out
             return apply_relative_path("", rest, out, error);
         }
         VolumeId drive = 0;
-        if (drive_of_volume(d, name, colon, drive) || drive_of_device(d, name, colon, drive)) {
+        const auto on_drive = [&]() {
             if (!d.drives_[drive].has_disk) {
                 error = no_volume_error(d, drive);
                 return false;
             }
             vol = drive;
+            return apply_relative_path("", rest, out, error);
+        };
+        if (drive_of_volume(d, name, colon, drive)) {
+            return on_drive();
+        }
+        VolumeId archive = archive_of_volume(d, name, colon);
+        if (archive == kNoVolume && drive_of_device(d, name, colon, drive)) {
+            return on_drive();
+        }
+        if (archive == kNoVolume) {
+            archive = archive_of_device(d, name, colon);
+        }
+        if (archive != kNoVolume) {
+            vol = archive;
             return apply_relative_path("", rest, out, error);
         }
         if (same_name(name, colon, "Ram Disk") || same_name(name, colon, "RAM")) {

@@ -410,6 +410,8 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     for (u32 i = 0; i < kFloppyDrives; ++i) {
         image_files_[i] = drives.floppy_file[i];
     }
+    // Archives mounted before a restart go with their guest memory.
+    free_archives(false);
     ram_.reset();
     for (ConsoleBinding& c : consoles_) {
         c = ConsoleBinding{};
@@ -526,18 +528,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     // list under Forbid alone waits for its writers instead.
     (void)exec.add_forbid_gate(ForbidGate{"the DOS list", &DosOps::forbid_gate_semaphores, this});
 
-    const RamFs::Store ram_store{
-        this,
-        DosOps::ram_alloc,
-        DosOps::ram_free,
-        DosOps::ram_read,
-        DosOps::ram_write,
-        DosOps::ram_now,
-        high_ != nullptr ? DosOps::ram_grow : nullptr,
-        high_ != nullptr ? DosOps::ram_take_table : nullptr,
-        high_ != nullptr ? DosOps::ram_give_table : nullptr,
-    };
-    if (!ram_.init(ram_store)) {
+    if (!ram_.init(ram_store())) {
         LogLine().text("dos: RAM: has no memory for its table").send();
     }
     if (high_ != nullptr) {

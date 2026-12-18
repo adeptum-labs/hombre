@@ -1632,11 +1632,16 @@ void DosOps::bcpl_adopt_dos_list(Dos& d) {
     // The chain is read once, and without faulting: a node found bad below
     // says nothing about the others.
     const GuestMemory& mem = d.m_->mem;
-    u32* const chain = d.bcpl_.chain;
+    const u32 limit = Dos::Bcpl::kMaxChain + 2 * d.archives_.size();
+    if (!d.bcpl_.chain.resize(limit, 0)) {
+        LogLine().text("dos: no memory to read the DOS list").send();
+        return;
+    }
+    u32* const chain = d.bcpl_.chain.begin();
     u32 count = 0;
     u32 link = 0;
     bool read = mem.read32(dos_list_head(d), link);
-    for (; read && link != 0 && count < Dos::Bcpl::kMaxChain; ++count) {
+    for (; read && link != 0 && count < limit; ++count) {
         chain[count] = link << 2;
         read = mem.read32((link << 2) + dol_Next, link);
     }

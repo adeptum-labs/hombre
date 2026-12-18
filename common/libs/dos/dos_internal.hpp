@@ -443,6 +443,7 @@ struct DosOps {
     // --- volume dispatch ---------------------------------------------------
 
     static bool is_drive(VolumeId vol) { return vol < Dos::kMaxDrives; }
+    static bool is_archive(const Dos& d, VolumeId vol) { return d.archive_slot(vol) != nullptr; }
 
     // The name Dos::kVolRomFonts answers to while nothing else does.
     static constexpr char kRomFontsName[] = "Fonts";
@@ -487,10 +488,16 @@ struct DosOps {
         if (vol == Dos::kVolRam) {
             return d.ram_volume_node_;
         }
+        if (const Dos::ArchiveSlot* slot = d.archive_slot(vol)) {
+            return slot->volume_node;
+        }
         return disk_of(d, vol) != nullptr ? d.volume_node_[vol] : 0;
     }
 
     static u32 port_for_volume(const Dos& d, VolumeId vol) {
+        if (const Dos::ArchiveSlot* slot = d.archive_slot(vol)) {
+            return slot->port;
+        }
         return vol == Dos::kVolRam ? d.ram_port_ : d.port_[is_drive(vol) ? vol : 0];
     }
 
@@ -502,6 +509,12 @@ struct DosOps {
 
     static bool drive_of_device(const Dos& d, const char* name, u32 len, VolumeId& vol);
     static bool drive_of_volume(const Dos& d, const char* name, u32 len, VolumeId& vol);
+    // The archive volume of that volume name or device name, kNoVolume for
+    // none. Several archives may share a volume name: the lowest unit wins.
+    static VolumeId archive_of_volume(const Dos& d, const char* name, u32 len);
+    static VolumeId archive_of_device(const Dos& d, const char* name, u32 len);
+    // The drive or archive volume of that device name or volume name.
+    static bool volume_of_name(const Dos& d, const char* name, u32 len, VolumeId& vol);
 
     // The boot priority DF0: counts as when it holds a disk.
     static constexpr i32 kFloppyBootPriority = 5;
@@ -517,10 +530,22 @@ struct DosOps {
     // The file system of a volume that lives in memory: RAM: itself. Null
     // for every volume that lives on a disk.
     static RamFs* ram_fs_of(Dos& d, VolumeId vol) {
-        return vol == Dos::kVolRam ? &d.ram_ : nullptr;
+        if (vol == Dos::kVolRam) {
+            return &d.ram_;
+        }
+        const Dos::ArchiveSlot* slot = d.archive_slot(vol);
+        return slot != nullptr ? &slot->volume->fs() : nullptr;
     }
     static const RamFs* ram_fs_of(const Dos& d, VolumeId vol) {
-        return vol == Dos::kVolRam ? &d.ram_ : nullptr;
+        if (vol == Dos::kVolRam) {
+            return &d.ram_;
+        }
+        const Dos::ArchiveSlot* slot = d.archive_slot(vol);
+        return slot != nullptr ? &slot->volume->fs() : nullptr;
+    }
+    // The archive a volume id names, null for any other.
+    static const Dos::ArchiveSlot* archive_of(const Dos& d, VolumeId vol) {
+        return d.archive_slot(vol);
     }
 
     static bool ram_denies(const RamFs& fs, u32 node, u32 bit) {
@@ -732,6 +757,8 @@ struct DosOps {
     static bool is_volume_or_device(const Dos& d, const char* name, u32 len) {
         VolumeId vol = 0;
         return drive_of_volume(d, name, len, vol) || drive_of_device(d, name, len, vol) ||
+               archive_of_volume(d, name, len) != kNoVolume ||
+               archive_of_device(d, name, len) != kNoVolume ||
                dos_detail::same_name(name, len, "Ram Disk") ||
                dos_detail::same_name(name, len, "RAM");
     }

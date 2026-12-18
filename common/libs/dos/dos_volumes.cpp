@@ -34,6 +34,9 @@ const char* DosOps::volume_name(const Dos& d, VolumeId vol) {
     if (vol == Dos::kVolRomFonts) {
         return kRomFontsName;
     }
+    if (const Dos::ArchiveSlot* slot = d.archive_slot(vol)) {
+        return slot->volume->fs().node(0).name;
+    }
     const AdfVolume* disk = disk_of(d, vol);
     return disk != nullptr ? disk->name : "";
 }
@@ -47,6 +50,13 @@ bool DosOps::volume_of_port(const Dos& d, u32 port, VolumeId& vol) {
     for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
         if (port != 0 && port == d.port_[i]) {
             vol = i;
+            return true;
+        }
+    }
+    for (u32 i = 0; i < d.archives_.size(); ++i) {
+        const Dos::ArchiveSlot& slot = d.archives_[i];
+        if (slot.used && port != 0 && port == slot.port) {
+            vol = Dos::kVolFirstArchive + i;
             return true;
         }
     }
@@ -75,6 +85,37 @@ bool DosOps::drive_of_volume(const Dos& d, const char* name, u32 len, VolumeId& 
         }
     }
     return false;
+}
+
+VolumeId DosOps::archive_of_volume(const Dos& d, const char* name, u32 len) {
+    for (VolumeId v = d.next_archive_volume(kNoVolume); v != kNoVolume;
+         v = d.next_archive_volume(v)) {
+        if (same_name(name, len, volume_name(d, v))) {
+            return v;
+        }
+    }
+    return kNoVolume;
+}
+
+VolumeId DosOps::archive_of_device(const Dos& d, const char* name, u32 len) {
+    for (VolumeId v = d.next_archive_volume(kNoVolume); v != kNoVolume;
+         v = d.next_archive_volume(v)) {
+        if (same_name(name, len, d.archive_slot(v)->device)) {
+            return v;
+        }
+    }
+    return kNoVolume;
+}
+
+bool DosOps::volume_of_name(const Dos& d, const char* name, u32 len, VolumeId& vol) {
+    if (drive_of_device(d, name, len, vol) || drive_of_volume(d, name, len, vol)) {
+        return true;
+    }
+    vol = archive_of_volume(d, name, len);
+    if (vol == kNoVolume) {
+        vol = archive_of_device(d, name, len);
+    }
+    return vol != kNoVolume;
 }
 
 // The drive the system boots from: of the drives with a disk, DF0: and
