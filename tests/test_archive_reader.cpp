@@ -620,6 +620,41 @@ void lzx_group_crc_keeps_neighbours() {
     CHECK_EQ(blocks.out, 0u);
 }
 
+// A directory entry between the members of an open group does not hide the
+// members after it from the check.
+void lzx_group_with_entry_between() {
+    const std::vector<u8> a = compressible_bytes(1000, 93u);
+    const std::vector<u8> c = compressible_bytes(700, 94u);
+    Entry first = make_entry("one.bin", a);
+    first.merged = true;
+    Entry last = make_entry("three.bin", c);
+    last.merged = true;
+    const Entry dir = make_entry("between/", {});
+    const std::vector<u8> packed = compress(group_data({first, last}));
+    std::vector<u8> archive = info_header();
+    append_entry_header(archive, first, 0u, 2, 1);
+    append_directory(archive, dir);
+    append_entry_header(archive, last, static_cast<u32>(packed.size()), 2, 1);
+    archive.insert(archive.end(), packed.begin(), packed.end());
+    SpanSource source(archive.data(), archive.size());
+    ArchiveIndex index;
+    CHECK_EQ(lzx_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 3u);
+    CHECK(index.items[1].stream == kNoStream);
+    HeapBlocks blocks;
+    blocks.free_answer = 0;
+    {
+        ArchiveCache cache(blocks.source());
+        ArchiveReader reader(cache, 14u, source, index, ArchiveReaderTuning{512u, 512u});
+        CHECK(reader.init());
+        read_expect(cache, reader, 0u, 0, static_cast<u32>(a.size()), a);
+        CHECK(reader.check_state(0u) == ArchiveCheck::Good);
+        read_expect(cache, reader, 2u, 0, static_cast<u32>(c.size()), c);
+        CHECK(reader.check_state(2u) == ArchiveCheck::Good);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
 void gone_source() {
     const std::vector<u8> data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
     SpanSource source(data.data(), data.size());
@@ -907,6 +942,7 @@ int main() {
     stored_lzx_corruption();
     compressed_lzx_corruption();
     lzx_group_crc_keeps_neighbours();
+    lzx_group_with_entry_between();
     gone_source();
     unsupported_methods();
     refused_blocks_then_recovers();

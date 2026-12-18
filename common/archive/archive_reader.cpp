@@ -122,18 +122,59 @@ bool ArchiveReader::init() {
     for (u32 i = 0; i < stream_items_.size(); ++i) {
         stream_items_[i] = StreamItems{};
     }
+    u32 with_stream = 0;
+    for (u32 i = 0; i < index_.items.size(); ++i) {
+        const ArchiveItem& entry = index_.items[i];
+        if (entry.stream == kNoStream || entry.stream >= index_.streams.size()) {
+            continue;
+        }
+        ++stream_items_[entry.stream].count;
+        ++with_stream;
+    }
+    stream_order_.clear();
+    if (!stream_order_.resize(with_stream, 0u)) {
+        return false;
+    }
+    u32 next = 0;
+    for (u32 i = 0; i < stream_items_.size(); ++i) {
+        stream_items_[i].start = next;
+        next += stream_items_[i].count;
+        stream_items_[i].count = 0;
+    }
     for (u32 i = 0; i < index_.items.size(); ++i) {
         const ArchiveItem& entry = index_.items[i];
         if (entry.stream == kNoStream || entry.stream >= index_.streams.size()) {
             continue;
         }
         StreamItems& list = stream_items_[entry.stream];
-        if (list.count == 0) {
-            list.first = i;
+        if (list.count != 0) {
+            const ArchiveItem& before = index_.items[stream_order_[list.start + list.count - 1]];
+            if (u64(entry.stream_offset) < u64(before.stream_offset) + before.size) {
+                list.ordered = false;
+            }
         }
+        stream_order_[list.start + list.count] = i;
         ++list.count;
     }
     return true;
+}
+
+u32 ArchiveReader::first_ending_after(const StreamItems& list, u64 pos) const {
+    u32 low = 0;
+    u32 high = list.count;
+    if (!list.ordered) {
+        return 0;
+    }
+    while (low < high) {
+        const u32 middle = low + (high - low) / 2;
+        const ArchiveItem& entry = index_.items[stream_order_[list.start + middle]];
+        if (u64(entry.stream_offset) + entry.size > pos) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return low;
 }
 
 ArchiveCheck ArchiveReader::check_state(u32 item) const {
@@ -247,8 +288,8 @@ void ArchiveReader::store_lzx_checkpoint(const LzxDecoder& decoder, u32 stream_i
     }
     LzxCheckpointHeader hdr{};
     const StreamItems list = stream_items_[stream_id];
-    for (u32 k = 0; k < list.count; ++k) {
-        const u32 idx = list.first + k;
+    for (u32 k = first_ending_after(list, ps); k < list.count; ++k) {
+        const u32 idx = stream_order_[list.start + k];
         const ArchiveItem& entry = index_.items[idx];
         if (entry.size == 0 || ps < entry.stream_offset ||
             u64(ps) >= u64(entry.stream_offset) + entry.size) {
@@ -303,7 +344,7 @@ bool ArchiveReader::restore_lzx(LzxDecoder& decoder, u8* blob, const ArchiveStre
 void ArchiveReader::check_lha_crc(u32 stream_id, u16 crc) {
     const StreamItems list = stream_items_[stream_id];
     for (u32 k = 0; k < list.count; ++k) {
-        const u32 idx = list.first + k;
+        const u32 idx = stream_order_[list.start + k];
         const ArchiveItem& entry = index_.items[idx];
         if (entry.size == 0) {
             continue;
@@ -325,14 +366,17 @@ void ArchiveReader::update_lzx_crc(u32 stream_id, u32 ps, u32 len, const u8* dat
     const StreamItems list = stream_items_[stream_id];
     const u64 page_start = ps;
     const u64 page_end = u64(ps) + len;
-    for (u32 k = 0; k < list.count; ++k) {
-        const u32 idx = list.first + k;
+    for (u32 k = first_ending_after(list, page_start); k < list.count; ++k) {
+        const u32 idx = stream_order_[list.start + k];
         const ArchiveItem& entry = index_.items[idx];
         if (entry.size == 0) {
             continue;
         }
         const u64 item_start = entry.stream_offset;
         const u64 item_end = item_start + entry.size;
+        if (list.ordered && item_start >= page_end) {
+            break;
+        }
         const u64 ov_start = page_start > item_start ? page_start : item_start;
         const u64 ov_end = page_end < item_end ? page_end : item_end;
         if (ov_start >= ov_end) {

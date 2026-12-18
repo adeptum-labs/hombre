@@ -68,10 +68,17 @@ private:
         u32 cursor_value = 0;
         u8 reported = 0;
     };
+    // The items that read a stream, as a run of stream_order_; entries
+    // without data may lie between them in the archive. ordered: their
+    // offsets in the stream rise without overlap, so a search by position
+    // can bisect.
     struct StreamItems {
-        u32 first = 0;
+        u32 start = 0;
         u32 count = 0;
+        bool ordered = true;
     };
+    // The first of a stream's items, in order, that ends after a position.
+    u32 first_ending_after(const StreamItems& list, u64 pos) const;
 
     u32 read_stored(u32 item, const ArchiveItem& entry, const ArchiveStream& stream, u32 pos,
                     u8* dst, u32 n, u32& got);
@@ -99,6 +106,7 @@ private:
     u32 page_bytes_;
     NothrowArray<ItemState> states_;
     NothrowArray<StreamItems> stream_items_;
+    NothrowArray<u32> stream_order_;
     NothrowArray<ArchiveEventRecord> events_;
     bool gone_ = false;
     bool no_memory_ = false;
