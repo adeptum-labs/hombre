@@ -370,8 +370,11 @@ ArchiveError lha_parse(ArchiveSource& source, const DosStamp& fallback_date, Arc
             u32 ext_size = read16(base + 25 + field_name_len);
             while (ext_size != 0) {
                 const u32 old_size = header.size();
+                // The extensions are part of the packed size the header
+                // states, so they cannot run on past it.
                 if (ext_size < 3 || old_size > 0xFFFFFFFFu - ext_size ||
-                    old_size > remaining || ext_size > remaining - old_size) {
+                    old_size > remaining || ext_size > remaining - old_size ||
+                    u64(old_size - base_size) + ext_size > packed_field) {
                     return damaged_after(out, entries);
                 }
                 if (!header.resize(old_size + ext_size, 0)) {
@@ -417,13 +420,12 @@ ArchiveError lha_parse(ArchiveSource& source, const DosStamp& fallback_date, Arc
             if (!ext.has_crc) {
                 return damaged_after(out, entries);
             }
-            if (ext.crc_len == 2) {
-                const u16 stored = read16(base + ext.crc_off);
-                header[ext.crc_off] = 0;
-                header[ext.crc_off + 1] = 0;
-                if (crc16_arc(header.begin(), base_size) != stored) {
-                    return damaged_after(out, entries);
-                }
+            // The extension holds the CRC first, whatever else follows it.
+            const u16 stored = read16(base + ext.crc_off);
+            header[ext.crc_off] = 0;
+            header[ext.crc_off + 1] = 0;
+            if (crc16_arc(header.begin(), base_size) != stored) {
+                return damaged_after(out, entries);
             }
             packed_len = ext.has_sizes ? ext.packed : packed_field;
             orig_size = ext.has_sizes ? ext.original : orig_field;

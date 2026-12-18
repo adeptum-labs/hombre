@@ -27,6 +27,7 @@
 #include "archive/archive_source.hpp"
 #include "archive/lha_header.hpp"
 #include "archive/lha_stream.hpp"
+#include "archive/lhasa_api.hpp"
 #include "check.hpp"
 #include "crypto/sha256.hpp"
 
@@ -408,6 +409,47 @@ void damaged_headers_and_partial() {
         CHECK(index.damaged);
         CHECK_EQ(index.damaged_after, 1u);
         CHECK_EQ(index.items.size(), 1u);
+    }
+}
+
+// A level 2 header whose CRC extension is longer than the CRC itself still
+// has its CRC checked.
+std::vector<u8> level2_with_long_crc_ext(bool corrupt) {
+    std::vector<u8> header(32, 0);
+    header[0] = 32;
+    header[2] = '-';
+    header[3] = 'l';
+    header[4] = 'h';
+    header[5] = '0';
+    header[6] = '-';
+    header[20] = 2;
+    header[24] = 6;  // the CRC extension: type, three bytes, next
+    header[26] = 0x00;
+    u16 crc = 0;
+    lha_crc16_buf(&crc, header.data(), header.size());
+    header[27] = static_cast<u8>(crc & 0xFF);
+    header[28] = static_cast<u8>(crc >> 8);
+    if (corrupt) {
+        header[28] ^= 0x01;
+    }
+    header.push_back(0);
+    return header;
+}
+
+void level2_crc_extension_of_any_length() {
+    {
+        const auto data = level2_with_long_crc_ext(false);
+        ArchiveIndex index;
+        CHECK_EQ(parse_bytes(data, index), ArchiveError::None);
+        CHECK(!index.damaged);
+        CHECK_EQ(index.items.size(), 1u);
+    }
+    {
+        const auto data = level2_with_long_crc_ext(true);
+        ArchiveIndex index;
+        const ArchiveError error = parse_bytes(data, index);
+        CHECK(error == ArchiveError::Damaged || index.damaged);
+        CHECK_EQ(index.items.size(), 0u);
     }
 }
 
@@ -961,6 +1003,7 @@ int main() {
     subdir_and_amiga_directories();
     huge_entry_left_out();
     damaged_headers_and_partial();
+    level2_crc_extension_of_any_length();
     two_entry_archive_and_corruption();
     truncation_never_breaks();
     invalid_msdos_date_uses_fallback();
