@@ -74,8 +74,12 @@ public:
     // The tree path of the node an item was put in ("dir/sub/name"), "" when
     // the item has no node any more (deleted, replaced).
     u32 item_path(u32 item, char* out, u32 cap) const;
-    // Pending reader events with the path text: false when none.
-    bool take_event(ArchiveEvent& kind, char* path, u32 cap);
+    // Pending reader events with the path text and, when the item has a
+    // stream, the name of its method ("-lh2-"): false when none.
+    bool take_event(ArchiveEvent& kind, char* path, u32 cap, char* method = nullptr,
+                    u32 method_cap = 0);
+    // Whether take_event would give one.
+    bool has_event() const;
 
 private:
     ArchiveCache& cache_;

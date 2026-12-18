@@ -1152,6 +1152,45 @@ void archive_mounts_snapshot(MonitorSnapshot& out, u32 first_row) {
     // Rows kept being rewritten: what the snapshot held stays.
 }
 
+// What a read found wrong with an archive entry, to the log and the status
+// line: once per entry and kind, as the reader queues them.
+void say_event(const char* device, ArchiveEvent kind, const char* path, const char* method) {
+    Line line;
+    LogLine log;
+    log.text("archive: ").text(device).text(": ");
+    switch (kind) {
+    case ArchiveEvent::CrcError:
+        log.text(path).text(": CRC error");
+        line.add(device).add(": CRC error in ").add(path);
+        break;
+    case ArchiveEvent::DamagedData:
+        log.text(path).text(": damaged data");
+        line.add(device).add(": damaged data in ").add(path);
+        break;
+    case ArchiveEvent::Unsupported:
+        if (method[0] != '\0') {
+            log.text(path).text(": method ").text(method).text(" not supported");
+            line.add(device).add(": ").add(path).add(" uses ").add(method).add(", not supported");
+        } else {
+            log.text(path).text(": pack mode not supported");
+            line.add(device).add(": ").add(path).add(" uses an unsupported pack mode");
+        }
+        break;
+    case ArchiveEvent::NoMemory:
+        log.text("no memory");
+        line.add(device).add(": no memory");
+        break;
+    case ArchiveEvent::SourceError:
+        log.text("read error");
+        line.add(device).add(": read error");
+        break;
+    case ArchiveEvent::Gone:
+        return;
+    }
+    log.send();
+    status(line.text);
+}
+
 void archive_mounts_poll(Dos* dos, bool changes_ok) {
     if (dos != nullptr) {
         poll_waiting(*dos, changes_ok);
@@ -1163,6 +1202,18 @@ void archive_mounts_poll(Dos* dos, bool changes_ok) {
     for (VolumeId vol = dos->next_archive_volume(kNoVolume); vol != kNoVolume;
          vol = dos->next_archive_volume(vol)) {
         const Dos::ArchiveSlot* slot = dos->archive_slot(vol);
+        if (slot != nullptr && slot->volume != nullptr && changes_ok) {
+            char device[8];
+            for (u32 i = 0; i < sizeof device; ++i) {
+                device[i] = slot->device[i];
+            }
+            ArchiveEvent kind = ArchiveEvent::Gone;
+            char path[128];
+            char method[8];
+            while (dos->archive_take_event(vol, kind, path, sizeof path, method, sizeof method)) {
+                say_event(device, kind, path, method);
+            }
+        }
         if (slot == nullptr || slot->volume == nullptr || slot->volume->source().present()) {
             continue;
         }

@@ -200,7 +200,12 @@ u32 ArchiveVolume::item_path(u32 item, char* out, u32 cap) const {
     return written;
 }
 
-bool ArchiveVolume::take_event(ArchiveEvent& kind, char* path, u32 cap) {
+bool ArchiveVolume::has_event() const {
+    return reader_ != nullptr && reader_->has_event();
+}
+
+bool ArchiveVolume::take_event(ArchiveEvent& kind, char* path, u32 cap, char* method,
+                               u32 method_cap) {
     if (reader_ == nullptr) {
         return false;
     }
@@ -212,6 +217,20 @@ bool ArchiveVolume::take_event(ArchiveEvent& kind, char* path, u32 cap) {
     if (path != nullptr && cap != 0) {
         if (item_path(record.item, path, cap) == 0) {
             path[0] = '\0';
+        }
+    }
+    if (method != nullptr && method_cap != 0) {
+        method[0] = '\0';
+        if (record.item < index_.items.size()) {
+            const u32 stream = index_.items[record.item].stream;
+            if (stream != kNoStream && stream < index_.streams.size()) {
+                const char* name = index_.streams[stream].method;
+                u32 n = 0;
+                for (; name[n] != '\0' && n + 1 < method_cap; ++n) {
+                    method[n] = name[n];
+                }
+                method[n] = '\0';
+            }
         }
     }
     return true;

@@ -345,7 +345,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-archives check-archives-monitor check-nexus7 check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
@@ -2872,6 +2872,35 @@ check-archives: image $(CHECK_ARCHIVES_IMAGE) $(TEST_HDF) $(ADFTOOL) $(LZX_FIXTU
 	$(ADFTOOL) cat $(BUILD)/archives-check.hdf l1 | grep -qi 'note'
 else
 check-archives:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
+# An archive with one damaged byte in a stored file: reading the file has
+# to put "archive: LH0: subdir/subdir2/hello.txt: CRC error" in the log, which is what the
+# other archive checks' --absent "CRC error" watches for. Needs DISK=<a
+# Workbench 3.1 .dms or .adf> for C:Copy.
+CHECK_DAMAGE_IMAGE   := $(BUILD)/check-archives-damage.img
+CHECK_DAMAGE_FIXTURE := $(BUILD)/damaged.lzh
+
+$(CHECK_DAMAGE_FIXTURE): $(LHA_CHECK_FIXTURE)
+	python3 -I -c 'import sys; d = bytearray(open(sys.argv[1], "rb").read()); \
+	    d[d.rindex(b"hello")] ^= 1; open(sys.argv[2], "wb").write(d)' $< $@
+
+$(CHECK_DAMAGE_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) \
+        $(CHECK_DAMAGE_FIXTURE)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 $(CHECK_DAMAGE_FIXTURE) \
+	    $@ $(LOADER) $(KERNEL)
+
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-archives-damage: image $(CHECK_DAMAGE_IMAGE) $(TEST_HDF)
+	cp $(TEST_HDF) $(BUILD)/archives-damage.hdf
+	$(BOOT_CHECK) --image $(notdir $(CHECK_DAMAGE_IMAGE)) --no-startup --disk "$$DISK" \
+	    --hdf $(BUILD)/archives-damage.hdf \
+	    --keys "$$(tools/keys_of.sh 'copy lh0:subdir/subdir2/hello.txt dh0:h')" \
+	    --absent "panic:" --absent "unimplemented LVO" \
+	    "archive: LH0: mounted" "archive: LH0: subdir/subdir2/hello.txt: CRC error"
+else
+check-archives-damage:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 

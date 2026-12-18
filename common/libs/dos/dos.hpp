@@ -495,6 +495,13 @@ public:
     // helper: sets Hombre up
     bool unmount_archive(VolumeId vol);
 
+    // Takes the oldest pending reader event of an archive volume, with the
+    // path and method text. False when there is none or the DOS list cannot
+    // be locked now, so no read runs at the same time.
+    // helper: reads dos's state
+    bool archive_take_event(VolumeId vol, ArchiveEvent& kind, char* path, u32 cap,
+                            char* method, u32 method_cap);
+
     // The mounted archive of that volume id, null for any other.
     // helper: reads dos's state
     const ArchiveSlot* archive_slot(VolumeId vol) const;

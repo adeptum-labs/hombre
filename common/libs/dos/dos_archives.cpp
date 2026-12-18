@@ -396,6 +396,21 @@ Dos::MountResult Dos::mount_archive(ArchiveSource* source, const char* file_name
     return result;
 }
 
+bool Dos::archive_take_event(VolumeId vol, ArchiveEvent& kind, char* path, u32 cap,
+                             char* method, u32 method_cap) {
+    const ArchiveSlot* slot = archive_slot(vol);
+    if (m_ == nullptr || slot == nullptr || slot->volume == nullptr ||
+        !slot->volume->has_event()) {
+        return false;
+    }
+    LockSet locks(*exec_);
+    if (!take_locks(*exec_, locks, LockWait::WhenFree,
+                    [this](LockSet& set) { DosOps::list_change_locks(*this, true, set); })) {
+        return false;
+    }
+    return slot->volume->take_event(kind, path, cap, method, method_cap);
+}
+
 bool Dos::unmount_archive(VolumeId vol) {
     if (m_ == nullptr || archive_slot(vol) == nullptr || archive_busy(vol).any()) {
         return false;

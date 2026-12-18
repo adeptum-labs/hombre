@@ -59,6 +59,7 @@ public:
     bool gone() const;       // a read met a vanished source; atomic, never cleared
     bool no_memory() const;  // set by a failed read, cleared by the next success; atomic
     bool take_event(ArchiveEventRecord& out);  // oldest pending event; false when none
+    bool has_event() const { return !events_.empty(); }
 
 private:
     struct ItemState {

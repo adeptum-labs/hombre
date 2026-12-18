@@ -870,9 +870,13 @@ void source_behaviour() {
         CHECK_EQ(got, 0u);
         ArchiveEvent kind = ArchiveEvent::Gone;
         char path[64]{};
-        CHECK(m.volume.take_event(kind, path, sizeof path));
+        CHECK(m.volume.has_event());
+        char method[8]{};
+        CHECK(m.volume.take_event(kind, path, sizeof path, method, sizeof method));
         CHECK(kind == ArchiveEvent::CrcError);
         CHECK(std::string(path) == "docs/note.txt");
+        CHECK(std::string(method) == "-lh0-");
+        CHECK(!m.volume.has_event());
         CHECK(!m.volume.take_event(kind, path, sizeof path));
     }
 }
