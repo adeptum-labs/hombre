@@ -24,17 +24,23 @@
 #include "archive_mounts.hpp"
 
 #include "boot_disk.hpp"
+#include "../common/amiga_fs.hpp"
+#include "../common/amiga_fs_write.hpp"
 #include "../common/archive/archive_source.hpp"
+#include "../common/disk_browser.hpp"
 #include "../common/fat32_reader.hpp"
 #include "../common/fat_volumes.hpp"
+#include "../common/format.hpp"
 #include "../common/high_pool.hpp"
 #include "../common/high_store.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/log.hpp"
+#include "../common/monitor_request.hpp"
 #include "../common/monitor_snapshot.hpp"
 #include "../common/nothrow_array.hpp"
 #include "../common/rtc_decode.hpp"
 #include "kheap.hpp"
+#include "usb_volumes.hpp"
 #include <new>
 
 namespace hombre {
@@ -98,27 +104,9 @@ bool fat_stamp(u16 date, u16 time, DosStamp& out) {
 }
 
 // An archive file on a FAT volume: reads go through a reader of its own.
-// The volume's window is a copy, which the reader points into.
-class FatFileSource final : public ArchiveSource {
+// Where the volume lies decides when it is gone.
+class FatSource : public ArchiveSource {
 public:
-    FatFileSource(const BootVolume& volume, const char* path) : volume_(volume) {
-        text_[0] = '\0';
-        usize n = 0;
-        for (const char* label = "BOOT:"; *label != '\0' && n + 1 < sizeof text_; ++label) {
-            text_[n++] = *label;
-        }
-        for (const char* p = path; *p != '\0' && n + 1 < sizeof text_; ++p) {
-            text_[n++] = *p;
-        }
-        text_[n] = '\0';
-    }
-
-    // Mounts the volume and finds the file; false when either fails.
-    bool open(const char* path) {
-        return fat_volume_mount(reader_, volume_.window, volume_.volume) == Fat32Error::Ok &&
-               reader_.find_path(path, file_) == Fat32Error::Ok && (file_.attributes & 0x10) == 0;
-    }
-
     u64 size() const override { return file_.size; }
 
     Status read(u64 pos, u8* dst, u32 n) override {
@@ -132,9 +120,6 @@ public:
         }
         return Status::Ok;
     }
-
-    // The boot volume stays as long as the system runs.
-    bool present() const override { return true; }
 
     void describe(char* out, u32 cap) const override {
         u32 n = 0;
@@ -150,11 +135,145 @@ public:
         return fat_stamp(file_.write_date, file_.write_time, out);
     }
 
-private:
-    BootVolume volume_;
+protected:
+    // What the source says of itself, "BOOT:" and the path after it.
+    void set_text(const char* label, const char* path) {
+        usize n = 0;
+        for (const char* p = label; *p != '\0' && n + 1 < sizeof text_; ++p) {
+            text_[n++] = *p;
+        }
+        for (const char* p = path; *p != '\0' && n + 1 < sizeof text_; ++p) {
+            text_[n++] = *p;
+        }
+        text_[n] = '\0';
+    }
+
     Fat32Reader reader_;
     Fat32File file_{};
-    char text_[160];
+
+private:
+    char text_[160]{};
+};
+
+// A file of the boot volume.
+class FatFileSource final : public FatSource {
+public:
+    FatFileSource(const BootVolume& volume, const char* path) : volume_(volume) {
+        set_text("BOOT:", path);
+    }
+
+    // Mounts the volume and finds the file; false when either fails.
+    bool open(const char* path) {
+        return fat_volume_mount(reader_, volume_.window, volume_.volume) == Fat32Error::Ok &&
+               reader_.find_path(path, file_) == Fat32Error::Ok && (file_.attributes & 0x10) == 0;
+    }
+
+    // The same for a file the browser resolved already.
+    bool open_file(const Fat32File& file) {
+        file_ = file;
+        return fat_volume_mount(reader_, volume_.window, volume_.volume) == Fat32Error::Ok &&
+               (file_.attributes & 0x10) == 0;
+    }
+
+    // The boot volume stays as long as the system runs.
+    bool present() const override { return true; }
+
+private:
+    BootVolume volume_;
+};
+
+// A file of a USB stick's volume. A pulled stick stays gone, whichever
+// stick takes its place.
+class UsbFileSource final : public FatSource {
+public:
+    explicit UsbFileSource(const char* path) { set_text("", path); }
+
+    // Mounts the volume and finds the file the browser named; the text says
+    // what went wrong, null for nothing.
+    const char* open(const char* device, const char* dir, const char* name) {
+        if (usb_volume_mount(device, reader_, mount_) != Fat32Error::Ok) {
+            return "mount: the volume cannot be read";
+        }
+        if (!disk_browser_find_fat_file(reader_, dir, name, file_, MonitorFilter::Archives) ||
+            (file_.attributes & 0x10) != 0) {
+            return "mount: no such file";
+        }
+        return nullptr;
+    }
+
+    bool present() const override { return mount_.valid(); }
+
+private:
+    UsbVolumeMount mount_{};
+};
+
+// A file of a hard disk partition. Programs write to the partition, so each
+// read looks at the file's stamp first: a file that was replaced is gone.
+class PartitionFileSource final : public ArchiveSource {
+public:
+    PartitionFileSource(const AdfVolume* volume, u32 index, const DirEntry& entry,
+                        const AdfFileStamp& stamp, const char* rest, const char* text)
+        : volume_(volume), index_(index), entry_(entry), stamp_(stamp) {
+        copy(rest, path_, sizeof path_);
+        copy(text, text_, sizeof text_);
+    }
+
+    u64 size() const override { return entry_.size; }
+
+    Status read(u64 pos, u8* dst, u32 n) override {
+        if (changed_) {
+            return Status::Gone;
+        }
+        AdfFileStamp now{};
+        if (adf_file_stamp(*volume_, path_, now) != FsError::Ok || !(now == stamp_)) {
+            changed_ = true;
+            LogLine().text("archive: ").text(text_).text(": archive file changed").send();
+            return Status::Gone;
+        }
+        if (pos + n > entry_.size) {
+            return Status::Error;
+        }
+        u32 got = 0;
+        if (adf_read(*volume_, entry_, static_cast<u32>(pos), dst, n, got) != FsError::Ok ||
+            got != n) {
+            return Status::Error;
+        }
+        return Status::Ok;
+    }
+
+    bool present() const override { return !changed_; }
+
+    void describe(char* out, u32 cap) const override { copy(text_, out, cap); }
+
+    bool date(DosStamp& out) const override {
+        out = DosStamp{stamp_.date.days, stamp_.date.minutes, stamp_.date.ticks};
+        return true;
+    }
+
+    bool dos_file(u32& volume, u32& header_block) const override {
+        volume = boot_disk_partition_volume_id(index_);
+        header_block = entry_.header_block;
+        return true;
+    }
+
+private:
+    static void copy(const char* from, char* to, u32 cap) {
+        u32 n = 0;
+        for (; from[n] != '\0' && n + 1 < cap; ++n) {
+            to[n] = from[n];
+        }
+        if (cap != 0) {
+            to[n] = '\0';
+        }
+    }
+
+    const AdfVolume* volume_;
+    u32 index_;
+    DirEntry entry_;
+    AdfFileStamp stamp_;
+    bool changed_ = false;
+    char path_[kDiskPathBytes]{};
+    char text_[160]{};
 };
 
 // One entry of a FAT directory, named in ASCII.
@@ -276,6 +395,144 @@ void mount_directory(Dos& dos, const BootVolume& volume, Fat32Reader& reader,
                                                            : "damaged")
             .send();
     }
+}
+
+void status(const char* text) {
+    boot_disk_publish_status(text, false);
+}
+
+// "mount: LH0: Volume, 12 files", or what the mount said instead.
+void say_mounted(const Dos::MountResult& result) {
+    char text[80];
+    u32 n = 0;
+    const auto add = [&](const char* part) {
+        for (; *part != '\0' && n + 1 < sizeof text; ++part) {
+            text[n++] = *part;
+        }
+        text[n] = '\0';
+    };
+    switch (result.error) {
+    case ArchiveError::None:
+        add("mount: ");
+        add(result.device);
+        if (result.damaged_after != 0) {
+            add(": damaged after ");
+            char digits[12];
+            format_u64(digits, sizeof digits, result.damaged_after, 10);
+            add(digits);
+            add(" entries");
+        } else {
+            add(": ");
+            add(result.volume);
+            add(", ");
+            char digits[12];
+            format_u64(digits, sizeof digits, result.files, 10);
+            add(digits);
+            add(result.files == 1 ? " file" : " files");
+        }
+        break;
+    case ArchiveError::NotArchive:
+        add("mount: not an LHA or LZX archive");
+        break;
+    case ArchiveError::NoMemory:
+        add("mount: no memory");
+        break;
+    case ArchiveError::Source:
+        add("mount: read error");
+        break;
+    case ArchiveError::Damaged:
+        add("mount: archive damaged");
+        break;
+    }
+    status(text);
+}
+
+// The source of the archive file a browser path names, or the status that
+// says why there is none.
+ArchiveSource* open_source(const MonitorRequest& request, char (&name)[kDiskPathBytes],
+                           const char*& why) {
+    char partition[kDiskPartitionBytes];
+    char rest[kDiskPathBytes];
+    char dir[kDiskPathBytes];
+    if (!disk_browser_split(request.path, partition, rest) ||
+        !disk_browser_split_leaf(rest, dir, name) || disk_browser_refuses(name)) {
+        why = "mount: no such file";
+        return nullptr;
+    }
+    using disk_browser_detail::same_name;
+    if (same_name(partition, "BOOT")) {
+        BootVolume volume;
+        if (!boot_disk_boot_volume(volume)) {
+            why = "mount: no boot volume";
+            return nullptr;
+        }
+        Fat32Reader* reader = ::new (std::nothrow) Fat32Reader();
+        FatFileSource* source = ::new (std::nothrow) FatFileSource(volume, rest);
+        if (reader == nullptr || source == nullptr) {
+            delete reader;
+            delete source;
+            why = "mount: no memory";
+            return nullptr;
+        }
+        Fat32File file{};
+        const bool found = fat_volume_mount(*reader, volume.window, volume.volume) ==
+                               Fat32Error::Ok &&
+                           disk_browser_find_fat_file(*reader, dir, name, file,
+                                                      MonitorFilter::Archives) &&
+                           source->open_file(file);
+        delete reader;
+        if (!found) {
+            delete source;
+            why = "mount: no such file";
+            return nullptr;
+        }
+        return source;
+    }
+    u32 index = 0;
+    if (const AdfVolume* volume = boot_disk_partition(partition, &index)) {
+        DirEntry entry{};
+        AdfFileStamp stamp{};
+        FsError error = adf_find(*volume, rest, entry);
+        if (error == FsError::Ok && !entry.is_dir) {
+            error = adf_file_stamp(*volume, rest, stamp);
+        }
+        if (error != FsError::Ok || entry.is_dir) {
+            why = "mount: no such file";
+            return nullptr;
+        }
+        PartitionFileSource* source = ::new (std::nothrow)
+            PartitionFileSource(volume, index, entry, stamp, rest, request.path);
+        if (source == nullptr) {
+            why = "mount: no memory";
+        }
+        return source;
+    }
+    if (usb_volume_exists(partition)) {
+        UsbFileSource* source = ::new (std::nothrow) UsbFileSource(request.path);
+        if (source == nullptr) {
+            why = "mount: no memory";
+            return nullptr;
+        }
+        why = source->open(partition, dir, name);
+        if (why != nullptr) {
+            delete source;
+            return nullptr;
+        }
+        return source;
+    }
+    why = "mount: no such partition";
+    return nullptr;
+}
+
+void mount_request(Dos& dos, const MonitorRequest& request) {
+    char name[kDiskPathBytes];
+    const char* why = nullptr;
+    ArchiveSource* source = open_source(request, name, why);
+    if (source == nullptr) {
+        status(why != nullptr ? why : "mount: no such file");
+        return;
+    }
+    say_mounted(dos.mount_archive(source, name, -1));
 }
 
 // The mounts whose lost source was already said.
@@ -439,6 +696,16 @@ void archive_mounts_boot(Dos& dos) {
         }
     }
     delete reader;
+}
+
+void archive_mounts_request(Dos& dos, const MonitorRequest& request) {
+    switch (request.op) {
+    case MonitorOp::MountArchive:
+        mount_request(dos, request);
+        break;
+    default:
+        break;
+    }
 }
 
 void archive_mounts_snapshot(MonitorSnapshot& out, u32 first_row) {

@@ -66,7 +66,17 @@ enum class MonitorOp : u8 {
     // keyboard joystick choice that applies at once (cpu, chipset, floppy,
     // joystick).
     SetHardware,
+    // The Disks tab's archives: mount the archive file the path names, take
+    // the archive whose device name the path holds ("LH0") away, and drop
+    // the wait of an unmount that still waits for its files.
+    MountArchive,
+    UnmountArchive,
+    CancelUnmount,
 };
+
+// What the browser lists besides directories: the floppy images an insert
+// takes, or the archives a mount takes.
+enum class MonitorFilter : u8 { Images, Archives };
 
 struct MonitorRequest {
     MonitorOp op = MonitorOp::None;
@@ -86,6 +96,8 @@ struct MonitorRequest {
     u8 floppy = 0;
     u8 joystick = 1;
     char path[256]{};
+    // What ListDirectory shows (a MonitorFilter).
+    u8 filter = 0;
     // The interface SetNetwork asks for, and the settings to put in force;
     // interface 1 is WiFi, whose on/off and address it carries.
     u8 iface = 0;

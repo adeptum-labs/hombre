@@ -39,7 +39,7 @@ namespace hombre {
 class DisksPage {
 public:
     enum class Key : u8 { Up, Down, PageUp, PageDown, Home, End, Enter, Insert, Escape, Character };
-    enum class Act : u8 { None, Leave, OpenFloppy, Eject };
+    enum class Act : u8 { None, Leave, OpenFloppy, OpenArchives, Eject };
 
     struct Outcome {
         Act act = Act::None;
@@ -165,8 +165,11 @@ inline DisksPage::Outcome DisksPage::key(Key key, char ch, const MonitorSnapshot
     return {};
 }
 
+// A drive opens the floppy browser; an archive row and the row that mounts
+// one open the archive browser.
 inline DisksPage::Outcome DisksPage::activate(const MonitorSnapshot&) const {
-    return selected_ < kFloppyRows ? Outcome{Act::OpenFloppy, selected_} : Outcome{};
+    return selected_ < kFloppyRows ? Outcome{Act::OpenFloppy, selected_}
+                                   : Outcome{Act::OpenArchives, 0};
 }
 
 inline void DisksPage::add_archive_row(MonitorView& view, const MonitorSnapshot& snapshot,

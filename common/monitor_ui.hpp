@@ -392,8 +392,10 @@ private:
     void begin_task_confirm(Confirm confirm, const MonitorSnapshot& snapshot);
     MonitorRequest eject_selected(const MonitorSnapshot& snapshot);
     MonitorRequest open_browser(const MonitorSnapshot& snapshot);
+    MonitorRequest open_archive_browser(const MonitorSnapshot& snapshot);
     MonitorRequest browser_enter(const MonitorSnapshot& snapshot);
     MonitorRequest browser_parent();
+    MonitorRequest list_request(const char* path) const;
     void browser_cancel();
     void leave_browser();
 
@@ -468,6 +470,8 @@ private:
     u32 browser_index_ = 0;
     u32 browser_scroll_ = 0;
     char browser_path_[kPathBytes]{};
+    // What the browser lists: floppy images for a drive, archives to mount.
+    MonitorFilter browser_filter_ = MonitorFilter::Images;
     u32 inspect_addr_ = 0;
     bool follow_selection_ = false;
     // The height of the processor group in the snapshot looked at last.
@@ -519,6 +523,7 @@ inline void MonitorUi::reset() {
     browser_index_ = 0;
     browser_scroll_ = 0;
     browser_path_[0] = '\0';
+    browser_filter_ = MonitorFilter::Images;
     inspect_addr_ = 0;
     follow_selection_ = false;
     cpu_height_ = kCpuGroupHeight;
@@ -1112,11 +1117,14 @@ inline MonitorRequest MonitorUi::browser_enter(const MonitorSnapshot& snapshot) 
         copy_text(browser_path_, path.text);
         browser_index_ = 0;
         browser_scroll_ = 0;
-        return path_request(MonitorOp::ListDirectory, browser_drive_, path.text);
+        return list_request(path.text);
     }
     mode_ = Mode::Main;
     focus_ = Focus::Drives;
     leave_browser();
+    if (browser_filter_ == MonitorFilter::Archives) {
+        return path_request(MonitorOp::MountArchive, 0, path.text);
+    }
     return path_request(MonitorOp::Insert, browser_drive_, path.text);
 }
 
@@ -1128,7 +1136,14 @@ inline MonitorRequest MonitorUi::browser_parent() {
     browser_index_ = 0;
     browser_scroll_ = 0;
     follow_selection_ = true;
-    return path_request(MonitorOp::ListDirectory, browser_drive_, browser_path_);
+    return list_request(browser_path_);
+}
+
+// The request for the listing of a browser path, with what the browser shows.
+inline MonitorRequest MonitorUi::list_request(const char* path) const {
+    MonitorRequest request = path_request(MonitorOp::ListDirectory, browser_drive_, path);
+    request.filter = static_cast<u8>(browser_filter_);
+    return request;
 }
 
 inline void MonitorUi::browser_cancel() {
@@ -1246,13 +1261,29 @@ inline MonitorRequest MonitorUi::open_browser(const MonitorSnapshot& snapshot) {
         return MonitorRequest{};
     }
     browser_drive_ = drive_index_;
+    browser_filter_ = MonitorFilter::Images;
     browser_path_[0] = '\0';
     browser_index_ = 0;
     browser_scroll_ = 0;
     mode_ = Mode::Browser;
     focus_ = Focus::Drives;
     follow_selection_ = true;
-    return path_request(MonitorOp::ListDirectory, browser_drive_, "");
+    return list_request("");
+}
+
+// The browser over the places an archive can lie, for a mount.
+inline MonitorRequest MonitorUi::open_archive_browser(const MonitorSnapshot& snapshot) {
+    if (stopped(snapshot)) {
+        return MonitorRequest{};
+    }
+    browser_filter_ = MonitorFilter::Archives;
+    browser_path_[0] = '\0';
+    browser_index_ = 0;
+    browser_scroll_ = 0;
+    mode_ = Mode::Browser;
+    focus_ = Focus::Drives;
+    follow_selection_ = true;
+    return list_request("");
 }
 
 template <u32 Capacity>
@@ -1534,6 +1565,14 @@ inline MonitorRequest MonitorUi::disks_outcome(const DisksPage::Outcome& outcome
     case DisksPage::Act::OpenFloppy: {
         drive_index_ = outcome.drive;
         const MonitorRequest request = open_browser(snapshot);
+        if (request.op != MonitorOp::None) {
+            browser_from_disks_ = true;
+            tab_ = Tab::Monitor;
+        }
+        return request;
+    }
+    case DisksPage::Act::OpenArchives: {
+        const MonitorRequest request = open_archive_browser(snapshot);
         if (request.op != MonitorOp::None) {
             browser_from_disks_ = true;
             tab_ = Tab::Monitor;
@@ -2082,7 +2121,7 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
         header.add("state  pri  core  cpu%");
         break;
     case Mode::Browser:
-        header.add("BROWSE  ");
+        header.add(browser_filter_ == MonitorFilter::Archives ? "BROWSE ARCHIVES  " : "BROWSE  ");
         header.add(browser_path_[0] != '\0' ? browser_path_ : "partitions");
         break;
     case Mode::Inspect: {

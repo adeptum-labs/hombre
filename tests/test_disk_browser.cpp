@@ -179,6 +179,22 @@ void lists_directories_first_then_names() {
     CHECK(!listing.entries[4].is_dir);
 }
 
+void lists_archives_on_an_amiga_volume() {
+    std::vector<AdfFile> files = sample_files();
+    files.push_back({"Games/Pack.LHA", {}});
+    files.push_back({"Top.lzx", {}});
+    files.push_back({"Old.lzh", {}});
+    const std::vector<u8> image = build_adf("Work", false, files);
+    const AdfVolume volume = mount(image);
+    MonitorListing listing;
+    disk_browser_list_directory(volume, "", listing, MonitorFilter::Archives);
+    CHECK(names(listing) == expected({"Docs", "Games", "Music", "Old.lzh", "Top.lzx"}));
+    disk_browser_list_directory(volume, "Games", listing, MonitorFilter::Archives);
+    CHECK(names(listing) == expected({"Pack.LHA"}));
+    disk_browser_list_directory(volume, "Games", listing);
+    CHECK(names(listing) == expected({"one.adf", "Two.DMS"}));
+}
+
 void lists_one_directory() {
     const std::vector<u8> image = build_adf("Work", false, sample_files());
     const AdfVolume volume = mount(image);
@@ -614,6 +630,58 @@ void spots_disk_suffixes() {
     CHECK(!disk_browser_detail::has_disk_suffix(""));
 }
 
+void spots_archive_suffixes() {
+    CHECK(disk_browser_detail::has_archive_suffix("a.lha"));
+    CHECK(disk_browser_detail::has_archive_suffix("A.LHA"));
+    CHECK(disk_browser_detail::has_archive_suffix("a.lzh"));
+    CHECK(disk_browser_detail::has_archive_suffix("a.LzX"));
+    CHECK(disk_browser_detail::has_archive_suffix(".lzx"));
+    CHECK(!disk_browser_detail::has_archive_suffix("a.lz"));
+    CHECK(!disk_browser_detail::has_archive_suffix("a.lhaa"));
+    CHECK(!disk_browser_detail::has_archive_suffix("a.lha.bak"));
+    CHECK(!disk_browser_detail::has_archive_suffix("lha"));
+    CHECK(!disk_browser_detail::has_archive_suffix("a.adf"));
+    CHECK(!disk_browser_detail::has_archive_suffix(""));
+    CHECK(disk_browser_detail::has_archive_suffix(u"Demo (1994).LHA"));
+    CHECK(disk_browser_detail::has_archive_suffix(u"x.lzx"));
+    CHECK(!disk_browser_detail::has_archive_suffix(u"x.l\u00e4x"));
+    CHECK(!disk_browser_detail::has_archive_suffix(u"x.adf"));
+}
+
+void lists_archives_of_any_size_beside_the_directories() {
+    const std::string volume = make_fat_volume("fatarch.img", 40, 1);
+    run("mmd -i " + volume + " ::/Demos ::/Empty");
+    put_file(volume, "Demos/Nexus.lha", pattern(100, 1));
+    put_file(volume, "Demos/Pack.LZX", pattern(5, 2));
+    put_file(volume, "Demos/Old.lzh", {});
+    put_file(volume, "Demos/Disk.adf", pattern(100, 3));
+    put_file(volume, "Demos/Notes.txt", pattern(10, 4));
+    put_file(volume, "Big.lha", pattern(kBootFileMaxBytes + 1, 5));
+    put_file(volume, "Game.adf", pattern(50, 6));
+    FatDisk disk{volume};
+    Fat32Reader reader;
+    mount_fat(disk, reader);
+
+    MonitorListing listing;
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "", listing, MonitorFilter::Archives),
+             FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Demos", "Empty", "Big.lha"}));
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Demos", listing, MonitorFilter::Archives),
+             FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Nexus.lha", "Old.lzh", "Pack.LZX"}));
+    // The floppy filter is as before.
+    CHECK_EQ(disk_browser_list_fat_directory(reader, "Demos", listing), FatDirStatus::Ok);
+    CHECK(names(listing) == expected({"Disk.adf"}));
+
+    Fat32File file;
+    CHECK(disk_browser_find_fat_file(reader, "Demos", "Nexus.lha", file, MonitorFilter::Archives));
+    CHECK_EQ(file.size, 100u);
+    CHECK(disk_browser_find_fat_file(reader, "demos", "pack.lzx", file, MonitorFilter::Archives));
+    CHECK_EQ(file.size, 5u);
+    CHECK(!disk_browser_find_fat_file(reader, "Demos", "Disk.adf", file, MonitorFilter::Archives));
+    CHECK(!disk_browser_find_fat_file(reader, "Demos", "Nexus.lha", file));
+}
+
 void refuses_the_settings_file() {
     CHECK(disk_browser_refuses("HOMBRE.CFG"));
     CHECK(disk_browser_refuses("hombre.cfg"));
@@ -646,6 +714,9 @@ int main() {
     }
     scratch = dir;
     spots_disk_suffixes();
+    spots_archive_suffixes();
+    lists_archives_of_any_size_beside_the_directories();
+    lists_archives_on_an_amiga_volume();
     lists_directories_first_then_names();
     lists_one_directory();
     reports_errors();

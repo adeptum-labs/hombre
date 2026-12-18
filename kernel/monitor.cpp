@@ -478,7 +478,16 @@ void reset_machine_now() {
 
 void log_disk_request(const MonitorRequest& request) {
     LogLine line;
-    if (request.op == MonitorOp::Insert) {
+    if (request.op == MonitorOp::MountArchive) {
+        line.add("monitor: mount ");
+        line.add(request.path);
+    } else if (request.op == MonitorOp::UnmountArchive) {
+        line.add("monitor: unmount ");
+        line.add(request.path);
+    } else if (request.op == MonitorOp::CancelUnmount) {
+        line.add("monitor: cancel unmount ");
+        line.add(request.path);
+    } else if (request.op == MonitorOp::Insert) {
         line.add("monitor: insert DF");
         line.add_dec(request.drive);
         line.add(' ');
@@ -605,7 +614,9 @@ void dispatch_request(const MonitorRequest& request) {
             log_text("monitor: request dropped, the queue is full");
         }
     } else if ((request.op == MonitorOp::ListDirectory || request.op == MonitorOp::Insert ||
-                request.op == MonitorOp::Eject) &&
+                request.op == MonitorOp::Eject || request.op == MonitorOp::MountArchive ||
+                request.op == MonitorOp::UnmountArchive ||
+                request.op == MonitorOp::CancelUnmount) &&
                monitor_host.disk != nullptr) {
         if (request.op != MonitorOp::ListDirectory) {
             log_disk_request(request);

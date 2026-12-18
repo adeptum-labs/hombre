@@ -29,6 +29,7 @@ namespace hombre {
 
 class Dos;
 class HighPool;
+struct MonitorRequest;
 struct MonitorSnapshot;
 
 // Where the archive cache and the sources of archives in memory take their
@@ -45,6 +46,11 @@ void archive_mounts_boot(Dos& dos);
 // gone. Mounts and unmounts only when changes_ok. Call it from the polling
 // that carries out the disk requests; dos may be null.
 void archive_mounts_poll(Dos* dos, bool changes_ok);
+
+// Carries out a monitor request of the Disks tab: MountArchive, and the
+// unmounts. Publishes the outcome as the monitor's status line. Call it from
+// the polling that carries out the disk requests.
+void archive_mounts_request(Dos& dos, const MonitorRequest& request);
 
 // Copies the window of the monitor's archive rows that starts at first_row
 // into the snapshot, with the total. The monitor's timer interrupt calls it;

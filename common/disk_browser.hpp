@@ -26,6 +26,7 @@
 #include "amiga_fs.hpp"
 #include "boot_files.hpp"
 #include "fat32_reader.hpp"
+#include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "types.hpp"
 
@@ -73,6 +74,40 @@ inline bool has_disk_suffix(const char* name) {
     }
     const char* suffix = name + length - 3;
     return same_name(suffix, "adf") || same_name(suffix, "adz") || same_name(suffix, "dms");
+}
+
+// .lha, .lzh and .lzx, whatever the case: the files the browser offers for a
+// mount. The content decides at the mount; this only chooses what to list.
+inline bool has_archive_suffix(const char* name) {
+    u32 length = 0;
+    while (name[length] != '\0') {
+        ++length;
+    }
+    if (length < 4 || name[length - 4] != '.') {
+        return false;
+    }
+    const char* suffix = name + length - 3;
+    return same_name(suffix, "lha") || same_name(suffix, "lzh") || same_name(suffix, "lzx");
+}
+
+inline bool has_archive_suffix(const char16_t* name) {
+    char text[5]{};
+    u32 length = 0;
+    while (name[length] != u'\0') {
+        ++length;
+    }
+    if (length < 4 || name[length - 4] != u'.') {
+        return false;
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        const char16_t c = name[length - 3 + i];
+        if (c > 0x7E) {
+            return false;
+        }
+        text[i + 1] = static_cast<char>(c);
+    }
+    text[0] = '.';
+    return has_archive_suffix(text);
 }
 
 inline void copy_name(char (&out)[sizeof(MonitorEntry::name)], const char* name) {
@@ -169,6 +204,7 @@ struct FatListContext {
     Fat32File wanted_file{};
     bool found = false;
     bool truncated = false;
+    MonitorFilter filter = MonitorFilter::Images;
     u32 taken_count = 0;
     char taken[MonitorSnapshot::kMaxEntries][boot_files::kBrowserNameChars + 1]{};
 };
@@ -199,10 +235,16 @@ inline void add_fat_name(FatListContext& context, const char16_t* name, const Fa
 // image the monitor can insert: an ADF, ADZ or DMS of one byte to four MiB.
 inline void list_fat_entry(void* ctx, const char16_t* name, const Fat32File& file) {
     FatListContext& context = *static_cast<FatListContext*>(ctx);
-    if ((file.attributes & 0x10) == 0 &&
-        (!boot_files::has_disk_suffix(name) || file.size == 0 ||
-         file.size > kBootFileMaxBytes)) {
-        return;
+    if ((file.attributes & 0x10) == 0) {
+        if (context.filter == MonitorFilter::Archives) {
+            // An archive of any size, empty ones too: the mount says what it is.
+            if (!has_archive_suffix(name)) {
+                return;
+            }
+        } else if (!boot_files::has_disk_suffix(name) || file.size == 0 ||
+                   file.size > kBootFileMaxBytes) {
+            return;
+        }
     }
     add_fat_name(context, name, file);
 }
@@ -252,7 +294,8 @@ inline void find_any_fat_entry(void* ctx, const char16_t* name, const Fat32File&
 // ignored, and an empty path names the root. `scratch` is used for the
 // listing rules.
 inline FatDirStatus fat_directory(Fat32Reader& reader, const char* path, Fat32File& dir,
-                                  FatListContext& scratch) {
+                                  FatListContext& scratch,
+                                  MonitorFilter filter = MonitorFilter::Images) {
     Fat32File current;
     current.attributes = 0x10;
     const char* p = path;
@@ -271,6 +314,7 @@ inline FatDirStatus fat_directory(Fat32Reader& reader, const char* path, Fat32Fi
         }
         component[length] = '\0';
         reset_fat_find(scratch, component);
+        scratch.filter = filter;
         if (reader.list_dir(current, &list_fat_entry, &scratch) != Fat32Error::Ok) {
             return FatDirStatus::ReadError;
         }
@@ -428,7 +472,8 @@ inline const BootFile* disk_browser_find_boot_file(const BootFile* files, u32 co
 // name ends in .adf, .adz or .dms, directories first and otherwise by name
 // without regard to case.
 inline void disk_browser_list_directory(const AdfVolume& volume, const char* path,
-                                        MonitorListing& listing) {
+                                        MonitorListing& listing,
+                                        MonitorFilter filter = MonitorFilter::Images) {
     listing = MonitorListing{};
     u32 n = 0;
     for (; path[n] != '\0' && n + 1 < sizeof listing.path; ++n) {
@@ -439,11 +484,14 @@ inline void disk_browser_list_directory(const AdfVolume& volume, const char* pat
     struct Context {
         MonitorListing* listing;
         bool truncated;
-    } context{&listing, false};
+        MonitorFilter filter;
+    } context{&listing, false, filter};
 
     const auto visit = [](void* ctx, const DirEntry& entry) {
         Context& c = *static_cast<Context*>(ctx);
-        if (entry.is_dir || disk_browser_detail::has_disk_suffix(entry.name)) {
+        if (entry.is_dir || (c.filter == MonitorFilter::Archives
+                                 ? disk_browser_detail::has_archive_suffix(entry.name)
+                                 : disk_browser_detail::has_disk_suffix(entry.name))) {
             disk_browser_detail::add_name(*c.listing, entry.name, entry.is_dir, c.truncated);
         }
     };
@@ -467,7 +515,8 @@ inline void disk_browser_list_directory(const AdfVolume& volume, const char* pat
 // name without regard to case. A long name becomes the browser's 31
 // character form and the names are made unique in directory order.
 inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const char* path,
-                                                    MonitorListing& listing) {
+                                                    MonitorListing& listing,
+                                                    MonitorFilter filter = MonitorFilter::Images) {
     using namespace disk_browser_detail;
     listing = MonitorListing{};
     u32 n = 0;
@@ -478,7 +527,7 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
 
     Fat32File dir;
     FatListContext context;
-    const FatDirStatus status = fat_directory(reader, path, dir, context);
+    const FatDirStatus status = fat_directory(reader, path, dir, context, filter);
     if (status != FatDirStatus::Ok) {
         fat_listing_error(listing, status == FatDirStatus::NotFound  ? "not found"
                                   : status == FatDirStatus::NotADirectory ? "not a directory"
@@ -486,6 +535,7 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
         return status;
     }
     reset_fat_find(context, nullptr);
+    context.filter = filter;
     context.listing = &listing;
     const Fat32Error error = reader.list_dir(dir, &list_fat_entry, &context);
     if (error != Fat32Error::Ok) {
@@ -501,17 +551,19 @@ inline FatDirStatus disk_browser_list_fat_directory(Fat32Reader& reader, const c
 // form or the uniqueness suffix changed resolves to the entry it was made
 // from.
 inline bool disk_browser_find_fat_file(Fat32Reader& reader, const char* dir_path,
-                                       const char* display_name, Fat32File& out) {
+                                       const char* display_name, Fat32File& out,
+                                       MonitorFilter filter = MonitorFilter::Images) {
     using namespace disk_browser_detail;
     if (disk_browser_refuses(display_name)) {
         return false;
     }
     Fat32File dir;
     FatListContext context;
-    if (fat_directory(reader, dir_path, dir, context) != FatDirStatus::Ok) {
+    if (fat_directory(reader, dir_path, dir, context, filter) != FatDirStatus::Ok) {
         return false;
     }
     reset_fat_find(context, display_name);
+    context.filter = filter;
     if (reader.list_dir(dir, &list_fat_entry, &context) != Fat32Error::Ok) {
         return false;
     }

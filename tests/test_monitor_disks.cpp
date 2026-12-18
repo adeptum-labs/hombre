@@ -406,6 +406,69 @@ void a_click_selects_an_archive_row() {
     CHECK(rig.click_row(5).op == MonitorOp::None);
     CHECK(rig.row(5)->selected);
 }
+void set_entry(Rig& rig, u32 index, const char* name, bool dir) {
+    MonitorEntry& entry = rig.snapshot.listing.entries[index];
+    entry = MonitorEntry{};
+    Rig::copy(name, entry.name);
+    entry.is_dir = dir;
+}
+
+void the_mount_row_browses_archives_and_mounts_the_pick() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 1);
+    rig.key(kUsageEnd);
+    const MonitorRequest list = rig.key(kUsageEnter);
+    CHECK(list.op == MonitorOp::ListDirectory);
+    CHECK_EQ(static_cast<u32>(list.filter), static_cast<u32>(MonitorFilter::Archives));
+    CHECK(std::string(list.path).empty());
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
+    bool header = false;
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        header = header || std::string(rig.view.parts[i].text).find("BROWSE ARCHIVES") == 0;
+    }
+    CHECK(header);
+    // Into a drawer keeps the filter, then the file mounts.
+    rig.snapshot.listing.count = 2;
+    set_entry(rig, 0, "Demos", true);
+    set_entry(rig, 1, "x.lha", false);
+    rig.layout();
+    const MonitorRequest into = rig.key(kUsageEnter);
+    CHECK(into.op == MonitorOp::ListDirectory);
+    CHECK(std::string(into.path) == "Demos");
+    CHECK_EQ(static_cast<u32>(into.filter), static_cast<u32>(MonitorFilter::Archives));
+    rig.snapshot.listing.count = 1;
+    set_entry(rig, 0, "x.lha", false);
+    rig.layout();
+    const MonitorRequest mount = rig.key(kUsageEnter);
+    CHECK(mount.op == MonitorOp::MountArchive);
+    CHECK(std::string(mount.path) == "Demos/x.lha");
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Disks);
+}
+
+void an_archive_row_browses_too_and_a_floppy_browse_lists_images() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 2);
+    for (u32 i = 0; i < 5; ++i) {
+        rig.key(kUsageDown);
+    }
+    CHECK(rig.row(5)->selected);
+    const MonitorRequest list = rig.key(kUsageInsert);
+    CHECK(list.op == MonitorOp::ListDirectory);
+    CHECK_EQ(static_cast<u32>(list.filter), static_cast<u32>(MonitorFilter::Archives));
+    // Cancelling comes back; a floppy browse lists images again.
+    const MonitorPart* cancel = rig.view.find(MonitorAction::Cancel);
+    CHECK(cancel != nullptr);
+    if (cancel != nullptr) {
+        rig.click_at((cancel->box.x0 + cancel->box.x1) / 2, (cancel->box.y0 + cancel->box.y1) / 2);
+    }
+    CHECK(rig.ui.tab() == MonitorUi::Tab::Disks);
+    rig.key(kUsageHome);
+    const MonitorRequest floppy = rig.key(kUsageEnter);
+    CHECK(floppy.op == MonitorOp::ListDirectory);
+    CHECK_EQ(static_cast<u32>(floppy.filter), static_cast<u32>(MonitorFilter::Images));
+}
 
 }
 
@@ -425,5 +488,7 @@ int main() {
     rows_the_snapshot_has_not_reached_yet_show_dots();
     the_scroller_follows_a_drag_and_the_wheel();
     a_click_selects_an_archive_row();
+    the_mount_row_browses_archives_and_mounts_the_pick();
+    an_archive_row_browses_too_and_a_floppy_browse_lists_images();
     return check::finish("test_monitor_disks");
 }

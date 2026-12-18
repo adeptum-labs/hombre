@@ -2239,14 +2239,38 @@ void publish_listing_error(const char* path, const char* error) {
 
 // Lists a directory of a USB stick's volume. The listing is made in a
 // buffer of its own, as the reads take a while, and published whole.
-void list_usb_directory(const char* path, const char* device, const char* rest) {
+void list_usb_directory(const char* path, const char* device, const char* rest,
+                        MonitorFilter filter) {
     const Fat32Error error = usb_volume_mount(device, browse_reader, browse_mount);
     if (error != Fat32Error::Ok) {
         publish_listing_error(path, to_string(error));
         return;
     }
     static constinit MonitorListing listing{};
-    disk_browser_list_fat_directory(browse_reader, rest, listing);
+    disk_browser_list_fat_directory(browse_reader, rest, listing, filter);
+    ++publish_seq;
+    memory_barrier();
+    published_listing = listing;
+    copy_text(published_listing.path, sizeof published_listing.path, path);
+    memory_barrier();
+    ++publish_seq;
+}
+
+// Lists a directory of the boot volume as it lies there, for the archives
+// the browser offers; the floppy images of the loader's list are not it.
+void list_boot_directory(const char* path, const char* rest) {
+    if (!boot_target_found) {
+        publish_listing_error(path, "no boot volume");
+        return;
+    }
+    const Fat32Error error =
+        fat_volume_mount(browse_reader, boot_target.window, boot_target.volume);
+    if (error != Fat32Error::Ok) {
+        publish_listing_error(path, to_string(error));
+        return;
+    }
+    static constinit MonitorListing listing{};
+    disk_browser_list_fat_directory(browse_reader, rest, listing, MonitorFilter::Archives);
     ++publish_seq;
     memory_barrier();
     published_listing = listing;
@@ -2256,6 +2280,9 @@ void list_usb_directory(const char* path, const char* device, const char* rest) 
 }
 
 void list_directory(const MonitorRequest& request) {
+    const MonitorFilter filter =
+        request.filter == static_cast<u8>(MonitorFilter::Archives) ? MonitorFilter::Archives
+                                                                   : MonitorFilter::Images;
     if (request.path[0] == '\0') {
         const char* devices[kMaxHardVolumes + kMaxUsbVolumes];
         u32 count = 0;
@@ -2268,7 +2295,8 @@ void list_directory(const MonitorRequest& request) {
         ++publish_seq;
         memory_barrier();
         disk_browser_list_partitions(devices, count, published_listing,
-                                     boot_file_count != 0);
+                                     filter == MonitorFilter::Archives ? boot_target_found
+                                                                       : boot_file_count != 0);
         memory_barrier();
         ++publish_seq;
         return;
@@ -2276,6 +2304,10 @@ void list_directory(const MonitorRequest& request) {
     char partition[kDiskPartitionBytes];
     char rest[kDiskPathBytes];
     const bool split = disk_browser_split(request.path, partition, rest);
+    if (split && same_device(partition, "BOOT") && filter == MonitorFilter::Archives) {
+        list_boot_directory(request.path, rest);
+        return;
+    }
     if (split && same_device(partition, "BOOT") && boot_file_count != 0) {
         if (rest[0] != '\0') {
             publish_listing_error(request.path, "not a directory");
@@ -2291,7 +2323,7 @@ void list_directory(const MonitorRequest& request) {
     }
     const AdfVolume* volume = split ? partition_volume(partition) : nullptr;
     if (volume == nullptr && split && usb_volume_exists(partition)) {
-        list_usb_directory(request.path, partition, rest);
+        list_usb_directory(request.path, partition, rest, filter);
         return;
     }
     if (volume == nullptr) {
@@ -2300,7 +2332,7 @@ void list_directory(const MonitorRequest& request) {
     }
     ++publish_seq;
     memory_barrier();
-    disk_browser_list_directory(*volume, rest, published_listing);
+    disk_browser_list_directory(*volume, rest, published_listing, filter);
     copy_text(published_listing.path, sizeof published_listing.path, request.path);
     memory_barrier();
     ++publish_seq;
@@ -2746,6 +2778,15 @@ void run_request(Dos* dos, const MonitorRequest& request) {
         break;
     case MonitorOp::Eject:
         eject(dos, request);
+        break;
+    case MonitorOp::MountArchive:
+    case MonitorOp::UnmountArchive:
+    case MonitorOp::CancelUnmount:
+        if (dos == nullptr) {
+            publish_status("mount: DOS is not running", false);
+            break;
+        }
+        archive_mounts_request(*dos, request);
         break;
     default:
         break;
