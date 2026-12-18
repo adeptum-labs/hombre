@@ -91,12 +91,16 @@ struct ShortenRecord {
     u32 node;
 };
 
-// Where the search for a free shortened name of a directory and a 30
-// character prefix goes on: every number below next is taken.
+// '~' and a u32 number take at most 11 of the 30 characters of a short name,
+// so every numbered form of a name keeps its first 19.
+constexpr u32 kHintKeyLength = RamFs::kMaxName - 1 - 10;
+
+// Where the search for a free numbered short name of a directory and key
+// prefix goes on: every number below next is taken.
 struct SuffixHint {
     u32 dir;
     u32 next;
-    char key[RamFs::kMaxName + 1];
+    char key[kHintKeyLength + 1];
 };
 
 }
@@ -413,9 +417,13 @@ ArchiveBuildResult ArchiveVolume::build(const RamFs::Store& store, const char* f
             return;
         }
         archive_short_name(component, length, 0, out.short_name);
+        out.fresh = true;
+        if (name_is_free(dir, out.short_name)) {
+            return;
+        }
         SuffixHint probe{};
         probe.dir = dir;
-        for (u32 i = 0; i < RamFs::kMaxName && out.short_name[i] != '\0'; ++i) {
+        for (u32 i = 0; i < kHintKeyLength && out.short_name[i] != '\0'; ++i) {
             probe.key[i] = lower_ascii(out.short_name[i]);
         }
         const auto order = [](const SuffixHint& hint, const SuffixHint& other) {
@@ -435,15 +443,11 @@ ArchiveBuildResult ArchiveVolume::build(const RamFs::Store& store, const char* f
             }
         }
         const bool known = low < suffix_hints.size() && order(suffix_hints[low], probe) == 0;
-        u32 number = known ? suffix_hints[low].next : 0;
-        if (number != 0) {
-            archive_short_name(component, length, number, out.short_name);
-        }
+        u32 number = known ? suffix_hints[low].next : 1;
+        archive_short_name(component, length, number, out.short_name);
         while (!name_is_free(dir, out.short_name)) {
-            ++number;
-            archive_short_name(component, length, number, out.short_name);
+            archive_short_name(component, length, ++number, out.short_name);
         }
-        out.fresh = true;
         // A hint is only a place to start: with no memory for it the next
         // search starts at the beginning.
         probe.next = number + 1;
