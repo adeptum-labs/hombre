@@ -482,6 +482,13 @@ struct DosOps {
     }
 
     static const char* volume_name(const Dos& d, VolumeId vol);
+    // Whether an archive's volume name resolves to the archive itself; true
+    // for volumes that are no archive. Its order is resolve's and the two
+    // must stay the same.
+    static bool archive_name_reached(const Dos& d, VolumeId vol);
+    // The name before ':' in a path to the volume: its volume name, or an
+    // archive's device name when its volume name is taken.
+    static const char* path_volume_name(const Dos& d, VolumeId vol);
 
     // The volume's DosList node; 0 for an empty drive.
     static u32 volume_node(const Dos& d, VolumeId vol) {

@@ -736,20 +736,22 @@ void Workbench::refresh_volumes() {
 
 // The root of the disk an icon stands for: "Name:" by its volume's name,
 // or "<device>:" of its drive when another drive holds a disk of the same
-// name.
+// name or an archive's volume name is taken by another name.
 bool Workbench::volume_root(const IconEntry& icon, char (&out)[Dos::kMaxPath]) const {
     if (icon.not_dos) {
         return false;
     }
-    bool shared = false;
+    bool by_device = false;
     if (icon.drive != kNoVolume) {
         for (VolumeId n = dos_->next_disk_volume(kNoVolume); n != kNoVolume;
              n = dos_->next_disk_volume(n)) {
-            shared = shared || (n != icon.drive && dos_->has_disk(n) &&
-                                same_ci(dos_->volume_name(n), icon.name));
+            by_device = by_device || (n != icon.drive && dos_->has_disk(n) &&
+                                      same_ci(dos_->volume_name(n), icon.name));
         }
+        by_device = by_device || !same_ci(dos_->path_volume_name(icon.drive),
+                                          dos_->volume_name(icon.drive));
     }
-    const char* name = shared ? dos_->device_name(icon.drive) : icon.name;
+    const char* name = by_device ? dos_->device_name(icon.drive) : icon.name;
     const u32 length = text_length(name);
     if (length + 2 > sizeof out) {
         return false;

@@ -721,7 +721,7 @@ void DosOps::start_notify(void* ctx, Machine& m) {
         return;
     }
     char full[Dos::kMaxPath + 32];
-    if (!format_volume_path(volume_name(d, vol), resolved, full, sizeof full)) {
+    if (!format_volume_path(path_volume_name(d, vol), resolved, full, sizeof full)) {
         d.notifies_.remove(slot);
         fail(d, b, ERROR_INVALID_COMPONENT_NAME, DOSFALSE);
         return;

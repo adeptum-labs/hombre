@@ -264,7 +264,7 @@ void DosOps::update_renamed_paths(Dos& d, Bus& b, VolumeId vol, u32 renamed_node
             continue;
         }
         char full_name[kMaxName];
-        format_volume_path(volume_name(d, vol), cur_slot->path, full_name,
+        format_volume_path(path_volume_name(d, vol), cur_slot->path, full_name,
                            sizeof full_name);
         put_bstr(b, p.set_name, full_name, 255);
         b.w32(p.cli + cli_SetName, p.set_name >> 2);

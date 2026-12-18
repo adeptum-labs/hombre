@@ -103,7 +103,7 @@ bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
     }
     if (p.cli != 0) {
         char full_name[kMaxName];
-        format_volume_path(DosOps::volume_name(*this, vol), canonical, full_name,
+        format_volume_path(DosOps::path_volume_name(*this, vol), canonical, full_name,
                            sizeof full_name);
         put_bstr(b, p.set_name, full_name, 255);
         b.w32(p.cli + cli_SetName, p.set_name >> 2);
@@ -161,7 +161,7 @@ bool Dos::change_dir_through_patches(const char* path, u32& error, u32 process) 
     if (p.cli != 0 && slot >= 0) {
         Bus b(*m_);
         char full_name[kMaxName];
-        if (format_volume_path(DosOps::volume_name(*this, lock_slots_[slot].entry.volume),
+        if (format_volume_path(DosOps::path_volume_name(*this, lock_slots_[slot].entry.volume),
                                lock_slots_[slot].path, full_name, sizeof full_name)) {
             put_bstr(b, p.set_name, full_name, 255);
             b.w32(p.cli + cli_SetName, p.set_name >> 2);
@@ -477,7 +477,7 @@ bool Dos::path_name(u32 i, char* out, u32 size) const {
         out[0] = '\0';
         return false;
     }
-    return format_volume_path(DosOps::volume_name(*this, lock_slots_[slot].entry.volume),
+    return format_volume_path(DosOps::path_volume_name(*this, lock_slots_[slot].entry.volume),
                               lock_slots_[slot].path, out, size);
 }
 
@@ -561,7 +561,7 @@ u32 Dos::resident_command(const char* args) {
         return 20;
     }
     ResidentEntry made{};
-    if (!format_volume_path(DosOps::volume_name(*this, vol), resolved, made.path,
+    if (!format_volume_path(DosOps::path_volume_name(*this, vol), resolved, made.path,
                             sizeof made.path)) {
         return 20;
     }
@@ -691,7 +691,7 @@ bool Dos::find_command(const char* word, char* out, u32 size, u32 process) {
         }
         char dir[kMaxName];
         const LockSlot& l = lock_slots_[lock];
-        if (!format_volume_path(DosOps::volume_name(*this, l.entry.volume), l.path, dir,
+        if (!format_volume_path(DosOps::path_volume_name(*this, l.entry.volume), l.path, dir,
                                 sizeof dir)) {
             continue;
         }

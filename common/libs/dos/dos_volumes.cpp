@@ -108,14 +108,47 @@ VolumeId DosOps::archive_of_device(const Dos& d, const char* name, u32 len) {
 }
 
 bool DosOps::volume_of_name(const Dos& d, const char* name, u32 len, VolumeId& vol) {
-    if (drive_of_device(d, name, len, vol) || drive_of_volume(d, name, len, vol)) {
+    if (drive_of_volume(d, name, len, vol) || drive_of_device(d, name, len, vol)) {
         return true;
     }
-    vol = archive_of_volume(d, name, len);
+    vol = archive_of_device(d, name, len);
     if (vol == kNoVolume) {
-        vol = archive_of_device(d, name, len);
+        vol = archive_of_volume(d, name, len);
     }
     return vol != kNoVolume;
+}
+
+// Whether an archive's volume name resolves to the archive itself; true for
+// any volume that is no archive. The checks follow resolve's order; the two
+// orders must stay the same.
+bool DosOps::archive_name_reached(const Dos& d, VolumeId vol) {
+    if (!is_archive(d, vol)) {
+        return true;
+    }
+    const char* name = volume_name(d, vol);
+    const u32 len = length_of(name);
+    VolumeId drive = 0;
+    if (drive_of_volume(d, name, len, drive) || drive_of_device(d, name, len, drive)) {
+        return false;
+    }
+    const VolumeId device = archive_of_device(d, name, len);
+    if (device != kNoVolume && device != vol) {
+        return false;
+    }
+    if (same_name(name, len, "Ram Disk") || same_name(name, len, "RAM") ||
+        find_assign(d, name, len) != nullptr || same_name(name, len, kRomFontsName) ||
+        same_name(name, len, "PROGDIR")) {
+        return false;
+    }
+    return archive_of_volume(d, name, len) == vol;
+}
+
+const char* DosOps::path_volume_name(const Dos& d, VolumeId vol) {
+    return archive_name_reached(d, vol) ? volume_name(d, vol) : d.archive_slot(vol)->device;
+}
+
+const char* Dos::path_volume_name(VolumeId vol) const {
+    return DosOps::path_volume_name(*this, vol);
 }
 
 // The drive the system boots from: of the drives with a disk, DF0: and
@@ -981,7 +1014,8 @@ void DosOps::refresh_disk_paths(Dos& d, Bus& b, VolumeId vol) {
         const Dos::LockSlot* slot = b.ok() && cur != 0 ? find_lock_slot(d, cur) : nullptr;
         if (slot != nullptr && slot->entry.volume == vol) {
             char full_name[kMaxName];
-            format_volume_path(volume_name(d, vol), slot->path, full_name, sizeof full_name);
+            format_volume_path(path_volume_name(d, vol), slot->path, full_name,
+                               sizeof full_name);
             put_bstr(b, p.set_name, full_name, 255);
             b.w32(p.cli + cli_SetName, p.set_name >> 2);
         }

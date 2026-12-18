@@ -628,10 +628,6 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
     } else if (VolumeId drive = 0; drive_of_volume(d, name, colon, drive)) {
         dvp_port = d.port_[drive];
         dvp_node = d.volume_node_[drive];
-    } else if (const VolumeId archive = archive_of_volume(d, name, colon);
-               archive != kNoVolume) {
-        dvp_port = port_for_volume(d, archive);
-        dvp_node = volume_node(d, archive);
     } else if (drive_of_device(d, name, colon, drive)) {
         dvp_port = d.port_[drive];
         dvp_node = d.device_node_[drive];
@@ -654,13 +650,16 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
         }
         dvp_port = port_for_volume(d, Dos::kVolRomFonts);
         dvp_flags = DVPF_UNLOCK;
-    } else {
-        Dos::AssignEntry* found = find_assign(d, name, colon);
-        if (found == nullptr) {
+    } else if (find_assign(d, name, colon) == nullptr) {
+        const VolumeId archive = archive_of_volume(d, name, colon);
+        if (archive == kNoVolume) {
             fail(d, b, ERROR_DEVICE_NOT_MOUNTED, 0);
             return;
         }
-        Dos::AssignEntry& e = *found;
+        dvp_port = port_for_volume(d, archive);
+        dvp_node = volume_node(d, archive);
+    } else {
+        Dos::AssignEntry& e = *find_assign(d, name, colon);
         if (e.type == DLT_LATE) {
             u32 error = 0;
             if (!resolve_late_assign(d, b, e, error, 1)) {

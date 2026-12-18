@@ -654,7 +654,8 @@ bool DosOps::apply_relative_path(const char* base, const char* rest,
 // Turns an AmigaDOS name into a volume and a path from that volume's root,
 // its components separated by '/'. A name with a device starts where the
 // volume, device or assign points; one without starts at the current
-// directory.
+// directory. The order in which it reads a device name must stay the same
+// as archive_name_reached.
 //
 // With fixed, as the built-in files' directories are looked up, nothing
 // changes on the way and the answer is the same for every process: a

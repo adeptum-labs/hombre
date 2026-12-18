@@ -389,7 +389,7 @@ void DosOps::write_volume_path(Dos& d, Bus& b, VolumeId vol, const char* path, u
         fail(d, b, ERROR_LINE_TOO_LONG, DOSFALSE);
         return;
     }
-    const char* vname = volume_name(d, vol);
+    const char* vname = path_volume_name(d, vol);
     const u32 vol_len = length_of(vname);
     const u32 path_len = length_of(path);
     const u32 total = vol_len + 1 + path_len;

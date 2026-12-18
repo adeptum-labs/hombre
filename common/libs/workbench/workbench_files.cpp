@@ -43,8 +43,8 @@ bool is_file_name(const char* name) {
 }
 
 // The volume a path is on: a disk's by the device name of its drive ("DF0",
-// "DH0"), whether the path names the drive or the disk's volume, and RAM: by
-// the Ram Disk's name.
+// "DH0"), whether the path names the drive or a volume name that reaches it
+// (archive volumes included), and RAM: by the Ram Disk's name.
 void volume_of(const Dos& dos, const char* path, char (&out)[Dos::kMaxPath]) {
     copy_text(out, sizeof out, path);
     for (u32 i = 0; out[i] != '\0'; ++i) {
@@ -60,7 +60,8 @@ void volume_of(const Dos& dos, const char* path, char (&out)[Dos::kMaxPath]) {
     for (VolumeId n = dos.next_disk_volume(kNoVolume); n != kNoVolume;
          n = dos.next_disk_volume(n)) {
         const char* device = dos.device_name(n);
-        if (same_ci(out, device) || (dos.has_disk(n) && same_ci(out, dos.volume_name(n)))) {
+        if (same_ci(out, device) ||
+            (dos.has_disk(n) && same_ci(out, dos.path_volume_name(n)))) {
             copy_text(out, sizeof out, device);
             return;
         }

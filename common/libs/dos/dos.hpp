@@ -545,6 +545,9 @@ public:
         return slot != nullptr ? slot->serial : 0;
     }
     const char* volume_name(VolumeId vol) const;  // helper: reads dos's state
+    // The name a path to the volume starts with, as volume_name or the
+    // device of an archive whose volume name is taken.
+    const char* path_volume_name(VolumeId vol) const;  // helper: reads dos's state
     const char* device_name(VolumeId vol) const {  // helper: reads dos's state
         if (vol < kMaxDrives) {
             return drives_[vol].info.device;

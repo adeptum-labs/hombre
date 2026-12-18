@@ -43,6 +43,7 @@
 #include "test_guest.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -156,6 +157,23 @@ u32 logged_count(const std::string& text) {
         }
     }
     return count;
+}
+
+std::vector<u8> load_bytes(const char* path) {
+    std::FILE* f = std::fopen(path, "rb");
+    CHECK(f != nullptr);
+    if (f == nullptr) {
+        return {};
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long end = std::ftell(f);
+    std::rewind(f);
+    std::vector<u8> data(end > 0 ? static_cast<usize>(end) : 0);
+    if (!data.empty()) {
+        CHECK(std::fread(data.data(), 1, data.size(), f) == data.size());
+    }
+    std::fclose(f);
+    return data;
 }
 
 struct FakeHighSource {
@@ -4196,6 +4214,33 @@ void a_hard_disk_partition_gets_an_icon_after_the_floppies() {
     CHECK(dh0 != Workbench::kNoWindow);
     CHECK(twins.find_icon_in(dh0, "Only") != Workbench::kNoIcon);
     CHECK(twins.find_icon_in(df0, "Tools") != Workbench::kNoIcon);
+}
+
+// An archive whose volume name an assign takes opens its device; one whose
+// volume name is reached opens by that name.
+void archive_icons_open_by_device_when_their_volume_name_is_taken() {
+    Rig r;
+    const std::vector<u8> fixture = load_bytes("tests/fixtures/lha/lha_amiga_122/subdir.lzh");
+    const Dos::MountResult shadowed =
+        g_dos.mount_archive(new SpanSource(fixture.data(), fixture.size()), "Sys.lzh", -1);
+    CHECK(shadowed.error == ArchiveError::None);
+    const Dos::MountResult plain =
+        g_dos.mount_archive(new SpanSource(fixture.data(), fixture.size()), "Plain.lzh", -1);
+    CHECK(plain.error == ArchiveError::None);
+    r.workbench.open_desktop();
+    const u32 shadowed_icon = r.find_icon_in(0, "Sys");
+    const u32 plain_icon = r.find_icon_in(0, "Plain");
+    CHECK(shadowed_icon != Workbench::kNoIcon);
+    CHECK(plain_icon != Workbench::kNoIcon);
+    CHECK_EQ(r.workbench.icon(shadowed_icon).drive, shadowed.vol);
+    CHECK_EQ(r.workbench.icon(plain_icon).drive, plain.vol);
+    r.workbench.open_icon(0, shadowed_icon);
+    r.workbench.open_icon(0, plain_icon);
+    CHECK(r.find_window("LH0:") != Workbench::kNoWindow);
+    CHECK_EQ(r.find_window("Sys:"), Workbench::kNoWindow);
+    CHECK(r.find_window("Plain:") != Workbench::kNoWindow);
+    CHECK(g_dos.unmount_archive(shadowed.vol));
+    CHECK(g_dos.unmount_archive(plain.vol));
 }
 
 void snapshot_and_unsnapshot_store_the_icon_place() {
@@ -9280,6 +9325,7 @@ int main() {
     drawers_open_below_the_screen_bar();
     every_disk_in_a_drive_gets_an_icon();
     a_hard_disk_partition_gets_an_icon_after_the_floppies();
+    archive_icons_open_by_device_when_their_volume_name_is_taken();
     snapshot_and_unsnapshot_store_the_icon_place();
     the_snapshot_item_snapshots_every_selected_icon();
     the_icons_menu_follows_the_selection();

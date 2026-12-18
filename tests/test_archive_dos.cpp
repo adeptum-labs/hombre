@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -41,11 +42,14 @@
 
 using namespace hombre;
 using namespace hombre::m68k;
+using namespace hombre::ndk;
 
 namespace {
 
-constexpr u32 kFreeStart = 0x10000;
+constexpr u32 kCall = 0x1800;
 constexpr u32 kStack = 0x8000;
+constexpr u32 kData = 0x9000;
+constexpr u32 kFreeStart = 0x10000;
 
 Jit g_jit;
 Exec g_exec;
@@ -114,12 +118,38 @@ struct HeapBlocks {
     HighBlockSource source() { return HighBlockSource{this, &take, &give, &at, &free_bytes}; }
 };
 
+BlockSource image_source(std::vector<u8>& bytes) {
+    BlockSource source{};
+    source.ctx = &bytes;
+    source.read = [](void* ctx, u32 block, u8* out) {
+        const std::vector<u8>& data = *static_cast<std::vector<u8>*>(ctx);
+        if ((static_cast<usize>(block) + 1) * 512 > data.size()) {
+            return false;
+        }
+        std::memcpy(out, data.data() + static_cast<usize>(block) * 512, 512);
+        return true;
+    };
+    source.write = [](void* ctx, u32 block, const u8* data) {
+        std::vector<u8>& image = *static_cast<std::vector<u8>*>(ctx);
+        if ((static_cast<usize>(block) + 1) * 512 > image.size()) {
+            return false;
+        }
+        std::memcpy(image.data() + static_cast<usize>(block) * 512, data, 512);
+        return true;
+    };
+    return source;
+}
+
 // A DOS over one floppy disk, with the archive memory of the test.
 class Rig {
 public:
     // block_limit: the blocks the high pool has, shared by RAM: and the
-    // archive cache; 0 leaves RAM: in guest memory.
-    explicit Rig(u32 block_limit = 0) : memory_(kTestGuestBytes), image_(1760 * 512) {
+    // archive cache; 0 leaves RAM: in guest memory. with_dh0 adds a hard
+    // disk partition in DH0:.
+    explicit Rig(u32 block_limit = 0, bool with_dh0 = false)
+        : memory_(kTestGuestBytes),
+          image_(1760 * 512),
+          partition_image_(with_dh0 ? 1760 * 512 : 0) {
         fd_ = memfd_create("dos", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
@@ -138,35 +168,30 @@ public:
         CHECK(g_exec.init(m, kFreeStart, std::min(kTestChipEnd, kTestGuestBytes),
                           kTestGuestBytes));
         CHECK(g_timer.init(m, g_exec));
-        BlockSource source{};
-        source.ctx = &image_;
-        source.read = [](void* ctx, u32 block, u8* out) {
-            const std::vector<u8>& bytes = *static_cast<std::vector<u8>*>(ctx);
-            if ((static_cast<usize>(block) + 1) * 512 > bytes.size()) {
-                return false;
-            }
-            std::memcpy(out, bytes.data() + static_cast<usize>(block) * 512, 512);
-            return true;
-        };
-        source.write = [](void* ctx, u32 block, const u8* data) {
-            std::vector<u8>& bytes = *static_cast<std::vector<u8>*>(ctx);
-            if ((static_cast<usize>(block) + 1) * 512 > bytes.size()) {
-                return false;
-            }
-            std::memcpy(bytes.data() + static_cast<usize>(block) * 512, data, 512);
-            return true;
-        };
+        const BlockSource source = image_source(image_);
         CHECK(adf_format(source, 0, static_cast<u32>(image_.size() / 512), 2, 0, "Boot",
                          AmigaDate{1000, 0, 0}) == FsError::Ok);
         CHECK(adf_mount_partition(source, 0, static_cast<u32>(image_.size() / 512), 2, volume) ==
               FsError::Ok);
+        Drives drives;
+        drives.volume[0] = &volume;
+        if (with_dh0) {
+            const BlockSource part_source = image_source(partition_image_);
+            CHECK(adf_format(part_source, 0, static_cast<u32>(partition_image_.size() / 512), 2, 0,
+                             "Work", AmigaDate{1000, 0, 0}) == FsError::Ok);
+            CHECK(adf_mount_partition(part_source, 0,
+                                      static_cast<u32>(partition_image_.size() / 512), 2,
+                                      partition_volume) == FsError::Ok);
+            drives.volume[kFloppyDrives] = &partition_volume;
+            std::strcpy(drives.info[kFloppyDrives].device, "DH0");
+        }
         blocks.limit = block_limit;
         g_dos.set_archive_memory(blocks.source());
         if (block_limit != 0) {
             CHECK(high.init(blocks.source()));
             g_dos.set_high_store(&high);
         }
-        CHECK(g_dos.init(m, g_exec, volume, console, nullptr));
+        CHECK(g_dos.init(m, g_exec, drives, console, nullptr));
         m.cpu.a[7] = kStack;
     }
 
@@ -191,13 +216,60 @@ public:
 
     Machine m;
     AdfVolume volume{};
+    AdfVolume partition_volume{};
     HeapBlocks blocks;
     HighStore high;
+
+    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
+    void put16(u32 at, u32 v) {
+        put8(at, v >> 8);
+        put8(at + 1, v);
+    }
+    u32 get32(u32 at) const {
+        return (static_cast<u32>(memory_[at]) << 24) |
+               (static_cast<u32>(memory_[at + 1]) << 16) |
+               (static_cast<u32>(memory_[at + 2]) << 8) | static_cast<u32>(memory_[at + 3]);
+    }
+    void put_string(u32 at, const char* s) {
+        u32 i = 0;
+        for (; s[i] != '\0'; ++i) {
+            put8(at + i, static_cast<u8>(s[i]));
+        }
+        put8(at + i, 0);
+    }
+    std::string read_str(u32 at) const {
+        std::string s;
+        while (memory_[at] != 0 && s.size() < 4096) {
+            s += static_cast<char>(memory_[at++]);
+        }
+        return s;
+    }
+    u32 call(u32 lvo, u32 d1 = 0, u32 d2 = 0, u32 d3 = 0) {
+        put16(kCall, 0x4EAE);
+        put16(kCall + 2, static_cast<u16>(0x10000 - lvo));
+        put16(kCall + 4, 0x4EF8);
+        put16(kCall + 6, 0x0400);
+        g_jit.flush();
+        m.cpu.d[1] = d1;
+        m.cpu.d[2] = d2;
+        m.cpu.d[3] = d3;
+        m.cpu.a[6] = g_dos.dos_base();
+        m.cpu.a[7] = kStack;
+        m.cpu.pc = kCall;
+        CHECK(g_jit.run(1000000) == ExitReason::Halt);
+        return m.cpu.d[0];
+    }
+    std::string name_from_lock(u32 lock) {
+        const u32 buf = kData + 0x200;
+        CHECK_EQ(call(dos_lvo::NameFromLock, lock, buf, 64), DOSTRUE);
+        return read_str(buf);
+    }
 
 private:
     static constexpr usize kRegion = 1 << 20;
     std::vector<u8> memory_;
     std::vector<u8> image_;
+    std::vector<u8> partition_image_;
     int fd_ = -1;
     u8* rw_ = nullptr;
     const u8* rx_ = nullptr;
@@ -386,6 +458,96 @@ void archive_name_does_not_shadow_an_assign() {
     CHECK(file_text("Sys:subdir/subdir2/hello.txt") != "hello world\n");
 }
 
+// A path to an archive whose volume name is taken names its device; the
+// text locks the same file again.
+void archive_paths_name_shadowed_archives_by_device() {
+    for (const char* name : {"Sys", "Libs", "Dh0"}) {
+        Rig r(0, std::strcmp(name, "Dh0") == 0);
+        if (std::strcmp(name, "Libs") == 0) {
+            const u32 ram = g_dos.lock_path("RAM:");
+            CHECK(ram != 0);
+            r.put_string(kData, "LIBS");
+            CHECK_EQ(r.call(dos_lvo::AssignLock, kData, ram), DOSTRUE);
+        }
+        const std::string file = std::string(name) + ".lzh";
+        const Dos::MountResult mounted = mount(*g_hello, file.c_str());
+        CHECK(mounted.error == ArchiveError::None);
+        CHECK(std::strcmp(mounted.volume, name) == 0);
+        CHECK(std::strcmp(mounted.device, "LH0") == 0);
+
+        const u32 lock = g_dos.lock_path("LH0:subdir/subdir2/hello.txt");
+        CHECK(lock != 0);
+        const std::string path = r.name_from_lock(lock);
+        CHECK(path == "LH0:subdir/subdir2/hello.txt");
+        CHECK(g_dos.unlock_path(lock));
+        const u32 again = g_dos.lock_path(path.c_str());
+        CHECK(again != 0);
+        CHECK(r.name_from_lock(again) == path);
+        CHECK(g_dos.unlock_path(again));
+        CHECK(file_text(path.c_str()) == "hello world\n");
+    }
+
+    Rig r;
+    const Dos::MountResult plain = mount(*g_hello, "Plain.lzh");
+    CHECK(plain.error == ArchiveError::None);
+    CHECK(std::strcmp(plain.volume, "Plain") == 0);
+    const u32 lock = g_dos.lock_path("LH0:subdir/subdir2/hello.txt");
+    CHECK(lock != 0);
+    const std::string path = r.name_from_lock(lock);
+    CHECK(path == "Plain:subdir/subdir2/hello.txt");
+    CHECK(g_dos.unlock_path(lock));
+    const u32 again = g_dos.lock_path(path.c_str());
+    CHECK(again != 0);
+    CHECK(r.name_from_lock(again) == path);
+    CHECK(g_dos.unlock_path(again));
+    CHECK(file_text(path.c_str()) == "hello world\n");
+}
+
+// GetDeviceProc and volume_of_name pick a drive device or assign before an
+// archive volume of the same name.
+void device_proc_and_volume_names_follow_resolve() {
+    Rig r(0, true);
+    const u32 ram = g_dos.lock_path("RAM:");
+    CHECK(ram != 0);
+    r.put_string(kData, "LIBS");
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, ram), DOSTRUE);
+    const Dos::MountResult sys = mount(*g_hello, "Sys.lzh");
+    const Dos::MountResult libs = mount(*g_hello, "Libs.lzh");
+    const Dos::MountResult dh0 = mount(*g_hello, "Dh0.lzh");
+    CHECK(sys.error == ArchiveError::None);
+    CHECK(libs.error == ArchiveError::None);
+    CHECK(dh0.error == ArchiveError::None);
+
+    r.put_string(kData + 0x80, "LIBS:");
+    u32 dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
+    CHECK(dp != 0);
+    CHECK((r.get32(dp + dvp_Flags) & DVPF_ASSIGN) != 0);
+    CHECK_EQ(r.get32(r.get32(dp + dvp_DevNode) + dol_Type), DLT_DIRECTORY);
+    CHECK(r.get32(dp + dvp_DevNode) != g_dos.archive_slot(libs.vol)->volume_node);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+
+    r.put_string(kData + 0x80, "DH0:");
+    dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
+    CHECK(dp != 0);
+    CHECK_EQ(r.get32(dp + dvp_Flags), 0u);
+    CHECK_EQ(r.get32(r.get32(dp + dvp_DevNode) + dol_Type), DLT_DEVICE);
+    CHECK(r.get32(dp + dvp_DevNode) != g_dos.archive_slot(dh0.vol)->volume_node);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+
+    r.put_string(kData + 0x80, "LH0:");
+    dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
+    CHECK(dp != 0);
+    CHECK_EQ(r.get32(dp + dvp_Flags), 0u);
+    CHECK_EQ(r.get32(dp + dvp_DevNode), g_dos.archive_slot(sys.vol)->device_node);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+
+    r.put_string(kData, "DH0:");
+    r.put_string(kData + 0x40, "Work2");
+    CHECK_EQ(r.call(dos_lvo::Relabel, kData, kData + 0x40), DOSTRUE);
+    CHECK(std::strcmp(g_dos.volume_name(kFloppyDrives), "Work2") == 0);
+    CHECK(std::strcmp(g_dos.volume_name(dh0.vol), "Dh0") == 0);
+}
+
 void archive_file_is_kept() {
     Rig r;
     u32 error = 0;
@@ -466,6 +628,8 @@ int main() {
     unmount_gives_back_the_write_layer();
     units_and_names();
     archive_name_does_not_shadow_an_assign();
+    archive_paths_name_shadowed_archives_by_device();
+    device_proc_and_volume_names_follow_resolve();
     archive_file_is_kept();
     cache_gives_way_to_ram();
     return check::finish("test_archive_dos");
