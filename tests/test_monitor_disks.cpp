@@ -40,6 +40,7 @@ constexpr u8 kUsageEscape = 0x29;
 constexpr u8 kUsageInsert = 0x49;
 constexpr u8 kUsageHome = 0x4A;
 constexpr u8 kUsageEnd = 0x4D;
+constexpr u8 kUsagePageUp = 0x4B;
 constexpr u8 kUsageDown = 0x51;
 constexpr u8 kUsageUp = 0x52;
 
@@ -130,7 +131,7 @@ void five_opens_the_disks_tab_and_lists_the_drives() {
     CHECK(std::string(rig.row(2)->text) == "DF2:  Data");
     CHECK(std::string(rig.row(3)->text) == "DF3:  (empty)");
     CHECK(rig.row(0)->selected && !rig.row(1)->selected);
-    CHECK(rig.row(4) == nullptr);
+    CHECK(rig.row(5) == nullptr && rig.row(4) != nullptr);
 }
 
 void the_title_tabs_do_not_overlap() {
@@ -156,14 +157,16 @@ void keys_move_the_selection() {
     CHECK(rig.row(1)->selected);
     rig.key(kUsageDown);
     rig.key(kUsageDown);
-    rig.key(kUsageDown);
     CHECK(rig.row(3)->selected);
     rig.key(kUsageUp);
     CHECK(rig.row(2)->selected);
     rig.key(kUsageHome);
     CHECK(rig.row(0)->selected);
     rig.key(kUsageEnd);
-    CHECK(rig.row(3)->selected);
+    // With no archive mounted the last row is the one that mounts.
+    CHECK(rig.row(4)->selected);
+    rig.key(kUsageDown);
+    CHECK(rig.row(4)->selected);
 }
 
 void enter_and_insert_open_the_floppy_browser() {
@@ -262,6 +265,148 @@ void the_status_line_shows_the_published_status() {
     CHECK(shown);
 }
 
+// Gives the snapshot the window of kernel rows that starts where the page
+// asked: the monitor does it between layouts.
+void archives(Rig& rig, u32 total) {
+    MonitorSnapshot& snapshot = rig.snapshot;
+    const u32 first = rig.ui.archive_first();
+    snapshot.archive_total = total;
+    snapshot.archive_first = first;
+    snapshot.archive_count = 0;
+    for (u32 i = 0; first + i < total && i < MonitorSnapshot::kArchiveRows; ++i) {
+        MonitorArchive& archive = snapshot.archives[i];
+        archive = MonitorArchive{};
+        const u32 n = first + i;
+        const char kind = n % 2 == 0 ? 'H' : 'Z';
+        archive.device[0] = 'L';
+        archive.device[1] = kind;
+        archive.device[2] = static_cast<char>('0' + n % 10);
+        const std::string name = "Vol" + std::to_string(n);
+        const std::string source = "BOOT:ARCHIVES/LH" + std::to_string(n) + "/a.lha";
+        for (u32 j = 0; j <= name.size(); ++j) {
+            archive.volume[j] = name.c_str()[j];
+        }
+        for (u32 j = 0; j <= source.size(); ++j) {
+            archive.source[j] = source.c_str()[j];
+        }
+        archive.files = n * 7;
+        ++snapshot.archive_count;
+    }
+    rig.layout();
+}
+
+void archives_follow_the_drives_and_end_with_the_mount_row() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 0);
+    CHECK(std::string(rig.row(4)->text) == "<mount an archive>");
+    CHECK(rig.row(5) == nullptr);
+    archives(rig, 2);
+    CHECK(std::string(rig.row(4)->text) ==
+          "LH0:  " + std::string("Vol0").append(16, ' ') + " " + std::string("ok").append(6, ' ') +
+              "     0  BOOT:ARCHIVES/LH0/a.lha");
+    CHECK(std::string(rig.row(5)->text).find("LZ1:  Vol1") == 0);
+    CHECK(std::string(rig.row(5)->text).find("  7  BOOT:ARCHIVES/LH1/a.lha") != std::string::npos);
+    CHECK(std::string(rig.row(6)->text) == "<mount an archive>");
+    CHECK(rig.row(7) == nullptr);
+    CHECK(!rig.row(4)->warning);
+}
+
+void states_other_than_ok_are_warnings() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 3);
+    rig.snapshot.archives[0].state = MonitorArchiveState::SourceGone;
+    rig.snapshot.archives[1].state = MonitorArchiveState::Waiting;
+    rig.snapshot.archives[2].state = MonitorArchiveState::Damaged;
+    rig.layout();
+    const char* words[3] = {"gone", "waiting", "damaged"};
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK(rig.row(4 + i)->warning);
+        CHECK(std::string(rig.row(4 + i)->text).find(words[i]) != std::string::npos);
+    }
+}
+
+void keys_move_through_both_groups_and_scroll_the_list() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 40);
+    CHECK(rig.ui.archive_first() == 0);
+    rig.key(kUsageEnd);
+    archives(rig, 40);
+    // 40 archives and the mount row: the last row is shown at the bottom.
+    CHECK_EQ(rig.ui.archive_first(), 41u - MonitorSnapshot::kArchiveRows);
+    CHECK(rig.row(44)->selected);
+    CHECK(std::string(rig.row(44)->text) == "<mount an archive>");
+    CHECK(rig.row(4 + rig.ui.archive_first() - 1) == nullptr);
+    // A floppy row selected leaves the list where it was.
+    rig.key(kUsageHome);
+    archives(rig, 40);
+    CHECK_EQ(rig.ui.archive_first(), 41u - MonitorSnapshot::kArchiveRows);
+    CHECK(rig.row(0)->selected);
+    for (u32 i = 0; i < 4; ++i) {
+        rig.key(kUsageDown);
+    }
+    archives(rig, 40);
+    CHECK_EQ(rig.ui.archive_first(), 0u);
+    CHECK(rig.row(4)->selected);
+    for (u32 i = 0; i < MonitorSnapshot::kArchiveRows; ++i) {
+        rig.key(kUsageDown);
+    }
+    archives(rig, 40);
+    CHECK_EQ(rig.ui.archive_first(), 1u);
+    CHECK(rig.row(4 + MonitorSnapshot::kArchiveRows)->selected);
+    rig.key(kUsagePageUp);
+    archives(rig, 40);
+    CHECK_EQ(rig.ui.archive_first(), 0u);
+    CHECK(rig.row(4)->selected);
+}
+
+void rows_the_snapshot_has_not_reached_yet_show_dots() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 40);
+    rig.key(kUsageEnd);
+    // The window still starts at 0 until the monitor takes the next snapshot.
+    rig.layout();
+    CHECK(std::string(rig.row(4 + 30)->text) == "...");
+}
+
+void the_scroller_follows_a_drag_and_the_wheel() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 60);
+    const MonitorPart* scroller = rig.view.find(MonitorAction::Scroll);
+    CHECK(scroller != nullptr);
+    if (scroller == nullptr) {
+        return;
+    }
+    CHECK(scroller->knob.y0 == scroller->box.y0);
+    const MonitorMouse wheel{300, 150, 0, -1, 1};
+    rig.ui.mouse(wheel, rig.snapshot, rig.view);
+    CHECK_EQ(rig.ui.archive_first(), 3u);
+    // A click below the knob scrolls a page.
+    const i32 x = (scroller->box.x0 + scroller->box.x1) / 2;
+    rig.click_at(x, scroller->box.y1 - 1);
+    CHECK_EQ(rig.ui.archive_first(), 3u + MonitorSnapshot::kArchiveRows);
+    // Dragging the knob to the bottom reaches the end.
+    archives(rig, 60);
+    scroller = rig.view.find(MonitorAction::Scroll);
+    const i32 knob_y = (scroller->knob.y0 + scroller->knob.y1) / 2;
+    rig.ui.mouse(MonitorMouse{x, knob_y, 1, 0, 5}, rig.snapshot, rig.view);
+    rig.ui.mouse(MonitorMouse{x, scroller->box.y1, 1, 0, 6}, rig.snapshot, rig.view);
+    rig.ui.mouse(MonitorMouse{x, scroller->box.y1, 0, 0, 7}, rig.snapshot, rig.view);
+    CHECK_EQ(rig.ui.archive_first(), 61u - MonitorSnapshot::kArchiveRows);
+}
+
+void a_click_selects_an_archive_row() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 2);
+    CHECK(rig.click_row(5).op == MonitorOp::None);
+    CHECK(rig.row(5)->selected);
+}
+
 }
 
 int main() {
@@ -274,5 +419,11 @@ int main() {
     a_click_selects_and_a_double_click_opens();
     escape_leaves_and_the_tab_button_returns();
     the_status_line_shows_the_published_status();
+    archives_follow_the_drives_and_end_with_the_mount_row();
+    states_other_than_ok_are_warnings();
+    keys_move_through_both_groups_and_scroll_the_list();
+    rows_the_snapshot_has_not_reached_yet_show_dots();
+    the_scroller_follows_a_drag_and_the_wheel();
+    a_click_selects_an_archive_row();
     return check::finish("test_monitor_disks");
 }

@@ -101,6 +101,22 @@ struct MonitorDrive {
     char volume[32]{};
 };
 
+enum class MonitorArchiveState : u8 {
+    Ok,
+    SourceGone,  // the file the archive lies in has gone away
+    Waiting,     // an unmount waits for open files and locks
+    Damaged,     // headers ended early
+};
+
+// One mounted archive, as the Disks tab lists it.
+struct MonitorArchive {
+    char device[8]{};   // "LH0", no colon
+    char volume[32]{};
+    char source[64]{};  // where the archive file lies
+    u32 files = 0;
+    MonitorArchiveState state = MonitorArchiveState::Ok;
+};
+
 struct MonitorEntry {
     char name[32]{};
     bool is_dir = false;
@@ -166,6 +182,15 @@ struct MonitorSnapshot {
     MonitorDrive drives[kDriveCount]{};
 
     MonitorListing listing{};
+
+    // The Disks tab's archives: the most rows its layout shows. The window
+    // starts at archive_first, which the monitor asks for before it takes the
+    // snapshot, and holds archive_count rows of the archive_total mounted.
+    static constexpr u32 kArchiveRows = 22;
+    MonitorArchive archives[kArchiveRows]{};
+    u32 archive_first = 0;
+    u32 archive_count = 0;
+    u32 archive_total = 0;
 
     MonitorNetwork network{};
 

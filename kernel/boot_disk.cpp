@@ -2865,6 +2865,7 @@ void boot_disk_snapshot(MonitorSnapshot& out) {
     if (request_seq != handled_seq) {
         out.listing.loading = true;
     }
+    archive_mounts_snapshot(out, out.archive_first);
 }
 
 

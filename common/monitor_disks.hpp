@@ -32,9 +32,10 @@
 
 namespace hombre {
 
-// The Disks tab: the floppy drives, one row each. The page keeps the
-// selection; the window turns what it answers into requests and into the
-// floppy browser.
+// The Disks tab: the floppy drives, then the mounted archives and a row that
+// mounts another. The page keeps the selection and the first archive row
+// shown; the window turns what it answers into requests and into the
+// browser.
 class DisksPage {
 public:
     enum class Key : u8 { Up, Down, PageUp, PageDown, Home, End, Enter, Insert, Escape, Character };
@@ -46,42 +47,90 @@ public:
     };
 
     static constexpr u32 kFloppyRows = MonitorSnapshot::kDriveCount;
+    // The archive rows the layout shows, as many as the snapshot carries.
+    static constexpr u32 kVisible = MonitorSnapshot::kArchiveRows;
 
-    void reset() { selected_ = 0; }
+    void reset() {
+        selected_ = 0;
+        scroll_ = 0;
+    }
     u32 selected() const { return selected_; }
-    // The row count the selection moves through.
-    u32 rows(const MonitorSnapshot&) const { return kFloppyRows; }
+    // The first archive row shown: the snapshot is asked to start there.
+    u32 scroll() const { return scroll_; }
+    u32* scroll_slot() { return &scroll_; }
+    // The rows the selection moves through: the drives, the archives and the
+    // row that mounts one.
+    static u32 rows(const MonitorSnapshot& snapshot) {
+        return kFloppyRows + snapshot.archive_total + 1;
+    }
+    // The rows of the archive list, the one that mounts included.
+    static u32 list_rows(const MonitorSnapshot& snapshot) { return snapshot.archive_total + 1; }
 
-    void layout(MonitorView& view, const MonitorSnapshot& snapshot) const;
+    void layout(MonitorView& view, const MonitorSnapshot& snapshot);
     Outcome key(Key key, char ch, const MonitorSnapshot& snapshot);
     // Enter, Insert or a double click on the selected row.
     Outcome activate(const MonitorSnapshot& snapshot) const;
     void select(u32 index, const MonitorSnapshot& snapshot);
+    // The scroll position kept inside the list.
+    void clamp(const MonitorSnapshot& snapshot);
 
 private:
     static constexpr Rect kFloppyGroup{18, 31, 621, 92};
+    static constexpr Rect kArchiveGroup{18, 98, 621, 360};
     static constexpr i32 kRowLeft = 26;
-    static constexpr i32 kRowRight = 613;
+    static constexpr i32 kRowRight = 598;
     static constexpr i32 kFloppyTop = 46;
+    static constexpr i32 kArchiveTop = 113;
     static constexpr i32 kRowPitch = 11;
-    static constexpr Rect kHintBox{26, 363, 613, 372};
-    static constexpr Rect kStatusBox{18, 373, 613, 382};
+    static constexpr i32 kScrollerLeft = 603;
+    static constexpr i32 kScrollerRight = 616;
+    static constexpr Rect kHintBox{26, 362, 613, 371};
+    static constexpr Rect kStatusBox{18, 372, 613, 381};
+    static constexpr u32 kTextColumns = 71;
 
     void move_to(u32 index, const MonitorSnapshot& snapshot);
+    void add_archive_row(MonitorView& view, const MonitorSnapshot& snapshot, u32 row,
+                         u32 item) const;
+    void add_scroller(MonitorView& view, const MonitorSnapshot& snapshot) const;
 
     u32 selected_ = 0;
+    u32 scroll_ = 0;
 };
+
+inline void DisksPage::clamp(const MonitorSnapshot& snapshot) {
+    const u32 total = list_rows(snapshot);
+    const u32 max = total > kVisible ? total - kVisible : 0;
+    if (scroll_ > max) {
+        scroll_ = max;
+    }
+    const u32 rows_now = rows(snapshot);
+    if (selected_ >= rows_now) {
+        selected_ = rows_now - 1;
+    }
+}
 
 inline void DisksPage::select(u32 index, const MonitorSnapshot& snapshot) {
     move_to(index, snapshot);
 }
 
+// Selects a row, scrolling the archive list no further than it takes to show
+// it.
 inline void DisksPage::move_to(u32 index, const MonitorSnapshot& snapshot) {
     const u32 total = rows(snapshot);
     selected_ = index < total ? index : total - 1;
+    if (selected_ >= kFloppyRows) {
+        const u32 item = selected_ - kFloppyRows;
+        if (item < scroll_) {
+            scroll_ = item;
+        } else if (item >= scroll_ + kVisible) {
+            scroll_ = item - kVisible + 1;
+        }
+    }
+    clamp(snapshot);
 }
 
 inline DisksPage::Outcome DisksPage::key(Key key, char ch, const MonitorSnapshot& snapshot) {
+    clamp(snapshot);
     const u32 total = rows(snapshot);
     switch (key) {
     case Key::Up:
@@ -91,10 +140,14 @@ inline DisksPage::Outcome DisksPage::key(Key key, char ch, const MonitorSnapshot
         move_to(selected_ + 1, snapshot);
         return {};
     case Key::PageUp:
+        move_to(selected_ > kVisible ? selected_ - kVisible : 0, snapshot);
+        return {};
+    case Key::PageDown:
+        move_to(selected_ + kVisible, snapshot);
+        return {};
     case Key::Home:
         move_to(0, snapshot);
         return {};
-    case Key::PageDown:
     case Key::End:
         move_to(total - 1, snapshot);
         return {};
@@ -116,8 +169,103 @@ inline DisksPage::Outcome DisksPage::activate(const MonitorSnapshot&) const {
     return selected_ < kFloppyRows ? Outcome{Act::OpenFloppy, selected_} : Outcome{};
 }
 
-inline void DisksPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) const {
+inline void DisksPage::add_archive_row(MonitorView& view, const MonitorSnapshot& snapshot,
+                                       u32 row, u32 item) const {
     using namespace network_page_detail;
+    const i32 y = kArchiveTop + static_cast<i32>(row) * kRowPitch;
+    MonitorPart* part =
+        add_part(view, MonitorPartKind::Row, Rect{kRowLeft, y, kRowRight, y + 9});
+    if (part == nullptr) {
+        return;
+    }
+    part->action = MonitorAction::SelectDisk;
+    part->index = static_cast<u16>(kFloppyRows + item);
+    part->selected = kFloppyRows + item == selected_;
+    Text text;
+    if (item >= snapshot.archive_total) {
+        text.add("<mount an archive>");
+        copy_into(part->text, text.text);
+        return;
+    }
+    const u32 held = snapshot.archive_count < kVisible ? snapshot.archive_count : kVisible;
+    if (item < snapshot.archive_first || item - snapshot.archive_first >= held) {
+        // The snapshot has not caught up with a scroll yet.
+        text.add("...");
+        copy_into(part->text, text.text);
+        return;
+    }
+    const MonitorArchive& archive = snapshot.archives[item - snapshot.archive_first];
+    const char* state = "ok";
+    switch (archive.state) {
+    case MonitorArchiveState::Ok:
+        break;
+    case MonitorArchiveState::SourceGone:
+        state = "gone";
+        part->warning = true;
+        break;
+    case MonitorArchiveState::Waiting:
+        state = "waiting";
+        part->warning = true;
+        break;
+    case MonitorArchiveState::Damaged:
+        state = "damaged";
+        part->warning = true;
+        break;
+    }
+    text.add(archive.device);
+    text.add(':');
+    while (text.length < 6) {
+        text.add(' ');
+    }
+    text.add_field(archive.volume, 20);
+    text.add(' ');
+    text.add_field(state, 8);
+    // The count, right against its column.
+    char digits[11]{};
+    format_u64(digits, sizeof digits, archive.files, 10);
+    u32 used = 0;
+    while (digits[used] != '\0') {
+        ++used;
+    }
+    for (u32 i = used; i < 6; ++i) {
+        text.add(' ');
+    }
+    text.add(digits);
+    text.add("  ");
+    for (u32 i = 0; archive.source[i] != '\0' && text.length < kTextColumns; ++i) {
+        text.add(archive.source[i]);
+    }
+    copy_into(part->text, text.text);
+}
+
+inline void DisksPage::add_scroller(MonitorView& view, const MonitorSnapshot& snapshot) const {
+    using namespace network_page_detail;
+    const Rect box{kScrollerLeft, kArchiveTop, kScrollerRight,
+                   kArchiveTop + static_cast<i32>(kVisible) * kRowPitch - 1};
+    const u32 total = list_rows(snapshot);
+    const i32 track = box.y1 - box.y0 + 1;
+    i32 knob_height = track;
+    if (total > kVisible) {
+        knob_height = static_cast<i32>((static_cast<u64>(track) * kVisible) / total);
+        if (knob_height < 8) {
+            knob_height = 8;
+        }
+    }
+    const u32 max = total > kVisible ? total - kVisible : 0;
+    i32 knob_top = box.y0;
+    if (max != 0) {
+        const i32 travel = track - knob_height;
+        knob_top += static_cast<i32>((static_cast<u64>(scroll_) * static_cast<u32>(travel)) / max);
+    }
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Scroller, box)) {
+        part->action = MonitorAction::Scroll;
+        part->knob = Rect{box.x0, knob_top, box.x1, knob_top + knob_height - 1};
+    }
+}
+
+inline void DisksPage::layout(MonitorView& view, const MonitorSnapshot& snapshot) {
+    using namespace network_page_detail;
+    clamp(snapshot);
     add_group(view, kFloppyGroup, "FLOPPY DRIVES");
     for (u32 i = 0; i < kFloppyRows; ++i) {
         const i32 y = kFloppyTop + static_cast<i32>(i) * kRowPitch;
@@ -134,7 +282,14 @@ inline void DisksPage::layout(MonitorView& view, const MonitorSnapshot& snapshot
             copy_into(part->text, text.text);
         }
     }
-    add_text(view, kHintBox, "Enter inserts a disk, E ejects it, Esc leaves.", false);
+    add_group(view, kArchiveGroup, "ARCHIVES");
+    const u32 total = list_rows(snapshot);
+    for (u32 row = 0; row < kVisible && scroll_ + row < total; ++row) {
+        add_archive_row(view, snapshot, row, scroll_ + row);
+    }
+    add_scroller(view, snapshot);
+    add_text(view, kHintBox, "Enter opens a disk or mounts an archive, E ejects or unmounts it.",
+             false);
     add_text(view, kStatusBox, snapshot.status, false);
 }
 

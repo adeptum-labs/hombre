@@ -31,6 +31,7 @@
 #include "../common/high_store.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/log.hpp"
+#include "../common/monitor_snapshot.hpp"
 #include "../common/nothrow_array.hpp"
 #include "../common/rtc_decode.hpp"
 #include "kheap.hpp"
@@ -299,6 +300,108 @@ u32* said_slot(u32 at) {
     return &said_gone[at];
 }
 
+// The rows the monitor lists, one per mounted archive. The poll keeps them
+// and the monitor's timer interrupt copies a window of them, so they follow
+// the odd-while-writing protocol of the boot disk's published listing: a
+// copy made while rows_seq changed is thrown away. A buffer that has to
+// grow is replaced, and the one before it stays until the next growth, so a
+// reader late by one swap still reads memory that is there.
+constinit MonitorArchive* rows = nullptr;
+constinit MonitorArchive* retired_rows = nullptr;
+constinit u32 rows_count = 0;
+constinit u32 rows_capacity = 0;
+constinit u32 rows_seq = 0;
+
+void rows_barrier() {
+    __asm__ __volatile__("" ::: "memory");
+}
+
+void put_text(char* out, u32 cap, const char* text) {
+    u32 n = 0;
+    for (; text[n] != '\0' && n + 1 < cap; ++n) {
+        out[n] = text[n];
+    }
+    out[n] = '\0';
+}
+
+// What the monitor shows of one archive volume.
+void make_row(const Dos& dos, VolumeId vol, MonitorArchive& row) {
+    row = MonitorArchive{};
+    const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
+    if (slot == nullptr || slot->volume == nullptr) {
+        return;
+    }
+    put_text(row.device, sizeof row.device, slot->device);
+    put_text(row.volume, sizeof row.volume, dos.volume_name(vol));
+    slot->volume->source().describe(row.source, sizeof row.source);
+    row.files = slot->files;
+    row.state = !slot->volume->source().present() ? MonitorArchiveState::SourceGone
+                : slot->damaged                   ? MonitorArchiveState::Damaged
+                                                  : MonitorArchiveState::Ok;
+}
+
+bool same_row(const MonitorArchive& a, const MonitorArchive& b) {
+    return a.files == b.files && a.state == b.state && __builtin_strcmp(a.device, b.device) == 0 &&
+           __builtin_strcmp(a.volume, b.volume) == 0 && __builtin_strcmp(a.source, b.source) == 0;
+}
+
+// Brings the published rows up to date with the mounted archives. A change
+// is written between two bumps of rows_seq; nothing is written when none
+// differs.
+void publish_rows(const Dos* dos) {
+    u32 count = 0;
+    if (dos != nullptr) {
+        for (VolumeId vol = dos->next_archive_volume(kNoVolume); vol != kNoVolume;
+             vol = dos->next_archive_volume(vol)) {
+            ++count;
+        }
+    }
+    if (count > rows_capacity) {
+        const u32 capacity = count + 8;
+        MonitorArchive* grown = ::new (std::nothrow) MonitorArchive[capacity];
+        if (grown == nullptr) {
+            return;
+        }
+        u32 at = 0;
+        for (VolumeId vol = dos->next_archive_volume(kNoVolume); vol != kNoVolume && at < count;
+             vol = dos->next_archive_volume(vol)) {
+            make_row(*dos, vol, grown[at++]);
+        }
+        MonitorArchive* old = retired_rows;
+        ++rows_seq;
+        rows_barrier();
+        retired_rows = rows;
+        rows = grown;
+        rows_capacity = capacity;
+        rows_count = count;
+        rows_barrier();
+        ++rows_seq;
+        delete[] old;
+        return;
+    }
+    bool changed = count != rows_count;
+    MonitorArchive row;
+    u32 at = 0;
+    for (VolumeId vol = count != 0 ? dos->next_archive_volume(kNoVolume) : kNoVolume;
+         vol != kNoVolume && at < count && !changed; vol = dos->next_archive_volume(vol)) {
+        make_row(*dos, vol, row);
+        changed = !same_row(row, rows[at++]);
+    }
+    if (!changed) {
+        return;
+    }
+    ++rows_seq;
+    rows_barrier();
+    at = 0;
+    for (VolumeId vol = count != 0 ? dos->next_archive_volume(kNoVolume) : kNoVolume;
+         vol != kNoVolume && at < count; vol = dos->next_archive_volume(vol)) {
+        make_row(*dos, vol, rows[at++]);
+    }
+    rows_count = count;
+    rows_barrier();
+    ++rows_seq;
+}
+
 }  // namespace
 
 void archive_mounts_init(Dos& dos, HighPool* pool, PhysAllocator& pages) {
@@ -338,8 +441,40 @@ void archive_mounts_boot(Dos& dos) {
     delete reader;
 }
 
+void archive_mounts_snapshot(MonitorSnapshot& out, u32 first_row) {
+    for (u32 attempt = 0; attempt < 8; ++attempt) {
+        const u32 seq = rows_seq;
+        rows_barrier();
+        if ((seq & 1) != 0) {
+            continue;
+        }
+        const u32 total = rows_count;
+        const MonitorArchive* const source = rows;
+        const u32 first = first_row < total ? first_row : (total > 0 ? total - 1 : 0);
+        u32 count = total > first ? total - first : 0;
+        if (count > MonitorSnapshot::kArchiveRows) {
+            count = MonitorSnapshot::kArchiveRows;
+        }
+        if (total > rows_capacity || source == nullptr) {
+            count = 0;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            out.archives[i] = source[first + i];
+        }
+        rows_barrier();
+        if (rows_seq == seq) {
+            out.archive_total = total;
+            out.archive_first = first;
+            out.archive_count = count;
+            return;
+        }
+    }
+    // Rows kept being rewritten: what the snapshot held stays.
+}
+
 void archive_mounts_poll(Dos* dos, bool changes_ok) {
     (void)changes_ok;
+    publish_rows(dos);
     if (dos == nullptr) {
         return;
     }

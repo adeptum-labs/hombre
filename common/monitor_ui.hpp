@@ -67,6 +67,9 @@ public:
     }
     const PreviewPages& preview_pages() const { return pages_; }
     Tab tab() const { return tab_; }
+    // The first archive row the Disks tab shows: the snapshot is asked to
+    // start there.
+    u32 archive_first() const { return disks_.scroll(); }
 
 private:
     enum class Mode : u8 { Main, Browser, Inspect };
@@ -1862,7 +1865,7 @@ inline void MonitorUi::clamp_scroll(u32& scroll, u32 total, u32 visible) {
 }
 
 inline void MonitorUi::scroll_by(u32& scroll, i64 delta, u32 total) const {
-    const u32 visible = list_rows();
+    const u32 visible = tab_ == Tab::Disks ? DisksPage::kVisible : list_rows();
     const u32 max = total > visible ? total - visible : 0;
     i64 value = static_cast<i64>(scroll) + delta;
     if (value < 0) {
@@ -2436,8 +2439,8 @@ inline MonitorRequest MonitorUi::mouse(const MonitorMouse& mouse_state,
         request = drag_slider(mouse_state.x, snapshot);
     }
     if (mouse_state.wheel != 0 && !scroll_drag_ && !volume_drag_ &&
-        tab_ == Tab::Monitor) {
-        if (wheel_over_volume(mouse_state, snapshot)) {
+        (tab_ == Tab::Monitor || tab_ == Tab::Disks)) {
+        if (tab_ == Tab::Monitor && wheel_over_volume(mouse_state, snapshot)) {
             request = turn_by_wheel(mouse_state.wheel, snapshot);
         } else {
             scroll_by_wheel(mouse_state.wheel, snapshot);
@@ -2565,7 +2568,12 @@ inline void MonitorUi::press_scroller(const MonitorMouse& mouse_state,
                                       const MonitorPart& part) {
     u32* scroll = nullptr;
     u32 total = 0;
-    if (mode_ == Mode::Main) {
+    u32 visible = list_rows();
+    if (tab_ == Tab::Disks) {
+        scroll = disks_.scroll_slot();
+        total = DisksPage::list_rows(snapshot);
+        visible = DisksPage::kVisible;
+    } else if (mode_ == Mode::Main) {
         scroll = &task_scroll_;
         total = task_count(snapshot);
     } else if (mode_ == Mode::Browser) {
@@ -2580,7 +2588,7 @@ inline void MonitorUi::press_scroller(const MonitorMouse& mouse_state,
         drag_offset_ = mouse_state.y - part.knob.y0;
         return;
     }
-    const i64 page = static_cast<i64>(list_rows());
+    const i64 page = static_cast<i64>(visible);
     scroll_by(*scroll, mouse_state.y < part.knob.y0 ? -page : page, total);
 }
 
@@ -2589,7 +2597,12 @@ inline void MonitorUi::drag_scroller(i32 y, const MonitorSnapshot& snapshot,
     const MonitorPart* part = view.find(MonitorAction::Scroll);
     u32* scroll = nullptr;
     u32 total = 0;
-    if (mode_ == Mode::Main) {
+    u32 visible = list_rows();
+    if (tab_ == Tab::Disks) {
+        scroll = disks_.scroll_slot();
+        total = DisksPage::list_rows(snapshot);
+        visible = DisksPage::kVisible;
+    } else if (mode_ == Mode::Main) {
         scroll = &task_scroll_;
         total = task_count(snapshot);
     } else if (mode_ == Mode::Browser) {
@@ -2600,7 +2613,7 @@ inline void MonitorUi::drag_scroller(i32 y, const MonitorSnapshot& snapshot,
         scroll_drag_ = false;
         return;
     }
-    const u32 max = total > list_rows() ? total - list_rows() : 0;
+    const u32 max = total > visible ? total - visible : 0;
     const i32 track = part->box.y1 - part->box.y0 + 1;
     const i32 knob = part->knob.y1 - part->knob.y0 + 1;
     const i32 travel = track - knob;
@@ -2623,7 +2636,10 @@ inline void MonitorUi::drag_scroller(i32 y, const MonitorSnapshot& snapshot,
 inline void MonitorUi::scroll_by_wheel(i32 wheel, const MonitorSnapshot& snapshot) {
     u32* scroll = nullptr;
     u32 total = 0;
-    if (mode_ == Mode::Main) {
+    if (tab_ == Tab::Disks) {
+        scroll = disks_.scroll_slot();
+        total = DisksPage::list_rows(snapshot);
+    } else if (mode_ == Mode::Main) {
         scroll = &task_scroll_;
         total = task_count(snapshot);
     } else if (mode_ == Mode::Browser) {

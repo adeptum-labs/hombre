@@ -807,6 +807,7 @@ bool refresh_window(u64 now, const TrapFrame& frame) {
         }
         band = 0;
     }
+    snapshot.archive_first = ui.archive_first();
     const MonitorRead read = monitor_read(monitor_host, snapshot, now - taken_us,
                                           [&frame] { inspect_task(frame); });
     if (read == MonitorRead::Nothing) {
