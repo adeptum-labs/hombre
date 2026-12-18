@@ -88,6 +88,43 @@ void a_deadline_within_the_slow_tick_keeps_the_tick_normal() {
     CHECK(boot_tick_may_slow(q));
 }
 
+constexpr u64 kNoEnd = ~u64{0};
+constexpr u64 kNow = 10000000;
+constexpr u64 kMargin = 250;
+constexpr u64 kToTick = 800;
+
+IdleHaltPlan halt_plan(bool boot_display, u64 until_us, u64 to_tick_us, bool tick_known) {
+    return boot_halt_plan(boot_display, kNow, until_us, to_tick_us, tick_known, kMargin);
+}
+
+void a_wait_without_an_end_halts_to_the_next_interrupt() {
+    CHECK_EQ(halt_plan(true, kNoEnd, kToTick, true), IdleHaltPlan::HaltToInterrupt);
+    CHECK_EQ(halt_plan(false, kNoEnd, kToTick, true), IdleHaltPlan::HaltToInterrupt);
+}
+
+void an_unknown_tick_spins_a_wait_without_an_end() {
+    CHECK_EQ(halt_plan(true, kNoEnd, 0, false), IdleHaltPlan::Spin);
+    CHECK_EQ(halt_plan(false, kNoEnd, 0, false), IdleHaltPlan::Spin);
+}
+
+void the_boot_display_halts_to_the_tick_only_for_ends_beyond_it() {
+    CHECK_EQ(halt_plan(true, kNow + kToTick + kMargin + 1, kToTick, true),
+             IdleHaltPlan::HaltToInterrupt);
+    CHECK_EQ(halt_plan(true, kNow + kToTick + kMargin, kToTick, true), IdleHaltPlan::Spin);
+    CHECK_EQ(halt_plan(true, kNow + kToTick + kMargin + 1, kToTick, false), IdleHaltPlan::Spin);
+    CHECK_EQ(halt_plan(true, kNow + kToTick, kToTick, true), IdleHaltPlan::Spin);
+    CHECK_EQ(halt_plan(true, kNow + kMargin + 1, kToTick, true), IdleHaltPlan::Spin);
+}
+
+void away_from_the_boot_display_a_wait_with_an_end_uses_a_one_shot() {
+    CHECK_EQ(halt_plan(false, kNow + kToTick + kMargin + 1, kToTick, true),
+             IdleHaltPlan::HaltOneShot);
+    CHECK_EQ(halt_plan(false, kNow + kMargin + 1, kToTick, true), IdleHaltPlan::HaltOneShot);
+    CHECK_EQ(halt_plan(false, kNow + kMargin + 1, 0, false), IdleHaltPlan::HaltOneShot);
+    CHECK_EQ(halt_plan(false, kNow + kMargin, kToTick, true), IdleHaltPlan::Spin);
+    CHECK_EQ(halt_plan(false, kNow + kMargin - 1, kToTick, true), IdleHaltPlan::Spin);
+}
+
 }  // namespace
 
 int main() {
@@ -96,5 +133,9 @@ int main() {
     input_keeps_the_tick_normal_for_half_a_second();
     network_traffic_keeps_the_tick_normal_for_half_a_second();
     a_deadline_within_the_slow_tick_keeps_the_tick_normal();
+    a_wait_without_an_end_halts_to_the_next_interrupt();
+    an_unknown_tick_spins_a_wait_without_an_end();
+    the_boot_display_halts_to_the_tick_only_for_ends_beyond_it();
+    away_from_the_boot_display_a_wait_with_an_end_uses_a_one_shot();
     return check::finish("test_idle_pace");
 }

@@ -56,4 +56,27 @@ constexpr bool boot_tick_may_slow(const IdleQuiet& q) {
            (q.next_deadline_us == ~u64{0} || q.next_deadline_us > q.now_us + kIdleTickUs + 1000);
 }
 
+enum class IdleHaltPlan : u8 { Spin, HaltToInterrupt, HaltOneShot };
+
+// How a core waiting on the m68k side halts until until_us, ~0 for none. Core 0
+// showing the chip set display never arms a one-shot wake, which came late
+// there; it halts only to its next tick, the tick, an IPI or a device
+// interrupt, and a wait whose end is not beyond the next tick plus margin_us
+// spins, the last tick before the end spinning at most 1.25 ms. Elsewhere a
+// wait with an end arms a one-shot margin_us before it, or spins within that
+// margin; a wait without an end halts to the next interrupt while the timer
+// runs at its normal rate.
+constexpr IdleHaltPlan boot_halt_plan(bool boot_display, u64 now_us, u64 until_us, u64 to_tick_us,
+                                      bool tick_known, u64 margin_us) {
+    if (until_us == ~u64{0}) {
+        return tick_known ? IdleHaltPlan::HaltToInterrupt : IdleHaltPlan::Spin;
+    }
+    if (boot_display) {
+        return tick_known && until_us > now_us + to_tick_us + margin_us
+                   ? IdleHaltPlan::HaltToInterrupt
+                   : IdleHaltPlan::Spin;
+    }
+    return now_us + margin_us >= until_us ? IdleHaltPlan::Spin : IdleHaltPlan::HaltOneShot;
+}
+
 }
