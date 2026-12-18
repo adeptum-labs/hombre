@@ -345,7 +345,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-archives check-archives-monitor check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-archives-monitor check-nexus7 check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
@@ -2873,6 +2873,28 @@ check-archives: image $(CHECK_ARCHIVES_IMAGE) $(TEST_HDF) $(ADFTOOL) $(LZX_FIXTU
 else
 check-archives:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
+# A demo played from an LHA volume: the archive is LH0: on an image of the
+# check's own, AGA and the 68020 are chosen on F12 as for a demo on a hard
+# disk, and the demo is started from LH0:. The screenshots land in
+# $(BUILD)/nexus7-shots; the last one has to hold many colours. Needs
+# LH0=<an archive with a Nexus7 program in it>; DISK defaults to the test
+# disk.
+CHECK_NEXUS7_IMAGE := $(BUILD)/check-nexus7.img
+
+ifneq ($(strip $(LH0)),)
+$(CHECK_NEXUS7_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 '$(LH0)' $@ $(LOADER) $(KERNEL)
+
+check-nexus7: image $(TEST_DISK)
+	rm -f $(CHECK_NEXUS7_IMAGE) $(BUILD)/nexus7-shots/*.ppm
+	$(MAKE) $(CHECK_NEXUS7_IMAGE) LH0='$(LH0)'
+	tools/check_nexus7.sh $(notdir $(CHECK_NEXUS7_IMAGE)) $(TEST_DISK) $(BUILD)/nexus7-shots \
+	    'lh0:nexus7'
+else
+check-nexus7:
+	@echo "set LH0=<an LHA archive holding Nexus7>" >&2; exit 1
 endif
 
 # The Disks tab with an archive on the boot volume: the tab opens, the browser
