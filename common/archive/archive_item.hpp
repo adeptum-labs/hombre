@@ -46,9 +46,9 @@ struct ArchiveItem {
     bool directory = false;
 };
 
-// The input of one LHA stream's decoder. Its address is handed to the decoder,
-// so it must not move while a decoder uses it: ArchiveIndex::streams must not
-// grow after parsing.
+// The input of one open LHA decoder, held by the LhaStream that opened it.
+// Its address is handed to the decoder, so it must not move while the decoder
+// lives.
 struct LhaCursor {
     ArchiveSource* source = nullptr;
     u64 end = 0;               // end of the packed range in the source
@@ -64,7 +64,7 @@ struct ArchiveStream {
     u32 size = 0;
     u8 pack_mode = 0;
     char method[6]{};
-    LhaCursor cursor;
+    ArchiveSource* source = nullptr;   // where the packed bytes lie; set by the parser
 };
 
 enum class ArchiveError : u8 { None, NotArchive, Damaged, NoMemory, Source };

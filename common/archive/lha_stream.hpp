@@ -73,6 +73,7 @@ private:
 
     ArchiveArena& arena_;
     ArchiveStream* stream_ = nullptr;
+    LhaCursor cursor_;  // the decoder's input; this object's own, never the stream's
     _LHADecoder* decoder_ = nullptr;
     u32 position_ = 0;
     u16 crc_ = 0;

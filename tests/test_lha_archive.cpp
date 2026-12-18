@@ -735,8 +735,7 @@ void damaged_truncated_and_gone() {
             data.begin(),
             data.begin() + static_cast<std::vector<u8>::difference_type>(cut));
         SpanSource cut_source(truncated.data(), truncated.size());
-        record.cursor.source = &cut_source;
-        record.cursor.end = cut;
+        record.source = &cut_source;
         HeapBlocks blocks;
         {
             ArchiveArena arena(blocks.source());
@@ -831,7 +830,7 @@ void check_slices(const char* path) {
             const u32 target_end = target + extra > item.size ? item.size : target + extra;
             LhaStream stream(arena);
             CHECK_EQ(stream.open_at(record, from.checkpoint, from.image.data()), LhaStatus::Ok);
-            CHECK_EQ(record.cursor.consumed, from.checkpoint.consumed);
+            CHECK_EQ(stream.checkpoint().consumed, from.checkpoint.consumed);
             CHECK_EQ(stream.position(), from.checkpoint.position);
             CHECK_EQ(stream.crc(), from.checkpoint.crc);
             u32 at = from.checkpoint.position;
@@ -857,9 +856,57 @@ void check_slices(const char* path) {
             const SavedImage& reopened = saved[candidates[next_random() % candidates.size()]];
             CHECK_EQ(stream.open_at(record, reopened.checkpoint, reopened.image.data()),
                      LhaStatus::Ok);
-            CHECK_EQ(record.cursor.consumed, reopened.checkpoint.consumed);
+            CHECK_EQ(stream.checkpoint().consumed, reopened.checkpoint.consumed);
             CHECK_EQ(arena.used_bytes(), used);
         }
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+// Two streams open on one stream record read their own input.
+void two_streams_open_at_once() {
+    const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    const ArchiveItem& item = index.items[0];
+    ArchiveStream& record = index.streams[item.stream];
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream whole(arena);
+        CHECK_EQ(whole.open(record), LhaStatus::Ok);
+        std::vector<u8> expected(item.size);
+        CHECK_EQ(whole.read(expected.data(), item.size), item.size);
+        whole.close();
+
+        LhaStream first(arena);
+        LhaStream second(arena);
+        CHECK_EQ(first.open(record), LhaStatus::Ok);
+        CHECK_EQ(second.open(record), LhaStatus::Ok);
+        std::vector<u8> a(item.size);
+        std::vector<u8> b(item.size);
+        u32 got_a = 0;
+        u32 got_b = 0;
+        while (got_a < item.size || got_b < item.size) {
+            const u32 step_a = item.size - got_a < 97u ? item.size - got_a : 97u;
+            const u32 step_b = item.size - got_b < 61u ? item.size - got_b : 61u;
+            if (step_a != 0) {
+                CHECK_EQ(first.read(a.data() + got_a, step_a), step_a);
+                got_a += step_a;
+            }
+            if (step_b != 0) {
+                CHECK_EQ(second.read(b.data() + got_b, step_b), step_b);
+                got_b += step_b;
+            }
+        }
+        CHECK(a == expected);
+        CHECK(b == expected);
+        // Closing one leaves the other readable.
+        first.close();
+        CHECK_EQ(second.open(record), LhaStatus::Ok);
+        CHECK_EQ(second.read(b.data(), item.size), item.size);
+        CHECK(b == expected);
     }
     CHECK_EQ(blocks.out, 0u);
 }
@@ -1013,6 +1060,7 @@ int main() {
     every_method_decodes();
     unsupported_methods();
     damaged_truncated_and_gone();
+    two_streams_open_at_once();
     slices_restore_matches_sequential();
     input_cursor_reads_in_chunks();
     refused_arena_reports_no_memory();

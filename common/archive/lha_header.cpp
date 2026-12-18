@@ -555,9 +555,7 @@ ArchiveError lha_parse(ArchiveSource& source, const DosStamp& fallback_date, Arc
             for (u32 i = 0; i < 5; ++i) {
                 stream.method[i] = method[i];
             }
-            stream.cursor.source = &source;
-            stream.cursor.consumed = data_offset;
-            stream.cursor.end = data_offset + packed_len;
+            stream.source = &source;
             stream_index = out.streams.size();
             if (!out.streams.push_back(stream)) {
                 return ArchiveError::NoMemory;

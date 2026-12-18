@@ -108,25 +108,24 @@ void LhaStream::reset(ArchiveStream& stream) {
     position_ = 0;
     crc_ = 0;
     status_ = LhaStatus::Ok;
-    stream.cursor.buffer = nullptr;
-    stream.cursor.buffer_pos = 0;
-    stream.cursor.buffer_len = 0;
-    stream.cursor.consumed = stream.data_offset;
-    stream.cursor.failure = ArchiveSource::Status::Ok;
+    cursor_ = LhaCursor{};
+    cursor_.source = stream.source;
+    cursor_.end = stream.data_offset + stream.packed_size;
+    cursor_.consumed = stream.data_offset;
 }
 
 _LHADecoder* LhaStream::new_decoder(ArchiveStream& stream, const _LHADecoderType* dtype) {
-    stream.cursor.buffer = static_cast<u8*>(arena_.take(kInputChunk));
-    if (stream.cursor.buffer == nullptr) {
+    cursor_.buffer = static_cast<u8*>(arena_.take(kInputChunk));
+    if (cursor_.buffer == nullptr) {
         return nullptr;
     }
     ArchiveArena* previous = archive_arena_set_current(&arena_);
     _LHADecoder* decoder =
-        lha_decoder_new64(dtype, &lha_stream_input, &stream.cursor, stream.size);
+        lha_decoder_new64(dtype, &lha_stream_input, &cursor_, stream.size);
     archive_arena_set_current(previous);
     if (decoder == nullptr) {
-        arena_.give(stream.cursor.buffer);
-        stream.cursor.buffer = nullptr;
+        arena_.give(cursor_.buffer);
+        cursor_.buffer = nullptr;
     }
     return decoder;
 }
@@ -159,7 +158,7 @@ LhaStatus LhaStream::open_at(ArchiveStream& stream, const LhaCheckpoint& at, con
         stored_ = true;
         position_ = at.position;
         crc_ = at.crc;
-        stream.cursor.consumed = stream.data_offset + at.position;
+        cursor_.consumed = stream.data_offset + at.position;
         return status_;
     }
     const _LHADecoderType* dtype = lha_decoder_for_name(stream.method);
@@ -167,14 +166,14 @@ LhaStatus LhaStream::open_at(ArchiveStream& stream, const LhaCheckpoint& at, con
         status_ = LhaStatus::Unsupported;
         return status_;
     }
-    stream.cursor.consumed = at.consumed;
+    cursor_.consumed = at.consumed;
     if (stream.size != 0) {
         decoder_ = new_decoder(stream, dtype);
         if (decoder_ == nullptr) {
             status_ = LhaStatus::NoMemory;
             return status_;
         }
-        archive_lhasa_restore(decoder_, image, archive_lhasa_block_bytes(decoder_));
+        archive_lhasa_restore(decoder_, image, archive_lhasa_block_bytes(decoder_), &cursor_);
     }
     position_ = at.position;
     crc_ = decoder_ != nullptr ? lha_decoder_get_crc(decoder_) : at.crc;
@@ -189,16 +188,16 @@ void LhaStream::close() {
         archive_arena_set_current(previous);
         decoder_ = nullptr;
     }
-    if (stream_ != nullptr && stream_->cursor.buffer != nullptr) {
-        arena_.give(stream_->cursor.buffer);
-        stream_->cursor.buffer = nullptr;
-        stream_->cursor.buffer_pos = 0;
-        stream_->cursor.buffer_len = 0;
+    if (cursor_.buffer != nullptr) {
+        arena_.give(cursor_.buffer);
+        cursor_.buffer = nullptr;
+        cursor_.buffer_pos = 0;
+        cursor_.buffer_len = 0;
     }
 }
 
 u32 LhaStream::read_stored(u8* dst, u32 n) {
-    LhaCursor& cursor = stream_->cursor;
+    LhaCursor& cursor = cursor_;
     if (cursor.source == nullptr) {
         status_ = LhaStatus::SourceError;
         return 0;
@@ -245,7 +244,7 @@ u32 LhaStream::read(u8* dst, u32 n) {
     }
     crc_ = lha_decoder_get_crc(decoder_);
     if (done < n) {
-        status_ = failure_status(stream_->cursor);
+        status_ = failure_status(cursor_);
     }
     return done;
 }
@@ -281,7 +280,7 @@ LhaCheckpoint LhaStream::checkpoint() const {
     if (stream_ == nullptr) {
         return LhaCheckpoint{};
     }
-    return LhaCheckpoint{stream_->cursor.consumed, position_, crc()};
+    return LhaCheckpoint{cursor_.consumed, position_, crc()};
 }
 
 void LhaStream::save_image(void* dst) const {

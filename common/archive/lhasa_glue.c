@@ -50,8 +50,25 @@ size_t archive_lhasa_block_bytes(const LHADecoder* d) {
 }
 
 // image is a decoder block saved earlier, of the same size as d's block. The
-// output buffer pointer is the only part that points into the block itself.
-void archive_lhasa_restore(LHADecoder* d, const void* image, size_t bytes) {
+// output buffer pointer points into the block itself, and the input pointer
+// the saving decoder was given belongs to the stream that saved it: d is
+// new, so wherever it holds the input pointer user, which is where the
+// image's lies, that is put back after the copy.
+void archive_lhasa_restore(LHADecoder* d, const void* image, size_t bytes, void* user) {
+    enum { kMaxInputPointers = 4 };
+    size_t at[kMaxInputPointers];
+    size_t found = 0;
+    uint8_t* extra = (uint8_t*)(d + 1);
+    for (size_t off = 0; off + sizeof(void*) <= d->dtype->extra_size; off += sizeof(void*)) {
+        void* word;
+        memcpy(&word, extra + off, sizeof word);
+        if (word == user && found < kMaxInputPointers) {
+            at[found++] = off;
+        }
+    }
     memcpy(d, image, bytes);
-    d->outbuf = (uint8_t*)(d + 1) + d->dtype->extra_size;
+    d->outbuf = extra + d->dtype->extra_size;
+    for (size_t i = 0; i < found; ++i) {
+        memcpy(extra + at[i], &user, sizeof user);
+    }
 }

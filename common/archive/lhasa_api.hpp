@@ -40,6 +40,9 @@ hombre::usize lha_decoder_read(_LHADecoder* decoder, hombre::u8* buf, hombre::us
 hombre::u16 lha_decoder_get_crc(_LHADecoder* decoder);
 void lha_crc16_buf(hombre::u16* crc, hombre::u8* buf, hombre::usize len);
 hombre::usize archive_lhasa_block_bytes(const _LHADecoder* decoder);
-void archive_lhasa_restore(_LHADecoder* decoder, const void* image, hombre::usize bytes);
+// Puts a saved decoder block into a decoder just made over the input pointer
+// user, which stays the input pointer of the restored decoder.
+void archive_lhasa_restore(_LHADecoder* decoder, const void* image, hombre::usize bytes,
+                           void* user);
 
 }
