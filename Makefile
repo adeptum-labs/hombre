@@ -692,10 +692,11 @@ AUDIODEV ?= pa
 SMP ?= 4
 # RES is the size of the display run gives the machine: its VGA adapter names
 # it as the monitor's preferred size, which OVMF and the BIOS loader take.
-# 1280x1024 shows a PAL screen (640x512) at exactly twice its size and an
-# NTSC one (640x400) the same with bars above and below. RES=1280x800 is the
-# size the boot checks run at; RES= alone leaves the firmware's own.
-RES ?= 1280x1024
+# 640x512 shows a PAL screen at exactly its own size and an NTSC one (640x400)
+# the same with bars above and below; zoom the QEMU window to enlarge it.
+# RES=1280x1024 gives a window twice that size, RES=1280x800 is the size the
+# boot checks run at; RES= alone leaves the firmware's own.
+RES ?= 640x512
 # CORES is the number of processors make check and the disk checks give the
 # machine: 4, as a PC has several, or another number, as in make check CORES=1.
 # Boots that name a number of their own keep it, so the one-processor boots of
@@ -1958,7 +1959,8 @@ check-direct-draw: image $(TEST_DISK)
 	    "directdraw: drawn" "m68k: C:directdraw returned 0"
 	python3 -I tools/ppm_colours.py $(DIRECT_SHOT).ppm FF0000
 
-# The PAL boot screen (640x512) on a 1280x1024 display fills it, each pixel
+# The PAL boot screen (640x512) on a 640x512 display is shown pixel for pixel,
+# on a 1280x1024 display it fills it, each pixel
 # two by two host pixels, and on the 1280x800 one the checks use it fills that,
 # each screen row one or two host rows high. The pointer sits in the middle,
 # drawn at host resolution, so the 1280x800 picture leaves its place out.
@@ -1974,6 +1976,11 @@ check-pal-display: image $(TEST_DISK)
 	    --hmp-after "shell: builtin echo returned 0" "info status;info status;screendump $(PAL_SHOT)-800.ppm" \
 	    "framebuffer: 1280x800" "intuition: screen opened 640x512" "shell: builtin echo returned 0"
 	python3 -I tools/ppm_scale.py $(PAL_SHOT)-800.ppm 640 512 --ignore 620 390 80 80
+	rm -f $(PAL_SHOT)-512.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --res 640x512 --disk $(TEST_DISK) --keys "e c h o spc h i ret" \
+	    --hmp-after "shell: builtin echo returned 0" "info status;info status;screendump $(PAL_SHOT)-512.ppm" \
+	    "framebuffer: 640x512" "intuition: screen opened 640x512" "shell: builtin echo returned 0"
+	python3 -I tools/ppm_scale.py $(PAL_SHOT)-512.ppm 640 512 --ignore 300 230 80 80
 
 # Runs smctest from the shell on one and four processors: the program stores
 # a branch into its own code and runs it in the same basic block, so it counts
