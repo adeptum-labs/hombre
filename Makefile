@@ -2897,6 +2897,49 @@ check-nexus7:
 	@echo "set LH0=<an LHA archive holding Nexus7>" >&2; exit 1
 endif
 
+# A real LZX archive of merged groups as LZ0: through the Workbench disk's
+# commands: the whole listing, a file out of the middle of a group, a file
+# made in the volume, a file there replaced by another, then E on the
+# Disks tab's row of the volume. The listing has to name every entry lsar
+# lists, and the files read back byte for byte as unar extracts them. Needs
+# LZ0=<an LZX archive with xad/Libs/xadmaster.library, xad/Install and
+# xad/xadmaster060.readme in it> and DISK=<a Workbench 3.1 .dms or .adf>.
+CHECK_ARCHIVES_REAL_IMAGE := $(BUILD)/check-archives-real.img
+
+ifneq ($(and $(strip $(LZ0)),$(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-archives-real: image $(TEST_HDF) $(ADFTOOL)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LZ0 '$(LZ0)' \
+	    $(CHECK_ARCHIVES_REAL_IMAGE) $(LOADER) $(KERNEL)
+	mkdir -p $(BUILD)/archives-real-expect
+	unar -q -f -D -o $(BUILD)/archives-real-expect '$(LZ0)' > /dev/null
+	lsar '$(LZ0)' 2> /dev/null | sed 1d > $(BUILD)/archives-real.names
+	cp $(TEST_HDF) $(BUILD)/archives-real.hdf
+	$(BOOT_CHECK) --image $(notdir $(CHECK_ARCHIVES_REAL_IMAGE)) --no-startup --disk "$$DISK" \
+	    --hdf $(BUILD)/archives-real.hdf --timeout 120 \
+	    --keys "$$(tools/keys_of.sh \
+	        'list >dh0:x lz0: all' \
+	        'copy lz0:xad/xadmaster060.readme dh0:r' \
+	        'copy lz0:xad/Libs/xadmaster.library dh0:l' \
+	        'echo hej >lz0:xad/note' \
+	        'copy lz0:xad/note dh0:n' \
+	        'copy dh0:n lz0:xad/Install' \
+	        'copy lz0:xad/Install dh0:i' \
+	        'cd ram:') f12 5 down down down down e" \
+	    --absent "CRC error" --absent "unimplemented LVO" --absent "exec: FreeMem of" \
+	    --absent "panic:" \
+	    "archive: LZ0: mounted" "m68k: C:list returned 0" "m68k: C:copy returned 0" \
+	    "shell: builtin echo returned 0" "archive: LZ0: unmounted"
+	$(ADFTOOL) cat $(BUILD)/archives-real.hdf x > $(BUILD)/archives-real.list
+	python3 -I tools/archive_listing_check.py $(BUILD)/archives-real.list $(BUILD)/archives-real.names
+	$(ADFTOOL) cat $(BUILD)/archives-real.hdf r | cmp - $(BUILD)/archives-real-expect/xad/xadmaster060.readme
+	$(ADFTOOL) cat $(BUILD)/archives-real.hdf l | cmp - $(BUILD)/archives-real-expect/xad/Libs/xadmaster.library
+	test "$$($(ADFTOOL) cat $(BUILD)/archives-real.hdf n)" = "hej"
+	test "$$($(ADFTOOL) cat $(BUILD)/archives-real.hdf i)" = "hej"
+else
+check-archives-real:
+	@echo "set LZ0=<an LZX archive> and DISK=<a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
 # The Disks tab with an archive on the boot volume: the tab opens, the browser
 # finds the archive in ARCHIVES/LH0 on BOOT:, mounts it a second time as LH1,
 # and E unmounts it again. Then a shell sits in LH0:, so E on its row has to
