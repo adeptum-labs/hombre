@@ -91,6 +91,14 @@ struct ShortenRecord {
     u32 node;
 };
 
+// Where the search for a free shortened name of a directory and a 30
+// character prefix goes on: every number below next is taken.
+struct SuffixHint {
+    u32 dir;
+    u32 next;
+    char key[RamFs::kMaxName + 1];
+};
+
 }
 
 ArchiveVolume::ArchiveVolume(ArchiveCache& cache, u32 cache_volume, ArchiveSource* source)
@@ -304,6 +312,7 @@ ArchiveBuildResult ArchiveVolume::build(const RamFs::Store& store, const char* f
     }
 
     NothrowArray<ShortenRecord> short_records;
+    NothrowArray<SuffixHint> suffix_hints;
     NothrowArray<char> short_names;
     NothrowArray<char> path_buffer;
     u32 file_count = 0;
@@ -404,17 +413,45 @@ ArchiveBuildResult ArchiveVolume::build(const RamFs::Store& store, const char* f
             return;
         }
         archive_short_name(component, length, 0, out.short_name);
-        if (name_is_free(dir, out.short_name)) {
-            out.fresh = true;
-            return;
+        SuffixHint probe{};
+        probe.dir = dir;
+        for (u32 i = 0; i < RamFs::kMaxName && out.short_name[i] != '\0'; ++i) {
+            probe.key[i] = lower_ascii(out.short_name[i]);
         }
-        for (u32 number = 1;; ++number) {
-            archive_short_name(component, length, number, out.short_name);
-            if (name_is_free(dir, out.short_name)) {
-                break;
+        const auto order = [](const SuffixHint& hint, const SuffixHint& other) {
+            if (hint.dir != other.dir) {
+                return hint.dir < other.dir ? -1 : 1;
+            }
+            return __builtin_strcmp(hint.key, other.key);
+        };
+        u32 low = 0;
+        u32 high = suffix_hints.size();
+        while (low < high) {
+            const u32 middle = low + (high - low) / 2;
+            if (order(suffix_hints[middle], probe) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
             }
         }
+        const bool known = low < suffix_hints.size() && order(suffix_hints[low], probe) == 0;
+        u32 number = known ? suffix_hints[low].next : 0;
+        if (number != 0) {
+            archive_short_name(component, length, number, out.short_name);
+        }
+        while (!name_is_free(dir, out.short_name)) {
+            ++number;
+            archive_short_name(component, length, number, out.short_name);
+        }
         out.fresh = true;
+        // A hint is only a place to start: with no memory for it the next
+        // search starts at the beginning.
+        probe.next = number + 1;
+        if (known) {
+            suffix_hints[low].next = probe.next;
+        } else {
+            (void)suffix_hints.insert(low, probe);
+        }
     };
     auto record_shortened = [&](u32 dir, const char* full, u32 length, u32 node,
                                 const char* shortened) {

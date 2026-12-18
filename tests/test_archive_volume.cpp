@@ -770,6 +770,27 @@ void shortening() {
     }
 }
 
+// Many names that share their first 30 characters get distinct short names
+// without a search from the start for each.
+void shortening_many_with_one_prefix() {
+    const std::string prefix(30, 'p');
+    std::vector<u8> archive = info_header();
+    constexpr u32 kNames = 1000;
+    for (u32 i = 0; i < kNames; ++i) {
+        append_stored(archive, lzx_entry(prefix + "-" + std::to_string(i), bytes_of("x")));
+    }
+    Mount m(archive, 21u, "many.lzx");
+    CHECK(m.result.error == ArchiveError::None);
+    CHECK_EQ(m.result.files, kNames);
+    const RamFs& fs = m.volume.fs();
+    for (u32 i = 0; i < kNames; i += 333) {
+        const std::string full = prefix + "-" + std::to_string(i);
+        u32 node = RamFs::kNone;
+        CHECK_EQ(fs.find_path(shortened_text(full, i).c_str(), node), 0u);
+    }
+    CHECK_EQ(fs.used_nodes(), kNames + 1u);
+}
+
 void overlong_path_skipped() {
     const std::string too_long(252, 'a');
     std::vector<u8> archive = info_header();
@@ -1077,6 +1098,7 @@ int main() {
     directory_item_updates_implicit();
     duplicate_and_clashes();
     shortening();
+    shortening_many_with_one_prefix();
     overlong_path_skipped();
     stats_after_write_and_delete();
     source_behaviour();
