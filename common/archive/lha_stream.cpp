@@ -266,6 +266,10 @@ bool LhaStream::finished() const {
     return stream_ == nullptr || position_ >= stream_->size;
 }
 
+u32 LhaStream::decoder_bytes() const {
+    return decoder_ != nullptr ? static_cast<u32>(archive_lhasa_block_bytes(decoder_)) : 0;
+}
+
 // -pm1- keeps a pointer into its own block, which a copy would leave stale; a
 // read that needs one of its positions decodes from the start instead.
 u32 LhaStream::checkpoint_bytes() const {

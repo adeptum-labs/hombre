@@ -59,6 +59,7 @@ public:
     u32 position() const;
     u16 crc() const;
     bool finished() const;
+    u32 decoder_bytes() const;
     // 0 for stored methods and for -pm1-: there is no image to save.
     u32 checkpoint_bytes() const;
     LhaCheckpoint checkpoint() const;
