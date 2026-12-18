@@ -338,7 +338,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-copper check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-copper check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1852,6 +1852,7 @@ check-mp: image $(TEST_DISK)
 	        "smp: $$cores cpus run tasks" $(MP_STRESS_MARKERS) || exit 1; \
 	done
 	$(MAKE) --no-print-directory check-idle
+	$(MAKE) --no-print-directory check-wait-halts
 
 # A machine that idles at the shell's prompt takes the system's lock little
 # more often than for the first processor's tick, however many processors it
@@ -1901,6 +1902,22 @@ check-copper: image $(TEST_DISK)
 	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
+
+# Runs vblwait from the shell on one and four processors: while it holds
+# the display and Forbid, its wait loops halt their core, and two chipset
+# lines after the first two show the core halted at least half the time.
+# A click ends it and gives the shell the display back.
+check-wait-halts: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "v b l w a i t ret" \
+	        --mouse-after "display: chip set shown" \
+	        --mouse "$(WAIT_4S);$(WAIT_4S);mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:vblwait returned 0" && \
+	    bash tools/check_wait_halts.sh $(BUILD)/serial.log || exit 1; \
+	done
 
 # Runs spritetest from the shell on one and four processors: the chip set's
 # display shows its magenta sprite and yellow attached pair, two screendumps
@@ -3452,7 +3469,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest wbtask directdraw ssptest
+                 hightest privtest wbtask directdraw ssptest vblwait
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
