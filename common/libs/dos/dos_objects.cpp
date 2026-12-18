@@ -48,7 +48,7 @@ void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32
 }
 
 bool DosOps::fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
-                            u8 zero_vol) {
+                            VolumeId zero_vol) {
     zero_vol = zero_volume(d, zero_vol);
     if (lock_bptr == 0 && is_drive(zero_vol) && !d.drives_[zero_vol].has_disk) {
         // A drive with no volume in it.
@@ -143,9 +143,9 @@ bool DosOps::read_bstr_arg(Dos& d, Bus& b, u32 bstr_bptr, char* out, u32 max_len
     return b.ok();
 }
 
-bool DosOps::resolve_from_lock(Dos& d, Bus& b, u32 base_lock, const char* name, u8& vol,
+bool DosOps::resolve_from_lock(Dos& d, Bus& b, u32 base_lock, const char* name, VolumeId& vol,
                                char (&resolved)[Dos::kMaxPath], u32& error,
-                               u8 zero_vol) {
+                               VolumeId zero_vol) {
     DirEntry base_entry{};
     const char* base_path = nullptr;
     if (!lock_entry(d, b, base_lock, base_entry, base_path, zero_vol)) {
@@ -267,7 +267,7 @@ void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
 
 // Deletes the file or empty drawer at the resolved path and tells the
 // notifications on it. Returns the IoErr code.
-u32 DosOps::delete_resolved(Dos& d, u8 vol, const char* resolved) {
+u32 DosOps::delete_resolved(Dos& d, VolumeId vol, const char* resolved) {
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
@@ -290,8 +290,8 @@ u32 DosOps::delete_resolved(Dos& d, u8 vol, const char* resolved) {
 }
 
 bool DosOps::delete_file_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                              u8 zero_vol) {
-    u8 vol = Dos::kVolDf0;
+                              VolumeId zero_vol) {
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, base_lock, name, vol, resolved, error, zero_vol)) {
@@ -325,8 +325,8 @@ void DosOps::delete_file(void* ctx, Machine& m) {
 
 // Moves the object at old_resolved to new_resolved on one volume, with the
 // locks and notifications a rename changes. Returns the IoErr code.
-u32 DosOps::rename_resolved(Dos& d, Bus& b, u8 old_vol, const char* old_resolved,
-                            u8 new_vol, const char* new_resolved) {
+u32 DosOps::rename_resolved(Dos& d, Bus& b, VolumeId old_vol, const char* old_resolved,
+                            VolumeId new_vol, const char* new_resolved) {
     // A built-in file cannot move, but a file renamed onto its name
     // hides it.
     if (overlay_file_for_change(d, old_vol, old_resolved) != nullptr) {
@@ -386,8 +386,8 @@ u32 DosOps::rename_resolved(Dos& d, Bus& b, u8 old_vol, const char* old_resolved
 }
 
 bool DosOps::rename_impl(Dos& d, Bus& b, u32 old_lock, const char* old_name, u32 new_lock,
-                         const char* new_name, u8 zero_vol) {
-    u8 old_vol = Dos::kVolDf0;
+                         const char* new_name, VolumeId zero_vol) {
+    VolumeId old_vol = Dos::kVolDf0;
     char old_resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, old_lock, old_name, old_vol, old_resolved, error, zero_vol)) {
@@ -396,7 +396,7 @@ bool DosOps::rename_impl(Dos& d, Bus& b, u32 old_lock, const char* old_name, u32
         }
         return false;
     }
-    u8 new_vol = Dos::kVolDf0;
+    VolumeId new_vol = Dos::kVolDf0;
     char new_resolved[Dos::kMaxPath];
     if (!resolve_from_lock(d, b, new_lock, new_name, new_vol, new_resolved, error, zero_vol)) {
         if (b.ok()) {
@@ -444,7 +444,7 @@ void DosOps::rename_lvo(void* ctx, Machine& m) {
 
 // Makes the directory at the resolved path, tells notifications and fills
 // entry and canonical with what a lock on it needs. Returns the IoErr code.
-u32 DosOps::create_dir_resolved(Dos& d, u8 vol, const char* resolved, DirEntry& entry,
+u32 DosOps::create_dir_resolved(Dos& d, VolumeId vol, const char* resolved, DirEntry& entry,
                                 char (&canonical)[Dos::kMaxPath]) {
     if (vol != Dos::kVolRam) {
         const u32 err = create_disk_dir(d, vol, resolved, entry);
@@ -480,8 +480,8 @@ u32 DosOps::create_dir_resolved(Dos& d, u8 vol, const char* resolved, DirEntry& 
 }
 
 bool DosOps::create_dir_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                             u8 zero_vol) {
-    u8 vol = Dos::kVolDf0;
+                             VolumeId zero_vol) {
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, base_lock, name, vol, resolved, error, zero_vol)) {
@@ -531,7 +531,7 @@ void DosOps::create_dir(void* ctx, Machine& m) {
 
 // Sets the protection of the object at the resolved path. Returns the IoErr
 // code.
-u32 DosOps::set_protection_resolved(Dos& d, u8 vol, const char* resolved, u32 mask) {
+u32 DosOps::set_protection_resolved(Dos& d, VolumeId vol, const char* resolved, u32 mask) {
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
@@ -551,8 +551,8 @@ u32 DosOps::set_protection_resolved(Dos& d, u8 vol, const char* resolved, u32 ma
 }
 
 bool DosOps::set_protection_impl(Dos& d, Bus& b, u32 base_lock, const char* name, u32 mask,
-                                 u8 zero_vol) {
-    u8 vol = Dos::kVolDf0;
+                                 VolumeId zero_vol) {
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, base_lock, name, vol, resolved, error, zero_vol)) {
@@ -602,7 +602,7 @@ void DosOps::set_owner(void* ctx, Machine& m) {
         return;
     }
     const u32 cur = b.r32(d.cur().process + pr_CurrentDir);
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!b.ok() || !resolve_from_lock(d, b, cur, name, vol, resolved, error)) {
@@ -632,7 +632,7 @@ void DosOps::set_owner(void* ctx, Machine& m) {
 
 // Sets the comment of the object at the resolved path. Returns the IoErr
 // code.
-u32 DosOps::set_comment_resolved(Dos& d, u8 vol, const char* resolved, const char* comment) {
+u32 DosOps::set_comment_resolved(Dos& d, VolumeId vol, const char* resolved, const char* comment) {
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
@@ -652,8 +652,8 @@ u32 DosOps::set_comment_resolved(Dos& d, u8 vol, const char* resolved, const cha
 }
 
 bool DosOps::set_comment_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                              const char* comment, u8 zero_vol) {
-    u8 vol = Dos::kVolDf0;
+                              const char* comment, VolumeId zero_vol) {
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, base_lock, name, vol, resolved, error, zero_vol)) {
@@ -693,7 +693,7 @@ void DosOps::set_comment(void* ctx, Machine& m) {
 }
 
 bool DosOps::set_file_date_impl(Dos& d, Bus& b, u32 base_lock, const char* name, u32 ds_addr,
-                                u8 zero_vol) {
+                                VolumeId zero_vol) {
     if (ds_addr == 0) {
         fail(d, b, ERROR_REQUIRED_ARG_MISSING, DOSFALSE);
         return false;
@@ -704,7 +704,7 @@ bool DosOps::set_file_date_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
     if (!b.ok()) {
         return false;
     }
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, base_lock, name, vol, resolved, error, zero_vol)) {

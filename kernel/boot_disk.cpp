@@ -956,7 +956,7 @@ bool saves_to(u32 n, const ImageFile& file) {
 const char* save_to_partition(ImageSave& save, u32 n, const Image& image,
                               const ImageOrigin& origin, const Dos* dos) {
     const AdfVolume& mounted = hard_volumes[origin.hard].volume;
-    const ImageFile pin{true, static_cast<u8>(kFloppyDrives + origin.hard),
+    const ImageFile pin{true, kFloppyDrives + origin.hard,
                         origin.file.header_block};
     if (mounted.source.write == nullptr) {
         return "partition cannot be written";

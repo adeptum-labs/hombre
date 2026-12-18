@@ -87,7 +87,7 @@ u32 Dos::load_seg_body(const char* path) {
     for (u32 i = 0; i <= length; ++i) {
         name[i] = path[i];
     }
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     u32 error = 0;
@@ -183,7 +183,7 @@ bool Dos::list_dir_body(const char* name, void (*visit)(void* ctx, const char* n
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve(*this, b, name, vol, resolved, error)) {
         if (b.ok()) {
@@ -375,7 +375,7 @@ u32 Dos::lock_path_body(const char* name) {
         return 0;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     u32 error = 0;
@@ -416,7 +416,7 @@ bool Dos::volume_info_body(const char* name, VolumeInfo& out) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     u32 error = 0;
     if (!DosOps::resolve(*this, b, name, vol, resolved, error)) {
@@ -610,7 +610,7 @@ bool Dos::write_file_body(const char* name, const u8* data, u32 bytes, u32& erro
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve(*this, b, name, vol, resolved, error)) {
         if (b.ok()) {
@@ -714,7 +714,7 @@ bool Dos::delete_file_body(const char* name, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve(*this, b, name, vol, resolved, error)) {
         if (b.ok()) {
@@ -768,7 +768,7 @@ bool Dos::delete_object_body(const char* name, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve_public(*this, b, name, vol, resolved, error)) {
         return false;
@@ -785,8 +785,8 @@ bool Dos::rename_path_body(const char* from, const char* to, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 old_vol = kVolDf0;
-    u8 new_vol = kVolDf0;
+    VolumeId old_vol = kVolDf0;
+    VolumeId new_vol = kVolDf0;
     char old_resolved[kMaxPath];
     char new_resolved[kMaxPath];
     if (!DosOps::resolve_public(*this, b, from, old_vol, old_resolved, error) ||
@@ -805,7 +805,7 @@ bool Dos::make_dir_body(const char* name, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve_public(*this, b, name, vol, resolved, error)) {
         return false;
@@ -824,7 +824,7 @@ bool Dos::set_protection_bits_body(const char* name, u32 mask, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve_public(*this, b, name, vol, resolved, error)) {
         return false;
@@ -850,7 +850,7 @@ bool Dos::set_file_comment_body(const char* name, const char* comment, u32& erro
         return DosOps::end_public(*this, error);
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     if (!DosOps::resolve_public(*this, b, name, vol, resolved, error)) {
         return false;

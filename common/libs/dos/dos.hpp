@@ -138,7 +138,7 @@ struct FloppyMedium {
 // out of use while the drive holds that image.
 struct ImageFile {
     bool used = false;
-    u8 volume = 0;
+    VolumeId volume = 0;
     u32 header_block = 0;
 };
 
@@ -172,8 +172,8 @@ public:
     // DirEntry's zero volume is DF0:, the hard disk partitions are 4 to 11,
     // and RAM: comes after them.
     static constexpr u32 kMaxDrives = kDriveSlots;
-    static constexpr u8 kVolDf0 = 0;
-    static constexpr u8 kVolRam = static_cast<u8>(kMaxDrives);
+    static constexpr VolumeId kVolDf0 = 0;
+    static constexpr VolumeId kVolRam = kMaxDrives;
     // The ROM's stand-in for the Fonts disk. The 3.1 Startup-Sequence
     // takes the FONTS: assign away on a disk without a Fonts drawer, and
     // asl's font requester gives up when GetDeviceProc then finds no
@@ -183,7 +183,7 @@ public:
     // are in graphics' list of fonts in memory, not in files, so a search
     // of FONTS: finds no disk font and the fonts in memory are all there
     // is. An assign or a disk named Fonts takes the name over at once.
-    static constexpr u8 kVolRomFonts = static_cast<u8>(kMaxDrives + 1);
+    static constexpr VolumeId kVolRomFonts = kMaxDrives + 1;
     // The consoles of the shell windows, the boot console 0 among them.
     static constexpr u32 kMaxConsoles = 4;
     // The dev link's console, after the windows' and in no window: what the
@@ -411,7 +411,7 @@ public:
     // Whether a lock or an open file holds the object, or a floppy drive's
     // image is saved to it.
     // helper: reads dos's state
-    bool file_in_use(u8 volume, u32 header_block) const;
+    bool file_in_use(VolumeId volume, u32 header_block) const;
 
     // Takes writes away from the disk in a floppy drive, whose image can no
     // longer be saved: Info reads it as write-protected from then on.
@@ -811,7 +811,7 @@ private:
     struct Overlay {
         char dir[kMaxPath];
         char path[kMaxPath];
-        u8 volume;
+        VolumeId volume;
         bool present;
         u32 count;
         OverlayFile files[kMaxOverlayFiles];
@@ -988,7 +988,7 @@ private:
     // watches resolved to a volume and a path from that volume's root.
     struct NotifySlot {
         u32 request;
-        u8 vol;
+        VolumeId vol;
         u32 full_name_bytes;
         char path[kMaxPath];
     };
@@ -1049,7 +1049,7 @@ private:
     SlotList<ResidentEntry> residents_{kMaxResidents};
     void write_volume_node(native::Bus& b, u32 drive);
     bool swap_disk(u32 drive, const AdfVolume* volume, bool not_dos);
-    u8 boot_vol_ = kVolDf0;
+    VolumeId boot_vol_ = kVolDf0;
     FloppyMedium floppy_medium_{};
     ImageFile image_files_[kFloppyDrives]{};
     RamFs ram_{};
@@ -1140,7 +1140,7 @@ private:
     u64 (*now_ticks_)() = nullptr;
     // The index of the path directory whose lock holds (vol, canonical), or
     // the path's count when none does.
-    static u32 path_index_of(const Dos& d, const ProcContext& p, u8 vol, const char* canonical);
+    static u32 path_index_of(const Dos& d, const ProcContext& p, VolumeId vol, const char* canonical);
 
     // Memory of processes that ended themselves, freed once nothing runs on
     // it any more.

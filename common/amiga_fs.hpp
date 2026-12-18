@@ -126,12 +126,17 @@ struct AdfVolume {
     char name[32];
 };
 
+// Identifies a volume DOS serves: a drive, RAM:, the ROM fonts or a mounted
+// archive. Wide enough that archives never run out of ids.
+using VolumeId = u32;
+inline constexpr VolumeId kNoVolume = ~VolumeId{0};
+
 struct DirEntry {
     char name[32];
     bool is_dir;
     u32 size;
     u32 header_block;
-    u8 volume;
+    VolumeId volume;
 };
 
 using DirVisitor = void (*)(void* ctx, const DirEntry& entry);

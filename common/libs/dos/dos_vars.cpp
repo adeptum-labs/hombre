@@ -108,7 +108,7 @@ void DosOps::delete_var(Dos& d, Bus& b, u32 node) {
     }
 }
 
-bool DosOps::resolve_env(Dos& d, Bus& b, const char* name, u8& vol,
+bool DosOps::resolve_env(Dos& d, Bus& b, const char* name, VolumeId& vol,
                          char (&resolved)[Dos::kMaxPath], u32& error,
                          const char* area) {
     char env_path[kMaxName + sizeof kEnvArchive];
@@ -120,7 +120,7 @@ bool DosOps::resolve_env(Dos& d, Bus& b, const char* name, u8& vol,
 
 bool DosOps::write_env_var(Dos& d, Bus& b, const char* name, const u8* from, u32 size,
                            const char* area) {
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_env(d, b, name, vol, resolved, error, area)) {
@@ -172,7 +172,7 @@ bool DosOps::write_env_var(Dos& d, Bus& b, const char* name, const u8* from, u32
 }
 
 bool DosOps::delete_env_var(Dos& d, Bus& b, const char* name, const char* area) {
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_env(d, b, name, vol, resolved, error, area)) {
@@ -212,7 +212,7 @@ bool DosOps::delete_env_var(Dos& d, Bus& b, const char* name, const char* area) 
 }
 
 i32 DosOps::read_env_var(Dos& d, Bus& b, const char* name, VarOut out, u32 size, u32 flags) {
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_env(d, b, name, vol, resolved, error)) {
@@ -614,7 +614,7 @@ bool Dos::list_env_vars(void (*visit)(void* ctx, const char* name), void* ctx) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     u32 error = 0;
     if (!DosOps::resolve(*this, b, "ENV:", vol, resolved, error)) {

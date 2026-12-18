@@ -72,7 +72,7 @@ bool Dos::change_dir_body(const char* path, u32& error, u32 process) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     if (!DosOps::locate(*this, b, path, vol, resolved, entry, error, p.process)) {
@@ -343,7 +343,7 @@ bool Dos::path_add(const char* dir, u32& error) {
         return false;
     }
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     if (!DosOps::locate(*this, b, dir, vol, resolved, entry, error)) {
@@ -397,7 +397,7 @@ bool Dos::path_add(const char* dir, u32& error) {
     return true;
 }
 
-u32 Dos::path_index_of(const Dos& d, const ProcContext& p, u8 vol, const char* canonical) {
+u32 Dos::path_index_of(const Dos& d, const ProcContext& p, VolumeId vol, const char* canonical) {
     for (u32 i = 0; i < p.path_count && i < kMaxPathDirs; ++i) {
         const i64 slot = DosOps::lock_slot(d, p.path_locks[i]);
         if (slot < 0 || d.lock_slots_[slot].entry.volume != vol) {
@@ -418,7 +418,7 @@ bool Dos::path_remove(const char* dir, u32& error) {
     }
     ProcContext& p = cur();
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     if (!DosOps::locate(*this, b, dir, vol, resolved, entry, error)) {
@@ -553,7 +553,7 @@ u32 Dos::resident_command(const char* args) {
     }
     const char* file = tokens[count - 1];
     Bus b(*m_);
-    u8 vol = kVolDf0;
+    VolumeId vol = kVolDf0;
     char resolved[kMaxPath];
     DirEntry entry{};
     u32 error = 0;
@@ -609,7 +609,7 @@ bool Dos::has_resident(const char* name) {
         if (!same_name(name, name_len, r.name)) {
             continue;
         }
-        u8 vol = kVolDf0;
+        VolumeId vol = kVolDf0;
         char resolved[kMaxPath];
         DirEntry entry{};
         u32 error = 0;
@@ -652,7 +652,7 @@ bool Dos::find_command(const char* word, char* out, u32 size, u32 process) {
     const ProcContext& p = context_for(process);
     Bus b(*m_);
     auto exists_file = [&](const char* candidate) -> bool {
-        u8 vol = kVolDf0;
+        VolumeId vol = kVolDf0;
         char resolved[kMaxPath];
         DirEntry entry{};
         u32 error = 0;

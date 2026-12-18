@@ -326,7 +326,7 @@ bool DosOps::resolve_late_assign(Dos& d, Bus& b, Dos::AssignEntry& e, u32& error
                                  u32 process) {
     char target[Dos::kMaxPath];
     copy_cstr(target, e.path, Dos::kMaxPath);
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     if (!resolve(d, b, target, vol, resolved, error, depth, process)) {
         return false;
@@ -652,7 +652,7 @@ bool DosOps::apply_relative_path(const char* base, const char* rest,
 // changes on the way and the answer is the same for every process: a
 // late assign is followed without being bound, and a name that starts
 // at a current directory, here or in an assign, is not found.
-bool DosOps::resolve(Dos& d, Bus& b, const char* name, u8& vol, char (&out)[Dos::kMaxPath],
+bool DosOps::resolve(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&out)[Dos::kMaxPath],
                      u32& error, u32 depth, u32 process, bool fixed) {
     if (!fixed) {
         d.refresh_overlays(b);
@@ -693,7 +693,7 @@ bool DosOps::resolve(Dos& d, Bus& b, const char* name, u8& vol, char (&out)[Dos:
             }
             return apply_relative_path("", rest, out, error);
         }
-        u8 drive = 0;
+        VolumeId drive = 0;
         if (drive_of_volume(d, name, colon, drive) || drive_of_device(d, name, colon, drive)) {
             if (!d.drives_[drive].has_disk) {
                 error = no_volume_error(d, drive);
@@ -739,7 +739,7 @@ bool DosOps::resolve(Dos& d, Bus& b, const char* name, u8& vol, char (&out)[Dos:
             return false;
         }
         if (e.type == DLT_NONBINDING || e.type == DLT_LATE) {
-            u8 base_vol = Dos::kVolDf0;
+            VolumeId base_vol = Dos::kVolDf0;
             char base[Dos::kMaxPath];
             if (!resolve(d, b, e.path, base_vol, base, error, depth + 1, process, fixed)) {
                 return false;
@@ -814,7 +814,7 @@ Dos::TargetKind DosOps::find_named(Dos& d, const char* name, DirEntry& entry) {
         return Dos::TargetKind::Missing;
     }
     Bus b(*d.m_);
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_public(d, b, name, vol, resolved, error)) {
@@ -834,7 +834,7 @@ Dos::TargetKind DosOps::find_named(Dos& d, const char* name, DirEntry& entry) {
 }
 
 // Resolves a name for a public call, keeping a failure as IoErr.
-bool DosOps::resolve_public(Dos& d, Bus& b, const char* name, u8& vol,
+bool DosOps::resolve_public(Dos& d, Bus& b, const char* name, VolumeId& vol,
                             char (&out)[Dos::kMaxPath], u32& error) {
     if (resolve(d, b, name, vol, out, error)) {
         return true;
@@ -846,7 +846,7 @@ bool DosOps::resolve_public(Dos& d, Bus& b, const char* name, u8& vol,
 }
 
 // Resolves a name and looks it up on the volume.
-bool DosOps::locate(Dos& d, Bus& b, const char* name, u8& vol, char (&path)[Dos::kMaxPath],
+bool DosOps::locate(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&path)[Dos::kMaxPath],
                     DirEntry& entry, u32& error, u32 process) {
     if (!resolve(d, b, name, vol, path, error, 0, process)) {
         return false;
@@ -866,7 +866,7 @@ bool DosOps::locate(Dos& d, Bus& b, const char* name, u8& vol, char (&path)[Dos:
 // is none.
 bool DosOps::locate_readable(Dos& d, const char* name, DirEntry& entry, u32& error) {
     Bus b(*d.m_);
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     if (!locate(d, b, name, vol, resolved, entry, error)) {
         if (b.ok()) {

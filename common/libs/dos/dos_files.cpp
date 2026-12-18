@@ -413,7 +413,7 @@ void DosOps::open(void* ctx, Machine& m) {
         fail(d, b, ERROR_ACTION_NOT_KNOWN, 0);
         return;
     }
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve(d, b, name, vol, resolved, error)) {
@@ -540,7 +540,7 @@ void DosOps::close_handle(Dos& d, u32 bptr) {
         if (f.written && f.stream == Dos::Stream::File) {
             char path[Dos::kMaxPath];
             copy_cstr(path, f.path, Dos::kMaxPath);
-            const u8 vol = f.entry.volume;
+            const VolumeId vol = f.entry.volume;
             if (writable_disk(d, vol)) {
                 finish_write(d, vol, FsError::Ok);
             }
@@ -634,7 +634,7 @@ void DosOps::send_notification(Dos& d, Dos::NotifySlot& slot) {
 }
 
 // Tells every request that watches the changed path.
-void DosOps::notify_changed(Dos& d, u8 vol, const char* path) {
+void DosOps::notify_changed(Dos& d, VolumeId vol, const char* path) {
     for (Dos::NotifySlot& slot : d.notifies_) {
         if (slot.vol == vol && notify_path_matches(slot.path, path)) {
             send_notification(d, slot);
@@ -704,7 +704,7 @@ void DosOps::start_notify(void* ctx, Machine& m) {
         }
         return;
     }
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve(d, b, path, vol, resolved, error)) {

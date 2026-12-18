@@ -295,7 +295,7 @@ bool Dos::replace_disk(u32 drive, const AdfVolume* volume, bool not_dos,
     return true;
 }
 
-bool Dos::file_in_use(u8 volume, u32 header_block) const {
+bool Dos::file_in_use(VolumeId volume, u32 header_block) const {
     return DosOps::object_busy(*this, volume, header_block, true);
 }
 
@@ -315,7 +315,7 @@ bool Dos::swap_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
     if (m_ == nullptr || drive >= kMaxDrives) {
         return false;
     }
-    const u8 vol = static_cast<u8>(drive);
+    const VolumeId vol = drive;
     // The volume list changes with the disk, under its locks; where nothing
     // may wait for them, only while nobody holds one.
     LockSet locks(*exec_);
@@ -464,7 +464,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     if (m.jit == nullptr || m.mem.base == nullptr) {
         return false;
     }
-    boot_vol_ = static_cast<u8>(boot);
+    boot_vol_ = boot;
     const AdfVolume& volume = drives_[boot_vol_].volume;
 
     // From chip memory, which fills from the bottom: a file handle's BPTR

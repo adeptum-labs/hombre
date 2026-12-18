@@ -436,7 +436,7 @@ void DosOps::match_first(void* ctx, Machine& m) {
         } else {
             join_path(prefix, reinterpret_cast<const char*>(tokens), lookup, sizeof lookup);
         }
-        u8 vol = Dos::kVolDf0;
+        VolumeId vol = Dos::kVolDf0;
         char resolved[Dos::kMaxPath];
         DirEntry entry{};
         u32 error = 0;
@@ -492,7 +492,7 @@ void DosOps::match_first(void* ctx, Machine& m) {
         return;
     }
 
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char dir_path[Dos::kMaxPath];
     DirEntry dir_entry{};
     u32 error = 0;

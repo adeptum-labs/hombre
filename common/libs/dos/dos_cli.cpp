@@ -298,7 +298,7 @@ u32 DosOps::program_dir_lock(Dos& d, Bus& b, const char* path, u32 process) {
         }
     }
     dir[cut] = '\0';
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     DirEntry entry{};
     u32 error = 0;

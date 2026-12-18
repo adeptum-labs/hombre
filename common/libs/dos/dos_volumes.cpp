@@ -27,7 +27,7 @@ namespace hombre {
 
 using namespace dos_detail;
 
-const char* DosOps::volume_name(const Dos& d, u8 vol) {
+const char* DosOps::volume_name(const Dos& d, VolumeId vol) {
     if (vol == Dos::kVolRam) {
         return "Ram Disk";
     }
@@ -39,7 +39,7 @@ const char* DosOps::volume_name(const Dos& d, u8 vol) {
 }
 
 // The volume a file system port serves; false for no port of dos's.
-bool DosOps::volume_of_port(const Dos& d, u32 port, u8& vol) {
+bool DosOps::volume_of_port(const Dos& d, u32 port, VolumeId& vol) {
     if (port != 0 && port == d.ram_port_) {
         vol = Dos::kVolRam;
         return true;
@@ -55,7 +55,7 @@ bool DosOps::volume_of_port(const Dos& d, u32 port, u8& vol) {
 
 // The drive whose device name, "DF0" to "DF3" or a partition's, is the
 // name; false for any other name.
-bool DosOps::drive_of_device(const Dos& d, const char* name, u32 len, u8& vol) {
+bool DosOps::drive_of_device(const Dos& d, const char* name, u32 len, VolumeId& vol) {
     for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
         if (has_device(d, i) && same_name(name, len, d.drives_[i].info.device)) {
             vol = i;
@@ -67,7 +67,7 @@ bool DosOps::drive_of_device(const Dos& d, const char* name, u32 len, u8& vol) {
 
 // The drive whose disk carries the volume name, DF0: first when two
 // disks share a name; false when no disk does.
-bool DosOps::drive_of_volume(const Dos& d, const char* name, u32 len, u8& vol) {
+bool DosOps::drive_of_volume(const Dos& d, const char* name, u32 len, VolumeId& vol) {
     for (u8 i = 0; i < Dos::kMaxDrives; ++i) {
         if (d.drives_[i].has_disk && same_name(name, len, d.drives_[i].volume.name)) {
             vol = i;
@@ -121,7 +121,7 @@ bool DosOps::is_root_entry(const Dos& d, const DirEntry& entry) {
 // volume: any of them with want_exclusive, otherwise only an exclusive one,
 // or a floppy drive's image is saved to it. A holder passed in is the one
 // being changed and does not count.
-bool DosOps::object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive,
+bool DosOps::object_busy(const Dos& d, VolumeId vol, u32 header_block, bool want_exclusive,
                          const Dos::LockSlot* changed_lock,
                          const Dos::FileSlot* changed_file) {
     // A floppy drive saves its image to this file: nothing else may have it.
@@ -300,7 +300,7 @@ bool DosOps::overlay_dir_is(const char* dir_path, const char* path) {
     return path[i] == '\0';
 }
 
-const Dos::OverlayFile* DosOps::overlay_file_at(const Dos& d, u8 vol, const char* path) {
+const Dos::OverlayFile* DosOps::overlay_file_at(const Dos& d, VolumeId vol, const char* path) {
     for (u32 i = 0; i < d.overlay_count_; ++i) {
         const Dos::Overlay& o = d.overlays_[i];
         if (!o.present || o.volume != vol) {
@@ -333,7 +333,7 @@ const Dos::OverlayFile* DosOps::overlay_file_of(const Dos& d, const DirEntry& en
     return &d.overlays_[overlay].files[file];
 }
 
-DirEntry DosOps::overlay_entry(u8 vol, const Dos::OverlayFile& file) {
+DirEntry DosOps::overlay_entry(VolumeId vol, const Dos::OverlayFile& file) {
     DirEntry entry{};
     copy_cstr(entry.name, file.name, sizeof entry.name);
     entry.size = file.size;
@@ -343,7 +343,7 @@ DirEntry DosOps::overlay_entry(u8 vol, const Dos::OverlayFile& file) {
 }
 
 // The volume's own lookup, without the built-in files.
-u32 DosOps::base_find(const Dos& d, u8 vol, const char* path, DirEntry& out) {
+u32 DosOps::base_find(const Dos& d, VolumeId vol, const char* path, DirEntry& out) {
     if (vol == Dos::kVolRam) {
         u32 node = RamFs::kNone;
         const u32 err = d.ram_.find_path(path, node);
@@ -370,7 +370,7 @@ u32 DosOps::base_find(const Dos& d, u8 vol, const char* path, DirEntry& out) {
 }
 
 // A built-in file that no file or directory of the volume hides.
-const Dos::OverlayFile* DosOps::overlay_file_for_change(const Dos& d, u8 vol,
+const Dos::OverlayFile* DosOps::overlay_file_for_change(const Dos& d, VolumeId vol,
                                                         const char* path) {
     const Dos::OverlayFile* file = overlay_file_at(d, vol, path);
     if (file == nullptr) {
@@ -382,7 +382,7 @@ const Dos::OverlayFile* DosOps::overlay_file_for_change(const Dos& d, u8 vol,
 
 // The built-in files of the directory path, after its own entries; one
 // that the directory hides is not among them.
-void DosOps::list_overlay(const Dos& d, u8 vol, const char* path, DirVisitor visitor,
+void DosOps::list_overlay(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor,
                           void* ctx) {
     if (visitor == nullptr) {
         return;
@@ -404,7 +404,7 @@ void DosOps::list_overlay(const Dos& d, u8 vol, const char* path, DirVisitor vis
     }
 }
 
-u32 DosOps::fs_find(const Dos& d, u8 vol, const char* path, DirEntry& out) {
+u32 DosOps::fs_find(const Dos& d, VolumeId vol, const char* path, DirEntry& out) {
     const u32 err = base_find(d, vol, path, out);
     if (err != ERROR_OBJECT_NOT_FOUND) {
         return err;
@@ -427,7 +427,7 @@ void DosOps::visit_on_drive(void* at, const DirEntry& entry) {
     v.visitor(v.ctx, on_drive);
 }
 
-u32 DosOps::list_drive(const Dos& d, u8 vol, const char* path, DirVisitor visitor, void* ctx) {
+u32 DosOps::list_drive(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor, void* ctx) {
     if (vol == Dos::kVolRomFonts) {
         if (path[0] != '\0') {
             return ERROR_OBJECT_NOT_FOUND;
@@ -448,7 +448,7 @@ u32 DosOps::list_drive(const Dos& d, u8 vol, const char* path, DirVisitor visito
     return 0;
 }
 
-u32 DosOps::fs_list(const Dos& d, u8 vol, const char* path, DirVisitor visitor, void* ctx) {
+u32 DosOps::fs_list(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor, void* ctx) {
     if (vol == Dos::kVolRam) {
         u32 dir = RamFs::kNone;
         const u32 err = d.ram_.find_path(path, dir);
@@ -549,7 +549,7 @@ u32 DosOps::fs_size(const Dos& d, const DirEntry& entry) {
     return entry.size;
 }
 
-void DosOps::fs_canonical(const Dos& d, u8 vol, const char* resolved,
+void DosOps::fs_canonical(const Dos& d, VolumeId vol, const char* resolved,
                           char (&out)[Dos::kMaxPath]) {
     if (resolved[0] == '\0') {
         out[0] = '\0';
@@ -665,7 +665,7 @@ u32 DosOps::fs_meta(const Dos& d, const DirEntry& entry, FsMeta& out) {
 // The disk is flushed once, whatever the result, unless the writer
 // refused before it wrote anything. A change that is written but cannot
 // be flushed fails too.
-u32 DosOps::finish_write(const Dos& d, u8 vol, FsError result) {
+u32 DosOps::finish_write(const Dos& d, VolumeId vol, FsError result) {
     const BlockSource& source = d.drives_[vol].volume.source;
     const bool flushed =
         result == FsError::ReadOnly || source.flush == nullptr || source.flush(source.ctx);
@@ -679,7 +679,7 @@ u32 DosOps::finish_write(const Dos& d, u8 vol, FsError result) {
 // Fails when the disk cannot be written, the path is the root, its
 // directory is not there, or the name is a directory or a file that is
 // write protected or in use. Returns the IoErr code.
-u32 DosOps::find_disk_target(Dos& d, u8 vol, const char* resolved, DiskTarget& t) {
+u32 DosOps::find_disk_target(Dos& d, VolumeId vol, const char* resolved, DiskTarget& t) {
     if (!writable_disk(d, vol)) {
         return ERROR_DISK_WRITE_PROTECTED;
     }
@@ -712,7 +712,7 @@ u32 DosOps::find_disk_target(Dos& d, u8 vol, const char* resolved, DiskTarget& t
 }
 
 // Makes the target's file, or empties the one that is there.
-FsError DosOps::start_disk_file(const Dos& d, u8 vol, DiskTarget& t) {
+FsError DosOps::start_disk_file(const Dos& d, VolumeId vol, DiskTarget& t) {
     const AdfVolume& disk = d.drives_[vol].volume;
     if (t.exists) {
         t.file.size = 0;
@@ -726,7 +726,7 @@ FsError DosOps::start_disk_file(const Dos& d, u8 vol, DiskTarget& t) {
 
 // Writes a whole file to a disk, made or emptied first; one that cannot be
 // written to the end is not left behind. Returns the IoErr code.
-u32 DosOps::write_disk_file(Dos& d, u8 vol, const char* resolved, const u8* data, u32 bytes) {
+u32 DosOps::write_disk_file(Dos& d, VolumeId vol, const char* resolved, const u8* data, u32 bytes) {
     DiskTarget t{};
     const u32 err = find_disk_target(d, vol, resolved, t);
     if (err != 0) {
@@ -746,7 +746,7 @@ u32 DosOps::write_disk_file(Dos& d, u8 vol, const char* resolved, const u8* data
 
 // Deletes the file at the path, or with allow_dir an empty directory
 // too. Returns the IoErr code.
-u32 DosOps::delete_disk_object(Dos& d, u8 vol, const char* resolved, bool allow_dir) {
+u32 DosOps::delete_disk_object(Dos& d, VolumeId vol, const char* resolved, bool allow_dir) {
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
@@ -779,7 +779,7 @@ u32 DosOps::delete_disk_object(Dos& d, u8 vol, const char* resolved, bool allow_
 
 // Moves the object at old_resolved to new_resolved on one disk. Returns
 // the IoErr code.
-u32 DosOps::rename_disk_object(Dos& d, u8 vol, const char* old_resolved,
+u32 DosOps::rename_disk_object(Dos& d, VolumeId vol, const char* old_resolved,
                                const char* new_resolved) {
     if (overlay_file_for_change(d, vol, old_resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
@@ -820,7 +820,7 @@ u32 DosOps::rename_disk_object(Dos& d, u8 vol, const char* old_resolved,
 }
 
 // Makes the directory at the path. Returns the IoErr code.
-u32 DosOps::create_disk_dir(Dos& d, u8 vol, const char* resolved, DirEntry& entry) {
+u32 DosOps::create_disk_dir(Dos& d, VolumeId vol, const char* resolved, DirEntry& entry) {
     if (!writable_disk(d, vol)) {
         return ERROR_DISK_WRITE_PROTECTED;
     }
@@ -888,7 +888,7 @@ bool DosOps::disk_path_of(const AdfVolume& disk, u32 header_block,
 
 // After a rename, the locks and files on the disk, and the CLIs' current
 // directory names, have the paths their headers give now.
-void DosOps::refresh_disk_paths(Dos& d, Bus& b, u8 vol) {
+void DosOps::refresh_disk_paths(Dos& d, Bus& b, VolumeId vol) {
     const AdfVolume& disk = d.drives_[vol].volume;
     const auto refresh = [&](DirEntry& entry, char (&path)[Dos::kMaxPath]) {
         char fresh[Dos::kMaxPath];
@@ -936,7 +936,7 @@ void DosOps::refresh_disk_paths(Dos& d, Bus& b, u8 vol) {
 // Open for a file on a disk: found, or made or emptied when the mode asks
 // for it and the disk can be written. Disks that can be written keep the
 // protection and exclusive-use rules RAM: has.
-void DosOps::open_disk(Dos& d, Bus& b, i64 slot, u8 vol, const char* resolved, u32 mode) {
+void DosOps::open_disk(Dos& d, Bus& b, i64 slot, VolumeId vol, const char* resolved, u32 mode) {
     const bool tracked = writable_disk(d, vol);
     if (mode != MODE_OLDFILE && !tracked) {
         fail(d, b, ERROR_DISK_WRITE_PROTECTED, 0);
@@ -985,7 +985,7 @@ void DosOps::open_disk(Dos& d, Bus& b, i64 slot, u8 vol, const char* resolved, u
 // Writes bytes at the position of a handle on a disk; false, with IoErr
 // set, if they cannot all be stored. A disk that fills up keeps what fitted.
 bool DosOps::write_disk(Dos& d, Bus& b, Dos::FileSlot& f, const u8* data, u32 bytes) {
-    const u8 vol = f.entry.volume;
+    const VolumeId vol = f.entry.volume;
     if (!writable_disk(d, vol)) {
         set_io_err(d, b, ERROR_DISK_WRITE_PROTECTED);
         return false;
@@ -1027,7 +1027,7 @@ bool Dos::refresh_overlays(Bus& b) {
     }
     for (u32 i = 0; i < overlay_count_; ++i) {
         Overlay& o = overlays_[i];
-        u8 vol = kVolDf0;
+        VolumeId vol = kVolDf0;
         char resolved[kMaxPath];
         u32 error = 0;
         if (!DosOps::resolve(*this, b, o.dir, vol, resolved, error, 0, 0, true)) {

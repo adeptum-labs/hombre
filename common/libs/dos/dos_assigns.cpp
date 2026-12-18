@@ -256,7 +256,7 @@ void DosOps::seed_screenmode_prefs(Dos& d) {
     if (!d.write_file(kPath, data, sizeof data, error) && error == ERROR_DIR_NOT_FOUND) {
         // ENV: without a Sys drawer: make it, as the Startup-Sequence would.
         Bus b(*d.m_);
-        u8 vol = Dos::kVolDf0;
+        VolumeId vol = Dos::kVolDf0;
         char resolved[Dos::kMaxPath];
         u32 parent_node = RamFs::kNone;
         u32 sys_node = RamFs::kNone;
@@ -426,7 +426,7 @@ void DosOps::rem_assign_list(void* ctx, Machine& m) {
         return;
     }
     const u32 target_key = target->entry.header_block;
-    const u8 target_vol = target->entry.volume;
+    const VolumeId target_vol = target->entry.volume;
     Dos::AssignEntry* found = find_assign(d, name, length_of(name));
     if (found == nullptr) {
         fail(d, b, ERROR_OBJECT_NOT_FOUND, DOSFALSE);
@@ -548,7 +548,7 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
                 for (u32 k = 0; k + 1 < e.dir_count; ++k) {
                     if (e.locks[k] == lock) {
                         const Dos::LockSlot* next_slot = find_lock_slot(d, e.locks[k + 1]);
-                        const u8 next_vol =
+                        const VolumeId next_vol =
                             next_slot != nullptr ? next_slot->entry.volume : Dos::kVolDf0;
                         b.w32(last + dvp_Port, port_for_volume(d, next_vol));
                         b.w32(last + dvp_Lock, e.locks[k + 1]);
@@ -591,7 +591,7 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
         if (!b.ok()) {
             return;
         }
-        u8 cur_vol = d.boot_vol_;
+        VolumeId cur_vol = d.boot_vol_;
         if (current != 0) {
             const Dos::LockSlot* slot = find_lock_slot(d, current);
             if (slot == nullptr) {
@@ -614,7 +614,7 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
         if (!b.ok()) {
             return;
         }
-        u8 cur_vol = d.boot_vol_;
+        VolumeId cur_vol = d.boot_vol_;
         if (current != 0) {
             const Dos::LockSlot* slot = find_lock_slot(d, current);
             if (slot == nullptr) {
@@ -625,7 +625,7 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
         }
         dvp_port = port_for_volume(d, cur_vol);
         dvp_node = volume_node(d, cur_vol);
-    } else if (u8 drive = 0; drive_of_volume(d, name, colon, drive)) {
+    } else if (VolumeId drive = 0; drive_of_volume(d, name, colon, drive)) {
         dvp_port = d.port_[drive];
         dvp_node = d.volume_node_[drive];
     } else if (drive_of_device(d, name, colon, drive)) {
@@ -664,7 +664,7 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
         }
         // A late assign that could not bind is followed as nonbinding.
         if (e.type == DLT_NONBINDING || e.type == DLT_LATE) {
-            u8 vol = Dos::kVolDf0;
+            VolumeId vol = Dos::kVolDf0;
             char resolved[Dos::kMaxPath];
             u32 error = 0;
             if (!resolve(d, b, e.path, vol, resolved, error, 1)) {
@@ -932,7 +932,7 @@ void DosOps::add_buffers(void* ctx, Machine& m) {
     while (name[colon] != '\0' && name[colon] != ':') {
         ++colon;
     }
-    u8 drive = 0;
+    VolumeId drive = 0;
     if (name[colon] != ':' || (!drive_of_device(d, name, colon, drive) &&
                                !drive_of_volume(d, name, colon, drive))) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
@@ -949,7 +949,7 @@ void DosOps::add_buffers(void* ctx, Machine& m) {
 // Writes an empty volume of the type on the disk of an inhibited floppy
 // drive: the boot blocks say DOS and the type, as Format without Install
 // leaves them. Returns the IoErr code.
-u32 DosOps::format_drive(Dos& d, u8 drive, const char* name, u32 dos_type) {
+u32 DosOps::format_drive(Dos& d, VolumeId drive, const char* name, u32 dos_type) {
     if (drive >= kFloppyDrives) {
         return ERROR_ACTION_NOT_KNOWN;
     }
@@ -999,7 +999,7 @@ void DosOps::format(void* ctx, Machine& m) {
     while (device[colon] != '\0' && device[colon] != ':') {
         ++colon;
     }
-    u8 drive = 0;
+    VolumeId drive = 0;
     if (device[colon] != ':' || !drive_of_device(d, device, colon, drive)) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
         return;
@@ -1019,7 +1019,7 @@ void DosOps::format(void* ctx, Machine& m) {
 // the caller holds the list's locks. Returns the IoErr code. Another
 // volume or device with the name refuses it, the case of its own name
 // alone may change.
-u32 DosOps::relabel_drive(Dos& d, Bus& b, u8 drive, const char* name) {
+u32 DosOps::relabel_drive(Dos& d, Bus& b, VolumeId drive, const char* name) {
     if (!is_drive(drive) || !writable_disk(d, drive)) {
         return ERROR_DISK_WRITE_PROTECTED;
     }
@@ -1070,7 +1070,7 @@ void DosOps::relabel(void* ctx, Machine& m) {
     if (!take_dos_list(d, true, locks)) {
         return;
     }
-    u8 drive = 0;
+    VolumeId drive = 0;
     if (drive_name[colon] != ':' || (!drive_of_device(d, drive_name, colon, drive) &&
                                      !drive_of_volume(d, drive_name, colon, drive))) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);
@@ -1087,12 +1087,12 @@ void DosOps::relabel(void* ctx, Machine& m) {
     }
 }
 
-bool DosOps::floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blocks) {
+bool DosOps::floppy_medium(const Dos& d, VolumeId drive, BlockSource& source, u32& blocks) {
     const FloppyMedium& medium = d.floppy_medium_;
     return medium.get != nullptr && medium.get(medium.ctx, drive, source, blocks);
 }
 
-bool DosOps::image_file_on(const Dos& d, u8 vol) {
+bool DosOps::image_file_on(const Dos& d, VolumeId vol) {
     for (const ImageFile& f : d.image_files_) {
         if (f.used && f.volume == vol) {
             return true;
@@ -1107,7 +1107,7 @@ bool DosOps::image_file_on(const Dos& d, u8 vol) {
 // as one. A floppy is held even without a volume, and read from its medium,
 // so that one a tool formats appears. False when the disk could not be
 // changed.
-bool DosOps::inhibit_drive(Dos& d, u8 drive, bool on) {
+bool DosOps::inhibit_drive(Dos& d, VolumeId drive, bool on) {
     Dos::Drive& held = d.drives_[drive];
     if (on == held.inhibited) {
         return true;
@@ -1169,7 +1169,7 @@ void DosOps::inhibit(void* ctx, Machine& m) {
     while (name[colon] != '\0' && name[colon] != ':') {
         ++colon;
     }
-    u8 drive = 0;
+    VolumeId drive = 0;
     if (name[colon] != ':' || (!drive_of_device(d, name, colon, drive) &&
                                !drive_of_volume(d, name, colon, drive))) {
         fail(d, b, ERROR_DEVICE_NOT_MOUNTED, DOSFALSE);

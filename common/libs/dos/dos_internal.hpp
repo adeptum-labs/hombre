@@ -442,7 +442,7 @@ struct DosOps {
 
     // --- volume dispatch ---------------------------------------------------
 
-    static bool is_drive(u8 vol) { return vol < Dos::kMaxDrives; }
+    static bool is_drive(VolumeId vol) { return vol < Dos::kMaxDrives; }
 
     // The name Dos::kVolRomFonts answers to while nothing else does.
     static constexpr char kRomFontsName[] = "Fonts";
@@ -456,19 +456,19 @@ struct DosOps {
     }
 
     // The volume of the disk in the drive, null for RAM: or an empty drive.
-    static const AdfVolume* disk_of(const Dos& d, u8 vol) {
+    static const AdfVolume* disk_of(const Dos& d, VolumeId vol) {
         return is_drive(vol) && d.drives_[vol].has_disk ? &d.drives_[vol].volume : nullptr;
     }
 
     // Why a drive without a volume answers nothing: the disk in it is not a
     // DOS disk, or there is none.
-    static u32 no_volume_error(const Dos& d, u8 vol) {
+    static u32 no_volume_error(const Dos& d, VolumeId vol) {
         return is_drive(vol) && d.drives_[vol].not_dos ? ERROR_NOT_A_DOS_DISK : ERROR_NO_DISK;
     }
 
     // Whether the drive's disk can be written: it is read through a source
     // that also writes, and is of a type the writer knows.
-    static bool writable_disk(const Dos& d, u8 vol) {
+    static bool writable_disk(const Dos& d, VolumeId vol) {
         const AdfVolume* disk = disk_of(d, vol);
         return disk != nullptr && disk->image == nullptr && disk->source.write != nullptr &&
                disk->dos_type <= amiga_fs_write_detail::last_plain_dos_type;
@@ -476,32 +476,32 @@ struct DosOps {
 
     // RAM: and the disks that can be written; every other volume refuses
     // changes with ERROR_DISK_WRITE_PROTECTED.
-    static bool writable(const Dos& d, u8 vol) {
+    static bool writable(const Dos& d, VolumeId vol) {
         return vol == Dos::kVolRam || writable_disk(d, vol);
     }
 
-    static const char* volume_name(const Dos& d, u8 vol);
+    static const char* volume_name(const Dos& d, VolumeId vol);
 
     // The volume's DosList node; 0 for an empty drive.
-    static u32 volume_node(const Dos& d, u8 vol) {
+    static u32 volume_node(const Dos& d, VolumeId vol) {
         if (vol == Dos::kVolRam) {
             return d.ram_volume_node_;
         }
         return disk_of(d, vol) != nullptr ? d.volume_node_[vol] : 0;
     }
 
-    static u32 port_for_volume(const Dos& d, u8 vol) {
+    static u32 port_for_volume(const Dos& d, VolumeId vol) {
         return vol == Dos::kVolRam ? d.ram_port_ : d.port_[is_drive(vol) ? vol : 0];
     }
 
-    static bool volume_of_port(const Dos& d, u32 port, u8& vol);
+    static bool volume_of_port(const Dos& d, u32 port, VolumeId& vol);
 
     // Whether the drive has a device node: every floppy drive has one, a
     // hard disk slot only while in use.
-    static bool has_device(const Dos& d, u8 vol) { return d.drives_[vol].info.device[0] != '\0'; }
+    static bool has_device(const Dos& d, VolumeId vol) { return d.drives_[vol].info.device[0] != '\0'; }
 
-    static bool drive_of_device(const Dos& d, const char* name, u32 len, u8& vol);
-    static bool drive_of_volume(const Dos& d, const char* name, u32 len, u8& vol);
+    static bool drive_of_device(const Dos& d, const char* name, u32 len, VolumeId& vol);
+    static bool drive_of_volume(const Dos& d, const char* name, u32 len, VolumeId& vol);
 
     // The boot priority DF0: counts as when it holds a disk.
     static constexpr i32 kFloppyBootPriority = 5;
@@ -533,7 +533,7 @@ struct DosOps {
         }
     }
 
-    static bool object_busy(const Dos& d, u8 vol, u32 header_block, bool want_exclusive,
+    static bool object_busy(const Dos& d, VolumeId vol, u32 header_block, bool want_exclusive,
                             const Dos::LockSlot* changed_lock = nullptr,
                             const Dos::FileSlot* changed_file = nullptr);
 
@@ -602,32 +602,32 @@ struct DosOps {
 
     static const char* overlay_leaf(const char* dir_path, const char* path);
     static bool overlay_dir_is(const char* dir_path, const char* path);
-    static const Dos::OverlayFile* overlay_file_at(const Dos& d, u8 vol, const char* path);
+    static const Dos::OverlayFile* overlay_file_at(const Dos& d, VolumeId vol, const char* path);
     static const Dos::OverlayFile* overlay_file_of(const Dos& d, const DirEntry& entry);
-    static DirEntry overlay_entry(u8 vol, const Dos::OverlayFile& file);
-    static u32 base_find(const Dos& d, u8 vol, const char* path, DirEntry& out);
-    static const Dos::OverlayFile* overlay_file_for_change(const Dos& d, u8 vol,
+    static DirEntry overlay_entry(VolumeId vol, const Dos::OverlayFile& file);
+    static u32 base_find(const Dos& d, VolumeId vol, const char* path, DirEntry& out);
+    static const Dos::OverlayFile* overlay_file_for_change(const Dos& d, VolumeId vol,
                                                            const char* path);
-    static void list_overlay(const Dos& d, u8 vol, const char* path, DirVisitor visitor,
+    static void list_overlay(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor,
                              void* ctx);
-    static u32 fs_find(const Dos& d, u8 vol, const char* path, DirEntry& out);
+    static u32 fs_find(const Dos& d, VolumeId vol, const char* path, DirEntry& out);
 
     // What adf_list hands a visitor, with the entries marked as being on
     // the drive they were read from.
     struct DriveVisit {
         DirVisitor visitor;
         void* ctx;
-        u8 vol;
+        VolumeId vol;
     };
 
     static void visit_on_drive(void* at, const DirEntry& entry);
-    static u32 list_drive(const Dos& d, u8 vol, const char* path, DirVisitor visitor, void* ctx);
-    static u32 fs_list(const Dos& d, u8 vol, const char* path, DirVisitor visitor, void* ctx);
+    static u32 list_drive(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor, void* ctx);
+    static u32 fs_list(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor, void* ctx);
     static u32 fs_list_from(const Dos& d, const DirEntry& dir, const char* path, u32 after_key,
                             bool from_start, DirVisitor visitor, void* ctx);
     static u32 fs_read(const Dos& d, const DirEntry& entry, u32 pos, u8* dst, u32 n, u32& got);
     static u32 fs_size(const Dos& d, const DirEntry& entry);
-    static void fs_canonical(const Dos& d, u8 vol, const char* resolved,
+    static void fs_canonical(const Dos& d, VolumeId vol, const char* resolved,
                              char (&out)[Dos::kMaxPath]);
 
     struct FsMeta {
@@ -652,7 +652,7 @@ struct DosOps {
         return AmigaDate{s.days, s.minutes, s.ticks};
     }
 
-    static u32 finish_write(const Dos& d, u8 vol, FsError result);
+    static u32 finish_write(const Dos& d, VolumeId vol, FsError result);
 
     // Whether the object has the protection bit set that denies an access.
     static bool disk_denies(const Dos& d, const DirEntry& entry, u32 bit) {
@@ -669,19 +669,19 @@ struct DosOps {
         bool exists;
     };
 
-    static u32 find_disk_target(Dos& d, u8 vol, const char* resolved, DiskTarget& t);
-    static FsError start_disk_file(const Dos& d, u8 vol, DiskTarget& t);
-    static u32 write_disk_file(Dos& d, u8 vol, const char* resolved, const u8* data, u32 bytes);
-    static u32 delete_disk_object(Dos& d, u8 vol, const char* resolved, bool allow_dir);
-    static u32 rename_disk_object(Dos& d, u8 vol, const char* old_resolved,
+    static u32 find_disk_target(Dos& d, VolumeId vol, const char* resolved, DiskTarget& t);
+    static FsError start_disk_file(const Dos& d, VolumeId vol, DiskTarget& t);
+    static u32 write_disk_file(Dos& d, VolumeId vol, const char* resolved, const u8* data, u32 bytes);
+    static u32 delete_disk_object(Dos& d, VolumeId vol, const char* resolved, bool allow_dir);
+    static u32 rename_disk_object(Dos& d, VolumeId vol, const char* old_resolved,
                                   const char* new_resolved);
-    static u32 create_disk_dir(Dos& d, u8 vol, const char* resolved, DirEntry& entry);
+    static u32 create_disk_dir(Dos& d, VolumeId vol, const char* resolved, DirEntry& entry);
 
     // Changes the header of the object at the path with a writer call:
     // change(disk, header block, now) returns its result. Returns the IoErr
     // code.
     template <typename Change>
-    static u32 change_disk_object(Dos& d, u8 vol, const char* resolved, Change change) {
+    static u32 change_disk_object(Dos& d, VolumeId vol, const char* resolved, Change change) {
         if (overlay_file_for_change(d, vol, resolved) != nullptr) {
             return ERROR_WRITE_PROTECTED;
         }
@@ -700,8 +700,8 @@ struct DosOps {
     static bool finish_change(Dos& d, Bus& b, u32 err);
     static bool disk_path_of(const AdfVolume& disk, u32 header_block,
                              char (&out)[Dos::kMaxPath]);
-    static void refresh_disk_paths(Dos& d, Bus& b, u8 vol);
-    static void open_disk(Dos& d, Bus& b, i64 slot, u8 vol, const char* resolved, u32 mode);
+    static void refresh_disk_paths(Dos& d, Bus& b, VolumeId vol);
+    static void open_disk(Dos& d, Bus& b, i64 slot, VolumeId vol, const char* resolved, u32 mode);
     static bool write_disk(Dos& d, Bus& b, Dos::FileSlot& f, const u8* data, u32 bytes);
 
     // --- names and paths ---------------------------------------------------
@@ -719,7 +719,7 @@ struct DosOps {
     }
 
     static bool is_volume_or_device(const Dos& d, const char* name, u32 len) {
-        u8 vol = 0;
+        VolumeId vol = 0;
         return drive_of_volume(d, name, len, vol) || drive_of_device(d, name, len, vol) ||
                dos_detail::same_name(name, len, "Ram Disk") ||
                dos_detail::same_name(name, len, "RAM");
@@ -782,10 +782,10 @@ struct DosOps {
     static void is_file_system(void* ctx, Machine& m);
     static bool apply_relative_path(const char* base, const char* rest,
                                     char (&out)[Dos::kMaxPath], u32& error);
-    static bool resolve(Dos& d, Bus& b, const char* name, u8& vol, char (&out)[Dos::kMaxPath],
+    static bool resolve(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&out)[Dos::kMaxPath],
                         u32& error, u32 depth = 0, u32 process = 0, bool fixed = false);
     static Dos::TargetKind find_named(Dos& d, const char* name, DirEntry& entry);
-    static bool resolve_public(Dos& d, Bus& b, const char* name, u8& vol,
+    static bool resolve_public(Dos& d, Bus& b, const char* name, VolumeId& vol,
                                char (&out)[Dos::kMaxPath], u32& error);
 
     // Ends a public call: true for no error, any other is kept as IoErr.
@@ -796,7 +796,7 @@ struct DosOps {
         return error == 0;
     }
 
-    static bool locate(Dos& d, Bus& b, const char* name, u8& vol, char (&path)[Dos::kMaxPath],
+    static bool locate(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&path)[Dos::kMaxPath],
                        DirEntry& entry, u32& error, u32 process = 0);
     static bool locate_readable(Dos& d, const char* name, DirEntry& entry, u32& error);
 
@@ -824,7 +824,7 @@ struct DosOps {
     static void close_handle(Dos& d, u32 bptr);
     static bool notify_path_matches(const char* request, const char* changed);
     static void send_notification(Dos& d, Dos::NotifySlot& slot);
-    static void notify_changed(Dos& d, u8 vol, const char* path);
+    static void notify_changed(Dos& d, VolumeId vol, const char* path);
     static void keep_notify_requests(void* ctx);
     static void notify_reply(void* ctx, u32 message);
     static void start_notify(void* ctx, Machine& m);
@@ -896,7 +896,7 @@ struct DosOps {
     static constexpr char kEnvArea[] = "ENV:";
     static constexpr char kEnvArchive[] = "ENVARC:";
 
-    static bool resolve_env(Dos& d, Bus& b, const char* name, u8& vol,
+    static bool resolve_env(Dos& d, Bus& b, const char* name, VolumeId& vol,
                             char (&resolved)[Dos::kMaxPath], u32& error,
                             const char* area = kEnvArea);
     static bool write_env_var(Dos& d, Bus& b, const char* name, const u8* from, u32 size,
@@ -1039,9 +1039,9 @@ struct DosOps {
 
     // --- locks -----------------------------------------------------------------
 
-    static void init_lock_at(Dos& d, Bus& b, u32 at, u8 vol, u32 key, u32 access);
+    static void init_lock_at(Dos& d, Bus& b, u32 at, VolumeId vol, u32 key, u32 access);
 
-    static void init_lock(Dos& d, Bus& b, u32 slot, u8 vol, u32 key, u32 access) {
+    static void init_lock(Dos& d, Bus& b, u32 slot, VolumeId vol, u32 key, u32 access) {
         init_lock_at(d, b, d.lock_chunks_.address(slot), vol, key, access);
     }
 
@@ -1062,17 +1062,17 @@ struct DosOps {
     static void dup_lock_from_fh(void* ctx, Machine& m);
     static void open_from_lock(void* ctx, Machine& m);
     static void parent_path_of(const char* path, char (&out)[Dos::kMaxPath]);
-    static bool lock_parent_of_path(Dos& d, Bus& b, u8 vol, const char* path);
+    static bool lock_parent_of_path(Dos& d, Bus& b, VolumeId vol, const char* path);
     static bool parent_dir_impl(Dos& d, Bus& b, u32 bptr);
     static void parent_dir(void* ctx, Machine& m);
     static void parent_of_fh(void* ctx, Machine& m);
     static bool same_lock_impl(Dos& d, Bus& b, u32 lock1, u32 lock2,
-                               u8 zero_vol = kBootVolume);
+                               VolumeId zero_vol = kBootVolume);
     static void same_lock(void* ctx, Machine& m);
-    static bool same_device_volumes(const Dos& d, u8 a, u8 b);
+    static bool same_device_volumes(const Dos& d, VolumeId a, VolumeId b);
     static void same_device(void* ctx, Machine& m);
     static void change_mode(void* ctx, Machine& m);
-    static void write_volume_path(Dos& d, Bus& b, u8 vol, const char* path, u32 buffer, u32 len);
+    static void write_volume_path(Dos& d, Bus& b, VolumeId vol, const char* path, u32 buffer, u32 len);
     static void name_from_lock(void* ctx, Machine& m);
     static void name_from_fh(void* ctx, Machine& m);
     static void current_dir(void* ctx, Machine& m);
@@ -1080,14 +1080,14 @@ struct DosOps {
 
     // The zero_vol of a call that did not come to a drive's own port: lock 0
     // is the root of the boot volume.
-    static constexpr u8 kBootVolume = 0xFF;
+    static constexpr VolumeId kBootVolume = kNoVolume;
 
-    static u8 zero_volume(const Dos& d, u8 zero_vol) {
+    static VolumeId zero_volume(const Dos& d, VolumeId zero_vol) {
         return zero_vol == kBootVolume ? d.boot_vol_ : zero_vol;
     }
 
     static bool lock_entry(Dos& d, Bus& b, u32 bptr, DirEntry& entry, const char*& path,
-                           u8 zero_vol = kBootVolume);
+                           VolumeId zero_vol = kBootVolume);
 
     // --- assigns and DosList -------------------------------------------------
 
@@ -1159,24 +1159,24 @@ struct DosOps {
     static void rem_dos_entry(void* ctx, Machine& m);
     static void free_dos_entry(void* ctx, Machine& m);
     static void add_buffers(void* ctx, Machine& m);
-    static u32 format_drive(Dos& d, u8 drive, const char* name, u32 dos_type);
+    static u32 format_drive(Dos& d, VolumeId drive, const char* name, u32 dos_type);
     static void format(void* ctx, Machine& m);
-    static u32 relabel_drive(Dos& d, Bus& b, u8 drive, const char* name);
+    static u32 relabel_drive(Dos& d, Bus& b, VolumeId drive, const char* name);
     static void relabel(void* ctx, Machine& m);
-    static bool floppy_medium(const Dos& d, u8 drive, BlockSource& source, u32& blocks);
-    static bool image_file_on(const Dos& d, u8 vol);
-    static bool inhibit_drive(Dos& d, u8 drive, bool on);
+    static bool floppy_medium(const Dos& d, VolumeId drive, BlockSource& source, u32& blocks);
+    static bool image_file_on(const Dos& d, VolumeId vol);
+    static bool inhibit_drive(Dos& d, VolumeId drive, bool on);
     static void inhibit(void* ctx, Machine& m);
     static void find_dos_entry(void*, Machine& m);
     static void fib_to_bstrs(Bus& b, u32 fib);
     static bool fill_fib(Dos& d, Bus& b, u32 fib, const DirEntry& entry);
     static bool examine_impl(Dos& d, Bus& b, u32 lock_bptr, u32 fib,
-                             u8 zero_vol = kBootVolume);
+                             VolumeId zero_vol = kBootVolume);
     static void examine(void* ctx, Machine& m);
     static void examine_fh(void* ctx, Machine& m);
     struct NextEntry;
     static bool ex_next_impl(Dos& d, Bus& b, u32 lock_bptr, u32 fib,
-                             u8 zero_vol = kBootVolume);
+                             VolumeId zero_vol = kBootVolume);
     static void ex_next(void* ctx, Machine& m);
     static u32 ex_all_header_size(u32 type);
 
@@ -1229,51 +1229,51 @@ struct DosOps {
     static void ex_all_end(void*, Machine&);
     static void volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used);
     static bool fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
-                               u8 zero_vol = kBootVolume);
+                               VolumeId zero_vol = kBootVolume);
     static void info(void* ctx, Machine& m);
     static void log_unknown_pkt(Dos& d, u32 action);
     static bool read_bstr_arg(Dos& d, Bus& b, u32 bstr_bptr, char* out, u32 max_len,
                               u32 too_big_err, u32 fail_res, bool allow_null);
-    static bool resolve_from_lock(Dos& d, Bus& b, u32 base_lock, const char* name, u8& vol,
+    static bool resolve_from_lock(Dos& d, Bus& b, u32 base_lock, const char* name, VolumeId& vol,
                                   char (&resolved)[Dos::kMaxPath], u32& error,
-                                  u8 zero_vol = kBootVolume);
+                                  VolumeId zero_vol = kBootVolume);
     static bool ram_subtree_paths_fit(const RamFs& ram, u32 root);
     static void update_renamed_paths(Dos& d, Bus& b, u32 renamed_node);
-    static u32 delete_resolved(Dos& d, u8 vol, const char* resolved);
+    static u32 delete_resolved(Dos& d, VolumeId vol, const char* resolved);
     static bool delete_file_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                                 u8 zero_vol = kBootVolume);
+                                 VolumeId zero_vol = kBootVolume);
     static void delete_file(void* ctx, Machine& m);
-    static u32 rename_resolved(Dos& d, Bus& b, u8 old_vol, const char* old_resolved,
-                               u8 new_vol, const char* new_resolved);
+    static u32 rename_resolved(Dos& d, Bus& b, VolumeId old_vol, const char* old_resolved,
+                               VolumeId new_vol, const char* new_resolved);
     static bool rename_impl(Dos& d, Bus& b, u32 old_lock, const char* old_name, u32 new_lock,
-                            const char* new_name, u8 zero_vol = kBootVolume);
+                            const char* new_name, VolumeId zero_vol = kBootVolume);
     static void rename_lvo(void* ctx, Machine& m);
-    static u32 create_dir_resolved(Dos& d, u8 vol, const char* resolved, DirEntry& entry,
+    static u32 create_dir_resolved(Dos& d, VolumeId vol, const char* resolved, DirEntry& entry,
                                    char (&canonical)[Dos::kMaxPath]);
     static bool create_dir_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                                u8 zero_vol = kBootVolume);
+                                VolumeId zero_vol = kBootVolume);
     static void create_dir(void* ctx, Machine& m);
-    static u32 set_protection_resolved(Dos& d, u8 vol, const char* resolved, u32 mask);
+    static u32 set_protection_resolved(Dos& d, VolumeId vol, const char* resolved, u32 mask);
     static bool set_protection_impl(Dos& d, Bus& b, u32 base_lock, const char* name, u32 mask,
-                                    u8 zero_vol = kBootVolume);
+                                    VolumeId zero_vol = kBootVolume);
     static void set_protection(void* ctx, Machine& m);
     static void set_owner(void* ctx, Machine& m);
-    static u32 set_comment_resolved(Dos& d, u8 vol, const char* resolved, const char* comment);
+    static u32 set_comment_resolved(Dos& d, VolumeId vol, const char* resolved, const char* comment);
     static bool set_comment_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
-                                 const char* comment, u8 zero_vol = kBootVolume);
+                                 const char* comment, VolumeId zero_vol = kBootVolume);
     static void set_comment(void* ctx, Machine& m);
     static bool set_file_date_impl(Dos& d, Bus& b, u32 base_lock, const char* name, u32 ds_addr,
-                                   u8 zero_vol = kBootVolume);
+                                   VolumeId zero_vol = kBootVolume);
     static void set_file_date(void* ctx, Machine& m);
     static void pkt_locate_object(Dos& d, Bus& b, u32 lock_bptr, u32 name_bstr, u32 mode,
-                                  u8 zero_vol);
+                                  VolumeId zero_vol);
     static void send_pkt(void* ctx, Machine& m);
     static void reply_pkt(void* ctx, Machine& m);
     static void abort_pkt(void*, Machine&);
     static void run_packet(Dos& d, Machine& m, u32 packet, u32 port, u32 reply);
     static bool take_message(void* ctx, u32 port, u32 message);
     static void wait_pkt(void* ctx, Machine& m);
-    static bool packet_file_slot(Dos& d, Bus& b, u32 slot, u32 length, u8 vol, u32& found);
+    static bool packet_file_slot(Dos& d, Bus& b, u32 slot, u32 length, VolumeId vol, u32& found);
     static void do_pkt(void* ctx, Machine& m);
 
     // --- loading ---------------------------------------------------------------

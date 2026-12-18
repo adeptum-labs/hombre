@@ -29,7 +29,7 @@ using namespace dos_detail;
 
 // --- locks -----------------------------------------------------------------
 
-void DosOps::init_lock_at(Dos& d, Bus& b, u32 at, u8 vol, u32 key, u32 access) {
+void DosOps::init_lock_at(Dos& d, Bus& b, u32 at, VolumeId vol, u32 key, u32 access) {
     b.w32(at + fl_Link, 0);
     b.w32(at + fl_Key, key);
     b.w32(at + fl_Access, access == EXCLUSIVE_LOCK ? EXCLUSIVE_LOCK : SHARED_LOCK);
@@ -102,7 +102,7 @@ void DosOps::lock(void* ctx, Machine& m) {
         native::set_result(m, 0);
         return;
     }
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char path[Dos::kMaxPath];
     DirEntry entry{};
     u32 error = 0;
@@ -216,7 +216,7 @@ void DosOps::parent_path_of(const char* path, char (&out)[Dos::kMaxPath]) {
     }
 }
 
-bool DosOps::lock_parent_of_path(Dos& d, Bus& b, u8 vol, const char* path) {
+bool DosOps::lock_parent_of_path(Dos& d, Bus& b, VolumeId vol, const char* path) {
     char parent[Dos::kMaxPath];
     parent_path_of(path, parent);
     DirEntry entry{};
@@ -280,7 +280,7 @@ void DosOps::parent_of_fh(void* ctx, Machine& m) {
 }
 
 bool DosOps::same_lock_impl(Dos& d, Bus& b, u32 lock1, u32 lock2,
-                            u8 zero_vol) {
+                            VolumeId zero_vol) {
     DirEntry e1{};
     DirEntry e2{};
     const char* p1 = nullptr;
@@ -305,7 +305,7 @@ void DosOps::same_lock(void* ctx, Machine& m) {
 }
 
 // The volumes share a handler, or are partitions of one device unit.
-bool DosOps::same_device_volumes(const Dos& d, u8 a, u8 b) {
+bool DosOps::same_device_volumes(const Dos& d, VolumeId a, VolumeId b) {
     if (a == b) {
         return true;
     }
@@ -384,7 +384,7 @@ void DosOps::change_mode(void* ctx, Machine& m) {
     fail(d, b, ERROR_ACTION_NOT_KNOWN, DOSFALSE);
 }
 
-void DosOps::write_volume_path(Dos& d, Bus& b, u8 vol, const char* path, u32 buffer, u32 len) {
+void DosOps::write_volume_path(Dos& d, Bus& b, VolumeId vol, const char* path, u32 buffer, u32 len) {
     if (buffer == 0 || len == 0 || (len & 0x80000000) != 0) {
         fail(d, b, ERROR_LINE_TOO_LONG, DOSFALSE);
         return;
@@ -455,7 +455,7 @@ void DosOps::get_current_dir(void* ctx, Machine& m) {
 // The entry and path of a lock; 0 is the root of zero_vol. False with IoErr
 // set if it is not a lock.
 bool DosOps::lock_entry(Dos& d, Bus& b, u32 bptr, DirEntry& entry, const char*& path,
-                        u8 zero_vol) {
+                        VolumeId zero_vol) {
     d.refresh_overlays(b);
     if (bptr == 0) {
         path = "";
@@ -526,7 +526,7 @@ bool DosOps::fill_fib(Dos& d, Bus& b, u32 fib, const DirEntry& entry) {
 }
 
 bool DosOps::examine_impl(Dos& d, Bus& b, u32 lock_bptr, u32 fib,
-                          u8 zero_vol) {
+                          VolumeId zero_vol) {
     DirEntry entry{};
     const char* path = nullptr;
     if (!lock_entry(d, b, lock_bptr, entry, path, zero_vol)) {
@@ -585,7 +585,7 @@ struct DosOps::NextEntry {
 };
 
 bool DosOps::ex_next_impl(Dos& d, Bus& b, u32 lock_bptr, u32 fib,
-                          u8 zero_vol) {
+                          VolumeId zero_vol) {
     DirEntry dir{};
     const char* path = nullptr;
     if (!lock_entry(d, b, lock_bptr, dir, path, zero_vol)) {

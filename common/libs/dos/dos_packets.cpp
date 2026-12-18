@@ -42,13 +42,13 @@ void DosOps::log_unknown_pkt(Dos& d, u32 action) {
 }
 
 void DosOps::pkt_locate_object(Dos& d, Bus& b, u32 lock_bptr, u32 name_bstr, u32 mode,
-                               u8 zero_vol) {
+                               VolumeId zero_vol) {
     char name[kMaxName];
     if (!read_bstr_arg(d, b, name_bstr, name, kMaxName - 1, ERROR_INVALID_COMPONENT_NAME, 0,
                        false)) {
         return;
     }
-    u8 vol = Dos::kVolDf0;
+    VolumeId vol = Dos::kVolDf0;
     char resolved[Dos::kMaxPath];
     u32 error = 0;
     if (!resolve_from_lock(d, b, lock_bptr, name, vol, resolved, error, zero_vol)) {
@@ -142,7 +142,7 @@ void DosOps::run_packet(Dos& d, Machine& m, u32 packet, u32 port, u32 reply) {
 // sends it, and to the message's reply port when dp_Port is empty.
 bool DosOps::take_message(void* ctx, u32 port, u32 message) {
     Dos& d = of(ctx);
-    u8 vol = 0;
+    VolumeId vol = 0;
     if (d.m_ == nullptr ||
         (!volume_of_port(d, port, vol) && (d.con_ == nullptr || !d.con_->owns(port)))) {
         return false;
@@ -184,7 +184,7 @@ void DosOps::wait_pkt(void* ctx, Machine& m) {
 // The slot a Read or Write packet names, dp_Arg1, with its length in
 // dp_Arg3: a file open on the packet's volume that the length does not
 // make negative. Anything else fails, with Res1 -1.
-bool DosOps::packet_file_slot(Dos& d, Bus& b, u32 slot, u32 length, u8 vol, u32& found) {
+bool DosOps::packet_file_slot(Dos& d, Bus& b, u32 slot, u32 length, VolumeId vol, u32& found) {
     if (slot >= d.files_.size() || d.files_[slot].stream != Dos::Stream::File ||
         d.files_[slot].entry.volume != vol) {
         fail(d, b, ERROR_INVALID_LOCK, 0xFFFFFFFF);
@@ -208,7 +208,7 @@ void DosOps::do_pkt(void* ctx, Machine& m) {
     const u32 arg3 = m.cpu.d[5];
     const u32 arg4 = m.cpu.d[6];
     const u32 guest_port = port == 0 ? 0 : native::guest_address(m, port);
-    u8 port_vol = Dos::kVolDf0;
+    VolumeId port_vol = Dos::kVolDf0;
     if (d.con_ != nullptr && d.con_->owns(guest_port)) {
         u32 res2 = 0;
         const u32 res1 = d.con_->packet(guest_port, action, arg1, arg2, arg3, res2);
@@ -278,7 +278,7 @@ void DosOps::do_pkt(void* ctx, Machine& m) {
         native::set_result(m, DOSTRUE);
         return;
     case ACTION_CURRENT_VOLUME: {
-        u8 vol = port_vol;
+        VolumeId vol = port_vol;
         if (port_vol == d.boot_vol_) {
             const u32 current = b.r32(d.cur().process + pr_CurrentDir);
             if (!b.ok()) {
