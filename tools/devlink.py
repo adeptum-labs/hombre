@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import hmac
 import os
+import re
 import signal
 import socket
 import struct
@@ -54,6 +55,8 @@ MAX_TRANSFER = 12 << 20
 MAX_DISK = 4 << 20
 DRIVES = 4
 MAX_NAME = 31
+MAX_ARCHIVE_NAME = 255
+MAX_ARCHIVE_DEVICE = 8
 MAX_COMMIT = 70
 MAX_PATH = 255
 MAX_ARGS = 511
@@ -71,6 +74,8 @@ SAVE = 0x51
 REBOOT = 0x52
 INSERT = 0x60
 EJECT = 0x61
+MOUNT_ARCHIVE = 0x62
+UNMOUNT_ARCHIVE = 0x63
 WELCOME = 0x80
 PAIR_NONCE = 0x81
 PAIR_RESULT = 0x82
@@ -78,6 +83,7 @@ REFUSED = 0x83
 PONG = 0x84
 DONE = 0x85
 FAILED = 0x86
+MOUNTED = 0x87
 OUTPUT = 0x90
 EXIT = 0x91
 LOG_TEXT = 0x92
@@ -119,6 +125,7 @@ WAIT_SLICE = 0.25
 PING_SECONDS = 10.0
 # os.open is in text mode by default on Windows; the wrappers translate.
 O_BINARY = getattr(os, "O_BINARY", 0)
+ARCHIVE_DEVICE = re.compile(r"^L[HZ][0-9]+:?$", re.IGNORECASE)
 
 
 def blake2b(data):
@@ -507,6 +514,24 @@ def parse_failed(plain):
     return request, plain[4:]
 
 
+def parse_mounted(plain):
+    """(device, volume, files, damaged_after) of a MOUNTED."""
+    if len(plain) < 13 or plain[0] != MOUNTED:
+        raise LinkClosed("not a MOUNTED")
+    device_len = struct.unpack("<H", plain[1:3])[0]
+    device_end = 3 + device_len
+    if len(plain) < device_end + 2:
+        raise LinkClosed("a malformed MOUNTED")
+    volume_len = struct.unpack("<H", plain[device_end:device_end + 2])[0]
+    volume_end = device_end + 2 + volume_len
+    if len(plain) != volume_end + 8:
+        raise LinkClosed("a malformed MOUNTED")
+    files, damaged_after = struct.unpack("<II", plain[volume_end:volume_end + 8])
+    device = plain[3:device_end].decode("latin-1")
+    volume = plain[device_end + 2:volume_end].decode("latin-1")
+    return device, volume, files, damaged_after
+
+
 def parse_exit(plain):
     """(rc, how, text) of an EXIT; how is 0 returned, 1 not loaded, 2 stopped."""
     if len(plain) < 8 or plain[0] != EXIT:
@@ -633,7 +658,7 @@ def with_link(args, config, action):
         link.close()
 
 
-def request(link, message, wanted, expected, timeout):
+def request(link, message, wanted, expected, timeout, refusal=None):
     """Sends a request, repeating it every second while Hombre is "not ready".
 
     Early in a boot dos has not started, so that answer comes before the
@@ -641,7 +666,8 @@ def request(link, message, wanted, expected, timeout):
     without a disk. What follows "not ready: " says what holds it back,
     and the tool says it when it gives up. A run that was taken answers
     nothing until its program writes or ends, so silence there means it
-    went ahead.
+    went ahead. A refusal callback turns a FAILED text into the ToolError
+    for requests whose reasons have exit codes of their own.
     """
     deadline = time.monotonic() + timeout
     why = b""
@@ -665,6 +691,8 @@ def request(link, message, wanted, expected, timeout):
         if failed != expected:
             raise LinkClosed("a FAILED for 0x%02x" % failed)
         if text != b"not ready" and not text.startswith(b"not ready: "):
+            if refusal is not None:
+                raise refusal(text)
             raise ToolError(text.decode("latin-1"), EXIT_FAILED)
         why = text[len(b"not ready: "):]
         time.sleep(min(RETRY_SECONDS, max(deadline - time.monotonic(), 0.0)))
@@ -710,8 +738,50 @@ def parse_drive(text):
                     EXIT_FAILED)
 
 
-def disk_image(local):
-    """The bytes of a floppy image to insert, checked before anything is sent."""
+def parse_archive_device(text):
+    """The archive volume of "LH0" or "LZ1:", or None for anything else."""
+    name = text.strip()
+    if not ARCHIVE_DEVICE.match(name):
+        return None
+    name = name.rstrip(":").upper()
+    return name if len(name) <= MAX_ARCHIVE_DEVICE else None
+
+
+def archive_name(local):
+    """The archive's base name as 1 to 255 printable ASCII bytes."""
+    base = os.fsencode(os.path.basename(local))
+    name = bytes(b if 0x20 <= b <= 0x7E else 0x5F for b in base)[:MAX_ARCHIVE_NAME]
+    return name or b"archive"
+
+
+def lha_header_ok(data):
+    """Whether the first bytes hold a level 0 to 3 LHA header."""
+    if len(data) < 22:
+        return False
+    method = data[2:7]
+    if method[:1] != b"-" or method[4:] != b"-":
+        return False
+    if method[1:2] != b"l" and method[1:3] != b"pm":
+        return False
+    level = data[20]
+    if level > 3:
+        return False
+    if level >= 2:
+        return struct.unpack("<H", data[0:2])[0] >= 24
+    size = data[0]
+    return (size >= 22 and len(data) >= size + 2 and
+            data[1] == sum(data[2:size + 2]) % 256)
+
+
+def archive_kind(data):
+    """'lzx' or 'lha' when the file starts with that archive's header, else None."""
+    if len(data) >= 10 and data[:4] == b"LZX\x00":
+        return "lzx"
+    return "lha" if lha_header_ok(data) else None
+
+
+def local_bytes(local):
+    """A local file's bytes; an empty file is refused as not a disk image."""
     try:
         data = Path(local).read_bytes()
     except OSError as error:
@@ -719,9 +789,19 @@ def disk_image(local):
                         EXIT_FAILED) from error
     if not data:
         raise ToolError("%s is empty, not a disk image." % local, EXIT_NOT_IMAGE)
+    return data
+
+
+def check_disk_size(local, data):
     if len(data) > MAX_DISK:
         raise ToolError("%s has %d bytes: a disk image is at most %d bytes (4 MiB)." %
                         (local, len(data), MAX_DISK), EXIT_FAILED)
+
+
+def disk_image(local):
+    """The bytes of a floppy image to insert, checked before anything is sent."""
+    data = local_bytes(local)
+    check_disk_size(local, data)
     return data
 
 
@@ -734,6 +814,26 @@ def disk_failure(drive, text):
     elif reason.startswith("drive busy"):
         code = EXIT_BUSY
     return ToolError("DF%d: %s." % (drive, reason), code)
+
+
+def mount_failure(local, text):
+    """The error of an archive Hombre refused, naming the file it came from."""
+    reason = text.decode("latin-1")
+    # A refusal after the data names its stage before the reason.
+    detail = reason[len("mount: "):] if reason.startswith("mount: ") else reason
+    code = EXIT_FAILED
+    if detail.startswith("busy"):
+        code = EXIT_BUSY
+    elif detail.startswith("not an"):
+        code = EXIT_NOT_IMAGE
+    return ToolError("%s: %s." % (local, reason), code)
+
+
+def unmount_failure(device, text):
+    """The error of an archive eject Hombre refused, naming the device."""
+    reason = text.decode("latin-1")
+    code = EXIT_BUSY if reason.startswith("busy") else EXIT_FAILED
+    return ToolError("%s: %s." % (device, reason), code)
 
 
 def insert_disk(link, data, drive, name, timeout):
@@ -757,6 +857,31 @@ def insert_disk(link, data, drive, name, timeout):
     print("Inserted %s in DF%d:." % (name, drive))
 
 
+def mount_archive(link, local, data, timeout):
+    """Sends an archive to mount as the lowest free LH<n> or LZ<n>."""
+    name = archive_name(local)
+    begin = bytes([MOUNT_ARCHIVE]) + struct.pack("<IH", len(data), len(name)) + name
+    reply = request(link, begin, {DONE}, MOUNT_ARCHIVE, timeout,
+                    refusal=lambda text: mount_failure(local, text))
+    if parse_done(reply) != (MOUNT_ARCHIVE, 0):
+        raise LinkClosed("an unexpected answer to MOUNT_ARCHIVE")
+    link.sock.settimeout(DISK_SECONDS)
+    for at in range(0, len(data), MAX_DATA):
+        link.send(bytes([SEND_DATA]) + data[at:at + MAX_DATA])
+    reply = link.wait({MOUNTED, FAILED}, max(timeout, DISK_SECONDS))
+    if reply[0] == FAILED:
+        failed, text = parse_failed(reply)
+        if failed != SEND_DATA:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        raise mount_failure(local, text)
+    device, volume, _, damaged_after = parse_mounted(reply)
+    if damaged_after:
+        print("Mounted %s as %s:, damaged after %d entries." %
+              (volume, device, damaged_after))
+    else:
+        print("Mounted %s as %s:." % (volume, device))
+
+
 def eject_disk(link, drive, timeout):
     """Takes the disk out of the drive."""
     link.send(bytes([EJECT, drive]))
@@ -769,6 +894,25 @@ def eject_disk(link, drive, timeout):
     if parse_done(reply) != (EJECT, 0):
         raise LinkClosed("an unexpected answer to EJECT")
     print("Ejected DF%d:." % drive)
+
+
+def unmount_archive(link, device, timeout):
+    """Unmounts an archive volume; a busy volume answers once it is free."""
+    name = device.encode("ascii")
+    link.send(bytes([UNMOUNT_ARCHIVE]) + struct.pack("<H", len(name)) + name)
+    try:
+        reply = link.wait({DONE, FAILED}, max(timeout, DISK_SECONDS))
+    except socket.timeout as error:
+        raise ToolError("%s: eject waiting, files or locks open." % device,
+                        EXIT_BUSY) from error
+    if reply[0] == FAILED:
+        failed, text = parse_failed(reply)
+        if failed != UNMOUNT_ARCHIVE:
+            raise LinkClosed("a FAILED for 0x%02x" % failed)
+        raise unmount_failure(device, text)
+    if parse_done(reply) != (UNMOUNT_ARCHIVE, 0):
+        raise LinkClosed("an unexpected answer to UNMOUNT_ARCHIVE")
+    print("Ejected %s:." % device)
 
 
 def kernel_image(local):
@@ -975,28 +1119,44 @@ def cmd_run(args, config):
 
 def cmd_insert(args, config):
     # A wrong drive or file fails here, before Hombre is asked anything.
+    kind = None
     try:
-        drive = parse_drive(args.drive)
-        data = disk_image(args.image)
+        data = local_bytes(args.image)
+        kind = archive_kind(data)
+        if kind is not None:
+            if args.drive is not None:
+                raise ToolError("an archive mounts as the lowest free LH<n> or LZ<n>",
+                                EXIT_FAILED)
+        else:
+            drive = parse_drive(args.drive if args.drive is not None else "DF0")
+            check_disk_size(args.image, data)
     except ToolError as error:
         print(error, file=sys.stderr)
         return error.code
 
     def action(link):
-        insert_disk(link, data, drive, Path(args.image).name, args.timeout)
+        if kind is not None:
+            mount_archive(link, args.image, data, args.timeout)
+        else:
+            insert_disk(link, data, drive, Path(args.image).name, args.timeout)
         return EXIT_OK
     return with_link(args, config, action)
 
 
 def cmd_eject(args, config):
-    try:
-        drive = parse_drive(args.drive)
-    except ToolError as error:
-        print(error, file=sys.stderr)
-        return error.code
+    device = parse_archive_device(args.drive)
+    if device is None:
+        try:
+            drive = parse_drive(args.drive)
+        except ToolError as error:
+            print(error, file=sys.stderr)
+            return error.code
 
     def action(link):
-        eject_disk(link, drive, args.timeout)
+        if device is not None:
+            unmount_archive(link, device, args.timeout)
+        else:
+            eject_disk(link, drive, args.timeout)
         return EXIT_OK
     return with_link(args, config, action)
 
@@ -1215,23 +1375,28 @@ def main(argv=None):
     run.add_argument("args", metavar="ARGS", nargs=argparse.REMAINDER,
                      help="arguments for the program")
     insert = commands.add_parser(
-        "insert", help="put a floppy image in a drive of Hombre",
+        "insert", help="put a floppy image in a drive or mount an archive",
         description="Sends a floppy image (ADF, or an ADZ or DMS archive) and puts "
                     "it in the drive, replacing the disk there. Hombre keeps the image "
                     "in memory only: nothing is written to its disks or boot stick. At "
-                    "the sad disk a bootable disk in DF0: boots. "
-                    "Exit codes: 0 inserted, 4 not a disk image, 5 drive busy, "
-                    "1 other failures.")
+                    "the sad disk a bootable disk in DF0: boots. An LHA or LZX archive "
+                    "instead mounts as the lowest free LH<n> or LZ<n>, and takes no "
+                    "drive. Exit codes: 0 inserted or mounted, 4 not a disk image or "
+                    "not an archive, 5 busy, 1 other failures.")
     insert.add_argument("image", metavar="IMAGE",
-                        help="the ADF, ADZ or DMS file, at most 4 MiB")
-    insert.add_argument("drive", metavar="DRIVE", nargs="?", default="DF0",
-                        help="0 to 3 or DF0: to DF3: (DF0: by default)")
+                        help="the ADF, ADZ, DMS, LHA or LZX file "
+                             "(disk images at most 4 MiB)")
+    insert.add_argument("drive", metavar="DRIVE", nargs="?",
+                        help="0 to 3 or DF0: to DF3: (DF0: by default, "
+                             "not with an archive)")
     eject = commands.add_parser(
-        "eject", help="take the disk out of a drive of Hombre",
-        description="Takes the disk out of the drive. Exit codes: 0 ejected, "
-                    "5 drive busy, 1 other failures.")
+        "eject", help="take the disk out of a drive or unmount an archive",
+        description="Takes the disk out of the drive, or unmounts an archive volume "
+                    "such as LH0 or LZ1. Exit codes: 0 ejected, 5 drive busy or files "
+                    "or locks still open, 1 other failures.")
     eject.add_argument("drive", metavar="DRIVE", nargs="?", default="DF0",
-                       help="0 to 3 or DF0: to DF3: (DF0: by default)")
+                       help="0 to 3 or DF0: to DF3:, or an archive volume LH<n> or "
+                            "LZ<n> (DF0: by default)")
     log = commands.add_parser("log", help="show Hombre's log")
     log.add_argument("-f", "--follow", action="store_true", help="keep following it")
     install = commands.add_parser(

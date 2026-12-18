@@ -3056,6 +3056,13 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    --absent "panic:" "devlink: test-pc connected from 10.0.2.2"
 	grep -q "devlink: on, port 6510" $(BUILD)/devlink-log.out
 	grep -q "Hombre kernel booted" $(BUILD)/devlink-log.out
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "devlink: on, port 6510" \
+	      "$(DEVLINK_TOOL) insert $(LHA_CHECK_FIXTURE) > $(BUILD)/devlink-mount.out; $(DEVLINK_TOOL) eject LH0 > $(BUILD)/devlink-unmount.out" \
+	    --absent "panic:" "devlink: mount subdir.lzh as LH0" "devlink: unmount LH0"
+	grep -q "as LH0:" $(BUILD)/devlink-mount.out
+	grep -q "Ejected LH0:" $(BUILD)/devlink-unmount.out
 	cp $(BUILD)/hombre-fault6.img $(BUILD)/devlink-fault.img
 	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
 	mcopy -o -i $(BUILD)/devlink-fault.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG

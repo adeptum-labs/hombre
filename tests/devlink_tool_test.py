@@ -429,6 +429,20 @@ def exit_message(rc, how, text=b""):
     return bytes([devlink.EXIT]) + struct.pack("<IBH", rc, how, len(text)) + text
 
 
+def mount_archive(size, name):
+    return bytes([devlink.MOUNT_ARCHIVE]) + struct.pack("<IH", size, len(name)) + name
+
+
+def unmount_archive(device):
+    return bytes([devlink.UNMOUNT_ARCHIVE]) + struct.pack("<H", len(device)) + device
+
+
+def mounted(device, volume, files, damaged_after=0):
+    return (bytes([devlink.MOUNTED]) + struct.pack("<H", len(device)) + device +
+            struct.pack("<H", len(volume)) + volume +
+            struct.pack("<II", files, damaged_after))
+
+
 class ScriptedTest(unittest.TestCase):
     """A link over a socketpair to a ScriptedHombre that answers as `answer` says."""
 
@@ -769,6 +783,267 @@ class DiskTest(ScriptedTest):
         with self.assertRaises(devlink.ToolError) as raised:
             devlink.eject_disk(link, 0, 5)
         self.assertEqual(raised.exception.code, devlink.EXIT_BUSY)
+
+
+class ArchiveTest(ScriptedTest):
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
+
+    def write(self, data, name="game.lha"):
+        path = self.folder / name
+        path.write_bytes(data)
+        return path
+
+    def lha_archive(self, name=b"hello.txt"):
+        header = bytearray(22 + len(name) + 2)
+        header[0] = len(header) - 2
+        header[2:7] = b"-lh0-"
+        struct.pack_into("<II", header, 7, 0, 0)
+        struct.pack_into("<I", header, 15, 0)
+        header[19] = 0x20
+        header[21] = len(name)
+        header[22:22 + len(name)] = name
+        header[1] = sum(header[2:2 + header[0]]) % 256
+        return bytes(header)
+
+    def lzx_archive(self):
+        return b"LZX\x00" + bytes(range(6))
+
+    def hombre_taking_archives(self, final):
+        """A Hombre that takes MOUNT_ARCHIVE and its data, then answers final(size)."""
+        received = []
+        size = []
+
+        def answer(plain):
+            if plain[0] == devlink.MOUNT_ARCHIVE:
+                size.append(struct.unpack("<I", plain[1:5])[0])
+                return [done(devlink.MOUNT_ARCHIVE, 0)]
+            received.append(len(plain) - 1)
+            return [final(size[0])] if sum(received) == size[0] else []
+
+        return answer, received
+
+    def run_tool(self, link, argv):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: link
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = devlink.main(["--config", str(self.folder / "cfg")] + argv)
+        finally:
+            devlink.open_link = saved
+        return rc, out.getvalue(), err.getvalue()
+
+    def check_mount(self, path, data, device, volume, damaged_after, text, name=None):
+        answer, received = self.hombre_taking_archives(
+            lambda size: mounted(device, volume, 5, damaged_after))
+        link, hombre = self.connect(answer)
+        rc, out, err = self.run_tool(link, ["insert", str(path)])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, text)
+        self.assertEqual(err, "")
+        name = name if name is not None else os.fsencode(Path(path).name)
+        self.assertEqual(hombre.received[0], mount_archive(len(data), name))
+        self.assertEqual(sum(received), len(data))
+        self.assertTrue(all(n <= devlink.MAX_DATA for n in received))
+        self.assertEqual([m[0] for m in hombre.received[1:]],
+                         [devlink.SEND_DATA] * len(received))
+
+    def test_sniffing_finds_lha_and_lzx_archives(self):
+        self.assertEqual(devlink.archive_kind(self.lha_archive()), "lha")
+        self.assertEqual(devlink.archive_kind(self.lzx_archive()), "lzx")
+        self.assertIsNone(devlink.archive_kind(b"ADF" + bytes(1000)))
+        self.assertIsNone(devlink.archive_kind(b"LZX\x00" + bytes(5)))
+        self.assertIsNone(devlink.archive_kind(self.lha_archive()[:10]))
+        bad = bytearray(self.lha_archive())
+        bad[1] ^= 1
+        self.assertIsNone(devlink.archive_kind(bytes(bad)))
+        packed = bytearray(self.lha_archive())
+        packed[2:7] = b"-pm0-"
+        packed[1] = sum(packed[2:2 + packed[0]]) % 256
+        self.assertEqual(devlink.archive_kind(bytes(packed)), "lha")
+        level2 = bytearray(22)
+        level2[0:2] = struct.pack("<H", 24)
+        level2[2:7] = b"-lh5-"
+        level2[20] = 2
+        self.assertEqual(devlink.archive_kind(bytes(level2)), "lha")
+        level2[0:2] = struct.pack("<H", 23)
+        self.assertIsNone(devlink.archive_kind(bytes(level2)))
+
+    def test_mounted_message_parses_device_volume_and_damage(self):
+        plain = mounted(b"LH0", b"Caf\xe9", 12, 3)
+        self.assertEqual(devlink.parse_mounted(plain), ("LH0", "Café", 12, 3))
+        with self.assertRaises(devlink.LinkClosed):
+            devlink.parse_mounted(plain[:-1])
+        with self.assertRaises(devlink.LinkClosed):
+            devlink.parse_mounted(plain[:12])
+
+    def test_insert_mounts_a_lha_archive(self):
+        data = self.lha_archive()
+        path = self.write(data)
+        self.check_mount(path, data, b"LH0", b"My Archive", 0,
+                         "Mounted My Archive as LH0:.\n")
+
+    def test_insert_mounts_an_lzx_archive(self):
+        data = self.lzx_archive()
+        path = self.write(data, "demo.lzx")
+        self.check_mount(path, data, b"LZ0", b"Demo", 0,
+                         "Mounted Demo as LZ0:.\n")
+
+    def test_a_damaged_archive_reports_where_the_damage_begins(self):
+        data = self.lha_archive()
+        path = self.write(data)
+        self.check_mount(path, data, b"LH0", b"My Archive", 4,
+                         "Mounted My Archive as LH0:, damaged after 4 entries.\n")
+
+    def test_a_non_archive_still_goes_through_insert(self):
+        data = bytes(range(256)) * 10
+        path = self.write(data, "game.adf")
+        asked = []
+
+        def answer(plain):
+            asked.append(plain)
+            if plain[0] == devlink.INSERT:
+                return [done(devlink.INSERT, 0)]
+            return [done(devlink.SEND_DATA, len(data))]
+
+        link, _ = self.connect(answer)
+        rc, out, err = self.run_tool(link, ["insert", str(path)])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "Inserted game.adf in DF0:.\n")
+        self.assertEqual(asked[0],
+                         bytes([devlink.INSERT, 0]) + struct.pack("<I", len(data)))
+        self.assertNotIn(devlink.MOUNT_ARCHIVE, [m[0] for m in asked])
+
+    def test_an_archive_with_a_drive_fails_and_sends_nothing(self):
+        path = self.write(self.lha_archive())
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: self.fail("insert connected")
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", str(self.folder / "cfg"),
+                               "insert", str(path), "DF0"])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertEqual(err.getvalue(),
+                         "an archive mounts as the lowest free LH<n> or LZ<n>\n")
+        self.assertFalse((self.folder / "cfg").exists())
+
+    @unittest.skipIf(os.name != "posix", "raw byte file names are POSIX")
+    def test_archive_names_outside_printable_ascii_become_underscores(self):
+        data = self.lha_archive()
+        raw = os.path.join(os.fsencode(self.folder), b"caf\xe9 \xff.lha")
+        answer, _ = self.hombre_taking_archives(
+            lambda size: mounted(b"LH0", b"My Archive", 1, 0))
+        link, hombre = self.connect(answer)
+        with contextlib.redirect_stdout(io.StringIO()):
+            devlink.mount_archive(link, os.fsdecode(raw), data, 5)
+        self.assertEqual(hombre.received[0], mount_archive(len(data), b"caf_ _.lha"))
+        self.assertEqual(devlink.archive_name(""), b"archive")
+
+    def test_archive_names_longer_than_255_bytes_are_cut(self):
+        data = self.lha_archive()
+        answer, _ = self.hombre_taking_archives(
+            lambda size: mounted(b"LH0", b"My Archive", 1, 0))
+        link, hombre = self.connect(answer)
+        with contextlib.redirect_stdout(io.StringIO()):
+            devlink.mount_archive(link, "a" * 300 + ".lha", data, 5)
+        self.assertEqual(hombre.received[0], mount_archive(len(data), b"a" * 255))
+
+    def test_an_archive_over_4_mib_is_accepted(self):
+        data = self.lha_archive()
+        path = self.write(data, "big.lha")
+        with open(path, "r+b") as f:
+            f.truncate(devlink.MAX_DISK + 1)
+        answer, received = self.hombre_taking_archives(
+            lambda size: mounted(b"LH0", b"Big", 1, 0))
+        link, hombre = self.connect(answer)
+        rc, out, err = self.run_tool(link, ["insert", str(path)])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "Mounted Big as LH0:.\n")
+        self.assertEqual(hombre.received[0],
+                         mount_archive(devlink.MAX_DISK + 1, b"big.lha"))
+        self.assertEqual(sum(received), devlink.MAX_DISK + 1)
+        self.assertTrue(all(n <= devlink.MAX_DATA for n in received))
+
+    def test_refused_mounts_have_their_exit_codes(self):
+        data = self.lha_archive()
+        path = self.write(data)
+        for reply, code in (
+                (failed(devlink.MOUNT_ARCHIVE, b"no memory"), devlink.EXIT_FAILED),
+                (failed(devlink.MOUNT_ARCHIVE, b"busy: another transfer"),
+                 devlink.EXIT_BUSY)):
+            with self.subTest(reply=reply):
+                link, hombre = self.connect(lambda plain, reply=reply: [reply])
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.mount_archive(link, str(path), data, 5)
+                self.assertEqual(raised.exception.code, code)
+                self.assertIn(str(path), str(raised.exception))
+                self.assertEqual([m[0] for m in hombre.received],
+                                 [devlink.MOUNT_ARCHIVE])
+
+    def test_mounting_data_that_is_no_archive_is_not_an_image(self):
+        data = self.lha_archive()
+        path = self.write(data)
+        for text in (b"not an archive", b"mount: not an LHA or LZX archive"):
+            with self.subTest(text=text):
+                answer, _ = self.hombre_taking_archives(
+                    lambda size, text=text: failed(devlink.SEND_DATA, text))
+                link, hombre = self.connect(answer)
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.mount_archive(link, str(path), data, 5)
+                self.assertEqual(raised.exception.code, devlink.EXIT_NOT_IMAGE)
+                self.assertIn(str(path), str(raised.exception))
+                self.assertEqual(hombre.received[-1][0], devlink.SEND_DATA)
+
+    def test_eject_of_an_archive_sends_unmount(self):
+        for argument, device in (("LH0", b"LH0"), ("lz1:", b"LZ1")):
+            with self.subTest(argument=argument):
+                link, hombre = self.connect(
+                    lambda plain: [done(devlink.UNMOUNT_ARCHIVE, 0)])
+                rc, out, err = self.run_tool(link, ["eject", argument])
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(out, "Ejected %s:.\n" % device.decode())
+                self.assertEqual(hombre.received, [unmount_archive(device)])
+
+    def test_eject_of_an_archive_times_out_busy(self):
+        saved = devlink.DISK_SECONDS
+        devlink.DISK_SECONDS = 0.0
+        self.addCleanup(setattr, devlink, "DISK_SECONDS", saved)
+        link, hombre = self.connect(lambda plain: [])
+        rc, out, err = self.run_tool(link, ["--timeout", "0", "eject", "LH0"])
+        hombre.join(5)
+        self.assertEqual(rc, devlink.EXIT_BUSY)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "LH0: eject waiting, files or locks open.\n")
+        self.assertEqual(hombre.received, [unmount_archive(b"LH0")])
+
+    def test_unmount_refusals_use_busy_and_failed(self):
+        for text, code in ((b"busy", devlink.EXIT_BUSY),
+                           (b"cancelled", devlink.EXIT_FAILED),
+                           (b"no such archive", devlink.EXIT_FAILED)):
+            with self.subTest(text=text):
+                link, _ = self.connect(
+                    lambda plain, text=text: [failed(devlink.UNMOUNT_ARCHIVE, text)])
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.unmount_archive(link, "LH0", 5)
+                self.assertEqual(raised.exception.code, code)
+                self.assertIn("LH0", str(raised.exception))
+
+    def test_eject_of_a_floppy_drive_still_sends_eject(self):
+        link, hombre = self.connect(lambda plain: [done(devlink.EJECT, 0)])
+        rc, out, err = self.run_tool(link, ["eject", "0"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "Ejected DF0:.\n")
+        self.assertEqual(hombre.received, [bytes([devlink.EJECT, 0])])
 
 
 class KernelTest(ScriptedTest):
