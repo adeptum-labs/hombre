@@ -257,6 +257,24 @@ void literals_only() {
     CHECK_EQ(crc32(out.data(), out.size()), item.crc);
 }
 
+// 256 codes of one length must not wrap a count: all literals at length 12
+// and fifteen codes of length 4 make a complete tree.
+void many_codes_of_one_length() {
+    TokenBuilder builder;
+    for (u32 i = 0; i < 256; ++i) {
+        builder.literal(static_cast<u8>(i));
+    }
+    Block block = block_from_tokens(2, builder.tokens);
+    block.main_lengths.assign(kMainSymbols, 0);
+    for (u32 i = 0; i < 256; ++i) {
+        block.main_lengths[i] = 12;
+    }
+    for (u32 i = 256; i < 271; ++i) {
+        block.main_lengths[i] = 4;
+    }
+    check_single_entry(make_entry("wide.bin", builder.data), {block});
+}
+
 void every_position_slot() {
     TokenBuilder builder;
     u32 seed = 0x1234567u;
@@ -1320,6 +1338,7 @@ int main() {
     sniff_and_info_header();
     stored_entry();
     literals_only();
+    many_codes_of_one_length();
     every_position_slot();
     every_length_slot();
     aligned_block();

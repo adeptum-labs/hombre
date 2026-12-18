@@ -83,7 +83,7 @@ private:
         u16 symbols[kMaxSymbols];
         u16 first_code[kMaxBits + 1];
         u16 first_index[kMaxBits + 1];
-        u8 counts[kMaxBits + 1];
+        u16 counts[kMaxBits + 1];
         u8 max_len = 0;
         u16 num_codes = 0;
         bool build(const u8* lengths, u32 nsym, u32 max_bits);
