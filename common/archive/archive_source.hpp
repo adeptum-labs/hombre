@@ -38,6 +38,14 @@ public:
     virtual bool present() const = 0;
     virtual void describe(char* out, u32 cap) const = 0;
     virtual bool date(DosStamp& out) const = 0;
+    // The file the archive lies in on a DOS volume (its volume id and header
+    // block), false for a source that is no such file. DOS then keeps the
+    // file from being deleted or rewritten while the archive is mounted.
+    virtual bool dos_file(u32& volume, u32& header_block) const {
+        (void)volume;
+        (void)header_block;
+        return false;
+    }
 };
 
 class SpanSource final : public ArchiveSource {

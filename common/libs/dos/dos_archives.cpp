@@ -362,6 +362,12 @@ Dos::MountResult Dos::mount_archive(ArchiveSource* source, const char* file_name
     slot.guest = guest;
     slot.guest_bytes = bytes;
     slot.serial = serial;
+    u32 source_volume = 0;
+    u32 source_header = 0;
+    if (volume->source().dos_file(source_volume, source_header)) {
+        slot.source_vol = source_volume;
+        slot.source_header = source_header;
+    }
     slot.files = built.files;
     slot.damaged = built.damaged;
     slot.damaged_after = built.damaged_after;

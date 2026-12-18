@@ -158,6 +158,16 @@ bool DosOps::is_root_entry(const Dos& d, const DirEntry& entry) {
     return disk != nullptr && entry.header_block == disk->root_block;
 }
 
+bool DosOps::archive_file_guarded(const Dos& d, VolumeId vol, u32 header_block) {
+    for (u32 i = 0; i < d.archives_.size(); ++i) {
+        const Dos::ArchiveSlot& slot = d.archives_[i];
+        if (slot.used && slot.source_vol == vol && slot.source_header == header_block) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Whether a lock or an open file holds the object at header_block of the
 // volume: any of them with want_exclusive, otherwise only an exclusive one,
 // or a floppy drive's image is saved to it. A holder passed in is the one
@@ -749,7 +759,10 @@ u32 DosOps::find_disk_target(Dos& d, VolumeId vol, const char* resolved, DiskTar
     if (disk_denies(d, t.file, kFibfWrite)) {
         return ERROR_WRITE_PROTECTED;
     }
-    return object_busy(d, vol, t.file.header_block, true) ? ERROR_OBJECT_IN_USE : 0;
+    return object_busy(d, vol, t.file.header_block, true) ||
+                   archive_file_guarded(d, vol, t.file.header_block)
+               ? ERROR_OBJECT_IN_USE
+               : 0;
 }
 
 // Makes the target's file, or empties the one that is there.
@@ -805,7 +818,8 @@ u32 DosOps::delete_disk_object(Dos& d, VolumeId vol, const char* resolved, bool 
     if (entry.is_dir && !allow_dir) {
         return ERROR_OBJECT_WRONG_TYPE;
     }
-    if (object_busy(d, vol, entry.header_block, true)) {
+    if (object_busy(d, vol, entry.header_block, true) ||
+        archive_file_guarded(d, vol, entry.header_block)) {
         return ERROR_OBJECT_IN_USE;
     }
     if (disk_denies(d, entry, kFibfDelete)) {
@@ -1005,6 +1019,8 @@ void DosOps::open_disk(Dos& d, Bus& b, i64 slot, VolumeId vol, const char* resol
         } else if (tracked && disk_denies(d, entry, needs)) {
             err = needs == kFibfWrite ? ERROR_WRITE_PROTECTED : ERROR_READ_PROTECTED;
         } else if (tracked && object_busy(d, vol, entry.header_block, false)) {
+            err = ERROR_OBJECT_IN_USE;
+        } else if (mode == MODE_READWRITE && archive_file_guarded(d, vol, entry.header_block)) {
             err = ERROR_OBJECT_IN_USE;
         } else if (slot < 0) {
             no_memory_for(d, b, "file handle");

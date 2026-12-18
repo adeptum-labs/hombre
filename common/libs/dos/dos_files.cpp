@@ -1067,6 +1067,8 @@ void DosOps::set_file_size(void* ctx, Machine& m) {
     if (fs == nullptr) {
         err = disk_denies(d, f.entry, kFibfWrite)
                   ? ERROR_WRITE_PROTECTED
+              : archive_file_guarded(d, f.entry.volume, f.entry.header_block)
+                  ? ERROR_OBJECT_IN_USE
                   : finish_write(d, f.entry.volume,
                                  adf_set_size(d.drives_[f.entry.volume].volume,
                                               f.entry.header_block, target, amiga_now(d)));

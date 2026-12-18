@@ -573,6 +573,10 @@ struct DosOps {
                             const Dos::LockSlot* changed_lock = nullptr,
                             const Dos::FileSlot* changed_file = nullptr);
 
+    // Whether the object is the file a mounted archive lies in: it must not
+    // be deleted, written or cut short meanwhile.
+    static bool archive_file_guarded(const Dos& d, VolumeId vol, u32 header_block);
+
     static bool ram_node_busy(const Dos& d, VolumeId vol, u32 node, bool want_exclusive) {
         return object_busy(d, vol, node + 1, want_exclusive);
     }

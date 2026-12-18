@@ -22,6 +22,7 @@
  */
 
 #include "archive/archive_source.hpp"
+#include "amiga_fs_write.hpp"
 #include "check.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
@@ -100,7 +101,7 @@ struct HeapBlocks {
 // A DOS over one floppy disk, with the archive memory of the test.
 class Rig {
 public:
-    Rig() : memory_(kTestGuestBytes), image_(build_adf("Boot", false, {{"S/x", {'x'}}})) {
+    Rig() : memory_(kTestGuestBytes), image_(1760 * 512) {
         fd_ = memfd_create("dos", 0);
         CHECK(fd_ >= 0);
         CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
@@ -119,7 +120,28 @@ public:
         CHECK(g_exec.init(m, kFreeStart, std::min(kTestChipEnd, kTestGuestBytes),
                           kTestGuestBytes));
         CHECK(g_timer.init(m, g_exec));
-        CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
+        BlockSource source{};
+        source.ctx = &image_;
+        source.read = [](void* ctx, u32 block, u8* out) {
+            const std::vector<u8>& bytes = *static_cast<std::vector<u8>*>(ctx);
+            if ((static_cast<usize>(block) + 1) * 512 > bytes.size()) {
+                return false;
+            }
+            std::memcpy(out, bytes.data() + static_cast<usize>(block) * 512, 512);
+            return true;
+        };
+        source.write = [](void* ctx, u32 block, const u8* data) {
+            std::vector<u8>& bytes = *static_cast<std::vector<u8>*>(ctx);
+            if ((static_cast<usize>(block) + 1) * 512 > bytes.size()) {
+                return false;
+            }
+            std::memcpy(bytes.data() + static_cast<usize>(block) * 512, data, 512);
+            return true;
+        };
+        CHECK(adf_format(source, 0, static_cast<u32>(image_.size() / 512), 2, 0, "Boot",
+                         AmigaDate{1000, 0, 0}) == FsError::Ok);
+        CHECK(adf_mount_partition(source, 0, static_cast<u32>(image_.size() / 512), 2, volume) ==
+              FsError::Ok);
         g_dos.set_archive_memory(blocks.source());
         CHECK(g_dos.init(m, g_exec, volume, console, nullptr));
         m.cpu.a[7] = kStack;
@@ -171,6 +193,32 @@ std::vector<std::string> listing(const char* path) {
     CHECK(g_dos.list_dir(path, collect, &out, error));
     return out;
 }
+
+// An archive read from memory that claims to lie in a file of DF0:.
+class GuardedSource final : public ArchiveSource {
+public:
+    GuardedSource(const std::vector<u8>& data, u32 header) : data_(data), header_(header) {}
+    u64 size() const override { return data_.size(); }
+    Status read(u64 pos, u8* dst, u32 n) override {
+        if (pos + n > data_.size()) {
+            return Status::Error;
+        }
+        std::memcpy(dst, data_.data() + pos, n);
+        return Status::Ok;
+    }
+    bool present() const override { return true; }
+    void describe(char* out, u32 cap) const override { std::snprintf(out, cap, "DF0:x"); }
+    bool date(DosStamp&) const override { return false; }
+    bool dos_file(u32& volume, u32& header_block) const override {
+        volume = 0;
+        header_block = header_;
+        return true;
+    }
+
+private:
+    const std::vector<u8>& data_;
+    u32 header_;
+};
 
 const std::vector<u8>* g_hello = nullptr;
 const std::vector<u8>* g_second = nullptr;
@@ -296,6 +344,31 @@ void units_and_names() {
           file_text("Second Disk:subdir/subdir2/hello.txt") == "hello world\n");
 }
 
+
+void archive_file_is_kept() {
+    Rig r;
+    u32 error = 0;
+    const u8 first[] = {'x'};
+    CHECK(g_dos.write_file("DF0:x", first, sizeof first, error));
+    DirEntry file{};
+    CHECK(adf_find(r.volume, "x", file) == FsError::Ok);
+    const Dos::MountResult mounted =
+        g_dos.mount_archive(new GuardedSource(*g_hello, file.header_block), "guarded.lzh", -1);
+    CHECK(mounted.error == ArchiveError::None);
+    const u8 more[] = {'y'};
+    // The archive file cannot be deleted or rewritten, but reads and renames go.
+    CHECK(!g_dos.delete_object("DF0:x", error));
+    CHECK_EQ(error, ERROR_OBJECT_IN_USE);
+    CHECK(!g_dos.write_file("DF0:x", more, sizeof more, error));
+    CHECK_EQ(error, ERROR_OBJECT_IN_USE);
+    CHECK(file_text("DF0:x") == "x");
+    CHECK(g_dos.rename_path("DF0:x", "DF0:z", error));
+    CHECK(file_text("DF0:z") == "x");
+    CHECK(!g_dos.delete_object("DF0:z", error));
+    CHECK(g_dos.unmount_archive(mounted.vol));
+    CHECK(g_dos.write_file("DF0:z", more, sizeof more, error));
+    CHECK(file_text("DF0:z") == "y");
+}
 }
 
 int main() {
@@ -305,5 +378,6 @@ int main() {
     g_second = &second;
     mounts_reads_and_unmounts();
     units_and_names();
+    archive_file_is_kept();
     return check::finish("test_archive_dos");
 }
