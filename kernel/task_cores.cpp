@@ -23,6 +23,7 @@
 
 #include "task_cores.hpp"
 
+#include "../common/idle_pace.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
@@ -164,20 +165,26 @@ void park(void*, u32 core) {
 // to its end spins instead.
 constexpr u64 kIdleWakeMarginUs = 250;
 
-// The look comes with interrupts off. A wait with an end is woken by its
-// own timer interrupt kIdleWakeMarginUs before that end, or by the tick if
-// that comes sooner; within the margin it spins. An event posted after the
+// The look comes with interrupts off. The boot processor showing the chip set
+// display halts only until its next interrupt (the tick, an IPI or a device
+// interrupt), never a one-shot, and its beam wait closer than the next tick
+// plus kIdleWakeMarginUs spins; the tick runs the copper and draws, so a halt
+// never delays them. Elsewhere a wait with an end is woken by its own timer
+// interrupt kIdleWakeMarginUs before that end, or by the tick if that comes
+// sooner; within the margin it spins. A wait without an end halts to the next
+// interrupt while the timer runs at its normal rate. An event posted after the
 // look comes with a wake, which ends the halt too.
 bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) {
-    // The boot processor's tick runs the copper and draws while a program
-    // shows the chip set's display; it does not halt then.
-    if (this_cpu().cpu_id == 0 && m68k_display_taken()) {
-        return false;
-    }
-    if (until_us != ~0ull && clock_us() + kIdleWakeMarginUs >= until_us) {
-        return false;
-    }
     if ((irq_save() & kRflagsInterrupt) == 0) {
+        return false;
+    }
+    u64 to_tick = 0;
+    const bool tick_known = apic_us_to_tick(to_tick);
+    const IdleHaltPlan plan = boot_halt_plan(this_cpu().cpu_id == 0 && m68k_display_taken(),
+                                             clock_us(), until_us, to_tick, tick_known,
+                                             kIdleWakeMarginUs);
+    if (plan == IdleHaltPlan::Spin) {
+        irq_enable();
         return false;
     }
     bool halted = false;
@@ -185,10 +192,9 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
         if ((__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0) {
             return false;
         }
-        if (until_us == ~0ull) {
-            u64 to_tick = 0;
-            halted = apic_us_to_tick(to_tick);   // a slowed timer: spin
-            return halted;
+        if (plan == IdleHaltPlan::HaltToInterrupt) {
+            halted = true;
+            return true;
         }
         const u64 now = clock_us();
         if (now + kIdleWakeMarginUs >= until_us) {
@@ -197,7 +203,7 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
         halted = apic_wake_within_us(until_us - kIdleWakeMarginUs - now);
         return halted;
     });
-    if (halted && until_us != ~0ull) {
+    if (halted && plan == IdleHaltPlan::HaltOneShot) {
         const u64 now = clock_us();
         if (now > until_us) {
             m68k_beam_wake_late(now - until_us);
