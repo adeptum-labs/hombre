@@ -1191,6 +1191,26 @@ void a_stamp_tells_a_changed_file() {
     CHECK_EQ(adf_file_stamp(disk.v, "x.adf", now), FsError::NotFound);
 }
 
+// The stamp by header block survives a rename of the file or of a drawer
+// above it, which a stamp by path does not.
+void a_stamp_by_block_survives_renames() {
+    Disk disk(1, 4000);
+    const DirEntry dir = create_dir(disk.v, disk.v.root_block, "drawer");
+    const DirEntry file = create_file(disk.v, dir.header_block, "x.adf");
+    write_all(disk.v, file.header_block, 0, pattern(kBlock, 1));
+    AdfFileStamp then{};
+    CHECK_EQ(adf_file_stamp(disk.v, "drawer/x.adf", then), FsError::Ok);
+    AdfFileStamp now{};
+    CHECK_EQ(adf_file_stamp_at(disk.v, file.header_block, now), FsError::Ok);
+    CHECK(now == then);
+    CHECK_EQ(adf_rename(disk.v, dir.header_block, disk.v.root_block, "moved", kToday),
+             FsError::Ok);
+    CHECK_EQ(adf_file_stamp(disk.v, "drawer/x.adf", now), FsError::NotFound);
+    CHECK_EQ(adf_file_stamp_at(disk.v, file.header_block, now), FsError::Ok);
+    CHECK(now == then);
+    CHECK_EQ(adf_file_stamp_at(disk.v, dir.header_block, now), FsError::NotFound);
+}
+
 }
 
 int main() {
@@ -1216,5 +1236,6 @@ int main() {
     random_operations();
     file_blocks_in_file_order();
     a_stamp_tells_a_changed_file();
+    a_stamp_by_block_survives_renames();
     return check::finish("test_amiga_fs_write");
 }

@@ -213,9 +213,8 @@ private:
 class PartitionFileSource final : public ArchiveSource {
 public:
     PartitionFileSource(const AdfVolume* volume, u32 index, const DirEntry& entry,
-                        const AdfFileStamp& stamp, const char* rest, const char* text)
+                        const AdfFileStamp& stamp, const char* text)
         : volume_(volume), index_(index), entry_(entry), stamp_(stamp) {
-        copy(rest, path_, sizeof path_);
         copy(text, text_, sizeof text_);
     }
 
@@ -226,7 +225,7 @@ public:
             return Status::Gone;
         }
         AdfFileStamp now{};
-        if (adf_file_stamp(*volume_, path_, now) != FsError::Ok || !(now == stamp_)) {
+        if (adf_file_stamp_at(*volume_, entry_.header_block, now) != FsError::Ok || !(now == stamp_)) {
             changed_ = true;
             LogLine().text("archive: ").text(text_).text(": archive file changed").send();
             return Status::Gone;
@@ -273,7 +272,6 @@ private:
     DirEntry entry_;
     AdfFileStamp stamp_;
     bool changed_ = false;
-    char path_[kDiskPathBytes]{};
     char text_[160]{};
 };
 
@@ -661,7 +659,7 @@ ArchiveSource* open_source(const MonitorRequest& request, char (&name)[kDiskPath
             return nullptr;
         }
         PartitionFileSource* source = ::new (std::nothrow)
-            PartitionFileSource(volume, index, entry, stamp, rest, request.path);
+            PartitionFileSource(volume, index, entry, stamp, request.path);
         if (source == nullptr) {
             why = "mount: no memory";
         }

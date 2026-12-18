@@ -1115,6 +1115,25 @@ inline FsError adf_file_stamp(const AdfVolume& v, const char* path, AdfFileStamp
     return FsError::Ok;
 }
 
+// The stamp of the file whose header lies at a block, found without its
+// path: a rename of the file or of a drawer above it leaves the block be.
+inline FsError adf_file_stamp_at(const AdfVolume& v, u32 header_block, AdfFileStamp& out) {
+    using namespace amiga_fs_write_detail;
+    FsError error = FsError::Ok;
+    u8 buf[block_bytes];
+    const u8* header = load_header(v, header_block, buf, error);
+    if (header == nullptr) {
+        return error;
+    }
+    if (long_at(header, l_sec_type) != st_file) {
+        return FsError::NotFound;
+    }
+    out = AdfFileStamp{header_block, long_at(header, l_size),
+                       AmigaDate{long_at(header, l_date), long_at(header, l_date + 1),
+                                 long_at(header, l_date + 2)}};
+    return FsError::Ok;
+}
+
 // Sets the date of a file or directory, or the root's alteration date.
 inline FsError adf_set_date(const AdfVolume& v, u32 block, const AmigaDate& date,
                             const AmigaDate& now) {

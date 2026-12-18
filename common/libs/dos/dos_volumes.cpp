@@ -1056,6 +1056,11 @@ bool DosOps::write_disk(Dos& d, Bus& b, Dos::FileSlot& f, const u8* data, u32 by
         set_io_err(d, b, ERROR_WRITE_PROTECTED);
         return false;
     }
+    // A handle opened for reading cannot write a file a mounted archive reads.
+    if (archive_file_guarded(d, vol, f.entry.header_block)) {
+        set_io_err(d, b, ERROR_OBJECT_IN_USE);
+        return false;
+    }
     u32 written = 0;
     const FsError result = adf_write(d.drives_[vol].volume, f.entry.header_block, f.pos, data,
                                      bytes, amiga_now(d), written);
