@@ -345,7 +345,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-archives check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-archives-monitor check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
@@ -2874,6 +2874,27 @@ else
 check-archives:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
+
+# The Disks tab with an archive on the boot volume: the tab opens, the browser
+# finds the archive in ARCHIVES/LH0 on BOOT:, mounts it a second time as LH1,
+# and E unmounts it again. Then a shell sits in LH0:, so E on its row has to
+# wait ("eject LH0: waiting"), and the unmount goes through once the shell
+# leaves. The image holds the LHA fixture of the tree as ARCHIVES/LH0 only.
+CHECK_ARCHIVES_MONITOR_IMAGE := $(BUILD)/check-archives-monitor.img
+
+$(CHECK_ARCHIVES_MONITOR_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) \
+        $(LHA_CHECK_FIXTURE)
+	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LH0 $(LHA_CHECK_FIXTURE) \
+	    $@ $(LOADER) $(KERNEL)
+
+check-archives-monitor: image $(CHECK_ARCHIVES_MONITOR_IMAGE) $(TEST_DISK)
+	$(BOOT_CHECK) --image $(notdir $(CHECK_ARCHIVES_MONITOR_IMAGE)) --disk $(TEST_DISK) \
+	    --keys "f12 5 end ret ret ret ret ret e f12 $$(tools/keys_of.sh 'cd lh0:') f12 5 down down down down e f12 $$(tools/keys_of.sh 'cd ram:')" \
+	    --absent "panic:" --absent "CRC error" \
+	    "archive: LH0: mounted" "monitor: tab disks" \
+	    "monitor: mount BOOT:ARCHIVES/LH0/subdir.lzh" "archive: LH1: mounted" \
+	    "monitor: unmount LH1" "archive: LH1: unmounted" \
+	    "archive: eject LH0: waiting" "archive: LH0: unmounted"
 
 # Host unit tests: every tests/test_*.cpp is its own program, built with the
 # host compiler under the sanitizers and run in turn.

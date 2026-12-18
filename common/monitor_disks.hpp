@@ -39,11 +39,12 @@ namespace hombre {
 class DisksPage {
 public:
     enum class Key : u8 { Up, Down, PageUp, PageDown, Home, End, Enter, Insert, Escape, Character };
-    enum class Act : u8 { None, Leave, OpenFloppy, OpenArchives, Eject };
+    enum class Act : u8 { None, Leave, OpenFloppy, OpenArchives, Eject, Unmount, CancelUnmount };
 
     struct Outcome {
         Act act = Act::None;
         u32 drive = 0;
+        char device[8]{};  // the archive an unmount or its cancel names
     };
 
     static constexpr u32 kFloppyRows = MonitorSnapshot::kDriveCount;
@@ -71,6 +72,9 @@ public:
     // Enter, Insert or a double click on the selected row.
     Outcome activate(const MonitorSnapshot& snapshot) const;
     void select(u32 index, const MonitorSnapshot& snapshot);
+    // E on the selected row: a drive's disk out, an archive unmounted, or the
+    // wait of an unmount that is waiting given up.
+    Outcome eject(const MonitorSnapshot& snapshot) const;
     // The scroll position kept inside the list.
     void clamp(const MonitorSnapshot& snapshot);
 
@@ -158,11 +162,31 @@ inline DisksPage::Outcome DisksPage::key(Key key, char ch, const MonitorSnapshot
         return Outcome{Act::Leave, 0};
     case Key::Character:
         if (ch == 'e' || ch == 'E') {
-            return selected_ < kFloppyRows ? Outcome{Act::Eject, selected_} : Outcome{};
+            return eject(snapshot);
         }
         return {};
     }
     return {};
+}
+
+inline DisksPage::Outcome DisksPage::eject(const MonitorSnapshot& snapshot) const {
+    if (selected_ < kFloppyRows) {
+        return Outcome{Act::Eject, selected_, {}};
+    }
+    const u32 item = selected_ - kFloppyRows;
+    const u32 held = snapshot.archive_count < kVisible ? snapshot.archive_count : kVisible;
+    if (item >= snapshot.archive_total || item < snapshot.archive_first ||
+        item - snapshot.archive_first >= held) {
+        return {};
+    }
+    const MonitorArchive& archive = snapshot.archives[item - snapshot.archive_first];
+    Outcome outcome;
+    outcome.act = archive.state == MonitorArchiveState::Waiting ? Act::CancelUnmount
+                                                                : Act::Unmount;
+    for (u32 i = 0; i + 1 < sizeof outcome.device && archive.device[i] != '\0'; ++i) {
+        outcome.device[i] = archive.device[i];
+    }
+    return outcome;
 }
 
 // A drive opens the floppy browser; an archive row and the row that mounts

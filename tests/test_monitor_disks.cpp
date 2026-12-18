@@ -469,6 +469,27 @@ void an_archive_row_browses_too_and_a_floppy_browse_lists_images() {
     CHECK(floppy.op == MonitorOp::ListDirectory);
     CHECK_EQ(static_cast<u32>(floppy.filter), static_cast<u32>(MonitorFilter::Images));
 }
+void e_unmounts_an_archive_and_cancels_a_wait() {
+    Rig rig;
+    rig.open_disks();
+    archives(rig, 2);
+    for (u32 i = 0; i < 5; ++i) {
+        rig.key(kUsageDown);
+    }
+    CHECK(rig.row(5)->selected);
+    const MonitorRequest unmount = rig.key(kUsageE);
+    CHECK(unmount.op == MonitorOp::UnmountArchive);
+    CHECK(std::string(unmount.path) == "LZ1");
+    // The row of an unmount that waits asks to cancel it.
+    rig.snapshot.archives[1].state = MonitorArchiveState::Waiting;
+    rig.layout();
+    const MonitorRequest cancel = rig.key(kUsageE);
+    CHECK(cancel.op == MonitorOp::CancelUnmount);
+    CHECK(std::string(cancel.path) == "LZ1");
+    // The mount row, and a row the snapshot has not reached, ask for nothing.
+    rig.key(kUsageEnd);
+    CHECK(rig.key(kUsageE).op == MonitorOp::None);
+}
 
 }
 
@@ -488,6 +509,7 @@ int main() {
     rows_the_snapshot_has_not_reached_yet_show_dots();
     the_scroller_follows_a_drag_and_the_wheel();
     a_click_selects_an_archive_row();
+    e_unmounts_an_archive_and_cancels_a_wait();
     the_mount_row_browses_archives_and_mounts_the_pick();
     an_archive_row_browses_too_and_a_floppy_browse_lists_images();
     return check::finish("test_monitor_disks");

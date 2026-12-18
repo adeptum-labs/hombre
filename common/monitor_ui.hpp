@@ -1582,6 +1582,10 @@ inline MonitorRequest MonitorUi::disks_outcome(const DisksPage::Outcome& outcome
     case DisksPage::Act::Eject:
         drive_index_ = outcome.drive;
         return eject_selected(snapshot);
+    case DisksPage::Act::Unmount:
+        return path_request(MonitorOp::UnmountArchive, 0, outcome.device);
+    case DisksPage::Act::CancelUnmount:
+        return path_request(MonitorOp::CancelUnmount, 0, outcome.device);
     case DisksPage::Act::None:
         break;
     }

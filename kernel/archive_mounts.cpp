@@ -397,6 +397,47 @@ void mount_directory(Dos& dos, const BootVolume& volume, Fat32Reader& reader,
     }
 }
 
+// A line of text built piece by piece, for the status line and the log.
+struct Line {
+    char text[80]{};
+    u32 length = 0;
+
+    Line& add(const char* part) {
+        for (; *part != '\0' && length + 1 < sizeof text; ++part) {
+            text[length++] = *part;
+        }
+        text[length] = '\0';
+        return *this;
+    }
+
+    Line& add(u32 value) {
+        char digits[12];
+        format_u64(digits, sizeof digits, value, 10);
+        return add(digits);
+    }
+};
+
+// The unmounts that wait for the files and locks of their archive to go.
+// Each is told by device and by the mount's serial, so a device that was
+// mounted again meanwhile is not taken away.
+struct Waiting {
+    char device[8];
+    u32 serial;
+    u32 files;  // what was open when the wait was last said
+    u32 locks;
+};
+
+NothrowArray<Waiting> waiting;
+
+bool is_waiting(const char* device) {
+    for (u32 i = 0; i < waiting.size(); ++i) {
+        if (__builtin_strcmp(waiting[i].device, device) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void status(const char* text) {
     boot_disk_publish_status(text, false);
 }
@@ -535,6 +576,123 @@ void mount_request(Dos& dos, const MonitorRequest& request) {
     say_mounted(dos.mount_archive(source, name, -1));
 }
 
+u32 locks_of(const Dos::ArchiveBusy& busy) {
+    return busy.locks + busy.assign_locks + busy.anchors + busy.notifies;
+}
+
+// "eject LH0: waiting, 1 file and 2 locks open", to the status line and the
+// log.
+void say_waiting(const char* device, const Dos::ArchiveBusy& busy) {
+    Line line;
+    line.add("eject ").add(device).add(": waiting, ").add(busy.files);
+    line.add(busy.files == 1 ? " file and " : " files and ").add(locks_of(busy));
+    line.add(locks_of(busy) == 1 ? " lock open" : " locks open");
+    status(line.text);
+    LogLine().text("archive: ").text(line.text).send();
+}
+
+void say_ejected(const char* device, const char* what) {
+    Line line;
+    line.add("eject ").add(device).add(": ").add(what);
+    status(line.text);
+}
+
+// The device name of a request's path: "LH0", without a colon.
+bool device_of(const char* path, char (&device)[8]) {
+    u32 n = 0;
+    for (; path[n] != '\0' && path[n] != ':' && n + 1 < sizeof device; ++n) {
+        device[n] = path[n];
+    }
+    device[n] = '\0';
+    return n != 0 && (path[n] == '\0' || (path[n] == ':' && path[n + 1] == '\0'));
+}
+
+void unmount_request(Dos& dos, const MonitorRequest& request) {
+    char device[8];
+    const VolumeId vol = device_of(request.path, device) ? dos.archive_by_device(device) : kNoVolume;
+    const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
+    if (slot == nullptr) {
+        Line line;
+        line.add("eject ").add(request.path).add(": no such archive");
+        status(line.text);
+        return;
+    }
+    // The device as the slot spells it, which the rows and waits use.
+    char name[8];
+    for (u32 i = 0; i < sizeof name; ++i) {
+        name[i] = slot->device[i];
+    }
+    if (is_waiting(name)) {
+        say_waiting(name, dos.archive_busy(vol));
+        return;
+    }
+    const Dos::ArchiveBusy busy = dos.archive_busy(vol);
+    if (!busy.any() && dos.disk_change_possible() && dos.unmount_archive(vol)) {
+        say_ejected(name, "unmounted");
+        return;
+    }
+    Waiting wait{};
+    for (u32 i = 0; i < sizeof wait.device; ++i) {
+        wait.device[i] = name[i];
+    }
+    wait.serial = slot->serial;
+    wait.files = busy.files;
+    wait.locks = locks_of(busy);
+    if (!waiting.push_back(wait)) {
+        status("eject: no memory");
+        return;
+    }
+    say_waiting(name, busy);
+}
+
+void cancel_request(Dos& dos, const MonitorRequest& request) {
+    char device[8];
+    const VolumeId vol = device_of(request.path, device) ? dos.archive_by_device(device) : kNoVolume;
+    const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
+    const char* name = slot != nullptr ? slot->device : request.path;
+    for (u32 i = 0; i < waiting.size(); ++i) {
+        if (__builtin_strcmp(waiting[i].device, name) == 0) {
+            waiting.erase(i);
+            say_ejected(name, "cancelled");
+            LogLine().text("archive: eject ").text(name).text(": cancelled").send();
+            return;
+        }
+    }
+    say_ejected(name, "not waiting");
+}
+
+// Looks at the waiting unmounts: one that is free goes through when DOS lets
+// its list change; one whose counts changed says so again; one whose archive
+// is gone is dropped.
+void poll_waiting(Dos& dos, bool changes_ok) {
+    for (u32 i = 0; i < waiting.size();) {
+        Waiting& wait = waiting[i];
+        const VolumeId vol = dos.archive_by_device(wait.device);
+        const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
+        if (slot == nullptr || slot->serial != wait.serial) {
+            waiting.erase(i);
+            continue;
+        }
+        const Dos::ArchiveBusy busy = dos.archive_busy(vol);
+        if (!busy.any() && changes_ok) {
+            char device[8];
+            for (u32 n = 0; n < sizeof device; ++n) {
+                device[n] = wait.device[n];
+            }
+            if (dos.unmount_archive(vol)) {
+                waiting.erase(i);
+                say_ejected(device, "unmounted");
+                continue;
+            }
+        } else if (busy.files != wait.files || locks_of(busy) != wait.locks) {
+            wait.files = busy.files;
+            wait.locks = locks_of(busy);
+            say_waiting(wait.device, busy);
+        }
+        ++i;
+    }
+}
+
 // The mounts whose lost source was already said.
 constinit u32* said_gone = nullptr;
 constinit u32 said_gone_count = 0;
@@ -592,9 +750,10 @@ void make_row(const Dos& dos, VolumeId vol, MonitorArchive& row) {
     put_text(row.volume, sizeof row.volume, dos.volume_name(vol));
     slot->volume->source().describe(row.source, sizeof row.source);
     row.files = slot->files;
-    row.state = !slot->volume->source().present() ? MonitorArchiveState::SourceGone
-                : slot->damaged                   ? MonitorArchiveState::Damaged
-                                                  : MonitorArchiveState::Ok;
+    row.state = is_waiting(slot->device)                ? MonitorArchiveState::Waiting
+                : !slot->volume->source().present()     ? MonitorArchiveState::SourceGone
+                : slot->damaged                         ? MonitorArchiveState::Damaged
+                                                        : MonitorArchiveState::Ok;
 }
 
 bool same_row(const MonitorArchive& a, const MonitorArchive& b) {
@@ -703,6 +862,12 @@ void archive_mounts_request(Dos& dos, const MonitorRequest& request) {
     case MonitorOp::MountArchive:
         mount_request(dos, request);
         break;
+    case MonitorOp::UnmountArchive:
+        unmount_request(dos, request);
+        break;
+    case MonitorOp::CancelUnmount:
+        cancel_request(dos, request);
+        break;
     default:
         break;
     }
@@ -740,7 +905,9 @@ void archive_mounts_snapshot(MonitorSnapshot& out, u32 first_row) {
 }
 
 void archive_mounts_poll(Dos* dos, bool changes_ok) {
-    (void)changes_ok;
+    if (dos != nullptr) {
+        poll_waiting(*dos, changes_ok);
+    }
     publish_rows(dos);
     if (dos == nullptr) {
         return;
