@@ -138,6 +138,11 @@ Hombre decodes PNG and JPEG pictures with
 MIT license (`Apache-2.0 OR MIT`); see the `LICENSE`, `LICENSE-APACHE` and
 `LICENSE-MIT` files there.
 
+Hombre reads LHA archives with the decoders of
+[lhasa](https://github.com/fragglet/lhasa) 0.6.0, copied unmodified into
+`third_party/lhasa`. lhasa is licensed under the ISC license, "Copyright (c)
+2011-2025, Simon Howard"; see `third_party/lhasa/COPYING.md`.
+
 Hombre ships Intel's WiFi firmware unmodified, under Intel's licence, from
 `firmware/intel` in the source (see
 `firmware/intel/LICENCE.iwlwifi_firmware`); the boot images carry it in

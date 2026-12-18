@@ -1,0 +1,56 @@
+lhasa 0.6.0: LHA decoders for the archive volumes.
+
+From https://github.com/fragglet/lhasa, tag v0.6.0, commit
+  75ed83559f23e9538e0045c62f53f77ab03d03d6 (2026-06-17).
+
+Licence: ISC, "Copyright (c) 2011-2025, Simon Howard", in COPYING.md.
+
+Only the decoders are vendored. lhasa's reader and header parser are not:
+Hombre parses LHA headers itself (common/archive/lha_header.cpp).
+Unmodified. The files keep lhasa's layout; their paths below are relative
+to the lhasa repository root, and COPYING.md and SOURCE are at this level.
+
+File and SHA-256:
+
+COPYING.md
+  bf7b055c63205cfc1fea175ea7638f7e7f237bab3eabf2a9fd2bb5c8872edefb
+lib/public/lha_decoder.h
+  97feece5496c4723a704c70ac2b73fb487d3c4aaddcba0eee49b80f1a5f11cad
+lib/bit_stream_reader.c
+  5dce5a49905f9d4e829e57b650f3bb94c89fa6e5b2f4faa2dadcdbf4a38aaf1e
+lib/crc16.c
+  eab8cd57564de54087f9056e86af7b2f75cc5909bfef7bf9fa2b2ddeb621bfc0
+lib/lh1_decoder.c
+  b796a11c0ef0a9603b5017fe89538cd904c74425bec90c8430c14a0a1ad2250e
+lib/lh5_decoder.c
+  a122e6ab8ebd446cabe1e94792fdb4679a0fb0e945767570cb13c9fa23363b08
+lib/lh6_decoder.c
+  87cb0005eb6c8cd8460177188151b0570663066e9bf26b20b0d012d202e3927c
+lib/lh7_decoder.c
+  1a9607794bd80cea4b3c877d0493d6f5408599d21b443e261bd94d1ace6cd6b0
+lib/lha_decoder.c
+  aeb1d66ed4ac3f07cdf25008692177c07b259d86bd233f2abd4fc56e7e0faf25
+lib/lh_new_decoder.c
+  ce73cf813c60b49a3be9a2af010a9a051631e3c3a194a172893c4f12fdeb26c6
+lib/lhx_decoder.c
+  1ecc5c76148584c484a18279cf81e33b7c7b6b7e7c80559d409ff00f64ece9e4
+lib/lk7_decoder.c
+  055f4bca198fba2289885f198ef4638dc5fe7cd215e975d5eff121ff1f7dc070
+lib/lz5_decoder.c
+  08fe3ddb86e42145300f68d76e2a1f1a281f798c3cc6b77d66a2c03b985bb20b
+lib/lzs_decoder.c
+  004a57c099e905d8bd9590aaadc75830e3ccfb4506d3b90b728773129456eef6
+lib/null_decoder.c
+  b49c7e25469dbab46956969dbd890fabe59b31db8d8d5e09219667cfe3ad3283
+lib/pm1_decoder.c
+  91b081239ba54734e53ca372a544a41e3819258e7f18c4d6ad9a83f19bf881c8
+lib/pm2_decoder.c
+  51d5b5b3f93570f74f95a9353331e227ae4ba6d032645d7ceaea412ad044dc24
+lib/pma_common.c
+  c77753aa6b7bd100d6ec2d5704730c097bdf1293a60b743e8c19c2c6bebe0d6a
+lib/tree_decode.c
+  d51ad3e956ddaac4bb85766163c5c0c30921011fc6e77eba3010f1d3fa60c1d2
+lib/crc16.h
+  2c81ae8d3663caab7de7e1e9bd04ea2932e55554fb12026106b7a5ccadd3ad9f
+lib/lha_decoder.h
+  b02201766e803cc983607c7da39ec23c1a0681c6ab46d539a20ff4fd6b674cd3
