@@ -684,8 +684,9 @@ void DosOps::get_device_proc(void* ctx, Machine& m) {
                 return;
             }
             if (!alloc_assign_lock(d, b, resolved, entry, dvp_lock)) {
-                const u32 lock_err = (entry.volume == Dos::kVolRam && entry.header_block > 0 &&
-                                      ram_node_busy(d, entry.header_block - 1, false))
+                const u32 lock_err = (ram_fs_of(d, entry.volume) != nullptr &&
+                                      entry.header_block > 0 &&
+                                      ram_node_busy(d, entry.volume, entry.header_block - 1, false))
                                          ? ERROR_OBJECT_IN_USE
                                          : ERROR_NO_FREE_STORE;
                 fail(d, b, lock_err, 0);

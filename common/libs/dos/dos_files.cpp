@@ -148,7 +148,8 @@ bool DosOps::write_slot(Dos& d, Bus& b, u32 slot, const u8* data, u32 bytes) {
         return false;
     }
     f.written = true;
-    if (f.entry.volume != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, f.entry.volume);
+    if (fs == nullptr) {
         return write_disk(d, b, f, data, bytes);
     }
     if (f.entry.header_block == 0) {
@@ -158,17 +159,17 @@ bool DosOps::write_slot(Dos& d, Bus& b, u32 slot, const u8* data, u32 bytes) {
     f.has_unget = false;
     f.has_last = false;
     const u32 node = f.entry.header_block - 1;
-    if (ram_denies(d, node, kFibfWrite)) {
+    if (ram_denies(*fs, node, kFibfWrite)) {
         set_io_err(d, b, ERROR_WRITE_PROTECTED);
         return false;
     }
-    const u32 err = d.ram_.write(node, f.pos, data, bytes);
+    const u32 err = fs->write(node, f.pos, data, bytes);
     if (err != 0) {
         set_io_err(d, b, err);
         return false;
     }
     f.pos += bytes;
-    f.entry.size = d.ram_.node(node).size;
+    f.entry.size = fs->node(node).size;
     return true;
 }
 
@@ -308,7 +309,7 @@ bool DosOps::read_from_slot(Dos& d, Bus& b, u32 slot, u8* to, u32 length, u32& g
             u32 n_got = 0;
             const u32 err = fs_read(d, f.entry, f.pos, to + got, n, n_got);
             if (err != 0) {
-                set_io_err(d, b, f.entry.volume == Dos::kVolRam ? err : ERROR_NOT_A_DOS_DISK);
+                set_io_err(d, b, ram_fs_of(d, f.entry.volume) != nullptr ? err : ERROR_NOT_A_DOS_DISK);
                 return false;
             }
             f.pos += n_got;
@@ -444,7 +445,8 @@ void DosOps::open(void* ctx, Machine& m) {
         native::set_result(m, handle_bptr(d, static_cast<u32>(slot)));
         return;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         open_disk(d, b, slot, vol, resolved, mode);
         return;
     }
@@ -460,12 +462,12 @@ void DosOps::open(void* ctx, Machine& m) {
         const char* leaf = nullptr;
         split_parent_and_leaf(resolved, parent, leaf);
         u32 parent_node = RamFs::kNone;
-        const u32 p_err = d.ram_.find_path(parent, parent_node);
+        const u32 p_err = fs->find_path(parent, parent_node);
         if (p_err != 0) {
             fail(d, b, p_err == ERROR_OBJECT_NOT_FOUND ? ERROR_DIR_NOT_FOUND : p_err, 0);
             return false;
         }
-        if (!d.ram_.node(parent_node).is_dir) {
+        if (!fs->node(parent_node).is_dir) {
             fail(d, b, ERROR_DIR_NOT_FOUND, 0);
             return false;
         }
@@ -474,12 +476,12 @@ void DosOps::open(void* ctx, Machine& m) {
             return false;
         }
         u32 existing = RamFs::kNone;
-        if (d.ram_.find(parent_node, leaf, existing) == 0 &&
-            ram_denies(d, existing, kFibfWrite)) {
+        if (fs->find(parent_node, leaf, existing) == 0 &&
+            ram_denies(*fs, existing, kFibfWrite)) {
             fail(d, b, ERROR_WRITE_PROTECTED, 0);
             return false;
         }
-        const u32 c_err = d.ram_.create_file(parent_node, leaf, node);
+        const u32 c_err = fs->create_file(parent_node, leaf, node);
         if (c_err != 0) {
             fail(d, b, c_err, 0);
             return false;
@@ -493,19 +495,19 @@ void DosOps::open(void* ctx, Machine& m) {
         }
         exclusive = true;
     } else {
-        const u32 err = d.ram_.find_path(resolved, node);
+        const u32 err = fs->find_path(resolved, node);
         if (err == 0) {
-            if (d.ram_.node(node).is_dir) {
+            if (fs->node(node).is_dir) {
                 fail(d, b, ERROR_OBJECT_WRONG_TYPE, 0);
                 return;
             }
             const u32 needs = mode == MODE_READWRITE ? kFibfWrite : kFibfRead;
-            if (ram_denies(d, node, needs)) {
+            if (ram_denies(*fs, node, needs)) {
                 fail(d, b, needs == kFibfWrite ? ERROR_WRITE_PROTECTED : ERROR_READ_PROTECTED,
                      0);
                 return;
             }
-            if (ram_node_busy(d, node, false)) {
+            if (ram_node_busy(d, vol, node, false)) {
                 fail(d, b, ERROR_OBJECT_IN_USE, 0);
                 return;
             }
@@ -522,9 +524,9 @@ void DosOps::open(void* ctx, Machine& m) {
             return;
         }
     }
-    const DirEntry entry = ram_entry(d, node);
+    const DirEntry entry = ram_entry(*fs, vol, node);
     char canonical[Dos::kMaxPath];
-    ram_node_path(d.ram_, node, canonical);
+    ram_node_path(*fs, node, canonical);
     open_slot(d, static_cast<u32>(slot),
               make_file_slot(Dos::Stream::File, entry, canonical, d.cur_owner(), exclusive));
     retain_entry(d, entry);
@@ -1061,17 +1063,18 @@ void DosOps::set_file_size(void* ctx, Machine& m) {
     }
     const u32 target = static_cast<u32>(new_size);
     u32 err = 0;
-    if (f.entry.volume != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, f.entry.volume);
+    if (fs == nullptr) {
         err = disk_denies(d, f.entry, kFibfWrite)
                   ? ERROR_WRITE_PROTECTED
                   : finish_write(d, f.entry.volume,
                                  adf_set_size(d.drives_[f.entry.volume].volume,
                                               f.entry.header_block, target, amiga_now(d)));
-    } else if (ram_denies(d, node, kFibfWrite)) {
+    } else if (ram_denies(*fs, node, kFibfWrite)) {
         fail(d, b, ERROR_WRITE_PROTECTED, 0xFFFFFFFF);
         return;
     } else {
-        err = d.ram_.set_size(node, target);
+        err = fs->set_size(node, target);
     }
     if (err != 0) {
         fail(d, b, err, 0xFFFFFFFF);

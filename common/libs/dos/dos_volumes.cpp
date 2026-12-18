@@ -98,19 +98,19 @@ u32 DosOps::pick_boot_volume(const Dos& d) {
     return boot;
 }
 
-DirEntry DosOps::ram_entry(const Dos& d, u32 node) {
-    const RamFs::Node& n = d.ram_.node(node);
+DirEntry DosOps::ram_entry(const RamFs& fs, VolumeId vol, u32 node) {
+    const RamFs::Node& n = fs.node(node);
     DirEntry e{};
     copy_cstr(e.name, n.name, sizeof e.name);
     e.is_dir = n.is_dir;
     e.size = n.is_dir ? 0 : n.size;
     e.header_block = node + 1;
-    e.volume = Dos::kVolRam;
+    e.volume = vol;
     return e;
 }
 
 bool DosOps::is_root_entry(const Dos& d, const DirEntry& entry) {
-    if (entry.volume == Dos::kVolRam) {
+    if (ram_fs_of(d, entry.volume) != nullptr) {
         return entry.header_block == 1;
     }
     const AdfVolume* disk = disk_of(d, entry.volume);
@@ -344,13 +344,13 @@ DirEntry DosOps::overlay_entry(VolumeId vol, const Dos::OverlayFile& file) {
 
 // The volume's own lookup, without the built-in files.
 u32 DosOps::base_find(const Dos& d, VolumeId vol, const char* path, DirEntry& out) {
-    if (vol == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, vol)) {
         u32 node = RamFs::kNone;
-        const u32 err = d.ram_.find_path(path, node);
+        const u32 err = fs->find_path(path, node);
         if (err != 0) {
             return err;
         }
-        out = ram_entry(d, node);
+        out = ram_entry(*fs, vol, node);
         return 0;
     }
     if (vol == Dos::kVolRomFonts) {
@@ -449,19 +449,19 @@ u32 DosOps::list_drive(const Dos& d, VolumeId vol, const char* path, DirVisitor 
 }
 
 u32 DosOps::fs_list(const Dos& d, VolumeId vol, const char* path, DirVisitor visitor, void* ctx) {
-    if (vol == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, vol)) {
         u32 dir = RamFs::kNone;
-        const u32 err = d.ram_.find_path(path, dir);
+        const u32 err = fs->find_path(path, dir);
         if (err != 0) {
             return err;
         }
-        if (!d.ram_.node(dir).is_dir) {
+        if (!fs->node(dir).is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
-        for (u32 child = d.ram_.next_child(dir, RamFs::kNone); child != RamFs::kNone;
-             child = d.ram_.next_child(dir, child)) {
+        for (u32 child = fs->next_child(dir, RamFs::kNone); child != RamFs::kNone;
+             child = fs->next_child(dir, child)) {
             if (visitor != nullptr) {
-                visitor(ctx, ram_entry(d, child));
+                visitor(ctx, ram_entry(*fs, vol, child));
             }
         }
         list_overlay(d, vol, path, visitor, ctx);
@@ -472,22 +472,22 @@ u32 DosOps::fs_list(const Dos& d, VolumeId vol, const char* path, DirVisitor vis
 
 u32 DosOps::fs_list_from(const Dos& d, const DirEntry& dir, const char* path, u32 after_key,
                          bool from_start, DirVisitor visitor, void* ctx) {
-    if (dir.volume == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, dir.volume)) {
         if (dir.header_block == 0) {
             return ERROR_OBJECT_NOT_FOUND;
         }
         const u32 dir_node = dir.header_block - 1;
-        if (!d.ram_.valid(dir_node)) {
+        if (!fs->valid(dir_node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        if (!d.ram_.node(dir_node).is_dir) {
+        if (!fs->node(dir_node).is_dir) {
             return ERROR_OBJECT_WRONG_TYPE;
         }
         const u32 start = (from_start || after_key == 0) ? RamFs::kNone : (after_key - 1);
-        for (u32 child = d.ram_.next_child(dir_node, start); child != RamFs::kNone;
-             child = d.ram_.next_child(dir_node, child)) {
+        for (u32 child = fs->next_child(dir_node, start); child != RamFs::kNone;
+             child = fs->next_child(dir_node, child)) {
             if (visitor != nullptr) {
-                visitor(ctx, ram_entry(d, child));
+                visitor(ctx, ram_entry(*fs, dir.volume, child));
             }
         }
         list_overlay(d, dir.volume, path, visitor, ctx);
@@ -506,12 +506,12 @@ u32 DosOps::fs_read(const Dos& d, const DirEntry& entry, u32 pos, u8* dst, u32 n
         got = count;
         return 0;
     }
-    if (entry.volume == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, entry.volume)) {
         if (entry.header_block == 0) {
             got = 0;
             return ERROR_OBJECT_NOT_FOUND;
         }
-        return d.ram_.read(entry.header_block - 1, pos, dst, n, got);
+        return fs->read(entry.header_block - 1, pos, dst, n, got);
     }
     const AdfVolume* disk = disk_of(d, entry.volume);
     if (disk == nullptr) {
@@ -526,15 +526,15 @@ u32 DosOps::fs_size(const Dos& d, const DirEntry& entry) {
     if (const Dos::OverlayFile* file = overlay_file_of(d, entry)) {
         return file->size;
     }
-    if (entry.volume == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, entry.volume)) {
         if (entry.header_block == 0) {
             return 0;
         }
         const u32 node = entry.header_block - 1;
-        if (!d.ram_.valid(node) || d.ram_.node(node).is_dir) {
+        if (!fs->valid(node) || fs->node(node).is_dir) {
             return 0;
         }
-        return d.ram_.node(node).size;
+        return fs->node(node).size;
     }
     // A disk that can be written is asked, as another handle may have changed the file.
     if (!entry.is_dir && writable_disk(d, entry.volume)) {
@@ -600,15 +600,15 @@ u32 DosOps::fs_meta(const Dos& d, const DirEntry& entry, FsMeta& out) {
         out.protection = kFibfWrite | kFibfDelete;
         return 0;
     }
-    if (entry.volume == Dos::kVolRam) {
+    if (const RamFs* fs = ram_fs_of(d, entry.volume)) {
         if (entry.header_block == 0) {
             return ERROR_OBJECT_NOT_FOUND;
         }
         const u32 node = entry.header_block - 1;
-        if (!d.ram_.valid(node)) {
+        if (!fs->valid(node)) {
             return ERROR_OBJECT_NOT_FOUND;
         }
-        const RamFs::Node& n = d.ram_.node(node);
+        const RamFs::Node& n = fs->node(node);
         out.type = node == 0 ? ST_ROOT : (n.is_dir ? ST_USERDIR : ST_FILE);
         out.size = n.is_dir ? 0 : n.size;
         out.num_blocks = n.is_dir || n.size == 0 ? 0 : (n.size - 1) / 512 + 1;

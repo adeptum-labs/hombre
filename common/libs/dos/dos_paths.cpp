@@ -72,8 +72,8 @@ void DosOps::release_lock(Dos& d, u32 bptr) {
 
 bool DosOps::alloc_assign_lock(Dos& d, Bus& b, const char* path, const DirEntry& entry,
                                u32& out_bptr) {
-    if (entry.volume == Dos::kVolRam && entry.header_block > 0 &&
-        ram_node_busy(d, entry.header_block - 1, false)) {
+    if (ram_fs_of(d, entry.volume) != nullptr && entry.header_block > 0 &&
+        ram_node_busy(d, entry.volume, entry.header_block - 1, false)) {
         return false;
     }
     for (u32 i = 0; i < Dos::kMaxAssignLocks; ++i) {
@@ -359,8 +359,8 @@ bool DosOps::resolve_late_assign(Dos& d, Bus& b, Dos::AssignEntry& e, u32& error
     }
     u32 lock_bptr = 0;
     if (!alloc_assign_lock(d, b, resolved, entry, lock_bptr)) {
-        error = (entry.volume == Dos::kVolRam && entry.header_block > 0 &&
-                 ram_node_busy(d, entry.header_block - 1, false))
+        error = (ram_fs_of(d, entry.volume) != nullptr && entry.header_block > 0 &&
+                 ram_node_busy(d, entry.volume, entry.header_block - 1, false))
                     ? ERROR_OBJECT_IN_USE
                     : ERROR_NO_FREE_STORE;
         return false;
@@ -876,8 +876,9 @@ bool DosOps::locate_readable(Dos& d, const char* name, DirEntry& entry, u32& err
     }
     if (entry.is_dir) {
         error = ERROR_OBJECT_WRONG_TYPE;
-    } else if (entry.volume == Dos::kVolRam && entry.header_block > 0 &&
-               ram_denies(d, entry.header_block - 1, kFibfRead)) {
+    } else if (const RamFs* fs = ram_fs_of(d, entry.volume);
+               fs != nullptr && entry.header_block > 0 &&
+               ram_denies(*fs, entry.header_block - 1, kFibfRead)) {
         error = ERROR_READ_PROTECTED;
     } else {
         return true;

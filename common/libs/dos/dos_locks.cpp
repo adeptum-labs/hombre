@@ -601,7 +601,7 @@ bool DosOps::ex_next_impl(Dos& d, Bus& b, u32 lock_bptr, u32 fib,
         return false;
     }
     const bool first = after == dir.header_block ||
-                       (dir.volume == Dos::kVolRam && !is_overlay_key(after));
+                       (ram_fs_of(d, dir.volume) != nullptr && !is_overlay_key(after));
     NextEntry next{after, first, false, false, DirEntry{}};
     const u32 err = fs_list_from(d, dir, path, after,
                                  after == dir.header_block || after == 0,

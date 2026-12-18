@@ -673,7 +673,7 @@ void DosOps::match_next(void* ctx, Machine& m) {
         return;
     }
     const bool first = cur.first ||
-                       (cur.dir.volume == Dos::kVolRam && !is_overlay_key(cur.after));
+                       (ram_fs_of(d, cur.dir.volume) != nullptr && !is_overlay_key(cur.after));
     MatchVisitor mv{cur.after, first, false, false, s.tokens, DirEntry{}};
     const u32 list_err =
         fs_list_from(d, cur.dir, cur.dir_path, cur.after, cur.first, MatchVisitor::visit, &mv);
@@ -873,7 +873,7 @@ void DosOps::ex_all(void* ctx, Machine& m) {
         }
         match_pat = match_tokens;
     }
-    const bool seen = dir.volume == Dos::kVolRam && !is_overlay_key(after);
+    const bool seen = ram_fs_of(d, dir.volume) != nullptr && !is_overlay_key(after);
     ExAllCollector col{d, b, buffer, size, type, hdr_size, after, match_pat, seen,
                        0, 0, 0, after, false, false, false};
     const u32 err =

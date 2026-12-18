@@ -477,7 +477,7 @@ struct DosOps {
     // RAM: and the disks that can be written; every other volume refuses
     // changes with ERROR_DISK_WRITE_PROTECTED.
     static bool writable(const Dos& d, VolumeId vol) {
-        return vol == Dos::kVolRam || writable_disk(d, vol);
+        return ram_fs_of(d, vol) != nullptr || writable_disk(d, vol);
     }
 
     static const char* volume_name(const Dos& d, VolumeId vol);
@@ -514,22 +514,33 @@ struct DosOps {
     static constexpr u32 kFibfWrite = 1u << 2;
     static constexpr u32 kFibfRead = 1u << 3;
 
-    static bool ram_denies(const Dos& d, u32 node, u32 bit) {
-        return d.ram_.valid(node) && (d.ram_.node(node).protection & bit) != 0;
+    // The file system of a volume that lives in memory: RAM: itself. Null
+    // for every volume that lives on a disk.
+    static RamFs* ram_fs_of(Dos& d, VolumeId vol) {
+        return vol == Dos::kVolRam ? &d.ram_ : nullptr;
+    }
+    static const RamFs* ram_fs_of(const Dos& d, VolumeId vol) {
+        return vol == Dos::kVolRam ? &d.ram_ : nullptr;
     }
 
-    static DirEntry ram_entry(const Dos& d, u32 node);
+    static bool ram_denies(const RamFs& fs, u32 node, u32 bit) {
+        return fs.valid(node) && (fs.node(node).protection & bit) != 0;
+    }
+
+    static DirEntry ram_entry(const RamFs& fs, VolumeId vol, u32 node);
     static bool is_root_entry(const Dos& d, const DirEntry& entry);
 
     static void retain_entry(Dos& d, const DirEntry& entry) {
-        if (entry.volume == Dos::kVolRam && entry.header_block > 0) {
-            d.ram_.retain(entry.header_block - 1);
+        RamFs* fs = ram_fs_of(d, entry.volume);
+        if (fs != nullptr && entry.header_block > 0) {
+            fs->retain(entry.header_block - 1);
         }
     }
 
     static void release_entry(Dos& d, const DirEntry& entry) {
-        if (entry.volume == Dos::kVolRam && entry.header_block > 0) {
-            d.ram_.release(entry.header_block - 1);
+        RamFs* fs = ram_fs_of(d, entry.volume);
+        if (fs != nullptr && entry.header_block > 0) {
+            fs->release(entry.header_block - 1);
         }
     }
 
@@ -537,8 +548,8 @@ struct DosOps {
                             const Dos::LockSlot* changed_lock = nullptr,
                             const Dos::FileSlot* changed_file = nullptr);
 
-    static bool ram_node_busy(const Dos& d, u32 node, bool want_exclusive) {
-        return object_busy(d, Dos::kVolRam, node + 1, want_exclusive);
+    static bool ram_node_busy(const Dos& d, VolumeId vol, u32 node, bool want_exclusive) {
+        return object_busy(d, vol, node + 1, want_exclusive);
     }
 
     static bool ram_is_at_or_below(const RamFs& ram, u32 node, u32 ancestor);
@@ -1238,7 +1249,7 @@ struct DosOps {
                                   char (&resolved)[Dos::kMaxPath], u32& error,
                                   VolumeId zero_vol = kBootVolume);
     static bool ram_subtree_paths_fit(const RamFs& ram, u32 root);
-    static void update_renamed_paths(Dos& d, Bus& b, u32 renamed_node);
+    static void update_renamed_paths(Dos& d, Bus& b, VolumeId vol, u32 renamed_node);
     static u32 delete_resolved(Dos& d, VolumeId vol, const char* resolved);
     static bool delete_file_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
                                  VolumeId zero_vol = kBootVolume);

@@ -618,7 +618,8 @@ bool Dos::write_file_body(const char* name, const u8* data, u32 bytes, u32& erro
         }
         return false;
     }
-    if (vol != kVolRam) {
+    RamFs* fs = DosOps::ram_fs_of(*this, vol);
+    if (fs == nullptr) {
         error = DosOps::write_disk_file(*this, vol, resolved, data, bytes);
         if (error != 0) {
             set_last_error(error);
@@ -634,32 +635,32 @@ bool Dos::write_file_body(const char* name, const u8* data, u32 bytes, u32& erro
     const char* leaf = nullptr;
     DosOps::split_parent_and_leaf(resolved, parent, leaf);
     u32 parent_node = RamFs::kNone;
-    const u32 p_err = ram_.find_path(parent, parent_node);
+    const u32 p_err = fs->find_path(parent, parent_node);
     if (p_err != 0) {
         error = p_err == ERROR_OBJECT_NOT_FOUND ? ERROR_DIR_NOT_FOUND : p_err;
         set_last_error(error);
         return false;
     }
-    if (!ram_.node(parent_node).is_dir) {
+    if (!fs->node(parent_node).is_dir) {
         error = ERROR_DIR_NOT_FOUND;
         set_last_error(error);
         return false;
     }
     u32 existing = RamFs::kNone;
-    if (ram_.find(parent_node, leaf, existing) == 0 &&
-        DosOps::ram_denies(*this, existing, DosOps::kFibfWrite)) {
+    if (fs->find(parent_node, leaf, existing) == 0 &&
+        DosOps::ram_denies(*fs, existing, DosOps::kFibfWrite)) {
         error = ERROR_WRITE_PROTECTED;
         set_last_error(error);
         return false;
     }
     u32 node = RamFs::kNone;
-    const u32 c_err = ram_.create_file(parent_node, leaf, node);
+    const u32 c_err = fs->create_file(parent_node, leaf, node);
     if (c_err != 0) {
         error = c_err;
         set_last_error(error);
         return false;
     }
-    const u32 w_err = ram_.write(node, 0, data, bytes);
+    const u32 w_err = fs->write(node, 0, data, bytes);
     if (w_err != 0) {
         error = w_err;
         set_last_error(error);
@@ -727,7 +728,8 @@ bool Dos::delete_file_body(const char* name, u32& error) {
         set_last_error(error);
         return false;
     }
-    if (vol != kVolRam) {
+    RamFs* fs = DosOps::ram_fs_of(*this, vol);
+    if (fs == nullptr) {
         error = DosOps::delete_disk_object(*this, vol, resolved, false);
         if (error != 0) {
             set_last_error(error);
@@ -740,18 +742,18 @@ bool Dos::delete_file_body(const char* name, u32& error) {
         return false;
     }
     u32 node = RamFs::kNone;
-    const u32 f_err = ram_.find_path(resolved, node);
+    const u32 f_err = fs->find_path(resolved, node);
     if (f_err != 0) {
         error = f_err;
         set_last_error(error);
         return false;
     }
-    if (node == 0 || ram_.node(node).is_dir) {
+    if (node == 0 || fs->node(node).is_dir) {
         error = ERROR_OBJECT_WRONG_TYPE;
         set_last_error(error);
         return false;
     }
-    const u32 r_err = ram_.remove(node);
+    const u32 r_err = fs->remove(node);
     if (r_err != 0) {
         error = r_err;
         set_last_error(error);

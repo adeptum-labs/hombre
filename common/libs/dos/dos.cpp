@@ -786,7 +786,7 @@ bool Dos::add_ram_defaults() {
         bool table_full = false;
         if (DosOps::find_assign(*this, def.assign, length_of(def.assign)) == nullptr &&
             !DosOps::add_default_assign(*this, b, def.assign, def.drawer,
-                                        DosOps::ram_entry(*this, node), table_full)) {
+                                        DosOps::ram_entry(ram_, kVolRam, node), table_full)) {
             return false;
         }
     }

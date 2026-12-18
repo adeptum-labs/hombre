@@ -30,9 +30,8 @@ using namespace dos_detail;
 // The blocks of the volume an entry is on and how many are used, as
 // Info reports them.
 void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used) {
-    if (entry.volume == Dos::kVolRam) {
-        const u64 blocks_used =
-            (d.ram_.bytes_used() + 511u) / 512u + d.ram_.used_nodes();
+    if (const RamFs* fs = ram_fs_of(d, entry.volume)) {
+        const u64 blocks_used = (fs->bytes_used() + 511u) / 512u + fs->used_nodes();
         const u32 total =
             blocks_used > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<u32>(blocks_used);
         blocks = total > 1u ? total : 1u;
@@ -196,14 +195,15 @@ bool DosOps::ram_subtree_paths_fit(const RamFs& ram, u32 root) {
     }
 }
 
-void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
+void DosOps::update_renamed_paths(Dos& d, Bus& b, VolumeId vol, u32 renamed_node) {
+    RamFs& fs = *ram_fs_of(d, vol);
     auto update_lock_slot = [&](Dos::LockSlot& l) {
-        if (l.used && l.entry.volume == Dos::kVolRam && l.entry.header_block > 0) {
+        if (l.used && l.entry.volume == vol && l.entry.header_block > 0) {
             const u32 node = l.entry.header_block - 1;
-            if (ram_is_at_or_below(d.ram_, node, renamed_node)) {
-                ram_node_path(d.ram_, node, l.path);
+            if (ram_is_at_or_below(fs, node, renamed_node)) {
+                ram_node_path(fs, node, l.path);
                 if (node == renamed_node) {
-                    copy_cstr(l.entry.name, d.ram_.node(node).name, sizeof l.entry.name);
+                    copy_cstr(l.entry.name, fs.node(node).name, sizeof l.entry.name);
                 }
             }
         }
@@ -216,13 +216,13 @@ void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
     }
     for (u32 i = kConsoleOut + 1; i < d.files_.size(); ++i) {
         Dos::FileSlot& f = d.files_[i];
-        if (f.stream == Dos::Stream::File && f.entry.volume == Dos::kVolRam &&
+        if (f.stream == Dos::Stream::File && f.entry.volume == vol &&
             f.entry.header_block > 0) {
             const u32 node = f.entry.header_block - 1;
-            if (ram_is_at_or_below(d.ram_, node, renamed_node)) {
-                ram_node_path(d.ram_, node, f.path);
+            if (ram_is_at_or_below(fs, node, renamed_node)) {
+                ram_node_path(fs, node, f.path);
                 if (node == renamed_node) {
-                    copy_cstr(f.entry.name, d.ram_.node(node).name, sizeof f.entry.name);
+                    copy_cstr(f.entry.name, fs.node(node).name, sizeof f.entry.name);
                 }
             }
         }
@@ -230,13 +230,13 @@ void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
     for (Dos::AnchorSlot& a : d.anchors_) {
         for (u32 i = 0; i < a.depth && i < Dos::kMaxAnchorDepth; ++i) {
             Dos::AnchorLevel& lvl = a.levels[i];
-            if (lvl.dir.volume == Dos::kVolRam && lvl.dir.header_block > 0) {
+            if (lvl.dir.volume == vol && lvl.dir.header_block > 0) {
                 const u32 node = lvl.dir.header_block - 1;
-                if (ram_is_at_or_below(d.ram_, node, renamed_node)) {
-                    ram_node_path(d.ram_, node, lvl.dir_path);
+                if (ram_is_at_or_below(fs, node, renamed_node)) {
+                    ram_node_path(fs, node, lvl.dir_path);
                     if (node == renamed_node) {
-                        copy_cstr(lvl.dir.name, d.ram_.node(node).name, sizeof lvl.dir.name);
-                        copy_cstr(lvl.dir_label, d.ram_.node(node).name, sizeof lvl.dir_label);
+                        copy_cstr(lvl.dir.name, fs.node(node).name, sizeof lvl.dir.name);
+                        copy_cstr(lvl.dir_label, fs.node(node).name, sizeof lvl.dir_label);
                     }
                 }
             }
@@ -252,13 +252,13 @@ void DosOps::update_renamed_paths(Dos& d, Bus& b, u32 renamed_node) {
             continue;
         }
         const Dos::LockSlot* cur_slot = find_lock_slot(d, cur);
-        if (cur_slot == nullptr || cur_slot->entry.volume != Dos::kVolRam ||
+        if (cur_slot == nullptr || cur_slot->entry.volume != vol ||
             cur_slot->entry.header_block == 0 ||
-            !ram_is_at_or_below(d.ram_, cur_slot->entry.header_block - 1, renamed_node)) {
+            !ram_is_at_or_below(fs, cur_slot->entry.header_block - 1, renamed_node)) {
             continue;
         }
         char full_name[kMaxName];
-        format_volume_path(volume_name(d, Dos::kVolRam), cur_slot->path, full_name,
+        format_volume_path(volume_name(d, vol), cur_slot->path, full_name,
                            sizeof full_name);
         put_bstr(b, p.set_name, full_name, 255);
         b.w32(p.cli + cli_SetName, p.set_name >> 2);
@@ -272,15 +272,16 @@ u32 DosOps::delete_resolved(Dos& d, VolumeId vol, const char* resolved) {
         return ERROR_WRITE_PROTECTED;
     }
     u32 err = 0;
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         err = delete_disk_object(d, vol, resolved, true);
     } else if (resolved[0] == '\0') {
         err = ERROR_OBJECT_WRONG_TYPE;
     } else {
         u32 node = RamFs::kNone;
-        err = d.ram_.find_path(resolved, node);
+        err = fs->find_path(resolved, node);
         if (err == 0) {
-            err = node == 0 ? ERROR_OBJECT_WRONG_TYPE : d.ram_.remove(node);
+            err = node == 0 ? ERROR_OBJECT_WRONG_TYPE : fs->remove(node);
         }
     }
     if (err == 0) {
@@ -335,7 +336,8 @@ u32 DosOps::rename_resolved(Dos& d, Bus& b, VolumeId old_vol, const char* old_re
     if (old_vol != new_vol) {
         return ERROR_RENAME_ACROSS_DEVICES;
     }
-    if (old_vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, old_vol);
+    if (fs == nullptr) {
         const u32 disk_err = rename_disk_object(d, old_vol, old_resolved, new_resolved);
         if (disk_err == 0) {
             refresh_disk_paths(d, b, old_vol);
@@ -345,7 +347,7 @@ u32 DosOps::rename_resolved(Dos& d, Bus& b, VolumeId old_vol, const char* old_re
         return disk_err;
     }
     u32 old_node = RamFs::kNone;
-    const u32 find_err = d.ram_.find_path(old_resolved, old_node);
+    const u32 find_err = fs->find_path(old_resolved, old_node);
     if (find_err != 0) {
         return find_err;
     }
@@ -359,25 +361,25 @@ u32 DosOps::rename_resolved(Dos& d, Bus& b, VolumeId old_vol, const char* old_re
     const char* new_leaf = nullptr;
     split_parent_and_leaf(new_resolved, new_parent_path, new_leaf);
     u32 new_parent = RamFs::kNone;
-    const u32 p_err = d.ram_.find_path(new_parent_path, new_parent);
+    const u32 p_err = fs->find_path(new_parent_path, new_parent);
     if (p_err != 0) {
         return p_err == ERROR_OBJECT_NOT_FOUND ? ERROR_DIR_NOT_FOUND : p_err;
     }
-    if (!d.ram_.node(new_parent).is_dir) {
+    if (!fs->node(new_parent).is_dir) {
         return ERROR_DIR_NOT_FOUND;
     }
-    const u32 old_parent = d.ram_.parent(old_node);
+    const u32 old_parent = fs->parent(old_node);
     char prev_name[RamFs::kMaxName + 1];
-    copy_cstr(prev_name, d.ram_.node(old_node).name, sizeof prev_name);
-    const u32 err = d.ram_.rename(old_node, new_parent, new_leaf);
+    copy_cstr(prev_name, fs->node(old_node).name, sizeof prev_name);
+    const u32 err = fs->rename(old_node, new_parent, new_leaf);
     if (err != 0) {
         return err;
     }
-    if (!ram_subtree_paths_fit(d.ram_, old_node)) {
-        d.ram_.rename(old_node, old_parent, prev_name);
+    if (!ram_subtree_paths_fit((*fs), old_node)) {
+        fs->rename(old_node, old_parent, prev_name);
         return ERROR_INVALID_COMPONENT_NAME;
     }
-    update_renamed_paths(d, b, old_node);
+    update_renamed_paths(d, b, old_vol, old_node);
     if (b.ok()) {
         notify_changed(d, old_vol, old_resolved);
         notify_changed(d, new_vol, new_resolved);
@@ -446,7 +448,8 @@ void DosOps::rename_lvo(void* ctx, Machine& m) {
 // entry and canonical with what a lock on it needs. Returns the IoErr code.
 u32 DosOps::create_dir_resolved(Dos& d, VolumeId vol, const char* resolved, DirEntry& entry,
                                 char (&canonical)[Dos::kMaxPath]) {
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         const u32 err = create_disk_dir(d, vol, resolved, entry);
         if (err == 0) {
             copy_cstr(canonical, resolved, Dos::kMaxPath);
@@ -461,20 +464,20 @@ u32 DosOps::create_dir_resolved(Dos& d, VolumeId vol, const char* resolved, DirE
     const char* leaf = nullptr;
     split_parent_and_leaf(resolved, parent_path, leaf);
     u32 parent_node = RamFs::kNone;
-    const u32 p_err = d.ram_.find_path(parent_path, parent_node);
+    const u32 p_err = fs->find_path(parent_path, parent_node);
     if (p_err != 0) {
         return p_err == ERROR_OBJECT_NOT_FOUND ? ERROR_DIR_NOT_FOUND : p_err;
     }
-    if (!d.ram_.node(parent_node).is_dir) {
+    if (!fs->node(parent_node).is_dir) {
         return ERROR_DIR_NOT_FOUND;
     }
     u32 new_node = RamFs::kNone;
-    const u32 err = d.ram_.create_dir(parent_node, leaf, new_node);
+    const u32 err = fs->create_dir(parent_node, leaf, new_node);
     if (err != 0) {
         return err;
     }
-    entry = ram_entry(d, new_node);
-    ram_node_path(d.ram_, new_node, canonical);
+    entry = ram_entry(*fs, vol, new_node);
+    ram_node_path(*fs, new_node, canonical);
     notify_changed(d, vol, canonical);
     return 0;
 }
@@ -490,7 +493,7 @@ bool DosOps::create_dir_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
         }
         return false;
     }
-    if ((vol == Dos::kVolRam || writable_disk(d, vol)) && free_lock(d) < 0) {
+    if (writable(d, vol) && free_lock(d) < 0) {
         no_memory_for(d, b, "lock");
         return false;
     }
@@ -535,7 +538,8 @@ u32 DosOps::set_protection_resolved(Dos& d, VolumeId vol, const char* resolved, 
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         return change_disk_object(
             d, vol, resolved,
             [mask](const AdfVolume& v, u32 block, const AmigaDate& now) {
@@ -543,11 +547,11 @@ u32 DosOps::set_protection_resolved(Dos& d, VolumeId vol, const char* resolved, 
             });
     }
     u32 node = RamFs::kNone;
-    const u32 find_err = d.ram_.find_path(resolved, node);
+    const u32 find_err = fs->find_path(resolved, node);
     if (find_err != 0) {
         return find_err;
     }
-    return d.ram_.set_protection(node, mask);
+    return fs->set_protection(node, mask);
 }
 
 bool DosOps::set_protection_impl(Dos& d, Bus& b, u32 base_lock, const char* name, u32 mask,
@@ -611,7 +615,8 @@ void DosOps::set_owner(void* ctx, Machine& m) {
         }
         return;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         DirEntry entry{};
         finish_change(d, b,
                       writable_disk(d, vol) ? fs_find(d, vol, resolved, entry)
@@ -619,9 +624,9 @@ void DosOps::set_owner(void* ctx, Machine& m) {
         return;
     }
     u32 node = RamFs::kNone;
-    u32 err = d.ram_.find_path(resolved, node);
+    u32 err = fs->find_path(resolved, node);
     if (err == 0) {
-        err = d.ram_.set_owner(node, m.cpu.d[2]);
+        err = fs->set_owner(node, m.cpu.d[2]);
     }
     if (err != 0) {
         fail(d, b, err, DOSFALSE);
@@ -636,7 +641,8 @@ u32 DosOps::set_comment_resolved(Dos& d, VolumeId vol, const char* resolved, con
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return ERROR_WRITE_PROTECTED;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         return change_disk_object(
             d, vol, resolved,
             [comment](const AdfVolume& v, u32 block, const AmigaDate& now) {
@@ -644,11 +650,11 @@ u32 DosOps::set_comment_resolved(Dos& d, VolumeId vol, const char* resolved, con
             });
     }
     u32 node = RamFs::kNone;
-    const u32 find_err = d.ram_.find_path(resolved, node);
+    const u32 find_err = fs->find_path(resolved, node);
     if (find_err != 0) {
         return find_err;
     }
-    return d.ram_.set_comment(node, comment);
+    return fs->set_comment(node, comment);
 }
 
 bool DosOps::set_comment_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
@@ -716,7 +722,8 @@ bool DosOps::set_file_date_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
     if (overlay_file_for_change(d, vol, resolved) != nullptr) {
         return finish_change(d, b, ERROR_WRITE_PROTECTED);
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         const AmigaDate date{days, minute, tick};
         return finish_change(
             d, b,
@@ -726,12 +733,12 @@ bool DosOps::set_file_date_impl(Dos& d, Bus& b, u32 base_lock, const char* name,
                                }));
     }
     u32 node = RamFs::kNone;
-    const u32 find_err = d.ram_.find_path(resolved, node);
+    const u32 find_err = fs->find_path(resolved, node);
     if (find_err != 0) {
         fail(d, b, find_err, DOSFALSE);
         return false;
     }
-    const u32 err = d.ram_.set_date(node, days, minute, tick);
+    const u32 err = fs->set_date(node, days, minute, tick);
     if (err != 0) {
         fail(d, b, err, DOSFALSE);
         return false;

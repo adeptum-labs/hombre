@@ -129,7 +129,8 @@ bool DosOps::write_env_var(Dos& d, Bus& b, const char* name, const u8* from, u32
         }
         return false;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         const u32 disk_err = write_disk_file(d, vol, resolved, from, size);
         if (disk_err != 0) {
             set_io_err(d, b, disk_err);
@@ -145,25 +146,25 @@ bool DosOps::write_env_var(Dos& d, Bus& b, const char* name, const u8* from, u32
     const char* leaf = nullptr;
     split_parent_and_leaf(resolved, parent, leaf);
     u32 parent_node = RamFs::kNone;
-    const u32 p_err = d.ram_.find_path(parent, parent_node);
+    const u32 p_err = fs->find_path(parent, parent_node);
     if (p_err != 0) {
         set_io_err(d, b, p_err == ERROR_OBJECT_NOT_FOUND ? ERROR_DIR_NOT_FOUND : p_err);
         return false;
     }
-    if (!d.ram_.node(parent_node).is_dir) {
+    if (!fs->node(parent_node).is_dir) {
         set_io_err(d, b, ERROR_DIR_NOT_FOUND);
         return false;
     }
     u32 node = RamFs::kNone;
-    const u32 c_err = d.ram_.create_file(parent_node, leaf, node);
+    const u32 c_err = fs->create_file(parent_node, leaf, node);
     if (c_err != 0) {
         set_io_err(d, b, c_err);
         return false;
     }
     if (size != 0) {
-        const u32 w_err = d.ram_.write(node, 0, from, size);
+        const u32 w_err = fs->write(node, 0, from, size);
         if (w_err != 0) {
-            d.ram_.remove(node);
+            fs->remove(node);
             set_io_err(d, b, w_err);
             return false;
         }
@@ -181,7 +182,8 @@ bool DosOps::delete_env_var(Dos& d, Bus& b, const char* name, const char* area) 
         }
         return false;
     }
-    if (vol != Dos::kVolRam) {
+    RamFs* fs = ram_fs_of(d, vol);
+    if (fs == nullptr) {
         const u32 disk_err = delete_disk_object(d, vol, resolved, false);
         if (disk_err != 0) {
             set_io_err(d, b, disk_err);
@@ -194,16 +196,16 @@ bool DosOps::delete_env_var(Dos& d, Bus& b, const char* name, const char* area) 
         return false;
     }
     u32 node = RamFs::kNone;
-    const u32 find_err = d.ram_.find_path(resolved, node);
+    const u32 find_err = fs->find_path(resolved, node);
     if (find_err != 0) {
         set_io_err(d, b, find_err);
         return false;
     }
-    if (node == 0 || d.ram_.node(node).is_dir) {
+    if (node == 0 || fs->node(node).is_dir) {
         set_io_err(d, b, ERROR_OBJECT_WRONG_TYPE);
         return false;
     }
-    const u32 err = d.ram_.remove(node);
+    const u32 err = fs->remove(node);
     if (err != 0) {
         set_io_err(d, b, err);
         return false;
@@ -251,7 +253,7 @@ i32 DosOps::read_env_var(Dos& d, Bus& b, const char* name, VarOut out, u32 size,
         const u32 r_err = fs_read(d, entry, n, chunk, want, got);
         if (r_err != 0) {
             out.put(0, 0);
-            set_io_err(d, b, entry.volume == Dos::kVolRam ? r_err : ERROR_NOT_A_DOS_DISK);
+            set_io_err(d, b, ram_fs_of(d, entry.volume) != nullptr ? r_err : ERROR_NOT_A_DOS_DISK);
             return -1;
         }
         if (got == 0) {
