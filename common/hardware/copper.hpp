@@ -114,6 +114,19 @@ struct CopperFrame {
     SpriteLine sprites[kCopperMaxLines];
 };
 
+// Whether a program that owns INTENA takes the vertical blank with a handler
+// of its own, as exec's servers do for the system's: its master bit and
+// VERTB are enabled, the handler at the level 3 autovector is the
+// program's and no Disable holds the interrupts off. The copper then waits
+// at the top of its frame for that handler, as on the chips, where it comes
+// within a few lines of the frame's start and writes the pointers the
+// list loads from line 14 on.
+constexpr bool program_serves_vertical_blank(bool owns_interrupts, u16 intena,
+                                             bool own_handler, bool held_off) {
+    constexpr u16 kEnabled = CustomChips::kMasterEnable | CustomChips::kVerticalBlank;
+    return owns_interrupts && (intena & kEnabled) == kEnabled && own_handler && !held_off;
+}
+
 // One frame of the copper, run in steps as the beam moves. Copper DMA must
 // be on when it starts.
 class CopperBeam {

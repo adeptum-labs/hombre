@@ -2815,6 +2815,17 @@ bool program_handles_audio() {
            (handler < kSystemHandler || handler >= kSystemHandlersEnd);
 }
 
+// Whether the program that owns INTENA takes the vertical blank with a
+// handler of its own at the level 3 autovector.
+bool program_takes_vertical_blank(u64 now_us) {
+    u32 handler = 0;
+    const bool own = machine.mem.read32(kLevel3Vector, handler) && handler != 0 &&
+                     handler != system_level3_vector &&
+                     (handler < kSystemHandler || handler >= kSystemHandlersEnd);
+    return program_serves_vertical_blank(interrupt_owner != 0, amiga_hardware.custom().intena(),
+                                         own, exec.interrupts_held_off(now_us));
+}
+
 // Has this processor's timer come when the next audio request of the program
 // that owns INTENA is due, so that its level 4 handler is entered as the
 // block starts rather than at the next tick. With interrupts off, on the
@@ -2989,6 +3000,30 @@ void raise_program_interrupt() {
     wake_for_audio(now);
 }
 
+// The program's handler takes the vertical blank of the frame now: the
+// copper that waited at the top of the frame runs on, but no further than
+// that line until the handler has had its time, as it is for the handlers
+// exec calls. The cap ends at the tick that finds the handler's wait
+// stale (end_stale_handler_wait), or at the handler's next read of the
+// beam.
+void serve_program_vertical_blank(const VideoNow& now) {
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    if (now.frames > vertb_served_frame) {
+        vertb_served_frame = now.frames;
+    }
+    if (now.standard == copper_beam_standard) {
+        const u64 from = copper_beam.serve(CustomChips::kVerticalBlank, now.frames);
+        if (copper_beam.held() == 0) {
+            copper_held_since_us = 0;
+        }
+        if (from != ~0ull) {
+            copper_beam.cap_at(from);
+            handler_read_us = copper_beam.capped() ? clock_us() : 0;
+        }
+    }
+    copper_beam_lock.unlock(saved);
+}
+
 // The translator's interrupt hook, with the lock held between two blocks:
 // the highest enabled request above the task's mask enters its autovector,
 // unless the program has not taken it from the system. A vertical blank
@@ -3017,6 +3052,7 @@ void take_program_interrupt(void*) {
         if (exec.enter_interrupt(level)) {
             if (level == 3 && (requests & CustomChips::kVerticalBlank) != 0) {
                 amiga_hardware.custom().take_vertical_blank(now.frames);
+                serve_program_vertical_blank(now);
             }
             if (level == 3) {
                 // The handler sees the blit's request it was entered for.
@@ -4787,8 +4823,10 @@ void run_copper(const VideoNow& now, u32 blit_words) {
     const u16 served = exec.served_vector_lines(now_us);
     copper_beam.hold_at_requests(served);
     if (copper_beam.held() != 0) {
+        const bool vertb_called =
+            exec.calls_vertb_servers(now_us) || program_takes_vertical_blank(now_us);
         const u16 callable = static_cast<u16>(
-            served | (exec.calls_vertb_servers(now_us) ? CustomChips::kVerticalBlank : 0));
+            served | (vertb_called ? CustomChips::kVerticalBlank : 0));
         const u64 limit = 3 * 1000000 / (4 * timing_of(copper_beam_standard).vblank_hz);
         if ((copper_beam.held() & callable) != 0 && now_us - copper_held_since_us < limit) {
             return;
@@ -4806,7 +4844,8 @@ void run_copper(const VideoNow& now, u32 blit_words) {
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
-        if (now.frames > vertb_served_frame && exec.calls_vertb_servers(clock_us())) {
+        if (now.frames > vertb_served_frame &&
+            (exec.calls_vertb_servers(now_us) || program_takes_vertical_blank(now_us))) {
             copper_beam.hold(CustomChips::kVerticalBlank);
         }
     }

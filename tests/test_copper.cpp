@@ -1545,6 +1545,50 @@ void a_served_request_holds_the_copper_until_released() {
     beam.finish();
 }
 
+// A copper held at the top of its frame for a program's own vertical blank
+// handler runs nothing past line 0 until the handler is served: a move
+// after a WAIT loads what the handler wrote meanwhile, as it does on the
+// chips, where the handler comes within a few lines of the frame's start.
+void a_copper_held_for_a_handler_loads_what_it_wrote() {
+    constexpr u16 kVertb = CustomChips::kVerticalBlank;
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0x2200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    r.chips.write_word(CustomChips::DDFSTRT + 2, 0x00D0);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTRT + 2, 0x2CC1);
+    r.chips.write_word(CustomChips::BPL1PTH, static_cast<u16>(kPlanes >> 16));
+    r.chips.write_word(CustomChips::BPL1PTH + 2, static_cast<u16>(kPlanes));
+    // At line 0x2E the copper loads colour 2 from the list.
+    r.put(kList, {0x2E0F, 0xFFFE, 0x0184, kRed, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.hold(kVertb);
+    beam.run_to_line(0x40);
+    CHECK_EQ(beam.lines_done(), 0u);
+    // The handler rewrites the list while the copper waits.
+    r.put(kList + 6, {kBlue});
+    CHECK_EQ(beam.serve(kVertb, 1), beam_clock(kPalTiming, 1, 0, 0));
+    beam.run_to_line(0x40);
+    CHECK_EQ(beam.lines_done(), 0x40u);
+    CHECK_EQ(r.frame->bitplanes[0x30].palette[2], rgb12(kBlue));
+    beam.finish();
+}
+
+// Only a program that owns INTENA, with VERTB on, a handler of its own and
+// no Disable, has the copper wait for its vertical blank.
+void a_program_that_takes_the_vertical_blank_holds_the_copper() {
+    constexpr u16 kOn = CustomChips::kMasterEnable | CustomChips::kVerticalBlank;
+    CHECK(program_serves_vertical_blank(true, kOn, true, false));
+    CHECK(!program_serves_vertical_blank(false, kOn, true, false));
+    CHECK(!program_serves_vertical_blank(true, kOn, false, false));
+    CHECK(!program_serves_vertical_blank(true, kOn, true, true));
+    CHECK(!program_serves_vertical_blank(true, CustomChips::kVerticalBlank, true, false));
+    CHECK(!program_serves_vertical_blank(true, CustomChips::kMasterEnable, true, false));
+}
+
 // The end of a frame, and the rest of one the beam has left, wait at no
 // request. A request a wait held back is never late. Exec's call of
 // handlers releases the wait for theirs, or for the vertical blank's in a
@@ -2409,6 +2453,8 @@ int main() {
     super_high_resolution_lines_show_under_aga();
     a_request_the_beam_left_long_ago_is_dropped();
     a_served_request_holds_the_copper_until_released();
+    a_copper_held_for_a_handler_loads_what_it_wrote();
+    a_program_that_takes_the_vertical_blank_holds_the_copper();
     a_hold_stays_with_its_frame_and_its_handlers();
     a_poll_that_loses_its_processor_still_splits_at_its_line();
     a_handler_that_works_between_its_reads_sees_the_beam_as_it_is();
