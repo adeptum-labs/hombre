@@ -19,7 +19,7 @@
 #
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
-"""Compares archive_check with lsar and unar on LHA archives."""
+"""Compares archive_check with lsar and unar on LHA and LZX archives."""
 
 import argparse
 import fnmatch
@@ -27,6 +27,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,14 @@ from datetime import datetime, timedelta
 COMMAND_TIMEOUT = 300
 NON_ASCII = re.compile(r"[^\x20-\x7e]+")
 ZONE_OFFSET = re.compile(r"([+-])(\d\d)(\d\d)")
+UNLZX_LINE = re.compile(
+    r"\s(\d{2}):(\d{2}):(\d{2})\s+(\d{1,2})-([a-z]{3})-(\d{4})"
+    r"\s+(\S+)\s+\"(.*)\"\s*$")
+LZX_MONTHS = {
+    name: index + 1 for index, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun",
+         "jul", "aug", "sep", "oct", "nov", "dec"))
+}
 
 
 def run_command(arguments):
@@ -76,6 +85,31 @@ def summarize(pairs):
     if len(pairs) > 5:
         shown += f", ... ({len(pairs)} total)"
     return shown
+
+
+def summarize_names(names):
+    shown = ", ".join(names[:5])
+    if len(names) > 5:
+        shown += f", ... ({len(names)} total)"
+    return shown
+
+
+def lzx_name(name):
+    return str(name).strip("/")
+
+
+def unlzx_name(name):
+    return name[:-1] if name.endswith("/") else name
+
+
+def find_unlzx():
+    found = shutil.which("unlzx")
+    if found:
+        return found
+    candidate = os.path.expanduser("~/bin/unlzx")
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return None
 
 
 def lsar_date_matches(our_text, their_text):
@@ -143,6 +177,159 @@ def compare_list(entries, contents, stats, notes):
             bad_dates += 1
             if not sample:
                 sample = f"{name}: ours {our_dates[name]}, lsar {their_dates[name]}"
+    if bad_dates:
+        stats["date_mismatch"] += bad_dates
+        notes.append(f"date_mismatch: {bad_dates} ({sample})")
+
+
+def compare_list_lzx(entries, contents, damaged_ours, lsar_warned, lsar_fewer,
+                     stats, notes):
+    our_files = set()
+    our_by_name = {}
+    our_dirs = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = lzx_name(entry.get("path", ""))
+        if entry.get("directory"):
+            our_dirs.add(name)
+            continue
+        size = int(entry.get("size") or 0)
+        our_files.add((name, size))
+        our_by_name.setdefault(name, entry)
+    their_files = set()
+    their_by_name = {}
+    their_dirs = set()
+    for item in contents:
+        if not isinstance(item, dict):
+            continue
+        name = lzx_name(item.get("XADFileName", ""))
+        if item.get("XADIsDirectory"):
+            their_dirs.add(name)
+            continue
+        size = int(item.get("XADFileSize") or 0)
+        their_files.add((name, size))
+        their_by_name.setdefault(name, item)
+
+    common_only = lsar_fewer
+    if damaged_ours:
+        if lsar_warned or lsar_fewer:
+            common_only = True
+        else:
+            stats["mismatches"] += 1
+            notes.append(
+                "MISMATCH: archive_check reports damage but lsar lists the same entries cleanly")
+    if common_only:
+        common = {name for name, _ in our_files} & {name for name, _ in their_files}
+        our_files = {pair for pair in our_files if pair[0] in common}
+        their_files = {pair for pair in their_files if pair[0] in common}
+        our_dirs &= their_dirs
+        their_dirs = our_dirs
+    missing = sorted(their_files - our_files)
+    extra = sorted(our_files - their_files)
+    missing_dirs = sorted(their_dirs - our_dirs)
+    extra_dirs = sorted(our_dirs - their_dirs)
+    if missing or extra or missing_dirs or extra_dirs:
+        stats["mismatches"] += 1
+        reason = "list mismatch:"
+        if missing:
+            reason += f" missing [{summarize(missing)}]"
+        if extra:
+            reason += f" extra [{summarize(extra)}]"
+        if missing_dirs:
+            reason += f" missing dirs [{summarize_names(missing_dirs)}]"
+        if extra_dirs:
+            reason += f" extra dirs [{summarize_names(extra_dirs)}]"
+        notes.append("MISMATCH: " + reason)
+    bad_protection = 0
+    bad_crc = 0
+    protection_sample = ""
+    crc_sample = ""
+    for name in sorted(our_by_name.keys() & their_by_name.keys()):
+        ours = our_by_name[name]
+        theirs = their_by_name[name]
+        if ours.get("protection") != theirs.get("XADAmigaProtectionBits"):
+            bad_protection += 1
+            if not protection_sample:
+                protection_sample = (
+                    f"{name}: ours {ours.get('protection')}, "
+                    f"lsar {theirs.get('XADAmigaProtectionBits')}")
+        if int(ours.get("size") or 0) != 0:
+            value = theirs.get("LZXCRC32")
+            their_crc = int(value) & 0xFFFFFFFF if isinstance(value, int) else None
+            our_crc = int(ours.get("crc") or 0) & 0xFFFFFFFF
+            if their_crc != our_crc:
+                bad_crc += 1
+                if not crc_sample:
+                    crc_sample = f"{name}: ours {ours.get('crc')}, lsar {value}"
+    if bad_protection:
+        stats["mismatches"] += 1
+        notes.append(f"MISMATCH: protection differs: {bad_protection} ({protection_sample})")
+    if bad_crc:
+        stats["mismatches"] += 1
+        notes.append(f"MISMATCH: crc differs: {bad_crc} ({crc_sample})")
+
+
+def parse_unlzx_dates(out):
+    dates = {}
+    for line in out.decode("utf-8", errors="replace").splitlines():
+        match = UNLZX_LINE.search(line)
+        if match is None:
+            continue
+        month = LZX_MONTHS.get(match.group(5))
+        if month is None:
+            continue
+        dates[unlzx_name(match.group(8))] = (
+            int(match.group(6)), month, int(match.group(4)),
+            int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    return dates
+
+
+def unlzx_date_matches(our_text, theirs):
+    if not isinstance(our_text, str):
+        return None
+    try:
+        ours = datetime.strptime(our_text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    year, month, day, hour, minute, second = theirs
+    if (ours.month, ours.day, ours.hour, ours.minute, ours.second) != (
+            month, day, hour, minute, second):
+        return False
+    # unlzx adds 1970 to stored year codes, so later years are unreliable.
+    if 1978 <= year <= 1999 and ours.year != year:
+        return False
+    return True
+
+
+def compare_unlzx_dates(archive, entries, unlzx, stats, notes):
+    if unlzx is None:
+        return
+    rc, out, err, failure = run_command([unlzx, "-v", archive])
+    if failure == "timeout":
+        stats["timeouts"] += 1
+        notes.append("timeout: unlzx")
+        return
+    if failure is not None:
+        stats["errors"] += 1
+        notes.append("error: unlzx: " + failure)
+        return
+    if rc != 0:
+        return
+    their_dates = parse_unlzx_dates(out)
+    our_dates = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = unlzx_name(str(entry.get("path", "")))
+        our_dates.setdefault(name, entry.get("date"))
+    bad_dates = 0
+    sample = ""
+    for name in sorted(our_dates.keys() & their_dates.keys()):
+        if unlzx_date_matches(our_dates[name], their_dates[name]) is False:
+            bad_dates += 1
+            if not sample:
+                sample = f"{name}: ours {our_dates[name]}, unlzx {their_dates[name]}"
     if bad_dates:
         stats["date_mismatch"] += bad_dates
         notes.append(f"date_mismatch: {bad_dates} ({sample})")
@@ -250,7 +437,7 @@ def compare_bytes(archive, entries, tool, unsupported_paths, stats, notes):
             notes.append(f"byte_unmatched: {unmatched}")
 
 
-def check_archive(archive, tool, seed, do_bytes, stats):
+def check_archive(archive, tool, seed, do_bytes, stats, unlzx=None):
     notes = []
     list_rc, list_out, list_err, failure = run_command([tool, "list", archive])
     if failure == "timeout":
@@ -264,11 +451,13 @@ def check_archive(archive, tool, seed, do_bytes, stats):
 
     list_data = None
     list_ok = False
+    archive_format = "lha"
     if list_rc == 0:
         list_data = parse_json(list_out)
         if isinstance(list_data, dict) and isinstance(list_data.get("entries"), list):
             list_ok = True
-            stats["parsed"] += 1
+            archive_format = "lzx" if list_data.get("format") == "lzx" else "lha"
+            stats["parsed_" + archive_format] += 1
             if list_data.get("damaged"):
                 stats["damaged"] += 1
         else:
@@ -280,6 +469,7 @@ def check_archive(archive, tool, seed, do_bytes, stats):
 
     lsar_rc, lsar_out, lsar_err, failure = run_command(["lsar", "-j", archive])
     lsar_ok = False
+    lsar_warned = bool(lsar_err.strip())
     lsar_contents = []
     if failure == "timeout":
         stats["timeouts"] += 1
@@ -293,7 +483,11 @@ def check_archive(archive, tool, seed, do_bytes, stats):
         lsar_failed = lsar_rc != 0 or b"archive parsing failed" in failed_text
         if not lsar_failed:
             lsar_data = parse_json(lsar_out)
-            if isinstance(lsar_data, dict) and lsar_data.get("lsarFormatName") != "LZH":
+            if not list_ok and isinstance(lsar_data, dict):
+                if "LZX" in str(lsar_data.get("lsarFormatName", "")).upper():
+                    archive_format = "lzx"
+            if (isinstance(lsar_data, dict) and archive_format == "lha" and
+                    lsar_data.get("lsarFormatName") != "LZH"):
                 stats["not_lha"] += 1
                 notes.append(f"not an LHA archive for lsar ({lsar_data.get('lsarFormatName')})")
             elif isinstance(lsar_data, dict) and isinstance(lsar_data.get("lsarContents"), list):
@@ -303,12 +497,22 @@ def check_archive(archive, tool, seed, do_bytes, stats):
                 stats["errors"] += 1
                 notes.append("error: lsar returned invalid JSON")
 
+    lsar_fewer = False
     if lsar_ok:
         if list_ok:
-            compare_list(list_data["entries"], lsar_contents, stats, notes)
+            if archive_format == "lzx":
+                lsar_fewer = len(lsar_contents) < len(list_data["entries"])
+                compare_list_lzx(list_data["entries"], lsar_contents,
+                                 bool(list_data.get("damaged")), lsar_warned,
+                                 lsar_fewer, stats, notes)
+            else:
+                compare_list(list_data["entries"], lsar_contents, stats, notes)
         elif list_rc in (2, 3):
             stats["mismatches"] += 1
             notes.append("MISMATCH: archive_check list failed: " + tool_error_text(list_out))
+
+    if archive_format == "lzx" and list_ok:
+        compare_unlzx_dates(archive, list_data["entries"], unlzx, stats, notes)
 
     verify_rc, verify_out, verify_err, failure = run_command(
         [tool, "verify", archive, str(seed)])
@@ -333,7 +537,13 @@ def check_archive(archive, tool, seed, do_bytes, stats):
                     if isinstance(path, str):
                         unsupported_paths.add(path)
             if verify_rc == 1 and lsar_ok:
-                if run_command(["lsar", "-t", archive])[0] not in (0, None):
+                lsar_test = run_command(["lsar", "-t", archive])
+                if archive_format == "lzx":
+                    confirmed = (lsar_warned or lsar_fewer or
+                                 lsar_test[0] not in (0, None))
+                else:
+                    confirmed = lsar_test[0] not in (0, None)
+                if confirmed:
                     stats["damaged_confirmed"] += 1
                     notes.append("damaged data, lsar -t agrees: " +
                                  verify_reason(verify_data, verify_err))
@@ -384,9 +594,11 @@ def main():
         archives = sorted(random.Random(args.seed).sample(archives, count))
 
     do_bytes = args.bytes or os.environ.get("ARCHIVE_BYTES") == "1"
+    unlzx = find_unlzx()
     stats = {
         "archives": len(archives),
-        "parsed": 0,
+        "parsed_lha": 0,
+        "parsed_lzx": 0,
         "damaged": 0,
         "damaged_confirmed": 0,
         "not_lha": 0,
@@ -399,7 +611,7 @@ def main():
         "timeouts": 0,
     }
     for index, archive in enumerate(archives, 1):
-        notes = check_archive(archive, args.tool, args.seed, do_bytes, stats)
+        notes = check_archive(archive, args.tool, args.seed, do_bytes, stats, unlzx)
         if notes:
             print(f"{archive}: {'; '.join(notes)}")
         if index % 100 == 0:
@@ -409,7 +621,7 @@ def main():
     unsupported = ", ".join(
         f"{method} {count}" for method, count in sorted(stats["unsupported"].items()))
     print(f"archives: {stats['archives']}")
-    print(f"parsed: {stats['parsed']}")
+    print(f"parsed: lha {stats['parsed_lha']}, lzx {stats['parsed_lzx']}")
     print(f"damaged: {stats['damaged']}")
     print(f"unsupported: {unsupported or 'none'}")
     print(f"damaged_confirmed: {stats['damaged_confirmed']}")

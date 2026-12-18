@@ -33,6 +33,9 @@
 #include "archive/archive_source.hpp"
 #include "archive/lha_header.hpp"
 #include "archive/lha_stream.hpp"
+#include "archive/lzx_decoder.hpp"
+#include "archive/lzx_header.hpp"
+#include "crc32.hpp"
 #include "dos_date.hpp"
 
 #include <algorithm>
@@ -40,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -55,6 +59,7 @@ namespace {
 constexpr u32 kChunk = 65536;
 constexpr u32 kSliceLimit = 64u * 1024u * 1024u;
 constexpr u32 kSliceTrials = 8;
+constexpr u32 kCheckpointStep = 576u * 1024u;
 
 class FileSource final : public ArchiveSource {
 public:
@@ -207,17 +212,22 @@ int parse_archive(const char* path, std::unique_ptr<FileSource>& source, Archive
         emit_error("source error");
         return 2;
     }
-    switch (archive_sniff(head, head_bytes)) {
+    const ArchiveFormat format = archive_sniff(head, head_bytes);
+    ArchiveError error = ArchiveError::None;
+    switch (format) {
     case ArchiveFormat::Lha:
+        error = lha_parse(*source, DosStamp{0u, 0u, 0u}, index);
         break;
     case ArchiveFormat::Lzx:
-        emit_error("lzx not supported yet");
-        return 3;
+        error = lzx_parse(*source, DosStamp{0u, 0u, 0u}, index);
+        if (error == ArchiveError::None) {
+            index.format = ArchiveFormat::Lzx;
+        }
+        break;
     case ArchiveFormat::None:
         emit_error("not an archive");
         return 3;
     }
-    const ArchiveError error = lha_parse(*source, DosStamp{0u, 0u, 0u}, index);
     if (error != ArchiveError::None) {
         emit_error(error_text(error));
         return 2;
@@ -229,7 +239,17 @@ std::string method_text(const ArchiveIndex& index, const ArchiveItem& item) {
     if (item.stream == kNoStream) {
         return {};
     }
-    const char* method = index.streams[item.stream].method;
+    const ArchiveStream& stream = index.streams[item.stream];
+    if (index.format == ArchiveFormat::Lzx) {
+        if (stream.pack_mode == 0) {
+            return "stored";
+        }
+        if (stream.pack_mode == 2) {
+            return "lzx";
+        }
+        return "lzx-mode-" + std::to_string(stream.pack_mode);
+    }
+    const char* method = stream.method;
     u32 length = 0;
     while (length < 5 && method[length] != '\0') {
         ++length;
@@ -246,11 +266,22 @@ std::string date_text(const DosStamp& stamp) {
 }
 
 void print_list(const ArchiveIndex& index) {
-    std::string out = "{\"format\":\"lha\",\"damaged\":";
+    const bool lzx = index.format == ArchiveFormat::Lzx;
+    std::string out = lzx ? "{\"format\":\"lzx\",\"damaged\":"
+                          : "{\"format\":\"lha\",\"damaged\":";
     out += index.damaged ? "true" : "false";
     out += ",\"damaged_after\":" + std::to_string(index.damaged_after);
     out += ",\"too_large\":" + std::to_string(index.too_large);
     out += ",\"entries\":[";
+    std::vector<u32> stream_users;
+    if (lzx) {
+        stream_users.assign(index.streams.size(), 0);
+        for (u32 i = 0; i < index.items.size(); ++i) {
+            if (index.items[i].stream != kNoStream) {
+                ++stream_users[index.items[i].stream];
+            }
+        }
+    }
     for (u32 i = 0; i < index.items.size(); ++i) {
         if (i != 0) {
             out.push_back(',');
@@ -270,6 +301,13 @@ void print_list(const ArchiveIndex& index) {
         append_json_string(out, date.data(), date.size());
         out += ",\"note\":";
         append_json_string(out, note_of(index, item), item.note_length);
+        if (lzx) {
+            out += ",\"crc\":" + std::to_string(item.crc);
+            const bool merged = item.stream != kNoStream &&
+                                stream_users[item.stream] > 1;
+            out += ",\"merged\":";
+            out += merged ? "true" : "false";
+        }
         out.push_back('}');
     }
     out += "]}\n";
@@ -444,6 +482,225 @@ void verify_entry(ArchiveArena& arena, ArchiveIndex& index, const ArchiveItem& i
     }
 }
 
+struct LzxSlice {
+    u32 item = 0;
+    u64 start = 0;
+    u64 end = 0;
+    u32 crc = 0xFFFFFFFFu;
+    bool done = false;
+};
+
+void record_path(std::vector<std::string>& list, const ArchiveIndex& index, u32 item_index) {
+    const ArchiveItem& item = index.items[item_index];
+    list.emplace_back(path_of(index, item), item.path_length);
+}
+
+void verify_lzx_stream(ArchiveSource& source, const ArchiveIndex& index, u32 stream_index,
+                       const std::vector<u32>& items, std::mt19937& rng,
+                       VerifyTotals& totals) {
+    const ArchiveStream& record = index.streams[stream_index];
+    totals.entries += static_cast<u32>(items.size());
+    if (record.pack_mode != 0 && record.pack_mode != 2) {
+        const std::string method = method_text(index, index.items[items.front()]);
+        for (u32 item_index : items) {
+            const ArchiveItem& item = index.items[item_index];
+            totals.unsupported.push_back(
+                {std::string(path_of(index, item), item.path_length), method});
+        }
+        return;
+    }
+    std::vector<LzxSlice> slices;
+    slices.reserve(items.size());
+    for (u32 item_index : items) {
+        const ArchiveItem& item = index.items[item_index];
+        LzxSlice slice;
+        slice.item = item_index;
+        slice.start = item.stream_offset;
+        slice.end = static_cast<u64>(item.stream_offset) + item.size;
+        slices.push_back(slice);
+    }
+    std::stable_sort(slices.begin(), slices.end(),
+                     [](const LzxSlice& a, const LzxSlice& b) { return a.start < b.start; });
+
+    if (record.pack_mode == 0) {
+        bool failed = false;
+        u8 chunk[kChunk];
+        for (const LzxSlice& slice : slices) {
+            if (failed || slice.end > record.size) {
+                failed = true;
+                record_path(totals.damaged, index, slice.item);
+                continue;
+            }
+            u32 crc = 0xFFFFFFFFu;
+            u64 pos = record.data_offset + slice.start;
+            u32 left = static_cast<u32>(slice.end - slice.start);
+            while (left > 0) {
+                const u32 want = std::min<u32>(kChunk, left);
+                if (source.read(pos, chunk, want) != ArchiveSource::Status::Ok) {
+                    failed = true;
+                    break;
+                }
+                crc = crc32_update(crc, chunk, want);
+                pos += want;
+                left -= want;
+            }
+            if (failed) {
+                record_path(totals.damaged, index, slice.item);
+                continue;
+            }
+            ++totals.decoded;
+            if ((crc ^ 0xFFFFFFFFu) != index.items[slice.item].crc) {
+                record_path(totals.crc_bad, index, slice.item);
+            }
+        }
+        return;
+    }
+
+    const bool keep_full = record.size <= kSliceLimit;
+    std::vector<u8> full;
+    if (keep_full) {
+        full.reserve(record.size);
+    }
+    auto decoder = std::make_unique<LzxDecoder>();
+    decoder->start(source, record.data_offset, record.packed_size, record.size);
+    std::map<u32, LzxState> checkpoints;
+    usize next = 0;
+    auto finish = [&](LzxSlice& slice) {
+        slice.done = true;
+        ++totals.decoded;
+        if ((slice.crc ^ 0xFFFFFFFFu) != index.items[slice.item].crc) {
+            record_path(totals.crc_bad, index, slice.item);
+        }
+    };
+    auto complete = [&](u32 pos) {
+        while (next < slices.size() && slices[next].end <= pos) {
+            finish(slices[next]);
+            ++next;
+        }
+    };
+    complete(0);
+    u8 chunk[kChunk];
+    u32 pos = 0;
+    bool failed = false;
+    while (pos < record.size) {
+        const u32 want = std::min<u32>(kChunk, record.size - pos);
+        const u32 got = decoder->read(chunk, want);
+        if (got == 0) {
+            failed = true;
+            break;
+        }
+        const u32 base = pos;
+        pos += got;
+        if (keep_full) {
+            full.insert(full.end(), chunk, chunk + got);
+        }
+        for (usize k = next; k < slices.size() && slices[k].start < pos; ++k) {
+            const u64 lo = std::max<u64>(base, slices[k].start);
+            const u64 hi = std::min<u64>(pos, slices[k].end);
+            if (hi > lo) {
+                slices[k].crc = crc32_update(slices[k].crc, chunk + (lo - base),
+                                             static_cast<usize>(hi - lo));
+            }
+        }
+        complete(pos);
+        if (decoder->status() != LzxStatus::Ok) {
+            failed = true;
+            break;
+        }
+        if (keep_full && pos < record.size && pos % kCheckpointStep == 0) {
+            LzxState state;
+            decoder->save(state);
+            checkpoints[pos] = state;
+        }
+    }
+    if (!failed && pos != record.size) {
+        failed = true;
+    }
+    for (usize k = next; k < slices.size(); ++k) {
+        if (!slices[k].done) {
+            record_path(totals.damaged, index, slices[k].item);
+        }
+    }
+    if (failed) {
+        return;
+    }
+
+    if (!keep_full || record.size == 0) {
+        return;
+    }
+    std::uniform_int_distribution<u32> pick_target(0, record.size - 1);
+    std::uniform_int_distribution<u32> pick_length(1, 200000);
+    u8 part[kChunk];
+    for (u32 trial = 0; trial < kSliceTrials; ++trial) {
+        const u32 target = pick_target(rng);
+        auto fresh = std::make_unique<LzxDecoder>();
+        const LzxState* from = nullptr;
+        u32 from_position = 0;
+        auto it = checkpoints.upper_bound(target);
+        if (it != checkpoints.begin()) {
+            --it;
+            from = &it->second;
+            from_position = it->first;
+        }
+        bool mismatch = false;
+        if (from != nullptr) {
+            if (!fresh->restore(source, record.data_offset, record.packed_size,
+                                record.size, *from)) {
+                mismatch = true;
+            }
+        } else {
+            fresh->start(source, record.data_offset, record.packed_size, record.size);
+        }
+        u32 skip = target - from_position;
+        while (skip > 0 && !mismatch) {
+            const u32 want = std::min<u32>(skip, kChunk);
+            if (fresh->read(part, want) != want ||
+                fresh->status() != LzxStatus::Ok) {
+                mismatch = true;
+            } else {
+                skip -= want;
+            }
+        }
+        const u32 length = std::min<u32>(pick_length(rng), record.size - target);
+        u32 at = target;
+        u32 left = length;
+        while (left > 0 && !mismatch) {
+            const u32 want = std::min<u32>(left, kChunk);
+            if (fresh->read(part, want) != want ||
+                fresh->status() != LzxStatus::Ok ||
+                std::memcmp(part, full.data() + at, want) != 0) {
+                mismatch = true;
+            } else {
+                at += want;
+                left -= want;
+            }
+        }
+        if (mismatch) {
+            record_path(totals.slice_mismatch, index, items.front());
+            break;
+        }
+    }
+}
+
+void verify_lzx(ArchiveSource& source, const ArchiveIndex& index, std::mt19937& rng,
+                VerifyTotals& totals) {
+    std::vector<std::vector<u32>> groups(index.streams.size());
+    std::vector<u32> order;
+    for (u32 i = 0; i < index.items.size(); ++i) {
+        const u32 stream = index.items[i].stream;
+        if (stream == kNoStream) {
+            continue;
+        }
+        if (groups[stream].empty()) {
+            order.push_back(stream);
+        }
+        groups[stream].push_back(i);
+    }
+    for (u32 stream : order) {
+        verify_lzx_stream(source, index, stream, groups[stream], rng, totals);
+    }
+}
+
 void append_string_list(std::string& out, const std::vector<std::string>& list) {
     out.push_back('[');
     for (usize i = 0; i < list.size(); ++i) {
@@ -505,7 +762,9 @@ int verify_archive(const char* path, u32 seed) {
     HeapBlocks blocks;
     VerifyTotals totals;
     std::mt19937 rng(seed);
-    {
+    if (index.format == ArchiveFormat::Lzx) {
+        verify_lzx(*source, index, rng, totals);
+    } else {
         ArchiveArena arena(blocks.source());
         for (u32 i = 0; i < index.items.size(); ++i) {
             const ArchiveItem& item = index.items[i];
@@ -562,6 +821,85 @@ bool path_matches(const std::string& raw, const char* argument) {
     return utf8_to_latin1(argument, decoded) && decoded == raw;
 }
 
+int cat_lzx(ArchiveSource& source, const ArchiveIndex& index, const ArchiveItem& item,
+            const char* path) {
+    const ArchiveStream& record = index.streams[item.stream];
+    if (record.pack_mode != 0 && record.pack_mode != 2) {
+        emit_error("unsupported method");
+        return 1;
+    }
+    const u64 start = item.stream_offset;
+    const u64 end = start + item.size;
+    if (end > record.size) {
+        std::fprintf(stderr, "%s: decode failed\n", path);
+        return 1;
+    }
+    u32 crc = 0xFFFFFFFFu;
+    int outcome = 0;
+    u8 chunk[kChunk];
+    auto put_bytes = [&](const u8* data, u32 n) {
+        if (std::fwrite(data, 1, n, stdout) != n) {
+            std::fprintf(stderr, "%s: write error\n", path);
+            outcome = 1;
+            return false;
+        }
+        return true;
+    };
+    if (record.pack_mode == 0) {
+        u64 pos = record.data_offset + start;
+        u32 left = item.size;
+        while (left > 0 && outcome == 0) {
+            const u32 want = std::min<u32>(kChunk, left);
+            if (source.read(pos, chunk, want) != ArchiveSource::Status::Ok) {
+                std::fprintf(stderr, "%s: decode failed\n", path);
+                outcome = 1;
+                break;
+            }
+            crc = crc32_update(crc, chunk, want);
+            if (!put_bytes(chunk, want)) {
+                break;
+            }
+            pos += want;
+            left -= want;
+        }
+    } else {
+        auto decoder = std::make_unique<LzxDecoder>();
+        decoder->start(source, record.data_offset, record.packed_size, record.size);
+        const u32 end32 = static_cast<u32>(end);
+        u32 pos = 0;
+        while (pos < end32 && outcome == 0) {
+            const u32 want = std::min<u32>(kChunk, end32 - pos);
+            const u32 got = decoder->read(chunk, want);
+            if (got != 0) {
+                const u32 base = pos;
+                pos += got;
+                const u32 lo = std::max<u32>(base, static_cast<u32>(start));
+                if (pos > lo) {
+                    const u32 n = pos - lo;
+                    crc = crc32_update(crc, chunk + (lo - base), n);
+                    if (!put_bytes(chunk + (lo - base), n)) {
+                        break;
+                    }
+                }
+            }
+            if (got == 0 || decoder->status() != LzxStatus::Ok) {
+                std::fprintf(stderr, "%s: decode failed\n", path);
+                outcome = 1;
+                break;
+            }
+        }
+        if (outcome == 0 && pos != end32) {
+            std::fprintf(stderr, "%s: decode failed\n", path);
+            outcome = 1;
+        }
+    }
+    if (outcome == 0 && (crc ^ 0xFFFFFFFFu) != item.crc) {
+        std::fprintf(stderr, "%s: crc mismatch\n", path);
+        outcome = 1;
+    }
+    return outcome;
+}
+
 int cat_archive(const char* path, const char* wanted) {
     std::unique_ptr<FileSource> source;
     ArchiveIndex index;
@@ -587,7 +925,9 @@ int cat_archive(const char* path, const char* wanted) {
     }
     HeapBlocks blocks;
     int outcome = 0;
-    {
+    if (index.format == ArchiveFormat::Lzx) {
+        outcome = cat_lzx(*source, index, *found, path);
+    } else {
         ArchiveArena arena(blocks.source());
         LhaStream stream(arena);
         ArchiveStream& record = index.streams[found->stream];
