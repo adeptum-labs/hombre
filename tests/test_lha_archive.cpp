@@ -21,13 +21,18 @@
  * Contact: info@adeptum.se
  */
 
+#include "archive/archive_arena.hpp"
 #include "archive/archive_item.hpp"
 #include "archive/archive_sniff.hpp"
 #include "archive/archive_source.hpp"
 #include "archive/lha_header.hpp"
+#include "archive/lha_stream.hpp"
 #include "check.hpp"
+#include "crypto/sha256.hpp"
 
+#include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace hombre;
@@ -467,6 +472,341 @@ void lh5_reads_are_few() {
     CHECK(source.reads() <= 8u);
 }
 
+struct HeapBlocks {
+    bool allow = true;
+    u32 out = 0;
+
+    static u64 take(void* ctx) {
+        HeapBlocks& blocks = *static_cast<HeapBlocks*>(ctx);
+        if (!blocks.allow) {
+            return 0;
+        }
+        void* block = std::aligned_alloc(static_cast<usize>(ArchiveArena::kRunBytes),
+                                         static_cast<usize>(ArchiveArena::kBlockBytes));
+        if (block == nullptr) {
+            return 0;
+        }
+        ++blocks.out;
+        return static_cast<u64>(reinterpret_cast<usize>(block));
+    }
+    static void give(void* ctx, u64 phys) {
+        HeapBlocks& blocks = *static_cast<HeapBlocks*>(ctx);
+        CHECK(phys != 0);
+        std::free(reinterpret_cast<void*>(static_cast<usize>(phys)));
+        --blocks.out;
+    }
+    static u8* at(void*, u64 phys) {
+        return reinterpret_cast<u8*>(static_cast<usize>(phys));
+    }
+    HighBlockSource source() {
+        return HighBlockSource{this, &take, &give, &at, nullptr};
+    }
+};
+
+std::string digest_text(const std::vector<u8>& bytes) {
+    u8 digest[crypto::kSha256Bytes]{};
+    crypto::sha256(bytes.data(), bytes.size(), digest);
+    static const char hex[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(2 * crypto::kSha256Bytes);
+    for (const u8 byte : digest) {
+        text.push_back(hex[byte >> 4]);
+        text.push_back(hex[byte & 0x0fu]);
+    }
+    return text;
+}
+
+void check_single_entry(const char* path, const char* method, u32 size, const char* sha) {
+    const auto data = load(path);
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 1u);
+    CHECK_EQ(index.streams.size(), 1u);
+    const ArchiveItem& item = index.items[0];
+    CHECK(method_text(index, item) == method);
+    CHECK_EQ(item.size, size);
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+        std::vector<u8> out(item.size);
+        CHECK_EQ(stream.read(out.data(), item.size), item.size);
+        CHECK(stream.finished());
+        CHECK_EQ(stream.status(), LhaStatus::Ok);
+        CHECK_EQ(stream.crc(), static_cast<u16>(item.crc));
+        CHECK(digest_text(out) == sha);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void decode_dirs_bug_files() {
+    const auto data = load("tests/fixtures/lha/lha_amiga_122/lh0_dirs_bug.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 5u);
+    CHECK_EQ(index.streams.size(), 4u);
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        u32 files = 0;
+        for (const ArchiveItem& item : index.items) {
+            if (item.directory) {
+                CHECK_EQ(item.stream, kNoStream);
+                continue;
+            }
+            ++files;
+            CHECK_EQ(item.size, 6u);
+            CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+            std::vector<u8> out(item.size);
+            CHECK_EQ(stream.read(out.data(), item.size), item.size);
+            CHECK(stream.finished());
+            CHECK_EQ(stream.status(), LhaStatus::Ok);
+            CHECK_EQ(stream.crc(), static_cast<u16>(item.crc));
+            CHECK(digest_text(out) ==
+                  "b81c5fd8c33901fa9d65e88d01fac74be043c7055eb5247d5d1663c3c46d4985");
+        }
+        CHECK_EQ(files, 4u);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void every_method_decodes() {
+    const char* const gpl_sha =
+        "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643";
+    const struct {
+        const char* path;
+        const char* method;
+    } gpl[] = {
+        {"tests/fixtures/lha/lha_amiga_122/lh4.lzh", "-lh4-"},
+        {"tests/fixtures/lha/lha_amiga_122/lh5.lzh", "-lh5-"},
+        {"tests/fixtures/lha/lha_amiga_212/lh1.lzh", "-lh1-"},
+        {"tests/fixtures/lha/lha_amiga_212/lh6.lzh", "-lh6-"},
+        {"tests/fixtures/lha/explzh_723/h2_lh7.lzh", "-lh7-"},
+        {"tests/fixtures/lha/larc333/lz5.lzs", "-lz5-"},
+        {"tests/fixtures/lha/lha_os2_208/h3_lh5.lzh", "-lh5-"},
+    };
+    for (const auto& c : gpl) {
+        check_single_entry(c.path, c.method, 18092u, gpl_sha);
+    }
+    check_single_entry("tests/fixtures/lha/lha_amiga_122/lh0.lzh", "-lh0-", 6829u,
+                       "5c423e9bdf915d23972369959f5a71bfbcc1d32d09fb8d7198755861d289966e");
+    check_single_entry("tests/fixtures/lha/larc333/lz4.lzs", "-lz4-", 6829u,
+                       "5c423e9bdf915d23972369959f5a71bfbcc1d32d09fb8d7198755861d289966e");
+    check_single_entry("tests/fixtures/lha/larc333/initial.lzs", "-lz5-", 4234u,
+                       "9ca4f11d7f7f42b51c3052936eef90587feb718358813b21298c2cc5e30ff095");
+    const char* const hello_sha =
+        "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447";
+    check_single_entry("tests/fixtures/lha/lha_amiga_122/level1.lzh", "-lh0-", 12u, hello_sha);
+    check_single_entry("tests/fixtures/lha/lha_amiga_212/level2.lzh", "-lh0-", 12u, hello_sha);
+    check_single_entry("tests/fixtures/lha/lha_amiga_122/subdir.lzh", "-lh0-", 12u, hello_sha);
+    const char* const meta_sha =
+        "23b17d47b897a5d8add97146af48bb67e988960960efe93a145616b8597882a9";
+    check_single_entry("tests/fixtures/lha/morphos_lha_2717/h0_metadata.lzh", "-lh0-", 29u,
+                       meta_sha);
+    check_single_entry("tests/fixtures/lha/morphos_lha_2717/h2_metadata.lzh", "-lh0-", 29u,
+                       meta_sha);
+    decode_dirs_bug_files();
+}
+
+void unsupported_methods() {
+    CHECK(!LhaStream::supported("-lh3-"));
+    CHECK(!LhaStream::supported("-lh2-"));
+    CHECK(LhaStream::supported("-lh5-"));
+    CHECK(LhaStream::supported("-lh0-"));
+    CHECK(LhaStream::supported("-lzs-"));
+    CHECK(LhaStream::supported("-pm2-"));
+
+    const auto data = load("tests/fixtures/lha/unlha32/lh3.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 1u);
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        CHECK_EQ(stream.open(index.streams[index.items[0].stream]), LhaStatus::Unsupported);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void damaged_truncated_and_gone() {
+    {
+        auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+        SpanSource probe(data.data(), data.size());
+        ArchiveIndex original;
+        CHECK_EQ(lha_parse(probe, DosStamp{0u, 0u, 0u}, original), ArchiveError::None);
+        const ArchiveStream& record = original.streams[original.items[0].stream];
+        data[static_cast<usize>(record.data_offset + record.packed_size / 2)] ^= 0x5a;
+        SpanSource source(data.data(), data.size());
+        ArchiveIndex index;
+        CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+        const ArchiveItem& item = index.items[0];
+        HeapBlocks blocks;
+        {
+            ArchiveArena arena(blocks.source());
+            LhaStream stream(arena);
+            CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+            std::vector<u8> out(item.size);
+            const u32 got = stream.read(out.data(), item.size);
+            CHECK(got <= item.size);
+            CHECK(stream.status() == LhaStatus::Damaged ||
+                  (got == item.size && stream.crc() != static_cast<u16>(item.crc)));
+        }
+        CHECK_EQ(blocks.out, 0u);
+    }
+    {
+        const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+        SpanSource full(data.data(), data.size());
+        ArchiveIndex index;
+        CHECK_EQ(lha_parse(full, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+        const ArchiveItem& item = index.items[0];
+        ArchiveStream& record = index.streams[item.stream];
+        const u64 cut = record.data_offset + record.packed_size / 2;
+        std::vector<u8> truncated(
+            data.begin(),
+            data.begin() + static_cast<std::vector<u8>::difference_type>(cut));
+        SpanSource cut_source(truncated.data(), truncated.size());
+        record.cursor.source = &cut_source;
+        record.cursor.end = cut;
+        HeapBlocks blocks;
+        {
+            ArchiveArena arena(blocks.source());
+            LhaStream stream(arena);
+            CHECK_EQ(stream.open(record), LhaStatus::Ok);
+            std::vector<u8> out(item.size);
+            const u32 got = stream.read(out.data(), item.size);
+            CHECK(got < item.size);
+            CHECK(stream.status() == LhaStatus::Damaged ||
+                  stream.status() == LhaStatus::Gone ||
+                  stream.status() == LhaStatus::SourceError);
+        }
+        CHECK_EQ(blocks.out, 0u);
+    }
+    {
+        const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+        SpanSource source(data.data(), data.size());
+        ArchiveIndex index;
+        CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+        const ArchiveItem& item = index.items[0];
+        HeapBlocks blocks;
+        {
+            ArchiveArena arena(blocks.source());
+            LhaStream stream(arena);
+            CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+            source.set_present(false);
+            std::vector<u8> out(item.size);
+            CHECK(stream.read(out.data(), item.size) < item.size);
+            CHECK_EQ(stream.status(), LhaStatus::Gone);
+        }
+        CHECK_EQ(blocks.out, 0u);
+    }
+}
+
+void input_cursor_reads_in_chunks() {
+    const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    const ArchiveItem& item = index.items[0];
+    const u32 before = source.reads();
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+        std::vector<u8> out(item.size);
+        CHECK_EQ(stream.read(out.data(), item.size), item.size);
+        CHECK(stream.finished());
+        CHECK_EQ(stream.crc(), static_cast<u16>(item.crc));
+        CHECK(source.reads() > before);
+        CHECK(source.reads() - before <= 3u);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void refused_arena_reports_no_memory() {
+    const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    const ArchiveItem& item = index.items[0];
+    HeapBlocks blocks;
+    blocks.allow = false;
+    ArchiveArena arena(blocks.source());
+    LhaStream stream(arena);
+    CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::NoMemory);
+    CHECK_EQ(arena.used_bytes(), 0u);
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void stored_entry_slices() {
+    const auto data = load("tests/fixtures/lha/lha_amiga_122/lh0.lzh");
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    const ArchiveItem& item = index.items[0];
+    std::vector<u8> out(item.size);
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+        CHECK_EQ(stream.checkpoint_bytes(), 0u);
+        u32 pos = 0;
+        for (u32 i = 0; i < 7u; ++i) {
+            const u32 remaining = item.size - pos;
+            const u32 step = i == 6u ? remaining : remaining / (7u - i);
+            CHECK_EQ(stream.read(out.data() + pos, step), step);
+            pos += step;
+        }
+        CHECK_EQ(pos, item.size);
+        CHECK(stream.finished());
+        CHECK_EQ(stream.status(), LhaStatus::Ok);
+        CHECK_EQ(stream.crc(), static_cast<u16>(item.crc));
+    }
+    CHECK_EQ(blocks.out, 0u);
+    CHECK(digest_text(out) ==
+          "5c423e9bdf915d23972369959f5a71bfbcc1d32d09fb8d7198755861d289966e");
+}
+
+void empty_entry_needs_no_decoder() {
+    std::vector<u8> lzh(24, 0);
+    lzh[0] = 22;
+    const char method[] = "-lh0-";
+    for (u32 i = 0; i < 5u; ++i) {
+        lzh[2 + i] = static_cast<u8>(method[i]);
+    }
+    lzh[20] = 0;
+    lzh[21] = 0;
+    u32 sum = 0;
+    for (usize i = 2; i < lzh.size(); ++i) {
+        sum += lzh[i];
+    }
+    lzh[1] = static_cast<u8>(sum);
+    SpanSource source(lzh.data(), lzh.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 1u);
+    const ArchiveItem& item = index.items[0];
+    CHECK_EQ(item.size, 0u);
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        LhaStream stream(arena);
+        CHECK_EQ(stream.open(index.streams[item.stream]), LhaStatus::Ok);
+        u8 byte = 0xaa;
+        CHECK_EQ(stream.read(&byte, 1), 0u);
+        CHECK(stream.finished());
+        CHECK_EQ(stream.status(), LhaStatus::Ok);
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
 }  // namespace
 
 int main() {
@@ -485,5 +825,12 @@ int main() {
     truncation_never_breaks();
     invalid_msdos_date_uses_fallback();
     lh5_reads_are_few();
+    every_method_decodes();
+    unsupported_methods();
+    damaged_truncated_and_gone();
+    input_cursor_reads_in_chunks();
+    refused_arena_reports_no_memory();
+    stored_entry_slices();
+    empty_entry_needs_no_decoder();
     return check::finish("test_lha_archive");
 }

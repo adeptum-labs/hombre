@@ -26,6 +26,7 @@
 #include "../dos_date.hpp"
 #include "../nothrow_array.hpp"
 #include "../types.hpp"
+#include "archive_source.hpp"
 
 namespace hombre {
 
@@ -45,12 +46,25 @@ struct ArchiveItem {
     bool directory = false;
 };
 
+// The input of one LHA stream's decoder. Its address is handed to the decoder,
+// so it must not move while a decoder uses it: ArchiveIndex::streams must not
+// grow after parsing.
+struct LhaCursor {
+    ArchiveSource* source = nullptr;
+    u64 end = 0;               // end of the packed range in the source
+    u64 consumed = 0;          // source offset of the next byte not yet handed to lhasa
+    u8* buffer = nullptr;      // one input chunk, owned by the live decoder
+    u32 buffer_pos = 0, buffer_len = 0;
+    ArchiveSource::Status failure = ArchiveSource::Status::Ok;   // first source failure
+};
+
 struct ArchiveStream {
     u64 data_offset = 0;
     u64 packed_size = 0;
     u32 size = 0;
     u8 pack_mode = 0;
     char method[6]{};
+    LhaCursor cursor;
 };
 
 enum class ArchiveError : u8 { None, NotArchive, Damaged, NoMemory, Source };

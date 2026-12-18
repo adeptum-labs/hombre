@@ -45,6 +45,10 @@ void archive_lhasa_free(void* block) {
     archive_arena_c_give(block);
 }
 
+size_t archive_lhasa_block_bytes(const LHADecoder* d) {
+    return sizeof(LHADecoder) + d->dtype->extra_size + d->dtype->max_read;
+}
+
 // image is a decoder block saved earlier, of the same size as d's block. The
 // output buffer pointer is the only part that points into the block itself.
 void archive_lhasa_restore(LHADecoder* d, const void* image, size_t bytes) {
