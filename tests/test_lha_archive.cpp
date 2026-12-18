@@ -707,6 +707,104 @@ void damaged_truncated_and_gone() {
     }
 }
 
+struct SavedImage {
+    LhaCheckpoint checkpoint;
+    std::vector<u8> image;
+};
+
+void check_slices(const char* path) {
+    const auto data = load(path);
+    SpanSource source(data.data(), data.size());
+    ArchiveIndex index;
+    CHECK_EQ(lha_parse(source, DosStamp{0u, 0u, 0u}, index), ArchiveError::None);
+    CHECK_EQ(index.items.size(), 1u);
+    const ArchiveItem& item = index.items[0];
+    ArchiveStream& record = index.streams[item.stream];
+    std::vector<u8> full(item.size);
+    std::vector<SavedImage> saved;
+    HeapBlocks blocks;
+    {
+        ArchiveArena arena(blocks.source());
+        {
+            LhaStream sequential(arena);
+            CHECK_EQ(sequential.open(record), LhaStatus::Ok);
+            auto save = [&]() {
+                SavedImage state;
+                state.checkpoint = sequential.checkpoint();
+                state.image.resize(sequential.checkpoint_bytes());
+                CHECK(!state.image.empty());
+                sequential.save_image(state.image.data());
+                saved.push_back(std::move(state));
+            };
+            save();
+            u32 pos = 0;
+            while (pos < item.size) {
+                const u32 step = item.size - pos < 1024u ? item.size - pos : 1024u;
+                CHECK_EQ(sequential.read(full.data() + pos, step), step);
+                pos += step;
+                save();
+            }
+            CHECK(sequential.finished());
+            CHECK_EQ(sequential.crc(), static_cast<u16>(item.crc));
+        }
+        u32 rng = 0x9e3779b9u ^ item.size;
+        auto next_random = [&rng]() {
+            rng = rng * 1664525u + 1013904223u;
+            return rng;
+        };
+        std::vector<u8> part(4096);
+        for (u32 trial = 0; trial < 24; ++trial) {
+            const u32 target = next_random() % item.size;
+            std::vector<u32> candidates;
+            for (usize i = 0; i < saved.size(); ++i) {
+                if (saved[i].checkpoint.position <= target) {
+                    candidates.push_back(static_cast<u32>(i));
+                }
+            }
+            CHECK(!candidates.empty());
+            const SavedImage& from = saved[candidates[next_random() % candidates.size()]];
+            const u32 extra = 1u + next_random() % 4096u;
+            const u32 target_end = target + extra > item.size ? item.size : target + extra;
+            LhaStream stream(arena);
+            CHECK_EQ(stream.open_at(record, from.checkpoint, from.image.data()), LhaStatus::Ok);
+            CHECK_EQ(record.cursor.consumed, from.checkpoint.consumed);
+            CHECK_EQ(stream.position(), from.checkpoint.position);
+            CHECK_EQ(stream.crc(), from.checkpoint.crc);
+            u32 at = from.checkpoint.position;
+            bool same = true;
+            while (at < target_end) {
+                const u32 remaining = target_end - at;
+                const u32 cap = static_cast<u32>(part.size());
+                const u32 step = 1u + next_random() % (remaining < cap ? remaining : cap);
+                CHECK_EQ(stream.read(part.data(), step), step);
+                for (u32 i = 0; i < step; ++i) {
+                    if (part[i] != full[at + i]) {
+                        same = false;
+                    }
+                }
+                at += step;
+            }
+            CHECK(same);
+            if (target_end == item.size) {
+                CHECK(stream.finished());
+                CHECK_EQ(stream.status(), LhaStatus::Ok);
+            }
+            const u64 used = arena.used_bytes();
+            const SavedImage& reopened = saved[candidates[next_random() % candidates.size()]];
+            CHECK_EQ(stream.open_at(record, reopened.checkpoint, reopened.image.data()),
+                     LhaStatus::Ok);
+            CHECK_EQ(record.cursor.consumed, reopened.checkpoint.consumed);
+            CHECK_EQ(arena.used_bytes(), used);
+        }
+    }
+    CHECK_EQ(blocks.out, 0u);
+}
+
+void slices_restore_matches_sequential() {
+    check_slices("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
+    check_slices("tests/fixtures/lha/explzh_723/h2_lh7.lzh");
+}
+
 void input_cursor_reads_in_chunks() {
     const auto data = load("tests/fixtures/lha/lha_amiga_122/lh5.lzh");
     SpanSource source(data.data(), data.size());
@@ -828,6 +926,7 @@ int main() {
     every_method_decodes();
     unsupported_methods();
     damaged_truncated_and_gone();
+    slices_restore_matches_sequential();
     input_cursor_reads_in_chunks();
     refused_arena_reports_no_memory();
     stored_entry_slices();
