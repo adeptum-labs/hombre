@@ -2074,6 +2074,9 @@ void monitor_tasks(MonitorSnapshot& out) {
         task.priority = info.priority;
         task.forbid = info.forbid;
         task.disable = info.disable;
+        task.owns_machine = info.task_addr != 0 &&
+                            (info.task_addr == interrupt_owner || info.task_addr == copper_owner) &&
+                            program_copper_running();
         task.suspended = info.suspended;
         task.core = info.core;
         task.last_core = info.last_core;

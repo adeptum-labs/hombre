@@ -861,6 +861,31 @@ void volume_keys_work_in_every_view_but_not_under_a_question() {
 
 }
 
+// A program that took the machine over holds Forbid as such programs do:
+// its row shows H and is not drawn in the warning colour, while a task that
+// holds Forbid alone still is.
+void a_program_that_owns_the_machine_is_not_warned_of() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.tasks[0].forbid = true;
+    snapshot.tasks[0].owns_machine = true;
+    snapshot.tasks[1].forbid = true;
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+    const MonitorPart* owner = view.find(MonitorAction::SelectTask, 0);
+    const MonitorPart* other = view.find(MonitorAction::SelectTask, 1);
+    CHECK(owner != nullptr);
+    CHECK(other != nullptr);
+    CHECK(!owner->warning);
+    CHECK(other->warning);
+    const std::string owner_text = trimmed_text(owner->text);
+    const std::string other_text = trimmed_text(other->text);
+    CHECK(owner_text.find("FH") != std::string::npos);
+    CHECK(other_text.find("F ") != std::string::npos);
+    CHECK(other_text.find('H') == std::string::npos);
+}
+
 // After a failure the window lists what failed in place of the tasks, and
 // only Reboot is left among the buttons.
 void a_stopped_machine_shows_what_failed() {
@@ -932,5 +957,6 @@ int main() {
     keys_step_the_volume_to_the_tens();
     volume_keys_work_in_every_view_but_not_under_a_question();
     a_stopped_machine_shows_what_failed();
+    a_program_that_owns_the_machine_is_not_warned_of();
     return check::finish("test_monitor_ui");
 }

@@ -54,6 +54,9 @@ struct MonitorTask {
     // The processor that runs it and the one it last ran on, -1 for none.
     i8 core = -1;
     i8 last_core = -1;
+    // A program that took the machine over: its own interrupts and display.
+    // It holds Forbid as such programs do, and is not a task to warn of.
+    bool owns_machine = false;
 };
 
 constexpr u32 kMonitorCoreText = 8;

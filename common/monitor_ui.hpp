@@ -1365,7 +1365,7 @@ inline void MonitorUi::add_task_fields(const MonitorTask& task, Text<80>& text) 
     text.add("  ");
     text.add_field(task.name, 20);
     text.add(task.forbid ? 'F' : ' ');
-    text.add(task.disable ? 'D' : ' ');
+    text.add(task.disable ? 'D' : task.owns_machine ? 'H' : ' ');
     text.add_field(state_text(task), 5);
     text.add(' ');
     text.add(' ');
@@ -2158,7 +2158,7 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
                 part->action = MonitorAction::SelectTask;
                 part->index = static_cast<u16>(scroll + i);
                 part->selected = selected;
-                part->warning = task.forbid || task.disable;
+                part->warning = (task.forbid || task.disable) && !task.owns_machine;
                 Text<80> text;
                 add_task_fields(task, text);
                 copy_into(part->text, text.text);
