@@ -172,7 +172,9 @@ public:
     using ConsoleRead = hombre::ConsoleRead;
     using ConsoleReady = hombre::ConsoleReady;
 
+    // helper: makes a Dos
     Dos() = default;
+    // helper: ends a Dos and frees the archive volumes it holds
     ~Dos();
 
     // Volume ids: the floppy drives DF0: to DF3: are 0 to 3, so a
