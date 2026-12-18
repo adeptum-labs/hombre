@@ -713,15 +713,14 @@ bool DosOps::resolve(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&out
         if (drive_of_volume(d, name, colon, drive)) {
             return on_drive();
         }
-        VolumeId archive = archive_of_volume(d, name, colon);
-        if (archive == kNoVolume && drive_of_device(d, name, colon, drive)) {
+        if (drive_of_device(d, name, colon, drive)) {
             return on_drive();
         }
-        if (archive == kNoVolume) {
-            archive = archive_of_device(d, name, colon);
-        }
-        if (archive != kNoVolume) {
-            vol = archive;
+        // Devices and assigns answer before the name of an archive's volume,
+        // so an archive called Libs does not take LIBS: from the system.
+        const VolumeId device_archive = archive_of_device(d, name, colon);
+        if (device_archive != kNoVolume) {
+            vol = device_archive;
             return apply_relative_path("", rest, out, error);
         }
         if (same_name(name, colon, "Ram Disk") || same_name(name, colon, "RAM")) {
@@ -752,6 +751,11 @@ bool DosOps::resolve(Dos& d, Bus& b, const char* name, VolumeId& vol, char (&out
             return apply_relative_path(slot->path, rest, out, error);
         }
         if (assign == nullptr) {
+            const VolumeId named_archive = archive_of_volume(d, name, colon);
+            if (named_archive != kNoVolume) {
+                vol = named_archive;
+                return apply_relative_path("", rest, out, error);
+            }
             error = ERROR_DEVICE_NOT_MOUNTED;
             return false;
         }

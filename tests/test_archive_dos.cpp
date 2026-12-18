@@ -375,6 +375,17 @@ void units_and_names() {
 }
 
 
+// An archive whose volume is called like an assign (SYS:) leaves the assign alone.
+void archive_name_does_not_shadow_an_assign() {
+    Rig r;
+    const Dos::MountResult mounted = mount(*g_hello, "Sys.lzh");
+    CHECK(mounted.error == ArchiveError::None);
+    CHECK(std::strcmp(mounted.volume, "Sys") == 0);
+    CHECK(file_text("LH0:subdir/subdir2/hello.txt") == "hello world\n");
+    CHECK(file_text("SYS:subdir/subdir2/hello.txt") != "hello world\n");
+    CHECK(file_text("Sys:subdir/subdir2/hello.txt") != "hello world\n");
+}
+
 void archive_file_is_kept() {
     Rig r;
     u32 error = 0;
@@ -454,6 +465,7 @@ int main() {
     mounts_reads_and_unmounts();
     unmount_gives_back_the_write_layer();
     units_and_names();
+    archive_name_does_not_shadow_an_assign();
     archive_file_is_kept();
     cache_gives_way_to_ram();
     return check::finish("test_archive_dos");
