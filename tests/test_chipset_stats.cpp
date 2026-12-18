@@ -119,6 +119,19 @@ void late_wakes_are_counted_and_the_longest_kept() {
     CHECK_EQ(next.latest_wake_us, 0u);
 }
 
+void presents_are_summed_and_the_longest_kept() {
+    ChipsetMeter meter;
+    meter.present_took(30);
+    meter.present_took(70);
+    meter.present_took(40);
+    const ChipsetFigures f = meter.take(1000000, 0, 0, tenths);
+    CHECK_EQ(f.present_us, 14u);
+    CHECK_EQ(f.present_longest_us, 7u);
+    const ChipsetFigures next = meter.take(1000000, 0, 0, tenths);
+    CHECK_EQ(next.present_us, 0u);
+    CHECK_EQ(next.present_longest_us, 0u);
+}
+
 ChipsetFigures large() {
     ChipsetFigures f;
     f.frames = 50;
@@ -128,6 +141,8 @@ ChipsetFigures large() {
     f.rows = 6400;
     f.pixels = 7200000;
     f.draw_us = 312456;
+    f.present_us = 12345;
+    f.present_longest_us = 1234;
     f.copper_us = 12345;
     f.longest_us = 2100;
     f.irq_percent = 34;
@@ -144,7 +159,8 @@ void the_line_names_every_figure() {
     char line[kChipsetLineBytes];
     format_chipset_line(large(), line, sizeof line);
     CHECK(std::strcmp(line, "chipset: frames 50 new 25 full 49 replaced 1 rows 6400 px 7200000"
-                            " draw 312456us copper 12345us tick 2100us irq 34% blit 123456w"
+                            " draw 312456us pres 12345us presmax 1234us copper 12345us"
+                            " tick 2100us irq 34% blit 123456w"
                             " 4567us vpos 98765 late 0 0us core 1 320x256 lores") == 0);
     ChipsetFigures none;
     none.hires = true;
@@ -155,7 +171,8 @@ void the_line_names_every_figure() {
 void the_line_holds_the_largest_figures() {
     ChipsetFigures f = large();
     f.frames = f.changed = f.full = f.replaced = f.rows = 999999;
-    f.draw_us = f.copper_us = f.longest_us = f.blit_us = f.beam_reads = 9999999;
+    f.draw_us = f.present_us = f.present_longest_us = f.copper_us = f.longest_us =
+        f.blit_us = f.beam_reads = 9999999;
     f.pixels = f.blit_words = 9999999999;
     char line[kChipsetLineBytes];
     format_chipset_line(f, line, sizeof line);
@@ -180,9 +197,11 @@ void a_wide_border_names_each_value_on_its_line() {
     CHECK_EQ(lines.size(), kChipsetNoteItems);
     CHECK(lines[0] == "new  25");
     CHECK(lines[5] == "px   7200000");
-    CHECK(lines[13] == "core 1");
-    CHECK(lines[15] == "high 256");
-    CHECK(lines[16] == "hres 0");
+    CHECK(lines[7] == "pres 12345");
+    CHECK(lines[8] == "presmax 1234");
+    CHECK(lines[15] == "core 1");
+    CHECK(lines[17] == "high 256");
+    CHECK(lines[18] == "hres 0");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteWide);
     }
@@ -197,7 +216,11 @@ void a_narrow_border_puts_short_values_under_their_names() {
     CHECK(lines[1] == "25");
     CHECK(lines[11] == "7M");
     CHECK(lines[13] == "312k");
-    CHECK(lines[27] == "-");
+    CHECK(lines[14] == "pres");
+    CHECK(lines[15] == "12k");
+    CHECK(lines[16] == "pmax");
+    CHECK(lines[17] == "1234");
+    CHECK(lines[31] == "-");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteNarrow);
     }
@@ -208,10 +231,11 @@ void the_two_lines_hold_every_figure() {
     char first[kChipsetDetailColumns + 1];
     char second[kChipsetDetailColumns + 1];
     format_chipset_detail(large(), first, second);
-    CHECK(std::strcmp(first, "new 25 of 50 full 49 repl 1 rows 6400 px 7M irq 34% core 1 320x256")
-          == 0);
+    CHECK(std::strcmp(first, "new 25/50 full 49 rep 1 rws 6400 px 7M irq 34% core 1 320x256"
+                            " vpos 98k") == 0);
     CHECK(std::strcmp(second,
-                      "us: draw 312456 copper 12345 tick 2100 blit 4567 (123kw) vpos 98k") == 0);
+                      "us: draw 312k pres 12k presmax 1234 copper 12k tick 2100"
+                      " blit 4567/123kw") == 0);
     ChipsetFigures f = large();
     f.frames = f.changed = f.full = f.replaced = 99;
     f.rows = 99999;
@@ -219,13 +243,15 @@ void the_two_lines_hold_every_figure() {
     f.width = 384;
     f.height = 283;
     f.hires = true;
-    f.draw_us = f.copper_us = f.blit_us = 999999;
+    f.draw_us = f.present_us = f.present_longest_us = f.copper_us = f.blit_us = 999999;
     f.longest_us = 99999;
     f.beam_reads = 999999;
     f.blit_words = 999999;
     format_chipset_detail(f, first, second);
     CHECK(std::strstr(first, "384x283H") != nullptr);
-    CHECK(std::strstr(second, "vpos 999k") != nullptr);
+    CHECK(std::strstr(first, "vpos 999k") != nullptr);
+    CHECK(std::strstr(second, "presmax 999k") != nullptr);
+    CHECK(std::strstr(second, "blit 999k/999kw") != nullptr);
 }
 
 void the_summary_is_frames_and_milliseconds() {
@@ -252,8 +278,8 @@ void the_monitor_says_it_only_while_a_program_has_the_display() {
     snapshot.chipset = large();
     snapshot.cpu_count = 2;
     CHECK_EQ(parts_saying(snapshot, "chip set 25 fps, drawing 312 ms/s"), 1u);
-    CHECK_EQ(parts_saying(snapshot, "new 25 of 50 full 49"), 1u);
-    CHECK_EQ(parts_saying(snapshot, "us: draw 312456"), 1u);
+    CHECK_EQ(parts_saying(snapshot, "new 25/50 full 49"), 1u);
+    CHECK_EQ(parts_saying(snapshot, "us: draw 312k pres 12k presmax 1234"), 1u);
     // More processors than a row holds need the room themselves.
     snapshot.cpu_count = 8;
     CHECK_EQ(parts_saying(snapshot, "chip set 25 fps"), 1u);
@@ -277,6 +303,7 @@ int main() {
     times_are_turned_into_microseconds_a_second();
     a_span_starts_from_nothing();
     late_wakes_are_counted_and_the_longest_kept();
+    presents_are_summed_and_the_longest_kept();
     the_line_names_every_figure();
     the_line_holds_the_largest_figures();
     a_wide_border_names_each_value_on_its_line();

@@ -5190,7 +5190,10 @@ void chipset_tick() {
             window.columns(), window.height, window.width,
             [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
         if (copper_draw.take_complete()) {
-            chipset_meter.pixels_presented(amiga_display.present_chipset_if_idle());
+            const u64 present_from = __builtin_ia32_rdtsc();
+            const u64 presented = amiga_display.present_chipset_if_idle();
+            chipset_meter.present_took(__builtin_ia32_rdtsc() - present_from);
+            chipset_meter.pixels_presented(presented);
         }
         chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
         if (amiga_display.take_unbuffered_note()) {

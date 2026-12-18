@@ -37,10 +37,11 @@ namespace hombre {
 // row that changed, drawn to their last row, and replaced by the next one
 // before that. Rows and host pixels stored. Microseconds spent drawing, in
 // the copper and the bitplane fetches (its blits apart) and in blits, the
-// longest single tick of the display, and the share of the boot processor in
-// its timer interrupt. The words blitted and the reads of VPOSR and VHPOSR.
-// The core the program's task last ran on, -1 for none seen, and the window
-// shown in low resolution pixels by lines.
+// longest single tick of the display, in presenting the picture and the
+// longest single present, and the share of the boot processor in its timer
+// interrupt. The words blitted and the reads of VPOSR and VHPOSR. The core
+// the program's task last ran on, -1 for none seen, and the window shown in
+// low resolution pixels by lines.
 struct ChipsetFigures {
     u32 frames = 0;
     u32 changed = 0;
@@ -49,6 +50,8 @@ struct ChipsetFigures {
     u32 rows = 0;
     u64 pixels = 0;
     u32 draw_us = 0;
+    u32 present_us = 0;
+    u32 present_longest_us = 0;
     u32 copper_us = 0;
     u32 longest_us = 0;
     u32 irq_percent = 0;
@@ -92,6 +95,12 @@ public:
 
     void frame_drawn() { ++full_; }
     void draw_took(u64 time) { draw_ += time; }
+    void present_took(u64 time) {
+        present_ += time;
+        if (time > present_longest_) {
+            present_longest_ = time;
+        }
+    }
     void interrupt_took(u64 time) { interrupt_ += time; }
     void tick_took(u64 time) {
         if (time > longest_) {
@@ -148,6 +157,8 @@ public:
         out.rows = each_second32(rows_);
         out.pixels = each_second(pixels_);
         out.draw_us = each_second32(to_us(draw_));
+        out.present_us = each_second32(to_us(present_));
+        out.present_longest_us = static_cast<u32>(to_us(present_longest_));
         out.copper_us = each_second32(to_us(copper > own_blits ? copper - own_blits : 0));
         out.longest_us = static_cast<u32>(to_us(longest_));
         out.irq_percent =
@@ -161,6 +172,7 @@ public:
 
         frames_ = changed_ = full_ = replaced_ = rows_ = 0;
         pixels_ = draw_ = interrupt_ = longest_ = 0;
+        present_ = present_longest_ = 0;
         return out;
     }
 
@@ -188,6 +200,8 @@ private:
     u64 rows_ = 0;
     u64 pixels_ = 0;
     u64 draw_ = 0;
+    u64 present_ = 0;
+    u64 present_longest_ = 0;
     u64 interrupt_ = 0;
     u64 longest_ = 0;
     bool frame_changed_ = false;
@@ -274,6 +288,8 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
     line.field(" rows ", f.rows);
     line.field(" px ", f.pixels);
     line.field(" draw ", f.draw_us, "us");
+    line.field(" pres ", f.present_us, "us");
+    line.field(" presmax ", f.present_longest_us, "us");
     line.field(" copper ", f.copper_us, "us");
     line.field(" tick ", f.longest_us, "us");
     line.field(" irq ", f.irq_percent, "%");
@@ -295,7 +311,7 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
 // hold nothing.
 inline constexpr u32 kChipsetNoteWide = 13;
 inline constexpr u32 kChipsetNoteNarrow = 4;
-inline constexpr u32 kChipsetNoteItems = 17;
+inline constexpr u32 kChipsetNoteItems = 19;
 
 // Calls line(index, text) for each line of the column, columns characters
 // wide, and returns how many there are.
@@ -308,6 +324,7 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         const char* name;
         u64 value;
         bool none = false;
+        const char* narrow = nullptr;
     };
     const Item items[kChipsetNoteItems] = {
         {"new", f.changed},
@@ -317,6 +334,8 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         {"rows", f.rows},
         {"px", f.pixels},
         {"draw", f.draw_us},
+        {"pres", f.present_us},
+        {"presmax", f.present_longest_us, false, "pmax"},
         {"cop", f.copper_us},
         {"tick", f.longest_us},
         {"irq%", f.irq_percent},
@@ -333,11 +352,11 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
     for (const Item& item : items) {
         char text[24];
         detail::TextBuilder built(text, sizeof text);
-        built.add(item.name);
+        built.add(!wide && item.narrow != nullptr ? item.narrow : item.name);
         if (wide) {
-            while (built.length < 5) {
+            do {
                 built.add(" ");
-            }
+            } while (built.length < 5);
         } else {
             line(count++, text);
             built = detail::TextBuilder(text, sizeof text);
@@ -363,10 +382,12 @@ inline void format_chipset_detail(const ChipsetFigures& f, char (&first)[kChipse
                                   char (&second)[kChipsetDetailColumns + 1]) {
     detail::TextBuilder one(first, sizeof first);
     one.field("new ", f.changed);
-    one.field(" of ", f.frames);
+    one.add("/");
+    one.add_number(f.frames);
     one.field(" full ", f.full);
-    one.field(" repl ", f.replaced);
-    one.field(" rows ", f.rows);
+    one.field(" rep ", f.replaced);
+    one.add(" rws ");
+    one.add_short(f.rows);
     one.add(" px ");
     one.add_short(f.pixels);
     one.field(" irq ", f.irq_percent, "%");
@@ -374,15 +395,24 @@ inline void format_chipset_detail(const ChipsetFigures& f, char (&first)[kChipse
     one.add_signed(f.core);
     one.field(" ", f.width);
     one.field("x", f.height, f.hires ? "H" : "");
+    one.add(" vpos ");
+    one.add_short(f.beam_reads);
     detail::TextBuilder two(second, sizeof second);
-    two.field("us: draw ", f.draw_us);
-    two.field(" copper ", f.copper_us);
-    two.field(" tick ", f.longest_us);
-    two.field(" blit ", f.blit_us);
-    two.add(" (");
+    two.add("us: draw ");
+    two.add_short(f.draw_us);
+    two.add(" pres ");
+    two.add_short(f.present_us);
+    two.add(" presmax ");
+    two.add_short(f.present_longest_us);
+    two.add(" copper ");
+    two.add_short(f.copper_us);
+    two.add(" tick ");
+    two.add_short(f.longest_us);
+    two.add(" blit ");
+    two.add_short(f.blit_us);
+    two.add("/");
     two.add_short(f.blit_words);
-    two.add("w) vpos ");
-    two.add_short(f.beam_reads);
+    two.add("w");
 }
 
 // The system monitor's few words of it.
