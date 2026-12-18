@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "crc32.hpp"
 #include "rdb.hpp"
 
 namespace hombre {
@@ -160,21 +161,8 @@ enum class GptRead : u8 {
     Io,
 };
 
-// CRC32 as IEEE 802.3 uses it: reflected, polynomial 0xEDB88320, preset and
-// final xor 0xFFFFFFFF. A table-free bit loop keeps this header small.
-inline u32 crc32_update(u32 crc, const u8* data, usize bytes) {
-    for (usize i = 0; i < bytes; ++i) {
-        crc ^= data[i];
-        for (u32 bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-        }
-    }
-    return crc;
-}
-
-inline u32 crc32(const u8* data, usize bytes) {
-    return crc32_update(0xFFFFFFFFu, data, bytes) ^ 0xFFFFFFFFu;
-}
+using ::hombre::crc32;
+using ::hombre::crc32_update;
 
 inline u32 le32(const u8* p) {
     return u32{p[0]} | (u32{p[1]} << 8) | (u32{p[2]} << 16) | (u32{p[3]} << 24);
