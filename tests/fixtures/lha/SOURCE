@@ -3,6 +3,8 @@ Test archives copied unmodified from lhasa 0.6.0 (tag v0.6.0, commit
 Licence: the ISC licence of the lhasa repository, in
 third_party/lhasa/COPYING.md ("Copyright (c) 2011-2025, Simon Howard").
 
+All but long_name/level1_long_name.lzh (see the end of this file).
+
 Path in this directory (the same as in lhasa's test/archives) and SHA-256:
 
 explzh_723/h2_lh7.lzh
@@ -45,3 +47,10 @@ SOURCE
   6f09d4a6ad78fdfd8fcb09d45caed1676ba2691bce19289ef5aab1e1388eb841
 unlha32/lh3.lzh
   095f5675a1224db59db9f3c3075b234c2b62ee8710e34968882fccae4659e63e
+
+long_name/level1_long_name.lzh is not from lhasa. It was made for this
+repository: a level 1 archive with one stored (-lh0-) entry whose name,
+"a-file-with-a-name-of-more-than-forty-characters.txt", is longer than
+forty characters, and the file text "hello from a long name". It carries
+no third-party content.
+  51f1ed504770171feb8c42222e9bc5531a2fc22af8e4c5048e3ca28c8a51ba68
