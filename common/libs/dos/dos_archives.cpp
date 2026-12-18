@@ -227,7 +227,7 @@ Dos::MountResult Dos::mount_archive(ArchiveSource* source, const char* file_name
     }
 
     // What kind of archive it is decides the device name.
-    u8 head[64]{};
+    u8 head[kArchiveSniffBytes]{};
     const u64 size = source->size();
     const u32 head_bytes = size < sizeof head ? static_cast<u32>(size) : sizeof head;
     if (head_bytes != 0 && source->read(0, head, head_bytes) != ArchiveSource::Status::Ok) {

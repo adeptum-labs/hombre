@@ -233,7 +233,7 @@ ArchiveBuildResult ArchiveVolume::build(const RamFs::Store& store, const char* f
     }
     files_ = 0;
 
-    u8 head[64]{};
+    u8 head[kArchiveSniffBytes]{};
     const u64 source_size = source_->size();
     const u32 head_bytes = source_size < sizeof(head) ? static_cast<u32>(source_size)
                                                       : static_cast<u32>(sizeof(head));

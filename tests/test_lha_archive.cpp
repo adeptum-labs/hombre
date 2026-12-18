@@ -85,6 +85,7 @@ const char* const kFixturePaths[] = {
     "tests/fixtures/lha/larc333/lz4.lzs",
     "tests/fixtures/lha/larc333/lz5.lzs",
     "tests/fixtures/lha/lha_amiga_122/level1.lzh",
+    "tests/fixtures/lha/long_name/level1_long_name.lzh",
     "tests/fixtures/lha/lha_amiga_122/lh0_dirs_bug.lzh",
     "tests/fixtures/lha/lha_amiga_122/lh0.lzh",
     "tests/fixtures/lha/lha_amiga_122/lh4.lzh",
@@ -106,6 +107,25 @@ void sniff_cases() {
         const auto data = load(path);
         CHECK_EQ(archive_sniff(data.data(), static_cast<u32>(data.size())),
                  ArchiveFormat::Lha);
+    }
+
+    // The longest level 0/1 header (255 bytes) must fit in the sniff head.
+    {
+        static_assert(kArchiveSniffBytes >= 257, "sniff head too small");
+        u8 big[kArchiveSniffBytes]{};
+        big[0] = 255;
+        big[2] = '-';
+        big[3] = 'l';
+        big[4] = 'h';
+        big[5] = '0';
+        big[6] = '-';
+        big[20] = 1;
+        u32 sum = 0;
+        for (u32 i = 2; i < 257; ++i) {
+            sum += big[i];
+        }
+        big[1] = static_cast<u8>(sum);
+        CHECK_EQ(archive_sniff(big, kArchiveSniffBytes), ArchiveFormat::Lha);
     }
 
     u8 lzx[16]{'L', 'Z', 'X', 0};

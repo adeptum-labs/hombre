@@ -28,6 +28,9 @@
 
 namespace hombre {
 
+// A level 0/1 header is at most 255 bytes plus its two prefix bytes.
+constexpr u32 kArchiveSniffBytes = 512;
+
 inline ArchiveFormat archive_sniff(const u8* head, u32 n) {
     if (head == nullptr) {
         return ArchiveFormat::None;

@@ -508,6 +508,14 @@ void lha_fixture_mounts() {
         CHECK_EQ(m.volume.item_path(0u, path, sizeof path), 5u);
         CHECK(std::string(path) == "gpl-2");
     }
+    {
+        // The header is longer than 64 bytes: the sniff head must hold it.
+        const std::vector<u8> data = load("tests/fixtures/lha/long_name/level1_long_name.lzh");
+        Mount m(data, 13u, "longname.lzh");
+        CHECK(m.result.error == ArchiveError::None);
+        CHECK(m.result.format == ArchiveFormat::Lha);
+        CHECK_EQ(m.result.files, 1u);
+    }
 }
 
 void lha_writer_volume() {
