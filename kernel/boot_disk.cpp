@@ -236,7 +236,7 @@ void write_dms_error(DmsError error, const DmsInfo& info, const char* prefix) {
 // returns false on failure, giving back any pages it took. The archive's
 // pages stay the caller's to free.
 bool unpack_dms(PhysAllocator& phys_pages, const Image& drive, const char* prefix,
-                Image& image) {
+                Image& image, DmsInfo* info_out = nullptr) {
     DmsInfo info;
     const DmsError header = dms_read_header(drive.data, drive.bytes, info);
     if (header != DmsError::Ok) {
@@ -279,7 +279,22 @@ bool unpack_dms(PhysAllocator& phys_pages, const Image& drive, const char* prefi
     serial::write(", ");
     serial::write_dec(info.tracks_unpacked);
     serial::write(" tracks\n");
+    if (info.filler_tracks != 0) {
+        serial::write(prefix);
+        serial::write("disk: DMS: ");
+        serial::write_dec(info.filler_tracks);
+        serial::write(" tracks hold no data (DMS!!ERR), the first track ");
+        serial::write_dec(info.first_filler_track);
+        serial::write("\n");
+    }
+    if (info.first_filler_track == 0) {
+        serial::write(prefix);
+        serial::write("disk: DMS: track 0 is missing from the archive: no boot block\n");
+    }
     image = Image{out, info.image_bytes, out_phys, out_pages};
+    if (info_out != nullptr) {
+        *info_out = info;
+    }
     return true;
 }
 
@@ -2429,7 +2444,8 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
     switch (detect_disk_format(image.data, image.bytes)) {
     case DiskFormat::Dms: {
         Image unpacked;
-        const bool ok = unpack_dms(*disk_allocator, image, "monitor: ", unpacked);
+        DmsInfo info{};
+        const bool ok = unpack_dms(*disk_allocator, image, "monitor: ", unpacked, &info);
         free_image(*disk_allocator, image);
         if (!ok) {
             publish_status("insert: DMS unpack failed", false);
@@ -2438,6 +2454,9 @@ PutOutcome put_in_drive(Dos* dos, u32 drive, Image image, const ImageOrigin& ori
         }
         image = unpacked;
         packed = true;
+        if (info.first_filler_track == 0) {
+            publish_status("insert: the archive has no track 0", false);
+        }
         break;
     }
     case DiskFormat::Adz: {

@@ -97,10 +97,12 @@ NO_DF0 := 1
 endif
 endif
 
-# Drives for the negative boots: 1000 zero bytes, and the test disk with one
-# byte changed inside the packed data of its first track.
+# Drives for the negative boots: 1000 zero bytes, the test disk with one
+# byte changed inside the packed data of its first track, and the second
+# test disk whose DMS track 0 holds only the DMS!!ERR filler.
 ZERO_DISK    := $(BUILD)/zero-disk.bin
 CORRUPT_DISK := $(BUILD)/corrupt-disk.dms
+NO_TRACK_ZERO_DISK := $(BUILD)/no-track-zero.dms
 
 # The loader is a COFF object built by clang for the Windows target and
 # linked into a PE32+ image by GNU ld, which is what UEFI firmware loads.
@@ -751,7 +753,7 @@ WAIT_4S         := $(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STE
 TYPE_ENDTEST    := sendkey e;sendkey x;sendkey e;sendkey c;sendkey u;sendkey t;sendkey e;sendkey spc;sendkey s;sendkey shift-dot;sendkey e;sendkey n;sendkey d;sendkey t;sendkey e;sendkey s;sendkey t;sendkey ret
 MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
 
-check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK) check-floppy-write
+check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK) $(NO_TRACK_ZERO_DISK) check-floppy-write
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
 	$(BOOT_CHECK) --no-ps2 --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
@@ -1040,6 +1042,10 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "halting"
 	$(BOOT_CHECK) --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
 	    "halting"
+	$(BOOT_CHECK) --disk $(NO_TRACK_ZERO_DISK) \
+	    "disk: DMS: 1 tracks hold no data (DMS!!ERR), the first track 0" \
+	    "disk: DMS: track 0 is missing from the archive: no boot block" \
+	    "disk: no file system: not a DOS disk" "halting"
 	$(BOOT_CHECK) --no-disk "Hombre kernel booted" "framebuffer: " "pci: " \
 	    "no boot disk" "halting"
 	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
@@ -3282,6 +3288,9 @@ $(ZERO_DISK):
 $(CORRUPT_DISK): $(TEST_DISK)
 	cp $< $@
 	printf '\377' | dd of=$@ bs=1 seek=100 conv=notrunc
+
+$(NO_TRACK_ZERO_DISK): $(MKDISK)
+	$(MKDISK) --no-track-zero $@
 
 # disk-image pads DISK to whole 512-byte sectors in DISK_IMG, and DISK1 to
 # DISK3, when set, in $(BUILD)/disk1.img to disk3.img. When DISK is the

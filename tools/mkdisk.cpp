@@ -251,6 +251,11 @@ bool write_file(const char* path, const std::vector<u8>& data) {
     return true;
 }
 
+std::vector<u8> second_disk_adf() {
+    return build_adf(
+        "HombreTwo", false, {{"S/Startup-Sequence", text("Echo \"Hombre second startup\"\n")}});
+}
+
 }  // namespace
 
 // A second, smaller test disk, told apart from the first by its volume name
@@ -258,8 +263,24 @@ bool write_file(const char* path, const std::vector<u8>& data) {
 // is the one that boots after a restart.
 int write_second_disk(const char* out) {
     try {
-        const std::vector<u8> adf = build_adf(
-            "HombreTwo", false, {{"S/Startup-Sequence", text("Echo \"Hombre second startup\"\n")}});
+        const std::vector<u8> adf = second_disk_adf();
+        const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
+        return write_file(out, dms) ? 0 : 1;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "mkdisk: %s\n", e.what());
+        return 1;
+    }
+}
+
+// The second disk with track 0 replaced by the error filler DMS archives
+// hold for a track the archiver could not read.
+int write_no_track_zero_disk(const char* out) {
+    try {
+        std::vector<u8> adf = second_disk_adf();
+        constexpr char kFiller[] = "DMS!!ERR";
+        for (usize i = 0; i < kDdTrackBytes; ++i) {
+            adf[i] = static_cast<u8>(kFiller[i % 8]);
+        }
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(out, dms) ? 0 : 1;
     } catch (const std::exception& e) {
@@ -272,9 +293,13 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--second") {
         return write_second_disk(argv[2]);
     }
+    if (argc == 3 && std::string(argv[1]) == "--no-track-zero") {
+        return write_no_track_zero_disk(argv[2]);
+    }
     if (argc != 38) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
+                     "       mkdisk --no-track-zero <out.dms>\n"
                      "       mkdisk <out.dms> <version.hunk> <hombretest.hunk> <mousetest.hunk>"
                      " <tasktest.hunk> <timertest.hunk> <loadwb.hunk> <wbtest.hunk>"
                      " <cgxtest.hunk> <spintest.hunk> <crashtest.hunk> <inputtest.hunk>"
