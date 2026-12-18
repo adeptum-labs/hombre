@@ -74,6 +74,10 @@ u32 task_cores_count();
 // instead of halting.
 u32 task_cores_parks_with_irqs_off();
 
+// How many microseconds processor core has spent halted in the translator's
+// wait loop; 0 for one that is not among them.
+u64 task_cores_halted_us(u32 core);
+
 // The calling processor's number among them; false for one that runs none.
 bool task_cores_self(u32& core);
 

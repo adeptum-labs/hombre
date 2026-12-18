@@ -146,6 +146,7 @@ ChipsetFigures large() {
     f.copper_us = 12345;
     f.longest_us = 2100;
     f.irq_percent = 34;
+    f.halt_percent = 17;
     f.blit_words = 123456;
     f.blit_us = 4567;
     f.beam_reads = 98765;
@@ -160,7 +161,7 @@ void the_line_names_every_figure() {
     format_chipset_line(large(), line, sizeof line);
     CHECK(std::strcmp(line, "chipset: frames 50 new 25 full 49 replaced 1 rows 6400 px 7200000"
                             " draw 312456us pres 12345us presmax 1234us copper 12345us"
-                            " tick 2100us irq 34% blit 123456w"
+                            " tick 2100us irq 34% halt 17% blit 123456w"
                             " 4567us vpos 98765 late 0 0us core 1 320x256 lores") == 0);
     ChipsetFigures none;
     none.hires = true;
@@ -174,6 +175,7 @@ void the_line_holds_the_largest_figures() {
     f.draw_us = f.present_us = f.present_longest_us = f.copper_us = f.longest_us =
         f.blit_us = f.beam_reads = 9999999;
     f.pixels = f.blit_words = 9999999999;
+    f.halt_percent = 100;
     char line[kChipsetLineBytes];
     format_chipset_line(f, line, sizeof line);
     CHECK(std::strstr(line, "320x256 lores") != nullptr);
@@ -199,9 +201,10 @@ void a_wide_border_names_each_value_on_its_line() {
     CHECK(lines[5] == "px   7200000");
     CHECK(lines[7] == "pres 12345");
     CHECK(lines[8] == "presmax 1234");
-    CHECK(lines[15] == "core 1");
-    CHECK(lines[17] == "high 256");
-    CHECK(lines[18] == "hres 0");
+    CHECK(lines[12] == "halt% 17");
+    CHECK(lines[16] == "core 1");
+    CHECK(lines[18] == "high 256");
+    CHECK(lines[19] == "hres 0");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteWide);
     }
@@ -220,7 +223,9 @@ void a_narrow_border_puts_short_values_under_their_names() {
     CHECK(lines[15] == "12k");
     CHECK(lines[16] == "pmax");
     CHECK(lines[17] == "1234");
-    CHECK(lines[31] == "-");
+    CHECK(lines[24] == "hlt%");
+    CHECK(lines[25] == "17");
+    CHECK(lines[33] == "-");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteNarrow);
     }

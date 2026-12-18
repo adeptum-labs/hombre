@@ -63,6 +63,7 @@ struct alignas(64) TickRecord {
 };
 
 constinit TickRecord ticks[kMaxCpus]{};
+constinit u64 halted_us[kMaxCpus]{};
 
 u32 core_number(void*) {
     return this_cpu().core;
@@ -188,6 +189,7 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
         return false;
     }
     bool halted = false;
+    const u64 halt_from_us = clock_us();
     halt_while([&] {
         if ((__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0) {
             return false;
@@ -203,9 +205,10 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
         halted = apic_wake_within_us(until_us - kIdleWakeMarginUs - now);
         return halted;
     });
-    if (halted && plan == IdleHaltPlan::HaltOneShot) {
+    if (halted) {
         const u64 now = clock_us();
-        if (now > until_us) {
+        __atomic_fetch_add(&halted_us[this_cpu().core], now - halt_from_us, __ATOMIC_RELAXED);
+        if (plan == IdleHaltPlan::HaltOneShot && now > until_us) {
             m68k_beam_wake_late(now - until_us);
         }
     }
@@ -307,6 +310,13 @@ u32 task_cores_count() {
 
 u32 task_cores_parks_with_irqs_off() {
     return __atomic_load_n(&parks_with_irqs_off, __ATOMIC_RELAXED);
+}
+
+u64 task_cores_halted_us(u32 core) {
+    if (core >= kMaxCpus) {
+        return 0;
+    }
+    return __atomic_load_n(&halted_us[core], __ATOMIC_RELAXED);
 }
 
 // Until the processors are numbered, and where only one runs tasks, that one is

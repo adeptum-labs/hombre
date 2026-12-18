@@ -5291,11 +5291,15 @@ bool draw_chipset_note(const ChipsetFigures* figures) {
 // picture. A span the monitor covered any of is dropped, so the monitor shows
 // the last second the program had the screen to itself.
 void report_chipset() {
+    static i32 halt_core = -1;
+    static u64 halt_us_seen = 0;
     if (!chipset_shown) {
         chipset_span_start_us = 0;
         chipset_figures_known = false;
         chipset_note_shown = false;
         chipset_core = -1;
+        halt_core = -1;
+        halt_us_seen = 0;
         return;
     }
     const u32 owner = copper_owner != 0 ? copper_owner : interrupt_owner;
@@ -5308,15 +5312,29 @@ void report_chipset() {
     const bool first = chipset_span_start_us == 0;
     bool ended = false;
     if (first || now - chipset_span_start_us >= kChipsetSpanUs) {
+        const u64 span_us = now - chipset_span_start_us;
         CustomChips& chips = amiga_hardware.custom();
         ChipsetFigures figures =
-            chipset_meter.take(now - chipset_span_start_us, chips.run_blit_words(),
+            chipset_meter.take(span_us, chips.run_blit_words(),
                                chips.run_blit_ticks(), &clock_ticks_to_us);
         chipset_span_start_us = now;
+        const u64 halted_us =
+            chipset_core >= 0 ? task_cores_halted_us(static_cast<u32>(chipset_core)) : 0;
+        u32 halt_percent = 0;
+        if (!first && chipset_core >= 0 && chipset_core == halt_core) {
+            const u64 halted_delta = halted_us - halt_us_seen;
+            halt_percent = span_us == 0 ? 0 : static_cast<u32>(halted_delta * 100 / span_us);
+            if (halt_percent > 100) {
+                halt_percent = 100;
+            }
+        }
+        halt_core = chipset_core;
+        halt_us_seen = halted_us;
         // What was counted before the display was shown is no whole span.
         if (!first && !chipset_span_covered) {
             const DisplayWindow window = display_window(copper_standard, copper_overscan);
             figures.core = chipset_core;
+            figures.halt_percent = halt_percent;
             figures.width = window.width;
             figures.height = window.height;
             for (u32 row = 0; row < window.height && !figures.hires; ++row) {

@@ -40,8 +40,11 @@ namespace hombre {
 // longest single tick of the display, in presenting the picture and the
 // longest single present, and the share of the boot processor in its timer
 // interrupt. The words blitted and the reads of VPOSR and VHPOSR. The core
-// the program's task last ran on, -1 for none seen, and the window shown in
-// low resolution pixels by lines.
+// the program's task last ran on, -1 for none seen; the share of the last
+// second that core spent halted in its wait loop, up to the interrupt that
+// ended each halt and including the work of that interrupt (the display's
+// tick, on the boot processor); and the window shown in low resolution pixels
+// by lines.
 struct ChipsetFigures {
     u32 frames = 0;
     u32 changed = 0;
@@ -55,6 +58,7 @@ struct ChipsetFigures {
     u32 copper_us = 0;
     u32 longest_us = 0;
     u32 irq_percent = 0;
+    u32 halt_percent = 0;
     u64 blit_words = 0;
     u32 blit_us = 0;
     u32 beam_reads = 0;
@@ -132,7 +136,8 @@ public:
     // Ends the span of span_us microseconds and starts the next.
     // copper_words and copper_blit_time are the totals so far of the blits
     // the copper started, which are part of the time copper_took was given.
-    // The core and the window are left for the caller to fill in.
+    // The core, its halted share of the span and the window are left for the
+    // caller to fill in.
     template <typename ToUs>
     ChipsetFigures take(u64 span_us, u64 copper_words, u64 copper_blit_time, ToUs to_us) {
         const u64 copper = since(copper_total_, copper_seen_);
@@ -277,7 +282,7 @@ struct TextBuilder {
 }
 
 // The serial log's line of a second, which kChipsetLineBytes holds whole.
-inline constexpr u32 kChipsetLineBytes = 256;
+inline constexpr u32 kChipsetLineBytes = 320;
 
 inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity) {
     detail::TextBuilder line(out, capacity);
@@ -293,6 +298,7 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
     line.field(" copper ", f.copper_us, "us");
     line.field(" tick ", f.longest_us, "us");
     line.field(" irq ", f.irq_percent, "%");
+    line.field(" halt ", f.halt_percent, "%");
     line.field(" blit ", f.blit_words, "w");
     line.field(" ", f.blit_us, "us");
     line.field(" vpos ", f.beam_reads);
@@ -311,7 +317,7 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
 // hold nothing.
 inline constexpr u32 kChipsetNoteWide = 13;
 inline constexpr u32 kChipsetNoteNarrow = 4;
-inline constexpr u32 kChipsetNoteItems = 19;
+inline constexpr u32 kChipsetNoteItems = 20;
 
 // Calls line(index, text) for each line of the column, columns characters
 // wide, and returns how many there are.
@@ -339,6 +345,7 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         {"cop", f.copper_us},
         {"tick", f.longest_us},
         {"irq%", f.irq_percent},
+        {"halt%", f.halt_percent, false, "hlt%"},
         {"blt", f.blit_words},
         {"bltt", f.blit_us},
         {"vpos", f.beam_reads},
