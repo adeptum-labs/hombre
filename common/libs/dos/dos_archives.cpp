@@ -203,6 +203,9 @@ void Dos::free_archives(bool guest_alive) {
 }
 
 Dos::~Dos() {
+    // The machine may be gone: the nodes of an archive's write layer must
+    // not give their memory back to its exec.
+    m_ = nullptr;
     free_archives(false);
     // RAM: lies in memory that goes with the machine, as at a restart.
     ram_.reset();

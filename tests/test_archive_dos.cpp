@@ -197,8 +197,8 @@ public:
 
     ~Rig() {
         // What is mounted goes before the memory it lives in.
-        for (VolumeId v = g_dos.next_archive_volume(kNoVolume); v != kNoVolume;
-             v = g_dos.next_archive_volume(kNoVolume)) {
+        for (VolumeId v = keep_mounted ? kNoVolume : g_dos.next_archive_volume(kNoVolume);
+             v != kNoVolume; v = g_dos.next_archive_volume(kNoVolume)) {
             CHECK(g_dos.unmount_archive(v));
         }
         g_dos.set_high_store(nullptr);
@@ -214,6 +214,8 @@ public:
     Rig(const Rig&) = delete;
     Rig& operator=(const Rig&) = delete;
 
+    // Leaves the archives to the Dos that outlives the rig.
+    bool keep_mounted = false;
     Machine m;
     AdfVolume volume{};
     AdfVolume partition_volume{};
@@ -617,6 +619,17 @@ void unmount_gives_back_the_write_layer() {
     CHECK(g_dos.unmount_archive(mounted.vol));
     CHECK_EQ(r.blocks.out, before);
 }
+
+// Dos is destroyed after the machine it ran on: an archive still mounted
+// with written data must not give memory back to that machine.
+void archive_with_written_data_outlives_the_machine() {
+    Rig r;
+    CHECK(mount(*g_second, "Second.lha").error == ArchiveError::None);
+    std::vector<u8> data(100000, 0x5A);
+    u32 error = 0;
+    CHECK(g_dos.write_file("LH0:kept", data.data(), static_cast<u32>(data.size()), error));
+    r.keep_mounted = true;
+}
 }
 
 int main() {
@@ -632,5 +645,6 @@ int main() {
     device_proc_and_volume_names_follow_resolve();
     archive_file_is_kept();
     cache_gives_way_to_ram();
+    archive_with_written_data_outlives_the_machine();
     return check::finish("test_archive_dos");
 }
