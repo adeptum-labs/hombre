@@ -121,12 +121,17 @@ void devlink_output(const u8* data, u32 bytes);
 // eject. boot_disk_poll carries it out where it carries out the monitor's,
 // with the same checks, at the sad disk too, where no DevLink task runs.
 struct DevLinkDiskJob {
-    enum Kind : u8 { Insert, Eject };
+    // ReserveArchive finds room for an archive's bytes and answers the PC's
+    // MOUNT_ARCHIVE; MountArchive mounts what the data frames brought;
+    // UnmountArchive takes an archive volume away.
+    enum Kind : u8 { Insert, Eject, ReserveArchive, MountArchive, UnmountArchive };
     Kind kind;
     u32 drive;
     // Insert: the image, which stays put until the job is done.
     const u8* data;
     u32 bytes;
+    // The archives: the file's name as sent, or the device to unmount.
+    char name[256];
 };
 
 // For boot_disk_poll. It takes the posted disk job, if any, and gives its
@@ -136,6 +141,21 @@ struct DevLinkDiskJob {
 bool devlink_take_disk_job(DevLinkDiskJob& out);
 void devlink_disk_job_done(bool ok, const char* text);
 void devlink_disk_waits(const char* why);
+
+// For the ReserveArchive job: the blocks, count of them each block_bytes
+// long, the tick copies an archive's data frames into. Giving them is the
+// go-ahead the PC waits for: call it before devlink_disk_job_done(true).
+// The blocks stay put until the MountArchive job is done.
+void devlink_archive_blocks(u8* const* blocks, u32 count, u32 block_bytes);
+
+// The result of a MountArchive job that went well: what the PC is told.
+// Instead of devlink_disk_job_done.
+void devlink_disk_mounted(const char* device, const char* volume, u32 files,
+                          u32 damaged_after);
+
+// While an UnmountArchive job waits for its volume, the text a request that
+// wants the disk mailbox is refused with; nullptr when the wait is over.
+void devlink_disk_holds(const char* text);
 
 // From the boot CPU's task poll: true once for each posted job, when the
 // DevLink task is to be woken, and once for each BREAK of a run, when its

@@ -256,6 +256,94 @@ void eject_takes_drives_0_to_3() {
     CHECK(!parse_u8_choice(drives + 2, 1, kDiskDrives - 1, out));
 }
 
+void mount_archive_takes_a_size_and_a_name() {
+    Bytes body;
+    put32(body, 0xFFFFFFFFu);
+    body.push_back(8);
+    body.push_back(0);
+    for (const char c : std::string("Nexus 7.lha")) {
+        body.push_back(static_cast<u8>(c));
+    }
+    body[4] = 11;
+    u32 size = 0;
+    char name[kMaxPath + 1];
+    CHECK(parse_mount_archive(body.data(), body.size(), size, name));
+    CHECK_EQ(size, 0xFFFFFFFFu);
+    CHECK(std::string(name) == "Nexus 7.lha");
+    // A size of zero, a name of none or of 256, a wrong length and bytes
+    // that are not wire text are all refused.
+    Bytes zero = body;
+    zero[0] = zero[1] = zero[2] = zero[3] = 0;
+    CHECK(!parse_mount_archive(zero.data(), zero.size(), size, name));
+    CHECK(!parse_mount_archive(body.data(), body.size() - 1, size, name));
+    Bytes longer = body;
+    longer.push_back('x');
+    CHECK(!parse_mount_archive(longer.data(), longer.size(), size, name));
+    Bytes empty;
+    put32(empty, 5);
+    empty.push_back(0);
+    empty.push_back(0);
+    CHECK(!parse_mount_archive(empty.data(), empty.size(), size, name));
+    Bytes tilde = body;
+    tilde.back() = 0x7f;
+    CHECK(!parse_mount_archive(tilde.data(), tilde.size(), size, name));
+    Bytes high = body;
+    high.back() = 0xe9;
+    CHECK(!parse_mount_archive(high.data(), high.size(), size, name));
+    // 255 bytes of name is the most.
+    Bytes most;
+    put32(most, 1);
+    most.push_back(255);
+    most.push_back(0);
+    most.insert(most.end(), 255, 'a');
+    CHECK(parse_mount_archive(most.data(), most.size(), size, name));
+    CHECK_EQ(std::string(name).size(), 255u);
+    Bytes over = most;
+    over[4] = 0;
+    over[5] = 1;
+    over.push_back('a');
+    CHECK(!parse_mount_archive(over.data(), over.size(), size, name));
+}
+
+void unmount_archive_takes_a_device_with_or_without_a_colon() {
+    char device[kMaxDevice + 1];
+    const u8 plain[] = {3, 0, 'L', 'H', '0'};
+    CHECK(parse_unmount_archive(plain, sizeof plain, device));
+    CHECK(std::string(device) == "LH0");
+    const u8 colon[] = {4, 0, 'L', 'Z', '1', ':'};
+    CHECK(parse_unmount_archive(colon, sizeof colon, device));
+    CHECK(std::string(device) == "LZ1");
+    const u8 longest[] = {8, 0, 'L', 'H', '1', '2', '3', '4', '5', '6'};
+    CHECK(parse_unmount_archive(longest, sizeof longest, device));
+    CHECK(std::string(device) == "LH123456");
+    const u8 too_long[] = {9, 0, 'L', 'H', '1', '2', '3', '4', '5', '6', '7'};
+    CHECK(!parse_unmount_archive(too_long, sizeof too_long, device));
+    const u8 none[] = {0, 0};
+    CHECK(!parse_unmount_archive(none, sizeof none, device));
+    const u8 only_colon[] = {1, 0, ':'};
+    CHECK(!parse_unmount_archive(only_colon, sizeof only_colon, device));
+    const u8 wrong_size[] = {3, 0, 'L', 'H'};
+    CHECK(!parse_unmount_archive(wrong_size, sizeof wrong_size, device));
+    const u8 control[] = {3, 0, 'L', 'H', 0x01};
+    CHECK(!parse_unmount_archive(control, sizeof control, device));
+    CHECK(!parse_unmount_archive(plain, 1, device));
+}
+
+void mounted_has_its_layout() {
+    u8 out[1 + 2 * (2 + kMaxText) + 8];
+    const usize n = encode_mounted(out, sizeof out, "LH0", "Nexus 7", 12, 3);
+    CHECK_EQ(n, 1u + 2 + 3 + 2 + 7 + 8);
+    CHECK(hex(out, n) == "87" "0300" "4c4830" "0700" "4e6578757320" "37" "0c000000" "03000000");
+    // Text that is not wire text shows as '?', as every encoder shows it.
+    const usize m = encode_mounted(out, sizeof out, "LZ1", "caf\xe9", 0, 0);
+    CHECK(hex(out, m) == "87" "0300" "4c5a31" "0400" "636166" "3f" "00000000" "00000000");
+    u8 small[8];
+    CHECK_EQ(encode_mounted(small, sizeof small, "LH0", "x", 1, 0), 0u);
+    CHECK_EQ(static_cast<u8>(MsgType::MountArchive), 0x62);
+    CHECK_EQ(static_cast<u8>(MsgType::UnmountArchive), 0x63);
+    CHECK_EQ(static_cast<u8>(MsgType::Mounted), 0x87);
+}
+
 void ping_is_four_bytes() {
     const u8 body[] = {0x78, 0x56, 0x34, 0x12, 0};
     u32 token = 0;
@@ -381,6 +469,9 @@ int main() {
     choices_are_one_byte_in_range();
     insert_checks_drive_and_size();
     eject_takes_drives_0_to_3();
+    mount_archive_takes_a_size_and_a_name();
+    unmount_archive_takes_a_device_with_or_without_a_colon();
+    mounted_has_its_layout();
     ping_is_four_bytes();
     welcome_matches_the_vector();
     replies_have_their_layouts();

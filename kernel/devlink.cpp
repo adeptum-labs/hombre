@@ -209,6 +209,15 @@ constinit bool transfer_open_ = false;
 constinit devlink::SendKind transfer_kind_ = devlink::SendKind::File;
 // An INSERT's transfer: a floppy image for the drive, not a SEND_BEGIN's.
 constinit bool transfer_disk_ = false;
+// A MOUNT_ARCHIVE's transfer: the bytes go straight into the blocks the
+// reserve job published, not into the transfer buffer. archive_ready_ is
+// stored with release once the blocks are there; a data frame before that
+// is a protocol error.
+constinit bool transfer_archive_ = false;
+constinit bool archive_ready_ = false;
+constinit u8* const* archive_blocks_ = nullptr;
+constinit u32 archive_block_count_ = 0;
+constinit u32 archive_block_bytes_ = 0;
 constinit u32 transfer_drive_ = 0;
 constinit u32 transfer_bytes_ = 0;
 constinit u32 transfer_received_ = 0;
@@ -268,6 +277,15 @@ constinit u32 disk_state_ = kJobIdle;
 constinit DevLinkDiskJob disk_job_{};
 constinit bool disk_ok_ = false;
 constinit char disk_text_[devlink::kMaxText + 1]{};
+// What a finished mount tells the PC: the device, the volume and the counts.
+constinit char disk_device_[devlink::kMaxDevice + 1]{};
+constinit char disk_volume_[devlink::kMaxText + 1]{};
+constinit u32 disk_files_ = 0;
+constinit u32 disk_damaged_after_ = 0;
+// What a job that waits holds the mailbox for, which another request is
+// told: "busy: eject LH0 waiting". Empty for none.
+constinit char disk_held_[devlink::kMaxText + 1]{};
+constinit bool disk_is_held_ = false;
 // The tick's own, as for the job mailbox.
 constinit u32 disk_conn_ = 0;
 constinit u64 disk_posted_ms_ = 0;
@@ -523,6 +541,7 @@ void end_connection(bool polite) {
     // A half-received transfer and an open log stream belonged to the
     // connection that is gone.
     transfer_open_ = false;
+    transfer_archive_ = false;
     close_log();
     if (pcb != nullptr) {
         detach(pcb);
@@ -567,6 +586,7 @@ void on_err(void*, err_t err) {
     conn_ = nullptr;
     announced_ = false;
     transfer_open_ = false;
+    transfer_archive_ = false;
     close_log();
     session_->close(err == ERR_ABRT ? CloseReason::Timeout : CloseReason::PeerClosed);
     drop_received();
@@ -800,6 +820,12 @@ const char* want_system() {
 
 bool disk_busy() { return __atomic_load_n(&disk_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
 
+// The refusal of a request that wants the disk mailbox while it is held: a
+// job that waits says what it waits for.
+const char* disk_refusal() {
+    return __atomic_load_n(&disk_is_held_, __ATOMIC_ACQUIRE) ? disk_held_ : "busy";
+}
+
 bool normal_busy() { return __atomic_load_n(&normal_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
 
 // Whether the transfer buffer is spoken for: a transfer is under way, a job
@@ -829,11 +855,13 @@ void arm_restart(u32 kind) {
 
 // Hands boot_disk_poll a floppy change for this connection; the mailbox is
 // Idle.
-void post_disk(DevLinkDiskJob::Kind kind, u32 drive, const u8* data, u32 bytes) {
+void post_disk(DevLinkDiskJob::Kind kind, u32 drive, const u8* data, u32 bytes,
+               const char* name = nullptr) {
     disk_job_.kind = kind;
     disk_job_.drive = drive;
     disk_job_.data = data;
     disk_job_.bytes = bytes;
+    copy_text(disk_job_.name, name != nullptr ? name : "");
     disk_conn_ = conn_count_;
     disk_posted_ms_ = now_ms_;
     disk_logged_ = false;
@@ -892,12 +920,51 @@ bool send_begin_request(const u8* body, usize bytes) {
     return send_done(MsgType::SendBegin, 0);
 }
 
+// A MOUNT_ARCHIVE's data: copies the bytes into the blocks at the
+// transfer's offset, across block ends, and allocates nothing. The last
+// frame hands the mount to boot_disk_poll.
+bool archive_data(const u8* body, usize bytes) {
+    if (!__atomic_load_n(&archive_ready_, __ATOMIC_ACQUIRE)) {
+        // The go-ahead has not been given.
+        return false;
+    }
+    const u32 block_bytes = archive_block_bytes_;
+    usize left = bytes;
+    while (left != 0) {
+        const u32 block = transfer_received_ / block_bytes;
+        const u32 offset = transfer_received_ % block_bytes;
+        if (block >= archive_block_count_) {
+            return false;
+        }
+        usize n = block_bytes - offset;
+        if (n > left) {
+            n = left;
+        }
+        __builtin_memcpy(archive_blocks_[block] + offset, body, n);
+        body += n;
+        left -= n;
+        transfer_received_ += static_cast<u32>(n);
+    }
+    if (transfer_received_ != transfer_bytes_) {
+        return true;
+    }
+    transfer_open_ = false;
+    if (disk_busy()) {
+        return send_failed(MsgType::SendData, disk_refusal());
+    }
+    post_disk(DevLinkDiskJob::MountArchive, 0, nullptr, transfer_bytes_, transfer_path_);
+    return true;
+}
+
 // SEND_DATA: copies the bytes at the transfer's offset. The last one starts
 // the PutFile job, an INSERT's disk job, or the checks of a kernel, which
 // stays in the buffer for SAVE 1 and BOOT.
 bool send_data_request(const u8* body, usize bytes) {
     if (!transfer_open_ || bytes == 0 || bytes > transfer_bytes_ - transfer_received_) {
         return false;
+    }
+    if (transfer_archive_) {
+        return archive_data(body, bytes);
     }
     u8* const buffer = __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE);
     if (buffer == nullptr) {
@@ -1016,9 +1083,60 @@ bool eject_request(const u8* body, usize bytes) {
         return send_failed(MsgType::Eject, kStoppedText);
     }
     if (disk_busy()) {
-        return send_failed(MsgType::Eject, "busy");
+        return send_failed(MsgType::Eject, disk_refusal());
     }
     post_disk(DevLinkDiskJob::Eject, drive, nullptr, 0);
+    return true;
+}
+
+// MOUNT_ARCHIVE: opens a transfer for an archive file whose bytes are kept
+// in blocks boot_disk_poll reserves first. Its DONE is the go-ahead for the
+// data and comes from that job, so a refusal never buffers bytes that would
+// be thrown away; the last SEND_DATA is answered with MOUNTED.
+bool mount_archive_request(const u8* body, usize bytes) {
+    u32 size = 0;
+    char name[devlink::kMaxPath + 1];
+    if (!devlink::parse_mount_archive(body, bytes, size, name)) {
+        return false;
+    }
+    if (stopped()) {
+        return send_failed(MsgType::MountArchive, kStoppedText);
+    }
+    if (job_busy() || transfer_busy()) {
+        return send_failed(MsgType::MountArchive, disk_refusal());
+    }
+    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
+        return send_failed(MsgType::MountArchive, want_system());
+    }
+    received_ = false;
+    transfer_disk_ = false;
+    transfer_archive_ = true;
+    __atomic_store_n(&archive_ready_, false, __ATOMIC_RELEASE);
+    transfer_bytes_ = size;
+    transfer_received_ = 0;
+    copy_text(transfer_path_, name);
+    transfer_open_ = true;
+    post_disk(DevLinkDiskJob::ReserveArchive, 0, nullptr, size, name);
+    return true;
+}
+
+// UNMOUNT_ARCHIVE: takes an archive volume away, through boot_disk_poll. A
+// volume that is held waits there until it is free, with the mailbox held.
+bool unmount_archive_request(const u8* body, usize bytes) {
+    char device[devlink::kMaxDevice + 1];
+    if (!devlink::parse_unmount_archive(body, bytes, device)) {
+        return false;
+    }
+    if (stopped()) {
+        return send_failed(MsgType::UnmountArchive, kStoppedText);
+    }
+    if (disk_busy() || transfer_open_) {
+        return send_failed(MsgType::UnmountArchive, disk_refusal());
+    }
+    if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
+        return send_failed(MsgType::UnmountArchive, want_system());
+    }
+    post_disk(DevLinkDiskJob::UnmountArchive, 0, nullptr, 0, device);
     return true;
 }
 
@@ -1117,6 +1235,10 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return insert_request(body, bytes);
     case MsgType::Eject:
         return eject_request(body, bytes);
+    case MsgType::MountArchive:
+        return mount_archive_request(body, bytes);
+    case MsgType::UnmountArchive:
+        return unmount_archive_request(body, bytes);
     case MsgType::Save:
         return save_request(body, bytes);
     case MsgType::Reboot:
@@ -1256,6 +1378,32 @@ void pump_job(u64 now) {
 // Logs how a disk job went, once.
 void log_disk() {
     Line line;
+    if (disk_job_.kind == DevLinkDiskJob::ReserveArchive) {
+        // The mount's own line comes when it is done.
+        if (!disk_ok_) {
+            line.add("could not mount ").add(disk_job_.name).add(": ").add(disk_text_);
+            tick_event(line);
+        }
+        return;
+    }
+    if (disk_job_.kind == DevLinkDiskJob::MountArchive) {
+        if (disk_ok_) {
+            line.add("mount ").add(disk_job_.name).add(" as ").add(disk_device_);
+        } else {
+            line.add("could not mount ").add(disk_job_.name).add(": ").add(disk_text_);
+        }
+        tick_event(line);
+        return;
+    }
+    if (disk_job_.kind == DevLinkDiskJob::UnmountArchive) {
+        if (disk_ok_) {
+            line.add("unmount ").add(disk_job_.name);
+        } else {
+            line.add("could not unmount ").add(disk_job_.name).add(": ").add(disk_text_);
+        }
+        tick_event(line);
+        return;
+    }
     if (disk_ok_) {
         line.add(disk_text_);
     } else {
@@ -1270,13 +1418,35 @@ void log_disk() {
 // SEND_DATA, with the bytes inserted, or for the EJECT. False while the
 // session has no room for it.
 bool answer_disk() {
-    const MsgType request =
-        disk_job_.kind == DevLinkDiskJob::Insert ? MsgType::SendData : MsgType::Eject;
-    const u32 value = disk_job_.kind == DevLinkDiskJob::Insert ? disk_job_.bytes : 0;
-    u8 message[4 + devlink::kMaxText];
-    const usize bytes =
-        disk_ok_ ? devlink::encode_done(message, sizeof message, request, value)
-                 : devlink::encode_failed(message, sizeof message, request, disk_text_);
+    MsgType request = MsgType::Eject;
+    u32 value = 0;
+    switch (disk_job_.kind) {
+    case DevLinkDiskJob::Insert:
+        request = MsgType::SendData;
+        value = disk_job_.bytes;
+        break;
+    case DevLinkDiskJob::Eject:
+        break;
+    case DevLinkDiskJob::ReserveArchive:
+        request = MsgType::MountArchive;
+        break;
+    case DevLinkDiskJob::MountArchive:
+        request = MsgType::SendData;
+        break;
+    case DevLinkDiskJob::UnmountArchive:
+        request = MsgType::UnmountArchive;
+        break;
+    }
+    u8 message[1 + 2 * (2 + devlink::kMaxText) + 8];
+    usize bytes = 0;
+    if (disk_ok_ && disk_job_.kind == DevLinkDiskJob::MountArchive) {
+        bytes = devlink::encode_mounted(message, sizeof message, disk_device_, disk_volume_,
+                                        disk_files_, disk_damaged_after_);
+    } else if (disk_ok_) {
+        bytes = devlink::encode_done(message, sizeof message, request, value);
+    } else {
+        bytes = devlink::encode_failed(message, sizeof message, request, disk_text_);
+    }
     return session_->room() >= bytes && session_->send(message, bytes);
 }
 
@@ -1311,6 +1481,13 @@ void pump_disk(u64 now) {
     const bool ours = conn_ != nullptr && session_->phase() == Phase::Ready &&
                       disk_conn_ == conn_count_;
     if (!ours || answer_disk()) {
+        // A transfer whose reservation failed has no data to take, and a
+        // mount that ended has none left.
+        if ((disk_job_.kind == DevLinkDiskJob::ReserveArchive && !disk_ok_) ||
+            disk_job_.kind == DevLinkDiskJob::MountArchive) {
+            transfer_open_ = false;
+            transfer_archive_ = false;
+        }
         __atomic_store_n(&disk_state_, kJobIdle, __ATOMIC_RELEASE);
     }
 }
@@ -1927,6 +2104,36 @@ void devlink_disk_job_done(bool ok, const char* text) {
 }
 
 void devlink_disk_waits(const char* why) { __atomic_store_n(&disk_wait_, why, __ATOMIC_RELEASE); }
+
+void devlink_archive_blocks(u8* const* blocks, u32 count, u32 block_bytes) {
+    archive_blocks_ = blocks;
+    archive_block_count_ = count;
+    archive_block_bytes_ = block_bytes;
+    __atomic_store_n(&archive_ready_, blocks != nullptr && count != 0, __ATOMIC_RELEASE);
+}
+
+void devlink_disk_mounted(const char* device, const char* volume, u32 files,
+                          u32 damaged_after) {
+    if (__atomic_load_n(&disk_state_, __ATOMIC_RELAXED) != kJobTaken) {
+        return;
+    }
+    copy_text(disk_device_, device);
+    copy_text(disk_volume_, volume);
+    disk_files_ = files;
+    disk_damaged_after_ = damaged_after;
+    disk_ok_ = true;
+    copy_text(disk_text_, "");
+    __atomic_store_n(&disk_state_, kJobDone, __ATOMIC_RELEASE);
+}
+
+void devlink_disk_holds(const char* text) {
+    if (text == nullptr) {
+        __atomic_store_n(&disk_is_held_, false, __ATOMIC_RELEASE);
+        return;
+    }
+    copy_text(disk_held_, text);
+    __atomic_store_n(&disk_is_held_, true, __ATOMIC_RELEASE);
+}
 
 void devlink_output(const u8* data, u32 bytes) {
     if (data == nullptr || bytes == 0) {

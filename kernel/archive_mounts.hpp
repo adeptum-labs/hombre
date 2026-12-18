@@ -29,6 +29,7 @@ namespace hombre {
 
 class Dos;
 class HighPool;
+struct DevLinkDiskJob;
 struct MonitorRequest;
 struct MonitorSnapshot;
 
@@ -51,6 +52,13 @@ void archive_mounts_poll(Dos* dos, bool changes_ok);
 // unmounts. Publishes the outcome as the monitor's status line. Call it from
 // the polling that carries out the disk requests.
 void archive_mounts_request(Dos& dos, const MonitorRequest& request);
+
+// Carries out the dev link's archive jobs: reserving the blocks a transfer
+// fills, mounting what it brought, and unmounting. Each ends with one of
+// devlink_disk_job_done and devlink_disk_mounted, an unmount that waits
+// when its volume is free. Call it from the polling that carries out the
+// link's disk jobs.
+void archive_mounts_link_job(Dos& dos, const DevLinkDiskJob& job);
 
 // Copies the window of the monitor's archive rows that starts at first_row
 // into the snapshot, with the total. The monitor's timer interrupt calls it;

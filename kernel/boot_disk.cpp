@@ -2736,6 +2736,15 @@ const char* link_refusal(const PutOutcome& outcome, char (&text)[devlink::kMaxTe
 // as the monitor's insert would; at the sad disk only a disk it boots goes
 // in DF0:. Or takes the drive's disk out, as the monitor's eject does.
 void run_link_disk_job(Dos* dos, const DevLinkDiskJob& job) {
+    if (job.kind == DevLinkDiskJob::ReserveArchive || job.kind == DevLinkDiskJob::MountArchive ||
+        job.kind == DevLinkDiskJob::UnmountArchive) {
+        if (dos == nullptr) {
+            devlink_disk_job_done(false, "not ready: DOS is not running");
+            return;
+        }
+        archive_mounts_link_job(*dos, job);
+        return;
+    }
     if (job.kind == DevLinkDiskJob::Eject) {
         if (!dos_replaces(dos, job.drive, nullptr)) {
             publish_status("eject: replace failed", false);

@@ -24,6 +24,7 @@
 #include "archive_mounts.hpp"
 
 #include "boot_disk.hpp"
+#include "devlink.hpp"
 #include "../common/amiga_fs.hpp"
 #include "../common/amiga_fs_write.hpp"
 #include "../common/archive/archive_source.hpp"
@@ -276,6 +277,123 @@ private:
     char text_[160]{};
 };
 
+// An archive the dev link brought, held in blocks of the archive block
+// source, reached through the direct map. The blocks go back at the end.
+class BlockListSource final : public ArchiveSource {
+public:
+    // Takes the arrays, which came from new[], and the blocks in them.
+    BlockListSource(u64* phys, u8** ptr, u32 count, u64 bytes)
+        : phys_(phys), ptr_(ptr), count_(count), bytes_(bytes) {}
+
+    ~BlockListSource() override {
+        for (u32 i = 0; i < count_; ++i) {
+            block_give(nullptr, phys_[i]);
+        }
+        delete[] phys_;
+        delete[] ptr_;
+    }
+
+    u64 size() const override { return bytes_; }
+
+    Status read(u64 pos, u8* dst, u32 n) override {
+        if (pos > bytes_ || n > bytes_ - pos) {
+            return Status::Error;
+        }
+        while (n != 0) {
+            const u64 block = pos / HighStore::kBlockBytes;
+            const u64 offset = pos % HighStore::kBlockBytes;
+            u64 step = HighStore::kBlockBytes - offset;
+            if (step > n) {
+                step = n;
+            }
+            __builtin_memcpy(dst, ptr_[block] + offset, static_cast<usize>(step));
+            dst += step;
+            pos += step;
+            n -= static_cast<u32>(step);
+        }
+        return Status::Ok;
+    }
+
+    bool present() const override { return true; }
+
+    void describe(char* out, u32 cap) const override {
+        const char text[] = "dev link";
+        u32 n = 0;
+        for (; text[n] != '\0' && n + 1 < cap; ++n) {
+            out[n] = text[n];
+        }
+        if (cap != 0) {
+            out[n] = '\0';
+        }
+    }
+
+    // The volume takes the DOS clock's time at the mount.
+    bool date(DosStamp&) const override { return false; }
+
+private:
+    u64* phys_;
+    u8** ptr_;
+    u32 count_;
+    u64 bytes_;
+};
+
+// The blocks a dev link transfer is filling, from the reserve job until the
+// mount takes them; the next reserve gives back ones left by a transfer that
+// did not finish.
+struct Reservation {
+    u64* phys = nullptr;
+    u8** ptr = nullptr;
+    u32 count = 0;
+    u64 bytes = 0;
+};
+
+constinit Reservation reserved{};
+
+void release_reservation() {
+    for (u32 i = 0; i < reserved.count && reserved.phys != nullptr; ++i) {
+        block_give(nullptr, reserved.phys[i]);
+    }
+    delete[] reserved.phys;
+    delete[] reserved.ptr;
+    reserved = Reservation{};
+}
+
+// Takes ceil(bytes / block) blocks, trimming the archive cache once when the
+// source runs short.
+bool reserve_blocks(Dos& dos, u64 bytes) {
+    const u64 count = (bytes + HighStore::kBlockBytes - 1) / HighStore::kBlockBytes;
+    if (count == 0 || count > 0xFFFFFFFFull) {
+        return false;
+    }
+    reserved.phys = ::new (std::nothrow) u64[static_cast<usize>(count)];
+    reserved.ptr = ::new (std::nothrow) u8*[static_cast<usize>(count)];
+    if (reserved.phys == nullptr || reserved.ptr == nullptr) {
+        release_reservation();
+        return false;
+    }
+    bool trimmed = false;
+    while (reserved.count < count) {
+        const u64 phys = block_take(nullptr);
+        if (phys == 0) {
+            if (trimmed) {
+                break;
+            }
+            trimmed = true;
+            dos.trim_archive_cache((count - reserved.count) * HighStore::kBlockBytes);
+            continue;
+        }
+        reserved.phys[reserved.count] = phys;
+        reserved.ptr[reserved.count] = block_at(nullptr, phys);
+        ++reserved.count;
+    }
+    reserved.bytes = bytes;
+    if (reserved.count != count) {
+        release_reservation();
+        return false;
+    }
+    return true;
+}
+
 // One entry of a FAT directory, named in ASCII.
 struct Listed {
     char name[64];
@@ -425,6 +543,7 @@ struct Waiting {
     u32 serial;
     u32 files;  // what was open when the wait was last said
     u32 locks;
+    bool link;  // the dev link's unmount job waits for the answer
 };
 
 NothrowArray<Waiting> waiting;
@@ -652,7 +771,12 @@ void cancel_request(Dos& dos, const MonitorRequest& request) {
     const char* name = slot != nullptr ? slot->device : request.path;
     for (u32 i = 0; i < waiting.size(); ++i) {
         if (__builtin_strcmp(waiting[i].device, name) == 0) {
+            const bool link = waiting[i].link;
             waiting.erase(i);
+            if (link) {
+                devlink_disk_holds(nullptr);
+                devlink_disk_job_done(false, "cancelled");
+            }
             say_ejected(name, "cancelled");
             LogLine().text("archive: eject ").text(name).text(": cancelled").send();
             return;
@@ -670,6 +794,10 @@ void poll_waiting(Dos& dos, bool changes_ok) {
         const VolumeId vol = dos.archive_by_device(wait.device);
         const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
         if (slot == nullptr || slot->serial != wait.serial) {
+            if (wait.link) {
+                devlink_disk_holds(nullptr);
+                devlink_disk_job_done(false, "no such archive");
+            }
             waiting.erase(i);
             continue;
         }
@@ -680,6 +808,10 @@ void poll_waiting(Dos& dos, bool changes_ok) {
                 device[n] = wait.device[n];
             }
             if (dos.unmount_archive(vol)) {
+                if (wait.link) {
+                    devlink_disk_holds(nullptr);
+                    devlink_disk_job_done(true, "");
+                }
                 waiting.erase(i);
                 say_ejected(device, "unmounted");
                 continue;
@@ -869,6 +1001,122 @@ void archive_mounts_request(Dos& dos, const MonitorRequest& request) {
         cancel_request(dos, request);
         break;
     default:
+        break;
+    }
+}
+
+namespace {
+
+// The text a DOS mount that failed tells the PC.
+const char* refusal_text(ArchiveError error) {
+    switch (error) {
+    case ArchiveError::NotArchive:
+        return "mount: not an LHA or LZX archive";
+    case ArchiveError::NoMemory:
+        return "mount: no memory";
+    case ArchiveError::Source:
+        return "mount: read error";
+    case ArchiveError::Damaged:
+        return "mount: archive damaged";
+    case ArchiveError::None:
+        break;
+    }
+    return "mount: failed";
+}
+
+// The link's unmount: a free volume goes at once; a held one joins the
+// waits with the disk mailbox held, as the Disks tab's unmount does.
+void link_unmount(Dos& dos, const char* device_text) {
+    char device[8];
+    const VolumeId vol = device_of(device_text, device) ? dos.archive_by_device(device) : kNoVolume;
+    const Dos::ArchiveSlot* slot = dos.archive_slot(vol);
+    if (slot == nullptr) {
+        devlink_disk_job_done(false, "no such archive");
+        return;
+    }
+    char name[8];
+    for (u32 i = 0; i < sizeof name; ++i) {
+        name[i] = slot->device[i];
+    }
+    const Dos::ArchiveBusy busy = dos.archive_busy(vol);
+    if (!is_waiting(name) && !busy.any() && dos.disk_change_possible() &&
+        dos.unmount_archive(vol)) {
+        say_ejected(name, "unmounted");
+        devlink_disk_job_done(true, "");
+        return;
+    }
+    Line held;
+    held.add("busy: eject ").add(name).add(" waiting");
+    if (is_waiting(name)) {
+        for (u32 i = 0; i < waiting.size(); ++i) {
+            if (__builtin_strcmp(waiting[i].device, name) == 0) {
+                waiting[i].link = true;
+            }
+        }
+    } else {
+        Waiting wait{};
+        for (u32 i = 0; i < sizeof wait.device; ++i) {
+            wait.device[i] = name[i];
+        }
+        wait.serial = slot->serial;
+        wait.files = busy.files;
+        wait.locks = locks_of(busy);
+        wait.link = true;
+        if (!waiting.push_back(wait)) {
+            devlink_disk_job_done(false, "no memory");
+            return;
+        }
+    }
+    devlink_disk_holds(held.text);
+    say_waiting(name, busy);
+}
+
+}  // namespace
+
+void archive_mounts_link_job(Dos& dos, const DevLinkDiskJob& job) {
+    switch (job.kind) {
+    case DevLinkDiskJob::ReserveArchive:
+        release_reservation();
+        if (!reserve_blocks(dos, job.bytes)) {
+            status("mount: no memory");
+            devlink_disk_job_done(false, "no memory");
+            return;
+        }
+        devlink_archive_blocks(reserved.ptr, reserved.count, HighStore::kBlockBytes);
+        devlink_disk_job_done(true, "");
+        break;
+    case DevLinkDiskJob::MountArchive: {
+        devlink_archive_blocks(nullptr, 0, 0);
+        if (reserved.phys == nullptr || reserved.bytes != job.bytes) {
+            release_reservation();
+            devlink_disk_job_done(false, "mount: no memory");
+            break;
+        }
+        BlockListSource* source = ::new (std::nothrow)
+            BlockListSource(reserved.phys, reserved.ptr, reserved.count, reserved.bytes);
+        if (source == nullptr) {
+            release_reservation();
+            status("mount: no memory");
+            devlink_disk_job_done(false, "mount: no memory");
+            break;
+        }
+        // The source owns the blocks from here, also when the mount fails.
+        reserved = Reservation{};
+        const Dos::MountResult result = dos.mount_archive(source, job.name, -1);
+        say_mounted(result);
+        if (result.error != ArchiveError::None) {
+            devlink_disk_job_done(false, refusal_text(result.error));
+        } else {
+            devlink_disk_mounted(result.device, result.volume, result.files,
+                                 result.damaged_after);
+        }
+        break;
+    }
+    case DevLinkDiskJob::UnmountArchive:
+        link_unmount(dos, job.name);
+        break;
+    case DevLinkDiskJob::Insert:
+    case DevLinkDiskJob::Eject:
         break;
     }
 }

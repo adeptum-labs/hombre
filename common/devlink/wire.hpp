@@ -46,6 +46,8 @@ inline constexpr usize kMaxArgs = 511;
 inline constexpr usize kMaxName = 31;
 inline constexpr usize kMaxCommit = 70;  // a full hash and "-dirty"
 inline constexpr usize kMaxText = 200;
+// An archive volume's device name, "LH0" and the like, the colon not counted.
+inline constexpr usize kMaxDevice = 8;
 inline constexpr usize kDiscoverAskBytes = 12;
 inline constexpr usize kDiscoverAnswerBytes = 48;
 inline constexpr u8 kDiscoverAsk[8] = {'H', 'O', 'M', 'B', 'R', 'E', '?', 0};
@@ -65,6 +67,8 @@ enum class MsgType : u8 {
     Reboot = 0x52,
     Insert = 0x60,
     Eject = 0x61,
+    MountArchive = 0x62,
+    UnmountArchive = 0x63,
     Welcome = 0x80,
     PairNonce = 0x81,
     PairResult = 0x82,
@@ -72,6 +76,7 @@ enum class MsgType : u8 {
     Pong = 0x84,
     Done = 0x85,
     Failed = 0x86,
+    Mounted = 0x87,
     Output = 0x90,
     Exit = 0x91,
     LogText = 0x92,
@@ -230,6 +235,45 @@ inline bool parse_insert(const u8* body, usize bytes, u32& drive, u32& size) {
     return true;
 }
 
+// u32 bytes (1..0xFFFFFFFF), u16 name_len (1..255), name: the archive file
+// the SEND_DATA frames bring and the name it goes by. The name is wire text.
+inline bool parse_mount_archive(const u8* body, usize bytes, u32& size,
+                                char (&name)[kMaxPath + 1]) {
+    if (bytes < 6) {
+        return false;
+    }
+    const u32 n = wire_detail::le32(body);
+    const usize name_len = wire_detail::le16(body + 4);
+    if (n < 1 || name_len < 1 || name_len > kMaxPath || bytes != 6 + name_len ||
+        !printable(body + 6, name_len)) {
+        return false;
+    }
+    size = n;
+    wire_detail::copy_text(body + 6, name_len, name);
+    return true;
+}
+
+// u16 name_len (1..8), name: the device of the archive volume to unmount,
+// "LH0", with or without a trailing colon, which is not kept.
+inline bool parse_unmount_archive(const u8* body, usize bytes, char (&device)[kMaxDevice + 1]) {
+    if (bytes < 2) {
+        return false;
+    }
+    usize name_len = wire_detail::le16(body);
+    if (name_len < 1 || name_len > kMaxDevice || bytes != 2 + name_len ||
+        !printable(body + 2, name_len)) {
+        return false;
+    }
+    if (body[2 + name_len - 1] == ':') {
+        --name_len;
+    }
+    if (name_len == 0) {
+        return false;
+    }
+    wire_detail::copy_text(body + 2, name_len, device);
+    return true;
+}
+
 // One byte of at most max: LOG (1), SAVE (2), REBOOT (1) and EJECT (3).
 inline bool parse_u8_choice(const u8* body, usize bytes, u8 max, u8& out) {
     if (bytes != 1 || body[0] > max) {
@@ -288,6 +332,23 @@ inline usize encode_done(u8* out, usize capacity, MsgType request, u32 value) {
     out[1] = static_cast<u8>(request);
     wire_detail::put32(out + 2, value);
     return 6;
+}
+
+// u16 device_len, device, u16 volume_len, volume, u32 files, u32
+// damaged_after (0 when every header read cleanly): the answer to the last
+// SEND_DATA of a MOUNT_ARCHIVE. Both texts are wire text.
+inline usize encode_mounted(u8* out, usize capacity, const char* device, const char* volume,
+                            u32 files, u32 damaged_after) {
+    if (capacity < 1 + 2 * (2 + kMaxText) + 8) {
+        return 0;
+    }
+    out[0] = static_cast<u8>(MsgType::Mounted);
+    usize at = 1;
+    at += wire_detail::put_text(out + at, device);
+    at += wire_detail::put_text(out + at, volume);
+    wire_detail::put32(out + at, files);
+    wire_detail::put32(out + at + 4, damaged_after);
+    return at + 8;
 }
 
 inline usize encode_failed(u8* out, usize capacity, MsgType request, const char* text) {
