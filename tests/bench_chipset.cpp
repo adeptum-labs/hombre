@@ -51,6 +51,8 @@ constexpr u32 kRounds = 40;
 
 u8 chip[kChipBytes];
 u32 video[kScreenWidth * kScreenHeight];
+u32 shadow[kScreenWidth * kScreenHeight];
+u8 dirty[kScreenHeight];
 CustomChips chips{};
 CopperFrame frames[kFrames];
 WindowTracker tracker;
@@ -303,6 +305,24 @@ int main() {
     });
     std::printf("host pixels stored a frame: %llu\n",
                 static_cast<unsigned long long>(stored / (u64{kRounds} * kFrames)));
+    display.set_shadow(shadow, u64{kScreenWidth} * kScreenHeight, dirty, kScreenHeight);
+    // Covering and uncovering marks the chip set picture stale, so the next
+    // draw enters it with the shadow and clears the back buffer.
+    display.set_covered(true);
+    display.set_covered(false);
+    time_stage("draw into the back buffer", [](u32 frame) {
+        show([frame](auto put, bool) {
+            for (u32 row = 0; row < kHeight; ++row) {
+                (void)put(row, rows_rgb[frame][row]);
+            }
+        });
+    });
+    time_stage("present a whole box", [](u32) {
+        for (u32 y = 0; y < kScreenHeight; ++y) {
+            dirty[y] = 1;
+        }
+        (void)display.present_chipset_if_idle();
+    });
     set_up_aga(0x0210);
     for (u32 frame = 0; frame < kFrames; ++frame) {
         fetch_aga(frame);
