@@ -373,7 +373,7 @@ void verify_entry(ArchiveArena& arena, ArchiveIndex& index, const ArchiveItem& i
             return;
         }
         // open_at restores a decoder image unless the stream is stored, so an
-        // empty image (as for -pm1-) leaves no state to slice from.
+        // empty image leaves no state to slice from.
         const bool sliceable = item.size > 0 && item.size <= kSliceLimit &&
                                (stream.checkpoint_bytes() != 0 || is_stored_method(method));
         if (sliceable) {

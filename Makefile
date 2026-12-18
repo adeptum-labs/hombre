@@ -311,13 +311,13 @@ MONO_KCFLAGS := -std=c11 -O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone \
                 -mcmodel=kernel -mno-sse -mno-mmx -fno-stack-protector -Wall -Wextra \
                 -Werror -nostdinc -isystem $(shell $(KCC) -print-file-name=include) -MMD -MP
 
-# lhasa's LHA decoders, vendored unmodified. The kernel gets C library shims
+# lhasa's LHA decoders, vendored (see third_party/lhasa/SOURCE for the one
+# change to its method table and the decoders left out). The kernel gets C library shims
 # and a calloc and free of its own that draw from the archive arena; the
 # host builds against the host C library.
 LHASA_DIR     := third_party/lhasa/lib
 LHASA_UNITS   := lha_decoder crc16 lh1_decoder lh5_decoder lh6_decoder lh7_decoder \
-                 lhx_decoder lk7_decoder lz5_decoder lzs_decoder null_decoder \
-                 pm1_decoder pm2_decoder
+                 lhx_decoder lk7_decoder lz5_decoder lzs_decoder null_decoder
 LHASA_SRC     := $(LHASA_UNITS:%=$(LHASA_DIR)/%.c)
 LHASA_KOBJ    := $(LHASA_UNITS:%=$(BUILD)/$(LHASA_DIR)/%.o) $(BUILD)/common/archive/lhasa_glue.o
 LHASA_HOBJ    := $(LHASA_UNITS:%=$(BUILD)/host/$(LHASA_DIR)/%.o) \

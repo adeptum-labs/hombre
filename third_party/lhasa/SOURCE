@@ -7,8 +7,12 @@ Licence: ISC, "Copyright (c) 2011-2025, Simon Howard", in COPYING.md.
 
 Only the decoders are vendored. lhasa's reader and header parser are not:
 Hombre parses LHA headers itself (common/archive/lha_header.cpp).
-Unmodified. The files keep lhasa's layout; their paths below are relative
-to the lhasa repository root, and COPYING.md and SOURCE are at this level.
+The files keep lhasa's layout; their paths below are relative to the
+lhasa repository root, and COPYING.md and SOURCE are at this level. They
+are unmodified except lib/lha_decoder.c, whose table leaves out -pm1- and
+-pm2- (PMarc): the PMarc decoders (pm1_decoder.c, pm2_decoder.c and
+pma_common.c) are not vendored. No archive that Hombre mounts uses them,
+and their table readers were not hardened against damaged input.
 
 File and SHA-256:
 
@@ -29,7 +33,7 @@ lib/lh6_decoder.c
 lib/lh7_decoder.c
   1a9607794bd80cea4b3c877d0493d6f5408599d21b443e261bd94d1ace6cd6b0
 lib/lha_decoder.c
-  aeb1d66ed4ac3f07cdf25008692177c07b259d86bd233f2abd4fc56e7e0faf25
+  d2e3666b22a4228c2e8e215ba1b86b44db60b863ae1e50426124cd5a0e23a151
 lib/lh_new_decoder.c
   ce73cf813c60b49a3be9a2af010a9a051631e3c3a194a172893c4f12fdeb26c6
 lib/lhx_decoder.c
@@ -42,12 +46,6 @@ lib/lzs_decoder.c
   004a57c099e905d8bd9590aaadc75830e3ccfb4506d3b90b728773129456eef6
 lib/null_decoder.c
   b49c7e25469dbab46956969dbd890fabe59b31db8d8d5e09219667cfe3ad3283
-lib/pm1_decoder.c
-  91b081239ba54734e53ca372a544a41e3819258e7f18c4d6ad9a83f19bf881c8
-lib/pm2_decoder.c
-  51d5b5b3f93570f74f95a9353331e227ae4ba6d032645d7ceaea412ad044dc24
-lib/pma_common.c
-  c77753aa6b7bd100d6ec2d5704730c097bdf1293a60b743e8c19c2c6bebe0d6a
 lib/tree_decode.c
   d51ad3e956ddaac4bb85766163c5c0c30921011fc6e77eba3010f1d3fa60c1d2
 lib/crc16.h

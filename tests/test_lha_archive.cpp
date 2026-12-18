@@ -680,7 +680,9 @@ void unsupported_methods() {
     CHECK(LhaStream::supported("-lh5-"));
     CHECK(LhaStream::supported("-lh0-"));
     CHECK(LhaStream::supported("-lzs-"));
-    CHECK(LhaStream::supported("-pm2-"));
+    CHECK(!LhaStream::supported("-pm1-"));
+    CHECK(!LhaStream::supported("-pm2-"));
+    CHECK(LhaStream::supported("-pm0-"));
 
     const auto data = load("tests/fixtures/lha/unlha32/lh3.lzh");
     SpanSource source(data.data(), data.size());

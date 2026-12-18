@@ -41,10 +41,6 @@ extern const LHADecoderType lha_lh7_decoder;
 extern const LHADecoderType lha_lhx_decoder;
 extern const LHADecoderType lha_lk7_decoder;
 
-// PMarc compression algorithms:
-extern const LHADecoderType lha_pm1_decoder;
-extern const LHADecoderType lha_pm2_decoder;
-
 static const struct {
 	const char *name;
 	const LHADecoderType *dtype;
@@ -61,8 +57,6 @@ static const struct {
 	{ "-lhx-", &lha_lhx_decoder },
 	{ "-lk7-", &lha_lk7_decoder },
 	{ "-pm0-", &lha_null_decoder },
-	{ "-pm1-", &lha_pm1_decoder },
-	{ "-pm2-", &lha_pm2_decoder },
 };
 
 #undef lha_decoder_new
