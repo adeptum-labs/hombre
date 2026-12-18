@@ -99,6 +99,14 @@ struct Result {
     std::vector<u8> out;
 };
 
+constexpr u8 kFiller[] = {'D', 'M', 'S', '!', '!', 'E', 'R', 'R'};
+
+void fill_filler(std::vector<u8>& adf, usize track, u16 track_bytes) {
+    for (usize i = 0; i < track_bytes; ++i) {
+        adf[track * track_bytes + i] = kFiller[i % sizeof kFiller];
+    }
+}
+
 Result run(const std::vector<u8>& dms, usize out_cap = 80u * 22528u) {
     Result r{};
     r.out.assign(out_cap, 0xEE);
@@ -202,6 +210,46 @@ void simple_roundtrip() {
     CHECK_EQ(r.info.mode, 1);
     CHECK_EQ(r.info.image_bytes, 5u * kDd);
     CHECK_EQ(r.info.tracks_unpacked, 5u);
+}
+
+void filler_tracks_counted() {
+    auto adf = make_adf();
+    fill_filler(adf, 0, kDd);
+    fill_filler(adf, 3, kDd);
+    for (u16 mode : {u16{0}, u16{1}}) {
+        const Result r = run(build_dms(adf, mode, kDd));
+        CHECK_EQ(r.error, DmsError::Ok);
+        CHECK_EQ(r.info.filler_tracks, 2u);
+        CHECK_EQ(r.info.first_filler_track, 0u);
+        CHECK(same_prefix(r.out, adf));
+    }
+}
+
+void no_filler_in_a_normal_archive() {
+    const Result r = run(build_dms(make_adf(), 0, kDd));
+    CHECK_EQ(r.error, DmsError::Ok);
+    CHECK_EQ(r.info.filler_tracks, 0u);
+    CHECK_EQ(r.info.first_filler_track, dms_detail::no_track);
+}
+
+void almost_filler_is_data() {
+    auto adf = make_adf();
+    fill_filler(adf, 0, kDd);
+    adf[kDd - 1] = 'X';
+    const Result r = run(build_dms(adf, 0, kDd));
+    CHECK_EQ(r.error, DmsError::Ok);
+    CHECK_EQ(r.info.filler_tracks, 0u);
+    CHECK_EQ(r.info.first_filler_track, dms_detail::no_track);
+}
+
+void missing_track_is_not_filler() {
+    auto dms = build_dms(make_adf(), 0, kDd);
+    dms.erase(dms.begin() + nocomp_track_at(2), dms.begin() + nocomp_track_at(3));
+    fix_packed_size(dms);
+    const Result r = run(dms);
+    CHECK_EQ(r.error, DmsError::Ok);
+    CHECK_EQ(r.info.filler_tracks, 0u);
+    CHECK_EQ(r.info.first_filler_track, dms_detail::no_track);
 }
 
 void missing_track_zero_filled() {
@@ -938,6 +986,10 @@ int main() {
     nocomp_roundtrip();
     high_density_roundtrip();
     simple_roundtrip();
+    filler_tracks_counted();
+    no_filler_in_a_normal_archive();
+    almost_filler_is_data();
+    missing_track_is_not_filler();
     missing_track_zero_filled();
     missing_leading_and_trailing_tracks_zero_filled();
     banner_track_skipped();

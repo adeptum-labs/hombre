@@ -59,6 +59,8 @@ struct DmsInfo {
     u32 image_bytes;
     u32 tracks_unpacked;  // disk tracks decoded
     u32 failed_track;     // number of the track an error came from, else 0xFFFFFFFF
+    u32 filler_tracks;      // disk tracks holding only the "DMS!!ERR" filler
+    u32 first_filler_track;  // lowest of them, else 0xFFFFFFFF
 };
 
 namespace dms_detail {
@@ -208,6 +210,7 @@ inline DmsError dms_read_header(const u8* in, usize in_len, DmsInfo& info) {
     using namespace dms_detail;
     info = DmsInfo{};
     info.failed_track = no_track;
+    info.first_filler_track = no_track;
 
     const char magic[4] = {'D', 'M', 'S', '!'};
     for (usize i = 0; i < 4 && i < in_len; ++i) {
@@ -591,6 +594,19 @@ inline bool is_disk_track(const TrackRecord& rec) {
     return rec.number < max_disk_track && rec.unpacked_len > min_disk_bytes;
 }
 
+inline bool is_error_filler(const u8* track, usize bytes) {
+    constexpr u8 filler[] = {'D', 'M', 'S', '!', '!', 'E', 'R', 'R'};
+    if (bytes == 0 || bytes % sizeof filler != 0) {
+        return false;
+    }
+    for (usize at = 0; at < bytes; at += sizeof filler) {
+        if (__builtin_memcmp(track + at, filler, sizeof filler) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }
 
 // Unpacks an archive into out, the raw disk image. Tracks the archive lacks
@@ -680,6 +696,12 @@ inline DmsError dms_unpack(const u8* in, usize in_len, u8* out, usize out_cap, D
         }
         __builtin_memcpy(out + static_cast<usize>(rec.number) * info.track_bytes, work.track,
                          rec.unpacked_len);
+        if (is_error_filler(work.track, rec.unpacked_len)) {
+            ++info.filler_tracks;
+            if (rec.number < info.first_filler_track) {
+                info.first_filler_track = rec.number;
+            }
+        }
         seen[rec.number] = 1;
         ++info.tracks_unpacked;
     }
