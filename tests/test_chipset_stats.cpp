@@ -45,6 +45,7 @@ void frames_count_once_however_many_rows_change() {
     meter.frame_ready(false);
     meter.row_drawn(100);
     meter.row_drawn(100);
+    meter.pixels_presented(150);
     meter.frame_drawn();
     // A frame in which nothing differs.
     meter.frame_ready(false);
@@ -59,7 +60,7 @@ void frames_count_once_however_many_rows_change() {
     CHECK_EQ(f.full, 2u);
     CHECK_EQ(f.replaced, 1u);
     CHECK_EQ(f.rows, 3u);
-    CHECK_EQ(f.pixels, 250u);
+    CHECK_EQ(f.pixels, 400u);
 }
 
 void times_are_turned_into_microseconds_a_second() {

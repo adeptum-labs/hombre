@@ -783,9 +783,13 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
         follow_scanout(fb);
     }
     // The shadow lets the pointer move without redrawing the screen under
-    // it; a larger mode an adapter switches to goes without it.
+    // it, and holds the chip set's picture until it is presented; the dirty
+    // bytes mark the rows it changed. A larger mode an adapter switches to
+    // goes without it.
     const u64 shadow_pixels = u64{fb.width()} * fb.height();
-    amiga_display.set_shadow(new (std::nothrow) u32[shadow_pixels], shadow_pixels);
+    const u64 shadow_rows = fb.height();
+    amiga_display.set_shadow(new (std::nothrow) u32[shadow_pixels], shadow_pixels,
+                             new (std::nothrow) u8[shadow_rows], shadow_rows);
     amiga_display.init(fb);
     amiga_display.set_plane_copy(new (std::nothrow) u8[kPlaneCopyBytes], kPlaneCopyBytes);
     copper_frame = new (std::nothrow) CopperFrame{};
@@ -5185,7 +5189,11 @@ void chipset_tick() {
     const bool drew = amiga_display.draw_chipset_if_idle(
         window.columns(), window.height, window.width,
         [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
+    chipset_meter.pixels_presented(amiga_display.present_chipset_if_idle());
     chipset_meter.draw_took(__builtin_ia32_rdtsc() - draw_from);
+    if (amiga_display.take_unbuffered_note()) {
+        monitor_log("display: no back buffer, rows drawn as they come");
+    }
     if (copper_draw.drawn()) {
         chipset_meter.frame_drawn();
     }

@@ -92,9 +92,10 @@ private:
 // slower to read. Without a shadow large enough for the box, a move draws
 // the screen under both places again from its bitmap.
 //
-// While a program shows the chip set's own display, its lines fill the
-// framebuffer instead, and the front screen and the pointer are not drawn
-// until the program gives the display back.
+// While a program shows the chip set's own display, its lines are drawn into
+// a back buffer over the shadow and copied to the framebuffer when presented,
+// and the front screen and the pointer are not drawn until the program gives
+// the display back.
 //
 // A program may write straight into the front screen's planes, as on an
 // Amiga, where the display shows whatever they hold. A copy of the planes
@@ -104,11 +105,16 @@ class AmigaDisplay {
 public:
     constexpr AmigaDisplay() = default;
 
-    // Memory for the shadow, count pixels, given before init. A box larger
-    // than count is drawn without it.
-    void set_shadow(u32* pixels, u64 count) {
+    // Memory for the shadow, count pixels, and dirty, rows bytes marking the
+    // framebuffer rows the chip set's back buffer changed, given before init.
+    // A box larger than count is drawn without the shadow; the chip set's
+    // picture goes straight to the framebuffer unless the shadow holds its
+    // box and dirty marks every framebuffer row it lies on.
+    void set_shadow(u32* pixels, u64 count, u8* dirty, u64 rows) {
         shadow_ = pixels;
         shadow_capacity_ = pixels != nullptr ? count : 0;
+        dirty_ = dirty;
+        dirty_rows_ = dirty != nullptr ? rows : 0;
     }
 
     // Fits the box to the framebuffer and clears the framebuffer to the
@@ -250,10 +256,11 @@ public:
     // aspect_width square pixels wide, as move_pointer_if_idle draws, only
     // when nobody draws, the display is not covered and the adapter keeps
     // its mode. draw(put, whole) puts rows of width 0xRRGGBB pixels through
-    // put(row, pixels), which returns the host pixels it stored; whole says
-    // the framebuffer was cleared, so every row is to be put. False when it
-    // drew nothing, as for a window wider than kMaxModeWidth or higher than
-    // kMaxChipsetRows.
+    // put(row, pixels), which returns the host pixels it stored in the
+    // framebuffer, none while they go to the back buffer until presented;
+    // whole says the framebuffer was cleared, so every row is to be put.
+    // False when it drew nothing, as for a window wider than kMaxModeWidth or
+    // higher than kMaxChipsetRows.
     template <typename Draw>
     bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, Draw draw) {
         if (!busy_.try_lock(kHolder)) {
@@ -267,12 +274,51 @@ public:
             if (whole) {
                 enter_chipset(width, height, aspect_width);
             }
+            if (!chipset_backed_) {
+                note_unbuffered();
+            }
             draw([this](u32 row, const u32* pixels) { return put_chipset_row(row, pixels); },
                  whole);
         }
         Framebuffer::flush();
         busy_.unlock();
         return idle;
+    }
+
+    // For an interrupt: copies the host rows of the chip set's picture that
+    // changed since the last present from the back buffer to the framebuffer
+    // and clears their dirty marks. Nothing is presented while the display is
+    // covered or the adapter changes mode; the marks stay until it presents.
+    // Returns the host pixels stored in the framebuffer.
+    u64 present_chipset_if_idle() {
+        if (!busy_.try_lock(kHolder)) {
+            return 0;
+        }
+        u64 stored = 0;
+        if (chipset_ && chipset_backed_ && !covered_ && !switching_) {
+            const u32 bottom = chipset_fit_.y + chipset_fit_.height;
+            for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
+                if (dirty_[y] == 0) {
+                    continue;
+                }
+                dirty_[y] = 0;
+                fb_.store_row_wide(chipset_fit_.x, y, back_row(y), chipset_fit_.width);
+                stored += chipset_fit_.width;
+            }
+        }
+        Framebuffer::flush();
+        busy_.unlock();
+        return stored;
+    }
+
+    // Whether the chip set's display drew straight into the framebuffer for
+    // want of a back buffer, once per display; true once, to be logged.
+    bool take_unbuffered_note() {
+        if (unbuffered_note_ != UnbufferedNote::Pending) {
+            return false;
+        }
+        unbuffered_note_ = UnbufferedNote::Taken;
+        return true;
     }
 
     // For an interrupt: gives the display back to the front screen, which
@@ -1168,12 +1214,66 @@ private:
         }
         pointer_drawn_ = false;
         fb_.fill(kChipsetBorder);
+        chipset_backed_ = can_back_chipset();
+        if (chipset_backed_) {
+            clear_back(kChipsetBorder);
+        }
+    }
+
+    // Whether the shadow holds the chip set picture's box and dirty marks
+    // every framebuffer row it lies on.
+    bool can_back_chipset() const {
+        return shadow_ != nullptr && dirty_ != nullptr && chipset_fit_.width != 0 &&
+               u64{chipset_fit_.x} + chipset_fit_.width <= fb_.width() &&
+               u64{chipset_fit_.y} + chipset_fit_.height <= fb_.height() &&
+               u64{chipset_fit_.width} * chipset_fit_.height <= shadow_capacity_ &&
+               u64{chipset_fit_.y} + chipset_fit_.height <= dirty_rows_;
+    }
+
+    // The back buffer's first pixel of framebuffer row y, which lies on
+    // chipset_fit_.
+    u32* back_row(u32 y) { return shadow_ + u64{y - chipset_fit_.y} * chipset_fit_.width; }
+
+    // Copies count pixels to to eight bytes at a time: the kernel's memcpy,
+    // a byte at a time, is too slow for a row drawn every frame.
+    static void copy_row_wide(u32* to, const u32* from, u64 count) {
+        if (count != 0 && (reinterpret_cast<u64>(to) & 7) != 0) {
+            *to++ = *from++;
+            --count;
+        }
+        u64 pairs = count / 2;
+        asm volatile("rep movsq" : "+D"(to), "+S"(from), "+c"(pairs) : : "memory");
+        if (count % 2 != 0) {
+            *to = *from;
+        }
+    }
+
+    // Clears the back buffer's box to rgb and marks every host row of it
+    // dirty.
+    void clear_back(u32 rgb) {
+        const u32 value = fb_.pixel_value(rgb);
+        for (u32 x = 0; x < chipset_fit_.width; ++x) {
+            plain_[x] = value;
+        }
+        const u32 bottom = chipset_fit_.y + chipset_fit_.height;
+        for (u32 y = chipset_fit_.y; y < bottom; ++y) {
+            copy_row_wide(back_row(y), plain_, chipset_fit_.width);
+            dirty_[y] = 1;
+        }
+    }
+
+    void note_unbuffered() {
+        if (unbuffered_note_ == UnbufferedNote::None) {
+            unbuffered_note_ = UnbufferedNote::Pending;
+        }
     }
 
     // Row row of the chip set's window, its pixels in 0xRRGGBB, on the host
-    // rows it covers. Returns the host pixels stored. Each pixel is put in
-    // the framebuffer's order once, in row_, however many host columns show
-    // it.
+    // rows it covers. Each pixel is put in the framebuffer's order once, in
+    // row_, however many host columns show it. With a back buffer the rows
+    // go there and are marked dirty, storing nothing in the framebuffer;
+    // without one they go straight to it. Returns the host pixels stored in
+    // the framebuffer.
     u64 put_chipset_row(u32 row, const u32* pixels) {
         if (row >= chipset_height_) {
             return 0;
@@ -1188,8 +1288,13 @@ private:
         u64 stored = 0;
         const u32 bottom = chipset_row_top_[row + 1];
         for (u32 y = chipset_row_top_[row]; y < bottom && y < fb_.height(); ++y) {
-            fb_.store_row_wide(chipset_fit_.x, y, plain_, width);
-            stored += width;
+            if (chipset_backed_) {
+                copy_row_wide(back_row(y), plain_, width);
+                dirty_[y] = 1;
+            } else {
+                fb_.store_row_wide(chipset_fit_.x, y, plain_, width);
+                stored += width;
+            }
         }
         return stored;
     }
@@ -1483,9 +1588,15 @@ private:
     i32 pointer_x_ = 0;
     i32 pointer_y_ = 0;
     bool pointer_visible_ = false;
-    // The box as drawn without the pointer, box_width_ pixels a row.
+    // The box as drawn without the pointer, box_width_ pixels a row; while
+    // the chip set's display is shown, the chip set's back buffer instead.
     u32* shadow_ = nullptr;
     u64 shadow_capacity_ = 0;
+    // One byte per framebuffer row marking the back buffer's rows that
+    // changed since the last present, with the number of rows it has room
+    // for.
+    u8* dirty_ = nullptr;
+    u64 dirty_rows_ = 0;
     // The host pixels of the screen the pointer may cover, from the box's top
     // left corner to these, excluded.
     u32 area_right_ = 0;
@@ -1499,17 +1610,24 @@ private:
     volatile bool covered_ = false;
     volatile bool switching_ = false;
     // The chip set's display: whether it is shown, its window and where
-    // that lies, whether it was covered since it was drawn, and whether the
-    // front screen is to clear the whole framebuffer when it comes back.
+    // that lies, whether it was covered since it was drawn, whether the
+    // front screen is to clear the whole framebuffer when it comes back,
+    // whether its box is drawn in the back buffer, and whether the owner was
+    // told the back buffer is missing.
     bool chipset_ = false;
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
+    bool chipset_backed_ = false;
     u32 chipset_width_ = 0;
     u32 chipset_height_ = 0;
     u32 chipset_aspect_ = 0;
     Fit chipset_fit_{};
     u16 chipset_column_[kMaxBoxWidth]{};
     u32 chipset_row_top_[kMaxChipsetRows + 1]{};
+    // None before the chip set's display first drew without a back buffer,
+    // Pending until the owner takes the note, Taken after.
+    enum class UnbufferedNote : u8 { None, Pending, Taken };
+    UnbufferedNote unbuffered_note_ = UnbufferedNote::None;
     // The copy of the front screen's planes as drawn, what it holds, the
     // bytes of each of its rows, and the row the watch looks at next, with
     // the colours it draws in.

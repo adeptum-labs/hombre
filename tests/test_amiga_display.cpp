@@ -854,6 +854,10 @@ void the_chip_set_display_fits_by_its_aspect() {
     CHECK_EQ(fb.pixel(0, 200), 0u);
     CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto, bool whole) { CHECK(!whole); }));
     CHECK(display.draw_chipset_if_idle(640, 100, 320, [&](auto, bool whole) { CHECK(whole); }));
+    // Without a shadow the rows went straight to the framebuffer: the owner
+    // is told once.
+    CHECK(display.take_unbuffered_note());
+    CHECK(!display.take_unbuffered_note());
     CHECK(fb.guards_intact());
 }
 
@@ -946,7 +950,7 @@ u64 reference_put(Framebuffer& fb, const DisplayWindow& window, u32 row, const u
 // The chip set's display holds, byte for byte, what working out every host
 // pixel on its own gives: on panels of several shapes and both orders of
 // colour, for every window, after a whole drawing and after rows drawn
-// again out of order.
+// again out of order, straight from the rows or through the back buffer.
 void the_chip_set_display_matches_a_pixel_by_pixel_drawing() {
     struct Panel {
         u32 width, height, padding;
@@ -961,41 +965,68 @@ void the_chip_set_display_matches_a_pixel_by_pixel_drawing() {
     u64 seed = 0;
     for (const Panel& panel : panels) {
         for (const u32 format : {kBgrx, u32{kFramebufferRgbx8}}) {
-            const u32 pitch = panel.width * 4 + panel.padding;
-            Screen drawn(panel.width, panel.height, pitch, format);
-            Screen expected(panel.width, panel.height, pitch, format);
-            auto display = std::make_unique<AmigaDisplay>();
-            display->init(drawn.framebuffer());
-            Framebuffer reference = expected.framebuffer();
-            // One display goes through the windows in turn, so that each is
-            // entered after another.
-            for (const DisplayWindow& window : windows) {
-                const auto frame = [&](u32 step, bool first) {
-                    CHECK(display->draw_chipset_if_idle(
-                        window.columns(), window.height, window.width,
-                        [&](auto put, bool whole) {
-                            CHECK_EQ(whole, first);
-                            if (whole) {
-                                reference.fill(0);
+            for (const bool buffered : {false, true}) {
+                const u32 pitch = panel.width * 4 + panel.padding;
+                Screen drawn(panel.width, panel.height, pitch, format);
+                Screen expected(panel.width, panel.height, pitch, format);
+                auto display = std::make_unique<AmigaDisplay>();
+                std::vector<u32> shadow(buffered ? static_cast<usize>(panel.width) * panel.height
+                                                 : 0);
+                std::vector<u8> dirty(buffered ? panel.height : 0);
+                display->set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+                display->init(drawn.framebuffer());
+                Framebuffer reference = expected.framebuffer();
+                // One display goes through the windows in turn, so that each
+                // is entered after another.
+                for (const DisplayWindow& window : windows) {
+                    const auto frame = [&](u32 step, bool first) {
+                        const Fit fit =
+                            fit_square(panel.width, panel.height, window.width, window.height);
+                        std::vector<u8> expect_dirty(panel.height, 0);
+                        CHECK(display->draw_chipset_if_idle(
+                            window.columns(), window.height, window.width,
+                            [&](auto put, bool whole) {
+                                CHECK_EQ(whole, first);
+                                if (whole) {
+                                    reference.fill(0);
+                                    for (u32 y = fit.y; y < fit.y + fit.height; ++y) {
+                                        expect_dirty[y] = 1;
+                                    }
+                                }
+                                for (u32 n = 0; n < window.height; n += step) {
+                                    const u32 row = step == 1 ? n : window.height - 1 - n;
+                                    const ChipsetLine line = noise_line(++seed);
+                                    u32 got[kMaxWindowColumns];
+                                    u32 want[kMaxWindowColumns];
+                                    window_row(line.line, line.planes, window, got);
+                                    reference_window_row(line, window, want);
+                                    const u64 stored = put(row, got);
+                                    const u64 want_stored =
+                                        reference_put(reference, window, row, want);
+                                    CHECK_EQ(stored, buffered ? 0u : want_stored);
+                                    const u32 top = fit.y + u64{row} * fit.height / window.height;
+                                    const u32 bottom =
+                                        fit.y + u64{row + 1} * fit.height / window.height;
+                                    for (u32 y = top; y < bottom; ++y) {
+                                        expect_dirty[y] = 1;
+                                    }
+                                }
+                            }));
+                        if (buffered) {
+                            u64 want_presented = 0;
+                            for (u32 y = 0; y < panel.height; ++y) {
+                                want_presented += expect_dirty[y] != 0 ? fit.width : 0;
                             }
-                            for (u32 n = 0; n < window.height; n += step) {
-                                const u32 row = step == 1 ? n : window.height - 1 - n;
-                                const ChipsetLine line = noise_line(++seed);
-                                u32 got[kMaxWindowColumns];
-                                u32 want[kMaxWindowColumns];
-                                window_row(line.line, line.planes, window, got);
-                                reference_window_row(line, window, want);
-                                CHECK_EQ(put(row, got),
-                                         reference_put(reference, window, row, want));
-                            }
-                        }));
-                    CHECK(drawn.snapshot() == expected.snapshot());
-                };
-                frame(1, true);
-                frame(7, false);
+                            CHECK_EQ(display->present_chipset_if_idle(), want_presented);
+                        }
+                        CHECK(drawn.snapshot() == expected.snapshot());
+                    };
+                    frame(1, true);
+                    frame(7, false);
+                }
+                CHECK(drawn.guards_intact());
+                CHECK(expected.guards_intact());
             }
-            CHECK(drawn.guards_intact());
-            CHECK(expected.guards_intact());
         }
     }
 }
@@ -1892,7 +1923,8 @@ Drawn amiga_pointer_run(u32 width, u32 height, u32 pitch_bytes, u32 format,
     pattern_screen(guest);
     AmigaDisplay display;
     std::vector<u32> shadow(shadowed ? static_cast<usize>(width) * height : 0);
-    display.set_shadow(shadow.data(), shadow.size());
+    std::vector<u8> dirty(shadowed ? height : 0);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     Machine& m = guest.machine();
     const bool small = width * height <= 16000;
     auto at = [&](bool armed, i32 x, i32 y) {
@@ -1937,7 +1969,8 @@ Drawn deep_pointer_run(u32 width, u32 height, u32 mode_width, u32 mode_height,
     }
     AmigaDisplay display;
     std::vector<u32> shadow(shadowed ? static_cast<usize>(width) * height : 0);
-    display.set_shadow(shadow.data(), shadow.size());
+    std::vector<u8> dirty(shadowed ? height : 0);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     DisplayState state;
     state.mode_width = mode_width;
     state.mode_height = mode_height;
@@ -1977,8 +2010,52 @@ void expect_old_picture(const Drawn& drawn, u64 hash) {
     CHECK_EQ(drawn.hash, hash);
 }
 
+// The chip set's picture drawn into the back buffer and presented, with rows
+// put between the presents.
+Drawn chipset_present_run(u32 width, u32 height, u32 pitch_bytes, u32 format) {
+    TrapScreen fb(width, height, pitch_bytes, format);
+    AmigaDisplay display;
+    std::vector<u32> shadow(static_cast<usize>(width) * height);
+    std::vector<u8> dirty(height);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    std::vector<u32> row(160);
+    auto fill_row = [&row](u32 rgb) {
+        for (u32& pixel : row) {
+            pixel = rgb;
+        }
+    };
+    const Fit fit = fit_square(width, height, 80, 50);
+    const std::vector<Stage> stages = {
+        {false,
+         [&] {
+             display.init(fb.framebuffer());
+             CHECK(display.draw_chipset_if_idle(160, 50, 80, [&](auto put, bool whole) {
+                 CHECK(whole);
+                 for (u32 r = 0; r < 50; ++r) {
+                     fill_row(0x010203u * (r + 1));
+                     put(r, row.data());
+                 }
+             }));
+         }},
+        {true, [&] { CHECK_EQ(display.present_chipset_if_idle(), u64{fit.width} * fit.height); }},
+        {true,
+         [&] {
+             CHECK(display.draw_chipset_if_idle(160, 50, 80, [&](auto put, bool whole) {
+                 CHECK(!whole);
+                 fill_row(0x102030u);
+                 CHECK_EQ(put(10, row.data()), 0u);
+                 fill_row(0x405060u);
+                 CHECK_EQ(put(30, row.data()), 0u);
+             }));
+         }},
+        {true, [&] { CHECK_EQ(display.present_chipset_if_idle(), u64{fit.width} * 4); }},
+    };
+    return draw_with_trap(fb, stages);
+}
+
 // Drawing and moving the pointer leaves the same pictures as ever, with a
-// shadow or without, and reads no byte of the framebuffer.
+// shadow or without, and reads no byte of the framebuffer; so do drawing
+// chip set rows into the back buffer and presenting them.
 void drawing_and_moving_the_pointer_never_reads_the_framebuffer() {
     if (!ReadTrap::supported()) {
         return;
@@ -2002,6 +2079,8 @@ void drawing_and_moving_the_pointer_never_reads_the_framebuffer() {
         expect_old_picture(deep_pointer_run(500, 300, 320, 200, shadowed),
                            0xd5fcac9400bde55aull);
     }
+    CHECK_EQ(chipset_present_run(160, 100, 160 * 4, kBgrx).reads, 0u);
+    CHECK_EQ(chipset_present_run(160, 100, 160 * 4 + 12, kFramebufferRgbx8).reads, 0u);
 }
 
 // A small generator of pseudo random numbers, the same run every time.
@@ -2062,8 +2141,9 @@ void the_overlay_shows_what_a_full_redraw_shows(u32 width, u32 height, u32 pitch
     Machine& m = guest.machine();
     pattern_screen(guest);
     std::vector<u32> shadow(static_cast<usize>(width) * height);
+    std::vector<u8> dirty(height);
     AmigaDisplay display;
-    display.set_shadow(shadow.data(), shadow.size());
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     DisplayState state;
     PointerShape shapes[2];
     display.init(fb.framebuffer());
@@ -2157,8 +2237,9 @@ void the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows() {
     DeepGuest guest(320, 200);
     Machine& m = guest.machine();
     std::vector<u32> shadow(kWidth * kHeight);
+    std::vector<u8> dirty(kHeight);
     AmigaDisplay display;
-    display.set_shadow(shadow.data(), shadow.size());
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     DisplayState state;
     state.mode_width = 320;
     state.mode_height = 200;
@@ -2201,8 +2282,9 @@ void the_interrupt_moves_the_pointer_only_when_the_display_is_idle() {
     guest.set_all_pixels(3);
     Machine& m = guest.machine();
     std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
     AmigaDisplay display;
-    display.set_shadow(shadow.data(), shadow.size());
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     display.init(fb.framebuffer());
     refresh(display, m, kScreen, Rect{0, 0, 639, 399});
     display.set_pointer_visible(m, kScreen, true);
@@ -2260,8 +2342,9 @@ void a_shadowed_move_writes_only_the_old_and_new_pointer() {
     pattern_screen(guest);
     Machine& m = guest.machine();
     std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
     AmigaDisplay display;
-    display.set_shadow(shadow.data(), shadow.size());
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
     display.init(fb.framebuffer());
     refresh(display, m, kScreen, Rect{0, 0, 639, 399});
     display.set_pointer_visible(m, kScreen, true);
@@ -2291,6 +2374,207 @@ void a_shadowed_move_writes_only_the_old_and_new_pointer() {
     }
 }
 
+// Rows put while a frame is drawn go to the back buffer and reach the
+// framebuffer only when presented.
+void chipset_rows_wait_for_the_present() {
+    Screen fb(640, 512, 640 * 4, kBgrx);
+    AmigaDisplay display;
+    std::vector<u32> shadow(640 * 512);
+    std::vector<u8> dirty(512);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(fb.framebuffer());
+    std::vector<u32> row(320, 0x112233u);
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        CHECK(whole);
+        for (u32 r = 0; r < 100; ++r) {
+            CHECK_EQ(put(r, row.data()), 0u);
+        }
+    }));
+    // 320 by 100 square pixels on 640 by 512: 640 by 200 rows from row 156.
+    CHECK_EQ(fb.pixel(0, 156), 0u);
+    CHECK_EQ(fb.pixel(639, 355), 0u);
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 156), 0x112233u);
+    CHECK_EQ(fb.pixel(639, 355), 0x112233u);
+    CHECK_EQ(fb.pixel(0, 155), 0u);
+    CHECK_EQ(fb.pixel(0, 356), 0u);
+    CHECK_EQ(display.present_chipset_if_idle(), 0u);
+    CHECK(!display.take_unbuffered_note());
+    CHECK(fb.guards_intact());
+}
+
+// A present copies only the host rows put since the last one, each once,
+// and puts down the colour a row was put with last.
+void a_present_copies_only_the_rows_put_since_the_last() {
+    Screen fb(640, 512, 640 * 4, kBgrx);
+    AmigaDisplay display;
+    std::vector<u32> shadow(640 * 512);
+    std::vector<u8> dirty(512);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(fb.framebuffer());
+    std::vector<u32> row(320);
+    const auto fill = [&row](u32 rgb) {
+        for (u32& pixel : row) {
+            pixel = rgb;
+        }
+    };
+    // 320 by 100 square pixels on 640 by 512: two host rows a chipset row.
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        CHECK(whole);
+        fill(0x001122u);
+        CHECK_EQ(put(10, row.data()), 0u);
+        fill(0x334455u);
+        CHECK_EQ(put(20, row.data()), 0u);
+    }));
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 176), 0x001122u);
+    CHECK_EQ(fb.pixel(0, 177), 0x001122u);
+    CHECK_EQ(fb.pixel(0, 196), 0x334455u);
+    CHECK_EQ(fb.pixel(0, 197), 0x334455u);
+    const std::vector<u8> before = fb.snapshot();
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        CHECK(!whole);
+        fill(0x667788u);
+        CHECK_EQ(put(10, row.data()), 0u);
+        fill(0x99AABBu);
+        CHECK_EQ(put(10, row.data()), 0u);
+    }));
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 2u);
+    const std::vector<u8> after = fb.snapshot();
+    CHECK_EQ(fb.pixel(0, 176), 0x99AABBu);
+    CHECK_EQ(fb.pixel(639, 177), 0x99AABBu);
+    CHECK_EQ(fb.pixel(0, 196), 0x334455u);
+    u32 differing_rows = 0;
+    for (u32 y = 0; y < 512; ++y) {
+        differing_rows += std::memcmp(before.data() + static_cast<usize>(y) * 640 * 4,
+                                      after.data() + static_cast<usize>(y) * 640 * 4,
+                                      640 * 4) != 0
+                              ? 1
+                              : 0;
+    }
+    CHECK_EQ(differing_rows, 2u);
+    CHECK_EQ(display.present_chipset_if_idle(), 0u);
+    CHECK(fb.snapshot() == after);
+    CHECK(fb.guards_intact());
+}
+
+// A covered display presents nothing and keeps its dirty rows; uncovered,
+// the whole box is drawn again and presented.
+void a_covered_chipset_presents_nothing() {
+    Screen fb(640, 512, 640 * 4, kBgrx);
+    AmigaDisplay display;
+    std::vector<u32> shadow(640 * 512);
+    std::vector<u8> dirty(512);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(fb.framebuffer());
+    std::vector<u32> row(320, 0x112233u);
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        CHECK(whole);
+        CHECK_EQ(put(5, row.data()), 0u);
+    }));
+    display.set_covered(true);
+    const std::vector<u8> covered = fb.snapshot();
+    CHECK_EQ(display.present_chipset_if_idle(), 0u);
+    CHECK(fb.snapshot() == covered);
+    CHECK(!display.draw_chipset_if_idle(320, 100, 320, [&](auto, bool) {}));
+    CHECK_EQ(display.present_chipset_if_idle(), 0u);
+    CHECK(fb.snapshot() == covered);
+    display.set_covered(false);
+    // The rows marked while covered are still to be presented.
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 156), 0u);
+    CHECK_EQ(fb.pixel(0, 166), 0x112233u);
+    CHECK_EQ(fb.pixel(0, 167), 0x112233u);
+    for (u32& pixel : row) {
+        pixel = 0x445566u;
+    }
+    bool whole_seen = false;
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        whole_seen = whole;
+        for (u32 r = 0; r < 100; ++r) {
+            CHECK_EQ(put(r, row.data()), 0u);
+        }
+    }));
+    CHECK(whole_seen);
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 156), 0x445566u);
+    CHECK_EQ(fb.pixel(639, 355), 0x445566u);
+    CHECK(fb.guards_intact());
+}
+
+// A new window enters the chip set display whole: its box is cleared and
+// every row of it presented, whatever rows the frame puts.
+void a_new_chipset_fit_presents_the_whole_box() {
+    Screen fb(640, 512, 640 * 4, kBgrx);
+    AmigaDisplay display;
+    std::vector<u32> shadow(640 * 512);
+    std::vector<u8> dirty(512);
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(fb.framebuffer());
+    std::vector<u32> row(320, 0x112233u);
+    CHECK(display.draw_chipset_if_idle(320, 100, 320, [&](auto put, bool whole) {
+        CHECK(whole);
+        for (u32 r = 0; r < 100; ++r) {
+            CHECK_EQ(put(r, row.data()), 0u);
+        }
+    }));
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 156), 0x112233u);
+    // 320 by 50 square pixels on 640 by 512: 640 by 100 rows from row 206.
+    bool whole_seen = false;
+    CHECK(display.draw_chipset_if_idle(320, 50, 320, [&](auto put, bool whole) {
+        whole_seen = whole;
+        for (u32& pixel : row) {
+            pixel = 0x445566u;
+        }
+        CHECK_EQ(put(0, row.data()), 0u);
+    }));
+    CHECK(whole_seen);
+    CHECK_EQ(fb.pixel(0, 156), 0u);
+    CHECK_EQ(fb.pixel(0, 206), 0u);
+    CHECK_EQ(display.present_chipset_if_idle(), 640u * 100u);
+    CHECK_EQ(fb.pixel(0, 206), 0x445566u);
+    CHECK_EQ(fb.pixel(639, 207), 0x445566u);
+    CHECK_EQ(fb.pixel(0, 208), 0u);
+    CHECK_EQ(fb.pixel(0, 305), 0u);
+    CHECK(fb.guards_intact());
+}
+
+// Leaving the chip set display clears the shadow for the front screen's box,
+// which a full refresh rewrites; the pointer then restores front screen
+// pixels and not the chip set's.
+void leaving_the_chip_set_restores_the_front_screen() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    pattern_screen(guest);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    DisplayState state;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    display.set_pointer_visible(m, kScreen, true);
+    const std::vector<u8> front = fb.snapshot();
+    std::vector<u32> row(768, 0xFF0000u);
+    CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto put, bool whole) {
+        CHECK(whole);
+        for (u32 r = 0; r < 100; ++r) {
+            CHECK_EQ(put(r, row.data()), 0u);
+        }
+    }));
+    CHECK_EQ(display.present_chipset_if_idle(), 1280u * 333u);
+    CHECK_EQ(fb.pixel(640, 400), 0xFF0000u);
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    CHECK(fb.snapshot() == front);
+    display.move_pointer(m, kScreen, 500, 300);
+    CHECK(fb.snapshot() == drawn_afresh(display, state, m, 1280, 800, 1280 * 4, kBgrx));
+    CHECK(fb.guards_intact());
+}
+
 }
 
 int main() {
@@ -2300,6 +2584,11 @@ int main() {
     the_watch_draws_a_write_beside_a_refresh_in_the_same_byte();
     the_chip_set_display_fits_by_its_aspect();
     the_chip_set_display_matches_a_pixel_by_pixel_drawing();
+    chipset_rows_wait_for_the_present();
+    a_present_copies_only_the_rows_put_since_the_last();
+    a_covered_chipset_presents_nothing();
+    a_new_chipset_fit_presents_the_whole_box();
+    leaving_the_chip_set_restores_the_front_screen();
     the_watch_needs_a_copy_and_the_screen_drawn();
     a_screen_moved_down_shows_the_screen_behind_above_it();
     the_pointer_over_moved_screens_draws_nothing_while_covered();

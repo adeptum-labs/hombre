@@ -87,6 +87,9 @@ public:
         }
     }
 
+    // Host pixels copied from the back buffer to the framebuffer by a present.
+    void pixels_presented(u64 pixels) { pixels_ += pixels; }
+
     void frame_drawn() { ++full_; }
     void draw_took(u64 time) { draw_ += time; }
     void interrupt_took(u64 time) { interrupt_ += time; }
