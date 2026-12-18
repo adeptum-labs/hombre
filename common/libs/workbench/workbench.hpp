@@ -84,7 +84,6 @@ public:
     static constexpr u32 kMaxCommand = 256;
     // The id of the root window; the id of every drawer is above it.
     static constexpr u32 kRootWindow = 0;
-    static constexpr u8 kNoDrive = 0xFF;
     static constexpr u32 kAppBytes = 16;
     // Two clicks on the same icon within this many microseconds open it:
     // a second, so an unhurried double click still counts.
@@ -123,10 +122,13 @@ public:
         char name[32]{};      // the label under the icon
         char file[32]{};      // the file the icon stands for
         // A disk icon of a floppy or a hard disk partition: the drive it is
-        // in; kNoDrive otherwise.
-        u8 drive = kNoDrive;
+        // in; kNoVolume otherwise.
+        VolumeId drive = kNoVolume;
         // The disk in the drive has no volume, so the icon opens nothing.
         bool not_dos = false;
+        // The mount the icon was made for (Dos::disk_serial): a volume that
+        // is mounted anew under the same id and name gets a new icon.
+        u32 serial = 0;
         // What a list view shows of the file the icon stands for.
         workbench_list::RowFacts facts;
     };
@@ -472,7 +474,7 @@ public:
         char name[32]{};
         char comment_text[Dos::kMaxComment + 1]{};
         u32 protection = 0;
-        u8 drive = kNoDrive;
+        VolumeId drive = kNoVolume;
         bool has_object = false;
         bool is_disk = false;
         bool show_stack = false;
@@ -863,9 +865,9 @@ private:
     void add_dir_icon(const DrawerWindow& drawer, const char* entry, bool is_dir);
     void add_plain_icon(const DrawerWindow& drawer, const char* name, bool is_dir);
     u8 plain_type(const char* path, bool is_dir) const;
-    void add_volume(const char* label, const char* icon_path, u8 drive);
-    void add_drive_volume(u32 drive);
-    bool disk_label(u32 drive, char (&out)[sizeof(IconEntry::name)]) const;
+    void add_volume(const char* label, const char* icon_path, VolumeId drive);
+    void add_drive_volume(VolumeId drive);
+    bool disk_label(VolumeId drive, char (&out)[sizeof(IconEntry::name)]) const;
     bool volume_root(const IconEntry& icon, char (&out)[Dos::kMaxPath]) const;
     void fill_drawer(DrawerWindow& drawer);
     // Reads with Examine what a list view shows of each icon's file.

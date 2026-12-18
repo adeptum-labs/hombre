@@ -57,7 +57,8 @@ void volume_of(const Dos& dos, const char* path, char (&out)[Dos::kMaxPath]) {
         copy_text(out, sizeof out, "Ram Disk");
         return;
     }
-    for (u32 n = 0; n < dos.drive_count(); ++n) {
+    for (VolumeId n = dos.next_disk_volume(kNoVolume); n != kNoVolume;
+         n = dos.next_disk_volume(n)) {
         const char* device = dos.device_name(n);
         if (same_ci(out, device) || (dos.has_disk(n) && same_ci(out, dos.volume_name(n)))) {
             copy_text(out, sizeof out, device);

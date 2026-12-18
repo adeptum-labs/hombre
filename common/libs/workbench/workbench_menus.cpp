@@ -361,7 +361,7 @@ u32 Workbench::icons_items_for(u32 window_id, const IconEntry& icon) const {
     add(IconsItem::LeaveOut, file && icon.type != kGarbage && !icon.plain);
     add(IconsItem::PutAway, left_out(icon.id) != nullptr);
     add(IconsItem::Delete, file && icon.type != kGarbage);
-    add(IconsItem::FormatDisk, disk && icon.drive != kNoDrive);
+    add(IconsItem::FormatDisk, disk && icon.drive < dos_->drive_count());
     add(IconsItem::EmptyTrash, icon.type == kGarbage);
     return items;
 }

@@ -1045,7 +1045,7 @@ bool Workbench::save_icon_info(InfoRequest& request, bool& changed, u32& error) 
     u32 object = icon_->load_object(request.path);
     if (object == 0 && request.is_disk) {
         // A disk without a Disk.info gets one of the shape it shows.
-        object = request.drive == kNoDrive ? icon_->ram_disk_object()
+        object = request.drive == kNoVolume ? icon_->ram_disk_object()
                                            : icon_->default_object(kDisk);
     }
     if (object == 0) {
