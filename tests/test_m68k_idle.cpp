@@ -40,7 +40,8 @@ constexpr u32 kCondMi = 11;
 
 // Decodes a test and the instruction after it, put at kAt, and asks whether
 // they make a loop that only waits.
-bool recognise(std::initializer_list<u16> words, IdleLoop& out) {
+bool recognise(std::initializer_list<u16> words, IdleLoop& out,
+               CpuModel model = CpuModel::M68000) {
     std::vector<u8> bytes(0x2000);
     u32 at = kAt;
     for (u16 word : words) {
@@ -50,15 +51,15 @@ bool recognise(std::initializer_list<u16> words, IdleLoop& out) {
     const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
     Insn test{};
     Insn branch{};
-    CHECK(decode(memory, kAt, test));
+    CHECK(decode(memory, kAt, test, model));
     const u32 branch_at = kAt + 2u * test.words;
-    CHECK(decode(memory, branch_at, branch));
+    CHECK(decode(memory, branch_at, branch, model));
     return idle_loop_of(kAt, test, branch, branch_at, out);
 }
 
-bool recognised(std::initializer_list<u16> words) {
+bool recognised(std::initializer_list<u16> words, CpuModel model = CpuModel::M68000) {
     IdleLoop loop{};
-    return recognise(words, loop);
+    return recognise(words, loop, model);
 }
 
 void a_compare_with_an_immediate_is_a_wait() {
@@ -166,6 +167,8 @@ void loops_that_do_more_are_not_waits() {
     CHECK(!recognised({0x4A40, 0x51C8, 0xFFFC}));
     // cmpa.w a1,a0; bne.s back
     CHECK(!recognised({0xB0C9, 0x66FC}));
+    // cmp.b (d0.w,pc),d0; beq.s back: an indexed PC operand is not a wait.
+    CHECK(!recognised({0xB03B, 0x0000, 0x67FA}));
 }
 
 void operands_are_worked_out_from_the_registers() {
@@ -198,6 +201,55 @@ void operands_are_worked_out_from_the_registers() {
     CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
     CHECK(dst.memory);
     CHECK_EQ(dst.value, 0x2001u);
+}
+
+void pc_relative_compare_and_test_are_waits() {
+    IdleLoop loop{};
+    CpuState cpu{};
+    IdleOperand src{};
+    IdleOperand dst{};
+    // cmp.b $10(pc),d0; beq.s back
+    CHECK(recognise({0xB03A, 0x0010, 0x67FA}, loop));
+    CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
+    CHECK(src.memory);
+    CHECK_EQ(src.value, kAt + 2u + 0x10u);
+    CHECK(!dst.memory);
+    // tst.w -16(pc); beq.s back: only a 68020 reaches PC memory with TST.
+    CHECK(!recognised({0x4A7A, 0xFFF0, 0x67FA}));
+    CHECK(recognise({0x4A7A, 0xFFF0, 0x67FA}, loop, CpuModel::M68020));
+    CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
+    CHECK(!src.memory);
+    CHECK(dst.memory);
+    CHECK_EQ(dst.value, kAt + 2u - 16u);
+    CHECK_EQ(idle_read_bytes(loop), 2u);
+}
+
+void pc_relative_immediate_operands_count_from_after_the_immediate() {
+    IdleLoop loop{};
+    CpuState cpu{};
+    IdleOperand src{};
+    IdleOperand dst{};
+    // cmpi.w #2,$100(pc); bcs.s back
+    CHECK(recognise({0x0C7A, 0x0002, 0x0100, 0x65F8}, loop, CpuModel::M68020));
+    CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
+    CHECK(!src.memory);
+    CHECK_EQ(src.value, 2u);
+    CHECK(dst.memory);
+    CHECK_EQ(dst.value, kAt + 4u + 0x100u);
+    // btst #3,$200(pc); bne.s back
+    CHECK(recognise({0x083A, 0x0003, 0x0200, 0x66F8}, loop, CpuModel::M68020));
+    CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
+    CHECK(!src.memory);
+    CHECK_EQ(src.value, 3u);
+    CHECK(dst.memory);
+    CHECK_EQ(dst.value, kAt + 4u + 0x200u);
+    CHECK(idle_loop_keeps(loop, 3, 0x08));
+    CHECK(!idle_loop_keeps(loop, 3, 0));
+    // btst d0,$300(pc); bne.s back: a register bit number brings no immediate.
+    CHECK(recognise({0x013A, 0x0300, 0x66FA}, loop));
+    CHECK(idle_operands(loop, cpu, kNoMask, src, dst));
+    CHECK(dst.memory);
+    CHECK_EQ(dst.value, kAt + 2u + 0x300u);
 }
 
 // The words at kAt, and whether they make a longer loop that only waits.
@@ -284,6 +336,20 @@ void a_loop_over_two_tests_is_a_wait() {
     memory.put16(0x40002, 1);
     CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
     CHECK_EQ(memory.stores, 0u);
+}
+
+void a_longer_loop_that_reads_pc_relative_memory_is_a_wait() {
+    IdleRun run{};
+    // move.l $1fe(pc),d0; bne.s back
+    CHECK(recognise_run({0x203A, 0x01FE, 0x66FA}, run));
+    CHECK(run.reads);
+    TurnMemory memory;
+    CpuState cpu{};
+    memory.put16(0x1200, 0x0000);
+    memory.put16(0x1202, 0x0001);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.put16(0x1202, 0);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
 }
 
 // The frame wait of a game: it turns an interrupt off and on again around a
@@ -713,7 +779,7 @@ void loops_without_a_call_or_a_way_back_are_not_call_waits() {
 u32 run_bits(std::initializer_list<u16> words) {
     IdleRun run{};
     CHECK(recognise_run(words, run));
-    return idle_run_bits(run, [](const Ea& ea, u32) {
+    return idle_run_bits(run, [](const Insn&, u32, const Ea& ea, u32) {
         return ea.mode == Mode::AbsL && (ea.value & ~1u) == 0xDFF004;
     });
 }
@@ -764,6 +830,7 @@ int main() {
     a_routine_that_stores_is_no_wait();
     loops_without_a_call_or_a_way_back_are_not_call_waits();
     a_loop_over_two_tests_is_a_wait();
+    a_longer_loop_that_reads_pc_relative_memory_is_a_wait();
     a_loop_that_stores_constants_and_reads_counters_is_a_wait();
     a_loop_sets_the_flags_its_branches_look_at();
     a_bit_test_leaves_the_other_flags();
@@ -779,5 +846,7 @@ int main() {
     a_compare_sets_the_flags_of_a_subtraction();
     loops_that_do_more_are_not_waits();
     operands_are_worked_out_from_the_registers();
+    pc_relative_compare_and_test_are_waits();
+    pc_relative_immediate_operands_count_from_after_the_immediate();
     return check::finish("test_m68k_idle");
 }

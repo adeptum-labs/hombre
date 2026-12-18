@@ -3927,12 +3927,12 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     u32 hardware_bytes = 0;
     bool hardware_read = false;
     bool hardware_store = false;
-    const auto note = [&](const Ea& ea, u32 bytes, bool store) {
+    const auto note = [&](const Insn& in, u32 pc, const Ea& ea, u32 bytes, bool store) {
         if (!detail::idle_memory(ea.mode)) {
             return true;
         }
         u32 address = 0;
-        if (!detail::run_address(ea, cpu, address_mask_, address) ||
+        if (!detail::run_address(in, ea, pc, cpu, address_mask_, address) ||
             !in_hardware(address, bytes)) {
             return true;
         }
@@ -3957,14 +3957,15 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         if (in.op == Op::Bcc || in.op == Op::BRA) {
             continue;
         }
+        const u32 at = detail::run_insn_pc(entry.run, i);
         if (in.op == Op::MOVE && in.dst.mode != Mode::Dn) {
-            if (!note(in.dst, bytes, true)) {
+            if (!note(in, at, in.dst, bytes, true)) {
                 return true;
             }
             continue;
         }
-        if (!note(in.src, in.op == Op::BTST ? 1 : bytes, false) ||
-            !note(in.dst, bytes, false)) {
+        if (!note(in, at, in.src, in.op == Op::BTST ? 1 : bytes, false) ||
+            !note(in, at, in.dst, bytes, false)) {
             return true;
         }
     }
@@ -4014,10 +4015,10 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
                        IdleTurn::Round;
             },
             &probe,
-            idle_run_bits(entry.run, [&](const Ea& ea, u32 bytes) {
+            idle_run_bits(entry.run, [&](const Insn& in, u32 pc, const Ea& ea, u32 bytes) {
                 u32 address = 0;
-                return detail::idle_memory(ea.mode) &&
-                       detail::run_address(ea, cpu, address_mask_, address) &&
+                return in.op != Op::Bcc && in.op != Op::BRA && detail::idle_memory(ea.mode) &&
+                       detail::run_address(in, ea, pc, cpu, address_mask_, address) &&
                        address == hardware_address && bytes == hardware_bytes;
             })};
         u64 until = hardware_.steady_while(hardware_.ctx, hardware_address, hardware_bytes,

@@ -5206,6 +5206,26 @@ void a_loop_that_waits_on_memory_halts() {
     g_jit.set_idle_hooks({});
 }
 
+// CMP.B (d16,PC),D0 ; BEQ to it reads kData through the PC: it halts on the
+// byte and goes on once the byte differs.
+void a_loop_that_waits_on_a_pc_relative_byte_halts() {
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, {0xB03A, 0x2FFE, 0x67FA});
+    r.put8(kData, 0);
+    r.cpu().d[0] = 0;
+    idle.on_halt = [&] {
+        if (idle.halts == 3) {
+            r.put8(kData, 1);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 3u);
+    CHECK(idle.watch == r.m.mem.base + kData);
+    g_jit.set_idle_hooks({});
+}
+
 // A loop that changes a register is no wait, and a run with a budget never
 // halts.
 void only_waits_with_an_unlimited_budget_halt() {
@@ -6330,6 +6350,7 @@ int main() {
     events_end_a_chain_of_one_processor();
     a_chain_of_one_processor_shows_its_registers();
     a_loop_that_waits_on_memory_halts();
+    a_loop_that_waits_on_a_pc_relative_byte_halts();
     only_waits_with_an_unlimited_budget_halt();
     every_loop_of_a_game_that_waits_in_many_places_halts();
     a_loop_that_waits_on_the_beam_halts_while_the_hardware_says();

@@ -83,7 +83,7 @@ namespace detail {
 // register as it is and need no index.
 inline bool idle_memory(Mode mode) {
     return mode == Mode::AbsW || mode == Mode::AbsL || mode == Mode::AnInd ||
-           mode == Mode::AnDisp;
+           mode == Mode::AnDisp || mode == Mode::PcDisp;
 }
 
 inline bool idle_data(Mode mode) {
@@ -109,8 +109,20 @@ inline bool idle_test(const Insn& test, u32 cond) {
     }
 }
 
-inline bool idle_operand(const Ea& ea, Size size, const CpuState& cpu, u32 address_mask,
-                         IdleOperand& out) {
+// The address a PcDisp displacement counts from: the extension word that
+// holds it, after the immediate of CMPI and BTST #n.
+inline u32 pc_disp_at(const Insn& in, u32 pc) {
+    if (in.op == Op::CMPI) {
+        return pc + 2u + (in.size == Size::Long ? 4u : 2u);
+    }
+    if (in.op == Op::BTST && in.src.mode == Mode::Imm) {
+        return pc + 4u;
+    }
+    return pc + 2u;
+}
+
+inline bool idle_operand(const Insn& in, u32 pc, const Ea& ea, const CpuState& cpu,
+                         u32 address_mask, IdleOperand& out) {
     switch (ea.mode) {
     case Mode::Dn: out = {false, cpu.d[ea.reg]}; return true;
     case Mode::An: out = {false, cpu.a[ea.reg]}; return true;
@@ -120,10 +132,13 @@ inline bool idle_operand(const Ea& ea, Size size, const CpuState& cpu, u32 addre
     case Mode::AbsL: out = {true, ea.value & address_mask}; break;
     case Mode::AnInd: out = {true, cpu.a[ea.reg] & address_mask}; break;
     case Mode::AnDisp: out = {true, (cpu.a[ea.reg] + ea.value) & address_mask}; break;
+    case Mode::PcDisp:
+        out = {true, (pc_disp_at(in, pc) + ea.value) & address_mask};
+        break;
     default: return false;
     }
     // An odd word or long would fault rather than wait.
-    return size == Size::Byte || (out.value & 1) == 0;
+    return in.size == Size::Byte || (out.value & 1) == 0;
 }
 
 }
@@ -144,8 +159,8 @@ inline bool idle_loop_of(u32 pc, const Insn& test, const Insn& branch, u32 branc
 // or long it reads is at an odd address.
 inline bool idle_operands(const IdleLoop& loop, const CpuState& cpu, u32 address_mask,
                           IdleOperand& src, IdleOperand& dst) {
-    return detail::idle_operand(loop.test.src, loop.test.size, cpu, address_mask, src) &&
-           detail::idle_operand(loop.test.dst, loop.test.size, cpu, address_mask, dst);
+    return detail::idle_operand(loop.test, loop.pc, loop.test.src, cpu, address_mask, src) &&
+           detail::idle_operand(loop.test, loop.pc, loop.test.dst, cpu, address_mask, dst);
 }
 
 // The bytes of an operand the test reads.
@@ -214,6 +229,21 @@ inline u32 run_bytes(Size size) {
     case Size::Long: return 4;
     default: return 0;
     }
+}
+
+// The address of instruction i of a turn.
+inline u32 run_insn_pc(const IdleRun& run, u32 i) {
+    u32 at = run.pc;
+    for (u32 k = 0; k < i; ++k) {
+        at += 2u * run.insns[k].words;
+    }
+    return at;
+}
+
+// Whether an instruction reads its destination; MOVE, MOVEQ and CLR only
+// write it.
+inline bool run_reads_dst(const Insn& in) {
+    return in.op != Op::MOVE && in.op != Op::MOVEQ && in.op != Op::CLR;
 }
 
 // The flags a condition looks at: C 1, V 2, Z 4, N 8.
@@ -300,7 +330,9 @@ inline bool run_use(const Insn& in, RunUse& use) {
             write_dst(bytes);
             return run_source(in.src, in.size);
         }
-        return in.size == Size::Word && in.src.mode == Mode::Imm && idle_memory(in.dst.mode);
+        // PcDisp only reads, so it is no place for the constant store.
+        return in.size == Size::Word && in.src.mode == Mode::Imm &&
+               idle_memory(in.dst.mode) && in.dst.mode != Mode::PcDisp;
     case Op::MOVEQ:
         write_dst(4);
         return dst_dn;
@@ -332,12 +364,15 @@ inline bool run_use(const Insn& in, RunUse& use) {
 }
 
 // The address a memory operand of a turn names; false for no such operand.
-inline bool run_address(const Ea& ea, const CpuState& cpu, u32 address_mask, u32& out) {
+// pc is the address of in.
+inline bool run_address(const Insn& in, const Ea& ea, u32 pc, const CpuState& cpu,
+                        u32 address_mask, u32& out) {
     switch (ea.mode) {
     case Mode::AbsW:
     case Mode::AbsL: out = ea.value & address_mask; return true;
     case Mode::AnInd: out = cpu.a[ea.reg] & address_mask; return true;
     case Mode::AnDisp: out = (cpu.a[ea.reg] + ea.value) & address_mask; return true;
+    case Mode::PcDisp: out = (pc_disp_at(in, pc) + ea.value) & address_mask; return true;
     default: return false;
     }
 }
@@ -393,8 +428,10 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
             }
         }
         out.insns[out.count] = in;
-        out.reads = out.reads || detail::idle_memory(in.src.mode) ||
-                    detail::idle_memory(in.dst.mode);
+        // A branch's target is PC-relative, but no memory it reads.
+        const bool branch = in.op == Op::Bcc || in.op == Op::BRA;
+        out.reads = out.reads || (!branch && (detail::idle_memory(in.src.mode) ||
+                                              detail::idle_memory(in.dst.mode)));
         ++out.count;
         at = next;
     }
@@ -458,7 +495,7 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
     for (u32 r = 0; r < 8; ++r) {
         d[r] = cpu.d[r];
     }
-    const auto value = [&](const Ea& ea, u32 bytes, u32& out) {
+    const auto value = [&](const Insn& in, u32 pc, const Ea& ea, u32 bytes, u32& out) {
         switch (ea.mode) {
         case Mode::Dn: out = d[ea.reg]; return true;
         case Mode::An: out = cpu.a[ea.reg]; return true;
@@ -466,7 +503,7 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         default: break;
         }
         u32 address = 0;
-        if (!detail::run_address(ea, cpu, address_mask, address) ||
+        if (!detail::run_address(in, ea, pc, cpu, address_mask, address) ||
             (bytes > 1 && (address & 1) != 0)) {
             return false;
         }
@@ -475,6 +512,7 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
     u32 ccr = 0;
     for (u32 i = 0; i < run.count; ++i) {
         const Insn& in = run.insns[i];
+        const u32 at = detail::run_insn_pc(run, i);
         const bool last = i + 1 == run.count;
         if (in.op == Op::BRA) {
             return IdleTurn::Round;
@@ -500,11 +538,12 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         const u32 msb = 1u << (bytes * 8 - 1);
         u32 s = 0;
         u32 t = 0;
-        if (in.src.mode != Mode::None && !value(in.src, in.op == Op::BTST ? 1 : bytes, s)) {
+        if (in.src.mode != Mode::None &&
+            !value(in, at, in.src, in.op == Op::BTST ? 1 : bytes, s)) {
             return IdleTurn::Unknown;
         }
-        const bool reads_dst = in.op != Op::MOVE && in.op != Op::MOVEQ && in.op != Op::CLR;
-        if (reads_dst && !value(in.dst, bytes, t)) {
+        const bool reads_dst = detail::run_reads_dst(in);
+        if (reads_dst && !value(in, at, in.dst, bytes, t)) {
             return IdleTurn::Unknown;
         }
         s &= in.op == Op::MOVEQ ? ~0u : mask;
@@ -546,8 +585,8 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
             continue;
         }
         u32 address = 0;
-        if (!detail::run_address(in.dst, cpu, address_mask, address) || (address & 1) != 0 ||
-            !store(address, static_cast<u16>(r))) {
+        if (!detail::run_address(in, in.dst, at, cpu, address_mask, address) ||
+            (address & 1) != 0 || !store(address, static_cast<u16>(r))) {
             return IdleTurn::Unknown;
         }
     }
@@ -566,9 +605,9 @@ inline u32 idle_loop_bits(const IdleLoop& loop, const CpuState& cpu) {
     return bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
 }
 
-// The bits of the value a longer loop reads where hardware(ea, bytes) says,
-// the same value at each such read, that a turn's outcome can depend on;
-// every bit of the read when that cannot be worked out. A register that
+// The bits of the value a longer loop reads where hardware(in, pc, ea, bytes)
+// says, the same value at each such read, that a turn's outcome can depend
+// on; every bit of the read when that cannot be worked out. A register that
 // holds the value bit for bit, or with bits cleared or set by a constant,
 // keeps track of which of its bits still come from the value; a sum or a
 // difference depends on all of them. Only the flags a branch looks at, those
@@ -578,8 +617,10 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
     u32 read_bits = 0;
     for (u32 i = 0; i < run.count; ++i) {
         const Insn& in = run.insns[i];
+        const u32 at = detail::run_insn_pc(run, i);
         const u32 bytes = detail::run_bytes(in.size);
-        if (bytes != 0 && (hardware(in.src, bytes) || hardware(in.dst, bytes))) {
+        if (bytes != 0 && in.op != Op::Bcc && in.op != Op::BRA &&
+            (hardware(in, at, in.src, bytes) || hardware(in, at, in.dst, bytes))) {
             read_bits = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
         }
     }
@@ -600,6 +641,7 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
     u32 looked = 0;
     for (u32 i = 0; i < run.count; ++i) {
         const Insn& in = run.insns[i];
+        const u32 at = detail::run_insn_pc(run, i);
         if (in.op == Op::Bcc) {
             const u32 wanted = detail::cond_flags(in.cond);
             looked |= ((wanted & 4) != 0 ? zero_flag : 0) | ((wanted & ~4u) != 0 ? flags : 0);
@@ -616,7 +658,7 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
         // The value's bits an operand stands for, and whether bit for bit.
         const auto source = [&](const Ea& ea, u32 width, bool& in_place) -> u32 {
             in_place = true;
-            if (hardware(ea, width)) {
+            if (hardware(in, at, ea, width)) {
                 return read_bits;
             }
             if (ea.mode == Mode::Dn) {
@@ -741,12 +783,9 @@ namespace detail {
 // Whether a turn worked out here may run the instruction.
 inline bool call_step(const Insn& in) {
     const auto plain = [](const Ea& ea) {
-        return idle_data(ea.mode) || ea.mode == Mode::An || ea.mode == Mode::Imm ||
-               ea.mode == Mode::PcDisp;
+        return idle_data(ea.mode) || ea.mode == Mode::An || ea.mode == Mode::Imm;
     };
-    const auto target = [](const Ea& ea) {
-        return idle_memory(ea.mode) || ea.mode == Mode::PcDisp;
-    };
+    const auto target = [](const Ea& ea) { return idle_memory(ea.mode); };
     switch (in.op) {
     case Op::NOP:
     case Op::RTS:
@@ -935,15 +974,15 @@ IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 addres
             return IdleTurn::Unknown;
         }
         const u32 next = pc + 2u * in.words;
-        // The address an operand names; a PC-relative one counts from the
-        // extension word right after the opcode, the only place it may be.
+        // The address an operand names; a PC-relative one counts from its
+        // extension word.
         const auto address_of = [&](const Ea& ea, u32& out) {
             switch (ea.mode) {
             case Mode::AbsW:
             case Mode::AbsL: out = ea.value; return true;
             case Mode::AnInd: out = a[ea.reg]; return true;
             case Mode::AnDisp: out = a[ea.reg] + ea.value; return true;
-            case Mode::PcDisp: out = pc + 2 + ea.value; return true;
+            case Mode::PcDisp: out = detail::pc_disp_at(in, pc) + ea.value; return true;
             default: return false;
             }
         };
@@ -1109,7 +1148,7 @@ IdleTurn idle_call_turn(const GuestMemory& code, const CpuState& cpu, u32 addres
         if (in.src.mode != Mode::None && !value(in.src, in.op == Op::BTST ? 1 : width, s)) {
             return IdleTurn::Unknown;
         }
-        const bool reads_dst = in.op != Op::MOVE && in.op != Op::MOVEQ && in.op != Op::CLR;
+        const bool reads_dst = detail::run_reads_dst(in);
         if (reads_dst && !value(in.dst, width, t)) {
             return IdleTurn::Unknown;
         }
