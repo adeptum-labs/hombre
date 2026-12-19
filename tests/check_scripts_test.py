@@ -19,7 +19,8 @@
 #
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
-"""Tests of tools/check_gates.py and tools/check_fd_regs.py."""
+"""Tests of tools/check_gates.py, tools/check_fd_regs.py and
+tools/ppm_isolated.py."""
 import os
 import shutil
 import subprocess
@@ -241,6 +242,43 @@ class HombreOffsets(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("Drop: -3006 in thing_hombre_lib.fd", result.stdout)
         self.assertIn("check_fd_regs: skipped, no docs/NDK", result.stdout)
+
+
+class Isolated(unittest.TestCase):
+    def run_isolated(self, lit, maximum=4):
+        directory = tempfile.mkdtemp()
+        path = os.path.join(directory, "shot.ppm")
+        try:
+            pixels = bytearray(8 * 8 * 3)
+            for x, y in lit:
+                at = (y * 8 + x) * 3
+                pixels[at:at + 3] = b"\xff\xff\xff"
+            with open(path, "wb") as out:
+                out.write(b"P6\n8 8\n255\n" + pixels)
+            return subprocess.run(
+                [sys.executable, "-I", os.path.join(TOOLS, "ppm_isolated.py"),
+                 path, "0", "8", str(maximum)],
+                capture_output=True, text=True)
+        finally:
+            shutil.rmtree(directory)
+
+    def test_a_flat_picture_has_none(self):
+        result = self.run_isolated([])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("has 0 isolated pixels", result.stdout)
+
+    def test_a_lone_lit_pixel_counts(self):
+        result = self.run_isolated([(2, 2)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("has 1 isolated pixels", result.stdout)
+        result = self.run_isolated([(2, 2)], maximum=0)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("has 1 isolated pixels", result.stderr)
+
+    def test_a_lit_pair_is_not_isolated(self):
+        result = self.run_isolated([(2, 2), (4, 2)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("has 0 isolated pixels", result.stdout)
 
 
 if __name__ == "__main__":

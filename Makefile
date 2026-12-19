@@ -345,7 +345,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink \
         test-dms iso \
@@ -2949,6 +2949,19 @@ check-nexus7: image $(TEST_DISK) $(CHECK_NEXUS7_IMAGE)
 else
 check-nexus7:
 	@echo "set LH0=<an LHA archive holding Nexus7>" >&2; exit 1
+endif
+
+# A boot block game disk: Toki boots with the default chip set, processor
+# and floppy speed, its cracktro's scroller has to stay clean, space has to
+# start the game, and the log has to be free of panics. The screenshots
+# land in $(BUILD)/toki-shots. Needs TOKI=<a Toki disk image, .adf>.
+ifneq ($(strip $(TOKI)),)
+check-toki: image
+	rm -f $(BUILD)/toki-shots/*.ppm
+	tools/check_toki.sh $(notdir $(IMAGE)) "$$TOKI" $(BUILD)/toki-shots
+else
+check-toki:
+	@echo "set TOKI=<a Toki disk image, .adf>" >&2; exit 1
 endif
 
 # A real LZX archive of merged groups as LZ0: through the Workbench disk's
