@@ -94,4 +94,55 @@ constexpr Fit fit_amiga(u32 fb_width, u32 fb_height, u32 shape_width, u32 shape_
                static_cast<u32>(width), static_cast<u32>(height)};
 }
 
+// The frame a chip set window is shown in, width by height low resolution
+// pixels and lines, with the window left pixels and top lines into it. A
+// monitor shows a normal display in its middle: the frame is centred on the
+// normal window, so that a normal display has as much border on its left as
+// on its right, and above it as below it. Where the window reaches less far
+// from that middle on one side, the frame shows blank there, as a monitor
+// shows the blanking past the end of a line.
+struct WindowFrame {
+    u32 width;
+    u32 height;
+    u32 left;
+    u32 top;
+
+    bool operator==(const WindowFrame&) const = default;
+};
+
+struct FrameSpan {
+    u32 size;
+    u32 into;
+};
+
+// One side of centred_frame: a span from from, size long, in a span centred
+// on middle_twice / 2. Positions are doubled so that a middle half a pixel
+// in stays exact; the frame is then as long as the doubled distance from
+// the middle to the farther end.
+constexpr FrameSpan centred_span(u32 from, u32 size, u64 middle_twice) {
+    const u64 from_twice = u64{from} * 2;
+    const u64 to_twice = (u64{from} + size) * 2;
+    if (from_twice > middle_twice || to_twice < middle_twice) {
+        return FrameSpan{size, 0};
+    }
+    const u64 before = middle_twice - from_twice;
+    const u64 after = to_twice - middle_twice;
+    const u64 whole = before > after ? before : after;
+    // Where the frame starts, doubled, is middle_twice - whole.
+    return FrameSpan{static_cast<u32>(whole),
+                     static_cast<u32>((from_twice + whole - middle_twice) / 2)};
+}
+
+// The frame of a window from left, width pixels wide, and from line first,
+// height lines high, centred on a normal window from normal_left,
+// normal_width pixels wide, and from line normal_first, normal_height lines
+// high: as wide and as high as twice the window's farther edge from the
+// normal window's middle. A window that is the normal one is its own frame.
+constexpr WindowFrame centred_frame(u32 left, u32 width, u32 first, u32 height, u32 normal_left,
+                                    u32 normal_width, u32 normal_first, u32 normal_height) {
+    const FrameSpan across = centred_span(left, width, u64{normal_left} * 2 + normal_width);
+    const FrameSpan down = centred_span(first, height, u64{normal_first} * 2 + normal_height);
+    return WindowFrame{across.size, down.size, across.into, down.into};
+}
+
 }

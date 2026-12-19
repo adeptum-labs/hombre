@@ -5183,11 +5183,17 @@ void chipset_tick() {
         return;
     }
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
-    const auto draw_step = [&window](u32 beam_lines) {
+    // A normal display lies in the middle of the picture, as on a monitor,
+    // whichever window shows it.
+    const DisplayWindow normal = display_window(copper_standard);
+    const WindowFrame frame =
+        centred_frame(window.left, window.width, window.first_line, window.height, normal.left,
+                      normal.width, normal.first_line, normal.height);
+    const auto draw_step = [&window, &frame](u32 beam_lines) {
         const bool drawn_before = copper_draw.drawn();
         const u64 draw_from = __builtin_ia32_rdtsc();
         const bool drew = amiga_display.draw_chipset_if_idle(
-            window.columns(), window.height, window.width,
+            window.columns(), window.height, window.width, frame,
             [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
         if (copper_draw.take_complete()) {
             const u64 present_from = __builtin_ia32_rdtsc();

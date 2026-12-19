@@ -104,6 +104,34 @@ void fit_amiga_zero_side_returns_the_whole_framebuffer() {
     same_fit(fit_amiga(1280, 1024, 640, 512, 4096, 0), 0, 0, 1280, 1024);
 }
 
+// The chip set's windows, in low resolution pixels and lines: the normal
+// PAL one from 0x81 and line 0x2C, 320 by 256, and the overscan one from
+// 0x58 and line 0x1A, 384 by 286; NTSC's from line 0x2C, 200 lines, and
+// from line 0x15, 241 lines.
+void a_normal_window_is_its_own_frame() {
+    CHECK(centred_frame(0x81, 320, 0x2C, 256, 0x81, 320, 0x2C, 256) ==
+          (WindowFrame{320, 256, 0, 0}));
+    CHECK(centred_frame(0x81, 320, 0x2C, 200, 0x81, 320, 0x2C, 200) ==
+          (WindowFrame{320, 200, 0, 0}));
+}
+
+// The overscan window reaches 41 pixels left of a normal display and 23
+// right of it, 18 lines above it and 12 below: the frame is 41 + 320 + 41
+// wide and 18 + 256 + 18 high, with the window at its top left.
+void the_overscan_window_is_framed_around_the_normal_one() {
+    CHECK(centred_frame(0x58, 384, 0x1A, 286, 0x81, 320, 0x2C, 256) ==
+          (WindowFrame{402, 292, 0, 0}));
+    // NTSC: 23 lines above, 18 below.
+    CHECK(centred_frame(0x58, 384, 0x15, 241, 0x81, 320, 0x2C, 200) ==
+          (WindowFrame{402, 246, 0, 0}));
+}
+
+// A window that reaches farther right of the middle than left of it lies
+// to the right in its frame.
+void a_window_reaching_farther_right_lies_right_in_its_frame() {
+    CHECK(centred_frame(100, 200, 10, 20, 100, 100, 10, 20) == (WindowFrame{300, 20, 100, 0}));
+}
+
 }
 
 int main() {
@@ -114,5 +142,8 @@ int main() {
     fit_amiga_boxes_for_pal_and_ntsc_shapes();
     fit_amiga_caps_the_box_and_centres_it();
     fit_amiga_zero_side_returns_the_whole_framebuffer();
+    a_normal_window_is_its_own_frame();
+    the_overscan_window_is_framed_around_the_normal_one();
+    a_window_reaching_farther_right_lies_right_in_its_frame();
     return check::finish("test_display_fit");
 }
