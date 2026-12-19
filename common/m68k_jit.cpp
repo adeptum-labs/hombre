@@ -45,6 +45,7 @@ constexpr i32 kOffTrap = __builtin_offsetof(CpuState, trap_number);
 constexpr i32 kOffUsp = __builtin_offsetof(CpuState, usp);
 constexpr i32 kOffSsp = __builtin_offsetof(CpuState, ssp);
 constexpr i32 kOffBanked = __builtin_offsetof(CpuState, banked);
+constexpr i32 kOffStopped = __builtin_offsetof(CpuState, stopped);
 
 // Room kept free for the code that ends a block, and the least room a
 // region must have for blocks beyond the shared routines.
@@ -2574,11 +2575,23 @@ bool Translator::insn(const Insn& in, u32 pc) {
         end_reg(RAX);
         return true;
     case Op::RESET:
-    case Op::STOP:
-        // Without interrupts or a reset line delivered to the guest these
-        // mean nothing.
+        // Without a reset line delivered to the guest this means nothing.
         require_supervisor();
         return stop(ExitReason::Unimplemented, pc_, 0);
+    case Op::STOP:
+        require_supervisor();
+        e_.mov_ri(RSI, in.src.value & sr_bits_, 32);
+        e_.mov_store(RBX, kOffSr, RSI, 16);
+        leave_supervisor_stack(RCX, RDX);
+        e_.mov_ri(RAX, 1, 32);
+        e_.mov_store(RBX, kOffStopped, RAX, 32);
+        e_.mov_ri(RAX, next_, 32);
+        e_.mov_store(RBX, kOffPc, RAX, 32);
+        e_.mov_ri(RAX, static_cast<u32>(ExitReason::Waiting), 32);
+        e_.mov_store(RBX, kOffExit, RAX, 32);
+        e_.alu_rr(Alu::Xor, RAX, RAX, 32);
+        e_.ret();
+        return true;
     case Op::FLine:
         return stop(ExitReason::Illegal, pc_, 11);
     default:  // Op::Illegal: ILLEGAL and every 68010 and later opcode
@@ -4177,6 +4190,47 @@ void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u6
     __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
 }
 
+void Jit::wait_stopped(u64 max_blocks, u64& count) {
+    Core& core = own_core();
+    // Same conditions under which a run may halt, as in run_chain.
+    const bool may_idle = idle_.halt != nullptr && open_ && !stop_ &&
+                          max_blocks == ~0ull && budget_left_ >= kUnlimitedBlocks &&
+                          (!shared() || host_.may_release(host_.ctx)) &&
+                          (idle_.may_halt == nullptr || idle_.may_halt(idle_.ctx));
+    if (!may_idle) {
+        // Not allowed to halt: a turn of the loop costs a block of the
+        // budget, so a budget ends the wait.
+        ++count;
+        if (budget_left_ != 0) {
+            --budget_left_;
+        }
+        return;
+    }
+    u64 until = ~0ull;
+    if (!idle_interrupt_due(kInterrupt, until)) {
+        return;
+    }
+    constexpr u32 wanted = kInterrupt | kAttention | kResched | kWoken;
+    // No translated code runs while halted, so there is no window copy to
+    // make or write back; the host's release and acquire still save and
+    // restore the task.
+    const bool release = shared();
+    if (release) {
+        __atomic_store_n(&core.in_code, 1u, __ATOMIC_RELEASE);
+        host_.release(host_.ctx);
+    }
+    __atomic_store_n(&core.idling, 1u, __ATOMIC_SEQ_CST);
+    (void)__atomic_fetch_and(&core.events, ~kWoken, __ATOMIC_SEQ_CST);
+    (void)idle_.halt(idle_.ctx, &core.events, wanted, until, nullptr);
+    __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
+    if (release) {
+        __atomic_store_n(&core.in_code, 0u, __ATOMIC_RELEASE);
+        if (!host_.acquire(host_.ctx)) {
+            machine_->cpu.exit = ExitReason::Stopped;
+        }
+    }
+}
+
 ExitReason Jit::run(u64 max_blocks, bool open) {
     if (machine_ == nullptr) {
         return ExitReason::Unimplemented;  // not initialised
@@ -4192,7 +4246,10 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
     ++run_depth_;
     cpu.exit = ExitReason::None;
     u64 count = 0;
-    while (cpu.exit == ExitReason::None) {
+    while (cpu.exit == ExitReason::None || cpu.exit == ExitReason::Waiting) {
+        if (cpu.exit == ExitReason::Waiting) {
+            cpu.exit = ExitReason::None;
+        }
         if (take_event(own_core(), kAttention) && attention_hook_ != nullptr) {
             attention_hook_(attention_ctx_);
         }
@@ -4220,13 +4277,22 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
                 }
             }
             if (take_event(own_core(), kInterrupt) && interrupt_hook_ != nullptr) {
+                const u32 before = cpu.pc;
                 interrupt_hook_(interrupt_ctx_);
+                // Entering a handler moves pc: that ends a STOP.
+                if (cpu.stopped != 0 && cpu.pc != before) {
+                    cpu.stopped = 0;
+                }
             }
         }
         if constexpr (kBlockWatch) {
             if (block_watch_ != nullptr) {
                 block_watch_(block_watch_ctx_, *machine_);
             }
+        }
+        if (cpu.stopped != 0) {
+            wait_stopped(max_blocks, count);
+            continue;
         }
         if (__atomic_load_n(&stale_, __ATOMIC_ACQUIRE) != 0) {
             flush();
@@ -4243,6 +4309,7 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
         if (exception_hook_ != nullptr && guest_exception(cpu.exit) &&
             exception_hook_(exception_ctx_)) {
             cpu.exit = ExitReason::None;
+            cpu.stopped = 0;
         }
     }
     open_ = caller_open;
@@ -4259,6 +4326,7 @@ ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
     CpuState& cpu = machine_->cpu;
     const u32 caller_pc = cpu.pc;
     const u16 caller_sr = cpu.sr;
+    const u32 caller_stopped = cpu.stopped;
     const u32 sp = cpu.a[7] - 4;
     if (!machine_->mem.write32(sp & address_mask_, kReturnStub)) {
         cpu.exit = (sp & 1) != 0 ? ExitReason::AddressError : ExitReason::BusError;
@@ -4268,6 +4336,7 @@ ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
     }
     cpu.a[7] = sp;
     cpu.pc = entry;
+    cpu.stopped = 0;
     const ExitReason why = run(max_blocks, open);
     if (why == ExitReason::Returned) {
         cpu.exit = ExitReason::None;
@@ -4275,6 +4344,7 @@ ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
         // The called code may run between two instructions of the caller,
         // as an input event's hook does: the flags are the caller's.
         cpu.sr = caller_sr;
+        cpu.stopped = caller_stopped;
     }
     return why;
 }

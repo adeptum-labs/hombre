@@ -83,10 +83,12 @@
 // Privilege. With S set the SR writes write SR (only the bits the processor
 // has) and MOVE USP moves between An and cpu.usp, which A7 never sees,
 // unless cpu.banked is set: then an SR write or RTE that clears S keeps A7
-// in cpu.ssp and takes A7 from cpu.usp (m68k_cpu.hpp). RESET and STOP mean
-// nothing while exceptions are not delivered and end the run with
-// Unimplemented. MOVE from SR is not privileged on the 68000, and stays so
-// for the 68020, as programs written for the former use it in user mode.
+// in cpu.ssp and takes A7 from cpu.usp (m68k_cpu.hpp). RESET ends the run
+// with Unimplemented; STOP with S set loads SR, goes on at the next
+// instruction and waits, halted when the run may halt, until an interrupt
+// hook enters a handler. MOVE from SR is not privileged on the 68000, and
+// stays so for the 68020, as programs written for the former use it in user
+// mode.
 //
 // RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
 // and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes
@@ -761,6 +763,8 @@ private:
     // block is gone or code was written, or the hardware changed since epoch.
     void idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
                    const void* watch, u32 epoch);
+    // Waits for the interrupt a STOP waits for.
+    void wait_stopped(u64 max_blocks, u64& count);
     // Wakes every processor that may be about to halt in a loop.
     void wake_idlers();
     // The index in idle_loops_ for one more loop: one not used yet, or that

@@ -264,6 +264,70 @@ void move_from_sr_stays_unprivileged() {
     CHECK_EQ(r.cpu().d[0] & 0xFFFF, 0x0004u);
 }
 
+struct StopTake {
+    Rig020* r = nullptr;
+    u32 after = 0;
+    u32 handler = 0;
+    u32 level = 0;
+    u32 entered = 0;
+};
+
+void stop_take_handler(void* ctx) {
+    StopTake& t = *static_cast<StopTake*>(ctx);
+    CpuState& cpu = t.r->cpu();
+    if (t.entered != 0 || cpu.stopped == 0 || cpu.pc != t.after ||
+        t.level <= ((cpu.sr >> 8) & 7u)) {
+        return;
+    }
+    t.entered = 1;
+    cpu.sr = static_cast<u16>(0x2000u | (t.level << 8) | (cpu.sr & 0xFF));
+    cpu.pc = t.handler;
+}
+
+// STOP waits for an interrupt above the mask it loaded, on a 68020 too.
+void stop_waits_for_an_interrupt_above_its_mask() {
+    const u32 handler = 0x1800;
+    // STOP #$2700 leaves the mask at 7, which holds a level 4 interrupt.
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E72, 0x2700, 0x7209});
+        r.program(handler, {0x7405});  // MOVEQ #5,D2 ; JMP $400.w
+        r.cpu().sr = 0x2700;
+        StopTake take{&r, kCode + 4, handler, 4, 0};
+        g_jit020.set_interrupt_hook(stop_take_handler, &take);
+        CHECK_EQ(r.go(kCode, 8), ExitReason::Budget);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        CHECK_EQ(r.cpu().pc, kCode + 4);
+        CHECK_EQ(r.cpu().sr, 0x2700u);
+        g_jit020.raise_interrupt(0);
+        CHECK_EQ(r.go(r.cpu().pc, 8), ExitReason::Budget);
+        CHECK_EQ(take.entered, 0u);
+        CHECK_EQ(r.cpu().d[1], 0u);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        g_jit020.set_interrupt_hook(nullptr, nullptr);
+    }
+    // STOP #$2000 leaves the mask at 0: the level 4 interrupt is taken.
+    {
+        Rig020 r;
+        r.program(kCode, {0x4E72, 0x2000, 0x7209});
+        r.program(handler, {0x7405});  // MOVEQ #5,D2 ; JMP $400.w
+        r.cpu().sr = 0x2700;
+        StopTake take{&r, kCode + 4, handler, 4, 0};
+        g_jit020.set_interrupt_hook(stop_take_handler, &take);
+        CHECK_EQ(r.go(kCode, 8), ExitReason::Budget);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        CHECK_EQ(r.cpu().pc, kCode + 4);
+        CHECK_EQ(r.cpu().sr, 0x2000u);
+        g_jit020.raise_interrupt(0);
+        CHECK_EQ(r.go(r.cpu().pc, 1000), ExitReason::Halt);
+        CHECK_EQ(take.entered, 1u);
+        CHECK_EQ(r.cpu().d[2], 5u);
+        CHECK_EQ(r.cpu().d[1], 0u);
+        CHECK_EQ(r.cpu().stopped, 0u);
+        g_jit020.set_interrupt_hook(nullptr, nullptr);
+    }
+}
+
 void scaled_brief_index() {
     {
         Rig020 r;
@@ -1269,6 +1333,7 @@ int main() {
     exits_report_the_instruction_address();
     sr_writes_keep_the_68020_bits();
     move_from_sr_stays_unprivileged();
+    stop_waits_for_an_interrupt_above_its_mask();
     scaled_brief_index();
     word_index_scales_its_sign();
     full_format_base_displacement();

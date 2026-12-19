@@ -51,7 +51,9 @@ enum class ExitReason : u32 {
     Privilege,
     Unimplemented,
     Break,
-    Stopped
+    Stopped,
+    // A block ended at a STOP; Jit::run consumes it and never returns it.
+    Waiting
 };
 
 // The enumerator's name, for logs; "?" for a value outside the enum.
@@ -71,6 +73,7 @@ constexpr const char* exit_reason_name(ExitReason why) {
     case ExitReason::Unimplemented: return "Unimplemented";
     case ExitReason::Break: return "Break";
     case ExitReason::Stopped: return "Stopped";
+    case ExitReason::Waiting: return "Waiting";
     }
     return "?";
 }
@@ -100,6 +103,9 @@ struct CpuState {
     // stacks, which for some is the instruction after it; a 68020's frames
     // name both.
     u32 insn_pc;
+    // Nonzero while the processor waits at a STOP; it travels with the
+    // task's other state.
+    u32 stopped;
 };
 
 // Where an exception taken now stacks its frame: below A7, or with banked

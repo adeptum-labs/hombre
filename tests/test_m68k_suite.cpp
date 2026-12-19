@@ -55,11 +55,10 @@
 //  - the expected state shows an exception: the final SR has S set, ssp
 //    dropped (a frame was pushed) and the final pc is the long the final
 //    memory holds in one of the vector slots 2-63 (counted by vector);
-//  - the opcode is RTE, STOP or RESET ("privileged"): with S set the
-//    translator ends the run at STOP and RESET, as they have no meaning
-//    without interrupts and a reset line, and RTE takes its frame off A7,
-//    which is not banked; this holds also where the expected state shows
-//    an exception;
+//  - the opcode is RTE, STOP or RESET ("privileged"): STOP and RESET are
+//    not compared (STOP waits for an interrupt, RESET is not a CPU-only
+//    instruction), and RTE takes its frame off A7, which is not banked;
+//    this holds also where the expected state shows an exception;
 //  - S differs before and after ("stack switch"): A7 is not banked;
 //  - the opcode is an A-line or F-line opcode ("line a/f").
 // The translator still runs those cases; they are only counted, except
@@ -82,8 +81,7 @@
 // Every 68000 instruction is translated, so a gating case that ends with
 // Unimplemented is a failure like any gating case that ends in a different
 // state or leaves a stray store; any failure makes the exit status
-// non-zero. STOP and RESET, which end the run with Unimplemented by
-// design, and RTE do not gate.
+// non-zero. STOP and RESET, which are not compared, and RTE do not gate.
 
 #include "m68k_jit.hpp"
 #include "test_guest.hpp"
@@ -345,8 +343,9 @@ u32 taken_vector(const Case& c) {
     return 0;
 }
 
-// RTE, STOP and RESET: the privileged instructions whose outcome the suite
-// cannot compare (see the file comment).
+// RTE, STOP and RESET: STOP and RESET are not compared (STOP waits for an
+// interrupt, RESET is not a CPU-only instruction), and RTE takes its frame
+// off A7 (see the file comment).
 bool untranslated(u32 op) {
     return op == 0x4E73 || op == 0x4E72 || op == 0x4E70;
 }

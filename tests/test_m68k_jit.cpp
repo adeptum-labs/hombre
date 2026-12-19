@@ -1793,11 +1793,10 @@ void exits_and_privilege() {
     r.cpu().sr = 0x2700;
     CHECK_EQ(r.go(rte), ExitReason::AddressError);
     CHECK_EQ(r.cpu().a[7], 0x4001u);
-    // With S set, RESET and STOP mean nothing without interrupts and a
-    // reset line, so the run stops there.
-    for (const auto& op : {std::initializer_list<u16>{0x4E70}, std::initializer_list<u16>{0x4E72, 0x2700}}) {
-        const u32 at = r.place({0x7008});
-        r.code(at + 2, op);
+    // With S set, RESET means nothing without a reset line, so the run stops
+    // there.
+    {
+        const u32 at = r.place({0x7008, 0x4E70});
         r.cpu().sr = 0x2700;
         CHECK_EQ(r.go(at), ExitReason::Unimplemented);
         CHECK_EQ(r.cpu().pc, at + 2);
@@ -5183,6 +5182,108 @@ struct IdleHost {
 // CMPI.W #2,kData.L ; BMI to it: waits until another task stores 2 or more.
 constexpr std::initializer_list<u16> kWaitForData = {0x0C79, 0x0002, 0x0000, 0x4000, 0x6BF6};
 
+struct StopInterrupt {
+    Rig* r = nullptr;
+    u32 after = 0;
+    u32 handler = 0;
+    u32 entered = 0;
+};
+
+void stop_interrupt_handler(void* ctx) {
+    StopInterrupt& s = *static_cast<StopInterrupt*>(ctx);
+    if (s.entered != 0 || s.r->cpu().pc != s.after) {
+        // The event was taken before the STOP ran: ask again.
+        g_jit.raise_interrupt(0);
+        return;
+    }
+    CpuState& cpu = s.r->cpu();
+    s.entered = 1;
+    cpu.a[7] -= 6;
+    s.r->put16(cpu.a[7], cpu.sr);
+    s.r->put32(cpu.a[7] + 2, cpu.pc);
+    cpu.sr = 0x2100;
+    cpu.pc = s.handler;
+}
+
+// STOP with S set loads SR, goes on at the next instruction and waits: a run
+// with a budget spends it waiting, an interrupt hook enters its handler, and
+// banked stacks and the CCR follow the SR it loads.
+void stop_loads_sr_and_waits() {
+    // MOVEQ #8,D0 ; STOP #$2000 ; MOVEQ #9,D1 ; JMP $400.w
+    {
+        Rig r;
+        r.program(kCode, {0x7008, 0x4E72, 0x2000, 0x7209});
+        r.cpu().sr = 0x2700;
+        r.cpu().d[1] = 7;
+        CHECK_EQ(r.go(kCode, 8), ExitReason::Budget);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        CHECK_EQ(r.cpu().pc, kCode + 6);
+        CHECK_EQ(r.cpu().sr, 0x2000u);
+        CHECK_EQ(r.cpu().d[1], 7u);
+    }
+    // The interrupt hook stacks the PC after the STOP and SR, and RTE goes
+    // back to the instruction after it.
+    {
+        Rig r;
+        r.program(kCode, {0x7008, 0x4E72, 0x2000, 0x7209});
+        const u32 handler = r.place({0x7405, 0x4E73});  // MOVEQ #5,D2 ; RTE
+        r.cpu().sr = 0x2700;
+        StopInterrupt entry{&r, kCode + 6, handler, 0};
+        g_jit.set_interrupt_hook(stop_interrupt_handler, &entry);
+        g_jit.raise_interrupt(0);
+        CHECK_EQ(r.go(kCode, 1000), ExitReason::Halt);
+        CHECK_EQ(entry.entered, 1u);
+        CHECK_EQ(r.cpu().d[1], 9u);
+        CHECK_EQ(r.cpu().d[2], 5u);
+        CHECK_EQ(r.cpu().stopped, 0u);
+        CHECK_EQ(r.cpu().a[7], kStack);
+        g_jit.set_interrupt_hook(nullptr, nullptr);
+    }
+    // S cleared by STOP switches to the user stack pointer when banked.
+    {
+        Rig r;
+        const u32 at = r.place({0x4E72, 0x0000});
+        r.cpu().banked = 1;
+        r.cpu().sr = 0x2700;
+        r.cpu().a[7] = 0x5000;
+        r.cpu().usp = 0x6000;
+        r.cpu().ssp = 0x7000;
+        CHECK_EQ(r.go(at, 2), ExitReason::Budget);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        CHECK_EQ(r.cpu().sr & 0x2000u, 0u);
+        CHECK_EQ(r.cpu().a[7], 0x6000u);
+        CHECK_EQ(r.cpu().ssp, 0x5000u);
+    }
+    // The CCR, S and the mask are the bits of SR the 68000 keeps.
+    {
+        Rig r;
+        const u32 at = r.place({0x4E72, 0x201F});
+        r.cpu().sr = 0x2700;
+        CHECK_EQ(r.go(at, 2), ExitReason::Budget);
+        CHECK_EQ(r.cpu().stopped, 1u);
+        CHECK_EQ(r.cpu().sr, 0x201Fu);
+    }
+    // The wait halts the host when the run may halt; an interrupt ends it.
+    {
+        Rig r;
+        r.program(kCode, {0x7008, 0x4E72, 0x2000, 0x7209});
+        const u32 handler = r.place({0x7405, 0x4E73});  // MOVEQ #5,D2 ; RTE
+        r.cpu().sr = 0x2700;
+        IdleHost idle;
+        g_jit.set_idle_hooks(idle.hooks());
+        StopInterrupt entry{&r, kCode + 6, handler, 0};
+        idle.on_halt = [&] { g_jit.raise_interrupt(0); };
+        g_jit.set_interrupt_hook(stop_interrupt_handler, &entry);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(idle.halts.load(), 1u);
+        CHECK_EQ(entry.entered, 1u);
+        CHECK_EQ(r.cpu().d[1], 9u);
+        CHECK_EQ(r.cpu().d[2], 5u);
+        g_jit.set_interrupt_hook(nullptr, nullptr);
+        g_jit.set_idle_hooks({});
+    }
+}
+
 // A loop that waits on memory halts once it has spun a while, until the
 // memory holds what it waits for; the halt is told the processor's events.
 void a_loop_that_waits_on_memory_halts() {
@@ -6232,6 +6333,7 @@ void translator_tests() {
     conditions();
     jumps_and_returns();
     exits_and_privilege();
+    stop_loads_sr_and_waits();
     status_register_moves();
     banked_stacks_switch_where_s_is_cleared();
     bcd_matches_the_reference();
