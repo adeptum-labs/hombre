@@ -1302,6 +1302,38 @@ void a_wait_for_a_request_halts_until_it_comes_due() {
     CHECK_EQ(r.hardware.steady_while(0xDFF01F, 1, wait_ports), expected);
 }
 
+// A disk read of 0x1980 words, as Toki's boot block starts it, raises
+// DSKBLK well inside the loop it counts down first: the counted wait is
+// 0x25000 turns of 42 68000 cycles at 7093790 Hz.
+void a_disk_read_ends_before_a_counted_wait_runs_out() {
+    constexpr u64 kCountedWaitUs = 0x25000ull * 42 * 1000000 / 7093790;
+    constexpr u16 kReadWords = 0x1980;
+    const std::vector<u8> image(kDiskBytes);
+    const auto read_end_us = [&image](bool turbo) {
+        Rig r;
+        r.hardware.set_floppy_image(0, image.data(), static_cast<u32>(image.size()));
+        r.hardware.set_floppy_turbo(turbo);
+        change_port_b(r, 0x80, false);  // /MTR low
+        change_port_b(r, 0x08, false);  // DF0 selected
+        r.hardware.write(0xDFF096, 2,
+                         static_cast<u16>(CustomChips::kSetClear | CustomChips::kDmaEnable |
+                                          CustomChips::kDiskDma));
+        r.hardware.write(0xDFF020, 2, 0);
+        r.hardware.write(0xDFF022, 2, 0x1000);
+        const u16 read = static_cast<u16>(0x8000 | kReadWords);  // DSKLEN DMAEN, a read
+        r.hardware.write(0xDFF024, 2, read);
+        r.hardware.write(0xDFF024, 2, read);
+        const auto wait_dskblk = [](u32 v) {
+            return (v & CustomChips::kDiskBlockInterrupt) == 0;
+        };
+        return r.hardware.steady_while(0xDFF01F, 1, wait_dskblk);
+    };
+    const u64 real = read_end_us(false);
+    const u64 turbo = read_end_us(true);
+    CHECK(real > 0 && real < kCountedWaitUs);
+    CHECK(turbo > 0 && turbo < real);
+}
+
 // While a handler serves a request it took late, the beam registers read
 // as the beam was the lag before, and a wait for a beam position ends when
 // the beam read so reaches it, a moment on the clock as ever. A lag longer
@@ -1592,6 +1624,7 @@ int main() {
     a_halt_takes_the_place_of_turns_that_leave_intena_be();
     a_wait_for_an_input_halts_until_it_changes();
     a_wait_for_a_request_halts_until_it_comes_due();
+    a_disk_read_ends_before_a_counted_wait_runs_out();
     a_wait_for_a_beam_word_halts_until_its_position();
     the_beam_read_lags_for_a_late_handler();
     a_wait_for_the_blitter_halts_until_it_is_done();
