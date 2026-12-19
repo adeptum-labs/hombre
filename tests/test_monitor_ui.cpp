@@ -171,7 +171,7 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     CHECK_EQ(parts_with_text(view, "MEM"), 1u);
     CHECK_EQ(parts_with_text(view, "chip 12/64 MiB   fast 40/512 MiB"), 1u);
     CHECK_EQ(parts_with_text(view, "kernel 3 MiB/8 MiB     free 2.1 GiB     code 4/64 KiB"), 1u);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                 flags state  pri  core  cpu%"), 1u);
 
     const MonitorPart* gauge = find_kind(view, MonitorPartKind::Gauge);
     CHECK(gauge != nullptr);
@@ -185,8 +185,8 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     CHECK(workbench != nullptr);
     CHECK(clock->selected);
     CHECK(!workbench->selected);
-    CHECK(trimmed_text(clock->text) == "  Clock                 run      0     0   63.0");
-    CHECK(trimmed_text(workbench->text) == "  Workbench             wait     1   (0)    0.4");
+    CHECK(trimmed_text(clock->text) == "  Clock                     run      0     0   63.0");
+    CHECK(trimmed_text(workbench->text) == "  Workbench                 wait     1   (0)    0.4");
     CHECK(view.find(MonitorAction::SelectTask, 2) == nullptr);
 
     const MonitorPart* df0 = view.find(MonitorAction::SelectDrive, 0);
@@ -241,11 +241,11 @@ void core_column_says_where_each_task_runs_or_last_ran() {
     ui.reset();
     ui.layout(snapshot, view);
 
-    const char* rows[] = {"  t                     run      0     2   96.1",
-                          "  t                     wait     0  (31)    0.3",
-                          "  t                     ready    0     -    0.0",
-                          "  t                     run      0    31  100.0",
-                          "  t                     wait     0   (7)    0.0"};
+    const char* rows[] = {"  t                         run      0     2   96.1",
+                          "  t                         wait     0  (31)    0.3",
+                          "  t                         ready    0     -    0.0",
+                          "  t                         run      0    31  100.0",
+                          "  t                         wait     0   (7)    0.0"};
     for (u32 i = 0; i < 5; ++i) {
         const MonitorPart* row = view.find(MonitorAction::SelectTask, i);
         CHECK(row != nullptr);
@@ -363,10 +363,10 @@ void further_tasks_are_counted_above_the_list() {
     ui.reset();
     snapshot.tasks_total = snapshot.task_count;
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                 flags state  pri  core  cpu%"), 1u);
     snapshot.tasks_total = snapshot.task_count + 388;
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS  +388 more        state  pri  core  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS  +388 more      flags state  pri  core  cpu%"), 1u);
 }
 
 // With several processors a button, and the C key, ask for one of them alone
@@ -641,7 +641,7 @@ void inspect_view_shows_registers_and_waiting() {
 
     snapshot.task_count = 0;
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                 flags state  pri  core  cpu%"), 1u);
     CHECK(view.find(MonitorAction::SelectTask, 0) == nullptr);
 }
 
@@ -735,7 +735,7 @@ void browsing_into_and_out_of_directories() {
     CHECK(press(ui, snapshot, kEscape).op == MonitorOp::None);
 
     ui.layout(snapshot, view);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 1u);
+    CHECK_EQ(parts_with_text(view, "TASKS                 flags state  pri  core  cpu%"), 1u);
 }
 
 MonitorSnapshot sound_snapshot(u32 volume, bool muted) {
@@ -886,6 +886,25 @@ void a_program_that_owns_the_machine_is_not_warned_of() {
     CHECK(other_text.find('H') == std::string::npos);
 }
 
+// The flags have a column of their own, left-aligned and separate from the
+// state: the state starts at the same place whatever flags are set.
+void the_task_flags_stand_in_their_own_column() {
+    MonitorSnapshot snapshot = sample_snapshot();
+    snapshot.tasks[0].forbid = true;
+    snapshot.tasks[0].owns_machine = true;
+    snapshot.tasks[1].disable = true;
+    MonitorView view;
+    MonitorUi ui;
+    ui.reset();
+    ui.layout(snapshot, view);
+    const std::string first = view.find(MonitorAction::SelectTask, 0)->text;
+    const std::string second = view.find(MonitorAction::SelectTask, 1)->text;
+    CHECK(first.substr(22, 5) == "FH   ");
+    CHECK(second.substr(22, 5) == "D    ");
+    CHECK(first.substr(28, 3) == "run");
+    CHECK(second.substr(28, 4) == "wait");
+}
+
 // After a failure the window lists what failed in place of the tasks, and
 // only Reboot is left among the buttons.
 void a_stopped_machine_shows_what_failed() {
@@ -903,7 +922,7 @@ void a_stopped_machine_shows_what_failed() {
     ui.layout(snapshot, view);
 
     CHECK_EQ(parts_with_text(view, "STOPPED"), 1u);
-    CHECK_EQ(parts_with_text(view, "TASKS                   state  pri  core  cpu%"), 0u);
+    CHECK_EQ(parts_with_text(view, "TASKS                 flags state  pri  core  cpu%"), 0u);
     u32 warnings = 0;
     for (u32 i = 0; i < view.count; ++i) {
         const std::string text = trimmed_text(view.parts[i].text);
@@ -958,5 +977,6 @@ int main() {
     volume_keys_work_in_every_view_but_not_under_a_question();
     a_stopped_machine_shows_what_failed();
     a_program_that_owns_the_machine_is_not_warned_of();
+    the_task_flags_stand_in_their_own_column();
     return check::finish("test_monitor_ui");
 }

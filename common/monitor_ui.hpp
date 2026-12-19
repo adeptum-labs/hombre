@@ -1364,8 +1364,14 @@ inline void MonitorUi::add_confirm_question(const MonitorSnapshot& snapshot,
 inline void MonitorUi::add_task_fields(const MonitorTask& task, Text<80>& text) {
     text.add("  ");
     text.add_field(task.name, 20);
-    text.add(task.forbid ? 'F' : ' ');
-    text.add(task.disable ? 'D' : task.owns_machine ? 'H' : ' ');
+    // The flags stand left-aligned in a column of their own: F holds
+    // Forbid, D holds Disable, H owns the machine.
+    Text<8> flags;
+    flags.add(task.forbid ? "F" : "");
+    flags.add(task.disable ? "D" : "");
+    flags.add(task.owns_machine ? "H" : "");
+    text.add_field(flags.text, 5);
+    text.add(' ');
     text.add_field(state_text(task), 5);
     text.add(' ');
     text.add(' ');
@@ -2119,10 +2125,10 @@ inline void MonitorUi::build_layout(const MonitorSnapshot& snapshot, MonitorView
             header.add_padded(snapshot.tasks_total - tasks, 1, ' ');
             header.add(" more");
         }
-        while (header.length < 24) {
+        while (header.length < 22) {
             header.add(' ');
         }
-        header.add("state  pri  core  cpu%");
+        header.add("flags state  pri  core  cpu%");
         break;
     case Mode::Browser:
         header.add(browser_filter_ == MonitorFilter::Archives ? "BROWSE ARCHIVES  " : "BROWSE  ");

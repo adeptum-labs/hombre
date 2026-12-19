@@ -265,7 +265,7 @@ void list_shows_tasks_with_state_priority_and_cpu() {
     for (u32 i = 0; i < rig.view.count; ++i) {
         const MonitorPart& part = rig.view.parts[i];
         if (part.kind == MonitorPartKind::Text &&
-            std::string(part.text).find("state  pri  core  cpu%") != std::string::npos) {
+            std::string(part.text).find("flags state  pri  core  cpu%") != std::string::npos) {
             found_header = true;
         }
     }
