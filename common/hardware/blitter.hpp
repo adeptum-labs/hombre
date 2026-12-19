@@ -161,7 +161,8 @@ public:
     // Runs whole rows of the blit started, or whole pixels of a line, as
     // long as their words fit in budget, and takes the words it ran off it;
     // the pointers, the shifters and BZERO stand as the chip would leave
-    // them. True when this call ended the blit.
+    // them. True when this call ended the blit. One that comes while a
+    // BLTSIZE write or another run works on the blit runs nothing.
     bool run(u32& budget);
     // Whether a blit started has rows left, as DMACONR's BBUSY shows. Acquired:
     // a processor that sees it end sees the words it wrote and BZERO.
@@ -196,6 +197,8 @@ private:
     };
     bool line_mode();
     void take_size(const BlitSize& size);
+    // Runs the blit as run does, with run_held_ taken.
+    bool run_taken(u32& budget);
     void run_rows(Progress& progress, u32& budget);
     void run_line(Progress& progress, u32& budget);
 
@@ -228,6 +231,9 @@ private:
     Relaxed<u8> running_zero_;
     Relaxed<u8> row_drawn_;
     Relaxed<u8> line_;
+    // Set while a run, or a BLTSIZE write starting and running a blit,
+    // works on the blit: two at once would run the same rows twice.
+    Relaxed<u8> run_held_;
     u8* base_;
     u32 size_;
 };

@@ -856,6 +856,43 @@ void a_started_blit_runs_rows_within_its_budget() {
     CHECK(!r.blitter.run(more));
 }
 
+// A run that comes in while a BLTSIZE write runs its blit, as a tick on
+// the same processor would, runs nothing: a fill in place run twice over
+// its own rows would come out striped.
+void a_run_during_a_bltsize_write_leaves_the_rows_to_it() {
+    Rig r;
+    for (u32 row = 0; row < 4; ++row) {
+        r.put(0x100 + row * 2, 0xAAAA);
+    }
+    struct Nested {
+        Blitter* blitter;
+        u32 rows;
+        bool ran;
+    } nested{&r.blitter, 0, false};
+    r.blitter.set_written_hook(
+        [](void* ctx, u32, u32) {
+            auto& n = *static_cast<Nested*>(ctx);
+            if (++n.rows == 2) {
+                u32 budget = 100;
+                n.ran = n.blitter->run(budget) || budget != 100;
+            }
+        },
+        &nested);
+    r.set_pointer(Blitter::BLTAPTH, 0x106);
+    r.set_pointer(Blitter::BLTDPTH, 0x106);
+    r.run(kACopy, 0x0012, 1, 4);
+    CHECK(!nested.ran);
+    CHECK_EQ(nested.rows, 4u);
+    CHECK(!r.blitter.busy());
+    for (u32 row = 0; row < 4; ++row) {
+        CHECK_EQ(r.get(0x100 + row * 2), 0x6666u);
+    }
+    // Once the write is done, a run is a run again.
+    CHECK(r.blitter.start(bltsize_of(static_cast<u16>((1 << 6) | 1))));
+    u32 budget = 10;
+    CHECK(r.blitter.run(budget));
+}
+
 // The shifters carry across the parts of a blit as across its rows.
 void a_blit_in_parts_carries_its_shift_across_them() {
     Rig r;
@@ -1208,6 +1245,7 @@ int main() {
     the_rows_written_are_told_of();
     pointers_wrap_where_told_to();
     a_started_blit_runs_rows_within_its_budget();
+    a_run_during_a_bltsize_write_leaves_the_rows_to_it();
     a_blit_in_parts_carries_its_shift_across_them();
     a_started_line_runs_two_words_a_pixel();
     a_started_single_line_keeps_its_row_across_runs();

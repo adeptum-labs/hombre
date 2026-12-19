@@ -204,6 +204,7 @@ void Blitter::reset() {
     running_zero_.store(0);
     row_drawn_.store(0);
     line_.store(0);
+    run_held_.store(0);
     base_ = nullptr;
     size_ = 0;
 }
@@ -267,10 +268,17 @@ bool Blitter::write_word(u32 reg, u16 value) {
             // The processor's blit runs as far as kWriteBlitWords take it,
             // all of it unless it is a bigger big blit, whose rows left run
             // on in run. It takes the place of a blit still running, as a
-            // write while BBUSY shows spoils that one on the chips.
+            // write while BBUSY shows spoils that one on the chips. A run on
+            // another processor, at most a tick's words, ends first; one that
+            // comes in on this processor meanwhile finds the blit taken.
+            while (run_held_.exchange(1) != 0) {
+                __builtin_ia32_pause();
+            }
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
             (void)start(size_of(reg, value));
             u32 budget = kWriteBlitWords;
-            (void)run(budget);
+            (void)run_taken(budget);
+            run_held_.store_release(0);
             return true;
         }
         case BLTCON0L:
@@ -366,6 +374,20 @@ bool Blitter::start(const BlitSize& size) {
 }
 
 bool Blitter::run(u32& budget) {
+    // A run that comes while another works on the blit leaves its rows to
+    // that one: a tick in the middle of a processor's BLTSIZE write would
+    // run the same rows again, and a fill run twice over its own rows
+    // comes out striped.
+    if (run_held_.exchange(1) != 0) {
+        return false;
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    const bool ended = run_taken(budget);
+    run_held_.store_release(0);
+    return ended;
+}
+
+bool Blitter::run_taken(u32& budget) {
     // Acquired: a processor's write on another core may have started it.
     Progress progress{rows_left_.load_acquire(), carry_a_.load(), carry_b_.load(),
                       running_zero_.load() != 0, row_drawn_.load() != 0};
