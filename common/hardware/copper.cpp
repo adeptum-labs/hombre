@@ -256,8 +256,10 @@ void take_border(CustomChips& chips, u32 line, CopperLine& out) {
     if (!out.blank) {
         return;
     }
+    // A line that fetches no planes never writes BPL1DAT, which opens the
+    // window: all of it is border.
     const WindowEdges edges = chips.window_edges();
-    if (!in_vertical_window(edges, line)) {
+    if (!in_vertical_window(edges, line) || plane_fetch(chips).planes == 0) {
         return;
     }
     const u32 from = window_edge(edges.start, edges.start_fine, 2);

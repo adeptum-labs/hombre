@@ -2036,7 +2036,9 @@ void a_blanked_line_is_black_outside_its_window() {
 
 // BPLCON3's BRDRBLNK, with BPLCON0's ECSENA, shows the border black: the
 // lines above and below the display window and the columns either side of
-// it. Inside, COLOR00 shows. An original Denise has neither bit.
+// it. Inside, COLOR00 shows on a line whose planes are fetched; a line that
+// fetches none never opens the window and is border all through. An
+// original Denise has neither bit.
 void brdrblnk_shows_the_border_black() {
     const DisplayWindow window = display_window(VideoStandard::Pal, true);
     const u32 from = 2 * 0x81 - 2 * window.left;
@@ -2044,8 +2046,11 @@ void brdrblnk_shows_the_border_black() {
     const auto row = [&window](Chipset chipset, u16 con0, u32 line) {
         Rig r;
         r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
         r.put(kList, {0x0180, kRed, 0x008E, 0x2C81, 0x0090, 0x2CC1, 0x0100, con0,
-                      0x0106, 0x0020, 0xFFFF, 0xFFFE});
+                      0x0106, 0x0020, 0x0092, 0x0038, 0x0094, 0x00D0, 0x00E0,
+                      static_cast<u16>(kPlanes >> 16), 0x00E2, static_cast<u16>(kPlanes),
+                      0xFFFF, 0xFFFE});
         r.run(kPalTiming);
         std::vector<u32> columns(window.columns());
         window_row(r.frame->line[line], r.frame->bitplanes[line], window, columns.data());
@@ -2053,23 +2058,28 @@ void brdrblnk_shows_the_border_black() {
     };
     for (const Chipset chipset : {Chipset::Ecs, Chipset::Aga, Chipset::Hombre}) {
         for (const u32 line : {0x2Bu, 0x12Cu}) {
-            for (const u32 colour : row(chipset, 0x0201, line)) {
+            for (const u32 colour : row(chipset, 0x1201, line)) {
                 CHECK_EQ(colour, 0u);
             }
         }
         for (const u32 line : {0x2Cu, 0x12Bu}) {
-            const std::vector<u32> shown = row(chipset, 0x0201, line);
+            const std::vector<u32> shown = row(chipset, 0x1201, line);
             CHECK_EQ(shown[0], 0u);
             CHECK_EQ(shown[from - 1], 0u);
             CHECK_EQ(shown[from], 0xFF0000u);
             CHECK_EQ(shown[to - 1], 0xFF0000u);
             CHECK_EQ(shown[to], 0u);
+            // No planes, no window.
+            for (const u32 colour : row(chipset, 0x0201, line)) {
+                CHECK_EQ(colour, 0u);
+            }
         }
         // Without ECSENA the border shows COLOR00.
-        CHECK_EQ(row(chipset, 0x0200, 0x2B)[0], 0xFF0000u);
+        CHECK_EQ(row(chipset, 0x1200, 0x2B)[0], 0xFF0000u);
+        CHECK_EQ(row(chipset, 0x0200, 0x2C)[0], 0xFF0000u);
     }
-    CHECK_EQ(row(Chipset::Ocs, 0x0201, 0x2B)[0], 0xFF0000u);
-    CHECK_EQ(row(Chipset::Ocs, 0x0201, 0x2C)[0], 0xFF0000u);
+    CHECK_EQ(row(Chipset::Ocs, 0x1201, 0x2B)[0], 0xFF0000u);
+    CHECK_EQ(row(Chipset::Ocs, 0x1201, 0x2C)[0], 0xFF0000u);
 }
 
 }  // namespace
@@ -2091,13 +2101,17 @@ void a_static_frame_shows_the_registers() {
     CHECK_EQ(r.at(100, 0x60), kBlue);
 }
 
-// A frame without a list takes the border from the registers too.
+// A frame without a list takes the border from the registers too, and a
+// line without planes is border all through.
 void a_static_frame_blanks_the_border() {
     Rig r;
+    enable_bitplanes(r);
     r.chips.write_word(CustomChips::COLOR00, kRed);
     r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
     r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
-    r.chips.write_word(CustomChips::BPLCON0, 0x0201);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0038);
+    r.chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+    r.chips.write_word(CustomChips::BPLCON0, 0x1201);
     r.chips.write_word(CustomChips::BPLCON3, 0x0020);
     const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
     static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
@@ -2106,6 +2120,10 @@ void a_static_frame_blanks_the_border() {
     CHECK(r.frame->line[0x2C].blank);
     CHECK_EQ(u32{r.frame->line[0x2C].shown_from}, 0x102u);
     CHECK_EQ(u32{r.frame->line[0x2C].shown_to}, 0x382u);
+    r.chips.write_word(CustomChips::BPLCON0, 0x0201);
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK(r.frame->line[0x2C].blank);
+    CHECK_EQ(u32{r.frame->line[0x2C].shown_from}, u32{r.frame->line[0x2C].shown_to});
     r.chips.write_word(CustomChips::BPLCON3, 0);
     static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
     CHECK(!r.frame->line[0x2C].blank);

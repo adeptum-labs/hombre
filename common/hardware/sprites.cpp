@@ -272,8 +272,10 @@ void SpriteChannels::match(u32 line, u32 sprite, u32 h, u32 from, u32 to) {
     const bool border = aga && (con0 & CustomChips::kEcsEnable) != 0 &&
                         (con3 & CustomChips::kBorderSprites) != 0 &&
                         (con3 & CustomChips::kBorderBlank) == 0;
+    // Outside the border, Denise shows sprites only after the line's
+    // bitplane DMA wrote BPL1DAT: a line that fetches no planes is border.
     const WindowEdges edges = chips_->window_edges();
-    if (!border && !in_vertical_window(edges, line)) {
+    if (!border && (!in_vertical_window(edges, line) || plane_fetch(*chips_).planes == 0)) {
         return;
     }
     SpriteLine& out = out_[line];

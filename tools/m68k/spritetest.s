@@ -28,7 +28,10 @@
 | It runs on any Amiga with a 68000 and Kickstart 1.2 or later, from the
 | Shell or from the Workbench.
 |
-| The copper list and the sprites' data are one block of chip memory.
+| The copper list, the sprites' data and a line of zeros are one block of
+| chip memory. The display has one plane, whose pointer goes back to that
+| line after each line: Denise shows sprites only on lines whose bitplane
+| DMA wrote BPL1DAT.
 | Each frame, after the vertical blank, the program writes the control
 | words that move the sprite and the pair along their sines.
 |
@@ -64,9 +67,14 @@
         .set    COPJMP1, 0x088
         .set    DIWSTRT, 0x08E
         .set    DIWSTOP, 0x090
+        .set    DDFSTRT, 0x092
+        .set    DDFSTOP, 0x094
         .set    DMACON, 0x096
+        .set    BPL1PTH, 0x0E0
+        .set    BPL1PTL, 0x0E2
         .set    BPLCON0, 0x100
         .set    BPLCON2, 0x104
+        .set    BPL1MOD, 0x108
         .set    SPR0PTH, 0x120
         .set    SPR0PTL, 0x122
         .set    COLOR00, 0x180
@@ -78,6 +86,7 @@
 
         .set    DMAF_SETCLR, 0x8000
         .set    DMAF_MASTER, 0x0200
+        .set    DMAF_RASTER, 0x0100
         .set    DMAF_COPPER, 0x0080
         .set    DMAF_SPRITE, 0x0020
         .set    CIAB_GAMEPORT0, 6
@@ -97,17 +106,19 @@
         .set    SINE_STEPS, 128
         .set    SINE_MAX, 185
 
-| The block: the list, the data of sprites 0, 2 and 3, and a pair of zero
-| words for the channels that show nothing.
+| The block: the list, the data of sprites 0, 2 and 3, a pair of zero
+| words for the channels that show nothing, and the plane's line of zeros.
         .set    SPRITES, 8
         .set    POINTER_BYTES, 8
+        .set    LINE_BYTES, 40
         .set    SPRITE_BYTES, 4 + SPRITE_LINES * 4 + 4
-        .set    LIST_BYTES, 9 * 4 + SPRITES * POINTER_BYTES + 4
+        .set    LIST_BYTES, 12 * 4 + POINTER_BYTES + SPRITES * POINTER_BYTES + 4
         .set    SPRITE0_DATA, LIST_BYTES
         .set    SPRITE2_DATA, SPRITE0_DATA + SPRITE_BYTES
         .set    SPRITE3_DATA, SPRITE2_DATA + SPRITE_BYTES
         .set    ZERO_PAIR, SPRITE3_DATA + SPRITE_BYTES
-        .set    BLOCK_BYTES, ZERO_PAIR + 4
+        .set    ZERO_LINE, ZERO_PAIR + 4
+        .set    BLOCK_BYTES, ZERO_LINE + LINE_BYTES
 
         .text
         .globl  _start
@@ -163,7 +174,7 @@ open_graphics:
         move.w  #DMAF_SPRITE,DMACON(%a2)
         move.l  %a4,COP1LC(%a2)
         move.w  %d0,COPJMP1(%a2)
-        move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER+DMAF_SPRITE,DMACON(%a2)
+        move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_RASTER+DMAF_COPPER+DMAF_SPRITE,DMACON(%a2)
 
 frame:
         bsr     wait_vertical_blank
@@ -177,10 +188,10 @@ frame:
         | DMA as it was: off what was off, on what was on.
         move.w  %d5,%d0
         not.w   %d0
-        andi.w  #DMAF_MASTER+DMAF_COPPER+DMAF_SPRITE,%d0
+        andi.w  #DMAF_MASTER+DMAF_RASTER+DMAF_COPPER+DMAF_SPRITE,%d0
         move.w  %d0,DMACON(%a2)
         move.w  %d5,%d0
-        andi.w  #DMAF_MASTER+DMAF_COPPER+DMAF_SPRITE,%d0
+        andi.w  #DMAF_MASTER+DMAF_RASTER+DMAF_COPPER+DMAF_SPRITE,%d0
         ori.w   #DMAF_SETCLR,%d0
         move.w  %d0,DMACON(%a2)
 
@@ -233,13 +244,21 @@ beam_line:
         andi.w  #0x1FF,%d0
         rts
 
-| The fixed part of the list at A4: no bitplanes, the normal NTSC window,
-| the colours, the sprite pointers and the end.
+| The fixed part of the list at A4: one low resolution plane of zeros, its
+| pointer back at the line after each line, the normal NTSC window, the
+| colours, the sprite pointers and the end.
 build_list:
         movea.l %a4,%a0
-        move.l  #(BPLCON0 << 16) + 0x0200,(%a0)+
+        move.l  #(BPLCON0 << 16) + 0x1200,(%a0)+
         move.l  #(DIWSTRT << 16) + 0x2C81,(%a0)+
         move.l  #(DIWSTOP << 16) + 0xF4C1,(%a0)+
+        move.l  #(DDFSTRT << 16) + 0x0038,(%a0)+
+        move.l  #(DDFSTOP << 16) + 0x00D0,(%a0)+
+        move.l  #(BPL1MOD << 16) + (-LINE_BYTES & 0xFFFF),(%a0)+
+        move.w  #BPL1PTH,%d2
+        move.w  #BPL1PTL,%d3
+        lea     ZERO_LINE(%a4),%a1
+        bsr     put_pointer
         move.l  #(COLOR00 << 16) + 0x0004,(%a0)+
         move.l  #(COLOR17 << 16) + 0x0F0F,(%a0)+
         move.l  #(COLOR18 << 16) + 0x0F0F,(%a0)+

@@ -37,6 +37,8 @@ namespace {
 constexpr u32 kList = 0x1000;
 constexpr u16 kBitplaneDma = 0x0100;  // DMACON BPLEN
 constexpr u32 kPrefixBytes = 16;
+// Clear memory for the prefix's one plane, room for a few frames of it.
+constexpr u32 kBlankPlane = 0x30000;
 
 struct Rig {
     std::vector<u8> memory;
@@ -46,9 +48,14 @@ struct Rig {
     explicit Rig(u32 bytes = 0x40000) : memory(bytes) {
         chips.reset();
         chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | CustomChips::kDmaEnable |
-                                                  CustomChips::kCopperDma);
+                                                  CustomChips::kCopperDma | kBitplaneDma);
         chips.write_word(CustomChips::COP1LCH, static_cast<u16>(kList >> 16));
         chips.write_word(CustomChips::COP1LCL, static_cast<u16>(kList));
+        // The prefix's plane is fetched from memory left clear, so that its
+        // lines open the window and show their sprites.
+        chips.write_word(CustomChips::DDFSTRT, 0x0038);
+        chips.write_word(CustomChips::DDFSTOP, 0x00D0);
+        chips.set_bplpt(0, kBlankPlane);
     }
 
     void enable_sprite_dma() {
@@ -71,7 +78,7 @@ struct Rig {
 };
 
 void put_prefix(Rig& r, u16 diwstrt = 0x2C81) {
-    r.put(kList, {0x0100, 0x0200, 0x008E, diwstrt, 0x0090, 0x2CC1, 0x0180, 0x0000});
+    r.put(kList, {0x0100, 0x1200, 0x008E, diwstrt, 0x0090, 0x2CC1, 0x0180, 0x0000});
 }
 
 void put_moves(Rig& r, std::initializer_list<u16> moves) {
@@ -674,6 +681,7 @@ void an_early_fetch_takes_the_last_sprites() {
 
 void a_static_frame_shows_a_manual_sprite() {
     Rig r;
+    r.chips.write_word(CustomChips::BPLCON0, 0x1200);
     r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
     r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
     r.chips.write_word(CustomChips::SPR0POS, 0x2C40);
@@ -994,31 +1002,31 @@ void sprite_resolution_and_fine_position_follow_bplcon3_and_sprctl() {
         return r.frame->sprites[0x2C];
     };
 
-    SpriteLine line = shown(Chipset::Aga, 0x0200, 0x0C00, 0);
+    SpriteLine line = shown(Chipset::Aga, 0x1200, 0x0C00, 0);
     CHECK_EQ(line.res, 0u);
     CHECK_EQ(line.starts[0].fine, 0u);
     CHECK_EQ(line.starts[0].hstart, 0x80u);
 
-    line = shown(Chipset::Aga, 0x0240, 0x0C00, 0);
+    line = shown(Chipset::Aga, 0x1240, 0x0C00, 0);
     CHECK_EQ(line.res, 1u);
-    line = shown(Chipset::Aga, 0x0240, 0x0C40, 0);
+    line = shown(Chipset::Aga, 0x1240, 0x0C40, 0);
     CHECK_EQ(line.res, 0u);
-    line = shown(Chipset::Aga, 0x0200, 0x0C80, 0);
+    line = shown(Chipset::Aga, 0x1200, 0x0C80, 0);
     CHECK_EQ(line.res, 1u);
-    line = shown(Chipset::Aga, 0x0200, 0x0CC0, 0);
+    line = shown(Chipset::Aga, 0x1200, 0x0CC0, 0);
     CHECK_EQ(line.res, 2u);
-    line = shown(Chipset::Hombre, 0x0200, 0x0CC0, 0);
+    line = shown(Chipset::Hombre, 0x1200, 0x0CC0, 0);
     CHECK_EQ(line.res, 2u);
 
-    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0010);
+    line = shown(Chipset::Aga, 0x1200, 0x0C00, 0x0010);
     CHECK_EQ(line.starts[0].fine, 2u);
-    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0008);
+    line = shown(Chipset::Aga, 0x1200, 0x0C00, 0x0008);
     CHECK_EQ(line.starts[0].fine, 1u);
-    line = shown(Chipset::Aga, 0x0200, 0x0C00, 0x0019);
+    line = shown(Chipset::Aga, 0x1200, 0x0C00, 0x0019);
     CHECK_EQ(line.starts[0].fine, 3u);
     CHECK_EQ(line.starts[0].hstart, 0x81u);
 
-    line = shown(Chipset::Ecs, 0x0240, 0x0CC0, 0x0019);
+    line = shown(Chipset::Ecs, 0x1240, 0x0CC0, 0x0019);
     CHECK_EQ(line.res, 0u);
     CHECK_EQ(line.starts[0].fine, 0u);
     CHECK_EQ(line.starts[0].hstart, 0x81u);
@@ -1156,6 +1164,69 @@ void border_sprites_need_ecsena_and_no_border_blank() {
     CHECK(!line.overscan);
 }
 
+// Denise shows a sprite inside the window only once the line's bitplane
+// DMA has written BPL1DAT: on a line that fetches no planes, for want of
+// planes in BPLCON0 or of BPLEN, the sprite DMA goes on but nothing shows.
+// Border sprites show on such lines too. A program that blanks its picture
+// between scenes by writing BPLCON0 without planes into its list hides its
+// sprites with it.
+void sprites_show_only_on_lines_that_fetch_planes() {
+    const auto starts = [](Chipset chipset, u16 dma_clear, u16 con3,
+                           std::initializer_list<u16> moves) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        r.enable_sprite_dma();
+        if (dma_clear != 0) {
+            r.chips.write_word(CustomChips::DMACON, dma_clear);
+        }
+        // From line 0x30 to 0x50.
+        std::vector<u16> sprite{0x3040, 0x5000};
+        for (u32 i = 0; i < 0x20; ++i) {
+            sprite.push_back(0x8000);
+            sprite.push_back(0x0000);
+        }
+        sprite.push_back(0);
+        sprite.push_back(0);
+        for (u32 i = 0; i < sprite.size(); ++i) {
+            r.put(0x2000 + 2 * i, {sprite[i]});
+        }
+        put_prefix(r);
+        std::vector<u16> list{0x0120, 0x0000, 0x0122, 0x2000, 0x0106, con3};
+        list.insert(list.end(), moves);
+        list.push_back(0xFFFF);
+        list.push_back(0xFFFE);
+        for (u32 i = 0; i < list.size(); ++i) {
+            r.put(kList + kPrefixBytes + 2 * i, {list[i]});
+        }
+        r.run();
+        std::vector<u32> lines;
+        for (u32 line = 0x30; line < 0x50; ++line) {
+            lines.push_back(r.frame->sprites[line].count);
+        }
+        return lines;
+    };
+    const auto all = [](const std::vector<u32>& lines, u32 count) {
+        for (const u32 n : lines) {
+            CHECK_EQ(n, count);
+        }
+    };
+
+    // The prefix's one plane.
+    all(starts(Chipset::Aga, 0, 0x0C00, {}), 1);
+    // No planes, as from line 0x40 on.
+    all(starts(Chipset::Aga, 0, 0x0C00, {0x0100, 0x0201}), 0);
+    all(starts(Chipset::Ecs, 0, 0x0C00, {0x0100, 0x0200}), 0);
+    const std::vector<u32> split = starts(Chipset::Aga, 0, 0x0C00, {0x4007, 0xFFFE, 0x0100, 0x0201});
+    CHECK_EQ(split[0x0F], 1u);
+    CHECK_EQ(split[0x11], 0u);
+    // Planes without BPLEN.
+    all(starts(Chipset::Aga, kBitplaneDma, 0x0C00, {}), 0);
+    // Border sprites show without planes.
+    all(starts(Chipset::Aga, 0, 0x0C02, {0x0100, 0x0201}), 1);
+    // BRDRBLNK takes border sprites away.
+    all(starts(Chipset::Aga, 0, 0x0C22, {0x0100, 0x0201}), 0);
+}
+
 }  // namespace
 
 int main() {
@@ -1192,5 +1263,6 @@ int main() {
     sprite_equality_sees_width_resolution_and_fine_bits();
     sprites_in_the_border_need_the_overscan_window();
     border_sprites_need_ecsena_and_no_border_blank();
+    sprites_show_only_on_lines_that_fetch_planes();
     return check::finish("test_sprites");
 }
