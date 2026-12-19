@@ -490,9 +490,14 @@ CopperBeam::Step CopperBeam::step() {
     if ((first & 1) == 0) {
         const bool skipped = skip_;
         skip_ = false;
-        const bool goes_on = skipped || move(first & CustomChips::kRegisterMask, second);
+        const Step done = skipped ? Step::Next : move(first & CustomChips::kRegisterMask, second);
+        if (done == Step::Stall) {
+            // The MOVE stays where it is for the next run.
+            pc_ -= 4;
+            return done;
+        }
         pos_ += kInstructionClocks;
-        return goes_on ? Step::Next : Step::Stop;
+        return done;
     }
     pos_ += kInstructionClocks;
     if ((second & 1) != 0) {
@@ -503,18 +508,18 @@ CopperBeam::Step CopperBeam::step() {
     return wait(first, second) ? Step::Next : Step::Stop;
 }
 
-bool CopperBeam::move(u32 reg, u16 value) {
+CopperBeam::Step CopperBeam::move(u32 reg, u16 value) {
     // Below 0x080 the copper needs COPCON's danger bit; an original Agnus
     // never lets it below the blitter's registers (HRM ch. 2 p. 26).
     if (reg < kFirstFreeRegister) {
         const bool danger = (chips_->copcon() & CustomChips::kCopperDanger) != 0;
         if (!danger || (reg < kFirstDangerRegister && !chips_->has_ecs())) {
-            return false;
+            return Step::Stop;
         }
     }
     if (reg == CustomChips::COPJMP1 || reg == CustomChips::COPJMP2) {
         pc_ = reg == CustomChips::COPJMP1 ? chips_->cop1lc() : chips_->cop2lc();
-        return true;
+        return Step::Next;
     }
     fetch_lines_before(pos_);
     sprites_.run_to(pos_);
@@ -524,13 +529,15 @@ bool CopperBeam::move(u32 reg, u16 value) {
         collide_lines_to(left < fetched_ ? left : fetched_);
     }
     if (chips_->starts_blit(reg)) {
-        chips_->start_blit(chips_->blit_size_of(reg, value));
+        if (!chips_->start_blit(chips_->blit_size_of(reg, value))) {
+            return Step::Stall;
+        }
         (void)chips_->run_blit(blit_words_);
-        return true;
+        return Step::Next;
     }
     if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0 &&
         pos_ < late_before_) {
-        return true;
+        return Step::Next;
     }
     chips_->write_word(reg, value, frame_);
     if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0) {
@@ -544,7 +551,7 @@ bool CopperBeam::move(u32 reg, u16 value) {
     if (reg == CustomChips::COLOR00) {
         change_colour(chips_->colour_rgb(0));
     }
-    return reg != CustomChips::DMACON || chips_->copper_dma_on();
+    return reg != CustomChips::DMACON || chips_->copper_dma_on() ? Step::Next : Step::Stop;
 }
 
 // Moves the beam to the first place at or after it the WAIT is satisfied,

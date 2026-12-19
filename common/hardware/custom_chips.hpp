@@ -264,18 +264,25 @@ public:
     BlitSize blit_size_of(u32 reg, u16 value) { return blitter_.size_of(reg, value); }
     // For the copper: starts a blit of size, which run_blit then runs. A
     // processor's BLTSIZE write runs its blit itself as far as
-    // kWriteBlitWords take it and leaves the rest to run_blit. Neither waits
-    // for a blit still running: a program waits for BBUSY first, as on the
-    // chips.
-    void start_blit(const BlitSize& size) {
+    // kWriteBlitWords take it and leaves the rest to run_blit; a tick never
+    // runs rows a write is still running. Neither waits for a blit still
+    // running: a program waits for BBUSY first, as on the chips.
+    // False, starting nothing, while a write or a tick holds the blitter: the
+    // copper tries again later and never waits for it.
+    bool start_blit(const BlitSize& size) {
+        if (!blitter_.try_hold()) {
+            return false;
+        }
         blit_by_processor_.store_release(0);
         (void)blitter_.start(size);
+        blitter_.release();
+        return true;
     }
     // Runs the blit started for as many of budget's words as its rows take,
     // taking them off it. As it ends, one the copper started requests BLIT;
     // a processor's has its request come through blit_request_, at
     // blit_end_us or at once if that has passed. True while it has rows
-    // left.
+    // left. A tick never runs rows a write is still running.
     bool run_blit(u32& budget) {
         if (!blitter_.busy()) {
             return false;

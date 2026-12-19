@@ -205,7 +205,7 @@ private:
 
     Step step();
     bool waits_for_blitter(u16 first, u16 second);
-    bool move(u32 reg, u16 value);
+    Step move(u32 reg, u16 value);
     bool wait(u16 first, u16 second);
     void run_until(u64 pos);
     void start_lines_to(u32 last);

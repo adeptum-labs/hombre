@@ -1352,6 +1352,65 @@ void copper_blits_run_within_the_words_allowed() {
     CHECK_EQ(r.at(0x60, kVisible), kGreen);
 }
 
+// What a write's hook has the copper do while the write runs its blit, as
+// a copper on the same processor does when a tick lands in the write.
+struct CopperInWrite {
+    CopperBeam* beam;
+    CustomChips* chips;
+    u32 calls = 0;
+    u32 line = 5;
+    bool busy_in_hook = false;
+};
+
+void copper_runs_in_the_write(void* ctx, u32, u32) {
+    auto& in_write = *static_cast<CopperInWrite*>(ctx);
+    if (++in_write.calls == 1) {
+        in_write.beam->run_to_line(in_write.line);
+        in_write.busy_in_hook = in_write.chips->blitter_busy();
+    }
+}
+
+// A copper that reaches its MOVE to BLTSIZE while a write holds the blitter
+// waits without spinning and without losing the MOVE: it runs on the next
+// call, once, and the write's blit is not run twice.
+void a_copper_blit_waits_while_a_write_holds_the_blitter() {
+    Rig r;
+    constexpr u32 kTarget = 0x4000;
+    for (u32 i = 0; i < 4; ++i) {
+        r.put(kTarget + i * 2, {0xFFFF});
+    }
+    r.chips.set_chip_memory(r.memory.data(), static_cast<u32>(r.memory.size()));
+    r.chips.write_word(CustomChips::COPCON, CustomChips::kCopperDanger);
+    r.chips.write_word(CustomChips::BLTCON0, 0x0100);
+    r.chips.write_word(CustomChips::BLTCON1, 0);
+    r.chips.write_word(CustomChips::BLTAFWM, 0xFFFF);
+    r.chips.write_word(CustomChips::BLTALWM, 0xFFFF);
+    r.chips.write_word(CustomChips::BLTDMOD, 0);
+    r.chips.write_word(CustomChips::BLTDPTH, 0);
+    r.chips.write_word(CustomChips::BLTDPTL, static_cast<u16>(kTarget));
+    // One MOVE to BLTSIZE for a one-word clear, then red.
+    r.put(kList, {0x0058, static_cast<u16>((1 << 6) | 1), 0x0180, kRed, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    CopperInWrite in_write{&beam, &r.chips};
+    r.chips.set_written_hook(copper_runs_in_the_write, &in_write);
+    r.chips.write_word(CustomChips::BLTSIZE, static_cast<u16>((1 << 6) | 1), 0);
+    CHECK(in_write.calls >= 1);
+    // The write's word is cleared; the copper's MOVE has not run in it.
+    CHECK_EQ(r.memory[kTarget], 0u);
+    CHECK_EQ(r.memory[kTarget + 2], 0xFFu);
+    CHECK_EQ(r.chips.colour(0), 0u);
+    r.chips.set_written_hook(nullptr, nullptr);
+    beam.run_to_line(10);
+    // The MOVE ran once: the next word is cleared and the one after it is not.
+    CHECK_EQ(r.memory[kTarget + 2], 0u);
+    CHECK_EQ(r.memory[kTarget + 4], 0xFFu);
+    CHECK_EQ(r.chips.colour(0), kRed);
+    beam.finish();
+    CHECK_EQ(r.memory[kTarget + 4], 0xFFu);
+}
+
 // The fetch starts where the beam meets DDFSTRT. A list that moves DDFSTRT
 // back to a place the beam has passed on its line, with the planes about
 // to start, leaves that line without a fetch and its modulo: the planes
@@ -2590,6 +2649,7 @@ int main() {
     a_handler_lags_the_beam_by_a_little_at_most();
     copper_blits_run_within_the_words_allowed();
     copper_bltsizh_starts_a_big_blit();
+    a_copper_blit_waits_while_a_write_holds_the_blitter();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     the_row_sweep_goes_on_where_it_stopped();
     the_row_sweep_counts_the_rows_looked_at();
