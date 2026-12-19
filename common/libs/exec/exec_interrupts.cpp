@@ -115,7 +115,7 @@ bool Exec::enter_interrupt(u32 level) {
     }
     ExecOps::stack_frame(b, sp, frame);
     cpu.a[7] = sp;
-    cpu.sr = static_cast<u16>(((cpu.sr | 0x2000) & ~0x8700) | (level << 8));
+    cpu.sr = static_cast<u16>(((cpu.sr | 0x2000) & ~0xC700) | (level << 8));
     cpu.pc = handler;
     return true;
 }

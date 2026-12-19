@@ -256,7 +256,7 @@ void ExecOps::supervisor(void* ctx, Machine& m) {
     }
     const u32 usp = cpu.usp;
     cpu.a[7] = frame_at;
-    cpu.sr = static_cast<u16>((sr | 0x2000) & ~0x8000);
+    cpu.sr = static_cast<u16>((sr | 0x2000) & ~0xC000);
     if (!m.jit->continue_at(cpu.a[5])) {
         // Not from 68000 code: there is no caller to come back to.
         cpu.a[7] = sp;
@@ -286,7 +286,7 @@ void ExecOps::super_state(void* ctx, Machine& m) {
     const u32 stack = cpu.a[7] + 4;
     const u32 system = e.bank_stacks(cpu) && cpu.ssp != 0 ? cpu.ssp : stack;
     cpu.usp = stack;
-    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0xC000);
     native::set_result(m, system);
 }
 

@@ -72,23 +72,27 @@
 //  - TRAP #n (Trap, vector 32 + n), TRAPV with V set (Trap, 7), CHK out
 //    of bounds (Chk, 6) and division by zero (DivideByZero, 5) leave pc at
 //    the next instruction, as the 68000 stacks it.
+//  - Trace (Trap, 9): while T is set (68020: T1, or T0 on an instruction
+//    that changed the flow), one instruction runs at a time and the trace
+//    exception follows it with pc at the next instruction. An instruction
+//    that sets T is not itself traced.
 //  - Bus and address errors (2, 3), ILLEGAL and 68010+ opcodes (Illegal,
 //    4), F-line opcodes (Illegal, 11), A-line opcodes without a native
 //    (Unimplemented, 10) and privilege violations (Privilege, 8) leave pc
 //    at the instruction.
 //
-// SR is plain data and there is one A7. The S bit only decides whether
-// the privileged instructions run: with S clear MOVE to SR, ANDI/ORI/EORI
-// to SR, MOVE USP, MOVEC, MOVES, RESET, STOP and RTE end the run with
-// Privilege. With S set the SR writes write SR (only the bits the processor
-// has) and MOVE USP moves between An and cpu.usp, which A7 never sees,
-// unless cpu.banked is set: then an SR write or RTE that clears S keeps A7
-// in cpu.ssp and takes A7 from cpu.usp (m68k_cpu.hpp). RESET ends the run
-// with Unimplemented; STOP with S set loads SR, goes on at the next
-// instruction and waits, halted when the run may halt, until an interrupt
-// hook enters a handler. MOVE from SR is not privileged on the 68000, and
-// stays so for the 68020, as programs written for the former use it in user
-// mode.
+// SR is plain data, but for its trace bits (above), and there is one A7. The
+// S bit only decides whether the privileged instructions run: with S clear
+// MOVE to SR, ANDI/ORI/EORI to SR, MOVE USP, MOVEC, MOVES, RESET, STOP and
+// RTE end the run with Privilege. With S set the SR writes write SR (only
+// the bits the processor has) and MOVE USP moves between An and cpu.usp,
+// which A7 never sees, unless cpu.banked is set: then an SR write or RTE
+// that clears S keeps A7 in cpu.ssp and takes A7 from cpu.usp
+// (m68k_cpu.hpp). RESET ends the run with Unimplemented; STOP with S set
+// loads SR, goes on at the next instruction and waits, halted when the run
+// may halt, until an interrupt hook enters a handler. MOVE from SR is not
+// privileged on the 68000, and stays so for the 68020, as programs written
+// for the former use it in user mode.
 //
 // RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
 // and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes
@@ -558,12 +562,13 @@ public:
 
     // Called when the code of a run takes an exception the 68000 stacks a
     // short frame for: ILLEGAL and the opcodes a 68000 does not have, the line
-    // F opcodes, a privileged instruction with S clear, TRAP, TRAPV, CHK and
-    // a division by zero. cpu.pc and cpu.trap_number are what the 68000
-    // would stack and the vector it would take. A hook that hands the
-    // exception to guest code points cpu.pc there and returns true, and the
-    // run goes on; false ends the run with the exit as it is. Bus and
-    // address errors always end it.
+    // F opcodes, a privileged instruction with S clear, TRAP, TRAPV, CHK, a
+    // division by zero and the trace exception. cpu.pc and cpu.trap_number
+    // are what the 68000 would stack and the vector it would take;
+    // cpu.insn_pc is the instruction for the 68020's format 2 frames. A hook
+    // that hands the exception to guest code points cpu.pc there and returns
+    // true, and the run goes on; false ends the run with the exit as it is.
+    // Bus and address errors always end it.
     using ExceptionHook = bool (*)(void* ctx);
     void set_exception_hook(ExceptionHook fn, void* ctx) {
         exception_hook_ = fn;
@@ -736,7 +741,8 @@ private:
     void post_event(u32 core, u32 event);
     // Serializes if blocks were added since the processor last did.
     void serialize_for_new_code(Core& core);
-    void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks);
+    // Runs blocks from code on; single ends the chain after its one block.
+    void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool single);
     // A loop that only waits, which its first block names: a test and a
     // branch back in that block (loop), a longer one (run), or one that
     // calls a subroutine on each turn (calls), whose turns run code outside
@@ -795,7 +801,12 @@ private:
     void clear_code_marks();
     // The block at pc and its slot, or null.
     const u8* lookup(u32 pc, u32& slot) const;
-    const u8* translate(u32 pc, u32& slot);
+    // Translates from pc; single makes a one-instruction block, for a trace,
+    // cached under pc | 1.
+    const u8* translate(u32 pc, u32& slot, bool single = false);
+    // Whether the instruction at pc left the pc somewhere other than after
+    // itself. A decode that fails counts as changed.
+    bool changed_flow(u32 pc) const;
     void dispatch(u32 opcode);
     void swap_paused(u32 opcode);
     void run_native(const NativeSlot& slot);

@@ -24,6 +24,7 @@
 // The translator as a 68020, and what stays as it was on a 68000.
 
 #include "jit020_rig.hpp"
+#include "m68k_frame.hpp"
 
 #include <vector>
 
@@ -232,25 +233,129 @@ void exits_report_the_instruction_address() {
     }
 }
 
+constexpr u32 kTraceCounter = 0x5000;
+constexpr u32 kTraceLastPc = 0x5004;
+constexpr u32 kTraceFormat = 0x5010;
+constexpr u32 kTraceInsn = 0x5014;
+
+struct TraceLog020 {
+    Rig020* r = nullptr;
+    std::vector<u32> vectors;
+    std::vector<u32> pcs;
+    std::vector<u16> srs;
+    std::vector<u32> insns;
+
+    static bool deliver(void* ctx) {
+        TraceLog020& log = *static_cast<TraceLog020*>(ctx);
+        CpuState& cpu = log.r->cpu();
+        const u32 handler = log.r->get32(cpu.trap_number * 4);
+        if (handler == 0) {
+            return false;
+        }
+        log.vectors.push_back(cpu.trap_number);
+        log.pcs.push_back(cpu.pc);
+        log.srs.push_back(cpu.sr);
+        log.insns.push_back(cpu.insn_pc);
+        const ExceptionFrame frame = exception_frame(CpuModel::M68020, cpu.sr, cpu.pc,
+                                                     cpu.trap_number, cpu.insn_pc);
+        const u32 sp = cpu.a[7] - frame.bytes;
+        for (u32 i = 0; i < frame.bytes; ++i) {
+            log.r->put8(sp + i, frame.data[i]);
+        }
+        cpu.a[7] = sp;
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0xC000u);
+        cpu.pc = handler;
+        return true;
+    }
+};
+
+// ADDQ.L #1,(kTraceCounter).L ; MOVE.L 2(A7),(kTraceLastPc).L ;
+// MOVE.W 6(A7),(kTraceFormat).L ; MOVE.L 8(A7),(kTraceInsn).L ; RTE
+const std::initializer_list<u16> kTraceHandler020 = {
+    0x52B9, 0x0000, kTraceCounter,
+    0x23EF, 0x0002, 0x0000, kTraceLastPc,
+    0x33EF, 0x0006, 0x0000, kTraceFormat,
+    0x23EF, 0x0008, 0x0000, kTraceInsn,
+    0x4E73};
+
+void trace_with_t1_uses_a_format_2_frame() {
+    Rig020 r;
+    TraceLog020 log;
+    log.r = &r;
+    const u32 handler = 0x20000;
+    r.code(handler, kTraceHandler020);
+    r.put32(9 * 4, handler);
+    g_jit020.set_exception_hook(TraceLog020::deliver, &log);
+    const u32 at = kCode;
+    // ORI.W #$8000,SR ; NOP ; NOP ; MOVEQ #3,D0 ; JMP $400.W
+    r.program(at, {0x007C, 0x8000, 0x4E71, 0x4E71, 0x7003});
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 3u);
+    CHECK_EQ(r.get32(kTraceCounter), 4u);
+    CHECK_EQ(r.get32(kTraceLastPc), kHaltStub);
+    CHECK_EQ(r.get16(kTraceFormat), 0x2024u);
+    CHECK_EQ(r.get32(kTraceInsn), at + 10);
+    const u32 want[] = {at + 6, at + 8, at + 10, kHaltStub};
+    const u32 insns[] = {at + 4, at + 6, at + 8, at + 10};
+    CHECK_EQ(log.vectors.size(), 4u);
+    for (usize i = 0; i < 4; ++i) {
+        CHECK_EQ(log.vectors[i], 9u);
+        CHECK_EQ(log.pcs[i], want[i]);
+        CHECK_EQ(log.insns[i], insns[i]);
+        CHECK((log.srs[i] & 0x8000u) != 0u);
+    }
+    g_jit020.set_exception_hook(nullptr, nullptr);
+}
+
+void t0_traces_only_a_change_of_flow() {
+    Rig020 r;
+    TraceLog020 log;
+    log.r = &r;
+    const u32 handler = 0x20000;
+    r.code(handler, kTraceHandler020);
+    r.put32(9 * 4, handler);
+    g_jit020.set_exception_hook(TraceLog020::deliver, &log);
+    const u32 at = kCode;
+    // ORI.W #$4000,SR ; MOVEQ #1,D0 ; BRA.W $400.W (kHaltStub)
+    r.program(at, {0x007C, 0x4000, 0x7001, 0x6000, 0xF3F8});
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 1u);
+    CHECK_EQ(log.vectors.size(), 1u);
+    CHECK_EQ(log.vectors[0], 9u);
+    CHECK_EQ(log.pcs[0], kHaltStub);
+    CHECK_EQ(log.insns[0], at + 6);
+    CHECK((log.srs[0] & 0x4000u) != 0u);
+    CHECK_EQ(log.srs[0] & 0x8000u, 0u);
+    CHECK_EQ(r.get32(kTraceCounter), 1u);
+    CHECK_EQ(r.get16(kTraceFormat), 0x2024u);
+    CHECK_EQ(r.get32(kTraceInsn), at + 6);
+    g_jit020.set_exception_hook(nullptr, nullptr);
+}
+
 void sr_writes_keep_the_68020_bits() {
     const struct {
         CpuModel model;
         u16 moved;
         u16 ored;
-    } cases[] = {{CpuModel::M68020, 0xF71F, 0x7000}, {CpuModel::M68000, 0xA71F, 0x2000}};
+        ExitReason moved_exit;
+        ExitReason ored_exit;
+    } cases[] = {{CpuModel::M68020, 0xF71F, 0x7000, ExitReason::Trap, ExitReason::Trap},
+                 {CpuModel::M68000, 0xA71F, 0x2000, ExitReason::Trap, ExitReason::Halt}};
     for (const auto& c : cases) {
         {
             Rig020 r(c.model);
             r.program(kCode, {0x46FC, 0xF71F});  // move #$f71f,sr
             r.cpu().sr = 0x2000;
-            CHECK_EQ(r.go(), ExitReason::Halt);
+            CHECK_EQ(r.go(), c.moved_exit);
             CHECK_EQ(r.cpu().sr, c.moved);
         }
         {
             Rig020 r(c.model);
             r.program(kCode, {0x007C, 0x5000});  // ori #$5000,sr
             r.cpu().sr = 0x2000;
-            CHECK_EQ(r.go(), ExitReason::Halt);
+            CHECK_EQ(r.go(), c.ored_exit);
             CHECK_EQ(r.cpu().sr, c.ored);
         }
     }
@@ -1331,6 +1436,8 @@ int main() {
     odd_hardware_accesses_split_into_bytes_and_words();
     an_odd_store_over_translated_code_drops_its_block();
     exits_report_the_instruction_address();
+    trace_with_t1_uses_a_format_2_frame();
+    t0_traces_only_a_change_of_flow();
     sr_writes_keep_the_68020_bits();
     move_from_sr_stays_unprivileged();
     stop_waits_for_an_interrupt_above_its_mask();

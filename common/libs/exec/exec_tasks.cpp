@@ -100,7 +100,7 @@ bool ExecOps::machine_exception(Exec& e, Machine& m) {
         cpu.usp = cpu.a[7];
     }
     cpu.a[7] = sp;
-    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0xC000);
     cpu.pc = handler;
     return true;
 }
@@ -166,7 +166,7 @@ bool ExecOps::exception_hook(void* ctx) {
     b.w32(sp, cpu.trap_number);
     stack_frame(b, sp + 4, frame);
     cpu.a[7] = sp;
-    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000);
+    cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0xC000);
     cpu.pc = handler;
     return true;
 }

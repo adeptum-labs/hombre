@@ -25,6 +25,7 @@
 #include "hardware/amiga_hardware.hpp"
 #include "library_lock.hpp"
 #include "log.hpp"
+#include "m68k_frame.hpp"
 #include "m68k_jit.hpp"
 #include "test_guest.hpp"
 
@@ -1867,7 +1868,7 @@ void status_register_moves() {
     Rig r;
     // MOVE SR,D0 ; MOVE SR,(A0): not privileged on the 68000.
     const u32 from = r.place({0x40C0, 0x40D0});
-    for (u16 sr : {u16(0x0015), u16(0xA71F)}) {
+    for (u16 sr : {u16(0x0015), u16(0x271F)}) {
         r.cpu().sr = sr;
         r.cpu().d[0] = 0xFFFFFFFF;
         r.cpu().a[0] = 0x4000;
@@ -1879,13 +1880,23 @@ void status_register_moves() {
     r.cpu().a[0] = 0x4001;
     CHECK_EQ(r.go(from), ExitReason::AddressError);
     CHECK_EQ(r.cpu().fault_addr, 0x4001u);
+    // With T set the instruction is traced, and reads SR with T set.
+    r.cpu().sr = 0xA71F;
+    r.cpu().d[0] = 0xFFFFFFFF;
+    CHECK_EQ(r.go(from), ExitReason::Trap);
+    CHECK_EQ(r.cpu().trap_number, 9u);
+    CHECK_EQ(r.cpu().d[0], 0xFFFFA71Fu);
+    CHECK_EQ(r.cpu().pc, from + 2);
 
-    // MOVE D0,SR keeps only the bits a 68000 has.
+    // MOVE D0,SR keeps only the bits a 68000 has. Setting T traces the
+    // instruction after it.
     const u32 to = r.place({0x46C0});
     r.cpu().sr = 0x2700;
     r.cpu().d[0] = 0xFFFFFFFF;
-    CHECK_EQ(r.go(to), ExitReason::Halt);
+    CHECK_EQ(r.go(to), ExitReason::Trap);
+    CHECK_EQ(r.cpu().trap_number, 9u);
     CHECK_EQ(r.cpu().sr, 0xA71Fu);
+    CHECK_EQ(r.cpu().pc, kHaltStub);
     // MOVE (A0),SR reads a word, and faults on an odd address.
     const u32 to_mem = r.place({0x46D0});
     r.put16(0x4000, 0x2015);
@@ -1930,11 +1941,13 @@ void status_register_moves() {
     CHECK_EQ(r.cpu().sr, 0x201Fu);
     const u32 ori_sr = r.place({0x007C, 0xFFFF});
     r.cpu().sr = 0x2000;
-    CHECK_EQ(r.go(ori_sr), ExitReason::Halt);
+    CHECK_EQ(r.go(ori_sr), ExitReason::Trap);
+    CHECK_EQ(r.cpu().trap_number, 9u);
     CHECK_EQ(r.cpu().sr, 0xA71Fu);
     const u32 eori_sr = r.place({0x0A7C, 0xFFFF});
     r.cpu().sr = 0x2715;
-    CHECK_EQ(r.go(eori_sr), ExitReason::Halt);
+    CHECK_EQ(r.go(eori_sr), ExitReason::Trap);
+    CHECK_EQ(r.cpu().trap_number, 9u);
     CHECK_EQ(r.cpu().sr, 0x800Au);
 
     // MOVE A1,USP ; MOVE USP,A2 with S set: A7 is not involved.
@@ -6462,6 +6475,271 @@ void an_event_wakes_a_processor_that_halts() {
     g_jit.set_idle_hooks({});
 }
 
+constexpr u32 kTraceCounter = 0x5000;
+constexpr u32 kTraceLastPc = 0x5004;
+constexpr u32 kTraceSeen = 0x5008;
+constexpr u32 kTraceTrapCount = 0x5010;
+
+// Delivers guest exceptions through the vector table and records what was
+// stacked, as exec's hook does for the program that owns the machine.
+struct TraceLog {
+    Rig* r = nullptr;
+    std::vector<u32> vectors;
+    std::vector<u32> pcs;
+    std::vector<u16> srs;
+    std::vector<u32> insns;
+
+    static bool deliver(void* ctx) {
+        TraceLog& log = *static_cast<TraceLog*>(ctx);
+        CpuState& cpu = log.r->cpu();
+        const u32 handler = log.r->get32(cpu.trap_number * 4);
+        if (handler == 0) {
+            return false;
+        }
+        log.vectors.push_back(cpu.trap_number);
+        log.pcs.push_back(cpu.pc);
+        log.srs.push_back(cpu.sr);
+        log.insns.push_back(cpu.insn_pc);
+        const ExceptionFrame frame = exception_frame(CpuModel::M68000, cpu.sr, cpu.pc,
+                                                     cpu.trap_number, cpu.insn_pc);
+        const u32 sp = cpu.a[7] - frame.bytes;
+        for (u32 i = 0; i < frame.bytes; ++i) {
+            log.r->put8(sp + i, frame.data[i]);
+        }
+        cpu.a[7] = sp;
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0x8000u);
+        cpu.pc = handler;
+        return true;
+    }
+};
+
+void trace_follows_each_instruction_while_t_is_set() {
+    Rig r;
+    TraceLog log;
+    log.r = &r;
+    // ADDQ.L #1,(kTraceCounter).L ; MOVE.L 2(A7),(kTraceLastPc).L ; RTE
+    const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x23EF, 0x0002, 0x0000,
+                                 kTraceLastPc, 0x4E73});
+    r.put32(9 * 4, handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    const u32 at = kCode;
+    // ORI.W #$8000,SR ; NOP ; NOP ; MOVEQ #3,D0 ; JMP $400.W
+    r.program(at, {0x007C, 0x8000, 0x4E71, 0x4E71, 0x7003});
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 3u);
+    CHECK_EQ(r.get32(kTraceCounter), 4u);
+    CHECK_EQ(r.get32(kTraceLastPc), kHaltStub);
+    const u32 want[] = {at + 6, at + 8, at + 10, kHaltStub};
+    CHECK_EQ(log.vectors.size(), 4u);
+    for (usize i = 0; i < 4; ++i) {
+        CHECK_EQ(log.vectors[i], 9u);
+        CHECK_EQ(log.pcs[i], want[i]);
+        CHECK((log.srs[i] & 0x8000u) != 0u);
+    }
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
+void a_trace_handler_that_clears_t_in_its_frame_ends_tracing() {
+    Rig r;
+    TraceLog log;
+    log.r = &r;
+    // ADDQ.L #1,(kTraceCounter).L ; ANDI.W #$7FFF,(A7) ; RTE
+    const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x0257, 0x7FFF, 0x4E73});
+    r.put32(9 * 4, handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    const u32 at = kCode;
+    r.program(at, {0x007C, 0x8000, 0x4E71, 0x4E71, 0x7003});
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(log.vectors.size(), 1u);
+    CHECK_EQ(log.pcs[0], at + 6);
+    CHECK_EQ(r.get32(kTraceCounter), 1u);
+    CHECK_EQ(r.cpu().d[0], 3u);
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
+void a_trap_with_t_set_is_traced_after_the_trap_handler_is_entered() {
+    Rig r;
+    TraceLog log;
+    log.r = &r;
+    // ADDQ.L #1,(kTraceCounter).L ; MOVE.L D2,(kTraceSeen).L ;
+    // MOVE.L 2(A7),(kTraceLastPc).L ; RTE
+    const u32 trace_handler = r.place({
+        0x52B9, 0x0000, kTraceCounter, 0x23C2, 0x0000, kTraceSeen,
+        0x23EF, 0x0002, 0x0000, kTraceLastPc, 0x4E73});
+    // MOVEQ #7,D2 ; ADDQ.L #1,(kTraceTrapCount).L ; ANDI.W #$7FFF,(A7) ; RTE
+    const u32 trap_handler = r.place({
+        0x7407, 0x52B9, 0x0000, kTraceTrapCount, 0x0257, 0x7FFF, 0x4E73});
+    r.put32(9 * 4, trace_handler);
+    r.put32(32 * 4, trap_handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    const u32 at = kCode;
+    // ORI.W #$8000,SR ; TRAP #0 ; MOVEQ #5,D0 ; JMP $400.W
+    r.program(at, {0x007C, 0x8000, 0x4E40, 0x7005});
+    r.cpu().sr = 0x2700;
+    r.cpu().d[2] = 0;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(log.vectors.size(), 2u);
+    CHECK_EQ(log.vectors[0], 32u);
+    CHECK_EQ(log.vectors[1], 9u);
+    CHECK_EQ(log.pcs[0], at + 6);
+    CHECK_EQ(log.pcs[1], trap_handler);
+    CHECK_EQ(log.insns[1], at + 4);
+    CHECK_EQ(log.srs[1] & 0x8000u, 0u);
+    CHECK_EQ(log.srs[1] & 0x2000u, 0x2000u);
+    CHECK_EQ(r.get32(kTraceCounter), 1u);
+    CHECK_EQ(r.get32(kTraceLastPc), trap_handler);
+    CHECK_EQ(r.get32(kTraceSeen), 0u);
+    CHECK_EQ(r.get32(kTraceTrapCount), 1u);
+    CHECK_EQ(r.cpu().d[2], 7u);
+    CHECK_EQ(r.cpu().d[0], 5u);
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
+struct InterruptLog {
+    Rig* r = nullptr;
+    u32 handler = 0;
+    u32 calls = 0;
+    u32 pc = 0;
+    u16 sr = 0;
+
+    static void enter(void* ctx) {
+        InterruptLog& e = *static_cast<InterruptLog*>(ctx);
+        CpuState& cpu = e.r->cpu();
+        ++e.calls;
+        e.pc = cpu.pc;
+        e.sr = cpu.sr;
+        cpu.a[7] -= 6;
+        e.r->put16(cpu.a[7], cpu.sr);
+        e.r->put32(cpu.a[7] + 2, cpu.pc);
+        cpu.sr = static_cast<u16>(0x2600 | (cpu.sr & 0xFF));
+        cpu.pc = e.handler;
+    }
+};
+
+void native_raises_interrupt(void*, Machine& m) {
+    m.jit->raise_interrupt(0);
+}
+
+void a_pending_interrupt_is_taken_after_the_trace_exception() {
+    Rig r;
+    TraceLog log;
+    log.r = &r;
+    const u32 trace_handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x4E73});
+    r.put32(9 * 4, trace_handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    InterruptLog inter{&r, r.place({0x7409, 0x4E73})};  // MOVEQ #9,D2 ; RTE
+    g_jit.set_interrupt_hook(InterruptLog::enter, &inter);
+    const u16 id = g_jit.add_native(native_raises_interrupt, nullptr, "interrupt");
+    r.program(kCode, {static_cast<u16>(0xA000 | id)});
+    r.cpu().sr = 0xA700;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(inter.calls, 1u);
+    CHECK_EQ(inter.pc, trace_handler);
+    CHECK_EQ(inter.sr, 0x2700u);
+    CHECK_EQ(log.vectors.size(), 2u);
+    CHECK_EQ(log.pcs[0], kCode + 2);
+    CHECK_EQ(log.insns[0], kCode);
+    CHECK_EQ(r.get32(kTraceCounter), 2u);
+    CHECK_EQ(r.cpu().d[2], 9u);
+    g_jit.set_interrupt_hook(nullptr, nullptr);
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
+void clearing_t_is_traced_and_setting_it_is_not() {
+    {
+        Rig r;
+        TraceLog log;
+        log.r = &r;
+        const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x4E73});
+        r.put32(9 * 4, handler);
+        g_jit.set_exception_hook(TraceLog::deliver, &log);
+        const u32 at = kCode;
+        r.program(at, {0x027C, 0x7FFF});  // ANDI.W #$7FFF,SR
+        r.cpu().sr = 0xA700;
+        CHECK_EQ(r.go(at), ExitReason::Halt);
+        CHECK_EQ(log.vectors.size(), 1u);
+        CHECK_EQ(log.pcs[0], at + 4);
+        CHECK_EQ(log.srs[0] & 0x8000u, 0u);
+        CHECK_EQ(r.cpu().sr, 0x2700u);
+        g_jit.set_exception_hook(nullptr, nullptr);
+    }
+    {
+        Rig r;
+        TraceLog log;
+        log.r = &r;
+        const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x4E73});
+        r.put32(9 * 4, handler);
+        g_jit.set_exception_hook(TraceLog::deliver, &log);
+        const u32 at = kCode;
+        r.program(at, {0x007C, 0x8000, 0x4E71});  // ORI.W #$8000,SR ; NOP
+        r.cpu().sr = 0x2700;
+        CHECK_EQ(r.go(at), ExitReason::Halt);
+        CHECK_EQ(log.vectors.size(), 2u);
+        CHECK_EQ(log.pcs[0], at + 6);
+        CHECK_EQ(log.pcs[1], kHaltStub);
+        g_jit.set_exception_hook(nullptr, nullptr);
+    }
+}
+
+void a_traced_store_that_changes_the_next_instruction_is_seen() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    TraceLog log;
+    log.r = &r;
+    const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x4E73});
+    r.put32(9 * 4, handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    const u32 at = kCode;
+    const u32 loop = at + 4;
+    const u32 target = at + 12;
+    // ORI.W #$8000,SR ; ADDQ.W #2,(target).L ; NOP ; MOVEQ #1,D0 ;
+    // DBF D1,loop ; JMP $400.W
+    r.program(at, {
+        0x007C, 0x8000,
+        0x5479, static_cast<u16>(target >> 16), static_cast<u16>(target),
+        0x4E71,
+        0x7001,
+        0x51C9, static_cast<u16>(loop - (at + 16))});
+    r.cpu().sr = 0x2700;
+    r.cpu().d[1] = 1;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 5u);
+    CHECK_EQ(r.get32(kTraceCounter), 9u);
+    CHECK_EQ(log.vectors.size(), 9u);
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
+void a_block_cached_while_t_was_clear_is_single_stepped_when_t_is_set() {
+    Rig r;
+    TraceLog log;
+    log.r = &r;
+    const u32 handler = r.place({0x52B9, 0x0000, kTraceCounter, 0x23EF, 0x0002, 0x0000,
+                                 kTraceLastPc, 0x4E73});
+    r.put32(9 * 4, handler);
+    g_jit.set_exception_hook(TraceLog::deliver, &log);
+    const u32 at = kCode;
+    r.program(at, {0x7001, 0x4E71});  // MOVEQ #1,D0 ; NOP
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(log.vectors.size(), 0u);
+    r.cpu().sr = 0xA700;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(log.vectors.size(), 3u);
+    const u32 want[] = {at + 2, at + 4, kHaltStub};
+    for (usize i = 0; i < 3; ++i) {
+        CHECK_EQ(log.pcs[i], want[i]);
+        CHECK_EQ(log.srs[i] & 0x8000u, 0x8000u);
+    }
+    CHECK_EQ(r.get32(kTraceCounter), 3u);
+    CHECK_EQ(r.get32(kTraceLastPc), kHaltStub);
+    r.cpu().sr = 0x2700;
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(log.vectors.size(), 3u);
+    g_jit.set_exception_hook(nullptr, nullptr);
+}
+
 // What a translator does for one processor, and for the one task of a
 // translator that several processors share.
 void translator_tests() {
@@ -6497,6 +6775,13 @@ void translator_tests() {
     stop_loads_sr_and_waits();
     status_register_moves();
     banked_stacks_switch_where_s_is_cleared();
+    trace_follows_each_instruction_while_t_is_set();
+    a_trace_handler_that_clears_t_in_its_frame_ends_tracing();
+    a_trap_with_t_set_is_traced_after_the_trap_handler_is_entered();
+    a_pending_interrupt_is_taken_after_the_trace_exception();
+    clearing_t_is_traced_and_setting_it_is_not();
+    a_traced_store_that_changes_the_next_instruction_is_seen();
+    a_block_cached_while_t_was_clear_is_single_stepped_when_t_is_set();
     bcd_matches_the_reference();
     rotates_through_x();
     divides_match_the_reference();

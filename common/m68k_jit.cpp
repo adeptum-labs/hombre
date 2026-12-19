@@ -2455,7 +2455,8 @@ bool Translator::insn(const Insn& in, u32 pc) {
         e_.alu_ri(Alu::And, RSI, static_cast<i32>(sr_bits_), 32);
         e_.mov_store(RBX, kOffSr, RSI, 16);
         leave_supervisor_stack(RCX, RDX);
-        return false;
+        end_at(next_);
+        return true;
     case Op::ORI_CCR:
     case Op::ANDI_CCR:
     case Op::EORI_CCR:
@@ -2469,7 +2470,8 @@ bool Translator::insn(const Insn& in, u32 pc) {
         if (in.op != Op::ORI_SR) {
             leave_supervisor_stack(RCX, RDX);
         }
-        return false;
+        end_at(next_);
+        return true;
     case Op::MOVE_USP:
         require_supervisor();
         if (in.src.mode == Mode::An) {
@@ -2657,6 +2659,11 @@ bool guest_exception(ExitReason why) {
     return why == ExitReason::Illegal || why == ExitReason::Privilege ||
            why == ExitReason::Trap || why == ExitReason::Chk ||
            why == ExitReason::DivideByZero;
+}
+
+// The SR bits that call for a trace: T on the 68000, T1 and T0 on the 68020.
+constexpr u32 trace_bits(CpuModel model) {
+    return model == CpuModel::M68020 ? 0xC000u : 0x8000u;
 }
 
 }
@@ -3265,12 +3272,14 @@ const u8* Jit::lookup(u32 pc, u32& slot) const {
     return nullptr;
 }
 
-const u8* Jit::translate(u32 pc, u32& slot) {
+const u8* Jit::translate(u32 pc, u32& slot, bool single) {
     CpuState& cpu = machine_->cpu;
     const GuestMemory& mem = machine_->mem;
     // A fetch past the code limit fails as one past guest memory does; data
     // accesses still reach the rest.
     const GuestMemory fetch_mem{mem.base, mem.size < code_limit_ ? mem.size : code_limit_};
+    const u32 key = single ? (pc | 1) : pc;
+    const u32 limit = single ? 1 : block_limit_;
     if (blocks_ >= kSlots - kSlots / 4) {
         flush();
     }
@@ -3305,7 +3314,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
             }
         }
         const bool seen_short = seen < fetch_mem.size - code_start;
-        while (count < block_limit_) {
+        while (count < limit) {
             if (marks_ != nullptr && count != 0 && seen_short &&
                 at - pc + kMaxInsnBytes > seen) {
                 break;  // the next instruction might reach past the copy
@@ -3379,6 +3388,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
             found.calls = true;
             waits = true;
         }
+        waits = waits && !single;
         found.pc = pc;
         // A loop that runs over the end of the address range is left alone,
         // and so is one that reaches past the copy.
@@ -3408,7 +3418,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
                 __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
             }
         }
-        u32 i = slot_of(pc, kSlotBits);
+        u32 i = slot_of(key, kSlotBits);
         while (cache_[i] != 0 && cache_[i] != kDeadEntry) {
             i = (i + 1) & (kSlots - 1);
         }
@@ -3428,7 +3438,7 @@ const u8* Jit::translate(u32 pc, u32& slot) {
         __atomic_store_n(&idle_of_[i], idle, __ATOMIC_RELEASE);
         slot = i;
         __atomic_store_n(&published_, published_ + 1, __ATOMIC_RELEASE);
-        __atomic_store_n(&cache_[i], static_cast<u64>(pc) << 32 | static_cast<u32>(begin),
+        __atomic_store_n(&cache_[i], static_cast<u64>(key) << 32 | static_cast<u32>(begin),
                          __ATOMIC_RELEASE);
         if (!reused) {
             ++blocks_;
@@ -3439,6 +3449,16 @@ const u8* Jit::translate(u32 pc, u32& slot) {
         return region_.exec + begin;
     }
     return nullptr;
+}
+
+bool Jit::changed_flow(u32 pc) const {
+    const GuestMemory& mem = machine_->mem;
+    const GuestMemory fetch_mem{mem.base, mem.size < code_limit_ ? mem.size : code_limit_};
+    Insn in;
+    if (!decode(fetch_mem, pc & address_mask_, in, model_)) {
+        return true;
+    }
+    return machine_->cpu.pc != pc + 2u * in.words;
 }
 
 u32 Jit::idle_loop_entry() {
@@ -3665,7 +3685,7 @@ void Jit::serialize_for_new_code(Core& core) {
 // end at. A block that is cached is found without the lock. A chain that may
 // halt its processor looks, every kIdleTurns turns of a loop that only
 // waits, at whether to.
-void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
+void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool single) {
     CpuState& cpu = machine_->cpu;
     u8* const base = machine_->mem.base;
     const u64 size = machine_->mem.size;
@@ -3768,6 +3788,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
              !watched && !stopping && count != max_blocks &&
              left != 0 && (__atomic_load_n(&core.events, __ATOMIC_RELAXED) & wanted) == 0 &&
              (permit == nullptr || (permit[0] & permit[1]) != 0xFF) &&
+             !single && (chain.cpu.sr & trace_bits(model_)) == 0 &&
              (code = lookup(chain.cpu.pc, slot)) != nullptr);
     bool gone = false;
     if (release) {
@@ -4356,18 +4377,40 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
             flush();
         }
         u32 slot = 0;
-        const u8* code = lookup(cpu.pc, slot);
+        const u32 trace_mask = trace_bits(model_);
+        const bool single = (cpu.sr & trace_mask) != 0;
+        const u32 step_pc = cpu.pc;
+        const u16 sr_before = cpu.sr;
+        const u8* code = lookup(single ? (cpu.pc | 1) : cpu.pc, slot);
         if (code == nullptr) {
-            code = translate(cpu.pc, slot);
+            code = translate(cpu.pc, slot, single);
             if (code == nullptr) {
                 break;
             }
         }
-        run_chain(code, slot, count, max_blocks);
+        run_chain(code, slot, count, max_blocks, single);
+        const ExitReason instr_exit = cpu.exit;
+        bool delivered = false;
         if (exception_hook_ != nullptr && guest_exception(cpu.exit) &&
             exception_hook_(exception_ctx_)) {
             cpu.exit = ExitReason::None;
             cpu.stopped = 0;
+            delivered = single && (instr_exit == ExitReason::Trap ||
+                                   instr_exit == ExitReason::Chk ||
+                                   instr_exit == ExitReason::DivideByZero);
+        }
+        bool traced = single && (instr_exit == ExitReason::None || delivered);
+        if (traced && !delivered && model_ == CpuModel::M68020 && (sr_before & 0x8000) == 0) {
+            traced = changed_flow(step_pc);
+        }
+        if (traced) {
+            cpu.insn_pc = step_pc;
+            cpu.trap_number = 9;
+            cpu.exit = ExitReason::Trap;
+            if (exception_hook_ != nullptr && exception_hook_(exception_ctx_)) {
+                cpu.exit = ExitReason::None;
+                cpu.stopped = 0;
+            }
         }
     }
     open_ = caller_open;
