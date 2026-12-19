@@ -862,51 +862,65 @@ void the_chip_set_display_fits_by_its_aspect() {
 }
 
 // The overscan window, 384 pixels from 0x58 and 286 lines from 0x2C - 18,
-// in its frame of 402 by 292: a normal display in it, 320 pixels from 41
-// and 256 lines from 18, has as much border left of it as right of it and
-// above it as below it, on each framebuffer size, give or take the two
-// host pixels the frame's and the rows' rounding may cost.
+// shown in its frame of 366 by 280 from 18 pixels and 6 lines in: a normal
+// display in it, 320 pixels from 41 and 256 lines from 18, has as much
+// border left of it as right of it and above it as below it, and the
+// border reaches as far on each side, with no black bar beside it, on each
+// framebuffer size, give or take the two host pixels the frame's and the
+// rows' rounding may cost.
 void the_chip_set_display_centres_a_normal_display_in_overscan() {
     struct Case {
         u32 width;
         u32 height;
     };
+    struct Extent {
+        u32 left;
+        u32 right;
+        u32 top;
+        u32 bottom;
+    };
+    const auto symmetric = [](const Extent& e, const Case& c) {
+        const u32 before = e.left;
+        const u32 after = c.width - 1 - e.right;
+        const u32 above = e.top;
+        const u32 below = c.height - 1 - e.bottom;
+        return before + 2 >= after && after + 2 >= before && above + 2 >= below &&
+               below + 2 >= above;
+    };
     for (const Case c : {Case{640, 512}, Case{1280, 1024}, Case{1280, 800}}) {
         Screen fb(c.width, c.height, c.width * 4, kBgrx);
         AmigaDisplay display;
         display.init(fb.framebuffer());
-        std::vector<u32> border(768, 0x000000u);
-        std::vector<u32> picture(768, 0x000000u);
+        std::vector<u32> border(768, 0x330000u);
+        std::vector<u32> picture(768, 0x330000u);
         for (u32 x = 2 * 41; x < 2 * (41 + 320); ++x) {
             picture[x] = 0xFF0000u;
         }
-        CHECK(display.draw_chipset_if_idle(768, 286, 384, WindowFrame{402, 292, 0, 0},
+        CHECK(display.draw_chipset_if_idle(768, 286, 384, WindowFrame{366, 280, 18, 6},
                                            [&](auto put, bool) {
                                                for (u32 r = 0; r < 286; ++r) {
                                                    const bool in = r >= 18 && r < 18 + 256;
                                                    put(r, in ? picture.data() : border.data());
                                                }
                                            }));
-        u32 left = c.width;
-        u32 right = 0;
-        u32 top = c.height;
-        u32 bottom = 0;
+        Extent red{c.width, 0, c.height, 0};
+        Extent shown{c.width, 0, c.height, 0};
         for (u32 y = 0; y < c.height; ++y) {
             for (u32 x = 0; x < c.width; ++x) {
-                if (fb.pixel(x, y) == 0xFF0000u) {
-                    left = x < left ? x : left;
-                    right = x > right ? x : right;
-                    top = y < top ? y : top;
-                    bottom = y > bottom ? y : bottom;
+                const u32 pixel = fb.pixel(x, y);
+                for (Extent* e : {pixel == 0xFF0000u ? &red : nullptr,
+                                  pixel != 0 ? &shown : nullptr}) {
+                    if (e != nullptr) {
+                        e->left = x < e->left ? x : e->left;
+                        e->right = x > e->right ? x : e->right;
+                        e->top = y < e->top ? y : e->top;
+                        e->bottom = y > e->bottom ? y : e->bottom;
+                    }
                 }
             }
         }
-        const u32 before = left;
-        const u32 after = c.width - 1 - right;
-        const u32 above = top;
-        const u32 below = c.height - 1 - bottom;
-        CHECK(before + 2 >= after && after + 2 >= before);
-        CHECK(above + 2 >= below && below + 2 >= above);
+        CHECK(symmetric(red, c));
+        CHECK(symmetric(shown, c));
         CHECK(fb.guards_intact());
     }
 }

@@ -267,11 +267,11 @@ public:
                                     WindowFrame{aspect_width, height, 0, 0}, draw);
     }
 
-    // The same, with the window shown in frame (centred_frame), whose width
-    // and left are in the units of aspect_width and whose height and top
-    // are rows: the frame is fitted to the framebuffer and the window drawn
-    // where it lies in it, the rest of the frame black, as the framebuffer
-    // around it.
+    // The same, showing only the part of the window in frame
+    // (centred_frame), whose width and left are in the units of
+    // aspect_width and whose height and top are rows: the frame is fitted to
+    // the framebuffer, and the window's columns and rows outside it are not
+    // shown.
     template <typename Draw>
     bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame,
                               Draw draw) {
@@ -280,8 +280,9 @@ public:
         }
         const bool idle = !covered_ && !switching_ && width > 0 && width <= kMaxModeWidth &&
                           height > 0 && height <= kMaxChipsetRows && aspect_width > 0 &&
-                          u64{frame.left} + aspect_width <= frame.width &&
-                          u64{frame.top} + height <= frame.height;
+                          frame.width > 0 && frame.height > 0 &&
+                          u64{frame.left} + frame.width <= aspect_width &&
+                          u64{frame.top} + frame.height <= height;
         if (idle) {
             const bool whole = !chipset_ || chipset_stale_ || width != chipset_width_ ||
                                height != chipset_height_ || aspect_width != chipset_aspect_ ||
@@ -1208,10 +1209,10 @@ private:
         return true;
     }
 
-    // Clears the framebuffer for the chip set's display, fits its frame and
-    // places the window in it, and looks up the window's column under every
+    // Clears the framebuffer for the chip set's display, fits the frame of
+    // its window that is shown, and looks up the window's column under every
     // host column and the first host row of every row, so that drawing a row
-    // divides nothing.
+    // divides nothing. A row outside the frame covers no host row.
     void enter_chipset(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame) {
         chipset_ = true;
         chipset_stale_ = false;
@@ -1221,27 +1222,21 @@ private:
         chipset_frame_ = frame;
         const Fit box = fit_square(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
                                    frame.width, frame.height);
-        const u32 left = static_cast<u32>(box.x + u64{frame.left} * box.width / frame.width);
-        const u32 right = static_cast<u32>(
-            box.x + (u64{frame.left} + aspect_width) * box.width / frame.width);
-        const u32 top = static_cast<u32>(box.y + u64{frame.top} * box.height / frame.height);
-        const u32 bottom =
-            static_cast<u32>(box.y + (u64{frame.top} + height) * box.height / frame.height);
-        const u32 across = right - left;
-        chipset_fit_ = Fit{left, top, across < kMaxBoxWidth ? across : kMaxBoxWidth, bottom - top};
-        // Each host column and row is looked up through the frame, so that
-        // the window's edges and a normal display in it round as the frame
-        // does, the same on every side.
-        const u64 skip = u64{frame.left} * width / aspect_width;
+        chipset_fit_ = Fit{box.x, box.y, box.width < kMaxBoxWidth ? box.width : kMaxBoxWidth,
+                           box.height};
+        // Each host column and row is looked up through the frame, from its
+        // edge into the window, so that a normal display in it rounds the
+        // same on every side.
         for (u32 column = 0; column < chipset_fit_.width; ++column) {
-            const u64 at = (u64{left - box.x} + column) * frame.width * width /
+            const u64 at = (u64{frame.left} * box.width + u64{column} * frame.width) * width /
                            (u64{box.width} * aspect_width);
-            const u64 in = at > skip ? at - skip : 0;
-            chipset_column_[column] = static_cast<u16>(in < width ? in : width - 1);
+            chipset_column_[column] = static_cast<u16>(at < width ? at : width - 1);
         }
         for (u32 row = 0; row <= height; ++row) {
+            const u32 past = row < frame.top ? 0 : row - frame.top;
+            const u32 in = past < frame.height ? past : frame.height;
             chipset_row_top_[row] =
-                static_cast<u32>(box.y + (u64{frame.top} + row) * box.height / frame.height);
+                static_cast<u32>(box.y + u64{in} * box.height / frame.height);
         }
         pointer_drawn_ = false;
         fb_.fill(kChipsetBorder);
@@ -1306,7 +1301,7 @@ private:
     // without one they go straight to it. Returns the host pixels stored in
     // the framebuffer.
     u64 put_chipset_row(u32 row, const u32* pixels) {
-        if (row >= chipset_height_) {
+        if (row >= chipset_height_ || chipset_row_top_[row] == chipset_row_top_[row + 1]) {
             return 0;
         }
         const u32 width = chipset_fit_.width;

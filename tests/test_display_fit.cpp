@@ -116,20 +116,28 @@ void a_normal_window_is_its_own_frame() {
 }
 
 // The overscan window reaches 41 pixels left of a normal display and 23
-// right of it, 18 lines above it and 12 below: the frame is 41 + 320 + 41
-// wide and 18 + 256 + 18 high, with the window at its top left.
-void the_overscan_window_is_framed_around_the_normal_one() {
+// right of it, 18 lines above it and 12 below: the part shown is 23 + 320 +
+// 23 wide and 12 + 256 + 12 high, 18 pixels and 6 lines into the window.
+void the_overscan_window_is_cut_to_a_frame_centred_on_the_normal_one() {
     CHECK(centred_frame(0x58, 384, 0x1A, 286, 0x81, 320, 0x2C, 256) ==
-          (WindowFrame{402, 292, 0, 0}));
+          (WindowFrame{366, 280, 18, 6}));
     // NTSC: 23 lines above, 18 below.
     CHECK(centred_frame(0x58, 384, 0x15, 241, 0x81, 320, 0x2C, 200) ==
-          (WindowFrame{402, 246, 0, 0}));
+          (WindowFrame{366, 236, 18, 5}));
 }
 
-// A window that reaches farther right of the middle than left of it lies
-// to the right in its frame.
-void a_window_reaching_farther_right_lies_right_in_its_frame() {
-    CHECK(centred_frame(100, 200, 10, 20, 100, 100, 10, 20) == (WindowFrame{300, 20, 100, 0}));
+// A window that reaches farther right of the middle than left of it is cut
+// on the right; one that reaches farther left is cut on the left.
+void a_window_is_cut_on_its_farther_side() {
+    CHECK(centred_frame(100, 200, 10, 20, 100, 100, 10, 20) == (WindowFrame{100, 20, 0, 0}));
+    CHECK(centred_frame(0, 250, 10, 20, 100, 100, 10, 20) == (WindowFrame{200, 20, 50, 0}));
+}
+
+// A window that does not hold the normal window's middle, or has it on its
+// edge, is shown whole.
+void a_window_beside_the_middle_is_shown_whole() {
+    CHECK(centred_frame(200, 100, 10, 20, 100, 100, 10, 20) == (WindowFrame{100, 20, 0, 0}));
+    CHECK(centred_frame(150, 100, 30, 20, 100, 100, 10, 40) == (WindowFrame{100, 20, 0, 0}));
 }
 
 }
@@ -143,7 +151,8 @@ int main() {
     fit_amiga_caps_the_box_and_centres_it();
     fit_amiga_zero_side_returns_the_whole_framebuffer();
     a_normal_window_is_its_own_frame();
-    the_overscan_window_is_framed_around_the_normal_one();
-    a_window_reaching_farther_right_lies_right_in_its_frame();
+    the_overscan_window_is_cut_to_a_frame_centred_on_the_normal_one();
+    a_window_is_cut_on_its_farther_side();
+    a_window_beside_the_middle_is_shown_whole();
     return check::finish("test_display_fit");
 }
