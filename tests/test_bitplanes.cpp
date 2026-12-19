@@ -454,7 +454,7 @@ void aga_scroll_takes_eight_bits() {
         CHECK_EQ(u32{odd}, 32u);
         delays(0x2200, 0x38, 0xD0, 3, 0x4000);
         CHECK_EQ(u32{even}, 32u);
-        delays(0xA200, 0x3C, 0xD4, 1, 0xFFFF);
+        delays(0xA200, 0x38, 0xD0, 1, 0xFFFF);
         CHECK_EQ(u32{odd}, 31u);
         CHECK_EQ(u32{even}, 31u);
         delays(0x2240, 0x3C, 0xD4, 0, 0xFFFF);
@@ -465,6 +465,59 @@ void aga_scroll_takes_eight_bits() {
         delays(0x2200, 0x38, 0xD0, 0, 0x00FF);
         CHECK_EQ(u32{odd}, 30u);
         CHECK_EQ(u32{even}, 30u);
+    }
+}
+
+// Under AGA the delay counts from fetch blocks laid out from low resolution
+// position 1, not from the first pixel fetched, so a DDFSTRT off that grid
+// shows the first pixel at the next grid position plus the delay, wrapped
+// within one block. The cases are where an A1200 under FS-UAE showed the
+// first pixel of a line, in low resolution positions.
+void aga_scroll_counts_from_the_fetch_blocks() {
+    struct Case {
+        u16 con0;
+        u16 fmode;
+        u16 start;
+        u32 scroll;
+        u32 shown;
+    };
+    constexpr Case kCases[] = {
+        {0x1200, 3, 0x38, 0, 129},  {0x1200, 3, 0x38, 40, 169}, {0x1200, 3, 0x20, 0, 129},
+        {0x1200, 3, 0x20, 24, 89},  {0x1200, 3, 0x28, 0, 129},  {0x1200, 3, 0x28, 24, 153},
+        {0x1200, 3, 0x28, 40, 105}, {0x1200, 3, 0x30, 40, 169}, {0x1200, 3, 0x40, 0, 193},
+        {0x1200, 1, 0x20, 0, 97},   {0x1200, 1, 0x30, 24, 121}, {0x1200, 0, 0x34, 0, 129},
+        {0x1200, 0, 0x34, 8, 121},  {0x1200, 0, 0x3C, 0, 145},  {0x9200, 0, 0x3C, 4, 133},
+        {0x9200, 1, 0x3C, 0, 145},  {0x9200, 1, 0x3C, 8, 137},  {0x9200, 3, 0x20, 0, 97},
+        {0x9200, 3, 0x30, 16, 113}, {0x9200, 3, 0x50, 0, 193},  {0x1240, 0, 0x3C, 2, 127},
+        {0x1240, 1, 0x3C, 0, 129},  {0x1240, 1, 0x44, 2, 147},  {0x1240, 3, 0x3C, 0, 145},
+        {0x1240, 3, 0x44, 2, 163},
+    };
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::DMACON,
+                         CustomChips::kSetClear | CustomChips::kDmaEnable | 0x0100);
+        chips.write_word(CustomChips::DIWSTRT, 0x2C41);
+        chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+        for (const Case& c : kCases) {
+            chips.write_word(CustomChips::BPLCON0, c.con0);
+            chips.write_word(CustomChips::FMODE, c.fmode);
+            chips.write_word(CustomChips::DDFSTRT, c.start);
+            chips.write_word(CustomChips::DDFSTOP, static_cast<u16>(c.start + 0x18));
+            // The same delay in low resolution pixels for both playfields:
+            // bits 3 to 0 and 11 and 10 for playfield 1, 7 to 4 and 15 and
+            // 14 for playfield 2.
+            const u32 low = c.scroll & 0xF;
+            const u32 high = (c.scroll >> 4) & 3;
+            chips.write_word(CustomChips::BPLCON1,
+                             static_cast<u16>(low | low << 4 | high << 10 | high << 14));
+            BitplaneLine line{};
+            begin_line(chips, plane_fetch(chips), line);
+            const u32 per_low = line.shres ? 4 : 2;
+            CHECK_EQ(line.first + line.delay[0] / per_low, c.shown);
+            CHECK_EQ(line.first + line.delay[1] / per_low, c.shown);
+        }
     }
 }
 
@@ -1199,6 +1252,7 @@ int main() {
     begin_line_takes_dual_playfield_and_priority();
     begin_line_takes_bplam_and_lisa();
     aga_scroll_takes_eight_bits();
+    aga_scroll_counts_from_the_fetch_blocks();
     begin_line_takes_pf2of();
     lisa_halves_each_eight_bit_level();
     bplam_bit_5_swaps_the_halves();

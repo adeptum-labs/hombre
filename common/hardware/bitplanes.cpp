@@ -286,9 +286,15 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
                         (((con1 >> 10) & 3u) << 6);
         const u32 even = (((con1 >> 4) & 0x000Fu) << 2) | ((con1 >> 12) & 3u) |
                          (((con1 >> 14) & 3u) << 6);
+        // Lisa counts the delay from fetch blocks laid out from low
+        // resolution position 1, mask + 1 super high resolution pixels
+        // apart, not from the first pixel fetched: a fetch that starts off
+        // that grid shows from the first grid position plus the delay at or
+        // after its first pixel.
+        const u32 phase = (4u - 4u * fetch.first) & mask;
         const u32 shift = fetch.shres ? 0 : 1;
-        out.delay[0] = static_cast<u8>((odd & mask) >> shift);
-        out.delay[1] = static_cast<u8>((even & mask) >> shift);
+        out.delay[0] = static_cast<u8>(((odd + phase) & mask) >> shift);
+        out.delay[1] = static_cast<u8>(((even + phase) & mask) >> shift);
     } else {
         const u16 bits = fetch.hires ? kHiresDelayBits : kDelayBits;
         // A low resolution pixel of delay is two high resolution ones.

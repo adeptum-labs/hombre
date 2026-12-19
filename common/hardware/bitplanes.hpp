@@ -59,7 +59,12 @@
 // resolution pixels, and in high resolution by bits 2 to 0 and 6 to 4, each
 // a low resolution pixel too; under AGA by an 8-bit delay per playfield in
 // SHRES pixels, limited to the bits the resolution and fetch width show and
-// taken as high resolution pixels on low and high resolution lines. The
+// taken as high resolution pixels on low and high resolution lines. Lisa
+// counts that delay from fetch blocks laid out one fetch width apart from
+// low resolution position 1, not from the first pixel fetched: a DDFSTRT
+// that puts the first pixel off that grid shows it at the next block start
+// plus the delay, wrapped within one block, so DDFSTRT 0x28 with a 64-bit
+// low resolution fetch and no delay shows from 129, not 97. The
 // horizontal window clips the pixels, and outside it, or past the data,
 // they are 0, the background.
 //
@@ -102,9 +107,8 @@
 // resolution pixels, four to a low resolution pixel; a window column shows
 // the mean, rounded down, of its two super high resolution pixels, and
 // sprites show at the resolution SPRES gives them.
-// TODO: a window of super high resolution columns, Lisa's scroll offset
-// when DDFSTRT is not a multiple of the fetch unit, and pointer arithmetic
-// for misaligned wide fetches.
+// TODO: a window of super high resolution columns, DDFSTRT's bit 1, and
+// pointer arithmetic for misaligned wide fetches.
 
 namespace hombre {
 
