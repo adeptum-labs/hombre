@@ -4519,11 +4519,19 @@ static void boot_task_body(void* arg) {
         serial::write(" at pc=0x");
         serial::write_hex(cpu.pc - 2);
         serial::write("\n");
+    } else if (why == ExitReason::Reset) {
+        serial::write("the program reset the machine\n");
+        monitor_reboot();
     } else {
         serial::write("the program stopped: ");
         serial::write(m68k::exit_reason_name(why));
         serial::write(" at pc=0x");
         serial::write_hex(cpu.pc);
+        u32 op = 0;
+        if (machine.mem.read16(cpu.pc & address_mask, op)) {
+            serial::write(" op=0x");
+            serial::write_hex(op);
+        }
         serial::write("\n");
     }
     halt_boot_block(info);

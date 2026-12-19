@@ -53,7 +53,9 @@ enum class ExitReason : u32 {
     Break,
     Stopped,
     // A block ended at a STOP; Jit::run consumes it and never returns it.
-    Waiting
+    Waiting,
+    // The program executed RESET; pc is at the next instruction.
+    Reset
 };
 
 // The enumerator's name, for logs; "?" for a value outside the enum.
@@ -74,6 +76,7 @@ constexpr const char* exit_reason_name(ExitReason why) {
     case ExitReason::Break: return "Break";
     case ExitReason::Stopped: return "Stopped";
     case ExitReason::Waiting: return "Waiting";
+    case ExitReason::Reset: return "Reset";
     }
     return "?";
 }

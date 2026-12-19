@@ -977,6 +977,10 @@ void monitor_set_host(const MonitorHost& host) {
     monitor_host = host;
 }
 
+void monitor_reboot() {
+    reboot();
+}
+
 void monitor_set_theme(chrome::Theme theme) {
     set_theme_now(static_cast<MonitorTheme>(theme), false);
 }

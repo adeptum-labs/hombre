@@ -88,11 +88,12 @@
 // the bits the processor has) and MOVE USP moves between An and cpu.usp,
 // which A7 never sees, unless cpu.banked is set: then an SR write or RTE
 // that clears S keeps A7 in cpu.ssp and takes A7 from cpu.usp
-// (m68k_cpu.hpp). RESET ends the run with Unimplemented; STOP with S set
-// loads SR, goes on at the next instruction and waits, halted when the run
-// may halt, until an interrupt hook enters a handler. MOVE from SR is not
-// privileged on the 68000, and stays so for the 68020, as programs written
-// for the former use it in user mode.
+// (m68k_cpu.hpp). RESET ends the run with Reset, pc at the next
+// instruction; whatever owns the machine decides what a reset does. STOP
+// with S set loads SR, goes on at the next instruction and waits, halted
+// when the run may halt, until an interrupt hook enters a handler. MOVE
+// from SR is not privileged on the 68000, and stays so for the 68020, as
+// programs written for the former use it in user mode.
 //
 // RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
 // and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes

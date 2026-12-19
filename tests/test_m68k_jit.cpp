@@ -1794,13 +1794,13 @@ void exits_and_privilege() {
     r.cpu().sr = 0x2700;
     CHECK_EQ(r.go(rte), ExitReason::AddressError);
     CHECK_EQ(r.cpu().a[7], 0x4001u);
-    // With S set, RESET means nothing without a reset line, so the run stops
-    // there.
+    // With S set, RESET ends the run with Reset and pc at the next
+    // instruction; the machine's owner decides what a reset does.
     {
         const u32 at = r.place({0x7008, 0x4E70});
         r.cpu().sr = 0x2700;
-        CHECK_EQ(r.go(at), ExitReason::Unimplemented);
-        CHECK_EQ(r.cpu().pc, at + 2);
+        CHECK_EQ(r.go(at), ExitReason::Reset);
+        CHECK_EQ(r.cpu().pc, at + 4);
         CHECK_EQ(r.cpu().d[0], 8u);
         CHECK_EQ(r.cpu().sr, 0x2700u);
     }

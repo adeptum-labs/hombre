@@ -2594,9 +2594,8 @@ bool Translator::insn(const Insn& in, u32 pc) {
         end_reg(RAX);
         return true;
     case Op::RESET:
-        // Without a reset line delivered to the guest this means nothing.
         require_supervisor();
-        return stop(ExitReason::Unimplemented, pc_, 0);
+        return stop(ExitReason::Reset, next_, 0);
     case Op::STOP:
         require_supervisor();
         e_.mov_ri(RSI, in.src.value & sr_bits_, 32);

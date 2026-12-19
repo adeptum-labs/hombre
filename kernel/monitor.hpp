@@ -159,6 +159,9 @@ bool monitor_window_open();
 // monitor calls it.
 [[noreturn]] void machine_reset_now();
 
+// The monitor's reboot, for a program that resets the machine.
+[[noreturn]] void monitor_reboot();
+
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 
