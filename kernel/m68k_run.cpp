@@ -2349,6 +2349,30 @@ void catch_up_beam(u64 asked_us = 0) {
     copper_beam_lock.unlock(saved);
 }
 
+// A processor's strobe of COPJMP1 or COPJMP2: the copper, brought up to the
+// beam, goes on from COP1LC or COP2LC there, as the chips restart it at once
+// (CopperBeam::jump). A program turns copper DMA off around the strobe as a
+// rule; the write that did so brought the copper to the beam, and it takes
+// the new list once DMA is on again. A frame the copper has yet to start
+// starts at COP1LC.
+void jump_copper(u32 strobe) {
+    if (__atomic_load_n(&copper_beam_frame, __ATOMIC_RELAXED) == ~0ull) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    VideoNow now{};
+    const bool placed =
+        catch_up_beam_locked(now) ||
+        (copper_beam.started() && g_video_timing.try_at(processor_beam_us(clock_us()), now) &&
+         now.standard == copper_beam_standard);
+    if (placed && now.frames == copper_beam_frame) {
+        CustomChips& chips = amiga_hardware.custom();
+        copper_beam.jump(strobe == CustomChips::COPJMP1 ? chips.cop1lc() : chips.cop2lc(),
+                         now.line);
+    }
+    copper_beam_lock.unlock(saved);
+}
+
 // Before a processor's BLTSIZE write of size runs its blit, whole unless it
 // is bigger than kWriteBlitWords: the beam comes up to now, and the bitplane
 // fetches see the blit run from now on, after the ones before it, as the
@@ -2933,13 +2957,18 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     // colours changes that line and the ones after, not one it found
     // passed, whether or not a read of the beam brought the copper to it.
     if (CustomChips::moves_with_the_beam(reg, bytes) ||
-        CustomChips::shows_from_the_beam(reg, bytes)) {
+        CustomChips::shows_from_the_beam(reg, bytes) ||
+        CustomChips::steers_the_copper(reg, bytes) ||
+        CustomChips::stops_the_copper(reg, bytes, value)) {
         catch_up_beam();
     }
     if (blit.starts) {
         write_blit_size(ctx, address, bytes, value, size);
     } else {
         static_cast<AmigaHardware*>(ctx)->write(address, bytes, value);
+    }
+    if (const u32 strobe = CustomChips::copper_strobe(reg, bytes); strobe != 0) {
+        jump_copper(strobe);
     }
     if (takes_the_copper(address)) {
         copper_owner = running_task();

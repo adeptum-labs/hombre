@@ -39,9 +39,9 @@
 // starts at COP1LC, as the chip restarts there at every vertical blank, and
 // the copper's MOVEs write the registers the processor writes, so a colour
 // the frame ends with is the one the next frame starts with. A strobe of
-// COPJMP1 or COPJMP2 by the processor restarts the copper within the frame
-// it lands in, which this copper does not place: it changes nothing that
-// lasts.
+// COPJMP1 or COPJMP2 by the processor restarts the copper where the beam is
+// (jump): the rest of the list it leaves never runs, so a COP1LC that list
+// would load for the next frame keeps what the processor wrote.
 //
 // The beam moves on 4 colour clocks for every instruction and on to the
 // place a WAIT names, so a list that loops for ever ends with the frame;
@@ -193,6 +193,13 @@ public:
     void cap_at(u64 clock);
     // Lets the copper run on past where cap_at stopped it.
     void uncap();
+    // The processor strobed COPJMP1 or COPJMP2 with the beam at the start of
+    // line, which the copper has been run up to: it takes its next
+    // instruction from list there, as the chips restart it at once, out of a
+    // WAIT or the end of its list too. One that waits at a request, or at a
+    // cap, takes it from list when it goes on. With copper DMA off, as a
+    // program has it around the strobe, it goes on from list once it is on.
+    void jump(u32 list, u32 line);
     // Whether cap_at stops the copper.
     bool capped() const { return cap_ != ~0ull; }
     // The requests the copper waits at, 0 while it runs.

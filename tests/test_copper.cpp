@@ -1224,6 +1224,119 @@ void the_beam_reads_the_list_as_it_gets_there() {
     CHECK_EQ(r.frame->lines, 313u);
 }
 
+// A list that loads COP1LC with its own start at the end of the frame, as
+// one that calls a part of itself through COP2LC does: the processor's
+// COP1LC is lost to it, unless a strobe of COPJMP1 takes the copper out of
+// the list at once, as on the chips. The list left runs no further, and the
+// next frame starts at the processor's.
+void a_strobe_leaves_a_list_that_loads_cop1lc_itself() {
+    constexpr u32 kNew = 0x2000;
+    Rig r;
+    r.put(kList, {0x0180, kRed, 0x8001, 0xFFFE, 0x0082, static_cast<u16>(kList), 0x0080,
+                  static_cast<u16>(kList >> 16), 0x0180, kBlue, 0xFFFF, 0xFFFE});
+    r.put(kNew, {0x0180, kGreen, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+
+    // Without a strobe the list takes COP1LC back.
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0x20);
+    r.point_cop1lc(kNew);
+    beam.finish();
+    CHECK_EQ(r.chips.cop1lc(), kList);
+    CHECK_EQ(r.chips.colour(0), kBlue);
+
+    // With one at line 0x20 the rest of the list never runs.
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 2);
+    beam.run_to_line(0x20);
+    CHECK_EQ(r.chips.colour(0), kRed);
+    r.point_cop1lc(kNew);
+    beam.jump(r.chips.cop1lc(), 0x20);
+    beam.finish();
+    CHECK_EQ(r.chips.cop1lc(), kNew);
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    CHECK_EQ(r.at(0x10, kVisible), kRed);
+    CHECK_EQ(r.at(0x21, 0), kGreen);
+    CHECK_EQ(r.at(0x90, kVisible), kGreen);
+
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 3);
+    beam.run_to_line(0x90);
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    beam.finish();
+    CHECK_EQ(r.chips.cop1lc(), kNew);
+}
+
+// A strobe takes the copper out of a WAIT where the beam is, and out of the
+// end of its list; COPJMP2 goes on from COP2LC.
+void a_strobe_ends_a_wait_and_the_list_end() {
+    constexpr u32 kSecond = 0x2000;
+    Rig r;
+    r.put(kList, {0x0180, kRed, 0x8001, 0xFFFE, 0x0180, kBlue, 0xFFFF, 0xFFFE});
+    r.put(kSecond, {0x0180, kGreen, 0xFFFF, 0xFFFE});
+    r.chips.write_word(CustomChips::COP2LCH, static_cast<u16>(kSecond >> 16));
+    r.chips.write_word(CustomChips::COP2LCL, static_cast<u16>(kSecond));
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0x40);
+    beam.jump(r.chips.cop2lc(), 0x40);
+    beam.run_to_line(0x41);
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    // Out of the end of the second list at line 0xA0, back to the first:
+    // its WAIT for line 0x80 has passed by then.
+    beam.run_to_line(0xA0);
+    beam.jump(r.chips.cop1lc(), 0xA0);
+    beam.run_to_line(0xA1);
+    CHECK_EQ(r.chips.colour(0), kBlue);
+    beam.finish();
+    CHECK_EQ(r.at(0x3F, kVisible), kRed);
+    CHECK_EQ(r.at(0x41, kVisible), kGreen);
+    CHECK_EQ(r.at(0x81, kVisible), kGreen);
+    CHECK_EQ(r.at(0x9F, kVisible), kGreen);
+    CHECK_EQ(r.at(0xA1, kVisible), kBlue);
+}
+
+// A program turns copper DMA off, loads COP1LC, strobes COPJMP1 and turns
+// DMA on again: the copper goes on from the new list, even one that had
+// ended its old one.
+void a_strobe_with_copper_dma_off_takes_hold_when_it_is_on() {
+    constexpr u32 kNew = 0x2000;
+    constexpr u16 kCopperOff = CustomChips::kCopperDma;
+    Rig r;
+    r.put(kList, {0x0180, kRed, 0xFFFF, 0xFFFE});
+    r.put(kNew, {0x0180, kGreen, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.run_to_line(0x30);
+    CHECK_EQ(r.chips.colour(0), kRed);
+    r.chips.write_word(CustomChips::DMACON, kCopperOff);
+    r.point_cop1lc(kNew);
+    beam.jump(r.chips.cop1lc(), 0x30);
+    r.chips.write_word(CustomChips::DMACON, CustomChips::kSetClear | kCopperOff);
+    beam.run_to_line(0x31);
+    CHECK_EQ(r.chips.colour(0), kGreen);
+    beam.finish();
+    CHECK_EQ(r.at(0x2F, kVisible), kRed);
+    CHECK_EQ(r.at(0x31, kVisible), kGreen);
+}
+
+static_assert(CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x0080));
+static_assert(CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x0200));
+static_assert(!CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x8080));
+static_assert(!CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x0100));
+static_assert(CustomChips::stops_the_copper(CustomChips::DMACON - 2, 4, 0x00000080));
+static_assert(CustomChips::stops_the_copper(CustomChips::DMACON, 4, 0x00800000));
+static_assert(!CustomChips::stops_the_copper(CustomChips::DMACON + 2, 2, 0x0080));
+static_assert(CustomChips::copper_strobe(CustomChips::COPJMP1, 2) == CustomChips::COPJMP1);
+static_assert(CustomChips::copper_strobe(CustomChips::COPJMP1, 4) == CustomChips::COPJMP2);
+static_assert(CustomChips::copper_strobe(CustomChips::COP2LCL, 4) == CustomChips::COPJMP1);
+static_assert(CustomChips::copper_strobe(CustomChips::COPJMP2 + 1, 1) == CustomChips::COPJMP2);
+static_assert(CustomChips::copper_strobe(CustomChips::COP1LCH, 4) == 0);
+static_assert(CustomChips::copper_strobe(CustomChips::COPJMP2 + 2, 2) == 0);
+static_assert(CustomChips::steers_the_copper(CustomChips::COP1LCL, 2));
+static_assert(!CustomChips::steers_the_copper(CustomChips::COPJMP2 + 2, 2));
+
 // A request the copper raises reaches the processor about when the beam
 // passes the MOVE that raises it. A frame run on only once the beam is more
 // than half a frame past such a MOVE, as when the processor that runs the
@@ -2629,6 +2742,9 @@ int main() {
     a_wide_high_resolution_fetch_keeps_fifty_words();
     overscan_follows_the_lines_with_planes();
     the_beam_reads_the_list_as_it_gets_there();
+    a_strobe_leaves_a_list_that_loads_cop1lc_itself();
+    a_strobe_ends_a_wait_and_the_list_end();
+    a_strobe_with_copper_dma_off_takes_hold_when_it_is_on();
     the_fetch_follows_the_registers();
     a_low_resolution_fetch_counts_a_partial_block();
     a_high_resolution_fetch_counts_a_partial_block();

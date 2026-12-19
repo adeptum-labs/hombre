@@ -389,6 +389,23 @@ void CopperBeam::uncap() {
     cap_ = ~0ull;
 }
 
+void CopperBeam::jump(u32 list, u32 line) {
+    if (out_ == nullptr) {
+        return;
+    }
+    pc_ = list;
+    skip_ = false;
+    // A WAIT has moved the copper on to the place it waits for, and one at
+    // the end of its list stays where it stopped: the strobe takes it from
+    // where the beam is. One held back at a request or a cap goes on from
+    // there.
+    const u64 at = u64{line} * kLineClocks;
+    if (pos_ > at || (held_ == 0 && cap_ == ~0ull)) {
+        pos_ = at;
+    }
+    stopped_ = false;
+}
+
 void CopperBeam::finish() {
     if (out_ == nullptr) {
         return;

@@ -390,6 +390,35 @@ public:
         }
         return 0;
     }
+    // Whether a write of bytes at offset reg reaches COP1LC, COP2LC or a
+    // COPJMP strobe, which a list's own MOVEs may write as well: the MOVEs
+    // the beam has passed come before the processor's write, not after it.
+    static constexpr bool steers_the_copper(u32 reg, u32 bytes) {
+        return reg < COPJMP2 + 2 && reg + bytes > COP1LCH;
+    }
+    // The COPJMP strobe that a write of bytes at offset reg ends with, 0 for
+    // none: a long write at COPJMP1 strobes COPJMP2 last.
+    static constexpr u32 copper_strobe(u32 reg, u32 bytes) {
+        for (u32 at = (reg + bytes - 1) & ~1u; at + 2 > reg && at >= COPJMP1; at -= 2) {
+            if (at == COPJMP1 || at == COPJMP2) {
+                return at;
+            }
+        }
+        return 0;
+    }
+    // Whether a write of value, bytes wide, at offset reg turns copper DMA
+    // off: up to it the copper ran with the beam, which it then leaves.
+    static constexpr bool stops_the_copper(u32 reg, u32 bytes, u32 value) {
+        u32 word = 0;
+        if (reg == DMACON && bytes >= 2) {
+            word = bytes == 4 ? value >> 16 : value;
+        } else if (reg + 2 == DMACON && bytes == 4) {
+            word = value & 0xFFFF;
+        } else {
+            return false;
+        }
+        return (word & kSetClear) == 0 && (word & (kDmaEnable | kCopperDma)) != 0;
+    }
     // Whether a write of bytes at offset reg reaches a register the DMA
     // moves on as the beam goes: a bitplane's or a sprite's pointer, or a
     // bitplane modulo.
