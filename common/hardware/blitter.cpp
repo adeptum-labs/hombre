@@ -271,14 +271,16 @@ bool Blitter::write_word(u32 reg, u16 value) {
             // write while BBUSY shows spoils that one on the chips. A run on
             // another processor, at most a tick's words, ends first; one that
             // comes in on this processor meanwhile finds the blit taken.
-            while (run_held_.exchange(1) != 0) {
+            // Only a write waits for the run, and the one it waits for ends
+            // within a tick's words: no run, and no start by the copper,
+            // waits for anything.
+            while (!try_hold()) {
                 __builtin_ia32_pause();
             }
-            __atomic_thread_fence(__ATOMIC_ACQUIRE);
             (void)start(size_of(reg, value));
             u32 budget = kWriteBlitWords;
             (void)run_taken(budget);
-            run_held_.store_release(0);
+            release();
             return true;
         }
         case BLTCON0L:
@@ -378,13 +380,24 @@ bool Blitter::run(u32& budget) {
     // that one: a tick in the middle of a processor's BLTSIZE write would
     // run the same rows again, and a fill run twice over its own rows
     // comes out striped.
+    if (!try_hold()) {
+        return false;
+    }
+    const bool ended = run_taken(budget);
+    release();
+    return ended;
+}
+
+bool Blitter::try_hold() {
     if (run_held_.exchange(1) != 0) {
         return false;
     }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    const bool ended = run_taken(budget);
+    return true;
+}
+
+void Blitter::release() {
     run_held_.store_release(0);
-    return ended;
 }
 
 bool Blitter::run_taken(u32& budget) {

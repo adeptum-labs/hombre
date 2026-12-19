@@ -164,6 +164,11 @@ public:
     // them. True when this call ended the blit. One that comes while a
     // BLTSIZE write or another run works on the blit runs nothing.
     bool run(u32& budget);
+    // Takes the blit for whoever starts or runs it, without waiting: false
+    // while a write or a run holds it. release gives it back. The copper
+    // takes it so, for it holds a lock that a run's caller takes too.
+    bool try_hold();
+    void release();
     // Whether a blit started has rows left, as DMACONR's BBUSY shows. Acquired:
     // a processor that sees it end sees the words it wrote and BZERO.
     bool busy() { return rows_left_.load_acquire() != 0; }

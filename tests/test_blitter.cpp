@@ -21,6 +21,13 @@
  * Contact: info@adeptum.se
  */
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -140,6 +147,24 @@ struct Rig {
         }
     }
 };
+
+// A written hook that calls run from within the write once, as a tick
+// landing while a write holds the blitter does.
+struct NestedRun {
+    explicit NestedRun(Blitter* target) : blitter(target) {}
+    Blitter* blitter;
+    u32 budget = 4096;
+    bool ran = false;
+    bool ended = true;
+};
+
+void run_nested(void* ctx, u32, u32) {
+    auto& nested = *static_cast<NestedRun*>(ctx);
+    if (!nested.ran) {
+        nested.ran = true;
+        nested.ended = nested.blitter->run(nested.budget);
+    }
+}
 
 void a_plain_blit_copies_a_to_d() {
     Rig r;
@@ -1204,6 +1229,304 @@ void a_write_takes_the_place_of_a_started_blit() {
     CHECK_EQ(more, 2000u);
 }
 
+// A tick's run during a write leaves the rows to the write: an in-place
+// exclusive fill comes out as one done without it.
+void a_run_during_a_writes_blit_leaves_its_rows_alone() {
+    const auto fill = [](Rig& r) {
+        const u16 edges[] = {0x8000, 0x0000, 0x0004, 0x8000, 0x0010, 0x0001};
+        for (u32 i = 0; i < 6; ++i) {
+            r.put(0x100 + i * 2, edges[i]);
+        }
+        r.set_pointer(Blitter::BLTAPTH, 0x10A);
+        r.set_pointer(Blitter::BLTDPTH, 0x10A);
+        r.run(kACopy, 0x0012, 2, 3);
+    };
+    Rig reference;
+    fill(reference);
+    Rig r;
+    NestedRun nested{&r.blitter};
+    r.blitter.set_written_hook(run_nested, &nested);
+    fill(r);
+    CHECK(nested.ran);
+    CHECK(!nested.ended);
+    CHECK_EQ(nested.budget, 4096u);
+    CHECK(!r.blitter.busy());
+    for (u32 at = 0x100; at < 0x10C; at += 2) {
+        CHECK_EQ(r.get(at), reference.get(at));
+    }
+}
+
+// The same through a line: an exclusive-or line draws its pixels once.
+void a_run_during_a_writes_line_leaves_its_pixels_alone() {
+    const Line line{0xDB4A, 0x0051, 0xFFFE, -12, 8, 0x1008, 0x0182};
+    const auto draw = [&](Rig& r) {
+        r.line_setup();
+        r.put(0x1008, 0x0004);
+        r.draw(line);
+    };
+    Rig reference;
+    draw(reference);
+    Rig r;
+    NestedRun nested{&r.blitter};
+    r.blitter.set_written_hook(run_nested, &nested);
+    draw(r);
+    CHECK(nested.ran);
+    CHECK(!nested.ended);
+    CHECK_EQ(nested.budget, 4096u);
+    CHECK(!r.blitter.busy());
+    for (u32 at = kPlane; at < kPlaneEnd; at += 2) {
+        CHECK_EQ(r.get(at), reference.get(at));
+    }
+    r.expect_plane({{0x1008, 0x0002}, {0x100C, 0x0001}, {0x100E, 0x8000}, {0x1012, 0x6000}});
+}
+
+// A descending fill and a plain copy still match the reference without a
+// hook.
+void a_descending_fill_and_a_plain_copy_match_the_reference() {
+    const auto fill = [](Rig& r) {
+        r.put(0x102, 0x0001);
+        r.put(0x100, 0x8000);
+        r.set_pointer(Blitter::BLTAPTH, 0x102);
+        r.set_pointer(Blitter::BLTDPTH, 0x202);
+        r.run(kACopy, 0x0012, 2, 1);
+    };
+    Rig fill_reference;
+    fill(fill_reference);
+    Rig filled;
+    fill(filled);
+    for (u32 at = 0x200; at < 0x204; at += 2) {
+        CHECK_EQ(filled.get(at), fill_reference.get(at));
+    }
+    const auto copy = [](Rig& r) {
+        r.put(0x100, 0x1111);
+        r.put(0x102, 0x2222);
+        r.set_pointer(Blitter::BLTAPTH, 0x100);
+        r.set_pointer(Blitter::BLTDPTH, 0x300);
+        r.run(kACopy, 0, 2, 1);
+    };
+    Rig copy_reference;
+    copy(copy_reference);
+    Rig copied;
+    copy(copied);
+    for (u32 at = 0x300; at < 0x304; at += 2) {
+        CHECK_EQ(copied.get(at), copy_reference.get(at));
+    }
+}
+
+// A run after a write ended has no rows to take: false, and nothing moves.
+void a_run_after_a_write_ended_changes_nothing() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.run(kACopy, 0, 1, 1);
+    CHECK(!r.blitter.busy());
+    const u32 apt = r.blitter.pointer(Blitter::BLTAPTH);
+    const u32 dpt = r.blitter.pointer(Blitter::BLTDPTH);
+    u32 budget = 100;
+    CHECK(!r.blitter.run(budget));
+    CHECK_EQ(budget, 100u);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTAPTH), apt);
+    CHECK_EQ(r.blitter.pointer(Blitter::BLTDPTH), dpt);
+    CHECK_EQ(r.get(0x200), 0x1234u);
+    CHECK_EQ(r.get(0x202), 0u);
+    CHECK(!r.blitter.busy());
+    CHECK(!r.blitter.zero());
+}
+
+// A big blit past the largest BLTSIZE one still ends through repeated runs
+// when no write holds the blitter.
+void a_big_blit_still_ends_through_repeated_runs() {
+    Rig r(0x40000);
+    r.set_pointer(Blitter::BLTDPTH, 0x10000);
+    r.set_modulo(Blitter::BLTDMOD, 0);
+    r.blitter.write_word(Blitter::BLTCON0, 0x01FF);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    r.blitter.write_word(Blitter::BLTSIZV, 40);
+    CHECK(r.blitter.write_word(Blitter::BLTSIZH, 0));
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.get(0x10000 + 31 * 4096), 0xFFFFu);
+    CHECK_EQ(r.get(0x10000 + 32 * 4096), 0u);
+    u32 runs = 0;
+    while (r.blitter.busy()) {
+        u32 budget = 4096;
+        const bool ended = r.blitter.run(budget);
+        ++runs;
+        CHECK_EQ(ended, !r.blitter.busy());
+    }
+    CHECK_EQ(runs, 4u);
+    for (u32 row = 0; row < 40; ++row) {
+        CHECK_EQ(r.get(0x10000 + row * 4096), 0xFFFFu);
+        CHECK_EQ(r.get(0x10000 + row * 4096 + 4094), 0xFFFFu);
+    }
+    CHECK_EQ(r.get(0x10000 + 40 * 4096), 0u);
+}
+
+// A write holds the blitter while its hook runs and lets it go after.
+void a_write_holds_the_blitter_while_its_rows_run() {
+    struct Probe {
+        explicit Probe(Blitter* target) : blitter(target) {}
+        Blitter* blitter;
+        u32 calls = 0;
+        bool held = true;
+    };
+    Rig r;
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.set_modulo(Blitter::BLTDMOD, 4);
+    Probe probe{&r.blitter};
+    r.blitter.set_written_hook(
+        [](void* ctx, u32, u32) {
+            auto* probe = static_cast<Probe*>(ctx);
+            ++probe->calls;
+            // The blit is held: a second try finds it taken.
+            probe->held = probe->held && !probe->blitter->try_hold();
+        },
+        &probe);
+    r.run(kClear, 0, 2, 2);
+    CHECK_EQ(probe.calls, 2u);
+    CHECK(probe.held);
+    CHECK(r.blitter.try_hold());
+    r.blitter.release();
+}
+
+// The copper's try_hold and start leave the blit for run to run, and a
+// try that finds the blit held starts nothing and changes nothing.
+void a_hold_in_hand_starts_a_blit_for_run() {
+    Rig r;
+    r.put(0x100, 0x1234);
+    r.set_pointer(Blitter::BLTAPTH, 0x100);
+    r.set_pointer(Blitter::BLTDPTH, 0x200);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    r.blitter.write_word(Blitter::BLTCON1, 0);
+    CHECK(r.blitter.try_hold());
+    CHECK(!r.blitter.try_hold());
+    u32 idle = 7;
+    CHECK(!r.blitter.run(idle));
+    CHECK_EQ(idle, 7u);
+    CHECK(r.blitter.start(bltsize_of(static_cast<u16>((1 << 6) | 1))));
+    r.blitter.release();
+    CHECK(r.blitter.busy());
+    CHECK_EQ(r.get(0x200), 0u);
+    u32 budget = 1;
+    CHECK(r.blitter.run(budget));
+    CHECK_EQ(budget, 0u);
+    CHECK_EQ(r.get(0x200), 0x1234u);
+    CHECK(!r.blitter.busy());
+}
+
+// The in-place exclusive fill the stress tests apply: 3 rows of 2 words,
+// which a second pass over the same rows would change.
+constexpr u32 kEdges = 0x100;
+constexpr u16 kEdgeWords[] = {0x8000, 0x0000, 0x0004, 0x8000, 0x0010, 0x0001};
+
+void put_edges(Rig& r) {
+    for (u32 i = 0; i < 6; ++i) {
+        r.put(kEdges + i * 2, kEdgeWords[i]);
+    }
+    r.set_pointer(Blitter::BLTAPTH, kEdges + 10);
+    r.set_pointer(Blitter::BLTDPTH, kEdges + 10);
+    r.blitter.write_word(Blitter::BLTCON0, kACopy);
+    r.blitter.write_word(Blitter::BLTCON1, 0x0012);
+}
+
+// Ends the process, naming the test, if the threads of a stress test have
+// not finished in time: a deadlock must fail, not hang.
+struct Watchdog {
+    explicit Watchdog(const char* name) : name_(name), thread_([this] { watch(); }) {}
+    ~Watchdog() {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            done_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+
+private:
+    void watch() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!wake_.wait_for(lock, std::chrono::seconds(60), [this] { return done_; })) {
+            std::fprintf(stderr, "%s: deadlock\n", name_);
+            std::_Exit(1);
+        }
+    }
+    const char* name_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool done_ = false;
+    std::thread thread_;
+};
+
+// A processor's writes of BLTSIZE on one thread and ticks' runs on another,
+// for a long time: no write waits for ever, and every blit is applied once.
+void writes_and_ticks_never_deadlock_and_apply_every_blit_once() {
+    Watchdog watchdog("writes and ticks");
+    Rig reference;
+    put_edges(reference);
+    reference.blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((3 << 6) | 2));
+    Rig r;
+    std::atomic<bool> done{false};
+    std::thread ticker([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            u32 budget = 64;
+            (void)r.blitter.run(budget);
+            std::this_thread::yield();
+        }
+    });
+    u32 wrong = 0;
+    for (u32 round = 0; round < 200000; ++round) {
+        put_edges(r);
+        r.blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((3 << 6) | 2));
+        for (u32 i = 0; i < 6; ++i) {
+            wrong += r.get(kEdges + i * 2) != reference.get(kEdges + i * 2) ? 1 : 0;
+        }
+    }
+    done.store(true, std::memory_order_release);
+    ticker.join();
+    CHECK_EQ(wrong, 0u);
+    CHECK(!r.blitter.busy());
+}
+
+// The copper's way, a try to start and a tick's run on another thread: a
+// blit starts exactly once whenever the try finds the blit free, and the
+// rows come out as one pass.
+void tries_and_ticks_never_deadlock_and_apply_every_blit_once() {
+    Watchdog watchdog("tries and ticks");
+    Rig reference;
+    put_edges(reference);
+    reference.blitter.write_word(Blitter::BLTSIZE, static_cast<u16>((3 << 6) | 2));
+    Rig r;
+    std::atomic<bool> done{false};
+    std::thread ticker([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            u32 budget = 2;
+            (void)r.blitter.run(budget);
+            std::this_thread::yield();
+        }
+    });
+    u32 wrong = 0;
+    u32 refused = 0;
+    for (u32 round = 0; round < 100000; ++round) {
+        put_edges(r);
+        while (!r.blitter.try_hold()) {
+            ++refused;
+            std::this_thread::yield();
+        }
+        r.blitter.start(bltsize_of(static_cast<u16>((3 << 6) | 2)));
+        r.blitter.release();
+        while (r.blitter.busy()) {
+            std::this_thread::yield();
+        }
+        for (u32 i = 0; i < 6; ++i) {
+            wrong += r.get(kEdges + i * 2) != reference.get(kEdges + i * 2) ? 1 : 0;
+        }
+    }
+    done.store(true, std::memory_order_release);
+    ticker.join();
+    CHECK_EQ(wrong, 0u);
+    (void)refused;
+}
+
 }
 
 int main() {
@@ -1259,5 +1582,14 @@ int main() {
     a_write_runs_a_big_blit_as_far_as_the_largest_bltsize();
     a_write_ends_the_largest_bltsize_blit_and_line();
     a_write_takes_the_place_of_a_started_blit();
+    a_run_during_a_writes_blit_leaves_its_rows_alone();
+    a_run_during_a_writes_line_leaves_its_pixels_alone();
+    a_descending_fill_and_a_plain_copy_match_the_reference();
+    a_run_after_a_write_ended_changes_nothing();
+    a_big_blit_still_ends_through_repeated_runs();
+    a_write_holds_the_blitter_while_its_rows_run();
+    a_hold_in_hand_starts_a_blit_for_run();
+    writes_and_ticks_never_deadlock_and_apply_every_blit_once();
+    tries_and_ticks_never_deadlock_and_apply_every_blit_once();
     return check::finish("test_blitter");
 }
