@@ -5732,6 +5732,167 @@ void a_longer_loop_that_reads_a_hardware_register_halts() {
     g_jit.set_idle_hooks({});
 }
 
+// The disk interrupt request a counted wait polls: bit 1 of $DFF01E stays
+// clear until done, and the hardware says every read keeps the wait going.
+struct CountedBeam {
+    IdleHost* idle = nullptr;
+    u32 reads = 0;
+    u32 asked = 0;
+    u32 address = 0;
+    u32 bytes = 0;
+    bool keeps_ok = true;
+    bool done = false;
+    bool no_end = false;
+    u64 now_us = 0;
+    u64 last_until = 0;
+
+    static u32 read(void* ctx, u32 address, u32 bytes) {
+        CountedBeam& b = *static_cast<CountedBeam*>(ctx);
+        ++b.reads;
+        return address == 0xDFF01E && bytes == 1 && !b.done ? 0 : 2;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32 address, u32 bytes, const IdleKeep& keep) {
+        CountedBeam& b = *static_cast<CountedBeam*>(ctx);
+        b.address = address;
+        b.bytes = bytes;
+        b.keeps_ok = b.keeps_ok && keep(0) && !keep(2);
+        if (++b.asked > 1) {
+            return 0;
+        }
+        b.now_us = b.idle->clock;
+        b.last_until = b.no_end ? ~0ull : b.now_us + 500;
+        return b.last_until;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0x1000000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+// Toki's trackloader counts D2 down while it polls the disk interrupt
+// request: btst #1,$1f(a6); bne.s done; subq.l #1,d2; bne.s back.
+constexpr std::initializer_list<u16> kCountedWait = {0x082E, 0x0001, 0x001F, 0x6606,
+                                                     0x5382, 0x66F4, 0x4E71};
+
+void a_counted_wait_halts_and_counts_down_by_time() {
+    constexpr u32 kClock = 7093790;
+    Rig r;
+    IdleHost idle;
+    CountedBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(kClock);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = 0xDFEFFF;
+    r.cpu().d[2] = 100000;
+    u32 reads_at_halt = 0;
+    idle.on_halt = [&] {
+        reads_at_halt = beam.reads;
+        idle.clock = idle.until;
+        beam.done = true;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK_EQ(beam.address, 0xDFF01Eu);
+    CHECK_EQ(beam.bytes, 1u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(idle.until, beam.now_us + 500);
+    CHECK_EQ(idle.until, beam.last_until);
+    // The halt lasted its 500 us, and the look after it moved the fake
+    // clock on another 50 us.
+    const u32 spent = static_cast<u32>((500 + 50) * u64{kClock} / (u64{42} * 1000000));
+    CHECK_EQ(r.cpu().d[2], 100000u - reads_at_halt - spent);
+    g_jit.set_idle_hooks({});
+}
+
+void a_counted_wait_times_out_in_the_processors_time() {
+    constexpr u32 kClock = 7093790;
+    Rig r;
+    IdleHost idle;
+    CountedBeam beam;
+    beam.idle = &idle;
+    beam.no_end = true;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(kClock);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = 0xDFEFFF;
+    r.cpu().d[2] = 100000;
+    u32 reads_at_halt = 0;
+    idle.on_halt = [&] {
+        reads_at_halt = beam.reads;
+        idle.clock = idle.until;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(beam.last_until, ~0ull);
+    const u64 counter_at_halt = 100000 - reads_at_halt;
+    CHECK_EQ(idle.until, beam.now_us + (counter_at_halt - 1) * 42 * 1000000 / kClock);
+    // The halt left one turn on the counter, which the next turn took off.
+    CHECK_EQ(beam.reads - reads_at_halt, 1u);
+    CHECK_EQ(r.cpu().d[2], 0u);
+    g_jit.set_idle_hooks({});
+}
+
+void a_counted_wait_does_not_halt_without_a_clock() {
+    Rig r;
+    IdleHost idle;
+    CountedBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(0);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = 0xDFEFFF;
+    r.cpu().d[2] = 100000;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 0u);
+    CHECK_EQ(beam.asked, 0u);
+    CHECK_EQ(r.cpu().d[2], 0u);
+    g_jit.set_idle_hooks({});
+}
+
+void a_counted_loop_on_memory_alone_spins_then_halts_to_the_counters_end() {
+    constexpr u32 kClock = 7093790;
+    Rig r;
+    IdleHost idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(kClock);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = kData - 0x1F;
+    r.cpu().d[2] = 100000;
+    r.put8(kData, 0);
+    const u64 blocks_before = g_jit.blocks_entered();
+    u32 looks = 0;
+    u32 looks_at_halt = 0;
+    u64 blocks_at_halt = 0;
+    u64 now_at_halt = 0;
+    idle.on_look = [&] { ++looks; };
+    idle.on_halt = [&] {
+        looks_at_halt = looks;
+        blocks_at_halt = g_jit.blocks_entered() - blocks_before;
+        now_at_halt = idle.clock;
+        idle.clock = idle.until;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(looks_at_halt, 3u);
+    // Each turn runs two blocks: btst with its branch, then subq with its.
+    const u64 counter_at_halt = 100000 - blocks_at_halt / 2;
+    CHECK_EQ(idle.until, now_at_halt + (counter_at_halt - 1) * 42 * 1000000 / kClock);
+    CHECK_EQ(r.cpu().d[2], 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // A longer loop whose hardware reads are two different registers cannot halt.
 struct TwoReads {
     u32 asked = 0;
@@ -6462,6 +6623,10 @@ int main() {
     a_change_while_the_hardware_is_asked_keeps_the_loop_from_halting();
     a_change_wakes_a_processor_that_halts_on_hardware();
     a_longer_loop_that_reads_a_hardware_register_halts();
+    a_counted_wait_halts_and_counts_down_by_time();
+    a_counted_wait_times_out_in_the_processors_time();
+    a_counted_wait_does_not_halt_without_a_clock();
+    a_counted_loop_on_memory_alone_spins_then_halts_to_the_counters_end();
     a_longer_loop_with_two_hardware_reads_does_not_halt();
     a_branch_to_itself_halts_until_its_next_interrupt();
     an_interrupt_due_now_keeps_a_branch_to_itself_from_halting();

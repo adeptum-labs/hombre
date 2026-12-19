@@ -202,17 +202,21 @@ inline bool idle_loop_keeps(const IdleLoop& loop, u32 src, u32 dst) {
 // to a branch back to it, whose other branches all leave the loop. A turn
 // reads memory, may overwrite data registers with what it worked out from
 // that this turn, and may write constant words to hardware registers the
-// caller allows; it reads no register a turn before it wrote. So a turn
-// that goes round again with memory as it was
-// leaves everything as the turn before it did, and it can be worked out
-// without running it.
+// caller allows; it reads no register a turn before it wrote, except a
+// counter that a SUBQ or SUBI moves on. So a turn that goes round again with
+// memory as it was leaves everything as the turn before it did, and it can
+// be worked out without running it.
 inline constexpr u32 kIdleRunInsns = 32;
 
 struct IdleRun {
-    u32 pc;     // the first instruction's address
-    u32 end;    // the address right after the branch back
-    u32 count;  // instructions, the branch back last
-    bool reads; // whether any instruction names memory
+    u32 pc;           // the first instruction's address
+    u32 end;          // the address right after the branch back
+    u32 count;        // instructions, the branch back last
+    bool reads;       // whether any instruction names memory
+    i32 counter = -1;      // data register carried between turns, -1 for none
+    u32 counter_step = 0;  // immediate subtracted each turn
+    u32 counter_bytes = 0; // bytes of the counter: 1, 2 or 4
+    u32 turn_cycles = 0;   // 68000 cycles of a turn that goes round, 0 when none counter
     Insn insns[kIdleRunInsns];
 };
 
@@ -393,6 +397,142 @@ inline u32 sub_ccr(u32 d, u32 s, u32 r, u32 msb) {
     return logic_ccr(r, msb) | (v ? 2u : 0u) | (c ? 1u : 0u);
 }
 
+// Clock cycles on the 68000 an operand takes: byte or word, or long; false
+// for an addressing mode the timing tables do not give.
+inline bool run_ea_cycles(const Ea& ea, bool long_ea, u32& out) {
+    switch (ea.mode) {
+    case Mode::Dn:
+    case Mode::An: out = 0; return true;
+    case Mode::AnInd:
+    case Mode::AnPost: out = long_ea ? 8 : 4; return true;
+    case Mode::AnPre: out = long_ea ? 10 : 6; return true;
+    case Mode::AnDisp:
+    case Mode::AbsW:
+    case Mode::PcDisp: out = long_ea ? 12 : 8; return true;
+    case Mode::AbsL: out = long_ea ? 16 : 12; return true;
+    case Mode::Imm: out = long_ea ? 8 : 4; return true;
+    default: return false;
+    }
+}
+
+}
+
+// Clock cycles on the 68000 of one turn of run that goes round again; 0
+// when an instruction cannot be timed. A 68020 loop has its turn counted
+// the same way, on the 68020's clock. Exits (a Bcc that is not last) are
+// not taken, and the closing branch is.
+inline u32 idle_run_turn_cycles(const IdleRun& run) {
+    u32 total = 0;
+    const auto ea = [](const Ea& operand, Size size, u32& out) {
+        return detail::run_ea_cycles(operand, size == Size::Long, out);
+    };
+    for (u32 i = 0; i < run.count; ++i) {
+        const Insn& in = run.insns[i];
+        const bool last = i + 1 == run.count;
+        const bool long_size = in.size == Size::Long;
+        u32 cycles = 0;
+        u32 operand_cycles = 0;
+        switch (in.op) {
+        case Op::NOP:
+        case Op::MOVEQ:
+            cycles = 4;
+            break;
+        case Op::CLR:
+            cycles = long_size ? 6 : 4;
+            break;
+        case Op::TST:
+            if (!ea(in.dst, in.size, operand_cycles)) {
+                return 0;
+            }
+            cycles = 4 + operand_cycles;
+            break;
+        case Op::MOVE:
+            if (!ea(in.src, in.size, operand_cycles)) {
+                return 0;
+            }
+            cycles = 4 + operand_cycles;
+            if (!ea(in.dst, in.size, operand_cycles)) {
+                return 0;
+            }
+            cycles += operand_cycles;
+            break;
+        case Op::CMP:
+            if (!ea(in.src, in.size, operand_cycles)) {
+                return 0;
+            }
+            cycles = (long_size ? 6 : 4) + operand_cycles;
+            break;
+        case Op::CMPI:
+            if (in.dst.mode == Mode::Dn) {
+                cycles = long_size ? 14 : 8;
+            } else {
+                if (!ea(in.dst, in.size, operand_cycles)) {
+                    return 0;
+                }
+                cycles = (long_size ? 12 : 8) + operand_cycles;
+            }
+            break;
+        case Op::ADD:
+        case Op::SUB:
+        case Op::AND:
+        case Op::OR:
+            if (!ea(in.src, in.size, operand_cycles)) {
+                return 0;
+            }
+            cycles = (long_size ? 6 : 4) + operand_cycles;
+            if (long_size && (in.src.mode == Mode::Dn || in.src.mode == Mode::An ||
+                              in.src.mode == Mode::Imm)) {
+                cycles += 2;
+            }
+            break;
+        case Op::EOR:
+            if (in.src.mode != Mode::Dn || in.dst.mode != Mode::Dn) {
+                return 0;
+            }
+            cycles = long_size ? 8 : 4;
+            break;
+        case Op::ADDI:
+        case Op::SUBI:
+        case Op::ANDI:
+        case Op::ORI:
+        case Op::EORI:
+            cycles = long_size ? 16 : 8;
+            break;
+        case Op::ADDQ:
+        case Op::SUBQ:
+            cycles = long_size ? 8 : 4;
+            break;
+        case Op::BTST:
+            if (in.src.mode != Mode::Imm && in.src.mode != Mode::Dn) {
+                return 0;
+            }
+            if (in.dst.mode == Mode::Dn) {
+                cycles = in.src.mode == Mode::Imm ? 10 : 6;
+            } else {
+                if (!ea(in.dst, Size::Byte, operand_cycles)) {
+                    return 0;
+                }
+                cycles = (in.src.mode == Mode::Imm ? 8 : 4) + operand_cycles;
+            }
+            break;
+        case Op::Bcc:
+            if (in.size != Size::Byte && in.size != Size::Word) {
+                return 0;
+            }
+            cycles = last ? 10 : (in.size == Size::Byte ? 8 : 12);
+            break;
+        case Op::BRA:
+            if (in.size == Size::Long) {
+                return 0;
+            }
+            cycles = 10;
+            break;
+        default:
+            return 0;
+        }
+        total += cycles;
+    }
+    return total;
 }
 
 // Whether the code at pc, decoded from code with the address mask for the
@@ -444,8 +584,60 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
             return false;  // a branch into the loop: no straight line
         }
     }
-    // No register is read before this turn wrote it, if any turn does; every
-    // branch looks only at flags this turn set.
+    // One data register may count down from turn to turn: a SUBQ or SUBI
+    // with an immediate, second to last, whose flags the closing NE branch
+    // tests, and that nothing else reads or writes.
+    i32 counter = -1;
+    u32 counter_step = 0;
+    u32 counter_bytes = 0;
+    if (out.count >= 2) {
+        const Insn& sub = out.insns[out.count - 2];
+        const Insn& last = out.insns[out.count - 1];
+        const u32 last_at = detail::run_insn_pc(out, out.count - 1);
+        if ((sub.op == Op::SUBQ || sub.op == Op::SUBI) && sub.src.mode == Mode::Imm &&
+            sub.dst.mode == Mode::Dn && sub.src.value != 0 && last.op == Op::Bcc &&
+            last.cond == 6 && last_at + 2u + last.dst.value == pc) {
+            const u32 reg = sub.dst.reg;
+            bool alone = true;
+            for (u32 i = 0; i < out.count && alone; ++i) {
+                const Insn& in = out.insns[i];
+                if (in.op == Op::Bcc || in.op == Op::BRA) {
+                    continue;
+                }
+                detail::RunUse use{};
+                (void)detail::run_use(in, use);
+                if (i == out.count - 2) {
+                    alone = use.write == static_cast<i32>(reg);
+                } else {
+                    alone = use.write != static_cast<i32>(reg) &&
+                            use.read[0] != static_cast<i32>(reg) &&
+                            use.read[1] != static_cast<i32>(reg);
+                }
+            }
+            counter_bytes = detail::run_bytes(sub.size);
+            if (alone && counter_bytes != 0) {
+                counter = static_cast<i32>(reg);
+                counter_step = sub.src.value;
+            }
+        }
+    }
+    // A loop that reads no memory is a delay, which keeps running.
+    if (counter >= 0 && !out.reads) {
+        counter = -1;
+    }
+    if (counter >= 0) {
+        const u32 cycles = idle_run_turn_cycles(out);
+        if (cycles == 0) {
+            return false;
+        }
+        out.counter = counter;
+        out.counter_step = counter_step;
+        out.counter_bytes = counter_bytes;
+        out.turn_cycles = cycles;
+    }
+    // No register is read before this turn wrote it, if any turn does, but
+    // the counter the SUB moves on; every branch looks only at flags this
+    // turn set.
     u32 written_anywhere = 0;
     for (u32 i = 0; i < out.count; ++i) {
         detail::RunUse use{};
@@ -470,7 +662,8 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
         (void)detail::run_use(in, use);
         for (u32 k = 0; k < 2; ++k) {
             const i32 r = use.read[k];
-            if (r >= 0 && (written_anywhere >> r & 1) != 0 && written[r] < use.read_bytes[k]) {
+            if (r >= 0 && r != counter && (written_anywhere >> r & 1) != 0 &&
+                written[r] < use.read_bytes[k]) {
                 return false;
             }
         }

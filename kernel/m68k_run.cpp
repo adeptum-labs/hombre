@@ -3393,6 +3393,12 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     const bool auto_cpu = chosen.cpu == monitor_prefs::CpuChoice::Auto;
     jit.set_cpu_model(cpu == monitor_prefs::CpuChoice::M68000 ? m68k::CpuModel::M68000
                                                               : m68k::CpuModel::M68020);
+    // A 68000 runs at twice the colour clock of the machine's video standard
+    // and a 68020 at four times it. The machine starts as PAL, before
+    // g_video_timing is initialised below, and copper_beam_standard holds it.
+    const u32 cpu_clock = timing_of(copper_beam_standard).colour_clock_hz *
+                          (cpu == monitor_prefs::CpuChoice::M68000 ? 2u : 4u);
+    jit.set_cpu_clock(cpu_clock);
     serial::write(cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: processor 68000"
                                                           : "m68k: processor 68020");
     serial::write(auto_cpu ? "\n" : ", as chosen\n");

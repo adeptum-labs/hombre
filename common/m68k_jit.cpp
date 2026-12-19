@@ -2690,6 +2690,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     next_native_ = 2;
     block_limit_ = 64;
     model_ = CpuModel::M68000;
+    clock_hz_ = 0;
     control_ = ControlRegs{};
     address_mask_ = kNoAddressMask;
     code_limit_ = mem.size;
@@ -3027,6 +3028,10 @@ void Jit::set_cpu_model(CpuModel model) {
     pause_world();
     model_ = model;
     write_prelude(address_mask_, window_);
+}
+
+void Jit::set_cpu_clock(u32 hz) {
+    clock_hz_ = hz;
 }
 
 // The mask costs at most one instruction in each of the seven routines that
@@ -3804,7 +3809,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks) {
 // one that reads memory only after spinning kIdleSpinUs, since another
 // processor's store to it wakes nobody and is seen at the next interrupt.
 void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                    const CpuState& cpu, u32 wanted) {
+                    CpuState& cpu, u32 wanted) {
     if (entry.pc != cpu.pc) {
         return;
     }
@@ -3921,10 +3926,52 @@ IdleTurn idle_turn_with_hardware(const IdleRun& run, const CpuState& cpu, u32 ad
 // can be. A loop that stores to memory does not halt, as others write there
 // too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                           const CpuState& cpu, u32 wanted, u64 now, u32 epoch) {
+                           CpuState& cpu, u32 wanted, u64 now, u32 epoch) {
     if (!entry.longer) {
         return false;
     }
+    // A counted wait halts no longer than the turns its counter has left,
+    // and the turns that pass while it halts come off the counter.
+    const IdleRun& run = entry.run;
+    const bool counted = run.counter >= 0;
+    u64 counter_value = 0;
+    u64 turns = 0;
+    u64 counter_bound = ~0ull;
+    if (counted) {
+        if (clock_hz_ == 0) {
+            return true;
+        }
+        const u32 bytes = run.counter_bytes;
+        const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
+        counter_value = cpu.d[run.counter] & mask;
+        if (counter_value == 0) {
+            counter_value = u64{1} << (bytes * 8);
+        }
+        const u64 step = run.counter_step;
+        if (counter_value % step != 0) {
+            return true;
+        }
+        turns = counter_value / step;
+        if (turns <= 1) {
+            return true;
+        }
+        counter_bound =
+            now + (turns - 1) * u64{run.turn_cycles} * 1000000 / clock_hz_;
+    }
+    const auto spend_turns = [&] {
+        if (!counted) {
+            return;
+        }
+        const u32 bytes = run.counter_bytes;
+        const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
+        const u64 elapsed = idle_.now_us(idle_.ctx) - now;
+        u64 spent = elapsed * clock_hz_ / (u64{run.turn_cycles} * 1000000);
+        if (spent > turns - 1) {
+            spent = turns - 1;
+        }
+        const u32 left = static_cast<u32>(counter_value - spent * run.counter_step);
+        cpu.d[run.counter] = (cpu.d[run.counter] & ~mask) | (left & mask);
+    };
     const GuestMemory& mem = machine_->mem;
     const auto in_hardware = [this](u32 address, u32 bytes) {
         return hardware_.present() && address < hardware_.end &&
@@ -4036,10 +4083,17 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             })};
         u64 until = hardware_.steady_while(hardware_.ctx, hardware_address, hardware_bytes,
                                            keep);
-        if (until == 0 || !idle_interrupt_due(wanted, until)) {
+        if (until == 0) {
+            return true;
+        }
+        if (counter_bound < until) {
+            until = counter_bound;
+        }
+        if (!idle_interrupt_due(wanted, until)) {
             return true;
         }
         idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+        spend_turns();
         return true;
     }
     const IdleTurn turn = idle_run_turn(entry.run, cpu, address_mask_, read_memory,
@@ -4055,10 +4109,14 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             return true;
         }
     }
+    if (counter_bound < until) {
+        until = counter_bound;
+    }
     if (!idle_interrupt_due(wanted, until)) {
         return true;
     }
     idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+    spend_turns();
     return true;
 }
 

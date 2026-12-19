@@ -371,6 +371,10 @@ public:
     void set_cpu_model(CpuModel model);
     CpuModel cpu_model() const { return model_; }
 
+    // The processor's clock in Hz, for the time a counted wait takes; 0 when
+    // unknown, which keeps a counted wait from halting. init sets it to 0.
+    void set_cpu_clock(u32 hz);
+
     // The machine's control registers. The vector table lies at vbr under a
     // 68020; cacr keeps the cache enables and freeze bits CacheControl sets.
     ControlRegs& control() { return control_; }
@@ -749,10 +753,10 @@ private:
     // code, would go round again with the registers and memory as they are,
     // until something could change that.
     void idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                   const CpuState& cpu, u32 wanted);
+                   CpuState& cpu, u32 wanted);
     // The same for a longer loop: true when it is one, halted or not.
     bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                          const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
+                          CpuState& cpu, u32 wanted, u64 now, u32 epoch);
     // The same for a loop that calls a subroutine: true when it is one.
     bool idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                          const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
@@ -802,6 +806,7 @@ private:
     usize used_ = 0;
     u32 block_limit_ = 64;
     CpuModel model_ = CpuModel::M68000;
+    u32 clock_hz_ = 0;  // the processor's clock, 0 when unknown
     ControlRegs control_{};
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;

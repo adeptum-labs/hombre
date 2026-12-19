@@ -444,8 +444,26 @@ void a_bit_test_leaves_the_other_flags() {
 }
 
 void loops_that_carry_or_change_more_are_not_long_waits() {
-    // subq.w #1,d0; tst.w $40000.l; beq.s back: a counter
+    // subq.w #1,d0; tst.w $40000.l; beq.s back: not closed on the counter
     CHECK(!run_recognised({0x5340, 0x4A79, 0x0004, 0x0000, 0x67F6}));
+    // tst.w d0; subq.w #1,d0; bne.s back: the counter is also read
+    CHECK(!run_recognised({0x4A40, 0x5340, 0x66FA}));
+    // move.w d0,$40000.l; subq.w #1,d0; bne.s back: the counter is stored
+    CHECK(!run_recognised({0x33C0, 0x0004, 0x0000, 0x5340, 0x66F6}));
+    // btst d0,$40000.l; subq.w #1,d0; bne.s back: the counter is a bit number
+    CHECK(!run_recognised({0x0139, 0x0004, 0x0000, 0x5340, 0x66F6}));
+    // subq.w #1,d0; subq.w #1,d1; bne.s back: two registers carried
+    CHECK(!run_recognised({0x5340, 0x5341, 0x66FA}));
+    // sub.l d1,d0; bne.s back: changed by a register
+    CHECK(!run_recognised({0x9081, 0x66FC}));
+    // tst.w $40000.l; subq.w #1,d0; beq.s back: closed by another condition
+    CHECK(!run_recognised({0x4A79, 0x0004, 0x0000, 0x5340, 0x67F6}));
+    // subq.l #1,d0; bne.s back: a delay that reads nothing
+    CHECK(!run_recognised({0x5380, 0x66FC}));
+    // moveq #1,d1; subq.l #1,d0; bne.s back: a delay that reads nothing
+    CHECK(!run_recognised({0x7201, 0x5380, 0x66FA}));
+    // subq.w #1,d0; nop; bne.s back: the SUB is not second to last
+    CHECK(!run_recognised({0x5340, 0x4E71, 0x66FA}));
     // move.w d0,$40000.l; tst.w $40002.l; beq.s back: a register stored
     CHECK(!run_recognised({0x33C0, 0x0004, 0x0000, 0x4A79, 0x0004, 0x0002, 0x67F2}));
     // bsr.w; tst.w $40000.l; beq.s back
@@ -477,6 +495,39 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     nops.back() = 0x4E71;
     nops.push_back(0x60BE);
     CHECK(!run_recognised_words(nops));
+}
+
+void a_counted_wait_is_a_longer_wait() {
+    IdleRun run{};
+    CHECK_EQ(run.counter, -1);
+    // Toki's trackloader: btst #1,$1f(a6); bne.s done; subq.l #1,d2; bne.s back
+    CHECK(recognise_run({0x082E, 0x0001, 0x001F, 0x6606, 0x5382, 0x66F4}, run));
+    CHECK_EQ(run.pc, kAt);
+    CHECK_EQ(run.end, kAt + 12);
+    CHECK_EQ(run.count, 4u);
+    CHECK(run.reads);
+    CHECK_EQ(run.counter, 2);
+    CHECK_EQ(run.counter_step, 1u);
+    CHECK_EQ(run.counter_bytes, 4u);
+    CHECK_EQ(run.turn_cycles, 42u);
+    // tst.w $40000.l; subq.w #1,d0; bne.s back: closes on the counter's NE
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x5340, 0x66F6}, run));
+    CHECK_EQ(run.counter, 0);
+    CHECK_EQ(run.counter_step, 1u);
+    CHECK_EQ(run.counter_bytes, 2u);
+}
+
+void a_counted_wait_turn_takes_its_68000_cycles() {
+    IdleRun run{};
+    // btst #1,$1f(a6): 8 + 8; bne.s not taken: 8; subq.l #1,d2: 8;
+    // bne.s taken: 10.
+    CHECK(recognise_run({0x082E, 0x0001, 0x001F, 0x6606, 0x5382, 0x66F4}, run));
+    CHECK_EQ(idle_run_turn_cycles(run), 42u);
+    CHECK_EQ(run.turn_cycles, 42u);
+    // tst.w $dff01e.l: 4 + 12; subq.w #1,d0: 4; bne.s taken: 10.
+    CHECK(recognise_run({0x4A79, 0x00DF, 0xF01E, 0x5340, 0x66F6}, run));
+    CHECK_EQ(idle_run_turn_cycles(run), 30u);
+    CHECK_EQ(run.turn_cycles, 30u);
 }
 
 // A branch to itself is a wait with nothing to read: the work is in its
@@ -835,6 +886,8 @@ int main() {
     a_loop_sets_the_flags_its_branches_look_at();
     a_bit_test_leaves_the_other_flags();
     loops_that_carry_or_change_more_are_not_long_waits();
+    a_counted_wait_is_a_longer_wait();
+    a_counted_wait_turn_takes_its_68000_cycles();
     a_branch_to_itself_is_a_wait();
     long_branch_loops_wait_on_a_68020();
     a_turn_whose_reads_are_not_plain_has_no_known_outcome();
