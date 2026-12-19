@@ -835,20 +835,20 @@ struct FrameGolden {
 };
 
 const FrameGolden kFrameGoldens[] = {
-    {"hombre", "monitor", false, 0x532a6bf9, 0x4c368531},
-    {"hombre", "monitor", true, 0x532a6bf9, 0x8e2e4287},
+    {"hombre", "monitor", false, 0x3bcace9b, 0x4c368531},
+    {"hombre", "monitor", true, 0x3bcace9b, 0x8e2e4287},
     {"hombre", "settings", false, 0xaf465b7c, 0x4c368531},
     {"hombre", "settings", true, 0x43465b80, 0x8e2e4287},
-    {"workbench31", "monitor", false, 0xa995aa86, 0x90b1a545},
-    {"workbench31", "monitor", true, 0xa995aa86, 0xc6758e5d},
+    {"workbench31", "monitor", false, 0x29790e85, 0x90b1a545},
+    {"workbench31", "monitor", true, 0x29790e85, 0xc6758e5d},
     {"workbench31", "settings", false, 0x8d55a967, 0x90b1a545},
     {"workbench31", "settings", true, 0x9451bead, 0xc6758e5d},
-    {"os4", "monitor", false, 0xd936453b, 0xec87ba04},
-    {"os4", "monitor", true, 0x0a55751d, 0xc20b1940},
+    {"os4", "monitor", false, 0x560e1afe, 0xec87ba04},
+    {"os4", "monitor", true, 0x73e5e542, 0xc20b1940},
     {"os4", "settings", false, 0xb6e664da, 0xec87ba04},
     {"os4", "settings", true, 0xac2cfb75, 0xc20b1940},
-    {"elementary", "monitor", false, 0xaac977fc, 0xaa7e9c3c},
-    {"elementary", "monitor", true, 0xfc5aeca1, 0x64784d7e},
+    {"elementary", "monitor", false, 0x8288752d, 0xaa7e9c3c},
+    {"elementary", "monitor", true, 0x0591569a, 0x64784d7e},
     {"elementary", "settings", false, 0x55acf1bb, 0xaa7e9c3c},
     {"elementary", "settings", true, 0xde434076, 0x64784d7e},
 };
