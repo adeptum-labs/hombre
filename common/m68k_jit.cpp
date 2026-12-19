@@ -1114,11 +1114,28 @@ public:
     // Leaves the block for next if the chain has stored to translated code:
     // what follows in the block may be what it overwrote. RBX points at the
     // chain's state, which starts with the CpuState.
+    //
+    // A 68000 has already prefetched the next instruction's opcode word, so
+    // a store to that one word alone does not change what runs next: its old
+    // translation stands for this block.
     void leave_if_code_written(u32 next) {
         e_.mov_load(RAX, RBX, __builtin_offsetof(detail::ChainState, code_written), 8);
         e_.movzx(RAX, RAX, 8);
         e_.alu_ri(Alu::Cmp, RAX, 0, 32);
         const usize keep = e_.jcc_rel32(Cc::E);
+        if (model_ == CpuModel::M68000) {
+            e_.mov_load(RAX, RBX, __builtin_offsetof(detail::ChainState, code_low), 32);
+            e_.alu_ri(Alu::Cmp, RAX, static_cast<i32>(next), 32);
+            const usize below = e_.jcc_rel32(Cc::B);
+            e_.mov_load(RAX, RBX, __builtin_offsetof(detail::ChainState, code_high), 32);
+            e_.alu_ri(Alu::Cmp, RAX, static_cast<i32>(next + 2u), 32);
+            const usize within = e_.jcc_rel32(Cc::BE);
+            e_.patch(below);
+            end_at(next);
+            e_.patch(within);
+            e_.patch(keep);
+            return;
+        }
         end_at(next);
         e_.patch(keep);
     }

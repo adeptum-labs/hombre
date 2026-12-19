@@ -203,6 +203,19 @@ void an_odd_store_over_translated_code_drops_its_block() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+// A 68020 fetches the next opcode after a store, so a store to it runs the
+// new word.
+void a_store_to_the_next_opcode_runs_the_new_word() {
+    Rig020 r;
+    CHECK(g_jit020.set_code_watch(&g_marks));
+    // move.w d0,(a0) ; moveq #1,d1
+    r.program(kCode, {0x3080, 0x7201});
+    r.cpu().a[0] = kCode + 2;
+    r.cpu().d[0] = 0x7202;  // moveq #2,d1
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 2u);
+}
+
 void exits_report_the_instruction_address() {
     for (CpuModel model : {CpuModel::M68000, CpuModel::M68020}) {
         {
@@ -1435,6 +1448,7 @@ int main() {
     a_long_past_the_end_of_memory_is_a_bus_error();
     odd_hardware_accesses_split_into_bytes_and_words();
     an_odd_store_over_translated_code_drops_its_block();
+    a_store_to_the_next_opcode_runs_the_new_word();
     exits_report_the_instruction_address();
     trace_with_t1_uses_a_format_2_frame();
     t0_traces_only_a_change_of_flow();

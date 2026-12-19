@@ -4856,17 +4856,80 @@ void a_store_reaching_code_with_its_last_byte_drops_the_blocks() {
     CHECK_EQ(r.cpu().d[0], 2u);  // MOVEQ #2,D0 stands where the first ADDQ did
 }
 
-// A store over a later instruction of its own block takes effect.
+// A store over a later instruction of its own block, past the next opcode,
+// takes effect. The next opcode is prefetched on a 68000, so the store must
+// not be to that word.
 void a_store_ahead_in_its_block_takes_effect() {
     Rig r;
     CHECK(g_jit.set_code_watch(&g_code_marks));
     const u32 at = 0x20000;
-    const u32 target = at + 8;
+    const u32 target = at + 10;
     r.program(at, {0x33FC, 0x7002, static_cast<u16>(target >> 16),
                    static_cast<u16>(target),  // MOVE.W #$7002,target
+                   0x4E71,                    // NOP at the next opcode
                    0x7001});                  // MOVEQ #1,D0, overwritten
     CHECK_EQ(r.go(at), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// A store to the instruction after the next opcode changes that instruction.
+void a_store_after_the_next_opcode_runs_the_new_word() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    // MOVE.W D0,(A0) ; MOVEQ #1,D1 ; MOVEQ #1,D2
+    r.program(at, {0x3080, 0x7201, 0x7401});
+    r.cpu().a[0] = at + 4;
+    r.cpu().d[0] = 0x7402;  // MOVEQ #2,D2
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.cpu().d[2], 2u);
+}
+
+// A 68000 has prefetched the next opcode word, so a store to it runs the old
+// opcode; a later run translates the word memory holds by then.
+void a_store_to_the_next_opcode_runs_the_old_word() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    // MOVE.W D0,(A0) ; MOVEQ #1,D1
+    r.program(at, {0x3080, 0x7201});
+    r.cpu().a[0] = at + 2;
+    r.cpu().d[0] = 0x7202;  // MOVEQ #2,D1
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.get16(at + 2), 0x7202u);
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 2u);
+}
+
+// A store to the next opcode of a longer instruction leaves the old
+// instruction to run whole.
+void a_store_to_the_next_opcode_keeps_a_longer_old_instruction() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    // MOVE.W D0,(A0) ; MOVE.W #$1234,D1
+    r.program(at, {0x3080, 0x323C, 0x1234});
+    r.cpu().a[0] = at + 2;
+    r.cpu().d[0] = 0x7202;  // MOVEQ #2,D1
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 0x1234u);
+}
+
+// A byte store to the low byte of the next opcode word also runs the old
+// opcode.
+void a_byte_store_to_the_next_opcode_runs_the_old_word() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    const u32 at = 0x20000;
+    // MOVE.B D0,(A0) ; MOVEQ #1,D1
+    r.program(at, {0x1080, 0x7201});
+    r.cpu().a[0] = at + 3;
+    r.cpu().d[0] = 0x7202;  // MOVEQ #2,D1
+    CHECK_EQ(r.go(at), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 1u);
+    CHECK_EQ(r.get16(at + 2), 0x7202u);
 }
 
 // Code the host wrote over runs anew once the translator is told of it.
@@ -6798,6 +6861,10 @@ void translator_tests() {
     a_block_patched_repeatedly_runs_each_patch();
     a_store_reaching_code_with_its_last_byte_drops_the_blocks();
     a_store_ahead_in_its_block_takes_effect();
+    a_store_after_the_next_opcode_runs_the_new_word();
+    a_store_to_the_next_opcode_runs_the_old_word();
+    a_store_to_the_next_opcode_keeps_a_longer_old_instruction();
+    a_byte_store_to_the_next_opcode_runs_the_old_word();
     a_reported_host_write_drops_the_blocks();
     a_dropped_block_leaves_its_other_words_unwatched();
     code_written_while_it_is_translated_runs_as_stored();
