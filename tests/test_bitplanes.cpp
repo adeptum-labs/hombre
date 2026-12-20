@@ -1242,6 +1242,30 @@ void begin_line_takes_the_fine_window_edges() {
 
 }
 
+// The fetch slots a line takes: with 64-bit low resolution fetches the first
+// eight colour clocks of each 32-clock unit hold all eight planes; with four
+// planes of 16 bits only the odd slots of each block do.
+void fetch_slots_follow_the_fetch_width_and_planes() {
+    PlaneFetch eight{};
+    eight.planes = 8;
+    eight.factor = 2;
+    eight.clocks = 0x68;
+    for (u32 hpos = 0xC8; hpos < 0xD0; ++hpos) {
+        CHECK(fetch_takes_slot(eight, 0x68, hpos));
+    }
+    CHECK(!fetch_takes_slot(eight, 0x68, 0xD0));
+    CHECK(!fetch_takes_slot(eight, 0x68, 0x70));
+    CHECK(!fetch_takes_slot(eight, 0x68, 0x67));
+
+    PlaneFetch four{};
+    four.planes = 4;
+    four.factor = 0;
+    four.clocks = 0x20;
+    for (u32 offset = 0; offset < 0x20; ++offset) {
+        CHECK_EQ(fetch_takes_slot(four, 0x38, 0x38 + offset), (offset & 1) != 0);
+    }
+}
+
 int main() {
     random_lines_give_the_same_pixels();
     every_delay_pair_gives_the_same_pixels();
@@ -1272,5 +1296,6 @@ int main() {
     random_lines_give_the_same_rows();
     the_window_edges_fall_between_pixels();
     begin_line_takes_the_fine_window_edges();
+    fetch_slots_follow_the_fetch_width_and_planes();
     return check::finish("test_bitplanes");
 }

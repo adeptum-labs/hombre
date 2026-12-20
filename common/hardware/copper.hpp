@@ -43,11 +43,12 @@
 // (jump): the rest of the list it leaves never runs, so a COP1LC that list
 // would load for the next frame keeps what the processor wrote.
 //
-// The beam moves on 4 colour clocks for every instruction and on to the
-// place a WAIT names, so a list that loops for ever ends with the frame;
-// a cap on the instructions bounds it besides. A fetch outside chip memory,
-// or from the hardware's addresses within it, stops the copper for the
-// frame, as does a MOVE to a register it may not write.
+// The beam moves on 4 colour clocks for every instruction, waiting where a
+// bitplane fetch slot holds the copper off the bus, and on to the place a
+// WAIT names, so a list that loops for ever ends with the frame; a cap on
+// the instructions bounds it besides. A fetch outside chip memory, or from
+// the hardware's addresses within it, stops the copper for the frame, as
+// does a MOVE to a register it may not write.
 //
 // A MOVE to BLTSIZE starts a blit that runs on beside the copper, as many
 // rows at a time as the blitter's words allowed for the call take, and on
@@ -210,7 +211,8 @@ public:
 private:
     enum class Step { Next, Stop, Stall };
 
-    Step step();
+    Step step(u64 until);
+    u64 first_free_cycle(u64 pos);
     bool waits_for_blitter(u16 first, u16 second);
     Step move(u32 reg, u16 value);
     bool wait(u16 first, u16 second);
@@ -247,6 +249,12 @@ private:
     u64 pending_end_ = 0;
     // The colour clocks the last line's fetch took.
     u32 busy_ = 0;
+    // The last line whose fetch started, where its fetch starts and the
+    // fetch itself, planes 0 when the line fetched none; no line before the
+    // first fetch.
+    u32 slot_line_ = ~0u;
+    u32 slot_start_ = 0;
+    PlaneFetch slot_fetch_{};
     BlitShadow* shadow_ = nullptr;
     bool skip_ = false;
     bool stopped_ = false;

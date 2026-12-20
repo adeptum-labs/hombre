@@ -32,9 +32,8 @@ namespace {
 // Every line counts colour clocks 0 to 0xE2; NTSC's longer lines are
 // taken as the others.
 constexpr u32 kLineClocks = kBeamLineClocks;
-// An instruction takes two fetches of two colour clocks each, and the
-// copper wakes from a WAIT a fetch after the beam reaches its place.
-constexpr u32 kInstructionClocks = 4;
+// The copper wakes from a WAIT 2 colour clocks after the beam reaches its
+// place.
 constexpr u32 kWakeClocks = 2;
 // WAIT and SKIP compare the line's low 8 bits and the colour clock's bits 7
 // to 1. Line bit 7 has no enable bit: it is always compared.
@@ -307,6 +306,9 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     pending_line_ = 0;
     pending_end_ = 0;
     busy_ = 0;
+    slot_line_ = ~0u;
+    slot_start_ = 0;
+    slot_fetch_ = PlaneFetch{};
     skip_ = false;
     stopped_ = false;
     late_before_ = 0;
@@ -445,13 +447,15 @@ void CopperBeam::run_until(u64 pos) {
         (void)chips_->run_blit(blit_words_);
     }
     while (!stopped_ && pos_ < until && out_->instructions < kCopperMaxInstructions) {
-        const Step done = step();
+        const Step done = step(until);
         if (done == Step::Stop) {
             stopped_ = true;
             break;
         }
         if (done == Step::Stall) {
-            pos_ = until;
+            if (pos_ < until) {
+                pos_ = until;
+            }
             break;
         }
         ++out_->instructions;
@@ -493,8 +497,35 @@ bool CopperBeam::waits_for_blitter(u16 first, u16 second) {
     return needs_idle && chips_->blitter_busy() && chips_->run_blit(blit_words_);
 }
 
-// Runs one instruction, or stalls before it for the blitter.
-CopperBeam::Step CopperBeam::step() {
+// The first colour clock from pos on, stepping 2 at a time, whose copper
+// memory cycle no plane fetch slot takes.
+u64 CopperBeam::first_free_cycle(u64 pos) {
+    fetch_lines_before(pos);
+    for (;; pos += 2) {
+        const u32 line = static_cast<u32>(pos / kLineClocks);
+        const u32 hpos = static_cast<u32>(pos % kLineClocks);
+        PlaneFetch fetch{};
+        u32 start = 0;
+        if (slot_line_ == line) {
+            fetch = slot_fetch_;
+            start = slot_start_;
+        } else if (fetched_ <= line && in_vertical_window(chips_->window_edges(), line)) {
+            fetch = plane_fetch(*chips_);
+            start = fetch_start(*chips_);
+        }
+        if (!fetch_takes_slot(fetch, start, hpos & ~1u)) {
+            return pos;
+        }
+    }
+}
+
+// Runs one instruction, or stalls before it for the blitter or for a plane
+// fetch slot that holds the instruction's first fetch at or past until.
+CopperBeam::Step CopperBeam::step(u64 until) {
+    pos_ = first_free_cycle(pos_);
+    if (pos_ >= until) {
+        return Step::Stall;
+    }
     u16 first = 0;
     u16 second = 0;
     if (!memory_.read_word(pc_, first) || !memory_.read_word(pc_ + 2, second)) {
@@ -513,10 +544,10 @@ CopperBeam::Step CopperBeam::step() {
             pc_ -= 4;
             return done;
         }
-        pos_ += kInstructionClocks;
+        pos_ = first_free_cycle(pos_ + 2) + 2;
         return done;
     }
-    pos_ += kInstructionClocks;
+    pos_ = first_free_cycle(pos_ + 2) + 2;
     if ((second & 1) != 0) {
         skip_ = reached(pos_, first, second);
         return Step::Next;
@@ -660,11 +691,17 @@ void CopperBeam::fetch_line(u32 line, bool started) {
     if (!started) {
         out_->bitplanes[line].planes = 0;
         busy_ = 0;
+        slot_line_ = line;
+        slot_start_ = 0;
+        slot_fetch_ = PlaneFetch{};
         return;
     }
     const FetchedPlanes fetched =
         fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line], false);
     busy_ = fetched.clocks;
+    slot_line_ = line;
+    slot_fetch_ = fetched.planes != 0 ? plane_fetch(*chips_) : PlaneFetch{};
+    slot_start_ = fetched.planes != 0 ? fetch_start(*chips_) : 0;
     if (fetched.planes != 0) {
         pending_planes_ = fetched.planes;
         pending_line_ = line;

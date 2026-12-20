@@ -1556,6 +1556,80 @@ void a_fetch_start_the_beam_has_passed_waits_a_line() {
     CHECK_EQ(r.frame->bitplanes[0x53].data[0][0], 0x1002u);
 }
 
+// The plane fetch slots hold the copper off the bus until the fetch's last
+// slot is past, so the pointers the list writes then stand for the next
+// line rather than taking the fetch's modulo.
+void eight_aga_planes_keep_the_copper_off_their_slots() {
+    constexpr u32 kNew6 = 0x10000;
+    constexpr u32 kNew7 = 0x11000;
+    constexpr u32 kNew8 = 0x12000;
+    Rig r(0x40000);
+    r.chips.set_chipset(Chipset::Aga);
+    enable_bitplanes(r);
+    std::vector<u16> list{0x01FC, 0x0003, 0x0100, 0x0210, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                          0x0092, 0x0068, 0x0094, 0x00B0, 0x0108, 0x0100, 0x010A, 0x0100};
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u32 at = 0x4000 + plane * 0x200;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+    }
+    list.insert(list.end(), {0x50C9, 0xFFFE,
+                             0x00F4, static_cast<u16>(kNew6 >> 16),
+                             0x00F6, static_cast<u16>(kNew6),
+                             0x00F8, static_cast<u16>(kNew7 >> 16),
+                             0x00FA, static_cast<u16>(kNew7),
+                             0x00FC, static_cast<u16>(kNew8 >> 16),
+                             0x00FE, static_cast<u16>(kNew8),
+                             0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+    r.put(kNew6, {0x1111});
+    r.put(kNew6 + 0x100, {0x2222});
+    r.put(kNew7, {0x3333});
+    r.put(kNew7 + 0x100, {0x4444});
+    r.put(kNew8, {0x5555});
+    r.put(kNew8 + 0x100, {0x6666});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x51].data[5][0], 0x1111u);
+    CHECK_EQ(r.frame->bitplanes[0x51].data[6][0], 0x3333u);
+    CHECK_EQ(r.frame->bitplanes[0x51].data[7][0], 0x5555u);
+}
+
+// High resolution planes take a slot on every even colour clock of their
+// fetch, holding the copper off the bus; low resolution ones take only the
+// slots of the planes they fetch.
+void high_resolution_planes_hold_the_copper_off_the_bus() {
+    const auto split = [](u16 con0, u16 start, u16 stop) {
+        Rig r;
+        enable_bitplanes(r);
+        std::vector<u16> list{0x0100, con0, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                              0x0092, start, 0x0094, stop};
+        const u32 planes = (con0 >> 12) & 7;
+        for (u32 plane = 0; plane < planes; ++plane) {
+            const u32 at = 0x4000 + plane * 0x200;
+            const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+            list.insert(list.end(), {reg, static_cast<u16>(at >> 16),
+                                     static_cast<u16>(reg + 2), static_cast<u16>(at)});
+        }
+        list.insert(list.end(), {0x5041, 0xFFFE, 0x0180, kRed, 0xFFFF, 0xFFFE});
+        u32 at = kList;
+        for (u16 word : list) {
+            r.put(at, {word});
+            at += 2;
+        }
+        r.run(kPalTiming);
+        CHECK_EQ(r.frame->line[0x50].count, 2u);
+        return u32{r.frame->line[0x50].segments[1].hpos};
+    };
+    CHECK_EQ(split(0xC200, 0x003C, 0x00D4), 0xDCu);
+    CHECK_EQ(split(0x4200, 0x0038, 0x00D0), 0x42u);
+    CHECK_EQ(split(0x6200, 0x0038, 0x00D0), 0x44u);
+}
+
 // Each frame looks at every row once, from where the frame before stopped.
 void the_row_sweep_goes_on_where_it_stopped() {
     RowSweep sweep;
@@ -2767,6 +2841,8 @@ int main() {
     copper_bltsizh_starts_a_big_blit();
     a_copper_blit_waits_while_a_write_holds_the_blitter();
     a_fetch_start_the_beam_has_passed_waits_a_line();
+    eight_aga_planes_keep_the_copper_off_their_slots();
+    high_resolution_planes_hold_the_copper_off_the_bus();
     the_row_sweep_goes_on_where_it_stopped();
     the_row_sweep_counts_the_rows_looked_at();
     rows_come_due_through_the_frame();

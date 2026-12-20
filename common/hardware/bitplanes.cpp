@@ -222,6 +222,25 @@ PlaneFetch plane_fetch(CustomChips& chips) {
                       (units - 1) * unit + kBlockClocks};
 }
 
+bool fetch_takes_slot(const PlaneFetch& fetch, u32 start, u32 hpos) {
+    if (fetch.planes == 0 || hpos < start || hpos >= start + fetch.clocks) {
+        return false;
+    }
+    const u32 res = fetch.shres ? 2 : fetch.hires ? 1 : 0;
+    const u32 cycle = (kBlockClocks >> res) << fetch.factor;
+    const u32 block = cycle < kBlockClocks ? cycle : kBlockClocks;
+    const u32 at = (hpos - start) % cycle;
+    if (at >= block) {
+        return false;
+    }
+    // The plane in each slot of a fetch block, plane 1 last.
+    constexpr u8 kSlots8[] = {8, 4, 6, 2, 7, 3, 5, 1};
+    constexpr u8 kSlots4[] = {4, 2, 3, 1};
+    constexpr u8 kSlots2[] = {2, 1};
+    const u32 plane = block == 8 ? kSlots8[at] : block == 4 ? kSlots4[at] : kSlots2[at];
+    return plane <= fetch.planes;
+}
+
 u32 line_colours(const BitplaneLine& line) {
     if (line.ham) {
         return line.planes > CustomChips::kOcsBitplanes ? 64 : 16;

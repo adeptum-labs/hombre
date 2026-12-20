@@ -140,6 +140,10 @@ struct PlaneFetch {
 
 PlaneFetch plane_fetch(CustomChips& chips);
 
+// Whether the fetch that starts at colour clock start of a line has a
+// plane's slot at colour clock hpos of that line.
+bool fetch_takes_slot(const PlaneFetch& fetch, u32 start, u32 hpos);
+
 // The colour clock the line's fetch starts at.
 u32 fetch_start(CustomChips& chips);
 
