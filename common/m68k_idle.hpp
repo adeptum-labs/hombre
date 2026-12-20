@@ -198,14 +198,18 @@ inline bool idle_loop_keeps(const IdleLoop& loop, u32 src, u32 dst) {
     return cond_holds(loop.cond, ccr);
 }
 
+// What moves a carried counter on: the SUBQ or SUBI of the turn, or the
+// closing DBcc.
+enum class IdleCounterKind : u8 { Sub, Db };
+
 // Longer loops that only wait: straight-line code from a first instruction up
 // to a branch back to it, whose other branches all leave the loop. A turn
 // reads memory, may overwrite data registers with what it worked out from
 // that this turn, and may write constant words to hardware registers the
 // caller allows; it reads no register a turn before it wrote, except a
-// counter that a SUBQ or SUBI moves on. So a turn that goes round again with
-// memory as it was leaves everything as the turn before it did, and it can
-// be worked out without running it.
+// counter that a SUBQ, SUBI or closing DBcc moves on. So a turn that goes
+// round again with memory as it was leaves everything as the turn before it
+// did, and it can be worked out without running it.
 inline constexpr u32 kIdleRunInsns = 32;
 
 struct IdleRun {
@@ -213,8 +217,10 @@ struct IdleRun {
     u32 end;          // the address right after the branch back
     u32 count;        // instructions, the branch back last
     bool reads;       // whether any instruction names memory
+    bool delay = false;    // whether a turn reads no memory
     i32 counter = -1;      // data register carried between turns, -1 for none
-    u32 counter_step = 0;  // immediate subtracted each turn
+    IdleCounterKind counter_kind = IdleCounterKind::Sub;
+    u32 counter_step = 0;  // immediate subtracted each turn, 1 for a DBcc
     u32 counter_bytes = 0; // bytes of the counter: 1, 2 or 4
     u32 turn_cycles = 0;   // 68000 cycles of a turn that goes round, 0 when none counter
     Insn insns[kIdleRunInsns];
@@ -367,6 +373,23 @@ inline bool run_use(const Insn& in, RunUse& use) {
     }
 }
 
+// Whether no instruction of run but the one at owner reads or writes data
+// register reg.
+inline bool run_alone(const IdleRun& run, u32 reg, u32 owner) {
+    for (u32 i = 0; i < run.count; ++i) {
+        if (i == owner) {
+            continue;
+        }
+        RunUse use{};
+        (void)run_use(run.insns[i], use);
+        if (use.write == static_cast<i32>(reg) || use.read[0] == static_cast<i32>(reg) ||
+            use.read[1] == static_cast<i32>(reg)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The address a memory operand of a turn names; false for no such operand.
 // pc is the address of in.
 inline bool run_address(const Insn& in, const Ea& ea, u32 pc, const CpuState& cpu,
@@ -420,7 +443,7 @@ inline bool run_ea_cycles(const Ea& ea, bool long_ea, u32& out) {
 // Clock cycles on the 68000 of one turn of run that goes round again; 0
 // when an instruction cannot be timed. A 68020 loop has its turn counted
 // the same way, on the 68020's clock. Exits (a Bcc that is not last) are
-// not taken, and the closing branch is.
+// not taken, and the closing branch or DBcc is.
 inline u32 idle_run_turn_cycles(const IdleRun& run) {
     u32 total = 0;
     const auto ea = [](const Ea& operand, Size size, u32& out) {
@@ -521,6 +544,12 @@ inline u32 idle_run_turn_cycles(const IdleRun& run) {
             }
             cycles = last ? 10 : (in.size == Size::Byte ? 8 : 12);
             break;
+        case Op::DBcc:
+            if (!last) {
+                return 0;
+            }
+            cycles = 10;
+            break;
         case Op::BRA:
             if (in.size == Size::Long) {
                 return 0;
@@ -552,7 +581,7 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
             return false;
         }
         const u32 next = at + 2u * in.words;
-        if (in.op == Op::Bcc || in.op == Op::BRA) {
+        if (in.op == Op::Bcc || in.op == Op::BRA || in.op == Op::DBcc) {
             const u32 target = at + 2 + in.dst.value;
             if (target == pc) {
                 closed = true;
@@ -569,13 +598,14 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
         }
         out.insns[out.count] = in;
         // A branch's target is PC-relative, but no memory it reads.
-        const bool branch = in.op == Op::Bcc || in.op == Op::BRA;
+        const bool branch = in.op == Op::Bcc || in.op == Op::BRA || in.op == Op::DBcc;
         out.reads = out.reads || (!branch && (detail::idle_memory(in.src.mode) ||
                                               detail::idle_memory(in.dst.mode)));
         ++out.count;
         at = next;
     }
-    if (!closed || out.count == 0 || (out.count == 1 && out.insns[0].op != Op::BRA)) {
+    if (!closed || out.count == 0 ||
+        (out.count == 1 && out.insns[0].op != Op::BRA && out.insns[0].op != Op::DBcc)) {
         return false;
     }
     out.end = at;
@@ -584,60 +614,54 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
             return false;  // a branch into the loop: no straight line
         }
     }
-    // One data register may count down from turn to turn: a SUBQ or SUBI
-    // with an immediate, second to last, whose flags the closing NE branch
-    // tests, and that nothing else reads or writes.
+    // One data register may count down from turn to turn: the Dn of a
+    // closing DBcc, or a SUBQ or SUBI with an immediate, second to last,
+    // whose flags the closing NE branch tests. Nothing else reads or writes
+    // it.
     i32 counter = -1;
+    IdleCounterKind counter_kind = IdleCounterKind::Sub;
     u32 counter_step = 0;
     u32 counter_bytes = 0;
-    if (out.count >= 2) {
+    const Insn& last = out.insns[out.count - 1];
+    if (last.op == Op::DBcc) {
+        const u32 reg = last.src.reg;
+        if (!detail::run_alone(out, reg, out.count - 1)) {
+            return false;
+        }
+        counter = static_cast<i32>(reg);
+        counter_kind = IdleCounterKind::Db;
+        counter_step = 1;
+        counter_bytes = 2;
+    } else if (out.count >= 2) {
         const Insn& sub = out.insns[out.count - 2];
-        const Insn& last = out.insns[out.count - 1];
         const u32 last_at = detail::run_insn_pc(out, out.count - 1);
         if ((sub.op == Op::SUBQ || sub.op == Op::SUBI) && sub.src.mode == Mode::Imm &&
             sub.dst.mode == Mode::Dn && sub.src.value != 0 && last.op == Op::Bcc &&
             last.cond == 6 && last_at + 2u + last.dst.value == pc) {
             const u32 reg = sub.dst.reg;
-            bool alone = true;
-            for (u32 i = 0; i < out.count && alone; ++i) {
-                const Insn& in = out.insns[i];
-                if (in.op == Op::Bcc || in.op == Op::BRA) {
-                    continue;
-                }
-                detail::RunUse use{};
-                (void)detail::run_use(in, use);
-                if (i == out.count - 2) {
-                    alone = use.write == static_cast<i32>(reg);
-                } else {
-                    alone = use.write != static_cast<i32>(reg) &&
-                            use.read[0] != static_cast<i32>(reg) &&
-                            use.read[1] != static_cast<i32>(reg);
-                }
-            }
             counter_bytes = detail::run_bytes(sub.size);
-            if (alone && counter_bytes != 0) {
+            if (detail::run_alone(out, reg, out.count - 2) && counter_bytes != 0) {
                 counter = static_cast<i32>(reg);
                 counter_step = sub.src.value;
             }
         }
     }
-    // A loop that reads no memory is a delay, which keeps running.
-    if (counter >= 0 && !out.reads) {
-        counter = -1;
-    }
+    // A loop that reads no memory is a delay.
+    out.delay = !out.reads;
     if (counter >= 0) {
         const u32 cycles = idle_run_turn_cycles(out);
         if (cycles == 0) {
             return false;
         }
         out.counter = counter;
+        out.counter_kind = counter_kind;
         out.counter_step = counter_step;
         out.counter_bytes = counter_bytes;
         out.turn_cycles = cycles;
     }
     // No register is read before this turn wrote it, if any turn does, but
-    // the counter the SUB moves on; every branch looks only at flags this
-    // turn set.
+    // the counter a turn moves on; every branch and DBcc looks only at flags
+    // this turn set.
     u32 written_anywhere = 0;
     for (u32 i = 0; i < out.count; ++i) {
         detail::RunUse use{};
@@ -649,7 +673,7 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
     u32 flags = 0;
     for (u32 i = 0; i < out.count; ++i) {
         const Insn& in = out.insns[i];
-        if (in.op == Op::Bcc) {
+        if (in.op == Op::Bcc || in.op == Op::DBcc) {
             if ((detail::cond_flags(in.cond) & ~flags) != 0) {
                 return false;
             }
@@ -719,6 +743,18 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
                 return IdleTurn::Leaves;
             }
             continue;
+        }
+        if (in.op == Op::DBcc) {
+            if (!last) {
+                return IdleTurn::Unknown;
+            }
+            if (cond_holds(in.cond, ccr)) {
+                return IdleTurn::Leaves;
+            }
+            const u32 reg = in.src.reg;
+            const u32 word = (d[reg] - 1) & 0xFFFF;
+            d[reg] = (d[reg] & 0xFFFF0000u) | word;
+            return word == 0xFFFF ? IdleTurn::Leaves : IdleTurn::Round;
         }
         if (in.op == Op::NOP) {
             continue;
@@ -812,7 +848,7 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
         const Insn& in = run.insns[i];
         const u32 at = detail::run_insn_pc(run, i);
         const u32 bytes = detail::run_bytes(in.size);
-        if (bytes != 0 && in.op != Op::Bcc && in.op != Op::BRA &&
+        if (bytes != 0 && in.op != Op::Bcc && in.op != Op::BRA && in.op != Op::DBcc &&
             (hardware(in, at, in.src, bytes) || hardware(in, at, in.dst, bytes))) {
             read_bits = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
         }
@@ -835,7 +871,7 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
     for (u32 i = 0; i < run.count; ++i) {
         const Insn& in = run.insns[i];
         const u32 at = detail::run_insn_pc(run, i);
-        if (in.op == Op::Bcc) {
+        if (in.op == Op::Bcc || in.op == Op::DBcc) {
             const u32 wanted = detail::cond_flags(in.cond);
             looked |= ((wanted & 4) != 0 ? zero_flag : 0) | ((wanted & ~4u) != 0 ? flags : 0);
             continue;

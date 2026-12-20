@@ -458,10 +458,6 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     CHECK(!run_recognised({0x9081, 0x66FC}));
     // tst.w $40000.l; subq.w #1,d0; beq.s back: closed by another condition
     CHECK(!run_recognised({0x4A79, 0x0004, 0x0000, 0x5340, 0x67F6}));
-    // subq.l #1,d0; bne.s back: a delay that reads nothing
-    CHECK(!run_recognised({0x5380, 0x66FC}));
-    // moveq #1,d1; subq.l #1,d0; bne.s back: a delay that reads nothing
-    CHECK(!run_recognised({0x7201, 0x5380, 0x66FA}));
     // subq.w #1,d0; nop; bne.s back: the SUB is not second to last
     CHECK(!run_recognised({0x5340, 0x4E71, 0x66FA}));
     // move.w d0,$40000.l; tst.w $40002.l; beq.s back: a register stored
@@ -475,8 +471,6 @@ void loops_that_carry_or_change_more_are_not_long_waits() {
     CHECK(!run_recognised({0x0839, 0x0000, 0x0004, 0x0000, 0x6BF6}));
     // tst.w (a0)+; tst.w $40000.l; beq.s back
     CHECK(!run_recognised({0x4A58, 0x4A79, 0x0004, 0x0000, 0x67F6}));
-    // tst.w $40000.l; dbne d1,back
-    CHECK(!run_recognised({0x4A79, 0x0004, 0x0000, 0x56C9, 0xFFF8}));
     // movea.l $40000.l,a0; tst.w (a0); beq.s back
     CHECK(!run_recognised({0x2079, 0x0004, 0x0000, 0x4A50, 0x67F6}));
     // move.w $40000.l,d0; add.w d0,$40002.l; beq.s back: memory changed
@@ -530,6 +524,106 @@ void a_counted_wait_turn_takes_its_68000_cycles() {
     CHECK_EQ(run.turn_cycles, 30u);
 }
 
+// A loop that reads no memory only spends time: it keeps its counter and is
+// marked as a delay.
+void a_delay_loop_is_a_longer_wait() {
+    IdleRun run{};
+    // subq.l #1,d0; bne.s back
+    CHECK(recognise_run({0x5380, 0x66FC}, run));
+    CHECK(run.delay);
+    CHECK(!run.reads);
+    CHECK_EQ(run.counter, 0);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Sub);
+    CHECK_EQ(run.counter_step, 1u);
+    CHECK_EQ(run.counter_bytes, 4u);
+    CHECK_EQ(run.turn_cycles, 18u);
+    // moveq #1,d1; subq.l #1,d0; bne.s back
+    CHECK(recognise_run({0x7201, 0x5380, 0x66FA}, run));
+    CHECK(run.delay);
+    CHECK_EQ(run.counter, 0);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Sub);
+    CHECK_EQ(run.turn_cycles, 22u);
+    // A loop that reads memory is no delay.
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x5340, 0x66F6}, run));
+    CHECK(!run.delay);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Sub);
+}
+
+// A loop closed by a DBcc counts its data register's word down.
+void a_dbcc_closed_wait_is_a_longer_wait() {
+    IdleRun run{};
+    // dbf d7,*: one instruction closing on itself
+    CHECK(recognise_run({0x51CF, 0xFFFE}, run));
+    CHECK_EQ(run.count, 1u);
+    CHECK_EQ(run.end, kAt + 4);
+    CHECK(run.delay);
+    CHECK_EQ(run.counter, 7);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Db);
+    CHECK_EQ(run.counter_step, 1u);
+    CHECK_EQ(run.counter_bytes, 2u);
+    CHECK_EQ(idle_run_turn_cycles(run), 10u);
+    CHECK_EQ(run.turn_cycles, 10u);
+    // nop; dbf d0,back
+    CHECK(recognise_run({0x4E71, 0x51C8, 0xFFFC}, run));
+    CHECK_EQ(run.count, 2u);
+    CHECK(run.delay);
+    CHECK_EQ(run.counter, 0);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Db);
+    CHECK_EQ(run.counter_bytes, 2u);
+    CHECK_EQ(run.turn_cycles, 14u);
+    // tst.w $40000.l; dbne d0,back
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x56C8, 0xFFF8}, run));
+    CHECK(run.reads);
+    CHECK(!run.delay);
+    CHECK_EQ(run.counter, 0);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Db);
+    CHECK_EQ(run.counter_step, 1u);
+    CHECK_EQ(run.counter_bytes, 2u);
+    CHECK_EQ(run.turn_cycles, 26u);
+    // tst.w $40000.l; dbne d1,back
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x56C9, 0xFFF8}, run));
+    CHECK_EQ(run.counter, 1);
+    CHECK_EQ(run.counter_kind, IdleCounterKind::Db);
+    CHECK_EQ(run.turn_cycles, 26u);
+    // The DBcc's register is read by the test, or written before it.
+    CHECK(!run_recognised({0x4A40, 0x51C8, 0xFFFC}));
+    CHECK(!run_recognised({0x7001, 0x51C8, 0xFFFC}));
+    // btst #0,$40000.l; dbmi d0,back: BTST sets Z alone
+    CHECK(!run_recognised({0x0839, 0x0000, 0x0004, 0x0000, 0x5BC8, 0xFFF6}));
+    // dbne d0,forward; tst.w $40000.l; beq.s back: a DBcc not last
+    CHECK(!run_recognised({0x56C8, 0x0008, 0x4A79, 0x0004, 0x0000, 0x67F4}));
+}
+
+// A DBcc-closed turn counts its word down: with the counter at c it goes
+// round c times and leaves on the turn that reaches 0xFFFF.
+void a_dbcc_turn_counts_its_word_down() {
+    IdleRun run{};
+    // dbf d7,*: starting at 2, two turns go round and the third leaves.
+    CHECK(recognise_run({0x51CF, 0xFFFE}, run));
+    TurnMemory memory;
+    CpuState cpu{};
+    cpu.d[7] = 2;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    cpu.d[7] = 1;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    cpu.d[7] = 0;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    // Starting at 0xFFFF is no end: the end is reaching it from 0.
+    cpu.d[7] = 0xFFFF;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    // tst.w $40000.l; dbne d0,back: the condition true leaves at once,
+    // while memory zero counts down.
+    CHECK(recognise_run({0x4A79, 0x0004, 0x0000, 0x56C8, 0xFFF8}, run));
+    cpu = CpuState{};
+    cpu.d[0] = 5;
+    memory.put16(0x40000, 1);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    memory.put16(0x40000, 0);
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    cpu.d[0] = 0;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
 // A branch to itself is a wait with nothing to read: the work is in its
 // interrupts. A conditional branch to itself is not.
 void a_branch_to_itself_is_a_wait() {
@@ -537,6 +631,7 @@ void a_branch_to_itself_is_a_wait() {
     CHECK(recognise_run({0x60FE}, run));
     CHECK_EQ(run.count, 1u);
     CHECK(!run.reads);
+    CHECK(run.delay);
     TurnMemory memory;
     CpuState cpu{};
     CHECK(memory.turn(run, cpu) == IdleTurn::Round);
@@ -888,6 +983,9 @@ int main() {
     loops_that_carry_or_change_more_are_not_long_waits();
     a_counted_wait_is_a_longer_wait();
     a_counted_wait_turn_takes_its_68000_cycles();
+    a_delay_loop_is_a_longer_wait();
+    a_dbcc_closed_wait_is_a_longer_wait();
+    a_dbcc_turn_counts_its_word_down();
     a_branch_to_itself_is_a_wait();
     long_branch_loops_wait_on_a_68020();
     a_turn_whose_reads_are_not_plain_has_no_known_outcome();

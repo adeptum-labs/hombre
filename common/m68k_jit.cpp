@@ -3406,7 +3406,7 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
             found.end = second_at + 2u * second.words;
             waits = true;
         } else if (ended && count <= kIdleRunInsns &&
-                   (last.op == Op::Bcc || last.op == Op::BRA) &&
+                   (last.op == Op::Bcc || last.op == Op::BRA || last.op == Op::DBcc) &&
                    idle_run_at(fetch_mem, pc, address_mask_, found.run, model_)) {
             found.end = found.run.end;
             found.longer = true;
@@ -4009,7 +4009,7 @@ void Jit::idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry
     if (!idle_interrupt_due(wanted, until)) {
         return;
     }
-    idle_halt(core, slot, code, loop.pc, wanted, until, watch, epoch);
+    idle_halt(core, slot, code, loop.pc, wanted, until, watch, epoch, true);
 }
 
 namespace {
@@ -4038,15 +4038,15 @@ IdleTurn idle_turn_with_hardware(const IdleRun& run, const CpuState& cpu, u32 ad
 
 }
 
-// A longer loop reads memory and may read one hardware register, which halts
-// for as long as the hardware says every read of it keeps the loop going. Its
-// stores are left out while it halts, so only those to the interrupt enables
-// are allowed, and only while the hardware says a turn leaves them as they
-// are and enables nothing on the way that they do not: this is asked anew
-// before each halt, as another task may change them. The loop would take a
-// timed interrupt as soon as it is due, so the halt ends before the first one
-// can be. A loop that stores to memory does not halt, as others write there
-// too.
+// A longer loop reads memory, or is a delay that reads none, and may read one
+// hardware register, which halts for as long as the hardware says every read
+// of it keeps the loop going. Its stores are left out while it halts, so only
+// those to the interrupt enables are allowed, and only while the hardware
+// says a turn leaves them as they are and enables nothing on the way that
+// they do not: this is asked anew before each halt, as another task may
+// change them. The loop would take a timed interrupt as soon as it is due, so
+// the halt ends before the first one can be. A loop that stores to memory
+// does not halt, as others write there too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                            CpuState& cpu, u32 wanted, u64 now, u32 epoch, u32 hz) {
     if (!entry.longer) {
@@ -4056,6 +4056,15 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     // and the turns that pass while it halts come off the counter.
     const IdleRun& run = entry.run;
     const bool counted = run.counter >= 0;
+    const bool db = run.counter_kind == IdleCounterKind::Db;
+    // A delay, or a loop a DBcc closes, halts only where the program runs at
+    // a 68000's clock: elsewhere it was not recognised as waiting and runs on
+    // as it did before.
+    const bool paced_68000 =
+        core.pace.hz != 0 && core.pace_live && model_ == CpuModel::M68000;
+    if (counted && (run.delay || db) && !paced_68000) {
+        return true;
+    }
     u64 counter_value = 0;
     u64 turns = 0;
     u64 counter_bound = ~0ull;
@@ -4066,7 +4075,11 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         const u32 bytes = run.counter_bytes;
         const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
         counter_value = cpu.d[run.counter] & mask;
-        if (counter_value == 0) {
+        if (db) {
+            // A DBcc counts on through its word until 0xFFFF: from c it goes
+            // round c + 1 times.
+            ++counter_value;
+        } else if (counter_value == 0) {
             counter_value = u64{1} << (bytes * 8);
         }
         const u64 step = run.counter_step;
@@ -4091,8 +4104,10 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         if (spent > turns - 1) {
             spent = turns - 1;
         }
-        const u32 left = static_cast<u32>(counter_value - spent * run.counter_step);
-        cpu.d[run.counter] = (cpu.d[run.counter] & ~mask) | (left & mask);
+        const u64 left = counter_value - spent * run.counter_step;
+        // A DBcc's word stands for one turn less than the turns it has left.
+        const u32 word = static_cast<u32>(db ? left - 1 : left);
+        cpu.d[run.counter] = (cpu.d[run.counter] & ~mask) | (word & mask);
     };
     const GuestMemory& mem = machine_->mem;
     const auto in_hardware = [this](u32 address, u32 bytes) {
@@ -4136,7 +4151,7 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     for (u32 i = 0; i < entry.run.count; ++i) {
         const Insn& in = entry.run.insns[i];
         const u32 bytes = detail::run_bytes(in.size);
-        if (in.op == Op::Bcc || in.op == Op::BRA) {
+        if (in.op == Op::Bcc || in.op == Op::BRA || in.op == Op::DBcc) {
             continue;
         }
         const u32 at = detail::run_insn_pc(entry.run, i);
@@ -4174,6 +4189,18 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         enables[enable_count++] = value;
         return true;
     };
+    // A DBcc counts its word down only on a turn whose condition is false:
+    // DBF always counts, and any other condition must leave the turn going
+    // round.
+    if (!hardware_read && db && entry.run.insns[entry.run.count - 1].cond != 1) {
+        const u32 saved = enable_count;
+        const IdleTurn condition_turn =
+            idle_run_turn(entry.run, cpu, address_mask_, read_memory, store_enables);
+        enable_count = saved;
+        if (condition_turn != IdleTurn::Round) {
+            return true;
+        }
+    }
     if (hardware_read) {
         if (hardware_.steady_while == nullptr) {
             return true;
@@ -4199,7 +4226,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             &probe,
             idle_run_bits(entry.run, [&](const Insn& in, u32 pc, const Ea& ea, u32 bytes) {
                 u32 address = 0;
-                return in.op != Op::Bcc && in.op != Op::BRA && detail::idle_memory(ea.mode) &&
+                return in.op != Op::Bcc && in.op != Op::BRA && in.op != Op::DBcc &&
+                       detail::idle_memory(ea.mode) &&
                        detail::run_address(in, ea, pc, cpu, address_mask_, address) &&
                        address == hardware_address && bytes == hardware_bytes;
             })};
@@ -4214,7 +4242,7 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         if (!idle_interrupt_due(wanted, until)) {
             return true;
         }
-        idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+        idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch, true);
         spend_turns();
         return true;
     }
@@ -4237,7 +4265,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     if (!idle_interrupt_due(wanted, until)) {
         return true;
     }
-    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch,
+              !(counted && run.delay));
     spend_turns();
     return true;
 }
@@ -4334,7 +4363,7 @@ bool Jit::idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry&
     if (!idle_interrupt_due(wanted, until)) {
         return true;
     }
-    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch);
+    idle_halt(core, slot, code, entry.pc, wanted, until, nullptr, epoch, true);
     return true;
 }
 
@@ -4354,7 +4383,7 @@ bool Jit::idle_interrupt_due(u32 wanted, u64& until) {
 }
 
 void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
-                    const void* watch, u32 epoch) {
+                    const void* watch, u32 epoch, bool depends_on_hardware) {
     // Said before the last looks at what could end the halt: a block dropped
     // or code written after them, or an event posted, wakes the processor. A
     // wake of an earlier halt is forgotten before those looks, and one that
@@ -4362,13 +4391,15 @@ void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u6
     __atomic_store_n(&core.idling, 1u, __ATOMIC_SEQ_CST);
     (void)__atomic_fetch_and(&core.events, ~kWoken, __ATOMIC_SEQ_CST);
     const u64 entry = u64{pc} << 32 | static_cast<u32>(code - region_.exec);
+    bool halted = false;
     if (__atomic_load_n(&cache_[slot], __ATOMIC_SEQ_CST) == entry &&
         __atomic_load_n(&stale_, __ATOMIC_SEQ_CST) == 0 &&
-        __atomic_load_n(&hardware_epoch_, __ATOMIC_SEQ_CST) == epoch) {
-        (void)idle_.halt(idle_.ctx, &core.events, wanted | kWoken, until, watch);
+        (!depends_on_hardware ||
+         __atomic_load_n(&hardware_epoch_, __ATOMIC_SEQ_CST) == epoch)) {
+        halted = idle_.halt(idle_.ctx, &core.events, wanted | kWoken, until, watch);
     }
     __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
-    if (core.pace.hz != 0) {
+    if (halted && core.pace.hz != 0) {
         pace_settle(core.pace, idle_.now_us(idle_.ctx));
         core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     }

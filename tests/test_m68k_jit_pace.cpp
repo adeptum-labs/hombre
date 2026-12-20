@@ -36,6 +36,9 @@ namespace {
 constexpr u32 kPal68000 = 7093790;
 constexpr u32 kNtsc68000 = 7159090;
 constexpr u32 kLeaveEvent = 4;
+// A longer loop is looked at every 64 turns; the first look notes where it
+// waits and the second, after this many turns, may halt it.
+constexpr u32 kHaltCheckTurns = 128;
 
 // The clock the translator reads through the idle hooks, which stands still
 // unless a test moves it. A pace halt advances it to its until time.
@@ -699,6 +702,139 @@ void wait_stopped_settles_the_pace_clock() {
     }
 }
 
+// DBF D7,* counts its word down to 0xFFFF with no memory read: paced on a
+// 68000 it halts for the turns left in one go and its word is left right
+// after the halt.
+void a_paced_68000_halts_a_counted_delay_loop() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    r.program(kCode, {0x51CF, 0xFFFE});  // DBF D7,*
+    r.cpu().d[7] = 0x1234FFFFu;
+    const u64 start = clock.now;
+    u64 halt_until = 0;
+    clock.on_halt = [&] {
+        halt_until = clock.halt_until;
+        clock.now = clock.halt_until;
+        return true;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.halt_calls, 1u);
+    CHECK_EQ(halt_until,
+             start + pace_us((0x10000u - kHaltCheckTurns - 1u) * 10u, kPal68000));
+    CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+}
+
+// CMPI.W #1,D1 ; DBNE D0,back: the flags the turn sets keep its condition
+// false, so a paced 68000 halts for its turns as for a DBF loop.
+void a_paced_68000_halts_a_dbcc_delay_whose_condition_counts() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    r.program(kCode, {0x0C41, 0x0001, 0x56C8, 0xFFFA});
+    r.cpu().d[0] = 0x0200;
+    r.cpu().d[1] = 1;
+    const u64 start = clock.now;
+    u64 halt_until = 0;
+    clock.on_halt = [&] {
+        halt_until = clock.halt_until;
+        clock.now = clock.halt_until;
+        return true;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.halt_calls, 1u);
+    CHECK_EQ(halt_until, start + pace_us((0x0200u - kHaltCheckTurns) * 18u, kPal68000));
+    CHECK_EQ(r.cpu().d[0], 0xFFFFu);
+    CHECK_EQ(r.cpu().d[1], 1u);
+}
+
+// The same loop on a chain that is not paced runs its turns and halts only
+// when the counter has done.
+void an_unpaced_chain_does_not_halt_a_counted_delay_loop() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    r.program(kCode, {0x51CF, 0xFFFE});  // DBF D7,*
+    r.cpu().d[7] = 0x12340200u;
+    clock.on_halt = [&] { return true; };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.halt_calls, 0u);
+    CHECK_EQ(clock.pace_calls, 0u);
+    CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
+    CHECK(pace.calls >= 1u);
+}
+
+// A paced 68020 recognises the loop but does not halt for its turns.
+void a_paced_68020_does_not_halt_a_counted_delay_loop() {
+    Rig020 r(CpuModel::M68020);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    r.program(kCode, {0x51CF, 0xFFFE});  // DBF D7,*
+    r.cpu().d[7] = 0x12340200u;
+    clock.on_halt = [&] { return true; };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.halt_calls, 0u);
+    CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
+    CHECK(pace.calls >= 1u);
+}
+
+// SUBQ.L #1,D0 ; BNE.S back reads nothing too: it halts paced on a 68000 and
+// runs its turns elsewhere.
+void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        r.program(kCode, {0x5380, 0x66FC});  // SUBQ.L #1,D0 ; BNE.S back
+        r.cpu().d[0] = 1000;
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        CHECK_EQ(halt_until,
+                 start + pace_us((1000u - kHaltCheckTurns - 1u) * 18u, kPal68000));
+        CHECK_EQ(r.cpu().d[0], 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        r.program(kCode, {0x5380, 0x66FC});
+        r.cpu().d[0] = 200;
+        clock.on_halt = [&] { return true; };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(r.cpu().d[0], 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        r.program(kCode, {0x5380, 0x66FC});
+        r.cpu().d[0] = 200;
+        clock.on_halt = [&] { return true; };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(r.cpu().d[0], 0u);
+        CHECK(pace.calls >= 1u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -722,5 +858,10 @@ int main() {
     pace_point_needs_a_live_chain();
     an_idle_halt_settles_the_pace_clock();
     wait_stopped_settles_the_pace_clock();
+    a_paced_68000_halts_a_counted_delay_loop();
+    a_paced_68000_halts_a_dbcc_delay_whose_condition_counts();
+    an_unpaced_chain_does_not_halt_a_counted_delay_loop();
+    a_paced_68020_does_not_halt_a_counted_delay_loop();
+    a_counted_subtracting_delay_halts_only_on_a_paced_68000();
     return check::finish("test_m68k_jit_pace");
 }

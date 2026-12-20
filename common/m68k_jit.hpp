@@ -822,9 +822,10 @@ private:
     // false when one is due now, which is posted instead of halting.
     bool idle_interrupt_due(u32 wanted, u64& until);
     // Halts until an event in wanted, or until, unless the loop's first
-    // block is gone or code was written, or the hardware changed since epoch.
+    // block is gone or code was written, or the hardware changed since epoch
+    // when the loop depends on it.
     void idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u64 until,
-                   const void* watch, u32 epoch);
+                   const void* watch, u32 epoch, bool depends_on_hardware);
     // Waits for the interrupt a STOP waits for.
     void wait_stopped(u64 max_blocks, u64& count);
     // Wakes every processor that may be about to halt in a loop.
