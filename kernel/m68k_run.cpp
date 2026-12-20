@@ -307,6 +307,11 @@ constinit BlitShadow blit_shadow{};
 // A boot-block program owns the machine: its chip set picture stays shown
 // even when it turns the copper off.
 constinit bool machine_owns_display = false;
+// Whether the running program's code is paced to the processor's clock: set
+// at a start, false while the processor is ticked for maximum speed.
+constinit bool pacing_on = false;
+// The program the pacing policy logged last, so that each is logged once.
+constinit u32 last_paced_program = 0;
 // The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
 // A boot block is running and the host's keyboard and mouse drive the chips.
@@ -2654,6 +2659,7 @@ u64 follow_handler_read(u64 asked_us) {
 }
 
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
+    jit.pace_point();
     wait_for_cia(address);
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
         chipset_meter.beam_read();
@@ -2681,6 +2687,51 @@ u32 running_task() {
     }
     const i32 slot = exec.scheduler().current_of(core);
     return slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
+}
+
+// Logs a newly paced program, named after the task that runs it, once.
+void note_paced(u32 id, u32 task) {
+    if (id == 0 || id == last_paced_program) {
+        return;
+    }
+    last_paced_program = id;
+    for (u32 slot = 0; slot < exec.task_slots(); ++slot) {
+        TaskInfo info;
+        if (exec.task_info(slot, info) && info.task_addr == task) {
+            LogLine().text("m68k: paced ").text(info.name).send();
+            return;
+        }
+    }
+}
+
+// Whether the running task's code runs at the processor's clock: every task
+// of a boot block's machine, and on AmigaDOS those of the program that has
+// taken the copper or the interrupts, unless the processor is ticked for
+// maximum speed.
+bool pace_running_task(void*) {
+    if (!pacing_on) {
+        return false;
+    }
+    if (machine_owns_display) {
+        const u32 owner = exec.machine_owner();
+        note_paced(owner, owner);
+        return true;
+    }
+    const u32 task = running_task();
+    if (task == 0) {
+        return false;
+    }
+    const u32 copper = copper_owner;
+    const u32 interrupts = interrupt_owner;
+    const u32 program = exec.program_of(task);
+    const bool paced =
+        program == 0 ? task == copper || task == interrupts
+                     : (copper != 0 && exec.program_of(copper) == program) ||
+                           (interrupts != 0 && exec.program_of(interrupts) == program);
+    if (paced) {
+        note_paced(program != 0 ? program : task, task);
+    }
+    return paced;
 }
 
 constexpr u32 kCustomBase = 0xDFF000;
@@ -2918,6 +2969,7 @@ BlitStart blit_start_of(CustomChips& chips, u32 reg, u32 bytes, u32 value) {
 }
 
 void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
+    jit.pace_point();
     wait_for_cia(address);
     const u32 reg = address - kCustomBase;
     CustomChips& chips = amiga_hardware.custom();
@@ -3312,6 +3364,13 @@ void redraw_system_windows(void*, u32 screen) {
 void reclaim_after_task(void* ctx, u32 task);
 bool end_shell_of(void* ctx, u32 task);
 
+// A 68000 runs at twice the colour clock of the video standard and a 68020
+// at four times it.
+u32 cpu_clock_for(VideoStandard standard) {
+    return timing_of(standard).colour_clock_hz *
+           (jit.cpu_model() == m68k::CpuModel::M68000 ? 2u : 4u);
+}
+
 bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, BootMode mode) {
     const bool boot_block = mode == BootMode::BootBlock;
     page_allocator = &pages;
@@ -3422,15 +3481,19 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     const bool auto_cpu = chosen.cpu == monitor_prefs::CpuChoice::Auto;
     jit.set_cpu_model(cpu == monitor_prefs::CpuChoice::M68000 ? m68k::CpuModel::M68000
                                                               : m68k::CpuModel::M68020);
-    // A 68000 runs at twice the colour clock of the machine's video standard
-    // and a 68020 at four times it. The machine starts as PAL, before
-    // g_video_timing is initialised below, and copper_beam_standard holds it.
-    const u32 cpu_clock = timing_of(copper_beam_standard).colour_clock_hz *
-                          (cpu == monitor_prefs::CpuChoice::M68000 ? 2u : 4u);
-    jit.set_cpu_clock(cpu_clock);
+    // The machine starts as PAL, before g_video_timing is initialised below,
+    // and copper_beam_standard holds it.
+    jit.set_cpu_clock(cpu_clock_for(copper_beam_standard));
     serial::write(cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: processor 68000"
                                                           : "m68k: processor 68020");
     serial::write(auto_cpu ? "\n" : ", as chosen\n");
+    const bool max_speed =
+        (cpu == monitor_prefs::CpuChoice::M68000 ? chosen.max68000 : chosen.max68020) ==
+        monitor_prefs::MaxSpeedChoice::On;
+    pacing_on = !max_speed;
+    serial::write(max_speed ? "m68k: speed maximum\n"
+                  : cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: speed of an A500\n"
+                                                            : "m68k: speed of an A1200\n");
     vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
     // What the guest cannot reach goes to RAM:, the disk caches and
     // private memory.
@@ -3461,9 +3524,6 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     serial::write("m68k: joystick ");
     serial::write(monitor_prefs::joystick_label(chosen.joystick));
     serial::write("\n");
-    const bool max_speed =
-        (cpu == monitor_prefs::CpuChoice::M68000 ? chosen.max68000 : chosen.max68020) ==
-        monitor_prefs::MaxSpeedChoice::On;
     g_machine_choice.set_running(cpu, auto_cpu, chosen.chipset, chosen.floppy, max_speed);
     amiga_hardware.set_change_hook([](void*) { jit.hardware_changed(); }, nullptr);
     const u32 chip_bytes =
@@ -3510,8 +3570,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     if (cores > 1) {
         task_cores_host(host);
     }
-    // A program that waits in a loop halts its processor, one alone too.
+    // A program that waits in a loop halts its processor, one alone too, and
+    // one that is paced waits for its clock.
     jit.set_idle_hooks(task_cores_idle_hooks());
+    jit.set_pace_hook(&pace_running_task, nullptr);
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes - kHoleBytes)) {
@@ -4894,6 +4956,7 @@ void run_copper(const VideoNow& now, u32 blit_words) {
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
+        jit.set_cpu_clock(cpu_clock_for(now.standard));
         if (now.frames > vertb_served_frame &&
             (exec.calls_vertb_servers(now_us) || program_takes_vertical_blank(now_us))) {
             copper_beam.hold(CustomChips::kVerticalBlank);
@@ -4932,6 +4995,7 @@ void run_static_copper(const VideoNow& now) {
         copper_draw.finished(display_window(copper_standard, copper_overscan).height, false));
     copper_beam_frame = now.frames;
     copper_beam_standard = now.standard;
+    jit.set_cpu_clock(cpu_clock_for(now.standard));
 }
 
 // How long a tick draws the chip set's display. The tick takes the

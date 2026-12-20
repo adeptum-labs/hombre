@@ -215,6 +215,46 @@ bool idle_halt(void*, const u32* events, u32 wanted, u64 until_us, const void*) 
     return halted;
 }
 
+// Halts a paced processor until about until_us, or until an event it waits
+// for or any interrupt. Where the boot processor shows the chip set display
+// it halts only to its next tick, and only when the tick is not past until_us;
+// elsewhere a one-shot wakes it, and waking late only gives the task credit.
+bool pace_halt(void*, const u32* events, u32 wanted, u64 until_us) {
+    if ((irq_save() & kRflagsInterrupt) == 0) {
+        return false;
+    }
+    u64 to_tick = 0;
+    const bool tick_known = apic_us_to_tick(to_tick);
+    const PaceHaltPlan plan = pace_halt_plan(this_cpu().cpu_id == 0 && m68k_display_taken(),
+                                             clock_us(), until_us, to_tick, tick_known);
+    if (plan == PaceHaltPlan::Refuse) {
+        irq_enable();
+        return false;
+    }
+    bool halted = false;
+    const u64 halt_from_us = clock_us();
+    halt_while([&] {
+        if ((__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0) {
+            return false;
+        }
+        if (plan == PaceHaltPlan::HaltToInterrupt) {
+            halted = true;
+            return true;
+        }
+        const u64 now = clock_us();
+        if (now >= until_us) {
+            return false;
+        }
+        halted = apic_wake_within_us(until_us - now);
+        return halted;
+    });
+    if (halted) {
+        const u64 now = clock_us();
+        __atomic_fetch_add(&halted_us[this_cpu().core], now - halt_from_us, __ATOMIC_RELAXED);
+    }
+    return halted;
+}
+
 void idle_wake(void*, u32 core) {
     if (core < __atomic_load_n(&core_count, __ATOMIC_RELAXED)) {
         smp_wake(cpu_of[core]);
@@ -297,7 +337,7 @@ void task_cores_start() {
 }
 
 m68k::Jit::IdleHooks task_cores_idle_hooks() {
-    return m68k::Jit::IdleHooks{&idle_halt, &idle_wake, &idle_now, nullptr, nullptr};
+    return m68k::Jit::IdleHooks{&idle_halt, &idle_wake, &idle_now, nullptr, nullptr, &pace_halt};
 }
 
 LibraryLock<>& task_cores_lock() {
