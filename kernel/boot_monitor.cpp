@@ -129,8 +129,8 @@ void theme(chrome::Theme chosen) {
 
 // Nothing has started: the pick is for the disk that starts next, saved from
 // the next poll.
-void hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
-    g_machine_choice.pick(cpu, chipset, floppy, joystick);
+void hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000, u8 max68020) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick, max68000, max68020);
 }
 
 void volume(u32 level, bool muted) {

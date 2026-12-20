@@ -633,12 +633,15 @@ void dispatch_request(const MonitorRequest& request) {
         snapshot.volume = request.volume;
         snapshot.muted = request.muted;
     } else if (request.op == MonitorOp::SetHardware && monitor_host.hardware != nullptr) {
-        monitor_host.hardware(request.cpu, request.chipset, request.floppy, request.joystick);
+        monitor_host.hardware(request.cpu, request.chipset, request.floppy, request.joystick,
+                              request.max68000, request.max68020);
         // Shown, and stepped from, before the next snapshot is taken.
         snapshot.cpu_choice = request.cpu;
         snapshot.chipset_choice = request.chipset;
         snapshot.floppy_choice = request.floppy;
         snapshot.joystick_choice = request.joystick;
+        snapshot.max68000_choice = request.max68000;
+        snapshot.max68020_choice = request.max68020;
         LogLine line;
         line.add("monitor: hardware cpu=");
         line.add(monitor_prefs::cpu_word(static_cast<monitor_prefs::CpuChoice>(request.cpu)));
@@ -650,6 +653,12 @@ void dispatch_request(const MonitorRequest& request) {
         line.add(" joystick=");
         line.add(monitor_prefs::joystick_word(
             static_cast<monitor_prefs::JoystickChoice>(request.joystick)));
+        line.add(" max68000=");
+        line.add(monitor_prefs::max_speed_word(
+            static_cast<monitor_prefs::MaxSpeedChoice>(request.max68000)));
+        line.add(" max68020=");
+        line.add(monitor_prefs::max_speed_word(
+            static_cast<monitor_prefs::MaxSpeedChoice>(request.max68020)));
         log_lines.push(line);
     }
 }

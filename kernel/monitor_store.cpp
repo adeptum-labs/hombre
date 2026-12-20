@@ -99,7 +99,7 @@ void save_one(const Save& due) {
     settings::Text& text = boot_store_text();
     char theme_line[40]{};
     char volume_line[32]{};
-    char hardware_line[64]{};
+    char hardware_line[96]{};
     bool theme_saved = false;
     bool volume_saved = false;
     bool hardware_saved = false;

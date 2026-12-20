@@ -1816,11 +1816,11 @@ void poll_theme() {
     intuition.set_theme(theme);
 }
 
-// The monitor's interrupt side picks the processor, chip set and floppy speed
-// for the next start, and applies the keyboard joystick choice at once; the
-// task side saves the choice from monitor_store.
-void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
-    g_machine_choice.pick(cpu, chipset, floppy, joystick);
+// The monitor's interrupt side picks the processor, chip set, floppy speed and
+// maximum speed ticks for the next start, and applies the keyboard joystick
+// choice at once; the task side saves the choice from monitor_store.
+void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000, u8 max68020) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick, max68000, max68020);
     u8 keys[KeyDecoder::kReportBytes]{};
     if (chip_keyboard.set_joystick_enabled(
             joystick == static_cast<u8>(monitor_prefs::JoystickChoice::On), amiga_hardware,
@@ -3461,7 +3461,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     serial::write("m68k: joystick ");
     serial::write(monitor_prefs::joystick_label(chosen.joystick));
     serial::write("\n");
-    g_machine_choice.set_running(cpu, auto_cpu, chosen.chipset, chosen.floppy);
+    const bool max_speed =
+        (cpu == monitor_prefs::CpuChoice::M68000 ? chosen.max68000 : chosen.max68020) ==
+        monitor_prefs::MaxSpeedChoice::On;
+    g_machine_choice.set_running(cpu, auto_cpu, chosen.chipset, chosen.floppy, max_speed);
     amiga_hardware.set_change_hook([](void*) { jit.hardware_changed(); }, nullptr);
     const u32 chip_bytes =
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;

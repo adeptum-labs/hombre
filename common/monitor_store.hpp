@@ -135,7 +135,7 @@ inline bool store_volume(const monitor_prefs::Volume& volume, settings::Text& te
 }
 
 inline bool load_hardware(const settings::Text& text, monitor_prefs::Hardware& out) {
-    char value[64]{};
+    char value[96]{};
     if (!settings::get(text, kHardwareKey, value, sizeof value)) {
         return false;
     }
@@ -149,9 +149,9 @@ inline bool load_hardware(const settings::Text& text, monitor_prefs::Hardware& o
 }
 
 inline bool store_hardware(const monitor_prefs::Hardware& hardware, settings::Text& text) {
-    char line[64]{};
+    char line[96]{};
     const u32 bytes = monitor_prefs::format_hardware(hardware, line, sizeof line);
-    char value[64]{};
+    char value[96]{};
     return monitor_store_detail::value_of(line, 0, bytes, value, sizeof value) &&
            settings::set(text, kHardwareKey, value);
 }

@@ -359,8 +359,8 @@ void tasks(MonitorSnapshot& out) {
 
 // A choice that kept the system from running can be undone before R
 // restarts it.
-void pick_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick) {
-    g_machine_choice.pick(cpu, chipset, floppy, joystick);
+void pick_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000, u8 max68020) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick, max68000, max68020);
 }
 
 MonitorHost host() {

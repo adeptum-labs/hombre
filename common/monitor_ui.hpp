@@ -425,7 +425,8 @@ private:
     void add_confirm_dialog(MonitorView& view, const MonitorSnapshot& snapshot);
     MonitorRequest handle_disks(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest disks_outcome(const DisksPage::Outcome& outcome, const MonitorSnapshot& snapshot);
-    static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick);
+    static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick,
+                                           u32 max68000, u32 max68020);
     static u32 cpu_of(const MonitorSnapshot& snapshot);
     static u32 chipset_of(const MonitorSnapshot& snapshot);
     static u32 floppy_of(const MonitorSnapshot& snapshot);
@@ -1793,13 +1794,16 @@ inline u32 MonitorUi::joystick_of(const MonitorSnapshot& snapshot) {
                                                                       : 1;
 }
 
-inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick) {
+inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick,
+                                                  u32 max68000, u32 max68020) {
     MonitorRequest request{};
     request.op = MonitorOp::SetHardware;
     request.cpu = static_cast<u8>(cpu);
     request.chipset = static_cast<u8>(chipset);
     request.floppy = static_cast<u8>(floppy);
     request.joystick = static_cast<u8>(joystick);
+    request.max68000 = static_cast<u8>(max68000);
+    request.max68020 = static_cast<u8>(max68020);
     return request;
 }
 
@@ -1814,6 +1818,8 @@ inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
     const u32 chipset = chipset_of(snapshot);
     const u32 floppy = floppy_of(snapshot);
     const u32 joystick = joystick_of(snapshot);
+    const u32 max68000 = snapshot.max68000_choice;
+    const u32 max68020 = snapshot.max68020_choice;
     const u32 floppy_other = (floppy + 1) % monitor_prefs::kFloppyChoices;
     const u32 joystick_other = (joystick + 1) % monitor_prefs::kJoystickChoices;
     const u32 cpu_next = (cpu + 1) % kCpus;
@@ -1822,34 +1828,34 @@ inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
     const u32 chipset_back = (chipset + kChipsets - 1) % kChipsets;
     switch (key.code) {
     case KeyCode::Right:
-        return hardware_request(cpu_next, chipset, floppy, joystick);
+        return hardware_request(cpu_next, chipset, floppy, joystick, max68000, max68020);
     case KeyCode::Left:
-        return hardware_request(cpu_back, chipset, floppy, joystick);
+        return hardware_request(cpu_back, chipset, floppy, joystick, max68000, max68020);
     case KeyCode::Down:
-        return hardware_request(cpu, chipset_next, floppy, joystick);
+        return hardware_request(cpu, chipset_next, floppy, joystick, max68000, max68020);
     case KeyCode::Up:
-        return hardware_request(cpu, chipset_back, floppy, joystick);
+        return hardware_request(cpu, chipset_back, floppy, joystick, max68000, max68020);
     case KeyCode::Escape:
         tab_ = Tab::Monitor;
         return MonitorRequest{};
     case KeyCode::Character:
         if (key.ch == 'p') {
-            return hardware_request(cpu_next, chipset, floppy, joystick);
+            return hardware_request(cpu_next, chipset, floppy, joystick, max68000, max68020);
         }
         if (key.ch == 'P') {
-            return hardware_request(cpu_back, chipset, floppy, joystick);
+            return hardware_request(cpu_back, chipset, floppy, joystick, max68000, max68020);
         }
         if (key.ch == 'c') {
-            return hardware_request(cpu, chipset_next, floppy, joystick);
+            return hardware_request(cpu, chipset_next, floppy, joystick, max68000, max68020);
         }
         if (key.ch == 'C') {
-            return hardware_request(cpu, chipset_back, floppy, joystick);
+            return hardware_request(cpu, chipset_back, floppy, joystick, max68000, max68020);
         }
         if (key.ch == 'f' || key.ch == 'F') {
-            return hardware_request(cpu, chipset, floppy_other, joystick);
+            return hardware_request(cpu, chipset, floppy_other, joystick, max68000, max68020);
         }
         if (key.ch == 'j' || key.ch == 'J') {
-            return hardware_request(cpu, chipset, floppy, joystick_other);
+            return hardware_request(cpu, chipset, floppy, joystick_other, max68000, max68020);
         }
         return MonitorRequest{};
     default:
@@ -2790,25 +2796,29 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::HardwareCpu:
         if (index != cpu_of(snapshot)) {
             return hardware_request(index, chipset_of(snapshot), floppy_of(snapshot),
-                                    joystick_of(snapshot));
+                                    joystick_of(snapshot), snapshot.max68000_choice,
+                                    snapshot.max68020_choice);
         }
         return MonitorRequest{};
     case MonitorAction::HardwareChipset:
         if (index != chipset_of(snapshot)) {
             return hardware_request(cpu_of(snapshot), index, floppy_of(snapshot),
-                                    joystick_of(snapshot));
+                                    joystick_of(snapshot), snapshot.max68000_choice,
+                                    snapshot.max68020_choice);
         }
         return MonitorRequest{};
     case MonitorAction::HardwareFloppy:
         if (index != floppy_of(snapshot)) {
             return hardware_request(cpu_of(snapshot), chipset_of(snapshot), index,
-                                    joystick_of(snapshot));
+                                    joystick_of(snapshot), snapshot.max68000_choice,
+                                    snapshot.max68020_choice);
         }
         return MonitorRequest{};
     case MonitorAction::HardwareJoystick:
         if (index != joystick_of(snapshot)) {
             return hardware_request(cpu_of(snapshot), chipset_of(snapshot), floppy_of(snapshot),
-                                    index);
+                                    index, snapshot.max68000_choice,
+                                    snapshot.max68020_choice);
         }
         return MonitorRequest{};
     default:

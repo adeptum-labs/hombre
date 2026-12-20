@@ -573,7 +573,8 @@ BootDiskVerdict mount_disk(const Image& image, const char* prefix, AdfVolume& vo
 }
 
 // The start of a prefs file of the volume, if it holds one.
-bool read_prefs_file(const AdfVolume& volume, const char* path, u8 (&line)[64], u32& read) {
+template <u32 N>
+bool read_prefs_file(const AdfVolume& volume, const char* path, u8 (&line)[N], u32& read) {
     DirEntry file{};
     if (adf_find(volume, path, file) != FsError::Ok || file.is_dir) {
         return false;
@@ -622,7 +623,7 @@ void log_theme(chrome::Theme theme, const char* from) {
 
 // The hardware choices the volume saved, if it holds a file that names them.
 bool read_hardware_file(const AdfVolume& volume, monitor_prefs::Hardware& saved) {
-    u8 line[64]{};
+    u8 line[96]{};
     u32 read = 0;
     return read_prefs_file(volume, "Prefs/Env-Archive/Sys/hardware.prefs", line, read) &&
            monitor_prefs::parse_hardware(reinterpret_cast<const char*>(line), read, saved);
@@ -637,6 +638,15 @@ void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
     serial::write(monitor_prefs::floppy_label(hardware.floppy));
     serial::write(", ");
     serial::write(monitor_prefs::joystick_label(hardware.joystick));
+    const bool max68000 = hardware.max68000 == monitor_prefs::MaxSpeedChoice::On;
+    const bool max68020 = hardware.max68020 == monitor_prefs::MaxSpeedChoice::On;
+    if (max68000 && max68020) {
+        serial::write(", 68000 and 68020 at maximum speed");
+    } else if (max68000) {
+        serial::write(", 68000 at maximum speed");
+    } else if (max68020) {
+        serial::write(", 68020 at maximum speed");
+    }
     serial::write(", ");
     serial::write(from);
     serial::write("\n");
@@ -1594,20 +1604,24 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     if (volume_carried) {
         set_master_volume(carried);
     }
-    // So is the processor, chip set, floppy speed and joystick choice a
-    // restart handed on.
+    // So is the processor, chip set, floppy speed, joystick and maximum speed
+    // tick choice a restart handed on.
     u8 carried_cpu = 0;
     u8 carried_chipset = 0;
     u8 carried_floppy = 0;
     u8 carried_joystick = 1;
+    u8 carried_max68000 = 0;
+    u8 carried_max68020 = 0;
     bool carried_unsaved = false;
     const bool hardware_carried = warm_hardware(info.warm_flags, carried_cpu, carried_chipset,
                                                 carried_floppy, carried_joystick,
+                                                carried_max68000, carried_max68020,
                                                 carried_unsaved);
     if (hardware_carried) {
         g_machine_choice.carry(
             monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy,
-                                               carried_joystick),
+                                               carried_joystick, carried_max68000,
+                                               carried_max68020),
             carried_unsaved);
     }
     // The keyboard and the audio controller come up before the disks are
