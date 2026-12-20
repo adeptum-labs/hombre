@@ -3751,6 +3751,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
         pace_start(core.pace, hz, now);
         (void)pace_look(core.pace, now, ~u64{0});
         core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
+        core.pace_live = may_idle && idle_.pace != nullptr;
     } else {
         pace_epoch_us_ = 0;
     }
@@ -3832,9 +3833,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
             }
         }
         if (core.pace.hz != 0 && core.pace.cycles >= core.pace_check_at) {
-            const u64 now = idle_.now_us(idle_.ctx);
-            (void)pace_look(core.pace, now, ~u64{0});
-            core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
+            pace_chain_look(core, wanted);
         }
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
              !chain.code_written && __atomic_load_n(&stale_, __ATOMIC_ACQUIRE) == 0 &&
@@ -3881,6 +3880,48 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     }
     if (aline != 0 && cpu.exit == ExitReason::None) {
         dispatch(aline);
+    }
+}
+
+void Jit::pace_chain_look(Core& core, u32 wanted) {
+    const u64 now = idle_.now_us(idle_.ctx);
+    const u64 until = pace_look(core.pace, now, kPaceAheadUs);
+    core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
+    if (until != 0 && core.pace_live) {
+        pace_halt(core, wanted, until);
+    }
+}
+
+void Jit::pace_halt(Core& core, u32 wanted, u64 until) {
+    // Said before the last look at the events: a halt ended by an event
+    // that comes later is woken by it.
+    __atomic_store_n(&core.idling, 1u, __ATOMIC_SEQ_CST);
+    (void)__atomic_fetch_and(&core.events, ~kWoken, __ATOMIC_SEQ_CST);
+    bool halted = false;
+    while ((__atomic_load_n(&core.events, __ATOMIC_SEQ_CST) & wanted) == 0) {
+        if (!idle_.pace(idle_.ctx, &core.events, wanted | kWoken, until)) {
+            break;
+        }
+        halted = true;
+        if (idle_.now_us(idle_.ctx) >= until) {
+            break;
+        }
+    }
+    __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
+    if (halted) {
+        ++core.pace_halts;
+    }
+}
+
+void Jit::pace_point() {
+    Core& core = own_core();
+    if (!core.pace_live) {
+        return;
+    }
+    const u64 now = idle_.now_us(idle_.ctx);
+    const u64 until = pace_look(core.pace, now, kPaceAccessUs);
+    if (until != 0) {
+        pace_halt(core, kLeave, until);
     }
 }
 
@@ -4327,6 +4368,10 @@ void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u6
         (void)idle_.halt(idle_.ctx, &core.events, wanted | kWoken, until, watch);
     }
     __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
+    if (core.pace.hz != 0) {
+        pace_settle(core.pace, idle_.now_us(idle_.ctx));
+        core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
+    }
 }
 
 void Jit::wait_stopped(u64 max_blocks, u64& count) {
@@ -4367,6 +4412,13 @@ void Jit::wait_stopped(u64 max_blocks, u64& count) {
         if (!host_.acquire(host_.ctx)) {
             machine_->cpu.exit = ExitReason::Stopped;
         }
+    }
+    if (pace_epoch_us_ != 0 && idle_.now_us != nullptr) {
+        PaceClock pace{pace_epoch_us_, pace_cycles_, pace_hz_};
+        pace_settle(pace, idle_.now_us(idle_.ctx));
+        pace_epoch_us_ = pace.epoch_us;
+        pace_cycles_ = pace.cycles;
+        pace_hz_ = pace.hz;
     }
 }
 

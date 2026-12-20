@@ -368,6 +368,12 @@ public:
         // Whether the calling processor ever halts: one that does not neither
         // calls the others nor draws their wakes. Null: every processor may.
         bool (*may_halt)(void* ctx) = nullptr;
+        // Halts the calling processor until about until_us, or until
+        // (*events & wanted) != 0 or any interrupt; it may end late, never
+        // spins, and refuses (false) when it cannot halt (interrupts off, or
+        // a wait it cannot time); called without the lock. True when it
+        // halted.
+        bool (*pace)(void* ctx, const u32* events, u32 wanted, u64 until_us) = nullptr;
     };
 
     // Takes the code region and the machine, writes the Halt and Returned
@@ -615,6 +621,16 @@ public:
     // them; for tests and monitors.
     u64 pace_cycles() const { return pace_cycles_; }
 
+    // From a hardware hook: if the running chain is paced and may halt,
+    // halts the calling processor until its clock catches up with the work
+    // charged so far. Needs no lock and touches only that processor's own
+    // state.
+    void pace_point();
+
+    // How often the calling processor has halted for its pace clock, ever:
+    // only that processor's own counter, so it needs no lock.
+    u64 pace_halts() { return own_core().pace_halts; }
+
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
                         in_block_native_, open_, pace_epoch_us_, pace_cycles_, pace_hz_};
@@ -773,6 +789,12 @@ private:
     void serialize_for_new_code(Core& core);
     // Runs blocks from code on; single ends the chain after its one block.
     void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool single);
+    // Looks at the chain's clock and halts the processor if its charged work
+    // runs more than kPaceAheadUs ahead.
+    void pace_chain_look(Core& core, u32 wanted);
+    // Halts the processor until the clock reaches until, or an event in
+    // wanted ends the wait. A refusal is not retried.
+    void pace_halt(Core& core, u32 wanted, u64 until);
     // A loop that only waits, which its first block names: a test and a
     // branch back in that block (loop), a longer one (run), or one that
     // calls a subroutine on each turn (calls), whose turns run code outside

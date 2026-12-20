@@ -21,9 +21,12 @@
  * Contact: info@adeptum.se
  */
 
-// Charging translated blocks their cycles against the processor's clock.
+// Charging translated blocks their cycles against the processor's clock,
+// and halting a paced processor until the clock catches up.
 
 #include "jit020_rig.hpp"
+
+#include <functional>
 
 using namespace hombre;
 using namespace hombre::m68k;
@@ -32,23 +35,51 @@ namespace {
 
 constexpr u32 kPal68000 = 7093790;
 constexpr u32 kNtsc68000 = 7159090;
+constexpr u32 kLeaveEvent = 4;
 
 // The clock the translator reads through the idle hooks, which stands still
-// unless a test moves it.
+// unless a test moves it. A pace halt advances it to its until time.
 struct FakeClock {
     u64 now = 1000000;
+    u64 step = 0;
     u32 reads = 0;
+    u32 pace_calls = 0;
+    u32 halt_calls = 0;
+    u64 last_until = 0;
+    u64 halt_until = 0;
+    u32 last_wanted = 0;
+    std::function<bool()> on_halt;
+    std::function<bool(const u32*, u32, u64)> on_pace;
 
-    static bool halt(void*, const u32*, u32, u64, const void*) { return false; }
+    static bool halt(void* ctx, const u32*, u32, u64 until_us, const void*) {
+        FakeClock& clock = *static_cast<FakeClock*>(ctx);
+        ++clock.halt_calls;
+        clock.halt_until = until_us;
+        return clock.on_halt ? clock.on_halt() : false;
+    }
+
+    static bool pace(void* ctx, const u32* events, u32 wanted, u64 until_us) {
+        FakeClock& clock = *static_cast<FakeClock*>(ctx);
+        ++clock.pace_calls;
+        clock.last_until = until_us;
+        clock.last_wanted = wanted;
+        if (clock.on_pace) {
+            return clock.on_pace(events, wanted, until_us);
+        }
+        clock.now = until_us;
+        return true;
+    }
+
     static void wake(void*, u32) {}
 
     static u64 now_us(void* ctx) {
         FakeClock& clock = *static_cast<FakeClock*>(ctx);
         ++clock.reads;
+        clock.now += clock.step;
         return clock.now;
     }
 
-    Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this}; }
+    Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this, nullptr, &pace}; }
 };
 
 // The policy hook, which counts how often the translator asks it.
@@ -67,6 +98,52 @@ void start_paced(FakeClock& clock, PaceFlag& pace, u32 hz = kPal68000) {
     g_jit020.set_idle_hooks(clock.hooks());
     g_jit020.set_cpu_clock(hz);
     g_jit020.set_pace_hook(&PaceFlag::hook, &pace);
+}
+
+// MULS.W D1,D0 costs 70 cycles and NOP 4; then JMP $400.w costs 10.
+u32 put_work_block(Rig020& r, u32 muls, u32 nops) {
+    u32 at = kCode;
+    for (u32 i = 0; i < muls; ++i) {
+        r.put16(at, 0xC1C1);
+        at += 2;
+    }
+    for (u32 i = 0; i < nops; ++i) {
+        r.put16(at, 0x4E71);
+        at += 2;
+    }
+    r.code(at, {0x4EF8, 0x0400});
+    return muls * 70 + nops * 4 + 10;
+}
+
+// MOVE.L (A0),D0 reads the hardware for 12 cycles; the rest of the block
+// is charged before the read runs.
+u32 put_hardware_read_block(Rig020& r, u32 muls, u32 nops) {
+    r.put16(kCode, 0x2010);
+    u32 at = kCode + 2;
+    for (u32 i = 0; i < muls; ++i) {
+        r.put16(at, 0xC1C1);
+        at += 2;
+    }
+    for (u32 i = 0; i < nops; ++i) {
+        r.put16(at, 0x4E71);
+        at += 2;
+    }
+    r.code(at, {0x4EF8, 0x0400});
+    r.cpu().a[0] = 0xA00000;
+    return 12 + muls * 70 + nops * 4 + 10;
+}
+
+void put_stop_block(Rig020& r, u32 muls) {
+    u32 at = kCode;
+    for (u32 i = 0; i < muls; ++i) {
+        r.put16(at, 0xC1C1);
+        at += 2;
+    }
+    r.code(at, {0x4E72, 0x2000});
+}
+
+void count_hook(void* ctx) {
+    ++*static_cast<u32*>(ctx);
 }
 
 // NOP; NOP; RTS: 4 + 4 + 16 cycles in one block.
@@ -249,6 +326,379 @@ void a_budgeted_run_still_charges() {
     CHECK_EQ(g_jit020.save_run_state().pace_cycles, 30u);
 }
 
+void a_chain_over_500_us_ahead_halts_once_to_its_due() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    const u64 epoch = clock.now;
+    const u64 cycles = put_work_block(r, 50, 12);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK_EQ(clock.last_until, epoch + pace_us(cycles, kPal68000));
+    CHECK_EQ(g_jit020.pace_halts(), 1u);
+    CHECK_EQ(g_jit020.pace_cycles(), cycles);
+}
+
+void a_chain_at_or_below_500_us_ahead_does_not_halt() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        const u64 cycles = put_work_block(r, 50, 10);
+        CHECK_EQ(pace_us(cycles, kPal68000), 500u);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(g_jit020.pace_cycles(), cycles);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        put_work_block(r, 30, 0);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+}
+
+void a_budgeted_run_never_halts() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    const u64 cycles = put_work_block(r, 50, 12);
+    CHECK_EQ(r.go(kCode, 1), ExitReason::Budget);
+    CHECK_EQ(clock.pace_calls, 0u);
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+    CHECK_EQ(g_jit020.pace_cycles(), cycles);
+}
+
+void pace_live_needs_the_pace_hook_and_may_halt() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        Jit::IdleHooks hooks = clock.hooks();
+        hooks.pace = nullptr;
+        g_jit020.set_idle_hooks(hooks);
+        g_jit020.set_cpu_clock(kPal68000);
+        g_jit020.set_pace_hook(&PaceFlag::hook, &pace);
+        const u64 cycles = put_work_block(r, 50, 12);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK(pace.calls >= 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(g_jit020.pace_cycles(), cycles);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        Jit::IdleHooks hooks = clock.hooks();
+        hooks.may_halt = [](void*) { return false; };
+        g_jit020.set_idle_hooks(hooks);
+        g_jit020.set_cpu_clock(kPal68000);
+        g_jit020.set_pace_hook(&PaceFlag::hook, &pace);
+        const u64 cycles = put_work_block(r, 50, 12);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK(pace.calls >= 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(g_jit020.pace_cycles(), cycles);
+    }
+}
+
+void an_event_ends_a_chain_halt() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.on_pace = [](const u32* events, u32, u64) {
+            __atomic_fetch_or(const_cast<u32*>(events), kLeaveEvent, __ATOMIC_SEQ_CST);
+            return false;
+        };
+        u32 preempts = 0;
+        g_jit020.set_preempt_hook(&count_hook, &preempts);
+        put_work_block(r, 50, 12);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 1u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(preempts, 2u);
+        g_jit020.set_preempt_hook(nullptr, nullptr);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.on_pace = [](const u32*, u32, u64) {
+            g_jit020.raise_interrupt(0);
+            return false;
+        };
+        u32 preempts = 0;
+        u32 interrupts = 0;
+        g_jit020.set_preempt_hook(&count_hook, &preempts);
+        g_jit020.set_interrupt_hook(&count_hook, &interrupts);
+        put_work_block(r, 50, 12);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 1u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(preempts, 2u);
+        CHECK_EQ(interrupts, 1u);
+        g_jit020.set_preempt_hook(nullptr, nullptr);
+        g_jit020.set_interrupt_hook(nullptr, nullptr);
+    }
+}
+
+void a_refusal_is_not_retried_and_the_guest_runs_on() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    clock.on_pace = [](const u32*, u32, u64) { return false; };
+    u32 preempts = 0;
+    g_jit020.set_preempt_hook(&count_hook, &preempts);
+    const u64 cycles = put_work_block(r, 50, 12);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+    CHECK_EQ(preempts, 2u);
+    CHECK_EQ(g_jit020.pace_cycles(), cycles);
+    g_jit020.set_preempt_hook(nullptr, nullptr);
+}
+
+void pace_halts_counts_each_halt() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    constexpr u32 kTurns = 1000;
+    r.program(kCode, {0x51C8, 0xFFFE});
+    r.cpu().d[0] = kTurns - 1;
+    const u64 epoch = clock.now;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 2u);
+    CHECK_EQ(clock.last_until, epoch + pace_us(8200, kPal68000));
+    CHECK_EQ(g_jit020.pace_halts(), 2u);
+    CHECK_EQ(g_jit020.pace_cycles(), kTurns * 10u + 10u);
+}
+
+struct PacedHardware {
+    u32 reads = 0;
+
+    static u32 read(void* ctx, u32, u32) {
+        ++static_cast<PacedHardware*>(ctx)->reads;
+        g_jit020.pace_point();
+        return 0;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    HardwareHooks hooks() { return {&read, &write, this, 0xA00000, 0xA01000}; }
+};
+
+void pace_point_halts_a_hardware_access_only_past_64_us() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedHardware hw;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        const u64 cycles = put_hardware_read_block(r, 6, 5);
+        CHECK_EQ(pace_us(cycles, kPal68000), 65u);
+        const u64 epoch = clock.now;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(clock.pace_calls, 1u);
+        CHECK_EQ(clock.last_until, epoch + pace_us(cycles, kPal68000));
+        CHECK((clock.last_wanted & kLeaveEvent) != 0);
+        CHECK_EQ(g_jit020.pace_halts(), 1u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedHardware hw;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        const u64 cycles = put_hardware_read_block(r, 6, 4);
+        CHECK_EQ(pace_us(cycles, kPal68000), 64u);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+}
+
+void pace_point_needs_a_live_chain() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedHardware hw;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        put_hardware_read_block(r, 6, 5);
+        CHECK_EQ(r.go(kCode, 1), ExitReason::Budget);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        Jit::IdleHooks hooks = clock.hooks();
+        hooks.pace = nullptr;
+        g_jit020.set_idle_hooks(hooks);
+        g_jit020.set_cpu_clock(kPal68000);
+        g_jit020.set_pace_hook(&PaceFlag::hook, &pace);
+        PacedHardware hw;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        put_hardware_read_block(r, 6, 5);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+}
+
+struct PacedWait {
+    FakeClock* clock = nullptr;
+    bool done = false;
+    u64 delay_us = 100;
+
+    static u32 read(void* ctx, u32, u32) {
+        return static_cast<PacedWait*>(ctx)->done ? 1u : 0u;
+    }
+
+    static void write(void*, u32, u32, u32) {}
+
+    static u64 steady_while(void* ctx, u32, u32, const IdleKeep&) {
+        PacedWait& wait = *static_cast<PacedWait*>(ctx);
+        return wait.clock->now + wait.delay_us;
+    }
+
+    HardwareHooks hooks() {
+        HardwareHooks h{&read, &write, this, 0xA00000, 0xA01000};
+        h.steady_while = &steady_while;
+        return h;
+    }
+};
+
+void an_idle_halt_settles_the_pace_clock() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedWait wait;
+        wait.clock = &clock;
+        wait.delay_us = 100;
+        CHECK(g_jit020.set_hardware(wait.hooks()));
+        clock.on_halt = [&] {
+            clock.now = clock.halt_until;
+            wait.done = true;
+            return true;
+        };
+        r.program(kCode, {0x0C39, 0x0000, 0x00A0, 0x0000, 0x67F6});
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        const Jit::RunState state = g_jit020.save_run_state();
+        CHECK_EQ(state.pace_epoch_us, 1000000u);
+        CHECK_EQ(state.pace_cycles, 3880u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedWait wait;
+        wait.clock = &clock;
+        wait.delay_us = 10000;
+        CHECK(g_jit020.set_hardware(wait.hooks()));
+        clock.on_halt = [&] {
+            clock.now = clock.halt_until;
+            wait.done = true;
+            return true;
+        };
+        r.program(kCode, {0x0C39, 0x0000, 0x00A0, 0x0000, 0x67F6});
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        const Jit::RunState state = g_jit020.save_run_state();
+        CHECK_EQ(state.pace_epoch_us, 1010000u);
+        CHECK_EQ(state.pace_cycles, 40u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+}
+
+struct StopResume {
+    Rig020* rig = nullptr;
+    u32 calls = 0;
+
+    static void enter(void* ctx) {
+        StopResume& resume = *static_cast<StopResume*>(ctx);
+        ++resume.calls;
+        resume.rig->cpu().stopped = 0;
+        resume.rig->cpu().pc = kHaltStub;
+    }
+};
+
+void wait_stopped_settles_the_pace_clock() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.on_halt = [&] {
+            clock.now = 2000000;
+            g_jit020.raise_interrupt(0);
+            return true;
+        };
+        StopResume resume{&r, 0};
+        g_jit020.set_interrupt_hook(&StopResume::enter, &resume);
+        r.code(kCode, {0x4E71, 0x4E71, 0x4E72, 0x2000});
+        r.cpu().sr = 0x2700;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        CHECK_EQ(resume.calls, 1u);
+        const Jit::RunState state = g_jit020.save_run_state();
+        CHECK_EQ(state.pace_epoch_us, 2000000u);
+        CHECK_EQ(state.pace_cycles, 0u);
+        CHECK_EQ(state.pace_hz, kPal68000);
+        g_jit020.set_interrupt_hook(nullptr, nullptr);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.on_halt = [&] {
+            clock.now = 1000050;
+            g_jit020.raise_interrupt(0);
+            return true;
+        };
+        StopResume resume{&r, 0};
+        g_jit020.set_interrupt_hook(&StopResume::enter, &resume);
+        put_stop_block(r, 50);
+        r.cpu().sr = 0x2700;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        CHECK_EQ(resume.calls, 1u);
+        const Jit::RunState state = g_jit020.save_run_state();
+        CHECK_EQ(state.pace_epoch_us, 1000000u);
+        CHECK_EQ(state.pace_cycles, 3504u);
+        g_jit020.set_interrupt_hook(nullptr, nullptr);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -261,5 +711,16 @@ int main() {
     a_hook_needs_the_idle_clock();
     a_clock_change_converts_the_lead();
     a_budgeted_run_still_charges();
+    a_chain_over_500_us_ahead_halts_once_to_its_due();
+    a_chain_at_or_below_500_us_ahead_does_not_halt();
+    a_budgeted_run_never_halts();
+    pace_live_needs_the_pace_hook_and_may_halt();
+    an_event_ends_a_chain_halt();
+    a_refusal_is_not_retried_and_the_guest_runs_on();
+    pace_halts_counts_each_halt();
+    pace_point_halts_a_hardware_access_only_past_64_us();
+    pace_point_needs_a_live_chain();
+    an_idle_halt_settles_the_pace_clock();
+    wait_stopped_settles_the_pace_clock();
     return check::finish("test_m68k_jit_pace");
 }
