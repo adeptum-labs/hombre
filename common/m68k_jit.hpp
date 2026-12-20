@@ -25,6 +25,7 @@
 
 #include "m68k_cpu.hpp"
 #include "m68k_idle.hpp"
+#include "m68k_pace.hpp"
 #include "sched.hpp"
 #include "types.hpp"
 
@@ -271,6 +272,9 @@ public:
         NativeFrame native_frame{};
         bool in_block_native = false;
         bool open = false;
+        u64 pace_epoch_us = 0;
+        u64 pace_cycles = 0;
+        u32 pace_hz = 0;
     };
 
     using PreemptHook = void (*)(void* ctx);
@@ -376,8 +380,10 @@ public:
     void set_cpu_model(CpuModel model);
     CpuModel cpu_model() const { return model_; }
 
-    // The processor's clock in Hz, for the time a counted wait takes; 0 when
-    // unknown, which keeps a counted wait from halting. init sets it to 0.
+    // The processor's clock in Hz, for the time a counted wait takes and for
+    // pacing; 0 when unknown, which keeps a counted wait from halting and
+    // paces nothing. Other processors may read it while it is set. init sets
+    // it to 0.
     void set_cpu_clock(u32 hz);
 
     // The machine's control registers. The vector table lies at vbr under a
@@ -389,6 +395,15 @@ public:
     // none, which turns halting off. Call it after init and before any
     // processor runs translated code.
     void set_idle_hooks(const IdleHooks& hooks);
+
+    // Called at the start of each chain, with the lock held where there is
+    // one: whether the running task's code runs at the processor's clock.
+    // Null: none does. Asked only while the idle hooks give the time.
+    using PaceHook = bool (*)(void* ctx);
+    void set_pace_hook(PaceHook fn, void* ctx) {
+        pace_hook_ = fn;
+        pace_ctx_ = ctx;
+    }
 
     // Ids 0 (Halt) and 1 (Returned) are reserved; user ids start at 2, at
     // most 4094 of them. Returns the A-line id, 0 if full.
@@ -596,9 +611,13 @@ public:
     // no lock, as only that processor counts them.
     u64 blocks_entered() { return own_core().entered; }
 
+    // The cycles charged to the running task's clock, as its last chain left
+    // them; for tests and monitors.
+    u64 pace_cycles() const { return pace_cycles_; }
+
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
-                        in_block_native_, open_};
+                        in_block_native_, open_, pace_epoch_us_, pace_cycles_, pace_hz_};
     }
 
     void restore_run_state(const RunState& state) {
@@ -609,6 +628,9 @@ public:
         native_frame_ = state.native_frame;
         in_block_native_ = state.in_block_native;
         open_ = state.open;
+        pace_epoch_us_ = state.pace_epoch_us;
+        pace_cycles_ = state.pace_cycles;
+        pace_hz_ = state.pace_hz;
     }
 
     // The running task's native frame: it goes with the run state. A
@@ -722,6 +744,13 @@ private:
         // a task of a program with private memory runs. Set by exec when it
         // loads a task.
         u32 limit;
+        // Pacing of the chain it runs: its clock while paced (hz != 0), the
+        // charged cycles at which it next looks, and how many times it halted
+        // for the clock. pace_live says it may halt.
+        PaceClock pace;
+        u64 pace_check_at;
+        u64 pace_halts;
+        bool pace_live;
         // Shared with the other processors, on a cache line the blocks do not
         // write.
         alignas(64) u32 events;
@@ -760,10 +789,10 @@ private:
     // code, would go round again with the registers and memory as they are,
     // until something could change that.
     void idle_wait(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                   CpuState& cpu, u32 wanted);
+                   CpuState& cpu, u32 wanted, u32 hz);
     // The same for a longer loop: true when it is one, halted or not.
     bool idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
-                          CpuState& cpu, u32 wanted, u64 now, u32 epoch);
+                          CpuState& cpu, u32 wanted, u64 now, u32 epoch, u32 hz);
     // The same for a loop that calls a subroutine: true when it is one.
     bool idle_wait_calls(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                          const CpuState& cpu, u32 wanted, u64 now, u32 epoch);
@@ -818,7 +847,8 @@ private:
     usize used_ = 0;
     u32 block_limit_ = 64;
     CpuModel model_ = CpuModel::M68000;
-    u32 clock_hz_ = 0;  // the processor's clock, 0 when unknown
+    // The processor's clock, 0 when unknown; read and stored atomically.
+    u32 clock_hz_ = 0;
     ControlRegs control_{};
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;
@@ -837,6 +867,10 @@ private:
     HardwareHooks hardware_{};
     u64 budget_left_ = 0;  // blocks the outermost run has left
     u32 run_depth_ = 0;
+    // The running task's pace clock, carried by its RunState.
+    u64 pace_epoch_us_ = 0;
+    u64 pace_cycles_ = 0;
+    u32 pace_hz_ = 0;
     const char* native_ = nullptr;
     bool stop_ = false;
     NativeFrame native_frame_{};
@@ -850,6 +884,8 @@ private:
     void* interrupt_ctx_ = nullptr;
     PreemptHook preempt_hook_ = nullptr;
     void* preempt_ctx_ = nullptr;
+    PaceHook pace_hook_ = nullptr;
+    void* pace_ctx_ = nullptr;
     ExceptionHook exception_hook_ = nullptr;
     void* exception_ctx_ = nullptr;
     BlockWatch block_watch_ = nullptr;
@@ -888,6 +924,8 @@ private:
     static constexpr u64 kUnlimitedBlocks = 1ull << 62;
     IdleHooks idle_{};
     u8 idle_of_[kSlots]{};
+    // The cycles charged for each slot's block, capped at 0x7FFF.
+    u16 pace_cost_[kSlots]{};
     IdleEntry idle_loops_[kIdleLoops]{};
     u32 idle_count_ = 0;
 };
