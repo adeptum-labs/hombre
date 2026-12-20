@@ -3564,6 +3564,8 @@ endif
 # in them are safe; M68K_FILES is a glob, expanded there.
 M68K_SUITE := $(BUILD)/m68k-suite
 M68K_FILES ?= *
+# M68K_SUITE_ARGS=--cycles compares the cycle table with the vectors' counts.
+M68K_SUITE_ARGS ?=
 export M68K_TESTS_DIR M68K_FILES
 
 ifdef M68K_TESTS_DIR
@@ -3576,7 +3578,7 @@ test-m68k: $(BUILD)/tests/test_m68k_suite
 	    [ "$$json" -nt "$$gz" ] || { zcat "$$gz" > "$$json.part"; mv "$$json.part" "$$json"; }; \
 	    set -- "$$@" "$$json"; \
 	done; \
-	$< "$$@"
+	$< $(M68K_SUITE_ARGS) "$$@"
 else
 test-m68k:
 	@echo "skipping: set M68K_TESTS_DIR"

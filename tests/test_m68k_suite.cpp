@@ -26,9 +26,17 @@
 // (unpacked), through the translator, one instruction per case.
 //
 //   test_m68k_suite <file.json>...
+//   test_m68k_suite --cycles <file.json>...
 //
 // Without files it checks itself on a few cases made up to pass and to
 // fail, so make test runs it like the other tests.
+//
+// With --cycles it runs no code: for every case without an exception it
+// compares the cycle count of the instruction's opcode words with the
+// suite's "length" field and prints, per file, the cases, the exact matches
+// and the mean difference. A file whose name names an instruction with a
+// fixed execution time must match at least 99 percent of its cases or the
+// exit status is 1; the data-dependent instructions are reported only.
 //
 // A case gives the registers, SR, the pc and the bytes of memory before and
 // after one instruction. pc is the address of the opcode, the first word of
@@ -84,6 +92,8 @@
 // non-zero. STOP and RESET, which are not compared, and RTE do not gate.
 
 #include "m68k_jit.hpp"
+#include "m68k_decode.hpp"
+#include "m68k_timing.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>
@@ -134,6 +144,7 @@ struct Case {
     std::string name;
     State initial;
     State final;
+    u32 length = 0;  // the suite's cycle count of the instruction
 };
 
 // Just enough JSON for the suite: objects, arrays, strings without escapes
@@ -294,6 +305,8 @@ Case read_case(Reader& in) {
             c.initial = read_state(in);
         } else if (key == "final") {
             c.final = read_state(in);
+        } else if (key == "length") {
+            c.length = in.number();
         } else {
             in.skip();
         }
@@ -781,6 +794,123 @@ Tally run_file(const std::string& path) {
     return t;
 }
 
+// --- timing against the suite's cycle counts -----------------------------
+
+// Rebuilds the instruction words at pc from the case's prefetch and memory
+// bytes and decodes them.
+bool decode_case(const Case& c, Insn& out) {
+    u8 bytes[64]{};
+    const u32 pc = c.initial.pc & kBusMask;
+    for (const auto& [addr, value] : c.initial.ram) {
+        const u32 delta = ((addr & kBusMask) - pc) & kBusMask;
+        if (delta < static_cast<u32>(sizeof bytes)) {
+            bytes[delta] = static_cast<u8>(value);
+        }
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 word = c.initial.prefetch[i];
+        bytes[2 * i] = static_cast<u8>(word >> 8);
+        bytes[2 * i + 1] = static_cast<u8>(word);
+    }
+    const GuestMemory memory{bytes, static_cast<u32>(sizeof bytes)};
+    return decode(memory, 0, out, CpuModel::M68000);
+}
+
+// Whether the expected final pc shows a Bcc or DBcc falling through.
+bool branch_falls_through(const Case& c, const Insn& in) {
+    if (in.op != Op::Bcc && in.op != Op::DBcc) {
+        return false;
+    }
+    const u32 target = (c.initial.pc + 2u + in.dst.value) & kBusMask;
+    return (c.final.pc & kBusMask) != target;
+}
+
+// Whether the file's instruction has one execution time, from its name.
+bool static_time_file(const std::string& path) {
+    std::string name = path.substr(path.find_last_of('/') + 1);
+    for (char& ch : name) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    usize at = 0;
+    while (at < name.size() && (name[at] < 'a' || name[at] > 'z')) {
+        ++at;
+    }
+    static const char* const kStems[] = {
+        "move", "add", "sub", "and", "or", "eor", "cmp", "clr", "neg", "not", "tst",
+        "ext", "swap", "exg", "lea", "pea", "jmp", "jsr", "rts", "nop", "link",
+        "unlk", "abcd", "sbcd"
+    };
+    for (const char* stem : kStems) {
+        if (name.compare(at, std::strlen(stem), stem) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct CycleTally {
+    u64 cases = 0;
+    u64 exact = 0;
+    i64 diff = 0;  // charged minus the suite's length
+};
+
+CycleTally cycles_of_file(const std::string& path, const std::string& text) {
+    Reader in(path, text);
+    CycleTally t;
+    in.array([&] {
+        const Case c = read_case(in);
+        if (taken_vector(c) != 0) {
+            return;
+        }
+        Insn insn{};
+        if (!decode_case(c, insn)) {
+            return;
+        }
+        const u32 got = branch_falls_through(c, insn)
+                            ? hombre::m68k::timing::fall_cycles(insn, CpuModel::M68000)
+                            : hombre::m68k::timing::cycles(insn, CpuModel::M68000);
+        ++t.cases;
+        if (got == c.length) {
+            ++t.exact;
+        }
+        t.diff += static_cast<i64>(got) - static_cast<i64>(c.length);
+    });
+    if (!in.done()) {
+        in.fail("trailing data");
+    }
+    return t;
+}
+
+int run_cycles(int file_count, char** paths) {
+    int failures = 0;
+    for (int i = 0; i < file_count; ++i) {
+        const std::string path = paths[i];
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+            std::fprintf(stderr, "%s: cannot open\n", path.c_str());
+            std::exit(2);
+        }
+        const std::string text{std::istreambuf_iterator<char>(file),
+                               std::istreambuf_iterator<char>()};
+        const CycleTally t = cycles_of_file(path, text);
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        const double matches = t.cases == 0 ? 100.0 : 100.0 * t.exact / t.cases;
+        const double mean = t.cases == 0 ? 0.0 : static_cast<double>(t.diff) / t.cases;
+        const bool below_gate = static_time_file(path) && t.cases != 0 &&
+                           t.exact * 100 < t.cases * 99;
+        std::printf("%-20s cases %6llu exact %6llu %6.2f%% mean diff %+6.2f%s\n",
+                    name.c_str(), static_cast<unsigned long long>(t.cases),
+                    static_cast<unsigned long long>(t.exact), matches, mean,
+                    below_gate ? " gate failed" : "");
+        if (below_gate) {
+            ++failures;
+        }
+    }
+    return failures == 0 ? 0 : 1;
+}
+
 // --- checks of the harness itself ---------------------------------------
 
 // MOVE.L D0,(A0) at 0x1000 with A0 = 0x2000: the expected state is right;
@@ -956,6 +1086,9 @@ int self_test(Harness& h) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // a line per file as it ends
+    if (argc >= 2 && std::strcmp(argv[1], "--cycles") == 0) {
+        return run_cycles(argc - 2, argv + 2);
+    }
     static Harness harness;
     g_harness = &harness;
     if (argc < 2) {
