@@ -60,9 +60,11 @@
 //
 // What the frame shows is, for each line, the background colour, 0xRRGGBB,
 // as segments of the line, and over it the bitplanes the line fetches, in
-// the colours set when its fetch starts (bitplanes.hpp). The bitplane DMA
-// moves the plane pointers on line by line as on the chips, so a list
-// that does not load them again goes on where the last frame stopped.
+// the colours set when its fetch starts (bitplanes.hpp). A colour written
+// before the line's first plane pixel is output counts for the whole line:
+// its palette is taken again then. The bitplane DMA moves the plane
+// pointers on line by line as on the chips, so a list that does not load
+// them again goes on where the last frame stopped.
 // Over them the sprites show as sprites.hpp describes. Once a line is final
 // its collisions go to CLXDAT, as collisions.hpp describes, under CLXCON and
 // CLXCON2 as the copper has them then: a write to either counts from the
@@ -223,6 +225,7 @@ private:
     void apply_pending_modulo();
     void collide_lines_to(u32 last);
     void change_colour(u32 colour);
+    void retake_line_palette();
     CopperLine plain_line() const;
 
     CopperMemory memory_{};

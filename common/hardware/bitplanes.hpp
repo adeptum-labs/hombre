@@ -208,6 +208,10 @@ void copy_shown(BitplaneLine& to, const BitplaneLine& from);
 // Copies into to what from shows: everything operator== compares.
 void copy_shown(SpriteLine& to, const SpriteLine& from);
 
+// Reads the colour registers into the line's palette as the line's flags
+// (ham, dual, half, bplam, ...) describe; begin_line calls it.
+void take_line_palette(CustomChips& chips, BitplaneLine& out);
+
 // Starts out as the line fetch shows, as the window and colour registers
 // stand: everything but the data, which the fetch reads. A fetch that is
 // not shown leaves planes 0.

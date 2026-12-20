@@ -66,6 +66,9 @@ constexpr u32 kNtscOverscanHeight = 0x106 - kNtscOverscanFirstLine;
 // Window row pixel code for a zero playfield pixel inside the window when
 // BPLAM is set: shown in the colour of palette entry 0.
 constexpr u32 kWindowZero = kSpritePixelBase + kSpritePalette;
+// The plane pixels looked at at a time when a colour write retakes a line's
+// palette.
+constexpr u32 kPaletteScan = 64;
 
 u32 halved(u32 rgb, bool lisa) { return lisa ? halved_lisa(rgb) : halved_denise(rgb); }
 
@@ -599,6 +602,9 @@ CopperBeam::Step CopperBeam::move(u32 reg, u16 value) {
     if (reg == CustomChips::COLOR00) {
         change_colour(chips_->colour_rgb(0));
     }
+    if (reg > CustomChips::COLOR00 && reg < CustomChips::COLOR00 + 2 * CustomChips::kColours) {
+        retake_line_palette();
+    }
     return reg != CustomChips::DMACON || chips_->copper_dma_on() ? Step::Next : Step::Stop;
 }
 
@@ -724,6 +730,36 @@ void CopperBeam::change_colour(u32 colour) {
         return;
     }
     at.segments[at.count++] = CopperSegment{hpos, colour};
+}
+
+// A colour written on a line whose fetch has started counts for the whole
+// line, as on the chips, unless a plane pixel has already been output.
+void CopperBeam::retake_line_palette() {
+    const u32 line = static_cast<u32>(pos_ / kLineClocks);
+    if (line >= out_->lines) {
+        return;
+    }
+    BitplaneLine& planes = out_->bitplanes[line];
+    if (fetched_ <= line || slot_line_ != line || planes.planes == 0) {
+        return;
+    }
+    const u32 window_from = window_edge(planes.window_start, planes.window_start_fine, 2);
+    const u32 data_from = 2u * planes.first;
+    const u32 from = data_from > window_from ? data_from : window_from;
+    const u32 to = 4u * static_cast<u32>(pos_ % kLineClocks);
+    for (u32 at = from; at < to;) {
+        const u32 left = to - at;
+        const u32 count = left < kPaletteScan ? left : kPaletteScan;
+        u8 buf[kPaletteScan];
+        plane_pixels(planes, at, count, buf);
+        for (u32 i = 0; i < count; ++i) {
+            if (buf[i] != 0) {
+                return;
+            }
+        }
+        at += count;
+    }
+    take_line_palette(*chips_, planes);
 }
 
 bool CopperMemory::read_word(u32 addr, u16& out) const {

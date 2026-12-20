@@ -1630,6 +1630,65 @@ void high_resolution_planes_hold_the_copper_off_the_bus() {
     CHECK_EQ(split(0x6200, 0x0038, 0x00D0), 0x44u);
 }
 
+constexpr u16 kColor07 = static_cast<u16>(CustomChips::COLOR00 + 7 * 2);
+constexpr u32 kColourPlanes = 0x8000;
+constexpr u32 kColourPlaneStride = 0x1000;
+
+// Three high resolution planes, their pointers at kColourPlanes and up,
+// COLOR07 red, and a list writing it blue on line 0x40 after a WAIT at
+// colour clock hpos.
+void put_colour_write_list(Rig& r, u16 hpos) {
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0xB200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0030);
+    r.chips.write_word(CustomChips::DDFSTOP, 0x00D8);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    r.chips.write_word(kColor07, kRed);
+    for (u32 plane = 0; plane < 3; ++plane) {
+        const u32 at = kColourPlanes + plane * kColourPlaneStride;
+        const u32 reg = CustomChips::BPL1PTH + plane * 4;
+        r.chips.write_word(reg, static_cast<u16>(at >> 16));
+        r.chips.write_word(reg + 2, static_cast<u16>(at));
+    }
+    r.put(kList, {static_cast<u16>(0x4000 | hpos | 1), 0xFFFE, kColor07, kBlue, 0xFFFF,
+                  0xFFFE});
+}
+
+// The address of word of line 0x40 in plane, fetched from its base in the
+// colour tests' memory.
+u32 colour_line_word(Rig& r, u32 plane, u32 word) {
+    const u32 words = plane_fetch(r.chips).words;
+    return kColourPlanes + plane * kColourPlaneStride + (0x40 - 0x2C) * words * 2 + word * 2;
+}
+
+// A colour written on a line after its fetch starts and before it shows a
+// plane pixel counts for the whole line.
+void a_colour_written_before_the_first_plane_pixel_takes_the_line() {
+    Rig r;
+    put_colour_write_list(r, 0x40);
+    // The first set bit is in plane 1's word 6, past the MOVE.
+    r.put(colour_line_word(r, 0, 6), {0x8000});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x40].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->bitplanes[0x41].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->bitplanes[0x3F].palette[7], rgb12(kRed));
+}
+
+// A plane pixel already output keeps the line's colours: a colour written
+// after it does not retake the palette.
+void a_colour_written_after_a_plane_pixel_keeps_the_line_palette() {
+    Rig r;
+    put_colour_write_list(r, 0x50);
+    // Words 0 to 2 lie left of the window at 0x81; word 3 is the first
+    // shown, so a plane pixel is output before the MOVE.
+    r.put(colour_line_word(r, 0, 3), {0xFFFF});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x40].palette[7], rgb12(kRed));
+    CHECK_EQ(r.frame->bitplanes[0x41].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->bitplanes[0x3F].palette[7], rgb12(kRed));
+}
+
 // Each frame looks at every row once, from where the frame before stopped.
 void the_row_sweep_goes_on_where_it_stopped() {
     RowSweep sweep;
@@ -2873,6 +2932,8 @@ int main() {
     a_fetch_start_the_beam_has_passed_waits_a_line();
     eight_aga_planes_keep_the_copper_off_their_slots();
     high_resolution_planes_hold_the_copper_off_the_bus();
+    a_colour_written_before_the_first_plane_pixel_takes_the_line();
+    a_colour_written_after_a_plane_pixel_keeps_the_line_palette();
     the_row_sweep_goes_on_where_it_stopped();
     the_row_sweep_counts_the_rows_looked_at();
     rows_come_due_through_the_frame();

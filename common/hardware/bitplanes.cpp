@@ -271,6 +271,32 @@ void copy_shown(SpriteLine& to, const SpriteLine& from) {
     copy_eights(to.starts, from.starts, from.count * sizeof(SpriteStart));
 }
 
+void take_line_palette(CustomChips& chips, BitplaneLine& out) {
+    const bool aga = chips.has_aga();
+    const u32 from = out.bplam != 0 ? 0 : 1;
+    const u32 colours = line_colours(out);
+    if (out.ham) {
+        for (u32 i = from; i < colours; ++i) {
+            out.palette[i] = chips.colour_rgb(i);
+        }
+    } else if (out.dual) {
+        const u32 pf2of = aga ? kPf2Offsets[(chips.bplcon3() >> 10) & 7] : 8;
+        for (u32 i = from; i < 16; ++i) {
+            out.palette[i] = chips.colour_rgb(i ^ out.bplam);
+        }
+        for (u32 v = 0; v < 16; ++v) {
+            out.palette[16 + v] = chips.colour_rgb(((v + pf2of) & 0xFF) ^ out.bplam);
+        }
+    } else {
+        // On an extra half bright line BPLAM's bit 5 swaps which pixels are halved, and its bits 7 and 6
+        // pick nothing: the colour comes from the first 32 (window_row).
+        const u32 mask = out.half ? (out.bplam & 0x1Fu) : out.bplam;
+        for (u32 i = from; i < colours; ++i) {
+            out.palette[i] = chips.colour_rgb(i ^ mask);
+        }
+    }
+}
+
 void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) {
     if (!fetch.shown || fetch.words > kMaxFetchWords) {
         out.planes = 0;
@@ -320,28 +346,7 @@ void begin_line(CustomChips& chips, const PlaneFetch& fetch, BitplaneLine& out) 
         out.delay[0] = static_cast<u8>((con1 & bits) * 2);
         out.delay[1] = static_cast<u8>(((con1 >> kEvenDelayShift) & bits) * 2);
     }
-    const u32 from = out.bplam != 0 ? 0 : 1;
-    const u32 colours = line_colours(out);
-    if (out.ham) {
-        for (u32 i = from; i < colours; ++i) {
-            out.palette[i] = chips.colour_rgb(i);
-        }
-    } else if (out.dual) {
-        const u32 pf2of = aga ? kPf2Offsets[(chips.bplcon3() >> 10) & 7] : 8;
-        for (u32 i = from; i < 16; ++i) {
-            out.palette[i] = chips.colour_rgb(i ^ out.bplam);
-        }
-        for (u32 v = 0; v < 16; ++v) {
-            out.palette[16 + v] = chips.colour_rgb(((v + pf2of) & 0xFF) ^ out.bplam);
-        }
-    } else {
-        // On an extra half bright line BPLAM's bit 5 swaps which pixels are halved, and its bits 7 and 6
-        // pick nothing: the colour comes from the first 32 (window_row).
-        const u32 mask = out.half ? (out.bplam & 0x1Fu) : out.bplam;
-        for (u32 i = from; i < colours; ++i) {
-            out.palette[i] = chips.colour_rgb(i ^ mask);
-        }
-    }
+    take_line_palette(chips, out);
 }
 
 bool BitplaneLine::operator==(const BitplaneLine& other) const {
