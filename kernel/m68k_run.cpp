@@ -2635,7 +2635,7 @@ u64 follow_handler_read(u64 asked_us) {
     const u64 read = beam_clock(timing, beam.frames, beam.line, beam.hpos);
     const u64 room = lag + waited + 1 < frame_us ? frame_us - 1 - lag - waited : 0;
     const u64 at = handler_poll.read(asked_us, read, jit.blocks_entered(), copper_beam.capped(),
-                                     room * timing.colour_clock_hz / 1000000);
+                                     room * timing.colour_clock_hz / 1000000, jit.pace_halts());
     const u64 shift = waited + (read - at) * 1000000 / timing.colour_clock_hz;
     if (shift != 0) {
         amiga_hardware.set_beam_lag_us(lag + shift);

@@ -284,13 +284,15 @@ private:
 // last read; the beam the processors read lags by the rest
 // (AmigaHardware::beam_lag_us). A pause in which the handler's own code ran
 // on, to start a blit or wait for one, say, is time it took, and the read
-// after sees the beam as it is. As the other processors wait while the
-// handlers run, the short pauses of one handler, such as the work of the
-// tick on its processor takes, which add up over a long wait, lag the beam
-// by a little at most, all told; past that the beam moves on as it is. A
-// longer pause, of the processor taken away whole, lags it in full, as the
-// beam would otherwise jump past the line the handler waits for, and the
-// handler would wait a frame more for it.
+// after sees the beam as it is. A pause in which the processor halted to
+// keep to its clock is not time taken from the handler, and the read after
+// sees the beam where the handler would have. As the other processors wait
+// while the handlers run, the short pauses of one handler, such as the work
+// of the tick on its processor takes, which add up over a long wait, lag
+// the beam by a little at most, all told; past that the beam moves on as it
+// is. A longer pause, of the processor taken away whole, lags it in full,
+// as the beam would otherwise jump past the line the handler waits for, and
+// the handler would wait a frame more for it.
 class BeamPoll {
 public:
     // The reads in a row, each this soon after the one before, that make a
@@ -312,12 +314,13 @@ public:
         left_ = most;
     }
     // The handler's read of the beam began at now_us, with the beam at
-    // clock, as beam_clock counts it, and blocks the blocks its processor
-    // has entered so far (m68k::Jit::blocks_entered); waiting says whether
-    // the copper waits where the last read saw the beam, and back how far
-    // behind clock the read may see the beam at most. Gives where the read
-    // sees the beam.
-    u64 read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back);
+    // clock, as beam_clock counts it, blocks the blocks its processor has
+    // entered so far (m68k::Jit::blocks_entered) and paced how many times it
+    // has halted to keep to its clock; a read after such a halt is not lost.
+    // waiting says whether the copper waits where the last read saw the beam,
+    // and back how far behind clock the read may see the beam at most. Gives
+    // where the read sees the beam.
+    u64 read(u64 now_us, u64 clock, u64 blocks, bool waiting, u64 back, u64 paced);
     // The read was held up on its way for clocks, by work that takes the
     // chips no time: gives how many of them the reads may lag the beam by
     // for it.
@@ -330,6 +333,7 @@ private:
     u64 last_us_ = 0;
     u64 last_at_ = 0;
     u64 last_blocks_ = 0;
+    u64 last_paced_ = 0;
     u32 reads_ = 0;
     u64 most_ = 0;
     u64 left_ = 0;
