@@ -56,6 +56,26 @@ constexpr bool boot_tick_may_slow(const IdleQuiet& q) {
            (q.next_deadline_us == ~u64{0} || q.next_deadline_us > q.now_us + kIdleTickUs + 1000);
 }
 
+inline constexpr u64 kPaceShortestHaltUs = 20;
+enum class PaceHaltPlan : u8 { Refuse, HaltToInterrupt, HaltOneShot };
+
+// How a paced processor's halt until until_us keeps to its clock: a halt
+// shorter than a host timer can give is refused; core 0 showing the chip set
+// display halts only to its next tick, and only when the tick is known and
+// not past until_us; elsewhere a one-shot ends the halt, waking late only
+// giving the task credit.
+constexpr PaceHaltPlan pace_halt_plan(bool boot_display, u64 now_us, u64 until_us, u64 to_tick_us,
+                                      bool tick_known) {
+    if (until_us <= now_us + kPaceShortestHaltUs) {
+        return PaceHaltPlan::Refuse;
+    }
+    if (boot_display) {
+        return tick_known && now_us + to_tick_us <= until_us ? PaceHaltPlan::HaltToInterrupt
+                                                            : PaceHaltPlan::Refuse;
+    }
+    return PaceHaltPlan::HaltOneShot;
+}
+
 enum class IdleHaltPlan : u8 { Spin, HaltToInterrupt, HaltOneShot };
 
 // How a core waiting on the m68k side halts until until_us, ~0 for none. Core 0

@@ -125,6 +125,32 @@ void away_from_the_boot_display_a_wait_with_an_end_uses_a_one_shot() {
     CHECK_EQ(halt_plan(false, kNow + kMargin - 1, kToTick, true), IdleHaltPlan::Spin);
 }
 
+PaceHaltPlan pace_plan(bool boot_display, u64 until_us, u64 to_tick_us, bool tick_known) {
+    return pace_halt_plan(boot_display, kNow, until_us, to_tick_us, tick_known);
+}
+
+void a_pace_halt_too_short_to_time_is_refused() {
+    CHECK_EQ(pace_plan(false, kNow + kPaceShortestHaltUs, kToTick, true), PaceHaltPlan::Refuse);
+    CHECK_EQ(pace_plan(true, kNow + kPaceShortestHaltUs, kToTick, true), PaceHaltPlan::Refuse);
+    CHECK_EQ(pace_plan(false, kNow, kToTick, true), PaceHaltPlan::Refuse);
+    CHECK_EQ(pace_plan(false, kNow + kPaceShortestHaltUs + 1, kToTick, true),
+             PaceHaltPlan::HaltOneShot);
+}
+
+void the_boot_display_pace_halts_only_to_its_tick() {
+    CHECK_EQ(pace_plan(true, kNow + kToTick, kToTick, true), PaceHaltPlan::HaltToInterrupt);
+    CHECK_EQ(pace_plan(true, kNow + kToTick - 1, kToTick, true), PaceHaltPlan::Refuse);
+    CHECK_EQ(pace_plan(true, kNow + kToTick + kMargin, kToTick, false), PaceHaltPlan::Refuse);
+    CHECK_EQ(pace_plan(true, kNow + kPaceShortestHaltUs + 1, 1, true),
+             PaceHaltPlan::HaltToInterrupt);
+}
+
+void away_from_the_boot_display_a_pace_halt_uses_a_one_shot() {
+    CHECK_EQ(pace_plan(false, kNow + kToTick, kToTick, true), PaceHaltPlan::HaltOneShot);
+    CHECK_EQ(pace_plan(false, kNow + kToTick, kToTick, false), PaceHaltPlan::HaltOneShot);
+    CHECK_EQ(pace_plan(false, kNow + kToTick + kMargin, 0, false), PaceHaltPlan::HaltOneShot);
+}
+
 }  // namespace
 
 int main() {
@@ -137,5 +163,8 @@ int main() {
     an_unknown_tick_spins_a_wait_without_an_end();
     the_boot_display_halts_to_the_tick_only_for_ends_beyond_it();
     away_from_the_boot_display_a_wait_with_an_end_uses_a_one_shot();
+    a_pace_halt_too_short_to_time_is_refused();
+    the_boot_display_pace_halts_only_to_its_tick();
+    away_from_the_boot_display_a_pace_halt_uses_a_one_shot();
     return check::finish("test_idle_pace");
 }
