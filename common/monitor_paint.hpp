@@ -185,6 +185,14 @@ inline void paint_field(const chrome::Surface& surface, const MonitorPart& part,
     monitor_theme::field_cursor(surface, part, chrome::kFrameDark, metrics);
 }
 
+inline void paint_tick(const chrome::Surface& surface, const MonitorPart& part,
+                       const chrome::BoxPens& pens) {
+    chrome::paint_box(surface, part.box, pens, true);
+    if (part.selected) {
+        monitor_theme::tick_mark(surface, part.box, chrome::kFrameDark);
+    }
+}
+
 inline void paint_slider(const chrome::Surface& surface, const MonitorPart& part,
                          MonitorTheme theme) {
     chrome::PropChrome prop{};
@@ -259,6 +267,9 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
             break;
         case MonitorPartKind::Field:
             monitor_look::paint_field(surface, part, pens, metrics);
+            break;
+        case MonitorPartKind::Tick:
+            monitor_look::paint_tick(surface, part, pens);
             break;
         case MonitorPartKind::Dialog:
             monitor_look::paint_dialog(surface, part, pens, metrics);

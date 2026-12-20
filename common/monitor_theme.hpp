@@ -62,6 +62,17 @@ inline void bevel(const chrome::Surface& surface, const Rect& box, u8 light, u8 
     fill(surface, box.x0 + 1, box.y1, box.x1, box.y1, dark);
 }
 
+// A tick box's check mark, from the box's top left: seven columns two rows
+// high.
+inline void tick_mark(const chrome::Surface& surface, const Rect& box, u8 pen) {
+    static constexpr i32 kOffsets[7][2] = {{2, 5}, {3, 6}, {4, 7}, {5, 6},
+                                           {6, 5}, {7, 4}, {8, 3}};
+    for (const auto& offset : kOffsets) {
+        fill(surface, box.x0 + offset[0], box.y0 + offset[1], box.x0 + offset[0],
+             box.y0 + offset[1] + 1, pen);
+    }
+}
+
 // The text that fits in the box, from the left or against its right edge.
 inline void left_text(const chrome::Surface& surface, const Rect& box, const char* text,
                       u8 pen, const chrome::Metrics& metrics, u8 align) {
@@ -285,6 +296,13 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             field_text(surface, part, field_text_pen(part), workbench::kMetrics);
             field_cursor(surface, part, chrome::kFrameDark, workbench::kMetrics);
             break;
+        case MonitorPartKind::Tick:
+            fill(surface, b.x0, b.y0, b.x1, b.y1, 3);
+            bevel(surface, b, 1, 2);
+            if (part.selected) {
+                tick_mark(surface, b, chrome::kTitleInactive);
+            }
+            break;
         case MonitorPartKind::Row:
             if (part.selected) {
                 fill(surface, b.x0, b.y0, b.x1, b.y1, 3);
@@ -435,6 +453,12 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
             chrome::os4_face(surface, look, b, chrome::Os4State::Pressed);
             field_text(surface, part, look(field_text_pen(part)), os4::kMetrics);
             field_cursor(surface, part, look(chrome::kFrameDark), os4::kMetrics);
+            break;
+        case MonitorPartKind::Tick:
+            chrome::os4_face(surface, look, b, chrome::Os4State::Pressed);
+            if (part.selected) {
+                tick_mark(surface, b, look(chrome::kFrameDark));
+            }
             break;
         case MonitorPartKind::Row:
             if (part.selected) {
@@ -623,6 +647,13 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
                             chrome::ElAa{true, elementary::kAa});
             field_text(surface, part, look(field_text_pen(part)), elementary::kMetrics);
             field_cursor(surface, part, look(chrome::kFrameDark), elementary::kMetrics);
+            break;
+        case MonitorPartKind::Tick:
+            chrome::el_face(surface, look, b, chrome::ElState::Pressed,
+                            chrome::ElAa{true, elementary::kAa});
+            if (part.selected) {
+                tick_mark(surface, b, look(chrome::kFrameDark));
+            }
             break;
         case MonitorPartKind::Row:
             if (part.selected) {

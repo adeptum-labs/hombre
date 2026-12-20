@@ -155,22 +155,24 @@ private:
     static constexpr Rect kPageBack{520, 174, 539, 191};
     static constexpr Rect kPageText{545, 178, 590, 187};
     static constexpr Rect kPageOn{596, 174, 615, 191};
-    // The Hardware tab: the processor's buttons, the chip set's, the floppy
-    // speed's and the keyboard joystick's, each row in its group, then what
-    // the choice does and when.
-    static constexpr Rect kCpuChoiceGroup{18, 31, 621, 96};
-    static constexpr Rect kChipsetChoiceGroup{18, 104, 621, 191};
-    static constexpr Rect kFloppyChoiceGroup{18, 199, 621, 244};
-    static constexpr Rect kJoystickChoiceGroup{18, 291, 621, 336};
+    // The Hardware tab: the processor's buttons and the maximum speed ticks
+    // under them, the chip set's, the floppy speed's and the keyboard
+    // joystick's, each row in its group, then what the choice does and when.
+    static constexpr Rect kCpuChoiceGroup{18, 31, 621, 108};
+    static constexpr Rect kChipsetChoiceGroup{18, 116, 621, 203};
+    static constexpr Rect kFloppyChoiceGroup{18, 211, 621, 256};
+    static constexpr Rect kJoystickChoiceGroup{18, 303, 621, 348};
     static constexpr i32 kChoiceLeft = 26;
     static constexpr i32 kCpuChoiceTop = 51;
-    static constexpr i32 kChipsetChoiceTop = 124;
-    static constexpr i32 kFloppyChoiceTop = 219;
-    static constexpr i32 kJoystickChoiceTop = 311;
+    static constexpr i32 kChipsetChoiceTop = 136;
+    static constexpr i32 kFloppyChoiceTop = 231;
+    static constexpr i32 kJoystickChoiceTop = 323;
     static constexpr i32 kChoiceTextLeft = 232;
     static constexpr i32 kChoiceTextPitch = 10;
     static constexpr i32 kHardwareTagLeft = 326;
     static constexpr i32 kHardwareTextRight = 613;
+    static constexpr i32 kMaxSpeedTop = 73;
+    static constexpr i32 kMaxSpeedTick = 11;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -425,8 +427,14 @@ private:
     void add_confirm_dialog(MonitorView& view, const MonitorSnapshot& snapshot);
     MonitorRequest handle_disks(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest disks_outcome(const DisksPage::Outcome& outcome, const MonitorSnapshot& snapshot);
-    static MonitorRequest hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick,
-                                           u32 max68000, u32 max68020);
+    struct HardwareCodes {
+        u32 cpu, chipset, floppy, joystick, max68000, max68020;
+    };
+    static HardwareCodes hardware_of(const MonitorSnapshot& snapshot);
+    static MonitorRequest hardware_request(const HardwareCodes& codes);
+    static MonitorRequest click_hardware(MonitorAction action, u32 index,
+                                         const MonitorSnapshot& snapshot);
+    static constexpr u32 flipped_tick(u32 code) { return code == 0 ? 1 : 0; }
     static u32 cpu_of(const MonitorSnapshot& snapshot);
     static u32 chipset_of(const MonitorSnapshot& snapshot);
     static u32 floppy_of(const MonitorSnapshot& snapshot);
@@ -1651,6 +1659,13 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         const i32 x = kChoiceLeft + static_cast<i32>(i) * (kButtonWidth + kButtonGap);
         return Rect{x, top, x + kButtonWidth - 1, top + kButtonHeight - 1};
     };
+    const auto tick_box = [](u32 button) {
+        const i32 centre = kChoiceLeft + static_cast<i32>(button) * (kButtonWidth + kButtonGap) +
+                           (kButtonWidth - 1) / 2;
+        const i32 x0 = centre - kMaxSpeedTick / 2;
+        return Rect{x0, kMaxSpeedTop, x0 + kMaxSpeedTick - 1,
+                    kMaxSpeedTop + kMaxSpeedTick - 1};
+    };
 
     add_group(view, kCpuChoiceGroup, "PROCESSOR");
     add_tag(kCpuChoiceGroup, "At the next start");
@@ -1663,7 +1678,21 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kCpuLabels[i]);
         }
     }
-    add_text_part(view, line(76), kCpuText[cpu], false);
+    add_text_part(view, Rect{kChoiceLeft, kMaxSpeedTop + 1, 160,
+                             kMaxSpeedTop + kMaxSpeedTick - 1},
+                  "Maximum speed", false);
+    for (u32 i = 0; i < monitor_prefs::kMaxSpeedChoices; ++i) {
+        if (MonitorPart* part = add_part(view, MonitorPartKind::Tick, tick_box(i + 1))) {
+            part->action = MonitorAction::HardwareMaxSpeed;
+            part->index = static_cast<u16>(i);
+            part->selected =
+                (i == 0 ? snapshot.max68000_choice : snapshot.max68020_choice) != 0;
+        }
+    }
+    add_text_part(view, Rect{kHardwareTagLeft, kMaxSpeedTop + 1, kHardwareTextRight,
+                             kMaxSpeedTop + kMaxSpeedTick - 1},
+                  "Unticked: games at A500/A1200 speed", false);
+    add_text_part(view, line(kCpuChoiceGroup.y0 + 58), kCpuText[cpu], false);
 
     add_group(view, kChipsetChoiceGroup, "CHIP SET");
     add_tag(kChipsetChoiceGroup, "At the next start");
@@ -1676,14 +1705,14 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kChipsetLabels[i]);
         }
     }
-    add_text_part(view, line(149), kChipsetText[chipset], false);
+    add_text_part(view, line(kChipsetChoiceGroup.y0 + 45), kChipsetText[chipset], false);
     const bool held = chipset <= static_cast<u32>(monitor_prefs::ChipsetChoice::Ecs);
-    add_text_part(view, line(160),
+    add_text_part(view, line(kChipsetChoiceGroup.y0 + 56),
                   held ? "Amiga display modes keep to what these chips show; HOMBRE modes do not."
                        : "AGA registers, 256 colours, 8 bitplanes, HAM8, wide sprites are emulated.",
                   false);
     if (held) {
-        add_text_part(view, line(171),
+        add_text_part(view, line(kChipsetChoiceGroup.y0 + 67),
                       "The Workbench screen keeps its colours, as it is Hombre's own.", false);
     }
 
@@ -1698,10 +1727,11 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kFloppyLabels[i]);
         }
     }
-    add_text_part(view, beside(218), kFloppyText[floppy][0], false);
-    add_text_part(view, beside(218 + kChoiceTextPitch), kFloppyText[floppy][1], false);
+    add_text_part(view, beside(kFloppyChoiceGroup.y0 + 19), kFloppyText[floppy][0], false);
+    add_text_part(view, beside(kFloppyChoiceGroup.y0 + 19 + kChoiceTextPitch),
+                  kFloppyText[floppy][1], false);
 
-    add_text_part(view, line(252),
+    add_text_part(view, line(kFloppyChoiceGroup.y1 + 8),
                   snapshot.hardware_started
                       ? "Takes effect after a reboot: R on the System Monitor tab restarts."
                       : "Takes effect with the next disk started, or after a reboot.",
@@ -1720,7 +1750,16 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         running.add(", ");
         running.add(monitor_prefs::floppy_label(
             static_cast<monitor_prefs::FloppyChoice>(snapshot.running_floppy)));
-        add_text_part(view, line(263), running.text, false);
+        if (snapshot.running_max_speed) {
+            running.add(", maximum speed");
+        } else if (snapshot.running_cpu ==
+                   static_cast<u8>(monitor_prefs::CpuChoice::M68000)) {
+            running.add(", A500 speed");
+        } else if (snapshot.running_cpu ==
+                   static_cast<u8>(monitor_prefs::CpuChoice::M68020)) {
+            running.add(", A1200 speed");
+        }
+        add_text_part(view, line(kFloppyChoiceGroup.y1 + 19), running.text, false);
     }
     Text<80> next;
     next.add("Next start: ");
@@ -1729,7 +1768,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     next.add(monitor_prefs::kChipsetLabels[chipset]);
     next.add(", ");
     next.add(monitor_prefs::kFloppyLabels[floppy]);
-    add_text_part(view, line(274), next.text, false);
+    add_text_part(view, line(kFloppyChoiceGroup.y1 + 30), next.text, false);
 
     add_group(view, kJoystickChoiceGroup, "KEYBOARD JOYSTICK");
     add_tag(kJoystickChoiceGroup, "At once");
@@ -1744,14 +1783,15 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kJoystickLabels[code]);
         }
     }
-    add_text_part(view, beside(310), kJoystickText[joystick][0], false);
-    add_text_part(view, beside(310 + kChoiceTextPitch), kJoystickText[joystick][1], false);
+    add_text_part(view, beside(kJoystickChoiceGroup.y0 + 19), kJoystickText[joystick][0], false);
+    add_text_part(view, beside(kJoystickChoiceGroup.y0 + 19 + kChoiceTextPitch),
+                  kJoystickText[joystick][1], false);
 
-    add_text_part(view, line(344),
+    add_text_part(view, line(kJoystickChoiceGroup.y1 + 8),
                   network_page_detail::save_status_text(snapshot.network),
                   snapshot.network.save_failures > 0);
     add_text_part(view, line(372),
-                  "Pick with the mouse, the arrow keys, or p, P, c, C, f, j. Esc goes back.",
+                  "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back.",
                   false);
     add_tabs(view);
 }
@@ -1794,73 +1834,130 @@ inline u32 MonitorUi::joystick_of(const MonitorSnapshot& snapshot) {
                                                                       : 1;
 }
 
-inline MonitorRequest MonitorUi::hardware_request(u32 cpu, u32 chipset, u32 floppy, u32 joystick,
-                                                  u32 max68000, u32 max68020) {
+inline MonitorUi::HardwareCodes MonitorUi::hardware_of(const MonitorSnapshot& snapshot) {
+    return HardwareCodes{cpu_of(snapshot), chipset_of(snapshot), floppy_of(snapshot),
+                         joystick_of(snapshot), snapshot.max68000_choice,
+                         snapshot.max68020_choice};
+}
+
+inline MonitorRequest MonitorUi::hardware_request(const HardwareCodes& codes) {
     MonitorRequest request{};
     request.op = MonitorOp::SetHardware;
-    request.cpu = static_cast<u8>(cpu);
-    request.chipset = static_cast<u8>(chipset);
-    request.floppy = static_cast<u8>(floppy);
-    request.joystick = static_cast<u8>(joystick);
-    request.max68000 = static_cast<u8>(max68000);
-    request.max68020 = static_cast<u8>(max68020);
+    request.cpu = static_cast<u8>(codes.cpu);
+    request.chipset = static_cast<u8>(codes.chipset);
+    request.floppy = static_cast<u8>(codes.floppy);
+    request.joystick = static_cast<u8>(codes.joystick);
+    request.max68000 = static_cast<u8>(codes.max68000);
+    request.max68020 = static_cast<u8>(codes.max68020);
     return request;
 }
 
 // The Hardware tab: left and right, or p and P, step the processor; up and
 // down, or c and C, the chip set; f and F flip the floppy speed; j and J
-// flip the keyboard joystick; Esc goes back to the first tab.
+// flip the keyboard joystick; s and S flip the 68000's and the 68020's
+// maximum speed tick; Esc goes back to the first tab.
 inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
                                                  const MonitorSnapshot& snapshot) {
     constexpr u32 kCpus = monitor_prefs::kCpuChoices;
     constexpr u32 kChipsets = monitor_prefs::kChipsetChoices;
-    const u32 cpu = cpu_of(snapshot);
-    const u32 chipset = chipset_of(snapshot);
-    const u32 floppy = floppy_of(snapshot);
-    const u32 joystick = joystick_of(snapshot);
-    const u32 max68000 = snapshot.max68000_choice;
-    const u32 max68020 = snapshot.max68020_choice;
-    const u32 floppy_other = (floppy + 1) % monitor_prefs::kFloppyChoices;
-    const u32 joystick_other = (joystick + 1) % monitor_prefs::kJoystickChoices;
-    const u32 cpu_next = (cpu + 1) % kCpus;
-    const u32 cpu_back = (cpu + kCpus - 1) % kCpus;
-    const u32 chipset_next = (chipset + 1) % kChipsets;
-    const u32 chipset_back = (chipset + kChipsets - 1) % kChipsets;
+    HardwareCodes codes = hardware_of(snapshot);
     switch (key.code) {
     case KeyCode::Right:
-        return hardware_request(cpu_next, chipset, floppy, joystick, max68000, max68020);
+        codes.cpu = (codes.cpu + 1) % kCpus;
+        break;
     case KeyCode::Left:
-        return hardware_request(cpu_back, chipset, floppy, joystick, max68000, max68020);
+        codes.cpu = (codes.cpu + kCpus - 1) % kCpus;
+        break;
     case KeyCode::Down:
-        return hardware_request(cpu, chipset_next, floppy, joystick, max68000, max68020);
+        codes.chipset = (codes.chipset + 1) % kChipsets;
+        break;
     case KeyCode::Up:
-        return hardware_request(cpu, chipset_back, floppy, joystick, max68000, max68020);
+        codes.chipset = (codes.chipset + kChipsets - 1) % kChipsets;
+        break;
     case KeyCode::Escape:
         tab_ = Tab::Monitor;
         return MonitorRequest{};
     case KeyCode::Character:
-        if (key.ch == 'p') {
-            return hardware_request(cpu_next, chipset, floppy, joystick, max68000, max68020);
+        switch (key.ch) {
+        case 'p':
+            codes.cpu = (codes.cpu + 1) % kCpus;
+            break;
+        case 'P':
+            codes.cpu = (codes.cpu + kCpus - 1) % kCpus;
+            break;
+        case 'c':
+            codes.chipset = (codes.chipset + 1) % kChipsets;
+            break;
+        case 'C':
+            codes.chipset = (codes.chipset + kChipsets - 1) % kChipsets;
+            break;
+        case 'f':
+        case 'F':
+            codes.floppy = (codes.floppy + 1) % monitor_prefs::kFloppyChoices;
+            break;
+        case 'j':
+        case 'J':
+            codes.joystick = (codes.joystick + 1) % monitor_prefs::kJoystickChoices;
+            break;
+        case 's':
+            codes.max68000 = flipped_tick(codes.max68000);
+            break;
+        case 'S':
+            codes.max68020 = flipped_tick(codes.max68020);
+            break;
+        default:
+            return MonitorRequest{};
         }
-        if (key.ch == 'P') {
-            return hardware_request(cpu_back, chipset, floppy, joystick, max68000, max68020);
-        }
-        if (key.ch == 'c') {
-            return hardware_request(cpu, chipset_next, floppy, joystick, max68000, max68020);
-        }
-        if (key.ch == 'C') {
-            return hardware_request(cpu, chipset_back, floppy, joystick, max68000, max68020);
-        }
-        if (key.ch == 'f' || key.ch == 'F') {
-            return hardware_request(cpu, chipset, floppy_other, joystick, max68000, max68020);
-        }
-        if (key.ch == 'j' || key.ch == 'J') {
-            return hardware_request(cpu, chipset, floppy, joystick_other, max68000, max68020);
-        }
-        return MonitorRequest{};
+        break;
     default:
         return MonitorRequest{};
     }
+    return hardware_request(codes);
+}
+
+// The Hardware tab's choices and ticks under the mouse: a choice already
+// picked asks for nothing, a tick always flips, and every other choice and
+// tick goes along unchanged.
+inline MonitorRequest MonitorUi::click_hardware(MonitorAction action, u32 index,
+                                                const MonitorSnapshot& snapshot) {
+    HardwareCodes codes = hardware_of(snapshot);
+    switch (action) {
+    case MonitorAction::HardwareCpu:
+        if (codes.cpu == index) {
+            return MonitorRequest{};
+        }
+        codes.cpu = index;
+        break;
+    case MonitorAction::HardwareChipset:
+        if (codes.chipset == index) {
+            return MonitorRequest{};
+        }
+        codes.chipset = index;
+        break;
+    case MonitorAction::HardwareFloppy:
+        if (codes.floppy == index) {
+            return MonitorRequest{};
+        }
+        codes.floppy = index;
+        break;
+    case MonitorAction::HardwareJoystick:
+        if (codes.joystick == index) {
+            return MonitorRequest{};
+        }
+        codes.joystick = index;
+        break;
+    case MonitorAction::HardwareMaxSpeed: {
+        if (index >= monitor_prefs::kMaxSpeedChoices) {
+            return MonitorRequest{};
+        }
+        u32& tick = index == 0 ? codes.max68000 : codes.max68020;
+        tick = flipped_tick(tick);
+        break;
+    }
+    default:
+        return MonitorRequest{};
+    }
+    return hardware_request(codes);
 }
 
 inline void MonitorUi::add_button(MonitorView& view, const Rect& box, const char* label,
@@ -2794,33 +2891,11 @@ inline MonitorRequest MonitorUi::mouse_release(const MonitorMouse& mouse_state,
     case MonitorAction::DevLinkToggle:
         return click_network(action, index, snapshot);
     case MonitorAction::HardwareCpu:
-        if (index != cpu_of(snapshot)) {
-            return hardware_request(index, chipset_of(snapshot), floppy_of(snapshot),
-                                    joystick_of(snapshot), snapshot.max68000_choice,
-                                    snapshot.max68020_choice);
-        }
-        return MonitorRequest{};
     case MonitorAction::HardwareChipset:
-        if (index != chipset_of(snapshot)) {
-            return hardware_request(cpu_of(snapshot), index, floppy_of(snapshot),
-                                    joystick_of(snapshot), snapshot.max68000_choice,
-                                    snapshot.max68020_choice);
-        }
-        return MonitorRequest{};
     case MonitorAction::HardwareFloppy:
-        if (index != floppy_of(snapshot)) {
-            return hardware_request(cpu_of(snapshot), chipset_of(snapshot), index,
-                                    joystick_of(snapshot), snapshot.max68000_choice,
-                                    snapshot.max68020_choice);
-        }
-        return MonitorRequest{};
     case MonitorAction::HardwareJoystick:
-        if (index != joystick_of(snapshot)) {
-            return hardware_request(cpu_of(snapshot), chipset_of(snapshot), floppy_of(snapshot),
-                                    index, snapshot.max68000_choice,
-                                    snapshot.max68020_choice);
-        }
-        return MonitorRequest{};
+    case MonitorAction::HardwareMaxSpeed:
+        return click_hardware(action, index, snapshot);
     default:
         return MonitorRequest{};
     }

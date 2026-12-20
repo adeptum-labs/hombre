@@ -36,6 +36,7 @@ constexpr u8 kUsageC = 0x06;
 constexpr u8 kUsageF = 0x09;
 constexpr u8 kUsageJ = 0x0D;
 constexpr u8 kUsageP = 0x13;
+constexpr u8 kUsageS = 0x16;
 constexpr u8 kUsageFour = 0x21;
 constexpr u8 kUsageEscape = 0x29;
 constexpr u8 kUsageRight = 0x4F;
@@ -113,15 +114,27 @@ bool shows_text_part(const MonitorView& view, const char* text, const Rect& box,
     return false;
 }
 
+const MonitorPart* find_group(const MonitorView& view, const char* title) {
+    for (u32 i = 0; i < view.count; ++i) {
+        const MonitorPart& part = view.parts[i];
+        if (part.kind == MonitorPartKind::Group && std::string(part.text) == title) {
+            return &part;
+        }
+    }
+    return nullptr;
+}
+
 // A snapshot that has not chosen a floppy speed has turbo, and one that has
-// not chosen a joystick choice has it on.
+// not chosen a joystick choice has it on; neither maximum speed tick is set.
 void check_request(const MonitorRequest& request, u32 cpu, u32 chipset, u32 floppy = 1,
-                   u32 joystick = 1) {
+                   u32 joystick = 1, u32 max68000 = 0, u32 max68020 = 0) {
     CHECK(request.op == MonitorOp::SetHardware);
     CHECK_EQ(static_cast<u32>(request.cpu), cpu);
     CHECK_EQ(static_cast<u32>(request.chipset), chipset);
     CHECK_EQ(static_cast<u32>(request.floppy), floppy);
     CHECK_EQ(static_cast<u32>(request.joystick), joystick);
+    CHECK_EQ(static_cast<u32>(request.max68000), max68000);
+    CHECK_EQ(static_cast<u32>(request.max68020), max68020);
 }
 
 void four_opens_the_hardware_tab() {
@@ -170,8 +183,8 @@ void the_tab_shows_the_choices() {
         if (part != nullptr) {
             CHECK(std::string(part->text) == chipsets[i]);
             CHECK_EQ(part->box.x0, lefts[i]);
-            CHECK_EQ(part->box.y0, 124);
-            CHECK_EQ(part->box.y1, 141);
+            CHECK_EQ(part->box.y0, 136);
+            CHECK_EQ(part->box.y1, 153);
             CHECK_EQ(part->selected, i == 1);
             CHECK(!part->disabled);
         }
@@ -183,9 +196,9 @@ void the_tab_shows_the_choices() {
         if (part != nullptr) {
             CHECK(std::string(part->text) == speeds[i]);
             CHECK_EQ(part->box.x0, lefts[i]);
-            CHECK_EQ(part->box.y0, 219);
+            CHECK_EQ(part->box.y0, 231);
             CHECK_EQ(part->box.x1, lefts[i] + 93);
-            CHECK_EQ(part->box.y1, 236);
+            CHECK_EQ(part->box.y1, 248);
             CHECK_EQ(part->selected, i == 1);
             CHECK(!part->disabled);
         }
@@ -193,8 +206,8 @@ void the_tab_shows_the_choices() {
     CHECK(rig.view.find(MonitorAction::HardwareFloppy, 2) == nullptr);
     CHECK(rig.view.find(MonitorAction::HardwareJoystick, 2) == nullptr);
     CHECK(shows_text_part(rig.view, "The floppy drives turn a disk several times",
-                          Rect{232, 218, 613, 227}, false));
-    CHECK(shows_text_part(rig.view, "faster: loaders finish sooner.", Rect{232, 228, 613, 237},
+                          Rect{232, 230, 613, 239}, false));
+    CHECK(shows_text_part(rig.view, "faster: loaders finish sooner.", Rect{232, 240, 613, 249},
                           false));
     CHECK(!shows(rig.view,
                  "The floppy drives turn a disk several times faster: loaders finish sooner."));
@@ -211,14 +224,143 @@ void the_tab_shows_the_choices() {
     rig.snapshot.floppy_choice = 0;
     rig.layout();
     CHECK(shows(rig.view, "Takes effect after a reboot: R on the System Monitor tab restarts."));
-    CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS, Normal"));
+    CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS, Normal, A1200 speed"));
     CHECK(shows(rig.view, "Next start: Auto, Hombre, Normal"));
     CHECK(!shows(rig.view, "The floppy drives turn a disk as fast as a real drive does."));
     CHECK(shows_text_part(rig.view, "The floppy drives turn a disk as fast as a",
-                          Rect{232, 218, 613, 227}, false));
-    CHECK(shows_text_part(rig.view, "real drive does.", Rect{232, 228, 613, 237}, false));
+                          Rect{232, 230, 613, 239}, false));
+    CHECK(shows_text_part(rig.view, "real drive does.", Rect{232, 240, 613, 249}, false));
     CHECK(shows(rig.view,
                 "AGA registers, 256 colours, 8 bitplanes, HAM8, wide sprites are emulated."));
+}
+
+void the_groups_and_lines_sit_at_their_rows() {
+    Rig rig;
+    rig.open_hardware();
+    const struct {
+        const char* title;
+        Rect box;
+    } groups[] = {
+        {"PROCESSOR", {18, 31, 621, 108}},
+        {"CHIP SET", {18, 116, 621, 203}},
+        {"FLOPPY SPEED", {18, 211, 621, 256}},
+        {"KEYBOARD JOYSTICK", {18, 303, 621, 348}},
+    };
+    for (const auto& group : groups) {
+        const MonitorPart* part = find_group(rig.view, group.title);
+        CHECK(part != nullptr);
+        if (part != nullptr) {
+            CHECK_EQ(part->box.x0, group.box.x0);
+            CHECK_EQ(part->box.y0, group.box.y0);
+            CHECK_EQ(part->box.x1, group.box.x1);
+            CHECK_EQ(part->box.y1, group.box.y1);
+        }
+    }
+    CHECK(shows_text_part(rig.view, "Auto: boot block disks get a 68000, AmigaDOS gets a 68020.",
+                          Rect{26, 89, 613, 98}, false));
+    CHECK(shows_text_part(rig.view, "The Enhanced Chip Set of the A500+, A600 and A3000.",
+                          Rect{26, 161, 613, 170}, false));
+    CHECK(shows_text_part(rig.view,
+                          "Amiga display modes keep to what these chips show; HOMBRE modes do not.",
+                          Rect{26, 172, 613, 181}, false));
+    CHECK(shows_text_part(rig.view, "The Workbench screen keeps its colours, as it is Hombre's own.",
+                          Rect{26, 183, 613, 192}, false));
+    CHECK(shows_text_part(rig.view, "The floppy drives turn a disk several times",
+                          Rect{232, 230, 613, 239}, false));
+    CHECK(shows_text_part(rig.view, "faster: loaders finish sooner.", Rect{232, 240, 613, 249},
+                          false));
+    CHECK(shows_text_part(rig.view, "Takes effect with the next disk started, or after a reboot.",
+                          Rect{26, 264, 613, 273}, false));
+    CHECK(shows_text_part(rig.view, "Next start: Auto, ECS, Turbo", Rect{26, 286, 613, 295},
+                          false));
+    CHECK(shows_text_part(rig.view, "The cursor keys, Space and Right Ctrl are the",
+                          Rect{232, 322, 613, 331}, false));
+    CHECK(shows_text_part(rig.view, "joystick in port 2 once a program reads it.",
+                          Rect{232, 332, 613, 341}, false));
+    CHECK(shows_text_part(rig.view, "Settings last until the machine is switched off.",
+                          Rect{26, 356, 613, 365}, false));
+    CHECK(shows_text_part(rig.view,
+                          "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back.",
+                          Rect{26, 372, 613, 381}, false));
+}
+
+void the_maximum_speed_row_has_its_ticks() {
+    Rig rig;
+    rig.open_hardware();
+    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{26, 74, 160, 83}, false));
+    CHECK(shows_text_part(rig.view, "Unticked: games at A500/A1200 speed",
+                          Rect{326, 74, 613, 83}, false));
+    const i32 lefts[2] = {167, 267};
+    for (u32 i = 0; i < 2; ++i) {
+        const MonitorPart* part = rig.view.find(MonitorAction::HardwareMaxSpeed, i);
+        CHECK(part != nullptr);
+        if (part != nullptr) {
+            CHECK(part->kind == MonitorPartKind::Tick);
+            CHECK_EQ(static_cast<u32>(part->index), i);
+            CHECK_EQ(part->box.x0, lefts[i]);
+            CHECK_EQ(part->box.y0, 73);
+            CHECK_EQ(part->box.x1, lefts[i] + 10);
+            CHECK_EQ(part->box.y1, 83);
+            CHECK(!part->selected);
+            CHECK(!part->disabled);
+            CHECK(part->text[0] == '\0');
+        }
+    }
+    CHECK(rig.view.find(MonitorAction::HardwareMaxSpeed, 2) == nullptr);
+
+    rig.snapshot.max68000_choice = 1;
+    rig.snapshot.max68020_choice = 0;
+    rig.layout();
+    const MonitorPart* first = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
+    const MonitorPart* second = rig.view.find(MonitorAction::HardwareMaxSpeed, 1);
+    CHECK(first != nullptr && second != nullptr);
+    if (first != nullptr && second != nullptr) {
+        CHECK(first->selected);
+        CHECK(!second->selected);
+    }
+    rig.snapshot.max68000_choice = 0;
+    rig.snapshot.max68020_choice = 1;
+    rig.layout();
+    first = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
+    second = rig.view.find(MonitorAction::HardwareMaxSpeed, 1);
+    CHECK(first != nullptr && second != nullptr);
+    if (first != nullptr && second != nullptr) {
+        CHECK(!first->selected);
+        CHECK(second->selected);
+    }
+}
+
+void the_running_speed_is_shown() {
+    Rig rig;
+    rig.open_hardware();
+    rig.snapshot.hardware_started = true;
+    rig.snapshot.running_chipset = 1;
+    rig.snapshot.running_floppy = 0;
+    rig.snapshot.running_cpu = 1;
+    rig.snapshot.running_auto = false;
+    rig.snapshot.running_max_speed = false;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Running now: 68000, ECS, Normal, A500 speed",
+                          Rect{26, 275, 613, 284}, false));
+
+    rig.snapshot.running_cpu = 2;
+    rig.snapshot.running_auto = true;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Running now: 68020 (Auto), ECS, Normal, A1200 speed",
+                          Rect{26, 275, 613, 284}, false));
+
+    rig.snapshot.running_max_speed = true;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Running now: 68020 (Auto), ECS, Normal, maximum speed",
+                          Rect{26, 275, 613, 284}, false));
+
+    // Without a running processor to name the line keeps its three choices.
+    rig.snapshot.running_cpu = 0;
+    rig.snapshot.running_auto = false;
+    rig.snapshot.running_max_speed = false;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Running now: Auto, ECS, Normal",
+                          Rect{26, 275, 613, 284}, false));
 }
 
 const MonitorPart* find_text(const MonitorView& view, const char* text) {
@@ -258,11 +400,11 @@ void the_joystick_choice_has_its_group_and_tags() {
     Rig rig;
     rig.open_hardware();
     CHECK(shows(rig.view, "KEYBOARD JOYSTICK"));
-    const i32 tag_rows[3] = {34, 107, 202};
+    const i32 tag_rows[3] = {34, 119, 214};
     for (const i32 row : tag_rows) {
         CHECK(shows_text_part(rig.view, "At the next start", Rect{326, row, 613, row + 9}, true));
     }
-    CHECK(shows_text_part(rig.view, "At once", Rect{326, 294, 613, 303}, true));
+    CHECK(shows_text_part(rig.view, "At once", Rect{326, 306, 613, 315}, true));
 
     const char* labels[2] = {"On", "Off"};
     const u32 codes[2] = {1, 0};
@@ -273,18 +415,19 @@ void the_joystick_choice_has_its_group_and_tags() {
         if (part != nullptr) {
             CHECK(std::string(part->text) == labels[slot]);
             CHECK_EQ(part->box.x0, lefts[slot]);
-            CHECK_EQ(part->box.y0, 311);
+            CHECK_EQ(part->box.y0, 323);
             CHECK_EQ(part->box.x1, lefts[slot] + 93);
-            CHECK_EQ(part->box.y1, 328);
+            CHECK_EQ(part->box.y1, 340);
             CHECK_EQ(part->selected, codes[slot] == 1);
             CHECK(!part->disabled);
         }
     }
     CHECK(shows_text_part(rig.view, "The cursor keys, Space and Right Ctrl are the",
-                          Rect{232, 310, 613, 319}, false));
+                          Rect{232, 322, 613, 331}, false));
     CHECK(shows_text_part(rig.view, "joystick in port 2 once a program reads it.",
-                          Rect{232, 320, 613, 329}, false));
-    CHECK(shows(rig.view, "Pick with the mouse, the arrow keys, or p, P, c, C, f, j. Esc goes back."));
+                          Rect{232, 332, 613, 341}, false));
+    CHECK(shows(rig.view,
+                "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back."));
 
     rig.snapshot.joystick_choice = 0;
     rig.layout();
@@ -296,8 +439,8 @@ void the_joystick_choice_has_its_group_and_tags() {
         CHECK(off->selected);
     }
     CHECK(shows_text_part(rig.view, "The cursor keys, Space and Right Ctrl are only",
-                          Rect{232, 310, 613, 319}, false));
-    CHECK(shows_text_part(rig.view, "keys of the keyboard.", Rect{232, 320, 613, 329}, false));
+                          Rect{232, 322, 613, 331}, false));
+    CHECK(shows_text_part(rig.view, "keys of the keyboard.", Rect{232, 332, 613, 341}, false));
     CHECK(shows(rig.view, "Next start: Auto, ECS, Turbo"));
     CHECK(!shows(rig.view, "Next start: Auto, ECS, Turbo, Off"));
 }
@@ -358,14 +501,82 @@ void keys_step_the_choices() {
     CHECK(rig.ui.tab() == MonitorUi::Tab::Monitor);
 }
 
+void a_click_on_a_tick_flips_it() {
+    Rig rig;
+    rig.open_hardware();
+    rig.snapshot.cpu_choice = 2;
+    rig.snapshot.chipset_choice = 3;
+    rig.snapshot.floppy_choice = 0;
+    rig.snapshot.joystick_choice = 0;
+    rig.snapshot.max68000_choice = 1;
+    rig.snapshot.max68020_choice = 0;
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 0, 0);
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 1), 2, 3, 0, 0, 1, 1);
+    // A click on a ticked box unticks it and leaves the other tick alone.
+    rig.snapshot.max68000_choice = 0;
+    rig.snapshot.max68020_choice = 1;
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 1), 2, 3, 0, 0, 0, 0);
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 1, 1);
+    // The choice buttons keep both ticks.
+    rig.snapshot.cpu_choice = 0;
+    check_request(click(rig, MonitorAction::HardwareCpu, 1), 1, 3, 0, 0, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareChipset, 0), 0, 0, 0, 0, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareFloppy, 1), 0, 3, 1, 0, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareJoystick, 1), 0, 3, 0, 1, 0, 1);
+}
+
+void s_and_S_flip_the_ticks() {
+    Rig rig;
+    rig.open_hardware();
+    check_request(press(rig.ui, rig.snapshot, kUsageS), 0, 1, 1, 1, 1, 0);
+    check_request(press(rig.ui, rig.snapshot, kUsageS, kShift), 0, 1, 1, 1, 0, 1);
+    rig.snapshot.cpu_choice = 2;
+    rig.snapshot.chipset_choice = 3;
+    rig.snapshot.floppy_choice = 0;
+    rig.snapshot.joystick_choice = 0;
+    rig.snapshot.max68000_choice = 1;
+    rig.snapshot.max68020_choice = 1;
+    check_request(press(rig.ui, rig.snapshot, kUsageS), 2, 3, 0, 0, 0, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageS, kShift), 2, 3, 0, 0, 1, 0);
+}
+
+void other_keys_keep_the_ticks() {
+    Rig rig;
+    rig.open_hardware();
+    rig.snapshot.cpu_choice = 0;
+    rig.snapshot.chipset_choice = 1;
+    rig.snapshot.floppy_choice = 1;
+    rig.snapshot.joystick_choice = 1;
+    rig.snapshot.max68000_choice = 1;
+    rig.snapshot.max68020_choice = 1;
+    check_request(press(rig.ui, rig.snapshot, kUsageRight), 1, 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 2, 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageDown), 0, 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageUp), 0, 0, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP), 1, 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 2, 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageC), 0, 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageC, kShift), 0, 0, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageF), 0, 1, 0, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageF, kShift), 0, 1, 0, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageJ), 0, 1, 1, 0, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageJ, kShift), 0, 1, 1, 0, 1, 1);
+}
+
 }
 
 int main() {
     four_opens_the_hardware_tab();
     the_tab_shows_the_choices();
+    the_groups_and_lines_sit_at_their_rows();
+    the_maximum_speed_row_has_its_ticks();
+    the_running_speed_is_shown();
     the_save_status_line_has_its_three_texts();
     the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();
     keys_step_the_choices();
+    a_click_on_a_tick_flips_it();
+    s_and_S_flip_the_ticks();
+    other_keys_keep_the_ticks();
     return check::finish("test_monitor_hardware");
 }

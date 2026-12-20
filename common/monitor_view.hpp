@@ -47,7 +47,8 @@ enum class MonitorPartKind : u8 {
     Speaker,
     Tab,
     Preview,
-    Field
+    Field,
+    Tick
 };
 
 // The tabs of the title bar: System Monitor, Settings, Network, Hardware and
@@ -98,11 +99,13 @@ enum class MonitorAction : u8 {
     WifiRescan,
     DevLinkToggle,
     // The Hardware tab's buttons: index is the processor's, chip set's,
-    // floppy speed's or keyboard joystick's code.
+    // floppy speed's or keyboard joystick's code. Its maximum speed ticks:
+    // index 0 is the 68000's and 1 the 68020's.
     HardwareCpu,
     HardwareChipset,
     HardwareFloppy,
     HardwareJoystick,
+    HardwareMaxSpeed,
     // A row of the Disks tab: index counts the floppy drives, then the
     // archives, then the row that mounts one.
     SelectDisk

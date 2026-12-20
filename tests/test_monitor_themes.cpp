@@ -44,6 +44,7 @@ constexpr u8 kUsageR = 0x15;
 constexpr u8 kUsageT = 0x17;
 constexpr u8 kUsage1 = 0x1E;
 constexpr u8 kUsage2 = 0x1F;
+constexpr u8 kUsageFour = 0x21;
 constexpr u8 kShift = 0x02;
 
 constexpr u32 kThemes = chrome::kThemeCount;
@@ -111,6 +112,11 @@ struct Rig {
 
     void open_monitor() {
         key_press(ui, snapshot, kUsage1);
+        layout();
+    }
+
+    void open_hardware() {
+        key_press(ui, snapshot, kUsageFour);
         layout();
     }
 
@@ -821,11 +827,11 @@ constexpr u32 kCustomPenRgb[chrome::kDrawInfoPens] = {
     0xFFFFFF, 0xC0B090, 0xFFE080, 0x802020, 0xE0E0E0, 0x60A060,
 };
 
-// Each shipped theme on both tabs, with the default pens and with a custom
-// pen set. The hashes cover every pen of the 640x400 buffer and the whole
-// 256-colour palette, so any change to a painter or a colour shows. A
-// golden is named by the theme's prefs name, which the generated names
-// resolve, not by a place in the list.
+// Each shipped theme on the monitor, settings and hardware tabs, with the
+// default pens and with a custom pen set. The hashes cover every pen of the
+// 640x400 buffer and the whole 256-colour palette, so any change to a
+// painter or a colour shows. A golden is named by the theme's prefs name,
+// which the generated names resolve, not by a place in the list.
 struct FrameGolden {
     const char* prefs;
     const char* tab;
@@ -851,6 +857,14 @@ const FrameGolden kFrameGoldens[] = {
     {"elementary", "monitor", true, 0x0591569a, 0x64784d7e},
     {"elementary", "settings", false, 0x55acf1bb, 0xaa7e9c3c},
     {"elementary", "settings", true, 0xde434076, 0x64784d7e},
+    {"hombre", "hardware", false, 0xb03c2df9, 0x4c368531},
+    {"hombre", "hardware", true, 0xb03c2df9, 0x8e2e4287},
+    {"workbench31", "hardware", false, 0x9ea4f23d, 0x90b1a545},
+    {"workbench31", "hardware", true, 0x9ea4f23d, 0xc6758e5d},
+    {"os4", "hardware", false, 0xf69177a9, 0xec87ba04},
+    {"os4", "hardware", true, 0x56f48a94, 0xc20b1940},
+    {"elementary", "hardware", false, 0x1cba988b, 0xaa7e9c3c},
+    {"elementary", "hardware", true, 0x67beab60, 0x64784d7e},
 };
 
 // The page buttons and their number, and the save status line, are what
@@ -888,10 +902,13 @@ void the_monitor_frames_of_every_shipped_theme_keep_their_pixels_and_palettes() 
     u32 mismatches = 0;
     for (const FrameGolden& golden : kFrameGoldens) {
         const bool settings = std::strcmp(golden.tab, "settings") == 0;
+        const bool hardware = std::strcmp(golden.tab, "hardware") == 0;
         Rig rig;
         rig.ui.set_theme(test::theme_named(golden.prefs));
         if (settings) {
             rig.open_settings();
+        } else if (hardware) {
+            rig.open_hardware();
         } else {
             rig.layout();
         }
