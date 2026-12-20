@@ -3918,10 +3918,23 @@ void Jit::pace_point() {
     if (!core.pace_live) {
         return;
     }
-    const u64 now = idle_.now_us(idle_.ctx);
+    u64 now = idle_.now_us(idle_.ctx);
     const u64 until = pace_look(core.pace, now, kPaceAccessUs);
-    if (until != 0) {
-        pace_halt(core, kLeave, until);
+    if (until == 0) {
+        return;
+    }
+    // A poll of the beam sees a line only if its reads come close in time:
+    // the wait ends in a spin, as a halt wakes late by more than a line.
+    if (until - now > kPaceSpinUs) {
+        pace_halt(core, kLeave, until - kPaceSpinUs);
+    }
+    for (u32 i = 0; i < kPaceSpinReads; ++i) {
+        now = idle_.now_us(idle_.ctx);
+        if (now >= until ||
+            (__atomic_load_n(&core.events, __ATOMIC_SEQ_CST) & kLeave) != 0) {
+            break;
+        }
+        __builtin_ia32_pause();
     }
 }
 
@@ -4065,6 +4078,16 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     if (counted && (run.delay || db) && !paced_68000) {
         return true;
     }
+    // The cycles a paced processor has charged ahead of the clock are turns
+    // of the loop that ran before the halt: the halt's own time counts as
+    // turns only from where those end.
+    u64 start = now;
+    if (paced_68000) {
+        const i64 lead = pace_lead_us(core.pace, now);
+        if (lead > 0) {
+            start += static_cast<u64>(lead);
+        }
+    }
     u64 counter_value = 0;
     u64 turns = 0;
     u64 counter_bound = ~0ull;
@@ -4091,7 +4114,7 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
             return true;
         }
         counter_bound =
-            now + (turns - 1) * u64{run.turn_cycles} * 1000000 / hz;
+            start + (turns - 1) * u64{run.turn_cycles} * 1000000 / hz;
     }
     const auto spend_turns = [&] {
         if (!counted) {
@@ -4099,7 +4122,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         }
         const u32 bytes = run.counter_bytes;
         const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
-        const u64 elapsed = idle_.now_us(idle_.ctx) - now;
+        const u64 after = idle_.now_us(idle_.ctx);
+        const u64 elapsed = after > start ? after - start : 0;
         u64 spent = elapsed * hz / (u64{run.turn_cycles} * 1000000);
         if (spent > turns - 1) {
             spent = turns - 1;

@@ -34,7 +34,9 @@ namespace hombre::m68k {
 
 inline constexpr u64 kPaceCheckCycles = 2048;   // a chain looks this often
 inline constexpr u64 kPaceAheadUs     = 500;    // a chain halts beyond this lead
-inline constexpr u64 kPaceAccessUs    = 64;     // a hardware access halts beyond this lead
+inline constexpr u64 kPaceAccessUs    = 8;      // a hardware access waits beyond this lead
+inline constexpr u64 kPaceSpinUs      = 100;    // and spins for the last of it, to the microsecond
+inline constexpr u32 kPaceSpinReads   = 4096;   // looks at the clock at most this often while it spins
 inline constexpr u64 kPaceBehindUs    = 2000;   // credit kept at most
 inline constexpr u64 kPaceDebtUs      = 20000;  // lead kept at most
 

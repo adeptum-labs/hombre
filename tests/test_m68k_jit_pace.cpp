@@ -505,33 +505,54 @@ struct PacedHardware {
     HardwareHooks hooks() { return {&read, &write, this, 0xA00000, 0xA01000}; }
 };
 
-void pace_point_halts_a_hardware_access_only_past_64_us() {
+void pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock() {
     {
+        // 300 microseconds ahead: it halts until a spin short of the end.
         Rig020 r(CpuModel::M68000);
         FakeClock clock;
         PaceFlag pace;
         start_paced(clock, pace);
         PacedHardware hw;
         CHECK(g_jit020.set_hardware(hw.hooks()));
-        const u64 cycles = put_hardware_read_block(r, 6, 5);
-        CHECK_EQ(pace_us(cycles, kPal68000), 65u);
+        const u64 cycles = put_hardware_read_block(r, 30, 0);
+        CHECK(pace_us(cycles, kPal68000) > kPaceSpinUs);
         const u64 epoch = clock.now;
         CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
         CHECK_EQ(hw.reads, 1u);
         CHECK_EQ(clock.pace_calls, 1u);
-        CHECK_EQ(clock.last_until, epoch + pace_us(cycles, kPal68000));
+        CHECK_EQ(clock.last_until, epoch + pace_us(cycles, kPal68000) - kPaceSpinUs);
         CHECK((clock.last_wanted & kLeaveEvent) != 0);
         CHECK_EQ(g_jit020.pace_halts(), 1u);
     }
     {
+        // 60 microseconds ahead: it spins to the end and does not halt.
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.step = 1;
+        PacedHardware hw;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        const u64 cycles = put_hardware_read_block(r, 6, 0);
+        CHECK(pace_us(cycles, kPal68000) > kPaceAccessUs);
+        CHECK(pace_us(cycles, kPal68000) <= kPaceSpinUs);
+        const u64 epoch = clock.now;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK(clock.now >= epoch + pace_us(cycles, kPal68000));
+    }
+    {
+        // Within kPaceAccessUs of the clock it neither halts nor spins.
         Rig020 r(CpuModel::M68000);
         FakeClock clock;
         PaceFlag pace;
         start_paced(clock, pace);
         PacedHardware hw;
         CHECK(g_jit020.set_hardware(hw.hooks()));
-        const u64 cycles = put_hardware_read_block(r, 6, 4);
-        CHECK_EQ(pace_us(cycles, kPal68000), 64u);
+        const u64 cycles = put_hardware_read_block(r, 0, 5);
+        CHECK(pace_us(cycles, kPal68000) <= kPaceAccessUs);
         CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
         CHECK_EQ(hw.reads, 1u);
         CHECK_EQ(clock.pace_calls, 0u);
@@ -704,7 +725,8 @@ void wait_stopped_settles_the_pace_clock() {
 
 // DBF D7,* counts its word down to 0xFFFF with no memory read: paced on a
 // 68000 it halts for the turns left in one go and its word is left right
-// after the halt.
+// after the halt. The turns it ran before the halt are charged ahead of the
+// clock, so the halt ends where all the turns of the word have their time.
 void a_paced_68000_halts_a_counted_delay_loop() {
     Rig020 r(CpuModel::M68000);
     FakeClock clock;
@@ -721,8 +743,7 @@ void a_paced_68000_halts_a_counted_delay_loop() {
     };
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
     CHECK_EQ(clock.halt_calls, 1u);
-    CHECK_EQ(halt_until,
-             start + pace_us((0x10000u - kHaltCheckTurns - 1u) * 10u, kPal68000));
+    CHECK_EQ(halt_until, start + pace_us(0xFFFFu * 10u, kPal68000));
     CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
     CHECK_EQ(g_jit020.pace_halts(), 0u);
 }
@@ -746,7 +767,10 @@ void a_paced_68000_halts_a_dbcc_delay_whose_condition_counts() {
     };
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
     CHECK_EQ(clock.halt_calls, 1u);
-    CHECK_EQ(halt_until, start + pace_us((0x0200u - kHaltCheckTurns) * 18u, kPal68000));
+    // The lead of the turns run before the halt and the turns left are each
+    // cut to whole microseconds.
+    const u64 whole = start + pace_us(0x0200u * 18u, kPal68000);
+    CHECK(halt_until <= whole && halt_until + 2 >= whole);
     CHECK_EQ(r.cpu().d[0], 0xFFFFu);
     CHECK_EQ(r.cpu().d[1], 1u);
 }
@@ -803,8 +827,8 @@ void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
         };
         CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
         CHECK_EQ(clock.halt_calls, 1u);
-        CHECK_EQ(halt_until,
-                 start + pace_us((1000u - kHaltCheckTurns - 1u) * 18u, kPal68000));
+        const u64 whole = start + pace_us(999u * 18u, kPal68000);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
         CHECK_EQ(r.cpu().d[0], 0u);
     }
     {
@@ -854,7 +878,7 @@ int main() {
     an_event_ends_a_chain_halt();
     a_refusal_is_not_retried_and_the_guest_runs_on();
     pace_halts_counts_each_halt();
-    pace_point_halts_a_hardware_access_only_past_64_us();
+    pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock();
     pace_point_needs_a_live_chain();
     an_idle_halt_settles_the_pace_clock();
     wait_stopped_settles_the_pace_clock();
