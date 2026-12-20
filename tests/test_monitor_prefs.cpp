@@ -216,42 +216,59 @@ void every_hardware_choice_is_written_and_read_back() {
         for (u32 chipset = 0; chipset < monitor_prefs::kChipsetChoices; ++chipset) {
             for (u32 floppy = 0; floppy < monitor_prefs::kFloppyChoices; ++floppy) {
                 for (u32 joystick = 0; joystick < monitor_prefs::kJoystickChoices; ++joystick) {
-                    const Hardware written =
-                        monitor_prefs::hardware_from_codes(cpu, chipset, floppy, joystick);
-                    char line[64]{};
-                    const u32 bytes = monitor_prefs::format_hardware(written, line, sizeof line);
-                    CHECK(bytes > 0);
-                    Hardware read{monitor_prefs::CpuChoice::M68020,
-                                  monitor_prefs::ChipsetChoice::Aga,
-                                  monitor_prefs::FloppyChoice::Normal,
-                                  monitor_prefs::JoystickChoice::Off};
-                    CHECK(monitor_prefs::parse_hardware(line, bytes, read));
-                    CHECK(read == written);
+                    for (u32 max68000 = 0; max68000 < monitor_prefs::kMaxSpeedChoices;
+                         ++max68000) {
+                        for (u32 max68020 = 0; max68020 < monitor_prefs::kMaxSpeedChoices;
+                             ++max68020) {
+                            const Hardware written = monitor_prefs::hardware_from_codes(
+                                cpu, chipset, floppy, joystick, max68000, max68020);
+                            char line[96]{};
+                            const u32 bytes =
+                                monitor_prefs::format_hardware(written, line, sizeof line);
+                            CHECK(bytes > 0);
+                            Hardware read{monitor_prefs::CpuChoice::M68020,
+                                          monitor_prefs::ChipsetChoice::Aga,
+                                          monitor_prefs::FloppyChoice::Normal,
+                                          monitor_prefs::JoystickChoice::Off,
+                                          monitor_prefs::MaxSpeedChoice::On,
+                                          monitor_prefs::MaxSpeedChoice::On};
+                            CHECK(monitor_prefs::parse_hardware(line, bytes, read));
+                            CHECK(read == written);
+                        }
+                    }
                 }
             }
         }
     }
-    char line[64]{};
-    CHECK_EQ(monitor_prefs::format_hardware({}, line, sizeof line), 46u);
-    CHECK(std::strcmp(line, "cpu=auto chipset=ecs floppy=turbo joystick=on\n") == 0);
+    char line[96]{};
+    CHECK_EQ(monitor_prefs::format_hardware({}, line, sizeof line), 72u);
+    CHECK(std::strcmp(line,
+                      "cpu=auto chipset=ecs floppy=turbo joystick=on max68000=off "
+                      "max68020=off\n") == 0);
     CHECK_EQ(monitor_prefs::format_hardware({monitor_prefs::CpuChoice::M68000,
                                              monitor_prefs::ChipsetChoice::Ocs,
                                              monitor_prefs::FloppyChoice::Normal},
                                             line, sizeof line),
-             48u);
-    CHECK(std::strcmp(line, "cpu=68000 chipset=ocs floppy=normal joystick=on\n") == 0);
+             74u);
+    CHECK(std::strcmp(line,
+                      "cpu=68000 chipset=ocs floppy=normal joystick=on max68000=off "
+                      "max68020=off\n") == 0);
 }
 
 void the_hardware_line_needs_room_for_its_newline() {
     const monitor_prefs::Hardware longest{monitor_prefs::CpuChoice::M68020,
                                           monitor_prefs::ChipsetChoice::Hombre,
                                           monitor_prefs::FloppyChoice::Normal,
-                                          monitor_prefs::JoystickChoice::Off};
-    char line[64]{};
+                                          monitor_prefs::JoystickChoice::Off,
+                                          monitor_prefs::MaxSpeedChoice::Off,
+                                          monitor_prefs::MaxSpeedChoice::Off};
+    char line[96]{};
     CHECK_EQ(monitor_prefs::format_hardware(longest, nullptr, sizeof line), 0u);
-    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 52), 0u);
-    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 53), 52u);
-    CHECK(std::strcmp(line, "cpu=68020 chipset=hombre floppy=normal joystick=off\n") == 0);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 78), 0u);
+    CHECK_EQ(monitor_prefs::format_hardware(longest, line, 79), 78u);
+    CHECK(std::strcmp(line,
+                      "cpu=68020 chipset=hombre floppy=normal joystick=off "
+                      "max68000=off max68020=off\n") == 0);
 }
 
 void a_hardware_line_ignores_case_blanks_and_unknown_words() {
@@ -260,6 +277,7 @@ void a_hardware_line_ignores_case_blanks_and_unknown_words() {
     using monitor_prefs::FloppyChoice;
     using monitor_prefs::Hardware;
     using monitor_prefs::JoystickChoice;
+    using monitor_prefs::MaxSpeedChoice;
     Hardware read;
     CHECK(parse_hw("CPU=68020 ChipSet=AGA\r\n", read));
     CHECK(read == (Hardware{CpuChoice::M68020, ChipsetChoice::Aga, FloppyChoice::Turbo}));
@@ -286,6 +304,16 @@ void a_hardware_line_ignores_case_blanks_and_unknown_words() {
     CHECK(parse_hw("chipset=ocs joystick=fast", read));
     CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Turbo,
                             JoystickChoice::On}));
+    CHECK(parse_hw("MAX68000=ON max68020=On", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::On}));
+    CHECK(parse_hw("cpu=68000 max68000=off max68020=on", read));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::Off, MaxSpeedChoice::On}));
+    // A tick word it does not know is off, with the rest read.
+    CHECK(parse_hw("chipset=ocs max68000=yes max68020=on", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::Off, MaxSpeedChoice::On}));
 }
 
 // A file written before the floppy speed was a choice has no entry for it,
@@ -321,13 +349,52 @@ void a_file_without_the_joystick_entry_means_on() {
     CHECK(read.joystick == JoystickChoice::On);
 }
 
+// A file written before the maximum speed ticks were choices has no entries
+// for them, which are off.
+void a_file_without_the_max_speed_entries_means_off() {
+    using monitor_prefs::ChipsetChoice;
+    using monitor_prefs::CpuChoice;
+    using monitor_prefs::FloppyChoice;
+    using monitor_prefs::Hardware;
+    using monitor_prefs::JoystickChoice;
+    using monitor_prefs::MaxSpeedChoice;
+    Hardware read{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
+                  JoystickChoice::Off, MaxSpeedChoice::On, MaxSpeedChoice::On};
+    CHECK(parse_hw("cpu=68000 chipset=ocs floppy=normal joystick=off\n", read));
+    CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
+                            JoystickChoice::Off, MaxSpeedChoice::Off, MaxSpeedChoice::Off}));
+    CHECK(read.max68000 == MaxSpeedChoice::Off);
+    CHECK(read.max68020 == MaxSpeedChoice::Off);
+    CHECK(Hardware{}.max68000 == MaxSpeedChoice::Off);
+    CHECK(Hardware{}.max68020 == MaxSpeedChoice::Off);
+}
+
+void a_maximum_speed_word_alone_is_known() {
+    using monitor_prefs::ChipsetChoice;
+    using monitor_prefs::CpuChoice;
+    using monitor_prefs::FloppyChoice;
+    using monitor_prefs::Hardware;
+    using monitor_prefs::JoystickChoice;
+    using monitor_prefs::MaxSpeedChoice;
+    Hardware read;
+    CHECK(parse_hw("max68020=on", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::Off, MaxSpeedChoice::On}));
+    CHECK(parse_hw("max68000=on", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::Off}));
+    CHECK(parse_hw("Max68000=oN MAX68020=OFF", read));
+    CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ecs, FloppyChoice::Turbo,
+                            JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::Off}));
+}
+
 void anything_else_is_no_hardware_choice() {
     using monitor_prefs::Hardware;
     const Hardware kept{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga,
                         monitor_prefs::FloppyChoice::Normal};
-    for (const char* text : {"", "cpu=68030", "floppy=fast", "joystick=fast", "volume=40",
-                             "cpu=68000chipset=ocs", "cpu=68000joystick=on", "cpu= 68000",
-                             "theme=hombre"}) {
+    for (const char* text : {"", "cpu=68030", "floppy=fast", "joystick=fast", "max68000=yes",
+                             "max68020=fast", "volume=40", "cpu=68000chipset=ocs",
+                             "cpu=68000joystick=on", "cpu= 68000", "theme=hombre"}) {
         Hardware read = kept;
         CHECK(!parse_hw(text, read));
         CHECK(read == kept);
@@ -343,6 +410,14 @@ void anything_else_is_no_hardware_choice() {
           (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
                     monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off}));
     CHECK(monitor_prefs::hardware_from_codes(3, 4, 2, 9) == Hardware{});
+    CHECK(monitor_prefs::hardware_from_codes(1, 0, 0, 0, 1, 1) ==
+          (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
+                    monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off,
+                    monitor_prefs::MaxSpeedChoice::On, monitor_prefs::MaxSpeedChoice::On}));
+    CHECK(monitor_prefs::hardware_from_codes(1, 0, 0, 0, 2, 9) ==
+          (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
+                    monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off,
+                    monitor_prefs::MaxSpeedChoice::Off, monitor_prefs::MaxSpeedChoice::Off}));
 }
 
 }
@@ -364,6 +439,8 @@ int main() {
     a_hardware_line_ignores_case_blanks_and_unknown_words();
     a_file_without_the_floppy_entry_means_turbo();
     a_file_without_the_joystick_entry_means_on();
+    a_file_without_the_max_speed_entries_means_off();
+    a_maximum_speed_word_alone_is_known();
     anything_else_is_no_hardware_choice();
     return check::finish("test_monitor_prefs");
 }

@@ -36,13 +36,14 @@
 // " muted" after it when the sound is muted. Any other first line is as good
 // as no file.
 //
-// The processor, chip set, floppy speed and keyboard joystick the monitor's
-// Hardware tab chose have a file of their own, one line,
+// The processor, chip set, floppy speed, keyboard joystick and maximum speed
+// ticks the monitor's Hardware tab chose have a file of their own, one line,
 // cpu=<auto|68000|68020> chipset=<ocs|ecs|aga|hombre> floppy=<normal|turbo>
-// joystick=<off|on>, whatever the case. A word it does not know, or a part it
-// does not name, keeps that part's default, which is turbo for the floppy
-// drives and on for the keyboard joystick, and a line that names none of the
-// four is as good as no file.
+// joystick=<off|on> max68000=<off|on> max68020=<off|on>, whatever the case.
+// A word it does not know, or a part it does not name, keeps that part's
+// default, which is turbo for the floppy drives, on for the keyboard joystick
+// and off for both maximum speed ticks, and a line that names none of the six
+// is as good as no file.
 
 namespace hombre::monitor_prefs {
 
@@ -267,11 +268,14 @@ enum class ChipsetChoice : u8 { Ocs = 0, Ecs = 1, Aga = 2, Hombre = 3 };
 enum class FloppyChoice : u8 { Normal = 0, Turbo = 1 };
 // Whether the cursor keys, Space and Right Ctrl can be the joystick in port 2.
 enum class JoystickChoice : u8 { Off = 0, On = 1 };
+// Whether the processor runs at its real chip's speed or as fast as the host.
+enum class MaxSpeedChoice : u8 { Off = 0, On = 1 };
 
 inline constexpr u32 kCpuChoices = 3;
 inline constexpr u32 kChipsetChoices = 4;
 inline constexpr u32 kFloppyChoices = 2;
 inline constexpr u32 kJoystickChoices = 2;
+inline constexpr u32 kMaxSpeedChoices = 2;
 inline constexpr const char* kCpuWords[kCpuChoices] = {"auto", "68000", "68020"};
 inline constexpr const char* kChipsetWords[kChipsetChoices] = {"ocs", "ecs", "aga", "hombre"};
 inline constexpr const char* kCpuLabels[kCpuChoices] = {"Auto", "68000", "68020"};
@@ -280,12 +284,16 @@ inline constexpr const char* kFloppyWords[kFloppyChoices] = {"normal", "turbo"};
 inline constexpr const char* kFloppyLabels[kFloppyChoices] = {"Normal", "Turbo"};
 inline constexpr const char* kJoystickWords[kJoystickChoices] = {"off", "on"};
 inline constexpr const char* kJoystickLabels[kJoystickChoices] = {"Off", "On"};
+inline constexpr const char* kMaxSpeedWords[kMaxSpeedChoices] = {"off", "on"};
+inline constexpr const char* kMaxSpeedLabels[kMaxSpeedChoices] = {"Off", "On"};
 
 struct Hardware {
     CpuChoice cpu = CpuChoice::Auto;
     ChipsetChoice chipset = ChipsetChoice::Ecs;
     FloppyChoice floppy = FloppyChoice::Turbo;
     JoystickChoice joystick = JoystickChoice::On;
+    MaxSpeedChoice max68000 = MaxSpeedChoice::Off;
+    MaxSpeedChoice max68020 = MaxSpeedChoice::Off;
 
     constexpr bool operator==(const Hardware&) const = default;
 };
@@ -293,7 +301,8 @@ struct Hardware {
 // The choice the codes name; a code outside its list keeps that part's
 // default.
 inline constexpr Hardware hardware_from_codes(u32 cpu, u32 chipset, u32 floppy,
-                                              u32 joystick = 1) {
+                                              u32 joystick = 1, u32 max68000 = 0,
+                                              u32 max68020 = 0) {
     Hardware hardware;
     if (cpu < kCpuChoices) {
         hardware.cpu = static_cast<CpuChoice>(cpu);
@@ -306,6 +315,12 @@ inline constexpr Hardware hardware_from_codes(u32 cpu, u32 chipset, u32 floppy,
     }
     if (joystick < kJoystickChoices) {
         hardware.joystick = static_cast<JoystickChoice>(joystick);
+    }
+    if (max68000 < kMaxSpeedChoices) {
+        hardware.max68000 = static_cast<MaxSpeedChoice>(max68000);
+    }
+    if (max68020 < kMaxSpeedChoices) {
+        hardware.max68020 = static_cast<MaxSpeedChoice>(max68020);
     }
     return hardware;
 }
@@ -342,10 +357,18 @@ inline constexpr const char* joystick_label(JoystickChoice joystick) {
     const u32 i = static_cast<u32>(joystick);
     return i < kJoystickChoices ? kJoystickLabels[i] : kJoystickLabels[1];
 }
+inline constexpr const char* max_speed_word(MaxSpeedChoice max_speed) {
+    const u32 i = static_cast<u32>(max_speed);
+    return i < kMaxSpeedChoices ? kMaxSpeedWords[i] : kMaxSpeedWords[0];
+}
+inline constexpr const char* max_speed_label(MaxSpeedChoice max_speed) {
+    const u32 i = static_cast<u32>(max_speed);
+    return i < kMaxSpeedChoices ? kMaxSpeedLabels[i] : kMaxSpeedLabels[0];
+}
 
 // The choice the first line holds; false, with `out` left as it was, for a
-// line that names no processor, chip set, floppy speed or joystick choice
-// this list has.
+// line that names no processor, chip set, floppy speed, joystick or maximum
+// speed choice this list has.
 inline bool parse_hardware(const char* data, u32 length, Hardware& out) {
     if (data == nullptr) {
         return false;
@@ -399,6 +422,22 @@ inline bool parse_hardware(const char* data, u32 length, Hardware& out) {
                     known = true;
                 }
             }
+        } else if (take_word(data, word_end, value, "max68000=")) {
+            for (u32 i = 0; i < kMaxSpeedChoices; ++i) {
+                u32 after = value;
+                if (take_word(data, word_end, after, kMaxSpeedWords[i]) && after == word_end) {
+                    read.max68000 = static_cast<MaxSpeedChoice>(i);
+                    known = true;
+                }
+            }
+        } else if (take_word(data, word_end, value, "max68020=")) {
+            for (u32 i = 0; i < kMaxSpeedChoices; ++i) {
+                u32 after = value;
+                if (take_word(data, word_end, after, kMaxSpeedWords[i]) && after == word_end) {
+                    read.max68020 = static_cast<MaxSpeedChoice>(i);
+                    known = true;
+                }
+            }
         }
         at = word_end;
     }
@@ -415,7 +454,7 @@ inline u32 format_hardware(const Hardware& hardware, char* out, u32 capacity) {
     if (out == nullptr) {
         return 0;
     }
-    char line[64]{};
+    char line[96]{};
     u32 length = 0;
     const auto add = [&](const char* text) {
         while (*text != '\0') {
@@ -430,6 +469,10 @@ inline u32 format_hardware(const Hardware& hardware, char* out, u32 capacity) {
     add(floppy_word(hardware.floppy));
     add(" joystick=");
     add(joystick_word(hardware.joystick));
+    add(" max68000=");
+    add(max_speed_word(hardware.max68000));
+    add(" max68020=");
+    add(max_speed_word(hardware.max68020));
     add("\n");
     if (length + 1 > capacity) {
         return 0;
