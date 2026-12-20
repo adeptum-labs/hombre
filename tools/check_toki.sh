@@ -24,7 +24,9 @@
 # set, processor and floppy speed: the cracktro's scroller has to draw
 # cleanly, pressing space has to start the game and its intro picture, and
 # the serial log has to be free of panics. The screenshots land in
-# <shot-dir>.
+# <shot-dir>. MAX_SPEED=1 attaches the maximum speed prefs hard disk named
+# by MAX_SPEED_HDF, so the game runs as fast as the host; without it it runs
+# at an A500's speed.
 #
 #   tools/check_toki.sh <image> <disk> <shot-dir>
 set -euo pipefail
@@ -32,6 +34,11 @@ set -euo pipefail
 image=${1:?image} disk=${2:?disk} shots=${3:?shot directory}
 build=${HOMBRE_BUILD:-build}
 mkdir -p "$shots"
+
+hdf_args=()
+if [[ ${MAX_SPEED:-} == 1 ]]; then
+    hdf_args=(--hdf "${MAX_SPEED_HDF:?MAX_SPEED_HDF}")
+fi
 
 cracktro_seconds=${CRACKTRO_SECONDS:-12}
 shot_count=${SHOT_COUNT:-6}
@@ -59,7 +66,7 @@ list=${list#;}
 timeout=$((cracktro_seconds + game_seconds + ${EXTRA_SECONDS:-120}))
 set +e
 HOMBRE_BUILD=$build tools/boot_check.sh --image "$image" --disk "$disk" \
-    --timeout "${TIMEOUT:-$timeout}" --res 640x512 \
+    "${hdf_args[@]}" --timeout "${TIMEOUT:-$timeout}" --res 640x512 \
     --hmp-after "disk: a boot block disk with no file system" "$list" \
     "disk: a boot block disk with no file system" "never-in-the-log"
 set -e
