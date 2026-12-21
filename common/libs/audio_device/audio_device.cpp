@@ -96,7 +96,8 @@ struct AudioOps {
     static void done(Call& c, i8 error) {
         c.b.w8(c.request + io_Error, static_cast<u8>(error));
         if (c.b.ok() && (c.flags & IOF_QUICK) == 0) {
-            c.a.exec_->reply_message(c.request);
+            c.a.queue_reply(c.request, c.a.exec_->this_task(), 0,
+                            AudioDevice::ReplyKind::Done);
         }
     }
 
@@ -135,6 +136,8 @@ struct AudioOps {
 
     static void open(void* ctx, Machine& m) {
         AudioDevice& a = of(ctx);
+        a.deliver();
+        const AudioDevice::Locked locked(a);
         Bus b(m);
         const u32 request = native::guest_address(m, m.cpu.a[1]);
         const u32 dev = m.cpu.a[6];
@@ -168,6 +171,8 @@ struct AudioOps {
 
     static void close(void* ctx, Machine& m) {
         AudioDevice& a = of(ctx);
+        a.deliver();
+        const AudioDevice::Locked locked(a);
         Bus b(m);
         const u32 request = native::guest_address(m, m.cpu.a[1]);
         const u32 dev = m.cpu.a[6];
@@ -325,7 +330,7 @@ struct AudioOps {
             return;
         }
         if (ch.writes.full()) {
-            LogLine().text("audio.device: write queue full").send();
+            a.write_queue_full_ = true;
             done(c, IOERR_ABORTED);
             return;
         }
@@ -371,6 +376,9 @@ struct AudioOps {
     }
 
     static void begin_io(void* ctx, Machine& m) {
+        AudioDevice& a = of(ctx);
+        a.deliver();
+        const AudioDevice::Locked locked(a);
         Bus b(m);
         const u32 request = native::guest_address(m, m.cpu.a[1]);
         if (request == 0) {
@@ -378,7 +386,7 @@ struct AudioOps {
             return;
         }
         const u16 cmd = static_cast<u16>(b.r16(request + io_Command));
-        Call c{of(ctx), b, request, static_cast<u8>(b.r8(request + io_Flags)),
+        Call c{a, b, request, static_cast<u8>(b.r8(request + io_Flags)),
                b.r32(request + io_Unit) & AudioDevice::kAllChannels,
                static_cast<u16>(b.r16(request + ioa_AllocKey))};
         if (!b.ok()) {
@@ -414,13 +422,16 @@ struct AudioOps {
     }
 
     static void abort_io(void* ctx, Machine& m) {
+        AudioDevice& a = of(ctx);
+        a.deliver();
+        const AudioDevice::Locked locked(a);
         Bus b(m);
         const u32 request = native::guest_address(m, m.cpu.a[1]);
         if (request == 0) {
             fault_null(b);
             return;
         }
-        native::set_result(m, of(ctx).abort_request(request) ? 0 : static_cast<u32>(-1));
+        native::set_result(m, a.abort_request(request) ? 0 : static_cast<u32>(-1));
     }
 
     // Sample bytes outside guest memory are silence.
@@ -455,12 +466,16 @@ bool AudioDevice::init(Machine& m, Exec& exec) {
     m_ = &m;
     exec_ = &exec;
     next_key_ = 0;
+    lock_.free();
     mixer_ = PaulaMixer{};
     mixer_.set_reader(AudioOps::read_sample, this);
     for (Channel& ch : channels_) {
         ch = Channel{};
     }
     waiting_allocations_ = List<Allocation, kMaxWaiters>{};
+    reply_head_ = 0;
+    reply_count_ = 0;
+    write_queue_full_ = false;
 
     base_ = exec.make_native_device("audio.device", kVersion, kAudioVectors,
                                     sizeof kAudioVectors / sizeof kAudioVectors[0], this);
@@ -477,17 +492,71 @@ bool AudioDevice::init(Machine& m, Exec& exec) {
 }
 
 u32 AudioDevice::pump(i16* out, u32 frames) {
+    const u32 done = render(out, frames);
+    deliver();
+    return done;
+}
+
+u32 AudioDevice::render(i16* out, u32 frames) {
     if (m_ == nullptr) {
         return 0;
     }
     u32 done = 0;
     while (done < frames) {
+        // A chunk at a time, so that interrupts are off only briefly.
+        lock_.lock();
         PaulaMixer::Events events;
         const u32 left = frames - done;
         done += mixer_.render(out + 2 * done, left < kChunkFrames ? left : kChunkFrames, events);
         handle_events(events, 0, true);
+        lock_.unlock();
     }
     return done;
+}
+
+void AudioDevice::deliver() {
+    if (m_ == nullptr) {
+        return;
+    }
+    for (;;) {
+        Reply reply{};
+        bool full = false;
+        lock_.lock();
+        if (write_queue_full_) {
+            write_queue_full_ = false;
+            full = true;
+        }
+        const bool taken = take_reply(reply);
+        lock_.unlock();
+        if (full) {
+            LogLine().text("audio.device: write queue full").send();
+        }
+        if (!taken) {
+            return;
+        }
+        switch (reply.kind) {
+        case ReplyKind::Done:
+            exec_->reply_message(reply.message);
+            break;
+        case ReplyKind::Complete: {
+            const FaultGuard guard(*m_);
+            Bus b(*m_);
+            b.w8(reply.message + io_Error, static_cast<u8>(reply.error));
+            if (!b.ok()) {
+                LogLine()
+                    .text("audio.device: cannot reply to the request at ")
+                    .hex(reply.message)
+                    .send();
+                break;
+            }
+            exec_->reply_timer_message(reply.message);
+            break;
+        }
+        case ReplyKind::Message:
+            exec_->reply_timer_message(reply.message);
+            break;
+        }
+    }
 }
 
 void AudioDevice::pump_discard(u32 frames) {
@@ -498,19 +567,21 @@ void AudioDevice::pump_discard(u32 frames) {
 }
 
 bool AudioDevice::active() const {
+    lock_.lock();
+    bool busy = reply_count_ != 0;
     for (const Channel& ch : channels_) {
-        if (ch.playing.request != 0 || ch.queued.request != 0 || ch.writes.count > 0 ||
-            ch.cycle_waiters.count > 0) {
-            return true;
-        }
+        busy = busy || ch.playing.request != 0 || ch.queued.request != 0 || ch.writes.count > 0 ||
+               ch.cycle_waiters.count > 0;
     }
-    return false;
+    lock_.unlock();
+    return busy;
 }
 
 void AudioDevice::drop_requests_of(u32 task) {
     if (m_ == nullptr) {
         return;
     }
+    const Locked locked(*this);
     waiting_allocations_.remove_task(task);
     for (u32 channel = 0; channel < kChannels; ++channel) {
         Channel& ch = channels_[channel];
@@ -527,6 +598,7 @@ void AudioDevice::drop_requests_of(u32 task) {
             finish_write(channel, 0, false);
         }
     }
+    remove_replies_of(task);
 }
 
 u16 AudioDevice::new_key() {
@@ -610,7 +682,7 @@ void AudioDevice::retry_allocations() {
             Bus b(*m_);
             put_allocation(b, want.request, granted, want.key);
         }
-        complete(want.request, 0);
+        complete(want, 0);
     }
 }
 
@@ -626,9 +698,9 @@ void AudioDevice::free_channel(u32 channel) {
 }
 
 void AudioDevice::steal_channel(u32 channel) {
-    const u32 lock = channels_[channel].lock.request;
-    if (lock != 0) {
-        release_lock(lock);
+    const Request lock = channels_[channel].lock;
+    if (lock.request != 0) {
+        release_lock(lock.request);
         complete(lock, ndk::ADIOERR_CHANNELSTOLEN);
     }
     reset_channel(channel, kStolenError);
@@ -643,31 +715,31 @@ void AudioDevice::reset_channel(u32 channel, i8 error) {
 
 void AudioDevice::flush_channel(u32 channel, i8 error) {
     Channel& ch = channels_[channel];
-    const u32 playing = ch.playing.request;
-    const u32 queued = ch.queued.request;
+    const Request playing = ch.playing;
+    const Request queued = ch.queued;
     mixer_.stop(channel);
     ch.playing = Write{};
     ch.queued = Write{};
     ch.finishing = false;
-    if (playing != 0) {
+    if (playing.request != 0) {
         complete(playing, error);
     }
-    if (queued != 0) {
+    if (queued.request != 0) {
         complete(queued, error);
     }
     while (ch.writes.count > 0) {
-        complete(ch.writes.take(0).request, error);
+        complete(ch.writes.take(0), error);
     }
     while (ch.cycle_waiters.count > 0) {
-        complete(ch.cycle_waiters.take(0).request, error);
+        complete(ch.cycle_waiters.take(0), error);
     }
 }
 
 // Takes the channel out of its lock request, which is replied when no
 // channel is left in it.
 void AudioDevice::unlock_channel(u32 channel) {
-    const u32 lock = channels_[channel].lock.request;
-    if (lock == 0) {
+    const Request lock = channels_[channel].lock;
+    if (lock.request == 0) {
         return;
     }
     channels_[channel].lock = Request{};
@@ -676,8 +748,8 @@ void AudioDevice::unlock_channel(u32 channel) {
     {
         const FaultGuard guard(*m_);
         Bus b(*m_);
-        left = b.r32(lock + io_Unit) & ~(1u << channel);
-        b.w32(lock + io_Unit, left);
+        left = b.r32(lock.request + io_Unit) & ~(1u << channel);
+        b.w32(lock.request + io_Unit, left);
         readable = b.ok();
     }
     if (readable && left == 0) {
@@ -718,7 +790,7 @@ void AudioDevice::feed(u32 channel) {
 
 void AudioDevice::announce_start(const Write& write) {
     if (write.write_message) {
-        exec_->reply_timer_message(write.request + ioa_WriteMsg);
+        queue_reply(write.request + ioa_WriteMsg, write.task, 0, ReplyKind::Message);
     }
 }
 
@@ -740,15 +812,15 @@ void AudioDevice::handle_events(const PaulaMixer::Events& events, i8 finish_erro
             continue;
         }
         while (ch.cycle_waiters.count > 0) {
-            complete(ch.cycle_waiters.take(0).request, 0);
+            complete(ch.cycle_waiters.take(0), 0);
         }
         if (event.kind == PaulaMixer::EventKind::Finished) {
-            const u32 request = ch.playing.request;
+            const Request playing = ch.playing;
             const i8 error = ch.finishing ? ndk::IOERR_ABORTED : finish_error;
             ch.playing = Write{};
             ch.finishing = false;
-            if (reply_finished && request != 0) {
-                complete(request, error);
+            if (reply_finished && playing.request != 0) {
+                complete(playing, error);
             }
         }
     }
@@ -760,19 +832,22 @@ void AudioDevice::handle_events(const PaulaMixer::Events& events, i8 finish_erro
 bool AudioDevice::abort_request(u32 request) {
     i32 at = waiting_allocations_.find(request);
     if (at >= 0) {
-        waiting_allocations_.take(static_cast<u32>(at));
-        complete(request, ndk::IOERR_ABORTED);
+        const Allocation wait = waiting_allocations_.take(static_cast<u32>(at));
+        complete(wait, ndk::IOERR_ABORTED);
         return true;
     }
     for (u32 channel = 0; channel < kChannels; ++channel) {
         Channel& ch = channels_[channel];
+        Request ended{};
         if (ch.lock.request == request) {
+            ended = ch.lock;
             release_lock(request);
         } else if ((at = ch.cycle_waiters.find(request)) >= 0) {
-            ch.cycle_waiters.take(static_cast<u32>(at));
+            ended = ch.cycle_waiters.take(static_cast<u32>(at));
         } else if ((at = ch.writes.find(request)) >= 0) {
-            ch.writes.take(static_cast<u32>(at));
+            ended = ch.writes.take(static_cast<u32>(at));
         } else if (ch.queued.request == request) {
+            ended = ch.queued;
             mixer_.drop_queued(channel);
             ch.queued = Write{};
         } else if (ch.playing.request == request) {
@@ -781,22 +856,42 @@ bool AudioDevice::abort_request(u32 request) {
         } else {
             continue;
         }
-        complete(request, ndk::IOERR_ABORTED);
+        complete(ended, ndk::IOERR_ABORTED);
         feed(channel);
         return true;
     }
     return false;
 }
 
-void AudioDevice::complete(u32 request, i8 error) {
-    const FaultGuard guard(*m_);
-    Bus b(*m_);
-    b.w8(request + io_Error, static_cast<u8>(error));
-    if (!b.ok()) {
-        LogLine().text("audio.device: cannot reply to the request at ").hex(request).send();
-        return;
+void AudioDevice::complete(const Request& request, i8 error) {
+    queue_reply(request.request, request.task, error, ReplyKind::Complete);
+}
+
+void AudioDevice::queue_reply(u32 message, u32 task, i8 error, ReplyKind kind) {
+    replies_[(reply_head_ + reply_count_) % kMaxReplies] = Reply{message, task, error, kind};
+    ++reply_count_;
+}
+
+bool AudioDevice::take_reply(Reply& reply) {
+    if (reply_count_ == 0) {
+        return false;
     }
-    exec_->reply_timer_message(request);
+    reply = replies_[reply_head_];
+    reply_head_ = (reply_head_ + 1) % kMaxReplies;
+    --reply_count_;
+    return true;
+}
+
+void AudioDevice::remove_replies_of(u32 task) {
+    u32 kept = 0;
+    for (u32 i = 0; i < reply_count_; ++i) {
+        const Reply reply = replies_[(reply_head_ + i) % kMaxReplies];
+        if (reply.task != task) {
+            replies_[(reply_head_ + kept) % kMaxReplies] = reply;
+            ++kept;
+        }
+    }
+    reply_count_ = kept;
 }
 
 }

@@ -871,6 +871,71 @@ void pump_discard_lets_the_time_of_a_write_pass() {
     CHECK_EQ(error_of(r, req), 0);
 }
 
+void a_render_queues_its_replies_until_deliver() {
+    Rig r;
+    const u16 key = hold(r, 0, 1);
+    const u32 req = write(r, 1, 1, key, 1000, 1);
+    const u32 frames = frames_for(1000, kPeriod);
+    std::vector<i16> out(2 * static_cast<usize>(frames));
+    CHECK_EQ(g_audio.render(out.data(), frames), frames);
+    CHECK(!replied(r, req));
+    CHECK(g_audio.active());
+    g_audio.deliver();
+    CHECK(replied(r, req));
+    CHECK_EQ(error_of(r, req), 0);
+    CHECK_EQ(g_exec.get_message(r.port), req);
+    CHECK(!g_audio.active());
+}
+
+void a_write_message_and_the_completion_are_delivered_in_order() {
+    Rig r;
+    const u16 key = hold(r, 0, 1);
+    const u32 first = write(r, 1, 1, key, 500, 1);
+    const u32 second = prepare(r, 2, CMD_WRITE, 1, key, ADIOF_PERVOL | ADIOF_WRITEMESSAGE);
+    r.put32(second + ioa_Data, kSamples);
+    r.put32(second + ioa_Length, 500);
+    r.put16(second + ioa_Period, kPeriod);
+    r.put16(second + ioa_Volume, 64);
+    r.put16(second + ioa_Cycles, 1);
+    r.put32(second + ioa_WriteMsg + mn_ReplyPort, r.port);
+    begin(r, second);
+    CHECK_EQ(g_exec.get_message(r.port), kNoWrite);
+
+    const u32 frames = frames_for(1000, kPeriod);
+    std::vector<i16> out(2 * static_cast<usize>(frames));
+    CHECK_EQ(g_audio.render(out.data(), frames), frames);
+    CHECK_EQ(g_exec.get_message(r.port), kNoWrite);
+    g_audio.deliver();
+    CHECK_EQ(g_exec.get_message(r.port), first);
+    CHECK_EQ(g_exec.get_message(r.port), second + ioa_WriteMsg);
+    CHECK_EQ(g_exec.get_message(r.port), second);
+    CHECK_EQ(g_exec.get_message(r.port), kNoWrite);
+    CHECK_EQ(error_of(r, first), 0);
+    CHECK_EQ(error_of(r, second), 0);
+}
+
+void dropping_a_task_drops_its_queued_replies() {
+    Rig r;
+    const u16 key = hold(r, 0, 3);
+    g_exec.set_this_task(kOtherTask);
+    const u32 other = write(r, 1, 1, key, 1000, 1);
+    g_exec.set_this_task(kTask);
+    const u32 mine = write(r, 2, 2, key, 1000, 1);
+    const u32 frames = frames_for(1000, kPeriod);
+    std::vector<i16> out(2 * static_cast<usize>(frames));
+    CHECK_EQ(g_audio.render(out.data(), frames), frames);
+    CHECK(!replied(r, other));
+    CHECK(!replied(r, mine));
+    CHECK(g_audio.active());
+
+    g_audio.drop_requests_of(kOtherTask);
+    CHECK(!replied(r, other));
+    CHECK(replied(r, mine));
+    CHECK_EQ(error_of(r, mine), 0);
+    CHECK_EQ(g_exec.get_message(r.port), mine);
+    CHECK(!g_audio.active());
+}
+
 }  // namespace
 
 int main() {
@@ -902,5 +967,8 @@ int main() {
     requests_of_an_ended_task_are_dropped_without_a_reply();
     the_exec_hook_reports_activity_and_drops_tasks();
     pump_discard_lets_the_time_of_a_write_pass();
+    a_render_queues_its_replies_until_deliver();
+    a_write_message_and_the_completion_are_delivered_in_order();
+    dropping_a_task_drops_its_queued_replies();
     return check::finish("test_audio_device");
 }

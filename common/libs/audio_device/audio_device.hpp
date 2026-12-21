@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../hardware/chip_lock.hpp"
 #include "../../hardware/paula_mixer.hpp"
 #include "../../types.hpp"
 #include "../exec/exec.hpp"
@@ -30,8 +31,9 @@
 
 // audio.device implemented as a native Exec device on top of a PaulaMixer.
 // The four channels of the device are the four voices of the mixer. Time
-// passes only when pump or pump_discard is called: they render the mixer and
-// turn what it reports into replies to the requests that wait for it.
+// passes only in render or pump: they render the mixer and queue what it
+// reports as replies to the requests that wait for it; deliver sends them in
+// task context.
 
 namespace hombre {
 
@@ -87,11 +89,21 @@ public:
     // rendered, which is frames once the device is initialised.
     u32 pump(i16* out, u32 frames);  // helper: the machine's own feed
 
+    // Renders frames stereo frames as pump does, without sending replies;
+    // deliver sends them. Safe in an interrupt handler.
+    u32 render(i16* out, u32 frames);  // helper: the machine's own feed
+
+    // Sends the replies the device has queued, in the order they were queued.
+    // Called in task context holding the library lock.
+    void deliver();  // helper: the machine's own feed
+
     // Lets frames frames of time pass for a system without a sound card.
     void pump_discard(u32 frames);  // helper: the machine's own feed
 
-    // True while a write is playing or waiting, or a request waits for the end
-    // of a cycle, so that the system keeps calling pump.
+    // True while a write is playing or waiting, a request waits for the end of
+    // a cycle, or replies are pending, so that the system keeps calling pump.
+    // Takes the lock, so that a render that moves a write to the reply queue
+    // is never seen half done.
     bool active() const;  // helper: reads the device's state
 
     // Removes the requests the task issued, without replying.
@@ -108,6 +120,12 @@ private:
     // The mixer is rendered this many frames at a time, so that a write that
     // waits for the mixer is handed over soon after a slot frees up.
     static constexpr u32 kChunkFrames = 32;
+    static constexpr u32 kMaxReplies = 256;
+    // Every request the device can hold yields at most a completion and a
+    // write message, a cycle wait and a lock, and an allocation. Interrupt
+    // code cannot allocate, so the ring cannot fill.
+    static_assert(kMaxReplies >= 2 * kChannels * (kMaxWrites + 2) +
+                                     kChannels * (kMaxWaiters + 1) + kMaxWaiters + 1);
 
     // What a stolen channel's writes and waits end with. The autodoc has
     // them end as aborted; only a lock ends with ADIOERR_CHANNELSTOLEN.
@@ -116,6 +134,19 @@ private:
     struct Request {
         u32 request = 0;
         u32 task = 0;
+    };
+
+    // Done ends a request in BeginIO with reply_message; Complete writes its
+    // io_Error and replies as a timer would; Message replies a write message.
+    enum class ReplyKind : u8 { Done, Complete, Message };
+
+    // A reply the device owes a request; deliver sends it once the lock is
+    // free, as sending can run 68000 patch code.
+    struct Reply {
+        u32 message = 0;
+        u32 task = 0;
+        i8 error = 0;
+        ReplyKind kind = ReplyKind::Done;
     };
 
     // A write, with what the mixer needs of it read when it was issued.
@@ -204,15 +235,44 @@ private:
     void finish_write(u32 channel, i8 error, bool reply);
     void handle_events(const PaulaMixer::Events& events, i8 finish_error, bool reply_finished);
     bool abort_request(u32 request);
-    void complete(u32 request, i8 error);
+    void complete(const Request& request, i8 error);
+    void queue_reply(u32 message, u32 task, i8 error, ReplyKind kind);
+    bool take_reply(Reply& reply);
+    void remove_replies_of(u32 task);
+
+    // Holds the lock for one device call and delivers what the call queued
+    // on the way out, whatever made it return.
+    class Locked {
+    public:
+        explicit Locked(AudioDevice& a) : a_(a) { a_.lock_.lock(); }
+
+        ~Locked() {
+            a_.lock_.unlock();
+            a_.deliver();
+        }
+
+        Locked(const Locked&) = delete;
+        Locked& operator=(const Locked&) = delete;
+
+    private:
+        AudioDevice& a_;
+    };
 
     m68k::Machine* m_ = nullptr;
     Exec* exec_ = nullptr;
     u32 base_ = 0;
     u16 next_key_ = 0;
+    // Guards the mixer, the channels, the waiting allocations and the reply
+    // queue. A leaf lock: while it is held nothing calls exec_->reply_*, logs
+    // or takes another lock; exec_->this_task() is a plain field read.
+    mutable ChipLock lock_{};
     PaulaMixer mixer_{};
     Channel channels_[kChannels]{};
     List<Allocation, kMaxWaiters> waiting_allocations_{};
+    Reply replies_[kMaxReplies]{};
+    u32 reply_head_ = 0;
+    u32 reply_count_ = 0;
+    bool write_queue_full_ = false;
 };
 
 }

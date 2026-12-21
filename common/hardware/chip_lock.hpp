@@ -26,10 +26,11 @@
 #include "../spin_lock.hpp"
 #include "../types.hpp"
 
-// The lock of one chip, held for a register access and taken by no other
-// lock's holder. Zero is free and there is no constructor, so a device that
-// holds one stays constant initialised, as with Relaxed; the device's reset
-// frees it, for one that is not.
+// The lock of one chip, held for a register access or another short step, and
+// never around another lock: the library lock's holder may take it, its
+// holder takes nothing. audio.device keeps one too. Zero is free and there is
+// no constructor, so a device that holds one stays constant initialised, as
+// with Relaxed; the device's reset frees it, for one that is not.
 //
 // Its holder keeps interrupts off, as with IrqSpinLock: a timer interrupt
 // whose copper writes the chip's registers then never finds the lock taken
