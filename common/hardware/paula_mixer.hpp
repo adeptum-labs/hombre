@@ -188,12 +188,20 @@ public:
     }
 
     // Plays buffer in place of the voice's own, as a channel that took a
-    // new block at the end of the last one: a voice that began a cycle of
-    // its buffer within kFollowFrames goes on in the new one from the same
-    // place, one that is as close to the end of its cycle plays it out
-    // first, and any other starts the new buffer at once, as does an idle
-    // or held voice.
-    void follow(u32 voice, const Buffer& buffer) {
+    // new block at the end of the last one. When same_block is set and the
+    // voice has buffer as its current or queued block, with the same
+    // address and the same even length, nothing changes. An idle or held voice
+    // starts buffer at once. A voice that began a cycle of its buffer
+    // within kFollowFrames goes on in the new one from the same place, and
+    // one within kFollowFrames of the end of its cycle plays it out with
+    // the new buffer queued to follow. Any other voice is behind the clock
+    // when its position is no further than what is left of its cycle, and
+    // ahead when what is left is less: one behind by at most half the new
+    // block takes the new buffer from the same place, wrapped if past its
+    // end, one ahead by at most half the new block queues the new buffer
+    // for the end of its cycle, and one further off starts the new buffer
+    // at once and counts a follow restart.
+    void follow(u32 voice, const Buffer& buffer, bool same_block = false) {
         if (voice >= kVoices || buffer.length < 2) {
             return;
         }
@@ -205,6 +213,10 @@ public:
         }
         Buffer even = buffer;
         even.length &= ~1u;
+        if (same_block && (same_span(v.current, even) ||
+                           (v.has_queued && same_span(v.queued, even)))) {
+            return;
+        }
         const u64 window = u64{v.step} * kFollowFrames;
         const u64 left = (u64{v.current.length} << 16) - v.position;
         if (v.position < window && v.position <= left) {
@@ -219,9 +231,24 @@ public:
             v.has_queued = true;
             finish_at_cycle_end(voice);
         } else {
-            stop(voice);
-            (void)queue(voice, even);
-            bump(counters_.follow_restarts);
+            const u64 error = v.position < left ? v.position : left;
+            const u64 half = u64{even.length} << 15;
+            if (error > half) {
+                stop(voice);
+                (void)queue(voice, even);
+                bump(counters_.follow_restarts);
+            } else if (v.position <= left) {
+                v.current = even;
+                v.has_queued = false;
+                if (v.position >= u64{even.length} << 16) {
+                    v.position = 0;
+                }
+                begin(v);
+            } else {
+                v.queued = even;
+                v.has_queued = true;
+                finish_at_cycle_end(voice);
+            }
         }
     }
 
@@ -322,6 +349,10 @@ private:
         bool sounded = false;  // whether the voice played the frame before
         u64 position = 0;  // 16.16 offset into the current buffer
     };
+
+    static bool same_span(const Buffer& a, const Buffer& b) {
+        return a.address == b.address && a.length == b.length;
+    }
 
     i32 byte_at(const Buffer& buffer, u32 offset) const {
         return buffer.from_word

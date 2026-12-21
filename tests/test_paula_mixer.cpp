@@ -494,6 +494,105 @@ void follow_cuts_a_buffer_in_its_middle() {
     CHECK_EQ(r.reads.front(), 0x200u);
 }
 
+void same_block_follow_keeps_the_voice_alone() {
+    Rig r;
+    constexpr u32 length = 100;
+    const u32 step = step_of(428);
+    CHECK(r.mixer.queue(0, wave(0x100, length, 428, 64, 0)));
+    run_frames(r.mixer, 1234);
+    r.mixer.follow(0, wave(0x100, length, 428, 64, 0), true);
+    CHECK_EQ(r.mixer.counters().follow_restarts, 0u);
+    const u32 last = r.reads.back();
+    r.reads.clear();
+    run_frames(r.mixer, 8);
+    usize i = 0;
+    while (i < r.reads.size() && r.reads[i] == last) {
+        ++i;
+    }
+    CHECK(i < r.reads.size());
+    CHECK_EQ(r.reads[i], 0x100u + ((last - 0x100u + 1) % length));
+    for (u32 k = 0; k < 8; ++k) {
+        const u32 want = 0x100u + static_cast<u32>(u64{1234 + k} * step >> 16) % length;
+        CHECK_EQ(r.reads[k], want);
+    }
+}
+
+void same_block_follows_keep_the_phase() {
+    Rig looped;
+    Rig plain;
+    for (u32 i = 0; i < 100; ++i) {
+        const i8 value = static_cast<i8>(static_cast<i32>((i * 37) % 100) - 50);
+        looped.memory[0x100 + i] = value;
+        plain.memory[0x100 + i] = value;
+    }
+    const Mixer::Buffer buffer = wave(0x100, 100, 428, 64, 0);
+    CHECK(looped.mixer.queue(0, buffer));
+    CHECK(plain.mixer.queue(0, buffer));
+    std::vector<i16> looped_out(2 * 960);
+    std::vector<i16> plain_out(2 * 960);
+    for (u32 piece = 0; piece < 10; ++piece) {
+        looped.mixer.follow(0, buffer, true);
+        Mixer::Events looped_events;
+        Mixer::Events plain_events;
+        CHECK_EQ(looped.mixer.render(looped_out.data(), 960, looped_events), 960u);
+        CHECK_EQ(plain.mixer.render(plain_out.data(), 960, plain_events), 960u);
+        CHECK(looped_out == plain_out);
+    }
+    CHECK_EQ(looped.mixer.counters().follow_restarts, 0u);
+}
+
+void same_block_follow_with_another_address_follows_the_new_block() {
+    Rig r;
+    CHECK(r.mixer.queue(0, wave(0x100, 64, 124, 64, 0)));
+    run_frames(r.mixer, 20);
+    r.reads.clear();
+    r.mixer.follow(0, wave(0x200, 8, 124, 64, 0), true);
+    CHECK_EQ(r.mixer.counters().follow_restarts, 1u);
+    run_frames(r.mixer, 1);
+    CHECK_EQ(r.reads.front(), 0x200u);
+}
+
+void follow_goes_on_queues_or_restarts_midway() {
+    constexpr u32 length = 64;
+    const u32 step = step_of(124);
+
+    Rig behind;
+    CHECK(behind.mixer.queue(0, wave(0x100, length, 124, 64, 0)));
+    run_frames(behind.mixer, 20);
+    behind.reads.clear();
+    behind.mixer.follow(0, wave(0x200, length, 124, 64, 0));
+    CHECK_EQ(behind.mixer.counters().follow_restarts, 0u);
+    run_frames(behind.mixer, 1);
+    CHECK_EQ(behind.reads.front(), 0x200u + static_cast<u32>(u64{20} * step >> 16));
+
+    Rig ahead;
+    CHECK(ahead.mixer.queue(0, wave(0x100, length, 124, 64, 0)));
+    run_frames(ahead.mixer, 80);
+    ahead.reads.clear();
+    ahead.mixer.follow(0, wave(0x200, length, 124, 64, 0));
+    CHECK_EQ(ahead.mixer.counters().follow_restarts, 0u);
+    run_frames(ahead.mixer, 2 * frame_of(length, step));
+    CHECK_EQ(ahead.reads.front(), 0x100u + static_cast<u32>(u64{80} * step >> 16));
+    usize new_at = 0;
+    while (new_at < ahead.reads.size() && ahead.reads[new_at] != 0x200) {
+        ++new_at;
+    }
+    CHECK(new_at > 0 && new_at < ahead.reads.size());
+    CHECK_EQ(ahead.reads[new_at - 1], 0x100u + length - 1);
+    for (usize j = new_at; j < ahead.reads.size(); ++j) {
+        CHECK(ahead.reads[j] >= 0x200u && ahead.reads[j] < 0x200u + length);
+    }
+
+    Rig far;
+    CHECK(far.mixer.queue(0, wave(0x100, length, 124, 64, 0)));
+    run_frames(far.mixer, 20);
+    far.reads.clear();
+    far.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    CHECK_EQ(far.mixer.counters().follow_restarts, 1u);
+    run_frames(far.mixer, 1);
+    CHECK_EQ(far.reads.front(), 0x200u);
+}
+
 void follow_starts_an_idle_or_held_voice() {
     Rig r;
     r.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
@@ -563,6 +662,10 @@ int main() {
     follow_goes_on_from_a_cycle_just_begun();
     follow_lets_a_cycle_near_its_end_play_out();
     follow_cuts_a_buffer_in_its_middle();
+    same_block_follow_keeps_the_voice_alone();
+    same_block_follows_keep_the_phase();
+    same_block_follow_with_another_address_follows_the_new_block();
+    follow_goes_on_queues_or_restarts_midway();
     follow_starts_an_idle_or_held_voice();
     counters_report_follow_restarts_and_hold_expiries();
     return check::finish("test_paula_mixer");
