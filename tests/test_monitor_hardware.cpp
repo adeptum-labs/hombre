@@ -240,7 +240,7 @@ void the_groups_and_lines_sit_at_their_rows() {
         const char* title;
         Rect box;
     } groups[] = {
-        {"PROCESSOR", {18, 31, 621, 108}},
+        {"PROCESSOR", {18, 31, 621, 110}},
         {"CHIP SET", {18, 116, 621, 203}},
         {"FLOPPY SPEED", {18, 211, 621, 256}},
         {"KEYBOARD JOYSTICK", {18, 303, 621, 348}},
@@ -256,7 +256,7 @@ void the_groups_and_lines_sit_at_their_rows() {
         }
     }
     CHECK(shows_text_part(rig.view, "Auto: boot block disks get a 68000, AmigaDOS gets a 68020.",
-                          Rect{26, 94, 613, 103}, false));
+                          Rect{26, 96, 613, 105}, false));
     CHECK(shows_text_part(rig.view, "The Enhanced Chip Set of the A500+, A600 and A3000.",
                           Rect{26, 161, 613, 170}, false));
     CHECK(shows_text_part(rig.view,
@@ -286,14 +286,14 @@ void the_groups_and_lines_sit_at_their_rows() {
 void the_maximum_speed_row_has_its_tick() {
     Rig rig;
     rig.open_hardware();
-    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{42, 74, 157, 83}, false));
+    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{348, 55, 463, 64}, false));
     const char* caption[2] = {"Off: programs that take over the machine run at A500",
                               "(68000) or A1200 (68020) speed. On: no limit."};
-    CHECK(shows_text_part(rig.view, caption[0], Rect{158, 73, 613, 82}, false));
-    CHECK(shows_text_part(rig.view, caption[1], Rect{158, 83, 613, 92}, false));
+    CHECK(shows_text_part(rig.view, caption[0], Rect{26, 72, 613, 81}, false));
+    CHECK(shows_text_part(rig.view, caption[1], Rect{26, 82, 613, 91}, false));
     for (const char* line : caption) {
         const usize pixels = std::string(line).size() * 8;
-        CHECK(pixels <= static_cast<usize>(613 - 158 + 1));
+        CHECK(pixels <= static_cast<usize>(613 - 26 + 1));
     }
     CHECK(!shows(rig.view, "Unticked: games at A500/A1200 speed"));
     const MonitorPart* part = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
@@ -301,10 +301,10 @@ void the_maximum_speed_row_has_its_tick() {
     if (part != nullptr) {
         CHECK(part->kind == MonitorPartKind::Tick);
         CHECK_EQ(static_cast<u32>(part->index), 0u);
-        CHECK_EQ(part->box.x0, 26);
-        CHECK_EQ(part->box.y0, 73);
-        CHECK_EQ(part->box.x1, 36);
-        CHECK_EQ(part->box.y1, 83);
+        CHECK_EQ(part->box.x0, 332);
+        CHECK_EQ(part->box.y0, 54);
+        CHECK_EQ(part->box.x1, 342);
+        CHECK_EQ(part->box.y1, 64);
         CHECK(!part->selected);
         CHECK(!part->disabled);
         CHECK(part->text[0] == '\0');

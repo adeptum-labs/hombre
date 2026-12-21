@@ -155,10 +155,10 @@ private:
     static constexpr Rect kPageBack{520, 174, 539, 191};
     static constexpr Rect kPageText{545, 178, 590, 187};
     static constexpr Rect kPageOn{596, 174, 615, 191};
-    // The Hardware tab: the processor's buttons and the maximum speed tick
-    // under them, the chip set's, the floppy speed's and the keyboard
+    // The Hardware tab: the processor's buttons with the maximum speed tick
+    // beside them and what it does under them, the chip set's, the floppy speed's and the keyboard
     // joystick's, each row in its group, then what the choice does and when.
-    static constexpr Rect kCpuChoiceGroup{18, 31, 621, 108};
+    static constexpr Rect kCpuChoiceGroup{18, 31, 621, 110};
     static constexpr Rect kChipsetChoiceGroup{18, 116, 621, 203};
     static constexpr Rect kFloppyChoiceGroup{18, 211, 621, 256};
     static constexpr Rect kJoystickChoiceGroup{18, 303, 621, 348};
@@ -171,10 +171,13 @@ private:
     static constexpr i32 kChoiceTextPitch = 10;
     static constexpr i32 kHardwareTagLeft = 326;
     static constexpr i32 kHardwareTextRight = 613;
-    static constexpr i32 kMaxSpeedTop = 73;
     static constexpr i32 kMaxSpeedTick = 11;
-    static constexpr i32 kMaxSpeedLabelLeft = 42;
-    static constexpr i32 kMaxSpeedTextLeft = 158;
+    // Right of the three processor buttons, centred on their row.
+    static constexpr i32 kMaxSpeedLeft = 332;
+    static constexpr i32 kMaxSpeedTop = kCpuChoiceTop + (kButtonHeight - kMaxSpeedTick) / 2;
+    static constexpr i32 kMaxSpeedLabelLeft = kMaxSpeedLeft + 16;
+    static constexpr i32 kMaxSpeedLabelRight = kMaxSpeedLabelLeft + 115;
+    static constexpr i32 kMaxSpeedNoteTop = 72;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -1678,22 +1681,21 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         }
     }
     if (MonitorPart* part = add_part(view, MonitorPartKind::Tick,
-                                     Rect{kChoiceLeft, kMaxSpeedTop,
-                                          kChoiceLeft + kMaxSpeedTick - 1,
+                                     Rect{kMaxSpeedLeft, kMaxSpeedTop,
+                                          kMaxSpeedLeft + kMaxSpeedTick - 1,
                                           kMaxSpeedTop + kMaxSpeedTick - 1})) {
         part->action = MonitorAction::HardwareMaxSpeed;
         part->index = 0;
         part->selected = snapshot.max_speed_choice != 0;
     }
-    add_text_part(view, Rect{kMaxSpeedLabelLeft, kMaxSpeedTop + 1, kMaxSpeedTextLeft - 1,
+    add_text_part(view, Rect{kMaxSpeedLabelLeft, kMaxSpeedTop + 1, kMaxSpeedLabelRight,
                              kMaxSpeedTop + kChoiceTextPitch},
                   "Maximum speed", false);
     for (u32 i = 0; i < 2; ++i) {
-        const i32 top = kMaxSpeedTop + static_cast<i32>(i) * kChoiceTextPitch;
-        add_text_part(view, Rect{kMaxSpeedTextLeft, top, kHardwareTextRight, top + 9},
+        add_text_part(view, line(kMaxSpeedNoteTop + static_cast<i32>(i) * kChoiceTextPitch),
                       kMaxSpeedText[i], false);
     }
-    add_text_part(view, line(kCpuChoiceGroup.y0 + 63), kCpuText[cpu], false);
+    add_text_part(view, line(kCpuChoiceGroup.y0 + 65), kCpuText[cpu], false);
 
     add_group(view, kChipsetChoiceGroup, "CHIP SET");
     add_tag(kChipsetChoiceGroup, "At the next start");
