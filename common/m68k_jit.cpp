@@ -3775,6 +3775,9 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     } else {
         pace_epoch_us_ = 0;
     }
+    // Fixed for the chain: whether it meters, and the lanes it charges.
+    const bool meter = core.pace.hz != 0;
+    const u64 lane_mask = core.lane_mask;
     u32 idle_turns = 0;
     // The loop the chain is in, one more than its index, and its first
     // block: the chain stays in it while every block it runs starts inside
@@ -3815,9 +3818,9 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
         ++core.entered;
         --left;
         const u32 entered = chain.cpu.pc;
-        if (core.pace.hz != 0) {
-            core.raw += __atomic_load_n(&pace_lanes_[slot], __ATOMIC_RELAXED) & core.lane_mask;
-            if (core.paced) {
+        if (meter) {
+            core.raw += __atomic_load_n(&pace_lanes_[slot], __ATOMIC_RELAXED) & lane_mask;
+            if (paced) {
                 core.weight += __atomic_load_n(&pace_cost_[slot], __ATOMIC_RELAXED);
             }
         }
@@ -3855,8 +3858,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
                 core.idle_pc = 0;
             }
         }
-        if (core.pace.hz != 0 &&
-            (core.weight >= kPaceCheckCycles || (core.raw >> 48) >= kBusLookChip)) {
+        if (meter && (core.weight >= kPaceCheckCycles || (core.raw >> 48) >= kBusLookChip)) {
             pace_chain_look(core, wanted);
         }
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
