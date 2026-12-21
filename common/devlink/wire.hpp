@@ -33,7 +33,7 @@ namespace hombre::devlink {
 // terminator.
 
 inline constexpr u16 kPort = 6510;
-inline constexpr u16 kVersion = 1;
+inline constexpr u16 kVersion = 2;
 inline constexpr usize kMaxPlain = 16384;
 inline constexpr usize kMaxFrame = kMaxPlain + kTagBytes;
 inline constexpr usize kMaxData = kMaxPlain - 1;
@@ -52,6 +52,8 @@ inline constexpr usize kDiscoverAskBytes = 12;
 inline constexpr usize kDiscoverAnswerBytes = 48;
 inline constexpr u8 kDiscoverAsk[8] = {'H', 'O', 'M', 'B', 'R', 'E', '?', 0};
 inline constexpr u8 kDiscoverAnswer[8] = {'H', 'O', 'M', 'B', 'R', 'E', '!', 0};
+inline constexpr usize kInputEventBytes = 8;
+inline constexpr usize kMaxInputEvents = kMaxData / kInputEventBytes;
 
 enum class MsgType : u8 {
     PairCommit = 0x01,
@@ -69,6 +71,7 @@ enum class MsgType : u8 {
     Eject = 0x61,
     MountArchive = 0x62,
     UnmountArchive = 0x63,
+    Input = 0x70,
     Welcome = 0x80,
     PairNonce = 0x81,
     PairResult = 0x82,
@@ -85,6 +88,29 @@ enum class MsgType : u8 {
 
 enum class SendKind : u8 { File = 0, Kernel = 1 };
 
+enum class InputKind : u8 {
+    Wait = 0,
+    KeyDown = 1,
+    KeyUp = 2,
+    ButtonDown = 3,
+    ButtonUp = 4,
+    Move = 5,
+    MoveTo = 6,
+    Wheel = 7,
+    StickDown = 8,
+    StickUp = 9,
+    Unplug = 10,
+    Release = 11,
+};
+
+struct InputEvent {
+    u16 after_ms = 0;
+    InputKind kind = InputKind::Wait;
+    u8 code = 0;
+    i16 x = 0;
+    i16 y = 0;
+};
+
 struct SendBegin {
     SendKind kind = SendKind::File;
     u32 bytes = 0;
@@ -99,6 +125,8 @@ struct Run {
 namespace wire_detail {
 
 inline u16 le16(const u8* p) { return static_cast<u16>(p[0] | p[1] << 8); }
+
+inline i16 le_i16(const u8* p) { return static_cast<i16>(le16(p)); }
 
 inline u32 le32(const u8* p) {
     return static_cast<u32>(p[0]) | static_cast<u32>(p[1]) << 8 | static_cast<u32>(p[2]) << 16 |
@@ -143,6 +171,35 @@ inline usize put_text(u8* p, const char* text) {
     }
     put16(p, static_cast<u16>(n));
     return 2 + n;
+}
+
+inline bool valid_input_event(const InputEvent& event) {
+    const bool centered = event.x == 0 && event.y == 0;
+    switch (event.kind) {
+    case InputKind::Wait:
+    case InputKind::Release:
+        return centered && event.code == 0;
+    case InputKind::KeyDown:
+    case InputKind::KeyUp:
+        return centered && ((event.code >= 0x04 && event.code <= 0xa4) ||
+                            (event.code >= 0xe0 && event.code <= 0xe7));
+    case InputKind::ButtonDown:
+    case InputKind::ButtonUp:
+        return centered && event.code <= 2;
+    case InputKind::Move:
+        return event.code == 0;
+    case InputKind::MoveTo:
+        return event.code == 0 && event.x >= 0 && event.y >= 0;
+    case InputKind::Wheel:
+        return event.code == 0 && event.y == 0;
+    case InputKind::StickDown:
+    case InputKind::StickUp:
+        return centered && ((event.code >> 4) == 1 || (event.code >> 4) == 2) &&
+               (event.code & 0x0f) <= 5;
+    case InputKind::Unplug:
+        return centered && event.code == 1;
+    }
+    return false;
 }
 
 }
@@ -271,6 +328,39 @@ inline bool parse_unmount_archive(const u8* body, usize bytes, char (&device)[kM
         return false;
     }
     wire_detail::copy_text(body + 2, name_len, device);
+    return true;
+}
+
+// One or more events of u16 after_ms, u8 kind, u8 code, i16 x, i16 y. Wait
+// and Release have a zero code; KeyDown and KeyUp take a HID usage
+// (0x04..0xA4 or 0xE0..0xE7); ButtonDown and ButtonUp 0 left, 1 right or 2
+// middle; Move takes any x and y, MoveTo none negative, Wheel any x and no y;
+// StickDown and StickUp a switch (0..5: up, down, left, right, fire, fire2)
+// under its port (1 or 2); Unplug code 1. Every field not named is zero.
+inline bool parse_input(const u8* body, usize bytes, InputEvent* out, usize& count) {
+    if (bytes == 0 || bytes % kInputEventBytes != 0 ||
+        bytes > kMaxInputEvents * kInputEventBytes) {
+        return false;
+    }
+    const usize events = bytes / kInputEventBytes;
+    for (usize i = 0; i < events; ++i) {
+        const u8* p = body + i * kInputEventBytes;
+        InputEvent event;
+        event.after_ms = wire_detail::le16(p);
+        const u8 kind = p[2];
+        if (kind > static_cast<u8>(InputKind::Release)) {
+            return false;
+        }
+        event.kind = static_cast<InputKind>(kind);
+        event.code = p[3];
+        event.x = wire_detail::le_i16(p + 4);
+        event.y = wire_detail::le_i16(p + 6);
+        if (!wire_detail::valid_input_event(event)) {
+            return false;
+        }
+        out[i] = event;
+    }
+    count = events;
     return true;
 }
 

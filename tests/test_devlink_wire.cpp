@@ -58,6 +58,26 @@ void put32(Bytes& out, u32 value) {
     }
 }
 
+void put_event(Bytes& out, u16 after_ms, u8 kind, u8 code, i16 x = 0, i16 y = 0) {
+    put16(out, after_ms);
+    out.push_back(kind);
+    out.push_back(code);
+    put16(out, static_cast<u16>(x));
+    put16(out, static_cast<u16>(y));
+}
+
+Bytes input_event(InputKind kind, u8 code, i16 x = 0, i16 y = 0, u16 after_ms = 0) {
+    Bytes body;
+    put_event(body, after_ms, static_cast<u8>(kind), code, x, y);
+    return body;
+}
+
+bool accepts_one_input(const Bytes& body) {
+    InputEvent out[kMaxInputEvents];
+    usize count = 0;
+    return parse_input(body.data(), body.size(), out, count) && count == 1;
+}
+
 Bytes pair_commit_body(usize name_len) {
     Bytes body(32, 0xa5);
     body.push_back(static_cast<u8>(name_len));
@@ -357,19 +377,19 @@ void ping_is_four_bytes() {
 void welcome_matches_the_vector() {
     u8 out[64];
     const usize n = encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre");
-    CHECK(hex(out, n) == "80000100b8574f004d3c2b1a06486f6d627265");
+    CHECK(hex(out, n) == "80000200b8574f004d3c2b1a06486f6d627265");
     CHECK_EQ(encode_welcome(out, n - 1, 0, 5199800, 0x1a2b3c4d, "Hombre"), 0u);
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, std::string(32, 'n').c_str()), 0u);
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, "bad\x01"), 0u);
-    CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800101000000000000000000" "00");
+    CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800102000000000000000000" "00");
 
     const usize with_commit =
         encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab");
     CHECK_EQ(with_commit, 32u);
     CHECK(hex(out, with_commit) ==
-          "80000100b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
+          "80000200b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
     CHECK(hex(out, encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "")) ==
-          "80000100b8574f004d3c2b1a06486f6d627265");
+          "80000200b8574f004d3c2b1a06486f6d627265");
     CHECK_EQ(encode_welcome(out, with_commit - 1, 0, 5199800, 0x1a2b3c4d, "Hombre",
                             "0123456789ab"),
              0u);
@@ -441,7 +461,7 @@ void discovery_asks_and_answers() {
     }
     u8 answer[kDiscoverAnswerBytes];
     CHECK_EQ(encode_discover_answer(answer, kPort, true, key), 48u);
-    CHECK(hex(answer, 16) == "484f4d4252452100" "01000000" "6e19" "0100");
+    CHECK(hex(answer, 16) == "484f4d4252452100" "02000000" "6e19" "0100");
     CHECK(hex(answer + 16, 32) == hex(key, 32));
     encode_discover_answer(answer, kPort, false, key);
     CHECK_EQ(answer[14], 0);
@@ -457,6 +477,148 @@ void limits_are_as_the_protocol_states() {
     CHECK_EQ(kDiskDrives, 4u);
     CHECK_EQ(static_cast<u8>(MsgType::Insert), 0x60);
     CHECK_EQ(static_cast<u8>(MsgType::Eject), 0x61);
+    CHECK_EQ(static_cast<u8>(MsgType::Input), 0x70);
+    CHECK_EQ(kVersion, 2);
+    CHECK_EQ(kInputEventBytes, 8u);
+    CHECK_EQ(kMaxInputEvents, 2047u);
+}
+
+void input_needs_whole_events_within_a_frame() {
+    Bytes body((kMaxInputEvents + 1) * kInputEventBytes, 0);
+    InputEvent events[kMaxInputEvents];
+    usize count = 5;
+    CHECK(parse_input(body.data(), kInputEventBytes, events, count));
+    CHECK_EQ(count, 1u);
+    CHECK(parse_input(body.data(), 2 * kInputEventBytes, events, count));
+    CHECK_EQ(count, 2u);
+    CHECK(parse_input(body.data(), kMaxInputEvents * kInputEventBytes, events, count));
+    CHECK_EQ(count, kMaxInputEvents);
+    count = 5;
+    const usize bad_sizes[] = {0,
+                               7,
+                               9,
+                               kInputEventBytes * kMaxInputEvents + 1,
+                               kInputEventBytes * kMaxInputEvents + kInputEventBytes};
+    for (const usize n : bad_sizes) {
+        CHECK(!parse_input(body.data(), n, events, count));
+        CHECK_EQ(count, 5u);
+    }
+}
+
+void input_events_check_kind_fields() {
+    CHECK(accepts_one_input(input_event(InputKind::Wait, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wait, 1)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wait, 0, 1, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wait, 0, 0, 1)));
+
+    for (const InputKind k : {InputKind::KeyDown, InputKind::KeyUp}) {
+        for (const u8 code : {u8{0x04}, u8{0xa4}, u8{0xe0}, u8{0xe7}}) {
+            CHECK(accepts_one_input(input_event(k, code)));
+        }
+        for (const u8 code : {u8{0x00}, u8{0x03}, u8{0xa5}, u8{0xdf}, u8{0xe8}, u8{0xff}}) {
+            CHECK(!accepts_one_input(input_event(k, code)));
+        }
+        CHECK(!accepts_one_input(input_event(k, 0x04, 1, 0)));
+        CHECK(!accepts_one_input(input_event(k, 0x04, 0, -1)));
+    }
+
+    for (const InputKind k : {InputKind::ButtonDown, InputKind::ButtonUp}) {
+        for (const u8 code : {u8{0}, u8{1}, u8{2}}) {
+            CHECK(accepts_one_input(input_event(k, code)));
+        }
+        for (const u8 code : {u8{3}, u8{0xff}}) {
+            CHECK(!accepts_one_input(input_event(k, code)));
+        }
+        CHECK(!accepts_one_input(input_event(k, 0, 1, 0)));
+        CHECK(!accepts_one_input(input_event(k, 0, 0, -1)));
+    }
+
+    CHECK(accepts_one_input(input_event(InputKind::Move, 0, -32768, 32767)));
+    CHECK(accepts_one_input(input_event(InputKind::Move, 0, 300, -300)));
+    CHECK(!accepts_one_input(input_event(InputKind::Move, 1, 0, 0)));
+
+    CHECK(accepts_one_input(input_event(InputKind::MoveTo, 0, 0, 0)));
+    CHECK(accepts_one_input(input_event(InputKind::MoveTo, 0, 32767, 32767)));
+    CHECK(!accepts_one_input(input_event(InputKind::MoveTo, 0, -1, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::MoveTo, 0, 0, -1)));
+    CHECK(!accepts_one_input(input_event(InputKind::MoveTo, 0, 1, -1)));
+    CHECK(!accepts_one_input(input_event(InputKind::MoveTo, 1, 1, 1)));
+
+    CHECK(accepts_one_input(input_event(InputKind::Wheel, 0, 1, 0)));
+    CHECK(accepts_one_input(input_event(InputKind::Wheel, 0, -32768, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wheel, 0, 0, 1)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wheel, 0, 0, -1)));
+    CHECK(!accepts_one_input(input_event(InputKind::Wheel, 1, 0, 0)));
+
+    for (const InputKind k : {InputKind::StickDown, InputKind::StickUp}) {
+        for (u8 port = 1; port <= 2; ++port) {
+            for (u8 sw = 0; sw <= 5; ++sw) {
+                CHECK(accepts_one_input(input_event(k, static_cast<u8>((port << 4) | sw))));
+            }
+        }
+        for (const u8 code : {u8{0x00}, u8{0x05}, u8{0x16}, u8{0x26}, u8{0x30}, u8{0x1f}, u8{0xff}}) {
+            CHECK(!accepts_one_input(input_event(k, code)));
+        }
+        CHECK(!accepts_one_input(input_event(k, 0x10, 1, 0)));
+        CHECK(!accepts_one_input(input_event(k, 0x10, 0, -1)));
+    }
+
+    CHECK(accepts_one_input(input_event(InputKind::Unplug, 1)));
+    CHECK(!accepts_one_input(input_event(InputKind::Unplug, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Unplug, 2)));
+    CHECK(!accepts_one_input(input_event(InputKind::Unplug, 1, 1, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Unplug, 1, 0, 1)));
+
+    CHECK(accepts_one_input(input_event(InputKind::Release, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Release, 1)));
+    CHECK(!accepts_one_input(input_event(InputKind::Release, 0, -1, 0)));
+    CHECK(!accepts_one_input(input_event(InputKind::Release, 0, 0, 1)));
+
+    Bytes unknown = input_event(InputKind::Wait, 0);
+    unknown[2] = 12;
+    CHECK(!accepts_one_input(unknown));
+    unknown[2] = 255;
+    CHECK(!accepts_one_input(unknown));
+}
+
+void input_decodes_every_field() {
+    Bytes body;
+    put_event(body, 65535, static_cast<u8>(InputKind::Wait), 0);
+    put_event(body, 0, static_cast<u8>(InputKind::KeyDown), 0x04);
+    put_event(body, 17, static_cast<u8>(InputKind::Move), 0, -12, 34);
+    put_event(body, 600, static_cast<u8>(InputKind::MoveTo), 0, 1234, 5678);
+    put_event(body, 600, static_cast<u8>(InputKind::Wheel), 0, -3, 0);
+    put_event(body, 601, static_cast<u8>(InputKind::StickDown), 0x25);
+    put_event(body, 602, static_cast<u8>(InputKind::Unplug), 1);
+    put_event(body, 603, static_cast<u8>(InputKind::Release), 0);
+    InputEvent events[kMaxInputEvents];
+    usize count = 0;
+    CHECK(parse_input(body.data(), body.size(), events, count));
+    CHECK_EQ(count, 8u);
+    CHECK_EQ(events[0].after_ms, 65535u);
+    CHECK(events[0].kind == InputKind::Wait);
+    CHECK_EQ(events[0].code, 0);
+    CHECK(events[1].kind == InputKind::KeyDown);
+    CHECK_EQ(events[1].code, 0x04);
+    CHECK_EQ(events[2].after_ms, 17u);
+    CHECK(events[2].kind == InputKind::Move);
+    CHECK(events[2].x == -12);
+    CHECK(events[2].y == 34);
+    CHECK(events[3].after_ms == 600);
+    CHECK(events[3].kind == InputKind::MoveTo);
+    CHECK(events[3].x == 1234);
+    CHECK(events[3].y == 5678);
+    CHECK(events[4].kind == InputKind::Wheel);
+    CHECK(events[4].x == -3);
+    CHECK(events[5].after_ms == 601);
+    CHECK(events[5].kind == InputKind::StickDown);
+    CHECK_EQ(events[5].code, 0x25);
+    CHECK(events[6].after_ms == 602);
+    CHECK(events[6].kind == InputKind::Unplug);
+    CHECK_EQ(events[6].code, 1);
+    CHECK(events[7].after_ms == 603);
+    CHECK(events[7].kind == InputKind::Release);
+    CHECK_EQ(events[7].code, 0);
 }
 
 }
@@ -477,6 +639,9 @@ int main() {
     replies_have_their_layouts();
     failed_and_exit_clip_and_clean_their_text();
     discovery_asks_and_answers();
+    input_needs_whole_events_within_a_frame();
+    input_events_check_kind_fields();
+    input_decodes_every_field();
     limits_are_as_the_protocol_states();
     return check::finish("test_devlink_wire");
 }

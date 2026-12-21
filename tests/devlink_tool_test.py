@@ -75,8 +75,8 @@ HOMBRE_HASH = ("1b07519510dc04a6c113b4ba8690649d8fd747497a8121576e9055db4d84184e
                "0babf3165d99325d67f4fac9295624ec32463d4685")
 KEY_TO_HOMBRE = "3acb28e9f096f552129371df67cafa4d4693bec67d288a9b5bf7311649790514"
 KEY_TO_PC = "c3afbe61fd5761493bc55a143def98f3c8e12991c8371b0916351bc841727f89"
-WELCOME_FRAME = "00233f379dce08a9d9cc30f5556415978e2a17c6950a484c62f291a49ac3a71e60e6633145"
-WELCOME_PLAIN = "80000100b8574f004d3c2b1a06486f6d627265"
+WELCOME_FRAME = "00233f379ece08a9d9cc30f5556415978e2a17c6956bf02b023b2d67eaf6c62c23712e8897"
+WELCOME_PLAIN = "80000200b8574f004d3c2b1a06486f6d627265"
 PAIR_COMMIT_PLAIN = ("01a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb07746573742d"
                      "7063")
 PAIR_COMMIT_FRAME = ("0039f0fc9c1c1298c0f63fcba38af54c0fa56a112b83d444b07aea4b7ff92597b9e3d77181370e83"
@@ -180,7 +180,7 @@ class NoiseTest(unittest.TestCase):
         welcome = recv.dec(b"", frame[2:])
         self.assertEqual(welcome.hex(), WELCOME_PLAIN)
         self.assertEqual(devlink.parse_welcome(welcome),
-                         (0, 1, 5199800, 0x1a2b3c4d, "Hombre", ""))
+                         (0, 2, 5199800, 0x1a2b3c4d, "Hombre", ""))
 
         n_i, n_r = b"\x11" * 32, b"\x22" * 32
         commit = devlink.pair_commit(ini.h, n_i)
@@ -204,7 +204,7 @@ class NoiseTest(unittest.TestCase):
     def test_welcome_may_carry_a_commit(self):
         plain = H(WELCOME_PLAIN) + bytes([12]) + b"0123456789ab"
         self.assertEqual(devlink.parse_welcome(plain),
-                         (0, 1, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab"))
+                         (0, 2, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab"))
         with self.assertRaises(devlink.LinkClosed):
             devlink.parse_welcome(plain + b"x")
 
