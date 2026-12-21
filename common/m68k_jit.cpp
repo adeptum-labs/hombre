@@ -3818,10 +3818,16 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
         ++core.entered;
         --left;
         const u32 entered = chain.cpu.pc;
+        const u16 cost = __atomic_load_n(&pace_cost_[slot], __ATOMIC_RELAXED);
+        __atomic_store_n(&core.ran_cycles, core.ran_cycles + cost, __ATOMIC_RELAXED);
+        if (paced) {
+            __atomic_store_n(&core.ran_paced_cycles, core.ran_paced_cycles + cost,
+                             __ATOMIC_RELAXED);
+        }
         if (meter) {
             core.raw += __atomic_load_n(&pace_lanes_[slot], __ATOMIC_RELAXED) & lane_mask;
             if (paced) {
-                core.weight += __atomic_load_n(&pace_cost_[slot], __ATOMIC_RELAXED);
+                core.weight += cost;
             }
         }
         aline = enter(&chain.cpu, base, core.limit != 0 ? core.limit : size, code);

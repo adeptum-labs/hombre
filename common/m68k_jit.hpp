@@ -629,6 +629,18 @@ public:
     // no lock, as only that processor counts them.
     u64 blocks_entered() { return own_core().entered; }
 
+    // The cycles of translated code the processor has run, for monitors;
+    // native library time is not counted. They may be read from any
+    // processor without a lock.
+    u64 cycles_run(u32 core) const {
+        return core < kMaxCores ? __atomic_load_n(&cores_[core].ran_cycles, __ATOMIC_RELAXED) : 0;
+    }
+    u64 cycles_run_paced(u32 core) const {
+        return core < kMaxCores
+                   ? __atomic_load_n(&cores_[core].ran_paced_cycles, __ATOMIC_RELAXED)
+                   : 0;
+    }
+
     // The cycles charged to the running task's clock, as its last chain left
     // them; for tests and monitors.
     u64 pace_cycles() const { return pace_cycles_; }
@@ -759,6 +771,8 @@ private:
         const u8* permit;
         u64 published;     // the count of blocks it last serialized for
         u64 entered;       // the blocks it has entered, ever
+        u64 ran_cycles;    // the cycles of its translated blocks, ever
+        u64 ran_paced_cycles;  // those of them run while its clock was paced
         u32 continue_pc;
         // Set by continue_at until the opcode that called the native goes on
         // at continue_pc.

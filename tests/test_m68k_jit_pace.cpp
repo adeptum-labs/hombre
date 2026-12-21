@@ -1211,6 +1211,43 @@ void a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit() {
     }
 }
 
+// An unpaced chain still counts the cycles of its blocks, none of them paced.
+void an_unpaced_run_counts_cycles_but_none_paced() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    g_jit020.set_idle_hooks(clock.hooks());
+    g_jit020.set_cpu_clock(kPal68000);
+    g_jit020.set_pace_hook(nullptr, nullptr);
+    constexpr u32 kTurns = 7;
+    r.program(kCode, {0x51C8, 0xFFFE});
+    r.cpu().d[0] = kTurns - 1;
+    const u64 ran = g_jit020.cycles_run(0);
+    const u64 paced = g_jit020.cycles_run_paced(0);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(g_jit020.pace_cycles(), 0u);
+    CHECK_EQ(g_jit020.cycles_run(0) - ran, kTurns * 10u + 10u);
+    CHECK_EQ(g_jit020.cycles_run_paced(0), paced);
+    CHECK_EQ(g_jit020.cycles_run(Jit::kMaxCores), 0u);
+    CHECK_EQ(g_jit020.cycles_run_paced(Jit::kMaxCores), 0u);
+}
+
+// A paced chain counts each block's cycles in both counters.
+void a_paced_run_counts_the_same_cycles_in_both_counters() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    constexpr u32 kTurns = 7;
+    r.program(kCode, {0x51C8, 0xFFFE});
+    r.cpu().d[0] = kTurns - 1;
+    const u64 ran = g_jit020.cycles_run(0);
+    const u64 paced = g_jit020.cycles_run_paced(0);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(g_jit020.pace_cycles(), kTurns * 10u + 10u);
+    CHECK_EQ(g_jit020.cycles_run(0) - ran, kTurns * 10u + 10u);
+    CHECK_EQ(g_jit020.cycles_run_paced(0) - paced, kTurns * 10u + 10u);
+}
+
 }  // namespace
 
 int main() {
@@ -1249,5 +1286,7 @@ int main() {
     a_paced_68000_in_fast_memory_does_not_wait_for_the_bus();
     a_68020_pays_chip_bus_time_only_when_paced();
     a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit();
+    an_unpaced_run_counts_cycles_but_none_paced();
+    a_paced_run_counts_the_same_cycles_in_both_counters();
     return check::finish("test_m68k_jit_pace");
 }
