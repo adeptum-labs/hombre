@@ -276,6 +276,9 @@ constinit u32 caught_up_line = 0;
 constinit u64 copper_held_since_us = 0;
 constinit u64 beam_lag_since_us = 0;
 constinit u64 vertb_served_frame = 0;
+// The level of the program's handler the copper waits for, 0 while none.
+// Under the copper's lock.
+constinit u32 program_handler_level = 0;
 // The processor that runs the handlers exec serves, ~0 while none runs;
 // how the handler polls the beam; and when on the clock the copper began
 // to wait for its next read, 0 while it does not (see
@@ -341,6 +344,7 @@ constinit u32 system_level6_vector = 0;
 // calls a handler SetIntVector put in place again only after one when the
 // handler left its request.
 constinit u32 interrupt_writes = 0;
+constexpr u32 kAutovectorBase = 0x60;
 constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
 constexpr u32 kLevel4Vector = 0x70;
@@ -483,6 +487,10 @@ void poll_keys();
 // Tells the program that owns INTENA at once that the hardware asks for an
 // interrupt, instead of at the next tick.
 void post_program_interrupt();
+
+// The INTREQ lines, the vertical blank aside, whose handlers the program
+// that owns INTENA takes itself; see program_handled_lines.
+u16 program_handled_lines(u64 now_us);
 
 // The keyboard, mouse and joystick reach the chips while a boot block has
 // them, or a normal program has taken the display or the level 2 vector.
@@ -2267,12 +2275,14 @@ u64 processor_beam_us() {
 }
 
 // Under the copper's lock, after it ran: when it began to wait at a
-// request, if it does.
+// request, if it does, telling the program that owns INTENA at once so
+// that its processor takes the request.
 void note_copper_hold() {
     if (copper_beam.held() == 0) {
         copper_held_since_us = 0;
     } else if (copper_held_since_us == 0) {
         copper_held_since_us = clock_us();
+        post_program_interrupt();
     }
 }
 
@@ -2323,8 +2333,10 @@ bool catch_up_beam_locked(VideoNow& now, u64 asked_us = 0) {
         return false;
     }
     const u32 line = now.frames == copper_beam_frame ? now.line : kCopperMaxLines;
-    end_stale_handler_wait(clock_us());
-    copper_beam.hold_at_requests(exec.served_vector_lines(clock_us()));
+    const u64 now_us = clock_us();
+    end_stale_handler_wait(now_us);
+    copper_beam.hold_at_requests(static_cast<u16>(exec.served_vector_lines(now_us) |
+                                                   program_handled_lines(now_us)));
     // Only a step to another line has work worth timing: a program polls the
     // beam far more often than that.
     if (line == caught_up_line && copper_beam_frame == caught_up_frame) {
@@ -2905,6 +2917,34 @@ bool program_takes_vertical_blank(u64 now_us) {
                                          own, exec.interrupts_held_off(now_us));
 }
 
+// The INTREQ lines, the vertical blank aside, whose handlers the program
+// that owns INTENA takes: its master bit is on, the interrupts are not
+// held off, and the line's level autovector holds a handler of the
+// program's own, not the system's saved vector nor one of its handlers.
+u16 program_handled_lines(u64 now_us) {
+    if (interrupt_owner == 0 || exec.interrupts_held_off(now_us)) {
+        return 0;
+    }
+    const u16 intena = amiga_hardware.custom().intena();
+    if ((intena & CustomChips::kMasterEnable) == 0) {
+        return 0;
+    }
+    // Levels 1 and 5 have no system handler saved.
+    const u32 system_vectors[] = {0, 0, system_level2_vector, system_level3_vector,
+                                  system_level4_vector, 0, system_level6_vector};
+    u16 lines = 0;
+    for (u32 level = 1; level <= 6; ++level) {
+        u32 handler = 0;
+        if (!machine.mem.read32(kAutovectorBase + 4 * level, handler) || handler == 0 ||
+            (handler & 1) != 0 || handler == system_vectors[level] ||
+            (handler >= kSystemHandler && handler < kSystemHandlersEnd)) {
+            continue;
+        }
+        lines = static_cast<u16>(lines | (CustomChips::level_requests(level) & intena));
+    }
+    return static_cast<u16>(lines & ~CustomChips::kVerticalBlank);
+}
+
 // Has this processor's timer come when the next audio request of the program
 // that owns INTENA is due, so that its level 4 handler is entered as the
 // block starts rather than at the next tick. With interrupts off, on the
@@ -3120,6 +3160,24 @@ void take_program_interrupt(void*) {
     if (owner == 0 || running_task() != owner || exec.this_task() != owner) {
         return;
     }
+    if (const u32 handler_level = program_handler_level; handler_level != 0) {
+        // The handler's mask is back below its level once its RTE has run.
+        if (program_interrupt_mask() < handler_level) {
+            const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+            if (program_handler_level == handler_level) {
+                copper_beam.release();
+                copper_held_since_us = 0;
+                program_handler_level = 0;
+            }
+            copper_beam_lock.unlock(saved);
+        } else {
+            // Still in the handler: the hook runs again to see it return.
+            u32 core = 0;
+            if (task_cores_self(core)) {
+                jit.raise_interrupt(core);
+            }
+        }
+    }
     const VideoNow now = g_video_timing.at(clock_us());
     const u16 requests = amiga_hardware.interrupt_requests(now);
     if (requests == 0) {
@@ -3147,6 +3205,21 @@ void take_program_interrupt(void*) {
                 // The handler sees the requests of the blocks that started.
                 amiga_hardware.custom().poll_audio(now.now_us);
             }
+            bool waiting = false;
+            const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+            if ((CustomChips::level_requests(level) & copper_beam.held()) != 0) {
+                program_handler_level = level;
+                waiting = true;
+            }
+            copper_beam_lock.unlock(saved);
+            if (waiting) {
+                // The hook runs again at the handler's end, to let the
+                // copper go on.
+                u32 core = 0;
+                if (task_cores_self(core)) {
+                    jit.raise_interrupt(core);
+                }
+            }
             return;
         }
     }
@@ -3167,6 +3240,9 @@ void give_back_interrupts_of(u32 task) {
     exec.give_back_vectors_of(task);
     if (task == interrupt_owner) {
         interrupt_owner = 0;
+        const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+        program_handler_level = 0;
+        copper_beam_lock.unlock(saved);
         amiga_hardware.give_back_interrupts(system_intena);
         native::Bus bus(machine);
         bus.w32(kLevel2Vector, system_level2_vector);
@@ -4918,33 +4994,38 @@ void finish_copper_frame() {
 // A frame the beam has left is finished and becomes the one to draw.
 //
 // A copper that waits at a request a handler serves (CopperBeam::held)
-// stays there, its frame too, until the handler comes; a frame whose
-// vertical blank servers have yet to run waits at its start for them. On
-// the chips the processor takes the interrupt at once, so the registers its
-// handler changes change the lines after the request; here the handler may
-// come a millisecond or more later, at times several. One that has not come
-// in three quarters of a frame is not waited for any longer: the copper
-// then runs on to the beam, and a handler that comes later still finds the
-// lines before it fetched. Nor is one that exec cannot call meanwhile,
-// under a task's lasting Disable or for a line whose handler left its
-// request. The copper's blits have blit_words, what the tick left of the
-// blitter's words.
+// stays there, its frame too, until the handler comes, whether exec calls
+// it or the program that owns INTENA takes the line with a handler of its
+// own; at a request a handler of the program takes it stays until that
+// handler returns. A frame whose vertical blank servers have yet to run
+// waits at its start for them. On the chips the processor takes the
+// interrupt at once, so the registers its handler changes change the lines
+// after the request; here the handler may come a millisecond or more
+// later, at times several. One whose handler has not come, or has not
+// returned, in three quarters of a frame is not waited for any longer: the
+// copper then runs on to the beam, and a handler that comes later still
+// finds the lines before it fetched.
+// Nor is one that exec cannot call meanwhile, under a task's lasting
+// Disable or for a line whose handler left its request. The copper's blits
+// have blit_words, what the tick left of the blitter's words.
 void run_copper(const VideoNow& now, u32 blit_words) {
     copper_beam.allow_blit_words(blit_words);
     const u64 now_us = clock_us();
     const u16 served = exec.served_vector_lines(now_us);
-    copper_beam.hold_at_requests(served);
+    const u16 program = program_handled_lines(now_us);
+    copper_beam.hold_at_requests(static_cast<u16>(served | program));
     if (copper_beam.held() != 0) {
         const bool vertb_called =
             exec.calls_vertb_servers(now_us) || program_takes_vertical_blank(now_us);
         const u16 callable = static_cast<u16>(
-            served | (vertb_called ? CustomChips::kVerticalBlank : 0));
+            served | program | (vertb_called ? CustomChips::kVerticalBlank : 0));
         const u64 limit = 3 * 1000000 / (4 * timing_of(copper_beam_standard).vblank_hz);
         if ((copper_beam.held() & callable) != 0 && now_us - copper_held_since_us < limit) {
             return;
         }
         copper_beam.release();
         copper_held_since_us = 0;
+        program_handler_level = 0;
     }
     if (now.frames != copper_beam_frame) {
         copper_beam.beam_at(now.frames, now.line);
