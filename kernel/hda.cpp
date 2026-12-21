@@ -858,6 +858,11 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     if (hda.have_play) {
         const bool whole = previous_pump_us != 0 && now - previous_pump_us >= kHdaRingUs;
         hda_clear_played(hda.samples, hda.last_play, play, whole);
+        if (whole) {
+            // The play position went round at least once: nothing written
+            // is left to continue from.
+            hda.write_frame = play;
+        }
     }
     hda.last_play = play;
     hda.have_play = true;
