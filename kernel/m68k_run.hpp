@@ -42,8 +42,8 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end);
 
 // Called on every processor's timer tick with interrupts off, because the
 // boot processor's own tick can be held up in a handler for 100 ms and more;
-// a pump more than kHdaTickPumpUs late renders only the chip set's Paula
-// channels.
+// a pump more than kHdaTickPumpUs late renders the whole mix here, and the
+// stream watcher looks at every tick.
 void m68k_audio_tick();
 
 // Called on a processor's timer interrupt that is no tick, which only ended

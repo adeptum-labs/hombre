@@ -392,6 +392,17 @@ void late_pumps_are_measured_from_the_last() {
     CHECK(!hda_pump_late(kHdaTickPumpUs, kHdaTickPumpUs + 1));
 }
 
+void the_watch_falls_due_after_a_stall() {
+    const u64 pumped = 5000000;
+    CHECK(!hda_watch_due(pumped, pumped));
+    CHECK(!hda_watch_due(pumped + kHdaStallUs - 1, pumped));
+    CHECK(!hda_watch_due(pumped + kHdaStallUs, pumped));
+    CHECK(hda_watch_due(pumped + kHdaStallUs + 1, pumped));
+    CHECK(!hda_watch_due(pumped - 1, pumped));
+    CHECK(!hda_watch_due(kHdaStallUs, 0));
+    CHECK(hda_watch_due(kHdaStallUs + 1, 0));
+}
+
 void one_pump_renders_at_a_time() {
     HdaPumpTurn turn;
     CHECK(turn.enter());
@@ -399,6 +410,21 @@ void one_pump_renders_at_a_time() {
     turn.leave();
     CHECK(turn.enter());
     turn.leave();
+    CHECK_EQ(turn.since(), 0u);
+    CHECK(turn.enter(700));
+    CHECK(!turn.enter(900));
+    CHECK_EQ(turn.since(), 700u);
+    turn.leave();
+    CHECK_EQ(turn.since(), 0u);
+}
+
+void a_pump_is_stuck_a_stall_after_it_was_seen() {
+    const u64 seen = 5000000;
+    CHECK(!hda_pump_stuck(seen, seen));
+    CHECK(!hda_pump_stuck(seen + kHdaStallUs, seen));
+    CHECK(hda_pump_stuck(seen + kHdaStallUs + 1, seen));
+    CHECK(!hda_pump_stuck(seen - 1, seen));
+    CHECK(!hda_pump_stuck(seen, 0));
 }
 
 }
@@ -428,6 +454,8 @@ int main() {
     fade_tail_ends_at_silence();
     a_quiet_stream_stops();
     late_pumps_are_measured_from_the_last();
+    the_watch_falls_due_after_a_stall();
     one_pump_renders_at_a_time();
+    a_pump_is_stuck_a_stall_after_it_was_seen();
     return check::finish("test_hda");
 }

@@ -1707,7 +1707,7 @@ void apply_master_volume(i16* out, u32 frames) {
 }
 
 u32 mix_sound(i16* out, u32 frames) {
-    const u32 filled = audio_device.pump(out, frames);
+    const u32 filled = audio_device.render(out, frames);
     if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_playing()) {
         return filled;
     }
@@ -1722,20 +1722,6 @@ u32 audio_fill(void*, i16* out, u32 frames) {
     const u32 filled = mix_sound(out, frames);
     apply_master_volume(out, filled);
     return filled;
-}
-
-// For the tick's pump, which must not touch what the library lock guards:
-// only the chip set's Paula channels play, the rest stays silence.
-u32 chip_sound_fill(void*, i16* out, u32 frames) {
-    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_playing()) {
-        return 0;
-    }
-    for (u32 i = 0; i < frames * 2; ++i) {
-        out[i] = 0;
-    }
-    mix_hardware_sound(out, frames);
-    apply_master_volume(out, frames);
-    return frames;
 }
 
 // Whether anything is to be heard: audio.device plays or waits for a
@@ -1777,6 +1763,7 @@ void pump_audio() {
     static u64 last_us = 0;
     if (hda_ready()) {
         hda_pump(&audio_fill, nullptr, sound_to_play());
+        audio_device.deliver();
         return;
     }
     const u64 now = clock_us();
@@ -1890,6 +1877,8 @@ void task_host_poll(void*) {
     if (this_cpu().core != 0) {
         return;
     }
+    // The sound goes first, so its replies reach tasks in this poll.
+    pump_audio();
     task_polls = task_polls + 1;
     wake_for_chip_keys();
     // A boot block's program has no intuition, console or dos to look after,
@@ -1897,7 +1886,6 @@ void task_host_poll(void*) {
     if (boot_input_live) {
         poll_mouse();
         poll_keys();
-        pump_audio();
         boot_disk_poll_media(nullptr);
         boot_disk_poll(nullptr, exec);
         return;
@@ -1913,7 +1901,6 @@ void task_host_poll(void*) {
     wake_console_waiters();
     bsdsocket.poll();
     poll_link_task();
-    pump_audio();
     boot_disk_poll_media(&dos);
     boot_disk_poll(&dos, exec);
 }
@@ -4946,22 +4933,21 @@ void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     raise_program_interrupt();
 }
 
-// Called on every processor's tick with interrupts off, because the boot
+// Called on any processor's tick with interrupts off, because the boot
 // processor's own tick can be held up in a handler for 100 ms and more. A
-// pump more than kHdaTickPumpUs late is made here from Paula alone;
-// audio.device's share of those frames is silence as its state belongs to
-// the library lock. HdaPumpTurn lets one pump render at a time, and a
-// running stream counts as sound: this pump must not stop audio.device.
+// pump more than kHdaTickPumpUs late renders the whole mix here: audio.device
+// and Paula hold their locks with interrupts off and HdaPumpTurn keeps the
+// tick out of a pump it interrupted, so this is safe on one processor too.
+// Replies wait for the next poll in task context, and every tick watches the
+// stream.
 void m68k_audio_tick() {
-    if (!hda_ready() || !exec.multiprocessor()) {
+    if (!hda_ready()) {
         return;
     }
-    if (!hda_pump_late(clock_us(), hda_last_pump_us())) {
-        return;
+    if (hda_pump_late(clock_us(), hda_last_pump_us())) {
+        hda_pump(&audio_fill, nullptr, sound_to_play());
     }
-    const bool sound = amiga_hardware.custom().paula().sounding() || hardware_sound_playing() ||
-                       hda_stream_running();
-    hda_pump(&chip_sound_fill, nullptr, sound);
+    hda_watch(clock_us());
 }
 
 // The words of a blit the tick runs at most, one the copper started or the

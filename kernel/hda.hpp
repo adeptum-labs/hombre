@@ -67,16 +67,21 @@ inline constexpr u64 kHdaStallUs = u64{kHdaLeadFrames} * 1000000 / 48000;
 inline constexpr u64 kHdaRingUs = u64{kHdaRingFrames} * 1000000 / 48000;
 inline constexpr u32 kHdaFadeFrames = 96;
 
-// How late a pump is before the boot processor's tick makes it. The tick's
-// pump gives audio.device's share of the frames up as silence, so it waits
-// as long as the ring allows: a pump later than the lead less the guard
-// restarts the ring's fill anyway. The assert keeps two ticks of margin.
-inline constexpr u64 kHdaTickPumpUs = 16000;
+// How late a pump is before any processor's tick makes it. A pump is normally
+// made at core 0's 4 ms slice end; one 2 ms late makes it on any processor
+// whose tick comes first. The delay stays well inside the ring's lead.
+inline constexpr u64 kHdaTickPumpUs = 6000;
 static_assert(kHdaTickPumpUs + 2000 < u64{kHdaLeadFrames - kHdaGuardMaxFrames} * 1000000 / 48000);
 
 // A clock reading behind the last pump is not late.
 constexpr bool hda_pump_late(u64 now_us, u64 pumped_us) {
     return now_us > pumped_us && now_us - pumped_us > kHdaTickPumpUs;
+}
+
+// True when now is more than kHdaStallUs past the last pump; a clock behind
+// is not due.
+constexpr bool hda_watch_due(u64 now_us, u64 pumped_us) {
+    return now_us > pumped_us && now_us - pumped_us > kHdaStallUs;
 }
 
 // A command for node `node` (0 to 127) of the codec at address `codec` (0 to
@@ -257,15 +262,30 @@ private:
 };
 
 // One pump renders at a time: the tick can interrupt a pump on the same
-// processor, and another processor can pump while it runs.
+// processor, and another processor can pump while it runs. The turn keeps
+// when it was taken in the same word, which tells one turn from the next.
 class HdaPumpTurn {
 public:
-    bool enter() { return __atomic_exchange_n(&busy_, 1u, __ATOMIC_ACQUIRE) == 0; }
-    void leave() { __atomic_store_n(&busy_, 0u, __ATOMIC_RELEASE); }
+    bool enter(u64 now_us = 1) {
+        u64 free = 0;
+        return __atomic_compare_exchange_n(&since_, &free, now_us == 0 ? 1 : now_us, false,
+                                           __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    }
+    void leave() { __atomic_store_n(&since_, u64{0}, __ATOMIC_RELEASE); }
+
+    // When the turn under way was taken, 0 while it is free.
+    u64 since() const { return __atomic_load_n(&since_, __ATOMIC_RELAXED); }
 
 private:
-    u32 busy_ = 0;
+    u64 since_ = 0;
 };
+
+// True when a turn the watch has seen since `seen_us` is still under way
+// kHdaStallUs later. The turn's own age would not do: a stall of the whole
+// machine ages a pump that goes on as soon as it runs again.
+constexpr bool hda_pump_stuck(u64 now_us, u64 seen_us) {
+    return seen_us != 0 && now_us > seen_us && now_us - seen_us > kHdaStallUs;
+}
 
 // Brings up the first High Definition Audio controller (PCI class 0x04,
 // subclass 0x03) for polling, finds the first codec with an audio function
@@ -288,17 +308,18 @@ bool hda_stream_running();
 // False when the controller did not enter reset.
 bool hda_quiesce();
 
-// When hda_pump last rendered, 0 before the first.
+// When hda_pump last read the play position to fill from, or began while
+// the stream is quiet; 0 before the first.
 u64 hda_last_pump_us();
 
 // The counts since boot and the largest gap between two pumps since the last
 // call, which a call resets; safe from any processor.
 HdaCounters hda_take_counters();
 
-// For the boot processor's timer interrupt: stops a running stream that
-// nobody pumped for kHdaStallUs, a task holding the processors or the
-// whole machine stuck, so that the last sound does not repeat; the next
-// pump starts it again. Safe with interrupts off.
+// For any processor's timer interrupt: stops a running stream that nobody
+// pumped for kHdaStallUs, a task holding the processors or the whole machine
+// stuck, so that the last sound does not repeat; the next pump starts it
+// again. Safe with interrupts off, and one watcher stops it at a time.
 void hda_watch(u64 now_us);
 
 // Stops the stream at once, for a machine that halts or panics: one

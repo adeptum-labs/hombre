@@ -163,8 +163,14 @@ struct Hda {
 constinit Hda hda{};
 // When hda_pump last ran, and whether hda_watch stopped the stream since.
 constinit u64 last_pump_us = 0;
+// When the last pump began, for the gap counters; the pump turn's.
+constinit u64 started_us = 0;
 constinit u32 stalled = 0;
 constinit HdaPumpTurn pump_turn;
+constinit HdaPumpTurn watch_turn;
+// The pump turn the watch last found taken, and when it did; the watcher's.
+constinit u64 watched_turn = 0;
+constinit u64 watched_us = 0;
 constinit HdaCounters counters{};
 // The last raw LPIB read and when it last changed, for spotting a stall.
 constinit u32 stall_lpib = 0;
@@ -175,13 +181,24 @@ void bump(u32& counter) {
     __atomic_fetch_add(&counter, 1u, __ATOMIC_RELAXED);
 }
 
-// Gives the pump turn back on every return, granted or not.
+// Takes the pump turn if it is free and gives it back on every return.
 struct PumpTurnGuard {
-    const bool entered = pump_turn.enter();
+    const bool entered = pump_turn.enter(clock_us());
 
     ~PumpTurnGuard() {
         if (entered) {
             pump_turn.leave();
+        }
+    }
+};
+
+// Gives the watch turn back on every return after taking it.
+struct WatchTurnGuard {
+    const bool entered = watch_turn.enter();
+
+    ~WatchTurnGuard() {
+        if (entered) {
+            watch_turn.leave();
         }
     }
 };
@@ -647,7 +664,9 @@ bool start_stream(u8* dma) {
 // pump renders no more than one that follows another: rendering the whole
 // lead at once would take Paula past what its program has set up.
 void restart_stream() {
-    // A stop is let finish before RUN is set again.
+    // The watch may have run into a pump that started the stream again, so it
+    // is stopped here too. A stop is let finish before RUN is set again.
+    write<u8>(hda.stream, kSdCtl, 0);
     wait_for<u8>(hda.stream, kSdCtl, kSdRun, 0, kResetTimeoutUs);
     __builtin_memset(hda.samples, 0, kRingBytes);
     memory_fence();
@@ -790,7 +809,8 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
         return;
     }
     const u64 now = clock_us();
-    const u64 previous_pump_us = __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED);
+    const u64 previous_pump_us = started_us;
+    started_us = now;
     if (previous_pump_us != 0 && now > previous_pump_us) {
         const u64 gap = now - previous_pump_us;
         if (gap > __atomic_load_n(&counters.max_gap_us, __ATOMIC_RELAXED)) {
@@ -843,6 +863,10 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
         write<u8>(hda.stream, kSdSts, kSdFifoError);
     }
     const u32 lpib = read<u32>(hda.stream, kSdLpib);
+    // The ring is filled from where the stream plays now. A register access
+    // that had to wait would otherwise leave the pump that made it looking
+    // late as soon as it ends, and its own tick would stop the stream.
+    __atomic_store_n(&last_pump_us, clock_us(), __ATOMIC_RELAXED);
     if (stall_known && lpib == stall_lpib && now - stall_us > 10000) {
         bump(counters.lpib_stalls);
         stall_us = now;
@@ -918,7 +942,30 @@ void hda_watch(u64 now_us) {
         return;
     }
     const u64 pumped = __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED);
-    if (now_us < pumped || now_us - pumped <= kHdaStallUs) {
+    if (!hda_watch_due(now_us, pumped)) {
+        return;
+    }
+    // Ticks of two processors can watch one stall, so one watcher at a time
+    // rechecks and stops, with the pump turn to keep a pump from restarting
+    // the stream meanwhile. A pump under way is left to finish, unless it is
+    // stuck: the processors of a stalled machine tick again all at once.
+    const WatchTurnGuard watch;
+    if (!watch.entered) {
+        return;
+    }
+    const PumpTurnGuard turn;
+    if (!turn.entered) {
+        const u64 since = pump_turn.since();
+        if (since != watched_turn) {
+            watched_turn = since;
+            watched_us = now_us;
+        }
+        if (!hda_pump_stuck(now_us, watched_us)) {
+            return;
+        }
+    }
+    if (__atomic_load_n(&stalled, __ATOMIC_ACQUIRE) != 0 ||
+        !hda_watch_due(now_us, __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED))) {
         return;
     }
     write<u8>(hda.stream, kSdCtl, 0);

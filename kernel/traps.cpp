@@ -25,14 +25,12 @@
 
 #include "../common/serial.hpp"
 #include "apic.hpp"
-#include "clock.hpp"
 #include "descriptors.hpp"
 #include "devlink.hpp"
 #include "entropy.hpp"
 #include "failsafe.hpp"
 #include "fault_test.hpp"
 #include "gdt.hpp"
-#include "hda.hpp"
 #include "m68k_run.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
@@ -344,7 +342,6 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
             net_tick();
             devlink_restart_tick();
             entropy_tick();
-            hda_watch(clock_us());
             monitor_timer_tick(*frame);
             m68k_pointer_tick();
             m68k_interrupt_took(__builtin_ia32_rdtsc() - from);
