@@ -168,6 +168,28 @@ void the_frames_follow_the_clock() {
     CHECK(!r.chips.paula().sounding());
 }
 
+void counters_report_resyncs_and_dropped_changes() {
+    Rig r;
+    r.timed();
+    r.now = 102000;
+    r.render_timed(48);
+    CHECK_EQ(r.chips.paula().counters().resyncs, 0u);
+    r.now = 102500;
+    r.render_timed(48);
+    CHECK_EQ(r.chips.paula().counters().resyncs, 0u);
+    r.now += 200000;
+    r.render_timed(48);
+    CHECK_EQ(r.chips.paula().counters().resyncs, 1u);
+
+    Rig dropped;
+    for (u32 i = 0; i < Paula::kChanges; ++i) {
+        dropped.chips.write_word(AUD0VOL, static_cast<u16>(i % 60));
+    }
+    CHECK_EQ(dropped.chips.paula().counters().changes_dropped, 0u);
+    dropped.chips.write_word(AUD0VOL, 0);
+    CHECK_EQ(dropped.chips.paula().counters().changes_dropped, 1u);
+}
+
 // Changes not taken by a mixer are kept up to a limit, past which the
 // oldest go; the newest are still played.
 void the_newest_changes_are_kept() {
@@ -439,6 +461,7 @@ int main() {
     a_restart_plays_the_new_block_and_length_zero_is_long();
     a_quick_restart_is_heard_at_its_time();
     the_frames_follow_the_clock();
+    counters_report_resyncs_and_dropped_changes();
     the_newest_changes_are_kept();
     a_channel_asks_as_each_block_starts();
     requests_nobody_saw_are_one();

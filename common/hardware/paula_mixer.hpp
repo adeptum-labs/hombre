@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../audio_stats.hpp"
 #include "../types.hpp"
 
 #include "video_timing.hpp"
@@ -220,12 +221,23 @@ public:
         } else {
             stop(voice);
             (void)queue(voice, even);
+            bump(counters_.follow_restarts);
         }
     }
 
     // Voices in the mask keep their place and make no sound until resumed.
     void pause(u32 mask) { paused_ |= mask & kAllVoices; }
     void resume(u32 mask) { paused_ &= ~mask; }
+
+    // The counts of follow restarts and hold expiries, from any processor.
+    PaulaCounters counters() const {
+        PaulaCounters out;
+        out.follow_restarts = __atomic_load_n(&counters_.follow_restarts, __ATOMIC_RELAXED);
+        out.hold_expiries = __atomic_load_n(&counters_.hold_expiries, __ATOMIC_RELAXED);
+        out.resyncs = __atomic_load_n(&counters_.resyncs, __ATOMIC_RELAXED);
+        out.changes_dropped = __atomic_load_n(&counters_.changes_dropped, __ATOMIC_RELAXED);
+        return out;
+    }
 
     bool playing(u32 voice) const { return voice < kVoices && voices_[voice].playing; }
     bool held(u32 voice) const { return voice < kVoices && voices_[voice].held != 0; }
@@ -267,6 +279,7 @@ public:
                     advance(voice, events);
                 } else if (--v.held == 0) {
                     v.playing = false;
+                    bump(counters_.hold_expiries);
                 }
             }
             out[2 * frame] = clamp(left * kVoiceGain);
@@ -287,6 +300,10 @@ private:
     // before the gain, which brings that close to full scale.
     static constexpr i32 kVoiceGain = 2;
     static constexpr u32 kStepOne = 1u << 16;
+
+    static void bump(u32& counter) {
+        __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED);
+    }
 
     struct Voice {
         Buffer current{};
@@ -385,6 +402,7 @@ private:
     u32 paused_ = 0;
     ReadFn read_ = nullptr;
     void* read_ctx_ = nullptr;
+    PaulaCounters counters_;
 };
 
 }

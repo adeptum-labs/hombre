@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../audio_stats.hpp"
 #include "../types.hpp"
 
 #include "chip_lock.hpp"
@@ -123,6 +124,15 @@ public:
     void set_port_a(u8 value) {
         __atomic_store_n(&led_filter_, (value & kLedBit) == 0, __ATOMIC_RELAXED);
     }
+    // The counts of resyncs and dropped changes, from any processor.
+    PaulaCounters counters() const {
+        PaulaCounters out;
+        out.follow_restarts = __atomic_load_n(&counters_.follow_restarts, __ATOMIC_RELAXED);
+        out.hold_expiries = __atomic_load_n(&counters_.hold_expiries, __ATOMIC_RELAXED);
+        out.resyncs = __atomic_load_n(&counters_.resyncs, __ATOMIC_RELAXED);
+        out.changes_dropped = __atomic_load_n(&counters_.changes_dropped, __ATOMIC_RELAXED);
+        return out;
+    }
     // Whether a channel's DMA is on or a word plays, or a change waits for
     // the mixer.
     bool sounding();
@@ -204,6 +214,9 @@ private:
     // Moves the changes made up to until_us, oldest first, to taken_.
     u32 take(u64 until_us);
     void play(PaulaMixer& mixer, const Change& c);
+    static void bump(u32& counter) {
+        __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED);
+    }
 
     Channel channels_[kChannels];
     Change changes_[kChanges];
@@ -225,6 +238,7 @@ private:
     u64 rendered_;
     bool timed_;
     PaulaFilter filter_;
+    PaulaCounters counters_;
 };
 
 }

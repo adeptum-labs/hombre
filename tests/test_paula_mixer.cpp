@@ -508,6 +508,36 @@ void follow_starts_an_idle_or_held_voice() {
     CHECK_EQ(r.reads.front(), 0x300u);
 }
 
+void counters_report_follow_restarts_and_hold_expiries() {
+    Rig mid;
+    CHECK(mid.mixer.queue(0, wave(0x100, 64, 124, 64, 0)));
+    run_frames(mid.mixer, 20);
+    mid.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    CHECK_EQ(mid.mixer.counters().follow_restarts, 1u);
+
+    Rig edge;
+    play_block(edge, frame_of(8, step_of(124)) - 2);
+    edge.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    CHECK_EQ(edge.mixer.counters().follow_restarts, 0u);
+
+    Rig idle;
+    idle.mixer.follow(0, wave(0x200, 8, 124, 64, 0));
+    CHECK_EQ(idle.mixer.counters().follow_restarts, 0u);
+
+    Rig held;
+    CHECK(held.mixer.queue(0, wave(0, 64, 428, 64, 0)));
+    held.mixer.hold(0);
+    const u32 hold = Mixer::kOutputRate / 10;
+    std::vector<i16> out(2 * hold);
+    Mixer::Events events;
+    CHECK_EQ(held.mixer.render(out.data(), hold - 1, events), hold - 1);
+    CHECK_EQ(held.mixer.counters().hold_expiries, 0u);
+    CHECK(held.mixer.held(0));
+    CHECK_EQ(held.mixer.render(out.data(), 1, events), 1u);
+    CHECK_EQ(held.mixer.counters().hold_expiries, 1u);
+    CHECK(!held.mixer.playing(0));
+}
+
 }  // namespace
 
 int main() {
@@ -534,5 +564,6 @@ int main() {
     follow_lets_a_cycle_near_its_end_play_out();
     follow_cuts_a_buffer_in_its_middle();
     follow_starts_an_idle_or_held_voice();
+    counters_report_follow_restarts_and_hold_expiries();
     return check::finish("test_paula_mixer");
 }

@@ -198,6 +198,7 @@ void Paula::record(u32 index, u8 what, u64 at_ns) {
     if (change_count_ == kChanges) {
         first_change_ = (first_change_ + 1) % kChanges;
         --change_count_;
+        bump(counters_.changes_dropped);
     }
     const Channel& c = channels_[index];
     changes_[(first_change_ + change_count_) % kChanges] =
@@ -422,6 +423,9 @@ void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
     const u64 span = u64{frames} * kTicksPerFrame;
     u64 end = rendered_ + span;
     if (!timed_ || end + kResyncTicks < target || end > target + kResyncTicks) {
+        if (timed_) {
+            bump(counters_.resyncs);
+        }
         end = target;
         filter_ = PaulaFilter{};
     } else if (end < target) {
