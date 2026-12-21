@@ -374,22 +374,52 @@ void ping_is_four_bytes() {
     CHECK(!parse_ping(body, 0, token));
 }
 
+void shot_has_no_body() {
+    const u8 body[] = {0xaa, 0xbb, 0xcc, 0xdd};
+    CHECK(parse_shot(body, 0));
+    CHECK(!parse_shot(body, 1));
+    CHECK(!parse_shot(body, 4));
+}
+
+void shot_begin_has_its_layout() {
+    u8 out[64];
+    std::memset(out, 0xee, sizeof out);
+    const usize n = encode_shot_begin(out, sizeof out, 1440, 900, 0, 1, 523456, 412000);
+    CHECK_EQ(n, 19u);
+    CHECK(hex(out, n) == "88" "a0050000" "84030000" "00" "01" "c0fc0700" "60490600");
+    CHECK_EQ(out[19], 0xee);
+    CHECK(hex(out, encode_shot_begin(out, sizeof out, 1, 1, 1, 1, 2, 3)) ==
+          "88" "01000000" "01000000" "01" "01" "02000000" "03000000");
+    std::memset(out, 0xee, sizeof out);
+    CHECK_EQ(encode_shot_begin(out, 18, 1440, 900, 0, 1, 523456, 412000), 0u);
+    CHECK_EQ(encode_shot_begin(out, sizeof out, 0, 900, 0, 1, 523456, 412000), 0u);
+    CHECK_EQ(encode_shot_begin(out, sizeof out, 1440, 0, 0, 1, 523456, 412000), 0u);
+    CHECK_EQ(encode_shot_begin(out, sizeof out, 1440, 900, 2, 1, 523456, 412000), 0u);
+    CHECK_EQ(encode_shot_begin(out, sizeof out, 1440, 900, 0, 0, 523456, 412000), 0u);
+    CHECK_EQ(encode_shot_begin(out, sizeof out, 1440, 900, 0, 2, 523456, 412000), 0u);
+    CHECK_EQ(out[0], 0xee);
+    CHECK_EQ(out[18], 0xee);
+    CHECK_EQ(static_cast<u8>(MsgType::Shot), 0x71);
+    CHECK_EQ(static_cast<u8>(MsgType::ShotBegin), 0x88);
+    CHECK_EQ(static_cast<u8>(MsgType::ShotData), 0x94);
+}
+
 void welcome_matches_the_vector() {
     u8 out[64];
     const usize n = encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre");
-    CHECK(hex(out, n) == "80000200b8574f004d3c2b1a06486f6d627265");
+    CHECK(hex(out, n) == "80000300b8574f004d3c2b1a06486f6d627265");
     CHECK_EQ(encode_welcome(out, n - 1, 0, 5199800, 0x1a2b3c4d, "Hombre"), 0u);
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, std::string(32, 'n').c_str()), 0u);
     CHECK_EQ(encode_welcome(out, sizeof out, 1, 0, 0, "bad\x01"), 0u);
-    CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800102000000000000000000" "00");
+    CHECK(hex(out, encode_welcome(out, sizeof out, 1, 0, 0, "")) == "800103000000000000000000" "00");
 
     const usize with_commit =
         encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab");
     CHECK_EQ(with_commit, 32u);
     CHECK(hex(out, with_commit) ==
-          "80000200b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
+          "80000300b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
     CHECK(hex(out, encode_welcome(out, sizeof out, 0, 5199800, 0x1a2b3c4d, "Hombre", "")) ==
-          "80000200b8574f004d3c2b1a06486f6d627265");
+          "80000300b8574f004d3c2b1a06486f6d627265");
     CHECK_EQ(encode_welcome(out, with_commit - 1, 0, 5199800, 0x1a2b3c4d, "Hombre",
                             "0123456789ab"),
              0u);
@@ -461,7 +491,7 @@ void discovery_asks_and_answers() {
     }
     u8 answer[kDiscoverAnswerBytes];
     CHECK_EQ(encode_discover_answer(answer, kPort, true, key), 48u);
-    CHECK(hex(answer, 16) == "484f4d4252452100" "02000000" "6e19" "0100");
+    CHECK(hex(answer, 16) == "484f4d4252452100" "03000000" "6e19" "0100");
     CHECK(hex(answer + 16, 32) == hex(key, 32));
     encode_discover_answer(answer, kPort, false, key);
     CHECK_EQ(answer[14], 0);
@@ -478,7 +508,7 @@ void limits_are_as_the_protocol_states() {
     CHECK_EQ(static_cast<u8>(MsgType::Insert), 0x60);
     CHECK_EQ(static_cast<u8>(MsgType::Eject), 0x61);
     CHECK_EQ(static_cast<u8>(MsgType::Input), 0x70);
-    CHECK_EQ(kVersion, 2);
+    CHECK_EQ(kVersion, 3);
     CHECK_EQ(kInputEventBytes, 8u);
     CHECK_EQ(kMaxInputEvents, 2047u);
 }
@@ -635,6 +665,8 @@ int main() {
     unmount_archive_takes_a_device_with_or_without_a_colon();
     mounted_has_its_layout();
     ping_is_four_bytes();
+    shot_has_no_body();
+    shot_begin_has_its_layout();
     welcome_matches_the_vector();
     replies_have_their_layouts();
     failed_and_exit_clip_and_clean_their_text();

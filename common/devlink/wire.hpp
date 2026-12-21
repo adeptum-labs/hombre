@@ -33,7 +33,9 @@ namespace hombre::devlink {
 // terminator.
 
 inline constexpr u16 kPort = 6510;
-inline constexpr u16 kVersion = 2;
+// Version 2 is the first that knows INPUT, version 3 the first that knows
+// SHOT; a tool that sees a lower version in WELCOME must not send either.
+inline constexpr u16 kVersion = 3;
 inline constexpr usize kMaxPlain = 16384;
 inline constexpr usize kMaxFrame = kMaxPlain + kTagBytes;
 inline constexpr usize kMaxData = kMaxPlain - 1;
@@ -72,6 +74,7 @@ enum class MsgType : u8 {
     MountArchive = 0x62,
     UnmountArchive = 0x63,
     Input = 0x70,
+    Shot = 0x71,
     Welcome = 0x80,
     PairNonce = 0x81,
     PairResult = 0x82,
@@ -80,10 +83,12 @@ enum class MsgType : u8 {
     Done = 0x85,
     Failed = 0x86,
     Mounted = 0x87,
+    ShotBegin = 0x88,
     Output = 0x90,
     Exit = 0x91,
     LogText = 0x92,
     Lost = 0x93,
+    ShotData = 0x94,
 };
 
 enum class SendKind : u8 { File = 0, Kernel = 1 };
@@ -381,6 +386,11 @@ inline bool parse_ping(const u8* body, usize bytes, u32& token) {
     return true;
 }
 
+// SHOT has no body.
+inline bool parse_shot(const u8*, usize bytes) {
+    return bytes == 0;
+}
+
 // The encoders return the bytes written, or 0 when they do not fit.
 
 // u8 mode, u16 version, u32 kernel bytes, u32 kernel crc, u8 name_len, name,
@@ -422,6 +432,25 @@ inline usize encode_done(u8* out, usize capacity, MsgType request, u32 value) {
     out[1] = static_cast<u8>(request);
     wire_detail::put32(out + 2, value);
     return 6;
+}
+
+// u32 width, u32 height, u8 format (0 BGRX8, 1 RGBX8), u8 encoding (1: rows,
+// see shot.hpp), u32 bytes (the encoded picture in all), u32 capture_us
+// (microseconds Hombre spent reading the display): the answer to SHOT,
+// followed by SHOT_DATA frames and a DONE for SHOT.
+inline usize encode_shot_begin(u8* out, usize capacity, u32 width, u32 height, u8 format,
+                               u8 encoding, u32 bytes, u32 capture_us) {
+    if (capacity < 19 || width == 0 || height == 0 || format > 1 || encoding != 1) {
+        return 0;
+    }
+    out[0] = static_cast<u8>(MsgType::ShotBegin);
+    wire_detail::put32(out + 1, width);
+    wire_detail::put32(out + 5, height);
+    out[9] = format;
+    out[10] = encoding;
+    wire_detail::put32(out + 11, bytes);
+    wire_detail::put32(out + 15, capture_us);
+    return 19;
 }
 
 // u16 device_len, device, u16 volume_len, volume, u32 files, u32

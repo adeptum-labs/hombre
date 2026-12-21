@@ -68,7 +68,7 @@ constexpr const char* kM2Frame =
     "11ce8802bca507f4f2d8b564dbe277e19661328d86fd63f77657df58cf6f58c916fcb9b9ece1ed2e2f33753621d6"
     "cbd3ba01";
 constexpr const char* kWelcomeFrame =
-    "00233f379ece08a9d9cc30f5556415978e2a17c6956bf02b023b2d67eaf6c62c23712e8897";
+    "00233f379fce08a9d9cc30f5556415978e2a17c695cc980ba283c8293a2ae63ae6fbf8dee9";
 constexpr const char* kPairCommitFrame =
     "0039f0fc9c1c1298c0f63fcba38af54c0fa56a112b83d444b07aea4b7ff92597b9e3d77181370e83bc5d7244c635"
     "66d49c651b8fe17ccff9b76149";
@@ -265,7 +265,7 @@ struct Rig {
         host.known = false;
         host.pairing_open = true;
         const std::vector<Bytes> welcome = pc.open_all(handshake());
-        CHECK(hex(welcome.at(0)) == "80010200000000000000000006486f6d627265");
+        CHECK(hex(welcome.at(0)) == "80010300000000000000000006486f6d627265");
         CHECK(session->phase() == Phase::PairWaitCommit);
         Bytes commit = from_hex("01a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb07"
                                 "746573742d7063");
@@ -322,7 +322,7 @@ void known_peer_gets_welcome_and_pong() {
           hex(key_pair(kPcStatic).public_key, kKeyBytes));
 
     rig.pc.split();
-    CHECK(hex(rig.pc.open_all(welcome).at(0)) == "80000200b8574f004d3c2b1a06486f6d627265");
+    CHECK(hex(rig.pc.open_all(welcome).at(0)) == "80000300b8574f004d3c2b1a06486f6d627265");
     rig.feed(rig.pc.seal(ping(0x01020304)));
     const std::vector<Bytes> replies = rig.pc.open_all(rig.take());
     CHECK_EQ(replies.size(), 1u);
@@ -336,7 +336,7 @@ void known_peer_welcome_carries_the_commit() {
     const std::vector<Bytes> welcome = rig.pc.open_all(rig.handshake());
     CHECK_EQ(welcome.size(), 1u);
     CHECK(hex(welcome.at(0)) ==
-          "80000200b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
+          "80000300b8574f004d3c2b1a06486f6d6272650c303132333435363738396162");
 }
 
 void pairing_welcome_leaves_out_the_commit() {
@@ -346,7 +346,7 @@ void pairing_welcome_leaves_out_the_commit() {
     rig.host.commit_text = "0123456789ab";
     const std::vector<Bytes> welcome = rig.pc.open_all(rig.handshake());
     CHECK_EQ(welcome.size(), 1u);
-    CHECK(hex(welcome.at(0)) == "80010200000000000000000006486f6d627265");
+    CHECK(hex(welcome.at(0)) == "80010300000000000000000006486f6d627265");
 }
 
 void unknown_peer_is_refused() {
@@ -740,7 +740,7 @@ void peer_close_and_owner_close() {
     again.pc = Pc{};
     again.host.randoms = {from_hex(kHombreEphemeral)};
     const std::vector<Bytes> welcome = again.pc.open_all(again.handshake());
-    CHECK(hex(welcome.at(0)) == "80000200b8574f004d3c2b1a06486f6d627265");
+    CHECK(hex(welcome.at(0)) == "80000300b8574f004d3c2b1a06486f6d627265");
 }
 
 void reasons_have_names() {
