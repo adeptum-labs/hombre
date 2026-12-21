@@ -1717,6 +1717,20 @@ u32 audio_fill(void*, i16* out, u32 frames) {
     return filled;
 }
 
+// For the tick's pump, which must not touch what the library lock guards:
+// only the chip set's Paula channels play, the rest stays silence.
+u32 chip_sound_fill(void*, i16* out, u32 frames) {
+    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_playing()) {
+        return 0;
+    }
+    for (u32 i = 0; i < frames * 2; ++i) {
+        out[i] = 0;
+    }
+    mix_hardware_sound(out, frames);
+    apply_master_volume(out, frames);
+    return frames;
+}
+
 // Whether anything is to be heard: audio.device plays or waits for a
 // cycle, or a Paula channel's DMA is on.
 bool sound_to_play() {
@@ -4919,6 +4933,24 @@ void m68k_timer_wake() {
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
     raise_program_interrupt();
+}
+
+// Called on every processor's tick with interrupts off, because the boot
+// processor's own tick can be held up in a handler for 100 ms and more. A
+// pump more than kHdaTickPumpUs late is made here from Paula alone;
+// audio.device's share of those frames is silence as its state belongs to
+// the library lock. HdaPumpTurn lets one pump render at a time, and a
+// running stream counts as sound: this pump must not stop audio.device.
+void m68k_audio_tick() {
+    if (!hda_ready() || !exec.multiprocessor()) {
+        return;
+    }
+    if (!hda_pump_late(clock_us(), hda_last_pump_us())) {
+        return;
+    }
+    const bool sound = amiga_hardware.custom().paula().sounding() || hardware_sound_playing() ||
+                       hda_stream_running();
+    hda_pump(&chip_sound_fill, nullptr, sound);
 }
 
 // The words of a blit the tick runs at most, one the copper started or the

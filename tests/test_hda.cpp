@@ -214,6 +214,21 @@ void a_quiet_stream_stops() {
     CHECK(fresh.pump(8, true) == Action::Start);
 }
 
+void late_pumps_are_measured_from_the_last() {
+    CHECK(!hda_pump_late(kHdaTickPumpUs, 0));
+    CHECK(hda_pump_late(kHdaTickPumpUs + 1, 0));
+    CHECK(!hda_pump_late(kHdaTickPumpUs, kHdaTickPumpUs + 1));
+}
+
+void one_pump_renders_at_a_time() {
+    HdaPumpTurn turn;
+    CHECK(turn.enter());
+    CHECK(!turn.enter());
+    turn.leave();
+    CHECK(turn.enter());
+    turn.leave();
+}
+
 }
 
 int main() {
@@ -232,5 +247,7 @@ int main() {
     fill_restarts_after_an_underrun();
     fill_never_reaches_the_guard();
     a_quiet_stream_stops();
+    late_pumps_are_measured_from_the_last();
+    one_pump_renders_at_a_time();
     return check::finish("test_hda");
 }

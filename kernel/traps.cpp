@@ -335,6 +335,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
         fault_test_tick();
 #endif
+        m68k_audio_tick();
         m68k_timer_tick(*frame, irq.slice_end);
         monitor_core_tick();
         // The USB devices, the network, the log lines and the monitor are

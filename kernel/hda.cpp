@@ -159,6 +159,18 @@ constinit Hda hda{};
 // When hda_pump last ran, and whether hda_watch stopped the stream since.
 constinit u64 last_pump_us = 0;
 constinit u32 stalled = 0;
+constinit HdaPumpTurn pump_turn;
+
+// Gives the pump turn back on every return, granted or not.
+struct PumpTurnGuard {
+    const bool entered = pump_turn.enter();
+
+    ~PumpTurnGuard() {
+        if (entered) {
+            pump_turn.leave();
+        }
+    }
+};
 
 // The command rings are shared by the setup, which waits for each answer in
 // turn, and by the headphone poll, which must not wait. The poll takes the
@@ -754,6 +766,10 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     if (!hda.ready) {
         return;
     }
+    const PumpTurnGuard turn;
+    if (!turn.entered) {
+        return;
+    }
     if (hda.codec_state.headphone_sense) {
         const u64 now = clock_us();
         if (now >= hda.next_sense_us) {
@@ -804,6 +820,10 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     // new frames.
     memory_fence();
     hda.write_frame = at;
+}
+
+u64 hda_last_pump_us() {
+    return __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED);
 }
 
 void hda_watch(u64 now_us) {

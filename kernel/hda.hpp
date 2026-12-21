@@ -56,6 +56,18 @@ static_assert(kHdaGuardFrames < kHdaLeadFrames && kHdaLeadFrames < kHdaRingFrame
 // plays what it held before, round and round, so the stream stops instead.
 inline constexpr u64 kHdaStallUs = u64{kHdaLeadFrames} * 1000000 / 48000;
 
+// How late a pump is before the boot processor's tick makes it. The tick's
+// pump gives audio.device's share of the frames up as silence, so it waits
+// as long as the ring allows: a pump later than the lead less the guard
+// restarts the ring's fill anyway. The assert keeps two ticks of margin.
+inline constexpr u64 kHdaTickPumpUs = 16000;
+static_assert(kHdaTickPumpUs + 2000 < u64{kHdaLeadFrames - kHdaGuardFrames} * 1000000 / 48000);
+
+// A clock reading behind the last pump is not late.
+constexpr bool hda_pump_late(u64 now_us, u64 pumped_us) {
+    return now_us > pumped_us && now_us - pumped_us > kHdaTickPumpUs;
+}
+
 // A command for node `node` (0 to 127) of the codec at address `codec` (0 to
 // 15) with a 12-bit verb and an 8-bit payload.
 constexpr u32 hda_verb(u32 codec, u32 node, u32 verb, u32 payload) {
@@ -184,6 +196,17 @@ private:
     u64 quiet_since_us_ = 0;
 };
 
+// One pump renders at a time: the tick can interrupt a pump on the same
+// processor, and another processor can pump while it runs.
+class HdaPumpTurn {
+public:
+    bool enter() { return __atomic_exchange_n(&busy_, 1u, __ATOMIC_ACQUIRE) == 0; }
+    void leave() { __atomic_store_n(&busy_, 0u, __ATOMIC_RELEASE); }
+
+private:
+    u32 busy_ = 0;
+};
+
 // Brings up the first High Definition Audio controller (PCI class 0x04,
 // subclass 0x03) for polling, finds the first codec with an audio function
 // group, drives a speaker or line out pin and a headphone pin through it and
@@ -204,6 +227,9 @@ bool hda_stream_running();
 // the next kernel's hda_init resets it again. Does nothing without one.
 // False when the controller did not enter reset.
 bool hda_quiesce();
+
+// When hda_pump last rendered, 0 before the first.
+u64 hda_last_pump_us();
 
 // For the boot processor's timer interrupt: stops a running stream that
 // nobody pumped for kHdaStallUs, a task holding the processors or the
@@ -228,7 +254,8 @@ void hda_log_codecs();
 // is anything to be heard: after kHdaStopAfterUs of silence the stream
 // stops, and the first sound starts it again. It also follows the headphone
 // jack about ten times a second. Call it every few milliseconds: the ring
-// holds 85 ms. Does nothing unless hda_ready().
+// holds 85 ms. Does nothing unless hda_ready(), and a call that finds
+// another pump under way returns without doing anything.
 void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound);
 
 }
