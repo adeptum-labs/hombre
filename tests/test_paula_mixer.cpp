@@ -637,6 +637,154 @@ void counters_report_follow_restarts_and_hold_expiries() {
     CHECK(!held.mixer.playing(0));
 }
 
+// A held level ramps linearly to nothing over kFadeFrames when the hold
+// ends, instead of stepping to silence in one frame.
+void hold_expiry_ramps_to_silence() {
+    for (const i8 value : {i8{127}, i8{-127}}) {
+        Rig r;
+        r.fill(0, 2000, value);
+        CHECK(r.mixer.queue(0, wave(0, 2000, 428, 64, 0)));
+        run_frames(r.mixer, 1);  // a held voice keeps the sample it played last
+        r.mixer.hold(0);
+        const u32 hold = Mixer::kOutputRate / 10;
+        const i32 level = value * 64 * 2;
+        for (u32 f = 0; f < hold; ++f) {
+            CHECK(r.mixer.active());
+            const Frame frame = render_one(r.mixer);
+            CHECK_EQ(frame.left, level);
+            CHECK_EQ(frame.right, 0);
+        }
+        CHECK_EQ(r.mixer.counters().hold_expiries, 1u);
+
+        const i32 magnitude = level < 0 ? -level : level;
+        const u32 step_bound =
+            (static_cast<u32>(magnitude) + Mixer::kFadeFrames - 1) / Mixer::kFadeFrames + 1;
+        i32 previous = level;
+        for (u32 f = 0; f < Mixer::kFadeFrames; ++f) {
+            CHECK(r.mixer.active());
+            const Frame frame = render_one(r.mixer);
+            CHECK_EQ(frame.right, 0);
+            if (f == 0) {
+                const i32 want = static_cast<i32>(i64{level} * 191 / Mixer::kFadeFrames);
+                CHECK(frame.left >= want - 1 && frame.left <= want + 1);
+            }
+            if (level > 0) {
+                CHECK(frame.left <= previous);
+            } else {
+                CHECK(frame.left >= previous);
+            }
+            const i32 step = frame.left > previous ? frame.left - previous : previous - frame.left;
+            CHECK(static_cast<u32>(step) <= step_bound);
+            previous = frame.left;
+        }
+        CHECK_EQ(previous, 0);
+        CHECK(!r.mixer.active());
+        for (u32 f = 0; f < 300 - Mixer::kFadeFrames; ++f) {
+            CHECK(!r.mixer.active());
+            const Frame frame = render_one(r.mixer);
+            CHECK_EQ(frame.left, 0);
+            CHECK_EQ(frame.right, 0);
+        }
+    }
+}
+
+void a_zero_level_ramps_nothing() {
+    Rig r;
+    r.fill(0, 2000, 0);
+    CHECK(r.mixer.queue(0, wave(0, 2000, 428, 64, 0)));
+    r.mixer.hold(0);
+    const u32 hold = Mixer::kOutputRate / 10;
+    std::vector<i16> out(2 * hold);
+    Mixer::Events events;
+    CHECK_EQ(r.mixer.render(out.data(), hold, events), hold);
+    CHECK_EQ(r.mixer.counters().hold_expiries, 1u);
+    CHECK(!r.mixer.playing(0));
+    CHECK(!r.mixer.active());
+    const Frame frame = render_one(r.mixer);
+    CHECK_EQ(frame.left, 0);
+    CHECK_EQ(frame.right, 0);
+    CHECK(!r.mixer.active());
+}
+
+void a_new_note_ends_the_ramp() {
+    Rig r;
+    r.fill(0, 2000, 127);
+    r.fill(0x100, 2, -50);
+    CHECK(r.mixer.queue(0, wave(0, 2000, 428, 64, 0)));
+    run_frames(r.mixer, 1);
+    r.mixer.hold(0);
+    const u32 hold = Mixer::kOutputRate / 10;
+    std::vector<i16> out(2 * hold);
+    Mixer::Events events;
+    CHECK_EQ(r.mixer.render(out.data(), hold, events), hold);
+    for (u32 f = 0; f < Mixer::kFadeFrames / 2; ++f) {
+        CHECK(render_one(r.mixer).left > 0);
+    }
+    CHECK(r.mixer.active());
+
+    r.reads.clear();
+    CHECK(r.mixer.queue(0, wave(0x100, 2, 124, 64, 1, 7)));
+    CHECK(r.mixer.playing(0));
+    CHECK(r.mixer.active());
+    const Frame first = render_one(r.mixer);
+    CHECK_EQ(first.left, -50 * 64 * 2);
+    CHECK_EQ(first.right, 0);
+    CHECK(!r.reads.empty());
+    CHECK_EQ(r.reads.front(), 0x100u);
+    // The old ramp is gone: the short new buffer plays out and then the
+    // voice is silent at once, with nothing left to fade.
+    run_frames(r.mixer, 10);
+    CHECK(!r.mixer.playing(0));
+    CHECK(!r.mixer.active());
+    const Frame after = render_one(r.mixer);
+    CHECK_EQ(after.left, 0);
+    CHECK_EQ(after.right, 0);
+}
+
+// Two voices on a side ramp together without their summed step passing
+// what the side's level over the ramp allows.
+void four_voices_ramp_without_overflow() {
+    Rig r;
+    r.fill(0, 2000, 127);
+    for (u32 voice = 0; voice < Mixer::kVoices; ++voice) {
+        CHECK(r.mixer.queue(voice, wave(0, 2000, 428, 64, 0)));
+    }
+    run_frames(r.mixer, 1);
+    for (u32 voice = 0; voice < Mixer::kVoices; ++voice) {
+        r.mixer.hold(voice);
+    }
+    const u32 hold = Mixer::kOutputRate / 10;
+    const u32 frames = hold + 300;
+    std::vector<i16> out(2 * frames);
+    Mixer::Events events;
+    CHECK_EQ(r.mixer.render(out.data(), frames, events), frames);
+    const i32 level = 127 * 64 * 2 * 2;
+    // Each voice rounds its level down before the sum and the gain, so two
+    // voices on a side can step one past the single-voice bound.
+    const u32 step_bound =
+        (static_cast<u32>(level) + Mixer::kFadeFrames - 1) / Mixer::kFadeFrames + 2;
+    for (u32 f = 0; f < frames; ++f) {
+        const i32 left = out[2 * f];
+        const i32 right = out[2 * f + 1];
+        if (f < hold) {
+            CHECK_EQ(left, level);
+            CHECK_EQ(right, level);
+            continue;
+        }
+        CHECK(left >= 0 && right >= 0);
+        const i32 prev_left = out[2 * (f - 1)];
+        const i32 prev_right = out[2 * (f - 1) + 1];
+        const i32 step_left = prev_left - left;
+        const i32 step_right = prev_right - right;
+        CHECK(step_left >= 0 && step_left <= static_cast<i32>(step_bound));
+        CHECK(step_right >= 0 && step_right <= static_cast<i32>(step_bound));
+    }
+    CHECK_EQ(out[2 * (hold + Mixer::kFadeFrames - 1)], 0);
+    CHECK_EQ(out[2 * (hold + Mixer::kFadeFrames - 1) + 1], 0);
+    CHECK_EQ(out[2 * (frames - 1)], 0);
+    CHECK_EQ(out[2 * (frames - 1) + 1], 0);
+}
+
 }  // namespace
 
 int main() {
@@ -668,5 +816,9 @@ int main() {
     follow_goes_on_queues_or_restarts_midway();
     follow_starts_an_idle_or_held_voice();
     counters_report_follow_restarts_and_hold_expiries();
+    hold_expiry_ramps_to_silence();
+    a_zero_level_ramps_nothing();
+    a_new_note_ends_the_ramp();
+    four_voices_ramp_without_overflow();
     return check::finish("test_paula_mixer");
 }

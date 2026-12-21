@@ -52,6 +52,7 @@ void Paula::reset() {
     rendered_ = 0;
     timed_ = false;
     resync_ = false;
+    __atomic_store_n(&ringing_, false, __ATOMIC_RELAXED);
     filter_ = PaulaFilter{};
     led_filter_ = true;
     update_due();  // the times start at 0, which would read as due
@@ -470,6 +471,7 @@ void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
         }
     }
     filter_.run(out, frames, __atomic_load_n(&led_filter_, __ATOMIC_RELAXED));
+    __atomic_store_n(&ringing_, mixer.active() || !filter_.settled(), __ATOMIC_RELAXED);
 }
 
 // The mixer's voices keep the period and volume the registers gave them, so

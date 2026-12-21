@@ -1649,7 +1649,12 @@ i8 read_chip_sample(void*, u32 address) {
     return address < chip_bytes ? static_cast<i8>(machine.mem.base[address]) : 0;
 }
 
-bool hardware_sound_playing() {
+// Whether the hardware still gives sound: a voice plays, or a level held or
+// ramping out and the output filter's decay still give sound.
+bool hardware_sound_active() {
+    if (amiga_hardware.custom().paula().ringing()) {
+        return true;
+    }
     for (u32 voice = 0; voice < PaulaMixer::kVoices; ++voice) {
         if (hardware_mixer.playing(voice)) {
             return true;
@@ -1708,7 +1713,7 @@ void apply_master_volume(i16* out, u32 frames) {
 
 u32 mix_sound(i16* out, u32 frames) {
     const u32 filled = audio_device.render(out, frames);
-    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_playing()) {
+    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_active()) {
         return filled;
     }
     for (u32 i = filled * 2; i < frames * 2; ++i) {
@@ -1727,12 +1732,13 @@ u32 audio_fill(void*, i16* out, u32 frames) {
 void audio_resync(void*) { amiga_hardware.custom().paula().resync(); }
 
 // Whether anything is to be heard: audio.device plays or waits for a
-// cycle, or a Paula channel's DMA is on.
+// cycle, or Paula's sound path is still active: a channel's DMA is on, a
+// voice plays, is held or ramps out, or the output filter decays.
 bool sound_to_play() {
     if (audio_device.active()) {
         return true;
     }
-    return amiga_hardware.custom().paula().sounding() || hardware_sound_playing();
+    return amiga_hardware.custom().paula().sounding() || hardware_sound_active();
 }
 
 // What the machine looks like to the question whether the boot processor's

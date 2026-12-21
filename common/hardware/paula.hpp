@@ -137,6 +137,11 @@ public:
     // Whether a channel's DMA is on or a word plays, or a change waits for
     // the mixer.
     bool sounding();
+    // Whether the last render may still give sound: the mixer is active or
+    // the output filter has not settled. Used so that the sound path goes on
+    // rendering while a held level ramps out and the filter decays, instead
+    // of cutting the tail. From any processor.
+    bool ringing() const { return __atomic_load_n(&ringing_, __ATOMIC_RELAXED); }
     // Brings the mixer up to the registers at once, every change made since
     // the last call in the order it was made.
     void apply(PaulaMixer& mixer);
@@ -246,6 +251,7 @@ private:
     u64 rendered_;
     bool timed_;
     bool resync_;
+    bool ringing_;
     PaulaFilter filter_;
     PaulaCounters counters_;
 };

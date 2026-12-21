@@ -582,6 +582,63 @@ void resync_jumps_to_the_clock_keeping_the_filter() {
     CHECK_EQ(r.chips.paula().counters().resyncs, before_far + 1u);
 }
 
+// ringing stays true through a held level's ramp out and the output
+// filter's decay, so the sound path renders the tail instead of cutting it.
+void ringing_follows_the_tail() {
+    Paula fresh{};
+    CHECK(!fresh.ringing());
+    fresh.reset();
+    CHECK(!fresh.ringing());
+
+    SampleRig r;
+    r.timed();
+    for (u32 i = 0; i < 32; ++i) {
+        r.memory[kLoop + i] = 100;
+    }
+    r.now = 1000;
+    r.location(0, kLoop, 16);
+    r.chips.write_word(AUD0PER, 428);
+    r.chips.write_word(AUD0VOL, 64);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+
+    std::vector<i16> samples;
+    r.now = 99000;
+    for (u32 call = 0; call < 10; ++call) {
+        r.now += 10000;
+        r.render_into(480, samples);
+        CHECK(r.chips.paula().ringing());
+    }
+
+    const u64 off_us = r.now;
+    r.chips.write_word(CustomChips::DMACON, 0x0001);
+    const i16 before_off = samples[samples.size() - 2];
+    samples.clear();
+    u64 off_at = 0;
+    for (u32 call = 0; call < 200; ++call) {
+        r.now += 10000;
+        r.render_into(480, samples);
+        if (!r.chips.paula().ringing()) {
+            off_at = r.now - off_us;
+            break;
+        }
+    }
+    CHECK(off_at >= 150000 && off_at <= 1000000);
+
+    u32 worst_step = 0;
+    i32 previous = before_off;
+    for (usize i = 0; i < samples.size(); i += 2) {
+        const i32 current = samples[i];
+        const i32 diff = current > previous ? current - previous : previous - current;
+        worst_step = static_cast<u32>(diff) > worst_step ? static_cast<u32>(diff) : worst_step;
+        previous = current;
+    }
+    CHECK(worst_step <= 200);
+    CHECK(samples.size() >= 4);
+    for (usize i = samples.size() - 4; i < samples.size(); ++i) {
+        CHECK_EQ(samples[i], 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -603,5 +660,6 @@ int main() {
     a_word_written_with_dma_off_plays_and_asks_for_the_next();
     a_late_acknowledge_does_not_keep_a_word_playing();
     a_word_written_while_dma_plays_starts_nothing();
+    ringing_follows_the_tail();
     return check::finish("test_paula");
 }

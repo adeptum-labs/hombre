@@ -47,6 +47,8 @@ public:
     // A voice crosses at most one buffer boundary per frame, and a boundary
     // gives two events: the end of one buffer and the start of the next.
     static constexpr u32 kEventsPerFrame = kVoices * 2;
+    // Frames a held voice takes to ramp its last level out to silence.
+    static constexpr u32 kFadeFrames = 192;
 
     using ReadFn = i8 (*)(void* ctx, u32 address);
 
@@ -146,6 +148,7 @@ public:
             Voice& v = voices_[voice];
             v.playing = false;
             v.held = 0;
+            v.fade = 0;
             v.has_queued = false;
             v.has_pending = false;
             v.position = 0;
@@ -153,7 +156,8 @@ public:
     }
 
     // Stops fetching: the voice stays at the last sample it played, as
-    // Paula's output does with its DMA off, for kHoldFrames, and then stops.
+    // Paula's output does with its DMA off, for kHoldFrames, and then ramps
+    // to silence over kFadeFrames.
     void hold(u32 voice) {
         if (voice < kVoices && voices_[voice].playing) {
             Voice& v = voices_[voice];
@@ -268,6 +272,17 @@ public:
 
     bool playing(u32 voice) const { return voice < kVoices && voices_[voice].playing; }
     bool held(u32 voice) const { return voice < kVoices && voices_[voice].held != 0; }
+    // Whether the mixer can still give sound: a voice that is not paused
+    // plays or has a fade left.
+    bool active() const {
+        for (u32 voice = 0; voice < kVoices; ++voice) {
+            const Voice& v = voices_[voice];
+            if ((paused_ & (1u << voice)) == 0 && (v.playing || v.fade != 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
     bool has_queued(u32 voice) const { return voice < kVoices && voices_[voice].has_queued; }
     bool paused(u32 voice) const { return voice < kVoices && (paused_ & (1u << voice)) != 0; }
     u16 period(u32 voice) const { return voices_[voice % kVoices].period; }
@@ -280,7 +295,8 @@ public:
 
     // Renders up to frames stereo frames into out, left sample first. Stops
     // early, so that events cannot be lost, when events has no room for the
-    // ones one more frame can give. Returns the number of frames rendered.
+    // ones one more frame can give. A held voice whose hold ends ramps its
+    // last level out over kFadeFrames. Returns the number of frames rendered.
     u32 render(i16* out, u32 frames, Events& events) {
         for (u32 frame = 0; frame < frames; ++frame) {
             if (events.count + kEventsPerFrame > Events::kCapacity) {
@@ -290,6 +306,19 @@ public:
             i32 right = 0;
             for (u32 voice = 0; voice < kVoices; ++voice) {
                 Voice& v = voices_[voice];
+                if (v.fade != 0 && !v.playing && (paused_ & (1u << voice)) == 0) {
+                    --v.fade;
+                    const i32 level = static_cast<i32>(
+                        i64{v.fade_from} * i64{kStepOne} * v.fade / kFadeFrames);
+                    const i32 sample =
+                        level * static_cast<i32>(v.volume) / static_cast<i32>(kStepOne);
+                    v.sounded = false;
+                    (voice == 0 || voice == 3 ? left : right) += sample;
+                    if (v.fade == 0) {
+                        v.last = 0;
+                    }
+                    continue;
+                }
                 if (!v.playing || (paused_ & (1u << voice)) != 0) {
                     v.sounded = false;
                     continue;
@@ -307,6 +336,10 @@ public:
                 } else if (--v.held == 0) {
                     v.playing = false;
                     bump(counters_.hold_expiries);
+                    if (v.last != 0) {
+                        v.fade = kFadeFrames;
+                        v.fade_from = v.last;
+                    }
                 }
             }
             out[2 * frame] = clamp(left * kVoiceGain);
@@ -345,6 +378,8 @@ private:
         u32 step = 0;      // 16.16 source bytes per output frame
         u32 cycles_left = 0;
         u32 held = 0;      // frames left of a hold, 0 for none
+        u32 fade = 0;      // frames left of a fade out, 0 for none
+        i32 fade_from = 0;  // the sample the fade starts from
         i32 last = 0;      // the sample played last
         bool sounded = false;  // whether the voice played the frame before
         u64 position = 0;  // 16.16 offset into the current buffer
@@ -393,6 +428,7 @@ private:
             load_settings(v, v.current.period, v.current.volume);
         }
         v.playing = true;
+        v.fade = 0;
     }
 
     void advance(u32 voice, Events& events) {
