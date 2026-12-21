@@ -2300,9 +2300,11 @@ check-hardware: image $(WARM_IMAGE) $(TEST_DISK)
 	    "m68k: C:chiptest returned 0"
 
 # Runs pacetest from the shell on one and four processors: Auto's 68020 with
-# pacetest a1200, a 68000 picked on F12 with pacetest a500, and a 68000
-# ticked for maximum speed with pacetest max. Each returns 0 when its delay
-# loops and fade pattern took the time of the processor the log names.
+# pacetest a1200 and pacetest a1200 chip hires4, a 68000 picked on F12 with
+# pacetest a500, pacetest a500 chip hires4 and pacetest a500 chip lores4,
+# and a 68000 ticked for maximum speed with pacetest max and pacetest max
+# chip hires4. Each returns 0 when its delay loops and fade pattern took
+# the time of the processor the log names.
 PACE_PICK = --keys "f12 4 $(1) 1 r y" --timeout 120 \
     --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
     --hmp-after "shell: ready" "$(call PS2_TYPE,p a c e t e s t spc $(2) ret)" \
@@ -2313,6 +2315,11 @@ check-pacing: image $(WARM_IMAGE) $(TEST_DISK)
 	        --keys "p a c e t e s t spc a 1 2 0 0 ret" --absent "panic:" \
 	        "m68k: processor 68020" "m68k: speed of an A1200" \
 	        "m68k: C:pacetest returned 0" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "p a c e t e s t spc a 1 2 0 0 spc c h i p spc h i r e s 4 ret" \
+	        --absent "panic:" \
+	        "m68k: processor 68020" "m68k: speed of an A1200" \
+	        "m68k: C:pacetest returned 0" || exit 1; \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	        --smp $$cores --disk $(TEST_DISK) $(call PACE_PICK,right up,a 5 0 0) \
 	        "m68k: processor 68000, as chosen" "m68k: speed of an A500" \
@@ -2320,6 +2327,18 @@ check-pacing: image $(WARM_IMAGE) $(TEST_DISK)
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
 	        --smp $$cores --disk $(TEST_DISK) $(call PACE_PICK,right up s,m a x) \
 	        "m68k: processor 68000, as chosen" "m68k: speed maximum" \
+	        "m68k: C:pacetest returned 0" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) $(call PACE_PICK,right up,a 5 0 0 spc c h i p spc h i r e s 4) \
+	        "m68k: processor 68000, as chosen" "m68k: speed of an A500" \
+	        "m68k: C:pacetest returned 0" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) $(call PACE_PICK,right up s,m a x spc c h i p spc h i r e s 4) \
+	        "m68k: processor 68000, as chosen" "m68k: speed maximum" \
+	        "m68k: C:pacetest returned 0" || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) $(call PACE_PICK,right up,a 5 0 0 spc c h i p spc l o r e s 4) \
+	        "m68k: processor 68000, as chosen" "m68k: speed of an A500" \
 	        "m68k: C:pacetest returned 0" || exit 1; \
 	done
 

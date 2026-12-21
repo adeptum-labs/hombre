@@ -37,6 +37,13 @@
 | steps. "a1200" is a 68020 at 14.19 MHz: 36..44 ticks and 45..55 steps.
 | "max" is a processor ticked for maximum speed: at most 13 ticks, any
 | number of steps.
+|
+| "chip" after the machine runs the delay loops from a copy in chip RAM
+| under a four-plane display, "hires4" or "lores4" after it (hires4 when
+| neither is given). "a500 chip hires4" is 284..347 ticks, "max chip
+| hires4" 227..277 and "a1200 chip hires4" 36..44. "a500 chip lores4" is
+| 122..148 ticks and "max chip lores4" 96..118; an "a1200" with chip is
+| 36..44 ticks. In chip mode the steps are printed but not checked.
 
         .set    Forbid, -132
         .set    Permit, -138
@@ -69,12 +76,18 @@
         .set    COPJMP1, 0x088
         .set    DIWSTRT, 0x08E
         .set    DIWSTOP, 0x090
+        .set    DDFSTRT, 0x092
+        .set    DDFSTOP, 0x094
         .set    DMACON, 0x096
+        .set    BPL1PTH, 0x0E0
         .set    BPLCON0, 0x100
+        .set    BPL1MOD, 0x108
+        .set    BPL2MOD, 0x10A
         .set    COLOR00, 0x180
 
         .set    DMAF_SETCLR, 0x8000
         .set    DMAF_MASTER, 0x0200
+        .set    DMAF_RASTER, 0x0100
         .set    DMAF_COPPER, 0x0080
         .set    DMAF_SPRITE, 0x0020
 
@@ -83,7 +96,17 @@
         .set    ciatodmid, 0x900
         .set    ciatodhi, 0xA00
 
-        .set    LIST_BYTES, 20
+        .set    PLANE_COUNT, 4
+        .set    HIRES_ROW_BYTES, 80
+        .set    LORES_ROW_BYTES, 40
+        .set    HIRES_PLANE_BYTES, PLANE_COUNT*HIRES_ROW_BYTES
+        .set    LORES_PLANE_BYTES, PLANE_COUNT*LORES_ROW_BYTES
+
+| BPLCON0, DDFSTRT, DDFSTOP, BPL1MOD, BPL2MOD, the four planes' high and low
+| pointers, DIWSTRT, DIWSTOP, COLOR00 and the end.
+        .set    LIST_ENTRIES, 17
+        .set    LIST_BYTES, LIST_ENTRIES*4
+
         .set    BEAM_LINE, 100
         .set    FADE_TICKS, 50
         .set    STEP_TURNS, 92
@@ -93,6 +116,14 @@
         .set    A1200_MIN_TICKS, 36
         .set    A1200_MAX_TICKS, 44
         .set    MAX_MODE_TICKS, 13
+        .set    A500_HIRES4_MIN_TICKS, 284
+        .set    A500_HIRES4_MAX_TICKS, 347
+        .set    MAX_HIRES4_MIN_TICKS, 227
+        .set    MAX_HIRES4_MAX_TICKS, 277
+        .set    A500_LORES4_MIN_TICKS, 122
+        .set    A500_LORES4_MAX_TICKS, 148
+        .set    MAX_LORES4_MIN_TICKS, 96
+        .set    MAX_LORES4_MAX_TICKS, 118
         .set    MIN_STEPS, 45
         .set    MAX_STEPS, 55
         .set    MAX_QUICK_STEPS, 5
@@ -100,6 +131,10 @@
         .set    MODE_A500, 0
         .set    MODE_A1200, 1
         .set    MODE_MAX, 2
+
+        .set    DISPLAY_NONE, 0
+        .set    DISPLAY_HIRES4, 1
+        .set    DISPLAY_LORES4, 2
 
         .set    DEC_DIGITS, 12
         .set    REPORT_BYTES, 48
@@ -110,8 +145,10 @@
 
 | A5 = GfxBase, A4 = the copper list, A3 = the View shown before, A2 = the
 | custom chips, A1 = CIA-A, D4 = the ticks of the delay loops, D3 = the
-| steps of the fade pattern, D5 = DMACONR as it was, D6 = scratch and then
-| the return code, D7 = the Workbench's startup message.
+| steps of the fade pattern, D5 = DMACONR as it was, D6 = the delay loop's
+| rounds and then the return code, D7 = the Workbench's startup message.
+| Chip mode keeps the delay loop's copy, the bitplanes and their size in
+| chip_code, plane_buffer and plane_bytes.
 _start:
         movem.l %d2-%d7/%a2-%a6,-(%sp)
         moveq   #RETURN_FAIL,%d6
@@ -135,6 +172,23 @@ max_mode:
         moveq   #MODE_MAX,%d2
 store_mode:
         lea     mode(%pc),%a1
+        move.b  %d2,(%a1)
+
+        | The words after the mode: "chip" and then "hires4" or "lores4".
+        moveq   #DISPLAY_NONE,%d2
+        movea.l %a0,%a1
+        adda.l  %d0,%a1
+        bsr     next_word
+        bsr     next_word
+        cmpi.b  #'C',%d1
+        bne.s   store_chip
+        moveq   #DISPLAY_HIRES4,%d2
+        bsr     next_word
+        cmpi.b  #'L',%d1
+        bne.s   store_chip
+        moveq   #DISPLAY_LORES4,%d2
+store_chip:
+        lea     chip_display(%pc),%a1
         move.b  %d2,(%a1)
 
         movea.l 4.w,%a6
@@ -169,6 +223,12 @@ open_libraries:
         tst.l   %d0
         beq     no_memory
         movea.l %d0,%a4
+        move.b  chip_display(%pc),%d0
+        beq.s   plain_setup
+        bsr     allocate_chip
+        tst.l   %d0
+        beq     no_chip_memory
+plain_setup:
         bsr     build_list
 
         | Take the display over as copperbars does.
@@ -186,7 +246,11 @@ open_libraries:
         move.w  #DMAF_SPRITE,DMACON(%a2)
         move.l  %a4,COP1LC(%a2)
         move.w  #0,COPJMP1(%a2)
-        move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER,DMACON(%a2)
+        move.w  #DMAF_SETCLR+DMAF_MASTER+DMAF_COPPER,%d0
+        move.b  chip_display(%pc),%d1
+        beq.s   1f
+        ori.w   #DMAF_RASTER,%d0
+1:      move.w  %d0,DMACON(%a2)
         lea     CIAA,%a1
 
         | The delay loops, from just after a time of day tick.
@@ -195,9 +259,16 @@ open_libraries:
         move.l  %d0,%d4
         move.l  %d7,-(%sp)
         moveq   #30,%d6
+        move.b  chip_display(%pc),%d0
+        beq.s   local_delay
+        movea.l chip_code(%pc),%a0
+        jsr     (%a0)
+        bra.s   delay_done
+local_delay:
 1:      move.w  #0xF000,%d7
 2:      dbf     %d7,2b
         dbf     %d6,1b
+delay_done:
         move.l  (%sp)+,%d7
         bsr     tod_ticks
         sub.l   %d4,%d0
@@ -238,6 +309,8 @@ open_libraries:
 
         | The counts against the argument's machine.
         moveq   #0,%d6
+        move.b  chip_display(%pc),%d0
+        bne     check_chip
         move.b  mode(%pc),%d0
         cmpi.b  #MODE_MAX,%d0
         beq.s   check_max
@@ -289,12 +362,18 @@ report:
         | Give the display and the copper back as they were.
         move.l  gb_copinit(%a5),COP1LC(%a2)
         move.w  #0,COPJMP1(%a2)
-        move.w  %d5,%d0
+        move.w  #DMAF_MASTER+DMAF_COPPER,%d1
+        move.w  #DMAF_MASTER+DMAF_COPPER+DMAF_SPRITE,%d2
+        move.b  chip_display(%pc),%d0
+        beq.s   1f
+        ori.w   #DMAF_RASTER,%d1
+        ori.w   #DMAF_RASTER,%d2
+1:      move.w  %d5,%d0
         not.w   %d0
-        andi.w  #DMAF_MASTER+DMAF_COPPER,%d0
+        and.w   %d1,%d0
         move.w  %d0,DMACON(%a2)
         move.w  %d5,%d0
-        andi.w  #DMAF_MASTER+DMAF_COPPER+DMAF_SPRITE,%d0
+        and.w   %d2,%d0
         ori.w   #DMAF_SETCLR,%d0
         move.w  %d0,DMACON(%a2)
 
@@ -306,9 +385,7 @@ report:
         movea.l %a5,%a6
         jsr     WaitTOF(%a6)
         movea.l 4.w,%a6
-        movea.l %a4,%a1
-        move.l  #LIST_BYTES,%d0
-        jsr     FreeMem(%a6)
+        bsr     free_memory
         movea.l %a5,%a1
         jsr     CloseLibrary(%a6)
         move.l  dosbase(%pc),%d0
@@ -316,12 +393,51 @@ report:
         jsr     CloseLibrary(%a6)
         bra     reply_message
 
+        | In chip mode only the ticks are checked.
+check_chip:
+        move.b  mode(%pc),%d0
+        cmpi.b  #MODE_A1200,%d0
+        beq     check_a1200
+        move.b  chip_display(%pc),%d1
+        cmpi.b  #DISPLAY_LORES4,%d1
+        beq.s   check_chip_lores
+        cmpi.b  #MODE_MAX,%d0
+        beq.s   check_chip_max_hires4
+        cmpi.l  #A500_HIRES4_MIN_TICKS,%d4
+        blo     out_of_range
+        cmpi.l  #A500_HIRES4_MAX_TICKS,%d4
+        bhi     out_of_range
+        bra     report
+check_chip_max_hires4:
+        cmpi.l  #MAX_HIRES4_MIN_TICKS,%d4
+        blo     out_of_range
+        cmpi.l  #MAX_HIRES4_MAX_TICKS,%d4
+        bhi     out_of_range
+        bra     report
+check_chip_lores:
+        cmpi.b  #MODE_MAX,%d0
+        beq.s   check_chip_max_lores4
+        cmpi.l  #A500_LORES4_MIN_TICKS,%d4
+        blo     out_of_range
+        cmpi.l  #A500_LORES4_MAX_TICKS,%d4
+        bhi     out_of_range
+        bra     report
+check_chip_max_lores4:
+        cmpi.l  #MAX_LORES4_MIN_TICKS,%d4
+        blo     out_of_range
+        cmpi.l  #MAX_LORES4_MAX_TICKS,%d4
+        bhi     out_of_range
+        bra     report
+
 no_graphics:
         movea.l 4.w,%a6
         move.l  dosbase(%pc),%d0
         movea.l %d0,%a1
         jsr     CloseLibrary(%a6)
         bra     reply_message
+no_chip_memory:
+        bsr     free_memory
+        bra     no_memory
 no_memory:
         movea.l %a5,%a1
         jsr     CloseLibrary(%a6)
@@ -339,6 +455,27 @@ done:
         move.l  %d6,%d0
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rts
+
+| Reads the next word of the D0-byte line at A0, ending at A1, into D1 as
+| its first letter in upper case, and leaves A0 after the word; D1 is zero
+| at the end of the line.
+next_word:
+        moveq   #0,%d1
+1:      cmpa.l  %a1,%a0
+        bhs.s   3f
+        cmpi.b  #' ',(%a0)
+        bne.s   2f
+        addq.l  #1,%a0
+        bra.s   1b
+2:      move.b  (%a0),%d1
+        andi.b  #0xDF,%d1
+3:      cmpa.l  %a1,%a0
+        bhs.s   4f
+        cmpi.b  #' ',(%a0)
+        beq.s   4f
+        addq.l  #1,%a0
+        bra.s   3b
+4:      rts
 
 | Waits for the time of day counter's low byte to change, which happens
 | with every vertical sync tick.
@@ -377,15 +514,114 @@ step:
         dbf     %d0,1b
         rts
 
+| The delay loops as they run from chip RAM: the 31 rounds of 61441 DBF
+| turns and the rts. D6 = 30 on entry and D7 is loaded each round.
+delay_template:
+        move.w  #0xF000,%d7
+1:      dbf     %d7,1b
+        dbf     %d6,delay_template
+        rts
+delay_template_end:
+
 | The list at A4: no bitplanes, the PAL display window, black, and the
-| end.
+| end. With chip mode it shows four zeroed bitplanes in high or low
+| resolution instead.
 build_list:
         movea.l %a4,%a0
+        move.b  chip_display(%pc),%d0
+        bne     build_chip_list
         move.l  #(BPLCON0 << 16) + 0x0200,(%a0)+
         move.l  #(DIWSTRT << 16) + 0x2C81,(%a0)+
         move.l  #(DIWSTOP << 16) + 0x2CC1,(%a0)+
         move.l  #(COLOR00 << 16),(%a0)+
         move.l  #0xFFFFFFFE,(%a0)
+        rts
+
+build_chip_list:
+        move.b  chip_display(%pc),%d0
+        cmpi.b  #DISPLAY_LORES4,%d0
+        beq.s   lores_list
+        move.l  #(BPLCON0 << 16) + 0xC200,(%a0)+
+        move.l  #(DDFSTRT << 16) + 0x003C,(%a0)+
+        move.l  #(DDFSTOP << 16) + 0x00D4,(%a0)+
+        move.l  #(BPL1MOD << 16) + 0xFFB0,(%a0)+
+        move.l  #(BPL2MOD << 16) + 0xFFB0,(%a0)+
+        moveq   #HIRES_ROW_BYTES,%d1
+        bra.s   chip_pointers
+lores_list:
+        move.l  #(BPLCON0 << 16) + 0x4200,(%a0)+
+        move.l  #(DDFSTRT << 16) + 0x0038,(%a0)+
+        move.l  #(DDFSTOP << 16) + 0x00D0,(%a0)+
+        move.l  #(BPL1MOD << 16) + 0xFFD8,(%a0)+
+        move.l  #(BPL2MOD << 16) + 0xFFD8,(%a0)+
+        moveq   #LORES_ROW_BYTES,%d1
+chip_pointers:
+        movea.l plane_buffer(%pc),%a1
+        move.w  #BPL1PTH,%d0
+        moveq   #PLANE_COUNT-1,%d3
+1:      move.w  %d0,(%a0)+
+        move.l  %a1,%d2
+        swap    %d2
+        move.w  %d2,(%a0)+
+        addq.w  #2,%d0
+        move.w  %d0,(%a0)+
+        swap    %d2
+        move.w  %d2,(%a0)+
+        addq.w  #2,%d0
+        adda.l  %d1,%a1
+        dbf     %d3,1b
+        move.l  #(DIWSTRT << 16) + 0x2C81,(%a0)+
+        move.l  #(DIWSTOP << 16) + 0x2CC1,(%a0)+
+        move.l  #(COLOR00 << 16),(%a0)+
+        move.l  #0xFFFFFFFE,(%a0)
+        rts
+
+| Allocates the chip RAM of the delay loop's copy and the zeroed
+| bitplanes, and copies the loop. Returns D0.l = 0 when memory was short.
+allocate_chip:
+        move.l  #(delay_template_end-delay_template),%d0
+        move.l  #MEMF_CHIP+MEMF_CLEAR,%d1
+        jsr     AllocMem(%a6)
+        tst.l   %d0
+        beq.s   1f
+        lea     chip_code(%pc),%a1
+        move.l  %d0,(%a1)
+        movea.l %d0,%a1
+        lea     delay_template(%pc),%a0
+        moveq   #(delay_template_end-delay_template)/2-1,%d0
+2:      move.w  (%a0)+,(%a1)+
+        dbf     %d0,2b
+        move.l  #HIRES_PLANE_BYTES,%d0
+        move.b  chip_display(%pc),%d1
+        cmpi.b  #DISPLAY_LORES4,%d1
+        bne.s   3f
+        move.l  #LORES_PLANE_BYTES,%d0
+3:      lea     plane_bytes(%pc),%a1
+        move.l  %d0,(%a1)
+        move.l  #MEMF_CHIP+MEMF_CLEAR,%d1
+        jsr     AllocMem(%a6)
+        tst.l   %d0
+        beq.s   1f
+        lea     plane_buffer(%pc),%a1
+        move.l  %d0,(%a1)
+1:      rts
+
+| Frees the bitplanes, the delay loop's copy and the copper list at A4.
+| A6 = ExecBase.
+free_memory:
+        move.l  plane_buffer(%pc),%d0
+        beq.s   1f
+        movea.l %d0,%a1
+        move.l  plane_bytes(%pc),%d0
+        jsr     FreeMem(%a6)
+1:      move.l  chip_code(%pc),%d0
+        beq.s   2f
+        movea.l %d0,%a1
+        move.l  #(delay_template_end-delay_template),%d0
+        jsr     FreeMem(%a6)
+2:      movea.l %a4,%a1
+        move.l  #LIST_BYTES,%d0
+        jsr     FreeMem(%a6)
         rts
 
 | Writes the D3 bytes at A0 to the output.
@@ -440,9 +676,13 @@ div10:
 
         .even
 mode:           .byte   0
+chip_display:   .byte   0
         .even
 quick_steps:    .long   0
 dosbase:        .long   0
+chip_code:      .long   0
+plane_buffer:   .long   0
+plane_bytes:    .long   0
 report_buffer:  .space  REPORT_BYTES
 dec_digits:     .space  DEC_DIGITS
 dec_end:        .byte   0
