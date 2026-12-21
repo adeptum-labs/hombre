@@ -2779,6 +2779,7 @@ u16 Jit::add_native(NativeFn fn, void* ctx, const char* name) {
 }
 
 void Jit::flush() {
+    __atomic_fetch_add(&flushes_, 1, __ATOMIC_RELAXED);
     pause_world();
     drop_blocks();
 }
@@ -2805,6 +2806,7 @@ void Jit::memory_written(u32 address, u32 bytes) {
 }
 
 void Jit::cache_cleared() {
+    __atomic_fetch_add(&cache_clears_, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
     wake_idlers();
 }
@@ -2834,6 +2836,7 @@ void Jit::drop_blocks() {
         loop = 0;
     }
     idle_count_ = 0;
+    __atomic_fetch_add(&dropped_, blocks_, __ATOMIC_RELAXED);
     blocks_ = 0;
     used_ = prelude_.end;
     clear_code_marks();

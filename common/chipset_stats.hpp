@@ -44,7 +44,8 @@ namespace hombre {
 // second that core spent halted in its wait loop, up to the interrupt that
 // ended each halt and including the work of that interrupt (the display's
 // tick, on the boot processor); and the window shown in low resolution pixels
-// by lines.
+// by lines. The translations dropped in the second: the translator's flushes,
+// the cache clears the program asked for and the blocks dropped.
 struct ChipsetFigures {
     u32 frames = 0;
     u32 changed = 0;
@@ -68,6 +69,9 @@ struct ChipsetFigures {
     u32 width = 0;
     u32 height = 0;
     bool hires = false;
+    u32 flushes = 0;
+    u32 cache_clears = 0;
+    u32 dropped = 0;
 };
 
 // The counts of one span. Times are in whatever unit take's to_us turns into
@@ -110,6 +114,14 @@ public:
         if (time > longest_) {
             longest_ = time;
         }
+    }
+
+    // The translator's totals so far, which only grow; take turns their
+    // growth into figures a second.
+    void cache_totals(u64 flushes, u64 clears, u64 dropped) {
+        flushes_total_ = flushes;
+        cache_clears_total_ = clears;
+        dropped_total_ = dropped;
     }
 
     // For any processor. A program may poll the beam millions of times a
@@ -174,6 +186,9 @@ public:
         out.late_wakes = each_second32(since(late_total_, late_seen_));
         out.latest_wake_us =
             static_cast<u32>(__atomic_exchange_n(&late_most_, 0, __ATOMIC_RELAXED));
+        out.flushes = each_second32(since(flushes_total_, flushes_seen_));
+        out.cache_clears = each_second32(since(cache_clears_total_, cache_clears_seen_));
+        out.dropped = each_second32(since(dropped_total_, dropped_seen_));
 
         frames_ = changed_ = full_ = replaced_ = rows_ = 0;
         pixels_ = draw_ = interrupt_ = longest_ = 0;
@@ -221,6 +236,12 @@ private:
     u64 late_total_ = 0;
     u64 late_seen_ = 0;
     u64 late_most_ = 0;
+    u64 flushes_total_ = 0;
+    u64 flushes_seen_ = 0;
+    u64 cache_clears_total_ = 0;
+    u64 cache_clears_seen_ = 0;
+    u64 dropped_total_ = 0;
+    u64 dropped_seen_ = 0;
 };
 
 namespace detail {
@@ -309,6 +330,9 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
     line.field(" ", f.width);
     line.field("x", f.height);
     line.add(f.hires ? " hires" : " lores");
+    line.field(" flush ", f.flushes);
+    line.field(" clear ", f.cache_clears);
+    line.field(" drop ", f.dropped);
 }
 
 // The figures on the screen are a column of lines beside the picture, in
@@ -317,7 +341,7 @@ inline void format_chipset_line(const ChipsetFigures& f, char* out, u32 capacity
 // hold nothing.
 inline constexpr u32 kChipsetNoteWide = 13;
 inline constexpr u32 kChipsetNoteNarrow = 4;
-inline constexpr u32 kChipsetNoteItems = 20;
+inline constexpr u32 kChipsetNoteItems = 22;
 
 // Calls line(index, text) for each line of the column, columns characters
 // wide, and returns how many there are.
@@ -353,6 +377,8 @@ u32 chipset_note_lines(const ChipsetFigures& f, u32 columns, Line line) {
         {"wide", f.width},
         {"high", f.height},
         {"hres", f.hires ? 1u : 0u},
+        {"flush", f.flushes, false, "fls"},
+        {"clear", f.cache_clears, false, "clr"},
     };
     const bool wide = columns >= kChipsetNoteWide;
     u32 count = 0;

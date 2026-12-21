@@ -916,6 +916,33 @@ void flush_drops_translations() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+// A CACR clear sets the stale mark, which the next chain's flush drops.
+void the_drop_counters_count_a_cache_clear() {
+    Rig r;
+    constexpr u32 kPlain = 0x2000;
+    // MOVEQ #8,D0 ; MOVEC D0,CACR ; NOP ; NOP ; NOP ; JMP kHaltStub
+    r.program(kCode, {0x7008, 0x4E7B, 0x0002, 0x4E71, 0x4E71, 0x4E71});
+    r.program(kPlain, {0x7001});
+    Processor p020(r.m.mem);
+    Processor p000(r.m.mem);
+    p020.jit->set_cpu_model(CpuModel::M68020);
+    p020.m.cpu.sr = 0x2700;
+    for (u32 i = 0; i < 2; ++i) {
+        p020.m.cpu.pc = kCode;
+        p020.m.cpu.exit = ExitReason::None;
+        CHECK_EQ(p020.jit->run(100000), ExitReason::Halt);
+    }
+    CHECK(p020.jit->cache_clear_count() >= 1u);
+    CHECK(p020.jit->flush_count() >= 1u);
+    CHECK(p020.jit->dropped_block_count() >= 1u);
+    p000.m.cpu.sr = 0x2700;
+    p000.m.cpu.pc = kPlain;
+    p000.m.cpu.exit = ExitReason::None;
+    CHECK_EQ(p000.jit->run(100000), ExitReason::Halt);
+    CHECK_EQ(p000.m.cpu.d[0], 1u);
+    CHECK_EQ(p000.jit->cache_clear_count(), 0u);
+}
+
 void code_region_accessors_report_used_and_total() {
     Rig r(1 << 16);
     CHECK_EQ(g_jit.code_total(), usize{1} << 16);
@@ -6950,6 +6977,7 @@ void paused_cas_counts_between_processors() {
 
 int main() {
     translator_tests();
+    the_drop_counters_count_a_cache_clear();
     cas_counts_between_processors();
     paused_cas_counts_between_processors();
     test_and_set_locks_between_processors();

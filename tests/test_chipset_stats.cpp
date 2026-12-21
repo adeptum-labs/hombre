@@ -132,6 +132,24 @@ void presents_are_summed_and_the_longest_kept() {
     CHECK_EQ(next.present_longest_us, 0u);
 }
 
+void the_meter_turns_cache_totals_into_figures() {
+    ChipsetMeter meter;
+    meter.cache_totals(10, 8, 400);
+    const ChipsetFigures first = meter.take(2000000, 0, 0, tenths);
+    CHECK_EQ(first.flushes, 5u);
+    CHECK_EQ(first.cache_clears, 4u);
+    CHECK_EQ(first.dropped, 200u);
+    meter.cache_totals(14, 9, 1000);
+    const ChipsetFigures second = meter.take(2000000, 0, 0, tenths);
+    CHECK_EQ(second.flushes, 2u);
+    CHECK_EQ(second.cache_clears, 1u);
+    CHECK_EQ(second.dropped, 300u);
+    const ChipsetFigures third = meter.take(2000000, 0, 0, tenths);
+    CHECK_EQ(third.flushes, 0u);
+    CHECK_EQ(third.cache_clears, 0u);
+    CHECK_EQ(third.dropped, 0u);
+}
+
 ChipsetFigures large() {
     ChipsetFigures f;
     f.frames = 50;
@@ -153,6 +171,9 @@ ChipsetFigures large() {
     f.core = 1;
     f.width = 320;
     f.height = 256;
+    f.flushes = 7;
+    f.cache_clears = 5;
+    f.dropped = 321;
     return f;
 }
 
@@ -162,7 +183,8 @@ void the_line_names_every_figure() {
     CHECK(std::strcmp(line, "chipset: frames 50 new 25 full 49 replaced 1 rows 6400 px 7200000"
                             " draw 312456us pres 12345us presmax 1234us copper 12345us"
                             " tick 2100us irq 34% halt 17% blit 123456w"
-                            " 4567us vpos 98765 late 0 0us core 1 320x256 lores") == 0);
+                            " 4567us vpos 98765 late 0 0us core 1 320x256 lores"
+                            " flush 7 clear 5 drop 321") == 0);
     ChipsetFigures none;
     none.hires = true;
     format_chipset_line(none, line, sizeof line);
@@ -176,9 +198,10 @@ void the_line_holds_the_largest_figures() {
         f.blit_us = f.beam_reads = 9999999;
     f.pixels = f.blit_words = 9999999999;
     f.halt_percent = 100;
+    f.flushes = f.cache_clears = f.dropped = 9999999;
     char line[kChipsetLineBytes];
     format_chipset_line(f, line, sizeof line);
-    CHECK(std::strstr(line, "320x256 lores") != nullptr);
+    CHECK(std::strstr(line, "320x256 lores flush 9999999 clear 9999999 drop 9999999") != nullptr);
     char cut[8];
     format_chipset_line(f, cut, sizeof cut);
     CHECK(std::strcmp(cut, "chipset") == 0);
@@ -205,6 +228,8 @@ void a_wide_border_names_each_value_on_its_line() {
     CHECK(lines[16] == "core 1");
     CHECK(lines[18] == "high 256");
     CHECK(lines[19] == "hres 0");
+    CHECK(lines[20] == "flush 7");
+    CHECK(lines[21] == "clear 5");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteWide);
     }
@@ -226,6 +251,10 @@ void a_narrow_border_puts_short_values_under_their_names() {
     CHECK(lines[24] == "hlt%");
     CHECK(lines[25] == "17");
     CHECK(lines[33] == "-");
+    CHECK(lines[40] == "fls");
+    CHECK(lines[41] == "7");
+    CHECK(lines[42] == "clr");
+    CHECK(lines[43] == "5");
     for (const std::string& line : lines) {
         CHECK(line.size() <= kChipsetNoteNarrow);
     }
@@ -309,6 +338,7 @@ int main() {
     a_span_starts_from_nothing();
     late_wakes_are_counted_and_the_longest_kept();
     presents_are_summed_and_the_longest_kept();
+    the_meter_turns_cache_totals_into_figures();
     the_line_names_every_figure();
     the_line_holds_the_largest_figures();
     a_wide_border_names_each_value_on_its_line();

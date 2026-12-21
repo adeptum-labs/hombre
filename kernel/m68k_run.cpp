@@ -5567,6 +5567,8 @@ void report_chipset() {
     if (first || now - chipset_span_start_us >= kChipsetSpanUs) {
         const u64 span_us = now - chipset_span_start_us;
         CustomChips& chips = amiga_hardware.custom();
+        chipset_meter.cache_totals(jit.flush_count(), jit.cache_clear_count(),
+                                   jit.dropped_block_count());
         ChipsetFigures figures =
             chipset_meter.take(span_us, chips.run_blit_words(),
                                chips.run_blit_ticks(), &clock_ticks_to_us);

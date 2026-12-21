@@ -471,6 +471,12 @@ public:
     // MOVEC to CACR calls it with C or CE set.
     void cache_cleared();
 
+    // How often flush() ran, how often cache_cleared() was called, and how
+    // many blocks were dropped, ever. For the figures only.
+    u64 flush_count() const { return __atomic_load_n(&flushes_, __ATOMIC_RELAXED); }
+    u64 cache_clear_count() const { return __atomic_load_n(&cache_clears_, __ATOMIC_RELAXED); }
+    u64 dropped_block_count() const { return __atomic_load_n(&dropped_, __ATOMIC_RELAXED); }
+
     // The hardware changed in a way no time given by the hardware hooks
     // foretold: an input, a request or enable another processor or the copper
     // wrote, a CIA register written. Ends the halt of every processor that
@@ -952,6 +958,11 @@ private:
     BlockWatch block_watch_ = nullptr;
     void* block_watch_ctx_ = nullptr;
     u32 blocks_ = 0;
+    // For the figures only: flush() ran, cache_cleared() was called, blocks
+    // dropped. Only grow.
+    u64 flushes_ = 0;
+    u64 cache_clears_ = 0;
+    u64 dropped_ = 0;
     u32 next_native_ = 2;
     // A block's guest pc in the high half and its offset in the code region
     // in the low half; 0 marks an empty slot.
