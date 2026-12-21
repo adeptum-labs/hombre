@@ -22,6 +22,7 @@
 | Holds the display and Forbid and waits for vertical blanks in three
 | polling loops: one for a frame counter byte to change, one for a hook
 | long the vertical blank server clears, and one for a flag word it sets.
+| After each wait it calls a subroutine that waits for beam line 240.
 | Each frame it gives COLOR00 a new colour in its copper list and checks
 | the left mouse button. On a press it gives the display back to the
 | system, calls Permit and returns 0.
@@ -48,6 +49,7 @@
         .set    MEMF_CLEAR, 0x10000
 
         .set    CUSTOM, 0xDFF000
+        .set    VPOSR, 0x004
         .set    DMACONR, 0x002
         .set    COP1LC, 0x080
         .set    COPJMP1, 0x088
@@ -122,14 +124,17 @@ frame:
         move.b  count(%pc),%d0
 1:      cmp.b   count(%pc),%d0
         beq.s   1b
+        bsr     beam_wait
         lea     hook(%pc),%a0
         move.l  #1,(%a0)
 2:      move.l  hook(%pc),%d0
         bne.s   2b
+        bsr     beam_wait
         lea     flag(%pc),%a0
         clr.w   (%a0)
 3:      move.w  flag(%pc),%d0
         beq.s   3b
+        bsr     beam_wait
         addq.w  #1,%d4
         move.w  %d4,COLOR_WORD(%a4)
         btst    #CIAB_GAMEPORT0,CIAA_PRA
@@ -171,6 +176,15 @@ no_memory:
 no_graphics:
         move.l  %d6,%d0
         movem.l (%sp)+,%d2-%d7/%a2-%a6
+        rts
+
+| Waits for beam line 240: the read of VPOSR and VHPOSR puts the line in
+| the low word after a rotate by 8.
+beam_wait:
+4:      move.l  VPOSR(%a2),%d0
+        ror.l   #8,%d0
+        cmpi.w  #240,%d0
+        bne.s   4b
         rts
 
 | The fixed part of the list at A4: no bitplanes, the window copperbars
