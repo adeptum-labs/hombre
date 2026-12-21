@@ -37,6 +37,7 @@
 #include "../common/pointer_paint.hpp"
 #include "../common/port_io.hpp"
 #include "../common/serial.hpp"
+#include "../common/speed_meter.hpp"
 #include "acpi.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
@@ -108,6 +109,8 @@ struct LogLine {
 
 constinit MonitorHost monitor_host{};
 constinit CpuMeter cpu_meter{};
+// The processors' speeds over the last seconds, one meter each.
+constinit SpeedMeter speed_meters[MonitorSnapshot::kMaxCpus]{};
 constinit MonitorHotkey hotkey{};
 // F11, and whether it last asked for the chip set's figures on the screen.
 constinit SystemKey figures_key{kUsageF11};
@@ -371,6 +374,13 @@ void close_monitor(const char* how) {
     LogLine line;
     line.add("monitor: closed ");
     line.add(how);
+    if (snapshot.running_speed_tenths != 0) {
+        line.add(", processor speed ");
+        line.add_dec(snapshot.running_speed_tenths / 10);
+        line.add('.');
+        line.add_dec(snapshot.running_speed_tenths % 10);
+        line.add(" MHz");
+    }
     log_lines.push(line);
 }
 
@@ -762,10 +772,23 @@ constexpr UsbFilter kInputFilter{&take_key_report, &mouse_report_passes};
 // which are off.
 void fill_cpus(MonitorSnapshot& out) {
     u32 count = 0;
+    u32 fastest = 0;
     while (count < task_cores_count() && count < MonitorSnapshot::kMaxCpus) {
-        out.cpus[count] = MonitorCpu{count, true, cpu_meter.busy_permille(count)};
+        MonitorCpu cpu{count, true, cpu_meter.busy_permille(count)};
+        if (monitor_host.cycles != nullptr) {
+            u64 run = 0;
+            u64 paced = 0;
+            monitor_host.cycles(count, run, paced);
+            cpu.speed_tenths =
+                speed_meters[count].update(run, paced, clock_us(), cpu.busy_permille);
+            if (cpu.speed_tenths > fastest) {
+                fastest = cpu.speed_tenths;
+            }
+        }
+        out.cpus[count] = cpu;
         ++count;
     }
+    out.running_speed_tenths = fastest;
     const AcpiProcessorList& cpus = acpi_processors();
     for (u32 i = 0; i < cpus.count && count < MonitorSnapshot::kMaxCpus; ++i) {
         if (!task_cores_include(cpus.processors[i].apic_id)) {

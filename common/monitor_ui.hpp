@@ -437,6 +437,7 @@ private:
     };
     static HardwareCodes hardware_of(const MonitorSnapshot& snapshot);
     static MonitorRequest hardware_request(const HardwareCodes& codes);
+    static void add_processor_speed(Text<80>& text, u32 tenths, u32 running_cpu);
     static MonitorRequest click_hardware(MonitorAction action, u32 index,
                                          const MonitorSnapshot& snapshot);
     static constexpr u32 flipped_tick(u32 code) { return code == 0 ? 1 : 0; }
@@ -1612,8 +1613,32 @@ inline MonitorRequest MonitorUi::disks_outcome(const DisksPage::Outcome& outcome
     return MonitorRequest{};
 }
 
+// The processor speed line: one decimal of a MHz below 100 MHz, whole MHz from
+// there, rounded to the nearest.
+inline void MonitorUi::add_processor_speed(Text<80>& text, u32 tenths, u32 running_cpu) {
+    if (tenths == 0) {
+        text.add("Processor speed: idle");
+        return;
+    }
+    text.add("Processor speed: about ");
+    if (tenths < 1000) {
+        text.add_padded(tenths / 10, 1, ' ');
+        text.add('.');
+        text.add(static_cast<char>('0' + tenths % 10));
+    } else {
+        text.add_padded((static_cast<u64>(tenths) + 5) / 10, 1, ' ');
+    }
+    text.add(" MHz");
+    if (running_cpu == static_cast<u32>(monitor_prefs::CpuChoice::M68000)) {
+        text.add(" as a 68000");
+    } else if (running_cpu == static_cast<u32>(monitor_prefs::CpuChoice::M68020)) {
+        text.add(" as a 68020");
+    }
+}
+
 // The Hardware tab: the processor, chip set and floppy speed the next start
-// takes, when that is, and the keyboard joystick choice that applies at once.
+// takes, when that is, the running session and its processor speed, and the
+// keyboard joystick choice that applies at once.
 inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
         copy_into(part->text, "System");
@@ -1762,7 +1787,10 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
                    static_cast<u8>(monitor_prefs::CpuChoice::M68020)) {
             running.add(", A1200 speed");
         }
-        add_text_part(view, line(kFloppyChoiceGroup.y1 + 19), running.text, false);
+        add_text_part(view, line(kFloppyChoiceGroup.y1 + 18), running.text, false);
+        Text<80> speed;
+        add_processor_speed(speed, snapshot.running_speed_tenths, snapshot.running_cpu);
+        add_text_part(view, line(kFloppyChoiceGroup.y1 + 28), speed.text, false);
     }
     Text<80> next;
     next.add("Next start: ");
@@ -1771,7 +1799,10 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     next.add(monitor_prefs::kChipsetLabels[chipset]);
     next.add(", ");
     next.add(monitor_prefs::kFloppyLabels[floppy]);
-    add_text_part(view, line(kFloppyChoiceGroup.y1 + 30), next.text, false);
+    // Below the speed line while a session runs, the rows ten apart so that
+    // this one ends above the next group's top edge.
+    add_text_part(view, line(kFloppyChoiceGroup.y1 + (snapshot.hardware_started ? 38 : 30)),
+                  next.text, false);
 
     add_group(view, kJoystickChoiceGroup, "KEYBOARD JOYSTICK");
     add_tag(kJoystickChoiceGroup, "At once");

@@ -2020,6 +2020,11 @@ bool monitor_current_task(u32 core, i32& slot, u32& task_addr) {
     return !exec.waits_for_lock(core) && (owner == LibraryLock<>::kNobody || owner == core);
 }
 
+void monitor_cycles(u32 core, u64& run, u64& paced) {
+    run = jit.cycles_run(core);
+    paced = jit.cycles_run_paced(core);
+}
+
 LockEntry monitor_enter() {
     return exec.multiprocessor() ? task_cores_lock().enter_from_interrupt(this_cpu().core)
                                  : LockEntry::Taken;
@@ -3701,7 +3706,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
                                  &monitor_volume, &monitor_theme, &net_request,
-                                 &monitor_hardware});
+                                 &monitor_hardware, &monitor_cycles});
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

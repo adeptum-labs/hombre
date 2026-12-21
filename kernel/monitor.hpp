@@ -114,6 +114,9 @@ struct MonitorHost {
     // keeps and saves them, and applies the joystick at once. Called from the
     // interrupt.
     void (*hardware)(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) = nullptr;
+    // The cycles of translated code the numbered processor ran so far, and
+    // those of them run while paced; read without a lock, for the speed shown.
+    void (*cycles)(u32 core, u64& run, u64& paced) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);

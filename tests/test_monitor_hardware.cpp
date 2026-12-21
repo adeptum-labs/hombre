@@ -102,6 +102,15 @@ bool shows(const MonitorView& view, const char* text) {
     return false;
 }
 
+bool shows_part_containing(const MonitorView& view, const char* text) {
+    for (u32 i = 0; i < view.count; ++i) {
+        if (std::string(view.parts[i].text).find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool shows_text_part(const MonitorView& view, const char* text, const Rect& box, bool right) {
     for (u32 i = 0; i < view.count; ++i) {
         const MonitorPart& part = view.parts[i];
@@ -345,18 +354,18 @@ void the_running_speed_is_shown() {
     rig.snapshot.running_max_speed = false;
     rig.layout();
     CHECK(shows_text_part(rig.view, "Running now: 68000, ECS, Normal, A500 speed",
-                          Rect{26, 275, 613, 284}, false));
+                          Rect{26, 274, 613, 283}, false));
 
     rig.snapshot.running_cpu = 2;
     rig.snapshot.running_auto = true;
     rig.layout();
     CHECK(shows_text_part(rig.view, "Running now: 68020 (Auto), ECS, Normal, A1200 speed",
-                          Rect{26, 275, 613, 284}, false));
+                          Rect{26, 274, 613, 283}, false));
 
     rig.snapshot.running_max_speed = true;
     rig.layout();
     CHECK(shows_text_part(rig.view, "Running now: 68020 (Auto), ECS, Normal, maximum speed",
-                          Rect{26, 275, 613, 284}, false));
+                          Rect{26, 274, 613, 283}, false));
 
     // Without a running processor to name the line keeps its three choices.
     rig.snapshot.running_cpu = 0;
@@ -364,7 +373,46 @@ void the_running_speed_is_shown() {
     rig.snapshot.running_max_speed = false;
     rig.layout();
     CHECK(shows_text_part(rig.view, "Running now: Auto, ECS, Normal",
-                          Rect{26, 275, 613, 284}, false));
+                          Rect{26, 274, 613, 283}, false));
+}
+
+void the_processor_speed_is_shown() {
+    Rig rig;
+    rig.open_hardware();
+    CHECK(!shows_part_containing(rig.view, "Processor speed"));
+    rig.snapshot.hardware_started = true;
+    rig.snapshot.running_cpu = 1;
+    rig.snapshot.running_speed_tenths = 71;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Processor speed: about 7.1 MHz as a 68000",
+                          Rect{26, 284, 613, 293}, false));
+    CHECK(shows_text_part(rig.view, "Next start: Auto, ECS, Turbo", Rect{26, 294, 613, 303},
+                          false));
+
+    rig.snapshot.running_cpu = 2;
+    rig.snapshot.running_speed_tenths = 142;
+    rig.layout();
+    CHECK(shows(rig.view, "Processor speed: about 14.2 MHz as a 68020"));
+
+    rig.snapshot.running_cpu = 1;
+    rig.snapshot.running_speed_tenths = 7094;
+    rig.layout();
+    CHECK(shows(rig.view, "Processor speed: about 709 MHz as a 68000"));
+
+    rig.snapshot.running_speed_tenths = 0;
+    rig.layout();
+    CHECK(shows(rig.view, "Processor speed: idle"));
+
+    rig.snapshot.running_speed_tenths = 71;
+    rig.snapshot.running_cpu = 0;
+    rig.layout();
+    CHECK(shows(rig.view, "Processor speed: about 7.1 MHz"));
+    CHECK(!shows(rig.view, "Processor speed: about 7.1 MHz as a 68000"));
+    CHECK(!shows(rig.view, "Processor speed: about 7.1 MHz as a 68020"));
+
+    rig.snapshot.hardware_started = false;
+    rig.layout();
+    CHECK(!shows_part_containing(rig.view, "Processor speed"));
 }
 
 const MonitorPart* find_text(const MonitorView& view, const char* text) {
@@ -569,6 +617,7 @@ int main() {
     the_groups_and_lines_sit_at_their_rows();
     the_maximum_speed_row_has_its_tick();
     the_running_speed_is_shown();
+    the_processor_speed_is_shown();
     the_save_status_line_has_its_three_texts();
     the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();

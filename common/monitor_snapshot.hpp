@@ -39,6 +39,9 @@ struct MonitorCpu {
     u32 number = 0;
     bool started = false;
     u32 busy_permille = 0;
+    // Tenths of a MHz the processor's 68k code ran at over the last seconds;
+    // 0 for none.
+    u32 speed_tenths = 0;
 };
 
 struct MonitorTask {
@@ -230,6 +233,8 @@ struct MonitorSnapshot {
     u8 running_chipset = 1;
     u8 running_floppy = 1;
     bool running_max_speed = false;
+    // The largest of the processors' speeds, 0 when none is busy.
+    u32 running_speed_tenths = 0;
 };
 
 }
