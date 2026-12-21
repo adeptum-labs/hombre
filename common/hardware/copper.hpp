@@ -112,6 +112,9 @@ struct CopperLine {
 struct CopperFrame {
     u32 lines;
     u32 instructions;
+    // The even colour clocks the frame's bitplane fetches took, the slots
+    // the processor could not use.
+    u32 taken_even;
     CopperLine line[kCopperMaxLines];
     BitplaneLine bitplanes[kCopperMaxLines];
     SpriteLine sprites[kCopperMaxLines];

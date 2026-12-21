@@ -392,6 +392,14 @@ public:
     // it to 0.
     void set_cpu_clock(u32 hz);
 
+    // The processor's share of the chip bus's even slots in 1/1024, as the
+    // chip set's last finished frame left it; read when a chain folds its
+    // work.
+    void set_bus_free(u32 free) {
+        __atomic_store_n(&bus_free_, detail::clamp_free(free), __ATOMIC_RELAXED);
+    }
+    u32 bus_free() const { return __atomic_load_n(&bus_free_, __ATOMIC_RELAXED); }
+
     // The machine's control registers. The vector table lies at vbr under a
     // 68020; cacr keeps the cache enables and freeze bits CacheControl sets.
     ControlRegs& control() { return control_; }
@@ -872,6 +880,7 @@ private:
     CpuModel model_ = CpuModel::M68000;
     // The processor's clock, 0 when unknown; read and stored atomically.
     u32 clock_hz_ = 0;
+    u32 bus_free_ = kBusFreeOne;
     ControlRegs control_{};
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;

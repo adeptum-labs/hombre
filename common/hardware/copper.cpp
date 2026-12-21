@@ -24,6 +24,7 @@
 #include "copper.hpp"
 
 #include "address_map.hpp"
+#include "bus_share.hpp"
 
 namespace hombre {
 
@@ -322,6 +323,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     cap_ = ~0ull;
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
+    out.taken_even = 0;
     out.line[0] = plain_line();
     sprites_.start(memory, chips, timing, out.sprites, out.lines);
     collisions_.restart();
@@ -709,6 +711,7 @@ void CopperBeam::fetch_line(u32 line, bool started) {
     slot_fetch_ = fetched.planes != 0 ? plane_fetch(*chips_) : PlaneFetch{};
     slot_start_ = fetched.planes != 0 ? fetch_start(*chips_) : 0;
     if (fetched.planes != 0) {
+        out_->taken_even += fetch_even_slots(slot_fetch_, slot_start_);
         pending_planes_ = fetched.planes;
         pending_line_ = line;
         pending_end_ = u64{line} * kLineClocks + fetch_start(*chips_) + fetched.span;
@@ -844,13 +847,18 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
         timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame : kCopperMaxLines;
     out.lines = lines;
     out.instructions = 0;
+    out.taken_even = 0;
     const u32 colour = chips.colour_rgb(0);
     for (u32 line = 0; line < lines; ++line) {
         CopperLine& at = out.line[line];
         at.count = 1;
         at.segments[0] = CopperSegment{0, colour};
         take_border(chips, line, at);
-        (void)fetch_planes(memory, nullptr, chips, line, out.bitplanes[line]);
+        const FetchedPlanes fetched =
+            fetch_planes(memory, nullptr, chips, line, out.bitplanes[line]);
+        if (fetched.planes != 0) {
+            out.taken_even += fetch_even_slots(plane_fetch(chips), fetch_start(chips));
+        }
     }
     SpriteChannels sprites;
     sprites.start(memory, chips, timing, out.sprites, lines);

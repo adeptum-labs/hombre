@@ -1630,6 +1630,59 @@ void high_resolution_planes_hold_the_copper_off_the_bus() {
     CHECK_EQ(split(0x6200, 0x0038, 0x00D0), 0x44u);
 }
 
+// Four planes at kPlanes and up in zeroed chip memory, BPLCON0 con0, fetch
+// start and stop, and the PAL window from 0x2C81 to 0x2CC1.
+void set_four_plane_display(Rig& r, u16 con0, u16 start, u16 stop) {
+    r.chips.write_word(CustomChips::BPLCON0, con0);
+    r.chips.write_word(CustomChips::DDFSTRT, start);
+    r.chips.write_word(CustomChips::DDFSTOP, stop);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u32 reg = CustomChips::BPL1PTH + plane * 4;
+        r.chips.write_word(reg, static_cast<u16>(at >> 16));
+        r.chips.write_word(reg + 2, static_cast<u16>(at));
+    }
+}
+
+// A high resolution four-plane fetch takes every even colour clock it spans,
+// 80 a line, on the 256 lines of the PAL window.
+void a_static_hires_frame_counts_its_even_slots() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    set_four_plane_display(r, 0xC200, 0x003C, 0x00D4);
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK_EQ(r.frame->taken_even, 256u * 80u);
+}
+
+// A low resolution four-plane fetch has its planes in the odd colour clocks
+// of each eight-clock fetch and takes none of the even slots.
+void a_static_lores_frame_takes_no_even_slots() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    set_four_plane_display(r, 0x4200, 0x0038, 0x00D0);
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK_EQ(r.frame->taken_even, 0u);
+}
+
+// A list that changes BPLCON0 from four high resolution planes to four low
+// resolution ones on line 0x90, 100 lines after the window starts at 0x2C,
+// takes their even slots on those 100 lines only.
+void a_beam_list_turns_hires_planes_lores_on_line_0x90() {
+    Rig r(0x40000);
+    enable_bitplanes(r);
+    set_four_plane_display(r, 0xC200, 0x003C, 0x00D4);
+    r.put(kList, {0x9007, 0xFFFE, 0x0100, 0x4200, 0xFFFF, 0xFFFE});
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    CopperBeam beam;
+    beam.start(memory, r.chips, kPalTiming, *r.frame, 1);
+    beam.finish();
+    CHECK_EQ(r.frame->taken_even, 100u * 80u);
+}
+
 constexpr u16 kColor07 = static_cast<u16>(CustomChips::COLOR00 + 7 * 2);
 constexpr u32 kColourPlanes = 0x8000;
 constexpr u32 kColourPlaneStride = 0x1000;
@@ -2932,6 +2985,9 @@ int main() {
     a_fetch_start_the_beam_has_passed_waits_a_line();
     eight_aga_planes_keep_the_copper_off_their_slots();
     high_resolution_planes_hold_the_copper_off_the_bus();
+    a_static_hires_frame_counts_its_even_slots();
+    a_static_lores_frame_takes_no_even_slots();
+    a_beam_list_turns_hires_planes_lores_on_line_0x90();
     a_colour_written_before_the_first_plane_pixel_takes_the_line();
     a_colour_written_after_a_plane_pixel_keeps_the_line_palette();
     the_row_sweep_goes_on_where_it_stopped();

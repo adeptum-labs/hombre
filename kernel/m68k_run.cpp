@@ -36,6 +36,7 @@
 #include "../common/dos_date.hpp"
 #include "../common/format.hpp"
 #include "../common/hardware/amiga_hardware.hpp"
+#include "../common/hardware/bus_share.hpp"
 #include "../common/hardware/copper.hpp"
 #include "../common/hardware/rom_image.hpp"
 #include "../common/idle_pace.hpp"
@@ -4997,6 +4998,10 @@ void note_frame_change(FrameDraw::Change change) {
     }
 }
 
+void publish_bus_free(const CopperFrame& frame) {
+    jit.set_bus_free(bus_free(frame.taken_even + 2u * frame.instructions, frame.lines));
+}
+
 // Makes the frame the copper ran the one to draw. A frame drawn as the beam
 // passed goes on as a whole one from the row the beam stopped at, or from
 // its top in the overscan window it turned out to need.
@@ -5007,6 +5012,7 @@ void finish_copper_frame() {
     }
     copper_beam.finish();
     CopperFrame* const done = copper_next;
+    publish_bus_free(*done);
     copper_next = copper_frame;
     copper_frame = done;
     copper_frame_number = copper_beam_frame;
@@ -5094,6 +5100,7 @@ void run_static_copper(const VideoNow& now) {
     }
     static_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                         timing_of(now.standard), *copper_next);
+    publish_bus_free(*copper_next);
     CopperFrame* const done = copper_next;
     copper_next = copper_frame;
     copper_frame = done;
@@ -5352,6 +5359,8 @@ void chipset_tick() {
         }
         if (!chipset_shown) {
             copper_frame_number = ~0ull;
+            // Hombre's own screens take no DMA in the model, so the bus is whole.
+            jit.set_bus_free(m68k::kBusFreeOne);
             copper_draw.reset();
             static_frame_live = false;
             // A program that reads CLXDAT has the collisions looked for until
