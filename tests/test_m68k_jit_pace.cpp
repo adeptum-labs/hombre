@@ -36,6 +36,9 @@ namespace {
 constexpr u32 kPal68000 = 7093790;
 constexpr u32 kNtsc68000 = 7159090;
 constexpr u32 kLeaveEvent = 4;
+// The rig's guest is 16 MiB, below kChipBytes: its last page is the highest
+// memory it has, in the range that is not on the chip bus.
+constexpr u32 kFast = kTestGuestBytes - 0x1000;
 // A longer loop is looked at every 64 turns; the first look notes where it
 // waits and the second, after this many turns, may halt it.
 constexpr u32 kHaltCheckTurns = 128;
@@ -103,6 +106,19 @@ void start_paced(FakeClock& clock, PaceFlag& pace, u32 hz = kPal68000) {
     g_jit020.set_pace_hook(&PaceFlag::hook, &pace);
 }
 
+// Meters the chip bus with the share a frame published, until the scope ends.
+struct BusMeter {
+    explicit BusMeter(u32 free) {
+        g_jit020.set_bus_model(true);
+        g_jit020.set_bus_free(free);
+    }
+
+    ~BusMeter() {
+        g_jit020.set_bus_model(false);
+        g_jit020.set_bus_free(kBusFreeOne);
+    }
+};
+
 // MULS.W D1,D0 costs 70 cycles and NOP 4; then JMP $400.w costs 10.
 u32 put_work_block(Rig020& r, u32 muls, u32 nops) {
     u32 at = kCode;
@@ -147,6 +163,27 @@ void put_stop_block(Rig020& r, u32 muls) {
 
 void count_hook(void* ctx) {
     ++*static_cast<u32*>(ctx);
+}
+
+// DBF D0,* at at: a turn costs 10 cycles on the 68000, then JMP $400.w ends.
+void put_dbf_loop(Rig020& r, u32 at, u32 turns) {
+    r.program(at, {0x51C8, 0xFFFE});
+    r.cpu().d[0] = turns - 1;
+}
+
+// MOVE.L D0,(A0)+ ; DBF D1,* at at: each turn stores to memory, so no idle
+// check takes the loop for a wait. Then JMP $400.w ends.
+void put_store_loop(Rig020& r, u32 at, u32 turns) {
+    r.code(at, {0x20C0, 0x51C9, 0xFFFC, 0x4EF8, 0x0400});
+    r.cpu().a[0] = kData;
+    r.cpu().d[1] = turns - 1;
+}
+
+// MOVE.L D0,(A0)+ ; BRA.S back at at: one block that stores each time round,
+// which no idle check takes for a wait.
+void put_store_spin(Rig020& r, u32 at) {
+    r.code(at, {0x20C0, 0x60FC});
+    r.cpu().a[0] = kData;
 }
 
 // NOP; NOP; RTS: 4 + 4 + 16 cycles in one block.
@@ -859,6 +896,190 @@ void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
     }
 }
 
+// With the bus model off a paced 68000 charges its table cycles whatever the
+// bus share: 10 cycles a turn of DBF D0,* in chip memory.
+void bus_model_off_charges_the_table_cycles() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    g_jit020.set_bus_free(16);
+    constexpr u32 kTurns = 1000;
+    put_dbf_loop(r, kCode, kTurns);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(g_jit020.pace_cycles(), kTurns * 10u + 10u);
+    g_jit020.set_bus_free(kBusFreeOne);
+}
+
+// A paced 68000 in chip memory pays each of a turn's 2 chip accesses 4 cycles
+// with the whole bus free, and 23.5 on average with 436 of 1024.
+void a_paced_68000_in_chip_memory_waits_for_the_bus() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(g_jit020.pace_cycles(), kTurns * 10u + 10u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        const u64 cycles = g_jit020.pace_cycles();
+        CHECK(cycles * 10 >= u64{kTurns} * 234 && cycles * 10 <= u64{kTurns} * 237);
+    }
+}
+
+// At maximum speed the processor's clock is not charged, but the chip bus
+// still is: 8 cycles a turn of DBF D0,* in chip memory with the whole bus
+// free, and 18.8 on average with 436 of 1024.
+void a_chip_memory_loop_at_maximum_speed_waits_for_the_bus() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(g_jit020.pace_cycles(), kTurns * 8u + 8u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        const u64 cycles = g_jit020.pace_cycles();
+        CHECK(cycles * 10 >= u64{kTurns} * 186 && cycles * 10 <= u64{kTurns} * 190);
+    }
+}
+
+// At maximum speed a chain in fast memory is charged nothing, and its clock
+// is read only at its start.
+void a_fast_memory_chain_at_maximum_speed_is_not_charged() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    constexpr u32 kBlocks = 1000;
+    put_store_spin(r, kFast);
+    CHECK_EQ(r.go(kFast, kBlocks), ExitReason::Budget);
+    CHECK_EQ(clock.reads, 1u);
+    CHECK_EQ(g_jit020.pace_cycles(), 0u);
+}
+
+// A paced 68000 in fast memory charges its table cycles only: 10 a turn of
+// DBF D0,* at any bus share.
+void a_paced_68000_in_fast_memory_does_not_wait_for_the_bus() {
+    for (u32 free : {16u, 436u, kBusFreeOne}) {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(free);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kFast, kTurns);
+        CHECK_EQ(r.go(kFast, ~0ull), ExitReason::Halt);
+        CHECK_EQ(g_jit020.pace_cycles(), kTurns * 10u + 10u);
+    }
+}
+
+// A 68020 in chip memory pays 6 cycles a turn of DBF D0,* when paced, its
+// instruction fetches being cache hits, and nothing at maximum speed.
+void a_68020_pays_chip_bus_time_only_when_paced() {
+    {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(g_jit020.pace_cycles(), kTurns * 6u + 6u);
+    }
+    {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        constexpr u32 kTurns = 1000;
+        put_dbf_loop(r, kCode, kTurns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(g_jit020.pace_cycles(), 0u);
+    }
+}
+
+// MOVE.L D0,(A0)+ ; DBF D1,* is 20 cycles a turn at maximum speed. Its lead
+// is looked at every 52 turns, 260 chip accesses: 156 turns (441 us) never
+// halt, 208 turns halt at the look whose 4160 cycles are 586 us.
+void a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        put_store_loop(r, kCode, 156);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK(pace_us(3128u, kPal68000) <= kPaceAheadUs);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(g_jit020.pace_cycles(), 3128u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        const u64 epoch = clock.now;
+        put_store_loop(r, kCode, 208);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK(pace_us(4160u, kPal68000) > kPaceAheadUs);
+        CHECK_EQ(clock.pace_calls, 1u);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(clock.last_until, epoch + pace_us(4160u, kPal68000));
+        CHECK_EQ(g_jit020.pace_halts(), 1u);
+        CHECK_EQ(g_jit020.pace_cycles(), 4168u);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        put_store_loop(r, kFast, 208);
+        CHECK_EQ(r.go(kFast, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(g_jit020.pace_cycles(), 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -887,5 +1108,12 @@ int main() {
     an_unpaced_chain_does_not_halt_a_counted_delay_loop();
     a_paced_68020_does_not_halt_a_counted_delay_loop();
     a_counted_subtracting_delay_halts_only_on_a_paced_68000();
+    bus_model_off_charges_the_table_cycles();
+    a_paced_68000_in_chip_memory_waits_for_the_bus();
+    a_chip_memory_loop_at_maximum_speed_waits_for_the_bus();
+    a_fast_memory_chain_at_maximum_speed_is_not_charged();
+    a_paced_68000_in_fast_memory_does_not_wait_for_the_bus();
+    a_68020_pays_chip_bus_time_only_when_paced();
+    a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit();
     return check::finish("test_m68k_jit_pace");
 }

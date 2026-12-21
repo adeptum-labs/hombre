@@ -400,6 +400,10 @@ public:
     }
     u32 bus_free() const { return __atomic_load_n(&bus_free_, __ATOMIC_RELAXED); }
 
+    // Whether chains meter the chip bus, paced and unpaced; off, everything is
+    // as before. Set it before any processor runs translated code.
+    void set_bus_model(bool on) { bus_model_ = on; }
+
     // The machine's control registers. The vector table lies at vbr under a
     // 68020; cacr keeps the cache enables and freeze bits CacheControl sets.
     ControlRegs& control() { return control_; }
@@ -768,11 +772,17 @@ private:
         // a task of a program with private memory runs. Set by exec when it
         // loads a task.
         u32 limit;
-        // Pacing of the chain it runs: its clock while paced (hz != 0), the
-        // charged cycles at which it next looks, and how many times it halted
-        // for the clock. pace_live says it may halt.
+        // Pacing of the chain it runs: its clock while it meters (hz != 0),
+        // paced or not; the lanes since its last fold and the lanes it
+        // charges; the table cycles of the blocks since its last look, paced
+        // chains only; whether the processor's own clock is charged (paced);
+        // and how many times it halted for the clock. pace_live says it may
+        // halt.
         PaceClock pace;
-        u64 pace_check_at;
+        u64 raw;
+        u64 lane_mask;
+        u32 weight;
+        bool paced;
         u64 pace_halts;
         bool pace_live;
         // Shared with the other processors, on a cache line the blocks do not
@@ -797,6 +807,8 @@ private:
     void serialize_for_new_code(Core& core);
     // Runs blocks from code on; single ends the chain after its one block.
     void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool single);
+    // Folds the chain's lanes since its last fold into its clock.
+    void pace_fold(Core& core);
     // Looks at the chain's clock and halts the processor if its charged work
     // runs more than kPaceAheadUs ahead.
     void pace_chain_look(Core& core, u32 wanted);
@@ -881,6 +893,9 @@ private:
     // The processor's clock, 0 when unknown; read and stored atomically.
     u32 clock_hz_ = 0;
     u32 bus_free_ = kBusFreeOne;
+    // Whether chains meter the chip bus; off, everything is as before. Plain:
+    // it is set before code runs, and a racy read is fine.
+    bool bus_model_ = false;
     ControlRegs control_{};
     u32 address_mask_ = 0xFFFFFFFF;
     u32 code_limit_ = 0xFFFFFFFF;
@@ -958,6 +973,8 @@ private:
     u8 idle_of_[kSlots]{};
     // The cycles charged for each slot's block, capped at 0x7FFF.
     u16 pace_cost_[kSlots]{};
+    // The lanes of each slot's block, packed as in m68k_pace.hpp.
+    u64 pace_lanes_[kSlots]{};
     IdleEntry idle_loops_[kIdleLoops]{};
     u32 idle_count_ = 0;
 };

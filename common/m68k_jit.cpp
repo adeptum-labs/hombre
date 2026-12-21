@@ -26,6 +26,7 @@
 #include "log.hpp"
 #include "m68k_decode.hpp"
 #include "m68k_idle.hpp"
+#include "m68k_lanes.hpp"
 #include "m68k_ops020.hpp"
 #include "m68k_pace.hpp"
 #include "m68k_timing.hpp"
@@ -3316,9 +3317,11 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         u32 at = pc;
         u32 count = 0;
         u32 cost = 0;
+        u64 lane_sum = 0;
         usize good = begin;
         bool ended = false;
         const u32 code_start = pc & address_mask_;
+        const bool code_chip = bus_model_ && on_chip_bus(code_start);
         u32 code_end = code_start;
         // The first two instructions, which may make a loop that only waits.
         Insn first{};
@@ -3372,6 +3375,7 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
             ++count;
             const u32 cycles = timing::cycles(in, model_);
             cost = cycles >= kPaceCostLimit - cost ? kPaceCostLimit : cost + cycles;
+            lane_sum = lanes_add(lane_sum, insn_lanes(in, model_, code_chip, address_mask_));
             code_end = (at + 2u * in.words) & address_mask_;
             if (ends) {
                 ended = true;
@@ -3465,6 +3469,12 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         }
         __atomic_store_n(&idle_of_[i], idle, __ATOMIC_RELEASE);
         __atomic_store_n(&pace_cost_[i], static_cast<u16>(cost), __ATOMIC_RELAXED);
+        // A block's clock lanes keep to the range its table cycles do.
+        const u64 plain = lane_sum & kLanePlain;
+        const u64 stretch = (lane_sum & kLaneStretch) >> 24;
+        lane_sum = (lane_sum & kLaneChip) | (plain > kPaceCostLimit ? kPaceCostLimit : plain) |
+                   (stretch > kPaceCostLimit ? kPaceCostLimit : stretch) << 24;
+        __atomic_store_n(&pace_lanes_[i], lane_sum, __ATOMIC_RELAXED);
         slot = i;
         __atomic_store_n(&published_, published_ + 1, __ATOMIC_RELEASE);
         __atomic_store_n(&cache_[i], static_cast<u64>(key) << 32 | static_cast<u32>(begin),
@@ -3738,19 +3748,24 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
                           (release || !shared()) && max_blocks == ~0ull &&
                           left >= kUnlimitedBlocks &&
                           (idle_.may_halt == nullptr || idle_.may_halt(idle_.ctx));
-    // A paced chain charges its blocks to the task's clock; without one the
-    // task starts fresh if it is paced later.
+    // A metered chain charges its blocks' chip bus time to the task's clock,
+    // and a paced one the processor's own clock time too; without one the
+    // task starts fresh if it is metered later.
     const u32 hz = __atomic_load_n(&clock_hz_, __ATOMIC_RELAXED);
     const bool paced = pace_hook_ != nullptr && hz != 0 && idle_.now_us != nullptr &&
                        pace_hook_(pace_ctx_);
+    const bool metered = paced || (bus_model_ && hz != 0 && idle_.now_us != nullptr);
     core.pace.hz = 0;
     core.pace_live = false;
-    if (paced) {
+    core.raw = 0;
+    core.weight = 0;
+    core.paced = paced;
+    core.lane_mask = paced ? ~u64{0} : kLaneChip;
+    if (metered) {
         const u64 now = idle_.now_us(idle_.ctx);
         core.pace = PaceClock{pace_epoch_us_, pace_cycles_, pace_hz_};
         pace_start(core.pace, hz, now);
         (void)pace_look(core.pace, now, ~u64{0});
-        core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
         core.pace_live = may_idle && idle_.pace != nullptr;
     } else {
         pace_epoch_us_ = 0;
@@ -3796,7 +3811,10 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
         --left;
         const u32 entered = chain.cpu.pc;
         if (core.pace.hz != 0) {
-            core.pace.cycles += __atomic_load_n(&pace_cost_[slot], __ATOMIC_RELAXED);
+            core.raw += __atomic_load_n(&pace_lanes_[slot], __ATOMIC_RELAXED) & core.lane_mask;
+            if (core.paced) {
+                core.weight += __atomic_load_n(&pace_cost_[slot], __ATOMIC_RELAXED);
+            }
         }
         aline = enter(&chain.cpu, base, core.limit != 0 ? core.limit : size, code);
         if (may_idle) {
@@ -3832,7 +3850,8 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
                 core.idle_pc = 0;
             }
         }
-        if (core.pace.hz != 0 && core.pace.cycles >= core.pace_check_at) {
+        if (core.pace.hz != 0 &&
+            (core.weight >= kPaceCheckCycles || (core.raw >> 48) >= kBusLookChip)) {
             pace_chain_look(core, wanted);
         }
     } while (aline == 0 && chain.cpu.exit == ExitReason::None && chain.written == 0 &&
@@ -3854,6 +3873,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     __atomic_store_n(&core.chaining, 0u, __ATOMIC_RELEASE);
     budget_left_ = left;
     if (core.pace.hz != 0) {
+        pace_fold(core);
         pace_epoch_us_ = core.pace.epoch_us;
         pace_cycles_ = core.pace.cycles;
         pace_hz_ = core.pace.hz;
@@ -3883,15 +3903,20 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     }
 }
 
+void Jit::pace_fold(Core& core) {
+    core.pace.cycles += fold_cycles(core.raw, model_, bus_free());
+    core.raw = 0;
+}
+
 void Jit::pace_chain_look(Core& core, u32 wanted) {
+    pace_fold(core);
+    core.weight = 0;
     const u64 now = idle_.now_us(idle_.ctx);
     if (now == 0) {
         // A host clock that gives no time leaves nothing to pace by.
-        core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
         return;
     }
     const u64 until = pace_look(core.pace, now, kPaceAheadUs);
-    core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     if (until != 0 && core.pace_live) {
         pace_halt(core, wanted, until);
     }
@@ -3923,12 +3948,13 @@ void Jit::pace_point() {
     if (!core.pace_live) {
         return;
     }
+    pace_fold(core);
+    core.weight = 0;
     u64 now = idle_.now_us(idle_.ctx);
     if (now == 0) {
         return;
     }
     const u64 until = pace_look(core.pace, now, kPaceAccessUs);
-    core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     if (until == 0) {
         return;
     }
@@ -4077,6 +4103,9 @@ IdleTurn idle_turn_with_hardware(const IdleRun& run, const CpuState& cpu, u32 ad
 // does not halt, as others write there too.
 bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry& entry,
                            CpuState& cpu, u32 wanted, u64 now, u32 epoch, u32 hz) {
+    if (core.pace.hz != 0) {
+        pace_fold(core);
+    }
     if (!entry.longer) {
         return false;
     }
@@ -4088,7 +4117,7 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     // A delay, or a loop a DBcc closes, halts only where the program runs at
     // a 68000's clock: elsewhere it was not recognised as waiting and runs on
     // as it did before.
-    const bool paced_68000 = core.pace.hz != 0 && core.pace_live && now != 0 &&
+    const bool paced_68000 = core.pace.hz != 0 && core.paced && core.pace_live && now != 0 &&
                              model_ == CpuModel::M68000;
     if (counted && (run.delay || db) && !paced_68000) {
         return true;
@@ -4435,12 +4464,14 @@ void Jit::idle_halt(Core& core, u32 slot, const u8* code, u32 pc, u32 wanted, u6
         __atomic_load_n(&stale_, __ATOMIC_SEQ_CST) == 0 &&
         (!depends_on_hardware ||
          __atomic_load_n(&hardware_epoch_, __ATOMIC_SEQ_CST) == epoch)) {
+        if (core.pace.hz != 0) {
+            pace_fold(core);
+        }
         halted = idle_.halt(idle_.ctx, &core.events, wanted | kWoken, until, watch);
     }
     __atomic_store_n(&core.idling, 0u, __ATOMIC_RELEASE);
     if (halted && core.pace.hz != 0) {
         pace_settle(core.pace, idle_.now_us(idle_.ctx));
-        core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     }
 }
 
