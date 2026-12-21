@@ -262,6 +262,13 @@ void the_numerator_of_a_loop_does_not_round_per_turn() {
     CHECK_EQ((one_turn * 61441 + 435) / 436, u64{1443018});
 }
 
+void mul_div_is_exact_for_a_product_beyond_64_bits() {
+    CHECK_EQ(mul_div(10, 7, 3), u64{23});
+    CHECK_EQ(mul_div(720, 1000000, 7093790), u64{101});
+    CHECK_EQ(mul_div(u64{1} << 40, 1000000, 3), u64{366503875925333333});
+    CHECK_EQ(mul_div(u64{1} << 45, 1000000, 3), u64{11728124029610666666ull});
+}
+
 void a_68020_pays_eight_cycles_per_chip_slot() {
     for (u32 free : {kBusFreeLeast, 436u, kBusFreeOne}) {
         CHECK_EQ(fold_cycles(lanes(6, 0, 0), CpuModel::M68020, free), u64{6});
@@ -304,6 +311,7 @@ int main() {
     an_hour_of_blocks_folds_to_the_exact_lead();
     a_68000_block_pays_its_bus_slots();
     the_numerator_of_a_loop_does_not_round_per_turn();
+    mul_div_is_exact_for_a_product_beyond_64_bits();
     a_68020_pays_eight_cycles_per_chip_slot();
     the_free_share_is_clamped();
     lanes_saturate_each_field_without_carrying();

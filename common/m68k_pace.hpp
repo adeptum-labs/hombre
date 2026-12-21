@@ -178,4 +178,12 @@ constexpr u64 fold_numerator(u64 raw, CpuModel model, u32 free) {
     return (raw & kLanePlain) * f + detail::bus_numerator(raw, model);
 }
 
+// a * b / c, exact, for a * b that may not fit in 64 bits as long as the quotient does; c != 0.
+// Requires c * b < 2^64 so r * b (r < c) cannot wrap; b up to 2^29 with c below 2^35.
+constexpr u64 mul_div(u64 a, u64 b, u64 c) {
+    const u64 q = a / c;
+    const u64 r = a % c;
+    return q * b + (r * b) / c;
+}
+
 }

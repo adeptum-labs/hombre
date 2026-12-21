@@ -3412,6 +3412,11 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         } else if (ended && count <= kIdleRunInsns &&
                    (last.op == Op::Bcc || last.op == Op::BRA || last.op == Op::DBcc) &&
                    idle_run_at(fetch_mem, pc, address_mask_, found.run, model_)) {
+            for (u32 i = 0; i < found.run.count; ++i) {
+                found.run.turn_lanes = lanes_add(
+                    found.run.turn_lanes,
+                    insn_lanes(found.run.insns[i], model_, code_chip, address_mask_));
+            }
             found.end = found.run.end;
             found.longer = true;
             waits = true;
@@ -3760,7 +3765,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     core.raw = 0;
     core.weight = 0;
     core.paced = paced;
-    core.lane_mask = paced ? ~u64{0} : kLaneChip;
+    core.lane_mask = paced ? ~u64{0} : metered ? kLaneChip : 0;
     if (metered) {
         const u64 now = idle_.now_us(idle_.ctx);
         core.pace = PaceClock{pace_epoch_us_, pace_cycles_, pace_hz_};
@@ -4114,19 +4119,22 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     const IdleRun& run = entry.run;
     const bool counted = run.counter >= 0;
     const bool db = run.counter_kind == IdleCounterKind::Db;
-    // A delay, or a loop a DBcc closes, halts only where the program runs at
-    // a 68000's clock: elsewhere it was not recognised as waiting and runs on
-    // as it did before.
-    const bool paced_68000 = core.pace.hz != 0 && core.paced && core.pace_live && now != 0 &&
-                             model_ == CpuModel::M68000;
-    if (counted && (run.delay || db) && !paced_68000) {
+    const u32 free = bus_free();
+    const u64 turn_n = fold_numerator(run.turn_lanes & core.lane_mask, model_, free);
+    // A delay, or a loop a DBcc closes, halts for the turns' time: paced, or
+    // at maximum speed for the chip bus part only. Without a chip-bus lane,
+    // or on a 68020, or unpaced in fast RAM, it was not recognised as waiting
+    // and runs on as before.
+    const bool timed_68000 = core.pace.hz != 0 && core.pace_live && now != 0 &&
+                             model_ == CpuModel::M68000 && turn_n != 0;
+    if (counted && (run.delay || db) && !timed_68000) {
         return true;
     }
-    // The cycles a paced processor has charged ahead of the clock are turns
-    // of the loop that ran before the halt: the halt's own time counts as
-    // turns only from where those end.
+    // The cycles charged ahead of the clock are turns of the loop that ran
+    // before the halt: the halt's own time counts as turns only from where
+    // those end.
     u64 start = now;
-    if (paced_68000) {
+    if (timed_68000) {
         const i64 lead = pace_lead_us(core.pace, now);
         if (lead > 0) {
             start += static_cast<u64>(lead);
@@ -4135,8 +4143,17 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     u64 counter_value = 0;
     u64 turns = 0;
     u64 counter_bound = ~0ull;
+    u64 num = 0;
     if (counted) {
         if (hz == 0) {
+            return true;
+        }
+        num = turn_n;
+        if (!run.delay && !db) {
+            const u64 clock_turn = u64{run.turn_cycles} * free;
+            num = clock_turn > num ? clock_turn : num;
+        }
+        if (num == 0) {
             return true;
         }
         const u32 bytes = run.counter_bytes;
@@ -4157,9 +4174,10 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         if (turns <= 1) {
             return true;
         }
-        counter_bound =
-            start + (turns - 1) * u64{run.turn_cycles} * 1000000 / hz;
+        counter_bound = start + mul_div((turns - 1) * num, 1000000, u64{free} * hz);
     }
+    // A halt's elapsed time is capped at 100 s to keep the products in 64 bits.
+    constexpr u64 kElapsedCapUs = 100000000;
     const auto spend_turns = [&] {
         if (!counted) {
             return;
@@ -4168,7 +4186,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
         const u64 after = idle_.now_us(idle_.ctx);
         const u64 elapsed = after > start ? after - start : 0;
-        u64 spent = elapsed * hz / (u64{run.turn_cycles} * 1000000);
+        const u64 clamped = elapsed > kElapsedCapUs ? kElapsedCapUs : elapsed;
+        u64 spent = mul_div(clamped * free, hz, num * 1000000);
         if (spent > turns - 1) {
             spent = turns - 1;
         }

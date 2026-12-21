@@ -223,6 +223,7 @@ struct IdleRun {
     u32 counter_step = 0;  // immediate subtracted each turn, 1 for a DBcc
     u32 counter_bytes = 0; // bytes of the counter: 1, 2 or 4
     u32 turn_cycles = 0;   // 68000 cycles of a turn that goes round, 0 when none counter
+    u64 turn_lanes = 0;  // lanes of a turn that goes round (m68k_lanes.hpp), 0 when not worked out
     Insn insns[kIdleRunInsns];
 };
 

@@ -119,6 +119,12 @@ struct BusMeter {
     }
 };
 
+// Microseconds for turns, each taking cycles at the bus share free (1/1024),
+// on the PAL 68000 clock.
+u64 turn_us(u64 turns, u64 cycles, u64 free) {
+    return turns * cycles * kBusFreeOne * 1000000 / (free * kPal68000);
+}
+
 // MULS.W D1,D0 costs 70 cycles and NOP 4; then JMP $400.w costs 10.
 u32 put_work_block(Rig020& r, u32 muls, u32 nops) {
     u32 at = kCode;
@@ -896,6 +902,106 @@ void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
     }
 }
 
+// MOVE.W #$F000,D7 ; DBF D7,* in chip memory counts 0xF001 turns down to
+// 0xFFFF: a paced 68000 halts for their time at the bus share, and at maximum
+// speed for their chip bus time alone.
+void a_counted_delay_in_chip_memory_halts_for_the_bus_share() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        r.program(kCode, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        const u64 whole = start + turn_us(0xF001, 10, kBusFreeOne);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        r.program(kCode, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        const u64 whole = start + turn_us(0xF001, 10, 436);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+    }
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        r.program(kCode, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        const u64 whole =
+            start + turn_us(0xF001, 2 * bus_cycles(CpuModel::M68000), 436);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+    }
+}
+
+// A counted delay at maximum speed halts only for chip-bus turns: in fast
+// memory, or on a 68020, there are none and the turns run on.
+void a_counted_delay_in_fast_memory_or_on_a_68020_does_not_halt_at_maximum_speed() {
+    {
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        r.program(kFast, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        clock.on_halt = [&] { return true; };
+        CHECK_EQ(r.go(kFast, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+        CHECK_EQ(g_jit020.pace_cycles(), 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(436);
+        r.program(kCode, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        clock.on_halt = [&] { return true; };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 0u);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+    }
+}
+
 // With the bus model off a paced 68000 charges its table cycles whatever the
 // bus share: 10 cycles a turn of DBF D0,* in chip memory.
 void bus_model_off_charges_the_table_cycles() {
@@ -1108,6 +1214,8 @@ int main() {
     an_unpaced_chain_does_not_halt_a_counted_delay_loop();
     a_paced_68020_does_not_halt_a_counted_delay_loop();
     a_counted_subtracting_delay_halts_only_on_a_paced_68000();
+    a_counted_delay_in_chip_memory_halts_for_the_bus_share();
+    a_counted_delay_in_fast_memory_or_on_a_68020_does_not_halt_at_maximum_speed();
     bus_model_off_charges_the_table_cycles();
     a_paced_68000_in_chip_memory_waits_for_the_bus();
     a_chip_memory_loop_at_maximum_speed_waits_for_the_bus();
