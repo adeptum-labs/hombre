@@ -30,6 +30,7 @@
 #include "monitor_store.hpp"
 #include "splash.hpp"
 
+#include "../common/audio_stats.hpp"
 #include "../common/chip_keyboard.hpp"
 #include "../common/chipset_stats.hpp"
 #include "../common/console_keys.hpp"
@@ -262,6 +263,11 @@ constinit i32 chipset_core = -1;
 constinit ChipsetFigures chipset_figures{};
 constinit bool chipset_figures_known = false;
 constinit bool chipset_note_shown = false;
+// The sound counters of the last full second, for the F11 figures.
+constinit AudioMeter audio_meter{};
+constinit AudioFigures audio_figures{};
+constinit bool audio_figures_known = false;
+constinit u64 audio_span_start_us = 0;
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
 constinit VideoStandard copper_beam_standard = VideoStandard::Pal;
@@ -5470,7 +5476,8 @@ void put_note_line(Framebuffer& fb, u64 left, u64 top, u64 width, const char* te
                  scale);
 }
 
-// The column of figures in the black border right of the picture.
+// The columns of chip set and sound figures in the black border right of the
+// picture, the sound figures a blank line below the chip set's.
 void put_note_beside(Framebuffer& fb, u64 left, u64 width, const ChipsetFigures& figures) {
     if (width <= 2 * kNoteMargin) {
         return;
@@ -5478,18 +5485,29 @@ void put_note_beside(Framebuffer& fb, u64 left, u64 width, const ChipsetFigures&
     const u64 room = width - 2 * kNoteMargin;
     const u32 scale = room >= u64{kChipsetNoteWide} * kNoteFontSize * 2 ? 2 : 1;
     const u32 columns = static_cast<u32>(room / (kNoteFontSize * scale));
-    chipset_note_lines(figures, columns, [&](u32 index, const char* text) {
+    const auto put = [&](u32 index, const char* text) {
+        const u64 top = (1 + index * kNotePitch) * scale;
+        if (top + kNotePitch * scale > fb.height()) {
+            return;
+        }
         char shown[kChipsetNoteWide + 1];
         u32 length = 0;
         for (; length < columns && length < kChipsetNoteWide && text[length] != '\0'; ++length) {
             shown[length] = text[length];
         }
         shown[length] = '\0';
-        put_note_line(fb, left, (1 + index * kNotePitch) * scale, width, shown, scale);
-    });
+        put_note_line(fb, left, top, width, shown, scale);
+    };
+    const u32 chipset_lines = chipset_note_lines(figures, columns, put);
+    if (audio_figures_known) {
+        audio_note_lines(audio_figures, columns, [&](u32 index, const char* text) {
+            put(chipset_lines + 1 + index, text);
+        });
+    }
 }
 
-// The two lines of figures in the black border under the picture.
+// The two lines of chip set figures, and the sound figures' line where there
+// is room for a third, in the black border under the picture.
 void put_note_below(Framebuffer& fb, u64 top, const ChipsetFigures& figures) {
     constexpr u64 kHeight = 2 * kNotePitch;
     if (top + kHeight > fb.height() ||
@@ -5501,12 +5519,17 @@ void put_note_below(Framebuffer& fb, u64 top, const ChipsetFigures& figures) {
     format_chipset_detail(figures, first, second);
     put_note_line(fb, 0, top, fb.width(), first, 1);
     put_note_line(fb, 0, top + kNotePitch, fb.width(), second, 1);
+    if (audio_figures_known && top + 3 * kNotePitch <= fb.height()) {
+        char line[kAudioDetailColumns + 1];
+        format_audio_detail(audio_figures, line);
+        put_note_line(fb, 0, top + 2 * kNotePitch, fb.width(), line, 1);
+    }
 }
 
-// The figures in the black border right of the chip set's picture, or under
-// it where that is too narrow, or with none the border blank again. A picture
-// that fills the framebuffer leaves them to the system monitor. False when the
-// display could not be drawn on, to be tried again.
+// The chip set and sound figures in the black border right of the chip set's
+// picture, or under it where that is too narrow, or with none the border blank
+// again. A picture that fills the framebuffer leaves them to the system
+// monitor. False when the display could not be drawn on, to be tried again.
 bool draw_chipset_note(const ChipsetFigures* figures) {
     return amiga_display.chipset_border_if_idle([figures](Framebuffer& fb, const Fit& picture) {
         const u64 right = u64{picture.x} + picture.width;
@@ -5645,7 +5668,31 @@ void run_blitter_without_display() {
     post_program_interrupt();
 }
 
+// A second of the sound counters goes to the serial log; only a second in
+// which something was counted is logged, so a quiet run logs nothing. The
+// figures are kept for the F11 figures either way.
+void report_audio() {
+    if (!hda_ready()) {
+        return;
+    }
+    const u64 now = clock_us();
+    if (audio_span_start_us != 0 && now - audio_span_start_us < 1000000) {
+        return;
+    }
+    audio_span_start_us = now;
+    audio_figures = audio_meter.take(hda_take_counters(),
+                                     amiga_hardware.custom().paula().counters() +
+                                         hardware_mixer.counters());
+    audio_figures_known = true;
+    if (audio_figures_active(audio_figures)) {
+        char line[kAudioLineBytes];
+        format_audio_line(audio_figures, line, sizeof line);
+        monitor_log(line);
+    }
+}
+
 void m68k_pointer_tick() {
+    report_audio();
     if (!amiga_display_ready) {
         run_blitter_without_display();
         return;

@@ -231,7 +231,7 @@ public:
 
     // The counts of follow restarts and hold expiries, from any processor.
     PaulaCounters counters() const {
-        PaulaCounters out;
+        PaulaCounters out{};
         out.follow_restarts = __atomic_load_n(&counters_.follow_restarts, __ATOMIC_RELAXED);
         out.hold_expiries = __atomic_load_n(&counters_.hold_expiries, __ATOMIC_RELAXED);
         out.resyncs = __atomic_load_n(&counters_.resyncs, __ATOMIC_RELAXED);
@@ -402,7 +402,7 @@ private:
     u32 paused_ = 0;
     ReadFn read_ = nullptr;
     void* read_ctx_ = nullptr;
-    PaulaCounters counters_;
+    PaulaCounters counters_{};
 };
 
 }

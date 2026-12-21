@@ -53,10 +53,10 @@ struct HdaCounters {
 // Paula's totals: follow restarts, hold expiries, resyncs and changes
 // dropped.
 struct PaulaCounters {
-    u32 follow_restarts = 0;
-    u32 hold_expiries = 0;
-    u32 resyncs = 0;
-    u32 changes_dropped = 0;
+    u32 follow_restarts;
+    u32 hold_expiries;
+    u32 resyncs;
+    u32 changes_dropped;
 
     constexpr PaulaCounters operator+(const PaulaCounters& other) const {
         return {follow_restarts + other.follow_restarts,
@@ -114,7 +114,7 @@ private:
     }
 
     HdaCounters seen_hda_;
-    PaulaCounters seen_paula_;
+    PaulaCounters seen_paula_{};
 };
 
 // True when the span saw any count; the longest gap alone is not one.

@@ -63,7 +63,7 @@ void the_first_span_counts_from_zero_and_copies_the_gap() {
     hda.watch_restarts = 3;
     hda.lpib_stalls = 4;
     hda.fifo_errors = 5;
-    PaulaCounters paula;
+    PaulaCounters paula{};
     paula.follow_restarts = 3;
     paula.hold_expiries = 5;
     paula.resyncs = 1;
@@ -89,7 +89,7 @@ void the_next_span_counts_differences_and_both_sources_are_independent() {
     HdaCounters hda;
     hda.late_16 = 2;
     hda.fill_resets = 1;
-    PaulaCounters paula;
+    PaulaCounters paula{};
     paula.follow_restarts = 3;
     paula.resyncs = 2;
     (void)meter.take(hda, paula);
@@ -119,7 +119,7 @@ void a_counter_that_wrapped_gives_its_true_growth() {
     HdaCounters hda;
     hda.late_16 = 0xFFFFFFF0u;
     hda.fifo_errors = 0xFFFFFFFFu;
-    PaulaCounters paula;
+    PaulaCounters paula{};
     paula.resyncs = 0xFFFFFF00u;
     paula.changes_dropped = 0xFFFFFFFEu;
     (void)meter.take(hda, paula);
@@ -136,12 +136,12 @@ void a_counter_that_wrapped_gives_its_true_growth() {
 }
 
 void paula_counters_add_field_by_field() {
-    PaulaCounters a;
+    PaulaCounters a{};
     a.follow_restarts = 1;
     a.hold_expiries = 2;
     a.resyncs = 3;
     a.changes_dropped = 4;
-    PaulaCounters b;
+    PaulaCounters b{};
     b.follow_restarts = 10;
     b.hold_expiries = 20;
     b.resyncs = 30;
