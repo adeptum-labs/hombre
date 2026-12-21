@@ -156,6 +156,10 @@
 # its PID only, and its log is echoed. The path of the serial log is in
 # BOOT_CHECK_LOG for the commands.
 #
+# --qmp: a QMP socket the --run-after commands reach as $BOOT_CHECK_QMP, for
+# tools/qmp_screendump.py. The HMP socket allows one client and boot_check
+# holds it, so a second client needs its own socket.
+#
 # --reboot lets a machine reset start the machine again, where QEMU otherwise
 # stops at it (-no-reboot), so a check can follow the boot after a reset.
 # --timeout <seconds> gives a run that boots several times longer than the
@@ -175,7 +179,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--res <W>x<H>] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--qmp] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--res <W>x<H>] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -207,6 +211,7 @@ disk1_rw=
 disk2_source=
 disk3_source=
 swappable=false
+qmp=false
 hdf=
 hdf_bus=virtio
 hdf_device_options=
@@ -268,6 +273,7 @@ while [[ ${1:-} == --* ]]; do
             shift
             ;;
         --swappable) swappable=true ;;
+        --qmp) qmp=true ;;
         --hdf)
             [[ $# -ge 2 && $2 != --* ]] || { echo "$usage" >&2; exit 2; }
             hdf=$2
@@ -629,6 +635,8 @@ if [[ $swappable == true ]]; then
                     -blockdev "driver=raw,node-name=disk$n,file=file$n,read-only=on"
                     -device "virtio-blk-pci,disable-legacy=on,drive=disk$n,addr=0x1$n")
     done
+fi
+if [[ $swappable == true || $qmp == true ]]; then
     qmp_socket=$build_dir/qmp.$$.sock
 fi
 # A virtio hard disk sits in PCI slot 0x18; the others go on the q35
@@ -668,6 +676,9 @@ if [[ -n $qmp_socket ]]; then
 fi
 : > "$serial_log"
 export BOOT_CHECK_LOG="$serial_log"
+if [[ -n $qmp_socket ]]; then
+    export BOOT_CHECK_QMP="$qmp_socket"
+fi
 # Firmware variables of this boot's own, and the boot image as a snapshot,
 # so that make run can boot beside it. Without pflash QEMU starts its
 # SeaBIOS.
