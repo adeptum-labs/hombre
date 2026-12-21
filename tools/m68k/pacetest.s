@@ -27,7 +27,9 @@
 | a 68000 at 7.09 MHz (2.69 s), and count the vertical sync ticks of
 | CIA-A's time of day counter that pass. The fade pattern follows 50
 | ticks: each frame it waits for the beam at line 100, runs a step of 2400
-| 68000 cycles and counts the step. It prints "pacetest: <ticks> ticks,
+| 68000 cycles and counts the step, and the steps over before the beam
+| left the line (more than 5 of them fail a paced machine: a step takes more
+| than a line). It prints "pacetest: <ticks> ticks,
 | <steps> steps" and returns 0 when the counts match the argument's
 | machine, 20 otherwise.
 |
@@ -93,6 +95,7 @@
         .set    MAX_MODE_TICKS, 13
         .set    MIN_STEPS, 45
         .set    MAX_STEPS, 55
+        .set    MAX_QUICK_STEPS, 5
 
         .set    MODE_A500, 0
         .set    MODE_A1200, 1
@@ -215,13 +218,19 @@ open_libraries:
         bsr     step
         addq.l  #1,%d3
 
-        | A quick processor can finish the step inside the line: wait for the
-        | beam to leave it, so a frame still gives one step.
+        | A step that is over inside the line took less than a line: that is
+        | counted, and the beam is waited out so a frame still gives one step.
+        move.l  VPOSR(%a2),%d0
+        andi.l  #0x1FF00,%d0
+        cmpi.l  #(BEAM_LINE << 8),%d0
+        bne.s   3f
+        lea     quick_steps(%pc),%a0
+        addq.l  #1,(%a0)
 2:      move.l  VPOSR(%a2),%d0
         andi.l  #0x1FF00,%d0
         cmpi.l  #(BEAM_LINE << 8),%d0
         beq.s   2b
-        bsr     tod_ticks
+3:      bsr     tod_ticks
         sub.l   %d6,%d0
         andi.l  #0xFFFFFF,%d0
         cmpi.l  #FADE_TICKS,%d0
@@ -232,6 +241,9 @@ open_libraries:
         move.b  mode(%pc),%d0
         cmpi.b  #MODE_MAX,%d0
         beq.s   check_max
+        lea     quick_steps(%pc),%a0
+        cmpi.l  #MAX_QUICK_STEPS,(%a0)
+        bhi.s   out_of_range
         cmpi.l  #MIN_STEPS,%d3
         blo.s   out_of_range
         cmpi.l  #MAX_STEPS,%d3
@@ -429,6 +441,7 @@ div10:
         .even
 mode:           .byte   0
         .even
+quick_steps:    .long   0
 dosbase:        .long   0
 report_buffer:  .space  REPORT_BYTES
 dec_digits:     .space  DEC_DIGITS

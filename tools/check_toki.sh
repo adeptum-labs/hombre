@@ -102,3 +102,12 @@ if grep -qF -- "panic:" "$log"; then
     echo "check_toki: step 3: panic in $log" >&2
     exit 1
 fi
+if [[ ${MAX_SPEED:-} == 1 ]]; then
+    speed_line="m68k: speed maximum"
+else
+    speed_line="m68k: speed of an A500"
+fi
+if ! grep -qF -- "$speed_line" "$log"; then
+    echo "check_toki: step 3: no \"$speed_line\" in $log" >&2
+    exit 1
+fi

@@ -39,9 +39,9 @@
 // count to be 4: the count is not known until the instruction runs. Not
 // modelled: DMA cycle stealing (bitplanes only), blitter stealing and
 // BLTPRI, the E-clock synchronisation of CIA accesses (about 6 extra cycles
-// each), exception processing (an interrupt's 44 cycles and a TRAP's 34 are
-// not charged, only the handler's own instructions), and native OS calls
-// (A-line opcodes cost 0). A block is charged with its last branch taken: a
+// each), exception processing (an interrupt's 44 cycles are not charged, only
+// the handler's own instructions; a TRAP instruction itself is charged 34),
+// and native OS calls (A-line opcodes cost 0). A block is charged with its last branch taken: a
 // Bcc falling through is overcharged by up to 4 cycles and a DBcc expiring
 // is undercharged by 4.
 //

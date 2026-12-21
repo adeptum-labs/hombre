@@ -898,8 +898,8 @@ int run_cycles(int file_count, char** paths) {
         const std::string name = path.substr(path.find_last_of('/') + 1);
         const double matches = t.cases == 0 ? 100.0 : 100.0 * t.exact / t.cases;
         const double mean = t.cases == 0 ? 0.0 : static_cast<double>(t.diff) / t.cases;
-        const bool below_gate = static_time_file(path) && t.cases != 0 &&
-                           t.exact * 100 < t.cases * 99;
+        const bool below_gate = static_time_file(path) &&
+                                (t.cases == 0 || t.exact * 100 < t.cases * 99);
         std::printf("%-20s cases %6llu exact %6llu %6.2f%% mean diff %+6.2f%s\n",
                     name.c_str(), static_cast<unsigned long long>(t.cases),
                     static_cast<unsigned long long>(t.exact), matches, mean,

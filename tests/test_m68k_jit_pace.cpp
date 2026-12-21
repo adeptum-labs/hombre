@@ -540,7 +540,7 @@ void pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock() {
         CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
         CHECK_EQ(hw.reads, 1u);
         CHECK_EQ(clock.pace_calls, 0u);
-        CHECK_EQ(g_jit020.pace_halts(), 0u);
+        CHECK_EQ(g_jit020.pace_halts(), 1u);
         CHECK(clock.now >= epoch + pace_us(cycles, kPal68000));
     }
     {

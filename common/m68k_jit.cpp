@@ -3885,6 +3885,11 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
 
 void Jit::pace_chain_look(Core& core, u32 wanted) {
     const u64 now = idle_.now_us(idle_.ctx);
+    if (now == 0) {
+        // A host clock that gives no time leaves nothing to pace by.
+        core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
+        return;
+    }
     const u64 until = pace_look(core.pace, now, kPaceAheadUs);
     core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     if (until != 0 && core.pace_live) {
@@ -3919,13 +3924,18 @@ void Jit::pace_point() {
         return;
     }
     u64 now = idle_.now_us(idle_.ctx);
+    if (now == 0) {
+        return;
+    }
     const u64 until = pace_look(core.pace, now, kPaceAccessUs);
+    core.pace_check_at = core.pace.cycles + kPaceCheckCycles;
     if (until == 0) {
         return;
     }
     // A poll of the beam sees a line only if its reads come close in time:
     // the wait ends in a spin, as a halt wakes late by more than a line.
-    if (until - now > kPaceSpinUs) {
+    const bool halts = until - now > kPaceSpinUs;
+    if (halts) {
         pace_halt(core, kLeave, until - kPaceSpinUs);
     }
     for (u32 i = 0; i < kPaceSpinReads; ++i) {
@@ -3935,6 +3945,11 @@ void Jit::pace_point() {
             break;
         }
         __builtin_ia32_pause();
+    }
+    // A wait of the processor to keep to its clock, as a halt is: a read of
+    // the beam after it is not one after the processor was taken away.
+    if (!halts) {
+        ++core.pace_halts;
     }
 }
 
@@ -4073,8 +4088,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     // A delay, or a loop a DBcc closes, halts only where the program runs at
     // a 68000's clock: elsewhere it was not recognised as waiting and runs on
     // as it did before.
-    const bool paced_68000 =
-        core.pace.hz != 0 && core.pace_live && model_ == CpuModel::M68000;
+    const bool paced_68000 = core.pace.hz != 0 && core.pace_live && now != 0 &&
+                             model_ == CpuModel::M68000;
     if (counted && (run.delay || db) && !paced_68000) {
         return true;
     }
