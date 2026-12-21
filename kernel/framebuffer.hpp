@@ -52,8 +52,11 @@ public:
         }
     }
 
+    u8* base() const { return base_; }
     u32 width() const { return width_; }
     u32 height() const { return height_; }
+    u32 pitch() const { return pitch_; }
+    bool rgbx() const { return rgbx_; }
 
     // rgb is 0xRRGGBB.
     void fill(u32 rgb) { fill_rect(0, 0, width_, height_, rgb); }
@@ -164,6 +167,52 @@ public:
         }
     }
 
+    // Copies the width() pixels of row y into out, each as the four bytes
+    // stored in memory, little endian, with no colour conversion. Video
+    // memory is slow to read and write-combining, so loads are eight bytes
+    // wide (two pixels, low half first) and unrolled; no SSE, whose state an
+    // interrupt does not save.
+    void load_row(u64 y, u32* out) const {
+        if (out == nullptr || y >= height_) {
+            return;
+        }
+        u64 span = width_;
+        const u8* from = base_ + y * pitch_;
+        if (span != 0 && (reinterpret_cast<u64>(from) & 7) != 0) {
+            *out++ = *reinterpret_cast<const volatile u32*>(from);
+            from += 4;
+            --span;
+        }
+        const volatile u64* words = reinterpret_cast<const volatile u64*>(from);
+        u64 pairs = span / 2;
+        while (pairs >= 8) {
+            const u64 w0 = words[0];
+            const u64 w1 = words[1];
+            const u64 w2 = words[2];
+            const u64 w3 = words[3];
+            const u64 w4 = words[4];
+            const u64 w5 = words[5];
+            const u64 w6 = words[6];
+            const u64 w7 = words[7];
+            store_pair(out, w0);
+            store_pair(out, w1);
+            store_pair(out, w2);
+            store_pair(out, w3);
+            store_pair(out, w4);
+            store_pair(out, w5);
+            store_pair(out, w6);
+            store_pair(out, w7);
+            words += 8;
+            pairs -= 8;
+        }
+        for (; pairs != 0; --pairs) {
+            store_pair(out, *words++);
+        }
+        if (span % 2 != 0) {
+            *out = *reinterpret_cast<const volatile u32*>(words);
+        }
+    }
+
     // Sends on at once the writes the processor gathers, where the
     // framebuffer is write-combining, instead of when it gets to them.
     static void flush() { asm volatile("sfence" : : : "memory"); }
@@ -182,6 +231,11 @@ public:
 private:
     // How many pixels are built in memory at a time.
     static constexpr u64 kChunk = 1024;
+
+    static void store_pair(u32*& out, u64 word) {
+        *out++ = static_cast<u32>(word);
+        *out++ = static_cast<u32>(word >> 32);
+    }
 
     // Draws span pixels, pixel(i) the value of the i-th, on the rows top to
     // bottom (excluded) from column left. Each chunk is built in memory once

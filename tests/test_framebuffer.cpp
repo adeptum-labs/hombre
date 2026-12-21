@@ -37,6 +37,7 @@ constexpr u8 kGuardByte = 0xAA;
 constexpr usize kGuard = 64;
 constexpr u32 kWhite = 0xFFFFFF;
 constexpr u32 kBlack = 0x000000;
+constexpr u32 kSentinel = 0xDEADBEEFu;
 
 // Pixel memory on the heap with guard bytes before and after it, so that a
 // write outside the buffer shows up in the guards (and in ASan).
@@ -97,6 +98,17 @@ private:
     u32 format_;
     std::vector<u8> memory_;
 };
+
+// The raw u32 stored at pixel (x, y) of the buffer at base.
+u32 pixel_at(const u8* base, u32 pitch, u32 x, u32 y) {
+    u32 value;
+    std::memcpy(&value, base + static_cast<usize>(y) * pitch + static_cast<usize>(x) * 4, 4);
+    return value;
+}
+
+u32 known_pixel(u32 x, u32 y) {
+    return 0x01030507u * (x + 1) + 0x10111213u * (y + 1);
+}
 
 // Pixels are 0x00RRGGBB when the format is BGRX8.
 constexpr u32 kBgrx = kFramebufferBgrx8;
@@ -475,6 +487,159 @@ void a_wide_store_matches_store_row() {
     }
 }
 
+struct RowLoadCase {
+    u32 width;
+    u32 height;
+    u32 pitch;
+    u32 offset;
+};
+
+// Row starts of eight and of only four bytes, odd widths and widths that
+// reach the unrolled loop all load every pixel stored.
+void load_row_returns_stored_pixels() {
+    constexpr u32 kHeight = 4;
+    constexpr RowLoadCase kCases[] = {
+        {40, kHeight, 168, 0},  // 160 bytes: two unrolled passes
+        {17, kHeight, 72, 0},
+        {7, kHeight, 32, 0},
+        {13, kHeight, 56, 0},
+        {1, kHeight, 8, 0},
+        {40, kHeight, 164, 0},  // pitch not a multiple of eight: odd rows four-aligned
+        {17, kHeight, 76, 0},
+        {7, kHeight, 36, 0},
+        {13, kHeight, 60, 0},
+        {1, kHeight, 12, 0},
+        {40, kHeight, 168, 4},  // base + 4: every row four-aligned
+        {17, kHeight, 72, 4},
+        {7, kHeight, 32, 4},
+        {13, kHeight, 56, 4},
+        {1, kHeight, 8, 4},
+    };
+    for (const RowLoadCase& c : kCases) {
+        Screen s(c.width, c.height, c.pitch, kBgrx);
+        Framebuffer fb(s.base() + c.offset, c.width, c.height, c.pitch, kBgrx);
+        std::vector<u32> values(c.width);
+        for (u32 y = 0; y < c.height; ++y) {
+            for (u32 x = 0; x < c.width; ++x) {
+                values[x] = known_pixel(x, y);
+            }
+            fb.store_row(0, y, values.data(), c.width);
+        }
+        const auto before = s.snapshot();
+        std::vector<u32> out(c.width + 1);
+        for (u32 y = 0; y < c.height; ++y) {
+            for (u32& value : out) {
+                value = kSentinel;
+            }
+            fb.load_row(y, out.data());
+            for (u32 x = 0; x < c.width; ++x) {
+                CHECK_EQ(out[x], known_pixel(x, y));
+                CHECK_EQ(out[x], pixel_at(s.base() + c.offset, c.pitch, x, y));
+            }
+            CHECK_EQ(out[c.width], kSentinel);
+        }
+        CHECK(s.snapshot() == before);
+        CHECK(s.guards_intact());
+    }
+}
+
+void load_row_returns_filled_and_written_pixels() {
+    Screen bgrx(40, 3, 168, kBgrx);
+    Framebuffer fb = bgrx.framebuffer();
+    fb.fill(0x123456);
+    std::vector<u32> out(41);
+    for (u32 y = 0; y < 3; ++y) {
+        fb.load_row(y, out.data());
+        for (u32 x = 0; x < 40; ++x) {
+            CHECK_EQ(out[x], 0x00123456u);
+            CHECK_EQ(out[x], bgrx.pixel(x, y));
+        }
+    }
+
+    // RGBX keeps red first in memory; load_row returns those bytes as they
+    // are, not the BGRX value.
+    Screen rgbx(17, 3, 72, kRgbx);
+    Framebuffer rf = rgbx.framebuffer();
+    rf.fill(0x112233);
+    for (u32 y = 0; y < 3; ++y) {
+        for (u32& value : out) {
+            value = kSentinel;
+        }
+        rf.load_row(y, out.data());
+        for (u32 x = 0; x < 17; ++x) {
+            CHECK_EQ(out[x], 0x00332211u);
+            CHECK_EQ(out[x], rgbx.pixel(x, y));
+        }
+        CHECK_EQ(out[17], kSentinel);
+    }
+
+    Screen put(40, 3, 168, kBgrx);
+    Framebuffer pf = put.framebuffer();
+    pf.fill(kBlack);
+    const u32 colours[3] = {0x112233, 0x445566, 0x778899};
+    pf.put_row(4, 1, colours, 3, 1);
+    pf.load_row(1, out.data());
+    for (u32 x = 0; x < 40; ++x) {
+        const u32 expected = (x >= 4 && x < 7) ? colours[x - 4] : kBlack;
+        CHECK_EQ(out[x], expected);
+        CHECK_EQ(out[x], put.pixel(x, 1));
+    }
+    CHECK(bgrx.guards_intact());
+    CHECK(rgbx.guards_intact());
+    CHECK(put.guards_intact());
+}
+
+void load_row_past_the_end_changes_nothing() {
+    Screen s(17, 3, 72, kBgrx);
+    Framebuffer fb = s.framebuffer();
+    fb.fill(0x123456);
+    u32 out[18];
+    for (u32& value : out) {
+        value = kSentinel;
+    }
+    fb.load_row(3, out);
+    fb.load_row(4, out);
+    fb.load_row(0xFFFFFFFFu, out);
+    fb.load_row(0xFFFFFFFFFFFFFFFFull, out);
+    Framebuffer empty;
+    empty.load_row(0, out);
+    Framebuffer no_base(nullptr, 16, 16, 64, kBgrx);
+    no_base.load_row(0, out);
+    Framebuffer no_width(s.base(), 0, 3, 72, kBgrx);
+    no_width.load_row(0, out);
+    Framebuffer no_height(s.base(), 17, 0, 72, kBgrx);
+    no_height.load_row(0, out);
+    for (u32 value : out) {
+        CHECK_EQ(value, kSentinel);
+    }
+    CHECK(s.guards_intact());
+}
+
+void getters_return_construction_values() {
+    Screen bgrx(7, 3, 32, kBgrx);
+    Framebuffer b = bgrx.framebuffer();
+    CHECK(b.base() == bgrx.base());
+    CHECK_EQ(b.width(), 7u);
+    CHECK_EQ(b.height(), 3u);
+    CHECK_EQ(b.pitch(), 32u);
+    CHECK(!b.rgbx());
+
+    Screen rgbx(7, 3, 32, kRgbx);
+    Framebuffer r = rgbx.framebuffer();
+    CHECK(r.base() == rgbx.base());
+    CHECK_EQ(r.width(), 7u);
+    CHECK_EQ(r.height(), 3u);
+    CHECK_EQ(r.pitch(), 32u);
+    CHECK(r.rgbx());
+
+    Framebuffer empty;
+    CHECK(empty.base() == nullptr);
+    CHECK_EQ(empty.width(), 0u);
+    CHECK_EQ(empty.height(), 0u);
+    CHECK_EQ(empty.pitch(), 0u);
+    CHECK(!empty.rgbx());
+}
+
 void font_has_the_hombre_letters() {
     CHECK(glyph_is('H', kGlyphH));
     CHECK(glyph_is('O', kGlyphO));
@@ -591,6 +756,10 @@ int main() {
     put_row_scales_and_clips();
     put_mapped_row_repeats_source_pixels_by_column_and_clips();
     a_wide_store_matches_store_row();
+    load_row_returns_stored_pixels();
+    load_row_returns_filled_and_written_pixels();
+    load_row_past_the_end_changes_nothing();
+    getters_return_construction_values();
     row_drawing_does_not_read_the_framebuffer();
     font_has_the_hombre_letters();
     font_glyphs_are_present_and_distinct();
