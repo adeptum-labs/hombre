@@ -51,6 +51,7 @@ void Paula::reset() {
     requests_ = nullptr;
     rendered_ = 0;
     timed_ = false;
+    resync_ = false;
     filter_ = PaulaFilter{};
     led_filter_ = true;
     update_due();  // the times start at 0, which would read as due
@@ -156,9 +157,9 @@ void Paula::advance(u64 until_ns) {
 
 // The DMA takes the registers at the end of a block, and asks for the
 // interrupt. The mixer hears of a new block, and of the same one now and
-// then, to keep its voice on the clock. Nothing was written since the last
-// advance, so every block after this one up to until_ns is the same: only
-// the last of them is taken.
+// then, told whether it is the same so that a voice already on it is left
+// alone. Nothing was written since the last advance, so every block after
+// this one up to until_ns is the same: only the last of them is taken.
 void Paula::reload(u32 index, u64 until_ns) {
     Channel& c = channels_[index];
     const u64 at = c.reload_ns;
@@ -166,7 +167,7 @@ void Paula::reload(u32 index, u64 until_ns) {
     take_block(c, at);
     request(c, at);
     if (!same || at - c.recorded_ns >= kResyncNs) {
-        record(index, kReloaded, at);
+        record(index, kReloaded, at, same);
         c.recorded_ns = at;
     }
     const u64 span = c.reload_ns - at;
@@ -194,7 +195,7 @@ void Paula::end_word(u32 index) {
     c.word_ns = at + word_ns(c.period);
 }
 
-void Paula::record(u32 index, u8 what, u64 at_ns) {
+void Paula::record(u32 index, u8 what, u64 at_ns, bool same) {
     if (change_count_ == kChanges) {
         first_change_ = (first_change_ + 1) % kChanges;
         --change_count_;
@@ -203,7 +204,7 @@ void Paula::record(u32 index, u8 what, u64 at_ns) {
     const Channel& c = channels_[index];
     changes_[(first_change_ + change_count_) % kChanges] =
         Change{at_ns / 1000, c.block_location, c.block_bytes, c.period, c.volume,
-               static_cast<u8>(index), what, c.word};
+               static_cast<u8>(index), what, c.word, same};
     ++change_count_;
 }
 
@@ -408,30 +409,41 @@ void Paula::apply(PaulaMixer& mixer) {
     }
 }
 
+void Paula::resync() {
+    __atomic_store_n(&resync_, true, __ATOMIC_RELAXED);
+}
+
 void Paula::render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us) {
     // Time in 1/48 microseconds, in which a frame is a whole number.
     constexpr u64 kTicksPerUs = PaulaMixer::kOutputRate / 1000;
     constexpr u64 kTicksPerFrame = 1000;
     static_assert(kTicksPerUs * 1000 == PaulaMixer::kOutputRate);
-    // Further from the clock than this the frames start over at it, as when
-    // the sound card's stream starts again.
+    // Further from the clock than this the frames start over at it, as they
+    // do on the pump's resync.
     constexpr u64 kResyncTicks = 50000 * kTicksPerUs;
-    // The part of the distance to the clock one call makes up.
+    // The part of the distance to the clock one call makes up, and the most
+    // it moves in one call, so that the frames catch up without a jump.
     constexpr u64 kFollow = 32;
+    constexpr u64 kFollowMove = 4 * kTicksPerFrame;
     const u64 now = now_us * kTicksPerUs;
     const u64 target = now > kDelayUs * kTicksPerUs ? now - kDelayUs * kTicksPerUs : 0;
     const u64 span = u64{frames} * kTicksPerFrame;
     u64 end = rendered_ + span;
-    if (!timed_ || end + kResyncTicks < target || end > target + kResyncTicks) {
+    // The pump's resync is used up even by a render that starts the frames
+    // over for another reason.
+    const bool taken = __atomic_exchange_n(&resync_, false, __ATOMIC_RELAXED);
+    const bool far = end + kResyncTicks < target || end > target + kResyncTicks;
+    if (!timed_ || taken || far) {
         if (timed_) {
             bump(counters_.resyncs);
         }
         end = target;
-        filter_ = PaulaFilter{};
     } else if (end < target) {
-        end += (target - end) / kFollow;
+        const u64 move = (target - end) / kFollow;
+        end += move < kFollowMove ? move : kFollowMove;
     } else {
-        end -= (end - target) / kFollow;
+        const u64 move = (end - target) / kFollow;
+        end -= move < kFollowMove ? move : kFollowMove;
     }
     // A change made after now may still be on its way in.
     end = end < now ? end : now;
@@ -484,6 +496,8 @@ void Paula::play(PaulaMixer& mixer, const Change& c) {
     if (c.what == kStarted) {
         mixer.stop(index);
         (void)mixer.queue(index, block);
+    } else if (c.what == kReloaded) {
+        mixer.follow(index, block, c.same);
     } else if (c.what != kTuned) {
         mixer.follow(index, block);
     }

@@ -36,10 +36,11 @@
 // processor's writes come from any processor and are kept under a lock of
 // the chip's own, each with the time it was made at; the sound card's pump
 // has a mixer of its own play them at those times, a little behind the
-// clock, and the card's buffer then plays the frames ahead of the beam. A
-// program that turns a channel's DMA off and on again a few lines later to
-// start a note is heard so, and not with the level held until the pump's
-// next call.
+// clock, and the card's buffer then plays the frames ahead of the beam. The
+// frames follow the clock slowly and start over at it when the pump says
+// its fill restarted or its stream started again. A program that turns a
+// channel's DMA off and on again a few lines later to start a note is heard
+// so, and not with the level held until the pump's next call.
 // What render gives has been through the machine's output filters.
 //
 // A channel whose DMA goes on copies its location and length at once and
@@ -139,10 +140,16 @@ public:
     // Brings the mixer up to the registers at once, every change made since
     // the last call in the order it was made.
     void apply(PaulaMixer& mixer);
+    // For the sound card's pump, called when its fill restarted or its stream
+    // started again: the next render jumps the mapping to the clock at once
+    // instead of following it slowly. Safe from any processor.
+    void resync();
     // Renders frames into out that follow the ones the last call rendered,
     // each change played at the frame of its time: the frames end kDelayUs
     // before now_us, give or take the pump's jitter, which render follows
-    // slowly. Only one processor renders.
+    // slowly, by at most four frames a call, and which it jumps to at once
+    // after resync() or when further than 50 ms off. The output filter keeps
+    // its state across a jump. Only one processor renders.
     void render(PaulaMixer& mixer, i16* out, u32 frames, u64 now_us);
 
 private:
@@ -153,8 +160,8 @@ private:
     // within a line.
     static constexpr u64 kFetchClocks = 227;
     // How long a channel that plays the same block over and over goes
-    // before the mixer hears of it again, so that its voice, whose step is
-    // rounded, keeps to the clock.
+    // before the mixer hears of it again, so that a voice that has left the
+    // block is followed back to it.
     static constexpr u64 kResyncNs = 20'000'000;
 
     struct Channel {
@@ -192,6 +199,7 @@ private:
         u8 channel;
         u8 what;
         u16 word;
+        bool same;
     };
 
     static u32 bytes_of(u16 length);
@@ -209,7 +217,7 @@ private:
     static void request(Channel& c, u64 at_ns);
     void advance(u64 until_ns);
     void reload(u32 index, u64 until_ns);
-    void record(u32 index, u8 what, u64 at_ns);
+    void record(u32 index, u8 what, u64 at_ns, bool same = false);
     void update_due();
     // Moves the changes made up to until_us, oldest first, to taken_.
     u32 take(u64 until_us);
@@ -237,6 +245,7 @@ private:
     // when timed_.
     u64 rendered_;
     bool timed_;
+    bool resync_;
     PaulaFilter filter_;
     PaulaCounters counters_;
 };

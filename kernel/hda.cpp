@@ -800,7 +800,8 @@ bool hda_quiesce() {
     return wait_for<u32>(regs, kGctl, kGctlRunning, 0, kResetTimeoutUs);
 }
 
-void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound) {
+void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound,
+              void (*resync)(void* ctx)) {
     if (!hda.ready) {
         return;
     }
@@ -897,6 +898,9 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     const HdaSpan span = hda_fill_span(play, hda.write_frame, hda.guard_frames);
     if (span.restarted) {
         bump(counters.fill_resets);
+    }
+    if (resync != nullptr && (action == HdaRunGate::Action::Start || span.restarted)) {
+        resync(ctx);
     }
     u32 at = span.start;
     for (u32 left = span.frames; left != 0;) {

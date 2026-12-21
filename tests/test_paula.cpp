@@ -42,6 +42,13 @@ constexpr u32 kSample = 0x1000;
 constexpr u32 kLoop = 0x2000;
 constexpr u32 kOther = 0x3000;
 
+// One cycle of a sine, 32 signed bytes that meet at the loop point, so a
+// block that repeats has no step of its own.
+constexpr i8 kSine[32] = {
+    0,    23,   46,   67,   85,   100,  111,  118,  120,  118,  111,
+    100,  85,   67,   46,   23,   0,    -23,  -46,  -67,  -85,  -100,
+    -111, -118, -120, -118, -111, -100, -85,  -67,  -46,  -23};
+
 // The custom chips with a mixer that records the addresses it reads.
 struct Rig {
     Rig() {
@@ -109,6 +116,44 @@ struct Rig {
 
     CustomChips chips{};
     PaulaMixer mixer;
+    std::vector<u32> reads;
+    u64 now = 0;
+};
+
+// The custom chips and a mixer whose reader returns the bytes kept for each
+// address, so that the output follows what a channel plays.
+struct SampleRig {
+    SampleRig() {
+        chips.reset();
+        mixer.set_reader(read, this);
+    }
+
+    static u64 clock(void* ctx) { return static_cast<SampleRig*>(ctx)->now; }
+
+    void timed() { chips.paula().set_clock(clock, this); }
+
+    static i8 read(void* ctx, u32 address) {
+        SampleRig& r = *static_cast<SampleRig*>(ctx);
+        r.reads.push_back(address);
+        return r.memory[address % static_cast<u32>(r.memory.size())];
+    }
+
+    void location(u32 channel, u32 address, u16 words) {
+        chips.write_word(AUD0LCH + channel * kAud1, static_cast<u16>(address >> 16));
+        chips.write_word(AUD0LCL + channel * kAud1, static_cast<u16>(address));
+        chips.write_word(AUD0LEN + channel * kAud1, words);
+    }
+
+    // Renders frames that end kDelayUs before now, appending them.
+    void render_into(u32 frames, std::vector<i16>& out) {
+        const usize at = out.size();
+        out.resize(at + frames * 2);
+        chips.paula().render(mixer, out.data() + at, frames, now);
+    }
+
+    CustomChips chips{};
+    PaulaMixer mixer;
+    std::vector<i8> memory = std::vector<i8>(0x10000);
     std::vector<u32> reads;
     u64 now = 0;
 };
@@ -452,6 +497,91 @@ void a_restart_plays_the_new_block_and_length_zero_is_long() {
     CHECK(r.reads.back() > kOther + 1000);
 }
 
+// The largest step between two frames of the same channel.
+u32 largest_step(const std::vector<i16>& samples) {
+    u32 largest = 0;
+    for (usize i = 2; i < samples.size(); ++i) {
+        const i32 diff = static_cast<i32>(samples[i]) - static_cast<i32>(samples[i - 2]);
+        const u32 step = static_cast<u32>(diff < 0 ? -diff : diff);
+        largest = step > largest ? step : largest;
+    }
+    return largest;
+}
+
+// A shift of the mapping makes the frames catch up with the clock while
+// Paula's 20 ms resyncs of a looping block leave its voice where it is.
+void a_mapping_shift_keeps_a_looping_block_smooth() {
+    const auto run = [](bool shifted) {
+        SampleRig r;
+        r.timed();
+        for (u32 i = 0; i < 32; ++i) {
+            r.memory[kLoop + i] = kSine[i];
+        }
+        r.now = 1000;
+        r.location(0, kLoop, 16);
+        r.chips.write_word(AUD0PER, 428);
+        r.chips.write_word(AUD0VOL, 64);
+        r.chips.write_word(CustomChips::DMACON, 0x8201);
+        std::vector<i16> samples;
+        r.now = 99000;
+        for (u32 call = 0; call < 200; ++call) {
+            r.now += 1000;
+            if (shifted && call == 60) {
+                r.now += 417;
+            }
+            r.render_into(48, samples);
+        }
+        const PaulaCounters counters = r.chips.paula().counters() + r.mixer.counters();
+        CHECK_EQ(counters.follow_restarts, 0u);
+        return samples;
+    };
+    const std::vector<i16> reference = run(false);
+    const std::vector<i16> shifted = run(true);
+    const u32 reference_step = largest_step(reference);
+    CHECK(reference_step > 0);
+    CHECK(largest_step(shifted) <= reference_step);
+}
+
+// A resync jumps the frames to the clock without clearing the output
+// filter, whose steady level would otherwise climb from silence.
+void resync_jumps_to_the_clock_keeping_the_filter() {
+    SampleRig r;
+    r.timed();
+    for (u32 i = 0; i < 32; ++i) {
+        r.memory[kLoop + i] = 100;
+    }
+    r.now = 1000;
+    r.location(0, kLoop, 16);
+    r.chips.write_word(AUD0PER, 428);
+    r.chips.write_word(AUD0VOL, 64);
+    r.chips.write_word(CustomChips::DMACON, 0x8201);
+    std::vector<i16> samples;
+    r.now = 99000;
+    for (u32 call = 0; call < 20; ++call) {
+        r.now += 1000;
+        r.render_into(48, samples);
+    }
+    // Voice 0 plays on the left channel, where the level is heard.
+    const i16 level = samples[samples.size() - 2];
+    CHECK(level > 0);
+    const i32 tolerance = level / 10;
+
+    r.chips.paula().resync();
+    const u32 before = r.chips.paula().counters().resyncs;
+    r.now += 30000;
+    std::vector<i16> after;
+    r.render_into(48, after);
+    CHECK(after[0] >= level - tolerance && after[0] <= level + tolerance);
+    CHECK_EQ(r.chips.paula().counters().resyncs, before + 1u);
+
+    const u32 before_far = r.chips.paula().counters().resyncs;
+    r.now += 200000;
+    std::vector<i16> far;
+    r.render_into(48, far);
+    CHECK(far[0] >= level - tolerance && far[0] <= level + tolerance);
+    CHECK_EQ(r.chips.paula().counters().resyncs, before_far + 1u);
+}
+
 }  // namespace
 
 int main() {
@@ -462,6 +592,8 @@ int main() {
     a_quick_restart_is_heard_at_its_time();
     the_frames_follow_the_clock();
     counters_report_resyncs_and_dropped_changes();
+    a_mapping_shift_keeps_a_looping_block_smooth();
+    resync_jumps_to_the_clock_keeping_the_filter();
     the_newest_changes_are_kept();
     a_channel_asks_as_each_block_starts();
     requests_nobody_saw_are_one();

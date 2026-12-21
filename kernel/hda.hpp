@@ -335,14 +335,18 @@ void hda_log_codecs();
 
 // Keeps the ring written kHdaLeadFrames ahead of the play position. `fill`
 // writes up to `frames` interleaved stereo frames to `out` and returns how
-// many it wrote; the rest is written as silence. `sound` says whether there
-// is anything to be heard: after kHdaStopAfterUs of silence the stream
-// stops, and the first sound starts it again. It also follows the headphone
-// jack about ten times a second. Call it every few milliseconds: a pump
-// later than the lead less the guard, about 40 ms, restarts the fill past
-// the play position and plays silence for the missing frames, and after
-// 43 ms the watch stops the stream. Does nothing unless hda_ready(), and a
-// call that finds another pump under way returns without doing anything.
-void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound);
+// many it wrote; the rest is written as silence. `resync`, when given, is
+// called with ctx before the fill when the fill restarted past the play
+// position or the stream started again, so that what fill renders from the
+// clock jumps with it. `sound` says whether there is anything to be heard:
+// after kHdaStopAfterUs of silence the stream stops, and the first sound
+// starts it again. It also follows the headphone jack about ten times a
+// second. Call it every few milliseconds: a pump later than the lead less
+// the guard, about 40 ms, restarts the fill past the play position and
+// plays silence for the missing frames, and after 43 ms the watch stops the
+// stream. Does nothing unless hda_ready(), and a call that finds another
+// pump under way returns without doing anything.
+void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound,
+              void (*resync)(void* ctx) = nullptr);
 
 }

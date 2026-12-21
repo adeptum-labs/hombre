@@ -1724,6 +1724,8 @@ u32 audio_fill(void*, i16* out, u32 frames) {
     return filled;
 }
 
+void audio_resync(void*) { amiga_hardware.custom().paula().resync(); }
+
 // Whether anything is to be heard: audio.device plays or waits for a
 // cycle, or a Paula channel's DMA is on.
 bool sound_to_play() {
@@ -1762,7 +1764,7 @@ bool may_slow_first(void*, bool all_idle) {
 void pump_audio() {
     static u64 last_us = 0;
     if (hda_ready()) {
-        hda_pump(&audio_fill, nullptr, sound_to_play());
+        hda_pump(&audio_fill, nullptr, sound_to_play(), &audio_resync);
         audio_device.deliver();
         return;
     }
@@ -4945,7 +4947,7 @@ void m68k_audio_tick() {
         return;
     }
     if (hda_pump_late(clock_us(), hda_last_pump_us())) {
-        hda_pump(&audio_fill, nullptr, sound_to_play());
+        hda_pump(&audio_fill, nullptr, sound_to_play(), &audio_resync);
     }
     hda_watch(clock_us());
 }
