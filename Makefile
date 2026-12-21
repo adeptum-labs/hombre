@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-copper check-pacing check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1905,6 +1905,28 @@ check-copper: image $(TEST_DISK)
 	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
+
+# Runs copperirq from the shell on one and four processors: its copper list
+# raises an interrupt every line and the program's own handler edits the
+# next pass, so the copper has to wait for the handler. Two screendumps
+# have to show the lines alternate red and blue, green and yellow as
+# listed (tools/ppm_stripes.py), and a click gives the shell back with the
+# program returning 0.
+COPPERIRQ_SHOTS := $(BUILD)/copperirq
+COPPERIRQ_RUN := screendump $(COPPERIRQ_SHOTS)-1.ppm;$(MONITOR_STEP);screendump $(COPPERIRQ_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)
+
+check-copperirq: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(COPPERIRQ_SHOTS)-1.ppm $(COPPERIRQ_SHOTS)-2.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "c o p p e r i r q ret" \
+	        --mouse-after "display: chip set shown" --mouse "$(COPPERIRQ_RUN)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:copperirq returned 0" && \
+	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-1.ppm 100 && \
+	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-2.ppm 100 || exit 1; \
+	done
 
 # Runs vblwait from the shell on one and four processors: while it holds
 # the display and Forbid, its wait loops halt their core, and two chipset
@@ -3531,7 +3553,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest wbtask directdraw ssptest vblwait pacetest
+                 hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
