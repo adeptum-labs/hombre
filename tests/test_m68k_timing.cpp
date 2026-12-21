@@ -65,6 +65,14 @@ void both(std::initializer_list<u16> words, u32 on_68000, u32 on_68020) {
     check_time(words, CpuModel::M68020, on_68020);
 }
 
+timing::Accesses accesses_of(std::initializer_list<u16> words, CpuModel model) {
+    return timing::accesses(decoded(words, model), model);
+}
+
+void check_accesses(std::initializer_list<u16> words, CpuModel model, u32 total) {
+    CHECK_EQ(accesses_of(words, model).total(), total);
+}
+
 // Tables 8-1 to 8-3: effective addresses and MOVE.
 void move_takes_source_and_destination_times() {
     both({0x4E71}, 4, 2);                   // nop
@@ -275,6 +283,42 @@ void fallback_times() {
     check_time({0x4E72, 0x2700}, CpuModel::M68000, 4);
 }
 
+// Chip bus accesses: the (r/w) columns of tables 8-1 to 8-14.
+void chip_bus_accesses() {
+    const timing::Accesses dbf = accesses_of({0x51CF, 0xFFFE}, CpuModel::M68000);
+    CHECK_EQ(dbf.fetch, 2u);  // dbf d7,* taken, words 2
+    CHECK_EQ(dbf.total(), 2u);
+    check_accesses({0x66FE}, CpuModel::M68000, 2);          // bne.s taken
+    check_accesses({0x3200}, CpuModel::M68000, 1);          // move.w d0,d1
+    check_accesses({0x22D8}, CpuModel::M68000, 5);          // move.l (a0)+,(a1)+
+    // move.w #$1234,$dff180
+    check_accesses({0x33FC, 0x1234, 0x00DF, 0xF180}, CpuModel::M68000, 5);
+    check_accesses({0x4250}, CpuModel::M68000, 3);          // clr.w (a0)
+    check_accesses({0xD190}, CpuModel::M68000, 5);          // add.l d0,(a0)
+    check_accesses({0xC0D0}, CpuModel::M68000, 2);          // mulu.w (a0),d0
+    check_accesses({0x48E7, 0x00FF}, CpuModel::M68000, 18); // movem.l d0-d7,-(sp)
+    check_accesses({0x4CDF, 0x00FF}, CpuModel::M68000, 19); // movem.l (sp)+,d0-d7
+    check_accesses({0x6100, 0x0004}, CpuModel::M68000, 4);  // bsr.w
+    check_accesses({0x4E90}, CpuModel::M68000, 4);          // jsr (a0)
+    check_accesses({0x4E75}, CpuModel::M68000, 4);          // rts
+    check_accesses({0x4E73}, CpuModel::M68000, 5);          // rte
+    check_accesses({0x4850}, CpuModel::M68000, 3);          // pea (a0)
+    check_accesses({0x4E56, 0xFFF8}, CpuModel::M68000, 4);  // link a6,#-8
+    check_accesses({0x4E5E}, CpuModel::M68000, 3);          // unlk a6
+    check_accesses({0x43E8, 0x0004}, CpuModel::M68000, 2);  // lea 4(a0),a1
+    check_accesses({0x08D0, 0x0003}, CpuModel::M68000, 4);  // bset #3,(a0)
+    check_accesses({0xB348}, CpuModel::M68000, 3);          // cmpm.w (a0)+,(a1)+
+    check_accesses({0xE748}, CpuModel::M68000, 1);          // lsl.w #3,d0
+
+    const timing::Accesses move_l = accesses_of({0x2010}, CpuModel::M68020);
+    CHECK_EQ(move_l.fetch, 0);  // move.l (a0),d0
+    CHECK_EQ(move_l.src, 1);
+    const timing::Accesses movem = accesses_of({0x48E7, 0x00FF}, CpuModel::M68020);
+    CHECK_EQ(movem.dst, 8);  // movem.l d0-d7,-(sp)
+    check_accesses({0xA000}, CpuModel::M68000, 0);  // a-line native
+    check_accesses({0xA000}, CpuModel::M68020, 0);
+}
+
 }
 
 int main() {
@@ -292,5 +336,6 @@ int main() {
     the_68020_table();
     the_68020_effective_addresses();
     fallback_times();
+    chip_bus_accesses();
     return check::finish("test_m68k_timing");
 }

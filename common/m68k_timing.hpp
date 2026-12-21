@@ -66,6 +66,11 @@
 // round. fall_cycles() is the other outcome: Bcc falling through, and DBcc
 // ending (expired), the larger of its two non-counting times; other
 // instructions are as cycles().
+//
+// accesses() gives the chip bus accesses of an instruction: on the 68000 the
+// r and w totals of the (r/w) columns of the same tables; on the 68020
+// instruction fetches are taken as cache hits and so count 0, and a long is
+// one access.
 
 namespace hombre::m68k::timing {
 
@@ -720,6 +725,248 @@ inline u32 fall_cycles(const Insn& in, CpuModel model) {
         return 10;
     }
     return detail::cycles020(in);
+}
+
+// Chip bus accesses of an instruction, from the tables' (r/w) columns.
+struct Accesses {
+    u8 fetch;  // instruction stream words read; 0 on the 68020 (cache-hit assumption)
+    u8 src;    // through the source effective address
+    u8 dst;    // through the destination (a read-modify-write counts both the read and the write)
+    u8 stack;  // implicit through A7: JSR/BSR/RTS/RTR/RTE/PEA/LINK/UNLK/TRAP
+    constexpr u32 total() const { return u32{fetch} + src + dst + stack; }
+};
+
+namespace detail {
+
+inline bool memory_operand(Mode mode) {
+    switch (mode) {
+    case Mode::AnInd:
+    case Mode::AnPost:
+    case Mode::AnPre:
+    case Mode::AnDisp:
+    case Mode::AnIndex:
+    case Mode::AbsW:
+    case Mode::AbsL:
+    case Mode::PcDisp:
+    case Mode::PcIndex:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline u8 sat8(u32 n) {
+    return static_cast<u8>(n > 0xFF ? 0xFF : n);
+}
+
+// Bus accesses of one read or write of ea; 0 for a register or immediate.
+inline u32 operand_access(const Ea& ea, Size size, CpuModel model) {
+    if (!memory_operand(ea.mode)) {
+        return 0;
+    }
+    return model == CpuModel::M68000 && size == Size::Long ? 2 : 1;
+}
+
+inline u32 read_modify_write(const Ea& ea, Size size, CpuModel model) {
+    return 2 * operand_access(ea, size, model);
+}
+
+// The 68000 reads the destination before writing for CLR, Scc and MOVE from
+// SR; the 68020 writes it only.
+inline u32 written_dst(const Insn& in, CpuModel model) {
+    if (model == CpuModel::M68000) {
+        return read_modify_write(in.dst, in.size, model);
+    }
+    return operand_access(in.dst, in.size, model);
+}
+
+struct OperandAccesses {
+    u32 src;
+    u32 dst;
+};
+
+// MOVEM's mask word is decoded into the immediate operand.
+inline OperandAccesses movem_accesses(const Insn& in, CpuModel model) {
+    const bool store = in.src.mode == Mode::Imm;
+    const u32 regs = bits_in(store ? in.src.value : in.dst.value);
+    if (model == CpuModel::M68020) {
+        return store ? OperandAccesses{0, regs} : OperandAccesses{regs, 0};
+    }
+    const u32 bus = regs * (in.size == Size::Long ? 2 : 1);
+    return store ? OperandAccesses{0, bus} : OperandAccesses{bus + 1, 0};
+}
+
+// MOVEP transfers one byte per bus access on both processors.
+inline OperandAccesses movep_accesses(const Insn& in) {
+    const u32 n = in.size == Size::Long ? 4 : 2;
+    return memory_operand(in.dst.mode) ? OperandAccesses{0, n} : OperandAccesses{n, 0};
+}
+
+inline OperandAccesses operand_accesses(const Insn& in, CpuModel model) {
+    const Size size = in.size;
+    switch (in.op) {
+    case Op::MOVE:
+    case Op::MOVEA:
+        return {operand_access(in.src, size, model), operand_access(in.dst, size, model)};
+    case Op::MOVE_FROM_SR:
+    case Op::MOVE_FROM_CCR:
+    case Op::CLR:
+    case Op::Scc:
+        return {0, written_dst(in, model)};
+    case Op::MOVE_SR:
+    case Op::MOVE_CCR:
+    case Op::ADDA:
+    case Op::SUBA:
+    case Op::CMP:
+    case Op::CMPA:
+    case Op::CHK:
+    case Op::MULU:
+    case Op::MULS:
+    case Op::DIVU:
+    case Op::DIVS:
+    case Op::MULL:
+    case Op::DIVL:
+    case Op::CMP2:
+    case Op::CHK2:
+        return {operand_access(in.src, size, model), 0};
+    case Op::CMPI:
+    case Op::TST:
+    case Op::BTST:
+    case Op::MOVES:
+    case Op::BFTST:
+    case Op::BFEXTU:
+    case Op::BFEXTS:
+    case Op::BFFFO:
+        return {0, operand_access(in.dst, size, model)};
+    case Op::ADD:
+    case Op::SUB:
+    case Op::AND:
+    case Op::OR:
+    case Op::EOR:
+    case Op::ADDX:
+    case Op::SUBX:
+    case Op::ABCD:
+    case Op::SBCD:
+        return {operand_access(in.src, size, model),
+                read_modify_write(in.dst, size, model)};
+    case Op::ADDI:
+    case Op::SUBI:
+    case Op::ANDI:
+    case Op::ORI:
+    case Op::EORI:
+    case Op::ADDQ:
+    case Op::SUBQ:
+    case Op::NEG:
+    case Op::NEGX:
+    case Op::NOT:
+    case Op::NBCD:
+    case Op::TAS:
+    case Op::BCHG:
+    case Op::BCLR:
+    case Op::BSET:
+    case Op::BFCHG:
+    case Op::BFCLR:
+    case Op::BFSET:
+    case Op::BFINS:
+    case Op::ASL:
+    case Op::ASR:
+    case Op::LSL:
+    case Op::LSR:
+    case Op::ROL:
+    case Op::ROR:
+    case Op::ROXL:
+    case Op::ROXR:
+        return {0, read_modify_write(in.dst, size, model)};
+    case Op::CMPM:
+    case Op::PACK:
+    case Op::UNPK:
+        return {operand_access(in.src, size, model), operand_access(in.dst, size, model)};
+    case Op::MOVEM:
+        return movem_accesses(in, model);
+    case Op::MOVEP:
+        return movep_accesses(in);
+    case Op::CAS:
+        return {0, read_modify_write(in.dst, size, model)};
+    default:
+        return {0, 0};
+    }
+}
+
+inline u32 fetch68000(const Insn& in) {
+    switch (in.op) {
+    case Op::ALine:
+        return 0;
+    case Op::STOP:
+        return 1;  // Table 8-13 lists STOP as 4(1/0).
+    case Op::Bcc:
+    case Op::BRA:
+    case Op::BSR:
+    case Op::DBcc:
+    case Op::JMP:
+    case Op::JSR:
+    case Op::RTS:
+    case Op::RTR:
+    case Op::RTE:
+    case Op::TRAP:
+        return in.words > 2 ? in.words : 2;
+    default:
+        return in.words;
+    }
+}
+
+inline u32 stack68000(const Insn& in) {
+    switch (in.op) {
+    case Op::JSR:
+    case Op::BSR:
+    case Op::PEA:
+    case Op::LINK:
+    case Op::UNLK:
+    case Op::RTS:
+        return 2;
+    case Op::RTR:
+    case Op::RTE:
+    case Op::TRAP:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
+inline u32 stack020(const Insn& in) {
+    switch (in.op) {
+    case Op::JSR:
+    case Op::BSR:
+    case Op::PEA:
+    case Op::LINK:
+    case Op::UNLK:
+    case Op::RTS:
+    case Op::RTD:
+        return 1;
+    case Op::RTR:
+    case Op::RTE:
+    case Op::TRAP:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+inline Accesses accesses68000(const Insn& in) {
+    const OperandAccesses ops = operand_accesses(in, CpuModel::M68000);
+    return Accesses{sat8(fetch68000(in)), sat8(ops.src), sat8(ops.dst),
+                    sat8(stack68000(in))};
+}
+
+inline Accesses accesses020(const Insn& in) {
+    const OperandAccesses ops = operand_accesses(in, CpuModel::M68020);
+    return Accesses{0, sat8(ops.src), sat8(ops.dst), sat8(stack020(in))};
+}
+
+}
+
+// Chip bus accesses of in, a branch counted as taken as in cycles().
+inline Accesses accesses(const Insn& in, CpuModel model) {
+    return model == CpuModel::M68000 ? detail::accesses68000(in) : detail::accesses020(in);
 }
 
 }
