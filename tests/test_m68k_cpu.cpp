@@ -165,6 +165,18 @@ void exit_reasons_have_names() {
     CHECK(std::string_view(exit_reason_name(static_cast<ExitReason>(99))) == "?");
 }
 
+void only_chip_ram_and_the_custom_registers_are_on_the_chip_bus() {
+    CHECK(!on_chip_bus(0x407));
+    CHECK(on_chip_bus(0x408));
+    CHECK(on_chip_bus(0x9FFFFF));
+    CHECK(!on_chip_bus(0xBFE001));
+    CHECK(on_chip_bus(0xDFF180));
+    CHECK(!on_chip_bus(0xF80000));
+    CHECK(on_chip_bus(0x1000000));
+    CHECK(on_chip_bus(kChipBytes - 1));
+    CHECK(!on_chip_bus(kChipBytes));
+}
+
 }
 
 int main() {
@@ -177,5 +189,6 @@ int main() {
     ranges_are_checked_without_wrapping();
     user_stack_pointer_is_its_own_register();
     exit_reasons_have_names();
+    only_chip_ram_and_the_custom_registers_are_on_the_chip_bus();
     return check::finish("test_m68k_cpu");
 }

@@ -217,4 +217,19 @@ constexpr u32 kFastBytes = kGuestBytes - kChipBytes;
 static_assert(kGuestBytes % (2u << 20) == 0 && kChipBytes % (2u << 20) == 0);
 static_assert(kFastBytes == 1914u << 20);
 
+// Whether an access to address goes over the chip bus, where it waits for the DMA's slots:
+// chip RAM, [0x408, kHardwareStart) and [kHardwareEnd, kChipBytes) (above the Jit stubs),
+// and the custom chips' registers (0xDFF000-0xDFFFFF). Fast RAM, the CIAs (E clock, not
+// the chip bus), the ROM and the rest of the hardware range are not. Memory mapped at
+// 0xC00000 as an A500's would be on the chip bus; Hombre maps none there.
+constexpr bool on_chip_bus(u32 address) {
+    constexpr u32 kJitStubEnd = 0x408;
+    constexpr u32 kCustomStart = 0xDFF000;
+    constexpr u32 kCustomEnd = 0xE00000;
+    const bool chip_ram = address >= kJitStubEnd && address < kChipBytes &&
+                          (address < kHardwareStart || address >= kHardwareEnd);
+    const bool custom_registers = address >= kCustomStart && address < kCustomEnd;
+    return chip_ram || custom_registers;
+}
+
 }

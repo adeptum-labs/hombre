@@ -247,6 +247,47 @@ void an_hour_of_blocks_folds_to_the_exact_lead() {
     an_hour_at(kPal68020);
 }
 
+void a_68000_block_pays_its_bus_slots() {
+    CHECK_EQ(lanes(1, 2, 3), u64{0x0003'0000'0200'0001});
+    CHECK_EQ(fold_cycles(lanes(0, 2, 2), CpuModel::M68000, kBusFreeOne), u64{10});
+    CHECK_EQ(fold_cycles(lanes(0, 0, 2), CpuModel::M68000, kBusFreeOne), u64{8});
+    CHECK_EQ(fold_cycles(lanes(0, 2, 2), CpuModel::M68000, 436), u64{24});
+    CHECK_EQ(fold_cycles(lanes(0, 0, 2), CpuModel::M68000, 436), u64{19});
+}
+
+void the_numerator_of_a_loop_does_not_round_per_turn() {
+    const u64 one_turn = fold_numerator(lanes(0, 2, 2), CpuModel::M68000, 436);
+    CHECK_EQ(one_turn, u64{10240});
+    CHECK_EQ(one_turn * 61441, u64{629155840});
+    CHECK_EQ((one_turn * 61441 + 435) / 436, u64{1443018});
+}
+
+void a_68020_pays_eight_cycles_per_chip_slot() {
+    for (u32 free : {kBusFreeLeast, 436u, kBusFreeOne}) {
+        CHECK_EQ(fold_cycles(lanes(6, 0, 0), CpuModel::M68020, free), u64{6});
+    }
+    CHECK_EQ(fold_cycles(lanes(0, 0, 1), CpuModel::M68020, kBusFreeOne), u64{8});
+}
+
+void the_free_share_is_clamped() {
+    const u64 raw = lanes(0, 2, 2);
+    CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 0), fold_cycles(raw, CpuModel::M68000, 16));
+    CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 5000), fold_cycles(raw, CpuModel::M68000, 1024));
+    CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 0), u64{640});
+    CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 5000), u64{10});
+    CHECK_EQ(fold_numerator(raw, CpuModel::M68000, 0), fold_numerator(raw, CpuModel::M68000, 16));
+    CHECK_EQ(fold_numerator(raw, CpuModel::M68000, 5000),
+             fold_numerator(raw, CpuModel::M68000, 1024));
+}
+
+void lanes_saturate_each_field_without_carrying() {
+    const u64 saturated_plain = lanes(0x2000000, 0, 0);
+    CHECK_EQ(saturated_plain & kLanePlain, u64{0xFFFFFF});
+    CHECK_EQ(saturated_plain & kLaneStretch, u64{0});
+    CHECK_EQ(saturated_plain & kLaneChip, u64{0});
+    CHECK_EQ(lanes(0, 0, 0x20000), u64{0xFFFF'0000'0000'0000});
+}
+
 }  // namespace
 
 int main() {
@@ -261,5 +302,10 @@ int main() {
     a_look_returns_the_due_time_only_past_its_limit();
     settling_keeps_a_lead_and_drops_a_debt();
     an_hour_of_blocks_folds_to_the_exact_lead();
+    a_68000_block_pays_its_bus_slots();
+    the_numerator_of_a_loop_does_not_round_per_turn();
+    a_68020_pays_eight_cycles_per_chip_slot();
+    the_free_share_is_clamped();
+    lanes_saturate_each_field_without_carrying();
     return check::finish("test_m68k_pace");
 }
