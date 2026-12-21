@@ -90,10 +90,12 @@ constexpr u32 kSdSts = 0x03;
 constexpr u32 kSdLpib = 0x04;
 constexpr u32 kSdCbl = 0x08;
 constexpr u32 kSdLvi = 0x0C;
+constexpr u32 kSdFifos = 0x10;
 constexpr u32 kSdFmt = 0x12;
 constexpr u32 kSdBdl = 0x18;
 constexpr u8 kSdReset = 1u << 0;
 constexpr u8 kSdRun = 1u << 1;
+constexpr u8 kSdFifoError = 0x08;  // FIFOE
 constexpr u8 kSdStatusClear = 0x1C;  // BCIS, FIFOE and DESE
 
 constexpr u64 kResetTimeoutUs = 100000;
@@ -150,6 +152,9 @@ struct Hda {
     HdaCodecState codec_state{};
     i16* samples = nullptr;
     u32 write_frame = 0;
+    u32 guard_frames = kHdaGuardMinFrames;
+    u32 last_play = 0;
+    bool have_play = false;
     HdaRunGate gate;
     u64 next_sense_us = 0;
     bool ready = false;
@@ -160,6 +165,15 @@ constinit Hda hda{};
 constinit u64 last_pump_us = 0;
 constinit u32 stalled = 0;
 constinit HdaPumpTurn pump_turn;
+constinit HdaCounters counters{};
+// The last raw LPIB read and when it last changed, for spotting a stall.
+constinit u32 stall_lpib = 0;
+constinit u64 stall_us = 0;
+constinit bool stall_known = false;
+
+void bump(u32& counter) {
+    __atomic_fetch_add(&counter, 1u, __ATOMIC_RELAXED);
+}
 
 // Gives the pump turn back on every return, granted or not.
 struct PumpTurnGuard {
@@ -725,6 +739,11 @@ bool hda_init(MmioMapper& mmio, PhysAllocator& pages) {
     if (!start_stream(dma)) {
         return fail(pages, "output stream does not reset");
     }
+    hda.guard_frames = hda_guard_frames(read<u16>(hda.stream, kSdFifos));
+    char guard_line[32];
+    detail::TextBuilder text(guard_line, sizeof guard_line);
+    text.field("guard ", hda.guard_frames, " frames");
+    log(guard_line);
     hda.samples = reinterpret_cast<i16*>(dma + kSamplesOffset);
     hda.gate.started(clock_us());
     hda.ready = true;
@@ -770,40 +789,86 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
     if (!turn.entered) {
         return;
     }
-    if (hda.codec_state.headphone_sense) {
-        const u64 now = clock_us();
-        if (now >= hda.next_sense_us) {
-            hda.next_sense_us = now + kSensePollUs;
-            if (hda_codec_poll_sense(hda.codec_state, verbs())) {
-                log(hda.codec_state.headphones ? "headphones plugged, speaker off"
-                                               : "headphones removed, speaker on");
-            }
+    const u64 now = clock_us();
+    const u64 previous_pump_us = __atomic_load_n(&last_pump_us, __ATOMIC_RELAXED);
+    if (previous_pump_us != 0 && now > previous_pump_us) {
+        const u64 gap = now - previous_pump_us;
+        if (gap > __atomic_load_n(&counters.max_gap_us, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&counters.max_gap_us, static_cast<u32>(gap), __ATOMIC_RELAXED);
+        }
+        if (gap > 16000) {
+            bump(counters.late_16);
+        }
+        if (gap > 21333) {
+            bump(counters.late_21);
+        }
+        if (gap > 42667) {
+            bump(counters.late_42);
         }
     }
-    __atomic_store_n(&last_pump_us, clock_us(), __ATOMIC_RELAXED);
+    if (hda.codec_state.headphone_sense && now >= hda.next_sense_us) {
+        hda.next_sense_us = now + kSensePollUs;
+        if (hda_codec_poll_sense(hda.codec_state, verbs())) {
+            log(hda.codec_state.headphones ? "headphones plugged, speaker off"
+                                           : "headphones removed, speaker on");
+        }
+    }
+    __atomic_store_n(&last_pump_us, now, __ATOMIC_RELAXED);
     // A stream hda_watch stopped runs again from silence, as a new one.
     const bool resumed = __atomic_exchange_n(&stalled, 0u, __ATOMIC_ACQ_REL) != 0;
-    HdaRunGate::Action action = hda.gate.pump(clock_us(), sound);
+    if (resumed) {
+        bump(counters.watch_restarts);
+        stall_known = false;
+    }
+    HdaRunGate::Action action = hda.gate.pump(now, sound);
     if (resumed && action == HdaRunGate::Action::Keep && hda.gate.running()) {
         action = HdaRunGate::Action::Start;
     }
     if (action == HdaRunGate::Action::Stop) {
         // The ring holds silence by now: the stream stops without a click.
         write<u8>(hda.stream, kSdCtl, 0);
+        stall_known = false;
+        hda.have_play = false;
         return;
     }
     if (action == HdaRunGate::Action::Start) {
+        stall_known = false;
         restart_stream();
     }
     if (!hda.gate.running()) {
         return;
     }
-    const u32 play = read<u32>(hda.stream, kSdLpib) / kHdaFrameBytes % kHdaRingFrames;
+    if ((read<u8>(hda.stream, kSdSts) & kSdFifoError) != 0) {
+        bump(counters.fifo_errors);
+        write<u8>(hda.stream, kSdSts, kSdFifoError);
+    }
+    const u32 lpib = read<u32>(hda.stream, kSdLpib);
+    if (stall_known && lpib == stall_lpib && now - stall_us > 10000) {
+        bump(counters.lpib_stalls);
+        stall_us = now;
+    } else if (!stall_known || lpib != stall_lpib) {
+        stall_lpib = lpib;
+        stall_us = now;
+        stall_known = true;
+    }
+    const u32 play = lpib / kHdaFrameBytes % kHdaRingFrames;
+    if (action == HdaRunGate::Action::Start) {
+        hda.have_play = false;
+    }
+    if (hda.have_play) {
+        const bool whole = previous_pump_us != 0 && now - previous_pump_us >= kHdaRingUs;
+        hda_clear_played(hda.samples, hda.last_play, play, whole);
+    }
+    hda.last_play = play;
+    hda.have_play = true;
     if (action == HdaRunGate::Action::Start) {
         // Where a stream runs on from is known only once it runs.
         hda.write_frame = (play + kHdaLeadFrames) % kHdaRingFrames;
     }
-    const HdaSpan span = hda_fill_span(play, hda.write_frame);
+    const HdaSpan span = hda_fill_span(play, hda.write_frame, hda.guard_frames);
+    if (span.restarted) {
+        bump(counters.fill_resets);
+    }
     u32 at = span.start;
     for (u32 left = span.frames; left != 0;) {
         const u32 piece = left < kHdaRingFrames - at ? left : kHdaRingFrames - at;
@@ -816,10 +881,27 @@ void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool soun
         at = (at + piece) % kHdaRingFrames;
         left -= piece;
     }
+    if (span.restarted && span.frames != 0) {
+        hda_fade_in(hda.samples, span.start, span.frames, kHdaFadeFrames);
+    }
+    // The next pump overwrites this tail; it plays only if that pump is late.
+    hda_fade_tail(hda.samples, at, kHdaFadeFrames);
     // Drains the CPU's store buffer so the controller's next fetch sees the
     // new frames.
     memory_fence();
     hda.write_frame = at;
+}
+
+HdaCounters hda_take_counters() {
+    return HdaCounters{__atomic_load_n(&counters.late_16, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.late_21, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.late_42, __ATOMIC_RELAXED),
+                       __atomic_exchange_n(&counters.max_gap_us, 0u, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.fill_resets, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.watch_stops, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.watch_restarts, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.lpib_stalls, __ATOMIC_RELAXED),
+                       __atomic_load_n(&counters.fifo_errors, __ATOMIC_RELAXED)};
 }
 
 u64 hda_last_pump_us() {
@@ -835,6 +917,7 @@ void hda_watch(u64 now_us) {
         return;
     }
     write<u8>(hda.stream, kSdCtl, 0);
+    bump(counters.watch_stops);
     __atomic_store_n(&stalled, 1u, __ATOMIC_RELEASE);
 }
 

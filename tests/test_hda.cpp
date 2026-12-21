@@ -24,9 +24,13 @@
 #include "check.hpp"
 #include "hda.hpp"
 
+#include <vector>
+
 using namespace hombre;
 
 namespace {
+
+constexpr u32 kTestGuard = 96;
 
 void verbs_pack_their_fields() {
     CHECK_EQ(hda_verb(0, 0, 0xF00, 0x00), 0x000F0000u);
@@ -127,67 +131,235 @@ void ring_sizes() {
     CHECK_EQ(hda_ring_size(0x03).entries, 2u);
 }
 
+void guard_frames_follow_the_fifo() {
+    CHECK_EQ(hda_guard_frames(0), 64u);
+    CHECK_EQ(hda_guard_frames(128), 64u);
+    CHECK_EQ(hda_guard_frames(192), 96u);
+    CHECK_EQ(hda_guard_frames(256), 128u);
+    CHECK_EQ(hda_guard_frames(4096), 128u);
+}
+
 void fill_starts_past_the_guard() {
-    const HdaSpan span = hda_fill_span(0, 0);
-    CHECK_EQ(span.start, kHdaGuardFrames);
-    CHECK_EQ(span.frames, kHdaLeadFrames - kHdaGuardFrames);
+    const HdaSpan span = hda_fill_span(0, 0, kTestGuard);
+    CHECK_EQ(span.start, kTestGuard);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
 }
 
 void fill_tops_up_to_the_lead() {
-    HdaSpan span = hda_fill_span(100, 2048);
+    HdaSpan span = hda_fill_span(100, 2048, kTestGuard);
     CHECK_EQ(span.start, 2048u);
     CHECK_EQ(span.frames, 100u);
+    CHECK(!span.restarted);
 
-    span = hda_fill_span(0, 2048);
+    span = hda_fill_span(0, 2048, kTestGuard);
     CHECK_EQ(span.frames, 0u);
+    CHECK(!span.restarted);
 
-    span = hda_fill_span(1024, 2048);
+    span = hda_fill_span(1024, 2048, kTestGuard);
     CHECK_EQ(span.start, 2048u);
     CHECK_EQ(span.frames, 1024u);
+    CHECK(!span.restarted);
 }
 
 void fill_wraps_around_the_ring() {
-    HdaSpan span = hda_fill_span(4000, 1852);
+    HdaSpan span = hda_fill_span(4000, 1852, kTestGuard);
     CHECK_EQ(span.start, 1852u);
     CHECK_EQ(span.frames, 100u);
+    CHECK(!span.restarted);
 
-    span = hda_fill_span(3500, 904);
+    span = hda_fill_span(3500, 904, kTestGuard);
     CHECK_EQ(span.start, 904u);
     CHECK_EQ(span.frames, 548u);
+    CHECK(!span.restarted);
 
-    span = hda_fill_span(3900, 1852);
+    span = hda_fill_span(3900, 1852, kTestGuard);
     CHECK_EQ(span.frames, 0u);
+    CHECK(!span.restarted);
 }
 
-void fill_restarts_when_too_close() {
-    HdaSpan span = hda_fill_span(1500, 2048);
-    CHECK_EQ(span.start, 2524u);
-    CHECK_EQ(span.frames, 1024u);
+void fill_keeps_a_short_lead() {
+    HdaSpan span = hda_fill_span(1500, 2048, kTestGuard);
+    CHECK_EQ(span.start, 2048u);
+    CHECK_EQ(span.frames, 1500u);
+    CHECK(!span.restarted);
 
-    span = hda_fill_span(3500, 3600);
-    CHECK_EQ(span.start, 428u);
-    CHECK_EQ(span.frames, 1024u);
+    span = hda_fill_span(3500, 3600, kTestGuard);
+    CHECK_EQ(span.start, 3600u);
+    CHECK_EQ(span.frames, 1948u);
+    CHECK(!span.restarted);
 }
 
 void fill_restarts_after_an_underrun() {
-    HdaSpan span = hda_fill_span(2100, 2048);
-    CHECK_EQ(span.start, 3124u);
-    CHECK_EQ(span.frames, 1024u);
+    HdaSpan span = hda_fill_span(2100, 2048, kTestGuard);
+    CHECK_EQ(span.start, 2196u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
 
-    span = hda_fill_span(100, 4000);
-    CHECK_EQ(span.start, 1124u);
-    CHECK_EQ(span.frames, 1024u);
+    span = hda_fill_span(100, 4000, kTestGuard);
+    CHECK_EQ(span.start, 196u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
 }
 
 void fill_never_reaches_the_guard() {
     for (u32 play = 0; play < kHdaRingFrames; play += 97) {
         for (u32 write = 0; write < kHdaRingFrames; write += 89) {
-            const HdaSpan span = hda_fill_span(play, write);
+            const HdaSpan span = hda_fill_span(play, write, kTestGuard);
             const u32 offset = (span.start + kHdaRingFrames - play) % kHdaRingFrames;
-            CHECK(offset >= kHdaGuardFrames);
+            CHECK(offset >= kTestGuard);
             CHECK(offset + span.frames <= kHdaLeadFrames);
         }
     }
+}
+
+void fill_continues_after_30_ms() {
+    const HdaSpan span = hda_fill_span(1440, 2048, kTestGuard);
+    CHECK_EQ(span.start, 2048u);
+    CHECK_EQ(span.frames, 1440u);
+    CHECK(!span.restarted);
+}
+
+void fill_restarts_after_41_ms() {
+    const HdaSpan span = hda_fill_span(1968, 2048, kTestGuard);
+    CHECK_EQ(span.start, 2064u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
+}
+
+void fill_restarts_when_play_overtakes_write() {
+    HdaSpan span = hda_fill_span(3000, 2048, kTestGuard);
+    CHECK_EQ(span.start, 3096u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
+
+    // The restart position wraps past the ring end.
+    span = hda_fill_span(4050, 3500, kTestGuard);
+    CHECK_EQ(span.start, 50u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - kTestGuard);
+    CHECK(span.restarted);
+}
+
+void guard_frames_feed_the_fill() {
+    const u32 guard = hda_guard_frames(256);
+    HdaSpan span = hda_fill_span(1900, 2048, guard);
+    CHECK_EQ(span.start, 2048u);
+    CHECK_EQ(span.frames, 1900u);
+    CHECK(!span.restarted);
+
+    span = hda_fill_span(1968, 2048, guard);
+    CHECK_EQ(span.start, 2096u);
+    CHECK_EQ(span.frames, kHdaLeadFrames - guard);
+    CHECK(span.restarted);
+}
+
+void clear_played_zeroes_the_frames_behind() {
+    std::vector<i16> ring(kHdaRingFrames * 2, 7);
+    hda_clear_played(ring.data(), 100, 200, false);
+    for (u32 frame = 0; frame < kHdaRingFrames; ++frame) {
+        const i16 expected = frame >= 100u && frame < 200u ? 0 : 7;
+        CHECK_EQ(ring[frame * 2], expected);
+        CHECK_EQ(ring[frame * 2 + 1], expected);
+    }
+
+    ring.assign(kHdaRingFrames * 2, 7);
+    hda_clear_played(ring.data(), 4000, 100, false);
+    for (u32 frame = 0; frame < kHdaRingFrames; ++frame) {
+        const i16 expected = frame >= 4000u || frame < 100u ? 0 : 7;
+        CHECK_EQ(ring[frame * 2], expected);
+        CHECK_EQ(ring[frame * 2 + 1], expected);
+    }
+
+    ring.assign(kHdaRingFrames * 2, 7);
+    hda_clear_played(ring.data(), 500, 500, false);
+    for (i16 sample : ring) {
+        CHECK_EQ(sample, 7);
+    }
+
+    ring.assign(kHdaRingFrames * 2, 7);
+    hda_clear_played(ring.data(), 500, 500, true);
+    for (i16 sample : ring) {
+        CHECK_EQ(sample, 0);
+    }
+}
+
+void fade_in_starts_at_silence() {
+    std::vector<i16> ring(kHdaRingFrames * 2, 1000);
+    hda_fade_in(ring.data(), 100, 200, kHdaFadeFrames);
+    for (u32 i = 0; i < kHdaFadeFrames; ++i) {
+        const i32 expected = 1000 * static_cast<i32>(i) / static_cast<i32>(kHdaFadeFrames);
+        CHECK_EQ(static_cast<i32>(ring[(100 + i) * 2]), expected);
+        CHECK_EQ(static_cast<i32>(ring[(100 + i) * 2 + 1]), expected);
+    }
+    CHECK_EQ(ring[100 * 2], 0);
+    CHECK_EQ(ring[(100 + kHdaFadeFrames) * 2], 1000);
+    CHECK_EQ(ring[(100 + kHdaFadeFrames) * 2 + 1], 1000);
+    CHECK_EQ(ring[(100 + 199) * 2], 1000);
+    CHECK_EQ(ring[99 * 2], 1000);
+    CHECK_EQ(ring[99 * 2 + 1], 1000);
+
+    // A span shorter than the fade scales only its own frames.
+    std::vector<i16> short_ring(kHdaRingFrames * 2, 1000);
+    hda_fade_in(short_ring.data(), 10, 10, kHdaFadeFrames);
+    for (u32 i = 0; i < 10; ++i) {
+        const i32 expected = 1000 * static_cast<i32>(i) / static_cast<i32>(kHdaFadeFrames);
+        CHECK_EQ(static_cast<i32>(short_ring[(10 + i) * 2]), expected);
+        CHECK_EQ(static_cast<i32>(short_ring[(10 + i) * 2 + 1]), expected);
+    }
+    CHECK_EQ(short_ring[(10 + 10) * 2], 1000);
+    CHECK_EQ(short_ring[9 * 2], 1000);
+
+    // The fade wraps past the ring end.
+    std::vector<i16> wrap_ring(kHdaRingFrames * 2, 1000);
+    hda_fade_in(wrap_ring.data(), kHdaRingFrames - 2, 4, 4);
+    const u32 frames[4] = {kHdaRingFrames - 2, kHdaRingFrames - 1, 0, 1};
+    for (u32 i = 0; i < 4; ++i) {
+        const i32 expected = 1000 * static_cast<i32>(i) / 4;
+        CHECK_EQ(static_cast<i32>(wrap_ring[frames[i] * 2]), expected);
+        CHECK_EQ(static_cast<i32>(wrap_ring[frames[i] * 2 + 1]), expected);
+    }
+    CHECK_EQ(wrap_ring[2 * 2], 1000);
+    CHECK_EQ(wrap_ring[(kHdaRingFrames - 3) * 2], 1000);
+}
+
+void fade_tail_ends_at_silence() {
+    const u32 at = 1000;
+    std::vector<i16> ring(kHdaRingFrames * 2, 1234);
+    ring[(at - 1) * 2] = 10000;
+    ring[(at - 1) * 2 + 1] = -20000;
+    hda_fade_tail(ring.data(), at, kHdaFadeFrames);
+    for (u32 k = 0; k < kHdaFadeFrames; ++k) {
+        const i32 factor = static_cast<i32>(kHdaFadeFrames - 1 - k);
+        const i32 divisor = static_cast<i32>(kHdaFadeFrames);
+        CHECK_EQ(static_cast<i32>(ring[(at + k) * 2]), 10000 * factor / divisor);
+        CHECK_EQ(static_cast<i32>(ring[(at + k) * 2 + 1]), -20000 * factor / divisor);
+    }
+    CHECK_EQ(ring[(at + kHdaFadeFrames - 1) * 2], 0);
+    CHECK_EQ(ring[(at + kHdaFadeFrames - 1) * 2 + 1], 0);
+    CHECK_EQ(ring[(at + kHdaFadeFrames) * 2], 1234);
+    CHECK_EQ(ring[(at + kHdaFadeFrames) * 2 + 1], 1234);
+    CHECK_EQ(ring[(at - 2) * 2], 1234);
+    CHECK_EQ(ring[(at - 2) * 2 + 1], 1234);
+    CHECK_EQ(ring[(at - 1) * 2], 10000);
+    CHECK_EQ(ring[(at - 1) * 2 + 1], -20000);
+
+    // The tail wraps past the ring end.
+    const u32 wrap_at = kHdaRingFrames - 2;
+    std::vector<i16> wrap_ring(kHdaRingFrames * 2, 1234);
+    wrap_ring[(wrap_at - 1) * 2] = 8000;
+    wrap_ring[(wrap_at - 1) * 2 + 1] = 4000;
+    hda_fade_tail(wrap_ring.data(), wrap_at, 4);
+    const u32 frames[4] = {kHdaRingFrames - 2, kHdaRingFrames - 1, 0, 1};
+    for (u32 k = 0; k < 4; ++k) {
+        const i32 factor = static_cast<i32>(4 - 1 - k);
+        CHECK_EQ(static_cast<i32>(wrap_ring[frames[k] * 2]), 8000 * factor / 4);
+        CHECK_EQ(static_cast<i32>(wrap_ring[frames[k] * 2 + 1]), 4000 * factor / 4);
+    }
+    CHECK_EQ(wrap_ring[2 * 2], 1234);
+    CHECK_EQ(wrap_ring[2 * 2 + 1], 1234);
+    CHECK_EQ(wrap_ring[(wrap_at - 2) * 2], 1234);
+    CHECK_EQ(wrap_ring[(wrap_at - 1) * 2], 8000);
+    CHECK_EQ(wrap_ring[(wrap_at - 1) * 2 + 1], 4000);
 }
 
 void a_quiet_stream_stops() {
@@ -240,12 +412,20 @@ int main() {
     connections_keep_the_first_nodes();
     amplifiers_unmute_at_zero_db();
     ring_sizes();
+    guard_frames_follow_the_fifo();
     fill_starts_past_the_guard();
     fill_tops_up_to_the_lead();
     fill_wraps_around_the_ring();
-    fill_restarts_when_too_close();
+    fill_keeps_a_short_lead();
     fill_restarts_after_an_underrun();
     fill_never_reaches_the_guard();
+    fill_continues_after_30_ms();
+    fill_restarts_after_41_ms();
+    fill_restarts_when_play_overtakes_write();
+    guard_frames_feed_the_fill();
+    clear_played_zeroes_the_frames_behind();
+    fade_in_starts_at_silence();
+    fade_tail_ends_at_silence();
     a_quiet_stream_stops();
     late_pumps_are_measured_from_the_last();
     one_pump_renders_at_a_time();

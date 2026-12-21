@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../common/audio_stats.hpp"
 #include "../common/types.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
@@ -43,25 +44,35 @@ inline constexpr u32 kHdaRingFrames = kHdaBuffers * kHdaBufferFrames;
 // Frames kept written ahead of the play position, about 43 ms.
 inline constexpr u32 kHdaLeadFrames = 2048;
 // Frames just past the play position that the controller may already have
-// fetched, so they are never written.
-inline constexpr u32 kHdaGuardFrames = kHdaBufferFrames;
+// fetched, twice the stream's FIFO, kept within bounds.
+inline constexpr u32 kHdaGuardMinFrames = 64;
+inline constexpr u32 kHdaGuardMaxFrames = 128;
+constexpr u32 hda_guard_frames(u32 fifo_bytes) {
+    const u32 twice = 2 * (fifo_bytes / kHdaFrameBytes);
+    const u32 at_least = twice > kHdaGuardMinFrames ? twice : kHdaGuardMinFrames;
+    return at_least < kHdaGuardMaxFrames ? at_least : kHdaGuardMaxFrames;
+}
 // 48 kHz base rate without multiplier or divisor, 16 bits, two channels.
 inline constexpr u16 kHdaStreamFormat = 0x0011;
 inline constexpr u8 kHdaStreamTag = 1;
 inline constexpr u32 kHdaMaxConnections = 32;
 
-static_assert(kHdaGuardFrames < kHdaLeadFrames && kHdaLeadFrames < kHdaRingFrames);
+static_assert(kHdaGuardMaxFrames < kHdaLeadFrames && kHdaLeadFrames < kHdaRingFrames);
 
 // How long the written frames ahead last: a ring not pumped for longer
 // plays what it held before, round and round, so the stream stops instead.
 inline constexpr u64 kHdaStallUs = u64{kHdaLeadFrames} * 1000000 / 48000;
+// One lap of the ring, about 85 ms, and the fade at the edges of a restarted
+// fill, 2 ms.
+inline constexpr u64 kHdaRingUs = u64{kHdaRingFrames} * 1000000 / 48000;
+inline constexpr u32 kHdaFadeFrames = 96;
 
 // How late a pump is before the boot processor's tick makes it. The tick's
 // pump gives audio.device's share of the frames up as silence, so it waits
 // as long as the ring allows: a pump later than the lead less the guard
 // restarts the ring's fill anyway. The assert keeps two ticks of margin.
 inline constexpr u64 kHdaTickPumpUs = 16000;
-static_assert(kHdaTickPumpUs + 2000 < u64{kHdaLeadFrames - kHdaGuardFrames} * 1000000 / 48000);
+static_assert(kHdaTickPumpUs + 2000 < u64{kHdaLeadFrames - kHdaGuardMaxFrames} * 1000000 / 48000);
 
 // A clock reading behind the last pump is not late.
 constexpr bool hda_pump_late(u64 now_us, u64 pumped_us) {
@@ -141,20 +152,69 @@ constexpr HdaRingSize hda_ring_size(u8 size_register) {
 struct HdaSpan {
     u32 start;
     u32 frames;
+    bool restarted;
 };
 
 // What to write next, from the ring frame the controller plays (`play`) and
 // the ring frame the last write ended before (`write`). Writing runs up to
-// kHdaLeadFrames past `play`. When fewer than kHdaGuardFrames written
-// frames are left ahead of `play`, or `play` has overtaken `write`, writing
-// restarts kHdaGuardFrames past `play` and the frames in between play
-// stale.
-constexpr HdaSpan hda_fill_span(u32 play, u32 write) {
+// kHdaLeadFrames past `play`. When fewer than `guard` written frames are
+// left ahead of `play`, or `play` has overtaken `write`, writing restarts
+// `guard` frames past `play`: the frames in between are not rewritten and
+// play whatever the ring holds there, which is silence when hda_clear_played
+// has run.
+constexpr HdaSpan hda_fill_span(u32 play, u32 write, u32 guard) {
     const u32 ahead = (write + kHdaRingFrames - play) % kHdaRingFrames;
-    if (ahead >= kHdaGuardFrames && ahead <= kHdaLeadFrames) {
-        return HdaSpan{write, kHdaLeadFrames - ahead};
+    if (ahead >= guard && ahead <= kHdaLeadFrames) {
+        return HdaSpan{write, kHdaLeadFrames - ahead, false};
     }
-    return HdaSpan{(play + kHdaGuardFrames) % kHdaRingFrames, kHdaLeadFrames - kHdaGuardFrames};
+    return HdaSpan{(play + guard) % kHdaRingFrames, kHdaLeadFrames - guard, true};
+}
+
+// Zeroes the frames from `from` up to but not including `to`, going forward
+// and wrapping at the ring end. from == to zeroes nothing; `whole` zeroes
+// the entire ring, for a pump so late that the play position went round.
+inline void hda_clear_played(i16* ring, u32 from, u32 to, bool whole) {
+    if (whole) {
+        for (u32 i = 0; i < kHdaRingFrames * kHdaChannels; ++i) {
+            ring[i] = 0;
+        }
+        return;
+    }
+    for (u32 at = from; at != to; at = (at + 1) % kHdaRingFrames) {
+        i16* frame = ring + at * kHdaChannels;
+        frame[0] = 0;
+        frame[1] = 0;
+    }
+}
+
+// Scales the first min(frames, fade) frames from `start`, wrapping, by
+// i / fade for the i-th, so the first is silent.
+inline void hda_fade_in(i16* ring, u32 start, u32 frames, u32 fade) {
+    const u32 count = frames < fade ? frames : fade;
+    for (u32 i = 0; i < count; ++i) {
+        i16* frame = ring + ((start + i) % kHdaRingFrames) * kHdaChannels;
+        const i32 scale = static_cast<i32>(i);
+        const i32 divisor = static_cast<i32>(fade);
+        frame[0] = static_cast<i16>(static_cast<i32>(frame[0]) * scale / divisor);
+        frame[1] = static_cast<i16>(static_cast<i32>(frame[1]) * scale / divisor);
+    }
+}
+
+// Takes the frame just before `at`, wrapping, as the last frame and writes
+// `fade` frames from `at` on, wrapping, each scaled by (fade - 1 - k) / fade
+// so the tail ends at silence. A later pump that writes from `at` overwrites
+// it.
+inline void hda_fade_tail(i16* ring, u32 at, u32 fade) {
+    const i16* last = ring + ((at + kHdaRingFrames - 1) % kHdaRingFrames) * kHdaChannels;
+    const i32 left = last[0];
+    const i32 right = last[1];
+    for (u32 k = 0; k < fade; ++k) {
+        i16* frame = ring + ((at + k) % kHdaRingFrames) * kHdaChannels;
+        const i32 scale = static_cast<i32>(fade - 1 - k);
+        const i32 divisor = static_cast<i32>(fade);
+        frame[0] = static_cast<i16>(left * scale / divisor);
+        frame[1] = static_cast<i16>(right * scale / divisor);
+    }
 }
 
 // The output stream runs while there is sound, and for kHdaStopAfterUs of
@@ -231,6 +291,10 @@ bool hda_quiesce();
 // When hda_pump last rendered, 0 before the first.
 u64 hda_last_pump_us();
 
+// The counts since boot and the largest gap between two pumps since the last
+// call, which a call resets; safe from any processor.
+HdaCounters hda_take_counters();
+
 // For the boot processor's timer interrupt: stops a running stream that
 // nobody pumped for kHdaStallUs, a task holding the processors or the
 // whole machine stuck, so that the last sound does not repeat; the next
@@ -253,9 +317,11 @@ void hda_log_codecs();
 // many it wrote; the rest is written as silence. `sound` says whether there
 // is anything to be heard: after kHdaStopAfterUs of silence the stream
 // stops, and the first sound starts it again. It also follows the headphone
-// jack about ten times a second. Call it every few milliseconds: the ring
-// holds 85 ms. Does nothing unless hda_ready(), and a call that finds
-// another pump under way returns without doing anything.
+// jack about ten times a second. Call it every few milliseconds: a pump
+// later than the lead less the guard, about 40 ms, restarts the fill past
+// the play position and plays silence for the missing frames, and after
+// 43 ms the watch stops the stream. Does nothing unless hda_ready(), and a
+// call that finds another pump under way returns without doing anything.
 void hda_pump(u32 (*fill)(void* ctx, i16* out, u32 frames), void* ctx, bool sound);
 
 }
