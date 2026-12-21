@@ -29,6 +29,7 @@
 #include "../common/format.hpp"
 #include "../common/hid_merge.hpp"
 #include "../common/irq_ring.hpp"
+#include "../common/poll_gate.hpp"
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
@@ -103,6 +104,7 @@ void note_mouse_report(const u8 report[4]) {
 
 // The controller is the interrupt's from the moment the keyboard is ready.
 volatile bool pumping = false;
+constinit PollGate ps2_gate{};
 // A PS/2 keyboard or mouse is attached beside any USB ones.
 constinit bool ps2_keyboard = false;
 constinit bool ps2_mouse = false;
@@ -515,7 +517,10 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
     for (u32 i = 0; i < started && i < kMaxControllers; ++i) {
         controllers[i].pump_events();
     }
-    ps2_pump(filter);
+    const u64 now = clock_us();
+    if (ps2_gate.due(now) && ps2_pump(filter)) {
+        ps2_gate.note_activity(now);
+    }
 }
 
 bool usb_failsafe_take_locks() {

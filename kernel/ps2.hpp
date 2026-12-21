@@ -46,8 +46,9 @@ Ps2Result ps2_init();
 // into the keyboard and mouse queues, through the filter as the USB reports
 // are. Called from the timer interrupt of the processor that owns the input;
 // does nothing before ps2_init finds a device. A report the queue has no
-// room for waits for the next call, and no byte is read meanwhile.
-void ps2_pump(const UsbFilter* filter);
+// room for waits for the next call, and no byte is read meanwhile. True when
+// a byte was read.
+bool ps2_pump(const UsbFilter* filter);
 
 // ps2_pump for the processor that runs a machine stopped by a failure, which
 // may have stopped in the middle of a pump. Before ps2_init it reads the

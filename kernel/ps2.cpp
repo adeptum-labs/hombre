@@ -508,11 +508,12 @@ Ps2Result ps2_init() {
     return Ps2Result{keyboard_up, mouse_up};
 }
 
-void ps2_pump(const UsbFilter* filter) {
+bool ps2_pump(const UsbFilter* filter) {
     if (!__atomic_load_n(&active, __ATOMIC_ACQUIRE) ||
         __atomic_exchange_n(&pumping, true, __ATOMIC_ACQUIRE)) {
-        return;
+        return false;
     }
+    bool read_any = false;
     for (u32 count = 0; count < kBytesPerPump; ++count) {
         if (!flush_pending(filter)) {
             break;
@@ -523,6 +524,7 @@ void ps2_pump(const UsbFilter* filter) {
             break;
         }
         const u8 byte = inb(kDataPort);
+        read_any = true;
         const bool from_mouse = (state & kFromMouse) != 0;
         if ((state & kLineError) != 0) {
             lose_sync(from_mouse);
@@ -536,6 +538,7 @@ void ps2_pump(const UsbFilter* filter) {
     }
     (void)flush_pending(filter);
     __atomic_store_n(&pumping, false, __ATOMIC_RELEASE);
+    return read_any;
 }
 
 void ps2_failsafe_pump(const UsbFilter* filter) {
