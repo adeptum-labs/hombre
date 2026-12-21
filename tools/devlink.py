@@ -27,7 +27,15 @@ The PC connects to Hombre on TCP port 6510 and runs Noise XX
 message holds one plaintext: a type byte, then the body.
 
 The key, type, mouse, joy and script commands send input over INPUT; they
-need a kernel whose WELCOME reports version 2 or newer.
+need a kernel whose WELCOME reports version 2 or newer, and shot needs
+version 3 or newer.
+
+Commands: pair pairs with a Hombre; ping checks that it answers; put sends a
+file; run runs a program; insert puts a floppy image in a drive or mounts an
+archive; eject takes the disk out or unmounts an archive; install writes a
+kernel to the boot stick; save keeps the running kernel there; boot starts a
+kernel without writing it; reboot restarts Hombre; log shows its log; shot
+saves the display as a PNG; key, type, mouse, joy and script send input.
 """
 import argparse
 import hashlib
@@ -49,7 +57,9 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 PORT = 6510
-VERSION = 1
+VERSION = 3
+# The WELCOME version that knows SHOT.
+SHOT_VERSION = 3
 PROLOGUE = b"HOMBRE-DEVLINK/1"
 MAX_PLAIN = 16384
 MAX_FRAME = MAX_PLAIN + 16
@@ -81,6 +91,7 @@ EJECT = 0x61
 MOUNT_ARCHIVE = 0x62
 UNMOUNT_ARCHIVE = 0x63
 INPUT = 0x70
+SHOT = 0x71
 WELCOME = 0x80
 PAIR_NONCE = 0x81
 PAIR_RESULT = 0x82
@@ -89,10 +100,12 @@ PONG = 0x84
 DONE = 0x85
 FAILED = 0x86
 MOUNTED = 0x87
+SHOT_BEGIN = 0x88
 OUTPUT = 0x90
 EXIT = 0x91
 LOG_TEXT = 0x92
 LOST = 0x93
+SHOT_DATA = 0x94
 
 # INPUT: 1..MAX_INPUT_EVENTS events of after_ms, kind, code, x and y.
 INPUT_VERSION = 2
@@ -142,6 +155,9 @@ FILE_WRITE_SECONDS = 60
 # How long a disk change may take: Hombre waits up to 10 s for dos to allow
 # it before it answers "drive busy".
 DISK_SECONDS = 30
+# How long Hombre may take to read its display and send it: video memory is
+# slow to read, and a stopped machine's link is slow.
+SHOT_SECONDS = 30
 # How long Hombre's checks of a sent kernel may take, and how long writing a
 # kernel to the boot stick may: the first save also makes HOMBRE.KRN, 12.5
 # MiB of it.
@@ -161,6 +177,7 @@ PING_SECONDS = 10.0
 # os.open is in text mode by default on Windows; the wrappers translate.
 O_BINARY = getattr(os, "O_BINARY", 0)
 ARCHIVE_DEVICE = re.compile(r"^L[HZ][0-9]+:?$", re.IGNORECASE)
+SHOT_NAME = re.compile(r"^(hombre-shot-\d{8}-\d{6})(?:-(\d+))?\.png$")
 
 
 def blake2b(data):
@@ -582,6 +599,18 @@ def parse_lost(plain):
     if len(plain) != 6 or plain[0] != LOST:
         raise LinkClosed("not a LOST")
     return plain[1], struct.unpack("<I", plain[2:6])[0]
+
+
+def parse_shot_begin(plain):
+    """(width, height, format, encoding, bytes, capture_us) of a SHOT_BEGIN."""
+    if len(plain) != 19 or plain[0] != SHOT_BEGIN:
+        raise LinkClosed("a malformed SHOT_BEGIN")
+    width, height, fmt, encoding, size, capture_us = struct.unpack("<IIBBII", plain[1:])
+    # 16 bits hold each side, and no encoding is larger than a raw row.
+    if (not 1 <= width <= 65535 or not 1 <= height <= 65535 or fmt not in (0, 1)
+            or encoding != 1 or size > height * (1 + 4 * width)):
+        raise LinkClosed("a malformed SHOT_BEGIN")
+    return width, height, fmt, encoding, size, capture_us
 
 
 def wire_text(text, limit):
@@ -2060,6 +2089,168 @@ def cmd_script(args, config):
     return with_link(args, config, action)
 
 
+def decode_rows(data, width, height):
+    """Packed pixels from encoding 1 "rows" data, in the framebuffer's byte order."""
+    row_size = 4 * width
+    rows = []
+    at = 0
+    for _ in range(height):
+        if at >= len(data):
+            raise LinkClosed("a malformed picture")
+        tag = data[at]
+        at += 1
+        if tag == 0x00:
+            end = at + row_size
+            if end > len(data):
+                raise LinkClosed("a malformed picture")
+            rows.append(data[at:end])
+            at = end
+        elif tag == 0x01:
+            if not rows:
+                raise LinkClosed("a malformed picture")
+            rows.append(rows[-1])
+        elif tag == 0x02:
+            row = bytearray()
+            while len(row) < row_size:
+                if at + 2 > len(data):
+                    raise LinkClosed("a malformed picture")
+                header = struct.unpack_from("<H", data, at)[0]
+                at += 2
+                repeat = header & 0x8000
+                count = (header & 0x7FFF) + 1 if repeat else header + 1
+                run = 4 if repeat else 4 * count
+                if len(row) + 4 * count > row_size or at + run > len(data):
+                    raise LinkClosed("a malformed picture")
+                pixels = data[at:at + run]
+                row += pixels * count if repeat else pixels
+                at += run
+            rows.append(row)
+        else:
+            raise LinkClosed("a malformed picture")
+    if at != len(data):
+        raise LinkClosed("a malformed picture")
+    return b"".join(rows)
+
+
+def to_rgb(raw, fmt):
+    """24-bit RGB from packed framebuffer pixels: 0 is BGRX, 1 is RGBX."""
+    rgb = bytearray(len(raw) // 4 * 3)
+    if fmt == 0:
+        rgb[0::3] = raw[2::4]
+        rgb[1::3] = raw[1::4]
+        rgb[2::3] = raw[0::4]
+    else:
+        rgb[0::3] = raw[0::4]
+        rgb[1::3] = raw[1::4]
+        rgb[2::3] = raw[2::4]
+    return rgb
+
+
+def png_bytes(width, height, rgb):
+    """A 24-bit PNG with filter 0 on every row."""
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body +
+                struct.pack(">I", zlib.crc32(kind + body)))
+
+    stride = width * 3
+    rows = b"".join(b"\x00" + rgb[at:at + stride] for at in range(0, len(rgb), stride))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def default_shot_path(now):
+    """The first default name for a picture taken at `now` that is not taken."""
+    name = "hombre-shot-" + time.strftime("%Y%m%d-%H%M%S", now)
+    suffix = 1
+    path = Path(name + ".png")
+    while path.exists():
+        suffix += 1
+        path = Path("%s-%d.png" % (name, suffix))
+    return path
+
+
+def next_shot_path(path):
+    """The default name after `path`: -2, -3, ... before .png."""
+    match = SHOT_NAME.match(path.name)
+    stem, suffix = match.group(1), int(match.group(2) or 1)
+    return path.with_name("%s-%d.png" % (stem, suffix + 1))
+
+
+def write_shot_file(path, data, explicit):
+    """Writes the picture; an explicit FILE is overwritten, a default name must be new.
+
+    A default name is made with O_EXCL, so two runs of the tool never write
+    one file; when another run took the name first, the next suffix is tried.
+    Returns the path written.
+    """
+    if explicit:
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as error:
+            raise ToolError("cannot write %s: %s" % (path, error.strerror or error),
+                            EXIT_FAILED) from error
+        return path
+    while True:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_BINARY, 0o666)
+            break
+        except FileExistsError:
+            path = next_shot_path(path)
+        except OSError as error:
+            raise ToolError("cannot write %s: %s" % (path, error.strerror or error),
+                            EXIT_FAILED) from error
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError as error:
+        raise ToolError("cannot write %s: %s" % (path, error.strerror or error),
+                        EXIT_FAILED) from error
+    return path
+
+
+def shot(link, path, timeout, now=None):
+    """Saves what Hombre's display shows as a PNG; returns EXIT_OK."""
+    # Sends one small request and only reads afterwards; every read goes
+    # through link.wait(), which sets its own socket timeout slice by slice,
+    # so no settimeout is needed here. A bulk send after wait() must set its
+    # own timeout (see put_file); do not add one here.
+    if link.welcome[1] < SHOT_VERSION:
+        raise ToolError("This Hombre's kernel does not know shot: start a newer one "
+                        "(boot or install).", EXIT_PROTOCOL)
+    plain = request(link, bytes([SHOT]), {SHOT_BEGIN}, SHOT, max(timeout, SHOT_SECONDS))
+    width, height, fmt, _, size, capture_us = parse_shot_begin(plain)
+    started = time.monotonic()
+    data = bytearray()
+    while True:
+        reply = link.wait({SHOT_DATA, DONE}, SHOT_SECONDS)
+        if reply[0] == SHOT_DATA:
+            if len(reply) == 1:
+                raise LinkClosed("an empty SHOT_DATA")
+            data += reply[1:]
+            if len(data) > size:
+                raise LinkClosed("more picture data than SHOT_BEGIN said")
+            continue
+        done_type, value = parse_done(reply)
+        if done_type != SHOT or value != size:
+            raise LinkClosed("a DONE of %d for 0x%02x" % (value, done_type))
+        if len(data) != size:
+            raise LinkClosed("the picture stopped after %d of %d bytes" %
+                             (len(data), size))
+        break
+    elapsed = time.monotonic() - started
+    raw = decode_rows(bytes(data), width, height)
+    png = png_bytes(width, height, to_rgb(raw, fmt))
+    explicit = path is not None
+    if not explicit:
+        path = default_shot_path(time.localtime() if now is None else now)
+    saved = write_shot_file(path, png, explicit)
+    print("Saved %dx%d to %s: read in %d ms, %d bytes in %.1f s." %
+          (width, height, saved, capture_us // 1000, size, elapsed))
+    return EXIT_OK
+
+
 def cmd_put(args, config):
     def action(link):
         put_file(link, args.local, args.remote, args.timeout)
@@ -2185,6 +2376,12 @@ def cmd_reboot(args, config):
 def cmd_log(args, config):
     def action(link):
         return log_stream(link, args.follow, args.timeout)
+    return with_link(args, config, action)
+
+
+def cmd_shot(args, config):
+    def action(link):
+        return shot(link, args.file, args.timeout)
     return with_link(args, config, action)
 
 
@@ -2373,6 +2570,22 @@ def main(argv=None):
                             "LZ<n> (DF0: by default)")
     log = commands.add_parser("log", help="show Hombre's log")
     log.add_argument("-f", "--follow", action="store_true", help="keep following it")
+    shot_command = commands.add_parser(
+        "shot", help="save what Hombre's screen shows as a PNG",
+        description="Saves the whole display as it is shown right now, at its full "
+                    "resolution, with the pointer and a System screen if one is open, as "
+                    "a 24-bit PNG on this PC. It works at any time: at the sad disk, in "
+                    "the F12 monitor, under a running program or demo, and on a stopped "
+                    "machine's STOPPED screen while the link is up. Nothing changes on "
+                    "Hombre: the sad disk does not start the system. Without FILE the "
+                    "picture goes to hombre-shot-YYYYMMDD-HHMMSS.png in the current "
+                    "directory. Reading video memory is slow on some PCs (the tool "
+                    "prints how long it took), and a picture that moves while it is "
+                    "read can show bands from two frames. Exit codes: 0 saved, 1 Hombre "
+                    "refused (no display, out of memory, busy) or the file cannot be "
+                    "written, 2 cannot connect, 3 the kernel is too old to know shot or "
+                    "sent a malformed picture.")
+    shot_command.add_argument("file", metavar="FILE.png", nargs="?")
     install = commands.add_parser(
         "install", help="write a kernel to Hombre's boot stick",
         description="Sends a kernel, which Hombre checks as a loader would, and writes "
@@ -2520,8 +2733,9 @@ def main(argv=None):
                 "mouse": cmd_mouse, "joy": cmd_joy, "script": cmd_script,
                 "pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
-                "log": cmd_log, "install": cmd_install, "save": cmd_save,
-                "reboot": cmd_reboot, "boot": cmd_boot}[args.command](args, config)
+                "log": cmd_log, "shot": cmd_shot, "install": cmd_install,
+                "save": cmd_save, "reboot": cmd_reboot,
+                "boot": cmd_boot}[args.command](args, config)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130

@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "tools", "devlink.py")
@@ -78,8 +79,10 @@ HOMBRE_HASH = ("1b07519510dc04a6c113b4ba8690649d8fd747497a8121576e9055db4d84184e
                "0babf3165d99325d67f4fac9295624ec32463d4685")
 KEY_TO_HOMBRE = "3acb28e9f096f552129371df67cafa4d4693bec67d288a9b5bf7311649790514"
 KEY_TO_PC = "c3afbe61fd5761493bc55a143def98f3c8e12991c8371b0916351bc841727f89"
-WELCOME_FRAME = "00233f379ece08a9d9cc30f5556415978e2a17c6956bf02b023b2d67eaf6c62c23712e8897"
-WELCOME_PLAIN = "80000200b8574f004d3c2b1a06486f6d627265"
+WELCOME_FRAME = "00233f379fce08a9d9cc30f5556415978e2a17c695cc980ba283c8293a2ae63ae6fbf8dee9"
+WELCOME_PLAIN = "80000300b8574f004d3c2b1a06486f6d627265"
+WELCOME_PLAIN_V2 = "80000200b8574f004d3c2b1a06486f6d627265"
+WELCOME_PLAIN_V1 = "80000100b8574f004d3c2b1a06486f6d627265"
 PAIR_COMMIT_PLAIN = ("01a834a82f0fc21c0779585fbf303d1a5296a35b8a70771f7253f3fdbc1a2173cb07746573742d"
                      "7063")
 PAIR_COMMIT_FRAME = ("0039f0fc9c1c1298c0f63fcba38af54c0fa56a112b83d444b07aea4b7ff92597b9e3d77181370e83"
@@ -183,7 +186,7 @@ class NoiseTest(unittest.TestCase):
         welcome = recv.dec(b"", frame[2:])
         self.assertEqual(welcome.hex(), WELCOME_PLAIN)
         self.assertEqual(devlink.parse_welcome(welcome),
-                         (0, 2, 5199800, 0x1a2b3c4d, "Hombre", ""))
+                         (0, 3, 5199800, 0x1a2b3c4d, "Hombre", ""))
 
         n_i, n_r = b"\x11" * 32, b"\x22" * 32
         commit = devlink.pair_commit(ini.h, n_i)
@@ -207,7 +210,7 @@ class NoiseTest(unittest.TestCase):
     def test_welcome_may_carry_a_commit(self):
         plain = H(WELCOME_PLAIN) + bytes([12]) + b"0123456789ab"
         self.assertEqual(devlink.parse_welcome(plain),
-                         (0, 2, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab"))
+                         (0, 3, 5199800, 0x1a2b3c4d, "Hombre", "0123456789ab"))
         with self.assertRaises(devlink.LinkClosed):
             devlink.parse_welcome(plain + b"x")
 
@@ -412,6 +415,9 @@ class ScriptedHombre(threading.Thread):
                 else:
                     replies = self.answer(plain)
                 for reply in replies:
+                    if isinstance(reply, float):
+                        time.sleep(reply)
+                        continue
                     self.sock.sendall(frame(send.enc(b"", reply)))
         except (devlink.LinkClosed, OSError):
             pass
@@ -505,6 +511,49 @@ class DelayedHombre(threading.Thread):
             self.error = error
         finally:
             self.sock.close()
+
+
+def shot_begin(width, height, fmt, encoding, size, us):
+    return (bytes([devlink.SHOT_BEGIN]) +
+            struct.pack("<IIBBII", width, height, fmt, encoding, size, us))
+
+
+def shot_data(chunk):
+    return bytes([devlink.SHOT_DATA]) + chunk
+
+
+def decode_png(data):
+    """(width, height, rgb) of an 8-bit 24-bit PNG, checking the CRCs and filters."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    chunks = []
+    at = 8
+    while at < len(data):
+        length = struct.unpack(">I", data[at:at + 4])[0]
+        kind = data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + length]
+        crc = struct.unpack(">I", data[at + 8 + length:at + 12 + length])[0]
+        if crc != zlib.crc32(kind + body):
+            raise ValueError("a bad CRC on %s" % kind)
+        chunks.append((kind, body))
+        at += 12 + length
+    if at != len(data) or [kind for kind, _ in chunks] != [b"IHDR", b"IDAT", b"IEND"]:
+        raise ValueError("a malformed PNG")
+    width, height, depth, colour, compression, filter_, interlace = struct.unpack(
+        ">IIBBBBB", chunks[0][1])
+    if (depth, colour, compression, filter_, interlace) != (8, 2, 0, 0, 0):
+        raise ValueError("not an 8-bit 24-bit PNG")
+    raw = zlib.decompress(chunks[1][1])
+    stride = 1 + 3 * width
+    if len(raw) != height * stride:
+        raise ValueError("wrong decoded size")
+    rows = []
+    for row in range(height):
+        line = raw[row * stride:(row + 1) * stride]
+        if line[0] != 0:
+            raise ValueError("a filter other than 0")
+        rows.append(line[1:])
+    return width, height, b"".join(rows)
 
 
 class ScriptedTest(unittest.TestCase):
@@ -2278,6 +2327,230 @@ class KeyTableDriftTest(unittest.TestCase):
         self.assertEqual({0xE0 + at: code for at, code in enumerate(modifiers)},
                          {hid: code for _, hid, code in devlink.KEYS
                           if 0xE0 <= hid <= 0xE7})
+
+
+class ShotTest(ScriptedTest):
+    W, H = 5, 4
+
+    def setUp(self):
+        self.saved_retry = devlink.RETRY_SECONDS
+        devlink.RETRY_SECONDS = 0.0
+        self.addCleanup(self.restore_retry)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def restore_retry(self):
+        devlink.RETRY_SECONDS = self.saved_retry
+
+    def picture(self, fmt):
+        """A 5x4 picture using RAW, SAME and RUNS rows, and its expected RGB."""
+        def pixel(mark):
+            r, g, b = mark, mark + 1, mark + 2
+            return bytes([b, g, r, 0xEE]) if fmt == 0 else bytes([r, g, b, 0xEE])
+
+        row0 = [pixel(0x10), pixel(0x10), pixel(0x20), pixel(0x30), pixel(0x40)]
+        row2 = [pixel(0x50), pixel(0x60), pixel(0x70), pixel(0x80), pixel(0x90)]
+        row3 = [pixel(0xA0)] * self.W
+        encoded = (bytes([0x02]) + struct.pack("<H", 0x8001) + row0[0] +
+                   struct.pack("<H", 2) + b"".join(row0[2:]) +
+                   bytes([0x01]) +
+                   bytes([0x00]) + b"".join(row2) +
+                   bytes([0x02]) + struct.pack("<H", 0x8004) + row3[0])
+        rgb = bytearray()
+        for row in (row0, row0, row2, row3):
+            for p in row:
+                rgb += p[2::-1] if fmt == 0 else p[:3]
+        return encoded, bytes(rgb)
+
+    def frames(self, encoded, fmt=0, size=None, done_value=None, data=None, us=41200):
+        data = encoded if data is None else data
+        size = len(encoded) if size is None else size
+        frames = [shot_begin(self.W, self.H, fmt, 1, size, us)]
+        frames += [shot_data(data[at:at + 7]) for at in range(0, len(data), 7)]
+        frames.append(done(devlink.SHOT, size if done_value is None else done_value))
+        return frames
+
+    def run_tool(self, link, argv):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: link
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = devlink.main(["--config", str(self.folder / "cfg")] + argv)
+        finally:
+            devlink.open_link = saved
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_picture_of_every_row_kind_becomes_a_png(self):
+        for fmt in (0, 1):
+            with self.subTest(fmt=fmt):
+                encoded, rgb = self.picture(fmt)
+                link, hombre = self.connect(
+                    lambda plain, fmt=fmt, encoded=encoded: self.frames(encoded, fmt=fmt))
+                path = self.folder / ("shot-%d.png" % fmt)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = devlink.shot(link, str(path), 5)
+                self.assertEqual(rc, devlink.EXIT_OK)
+                line = out.getvalue()
+                prefix = "Saved 5x4 to %s: read in 41 ms, %d bytes in " % (path, len(encoded))
+                self.assertTrue(line.startswith(prefix), line)
+                self.assertTrue(line.endswith(" s.\n"), line)
+                seconds = line[len(prefix):-len(" s.\n")]
+                self.assertEqual(len(seconds.split(".")[1]), 1)
+                width, height, got = decode_png(path.read_bytes())
+                self.assertEqual((width, height), (5, 4))
+                self.assertEqual(got, rgb)
+                self.assertNotIn(0xEE, got)
+                self.assertEqual(hombre.received, [bytes([devlink.SHOT])])
+
+    def test_not_ready_is_retried(self):
+        encoded, _ = self.picture(0)
+        frames = self.frames(encoded)
+        asked = []
+
+        def answer(plain):
+            asked.append(plain)
+            if len(asked) == 1:
+                return [failed(devlink.SHOT, b"not ready: making room for the picture")]
+            return frames
+
+        link, hombre = self.connect(answer)
+        path = self.folder / "retry.png"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(devlink.shot(link, str(path), 5), devlink.EXIT_OK)
+        self.assertEqual(hombre.received, [bytes([devlink.SHOT])] * 2)
+        self.assertEqual(asked, [bytes([devlink.SHOT])] * 2)
+        self.assertTrue(path.exists())
+
+    def test_refusals_fail_with_their_text_and_no_file(self):
+        texts = (b"no display", b"busy", b"display not readable",
+                 b"out of memory: the picture needs 5000000 bytes")
+        for text in texts:
+            with self.subTest(text=text):
+                link, _ = self.connect(
+                    lambda plain, text=text: [failed(devlink.SHOT, text)])
+                path = self.folder / "refused.png"
+                rc, out, err = self.run_tool(link, ["shot", str(path)])
+                self.assertEqual(rc, devlink.EXIT_FAILED)
+                self.assertIn(text.decode(), err)
+                self.assertEqual(out, "")
+                self.assertFalse(path.exists())
+
+    def test_the_message_numbers_are_the_wire_formats(self):
+        # The same numbers tests/test_devlink_wire.cpp checks in wire.hpp.
+        self.assertEqual((devlink.SHOT, devlink.SHOT_BEGIN, devlink.SHOT_DATA),
+                         (0x71, 0x88, 0x94))
+
+    def test_an_old_kernel_is_refused_before_sending(self):
+        path = self.folder / "old.png"
+        link, hombre = self.connect(lambda plain: [], welcome=H(WELCOME_PLAIN_V1))
+        with self.assertRaises(devlink.ToolError) as raised:
+            with contextlib.redirect_stdout(io.StringIO()):
+                devlink.shot(link, str(path), 5)
+        self.assertEqual(raised.exception.code, devlink.EXIT_PROTOCOL)
+        self.assertIn("does not know shot", str(raised.exception))
+        self.assertEqual(hombre.received, [])
+        self.assertFalse(path.exists())
+        # A kernel that knows INPUT but not SHOT says version 2.
+        link, hombre = self.connect(lambda plain: [], welcome=H(WELCOME_PLAIN_V2))
+        rc, out, err = self.run_tool(link, ["shot", str(path)])
+        self.assertEqual(rc, devlink.EXIT_PROTOCOL)
+        self.assertIn("does not know shot", err)
+        self.assertEqual(hombre.received, [])
+        self.assertFalse(path.exists())
+
+    def test_malformed_pictures_leave_no_file(self):
+        encoded, _ = self.picture(0)
+        cases = (
+            ("a run past the width",
+             self.frames(bytes([0x02]) + struct.pack("<H", 5) + bytes(24))),
+            ("SAME on row 0", self.frames(bytes([0x01]))),
+            ("a bad tag", self.frames(bytes([0x07]))),
+            ("trailing bytes", self.frames(encoded + bytes(1))),
+            ("more data than SHOT_BEGIN said", self.frames(encoded, size=len(encoded) - 1)),
+            ("a DONE value that differs", self.frames(encoded, done_value=len(encoded) + 1)),
+            ("data that stops short",
+             self.frames(encoded, data=encoded[:len(encoded) // 2])),
+            ("SHOT_BEGIN over the bound",
+             [shot_begin(self.W, self.H, 0, 1, self.H * (1 + 4 * self.W) + 1, 41200)]),
+        )
+        for name, frames in cases:
+            with self.subTest(name=name):
+                link, _ = self.connect(lambda plain, frames=frames: frames)
+                path = self.folder / "bad.png"
+                with self.assertRaises(devlink.LinkClosed):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        devlink.shot(link, str(path), 5)
+                self.assertEqual(list(self.folder.glob("*.png")), [])
+
+    def test_shot_begin_is_checked(self):
+        good = shot_begin(1440, 900, 0, 1, 1000, 41200)
+        self.assertEqual(devlink.parse_shot_begin(good), (1440, 900, 0, 1, 1000, 41200))
+        bads = (good[:-1], good + bytes(1), bytes([devlink.MOUNTED]) + good[1:],
+                shot_begin(0, 900, 0, 1, 1, 0), shot_begin(65536, 1, 0, 1, 1, 0),
+                shot_begin(1, 0, 0, 1, 1, 0), shot_begin(1, 65536, 0, 1, 1, 0),
+                shot_begin(1, 1, 2, 1, 1, 0), shot_begin(1, 1, 0, 2, 1, 0),
+                shot_begin(2, 1, 0, 1, 10, 0))
+        for bad in bads:
+            with self.subTest(bad=bad.hex()):
+                with self.assertRaises(devlink.LinkClosed):
+                    devlink.parse_shot_begin(bad)
+
+    def test_frames_spaced_wider_than_the_wait_slice_still_complete(self):
+        encoded, rgb = self.picture(0)
+        frames = [shot_begin(self.W, self.H, 0, 1, len(encoded), 41200),
+                  shot_data(encoded[:10]), 0.5, shot_data(encoded[10:]),
+                  0.5, done(devlink.SHOT, len(encoded))]
+        link, _ = self.connect(lambda plain: frames)
+        path = self.folder / "spaced.png"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(devlink.shot(link, str(path), 5), devlink.EXIT_OK)
+        self.assertEqual(decode_png(path.read_bytes()), (5, 4, rgb))
+
+    def test_default_names_use_the_time_and_never_overwrite(self):
+        now = time.strptime("20261222-143012", "%Y%m%d-%H%M%S")
+        encoded, rgb = self.picture(0)
+        cwd = os.getcwd()
+        os.chdir(self.folder)
+        self.addCleanup(os.chdir, cwd)
+        first = self.folder / "hombre-shot-20261222-143012.png"
+        second = self.folder / "hombre-shot-20261222-143012-2.png"
+        link, _ = self.connect(lambda plain: self.frames(encoded))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(devlink.shot(link, None, 5, now), devlink.EXIT_OK)
+        self.assertTrue(first.exists())
+        self.assertIn("Saved 5x4 to hombre-shot-20261222-143012.png:", out.getvalue())
+        first_bytes = first.read_bytes()
+        link, _ = self.connect(lambda plain: self.frames(encoded))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(devlink.shot(link, None, 5, now), devlink.EXIT_OK)
+        self.assertTrue(second.exists())
+        self.assertIn("Saved 5x4 to hombre-shot-20261222-143012-2.png:", out.getvalue())
+        self.assertEqual(first.read_bytes(), first_bytes)
+        self.assertEqual(decode_png(second.read_bytes()), (5, 4, rgb))
+
+    def test_an_explicit_file_is_overwritten(self):
+        encoded, rgb = self.picture(1)
+        link, _ = self.connect(lambda plain: self.frames(encoded, fmt=1))
+        path = self.folder / "picture.png"
+        path.write_bytes(b"old bytes")
+        rc, out, err = self.run_tool(link, ["shot", str(path)])
+        self.assertEqual((rc, err), (devlink.EXIT_OK, ""))
+        self.assertIn("Saved 5x4 to %s:" % path, out)
+        self.assertEqual(decode_png(path.read_bytes()), (5, 4, rgb))
+
+    def test_a_file_that_cannot_be_written_fails(self):
+        encoded, _ = self.picture(0)
+        link, _ = self.connect(lambda plain: self.frames(encoded))
+        path = self.folder / "missing" / "picture.png"
+        with self.assertRaises(devlink.ToolError) as raised:
+            with contextlib.redirect_stdout(io.StringIO()):
+                devlink.shot(link, str(path), 5)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
 
 
 if __name__ == "__main__":
