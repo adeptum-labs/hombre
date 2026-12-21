@@ -29,6 +29,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -1091,6 +1092,27 @@ class KernelTest(ScriptedTest):
         self.assertEqual([m[0] for m in hombre.received],
                          [devlink.SEND_BEGIN] + [devlink.SEND_DATA] * 3 + [devlink.SAVE])
         self.assertEqual(hombre.received[-1], bytes([devlink.SAVE, 1]))
+
+    def test_a_slow_reader_does_not_time_the_send_out(self):
+        # The wait before the send leaves the short wait slice on the socket.
+        saved = devlink.WAIT_SLICE
+        devlink.WAIT_SLICE = 0.05
+        self.addCleanup(setattr, devlink, "WAIT_SLICE", saved)
+        data = self.kernel(3 << 20)
+        answer, received = self.hombre_taking_kernels(
+            lambda n: done(devlink.SEND_DATA, n), lambda what, n: done(devlink.SAVE, n))
+        slept = []
+
+        def slow(plain):
+            if plain[0] == devlink.SEND_DATA and not slept:
+                slept.append(True)
+                time.sleep(0.6)
+            return answer(plain)
+
+        link, _ = self.connect(slow)
+        link.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        devlink.send_kernel(link, data, 5)
+        self.assertEqual(sum(received), len(data))
 
     def test_a_refused_kernel_is_not_saved(self):
         answer, _ = self.hombre_taking_kernels(

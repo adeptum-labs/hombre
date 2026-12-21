@@ -934,6 +934,7 @@ def send_kernel(link, data, timeout):
     """Sends a kernel; Hombre's DONE says it passed the checks a loader makes."""
     begin = bytes([SEND_BEGIN]) + struct.pack("<BIH", 1, len(data), 0)
     request(link, begin, {DONE}, SEND_BEGIN, timeout)
+    link.sock.settimeout(FILE_WRITE_SECONDS)
     for at in range(0, len(data), MAX_DATA):
         link.send(bytes([SEND_DATA]) + data[at:at + MAX_DATA])
     reply = link.wait({DONE, FAILED}, max(timeout, KERNEL_CHECK_SECONDS))
