@@ -125,16 +125,15 @@ const MonitorPart* find_group(const MonitorView& view, const char* title) {
 }
 
 // A snapshot that has not chosen a floppy speed has turbo, and one that has
-// not chosen a joystick choice has it on; neither maximum speed tick is set.
+// not chosen a joystick choice has it on; the maximum speed tick is not set.
 void check_request(const MonitorRequest& request, u32 cpu, u32 chipset, u32 floppy = 1,
-                   u32 joystick = 1, u32 max68000 = 0, u32 max68020 = 0) {
+                   u32 joystick = 1, u32 max_speed = 0) {
     CHECK(request.op == MonitorOp::SetHardware);
     CHECK_EQ(static_cast<u32>(request.cpu), cpu);
     CHECK_EQ(static_cast<u32>(request.chipset), chipset);
     CHECK_EQ(static_cast<u32>(request.floppy), floppy);
     CHECK_EQ(static_cast<u32>(request.joystick), joystick);
-    CHECK_EQ(static_cast<u32>(request.max68000), max68000);
-    CHECK_EQ(static_cast<u32>(request.max68020), max68020);
+    CHECK_EQ(static_cast<u32>(request.max_speed), max_speed);
 }
 
 void four_opens_the_hardware_tab() {
@@ -257,7 +256,7 @@ void the_groups_and_lines_sit_at_their_rows() {
         }
     }
     CHECK(shows_text_part(rig.view, "Auto: boot block disks get a 68000, AmigaDOS gets a 68020.",
-                          Rect{26, 89, 613, 98}, false));
+                          Rect{26, 94, 613, 103}, false));
     CHECK(shows_text_part(rig.view, "The Enhanced Chip Set of the A500+, A600 and A3000.",
                           Rect{26, 161, 613, 170}, false));
     CHECK(shows_text_part(rig.view,
@@ -280,53 +279,58 @@ void the_groups_and_lines_sit_at_their_rows() {
     CHECK(shows_text_part(rig.view, "Settings last until the machine is switched off.",
                           Rect{26, 356, 613, 365}, false));
     CHECK(shows_text_part(rig.view,
-                          "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back.",
+                          "Pick with the mouse, the arrows, or p P c C f j s. Esc goes back.",
                           Rect{26, 372, 613, 381}, false));
 }
 
-void the_maximum_speed_row_has_its_ticks() {
+void the_maximum_speed_row_has_its_tick() {
     Rig rig;
     rig.open_hardware();
-    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{26, 74, 160, 83}, false));
-    CHECK(shows_text_part(rig.view, "Unticked: games at A500/A1200 speed",
-                          Rect{326, 74, 613, 83}, false));
-    const i32 lefts[2] = {167, 267};
-    for (u32 i = 0; i < 2; ++i) {
-        const MonitorPart* part = rig.view.find(MonitorAction::HardwareMaxSpeed, i);
-        CHECK(part != nullptr);
-        if (part != nullptr) {
-            CHECK(part->kind == MonitorPartKind::Tick);
-            CHECK_EQ(static_cast<u32>(part->index), i);
-            CHECK_EQ(part->box.x0, lefts[i]);
-            CHECK_EQ(part->box.y0, 73);
-            CHECK_EQ(part->box.x1, lefts[i] + 10);
-            CHECK_EQ(part->box.y1, 83);
-            CHECK(!part->selected);
-            CHECK(!part->disabled);
-            CHECK(part->text[0] == '\0');
+    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{42, 74, 157, 83}, false));
+    const char* caption[2] = {"Off: programs that take over the machine run at A500",
+                              "(68000) or A1200 (68020) speed. On: no limit."};
+    CHECK(shows_text_part(rig.view, caption[0], Rect{158, 73, 613, 82}, false));
+    CHECK(shows_text_part(rig.view, caption[1], Rect{158, 83, 613, 92}, false));
+    for (const char* line : caption) {
+        const usize pixels = std::string(line).size() * 8;
+        CHECK(pixels <= static_cast<usize>(613 - 158 + 1));
+    }
+    CHECK(!shows(rig.view, "Unticked: games at A500/A1200 speed"));
+    const MonitorPart* part = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
+    CHECK(part != nullptr);
+    if (part != nullptr) {
+        CHECK(part->kind == MonitorPartKind::Tick);
+        CHECK_EQ(static_cast<u32>(part->index), 0u);
+        CHECK_EQ(part->box.x0, 26);
+        CHECK_EQ(part->box.y0, 73);
+        CHECK_EQ(part->box.x1, 36);
+        CHECK_EQ(part->box.y1, 83);
+        CHECK(!part->selected);
+        CHECK(!part->disabled);
+        CHECK(part->text[0] == '\0');
+    }
+    CHECK(rig.view.find(MonitorAction::HardwareMaxSpeed, 1) == nullptr);
+    u32 ticks = 0;
+    for (u32 i = 0; i < rig.view.count; ++i) {
+        if (rig.view.parts[i].kind == MonitorPartKind::Tick) {
+            ++ticks;
         }
     }
-    CHECK(rig.view.find(MonitorAction::HardwareMaxSpeed, 2) == nullptr);
+    CHECK_EQ(ticks, 1u);
 
-    rig.snapshot.max68000_choice = 1;
-    rig.snapshot.max68020_choice = 0;
+    rig.snapshot.max_speed_choice = 1;
     rig.layout();
-    const MonitorPart* first = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
-    const MonitorPart* second = rig.view.find(MonitorAction::HardwareMaxSpeed, 1);
-    CHECK(first != nullptr && second != nullptr);
-    if (first != nullptr && second != nullptr) {
-        CHECK(first->selected);
-        CHECK(!second->selected);
+    part = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
+    CHECK(part != nullptr);
+    if (part != nullptr) {
+        CHECK(part->selected);
     }
-    rig.snapshot.max68000_choice = 0;
-    rig.snapshot.max68020_choice = 1;
+    rig.snapshot.max_speed_choice = 0;
     rig.layout();
-    first = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
-    second = rig.view.find(MonitorAction::HardwareMaxSpeed, 1);
-    CHECK(first != nullptr && second != nullptr);
-    if (first != nullptr && second != nullptr) {
-        CHECK(!first->selected);
-        CHECK(second->selected);
+    part = rig.view.find(MonitorAction::HardwareMaxSpeed, 0);
+    CHECK(part != nullptr);
+    if (part != nullptr) {
+        CHECK(!part->selected);
     }
 }
 
@@ -427,7 +431,7 @@ void the_joystick_choice_has_its_group_and_tags() {
     CHECK(shows_text_part(rig.view, "joystick in port 2 once a program reads it.",
                           Rect{232, 332, 613, 341}, false));
     CHECK(shows(rig.view,
-                "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back."));
+                "Pick with the mouse, the arrows, or p P c C f j s. Esc goes back."));
 
     rig.snapshot.joystick_choice = 0;
     rig.layout();
@@ -508,59 +512,53 @@ void a_click_on_a_tick_flips_it() {
     rig.snapshot.chipset_choice = 3;
     rig.snapshot.floppy_choice = 0;
     rig.snapshot.joystick_choice = 0;
-    rig.snapshot.max68000_choice = 1;
-    rig.snapshot.max68020_choice = 0;
-    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 0, 0);
-    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 1), 2, 3, 0, 0, 1, 1);
-    // A click on a ticked box unticks it and leaves the other tick alone.
-    rig.snapshot.max68000_choice = 0;
-    rig.snapshot.max68020_choice = 1;
-    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 1), 2, 3, 0, 0, 0, 0);
-    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 1, 1);
-    // The choice buttons keep both ticks.
+    rig.snapshot.max_speed_choice = 1;
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 0);
+    rig.snapshot.max_speed_choice = 0;
+    check_request(click(rig, MonitorAction::HardwareMaxSpeed, 0), 2, 3, 0, 0, 1);
+    // The choice buttons keep the tick.
     rig.snapshot.cpu_choice = 0;
-    check_request(click(rig, MonitorAction::HardwareCpu, 1), 1, 3, 0, 0, 0, 1);
-    check_request(click(rig, MonitorAction::HardwareChipset, 0), 0, 0, 0, 0, 0, 1);
-    check_request(click(rig, MonitorAction::HardwareFloppy, 1), 0, 3, 1, 0, 0, 1);
-    check_request(click(rig, MonitorAction::HardwareJoystick, 1), 0, 3, 0, 1, 0, 1);
+    rig.snapshot.max_speed_choice = 1;
+    check_request(click(rig, MonitorAction::HardwareCpu, 1), 1, 3, 0, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareChipset, 0), 0, 0, 0, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareFloppy, 1), 0, 3, 1, 0, 1);
+    check_request(click(rig, MonitorAction::HardwareJoystick, 1), 0, 3, 0, 1, 1);
 }
 
-void s_and_S_flip_the_ticks() {
+void s_flips_the_tick_and_S_does_not() {
     Rig rig;
     rig.open_hardware();
-    check_request(press(rig.ui, rig.snapshot, kUsageS), 0, 1, 1, 1, 1, 0);
-    check_request(press(rig.ui, rig.snapshot, kUsageS, kShift), 0, 1, 1, 1, 0, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageS), 0, 1, 1, 1, 1);
+    CHECK(press(rig.ui, rig.snapshot, kUsageS, kShift).op == MonitorOp::None);
     rig.snapshot.cpu_choice = 2;
     rig.snapshot.chipset_choice = 3;
     rig.snapshot.floppy_choice = 0;
     rig.snapshot.joystick_choice = 0;
-    rig.snapshot.max68000_choice = 1;
-    rig.snapshot.max68020_choice = 1;
-    check_request(press(rig.ui, rig.snapshot, kUsageS), 2, 3, 0, 0, 0, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageS, kShift), 2, 3, 0, 0, 1, 0);
+    rig.snapshot.max_speed_choice = 1;
+    check_request(press(rig.ui, rig.snapshot, kUsageS), 2, 3, 0, 0, 0);
+    CHECK(press(rig.ui, rig.snapshot, kUsageS, kShift).op == MonitorOp::None);
 }
 
-void other_keys_keep_the_ticks() {
+void other_keys_keep_the_tick() {
     Rig rig;
     rig.open_hardware();
     rig.snapshot.cpu_choice = 0;
     rig.snapshot.chipset_choice = 1;
     rig.snapshot.floppy_choice = 1;
     rig.snapshot.joystick_choice = 1;
-    rig.snapshot.max68000_choice = 1;
-    rig.snapshot.max68020_choice = 1;
-    check_request(press(rig.ui, rig.snapshot, kUsageRight), 1, 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 2, 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageDown), 0, 2, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageUp), 0, 0, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageP), 1, 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 2, 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageC), 0, 2, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageC, kShift), 0, 0, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageF), 0, 1, 0, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageF, kShift), 0, 1, 0, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageJ), 0, 1, 1, 0, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageJ, kShift), 0, 1, 1, 0, 1, 1);
+    rig.snapshot.max_speed_choice = 1;
+    check_request(press(rig.ui, rig.snapshot, kUsageRight), 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageDown), 0, 2, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageUp), 0, 0, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP), 1, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageC), 0, 2, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageC, kShift), 0, 0, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageF), 0, 1, 0, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageF, kShift), 0, 1, 0, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageJ), 0, 1, 1, 0, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageJ, kShift), 0, 1, 1, 0, 1);
 }
 
 }
@@ -569,14 +567,14 @@ int main() {
     four_opens_the_hardware_tab();
     the_tab_shows_the_choices();
     the_groups_and_lines_sit_at_their_rows();
-    the_maximum_speed_row_has_its_ticks();
+    the_maximum_speed_row_has_its_tick();
     the_running_speed_is_shown();
     the_save_status_line_has_its_three_texts();
     the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();
     keys_step_the_choices();
     a_click_on_a_tick_flips_it();
-    s_and_S_flip_the_ticks();
-    other_keys_keep_the_ticks();
+    s_flips_the_tick_and_S_does_not();
+    other_keys_keep_the_tick();
     return check::finish("test_monitor_hardware");
 }

@@ -123,18 +123,15 @@ void hardware_round_trips_and_bad_values_are_refused() {
             for (u32 floppy = 0; floppy < monitor_prefs::kFloppyChoices; ++floppy) {
                 for (u32 joystick = 0; joystick < monitor_prefs::kJoystickChoices;
                      ++joystick) {
-                    for (u32 max68000 = 0; max68000 < monitor_prefs::kMaxSpeedChoices;
-                         ++max68000) {
-                        for (u32 max68020 = 0; max68020 < monitor_prefs::kMaxSpeedChoices;
-                             ++max68020) {
-                            const Hardware written = monitor_prefs::hardware_from_codes(
-                                cpu, chipset, floppy, joystick, max68000, max68020);
-                            Text text;
-                            CHECK(monitor_store::store_hardware(written, text));
-                            Hardware loaded;
-                            CHECK(monitor_store::load_hardware(text, loaded));
-                            CHECK(loaded == written);
-                        }
+                    for (u32 max_speed = 0; max_speed < monitor_prefs::kMaxSpeedChoices;
+                         ++max_speed) {
+                        const Hardware written = monitor_prefs::hardware_from_codes(
+                            cpu, chipset, floppy, joystick, max_speed);
+                        Text text;
+                        CHECK(monitor_store::store_hardware(written, text));
+                        Hardware loaded;
+                        CHECK(monitor_store::load_hardware(text, loaded));
+                        CHECK(loaded == written);
                     }
                 }
             }
@@ -143,16 +140,16 @@ void hardware_round_trips_and_bad_values_are_refused() {
 
     Text one;
     CHECK(settings::set(one, monitor_store::kHardwareKey,
-                        "cpu=68000 max68000=on max68020=on"));
+                        "cpu=68000 maxspeed=on"));
     Hardware loaded{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Aga,
                     monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off};
     CHECK(monitor_store::load_hardware(one, loaded));
     CHECK(loaded ==
           (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ecs,
                     monitor_prefs::FloppyChoice::Turbo, monitor_prefs::JoystickChoice::On,
-                    monitor_prefs::MaxSpeedChoice::On, monitor_prefs::MaxSpeedChoice::On}));
+                    monitor_prefs::MaxSpeedChoice::On}));
 
-    for (const char* value : {"", "cpu=68030", "floppy=fast", "max68000=yes", "volume=40",
+    for (const char* value : {"", "cpu=68030", "floppy=fast", "maxspeed=yes", "volume=40",
                               "theme=hombre"}) {
         Text text;
         CHECK(settings::set(text, monitor_store::kHardwareKey, value));
@@ -188,7 +185,7 @@ void network_and_devlink_lines_survive_storing_all_three() {
     CHECK(monitor_store::store_hardware(
         {monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
          monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off,
-         monitor_prefs::MaxSpeedChoice::On, monitor_prefs::MaxSpeedChoice::On},
+         monitor_prefs::MaxSpeedChoice::On},
         text));
 
     CHECK(value_of(text, "wired.mode") == "manual");
@@ -200,7 +197,7 @@ void network_and_devlink_lines_survive_storing_all_three() {
     CHECK(value_of(text, "monitor.theme") == "os4");
     CHECK(value_of(text, "monitor.volume") == "65 muted");
     CHECK(value_of(text, "monitor.hardware") ==
-          "cpu=68000 chipset=ocs floppy=normal joystick=off max68000=on max68020=on");
+          "cpu=68000 chipset=ocs floppy=normal joystick=off maxspeed=on");
 
     net::NetSettings net_loaded;
     net::load_settings(text, net_loaded);
@@ -221,7 +218,7 @@ void network_and_devlink_lines_survive_storing_all_three() {
           hardware == (monitor_prefs::Hardware{
                           monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
                           monitor_prefs::FloppyChoice::Normal,
-                          monitor_prefs::JoystickChoice::Off, monitor_prefs::MaxSpeedChoice::On,
+                          monitor_prefs::JoystickChoice::Off,
                           monitor_prefs::MaxSpeedChoice::On}));
 }
 

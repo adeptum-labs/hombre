@@ -62,9 +62,9 @@ enum class MonitorOp : u8 {
     DevLinkPair,
     DevLinkAnswer,
     DevLinkForget,
-    // The processor, chip set, floppy speed and maximum speed ticks the next
+    // The processor, chip set, floppy speed and maximum speed tick the next
     // start takes, and the keyboard joystick choice that applies at once
-    // (cpu, chipset, floppy, joystick, max68000, max68020).
+    // (cpu, chipset, floppy, joystick, max_speed).
     SetHardware,
     // The Disks tab's archives: mount the archive file the path names, take
     // the archive whose device name the path holds ("LH0") away, and drop
@@ -90,13 +90,12 @@ struct MonitorRequest {
     // The theme SetTheme asks for.
     u8 theme = 0;
     // The processor, chip set, floppy speed, joystick choice and maximum
-    // speed ticks SetHardware picks, as monitor_prefs codes.
+    // speed tick SetHardware picks, as monitor_prefs codes.
     u8 cpu = 0;
     u8 chipset = 0;
     u8 floppy = 0;
     u8 joystick = 1;
-    u8 max68000 = 0;
-    u8 max68020 = 0;
+    u8 max_speed = 0;
     char path[256]{};
     // What ListDirectory shows (a MonitorFilter).
     u8 filter = 0;

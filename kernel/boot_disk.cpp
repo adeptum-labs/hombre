@@ -638,14 +638,8 @@ void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
     serial::write(monitor_prefs::floppy_label(hardware.floppy));
     serial::write(", ");
     serial::write(monitor_prefs::joystick_label(hardware.joystick));
-    const bool max68000 = hardware.max68000 == monitor_prefs::MaxSpeedChoice::On;
-    const bool max68020 = hardware.max68020 == monitor_prefs::MaxSpeedChoice::On;
-    if (max68000 && max68020) {
-        serial::write(", 68000 and 68020 at maximum speed");
-    } else if (max68000) {
-        serial::write(", 68000 at maximum speed");
-    } else if (max68020) {
-        serial::write(", 68020 at maximum speed");
+    if (hardware.max_speed == monitor_prefs::MaxSpeedChoice::On) {
+        serial::write(", maximum speed");
     }
     serial::write(", ");
     serial::write(from);
@@ -1610,18 +1604,15 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     u8 carried_chipset = 0;
     u8 carried_floppy = 0;
     u8 carried_joystick = 1;
-    u8 carried_max68000 = 0;
-    u8 carried_max68020 = 0;
+    u8 carried_max_speed = 0;
     bool carried_unsaved = false;
-    const bool hardware_carried = warm_hardware(info.warm_flags, carried_cpu, carried_chipset,
-                                                carried_floppy, carried_joystick,
-                                                carried_max68000, carried_max68020,
-                                                carried_unsaved);
+    const bool hardware_carried =
+        warm_hardware(info.warm_flags, carried_cpu, carried_chipset, carried_floppy,
+                      carried_joystick, carried_max_speed, carried_unsaved);
     if (hardware_carried) {
         g_machine_choice.carry(
             monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy,
-                                               carried_joystick, carried_max68000,
-                                               carried_max68020),
+                                               carried_joystick, carried_max_speed),
             carried_unsaved);
     }
     // The keyboard and the audio controller come up before the disks are

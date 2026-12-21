@@ -376,8 +376,7 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
                                                static_cast<u8>(hardware.chipset),
                                                static_cast<u8>(hardware.floppy),
                                                static_cast<u8>(hardware.joystick),
-                                               static_cast<u8>(hardware.max68000),
-                                               static_cast<u8>(hardware.max68020),
+                                               static_cast<u8>(hardware.max_speed),
                                                g_machine_choice.unsaved());
     }
     WarmTargets& targets = *reinterpret_cast<WarmTargets*>(block_ptr + layout.info_offset +

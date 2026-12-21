@@ -155,7 +155,7 @@ private:
     static constexpr Rect kPageBack{520, 174, 539, 191};
     static constexpr Rect kPageText{545, 178, 590, 187};
     static constexpr Rect kPageOn{596, 174, 615, 191};
-    // The Hardware tab: the processor's buttons and the maximum speed ticks
+    // The Hardware tab: the processor's buttons and the maximum speed tick
     // under them, the chip set's, the floppy speed's and the keyboard
     // joystick's, each row in its group, then what the choice does and when.
     static constexpr Rect kCpuChoiceGroup{18, 31, 621, 108};
@@ -173,6 +173,8 @@ private:
     static constexpr i32 kHardwareTextRight = 613;
     static constexpr i32 kMaxSpeedTop = 73;
     static constexpr i32 kMaxSpeedTick = 11;
+    static constexpr i32 kMaxSpeedLabelLeft = 42;
+    static constexpr i32 kMaxSpeedTextLeft = 158;
 
     static constexpr Rect window_box() {
         return Rect{kWindowMargin, kWindowMargin, kWindowMargin + kWindowWidth - 1,
@@ -428,7 +430,7 @@ private:
     MonitorRequest handle_disks(const Key& key, const MonitorSnapshot& snapshot);
     MonitorRequest disks_outcome(const DisksPage::Outcome& outcome, const MonitorSnapshot& snapshot);
     struct HardwareCodes {
-        u32 cpu, chipset, floppy, joystick, max68000, max68020;
+        u32 cpu, chipset, floppy, joystick, max_speed;
     };
     static HardwareCodes hardware_of(const MonitorSnapshot& snapshot);
     static MonitorRequest hardware_request(const HardwareCodes& codes);
@@ -1641,6 +1643,10 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         {"The cursor keys, Space and Right Ctrl are the",
          "joystick in port 2 once a program reads it."},
     };
+    static constexpr const char* kMaxSpeedText[2] = {
+        "Off: programs that take over the machine run at A500",
+        "(68000) or A1200 (68020) speed. On: no limit.",
+    };
     const u32 cpu = cpu_of(snapshot);
     const u32 chipset = chipset_of(snapshot);
     const u32 floppy = floppy_of(snapshot);
@@ -1659,13 +1665,6 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         const i32 x = kChoiceLeft + static_cast<i32>(i) * (kButtonWidth + kButtonGap);
         return Rect{x, top, x + kButtonWidth - 1, top + kButtonHeight - 1};
     };
-    const auto tick_box = [](u32 button) {
-        const i32 centre = kChoiceLeft + static_cast<i32>(button) * (kButtonWidth + kButtonGap) +
-                           (kButtonWidth - 1) / 2;
-        const i32 x0 = centre - kMaxSpeedTick / 2;
-        return Rect{x0, kMaxSpeedTop, x0 + kMaxSpeedTick - 1,
-                    kMaxSpeedTop + kMaxSpeedTick - 1};
-    };
 
     add_group(view, kCpuChoiceGroup, "PROCESSOR");
     add_tag(kCpuChoiceGroup, "At the next start");
@@ -1678,21 +1677,23 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
             copy_into(part->text, monitor_prefs::kCpuLabels[i]);
         }
     }
-    add_text_part(view, Rect{kChoiceLeft, kMaxSpeedTop + 1, 160,
-                             kMaxSpeedTop + kMaxSpeedTick - 1},
-                  "Maximum speed", false);
-    for (u32 i = 0; i < monitor_prefs::kMaxSpeedChoices; ++i) {
-        if (MonitorPart* part = add_part(view, MonitorPartKind::Tick, tick_box(i + 1))) {
-            part->action = MonitorAction::HardwareMaxSpeed;
-            part->index = static_cast<u16>(i);
-            part->selected =
-                (i == 0 ? snapshot.max68000_choice : snapshot.max68020_choice) != 0;
-        }
+    if (MonitorPart* part = add_part(view, MonitorPartKind::Tick,
+                                     Rect{kChoiceLeft, kMaxSpeedTop,
+                                          kChoiceLeft + kMaxSpeedTick - 1,
+                                          kMaxSpeedTop + kMaxSpeedTick - 1})) {
+        part->action = MonitorAction::HardwareMaxSpeed;
+        part->index = 0;
+        part->selected = snapshot.max_speed_choice != 0;
     }
-    add_text_part(view, Rect{kHardwareTagLeft, kMaxSpeedTop + 1, kHardwareTextRight,
-                             kMaxSpeedTop + kMaxSpeedTick - 1},
-                  "Unticked: games at A500/A1200 speed", false);
-    add_text_part(view, line(kCpuChoiceGroup.y0 + 58), kCpuText[cpu], false);
+    add_text_part(view, Rect{kMaxSpeedLabelLeft, kMaxSpeedTop + 1, kMaxSpeedTextLeft - 1,
+                             kMaxSpeedTop + kChoiceTextPitch},
+                  "Maximum speed", false);
+    for (u32 i = 0; i < 2; ++i) {
+        const i32 top = kMaxSpeedTop + static_cast<i32>(i) * kChoiceTextPitch;
+        add_text_part(view, Rect{kMaxSpeedTextLeft, top, kHardwareTextRight, top + 9},
+                      kMaxSpeedText[i], false);
+    }
+    add_text_part(view, line(kCpuChoiceGroup.y0 + 63), kCpuText[cpu], false);
 
     add_group(view, kChipsetChoiceGroup, "CHIP SET");
     add_tag(kChipsetChoiceGroup, "At the next start");
@@ -1791,7 +1792,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
                   network_page_detail::save_status_text(snapshot.network),
                   snapshot.network.save_failures > 0);
     add_text_part(view, line(372),
-                  "Pick with the mouse, the arrows, or p P c C f j s S. Esc goes back.",
+                  "Pick with the mouse, the arrows, or p P c C f j s. Esc goes back.",
                   false);
     add_tabs(view);
 }
@@ -1836,8 +1837,7 @@ inline u32 MonitorUi::joystick_of(const MonitorSnapshot& snapshot) {
 
 inline MonitorUi::HardwareCodes MonitorUi::hardware_of(const MonitorSnapshot& snapshot) {
     return HardwareCodes{cpu_of(snapshot), chipset_of(snapshot), floppy_of(snapshot),
-                         joystick_of(snapshot), snapshot.max68000_choice,
-                         snapshot.max68020_choice};
+                         joystick_of(snapshot), snapshot.max_speed_choice};
 }
 
 inline MonitorRequest MonitorUi::hardware_request(const HardwareCodes& codes) {
@@ -1847,15 +1847,14 @@ inline MonitorRequest MonitorUi::hardware_request(const HardwareCodes& codes) {
     request.chipset = static_cast<u8>(codes.chipset);
     request.floppy = static_cast<u8>(codes.floppy);
     request.joystick = static_cast<u8>(codes.joystick);
-    request.max68000 = static_cast<u8>(codes.max68000);
-    request.max68020 = static_cast<u8>(codes.max68020);
+    request.max_speed = static_cast<u8>(codes.max_speed);
     return request;
 }
 
 // The Hardware tab: left and right, or p and P, step the processor; up and
 // down, or c and C, the chip set; f and F flip the floppy speed; j and J
-// flip the keyboard joystick; s and S flip the 68000's and the 68020's
-// maximum speed tick; Esc goes back to the first tab.
+// flip the keyboard joystick; s flips the maximum speed tick; Esc goes back
+// to the first tab.
 inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
                                                  const MonitorSnapshot& snapshot) {
     constexpr u32 kCpus = monitor_prefs::kCpuChoices;
@@ -1900,10 +1899,7 @@ inline MonitorRequest MonitorUi::handle_hardware(const Key& key,
             codes.joystick = (codes.joystick + 1) % monitor_prefs::kJoystickChoices;
             break;
         case 's':
-            codes.max68000 = flipped_tick(codes.max68000);
-            break;
-        case 'S':
-            codes.max68020 = flipped_tick(codes.max68020);
+            codes.max_speed = flipped_tick(codes.max_speed);
             break;
         default:
             return MonitorRequest{};
@@ -1946,14 +1942,12 @@ inline MonitorRequest MonitorUi::click_hardware(MonitorAction action, u32 index,
         }
         codes.joystick = index;
         break;
-    case MonitorAction::HardwareMaxSpeed: {
-        if (index >= monitor_prefs::kMaxSpeedChoices) {
+    case MonitorAction::HardwareMaxSpeed:
+        if (index != 0) {
             return MonitorRequest{};
         }
-        u32& tick = index == 0 ? codes.max68000 : codes.max68020;
-        tick = flipped_tick(tick);
+        codes.max_speed = flipped_tick(codes.max_speed);
         break;
-    }
     default:
         return MonitorRequest{};
     }

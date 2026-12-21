@@ -586,45 +586,42 @@ void a_volume_not_given_is_left_alone() {
 }
 
 void a_restart_carries_the_hardware_choice() {
-    CHECK_EQ(warm_hardware_flags(1, 0, 0, 1, 0, 0, false), 0x2100C8u);
-    CHECK_EQ(warm_hardware_flags(2, 3, 0, 0, 1, 1, true), 0xCE00D8u);
-    CHECK_EQ(warm_hardware_flags(1, 0, 1, 1, 0, 0, false), 0x3100C8u);
-    CHECK((warm_hardware_flags(0, 0, 0, 0, 0, 0, false) & kWarmFlagHardwareJoystick) != 0);
+    CHECK_EQ(warm_hardware_flags(1, 0, 0, 1, 0, false), 0x2100C8u);
+    CHECK_EQ(warm_hardware_flags(2, 3, 0, 0, 1, true), 0x4E00D8u);
+    CHECK_EQ(warm_hardware_flags(1, 0, 1, 1, 0, false), 0x3100C8u);
+    CHECK((warm_hardware_flags(0, 0, 0, 0, 0, false) & kWarmFlagHardwareJoystick) != 0);
     for (u8 cpu = 0; cpu < 3; ++cpu) {
         for (u8 chipset = 0; chipset < 4; ++chipset) {
             for (u8 floppy = 0; floppy < 2; ++floppy) {
                 for (u8 joystick = 0; joystick < 2; ++joystick) {
-                    for (u8 max68000 = 0; max68000 < 2; ++max68000) {
-                        for (u8 max68020 = 0; max68020 < 2; ++max68020) {
-                            for (const bool unsaved : {false, true}) {
-                                BootInfo info{};
-                                info.warm_flags =
-                                    kWarmFlagRestarted | warm_volume_flags(70, true) |
-                                    warm_hardware_flags(cpu, chipset, floppy, joystick,
-                                                        max68000, max68020, unsaved);
-                                u8 read_cpu = 9;
-                                u8 read_chipset = 9;
-                                u8 read_floppy = 9;
-                                u8 read_joystick = 9;
-                                u8 read_max68000 = 9;
-                                u8 read_max68020 = 9;
-                                bool read_unsaved = !unsaved;
-                                CHECK(warm_hardware(info.warm_flags, read_cpu, read_chipset,
-                                                    read_floppy, read_joystick, read_max68000,
-                                                    read_max68020, read_unsaved));
-                                CHECK_EQ(read_cpu, cpu);
-                                CHECK_EQ(read_chipset, chipset);
-                                CHECK_EQ(read_floppy, floppy);
-                                CHECK_EQ(read_joystick, joystick);
-                                CHECK_EQ(read_max68000, max68000);
-                                CHECK_EQ(read_max68020, max68020);
-                                CHECK(read_unsaved == unsaved);
-                                u32 level = 0;
-                                bool muted = false;
-                                CHECK(warm_volume(info.warm_flags, level, muted));
-                                CHECK_EQ(level, 70u);
-                                CHECK(muted);
-                            }
+                    for (u8 max_speed = 0; max_speed < 2; ++max_speed) {
+                        for (const bool unsaved : {false, true}) {
+                            BootInfo info{};
+                            info.warm_flags =
+                                kWarmFlagRestarted | warm_volume_flags(70, true) |
+                                warm_hardware_flags(cpu, chipset, floppy, joystick, max_speed,
+                                                    unsaved);
+                            u8 read_cpu = 9;
+                            u8 read_chipset = 9;
+                            u8 read_floppy = 9;
+                            u8 read_joystick = 9;
+                            u8 read_max_speed = 9;
+                            bool read_unsaved = !unsaved;
+                            CHECK(warm_hardware(info.warm_flags, read_cpu, read_chipset,
+                                                read_floppy, read_joystick, read_max_speed,
+                                                read_unsaved));
+                            CHECK_EQ(read_cpu, cpu);
+                            CHECK_EQ(read_chipset, chipset);
+                            CHECK_EQ(read_floppy, floppy);
+                            CHECK_EQ(read_joystick, joystick);
+                            CHECK_EQ(read_max_speed, max_speed);
+                            CHECK(read_unsaved == unsaved);
+                            CHECK_EQ(info.warm_flags >> 23 & 1, 0u);
+                            u32 level = 0;
+                            bool muted = false;
+                            CHECK(warm_volume(info.warm_flags, level, muted));
+                            CHECK_EQ(level, 70u);
+                            CHECK(muted);
                         }
                     }
                 }
@@ -635,29 +632,25 @@ void a_restart_carries_the_hardware_choice() {
 
 void a_hardware_choice_not_given_is_left_alone() {
     BootInfo info{};
-    info.warm_flags = kWarmFlagRestarted | warm_hardware_flags(1, 0, 1, 0, 1, 1, true);
+    info.warm_flags = kWarmFlagRestarted | warm_hardware_flags(1, 0, 1, 0, 1, true);
     boot_info_no_restart(info);
     u8 cpu = 7;
     u8 chipset = 7;
     u8 floppy = 7;
     u8 joystick = 7;
-    u8 max68000 = 7;
-    u8 max68020 = 7;
+    u8 max_speed = 7;
     bool unsaved = true;
-    CHECK(!warm_hardware(info.warm_flags, cpu, chipset, floppy, joystick, max68000, max68020,
-                         unsaved));
-    CHECK(!warm_hardware(kWarmFlagRestarted, cpu, chipset, floppy, joystick, max68000, max68020,
-                         unsaved));
-    CHECK(!warm_hardware(warm_hardware_flags(1, 0, 1, 0, 0, 0, false), cpu, chipset, floppy,
-                         joystick, max68000, max68020, unsaved));
+    CHECK(!warm_hardware(info.warm_flags, cpu, chipset, floppy, joystick, max_speed, unsaved));
+    CHECK(!warm_hardware(kWarmFlagRestarted, cpu, chipset, floppy, joystick, max_speed, unsaved));
+    CHECK(!warm_hardware(warm_hardware_flags(1, 0, 1, 0, 0, false), cpu, chipset, floppy,
+                         joystick, max_speed, unsaved));
     CHECK(!warm_hardware(kWarmFlagRestarted | kWarmFlagHardware | 3u << kWarmCpuShift, cpu,
-                         chipset, floppy, joystick, max68000, max68020, unsaved));
+                         chipset, floppy, joystick, max_speed, unsaved));
     CHECK_EQ(cpu, 7u);
     CHECK_EQ(chipset, 7u);
     CHECK_EQ(floppy, 7u);
     CHECK_EQ(joystick, 7u);
-    CHECK_EQ(max68000, 7u);
-    CHECK_EQ(max68020, 7u);
+    CHECK_EQ(max_speed, 7u);
     CHECK(unsaved);
 }
 
@@ -670,16 +663,14 @@ void a_hardware_choice_without_the_joystick_flag_means_on() {
     u8 chipset = 9;
     u8 floppy = 9;
     u8 joystick = 9;
-    u8 max68000 = 9;
-    u8 max68020 = 9;
+    u8 max_speed = 9;
     bool unsaved = true;
-    CHECK(warm_hardware(old_flags, cpu, chipset, floppy, joystick, max68000, max68020, unsaved));
+    CHECK(warm_hardware(old_flags, cpu, chipset, floppy, joystick, max_speed, unsaved));
     CHECK_EQ(cpu, 1u);
     CHECK_EQ(chipset, 0u);
     CHECK_EQ(floppy, 1u);
     CHECK_EQ(joystick, 1u);
-    CHECK_EQ(max68000, 0u);
-    CHECK_EQ(max68020, 0u);
+    CHECK_EQ(max_speed, 0u);
     CHECK(!unsaved);
 }
 

@@ -1844,10 +1844,10 @@ void poll_theme() {
 }
 
 // The monitor's interrupt side picks the processor, chip set, floppy speed and
-// maximum speed ticks for the next start, and applies the keyboard joystick
+// maximum speed tick for the next start, and applies the keyboard joystick
 // choice at once; the task side saves the choice from monitor_store.
-void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000, u8 max68020) {
-    g_machine_choice.pick(cpu, chipset, floppy, joystick, max68000, max68020);
+void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) {
+    g_machine_choice.pick(cpu, chipset, floppy, joystick, max_speed);
     u8 keys[KeyDecoder::kReportBytes]{};
     if (chip_keyboard.set_joystick_enabled(
             joystick == static_cast<u8>(monitor_prefs::JoystickChoice::On), amiga_hardware,
@@ -3577,9 +3577,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     serial::write(cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: processor 68000"
                                                           : "m68k: processor 68020");
     serial::write(auto_cpu ? "\n" : ", as chosen\n");
-    const bool max_speed =
-        (cpu == monitor_prefs::CpuChoice::M68000 ? chosen.max68000 : chosen.max68020) ==
-        monitor_prefs::MaxSpeedChoice::On;
+    const bool max_speed = chosen.max_speed == monitor_prefs::MaxSpeedChoice::On;
     pacing_on = !max_speed;
     serial::write(max_speed ? "m68k: speed maximum\n"
                   : cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: speed of an A500\n"

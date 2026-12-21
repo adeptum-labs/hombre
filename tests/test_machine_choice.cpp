@@ -51,7 +51,7 @@ void a_new_choice_is_auto_ecs_and_turbo() {
 
 void a_pick_stays_unsaved_until_taken() {
     MachineChoice choice;
-    choice.pick(1, 0, 0, 1, 0, 0);
+    choice.pick(1, 0, 0, 1, 0);
     const Hardware picked{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal};
     CHECK(choice.chosen() == picked);
     CHECK(choice.picked());
@@ -62,28 +62,28 @@ void a_pick_stays_unsaved_until_taken() {
     CHECK(choice.take_unsaved());
     CHECK(!choice.unsaved());
     CHECK(!choice.take_unsaved());
-    choice.pick(7, 9, 5, 1, 0, 0);
+    choice.pick(7, 9, 5, 1, 0);
     CHECK(choice.chosen() == Hardware{});
-    choice.pick(1, 0, 0, 0, 0, 0);
+    choice.pick(1, 0, 0, 0, 0);
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
                     JoystickChoice::Off}));
-    choice.pick(1, 0, 0, 1, 1, 1);
+    choice.pick(1, 0, 0, 1, 1);
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
-                    JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::On}));
-    choice.pick(2, 1, 1, 0, 1, 0);
+                    JoystickChoice::On, MaxSpeedChoice::On}));
+    choice.pick(2, 1, 1, 0, 1);
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::M68020, ChipsetChoice::Ecs, FloppyChoice::Turbo,
-                    JoystickChoice::Off, MaxSpeedChoice::On, MaxSpeedChoice::Off}));
-    choice.pick(0, 0, 0, 0, 0, 1);
+                    JoystickChoice::Off, MaxSpeedChoice::On}));
+    choice.pick(0, 0, 0, 0, 0);
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Normal,
-                    JoystickChoice::Off, MaxSpeedChoice::Off, MaxSpeedChoice::On}));
-    choice.pick(1, 0, 0, 0, 2, 9);
+                    JoystickChoice::Off, MaxSpeedChoice::Off}));
+    choice.pick(1, 0, 0, 0, 2);
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal,
-                    JoystickChoice::Off, MaxSpeedChoice::Off, MaxSpeedChoice::Off}));
+                    JoystickChoice::Off, MaxSpeedChoice::Off}));
 }
 
 void a_saved_choice_does_not_replace_a_pick() {
@@ -95,7 +95,7 @@ void a_saved_choice_does_not_replace_a_pick() {
     CHECK(choice.owned(owned));
     CHECK(!choice.picked());
     CHECK(!choice.unsaved());
-    choice.pick(0, 3, 1, 1, 0, 0);
+    choice.pick(0, 3, 1, 1, 0);
     choice.set_saved({CpuChoice::M68000, ChipsetChoice::Ocs, FloppyChoice::Normal});
     CHECK(choice.chosen() ==
           (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre, FloppyChoice::Turbo}));
@@ -104,22 +104,21 @@ void a_saved_choice_does_not_replace_a_pick() {
 void a_carried_choice_keeps_whether_it_was_saved() {
     MachineChoice unsaved;
     unsaved.carry({CpuChoice::M68000, ChipsetChoice::Hombre, FloppyChoice::Normal,
-                   JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::Off},
+                   JoystickChoice::On, MaxSpeedChoice::On},
                   true);
     CHECK(unsaved.chosen() ==
           (Hardware{CpuChoice::M68000, ChipsetChoice::Hombre, FloppyChoice::Normal,
-                    JoystickChoice::On, MaxSpeedChoice::On, MaxSpeedChoice::Off}));
+                    JoystickChoice::On, MaxSpeedChoice::On}));
     CHECK(!unsaved.picked());
     CHECK(unsaved.unsaved());
     MachineChoice saved;
     saved.carry({CpuChoice::M68020, ChipsetChoice::Ocs, FloppyChoice::Turbo,
-                 JoystickChoice::Off, MaxSpeedChoice::On, MaxSpeedChoice::On},
+                 JoystickChoice::Off, MaxSpeedChoice::On},
                 false);
     Hardware owned;
     CHECK(saved.owned(owned));
     CHECK(owned.joystick == JoystickChoice::Off);
-    CHECK(owned.max68000 == MaxSpeedChoice::On);
-    CHECK(owned.max68020 == MaxSpeedChoice::On);
+    CHECK(owned.max_speed == MaxSpeedChoice::On);
     CHECK(!saved.unsaved());
 }
 
@@ -162,7 +161,7 @@ void the_choices_name_the_machine() {
 
 void describe_fills_the_snapshot() {
     MachineChoice choice;
-    choice.pick(2, 0, 0, 0, 1, 0);
+    choice.pick(2, 0, 0, 0, 1);
     choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo, true);
     static MonitorSnapshot snapshot{};
     describe(choice, snapshot);
@@ -170,8 +169,7 @@ void describe_fills_the_snapshot() {
     CHECK_EQ(static_cast<u32>(snapshot.chipset_choice), 0u);
     CHECK_EQ(static_cast<u32>(snapshot.floppy_choice), 0u);
     CHECK_EQ(static_cast<u32>(snapshot.joystick_choice), 0u);
-    CHECK_EQ(static_cast<u32>(snapshot.max68000_choice), 1u);
-    CHECK_EQ(static_cast<u32>(snapshot.max68020_choice), 0u);
+    CHECK_EQ(static_cast<u32>(snapshot.max_speed_choice), 1u);
     CHECK(snapshot.hardware_started);
     CHECK_EQ(static_cast<u32>(snapshot.running_cpu), 1u);
     CHECK(!snapshot.running_auto);
@@ -180,47 +178,45 @@ void describe_fills_the_snapshot() {
     CHECK(snapshot.running_max_speed);
 }
 
-void a_restart_carries_the_maximum_speed_ticks() {
+void a_restart_carries_the_maximum_speed_tick() {
     CHECK_EQ(kWarmFlagHardwareSpeed, 0x80u);
-    CHECK_EQ(kWarmMax68000Shift, 22u);
-    CHECK_EQ(kWarmMax68020Shift, 23u);
-    const u32 none = warm_hardware_flags(0, 0, 0, 0, 0, 0, false);
+    CHECK_EQ(kWarmMaxSpeedShift, 22u);
+    const u32 none = warm_hardware_flags(0, 0, 0, 0, 0, false);
     CHECK((none & kWarmFlagHardwareSpeed) != 0);
-    CHECK_EQ(none >> kWarmMax68000Shift & 1, 0u);
-    CHECK_EQ(none >> kWarmMax68020Shift & 1, 0u);
-    const u32 both = warm_hardware_flags(1, 0, 0, 1, 1, 1, false);
-    CHECK_EQ(both >> kWarmMax68000Shift & 1, 1u);
-    CHECK_EQ(both >> kWarmMax68020Shift & 1, 1u);
-    for (u8 max68000 = 0; max68000 < 2; ++max68000) {
-        for (u8 max68020 = 0; max68020 < 2; ++max68020) {
-            const u32 flags =
-                kWarmFlagRestarted | warm_hardware_flags(1, 2, 0, 1, max68000, max68020, false);
-            u8 cpu = 9;
-            u8 chipset = 9;
-            u8 floppy = 9;
-            u8 joystick = 9;
-            u8 read68000 = 9;
-            u8 read68020 = 9;
-            bool unsaved = true;
-            CHECK(warm_hardware(flags, cpu, chipset, floppy, joystick, read68000, read68020,
-                                unsaved));
-            CHECK_EQ(read68000, max68000);
-            CHECK_EQ(read68020, max68020);
-            CHECK(!unsaved);
-        }
+    CHECK_EQ(none >> kWarmMaxSpeedShift & 1, 0u);
+    CHECK_EQ(none >> 23 & 1, 0u);
+    const u32 on = warm_hardware_flags(1, 0, 0, 1, 1, false);
+    CHECK_EQ(on >> kWarmMaxSpeedShift & 1, 1u);
+    CHECK_EQ(on >> 23 & 1, 0u);
+    for (u8 max_speed = 0; max_speed < 2; ++max_speed) {
+        const u32 flags =
+            kWarmFlagRestarted | warm_hardware_flags(1, 2, 0, 1, max_speed, false);
+        u8 cpu = 9;
+        u8 chipset = 9;
+        u8 floppy = 9;
+        u8 joystick = 9;
+        u8 read_max_speed = 9;
+        bool unsaved = true;
+        CHECK(warm_hardware(flags, cpu, chipset, floppy, joystick, read_max_speed, unsaved));
+        CHECK_EQ(read_max_speed, max_speed);
+        CHECK_EQ(flags >> 23 & 1, 0u);
+        CHECK(!unsaved);
     }
     const u32 old_flags = kWarmFlagRestarted | kWarmFlagHardware | 1u << kWarmCpuShift |
-                          1u << kWarmMax68000Shift | 1u << kWarmMax68020Shift;
+                          1u << kWarmMaxSpeedShift | 1u << 23;
     u8 cpu = 9;
     u8 chipset = 9;
     u8 floppy = 9;
     u8 joystick = 9;
-    u8 max68000 = 9;
-    u8 max68020 = 9;
+    u8 max_speed = 9;
     bool unsaved = true;
-    CHECK(warm_hardware(old_flags, cpu, chipset, floppy, joystick, max68000, max68020, unsaved));
-    CHECK_EQ(max68000, 0u);
-    CHECK_EQ(max68020, 0u);
+    CHECK(warm_hardware(old_flags, cpu, chipset, floppy, joystick, max_speed, unsaved));
+    CHECK_EQ(max_speed, 0u);
+    // Bit 23 is unused: an old restart's second speed bit does not set it.
+    const u32 second_bit = kWarmFlagRestarted | kWarmFlagHardware | kWarmFlagHardwareSpeed |
+                           1u << kWarmCpuShift | 1u << 23;
+    CHECK(warm_hardware(second_bit, cpu, chipset, floppy, joystick, max_speed, unsaved));
+    CHECK_EQ(max_speed, 0u);
 }
 
 }
@@ -233,6 +229,6 @@ int main() {
     the_running_session_is_told();
     the_choices_name_the_machine();
     describe_fills_the_snapshot();
-    a_restart_carries_the_maximum_speed_ticks();
+    a_restart_carries_the_maximum_speed_tick();
     return check::finish("test_machine_choice");
 }

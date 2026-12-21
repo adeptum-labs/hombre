@@ -59,7 +59,7 @@ SAVED_PREFS_MONITOR  := $(BUILD)/saved-prefs-monitor.prefs
 SAVED_PREFS_VOLUME   := $(BUILD)/saved-prefs-volume.prefs
 SAVED_PREFS_HARDWARE := $(BUILD)/saved-prefs-hardware.prefs
 SAVED_PREFS_HDF      := $(BUILD)/saved-prefs.hdf
-# The hard disk of the maximum speed game runs: both processor ticks on.
+# The hard disk of the maximum speed game runs: the maximum speed tick on.
 MAX_SPEED_PREFS_HARDWARE := $(BUILD)/max-speed-prefs-hardware.prefs
 MAX_SPEED_PREFS_HDF      := $(BUILD)/max-speed-prefs.hdf
 # The same partition inside a GPT of a disk with 4096 byte sectors.
@@ -2253,7 +2253,7 @@ check-audio: image $(TEST_DISK)
 # A1200's speed. Then the tab picks a 68000 and the OCS chips, a 68020 and
 # the AGA chips, and Auto and Hombre's chips, R restarts Hombre each time,
 # and chiptest finds what was picked; Hombre's chips are AGA's to programs.
-# One more run ticks both maximum speed boxes, keeping the rest, and finds
+# One more run ticks the maximum speed box, keeping the rest, and finds
 # the machine at maximum speed. The last two runs flip the floppy speed to
 # Normal and the keyboard joystick off, keeping the rest. Each time chiptest
 # also finds a PAL machine: VPOSR's chip identity, GfxBase's DisplayFlags
@@ -2284,8 +2284,8 @@ check-hardware: image $(WARM_IMAGE) $(TEST_DISK)
 	    "m68k: processor 68020" "m68k: chip set Hombre" \
 	    "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
-	    --disk $(TEST_DISK) $(call HARDWARE_PICK,s shift-s,e 2) \
-	    "hardware: Auto, ECS, Turbo, On, 68000 and 68020 at maximum speed, carried over the restart" \
+	    --disk $(TEST_DISK) $(call HARDWARE_PICK,s,e 2) \
+	    "hardware: Auto, ECS, Turbo, On, maximum speed, carried over the restart" \
 	    "m68k: speed maximum" \
 	    "m68k: C:chiptest returned 0"
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
@@ -2990,7 +2990,7 @@ endif
 # disk, and the demo is started from LH0:. The screenshots land in
 # $(BUILD)/nexus7-shots; the last one has to hold many colours. Needs
 # LH0=<an archive with a Nexus7 program in it>; DISK defaults to the test
-# disk. MAX_SPEED=1 also ticks both maximum speed boxes on the Hardware
+# disk. MAX_SPEED=1 also ticks the maximum speed box on the Hardware
 # tab, so the demo runs as fast as the host; without it it runs at an
 # A1200's speed.
 CHECK_NEXUS7_IMAGE := $(BUILD)/check-nexus7.img
@@ -3517,6 +3517,8 @@ $(SAVED_PREFS_VOLUME):
 	@mkdir -p $(@D)
 	printf 'volume=70\n' > $@
 
+# The old maximum speed word is kept on purpose: a saved file that still
+# holds it has to keep working.
 $(SAVED_PREFS_HARDWARE):
 	@mkdir -p $(@D)
 	printf 'cpu=68000 chipset=ocs floppy=normal joystick=off max68000=on\n' > $@
@@ -3531,7 +3533,7 @@ $(SAVED_PREFS_HDF): $(MKHDF) $(SAVED_PREFS_MONITOR) $(SAVED_PREFS_VOLUME) \
 
 $(MAX_SPEED_PREFS_HARDWARE):
 	@mkdir -p $(@D)
-	printf 'max68000=on max68020=on\n' > $@
+	printf 'maxspeed=on\n' > $@
 
 $(MAX_SPEED_PREFS_HDF): $(MKHDF) $(MAX_SPEED_PREFS_HARDWARE)
 	$(MKHDF) --empty FFS Work \
@@ -3770,22 +3772,22 @@ check-hd-settings: image image-bios $(TEST_DISK)
 # The monitor's theme, volume and hardware choices read from the old ENVARC:
 # files on a hard disk and written into the boot stick, then read from the
 # stick without the old files, picked at the sad disk, and read back from the
-# stick over the old files. The hardware file ticks the 68000's maximum
-# speed, which the picks carry along.
+# stick over the old files. The hardware file holds the old maximum speed
+# word, which the picks carry along to whichever processor runs.
 .PHONY: check-saved-prefs
 check-saved-prefs: image $(TEST_DISK) $(SAVED_PREFS_HDF)
 	$(BOOT_CHECK) --boot-usb --no-disk --hdf $(SAVED_PREFS_HDF) \
 	    --absent "panic:" \
 	    "theme: os4, saved" "sound: volume 70%, saved" \
-	    "hardware: 68000, OCS, Normal, Off, 68000 at maximum speed, saved" \
+	    "hardware: 68000, OCS, Normal, Off, maximum speed, saved" \
 	    "monitor: saved theme=os4" "monitor: saved volume=70" \
-	    "monitor: saved cpu=68000 chipset=ocs floppy=normal joystick=off max68000=on max68020=off" \
+	    "monitor: saved cpu=68000 chipset=ocs floppy=normal joystick=off maxspeed=on" \
 	    "settings: saved to the boot stick"
 	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/saved-prefs-stick.img
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/saved-prefs-stick.img \
 	    --absent "panic:" --absent "monitor: saved" \
 	    "theme: os4, saved" "sound: volume 70%, saved" \
-	    "hardware: 68000, OCS, Normal, Off, 68000 at maximum speed, saved" \
+	    "hardware: 68000, OCS, Normal, Off, maximum speed, saved" \
 	    "m68k: processor 68000, as chosen" "m68k: speed maximum"
 	$(BOOT_CHECK) --boot-usb-file $(BUILD)/saved-prefs-stick.img --no-disk \
 	    --sound $(BUILD)/saved-prefs.wav \
@@ -3793,13 +3795,13 @@ check-saved-prefs: image $(TEST_DISK) $(SAVED_PREFS_HDF)
 	        "$(WAIT_1S);sendkey f12;$(WAIT_1S);sendkey t;sendkey m;sendkey 4;sendkey right" \
 	    --absent "panic:" \
 	    "monitor: saved theme=elementary" "monitor: saved volume=70 muted" \
-	    "monitor: saved cpu=68020 chipset=ocs floppy=normal joystick=off max68000=on max68020=off"
+	    "monitor: saved cpu=68020 chipset=ocs floppy=normal joystick=off maxspeed=on"
 	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/saved-prefs-picked.img
 	$(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(SAVED_PREFS_HDF) \
 	    --boot-usb-file $(BUILD)/saved-prefs-picked.img \
 	    --absent "panic:" --absent "monitor: saved" \
 	    "theme: elementary, saved" "sound: volume 70% muted, saved" \
-	    "hardware: 68020, OCS, Normal, Off, 68000 at maximum speed, saved"
+	    "hardware: 68020, OCS, Normal, Off, maximum speed, saved"
 	rm -f $(BUILD)/saved-prefs-stick.img $(BUILD)/saved-prefs-picked.img
 
 # WiFi against the simulated access points of the wifisim kernel: the

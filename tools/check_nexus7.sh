@@ -25,7 +25,7 @@
 # and restarts, types the command <command>, takes a screenshot every few
 # seconds into <shot-dir> and fails when the later shots are one flat
 # colour, as a demo that never started leaves the screen. MAX_SPEED=1 also
-# ticks both maximum speed boxes on the Hardware tab, so the demo runs as
+# ticks the maximum speed box on the Hardware tab, so the demo runs as
 # fast as the host; without it it runs at an A1200's speed.
 #
 #   tools/check_nexus7.sh <image> <disk> <shot-dir> <command> [boot_check args]
@@ -39,7 +39,7 @@ mkdir -p "$shots"
 pick_keys="f12 4 right right down 1 r y"
 speed_line="m68k: speed of an A1200"
 if [[ ${MAX_SPEED:-} == 1 ]]; then
-    pick_keys="f12 4 right right down s shift-s 1 r y"
+    pick_keys="f12 4 right right down s 1 r y"
     speed_line="m68k: speed maximum"
 fi
 

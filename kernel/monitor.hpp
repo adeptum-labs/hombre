@@ -110,11 +110,10 @@ struct MonitorHost {
     // New network settings, to be put in force. Called from the interrupt.
     void (*network)(const MonitorRequest& request) = nullptr;
     // The processor, chip set, floppy speed, keyboard joystick and maximum
-    // speed ticks the Hardware tab picked, as monitor_prefs codes: the host
+    // speed tick the Hardware tab picked, as monitor_prefs codes: the host
     // keeps and saves them, and applies the joystick at once. Called from the
     // interrupt.
-    void (*hardware)(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000,
-                     u8 max68020) = nullptr;
+    void (*hardware)(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);

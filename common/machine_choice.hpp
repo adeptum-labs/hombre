@@ -30,9 +30,9 @@
 #include "types.hpp"
 
 // The processor, chip set, floppy speed, keyboard joystick and maximum speed
-// ticks chosen on the monitor's Hardware tab, read from the prefs file at
+// tick chosen on the monitor's Hardware tab, read from the prefs file at
 // boot or handed on by a restart. A session reads the processor, chip set,
-// floppy speed and its processor's maximum speed tick once, as it starts, and
+// floppy speed and the maximum speed tick once, as it starts, and
 // keeps what it found; a choice made later is for the next start. The
 // keyboard joystick applies at once.
 //
@@ -83,9 +83,8 @@ public:
     }
 
     // The monitor's pick, from its interrupt: kept and to be saved.
-    void pick(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max68000, u8 max68020) {
-        store(monitor_prefs::hardware_from_codes(cpu, chipset, floppy, joystick, max68000,
-                                                 max68020));
+    void pick(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) {
+        store(monitor_prefs::hardware_from_codes(cpu, chipset, floppy, joystick, max_speed));
         __atomic_store_n(&picked_, true, __ATOMIC_RELAXED);
         __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE);
     }
@@ -103,7 +102,7 @@ public:
     void mark_unsaved() { __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE); }
 
     // What the session that started has: the processor Auto resolved to and
-    // whether that processor was ticked for maximum speed.
+    // whether maximum speed is ticked.
     void set_running(monitor_prefs::CpuChoice cpu, bool automatic,
                      monitor_prefs::ChipsetChoice chipset, monitor_prefs::FloppyChoice floppy,
                      bool max_speed) {
@@ -131,14 +130,12 @@ private:
                                 static_cast<u32>(hardware.chipset) << 4 |
                                 static_cast<u32>(hardware.floppy) << 8 |
                                 static_cast<u32>(hardware.joystick) << 12 |
-                                static_cast<u32>(hardware.max68000) << 13 |
-                                static_cast<u32>(hardware.max68020) << 14);
+                                static_cast<u32>(hardware.max_speed) << 13);
     }
 
     static constexpr monitor_prefs::Hardware decode(u16 code) {
         return monitor_prefs::hardware_from_codes(code & 0xF, code >> 4 & 0xF, code >> 8 & 0xF,
-                                                  code >> 12 & 1, code >> 13 & 1,
-                                                  code >> 14 & 1);
+                                                  code >> 12 & 1, code >> 13 & 1);
     }
 
     void store(const monitor_prefs::Hardware& hardware) {
@@ -147,8 +144,8 @@ private:
     }
 
     // The processor's code in bits 0 to 3, the chip set's in 4 to 7, the
-    // floppy speed's in 8 to 11, the keyboard joystick's in bit 12, the 68000
-    // maximum speed tick in bit 13 and the 68020's in bit 14.
+    // floppy speed's in 8 to 11, the keyboard joystick's in bit 12 and the
+    // maximum speed tick in bit 13; bit 14 is unused.
     u16 chosen_ = encode({});
     bool owned_ = false;
     bool picked_ = false;
@@ -204,8 +201,7 @@ inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
     out.chipset_choice = static_cast<u8>(chosen.chipset);
     out.floppy_choice = static_cast<u8>(chosen.floppy);
     out.joystick_choice = static_cast<u8>(chosen.joystick);
-    out.max68000_choice = static_cast<u8>(chosen.max68000);
-    out.max68020_choice = static_cast<u8>(chosen.max68020);
+    out.max_speed_choice = static_cast<u8>(chosen.max_speed);
     MachineChoice::Running running;
     out.hardware_started = choice.running(running);
     out.running_cpu = static_cast<u8>(running.cpu);
