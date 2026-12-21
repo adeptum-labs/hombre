@@ -2233,17 +2233,25 @@ check-avail: image $(TEST_DISK)
 # Runs audiotest from the shell on one and four processors: AUD0's
 # interrupt comes once a block, to the handler SetIntVector put in place
 # and to a program's own at the level 4 autovector, which also takes a word
-# written to AUD0DAT by hand at once.
+# written to AUD0DAT by hand at once. audio.device keeps time, and its
+# sound and replies go on under Forbid.
+AUDIOTEST_KEYS = a u d i o t e s t ret a u d i o t e s t spc v ret \
+                 a u d i o t e s t spc m ret a u d i o t e s t spc d ret
 check-audio: image $(TEST_DISK)
 	for cores in 1 4; do \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
-	        --keys "a u d i o t e s t ret a u d i o t e s t spc v ret a u d i o t e s t spc m ret" \
+	        --keys "$(AUDIOTEST_KEYS)" \
 	        --absent "panic:" --absent "audiotest: the audio interrupt never came" \
 	        --absent "audiotest: the audio interrupt did not come once a block" \
 	        --absent "audiotest: the level 4 handler took a manual word late" \
+	        --absent "audiotest: audio.device lost time" \
+	        --absent "audiotest: audio.device stood still under Forbid" \
+	        --absent "audiotest: audio.device could not be opened" \
 	        "audiotest: the audio interrupt ran its handler once a block" \
 	        "audiotest: the level 4 handler ran once a block" \
 	        "audiotest: the level 4 handler took each manual word at once" \
+	        "audiotest: audio.device kept time" \
+	        "audiotest: audio.device played on under Forbid" \
 	        "interrupts: given back for an ended program" || exit 1; \
 	done
 

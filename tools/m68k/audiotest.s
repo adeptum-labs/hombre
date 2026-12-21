@@ -32,6 +32,11 @@
 | says whether its level 4 handler had run a branch after the write: the
 | request is due at once, and a tick later is too late for the next word.
 | No loop waits for the handler, which would have the request looked for.
+|
+| With an argument starting with d it plays through audio.device: it writes
+| fifty blocks of 100 words with two writes in flight and checks the time
+| they took, then sends four requests of 12 cycles under Forbid and checks
+| that the first was replied and that all played on in time.
 
         .set    AllocMem, -198
         .set    FreeMem, -210
@@ -40,7 +45,34 @@
         .set    Delay, -198
         .set    Write, -48
         .set    Output, -60
+        .set    Forbid, -132
+        .set    Permit, -138
+        .set    DateStamp, -192
+        .set    OpenDevice, -444
+        .set    CloseDevice, -450
+        .set    CheckIO, -468
+        .set    WaitIO, -474
+        .set    CreateMsgPort, -666
+        .set    DeleteMsgPort, -672
+        .set    VPrintf, -954
+        .set    BeginIO, -30
 
+        .set    LN_TYPE, 8
+        .set    mn_ReplyPort, 14
+        .set    mn_Length, 18
+        .set    io_Device, 20
+        .set    io_Command, 28
+        .set    io_Flags, 30
+        .set    ioa_Data, 34
+        .set    ioa_Length, 38
+        .set    ioa_Period, 42
+        .set    ioa_Volume, 44
+        .set    ioa_Cycles, 46
+        .set    IOA_SIZE, 68
+        .set    NT_MESSAGE, 5
+        .set    NT_REPLYMSG, 7
+
+        .set    MEMF_PUBLIC, 1
         .set    MEMF_CHIP, 2
         .set    MEMF_CLEAR, 0x10000
         .set    CUSTOM, 0xDFF000
@@ -58,6 +90,9 @@
         .set    LEVEL4, 0x70
         .set    WORDS, 100
         .set    PERIOD, 358
+        .set    VOLUME, 64
+        .set    CMD_WRITE, 3
+        .set    ADIOF_PERVOL, 1<<4
         .set    FRAMES, 50
         .set    FEWEST, 35
         .set    MOST, 60
@@ -65,6 +100,17 @@
         .set    TRIES, 50
         .set    PROMPT, 45
         .set    STOP_LINES, 8
+        .set    WRITES, 50
+        .set    CYCLES, 12
+        .set    WATCH_TICKS, 30
+        .set    TIME_LEAST, 45
+        .set    KEPT_MOST, 60
+        .set    FORBID_MOST, 65
+        .set    REQUEST_LONGS, 17
+        .set    ds_Minute, 4
+        .set    ds_Tick, 8
+        .set    DATESTAMP_BYTES, 12
+        .set    TICKS_PER_MINUTE, 3000
         .set    RETURN_FAIL, 20
 
         .text
@@ -80,6 +126,8 @@ _start:
         tst.l   %d0
         beq     fail
         movea.l %d0,%a5
+        cmpi.b  #'d',%d4
+        beq     dtest
         move.l  #WORDS*4,%d0
         move.l  #MEMF_CHIP+MEMF_CLEAR,%d1
         jsr     AllocMem(%a6)
@@ -249,6 +297,291 @@ manual4: move.l %a0,-(%sp)
         movea.l (%sp)+,%a0
         rte
 
+| audio.device test: time keeping and playback under Forbid.
+dtest:  suba.l  %a2,%a2
+        suba.l  %a3,%a3
+        suba.l  %a4,%a4
+        movea.l 4.w,%a6
+        jsr     CreateMsgPort(%a6)
+        tst.l   %d0
+        beq     d_noopen
+        movea.l %d0,%a4
+
+        move.l  #WORDS*4,%d0
+        move.l  #MEMF_CHIP+MEMF_CLEAR,%d1
+        jsr     AllocMem(%a6)
+        tst.l   %d0
+        beq     d_noopen
+        movea.l %d0,%a3
+
+        movea.l %a3,%a0
+        move.w  #2*WORDS-1,%d0
+        move.w  #0x7F80,%d1
+d_fill: move.w  %d1,(%a0)+
+        dbra    %d0,d_fill
+
+        move.l  #4*IOA_SIZE,%d0
+        move.l  #MEMF_PUBLIC+MEMF_CLEAR,%d1
+        jsr     AllocMem(%a6)
+        tst.l   %d0
+        beq     d_noopen
+        movea.l %d0,%a2
+
+        movea.l %a2,%a0
+        move.b  #NT_REPLYMSG,LN_TYPE(%a0)
+        move.l  %a4,mn_ReplyPort(%a0)
+        move.w  #IOA_SIZE,mn_Length(%a0)
+        lea     allocmap(%pc),%a1
+        move.l  %a1,ioa_Data(%a0)
+        move.l  #4,ioa_Length(%a0)
+
+        lea     audioname(%pc),%a0
+        movea.l %a2,%a1
+        moveq   #0,%d0
+        moveq   #0,%d1
+        movea.l 4.w,%a6
+        jsr     OpenDevice(%a6)
+        tst.l   %d0
+        bne     d_noopen
+
+        lea     IOA_SIZE(%a2),%a0
+        moveq   #2,%d3
+d_copy: movea.l %a2,%a1
+        move.w  #REQUEST_LONGS-1,%d0
+d_copy1:
+        move.l  (%a1)+,(%a0)+
+        dbra    %d0,d_copy1
+        dbra    %d3,d_copy
+
+        bsr     now
+        move.l  %d0,%d4
+        movea.l %a2,%a0
+        moveq   #1,%d0
+        movea.l %a3,%a1
+        bsr     send_block
+        lea     IOA_SIZE(%a2),%a0
+        moveq   #1,%d0
+        lea     WORDS*2(%a3),%a1
+        bsr     send_block
+
+        moveq   #2,%d5
+        move.l  %a2,%d6
+d_keep: cmpi.l  #WRITES,%d5
+        bhs     d_collect
+        movea.l %d6,%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        movea.l %d6,%a0
+        moveq   #1,%d0
+        movea.l %a3,%a1
+        move.l  %a2,%d1
+        cmp.l   %d1,%d6
+        beq.s   d_send0
+        lea     WORDS*2(%a3),%a1
+d_send0:
+        bsr     send_block
+        addq.l  #1,%d5
+        move.l  %a2,%d0
+        cmp.l   %d0,%d6
+        beq.s   d_to1
+        move.l  %a2,%d6
+        bra     d_keep
+d_to1:  lea     IOA_SIZE(%a2),%a0
+        move.l  %a0,%d6
+        bra     d_keep
+
+d_collect:
+        movea.l %a2,%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        lea     IOA_SIZE(%a2),%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        bsr     now
+        sub.l   %d4,%d0
+        move.l  %d0,%d5
+        cmpi.l  #TIME_LEAST,%d5
+        blo     d_lost
+        cmpi.l  #KEPT_MOST,%d5
+        bhi     d_lost
+        lea     kept(%pc),%a0
+        moveq   #kept_end-kept,%d3
+        bsr     d_say
+
+        bsr     now
+        move.l  %d0,%d4
+        movea.l %a2,%a0
+        moveq   #CYCLES,%d0
+        movea.l %a3,%a1
+        bsr     send_block
+        lea     IOA_SIZE(%a2),%a0
+        moveq   #CYCLES,%d0
+        movea.l %a3,%a1
+        bsr     send_block
+        lea     IOA_SIZE*2(%a2),%a0
+        moveq   #CYCLES,%d0
+        movea.l %a3,%a1
+        bsr     send_block
+        lea     IOA_SIZE*3(%a2),%a0
+        moveq   #CYCLES,%d0
+        movea.l %a3,%a1
+        bsr     send_block
+
+        movea.l 4.w,%a6
+        jsr     Forbid(%a6)
+        bsr     now
+        move.l  %d0,%d5
+d_watch:
+        bsr     now
+        sub.l   %d5,%d0
+        cmpi.l  #WATCH_TICKS,%d0
+        blo     d_watch
+
+        movea.l 4.w,%a6
+        movea.l %a2,%a1
+        jsr     CheckIO(%a6)
+        move.l  %d0,%d6
+        movea.l 4.w,%a6
+        jsr     Permit(%a6)
+
+        movea.l %a2,%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        lea     IOA_SIZE(%a2),%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        lea     IOA_SIZE*2(%a2),%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        lea     IOA_SIZE*3(%a2),%a0
+        bsr     wait_request
+        tst.l   %d0
+        bne     d_fail
+        bsr     now
+        sub.l   %d4,%d0
+        move.l  %d0,%d5
+        tst.l   %d6
+        beq     d_still
+        cmpi.l  #TIME_LEAST,%d5
+        blo     d_still
+        cmpi.l  #FORBID_MOST,%d5
+        bhi     d_still
+        lea     played(%pc),%a0
+        moveq   #played_end-played,%d3
+        bsr     d_say
+        bra     d_ok
+
+d_lost: move.l  %d5,-(%sp)
+        lea     fmt_lost(%pc),%a0
+        move.l  %a0,%d1
+        move.l  %sp,%d2
+        movea.l %a5,%a6
+        jsr     VPrintf(%a6)
+        addq.l  #4,%sp
+        movea.l 4.w,%a6
+        bra     d_fail
+
+d_still:
+        move.l  %d5,-(%sp)
+        lea     fmt_still(%pc),%a0
+        move.l  %a0,%d1
+        move.l  %sp,%d2
+        movea.l %a5,%a6
+        jsr     VPrintf(%a6)
+        addq.l  #4,%sp
+        movea.l 4.w,%a6
+        bra     d_fail
+
+d_ok:   movea.l 4.w,%a6
+        movea.l %a2,%a1
+        jsr     CloseDevice(%a6)
+        moveq   #0,%d0
+        bra     d_free
+
+d_fail: movea.l 4.w,%a6
+        movea.l %a2,%a1
+        jsr     CloseDevice(%a6)
+        moveq   #RETURN_FAIL,%d0
+        bra     d_free
+
+d_noopen:
+        lea     noopen(%pc),%a0
+        moveq   #noopen_end-noopen,%d3
+        bsr     d_say
+        moveq   #RETURN_FAIL,%d0
+
+d_free: move.l  %d0,%d5
+        movea.l 4.w,%a6
+        move.l  %a2,%d0
+        beq.s   d_noreq
+        movea.l %a2,%a1
+        move.l  #4*IOA_SIZE,%d0
+        jsr     FreeMem(%a6)
+d_noreq:
+        move.l  %a3,%d0
+        beq.s   d_nobuf
+        movea.l %a3,%a1
+        move.l  #WORDS*4,%d0
+        jsr     FreeMem(%a6)
+d_nobuf:
+        move.l  %a4,%d0
+        beq.s   d_noport
+        movea.l %a4,%a0
+        jsr     DeleteMsgPort(%a6)
+d_noport:
+        move.l  %d5,%d0
+        bra     done
+
+| Sends the write of D0.w cycles of the block at A1 on the request at A0.
+| BeginIO directly keeps ADIOF_PERVOL, which SendIO clears.
+send_block:
+        move.l  %a1,ioa_Data(%a0)
+        move.l  #WORDS*2,ioa_Length(%a0)
+        move.w  #PERIOD,ioa_Period(%a0)
+        move.w  #VOLUME,ioa_Volume(%a0)
+        move.w  %d0,ioa_Cycles(%a0)
+        move.w  #CMD_WRITE,io_Command(%a0)
+        move.b  #ADIOF_PERVOL,io_Flags(%a0)
+        move.b  #NT_MESSAGE,LN_TYPE(%a0)
+        movea.l io_Device(%a0),%a6
+        movea.l %a0,%a1
+        moveq   #0,%d0
+        moveq   #0,%d1
+        jsr     BeginIO(%a6)
+        movea.l 4.w,%a6
+        rts
+
+| Waits for the request at A0; D0 is its error.
+wait_request:
+        movea.l %a0,%a1
+        movea.l 4.w,%a6
+        jsr     WaitIO(%a6)
+        movea.l 4.w,%a6
+        rts
+
+| Prints the D3 bytes at A0; A6 is exec's base afterwards.
+d_say:  bsr     say
+        movea.l 4.w,%a6
+        rts
+
+| D0 = the clock's ticks since midnight; A6 is exec's base afterwards.
+now:    lea     -DATESTAMP_BYTES(%sp),%sp
+        move.l  %sp,%d1
+        movea.l %a5,%a6
+        jsr     DateStamp(%a6)
+        move.l  ds_Minute(%sp),%d0
+        mulu    #TICKS_PER_MINUTE,%d0
+        add.l   ds_Tick(%sp),%d0
+        lea     DATESTAMP_BYTES(%sp),%sp
+        movea.l 4.w,%a6
+        rts
+
         .even
 count:          .long   0
 blocks:         .long   0, 0
@@ -274,4 +607,16 @@ prompt:         .ascii  "audiotest: the level 4 handler took each manual word at
 prompt_end:
 late:           .ascii  "audiotest: the level 4 handler took a manual word late\n"
 late_end:
+audioname:      .asciz  "audio.device"
+        .even
+allocmap:       .byte   1, 2, 4, 8
+        .even
+kept:           .ascii  "audiotest: audio.device kept time\n"
+kept_end:
+played:         .ascii  "audiotest: audio.device played on under Forbid\n"
+played_end:
+noopen:         .ascii  "audiotest: audio.device could not be opened\n"
+noopen_end:
+fmt_lost:       .asciz  "audiotest: audio.device lost time: %ld ticks\n"
+fmt_still:      .asciz  "audiotest: audio.device stood still under Forbid: %ld ticks\n"
         .even
