@@ -280,19 +280,49 @@ bool run_recognised(std::initializer_list<u16> words) {
     return run_recognised_words(std::vector<u16>(words));
 }
 
+IdleRun recognised_run_of(const std::vector<u16>& words) {
+    std::vector<u8> bytes(0x2000);
+    u32 at = kAt;
+    for (u16 word : words) {
+        bytes[at++] = static_cast<u8>(word >> 8);
+        bytes[at++] = static_cast<u8>(word);
+    }
+    const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
+    IdleRun run{};
+    CHECK(idle_run_at(memory, kAt, kNoMask, run));
+    return run;
+}
+
+// A straight-line body followed by a short Bcc back to its first word.
+std::vector<u16> with_back(std::vector<u16> words, u32 cond) {
+    const u32 back = static_cast<u32>(words.size()) * 2u + 2u;
+    words.push_back(static_cast<u16>(0x6000u | (cond << 8) | ((0u - back) & 0xFFu)));
+    return words;
+}
+
 // Memory for a turn of a loop: words from 0x40000 on, the hardware from
-// 0xA00000 on, which it cannot read. Stores are allowed while stores_ok, and
-// counted.
+// 0xA00000 on, which it cannot read unless hardware_readable puts a long
+// there. Stores are allowed while stores_ok, and counted.
 struct TurnMemory {
     std::vector<u8> bytes = std::vector<u8>(0x50000);
     bool stores_ok = true;
     u32 stores = 0;
     u32 last_store = 0;
     std::vector<u16> stored;
+    bool hardware_readable = false;
+    u32 hardware_at = 0;
+    u32 hardware_value = 0;
+
+    void put8(u32 at, u32 v) { bytes[at] = static_cast<u8>(v); }
 
     void put16(u32 at, u32 v) {
         bytes[at] = static_cast<u8>(v >> 8);
         bytes[at + 1] = static_cast<u8>(v);
+    }
+
+    void put32(u32 at, u32 v) {
+        put16(at, v >> 16);
+        put16(at + 2, v);
     }
 
     IdleTurn turn(const IdleRun& run, const CpuState& cpu) {
@@ -301,6 +331,10 @@ struct TurnMemory {
         return idle_run_turn(
             run, cpu, kNoMask,
             [this](u32 address, u32 size, u32& value) {
+                if (hardware_readable && address == hardware_at && size == 4) {
+                    value = hardware_value;
+                    return true;
+                }
                 if (address + size > bytes.size()) {
                     return false;
                 }
@@ -955,6 +989,223 @@ void a_longer_loop_looks_at_the_bits_it_keeps_of_its_read() {
     CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xD080, 0xB0BC, 0x0000, 0xB000, 0x66F0}), ~0u);
 }
 
+void a_beam_line_wait_by_rotating_is_a_wait() {
+    IdleRun run{};
+    // move.l $dff004,d0; ror.l #8,d0; cmpi.w #240,d0; bne.s back
+    CHECK(recognise_run({0x2039, 0x00DF, 0xF004, 0xE098, 0x0C40, 0x00F0, 0x66F2}, run));
+    CHECK_EQ(run.count, 4u);
+    CHECK_EQ(run.end, kAt + 14);
+    CHECK(run.reads);
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xE098, 0x0C40, 0x00F0, 0x66F2}),
+             0x00FFFF00u);
+    TurnMemory memory;
+    memory.hardware_readable = true;
+    memory.hardware_at = 0xDFF004;
+    CpuState cpu{};
+    // The horizontal position, value bits 0 to 7, does not matter.
+    memory.hardware_value = (239 << 8) | 0x12;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.hardware_value = (239 << 8) | 0xE3;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.hardware_value = (240 << 8) | 0x12;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+    memory.hardware_value = (240 << 8) | 0xFF;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
+void a_beam_line_wait_by_shifting_and_masking_is_a_wait() {
+    // move.l $dff004,d0; lsr.l #8,d0; andi.w #$1ff,d0; cmpi.w #240,d0; bne.s back
+    const std::initializer_list<u16> kWords = {
+        0x2039, 0x00DF, 0xF004, 0xE088, 0x0240, 0x01FF, 0x0C40, 0x00F0, 0x66EE};
+    IdleRun run{};
+    CHECK(recognise_run(kWords, run));
+    CHECK_EQ(run.count, 5u);
+    CHECK_EQ(run.end, kAt + 18);
+    CHECK_EQ(run_bits(kWords), 0x0001FF00u);
+    TurnMemory memory;
+    memory.hardware_readable = true;
+    memory.hardware_at = 0xDFF004;
+    CpuState cpu{};
+    memory.hardware_value = (239 << 8) | 0x55;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.hardware_value = (240 << 8) | 0xAA;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
+void other_rotating_waits_keep_their_read_bits() {
+    // move.l $dff004,d0; swap d0; cmpi.w #$1234,d0; bne.s back:
+    // the low word compared holds value bits 16 to 31.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0x4840, 0x0C40, 0x1234, 0x66F2}),
+             0xFFFF0000u);
+    // move.l $dff004,d0; rol.l #8,d0; cmpi.w #$1234,d0; bne.s back:
+    // the low word holds value bits 24 to 31 and 0 to 7.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xE198, 0x0C40, 0x1234, 0x66F2}),
+             0xFF0000FFu);
+    // move.l $dff004,d0; lsl.l #8,d0; cmpi.w #$1200,d0; bne.s back:
+    // the low word holds value bits 0 to 7 in its high byte.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xE188, 0x0C40, 0x1200, 0x66F2}),
+             0x000000FFu);
+}
+
+void a_logical_shift_wait_keeps_the_shifted_out_bit_for_its_branch() {
+    // move.l $dff004,d0; lsr.l #1,d0; bcc.s back: C is value bit 0.
+    CHECK_EQ(run_bits({0x2039, 0x00DF, 0xF004, 0xE288, 0x64F6}), ~0u);
+    IdleRun run{};
+    CHECK(recognise_run({0x2039, 0x00DF, 0xF004, 0xE288, 0x64F6}, run));
+    TurnMemory memory;
+    memory.hardware_readable = true;
+    memory.hardware_at = 0xDFF004;
+    CpuState cpu{};
+    memory.hardware_value = 0x12345678;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Round);
+    memory.hardware_value = 0x12345679;
+    CHECK(memory.turn(run, cpu) == IdleTurn::Leaves);
+}
+
+struct ShiftCase {
+    u16 opcode;
+    u32 bytes;
+    u32 value;
+    u32 result;
+    u32 ccr;
+};
+
+std::vector<u16> shift_result_loop(u16 move, u16 shift, u32 bytes, u32 result) {
+    std::vector<u16> words{move, 0x0004, 0x0000, shift};
+    if (bytes == 4) {
+        words.insert(words.end(), {0x0C80, static_cast<u16>(result >> 16),
+                                   static_cast<u16>(result)});
+    } else {
+        words.insert(words.end(), {static_cast<u16>(bytes == 2 ? 0x0C40 : 0x0C00),
+                                   static_cast<u16>(result)});
+    }
+    return with_back(words, kCondNe);
+}
+
+void a_shift_turn_gives_the_68000_result_and_flags() {
+    constexpr ShiftCase kCases[] = {
+        {0xE108, 1, 0x81, 0x00, 0x5},       // lsl.b #8,d0
+        {0xE008, 1, 0x80, 0x00, 0x5},       // lsr.b #8,d0
+        {0xE000, 1, 0x80, 0xFF, 0x9},       // asr.b #8,d0
+        {0xE100, 1, 0x80, 0x00, 0x6},       // asl.b #8,d0: V set, C clear
+        {0xE118, 1, 0x81, 0x81, 0x9},       // rol.b #8,d0
+        {0xE018, 1, 0x01, 0x01, 0x0},       // ror.b #8,d0
+        {0xE348, 2, 0x8001, 0x0002, 0x1},   // lsl.w #1,d0
+        {0xE248, 2, 0x8001, 0x4000, 0x1},   // lsr.w #1,d0
+        {0xE240, 2, 0x8001, 0xC000, 0x9},   // asr.w #1,d0
+        {0xE340, 2, 0x4000, 0x8000, 0xA},   // asl.w #1,d0: V set
+        {0xE340, 2, 0x0001, 0x0002, 0x0},   // asl.w #1,d0: V clear
+        {0xE358, 2, 0x8001, 0x0003, 0x1},   // rol.w #1,d0
+        {0xE258, 2, 0x8001, 0xC000, 0x9},   // ror.w #1,d0
+        {0xE748, 2, 0x2001, 0x0008, 0x1},   // lsl.w #3,d0
+        {0xE388, 4, 0x80000001, 0x00000002, 0x1},  // lsl.l #1,d0
+        {0xE288, 4, 0x80000001, 0x40000000, 0x1},  // lsr.l #1,d0
+        {0xE280, 4, 0x80000001, 0xC0000000, 0x9},  // asr.l #1,d0
+        {0xE380, 4, 0x40000000, 0x80000000, 0xA},  // asl.l #1,d0: V set
+        {0xE398, 4, 0x80000001, 0x00000003, 0x1},  // rol.l #1,d0
+        {0xE298, 4, 0x80000001, 0xC0000000, 0x9},  // ror.l #1,d0
+    };
+    const struct {
+        u32 bit;
+        u32 cond;
+    } kFlags[] = {
+        {1, 5},   // C: bcs
+        {2, 9},   // V: bvs
+        {4, 7},   // Z: beq
+        {8, 11},  // N: bmi
+    };
+    for (const ShiftCase& c : kCases) {
+        const u16 move = c.bytes == 1 ? 0x1039 : c.bytes == 2 ? 0x3039 : 0x2039;
+        TurnMemory memory;
+        if (c.bytes == 1) {
+            memory.put8(0x40000, c.value);
+        } else if (c.bytes == 2) {
+            memory.put16(0x40000, c.value);
+        } else {
+            memory.put32(0x40000, c.value);
+        }
+        CpuState cpu{};
+        const IdleRun result_run =
+            recognised_run_of(shift_result_loop(move, c.opcode, c.bytes, c.result));
+        CHECK(memory.turn(result_run, cpu) == IdleTurn::Leaves);
+        for (const auto& flag : kFlags) {
+            const IdleRun flag_run = recognised_run_of(
+                with_back({move, 0x0004, 0x0000, c.opcode}, flag.cond));
+            const bool round = memory.turn(flag_run, cpu) == IdleTurn::Round;
+            CHECK_EQ(round, (c.ccr & flag.bit) != 0);
+        }
+    }
+}
+
+void a_swap_turn_gives_the_68000_result_and_flags() {
+    const struct {
+        u32 value;
+        u32 result;
+        u32 ccr;
+    } kCases[] = {
+        {0x12345678u, 0x56781234u, 0x0},
+        {0x00000000u, 0x00000000u, 0x4},
+        {0x00008000u, 0x80000000u, 0x8},
+        {0x80000000u, 0x00008000u, 0x0},
+    };
+    const struct {
+        u32 bit;
+        u32 cond;
+    } kFlags[] = {
+        {1, 5},
+        {2, 9},
+        {4, 7},
+        {8, 11},
+    };
+    for (const auto& c : kCases) {
+        TurnMemory memory;
+        memory.put32(0x40000, c.value);
+        CpuState cpu{};
+        // move.l $40000.l,d0; swap d0; cmpi.l #result,d0; bne.s back
+        const IdleRun result_run = recognised_run_of(with_back(
+            {0x2039, 0x0004, 0x0000, 0x4840, 0x0C80, static_cast<u16>(c.result >> 16),
+             static_cast<u16>(c.result)},
+            kCondNe));
+        CHECK(memory.turn(result_run, cpu) == IdleTurn::Leaves);
+        for (const auto& flag : kFlags) {
+            // move.l $40000.l,d0; swap d0; b<cond>.s back
+            const IdleRun flag_run = recognised_run_of(
+                with_back({0x2039, 0x0004, 0x0000, 0x4840}, flag.cond));
+            const bool round = memory.turn(flag_run, cpu) == IdleTurn::Round;
+            CHECK_EQ(round, (c.ccr & flag.bit) != 0);
+        }
+    }
+}
+
+void a_narrow_shift_leaves_the_other_bytes_of_the_register_alone() {
+    TurnMemory memory;
+    memory.put8(0x40000, 0x81);
+    CpuState cpu{};
+    // move.w #$5600,d0; move.b $40000.l,d0; lsl.b #1,d0; cmpi.w #$5602,d0;
+    // bne.s back
+    const IdleRun one = recognised_run_of(with_back(
+        {0x303C, 0x5600, 0x1039, 0x0004, 0x0000, 0xE308, 0x0C40, 0x5602}, kCondNe));
+    CHECK(memory.turn(one, cpu) == IdleTurn::Leaves);
+    // move.w #$5600,d0; move.b $40000.l,d0; lsl.b #8,d0; cmpi.w #$5600,d0;
+    // bne.s back
+    const IdleRun eight = recognised_run_of(with_back(
+        {0x303C, 0x5600, 0x1039, 0x0004, 0x0000, 0xE108, 0x0C40, 0x5600}, kCondNe));
+    CHECK(memory.turn(eight, cpu) == IdleTurn::Leaves);
+}
+
+void longer_waits_with_shifts_take_their_68000_cycles() {
+    IdleRun run{};
+    // move.l $40000.l,d0: 20; ror.l #8,d0: 24; cmpi.w #240,d0: 8; bne.s: 10.
+    CHECK(recognise_run({0x2039, 0x0004, 0x0000, 0xE098, 0x0C40, 0x00F0, 0x66F2}, run));
+    CHECK_EQ(idle_run_turn_cycles(run), 62u);
+    // move.w $40000.l,d0: 16; lsl.w #3,d0: 12; cmpi.w #1,d0: 8; bne.s: 10.
+    CHECK(recognise_run({0x3039, 0x0004, 0x0000, 0xE748, 0x0C40, 0x0001, 0x66F2}, run));
+    CHECK_EQ(idle_run_turn_cycles(run), 46u);
+    // move.l $40000.l,d0: 20; swap d0: 4; cmpi.w #1,d0: 8; bne.s: 10.
+    CHECK(recognise_run({0x2039, 0x0004, 0x0000, 0x4840, 0x0C40, 0x0001, 0x66F2}, run));
+    CHECK_EQ(idle_run_turn_cycles(run), 42u);
+}
+
 void a_wait_looks_at_the_bits_its_test_reads() {
     IdleLoop loop{};
     CpuState cpu{};
@@ -968,6 +1219,14 @@ void a_wait_looks_at_the_bits_its_test_reads() {
 }  // namespace
 
 int main() {
+    a_beam_line_wait_by_rotating_is_a_wait();
+    a_beam_line_wait_by_shifting_and_masking_is_a_wait();
+    other_rotating_waits_keep_their_read_bits();
+    a_logical_shift_wait_keeps_the_shifted_out_bit_for_its_branch();
+    a_shift_turn_gives_the_68000_result_and_flags();
+    a_swap_turn_gives_the_68000_result_and_flags();
+    a_narrow_shift_leaves_the_other_bytes_of_the_register_alone();
+    longer_waits_with_shifts_take_their_68000_cycles();
     a_longer_loop_looks_at_the_bits_it_keeps_of_its_read();
     a_wait_looks_at_the_bits_its_test_reads();
     a_loop_that_calls_a_routine_is_a_wait();

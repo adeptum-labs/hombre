@@ -30,7 +30,9 @@
 // Loops that only wait: a program that polls the beam, a hardware port or a
 // flag another task sets runs a test and a branch back to it until the test
 // comes out differently. Such a loop is recognised from the two instructions
-// alone, and its outcome can be worked out without running it. A word or long
+// alone, and its outcome can be worked out without running it. A longer loop
+// may also work the value it reads over in data registers, with immediate
+// shifts, rotates and SWAP among the instructions it uses. A word or long
 // operand at an odd address keeps a loop from being recognised; a 68020 reads
 // it, so there the refusal is only conservative.
 
@@ -205,7 +207,8 @@ enum class IdleCounterKind : u8 { Sub, Db };
 // Longer loops that only wait: straight-line code from a first instruction up
 // to a branch back to it, whose other branches all leave the loop. A turn
 // reads memory, may overwrite data registers with what it worked out from
-// that this turn, and may write constant words to hardware registers the
+// that this turn, may shift or rotate a data register by an immediate count
+// or swap its halves, and may write constant words to hardware registers the
 // caller allows; it reads no register a turn before it wrote, except a
 // counter that a SUBQ, SUBI or closing DBcc moves on. So a turn that goes
 // round again with memory as it was leaves everything as the turn before it
@@ -286,7 +289,8 @@ inline bool run_source(const Ea& ea, Size size) {
 // the flags. read and read_bytes: the register it reads and how much, the
 // source's first, then the destination's; writes: the bytes it writes of
 // dst's register; flags: those it sets. False for an instruction no longer
-// loop may have.
+// loop may have: shifts and rotates with a register count, those of memory,
+// ROXL and ROXR are refused, while immediate counts and SWAP are allowed.
 struct RunUse {
     i32 read[2];
     u32 read_bytes[2];
@@ -369,6 +373,19 @@ inline bool run_use(const Insn& in, RunUse& use) {
         read_dst(bytes);
         write_dst(bytes);
         return dst_dn && in.src.mode == Mode::Imm;
+    case Op::ASL:
+    case Op::ASR:
+    case Op::LSL:
+    case Op::LSR:
+    case Op::ROL:
+    case Op::ROR:
+        read_dst(bytes);
+        write_dst(bytes);
+        return dst_dn && in.src.mode == Mode::Imm && in.src.value >= 1 && in.src.value <= 8;
+    case Op::SWAP:
+        read_dst(4);
+        write_dst(4);
+        return dst_dn;
     default:
         return false;
     }
@@ -419,6 +436,63 @@ inline u32 sub_ccr(u32 d, u32 s, u32 r, u32 msb) {
     const bool c = s > d;
     const bool v = ((d ^ s) & (d ^ r) & msb) != 0;
     return logic_ccr(r, msb) | (v ? 2u : 0u) | (c ? 1u : 0u);
+}
+
+inline u32 rotl32(u32 value, u32 count) {
+    count &= 31;
+    return count == 0 ? value : (value << count) | (value >> (32 - count));
+}
+
+// One shift or rotate of a size-masked operand by an immediate count from 1
+// to 8: out is the result, returns the CCR bits it sets without X.
+inline u32 shift_ccr(Op op, u32 t, u32 count, u32 bytes, u32& out) {
+    const u32 width = bytes * 8;
+    const u32 mask = bytes == 4 ? ~0u : (1u << width) - 1;
+    const u32 msb = 1u << (width - 1);
+    u32 c = 0;
+    u32 v = 0;
+    switch (op) {
+    case Op::LSL:
+        out = static_cast<u32>(u64{t} << count) & mask;
+        c = (t >> (width - count)) & 1;
+        break;
+    case Op::LSR:
+        out = (t >> count) & mask;
+        c = (t >> (count - 1)) & 1;
+        break;
+    case Op::ASR: {
+        u64 x = t;
+        if ((t & msb) != 0) {
+            x |= ~u64{mask};
+        }
+        out = static_cast<u32>(x >> count) & mask;
+        c = (t >> (count - 1)) & 1;
+        break;
+    }
+    case Op::ASL: {
+        out = static_cast<u32>(u64{t} << count) & mask;
+        c = (t >> (width - count)) & 1;
+        u32 sign = (t >> (width - 1)) & 1;
+        for (u32 step = 1; step <= count; ++step) {
+            const u32 next = step < width ? (t >> (width - 1 - step)) & 1 : 0;
+            v |= (next != sign ? 2u : 0u);
+            sign = next;
+        }
+        break;
+    }
+    case Op::ROL:
+        out = ((t << count) | (t >> (width - count))) & mask;
+        c = (t >> (width - count)) & 1;
+        break;
+    case Op::ROR:
+        out = ((t >> count) | (t << (width - count))) & mask;
+        c = (t >> (count - 1)) & 1;
+        break;
+    default:
+        out = t;
+        break;
+    }
+    return logic_ccr(out, msb) | v | c;
 }
 
 // Clock cycles on the 68000 an operand takes: byte or word, or long; false
@@ -556,6 +630,20 @@ inline u32 idle_run_turn_cycles(const IdleRun& run) {
                 return 0;
             }
             cycles = 10;
+            break;
+        case Op::ASL:
+        case Op::ASR:
+        case Op::LSL:
+        case Op::LSR:
+        case Op::ROL:
+        case Op::ROR:
+            if (in.dst.mode != Mode::Dn || in.src.mode != Mode::Imm) {
+                return 0;
+            }
+            cycles = (long_size ? 8 : 6) + 2 * in.src.value;
+            break;
+        case Op::SWAP:
+            cycles = 4;
             break;
         default:
             return 0;
@@ -761,7 +849,8 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
             continue;
         }
         u32 bytes = detail::run_bytes(in.size);
-        if (in.op == Op::MOVEQ || (in.op == Op::BTST && in.dst.mode == Mode::Dn)) {
+        if (in.op == Op::MOVEQ || in.op == Op::SWAP ||
+            (in.op == Op::BTST && in.dst.mode == Mode::Dn)) {
             bytes = 4;
         }
         const u32 mask = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
@@ -808,6 +897,21 @@ IdleTurn idle_run_turn(const IdleRun& run, const CpuState& cpu, u32 address_mask
         case Op::ORI: r = t | s; ccr = detail::logic_ccr(r, msb); break;
         case Op::EOR:
         case Op::EORI: r = t ^ s; ccr = detail::logic_ccr(r, msb); break;
+        case Op::ASL:
+        case Op::ASR:
+        case Op::LSL:
+        case Op::LSR:
+        case Op::ROL:
+        case Op::ROR:
+            if (in.src.mode != Mode::Imm || in.src.value < 1 || in.src.value > 8) {
+                return IdleTurn::Unknown;
+            }
+            ccr = detail::shift_ccr(in.op, t, in.src.value, bytes, r);
+            break;
+        case Op::SWAP:
+            r = (t << 16) | (t >> 16);
+            ccr = detail::logic_ccr(r, 0x80000000u);
+            break;
         default: return IdleTurn::Unknown;
         }
         if (in.op != Op::MOVE || in.dst.mode == Mode::Dn) {
@@ -838,17 +942,21 @@ inline u32 idle_loop_bits(const IdleLoop& loop, const CpuState& cpu) {
 // The bits of the value a longer loop reads where hardware(in, pc, ea, bytes)
 // says, the same value at each such read, that a turn's outcome can depend
 // on; every bit of the read when that cannot be worked out. A register that
-// holds the value bit for bit, or with bits cleared or set by a constant,
-// keeps track of which of its bits still come from the value; a sum or a
-// difference depends on all of them. Only the flags a branch looks at, those
-// the last instructions that set them left, count.
+// holds the value bit for bit, possibly rotated by a constant, or with bits
+// cleared or set by a constant, keeps track of which of its bits still come
+// from the value; a sum or a difference depends on all of them. Only the
+// flags a branch looks at, those the last instructions that set them left,
+// count.
 template <typename Hardware>
 u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
     u32 read_bits = 0;
     for (u32 i = 0; i < run.count; ++i) {
         const Insn& in = run.insns[i];
         const u32 at = detail::run_insn_pc(run, i);
-        const u32 bytes = detail::run_bytes(in.size);
+        u32 bytes = detail::run_bytes(in.size);
+        if (in.op == Op::SWAP) {
+            bytes = 4;
+        }
         if (bytes != 0 && in.op != Op::Bcc && in.op != Op::BRA && in.op != Op::DBcc &&
             (hardware(in, at, in.src, bytes) || hardware(in, at, in.dst, bytes))) {
             read_bits = bytes == 4 ? ~0u : (1u << (bytes * 8)) - 1;
@@ -857,10 +965,12 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
     if (read_bits == 0) {
         return ~0u;
     }
-    // The value's bits each data register depends on, and whether bit i of
-    // it depends on bit i of the value alone.
+    // The value's bits each data register depends on, whether it holds them
+    // bit for bit under a rotation, and that rotation: when place[r] is true,
+    // register bit i holds value bit (i + rot[r]) mod 32.
     u32 dep[8] = {};
     bool place[8] = {};
+    u32 rot[8] = {};
     for (u32 r = 0; r < 8; ++r) {
         place[r] = true;
     }
@@ -881,18 +991,21 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
             continue;
         }
         u32 bytes = detail::run_bytes(in.size);
-        if (in.op == Op::MOVEQ) {
+        if (in.op == Op::MOVEQ || in.op == Op::SWAP) {
             bytes = 4;
         }
         const u32 size = bytes == 4 ? ~0u : bytes == 0 ? 0u : (1u << (bytes * 8)) - 1;
-        // The value's bits an operand stands for, and whether bit for bit.
-        const auto source = [&](const Ea& ea, u32 width, bool& in_place) -> u32 {
+        // The value's bits an operand stands for, whether bit for bit, and
+        // the rotation its register holds them under.
+        const auto source = [&](const Ea& ea, u32 width, bool& in_place, u32& out_rot) -> u32 {
             in_place = true;
+            out_rot = 0;
             if (hardware(in, at, ea, width)) {
                 return read_bits;
             }
             if (ea.mode == Mode::Dn) {
                 in_place = place[ea.reg];
+                out_rot = rot[ea.reg];
                 return dep[ea.reg];
             }
             return 0;
@@ -905,18 +1018,25 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
         case Op::MOVE:
         case Op::MOVEQ:
         case Op::CLR: {
-            const u32 s = in.op == Op::MOVE ? source(in.src, bytes, src_place) : 0;
+            u32 src_rot = 0;
+            const u32 s = in.op == Op::MOVE ? source(in.src, bytes, src_place, src_rot) : 0;
             if (!dst_dn) {
                 continue;  // a constant stored to hardware
             }
             const u32 kept = dep[reg];
-            if (place[reg] && src_place) {
-                dep[reg] = (kept & ~size) | (s & size);
+            if (in.op == Op::MOVEQ || in.size == Size::Long) {
+                dep[reg] = s;
+                place[reg] = src_place;
+                rot[reg] = src_rot;
+            } else if (place[reg] && src_place && rot[reg] == src_rot) {
+                const u32 mask = detail::rotl32(size, rot[reg]);
+                dep[reg] = (kept & ~mask) | (s & mask);
             } else {
-                dep[reg] = kept | s;
+                const u32 added = src_place ? s & detail::rotl32(size, src_rot) : s;
+                dep[reg] = kept | added;
                 place[reg] = false;
             }
-            flags = src_place ? s & size : s;
+            flags = src_place ? s & detail::rotl32(size, src_rot) : s;
             zero_flag = flags;
             continue;
         }
@@ -926,12 +1046,13 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
             const u32 t = dep[reg];
             if (place[reg]) {
                 const u32 imm = in.src.value & size;
+                const u32 r = rot[reg];
                 if (in.op == Op::ANDI) {
-                    dep[reg] = t & (imm | ~size);
+                    dep[reg] = t & detail::rotl32(imm | ~size, r);
                 } else if (in.op == Op::ORI) {
-                    dep[reg] = t & ~imm;
+                    dep[reg] = t & ~detail::rotl32(imm, r);
                 }
-                flags = dep[reg] & size;
+                flags = dep[reg] & detail::rotl32(size, r);
                 zero_flag = flags;
             } else {
                 flags = t;
@@ -941,14 +1062,16 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
         }
         case Op::TST:
         case Op::CMPI: {
-            const u32 t = source(in.dst, bytes, dst_place);
-            flags = dst_place ? t & size : t;
+            u32 dst_rot = 0;
+            const u32 t = source(in.dst, bytes, dst_place, dst_rot);
+            flags = dst_place ? t & detail::rotl32(size, dst_rot) : t;
             zero_flag = flags;
             continue;
         }
         case Op::BTST: {
             const u32 width = in.dst.mode == Mode::Dn ? 4 : 1;
-            const u32 t = source(in.dst, width, dst_place);
+            u32 dst_rot = 0;
+            const u32 t = source(in.dst, width, dst_place, dst_rot);
             u32 bit_deps = 0;
             if (in.src.mode == Mode::Dn) {
                 bit_deps = dep[in.src.reg];
@@ -956,14 +1079,18 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
             if (bit_deps != 0 || in.src.mode != Mode::Imm || !dst_place) {
                 zero_flag = t | bit_deps;
             } else {
-                zero_flag = t & (1u << (in.src.value % (width * 8)));
+                zero_flag =
+                    t & detail::rotl32(1u << (in.src.value % (width * 8)), dst_rot);
             }
             continue;
         }
         case Op::CMP: {
-            const u32 s = source(in.src, bytes, src_place);
-            const u32 t = source(in.dst, bytes, dst_place);
-            flags = (src_place ? s & size : s) | (dst_place ? t & size : t);
+            u32 src_rot = 0;
+            u32 dst_rot = 0;
+            const u32 s = source(in.src, bytes, src_place, src_rot);
+            const u32 t = source(in.dst, bytes, dst_place, dst_rot);
+            flags = (src_place ? s & detail::rotl32(size, src_rot) : s) |
+                    (dst_place ? t & detail::rotl32(size, dst_rot) : t);
             zero_flag = flags;
             continue;
         }
@@ -976,13 +1103,63 @@ u32 idle_run_bits(const IdleRun& run, Hardware&& hardware) {
         case Op::SUBI:
         case Op::ADDQ:
         case Op::SUBQ: {
-            const u32 s = in.src.mode == Mode::Imm ? 0 : source(in.src, bytes, src_place);
+            u32 src_rot = 0;
+            const u32 s =
+                in.src.mode == Mode::Imm ? 0 : source(in.src, bytes, src_place, src_rot);
             const u32 t = dep[reg];
             const bool bitwise = in.op == Op::AND || in.op == Op::OR || in.op == Op::EOR;
-            dep[reg] = t | s;
-            place[reg] = place[reg] && src_place && bitwise;
-            flags = place[reg] ? dep[reg] & size : dep[reg];
+            const u32 added = src_place ? s & detail::rotl32(size, src_rot) : s;
+            dep[reg] = t | added;
+            place[reg] = place[reg] && bitwise &&
+                         (s == 0 || (src_place && src_rot == rot[reg]));
+            flags = place[reg] ? dep[reg] & detail::rotl32(size, rot[reg]) : dep[reg];
             zero_flag = flags;
+            continue;
+        }
+        case Op::ASL:
+        case Op::ASR:
+        case Op::LSL:
+        case Op::LSR:
+        case Op::ROL:
+        case Op::ROR: {
+            const u32 old = dep[reg];
+            flags = old;
+            zero_flag = old;
+            if (!place[reg] || in.size != Size::Long || in.src.mode != Mode::Imm ||
+                in.src.value < 1 || in.src.value > 8) {
+                place[reg] = false;
+                continue;
+            }
+            const u32 count = in.src.value;
+            const u32 old_rot = rot[reg];
+            switch (in.op) {
+            case Op::ROR:
+                rot[reg] = (rot[reg] + count) & 31;
+                break;
+            case Op::ROL:
+                rot[reg] = (rot[reg] - count) & 31;
+                break;
+            case Op::LSR:
+                rot[reg] = (rot[reg] + count) & 31;
+                dep[reg] = old & ~detail::rotl32((1u << count) - 1, old_rot);
+                break;
+            case Op::LSL:
+                rot[reg] = (rot[reg] - count) & 31;
+                dep[reg] = old & ~detail::rotl32(~0u << (32 - count), old_rot);
+                break;
+            default:
+                place[reg] = false;
+                break;
+            }
+            continue;
+        }
+        case Op::SWAP: {
+            const u32 old = dep[reg];
+            flags = old;
+            zero_flag = old;
+            if (place[reg]) {
+                rot[reg] = (rot[reg] + 16) & 31;
+            }
             continue;
         }
         default:
