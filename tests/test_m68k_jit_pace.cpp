@@ -603,6 +603,31 @@ void pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock() {
     }
 }
 
+void pace_point_waits_for_the_chip_bus_time_at_maximum_speed() {
+    // A hardware read in a block whose chip stores are already charged: the
+    // chain is ahead of the clock by its chip bus time and waits there.
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    PacedHardware hw;
+    CHECK(g_jit020.set_hardware(hw.hooks()));
+    r.put16(kCode, 0x2010);
+    u32 at = kCode + 2;
+    for (u32 i = 0; i < 100; ++i) {
+        r.put16(at, 0x2281);
+        at += 2;
+    }
+    r.code(at, {0x4EF8, 0x0400});
+    r.cpu().a[0] = 0xA00000;
+    r.cpu().a[1] = kData;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(hw.reads, 1u);
+    CHECK_EQ(g_jit020.pace_halts(), 1u);
+}
+
 void pace_point_needs_a_live_chain() {
     {
         Rig020 r(CpuModel::M68000);
@@ -1207,6 +1232,7 @@ int main() {
     pace_halts_counts_each_halt();
     pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock();
     pace_point_needs_a_live_chain();
+    pace_point_waits_for_the_chip_bus_time_at_maximum_speed();
     an_idle_halt_settles_the_pace_clock();
     wait_stopped_settles_the_pace_clock();
     a_paced_68000_halts_a_counted_delay_loop();

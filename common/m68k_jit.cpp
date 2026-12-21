@@ -3952,6 +3952,9 @@ void Jit::pace_halt(Core& core, u32 wanted, u64 until) {
 
 void Jit::pace_point() {
     Core& core = own_core();
+    // A hardware access is where time is seen: a chain ahead of the clock, by
+    // its clock time paced or by its chip bus time at maximum speed, waits
+    // here for the beam and the timers to be where the processor would be.
     if (!core.pace_live) {
         return;
     }
@@ -4178,7 +4181,8 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         }
         counter_bound = start + mul_div((turns - 1) * num, 1000000, u64{free} * hz);
     }
-    // A halt's elapsed time is capped at 100 s to keep the products in 64 bits.
+    // A halt's elapsed time is capped at 100 s, which keeps its product with
+    // the free share small.
     constexpr u64 kElapsedCapUs = 100000000;
     const auto spend_turns = [&] {
         if (!counted) {

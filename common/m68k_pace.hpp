@@ -172,18 +172,31 @@ constexpr u64 fold_cycles(u64 raw, CpuModel model, u32 free) {
 }
 
 // The same time times free, exact (no rounding): plain * free + (stretch + chip * B) * 1024
-// with free clamped as above. n turns of a loop take exactly n * fold_numerator(one turn) / free cycles.
+// with free clamped as above. n turns of a loop take exactly
+// n * fold_numerator(one turn) / free cycles.
 constexpr u64 fold_numerator(u64 raw, CpuModel model, u32 free) {
     const u64 f = detail::clamp_free(free);
     return (raw & kLanePlain) * f + detail::bus_numerator(raw, model);
 }
 
-// a * b / c, exact, for a * b that may not fit in 64 bits as long as the quotient does; c != 0.
-// Requires c * b < 2^64 so r * b (r < c) cannot wrap; b up to 2^29 with c below 2^35.
+// a * b / c, exact, for an a * b that may not fit in 64 bits as long as the quotient does;
+// 0 < c < 2^63. The remainder's product is built one bit of b at a time.
 constexpr u64 mul_div(u64 a, u64 b, u64 c) {
-    const u64 q = a / c;
     const u64 r = a % c;
-    return q * b + (r * b) / c;
+    u64 whole = 0;
+    u64 rest = 0;
+    for (u32 bit = 64; bit-- > 0;) {
+        whole = whole * 2 + (rest * 2) / c;
+        rest = (rest * 2) % c;
+        if (((b >> bit) & 1) != 0) {
+            rest += r;
+            if (rest >= c) {
+                rest -= c;
+                ++whole;
+            }
+        }
+    }
+    return (a / c) * b + whole;
 }
 
 }

@@ -633,9 +633,9 @@ public:
     // them; for tests and monitors.
     u64 pace_cycles() const { return pace_cycles_; }
 
-    // From a hardware hook: if the running chain is paced and may halt,
-    // halts the calling processor until its clock catches up with the work
-    // charged so far. Needs no lock and touches only that processor's own
+    // From a hardware hook: if the running chain is metered, paced or
+    // charged its chip bus time, and may halt, halts the calling processor
+    // until its clock catches up with the work charged so far. Needs no lock and touches only that processor's own
     // state.
     void pace_point();
 

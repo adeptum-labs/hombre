@@ -826,9 +826,11 @@ inline OperandAccesses operand_accesses(const Insn& in, CpuModel model) {
     case Op::DIVS:
     case Op::MULL:
     case Op::DIVL:
+        return {operand_access(in.src, size, model), 0};
     case Op::CMP2:
     case Op::CHK2:
-        return {operand_access(in.src, size, model), 0};
+        // The two bounds, one after the other.
+        return {2 * operand_access(in.src, size, model), 0};
     case Op::CMPI:
     case Op::TST:
     case Op::BTST:

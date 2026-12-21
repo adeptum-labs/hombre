@@ -267,6 +267,11 @@ void mul_div_is_exact_for_a_product_beyond_64_bits() {
     CHECK_EQ(mul_div(720, 1000000, 7093790), u64{101});
     CHECK_EQ(mul_div(u64{1} << 40, 1000000, 3), u64{366503875925333333});
     CHECK_EQ(mul_div(u64{1} << 45, 1000000, 3), u64{11728124029610666666ull});
+    // A divisor and a factor whose product does not fit in 64 bits.
+    CHECK_EQ(mul_div(900000000000ull, 14318180, 900000000000ull), u64{14318180});
+    CHECK_EQ(mul_div(450000000000ull, 14318180, 900000000000ull), u64{7159090});
+    CHECK_EQ(mul_div(1, 14318180, 900000000000ull), u64{0});
+    CHECK_EQ(mul_div(450000000000000000ull, 14318180, 900000000000000000ull), u64{7159090});
 }
 
 void a_68020_pays_eight_cycles_per_chip_slot() {
@@ -278,6 +283,10 @@ void a_68020_pays_eight_cycles_per_chip_slot() {
 
 void the_free_share_is_clamped() {
     const u64 raw = lanes(0, 2, 2);
+    const u64 mixed = lanes(100, 10, 2);
+    CHECK_EQ(fold_numerator(mixed, CpuModel::M68000, 0), u64{100 * 16 + (10 + 8) * 1024});
+    CHECK_EQ(fold_numerator(mixed, CpuModel::M68000, 5000), u64{100 * 1024 + (10 + 8) * 1024});
+    CHECK_EQ(fold_cycles(mixed, CpuModel::M68000, 0), u64{100 + 18 * 64});
     CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 0), fold_cycles(raw, CpuModel::M68000, 16));
     CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 5000), fold_cycles(raw, CpuModel::M68000, 1024));
     CHECK_EQ(fold_cycles(raw, CpuModel::M68000, 0), u64{640});
