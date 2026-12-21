@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-speedline check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2342,6 +2342,47 @@ check-pacing: image $(WARM_IMAGE) $(TEST_DISK)
 	        "m68k: C:pacetest returned 0" || exit 1; \
 	done
 
+# Runs copperbars and speedtest from the shell on one and four processors
+# and checks the processor speed the monitor reports when it closes: Auto
+# paced reports 14 MHz; unpaced speedtest reports neither 14 nor 7; a
+# 68000 picked on F12 reports 7 MHz paced and not 7 at maximum speed; and
+# after a click ends copperbars, speedtest reports not 14.
+SPEED_WAIT := $(WAIT_4S)
+SPEED_SHOW = $(call PS2_TYPE,$(1));$(SPEED_WAIT);sendkey f12;$(MONITOR_STEP);sendkey 4;$(SPEED_WAIT);$(SPEED_WAIT);sendkey f12
+check-speedline: image $(WARM_IMAGE) $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --timeout 150 --absent "panic:" \
+	        --hmp-after "shell: ready" "$(call SPEED_SHOW,c o p p e r b a r s ret)" \
+	        "m68k: paced Hombre Shell" "monitor: closed by F12, processor speed 14." || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --timeout 150 --absent "panic:" \
+	        --hmp-after "shell: ready" "$(call SPEED_SHOW,s p e e d t e s t ret)" \
+	        --absent ", processor speed 14." --absent ", processor speed 7." \
+	        "m68k: running C:speedtest" "monitor: closed by F12, processor speed " || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) --timeout 150 \
+	        --keys "f12 4 right up 1 r y" \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call SPEED_SHOW,c o p p e r b a r s ret)" \
+	        --absent "panic:" --after "warm: restart" \
+	        "m68k: processor 68000, as chosen" "monitor: closed by F12, processor speed 7." \
+	        || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) --timeout 150 \
+	        --keys "f12 4 right up s 1 r y" \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call SPEED_SHOW,c o p p e r b a r s ret)" \
+	        --absent "panic:" --absent ", processor speed 7." --after "warm: restart" \
+	        "m68k: speed maximum" "monitor: closed by F12, processor speed " || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --timeout 150 --absent "panic:" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c o p p e r b a r s ret);$(SPEED_WAIT);$(SPEED_WAIT);mouse_button 1;mouse_button 0;$(SPEED_WAIT);$(SPEED_WAIT);$(call SPEED_SHOW,s p e e d t e s t ret)" \
+	        --absent ", processor speed 14." \
+	        "m68k: C:copperbars returned 0" "m68k: running C:speedtest" \
+	        "monitor: closed by F12, processor speed " || exit 1; \
+	done
+
 # Shows what SysInfo says of the machine for each choice of the Hardware
 # tab: Auto, a 68000 and a 68020, and each chip set. SYSINFO_HDF names a
 # hardfile with SysInfo/SysInfo on it. A copy of it is attached as DH0: and
@@ -3574,7 +3615,8 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spintest crashtest inputtest mpbusy mpstress manytest copperbars smctest \
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
-                 hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq
+                 hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
+                 speedtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
