@@ -4792,6 +4792,7 @@ void the_window_goes_with_its_host() {
 }
 
 Jit::CodeMarks g_code_marks;
+Jit::CodeMarks g_movec_marks;
 
 // A store to code the translator has run drops the blocks that came from it,
 // so a jump to the address runs what was stored there.
@@ -4807,6 +4808,208 @@ void a_store_to_code_drops_the_blocks() {
     });
     CHECK_EQ(r.go(patch), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 2u);
+}
+
+// A cache clear over unchanged code keeps every block and translates nothing
+// again, on either model.
+void a_cache_clear_over_unchanged_code_keeps_every_block() {
+    for (const CpuModel model : {CpuModel::M68000, CpuModel::M68020}) {
+        Rig r;
+        g_jit.set_cpu_model(model);
+        CHECK(g_jit.set_code_watch(&g_code_marks));
+        const u32 first = kCode;
+        const u32 second = kCode + 0x100;
+        // MOVEQ #1,D0 ; BRA.W second ; second: MOVEQ #2,D1 ; JMP kHaltStub
+        r.code(first, {0x7001, 0x6000, static_cast<u16>(second - (first + 4))});
+        r.program(second, {0x7202});
+        CHECK_EQ(r.go(first), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 1u);
+        CHECK_EQ(r.cpu().d[1], 2u);
+        const usize used = g_jit.code_used();
+        const u64 flushes = g_jit.flush_count();
+        const u64 dropped = g_jit.dropped_block_count();
+        const u64 clears = g_jit.cache_clear_count();
+        g_jit.cache_cleared();
+        CHECK_EQ(g_jit.cache_clear_count(), clears + 1);
+        r.cpu().d[0] = 0;
+        r.cpu().d[1] = 0;
+        CHECK_EQ(r.go(first), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 1u);
+        CHECK_EQ(r.cpu().d[1], 2u);
+        CHECK_EQ(g_jit.code_used(), used);
+        CHECK_EQ(g_jit.flush_count(), flushes);
+        CHECK_EQ(g_jit.dropped_block_count(), dropped);
+        g_jit.set_cpu_model(CpuModel::M68000);
+    }
+}
+
+// A cache clear drops only the block whose source bytes changed; its next
+// run translates that block alone.
+void a_cache_clear_over_changed_code_drops_only_that_block() {
+    for (const CpuModel model : {CpuModel::M68000, CpuModel::M68020}) {
+        Rig r;
+        g_jit.set_cpu_model(model);
+        CHECK(g_jit.set_code_watch(&g_code_marks));
+        const u32 a = 0x20000;
+        const u32 b = 0x20100;
+        const u32 same = 0x20200;
+        const u16 jump = static_cast<u16>(b - (a + 4));
+        // A: MOVEQ #1,D0 ; BRA.W b ; B: MOVEQ #5,D1 ; JMP kHaltStub
+        r.code(a, {0x7001, 0x6000, jump});
+        r.program(b, {0x7205});
+        CHECK_EQ(r.go(a), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 1u);
+        CHECK_EQ(r.cpu().d[1], 5u);
+        // A block of the bytes A is patched to, to measure one block's room.
+        r.code(same, {0x7002, 0x6000, jump});
+        const usize before_same = g_jit.code_used();
+        CHECK_EQ(r.go(same, 1), ExitReason::Budget);
+        const usize one_block = g_jit.code_used() - before_same;
+        r.put16(a, 0x7002);
+        const usize used = g_jit.code_used();
+        const u64 flushes = g_jit.flush_count();
+        const u64 dropped = g_jit.dropped_block_count();
+        g_jit.cache_cleared();
+        CHECK_EQ(r.go(a), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 2u);
+        CHECK_EQ(r.cpu().d[1], 5u);
+        CHECK_EQ(g_jit.flush_count(), flushes);
+        CHECK_EQ(g_jit.dropped_block_count(), dropped + 1);
+        CHECK_EQ(g_jit.code_used() - used, one_block);
+        g_jit.set_cpu_model(CpuModel::M68000);
+    }
+}
+
+// On a 68020 a MOVEC that asks for a cache clear drops the changed block
+// without flushing the translations.
+void a_cache_clear_over_a_changed_block_flushes_nothing_by_movec_on_a_68020() {
+    Rig r;
+    constexpr u32 kClear = 0x2000;
+    // A: MOVEQ #1,D0 ; JMP kHaltStub
+    r.program(kCode, {0x7001});
+    // B: MOVEQ #8,D0 ; MOVEC D0,CACR ; JMP kCode
+    r.code(kClear, {0x7008, 0x4E7B, 0x0002, 0x4EF8, static_cast<u16>(kCode)});
+    Processor p020(r.m.mem);
+    p020.jit->set_cpu_model(CpuModel::M68020);
+    CHECK(p020.jit->set_code_watch(&g_movec_marks));
+    p020.m.cpu.sr = 0x2700;
+    p020.m.cpu.pc = kCode;
+    p020.m.cpu.exit = ExitReason::None;
+    CHECK_EQ(p020.jit->run(100000), ExitReason::Halt);
+    CHECK_EQ(p020.m.cpu.d[0], 1u);
+    r.put16(kCode, 0x7002);
+    const u64 flushes = p020.jit->flush_count();
+    const u64 dropped = p020.jit->dropped_block_count();
+    const u64 clears = p020.jit->cache_clear_count();
+    p020.m.cpu.pc = kClear;
+    p020.m.cpu.exit = ExitReason::None;
+    CHECK_EQ(p020.jit->run(100000), ExitReason::Halt);
+    CHECK_EQ(p020.m.cpu.d[0], 2u);
+    CHECK_EQ(p020.jit->flush_count(), flushes);
+    CHECK_EQ(p020.jit->dropped_block_count(), dropped + 1);
+    CHECK_EQ(p020.jit->cache_clear_count(), clears + 1);
+}
+
+// With the code watch on, a cache clear over unchanged code leaves another
+// processor in translated code alone and drops nothing. Over changed code it
+// makes the other processor leave translated code before the changed block
+// is marked dead; one block is dropped, nothing is flushed, and the other
+// processor runs the new code when it continues after the mark.
+void a_cache_clear_with_several_processors() {
+    {
+        Rig r;
+        CHECK(g_jit.set_code_watch(&g_code_marks));
+        SharedHost h(r.m);
+        r.program(0x20000, {0x7201});  // MOVEQ #1,D1
+        SharedTask main_task(0);
+        main_task.releasable = false;
+        main_task.cpu.a[7] = kStack;
+        CHECK_EQ(h.run(main_task, 0x20000), ExitReason::Halt);
+        r.program(kCode, {0x7606});  // MOVEQ #6,D3 ; JMP kHaltStub
+        std::atomic<bool> release{false};
+        std::atomic<bool> stalled{false};
+        u32 relaxes = 0;
+        h.on_relax = [&] {
+            ++relaxes;
+            release = true;
+        };
+        HookCalls preempted;
+        g_jit.set_preempt_hook(count_hook, &preempted);
+        Runner one(h, 1, kCode, 0x4000, [&] {
+            stalled = true;
+            wait_until([&] { return release.load(); });
+        });
+        wait_until([&] { return stalled.load(); });
+        const u32 chain_calls = preempted.of_core[1].load();
+        const u64 flushes = g_jit.flush_count();
+        const u64 dropped = g_jit.dropped_block_count();
+        h.enter(main_task);
+        g_jit.cache_cleared();
+        r.m.cpu.pc = 0x20000;
+        r.m.cpu.exit = ExitReason::None;
+        CHECK_EQ(g_jit.run(1000), ExitReason::Halt);
+        CHECK_EQ(g_jit.flush_count(), flushes);
+        CHECK_EQ(g_jit.dropped_block_count(), dropped);
+        CHECK_EQ(relaxes, 0u);
+        CHECK(g_jit.in_translated_code(1));
+        release = true;
+        h.leave(main_task);
+        wait_until([&] { return one.done.load(); });
+        one.thread.join();
+        CHECK_EQ(one.why, ExitReason::Halt);
+        CHECK_EQ(one.task.cpu.d[3], 6u);
+        // The clear posted no leave event, so the other processor's chain
+        // was not split.
+        CHECK_EQ(preempted.of_core[1].load(), chain_calls);
+        CHECK_EQ(h.wrong.load(), 0u);
+        g_jit.set_preempt_hook(nullptr, nullptr);
+    }
+    {
+        Rig r;
+        CHECK(g_jit.set_code_watch(&g_code_marks));
+        SharedHost h(r.m);
+        r.program(0x20000, {0x7201});  // MOVEQ #1,D1
+        SharedTask main_task(0);
+        main_task.releasable = false;
+        main_task.cpu.a[7] = kStack;
+        CHECK_EQ(h.run(main_task, 0x20000), ExitReason::Halt);
+        r.code(kCode, {kCountForEver[0], kCountForEver[1]});
+        std::atomic<bool> release{false};
+        std::atomic<bool> stalled{false};
+        u32 relaxes = 0;
+        h.on_relax = [&] {
+            ++relaxes;
+            release = true;
+        };
+        Runner one(h, 1, kCode, 0x4000, [&] {
+            stalled = true;
+            wait_until([&] { return release.load(); });
+        });
+        wait_until([&] { return stalled.load(); });
+        const u64 flushes = g_jit.flush_count();
+        const u64 dropped = g_jit.dropped_block_count();
+        h.enter(main_task);
+        r.put16(kCode, 0x7002);
+        r.put16(kCode + 2, kJmpHalt[0]);
+        r.put16(kCode + 4, kJmpHalt[1]);
+        g_jit.cache_cleared();
+        r.m.cpu.pc = 0x20000;
+        r.m.cpu.exit = ExitReason::None;
+        CHECK_EQ(g_jit.run(1000), ExitReason::Halt);
+        // The pause waited for the other processor to leave translated code;
+        // the changed block alone was dropped and nothing was flushed.
+        CHECK(relaxes > 0u);
+        CHECK(!g_jit.in_translated_code(1));
+        CHECK_EQ(g_jit.flush_count(), flushes);
+        CHECK_EQ(g_jit.dropped_block_count(), dropped + 1);
+        h.leave(main_task);
+        wait_until([&] { return one.done.load(); });
+        one.thread.join();
+        CHECK_EQ(one.why, ExitReason::Halt);
+        // The other processor ran the new code after the mark.
+        CHECK_EQ(one.task.cpu.d[0], 2u);
+        CHECK_EQ(h.wrong.load(), 0u);
+    }
 }
 
 // A word of the page that holds code, but not of the code, keeps the blocks.
@@ -6211,6 +6414,65 @@ void a_loop_whose_code_changes_while_it_halts_runs_the_new_code() {
     g_jit.set_idle_hooks({});
 }
 
+// A cache clear over an unchanged wait loop leaves it halted and its block in
+// place: the clear drops nothing and wakes nobody.
+void a_cache_clear_keeps_a_wait_loop_that_halts() {
+    Rig r;
+    IdleHost idle;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    const u64 flushes = g_jit.flush_count();
+    const u64 dropped = g_jit.dropped_block_count();
+    usize used = 0;
+    idle.on_halt = [&] {
+        if (idle.halts == 2) {
+            used = g_jit.code_used();
+            g_jit.cache_cleared();
+            CHECK_EQ(idle.wakes[0].load(), 0u);
+        } else if (idle.halts == 3) {
+            // Revalidation dropped nothing, so the loop was not translated
+            // again.
+            CHECK_EQ(g_jit.code_used(), used);
+            CHECK_EQ(idle.wakes[0].load(), 0u);
+            r.put16(kData, 2);
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 3u);
+    CHECK_EQ(idle.wakes[0].load(), 0u);
+    CHECK_EQ(g_jit.flush_count(), flushes);
+    CHECK_EQ(g_jit.dropped_block_count(), dropped);
+    g_jit.set_idle_hooks({});
+}
+
+// A cache clear over a changed wait loop drops the loop's block and the run
+// goes on with the new code. Revalidation marks the block dead after the
+// halt has already returned, so no halted processor is woken through the
+// idle host here.
+void a_cache_clear_over_a_changed_wait_loop_runs_the_new_code() {
+    Rig r;
+    IdleHost idle;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    const u64 flushes = g_jit.flush_count();
+    idle.on_halt = [&] {
+        if (idle.halts == 2) {
+            r.put16(kCode + 8, 0x4E71);  // NOP over the BMI
+            g_jit.cache_cleared();
+        }
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 2u);
+    CHECK_EQ(idle.wakes[0].load(), 0u);
+    CHECK_EQ(r.cpu().pc, kHaltStub);
+    CHECK_EQ(g_jit.flush_count(), flushes);
+    g_jit.set_idle_hooks({});
+}
+
 // A change of the hardware, reported while the translator is looking,
 // keeps that look from halting: the look after it halts.
 void a_change_before_a_halt_keeps_the_processor_from_halting() {
@@ -6956,6 +7218,8 @@ void translator_tests() {
     block_limit_hook();
     address_mask_hook();
     a_store_to_code_drops_the_blocks();
+    a_cache_clear_over_unchanged_code_keeps_every_block();
+    a_cache_clear_over_changed_code_drops_only_that_block();
     a_store_beside_code_keeps_the_blocks();
     a_store_to_code_keeps_the_other_blocks();
     a_block_patched_repeatedly_runs_each_patch();
@@ -7051,6 +7315,7 @@ void paused_cas_counts_between_processors() {
 int main() {
     translator_tests();
     the_drop_counters_count_a_cache_clear();
+    a_cache_clear_over_a_changed_block_flushes_nothing_by_movec_on_a_68020();
     cas_counts_between_processors();
     paused_cas_counts_between_processors();
     test_and_set_locks_between_processors();
@@ -7086,6 +7351,8 @@ int main() {
     a_branch_to_itself_halts_until_its_next_interrupt();
     an_interrupt_due_now_keeps_a_branch_to_itself_from_halting();
     a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
+    a_cache_clear_keeps_a_wait_loop_that_halts();
+    a_cache_clear_over_a_changed_wait_loop_runs_the_new_code();
     a_change_before_a_halt_keeps_the_processor_from_halting();
     a_change_of_the_hardware_wakes_a_processor_that_halts();
     code_written_just_before_a_halt_is_seen_by_the_halt();
@@ -7136,6 +7403,7 @@ int main() {
     attention_raised_before_the_host_reaches_the_processors();
     a_flush_waits_for_a_processor_in_translated_code();
     a_task_in_a_chain_is_in_translated_code_until_it_leaves();
+    a_cache_clear_with_several_processors();
     a_task_goes_on_whichever_processor_it_is_moved_to();
     events_cross_to_processors_in_translated_code();
     a_pause_holds_every_processor_out_of_translated_code();
