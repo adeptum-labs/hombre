@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
-        test check-devlink-tool check-devlink \
+        test check-devlink-tool check-devlink check-devlink-input \
         test-dms iso \
         test-m68k clean
 
@@ -3281,7 +3281,9 @@ define devlink_spoil_slot
 	mcopy -o -i $(1)@@1048576 $(BUILD)/devlink-krn.bin ::/HOMBRE.KRN
 	rm -f $(BUILD)/devlink-krn.bin
 endef
-check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hunk $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
+# Pairs a PC named test-pc over the link from the boot stick, leaving the
+# paired stick in devlink-stick.img.
+define devlink_pair
 	rm -f $(BUILD)/devlink-pc/key $(BUILD)/devlink-pc/hosts
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --keys "f12 3 d o" --hmp-after "devlink: on, port 6510" "sendkey p" \
@@ -3294,6 +3296,9 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    "settings: saved to the boot stick, sequence 2"
 	grep -q "Paired." $(BUILD)/devlink-pair.out
 	cp $(BUILD)/boot-check-boot-stick.img $(BUILD)/devlink-stick.img
+endef
+check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/tools/elf2hunk $(TEST_DISK) $(TEST_DISK2) $(ZERO_DISK) $(M68K_HUNKS)
+	$(call devlink_pair)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "devlink: on, port 6510" "$(DEVLINK_TOOL) ping" \
@@ -3450,6 +3455,45 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    --absent "panic:" "bios: HOMBRE.KRN invalid: kernel CRC differs, using KERNEL.ELF" \
 	    "devlink: on, port 6510"
 	rm -f $(BUILD)/devlink-slot.img $(BUILD)/devlink-bios.img
+
+# The dev link's input as a program sees it: the monitor by key and mouse,
+# typed text read back by the shell, joytest's keyboard codes and both game
+# ports, and F12 opening the monitor at the sad disk.
+check-devlink-input: image $(TEST_DISK) $(M68K_HUNKS)
+	$(call devlink_pair)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" \
+	      "$(DEVLINK_TOOL) script -e 'key f12; wait 1; mouse --abs 363 18 left; wait 1; key f12'" \
+	    --absent "panic:" "devlink: input from test-pc" \
+	    "monitor: open" "monitor: tab settings" "monitor: closed"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" \
+	      "$(DEVLINK_TOOL) type --enter 'echo Link:test/1=(ok)'; sleep 1; $(DEVLINK_TOOL) log > $(BUILD)/devlink-type.out" \
+	    --absent "panic:" "Link:test/1=(ok)"
+	test $$(grep -c 'Link:test/1=(ok)' $(BUILD)/devlink-type.out) -ge 2
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" "$(DEVLINK_TOOL) type --enter joytest" \
+	    --run-after "joytest: ready" \
+	      "$(DEVLINK_TOOL) script -e 'joy 2 up+fire; joy 1 left; joy 1 unplug; key a; key +lshift' \
+	       && sleep 1 \
+	       && (timeout -s INT 2 $(DEVLINK_TOOL) key a:10000; true) \
+	       && sleep 1 \
+	       && $(DEVLINK_TOOL) key esc" \
+	    --absent "panic:" \
+	    "joytest: port 2 up" "joytest: port 2 fire" "joytest: port 2 centre" \
+	    "joytest: port 1 left" "joytest: key 20 down" "joytest: key 20 up" \
+	    "joytest: key 60 down" "joytest: key 60 up" \
+	    "devlink: let go of the held input" "joytest: done" \
+	    "m68k: C:joytest returned 0"
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "$(DEVLINK_TOOL) key f12" \
+	    --absent "panic:" --absent "starting for the dev link" \
+	    "devlink: input from test-pc" "monitor: open"
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
@@ -3624,7 +3668,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest
+                 speedtest joytest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
