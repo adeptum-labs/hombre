@@ -65,6 +65,10 @@ bool m68k_display_taken();
 // buttons from the tasks' poll.
 void m68k_pointer_tick();
 
+// The size in pixels of the front Amiga screen the pointer is on, 0 and 0
+// before the Amiga display is up.
+void m68k_pointer_frame(u32& width, u32& height);
+
 // For a CPU exception at rip: where the run continues to end with a bus
 // error when rip lies in translated code, which reaches only guest memory
 // and the state of its run; 0 when the exception is the kernel's.

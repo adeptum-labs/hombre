@@ -24,6 +24,7 @@
 #include "archive_mounts.hpp"
 #include "boot_disk.hpp"
 #include "devlink.hpp"
+#include "devlink_input.hpp"
 #include "m68k_run.hpp"
 #include "hda.hpp"
 #include "monitor.hpp"
@@ -5703,6 +5704,8 @@ void m68k_pointer_tick() {
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
+    amiga_hardware.set_link_stick(1, devlink_input_stick(1));
+    amiga_hardware.set_link_stick(2, devlink_input_stick(2));
     const u64 from = __builtin_ia32_rdtsc();
     chipset_tick();
     chipset_meter.tick_took(__builtin_ia32_rdtsc() - from);
@@ -5712,6 +5715,18 @@ void m68k_pointer_tick() {
                                                    kWatchBytesPerTick, kWatchPixelsPerTick);
     }
     (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
+}
+
+// The front screen's mode changes from task context while the pump reads
+// it; a relaxed load takes the value last written without a lock.
+void m68k_pointer_frame(u32& width, u32& height) {
+    if (!__atomic_load_n(&amiga_display_ready, __ATOMIC_RELAXED)) {
+        width = 0;
+        height = 0;
+        return;
+    }
+    width = __atomic_load_n(&display.mode_width, __ATOMIC_RELAXED);
+    height = __atomic_load_n(&display.mode_height, __ATOMIC_RELAXED);
 }
 
 void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& drives,

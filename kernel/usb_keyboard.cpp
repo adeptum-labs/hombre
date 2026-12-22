@@ -25,6 +25,7 @@
 
 #include "apic.hpp"
 #include "clock.hpp"
+#include "devlink_input.hpp"
 
 #include "../common/format.hpp"
 #include "../common/hid_merge.hpp"
@@ -568,6 +569,7 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
     if (ps2_gate.due(now) && ps2_pump(filter)) {
         ps2_gate.note_activity(now);
     }
+    devlink_input_pump(filter, now);
 }
 
 bool usb_failsafe_take_locks() {

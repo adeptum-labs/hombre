@@ -33,6 +33,7 @@
 #include "boot_log.hpp"
 #include "clock.hpp"
 #include "devlink.hpp"
+#include "devlink_input.hpp"
 #include "fault_test.hpp"
 #include "gdt.hpp"
 #include "hda.hpp"
@@ -392,6 +393,7 @@ void usb_round() {
 void keys_round() {
     usb_failsafe_drain();
     ps2_failsafe_pump(&kRecord);
+    devlink_input_failsafe_pump(&kRecord, clock_us());
 }
 
 void monitor_round() {
