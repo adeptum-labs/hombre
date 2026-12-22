@@ -2726,12 +2726,14 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     marks_ = nullptr;
     stale_ = 0;
     hardware_epoch_ = 0;
+    pace_gen_ = 0;
     hardware_ = HardwareHooks{};
     budget_left_ = 0;
     run_depth_ = 0;
     pace_epoch_us_ = 0;
     pace_cycles_ = 0;
     pace_hz_ = 0;
+    pace_paced_ = false;
     pace_hook_ = nullptr;
     pace_ctx_ = nullptr;
     host_ = CoreHost{};
@@ -2787,6 +2789,14 @@ void Jit::flush() {
 void Jit::hardware_changed() {
     __atomic_fetch_add(&hardware_epoch_, 1, __ATOMIC_SEQ_CST);
     wake_idlers();
+}
+
+void Jit::pacing_changed() {
+    __atomic_fetch_add(&pace_gen_, 1, __ATOMIC_SEQ_CST);
+    const u32 count = shared() ? kMaxCores : 1;
+    for (u32 core = 0; core < count; ++core) {
+        post_event(core, kLeave);
+    }
 }
 
 void Jit::memory_written(u32 address, u32 bytes) {
@@ -3760,6 +3770,7 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     // and a paced one the processor's own clock time too; without one the
     // task starts fresh if it is metered later.
     const u32 hz = __atomic_load_n(&clock_hz_, __ATOMIC_RELAXED);
+    const u32 pace_gen = __atomic_load_n(&pace_gen_, __ATOMIC_ACQUIRE);
     const bool paced = pace_hook_ != nullptr && hz != 0 && idle_.now_us != nullptr &&
                        pace_hook_(pace_ctx_);
     const bool metered = paced || (bus_model_ && hz != 0 && idle_.now_us != nullptr);
@@ -3770,6 +3781,11 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     core.paced = paced;
     core.lane_mask = paced ? ~u64{0} : metered ? kLaneChip : 0;
     if (metered) {
+        if (pace_paced_ != paced) {
+            // A clock charged all lanes while paced must not be a lead for a
+            // chain charged the chip lane only, and the other way round.
+            pace_epoch_us_ = 0;
+        }
         const u64 now = idle_.now_us(idle_.ctx);
         core.pace = PaceClock{pace_epoch_us_, pace_cycles_, pace_hz_};
         pace_start(core.pace, hz, now);
@@ -3778,6 +3794,9 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     } else {
         pace_epoch_us_ = 0;
     }
+    // The task's clock is charged paced or not from here on, so a chain of
+    // the other kind starts it fresh rather than keeping the other's lead.
+    pace_paced_ = paced;
     // Fixed for the chain: whether it meters, and the lanes it charges.
     const bool meter = core.pace.hz != 0;
     const u64 lane_mask = core.lane_mask;
@@ -3802,6 +3821,12 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     chain = detail::ChainState{cpu, window, window_, 0, false, 0xFFFFFFFF, 0};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
+    if (__atomic_load_n(&pace_gen_, __ATOMIC_SEQ_CST) != pace_gen) {
+        // A change of the pace hook's answer between asking it and taking
+        // kLeave would have its kLeave taken here: post it again so the
+        // chain still ends after its first block.
+        __atomic_fetch_or(&core.events, kLeave, __ATOMIC_SEQ_CST);
+    }
     if (release) {
         if (window != nullptr) {
             for (u32 i = 0; i < kWindowBytes; ++i) {

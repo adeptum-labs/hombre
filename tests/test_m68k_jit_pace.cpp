@@ -1248,6 +1248,297 @@ void a_paced_run_counts_the_same_cycles_in_both_counters() {
     CHECK_EQ(g_jit020.cycles_run_paced(0) - paced, kTurns * 10u + 10u);
 }
 
+// A switch to unpaced ends a pace halt at once and drops the lead the paced
+// turns built: the next chain runs unpaced with a fresh clock.
+void a_switch_to_unpaced_ends_the_chain_and_drops_the_lead() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    const u64 start = clock.now;
+    bool switched = false;
+    clock.on_pace = [&](const u32* events, u32 wanted, u64) {
+        if (!switched) {
+            switched = true;
+            pace.paced = false;
+            g_jit020.pacing_changed();
+        }
+        return (*events & wanted) == 0;
+    };
+    put_store_loop(r, kCode, 208);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK(switched);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK_EQ(clock.now, start);  // the halt ended at once, not at last_until
+    CHECK_EQ(clock.last_until, start + pace_us(208u * 22u, kPal68000));
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+    CHECK(pace.calls >= 2u);
+    // The store loop at maximum speed charges 20 chip cycles a turn and 8
+    // for the JMP; the clock started fresh, so only the JMP's 8 remain.
+    CHECK_EQ(g_jit020.pace_cycles(), 8u);
+    const Jit::RunState state = g_jit020.save_run_state();
+    CHECK(!state.pace_paced);
+    CHECK_EQ(state.pace_epoch_us, start);
+    CHECK_EQ(state.pace_cycles, 8u);
+}
+
+// The unpaced run charges the chip lane only; a switch to paced starts the
+// next chain's clock at the present time with no cycles.
+void a_switch_to_paced_starts_a_fresh_clock() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    r.program(kCode, {0x4E71, 0x4E71});
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(g_jit020.pace_cycles(), 16u);
+    const u64 present = 2000000;
+    clock.now = present;
+    pace.paced = true;
+    const u32 calls_at_switch = pace.calls;
+    g_jit020.pacing_changed();
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK(pace.calls > calls_at_switch);
+    // NOP; NOP; JMP: 4 + 4 + 10 cycles, with nothing kept of the unpaced run.
+    CHECK_EQ(g_jit020.pace_cycles(), 18u);
+    const Jit::RunState state = g_jit020.save_run_state();
+    CHECK(state.pace_paced);
+    CHECK_EQ(state.pace_epoch_us, present);
+    CHECK_EQ(state.pace_cycles, 18u);
+    CHECK_EQ(state.pace_hz, kPal68000);
+}
+
+// The run state carries whether the clock was charged paced, and a task
+// resumed under the other answer starts its clock fresh.
+void a_run_state_carries_the_pace_mode() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    constexpr u32 kTurns = 7;
+    put_dbf_loop(r, kCode, kTurns);
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    const Jit::RunState saved = g_jit020.save_run_state();
+    CHECK(saved.pace_paced);
+    CHECK_EQ(saved.pace_epoch_us, 1000000u);
+    CHECK_EQ(saved.pace_cycles, kTurns * 10u + 10u);
+
+    g_jit020.restore_run_state(Jit::RunState{});
+    CHECK(!g_jit020.save_run_state().pace_paced);
+    g_jit020.restore_run_state(saved);
+    CHECK(g_jit020.save_run_state().pace_paced);
+
+    pace.paced = false;
+    const u64 present = 3000000;
+    clock.now = present;
+    r.cpu().d[0] = kTurns - 1;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    const Jit::RunState resumed = g_jit020.save_run_state();
+    CHECK(!resumed.pace_paced);
+    CHECK_EQ(resumed.pace_epoch_us, present);
+    CHECK_EQ(resumed.pace_cycles, kTurns * 8u + 8u);
+}
+
+// A pacing change during a pace halt ends the chain in progress after its
+// current block, so the next chain asks the hook again.
+void pacing_changed_posts_leave_to_the_chain_in_progress() {
+    struct ChainProbe {
+        u32 calls = 0;
+        bool armed = false;
+        bool seen = false;
+        u64 blocks = 0;
+        u64 blocks_before = 0;
+
+        static void hook(void* ctx) {
+            ChainProbe& probe = *static_cast<ChainProbe*>(ctx);
+            ++probe.calls;
+            if (probe.armed && !probe.seen) {
+                probe.seen = true;
+                probe.blocks = g_jit020.blocks_entered() - probe.blocks_before;
+            }
+        }
+    };
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    ChainProbe probe;
+    probe.blocks_before = g_jit020.blocks_entered();
+    g_jit020.set_preempt_hook(&ChainProbe::hook, &probe);
+    u64 blocks_at_switch = 0;
+    u32 probe_calls_at_switch = 0;
+    u32 pace_calls_at_switch = 0;
+    clock.on_pace = [&](const u32*, u32, u64 until) {
+        if (!probe.armed) {
+            probe.armed = true;
+            blocks_at_switch = g_jit020.blocks_entered() - probe.blocks_before;
+            probe_calls_at_switch = probe.calls;
+            pace_calls_at_switch = pace.calls;
+            g_jit020.pacing_changed();
+        }
+        clock.now = until;
+        return true;
+    };
+    put_store_loop(r, kCode, 260);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK_EQ(g_jit020.pace_halts(), 1u);
+    CHECK(probe.calls > probe_calls_at_switch);
+    CHECK(pace.calls > pace_calls_at_switch);
+    CHECK(probe.seen);
+    CHECK(probe.blocks <= blocks_at_switch + 1u);
+    g_jit020.set_preempt_hook(nullptr, nullptr);
+}
+
+// A pacing change made from inside the hook itself still ends the chain that
+// asked after its first block: the recheck posts kLeave again.
+void the_pace_generation_race() {
+    struct FlipOnce {
+        u32 calls = 0;
+        bool armed = false;
+        u64 blocks_before = 0;
+        u64 blocks_at_second_call = 0;
+
+        static bool hook(void* ctx) {
+            FlipOnce& flip = *static_cast<FlipOnce*>(ctx);
+            if (flip.calls == 1) {
+                flip.blocks_at_second_call = g_jit020.blocks_entered();
+            }
+            ++flip.calls;
+            if (flip.armed && flip.calls == 1) {
+                g_jit020.pacing_changed();
+            }
+            return true;
+        }
+    };
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    FlipOnce flip;
+    g_jit020.set_idle_hooks(clock.hooks());
+    g_jit020.set_cpu_clock(kPal68000);
+    g_jit020.set_pace_hook(&FlipOnce::hook, &flip);
+    u32 preempts = 0;
+    g_jit020.set_preempt_hook(&count_hook, &preempts);
+    r.program(kCode, {0x4E71, 0x4E71});
+    // The quiet run translates both blocks, so a missing recheck would let
+    // the checked chain run on into the Halt stub.
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    flip.calls = 0;
+    flip.armed = true;
+    flip.blocks_before = g_jit020.blocks_entered();
+    preempts = 0;
+    CHECK_EQ(r.go(), ExitReason::Halt);
+    CHECK_EQ(flip.calls, 2u);
+    CHECK_EQ(preempts, 2u);
+    CHECK_EQ(flip.blocks_at_second_call - flip.blocks_before, 1u);
+    CHECK_EQ(g_jit020.blocks_entered() - flip.blocks_before, 2u);
+    g_jit020.set_preempt_hook(nullptr, nullptr);
+}
+
+// A counted delay's halt woken by a pacing switch takes only the turns the
+// elapsed time covers off its counter, and the loop then runs on unpaced.
+void a_counted_delay_halt_woken_by_a_switch_takes_only_the_elapsed_turns() {
+    struct Capture {
+        Rig020* rig = nullptr;
+        const FakeClock* clock = nullptr;
+        bool seen = false;
+        u64 word = 0;
+
+        static void hook(void* ctx) {
+            Capture& capture = *static_cast<Capture*>(ctx);
+            if (!capture.seen && capture.clock->halt_calls != 0) {
+                capture.seen = true;
+                capture.word = capture.rig->cpu().d[7] & 0xFFFFu;
+            }
+        }
+    };
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    r.program(kCode, {0x51CF, 0xFFFE});  // DBF D7,*
+    r.cpu().d[7] = 0x1234FFFFu;
+    const u64 start = clock.now;
+    const u64 lead = pace_us(kHaltCheckTurns * 10u, kPal68000);
+    const u64 elapsed = 60000;
+    u32 calls_at_switch = 0;
+    clock.on_halt = [&] {
+        pace.paced = false;
+        calls_at_switch = pace.calls;
+        g_jit020.pacing_changed();
+        clock.now = start + lead + elapsed;
+        return true;
+    };
+    Capture capture{&r, &clock, false, 0};
+    g_jit020.set_preempt_hook(&Capture::hook, &capture);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    g_jit020.set_preempt_hook(nullptr, nullptr);
+    CHECK_EQ(clock.halt_calls, 1u);
+    CHECK_EQ(clock.pace_calls, 0u);
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+    CHECK(pace.calls > calls_at_switch);
+    const u64 spent = mul_div(elapsed * u64{kBusFreeOne}, kPal68000,
+                              u64{10} * kBusFreeOne * 1000000);
+    const u64 expected = (0xFFFFu - kHaltCheckTurns - spent) & 0xFFFFu;
+    CHECK(capture.seen);
+    CHECK_EQ(capture.word, expected);
+    CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
+    CHECK(!pace.paced);
+}
+
+// A 68020 switches too: its store loop halts end at once on a switch, from
+// maximum speed to paced and back, and the run finishes with Halt.
+void a_68020_switches_too() {
+    Rig020 r(CpuModel::M68020);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    const u64 start = clock.now;
+    u32 switches = 0;
+    u64 first_until = 0;
+    u32 calls_at_switch[2] = {};
+    clock.on_pace = [&](const u32* events, u32 wanted, u64 until) {
+        if (switches == 0) {
+            first_until = until;
+        }
+        if (switches < 2) {
+            calls_at_switch[switches] = pace.calls;
+            pace.paced = !pace.paced;
+            ++switches;
+            g_jit020.pacing_changed();
+            return (*events & wanted) == 0;
+        }
+        clock.now = until;
+        return true;
+    };
+    const u32 calls_before = pace.calls;
+    put_store_loop(r, kCode, 1024);
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(switches, 2u);
+    CHECK_EQ(clock.pace_calls, 2u);
+    CHECK_EQ(clock.now, start);
+    CHECK_EQ(first_until, start + pace_us(4096u, kPal68000));
+    CHECK_EQ(clock.last_until, start + pace_us(6150u, kPal68000));
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
+    CHECK(calls_at_switch[0] > calls_before);
+    CHECK(calls_at_switch[1] > calls_at_switch[0]);
+    CHECK(pace.calls > calls_at_switch[1]);
+    // The 102 turns left after the second switch charge the chip lane only:
+    // 8 cycles a turn on the 68020, and nothing for the JMP.
+    CHECK_EQ(g_jit020.pace_cycles(), 102u * 8u);
+    const Jit::RunState state = g_jit020.save_run_state();
+    CHECK(!state.pace_paced);
+    CHECK_EQ(state.pace_epoch_us, start);
+    CHECK_EQ(state.pace_cycles, 102u * 8u);
+}
+
 }  // namespace
 
 int main() {
@@ -1288,5 +1579,12 @@ int main() {
     a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit();
     an_unpaced_run_counts_cycles_but_none_paced();
     a_paced_run_counts_the_same_cycles_in_both_counters();
+    a_switch_to_unpaced_ends_the_chain_and_drops_the_lead();
+    a_switch_to_paced_starts_a_fresh_clock();
+    a_run_state_carries_the_pace_mode();
+    pacing_changed_posts_leave_to_the_chain_in_progress();
+    the_pace_generation_race();
+    a_counted_delay_halt_woken_by_a_switch_takes_only_the_elapsed_turns();
+    a_68020_switches_too();
     return check::finish("test_m68k_jit_pace");
 }

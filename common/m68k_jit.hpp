@@ -275,6 +275,7 @@ public:
         u64 pace_epoch_us = 0;
         u64 pace_cycles = 0;
         u32 pace_hz = 0;
+        bool pace_paced = false;  // whether the task's clock was charged paced
     };
 
     using PreemptHook = void (*)(void* ctx);
@@ -484,6 +485,15 @@ public:
     // processor, or an interrupt, may call it.
     void hardware_changed();
 
+    // The answer of the pace hook changed (the host stored the new policy
+    // first). Ends every processor's chain after its current block, so that
+    // the next chain asks the hook again, and ends a halt that waits for its
+    // clock, as a pace halt, a pace point's wait and a counted wait's halt
+    // all end at an event of kLeave. The task clock of a task whose mode
+    // changed starts fresh. Any processor, or an interrupt, may call it; it
+    // takes no lock.
+    void pacing_changed();
+
     // Runs from cpu.pc until cpu.exit != None, or until max_blocks blocks
     // have run (Budget). Clears cpu.exit first. The outermost run sets the
     // budget; a run inside a native (through call_guest) draws on what is
@@ -663,7 +673,8 @@ public:
 
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
-                        in_block_native_, open_, pace_epoch_us_, pace_cycles_, pace_hz_};
+                        in_block_native_, open_, pace_epoch_us_, pace_cycles_, pace_hz_,
+                        pace_paced_};
     }
 
     void restore_run_state(const RunState& state) {
@@ -677,6 +688,7 @@ public:
         pace_epoch_us_ = state.pace_epoch_us;
         pace_cycles_ = state.pace_cycles;
         pace_hz_ = state.pace_hz;
+        pace_paced_ = state.pace_paced;
     }
 
     // The running task's native frame: it goes with the run state. A
@@ -926,6 +938,9 @@ private:
     // at them.
     static constexpr u32 kSeenBytes = 1024;
     u8 seen_[kSeenBytes]{};
+    // Counts changes of the pace hook's answer: read before a chain asks the
+    // hook and again as it starts its blocks, written by any processor.
+    u32 pace_gen_ = 0;
     // Counts the hardware changes no time given by its hooks foretold: read
     // before every halt, written by any processor. Own cache line.
     alignas(64) u32 hardware_epoch_ = 0;
@@ -938,6 +953,7 @@ private:
     u64 pace_epoch_us_ = 0;
     u64 pace_cycles_ = 0;
     u32 pace_hz_ = 0;
+    bool pace_paced_ = false;  // whether the task's clock was charged paced
     const char* native_ = nullptr;
     bool stop_ = false;
     NativeFrame native_frame_{};
