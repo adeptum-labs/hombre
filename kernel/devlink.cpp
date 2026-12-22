@@ -328,6 +328,7 @@ constexpr u64 kShotSliceUs = 500;
 constexpr u64 kShotMaxUs = 20000000;
 constexpr u64 kShotRetryUs = 1000000;
 constexpr u32 kShotBeginTicks = 1000;
+constexpr u64 kShotBeginUs = 5000000;
 constexpr u32 kShotTries = 3;
 constexpr char kShotNotReadyText[] = "not ready: making room for the picture";
 enum : u32 { kShotIdle, kShotPosted, kShotTaken, kShotDone, kShotResizing };
@@ -2106,7 +2107,8 @@ void finish_no_room(u64 needed) {
 // shot_fb_, false when the capture waits for the next tick or has ended.
 bool begin_shot() {
     if (boot_info_ == nullptr || !read_scanout(*boot_info_, shot_fb_, shot_seq_)) {
-        if (++shot_wait_ticks_ >= kShotBeginTicks) {
+        if (++shot_wait_ticks_ >= kShotBeginTicks ||
+            clock_us() - shot_started_us_ >= kShotBeginUs) {
             finish_shot(false, "display not readable");
         }
         return false;
@@ -2117,7 +2119,8 @@ bool begin_shot() {
         finish_shot(false, "no display");
         return false;
     }
-    if (devlink::shot_bound(width, height) > 0xFFFFFFFFu) {
+    // Each side fits 16 bits on the wire, which also keeps the bound below.
+    if (width > 65535 || height > 65535 || devlink::shot_bound(width, height) > 0xFFFFFFFFu) {
         finish_shot(false, "display not readable");
         return false;
     }
@@ -2658,12 +2661,17 @@ void devlink_output(const u8* data, u32 bytes) {
 // many demos do for their whole run. It never allocates, never waits and
 // logs nothing; the tick logs the result.
 void devlink_shot_tick() {
-    const u32 s = __atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE);
+    u32 s = __atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE);
     if (s != kShotPosted && s != kShotTaken) {
         return;
     }
     const ShotRun run;
     if (!run) {
+        return;
+    }
+    // Another run may have finished the shot since the first look.
+    s = __atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE);
+    if (s != kShotPosted && s != kShotTaken) {
         return;
     }
     if (s == kShotPosted) {

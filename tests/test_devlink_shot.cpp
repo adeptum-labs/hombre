@@ -127,9 +127,7 @@ bool decode_row(const u8* in, usize bytes, const u32* above, u32 width, std::vec
 
 void bound_covers_the_worst_case_picture() {
     CHECK_EQ(shot_bound(1440, 900), u64{900} * 5761);
-    const u64 width = 0xFFFFFFFFu;
-    const u64 height = 0xFFFFFFFFu;
-    CHECK_EQ(shot_bound(0xFFFFFFFFu, 0xFFFFFFFFu), height * (1 + 4 * width));
+    CHECK_EQ(shot_bound(65535, 65535), u64{65535} * (1 + 4 * u64{65535}));
     CHECK_EQ(kShotEncodingRows, 1);
     CHECK_EQ(kShotRowRaw, 0x00);
     CHECK_EQ(kShotRowSame, 0x01);
