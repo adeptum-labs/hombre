@@ -47,6 +47,7 @@
 #include "../common/crypto/wipe.hpp"
 #include "../common/devlink/input_player.hpp"
 #include "../common/devlink/session.hpp"
+#include "../common/devlink/shot.hpp"
 #include "../common/devlink/stream_ring.hpp"
 #include "../common/devlink/system_want.hpp"
 #include "../common/elf.hpp"
@@ -57,6 +58,7 @@
 #include "../common/random.hpp"
 #include "../common/serial.hpp"
 #include "../common/spin_lock.hpp"
+#include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
 #include "boot_monitor.hpp"
 #include "boot_store.hpp"
@@ -123,6 +125,9 @@ constinit bool save_failed_ = false;
 
 constinit devlink::Session* session_ = nullptr;
 constinit PhysAllocator* pages_ = nullptr;
+// The loader's account, for the shot's view of the display; kept for good,
+// as the failsafe keeps it.
+constinit const BootInfo* boot_info_ = nullptr;
 constinit tcp_pcb* listener_ = nullptr;
 constinit tcp_pcb* conn_ = nullptr;
 // Received bytes the session has not taken yet; lwIP's window is opened
@@ -308,6 +313,67 @@ constinit u32 input_answer_conn_ = 0;
 constinit u32 input_answer_played_ = 0;
 constinit u32 input_logged_conn_ = 0;
 
+// The shot mailbox. The normal poll makes room in the buffer in place of
+// the DevLink task: it swaps Idle for Resizing (acquire), changes the
+// buffer and stores Idle (release). The tick loads Idle (acquire), fills
+// the request for a connection and stores Posted (release); the capture in
+// devlink_shot_tick swaps Posted for Taken (acquire), reads the picture into
+// the buffer and fills the results, and stores Done (release); the tick
+// loads Done (acquire), answers and streams, and stores Idle. Whoever moved
+// the state away from Idle owns the buffer; it changes only while the state
+// is Resizing, and a tick that finds Resizing answers "not ready: making
+// room for the picture". shot_state_ is read and changed only with the
+// atomic builtins.
+constexpr u64 kShotSliceUs = 500;
+constexpr u64 kShotMaxUs = 20000000;
+constexpr u64 kShotRetryUs = 1000000;
+constexpr u32 kShotBeginTicks = 1000;
+constexpr u32 kShotTries = 3;
+constexpr char kShotNotReadyText[] = "not ready: making room for the picture";
+enum : u32 { kShotIdle, kShotPosted, kShotTaken, kShotDone, kShotResizing };
+constinit u32 shot_state_ = kShotIdle;
+// The buffer: the allocator's pages, owned by whoever moved the state away
+// from Idle. shot_alloc_failed_ is the size the last growth could not get,
+// 0 for none, and shot_retry_us_ when to try that size again.
+constinit u8* shot_buf_ = nullptr;
+constinit u64 shot_phys_ = 0;
+constinit u64 shot_pages_ = 0;
+constinit u64 shot_capacity_ = 0;
+constinit u64 shot_alloc_failed_ = 0;
+constinit u64 shot_retry_us_ = 0;
+// What the capture fills in before it stores Done.
+constinit bool shot_ok_ = false;
+constinit char shot_text_[devlink::kMaxText + 1]{};
+constinit u32 shot_width_ = 0;
+constinit u32 shot_height_ = 0;
+constinit u8 shot_format_ = 0;  // 0: BGRX8, 1: RGBX8
+constinit u32 shot_bytes_ = 0;
+constinit u32 shot_us_ = 0;
+// The capture's own, touched only by devlink_shot_tick: the scan-out it
+// reads, its sequence, how far the picture has come, the failed ticks
+// before the display could be read, when it began, and the two scratch rows
+// at the tail of the buffer.
+constinit Framebuffer shot_fb_{};
+constinit u32 shot_seq_ = 0;
+constinit u32 shot_row_ = 0;
+constinit u64 shot_at_ = 0;
+constinit u32 shot_tries_ = 0;
+constinit u32 shot_wait_ticks_ = 0;
+constinit u64 shot_started_us_ = 0;
+constinit bool shot_begun_ = false;
+constinit u32* shot_cur_ = nullptr;
+constinit u32* shot_prev_ = nullptr;
+constinit u32 shot_running_ = 0;
+// The tick's own, as for the job mailbox: the connection the shot answers
+// to, whether its start was sent, how many bytes of the picture went out
+// and whether its result was logged.
+constinit u32 shot_conn_ = 0;
+constinit bool shot_begun_sent_ = false;
+constinit u32 shot_sent_ = 0;
+constinit bool shot_logged_ = false;
+// A SHOT_DATA frame under construction, as log_plain_ is for a log chunk.
+constinit u8 shot_plain_[1 + devlink::kMaxData]{};
+
 // What the programs a Run starts write, on its way to the PC. Writers take
 // output_lock_ and copy; the tick only tries it, as an interrupt must, and
 // leaves the ring to the next tick when it is held. Only the tick sends.
@@ -421,6 +487,16 @@ void join_text(char (&out)[N], const char* a, const char* b) {
         out[at] = b[i];
     }
     out[at] = '\0';
+}
+
+// Whether text begins with prefix.
+bool starts_with(const char* text, const char* prefix) {
+    while (*prefix != '\0') {
+        if (*text++ != *prefix++) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool handle_request(MsgType type, const u8* body, usize bytes);
@@ -925,7 +1001,7 @@ bool send_done(MsgType request, u32 value) {
     return session_->send(message, devlink::encode_done(message, sizeof message, request, value));
 }
 
-constexpr char kStoppedText[] = "the system stopped: only LOG, BOOT and REBOOT work";
+constexpr char kStoppedText[] = "the system stopped: only LOG, SHOT, BOOT and REBOOT work";
 
 bool stopped() { return __atomic_load_n(&stopped_, __ATOMIC_ACQUIRE); }
 
@@ -1292,6 +1368,39 @@ bool input_request(const u8* body, usize bytes) {
     return true;
 }
 
+// Why a shot cannot be posted while the mailbox is in state.
+const char* shot_refusal(u32 state) {
+    return state == kShotResizing ? kShotNotReadyText : "busy";
+}
+
+// SHOT: has the tick take a picture of the scan-out and stream it to the PC
+// once the capture is done. Allowed while stopped and at the sad disk: it
+// needs no task and starts none, so the sad disk keeps waiting for a disk;
+// only RUN, a file SEND_BEGIN and the archive requests ask for the system.
+bool shot_request(const u8* body, usize bytes) {
+    if (!devlink::parse_shot(body, bytes)) {
+        return false;
+    }
+    if (restart_pending_ != kRestartNone) {
+        return send_failed(MsgType::Shot, "busy");
+    }
+    const u32 state = __atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE);
+    if (state != kShotIdle) {
+        return send_failed(MsgType::Shot, shot_refusal(state));
+    }
+    shot_conn_ = conn_count_;
+    shot_begun_sent_ = false;
+    shot_sent_ = 0;
+    shot_logged_ = false;
+    // The normal poll may take Idle for Resizing at the same moment.
+    u32 expected = kShotIdle;
+    if (!__atomic_compare_exchange_n(&shot_state_, &expected, kShotPosted, false,
+                                     __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+        return send_failed(MsgType::Shot, shot_refusal(expected));
+    }
+    return true;
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -1322,6 +1431,8 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return boot_request(bytes);
     case MsgType::Input:
         return input_request(body, bytes);
+    case MsgType::Shot:
+        return shot_request(body, bytes);
     default:
         return false;
     }
@@ -1681,6 +1792,90 @@ void pump_normal() {
     __atomic_store_n(&normal_state_, kJobIdle, __ATOMIC_RELEASE);
 }
 
+// Logs how the shot went, once. A capture refused for want of room is
+// retried by the PC each second, so that refusal stays out of the log.
+void log_shot() {
+    if (!shot_ok_ && starts_with(shot_text_, "not ready")) {
+        return;
+    }
+    Line line;
+    if (shot_ok_) {
+        line.add("shot ").dec(shot_width_).add("x").dec(shot_height_).add(", ");
+        line.dec(shot_bytes_).add(" bytes, ").dec(shot_us_ / 1000).add(" ms");
+    } else {
+        line.add("shot failed: ").add(shot_text_);
+    }
+    tick_event(line);
+}
+
+// Moves a finished shot along: sends SHOT_BEGIN once, then SHOT_DATA frames
+// as far as the session has room, and DONE for SHOT, then frees the
+// mailbox. Room for the PC's requests stays free, so its PINGs are still
+// answered. A shot whose connection is gone is dropped.
+void pump_shot() {
+    if (__atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE) != kShotDone) {
+        return;
+    }
+    if (!shot_logged_) {
+        shot_logged_ = true;
+        log_shot();
+    }
+    const bool ours = conn_ != nullptr && session_->phase() == Phase::Ready &&
+                      shot_conn_ == conn_count_;
+    if (!ours) {
+        __atomic_store_n(&shot_state_, kShotIdle, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!shot_ok_) {
+        if (session_->room() < 4 + devlink::kMaxText + devlink::Session::kReplyRoom) {
+            return;
+        }
+        send_failed(MsgType::Shot, shot_text_);
+        __atomic_store_n(&shot_state_, kShotIdle, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!shot_begun_sent_) {
+        if (session_->room() < 19 + devlink::Session::kReplyRoom) {
+            return;
+        }
+        u8 message[19];
+        const usize bytes = devlink::encode_shot_begin(
+            message, sizeof message, shot_width_, shot_height_, shot_format_,
+            devlink::kShotEncodingRows, shot_bytes_, shot_us_);
+        if (!session_->send(message, bytes)) {
+            return;
+        }
+        shot_begun_sent_ = true;
+    }
+    while (shot_sent_ < shot_bytes_) {
+        const usize room = session_->room();
+        if (room <= devlink::Session::kReplyRoom + 1) {
+            return;
+        }
+        usize n = shot_bytes_ - shot_sent_;
+        const usize most = room - devlink::Session::kReplyRoom - 1;
+        if (n > most) {
+            n = most;
+        }
+        if (n > devlink::kMaxData) {
+            n = devlink::kMaxData;
+        }
+        __builtin_memcpy(shot_plain_ + 1, shot_buf_ + shot_sent_, n);
+        shot_plain_[0] = static_cast<u8>(MsgType::ShotData);
+        if (!session_->send(shot_plain_, 1 + n)) {
+            return;
+        }
+        shot_sent_ += static_cast<u32>(n);
+    }
+    if (session_->room() < 6 + devlink::Session::kReplyRoom) {
+        return;
+    }
+    if (!send_done(MsgType::Shot, shot_bytes_)) {
+        return;
+    }
+    __atomic_store_n(&shot_state_, kShotIdle, __ATOMIC_RELEASE);
+}
+
 // Hands a pending restart to devlink_restart_tick once its answer has left
 // this machine, or after kRestartDrainMs, whichever comes first.
 void step_restart(u64 now) {
@@ -1767,6 +1962,7 @@ void serve(u64 now) {
     pump_disk(now);
     pump_input();
     pump_normal();
+    pump_shot();
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
         announce();
@@ -1849,6 +2045,197 @@ void make_transfer() {
     }
     transfer_phys_ = phys;
     __atomic_store_n(&transfer_, pages_->to_ptr(phys), __ATOMIC_RELEASE);
+}
+
+// The bytes the encoded picture may take and its padding to 8, where the
+// row scratch starts.
+u64 shot_encoded_end(u32 width, u32 height) {
+    return (devlink::shot_bound(width, height) + 7) & ~u64{7};
+}
+
+// The bytes a picture needs: the largest encoded picture, the padding to 8
+// and the two scratch rows.
+u64 shot_needed(const Framebuffer& fb) {
+    return shot_encoded_end(fb.width(), fb.height()) + 8 * static_cast<u64>(fb.width());
+}
+
+// Keeps a second entry into the capture out, and lets the next tick in
+// however the capture ends.
+class ShotRun {
+public:
+    ShotRun() : held_(__atomic_exchange_n(&shot_running_, 1, __ATOMIC_ACQUIRE) == 0) {}
+
+    ~ShotRun() {
+        if (held_) {
+            __atomic_store_n(&shot_running_, 0, __ATOMIC_RELEASE);
+        }
+    }
+
+    explicit operator bool() const { return held_; }
+
+private:
+    bool held_;
+};
+
+// Records how the capture ended, for the tick to answer and stream.
+void finish_shot(bool ok, const char* text) {
+    shot_ok_ = ok;
+    copy_text(shot_text_, text);
+    const u64 elapsed = clock_us() - shot_started_us_;
+    shot_us_ = elapsed > 0xFFFFFFFFu ? 0xFFFFFFFFu : static_cast<u32>(elapsed);
+    __atomic_store_n(&shot_state_, kShotDone, __ATOMIC_RELEASE);
+}
+
+// Ends a capture whose picture does not fit the buffer, with the reason.
+void finish_no_room(u64 needed) {
+    if (shot_alloc_failed_ >= needed) {
+        char digits[21];
+        format_u64(digits, sizeof digits, needed, 10);
+        char text[devlink::kMaxText + 1];
+        join_text(text, "out of memory: the picture needs ", digits);
+        join_text(text, text, " bytes");
+        finish_shot(false, text);
+    } else if (stopped()) {
+        finish_shot(false, "no room for the picture: none was made before the system stopped");
+    } else {
+        finish_shot(false, kShotNotReadyText);
+    }
+}
+
+// Takes the scan-out for the capture: true once rows can be read from
+// shot_fb_, false when the capture waits for the next tick or has ended.
+bool begin_shot() {
+    if (boot_info_ == nullptr || !read_scanout(*boot_info_, shot_fb_, shot_seq_)) {
+        if (++shot_wait_ticks_ >= kShotBeginTicks) {
+            finish_shot(false, "display not readable");
+        }
+        return false;
+    }
+    const u32 width = shot_fb_.width();
+    const u32 height = shot_fb_.height();
+    if (width == 0 || height == 0) {
+        finish_shot(false, "no display");
+        return false;
+    }
+    if (devlink::shot_bound(width, height) > 0xFFFFFFFFu) {
+        finish_shot(false, "display not readable");
+        return false;
+    }
+    const u64 needed = shot_needed(shot_fb_);
+    if (needed > shot_capacity_) {
+        finish_no_room(needed);
+        return false;
+    }
+    shot_row_ = 0;
+    shot_at_ = 0;
+    shot_cur_ = reinterpret_cast<u32*>(shot_buf_ + shot_encoded_end(width, height));
+    shot_prev_ = shot_cur_ + width;
+    shot_begun_ = true;
+    // Sends out the writes the processor still gathers for video memory and
+    // keeps the picture's loads behind them.
+    asm volatile("mfence" : : : "memory");
+    return true;
+}
+
+// Reads rows of the picture into the buffer for at most kShotSliceUs, or
+// until it is whole or the capture ends. Each row re-reads the scan-out, so
+// a mode change restarts the picture.
+void take_shot_slice() {
+    const u32 width = shot_fb_.width();
+    const u32 height = shot_fb_.height();
+    const u64 slice_start = clock_us();
+    // A mode change that never ends leaves the reads failing; the time cap
+    // still ends the capture.
+    if (slice_start - shot_started_us_ >= kShotMaxUs) {
+        finish_shot(false, "the display took too long to read");
+        return;
+    }
+    for (;;) {
+        Framebuffer now_fb;
+        u32 now_seq = 0;
+        if (!read_scanout(*boot_info_, now_fb, now_seq)) {
+            return;
+        }
+        if (now_seq != shot_seq_) {
+            if (++shot_tries_ >= kShotTries) {
+                finish_shot(false, "the display kept changing mode");
+            } else {
+                shot_begun_ = false;
+            }
+            return;
+        }
+        shot_fb_.load_row(shot_row_, shot_cur_);
+        for (u32 i = 0; i < width; ++i) {
+            shot_cur_[i] &= 0x00FFFFFFu;
+        }
+        shot_at_ += devlink::encode_shot_row(shot_cur_, shot_row_ == 0 ? nullptr : shot_prev_,
+                                             width, shot_buf_ + shot_at_);
+        u32* const taken = shot_cur_;
+        shot_cur_ = shot_prev_;
+        shot_prev_ = taken;
+        if (++shot_row_ == height) {
+            shot_bytes_ = static_cast<u32>(shot_at_);
+            shot_width_ = width;
+            shot_height_ = height;
+            shot_format_ = static_cast<u8>(shot_fb_.rgbx() ? 1 : 0);
+            finish_shot(true, "");
+            return;
+        }
+        const u64 now = clock_us();
+        if (now - shot_started_us_ >= kShotMaxUs) {
+            finish_shot(false, "the display took too long to read");
+            return;
+        }
+        if (now - slice_start >= kShotSliceUs) {
+            return;
+        }
+    }
+}
+
+// Makes the shot buffer big enough for the scan-out's picture. The buffer
+// is the allocator's pages, as the transfer buffer is, kept while the link
+// is on and made as soon as the link is switched on, so that a shot during
+// a Forbid demo or after a crash finds it ready; the capture itself never
+// allocates. For 1440x900 it is about 5.2 MB: the largest encoded picture,
+// the padding to 8 and two scratch rows. A size that cannot be had is tried
+// again at most once a second.
+void ensure_shot_buffer() {
+    Framebuffer fb;
+    u32 seq = 0;
+    if (boot_info_ == nullptr || !read_scanout(*boot_info_, fb, seq)) {
+        return;
+    }
+    if (fb.width() == 0 || fb.height() == 0) {
+        return;
+    }
+    const u64 needed = shot_needed(fb);
+    if (shot_capacity_ >= needed) {
+        return;
+    }
+    if (shot_alloc_failed_ != 0 && clock_us() < shot_retry_us_) {
+        return;
+    }
+    u32 expected = kShotIdle;
+    if (!__atomic_compare_exchange_n(&shot_state_, &expected, kShotResizing, false,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        return;
+    }
+    const u64 count = (needed + kPageBytes - 1) / kPageBytes;
+    const u64 phys = pages_->alloc_pages_unzeroed(count);
+    if (phys != 0) {
+        if (shot_phys_ != 0) {
+            pages_->free_pages(shot_phys_, shot_pages_);
+        }
+        shot_phys_ = phys;
+        shot_pages_ = count;
+        shot_buf_ = pages_->to_ptr(phys);
+        shot_capacity_ = count * kPageBytes;
+        shot_alloc_failed_ = 0;
+    } else {
+        shot_alloc_failed_ = needed;
+        shot_retry_us_ = clock_us() + kShotRetryUs;
+    }
+    __atomic_store_n(&shot_state_, kShotIdle, __ATOMIC_RELEASE);
 }
 
 // One poll's share of a received kernel's checks: its CRC a slice at a
@@ -2009,6 +2396,7 @@ bool save_settings(settings::Text& stored_text) {
 
 void devlink_start(const BootInfo& info, PhysAllocator& pages, const devlink::LinkSettings& s) {
     pages_ = &pages;
+    boot_info_ = &info;
     const u64 count = (sizeof(devlink::Session) + kPageBytes - 1) / kPageBytes;
     const u64 phys = pages.alloc_pages(count);
     if (phys == 0) {
@@ -2064,6 +2452,7 @@ void devlink_tick(u64 now_us) {
         pump_disk(now_ms_);
         pump_input();
         pump_normal();
+        pump_shot();
     }
     step_restart(now_ms_);
     publish();
@@ -2081,12 +2470,16 @@ void devlink_poll_normal(settings::Text& stored_text) {
     const bool want_key = settings_.on && !settings_.has_key;
     const bool want_transfer =
         settings_.on && __atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr;
+    const bool want_shot = settings_.on;
     net_stack_leave(nullptr);
     if (want_key) {
         make_identity();
     }
     if (want_transfer) {
         make_transfer();
+    }
+    if (want_shot) {
+        ensure_shot_buffer();
     }
     const u64 now_us = clock_us();
     if (save_retry_.due(now_us) &&
@@ -2254,6 +2647,40 @@ void devlink_output(const u8* data, u32 bytes) {
     const u64 saved = output_lock_.lock(this_cpu().cpu_id);
     output_.put(data, bytes);
     output_lock_.unlock(saved);
+}
+
+// Reads the display for a shot a tick posted, a slice at a time. The
+// scan-out has no lock shared with what draws in it, so a moving screen can
+// show rows from two frames in one picture, which is accepted; video memory
+// is slow to read and write-combining, so a capture takes only kShotSliceUs
+// of rows per timer tick. It runs here rather than in devlink_poll_normal
+// because boot_disk_poll skips the poll while a task holds Forbid, which
+// many demos do for their whole run. It never allocates, never waits and
+// logs nothing; the tick logs the result.
+void devlink_shot_tick() {
+    const u32 s = __atomic_load_n(&shot_state_, __ATOMIC_ACQUIRE);
+    if (s != kShotPosted && s != kShotTaken) {
+        return;
+    }
+    const ShotRun run;
+    if (!run) {
+        return;
+    }
+    if (s == kShotPosted) {
+        u32 expected = kShotPosted;
+        if (!__atomic_compare_exchange_n(&shot_state_, &expected, kShotTaken, false,
+                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return;
+        }
+        shot_begun_ = false;
+        shot_tries_ = 0;
+        shot_wait_ticks_ = 0;
+        shot_started_us_ = clock_us();
+    }
+    if (!shot_begun_ && !begin_shot()) {
+        return;
+    }
+    take_shot_slice();
 }
 
 void devlink_restart_tick() {

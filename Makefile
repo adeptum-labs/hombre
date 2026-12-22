@@ -3419,7 +3419,7 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    "warm: started by a restart" "devlink: on, port 6510"
 	grep -q "fault test: pf on cpu" $(BUILD)/devlink-failsafe-log.out
 	grep -q "failsafe: the system stopped" $(BUILD)/devlink-failsafe-log.out
-	grep -q "only LOG, BOOT and REBOOT work" $(BUILD)/devlink-failsafe-run.out
+	grep -q "only LOG, SHOT, BOOT and REBOOT work" $(BUILD)/devlink-failsafe-run.out
 	grep -q "Running the new kernel." $(BUILD)/devlink-failsafe-boot.out
 	rm -f $(BUILD)/devlink-fault.img
 	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \

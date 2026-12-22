@@ -340,6 +340,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
         // the boot CPU's.
         if (this_cpu().cpu_id == 0) {
             net_tick();
+            devlink_shot_tick();
             devlink_restart_tick();
             entropy_tick();
             monitor_timer_tick(*frame);

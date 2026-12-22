@@ -50,13 +50,18 @@ void devlink_tick(u64 now_us);
 // answer has left. A single load when there is none.
 void devlink_restart_tick();
 
+// From the boot CPU's timer interrupt, right after net_tick, with the
+// network lock free: reads the display for a SHOT a tick posted, a slice at
+// a time. A single load when none is posted.
+void devlink_shot_tick();
+
 // From net_poll_save, in normal context: makes the key, saves changed
 // settings to the boot volume through stored_text, and works out the running
 // kernel's CRC a slice at a time.
 void devlink_poll_normal(settings::Text& stored_text);
 
 // From the failsafe, once the machine stopped after a failure: the link
-// goes on with PING, LOG, REBOOT and a kernel sent for BOOT, and refuses
+// goes on with PING, LOG, SHOT, REBOOT and a kernel sent for BOOT, and refuses
 // whatever needs a task or writes a disk, a save under way included.
 void devlink_failsafe_start();
 

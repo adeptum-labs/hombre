@@ -380,6 +380,7 @@ MonitorHost host() {
 
 void network_round() {
     net_tick();
+    devlink_shot_tick();
     devlink_failsafe_poll();
     devlink_restart_tick();
 }
