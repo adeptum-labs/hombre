@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-copper check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1927,6 +1927,39 @@ check-copperirq: image $(TEST_DISK)
 	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-1.ppm 100 && \
 	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-2.ppm 100 || exit 1; \
 	done
+
+# Boots the boot disk of tools/m68k/fetchslots.s on AGA chips: bands of
+# copper MOVEs to COLOR00 beside the plane fetch of 23 display modes, wide
+# fetches among them. tools/fetch_slots.py reads the edges off a screendump
+# and compares them with tests/fixtures/fetch_slots.txt, which an A1200 in
+# FS-UAE gave (fetch_slots.py capture). The boot block never ends, so the
+# first chipset line after the screendump ends the boot.
+FETCH_SLOTS_DISK  := $(BUILD)/fetchslots.adf
+FETCH_SLOTS_PREFS := $(BUILD)/fetch-slots-hardware.prefs
+FETCH_SLOTS_HDF   := $(BUILD)/fetch-slots-prefs.hdf
+FETCH_SLOTS_SHOT  := $(BUILD)/fetchslots.ppm
+
+$(FETCH_SLOTS_DISK): tools/m68k/fetchslots.s tools/fetch_slots.py
+	@mkdir -p $(@D)
+	python3 -I tools/fetch_slots.py disk $@
+
+$(FETCH_SLOTS_PREFS):
+	@mkdir -p $(@D)
+	printf 'chipset=aga\n' > $@
+
+$(FETCH_SLOTS_HDF): $(MKHDF) $(FETCH_SLOTS_PREFS)
+	$(MKHDF) --empty FFS Work \
+	    --add DH0:Prefs/Env-Archive/Sys/hardware.prefs=$(FETCH_SLOTS_PREFS) $@
+
+check-fetch-slots: image $(FETCH_SLOTS_DISK) $(FETCH_SLOTS_HDF)
+	rm -f $(FETCH_SLOTS_SHOT)
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(FETCH_SLOTS_DISK) \
+	    --hdf $(FETCH_SLOTS_HDF) --res 640x512 \
+	    --hmp-after "display: chip set shown" \
+	    "$(MONITOR_STEP);$(MONITOR_STEP);screendump $(FETCH_SLOTS_SHOT)" \
+	    --absent "panic:" --after "display: chip set shown" "chipset: frames"
+	grep -qF "m68k: chip set AGA" $(BUILD)/serial.log
+	python3 -I tools/fetch_slots.py check $(FETCH_SLOTS_SHOT)
 
 # Runs vblwait from the shell on one and four processors: while it holds
 # the display and Forbid, its wait loops halt their core, and two chipset
