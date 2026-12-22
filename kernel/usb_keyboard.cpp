@@ -345,16 +345,23 @@ void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
     }
 }
 
-void usb_attach_link() {
-    if (__atomic_load_n(&link_present, __ATOMIC_ACQUIRE)) {
-        return;
-    }
-    __atomic_store_n(&link_present, true, __ATOMIC_RELEASE);
+// The link counts as a keyboard from its first input on. A hotplug scan in a
+// task may have stored "no keyboard" just after the link attached, so the
+// pump sets this right again whenever it is out of step.
+static void assert_link_keyboard() {
     input_keyboard = true;
     if (status != UsbStatus::Ready) {
         status = UsbStatus::Ready;
         last_message = "devlink: keyboard over the link";
     }
+}
+
+void usb_attach_link() {
+    if (__atomic_load_n(&link_present, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    __atomic_store_n(&link_present, true, __ATOMIC_RELEASE);
+    assert_link_keyboard();
 }
 
 bool usb_queue_key_report_from(u32 source, const u8 report[8]) {
@@ -570,6 +577,10 @@ void usb_pump_from_interrupt(const UsbFilter* filter) {
         ps2_gate.note_activity(now);
     }
     devlink_input_pump(filter, now);
+    if (__atomic_load_n(&link_present, __ATOMIC_ACQUIRE) &&
+        (!input_keyboard || status != UsbStatus::Ready)) {
+        assert_link_keyboard();
+    }
 }
 
 bool usb_failsafe_take_locks() {

@@ -57,6 +57,9 @@ constinit devlink::InputPlayer player{};
 constinit bool dirty = false;
 constinit bool releasing = false;
 constinit bool log_release = false;
+// The INPUT a cancel found waiting or playing, which the release drops; one
+// posted after the cancel was seen is played once the release is over.
+constinit bool drop_posted = false;
 // Set while a processor pumps: usb_pump_from_interrupt also runs in a task
 // when no timer does, and interrupts may cut a pump short.
 constinit bool running = false;
@@ -231,12 +234,15 @@ void detect_cancel() {
     seen_cancels = count;
     if (dirty || is_playing()) {
         releasing = true;
-        log_release = player.holds();
+        log_release = log_release || player.holds();
+        drop_posted = drop_posted || is_playing();
     }
 }
 
 void finish_cancelled() {
-    if (!is_playing()) {
+    const bool drop = drop_posted;
+    drop_posted = false;
+    if (!drop || !is_playing()) {
         return;
     }
     last_played = player.played();
