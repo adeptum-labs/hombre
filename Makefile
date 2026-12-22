@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
-        test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input \
+        test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input check-devlink-shot \
         test-dms iso \
         test-m68k clean
 
@@ -3609,6 +3609,89 @@ check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	    --run-after "failsafe: F12 opens the monitor" "$(DEVLINK_TOOL) key f12" \
 	    "failsafe: the system stopped" "devlink: input from test-pc" "monitor: open"
 	rm -f $(BUILD)/devlink-fault.img
+
+# A shot over the dev link shows what QEMU's own screen holds at the same
+# moment: at the sad disk, with the monitor open there, while spritetest
+# runs on one and four processors, on a machine a failure stopped, and on
+# a laptop's screen. A shot at the sad disk starts nothing: the system
+# still waits for a disk afterwards.
+DEVLINK_SHOT_STATIC ?= 0
+# The sad disk's tear drop moves, a box of 10x15 pixels at most.
+DEVLINK_SHOT_SAD ?= 0.0003
+DEVLINK_SHOT_MONITOR ?= 0.01
+# Two sprites move between the shot and the dump: 0.5 to 1% was measured.
+DEVLINK_SHOT_MOVING ?= 0.03
+DEVLINK_SHOT_WB ?= 0.005
+devlink_snap = $(DEVLINK_TOOL) shot $(BUILD)/devlink-shot-$(1).png > $(BUILD)/devlink-shot-$(1).out 2>&1 && python3 -I tools/qmp_screendump.py $(BUILD)/devlink-shot-$(1).ppm
+shot_same = python3 -I tools/shot_compare.py $(BUILD)/devlink-shot-$(1).png $(BUILD)/devlink-shot-$(1).ppm --max-differ $(2) $(3)
+check-devlink-shot: image image-fault6 $(TEST_DISK)
+	$(call devlink_pair)
+	rm -f $(BUILD)/devlink-shot-a.png $(BUILD)/devlink-shot-a.ppm \
+	    $(BUILD)/devlink-shot-a.out $(BUILD)/devlink-shot-a-ping.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --qmp \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "$(call devlink_snap,a); sleep 3; $(DEVLINK_TOOL) ping > $(BUILD)/devlink-shot-a-ping.out" \
+	    --absent "panic:" --absent "starting for the dev link" --absent "shell: ready" \
+	    --after "devlink: test-pc connected from 10.0.2.2" \
+	    "devlink: shot 1280x800" "devlink: test-pc connected from 10.0.2.2"
+	grep -q "Saved 1280x800" $(BUILD)/devlink-shot-a.out
+	grep -q "Hombre: kernel" $(BUILD)/devlink-shot-a-ping.out
+	$(call shot_same,a,$(DEVLINK_SHOT_SAD))
+	rm -f $(BUILD)/devlink-shot-b.png $(BUILD)/devlink-shot-b.ppm $(BUILD)/devlink-shot-b.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --qmp \
+	    --hmp-after "disk: DF0: waiting for another disk" "sendkey f12" \
+	    --run-after "monitor: open" "$(call devlink_snap,b)" \
+	    --absent "panic:" --absent "starting for the dev link" --absent "shell: ready" \
+	    "monitor: open" "devlink: shot 1280x800"
+	$(call shot_same,b,$(DEVLINK_SHOT_MONITOR))
+	for cores in 1 4; do \
+	    rm -f $(BUILD)/devlink-shot-c$$cores.png $(BUILD)/devlink-shot-c$$cores.ppm \
+	        $(BUILD)/devlink-shot-c$$cores.out && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --boot-usb-file $(BUILD)/devlink-stick.img \
+	        --hostfwd tcp::$(DEVLINK_PORT)-:6510 --qmp \
+	        --keys "s p r i t e t e s t ret" \
+	        --run-after "display: chip set shown" "sleep 1; $(call devlink_snap,c$$cores)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "devlink: shot " && \
+	    $(call shot_same,c$$cores,$(DEVLINK_SHOT_MOVING),--has FF00FF --has FFFF00) || exit 1; \
+	done
+	rm -f $(BUILD)/devlink-shot-d.png $(BUILD)/devlink-shot-d.ppm \
+	    $(BUILD)/devlink-shot-d.out $(BUILD)/devlink-shot-d-run.out
+	cp $(BUILD)/hombre-fault6.img $(BUILD)/devlink-fault.img
+	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
+	mcopy -o -i $(BUILD)/devlink-fault.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG
+	rm -f $(BUILD)/devlink-cfg.bin
+# The fault prints panic: before the failsafe stops the machine, so as in
+# check-devlink's fault6 boot panic: is not an absent marker here.
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-fault.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --qmp \
+	    --keys "f a u l t spc p f ret" \
+	    --run-after "failsafe: F12 opens the monitor" \
+	      "$(call devlink_snap,d) && sleep 1 && ($(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-shot-d-run.out; test \$$? -eq 1)" \
+	    "failsafe: the system stopped" "failsafe: F12 opens the monitor" "devlink: shot "
+	grep -q "only LOG, SHOT, BOOT and REBOOT work" $(BUILD)/devlink-shot-d-run.out
+	$(call shot_same,d,$(DEVLINK_SHOT_STATIC))
+	rm -f $(BUILD)/devlink-fault.img
+	rm -f $(BUILD)/devlink-shot-e.png $(BUILD)/devlink-shot-e.ppm $(BUILD)/devlink-shot-e.out
+	$(BOOT_CHECK) --res 1440x900 --disk $(TEST_DISK) \
+	    --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --qmp \
+	    --run-after "startup: ended" "$(call devlink_snap,e)" \
+	    --absent "panic:" \
+	    "startup: ended" "devlink: shot 1440x900"
+	grep -q "Saved 1440x900" $(BUILD)/devlink-shot-e.out
+	$(call shot_same,e,$(DEVLINK_SHOT_WB))
+	rm -f $(BUILD)/devlink-shot-a.png $(BUILD)/devlink-shot-a.ppm \
+	    $(BUILD)/devlink-shot-a.out $(BUILD)/devlink-shot-a-ping.out \
+	    $(BUILD)/devlink-shot-b.png $(BUILD)/devlink-shot-b.ppm $(BUILD)/devlink-shot-b.out \
+	    $(BUILD)/devlink-shot-c1.png $(BUILD)/devlink-shot-c1.ppm $(BUILD)/devlink-shot-c1.out \
+	    $(BUILD)/devlink-shot-c4.png $(BUILD)/devlink-shot-c4.ppm $(BUILD)/devlink-shot-c4.out \
+	    $(BUILD)/devlink-shot-d.png $(BUILD)/devlink-shot-d.ppm $(BUILD)/devlink-shot-d.out \
+	    $(BUILD)/devlink-shot-d-run.out \
+	    $(BUILD)/devlink-shot-e.png $(BUILD)/devlink-shot-e.ppm $(BUILD)/devlink-shot-e.out
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
