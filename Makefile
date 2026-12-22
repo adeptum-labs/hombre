@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-speedline check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-copper check-copperirq check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2389,6 +2389,49 @@ check-speedline: image $(WARM_IMAGE) $(TEST_DISK)
 	        --absent ", processor speed 14." \
 	        "m68k: C:copperbars returned 0" "m68k: running C:speedtest" \
 	        "monitor: closed by F12, processor speed " || exit 1; \
+	done
+
+# Types copperbars at the shell on one and four processors, flips the
+# monitor's Maximum speed tick while it runs and checks the processor speed
+# the log reports, with no panic: Auto ticked for maximum speed logs maximum
+# speed and closes at neither 14 nor 7 MHz; Auto ticked and unticked in one
+# run logs an A1200's speed after the tick, paces copperbars again and
+# closes at 14 MHz; a 68000 picked on F12 ticked and unticked logs an
+# A500's speed after the tick and closes at 7 MHz; and a 68000 started at
+# maximum speed logs maximum speed after the restart, then an A500's speed
+# with copperbars paced again, closing at 7 MHz.
+LIVE_FLIP = sendkey f12;$(MONITOR_STEP);sendkey 4;$(MONITOR_STEP);sendkey s;$(MONITOR_STEP);$(SPEED_WAIT);$(SPEED_WAIT);sendkey f12;$(MONITOR_STEP)
+check-livespeed: image $(WARM_IMAGE) $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --timeout 200 --absent "panic:" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c o p p e r b a r s ret);$(SPEED_WAIT);$(LIVE_FLIP)" \
+	        --absent ", processor speed 14." --absent ", processor speed 7." \
+	        "m68k: paced Hombre Shell" \
+	        "monitor: hardware cpu=auto chipset=ecs floppy=turbo joystick=on maxspeed=on" \
+	        "m68k: speed maximum" "monitor: closed by F12, processor speed " || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --timeout 200 --absent "panic:" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c o p p e r b a r s ret);$(SPEED_WAIT);$(LIVE_FLIP);$(LIVE_FLIP)" \
+	        --after "m68k: speed maximum" \
+	        "m68k: speed of an A1200" "m68k: paced Hombre Shell" \
+	        "monitor: closed by F12, processor speed 14." || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) --timeout 200 \
+	        --keys "f12 4 right up 1 r y" \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c o p p e r b a r s ret);$(SPEED_WAIT);$(LIVE_FLIP);$(LIVE_FLIP)" \
+	        --absent "panic:" --after "warm: restart" --after "m68k: speed maximum" \
+	        "m68k: speed of an A500" "monitor: closed by F12, processor speed 7." || exit 1; \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) --timeout 200 \
+	        --keys "f12 4 right up s 1 r y" \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c o p p e r b a r s ret);$(SPEED_WAIT);$(LIVE_FLIP)" \
+	        --absent "panic:" --after "warm: restart" \
+	        "m68k: speed maximum" "m68k: speed of an A500" \
+	        "m68k: paced Hombre Shell" \
+	        "monitor: closed by F12, processor speed 7." || exit 1; \
 	done
 
 # Shows what SysInfo says of the machine for each choice of the Hardware
