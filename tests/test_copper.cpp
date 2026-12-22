@@ -21,8 +21,12 @@
  * Contact: info@adeptum.se
  */
 
+#include <cstdio>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include "hardware/address_map.hpp"
@@ -1630,6 +1634,107 @@ void high_resolution_planes_hold_the_copper_off_the_bus() {
     CHECK_EQ(split(0x6200, 0x0038, 0x00D0), 0x44u);
 }
 
+// BPLCON0 and FMODE of a display mode tests/fixtures/fetch_slots.txt names:
+// "none" for no planes, else lores, hires or shres, the planes, and -2x or
+// -4x for a wide fetch.
+struct SlotMode {
+    u16 con0;
+    u16 fmode;
+};
+
+SlotMode slot_mode(const std::string& name) {
+    if (name.starts_with("none")) {
+        return {0x0200, 0};
+    }
+    u16 con0 = 0x0200;
+    if (name.starts_with("hires")) {
+        con0 |= 0x8000;
+    } else if (name.starts_with("shres")) {
+        con0 |= 0x0040;
+    }
+    const u32 planes = static_cast<u32>(name.at(5) - '0');
+    con0 |= static_cast<u16>(((planes & 7) << 12) | ((planes & 8) != 0 ? 0x0010 : 0));
+    const u16 fmode = name.ends_with("-2x") ? 1 : name.ends_with("-4x") ? 3 : 0;
+    return {con0, fmode};
+}
+
+// The colour clocks of the colour changes of a line that waits for colour
+// clock hpos and then makes 12 MOVEs to COLOR00, red and blue in turn, under
+// mode, its planes fetched from DDFSTRT 0x60 to DDFSTOP 0x80, as
+// tools/m68k/fetchslots.s has them.
+std::vector<u32> slot_edges(SlotMode mode, u16 hpos) {
+    constexpr u32 kZeros = 0x8000;
+    constexpr u16 kLine = 0x50;
+    Rig r(0x20000);
+    r.chips.set_chipset(Chipset::Aga);
+    enable_bitplanes(r);
+    std::vector<u16> list{0x01FC, mode.fmode, 0x0100, mode.con0, 0x008E, 0x2C81,
+                          0x0090, 0x2CC1, 0x0092, 0x0060, 0x0094, 0x0080};
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(kZeros >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(kZeros)});
+    }
+    list.insert(list.end(), {static_cast<u16>((kLine << 8) | hpos | 1), 0xFFFE});
+    for (u32 move = 0; move < 12; ++move) {
+        list.insert(list.end(), {0x0180, move % 2 == 0 ? kRed : kBlue});
+    }
+    list.insert(list.end(), {0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+    r.run(kPalTiming);
+    const CopperLine& line = r.frame->line[kLine];
+    std::vector<u32> edges;
+    for (u32 i = 1; i < line.count; ++i) {
+        edges.push_back(line.segments[i].hpos);
+    }
+    return edges;
+}
+
+// The copper's MOVEs land beside the plane fetch where an A1200 in FS-UAE
+// shows them, for every mode and WAIT colour clock of
+// tests/fixtures/fetch_slots.txt (tools/fetch_slots.py): the fixture gives
+// each change in colour clocks from the first change of the line without
+// planes that waits for the same colour clock.
+void copper_moves_beside_the_fetch_land_as_on_an_a1200() {
+    std::ifstream file("tests/fixtures/fetch_slots.txt");
+    CHECK(file.good());
+    u32 groups = 0;
+    std::string text;
+    while (std::getline(file, text)) {
+        if (text.empty() || text.front() == '#') {
+            continue;
+        }
+        std::istringstream in(text);
+        std::string name;
+        std::string phase;
+        in >> name >> phase;
+        const u16 hpos = static_cast<u16>(std::stoul(phase, nullptr, 16));
+        std::vector<u32> wanted;
+        for (u32 value = 0; in >> value;) {
+            wanted.push_back(value);
+        }
+        const u32 first = slot_edges(slot_mode("none"), hpos).at(0);
+        std::vector<u32> got = slot_edges(slot_mode(name), hpos);
+        for (u32& edge : got) {
+            edge -= first;
+        }
+        if (got != wanted) {
+            std::fprintf(stderr, "%s at 0x%02X:", name.c_str(), hpos);
+            for (u32 edge : got) {
+                std::fprintf(stderr, " %u", edge);
+            }
+            std::fprintf(stderr, ", not as in the fixture\n");
+        }
+        CHECK(got == wanted);
+        ++groups;
+    }
+    CHECK_EQ(groups, 96u);
+}
+
 // Four planes at kPlanes and up in zeroed chip memory, BPLCON0 con0, fetch
 // start and stop, and the PAL window from 0x2C81 to 0x2CC1.
 void set_four_plane_display(Rig& r, u16 con0, u16 start, u16 stop) {
@@ -2985,6 +3090,7 @@ int main() {
     a_fetch_start_the_beam_has_passed_waits_a_line();
     eight_aga_planes_keep_the_copper_off_their_slots();
     high_resolution_planes_hold_the_copper_off_the_bus();
+    copper_moves_beside_the_fetch_land_as_on_an_a1200();
     a_static_hires_frame_counts_its_even_slots();
     a_static_lores_frame_takes_no_even_slots();
     a_beam_list_turns_hires_planes_lores_on_line_0x90();
