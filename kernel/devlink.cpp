@@ -45,6 +45,7 @@
 #include <new>
 
 #include "../common/crypto/wipe.hpp"
+#include "../common/devlink/input_player.hpp"
 #include "../common/devlink/session.hpp"
 #include "../common/devlink/stream_ring.hpp"
 #include "../common/elf.hpp"
@@ -60,6 +61,7 @@
 #include "boot_store.hpp"
 #include "build_commit.hpp"
 #include "clock.hpp"
+#include "devlink_input.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
 #include "percpu.hpp"
@@ -293,6 +295,14 @@ constinit bool disk_logged_ = false;
 // Why boot_disk_poll last could not take a disk job: a text that lives for
 // good, or nullptr.
 constinit const char* disk_wait_ = nullptr;
+
+// The INPUT answer waiting to be sent, and the connection whose INPUT last
+// logged. Only the tick touches these; a new connection has a new
+// conn_count_, so nothing needs clearing when a connection ends.
+constinit bool input_answer_pending_ = false;
+constinit u32 input_answer_conn_ = 0;
+constinit u32 input_answer_played_ = 0;
+constinit u32 input_logged_conn_ = 0;
 
 // What the programs a Run starts write, on its way to the PC. Writers take
 // output_lock_ and copy; the tick only tries it, as an interrupt must, and
@@ -535,6 +545,8 @@ void close_log() {
 // Lets go of the connection of a session that is closed: politely when it
 // ended cleanly, so what it queued still goes out, otherwise with a reset.
 void end_connection(bool polite) {
+    devlink_input_cancel();
+    input_answer_pending_ = false;
     tcp_pcb* const pcb = conn_;
     conn_ = nullptr;
     announced_ = false;
@@ -583,6 +595,8 @@ void on_err(void*, err_t err) {
     if (conn_ == nullptr) {
         return;
     }
+    devlink_input_cancel();
+    input_answer_pending_ = false;
     conn_ = nullptr;
     announced_ = false;
     transfer_open_ = false;
@@ -1217,6 +1231,39 @@ bool boot_request(usize bytes) {
     return true;
 }
 
+// INPUT: a list of keyboard, mouse and joystick events for the input pump to
+// play over the link's held input. DONE(INPUT, events played) follows once
+// the pump has played them, so it needs neither the DevLink task nor dos and
+// works at the sad disk and after a failure. Refused as busy while an earlier
+// INPUT is still being played or answered, and with the player's text when
+// the held keys leave no room for it.
+bool input_request(const u8* body, usize bytes) {
+    if (input_answer_pending_) {
+        return send_failed(MsgType::Input, "busy");
+    }
+    devlink::InputEvent* const events = devlink_input_begin();
+    if (events == nullptr) {
+        return send_failed(MsgType::Input, "busy");
+    }
+    usize count = 0;
+    if (!devlink::parse_input(body, bytes, events, count)) {
+        return false;
+    }
+    u8 held[8];
+    devlink_input_held_report(held);
+    const char* const why = devlink::InputPlayer::refusal(held, events, count);
+    if (why != nullptr) {
+        return send_failed(MsgType::Input, why);
+    }
+    devlink_input_commit(count, conn_count_);
+    if (input_logged_conn_ != conn_count_) {
+        input_logged_conn_ = conn_count_;
+        Line line;
+        tick_event(line.add("input from ").add(peer_name_));
+    }
+    return true;
+}
+
 // A request from a paired PC, after the session checked the frame; false
 // closes the connection. PING never comes here: the session answers it.
 bool handle_request(MsgType type, const u8* body, usize bytes) {
@@ -1245,6 +1292,8 @@ bool handle_request(MsgType type, const u8* body, usize bytes) {
         return reboot_request(body, bytes);
     case MsgType::Boot:
         return boot_request(bytes);
+    case MsgType::Input:
+        return input_request(body, bytes);
     default:
         return false;
     }
@@ -1492,6 +1541,33 @@ void pump_disk(u64 now) {
     }
 }
 
+// Takes a finished INPUT from the mailbox and answers it once the connection
+// that asked is still there and the session has room for the six bytes;
+// otherwise the answer waits for a later tick.
+void pump_input() {
+    if (!input_answer_pending_) {
+        u32 conn = 0;
+        u32 played = 0;
+        if (devlink_input_done(conn, played)) {
+            input_answer_pending_ = true;
+            input_answer_conn_ = conn;
+            input_answer_played_ = played;
+        }
+    }
+    if (!input_answer_pending_) {
+        return;
+    }
+    const bool ours = conn_ != nullptr && session_->phase() == Phase::Ready &&
+                      input_answer_conn_ == conn_count_;
+    if (!ours) {
+        input_answer_pending_ = false;
+        return;
+    }
+    if (session_->room() >= 6 && send_done(MsgType::Input, input_answer_played_)) {
+        input_answer_pending_ = false;
+    }
+}
+
 // Logs how the work of devlink_poll_normal went, once, and notes a kernel
 // that passed its checks.
 void log_normal() {
@@ -1661,6 +1737,7 @@ void serve(u64 now) {
     send_log(now);
     pump_job(now);
     pump_disk(now);
+    pump_input();
     pump_normal();
     send_pending();
     if (!announced_ && session_->phase() == Phase::Ready) {
@@ -1955,6 +2032,7 @@ void devlink_tick(u64 now_us) {
     } else {
         pump_job(now_ms_);
         pump_disk(now_ms_);
+        pump_input();
         pump_normal();
     }
     step_restart(now_ms_);
@@ -2040,6 +2118,8 @@ void devlink_quiesce() {
     // The stack has stopped and its memory goes with this kernel, so the
     // connection and the listener are dropped without a word.
     quiescing_ = true;
+    devlink_input_cancel();
+    input_answer_pending_ = false;
     conn_ = nullptr;
     listener_ = nullptr;
     rx_ = nullptr;

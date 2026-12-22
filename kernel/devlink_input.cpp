@@ -316,20 +316,17 @@ void pump(const UsbFilter* filter, u64 now_us, bool normal) {
 
 }
 
-bool devlink_input_post(const devlink::InputEvent* events, usize count, u32 conn) {
-    if (events == nullptr || count < 1 || count > devlink::kMaxInputEvents) {
-        return false;
-    }
+devlink::InputEvent* devlink_input_begin() {
     if (load_state() != kIdle) {
-        return false;
+        return nullptr;
     }
-    for (usize i = 0; i < count; ++i) {
-        posted_events[i] = events[i];
-    }
+    return posted_events;
+}
+
+void devlink_input_commit(usize count, u32 conn) {
     posted_count = count;
     posted_conn = conn;
     __atomic_store_n(&state, kPosted, __ATOMIC_RELEASE);
-    return true;
 }
 
 bool devlink_input_done(u32& conn, u32& played) {

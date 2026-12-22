@@ -34,11 +34,15 @@ struct UsbFilter;
 // pump: the tick posts it, the pump plays it through the keyboard's filter
 // into the report queues and says when it is over.
 
-// From devlink_tick (boot CPU interrupt, network lock held): hands the events
-// to the pump. False while an earlier INPUT is still being played or its
-// answer is not yet taken. Copies the events; `conn` is the connection that
-// asked.
-bool devlink_input_post(const devlink::InputEvent* events, usize count, u32 conn);
+// From devlink_tick (boot CPU interrupt, network lock held): the buffer to
+// parse the next request's events into; null while an INPUT is still being
+// played or its answer is not yet taken.
+devlink::InputEvent* devlink_input_begin();
+
+// From devlink_tick, after devlink_input_begin returned a buffer and it was
+// filled with `count` (1..kMaxInputEvents) events: posts them for the pump.
+// `conn` is the connection that asked.
+void devlink_input_commit(usize count, u32 conn);
 
 // From devlink_tick: true once when the posted INPUT is over (played, or
 // dropped by a cancel); gives the connection that posted it and the number of
