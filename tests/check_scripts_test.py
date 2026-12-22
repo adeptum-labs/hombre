@@ -19,8 +19,8 @@
 #
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
-"""Tests of tools/check_gates.py, tools/check_fd_regs.py and
-tools/ppm_isolated.py."""
+"""Tests of tools/check_gates.py, tools/check_fd_regs.py,
+tools/ppm_isolated.py and tools/ppm_moved.py."""
 import os
 import shutil
 import subprocess
@@ -279,6 +279,44 @@ class Isolated(unittest.TestCase):
         result = self.run_isolated([(2, 2), (4, 2)])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("has 0 isolated pixels", result.stdout)
+
+
+class Moved(unittest.TestCase):
+    def run_moved(self, picture, stills):
+        """The exit code of ppm_moved.py for pictures 4 pixels wide, each a
+        list of rows written as one letter per pixel."""
+        colours = {".": b"\0\0\0", "a": b"\xff\0\0", "b": b"\0\xff\0"}
+        directory = tempfile.mkdtemp()
+        try:
+            paths = []
+            for number, rows in enumerate([picture] + stills):
+                paths.append(os.path.join(directory, f"{number}.ppm"))
+                with open(paths[-1], "wb") as out:
+                    out.write(f"P6\n4 {len(rows)}\n255\n".encode())
+                    out.write(b"".join(colours[pixel] for row in rows for pixel in row))
+            code = "import sys; sys.path.insert(0, sys.argv.pop(1)); import ppm_moved; " \
+                   "sys.exit(ppm_moved.main())"
+            return subprocess.run([sys.executable, "-I", "-c", code, TOOLS] + paths,
+                                  capture_output=True, text=True)
+        finally:
+            shutil.rmtree(directory)
+
+    STILLS = [["a.a.", "b..b", "a...", "...."], ["a.a.", "b..b", "...a", "...."]]
+
+    def test_the_same_screen_has_not_moved(self):
+        result = self.run_moved(["a.a.", "b..b", "..a.", "...."], self.STILLS)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("keeps 2 of 2 standing rows", result.stderr)
+
+    def test_another_screen_has_moved(self):
+        result = self.run_moved([".a.a", ".bb.", "a...", "...."], self.STILLS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("keeps 0 of 2 standing rows", result.stdout)
+
+    def test_stills_with_nothing_standing_prove_nothing(self):
+        result = self.run_moved(["a.a."], [["a..."], ["...a"]])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("no standing row", result.stderr)
 
 
 if __name__ == "__main__":

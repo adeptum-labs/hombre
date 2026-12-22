@@ -90,14 +90,14 @@ if ! python3 -I -c 'import sys; sys.path.insert(0, "tools"); import ppm_flat; sy
     exit 1
 fi
 
-# The cracktro is a 320x256 screen; the game's intro picture is not, so a
-# chipset line that still says 320x256 means space never started the game.
-log=$build/serial.log
-last=$(grep -F "chipset:" "$log" | tail -n 1)
-if [[ $last == *" 320x256 "* ]]; then
+# Space has to have left the cracktro, whose text stands still while its
+# logo and scroller move. The game's picture can be of any size.
+if ! python3 -I -c 'import sys; sys.path.insert(0, "tools"); import ppm_moved; sys.argv = ["ppm_moved"] + sys.argv[1:]; sys.exit(ppm_moved.main())' \
+        "$game_shot" "$shots"/cracktro-*.ppm; then
     echo "check_toki: step 2: the cracktro is still up after space" >&2
     exit 1
 fi
+log=$build/serial.log
 if grep -qF -- "panic:" "$log"; then
     echo "check_toki: step 3: panic in $log" >&2
     exit 1
