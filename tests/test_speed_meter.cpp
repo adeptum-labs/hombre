@@ -110,6 +110,27 @@ void an_idle_window_clears_the_figure_and_the_next_starts_from_the_sample() {
     CHECK_EQ(meter.update(500000000, 0, 3000000, 1000), 2000u);
 }
 
+void a_restart_forgets_the_figure_and_starts_a_window() {
+    SpeedMeter meter;
+    CHECK_EQ(meter.update(0, 0, 0, 1000), 0u);
+    CHECK_EQ(meter.update(100000000, 0, 1000000, 1000), 1000u);
+    meter.restart();
+    CHECK_EQ(meter.tenths(), 0u);
+    CHECK_EQ(meter.update(150000000, 0, 1500000, 1000), 0u);
+    CHECK_EQ(meter.update(200000000, 0, 2000000, 1000), 0u);
+    CHECK_EQ(meter.update(300000000, 0, 3000000, 1000), 1000u);
+}
+
+void a_restart_after_a_paced_run_shows_the_unpaced_figure_after_one_window() {
+    SpeedMeter meter;
+    CHECK_EQ(meter.update(0, 0, 0, 1000), 0u);
+    CHECK_EQ(meter.update(100000000, 100000000, 1000000, 1000), 1000u);
+    meter.restart();
+    CHECK_EQ(meter.tenths(), 0u);
+    CHECK_EQ(meter.update(200000000, 200000000, 2000000, 1000), 0u);
+    CHECK_EQ(meter.update(400000000, 200000000, 3000000, 1000), 2000u);
+}
+
 void a_stale_gap_starts_over() {
     SpeedMeter meter;
     CHECK_EQ(meter.update(100000000, 0, 0, 1000), 0u);
@@ -163,6 +184,8 @@ int main() {
     the_first_call_notes_the_counters_and_the_window_waits_a_second();
     smoothing_moves_in_steps_towards_the_sample_and_reaches_it();
     an_idle_window_clears_the_figure_and_the_next_starts_from_the_sample();
+    a_restart_forgets_the_figure_and_starts_a_window();
+    a_restart_after_a_paced_run_shows_the_unpaced_figure_after_one_window();
     a_stale_gap_starts_over();
     a_counter_that_went_back_starts_over();
     a_window_of_4999999_us_is_used_and_one_of_5000001_is_not();

@@ -233,6 +233,8 @@ struct MonitorSnapshot {
     u8 running_chipset = 1;
     u8 running_floppy = 1;
     bool running_max_speed = false;
+    // The maximum speed tick applies to the running session at once.
+    bool max_speed_live = false;
     // The largest of the processors' speeds, 0 when none is busy.
     u32 running_speed_tenths = 0;
 };

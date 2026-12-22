@@ -224,6 +224,7 @@ void the_tab_shows_the_choices() {
     CHECK(shows(rig.view,
                 "Amiga display modes keep to what these chips show; HOMBRE modes do not."));
     rig.snapshot.hardware_started = true;
+    rig.snapshot.max_speed_live = true;
     rig.snapshot.running_cpu = 2;
     rig.snapshot.running_auto = true;
     rig.snapshot.running_chipset = 1;
@@ -231,7 +232,8 @@ void the_tab_shows_the_choices() {
     rig.snapshot.chipset_choice = 3;
     rig.snapshot.floppy_choice = 0;
     rig.layout();
-    CHECK(shows(rig.view, "Takes effect after a reboot: R on the System Monitor tab restarts."));
+    CHECK(shows(rig.view,
+                "Maximum speed: at once. Rest after a reboot: R on the System Monitor tab."));
     CHECK(shows(rig.view, "Running now: 68020 (Auto), ECS, Normal, A1200 speed"));
     CHECK(shows(rig.view, "Next start: Auto, Hombre, Normal"));
     CHECK(!shows(rig.view, "The floppy drives turn a disk as fast as a real drive does."));
@@ -296,8 +298,8 @@ void the_maximum_speed_row_has_its_tick() {
     Rig rig;
     rig.open_hardware();
     CHECK(shows_text_part(rig.view, "Maximum speed", Rect{348, 55, 463, 64}, false));
-    const char* caption[2] = {"Off: programs that take over the machine run at A500",
-                              "(68000) or A1200 (68020) speed. On: no limit."};
+    const char* caption[2] = {"Off: A500 (68000) or A1200 (68020) speed for programs that take",
+                              "over the machine. On: no limit."};
     CHECK(shows_text_part(rig.view, caption[0], Rect{26, 72, 613, 81}, false));
     CHECK(shows_text_part(rig.view, caption[1], Rect{26, 82, 613, 91}, false));
     for (const char* line : caption) {
@@ -446,6 +448,52 @@ void the_save_status_line_has_its_three_texts() {
         CHECK(failed->kind == MonitorPartKind::Text);
     }
     CHECK(!shows(rig.view, "Settings last until the machine is switched off."));
+}
+
+void the_tags_say_what_applies_at_once() {
+    Rig rig;
+    rig.open_hardware();
+    const i32 tag_rows[3] = {34, 119, 214};
+    const char* const note[2] = {"Off: A500 (68000) or A1200 (68020) speed for programs that take",
+                                 "over the machine. On: no limit."};
+    const char* const live_note[2] = {
+        "Off: A500 (68000) or A1200 (68020) speed for programs that take",
+        "over the machine. On: no limit. Takes effect at once."};
+    for (const char* text : live_note) {
+        const usize pixels = std::string(text).size() * 8;
+        CHECK(pixels <= static_cast<usize>(613 - 26 + 1));
+    }
+    const auto shows_note = [&](const auto& lines) {
+        for (u32 i = 0; i < 2; ++i) {
+            const i32 top = 72 + static_cast<i32>(i) * 10;
+            CHECK(shows_text_part(rig.view, lines[i], Rect{26, top, 613, top + 9}, false));
+        }
+    };
+    for (const i32 row : tag_rows) {
+        CHECK(shows_text_part(rig.view, "At the next start", Rect{326, row, 613, row + 9}, true));
+    }
+    shows_note(note);
+    CHECK(shows(rig.view, "Takes effect with the next disk started, or after a reboot."));
+
+    rig.snapshot.hardware_started = true;
+    rig.layout();
+    for (const i32 row : tag_rows) {
+        CHECK(shows_text_part(rig.view, "At the next start", Rect{326, row, 613, row + 9}, true));
+    }
+    CHECK(shows(rig.view, "Takes effect after a reboot: R on the System Monitor tab restarts."));
+    CHECK(!shows_part_containing(rig.view, "Takes effect at once."));
+    shows_note(note);
+
+    rig.snapshot.max_speed_live = true;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "CPU: next start. Max speed: at once",
+                          Rect{326, 34, 613, 43}, true));
+    CHECK(!shows_text_part(rig.view, "At the next start", Rect{326, 34, 613, 43}, true));
+    CHECK(shows_text_part(rig.view, "At the next start", Rect{326, 119, 613, 128}, true));
+    CHECK(shows_text_part(rig.view, "At the next start", Rect{326, 214, 613, 223}, true));
+    CHECK(shows(rig.view,
+                "Maximum speed: at once. Rest after a reboot: R on the System Monitor tab."));
+    shows_note(live_note);
 }
 
 void the_joystick_choice_has_its_group_and_tags() {
@@ -619,6 +667,7 @@ int main() {
     the_running_speed_is_shown();
     the_processor_speed_is_shown();
     the_save_status_line_has_its_three_texts();
+    the_tags_say_what_applies_at_once();
     the_joystick_choice_has_its_group_and_tags();
     a_click_picks_a_choice();
     keys_step_the_choices();

@@ -1638,7 +1638,7 @@ inline void MonitorUi::add_processor_speed(Text<80>& text, u32 tenths, u32 runni
 
 // The Hardware tab: the processor, chip set and floppy speed the next start
 // takes, when that is, the running session and its processor speed, and the
-// keyboard joystick choice that applies at once.
+// keyboard joystick and maximum speed choices.
 inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot& snapshot) {
     if (MonitorPart* part = add_part(view, MonitorPartKind::Window, window_box())) {
         copy_into(part->text, "System");
@@ -1672,9 +1672,13 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
          "joystick in port 2 once a program reads it."},
     };
     static constexpr const char* kMaxSpeedText[2] = {
-        "Off: programs that take over the machine run at A500",
-        "(68000) or A1200 (68020) speed. On: no limit.",
+        "Off: A500 (68000) or A1200 (68020) speed for programs that take",
+        "over the machine. On: no limit.",
     };
+    static constexpr const char* kMaxSpeedLiveText =
+        "over the machine. On: no limit. Takes effect at once.";
+    static constexpr const char* kNextStartTag = "At the next start";
+    static constexpr const char* kRunningTag = "CPU: next start. Max speed: at once";
     const u32 cpu = cpu_of(snapshot);
     const u32 chipset = chipset_of(snapshot);
     const u32 floppy = floppy_of(snapshot);
@@ -1695,7 +1699,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     };
 
     add_group(view, kCpuChoiceGroup, "PROCESSOR");
-    add_tag(kCpuChoiceGroup, "At the next start");
+    add_tag(kCpuChoiceGroup, snapshot.max_speed_live ? kRunningTag : kNextStartTag);
     for (u32 i = 0; i < monitor_prefs::kCpuChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kCpuChoiceTop))) {
@@ -1716,14 +1720,13 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     add_text_part(view, Rect{kMaxSpeedLabelLeft, kMaxSpeedTop + 1, kMaxSpeedLabelRight,
                              kMaxSpeedTop + kChoiceTextPitch},
                   "Maximum speed", false);
-    for (u32 i = 0; i < 2; ++i) {
-        add_text_part(view, line(kMaxSpeedNoteTop + static_cast<i32>(i) * kChoiceTextPitch),
-                      kMaxSpeedText[i], false);
-    }
+    add_text_part(view, line(kMaxSpeedNoteTop), kMaxSpeedText[0], false);
+    add_text_part(view, line(kMaxSpeedNoteTop + kChoiceTextPitch),
+                  snapshot.max_speed_live ? kMaxSpeedLiveText : kMaxSpeedText[1], false);
     add_text_part(view, line(kCpuChoiceGroup.y0 + 65), kCpuText[cpu], false);
 
     add_group(view, kChipsetChoiceGroup, "CHIP SET");
-    add_tag(kChipsetChoiceGroup, "At the next start");
+    add_tag(kChipsetChoiceGroup, kNextStartTag);
     for (u32 i = 0; i < monitor_prefs::kChipsetChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kChipsetChoiceTop))) {
@@ -1745,7 +1748,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     }
 
     add_group(view, kFloppyChoiceGroup, "FLOPPY SPEED");
-    add_tag(kFloppyChoiceGroup, "At the next start");
+    add_tag(kFloppyChoiceGroup, kNextStartTag);
     for (u32 i = 0; i < monitor_prefs::kFloppyChoices; ++i) {
         if (MonitorPart* part =
                 add_part(view, MonitorPartKind::Button, choice_box(i, kFloppyChoiceTop))) {
@@ -1759,11 +1762,13 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
     add_text_part(view, beside(kFloppyChoiceGroup.y0 + 19 + kChoiceTextPitch),
                   kFloppyText[floppy][1], false);
 
-    add_text_part(view, line(kFloppyChoiceGroup.y1 + 8),
-                  snapshot.hardware_started
-                      ? "Takes effect after a reboot: R on the System Monitor tab restarts."
-                      : "Takes effect with the next disk started, or after a reboot.",
-                  false);
+    const char* const floppyNote =
+        snapshot.max_speed_live
+            ? "Maximum speed: at once. Rest after a reboot: R on the System Monitor tab."
+            : snapshot.hardware_started
+                  ? "Takes effect after a reboot: R on the System Monitor tab restarts."
+                  : "Takes effect with the next disk started, or after a reboot.";
+    add_text_part(view, line(kFloppyChoiceGroup.y1 + 8), floppyNote, false);
     if (snapshot.hardware_started) {
         Text<80> running;
         running.add("Running now: ");

@@ -39,6 +39,13 @@ public:
     // The figure now in tenths of a MHz, 0 for none.
     constexpr u32 tenths() const { return tenths_; }
 
+    // Forgets what it measured, for a change of the processor's mode: the
+    // next update starts a window afresh.
+    constexpr void restart() {
+        started_ = false;
+        tenths_ = 0;
+    }
+
     // Looks at the counters and the clock, in microseconds. cycles is every
     // cycle run so far, paced those of them run while paced, busy_permille the
     // processor's busy share of its last window. Returns the figure.

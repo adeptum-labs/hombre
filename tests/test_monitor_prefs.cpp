@@ -443,6 +443,22 @@ void anything_else_is_no_hardware_choice() {
                     monitor_prefs::MaxSpeedChoice::Off}));
 }
 
+// A session runs a 68000 or a 68020, never Auto: Auto gets the A1200 text,
+// the same as any processor that is not a 68000.
+void a_speed_line_names_each_speed_and_auto_gets_the_a1200_text() {
+    for (const monitor_prefs::CpuChoice cpu :
+         {monitor_prefs::CpuChoice::Auto, monitor_prefs::CpuChoice::M68000,
+          monitor_prefs::CpuChoice::M68020}) {
+        CHECK(std::strcmp(monitor_prefs::speed_line(true, cpu), "m68k: speed maximum") == 0);
+    }
+    CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::M68000),
+                      "m68k: speed of an A500") == 0);
+    CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::M68020),
+                      "m68k: speed of an A1200") == 0);
+    CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::Auto),
+                      "m68k: speed of an A1200") == 0);
+}
+
 }
 
 int main() {
@@ -465,5 +481,6 @@ int main() {
     a_file_without_the_max_speed_entry_means_off();
     a_maximum_speed_word_alone_is_known();
     anything_else_is_no_hardware_choice();
+    a_speed_line_names_each_speed_and_auto_gets_the_a1200_text();
     return check::finish("test_monitor_prefs");
 }

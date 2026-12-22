@@ -31,10 +31,11 @@
 
 // The processor, chip set, floppy speed, keyboard joystick and maximum speed
 // tick chosen on the monitor's Hardware tab, read from the prefs file at
-// boot or handed on by a restart. A session reads the processor, chip set,
-// floppy speed and the maximum speed tick once, as it starts, and
-// keeps what it found; a choice made later is for the next start. The
-// keyboard joystick applies at once.
+// boot or handed on by a restart. A session reads the processor, chip set
+// and floppy speed once, as it starts, and keeps what it found; a choice
+// made later is for the next start. The maximum speed tick applies at once
+// where the host's hardware callback applies it, and the session's own value
+// follows it; the keyboard joystick applies at once too.
 //
 // The monitor picks from its interrupt, so every field is written and read
 // with atomic operations and nothing here takes a lock.
@@ -43,6 +44,11 @@ namespace hombre {
 
 class MachineChoice {
 public:
+    // What the session that started has: the processor Auto resolved to and
+    // whether maximum speed is ticked. The processor, chip set and floppy
+    // speed were read once as it started; the maximum speed tick applies at
+    // once where the host's hardware callback applies it and this value
+    // follows it.
     struct Running {
         monitor_prefs::CpuChoice cpu = monitor_prefs::CpuChoice::M68020;
         bool automatic = false;
@@ -101,8 +107,10 @@ public:
     // next save.
     void mark_unsaved() { __atomic_store_n(&unsaved_, true, __ATOMIC_RELEASE); }
 
-    // What the session that started has: the processor Auto resolved to and
-    // whether maximum speed is ticked.
+    // Sets what the session that started has: the processor Auto resolved to
+    // and whether maximum speed is ticked. A choice made later is for the
+    // next start, except the maximum speed tick, which applies at once where
+    // the host's hardware callback applies it.
     void set_running(monitor_prefs::CpuChoice cpu, bool automatic,
                      monitor_prefs::ChipsetChoice chipset, monitor_prefs::FloppyChoice floppy,
                      bool max_speed) {
@@ -111,6 +119,19 @@ public:
         __atomic_store_n(&running_max_speed_, max_speed, __ATOMIC_RELAXED);
         __atomic_store_n(&running_known_, true, __ATOMIC_RELEASE);
     }
+
+    // The running session's tick follows the monitor's pick at once.
+    void set_running_max_speed(bool max_speed) {
+        __atomic_store_n(&running_max_speed_, max_speed, __ATOMIC_RELAXED);
+    }
+
+    // Whether the monitor's maximum speed tick applies to the running session
+    // at once, which holds only where the host's hardware callback applies it.
+    void set_tick_live(bool live) {
+        __atomic_store_n(&tick_live_, live, __ATOMIC_RELEASE);
+    }
+
+    bool tick_live() const { return __atomic_load_n(&tick_live_, __ATOMIC_ACQUIRE); }
 
     bool running(Running& out) const {
         if (!__atomic_load_n(&running_known_, __ATOMIC_ACQUIRE)) {
@@ -154,6 +175,7 @@ private:
     bool running_auto_ = false;
     bool running_max_speed_ = false;
     bool running_known_ = false;
+    bool tick_live_ = false;
 };
 
 inline constinit MachineChoice g_machine_choice{};
@@ -209,6 +231,7 @@ inline void describe(const MachineChoice& choice, MonitorSnapshot& out) {
     out.running_chipset = static_cast<u8>(running.chipset);
     out.running_floppy = static_cast<u8>(running.floppy);
     out.running_max_speed = running.max_speed;
+    out.max_speed_live = out.hardware_started && choice.tick_live();
 }
 
 }

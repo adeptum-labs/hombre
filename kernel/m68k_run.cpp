@@ -318,10 +318,13 @@ constinit BlitShadow blit_shadow{};
 // A boot-block program owns the machine: its chip set picture stays shown
 // even when it turns the copper off.
 constinit bool machine_owns_display = false;
-// Whether the running program's code is paced to the processor's clock: set
-// at a start, false while the processor is ticked for maximum speed.
+// Whether the running program's code is paced to the processor's clock:
+// false while the processor is ticked for maximum speed, and the monitor
+// may flip it while programs run.
 constinit bool pacing_on = false;
 // The program the pacing policy logged last, so that each is logged once.
+// Written on several processors and zeroed from the interrupt; a lost
+// update only logs a line twice.
 constinit u32 last_paced_program = 0;
 // The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
@@ -1846,11 +1849,24 @@ void poll_theme() {
     intuition.set_theme(theme);
 }
 
-// The monitor's interrupt side picks the processor, chip set, floppy speed and
-// maximum speed tick for the next start, and applies the keyboard joystick
-// choice at once; the task side saves the choice from monitor_store.
+// Applies the maximum speed tick at once. Runs in the monitor's interrupt,
+// so it takes no lock and logs nothing; the monitor logs the new speed.
+void apply_max_speed(bool max_speed) {
+    const bool paced = !max_speed;
+    if (__atomic_exchange_n(&pacing_on, paced, __ATOMIC_SEQ_CST) == paced) {
+        return;
+    }
+    __atomic_store_n(&last_paced_program, 0u, __ATOMIC_RELAXED);
+    g_machine_choice.set_running_max_speed(max_speed);
+    jit.pacing_changed();
+}
+
+// The monitor's interrupt side picks the processor, chip set and floppy speed
+// for the next start, and applies the keyboard joystick choice and the
+// maximum speed tick at once; the task side saves the choice from monitor_store.
 void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) {
     g_machine_choice.pick(cpu, chipset, floppy, joystick, max_speed);
+    apply_max_speed(max_speed == static_cast<u8>(monitor_prefs::MaxSpeedChoice::On));
     u8 keys[KeyDecoder::kReportBytes]{};
     if (chip_keyboard.set_joystick_enabled(
             joystick == static_cast<u8>(monitor_prefs::JoystickChoice::On), amiga_hardware,
@@ -2725,10 +2741,10 @@ u32 running_task() {
 
 // Logs a newly paced program, named after the task that runs it, once.
 void note_paced(u32 id, u32 task) {
-    if (id == 0 || id == last_paced_program) {
+    if (id == 0 || id == __atomic_load_n(&last_paced_program, __ATOMIC_RELAXED)) {
         return;
     }
-    last_paced_program = id;
+    __atomic_store_n(&last_paced_program, id, __ATOMIC_RELAXED);
     for (u32 slot = 0; slot < exec.task_slots(); ++slot) {
         TaskInfo info;
         if (exec.task_info(slot, info) && info.task_addr == task) {
@@ -2743,7 +2759,7 @@ void note_paced(u32 id, u32 task) {
 // taken the copper or the interrupts, unless the processor is ticked for
 // maximum speed.
 bool pace_running_task(void*) {
-    if (!pacing_on) {
+    if (!__atomic_load_n(&pacing_on, __ATOMIC_RELAXED)) {
         return false;
     }
     if (machine_owns_display) {
@@ -3586,10 +3602,9 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                                           : "m68k: processor 68020");
     serial::write(auto_cpu ? "\n" : ", as chosen\n");
     const bool max_speed = chosen.max_speed == monitor_prefs::MaxSpeedChoice::On;
-    pacing_on = !max_speed;
-    serial::write(max_speed ? "m68k: speed maximum\n"
-                  : cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: speed of an A500\n"
-                                                            : "m68k: speed of an A1200\n");
+    __atomic_store_n(&pacing_on, !max_speed, __ATOMIC_RELAXED);
+    serial::write(monitor_prefs::speed_line(max_speed, cpu));
+    serial::write("\n");
     vram_window_open(machine, jit, pages, guest_bytes, guest_base != nullptr);
     // What the guest cannot reach goes to RAM:, the disk caches and
     // private memory.
@@ -3703,6 +3718,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
                                  &monitor_volume, &monitor_theme, &net_request,
                                  &monitor_hardware, &monitor_cycles});
+    // From here the monitor's tick applies at once; a pick made while the
+    // machine was starting (the boot monitor only picked it) takes effect now.
+    apply_max_speed(g_machine_choice.chosen().max_speed == monitor_prefs::MaxSpeedChoice::On);
+    g_machine_choice.set_tick_live(true);
     if (!timer_device.init(machine, exec)) {
         fail("timer init failed");
         return false;

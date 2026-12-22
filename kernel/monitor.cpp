@@ -645,6 +645,20 @@ void dispatch_request(const MonitorRequest& request) {
     } else if (request.op == MonitorOp::SetHardware && monitor_host.hardware != nullptr) {
         monitor_host.hardware(request.cpu, request.chipset, request.floppy, request.joystick,
                               request.max_speed);
+        // The line a session writes as it starts is written again when the
+        // tick changes while it runs.
+        if (snapshot.max_speed_live && request.max_speed != snapshot.max_speed_choice) {
+            LogLine line;
+            line.add(monitor_prefs::speed_line(
+                request.max_speed == static_cast<u8>(monitor_prefs::MaxSpeedChoice::On),
+                static_cast<monitor_prefs::CpuChoice>(snapshot.running_cpu)));
+            log_lines.push(line);
+            // A window across the mode change would mix both; the restart
+            // runs in the monitor's interrupt, as the snapshot's fill does.
+            for (SpeedMeter& meter : speed_meters) {
+                meter.restart();
+            }
+        }
         // Shown, and stepped from, before the next snapshot is taken.
         snapshot.cpu_choice = request.cpu;
         snapshot.chipset_choice = request.chipset;

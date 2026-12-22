@@ -47,6 +47,7 @@ void a_new_choice_is_auto_ecs_and_turbo() {
     CHECK(!choice.unsaved());
     MachineChoice::Running running;
     CHECK(!choice.running(running));
+    CHECK(!choice.tick_live());
 }
 
 void a_pick_stays_unsaved_until_taken() {
@@ -178,6 +179,63 @@ void describe_fills_the_snapshot() {
     CHECK(snapshot.running_max_speed);
 }
 
+void the_maximum_speed_tick_is_live_only_with_a_running_session() {
+    MachineChoice choice;
+    static MonitorSnapshot snapshot{};
+    describe(choice, snapshot);
+    CHECK(!snapshot.hardware_started);
+    CHECK(!snapshot.max_speed_live);
+    choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo, false);
+    describe(choice, snapshot);
+    CHECK(snapshot.hardware_started);
+    CHECK(!snapshot.max_speed_live);
+    choice.set_tick_live(true);
+    CHECK(choice.tick_live());
+    describe(choice, snapshot);
+    CHECK(snapshot.hardware_started);
+    CHECK(snapshot.max_speed_live);
+    choice.set_tick_live(false);
+    CHECK(!choice.tick_live());
+    describe(choice, snapshot);
+    CHECK(snapshot.hardware_started);
+    CHECK(!snapshot.max_speed_live);
+}
+
+void the_running_maximum_speed_follows_the_tick() {
+    MachineChoice choice;
+    choice.pick(2, 3, 0, 0, 1);
+    const Hardware picked = choice.chosen();
+    choice.set_running(CpuChoice::M68000, false, ChipsetChoice::Ecs, FloppyChoice::Turbo, false);
+    choice.set_running_max_speed(true);
+    MachineChoice::Running running;
+    CHECK(choice.running(running));
+    CHECK(running.cpu == CpuChoice::M68000);
+    CHECK(!running.automatic);
+    CHECK(running.chipset == ChipsetChoice::Ecs);
+    CHECK(running.floppy == FloppyChoice::Turbo);
+    CHECK(running.max_speed);
+    CHECK(choice.chosen() == picked);
+    static MonitorSnapshot snapshot{};
+    describe(choice, snapshot);
+    CHECK(snapshot.hardware_started);
+    CHECK_EQ(static_cast<u32>(snapshot.running_cpu), 1u);
+    CHECK(!snapshot.running_auto);
+    CHECK_EQ(static_cast<u32>(snapshot.running_chipset), 1u);
+    CHECK_EQ(static_cast<u32>(snapshot.running_floppy), 1u);
+    CHECK(snapshot.running_max_speed);
+    CHECK_EQ(static_cast<u32>(snapshot.cpu_choice), 2u);
+    CHECK_EQ(static_cast<u32>(snapshot.chipset_choice), 3u);
+    CHECK_EQ(static_cast<u32>(snapshot.floppy_choice), 0u);
+    CHECK_EQ(static_cast<u32>(snapshot.joystick_choice), 0u);
+    CHECK_EQ(static_cast<u32>(snapshot.max_speed_choice), 1u);
+    choice.set_running_max_speed(false);
+    CHECK(choice.running(running));
+    CHECK(!running.max_speed);
+    CHECK(choice.chosen() == picked);
+    describe(choice, snapshot);
+    CHECK(!snapshot.running_max_speed);
+}
+
 void a_restart_carries_the_maximum_speed_tick() {
     CHECK_EQ(kWarmFlagHardwareSpeed, 0x80u);
     CHECK_EQ(kWarmMaxSpeedShift, 22u);
@@ -229,6 +287,8 @@ int main() {
     the_running_session_is_told();
     the_choices_name_the_machine();
     describe_fills_the_snapshot();
+    the_maximum_speed_tick_is_live_only_with_a_running_session();
+    the_running_maximum_speed_follows_the_tick();
     a_restart_carries_the_maximum_speed_tick();
     return check::finish("test_machine_choice");
 }

@@ -362,6 +362,15 @@ inline constexpr const char* max_speed_label(MaxSpeedChoice max_speed) {
     return i < kMaxSpeedChoices ? kMaxSpeedLabels[i] : kMaxSpeedLabels[0];
 }
 
+// The log line that names the speed a session runs at, written when it
+// starts and when the tick changes.
+inline constexpr const char* speed_line(bool max_speed, CpuChoice cpu) {
+    if (max_speed) {
+        return "m68k: speed maximum";
+    }
+    return cpu == CpuChoice::M68000 ? "m68k: speed of an A500" : "m68k: speed of an A1200";
+}
+
 // The choice the first line holds; false, with `out` left as it was, for a
 // line that names no processor, chip set, floppy speed, joystick or maximum
 // speed choice this list has.

@@ -546,6 +546,8 @@ void restart_from(TrapFrame& frame) {
         boot_log::hold();
         boot_log::show();
     }
+    // The failsafe's pick is for the next start; no session runs.
+    g_machine_choice.set_tick_live(false);
     monitor_failsafe_start(host());
     devlink_failsafe_start();
     const bool network_taken = net_failsafe_take();
