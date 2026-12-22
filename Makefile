@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
-        test check-devlink-tool check-devlink check-devlink-input \
+        test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input \
         test-dms iso \
         test-m68k clean
 
@@ -3531,6 +3531,35 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 	    --absent "panic:" "bios: HOMBRE.KRN invalid: kernel CRC differs, using KERNEL.ELF" \
 	    "devlink: on, port 6510"
 	rm -f $(BUILD)/devlink-slot.img $(BUILD)/devlink-bios.img
+
+# What starts the system at the sad disk over the link, and what never
+# does. A run asked for while the monitor's window is open keeps nothing:
+# the PC gives up, the window closes, and the sad disk stays. Pings and log
+# reads, however many, leave it too. A run that is waiting when the window
+# is closed, or when nothing holds it, starts the system without a disk.
+check-devlink-saddisk: image $(TEST_DISK) $(M68K_HUNKS)
+	$(call devlink_pair)
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --hmp-after "disk: DF0: waiting for another disk" "sendkey f12" \
+	    --run-after "monitor: open" \
+	      "$(DEVLINK_TOOL) --timeout 3 run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-stale.out; test \$$? -eq 1" \
+	    --hmp-after "devlink: closed: peer closed" "sendkey f12" \
+	    --run-after "monitor: closed" \
+	      "sleep 12; $(DEVLINK_TOOL) log > $(BUILD)/devlink-stale-log.out || exit 1; if grep -qE 'starting for the dev link|window opened HombreShell|shell: ready' \$$BOOT_CHECK_LOG; then exit 1; fi; $(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
+	    --after "monitor: closed" \
+	    --absent "panic:" "disk: DF0: none, starting for the dev link" \
+	    "m68k: RAM:version.hunk returned 20"
+	grep -q "Hombre is not ready: close the monitor." $(BUILD)/devlink-stale.out
+	grep -q "disk: DF0: waiting for another disk" $(BUILD)/devlink-stale-log.out
+	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "disk: DF0: waiting for another disk" \
+	      "for i in 1 2 3 4 5 6 7 8; do $(DEVLINK_TOOL) ping > /dev/null && sleep 1 && $(DEVLINK_TOOL) log > $(BUILD)/devlink-loop-log.out && sleep 1 || exit 1; done; if grep -qE 'starting for the dev link|shell: ready' \$$BOOT_CHECK_LOG; then exit 1; fi; $(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
+	    --absent "panic:" "disk: DF0: waiting for another disk" \
+	    "devlink: test-pc asked for dos: the sad disk starts the system" \
+	    "disk: DF0: none, starting for the dev link" "m68k: RAM:version.hunk returned 20"
+	grep -q "disk: DF0: waiting for another disk" $(BUILD)/devlink-loop-log.out
 
 # The dev link's input as a program sees it: the monitor by key and mouse,
 # typed text read back by the shell, joytest's keyboard codes and both game
