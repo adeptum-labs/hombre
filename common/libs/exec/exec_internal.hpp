@@ -328,7 +328,7 @@ struct ExecOps {
     static void free_pooled(void* ctx, Machine& m);
     static void copy_mem(void*, Machine& m);
 
-    static void cache_clear(void*, Machine& m) { m.jit->flush(); }
+    static void cache_clear(void*, Machine& m) { m.jit->cache_cleared(); }
 
     // The processor's caches are the host's, which keeps them coherent with
     // DMA: the address is the one to give the hardware, the whole length

@@ -407,7 +407,8 @@ void ExecOps::copy_mem(void*, Machine& m) {
 
 // CacheControl(bits D0, mask D1): the translations are the only cache,
 // so the bits are kept and the old ones come back. A 68020's CACR keeps
-// the enable and freeze bits, and ClearI drops the translations.
+// the enable and freeze bits, and ClearI has the translator check which
+// blocks' source bytes changed.
 void ExecOps::cache_control(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 old = e.cache_bits_;
@@ -416,8 +417,8 @@ void ExecOps::cache_control(void* ctx, Machine& m) {
     if (m.jit != nullptr && m.jit->cpu_model() == CpuModel::M68020) {
         m.jit->control().cacr = e.cache_bits_ & 0x3;
     }
-    if ((bits & CACRF_ClearI) != 0) {
-        m.jit->flush();
+    if (m.jit != nullptr && (bits & CACRF_ClearI) != 0) {
+        m.jit->cache_cleared();
     }
     native::set_result(m, old);
 }

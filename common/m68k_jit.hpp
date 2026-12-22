@@ -102,9 +102,10 @@
 // Illegal, vector 14, at the RTE, and nothing popped.
 //
 // MOVEC moves between a general register and one of the machine's control
-// registers (control()); a MOVEC to CACR that sets C or CE drops every
-// translated block before the next one runs, since the program may have
-// changed code the code watch did not see. With cpu.banked set ISP is A7,
+// registers (control()); a MOVEC to CACR that sets C or CE has the translator
+// check which blocks' source bytes changed and drop them, or every block
+// without the code watch, before the next one runs, since the program may
+// have changed code behind the watch. With cpu.banked set ISP is A7,
 // the supervisor stack pointer while MOVEC runs; MSP is a register of its
 // own either way, as SR keeps M as data and no exception stacks on a
 // master stack. MOVES moves between a register and memory with the
@@ -467,9 +468,10 @@ public:
     // the next one runs. May be called from a native or a hardware hook.
     void memory_written(u32 address, u32 bytes);
 
-    // Drops every translation before the next block runs, as a cache clear
-    // asks: a program may have changed code behind the code watch's back.
-    // MOVEC to CACR calls it with C or CE set.
+    // A cache clear asks the translator to check for code a program changed
+    // behind the code watch's back: with the watch only the blocks whose
+    // source bytes changed are dropped before the next block runs, without it
+    // every translation is. MOVEC to CACR calls it with C or CE set.
     void cache_cleared();
 
     // How often flush() ran, how often cache_cleared() was called, and how
@@ -546,7 +548,8 @@ public:
     // routines.
     bool set_hardware(const HardwareHooks& hardware);
 
-    // Bytes of the code region that hold translated code, and its size.
+    // Bytes of the code region that hold translated code and the copies of
+    // the source bytes kept after the blocks, and the region's size.
     usize code_used() const { return used_; }
     usize code_total() const { return region_.bytes; }
 
@@ -896,6 +899,12 @@ private:
     // Drops the blocks that reach a byte of [from, to) and forgets that those
     // words are code. Their host code stays where it is until the next flush.
     void drop_written(u32 from, u32 to);
+    // Finishes a drop of blocks marked dead: wakes waiting processors and,
+    // when low < high, forgets that the words of [low, high) are code.
+    void finish_drop(u32 low, u32 high);
+    // Drops the blocks whose source bytes differ from the copy kept when they
+    // were translated.
+    void revalidate_blocks();
     // Forgets that the words of [low, high) are code, but for those a block
     // still there covers.
     void unmark_dropped(u32 low, u32 high);
@@ -933,7 +942,13 @@ private:
     u32 code_limit_ = 0xFFFFFFFF;
     u32 window_ = 0;  // the window the translated code looks for, if not 0
     CodeMarks* marks_ = nullptr;
-    u8 stale_ = 0;  // memory_written() reached code
+    // Code may have changed: 0 nothing, kStaleFlush drop every block,
+    // kStaleRecheck check which blocks' source bytes changed and drop those.
+    // kStaleRecheck stays set until the check is done, so a processor that
+    // changed code does not go on with the old translation meanwhile.
+    static constexpr u8 kStaleFlush = 1;
+    static constexpr u8 kStaleRecheck = 2;
+    u8 stale_ = 0;
     // The bytes translate makes a block from, as they were before it looked
     // at them.
     static constexpr u32 kSeenBytes = 1024;
@@ -974,8 +989,9 @@ private:
     BlockWatch block_watch_ = nullptr;
     void* block_watch_ctx_ = nullptr;
     u32 blocks_ = 0;
-    // For the figures only: flush() ran, cache_cleared() was called, blocks
-    // dropped. Only grow.
+    // flush() ran, cache_cleared() was called and blocks were dropped. Only
+    // grow. cache_clears_ is also read by revalidate_blocks to find a clear
+    // that came during its scan, so it is not only for the figures.
     u64 flushes_ = 0;
     u64 cache_clears_ = 0;
     u64 dropped_ = 0;
@@ -989,6 +1005,8 @@ private:
     // The guest bytes each slot's block was translated from.
     u32 block_start_[kSlots]{};
     u32 block_end_[kSlots]{};
+    // The offset in the code region of a copy of those bytes, 0 for none.
+    u32 copy_at_[kSlots]{};
     NativeSlot natives_[kNatives]{};
     CoreHost host_{};
     // Counts the blocks added. Any of them may lie where other code was.

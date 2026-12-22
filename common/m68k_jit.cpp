@@ -1038,8 +1038,9 @@ u32 helper_bitfield_reg(CpuState* cpu, u32 opcode, u32 spec) {
 // MOVEC: moves between the general register spec_dir names and a control
 // register. Bit 16 of spec_dir, the low bit of the opcode, is set when the
 // general register goes to the control register. SFC and DFC keep three
-// bits, CACR its E and F bits, and a CACR write that asks for a clear drops
-// the translations.
+// bits, CACR its E and F bits, and a CACR write that asks for a clear has
+// the translator check which blocks' source bytes changed, dropping all
+// translations without the code watch.
 u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
     const ControlSpec spec = control_spec(static_cast<u16>(spec_dir));
     u32& general = spec.address ? cpu->a[spec.reg] : cpu->d[spec.reg];
@@ -2810,15 +2811,25 @@ void Jit::memory_written(u32 address, u32 bytes) {
     if (store_touches_code(address & address_mask_, bytes)) {
         // Before the look at who halts: one about to halt in a loop looks at
         // this after it says so, and either sees it or is woken.
-        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+        __atomic_store_n(&stale_, kStaleFlush, __ATOMIC_SEQ_CST);
         wake_idlers();
     }
 }
 
 void Jit::cache_cleared() {
-    __atomic_fetch_add(&cache_clears_, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
-    wake_idlers();
+    // revalidate_blocks reads this to find a clear that came during its
+    // scan: the clear's own exchange finds stale_ taken and is caught there.
+    __atomic_fetch_add(&cache_clears_, 1, __ATOMIC_SEQ_CST);
+    if (marks_ == nullptr) {
+        __atomic_store_n(&stale_, kStaleFlush, __ATOMIC_SEQ_CST);
+        wake_idlers();
+        return;
+    }
+    // Only revalidate_blocks wakes waiters, when a block changed: a clear
+    // that drops nothing leaves halts in wait loops alone.
+    u8 expected = 0;
+    (void)__atomic_compare_exchange_n(&stale_, &expected, kStaleRecheck, false,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
 void Jit::wake_idlers() {
@@ -2871,6 +2882,10 @@ void Jit::drop_written(u32 from, u32 to) {
             }
         }
     }
+    finish_drop(low, high);
+}
+
+void Jit::finish_drop(u32 low, u32 high) {
     // A processor about to halt in a loop dropped just now looks at its
     // entry after it says so: it sees the entry dead, or is woken.
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -2883,7 +2898,93 @@ void Jit::drop_written(u32 from, u32 to) {
     // The words of a dropped block stop being code, not only those stored
     // to: a program that patches its code each frame would have every store
     // to the rest end the chain and come here again.
-    unmark_dropped(low, high);
+    if (low < high) {
+        unmark_dropped(low, high);
+    }
+}
+
+// A cache clear asks only for code changed behind the code watch's back: the
+// other translations and their wait loops still match their source and stay.
+void Jit::revalidate_blocks() {
+    const u8 stale = __atomic_load_n(&stale_, __ATOMIC_ACQUIRE);
+    if (stale == kStaleFlush) {
+        flush();
+        return;
+    }
+    if (stale == 0) {
+        return;
+    }
+    const u64 gen = __atomic_load_n(&cache_clears_, __ATOMIC_SEQ_CST);
+    // Slots whose block's source bytes changed, one bit each. A block whose
+    // range wraps or that has no copy has no snapshot to match and so changed.
+    u8 changed[kSlots / 8]{};
+    bool any = false;
+    for (u32 i = 0; i < kSlots; ++i) {
+        const u64 entry = cache_[i];
+        if (entry == 0 || entry == kDeadEntry) {
+            continue;
+        }
+        const u32 start = block_start_[i];
+        const u32 end = block_end_[i];
+        const u32 copy = copy_at_[i];
+        bool differs = end <= start || copy == 0;
+        for (u32 k = 0; !differs && k < end - start; ++k) {
+            differs = __atomic_load_n(machine_->mem.base + start + k, __ATOMIC_RELAXED) !=
+                      region_.write[copy + k];
+        }
+        if (differs) {
+            changed[i >> 3] |= static_cast<u8>(1u << (i & 7));
+            any = true;
+        }
+    }
+    if (any) {
+        // The other processors leave translated code before their blocks are
+        // marked dead, as flush does. A dead slot's idle_of_ stays: the cache
+        // entry is checked, so its loop is ignored.
+        pause_world();
+        u32 low = 0;
+        u32 high = 0;
+        u32 count = 0;
+        bool ranged = false;
+        for (u32 i = 0; i < kSlots; ++i) {
+            if ((changed[i >> 3] & static_cast<u8>(1u << (i & 7))) == 0) {
+                continue;
+            }
+            __atomic_store_n(&cache_[i], kDeadEntry, __ATOMIC_RELEASE);
+            ++count;
+            if (block_end_[i] <= block_start_[i]) {
+                continue;
+            }
+            if (!ranged) {
+                low = block_start_[i];
+                high = block_end_[i];
+                ranged = true;
+            } else {
+                low = block_start_[i] < low ? block_start_[i] : low;
+                high = block_end_[i] > high ? block_end_[i] : high;
+            }
+        }
+        __atomic_fetch_add(&dropped_, count, __ATOMIC_RELAXED);
+        finish_drop(low, high);
+    }
+    // The flag is cleared only after the check, so a processor that changed
+    // code does not go on chaining with the old translation meanwhile.
+    u8 expected = kStaleRecheck;
+    if (!__atomic_compare_exchange_n(&stale_, &expected, static_cast<u8>(0), false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        if (expected == kStaleFlush) {
+            flush();
+        }
+        return;
+    }
+    // A clear that arrived during the check found the flag taken; mark it
+    // again so the next turn checks again. A failed exchange means a flush
+    // or a recheck is already pending.
+    if (__atomic_load_n(&cache_clears_, __ATOMIC_SEQ_CST) != gen) {
+        u8 empty = 0;
+        (void)__atomic_compare_exchange_n(&stale_, &empty, kStaleRecheck, false,
+                                          __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
 }
 
 // Words a block still there covers stay marked all along, not cleared and
@@ -3465,7 +3566,19 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
             if (!same) {
                 // Still changing: the block runs once as it is, as if it ran
                 // before the store, and is dropped with the rest after it.
-                __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+                __atomic_store_n(&stale_, kStaleFlush, __ATOMIC_SEQ_CST);
+            }
+        }
+        u32 copy = 0;
+        if (marks_ != nullptr && code_end > code_start) {
+            const u32 len = code_end - code_start;
+            if (len <= seen && used_ + len <= region_.bytes - kTailBytes) {
+                // The copy holds the bytes the block was made from, in seen_,
+                // which its code matches; the check above already found
+                // whether memory still holds them.
+                __builtin_memcpy(region_.write + used_, seen_, len);
+                copy = static_cast<u32>(used_);
+                used_ += len;
             }
         }
         u32 i = slot_of(key, kSlotBits);
@@ -3475,6 +3588,7 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         const bool reused = cache_[i] == kDeadEntry;
         block_start_[i] = code_start;
         block_end_[i] = code_end;
+        copy_at_[i] = copy;
         // A processor without the lock may still look at the slot's old
         // loop; it finds the entry changed before it halts.
         u8 idle = 0;
@@ -3599,7 +3713,7 @@ void Jit::swap_paused(u32 opcode) {
     if (!decode(mem, cpu.pc & address_mask_, in, model_) || in.opcode != opcode) {
         // Written over since: drop the old block, whose writer may still be
         // waiting for the lock to do it, and run what is there now.
-        __atomic_store_n(&stale_, static_cast<u8>(1), __ATOMIC_SEQ_CST);
+        __atomic_store_n(&stale_, kStaleFlush, __ATOMIC_SEQ_CST);
         return;
     }
     const bool pair = in.op == Op::CAS2;
@@ -4643,8 +4757,11 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
             wait_stopped(max_blocks, count);
             continue;
         }
-        if (__atomic_load_n(&stale_, __ATOMIC_ACQUIRE) != 0) {
+        const u8 stale = __atomic_load_n(&stale_, __ATOMIC_ACQUIRE);
+        if (stale == kStaleFlush) {
             flush();
+        } else if (stale == kStaleRecheck) {
+            revalidate_blocks();
         }
         u32 slot = 0;
         const u32 trace_mask = trace_bits(model_);
