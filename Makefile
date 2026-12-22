@@ -3458,8 +3458,9 @@ check-devlink: image image-bios image-fault6 $(ballast_DIR)/KERNEL.ELF $(BUILD)/
 
 # The dev link's input as a program sees it: the monitor by key and mouse,
 # typed text read back by the shell, joytest's keyboard codes and both game
-# ports, and F12 opening the monitor at the sad disk.
-check-devlink-input: image $(TEST_DISK) $(M68K_HUNKS)
+# ports, F12 opening the monitor at the sad disk, and input still working
+# after the machine stopped.
+check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	$(call devlink_pair)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
@@ -3494,6 +3495,15 @@ check-devlink-input: image $(TEST_DISK) $(M68K_HUNKS)
 	      "$(DEVLINK_TOOL) key f12" \
 	    --absent "panic:" --absent "starting for the dev link" \
 	    "devlink: input from test-pc" "monitor: open"
+	cp $(BUILD)/hombre-fault6.img $(BUILD)/devlink-fault.img
+	mcopy -n -i $(BUILD)/devlink-stick.img@@1048576 ::/HOMBRE.CFG $(BUILD)/devlink-cfg.bin
+	mcopy -o -i $(BUILD)/devlink-fault.img@@1048576 $(BUILD)/devlink-cfg.bin ::/HOMBRE.CFG
+	rm -f $(BUILD)/devlink-cfg.bin
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-fault.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 --keys "f a u l t spc p f ret" \
+	    --run-after "failsafe: F12 opens the monitor" "$(DEVLINK_TOOL) key f12" \
+	    "failsafe: the system stopped" "devlink: input from test-pc" "monitor: open"
+	rm -f $(BUILD)/devlink-fault.img
 
 # No library function can be bypassed unnoticed, and the register lists of
 # the patchable ones match the developer kit's where it is at hand.
