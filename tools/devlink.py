@@ -26,8 +26,8 @@ The PC connects to Hombre on TCP port 6510 and runs Noise XX
 2-byte big-endian length and one Noise message; after the handshake each
 message holds one plaintext: a type byte, then the body.
 
-The key and type commands send keyboard input over INPUT; they need a
-kernel whose WELCOME reports version 2 or newer.
+The key, type, mouse and joy commands send input over INPUT; they need
+a kernel whose WELCOME reports version 2 or newer.
 """
 import argparse
 import hashlib
@@ -113,8 +113,14 @@ KEY_HOLD_MS = 50
 KEY_GAP_MS = 30
 TYPE_HOLD_MS = 30
 TYPE_GAP_MS = 30
+MOUSE_HOLD_MS = 60
+MOUSE_GAP_MS = 30
+MOUSE_DOUBLE_MS = 80
+JOY_HOLD_MS = 100
+JOY_GAP_MS = 60
+MAX_INPUT_VALUE = 32767
 # Commands whose tokens may start with - and are read by the command itself.
-TOKEN_COMMANDS = {"key", "type"}
+TOKEN_COMMANDS = {"key", "type", "mouse", "joy"}
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -1423,6 +1429,17 @@ TYPE_OPTIONS = {
     "--hold": (parse_ms, TYPE_HOLD_MS),
     "--gap": (parse_ms, TYPE_GAP_MS),
 }
+MOUSE_OPTIONS = {
+    "--abs": (None, False),
+    "--hold": (parse_ms, MOUSE_HOLD_MS),
+    "--gap": (parse_ms, MOUSE_GAP_MS),
+}
+JOY_OPTIONS = {
+    "--hold": (parse_ms, JOY_HOLD_MS),
+    "--gap": (parse_ms, JOY_GAP_MS),
+}
+MOUSE_BUTTONS = {"left": 0, "right": 1, "middle": 2}
+JOY_SWITCHES = {"up": 0, "down": 1, "left": 2, "right": 3, "fire": 4, "fire2": 5}
 
 
 def split_options(tokens, spec):
@@ -1468,16 +1485,26 @@ def is_number(text):
     return bool(text) and all("0" <= char <= "9" for char in text)
 
 
-def split_hold(part):
-    """(key name, hold in ms or None) of a key name that may end in :MS."""
+def is_integer(text):
+    """Whether text is an integer with an optional leading -."""
+    return is_number(text[1:] if text.startswith("-") else text)
+
+
+def split_ms(part, what):
+    """(name, hold in ms or None) of a name that may end in :MS."""
     prefix, colon, tail = part.rpartition(":")
     if not colon:
         return part, None
+    if not prefix or not is_number(tail):
+        raise ToolError("bad %s '%s'" % (what, part), EXIT_FAILED)
+    return prefix, int(tail)
+
+
+def split_hold(part):
+    """(key name, hold in ms or None) of a key name that may end in :MS."""
     if part.lower().startswith("amiga:") and part.count(":") == 1:
         return part, None
-    if not prefix or not is_number(tail):
-        raise ToolError("bad key spec '%s'" % part, EXIT_FAILED)
-    return prefix, int(tail)
+    return split_ms(part, "key spec")
 
 
 def parse_key_name(text):
@@ -1583,6 +1610,181 @@ def build_type_events(text, keymap, enter, hold_ms, gap_ms):
     return events
 
 
+def clamped_part(value):
+    """value as an INPUT event's signed 16-bit field can carry it."""
+    return max(-MAX_INPUT_VALUE, min(MAX_INPUT_VALUE, value))
+
+
+def add_move_events(events, after_ms, x, y):
+    """Appends IN_MOVE events for a move, split into parts the wire carries."""
+    while True:
+        dx, dy = clamped_part(x), clamped_part(y)
+        delay_events(events, after_ms, IN_MOVE, 0, dx, dy)
+        x, y, after_ms = x - dx, y - dy, 0
+        if not x and not y:
+            return
+
+
+def add_wheel_events(events, after_ms, notches):
+    """Appends IN_WHEEL events for notches, split into parts the wire carries."""
+    while True:
+        part = clamped_part(notches)
+        delay_events(events, after_ms, IN_WHEEL, 0, part, 0)
+        notches, after_ms = notches - part, 0
+        if not notches:
+            return
+
+
+def parse_two_numbers(text):
+    """The pair of integers of "A,B", or None when text is not that."""
+    first, comma, second = text.partition(",")
+    if not comma or not is_integer(first) or not is_integer(second):
+        return None
+    return int(first), int(second)
+
+
+def parse_mouse_action(token, hold_ms):
+    """(kind, value, hold) of one mouse ACTION token."""
+    lower = token.lower()
+    prefix, colon, tail = lower.partition(":")
+    if prefix == "wheel" and colon and is_integer(tail):
+        return "wheel", int(tail), None
+    pair = parse_two_numbers(tail) if colon else None
+    if prefix == "move" and pair is not None:
+        return "move", pair, None
+    if prefix == "to" and pair is not None:
+        if all(0 <= value <= MAX_INPUT_VALUE for value in pair):
+            return "to", pair, None
+        raise ToolError("to needs positions of 0 or more", EXIT_FAILED)
+    mode, body = "click", lower
+    if body[:1] == "+":
+        mode, body = "down", body[1:]
+    elif body[:1] == "-":
+        mode, body = "up", body[1:]
+    if body[:1] in ("+", "-"):
+        raise ToolError("unknown mouse action '%s'" % token, EXIT_FAILED)
+    name, hold = split_ms(body, "mouse action")
+    if hold is not None and mode != "click":
+        raise ToolError("a hold needs a click: '%s'" % token, EXIT_FAILED)
+    hold = hold_ms if hold is None else hold
+    if name == "double" and mode == "click":
+        return "double", None, hold
+    code = MOUSE_BUTTONS.get(name)
+    if code is None:
+        raise ToolError("unknown mouse action '%s'" % token, EXIT_FAILED)
+    return mode, code, hold
+
+
+def mouse_action_events(events, after_ms, token, hold_ms):
+    """Appends the INPUT events of one mouse ACTION token, after after_ms."""
+    kind, value, hold = parse_mouse_action(token, hold_ms)
+    if kind == "move":
+        add_move_events(events, after_ms, value[0], value[1])
+    elif kind == "to":
+        delay_events(events, after_ms, IN_MOVE_TO, 0, value[0], value[1])
+    elif kind == "wheel":
+        add_wheel_events(events, after_ms, value)
+    elif kind == "double":
+        delay_events(events, after_ms, IN_BUTTON_DOWN, 0)
+        delay_events(events, hold, IN_BUTTON_UP, 0)
+        delay_events(events, MOUSE_DOUBLE_MS, IN_BUTTON_DOWN, 0)
+        delay_events(events, hold, IN_BUTTON_UP, 0)
+    elif kind == "click":
+        delay_events(events, after_ms, IN_BUTTON_DOWN, value)
+        delay_events(events, hold, IN_BUTTON_UP, value)
+    else:
+        button_kind = IN_BUTTON_DOWN if kind == "down" else IN_BUTTON_UP
+        delay_events(events, after_ms, button_kind, value)
+
+
+def parse_mouse_specs(tokens, absolute, hold_ms, gap_ms):
+    """The INPUT events of mouse's X Y and ACTION tokens, checked before connecting."""
+    if not tokens:
+        raise ToolError("mouse needs a move or an action", EXIT_FAILED)
+    tokens = list(tokens)
+    events = []
+    if is_integer(tokens[0]):
+        if len(tokens) < 2:
+            raise ToolError("mouse needs both X and Y", EXIT_FAILED)
+        if not is_integer(tokens[1]):
+            raise ToolError("mouse Y '%s' is not a number" % tokens[1], EXIT_FAILED)
+        x, y = int(tokens[0]), int(tokens[1])
+        if absolute:
+            if not (0 <= x <= MAX_INPUT_VALUE and 0 <= y <= MAX_INPUT_VALUE):
+                raise ToolError("--abs needs positions of 0 or more", EXIT_FAILED)
+            delay_events(events, 0, IN_MOVE_TO, 0, x, y)
+        else:
+            add_move_events(events, 0, x, y)
+        tokens = tokens[2:]
+    for token in tokens:
+        mouse_action_events(events, gap_ms if events else 0, token, hold_ms)
+    return events
+
+
+def parse_joy_port(text):
+    """The joystick port 1 or 2."""
+    if text not in ("1", "2"):
+        raise ToolError("the port is 1 or 2", EXIT_FAILED)
+    return int(text)
+
+
+def parse_joy_action(token, hold_ms):
+    """(mode, switches, hold) of one joystick ACTION token."""
+    mode, body = "press", token
+    if token[:1] == "+":
+        mode, body = "down", token[1:]
+    elif token[:1] == "-":
+        mode, body = "up", token[1:]
+    if body[:1] in ("+", "-"):
+        raise ToolError("unknown joystick action '%s'" % token, EXIT_FAILED)
+    if mode == "press" and body.lower() in ("release", "unplug"):
+        return body.lower(), [], None
+    parts = body.split("+")
+    if not body or any(not part for part in parts):
+        raise ToolError("unknown joystick action '%s'" % token, EXIT_FAILED)
+    name, hold = split_ms(parts[-1], "joystick action")
+    if hold is not None and mode != "press":
+        raise ToolError("a hold needs a press: '%s'" % token, EXIT_FAILED)
+    switches = []
+    for part in parts[:-1] + [name]:
+        switch = JOY_SWITCHES.get(part.lower())
+        if switch is None:
+            raise ToolError("unknown joystick action '%s'" % part, EXIT_FAILED)
+        switches.append(switch)
+    return mode, switches, hold_ms if hold is None else hold
+
+
+def parse_joy_specs(port, tokens, hold_ms, gap_ms):
+    """The INPUT events of joy's ACTION tokens, checked before connecting."""
+    if not tokens:
+        raise ToolError("joy needs an action", EXIT_FAILED)
+    events = []
+    for index, token in enumerate(tokens):
+        mode, switches, hold = parse_joy_action(token, hold_ms)
+        first = 0 if index == 0 else gap_ms
+        if mode == "unplug":
+            if port != 1:
+                raise ToolError("only port 1 can be unplugged", EXIT_FAILED)
+            delay_events(events, first, IN_UNPLUG, 1)
+        elif mode == "release":
+            for at, switch in enumerate(sorted(JOY_SWITCHES.values())):
+                delay_events(events, first if at == 0 else 0, IN_STICK_UP,
+                             (port << 4) | switch)
+        elif mode == "up":
+            for at, switch in enumerate(reversed(switches)):
+                delay_events(events, first if at == 0 else 0, IN_STICK_UP,
+                             (port << 4) | switch)
+        else:
+            for at, switch in enumerate(switches):
+                delay_events(events, first if at == 0 else 0, IN_STICK_DOWN,
+                             (port << 4) | switch)
+            if mode == "press":
+                for at, switch in enumerate(reversed(switches)):
+                    delay_events(events, hold if at == 0 else 0, IN_STICK_UP,
+                                 (port << 4) | switch)
+    return events
+
+
 def send_input(link, events, timeout):
     """Sends events over INPUT; each message waits for its DONE."""
     if link.welcome[1] < INPUT_VERSION:
@@ -1648,6 +1850,44 @@ def cmd_type(args, config):
             raise ToolError("type needs text", EXIT_FAILED)
         events = build_type_events(text, options["--keymap"], options["--enter"],
                                    options["--hold"], options["--gap"])
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_input(link, events, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_mouse(args, config):
+    try:
+        options, tokens = split_options(args.tokens, MOUSE_OPTIONS)
+        if options["help"]:
+            print(args.help_text, end="")
+            return EXIT_OK
+        events = parse_mouse_specs(tokens, options["--abs"], options["--hold"],
+                                   options["--gap"])
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_input(link, events, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_joy(args, config):
+    try:
+        options, words = split_options(args.tokens, JOY_OPTIONS)
+        if options["help"]:
+            print(args.help_text, end="")
+            return EXIT_OK
+        if not words:
+            raise ToolError("the port is 1 or 2", EXIT_FAILED)
+        events = parse_joy_specs(parse_joy_port(words[0]), words[1:],
+                                 options["--hold"], options["--gap"])
     except ToolError as error:
         print(error, file=sys.stderr)
         return error.code
@@ -2039,7 +2279,54 @@ def main(argv=None):
                              help="how long to wait between characters (30 ms)")
     type_parser.add_argument("tokens", metavar="TEXT", nargs=argparse.REMAINDER,
                              help="the text to type")
-    token_parsers = {"key": key_parser, "type": type_parser}
+    mouse_parser = commands.add_parser(
+        "mouse", help="move or click the mouse on Hombre",
+        description="Moves the mouse and presses its buttons as if they were Hombre's "
+                    "own. X Y move the pointer: without --abs they are a relative move "
+                    "in mouse counts, and with --abs pixels on the screen the pointer "
+                    "is on, where the pointer is first sent to the corner, then moved "
+                    "by pixels. ACTION may be left, right or middle (a click), NAME:MS "
+                    "(a click held MS milliseconds), double (two left clicks with 80 "
+                    "ms between them), +NAME or -NAME (a button down or up only), "
+                    "wheel:N (N notches, positive away from the user), move:DX,DY "
+                    "(counts) or to:X,Y (pixels). Actions run in order after the move, "
+                    "a gap apart. Defaults: hold 60 ms, gap 30 ms. Needs a kernel of "
+                    "version 2 or newer. Exit codes: 0 played, 1 refused or bad "
+                    "action, 5 busy, 2 connect, 3 protocol.")
+    mouse_parser.add_argument("--abs", action="store_true",
+                              help="X Y are pixels on the screen, not counts")
+    mouse_parser.add_argument("--hold", metavar="MS", type=int, default=MOUSE_HOLD_MS,
+                              help="how long a click holds a button (60 ms)")
+    mouse_parser.add_argument("--gap", metavar="MS", type=int, default=MOUSE_GAP_MS,
+                              help="how long to wait between parts (30 ms)")
+    mouse_parser.add_argument("tokens", metavar="X Y [ACTION...]",
+                              nargs=argparse.REMAINDER,
+                              help="the move and the actions to play")
+    joy_parser = commands.add_parser(
+        "joy", help="press the switches of a joystick on Hombre",
+        description="Plays the joystick in PORT (1 or 2). ACTION may be a switch, "
+                    "switches joined with + (all down in order, hold, all up in "
+                    "reverse), NAME:MS (hold MS milliseconds), +NAME or +NAME+NAME "
+                    "(down only), -NAME or -NAME+NAME (up only, in reverse), release "
+                    "(all six switches up) or unplug (port 1 only). Switches are up, "
+                    "down, left, right, fire and fire2, and names are case-insensitive. "
+                    "Port 1 shows on JOY0DAT from its first press until unplug or the "
+                    "connection closes, with fire on CIA-A port A bit 6 and fire2 on "
+                    "POTGOR bit 10; port 2 shows on JOY1DAT, with fire on CIA-A port A "
+                    "bit 7 and fire2 on POTGOR bit 14. The switches reach a program "
+                    "only while it has the chips. Defaults: "
+                    "hold 100 ms, gap 60 ms. Needs a kernel of version 2 or newer. "
+                    "Exit codes: 0 played, 1 refused or bad action, 5 busy, 2 connect, "
+                    "3 protocol.")
+    joy_parser.add_argument("--hold", metavar="MS", type=int, default=JOY_HOLD_MS,
+                            help="how long to hold the switches (100 ms)")
+    joy_parser.add_argument("--gap", metavar="MS", type=int, default=JOY_GAP_MS,
+                            help="how long to wait between actions (60 ms)")
+    joy_parser.add_argument("tokens", metavar="PORT [ACTION...]",
+                            nargs=argparse.REMAINDER,
+                            help="the port, then the actions to play")
+    token_parsers = {"key": key_parser, "type": type_parser,
+                     "mouse": mouse_parser, "joy": joy_parser}
     argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(insert_separator(argv))
     if args.command in token_parsers:
@@ -2047,6 +2334,7 @@ def main(argv=None):
     config = Config(args.config)
     try:
         return {"key": cmd_key, "type": cmd_type,
+                "mouse": cmd_mouse, "joy": cmd_joy,
                 "pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
                 "log": cmd_log, "install": cmd_install, "save": cmd_save,

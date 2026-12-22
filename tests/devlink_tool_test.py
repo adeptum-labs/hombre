@@ -1720,6 +1720,211 @@ class InputTest(ScriptedTest):
         self.assertEqual(key_strokes(input_events(hombre.received[0])),
                          [(0x2F, (0xE1,)), (0x1B, ()), (0x30, (0xE1,))])
 
+    def input_of(self, argv):
+        """The INPUT events a command sent, checked to succeed with one message."""
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(link, argv)
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(len(hombre.received), 1)
+        return input_events(hombre.received[0])
+
+    def test_mouse_moves_by_counts(self):
+        self.assertEqual(self.input_of(["mouse", "40", "-10"]),
+                         [(0, devlink.IN_MOVE, 0, 40, -10)])
+        self.assertEqual(self.input_of(["mouse", "-5", "7"]),
+                         [(0, devlink.IN_MOVE, 0, -5, 7)])
+
+    def test_mouse_abs_moves_in_pixels_then_clicks(self):
+        self.assertEqual(self.input_of(["mouse", "--abs", "363", "18", "left"]),
+                         [(0, devlink.IN_MOVE_TO, 0, 363, 18),
+                          (30, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 0, 0, 0)])
+
+    def test_mouse_clicks_any_button_in_order(self):
+        self.assertEqual(self.input_of(["mouse", "left", "right", "middle"]),
+                         [(0, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 0, 0, 0),
+                          (30, devlink.IN_BUTTON_DOWN, 1, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 1, 0, 0),
+                          (30, devlink.IN_BUTTON_DOWN, 2, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 2, 0, 0)])
+
+    def test_mouse_double_clicks_80_ms_apart(self):
+        self.assertEqual(self.input_of(["mouse", "double"]),
+                         [(0, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 0, 0, 0),
+                          (80, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 0, 0, 0)])
+
+    def test_mouse_drag_holds_the_button_across_parts(self):
+        self.assertEqual(
+            self.input_of(["mouse", "--abs", "100", "50", "+left", "move:200,0", "-left"]),
+            [(0, devlink.IN_MOVE_TO, 0, 100, 50),
+             (30, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+             (30, devlink.IN_MOVE, 0, 200, 0),
+             (30, devlink.IN_BUTTON_UP, 0, 0, 0)])
+
+    def test_mouse_wheel_notches(self):
+        self.assertEqual(self.input_of(["mouse", "wheel:-3"]),
+                         [(0, devlink.IN_WHEEL, 0, -3, 0)])
+        events = self.input_of(["mouse", "wheel:70000"])
+        self.assertEqual([event[1] for event in events], [devlink.IN_WHEEL] * 3)
+        self.assertEqual(sum(event[3] for event in events), 70000)
+        self.assertTrue(all(abs(event[3]) <= 32767 for event in events))
+
+    def test_mouse_large_moves_split_without_gaps(self):
+        self.assertEqual(self.input_of(["mouse", "70000", "0"]),
+                         [(0, devlink.IN_MOVE, 0, 32767, 0),
+                          (0, devlink.IN_MOVE, 0, 32767, 0),
+                          (0, devlink.IN_MOVE, 0, 4466, 0)])
+        events = self.input_of(["mouse", "move:-70000,0"])
+        self.assertEqual([event[3] for event in events], [-32767, -32767, -4466])
+        self.assertEqual([event[0] for event in events], [0, 0, 0])
+
+    def test_mouse_click_hold_and_options(self):
+        self.assertEqual(self.input_of(["mouse", "left:500"]),
+                         [(0, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (500, devlink.IN_BUTTON_UP, 0, 0, 0)])
+        self.assertEqual(self.input_of(["mouse", "--hold", "200", "left"]),
+                         [(0, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (200, devlink.IN_BUTTON_UP, 0, 0, 0)])
+        self.assertEqual(self.input_of(["mouse", "--gap", "10", "left", "right"]),
+                         [(0, devlink.IN_BUTTON_DOWN, 0, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 0, 0, 0),
+                          (10, devlink.IN_BUTTON_DOWN, 1, 0, 0),
+                          (60, devlink.IN_BUTTON_UP, 1, 0, 0)])
+
+    def test_mouse_actions_are_case_insensitive(self):
+        self.assertEqual(self.input_of(["mouse", "LEFT"]), self.input_of(["mouse", "left"]))
+        self.assertEqual(self.input_of(["mouse", "WHEEL:-3"]),
+                         [(0, devlink.IN_WHEEL, 0, -3, 0)])
+        self.assertEqual(self.input_of(["mouse", "Move:10,20"]),
+                         [(0, devlink.IN_MOVE, 0, 10, 20)])
+        self.assertEqual(self.input_of(["mouse", "--abs", "100", "50", "To:200,60"]),
+                         [(0, devlink.IN_MOVE_TO, 0, 100, 50),
+                          (30, devlink.IN_MOVE_TO, 0, 200, 60)])
+
+    def test_bad_mouse_and_joy_tokens_fail_before_connecting(self):
+        saved = devlink.open_link
+        calls = []
+
+        def connect(args, config):
+            calls.append(1)
+            raise AssertionError("connected")
+        devlink.open_link = connect
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        cases = [
+            (["mouse"], "mouse needs a move or an action"),
+            (["mouse", "40"], "mouse needs both X and Y"),
+            (["mouse", "foo"], "unknown mouse action 'foo'"),
+            (["mouse", "left:abc"], "bad mouse action 'left:abc'"),
+            (["mouse", "--abs", "-1", "5"], "--abs needs positions of 0 or more"),
+            (["mouse", "--abs", "40000", "5"], "--abs needs positions of 0 or more"),
+            (["mouse", "to:-1,5"], "to needs positions of 0 or more"),
+            (["joy"], "the port is 1 or 2"),
+            (["joy", "3", "up"], "the port is 1 or 2"),
+            (["joy", "2"], "joy needs an action"),
+            (["joy", "1", "foo"], "unknown joystick action 'foo'"),
+            (["joy", "1", "up:abc"], "bad joystick action 'up:abc'"),
+            (["joy", "2", "unplug"], "only port 1 can be unplugged"),
+        ]
+        for argv, text in cases:
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(err):
+                    rc = devlink.main(["--config", self.config] + argv)
+                self.assertEqual(rc, devlink.EXIT_FAILED)
+                self.assertIn(text, err.getvalue())
+        self.assertEqual(calls, [])
+        self.assertFalse(Path(self.config).exists())
+
+    def test_mouse_and_joy_help_print_help_and_exit_zero(self):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: self.fail("--help connected")
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        for command, words in (("mouse", ("counts", "corner", "wheel", "version 2")),
+                               ("joy", ("JOY0DAT", "JOY1DAT", "POTGOR", "chips",
+                                        "version 2"))):
+            for option in ("--help", "-h"):
+                with self.subTest(command=command, option=option):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err):
+                        rc = devlink.main(["--config", self.config, command, option])
+                    self.assertEqual((rc, err.getvalue()), (devlink.EXIT_OK, ""))
+                    help_text = " ".join(out.getvalue().split())
+                    for word in words:
+                        self.assertIn(word, help_text)
+        self.assertFalse(Path(self.config).exists())
+
+    def test_joy_switch_codes_on_both_ports(self):
+        names = ["up", "down", "left", "right", "fire", "fire2"]
+        for port in (1, 2):
+            for number, name in enumerate(names):
+                with self.subTest(port=port, switch=name):
+                    code = (port << 4) | number
+                    self.assertEqual(self.input_of(["joy", str(port), name]),
+                                     [(0, devlink.IN_STICK_DOWN, code, 0, 0),
+                                      (100, devlink.IN_STICK_UP, code, 0, 0)])
+
+    def test_joy_chord_presses_in_order_and_releases_in_reverse(self):
+        self.assertEqual(self.input_of(["joy", "1", "up+fire"]),
+                         [(0, devlink.IN_STICK_DOWN, (1 << 4) | 0, 0, 0),
+                          (0, devlink.IN_STICK_DOWN, (1 << 4) | 4, 0, 0),
+                          (100, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0),
+                          (0, devlink.IN_STICK_UP, (1 << 4) | 0, 0, 0)])
+
+    def test_joy_down_only_and_up_only_chords(self):
+        self.assertEqual(self.input_of(["joy", "1", "+left+fire"]),
+                         [(0, devlink.IN_STICK_DOWN, (1 << 4) | 2, 0, 0),
+                          (0, devlink.IN_STICK_DOWN, (1 << 4) | 4, 0, 0)])
+        self.assertEqual(self.input_of(["joy", "1", "-left+fire"]),
+                         [(0, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0),
+                          (0, devlink.IN_STICK_UP, (1 << 4) | 2, 0, 0)])
+        self.assertEqual(self.input_of(["joy", "2", "+left"]),
+                         [(0, devlink.IN_STICK_DOWN, (2 << 4) | 2, 0, 0)])
+        self.assertEqual(self.input_of(["joy", "2", "-fire"]),
+                         [(0, devlink.IN_STICK_UP, (2 << 4) | 4, 0, 0)])
+
+    def test_joy_release_lifts_all_six_switches(self):
+        for port in (1, 2):
+            with self.subTest(port=port):
+                self.assertEqual(self.input_of(["joy", str(port), "release"]),
+                                 [(0, devlink.IN_STICK_UP, (port << 4) | switch, 0, 0)
+                                  for switch in range(6)])
+
+    def test_joy_unplug_is_port_1_only(self):
+        self.assertEqual(self.input_of(["joy", "1", "unplug"]),
+                         [(0, devlink.IN_UNPLUG, 1, 0, 0)])
+
+    def test_joy_holds_gaps_and_case_do_not_matter(self):
+        self.assertEqual(self.input_of(["joy", "1", "up", "fire"]),
+                         [(0, devlink.IN_STICK_DOWN, (1 << 4) | 0, 0, 0),
+                          (100, devlink.IN_STICK_UP, (1 << 4) | 0, 0, 0),
+                          (60, devlink.IN_STICK_DOWN, (1 << 4) | 4, 0, 0),
+                          (100, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0)])
+        self.assertEqual(self.input_of(["joy", "1", "FIRE2:300"]),
+                         [(0, devlink.IN_STICK_DOWN, (1 << 4) | 5, 0, 0),
+                          (300, devlink.IN_STICK_UP, (1 << 4) | 5, 0, 0)])
+        self.assertEqual(self.input_of(["joy", "1", "UP+FIRE:300"]),
+                         [(0, devlink.IN_STICK_DOWN, (1 << 4) | 0, 0, 0),
+                          (0, devlink.IN_STICK_DOWN, (1 << 4) | 4, 0, 0),
+                          (300, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0),
+                          (0, devlink.IN_STICK_UP, (1 << 4) | 0, 0, 0)])
+        self.assertEqual(
+            self.input_of(["joy", "--hold", "40", "--gap", "10", "1", "up", "fire"]),
+            [(0, devlink.IN_STICK_DOWN, (1 << 4) | 0, 0, 0),
+             (40, devlink.IN_STICK_UP, (1 << 4) | 0, 0, 0),
+             (10, devlink.IN_STICK_DOWN, (1 << 4) | 4, 0, 0),
+             (40, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0)])
+
+    def test_negative_tokens_survive_main(self):
+        self.assertEqual(self.input_of(["mouse", "-10", "-20"]),
+                         [(0, devlink.IN_MOVE, 0, -10, -20)])
+        self.assertEqual(self.input_of(["joy", "1", "-fire"]),
+                         [(0, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0)])
+
 
 class KeyTableDriftTest(unittest.TestCase):
     """The key tables stay in step with the kernel's own headers."""
