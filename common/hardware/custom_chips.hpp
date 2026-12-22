@@ -212,6 +212,7 @@ public:
     static constexpr u16 kPotgorIdle = 0xFF00;
     static constexpr u16 kClxdatUnused = 0x8000;   // CLXDAT bit 15, reads 1
     static constexpr u16 kPotgorRightButton = 0x0400;  // POTGOR bit 10
+    static constexpr u16 kPotgorSecondButton = 0x4000;  // POTGOR bit 14
 
     // The words a sprite fetch reads by SPAGEM and SPR32.
     static constexpr u32 sprite_words_of(u16 fmode) {
@@ -247,15 +248,23 @@ public:
     // As write_word at video's moment, which a processor's BLTSIZE write
     // keeps BBUSY set from for as long as the chips take over the blit.
     void write_word(u32 reg, u16 value, const VideoNow& video);
-    // The right button of the mouse in port 1, which POTGOR shows. True
-    // when the register changed.
-    bool set_right_button(bool pressed);
+    // The right button of the mouse in port 1 and the second button of the
+    // joystick in port 2, which POTGOR shows low while held. True when the
+    // register changed.
+    bool set_pot_buttons(bool port1_right, bool port2_second);
     // The mouse in port 1 moves: its counters in JOY0DAT. True when they
     // changed.
     bool move_mouse(i32 dx, i32 dy);
     // The switches of the joystick in port 2, as JOY1DAT encodes them. True
     // when the register changed.
     bool set_joystick(bool up, bool down, bool left, bool right);
+    // JOY1DAT as a stick reads: right in bit 1 and left in bit 9, down as bit
+    // 0 differing from bit 1 and up as bit 8 differing from bit 9.
+    static u16 stick_word(bool up, bool down, bool left, bool right);
+    // The switches of the stick plugged into port 1, as JOY1DAT encodes them;
+    // JOY0DAT shows them while one is plugged in and the mouse's counters
+    // otherwise, still counting underneath. True when either changed.
+    bool set_port1_stick(bool plugged, u16 word);
     // Whether a write to reg starts a blit: BLTSIZE, or BLTSIZH on an ECS
     // Agnus or later.
     bool starts_blit(u32 reg) { return reg == BLTSIZE || (reg == BLTSIZH && has_ecs()); }
@@ -598,6 +607,8 @@ private:
     Relaxed<u16> potgor_;
     Relaxed<u16> joy0dat_;
     Relaxed<u16> joy1dat_;
+    Relaxed<u8> port1_plugged_;
+    Relaxed<u16> port1_stick_;
     Relaxed<u16> copcon_;
     Relaxed<u16> cop1lc_[2];
     Relaxed<u16> cop2lc_[2];

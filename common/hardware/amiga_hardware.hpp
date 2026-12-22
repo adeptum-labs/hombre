@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../stick_bits.hpp"
 #include "../types.hpp"
 
 #include "address_map.hpp"
@@ -82,7 +83,8 @@ public:
     void set_right_button(bool pressed);
     // The joystick, keyboard and mouse reach the chips while a program has
     // them: until then the joystick registers read zero and the setters
-    // below do nothing.
+    // below do nothing. A link's switches are kept until the next call once
+    // a program has the chips' input.
     void set_chip_input(bool enabled);
     // Whether the program that has the chips has read JOY1DAT, the joystick
     // in port 2, since it got them.
@@ -96,6 +98,11 @@ public:
     // The fire button of the joystick in port 2, which CIA-A port A bit 7
     // shows low while held.
     void set_joystick_fire(bool pressed);
+    // The switches of the stick a link plugs into port 1 or port 2, as
+    // stick_bits's kStick bits; a stick in port 1 adds kStickPlugged. They
+    // are held apart from the mouse's and the keyboard's and OR-ed with
+    // them, and reach the chips only while a program has their input.
+    void set_link_stick(u32 port, u8 bits);
     // The INTREQ bits whose interrupt is enabled in INTENA and pending at
     // video's moment, the master bit required: INTREQ's own bits, the
     // vertical blank the chip set synthesises, and the CIAs' lines.
@@ -176,6 +183,9 @@ private:
     u64 steady_beam(u32 addr, u32 bytes, const VideoNow& video, u64 now_us,
                     bool (*keep)(const void*, u32), const void* ctx, u32 bits);
     void follow_index(const VideoNow& video);
+    // Writes the chip lines from the switches each source holds, telling the
+    // hook when any line changed.
+    void apply_ports();
     void changed() {
         if (change_ != nullptr) {
             change_(change_ctx_);
@@ -192,6 +202,11 @@ private:
     ChangeFn change_;
     void* change_ctx_;
     Relaxed<u8> chip_input_;
+    // The switches each source holds: the keyboard's joystick in port 2, the
+    // mouse's buttons in port 1, and the link's sticks, port 1 then port 2.
+    Relaxed<u8> keyboard_stick_;
+    Relaxed<u8> mouse_buttons_;
+    Relaxed<u8> link_stick_[2];
     Relaxed<u8> joystick_read_;
     u64 beam_lag_us_;
 };

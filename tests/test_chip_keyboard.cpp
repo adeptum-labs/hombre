@@ -25,6 +25,7 @@
 
 #include "chip_keyboard.hpp"
 #include "check.hpp"
+#include "stick_bits.hpp"
 
 using namespace hombre;
 
@@ -265,6 +266,24 @@ void switching_the_joystick_releases_what_it_held() {
     CHECK_EQ(off.next_code(), kNoByte);
 }
 
+// The keyboard's joystick shares port 2 with a link's stick: switching the
+// joystick off releases the keyboard's keys and leaves the link's stick.
+void switching_the_joystick_off_leaves_the_links_stick() {
+    Rig r;
+    r.hardware.set_link_stick(2, kStickRight);
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2),
+             static_cast<u32>(CustomChips::stick_word(false, false, false, true)));
+    r.press(kModRCtrl, kUsageUp);
+    CHECK(r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2),
+             static_cast<u32>(CustomChips::stick_word(true, false, false, true)));
+    u8 keys[ChipKeyboard::kReportBytes];
+    CHECK(r.keyboard.set_joystick_enabled(false, r.hardware, keys));
+    CHECK(!r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2),
+             static_cast<u32>(CustomChips::stick_word(false, false, false, true)));
+}
+
 }
 
 int main() {
@@ -277,5 +296,6 @@ int main() {
     joystick_off_keeps_the_keys_as_keys();
     joystick_off_leaves_the_system_report_whole();
     switching_the_joystick_releases_what_it_held();
+    switching_the_joystick_off_leaves_the_links_stick();
     return check::finish("test_chip_keyboard");
 }

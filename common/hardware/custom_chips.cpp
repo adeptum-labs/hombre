@@ -61,6 +61,8 @@ void CustomChips::reset(VideoStandard standard) {
     potgor_.store(kPotgorIdle);
     joy0dat_.store(0);
     joy1dat_.store(0);
+    port1_plugged_.store(0);
+    port1_stick_.store(0);
     copcon_.store(0);
     for (u32 half = 0; half < 2; ++half) {
         cop1lc_[half].store(0);
@@ -124,9 +126,14 @@ void CustomChips::set_chip_memory(u8* base, u32 size) {
     chip_bytes_ = base != nullptr ? size : 0;
 }
 
-bool CustomChips::set_right_button(bool pressed) {
-    const u16 value = pressed ? static_cast<u16>(kPotgorIdle & ~kPotgorRightButton)
-                              : kPotgorIdle;
+bool CustomChips::set_pot_buttons(bool port1_right, bool port2_second) {
+    u16 value = kPotgorIdle;
+    if (port1_right) {
+        value = static_cast<u16>(value & ~kPotgorRightButton);
+    }
+    if (port2_second) {
+        value = static_cast<u16>(value & ~kPotgorSecondButton);
+    }
     if (potgor_.load() == value) {
         return false;
     }
@@ -146,9 +153,7 @@ bool CustomChips::move_mouse(i32 dx, i32 dy) {
     return true;
 }
 
-// JOY1DAT as a stick reads: right in bit 1 and left in bit 9, down as bit 0
-// differing from bit 1 and up as bit 8 differing from bit 9.
-bool CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
+u16 CustomChips::stick_word(bool up, bool down, bool left, bool right) {
     u16 value = 0;
     if (right) {
         value = static_cast<u16>(value | 0x0002);
@@ -162,11 +167,25 @@ bool CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
     if (up != left) {
         value = static_cast<u16>(value | 0x0100);
     }
+    return value;
+}
+
+bool CustomChips::set_joystick(bool up, bool down, bool left, bool right) {
+    const u16 value = stick_word(up, down, left, right);
     if (joy1dat_.load() == value) {
         return false;
     }
     joy1dat_.store(value);
     return true;
+}
+
+bool CustomChips::set_port1_stick(bool plugged, u16 word) {
+    const u8 is_plugged = plugged ? 1 : 0;
+    const bool differs =
+        port1_plugged_.load() != is_plugged || port1_stick_.load() != word;
+    port1_stick_.store(word);
+    port1_plugged_.store(is_plugged);
+    return differs;
 }
 
 void CustomChips::set_bplpt(u32 index, u32 addr) {
@@ -226,7 +245,7 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         case VHPOSR:
             return static_cast<u16>(((video.line & 0xFFu) << 8) | (video.hpos & 0xFFu));
         case JOY0DAT:
-            return joy0dat_.load();
+            return port1_plugged_.load() != 0 ? port1_stick_.load() : joy0dat_.load();
         case JOY1DAT:
             return joy1dat_.load();
         case CLXDAT:

@@ -41,6 +41,18 @@ constexpr u8 kCiaBInputLevels = 0x3F;
 // /FIR1, the fire button of the joystick in port 2.
 constexpr u8 kLeftButton = 0x40;
 constexpr u8 kFireButton = 0x80;
+// The mouse's buttons as mouse_buttons_ holds them.
+constexpr u8 kMouseLeft = 0x01;
+constexpr u8 kMouseRight = 0x02;
+constexpr u8 kStickDirections =
+    static_cast<u8>(kStickUp | kStickDown | kStickLeft | kStickRight);
+
+// Writes bits under mask into reg, keeping the others as they are.
+void update_bits(Relaxed<u8>& reg, u8 mask, u8 bits) {
+    u8 held = reg.load();
+    while (!reg.compare_exchange(held, static_cast<u8>((held & ~mask) | (bits & mask)))) {
+    }
+}
 
 // The byte the keyboard's serial line leaves in SDR: the raw code rotated
 // left one place and inverted, as the CIA shifts it in.
@@ -88,6 +100,11 @@ void AmigaHardware::init(const VideoTiming& timing, ClockFn clock, void* ctx) {
     change_ = nullptr;
     change_ctx_ = nullptr;
     chip_input_.store(0);
+    keyboard_stick_.store(0);
+    mouse_buttons_.store(0);
+    for (Relaxed<u8>& stick : link_stick_) {
+        stick.store(0);
+    }
     joystick_read_.store(0);
     set_beam_lag_us(0);
     custom_.reset(timing.standard());
@@ -446,15 +463,13 @@ void AmigaHardware::follow_index(const VideoNow& video) {
 }
 
 void AmigaHardware::set_left_button(bool pressed) {
-    if (cia_a_.set_input(kLeftButton, !pressed)) {
-        changed();
-    }
+    update_bits(mouse_buttons_, kMouseLeft, pressed ? kMouseLeft : 0);
+    apply_ports();
 }
 
 void AmigaHardware::set_right_button(bool pressed) {
-    if (custom_.set_right_button(pressed)) {
-        changed();
-    }
+    update_bits(mouse_buttons_, kMouseRight, pressed ? kMouseRight : 0);
+    apply_ports();
 }
 
 void AmigaHardware::set_chip_input(bool enabled) {
@@ -478,13 +493,50 @@ void AmigaHardware::move_mouse(i32 dx, i32 dy) {
 }
 
 void AmigaHardware::set_joystick(bool up, bool down, bool left, bool right) {
-    if (chip_input_.load() != 0 && custom_.set_joystick(up, down, left, right)) {
-        changed();
+    if (chip_input_.load() == 0) {
+        return;
     }
+    const u8 directions = static_cast<u8>((up ? kStickUp : 0) | (down ? kStickDown : 0) |
+                                          (left ? kStickLeft : 0) | (right ? kStickRight : 0));
+    update_bits(keyboard_stick_, kStickDirections, directions);
+    apply_ports();
 }
 
 void AmigaHardware::set_joystick_fire(bool pressed) {
-    if (chip_input_.load() != 0 && cia_a_.set_input(kFireButton, !pressed)) {
+    if (chip_input_.load() == 0) {
+        return;
+    }
+    update_bits(keyboard_stick_, kStickFire, pressed ? kStickFire : 0);
+    apply_ports();
+}
+
+void AmigaHardware::set_link_stick(u32 port, u8 bits) {
+    if (port != 1 && port != 2) {
+        return;
+    }
+    link_stick_[port - 1].store(bits);
+    apply_ports();
+}
+
+void AmigaHardware::apply_ports() {
+    const bool enabled = chip_input_.load() != 0;
+    const u8 link1 = enabled ? link_stick_[0].load() : 0;
+    const u8 link2 = enabled ? link_stick_[1].load() : 0;
+    const u8 port2 = static_cast<u8>(keyboard_stick_.load() | link2);
+    bool lines_changed =
+        custom_.set_joystick((port2 & kStickUp) != 0, (port2 & kStickDown) != 0,
+                             (port2 & kStickLeft) != 0, (port2 & kStickRight) != 0);
+    lines_changed |= cia_a_.set_input(kFireButton, (port2 & kStickFire) == 0);
+    lines_changed |= custom_.set_port1_stick(
+        (link1 & kStickPlugged) != 0,
+        CustomChips::stick_word((link1 & kStickUp) != 0, (link1 & kStickDown) != 0,
+                                (link1 & kStickLeft) != 0, (link1 & kStickRight) != 0));
+    const u8 mouse = mouse_buttons_.load();
+    const bool left = (mouse & kMouseLeft) != 0 || (link1 & kStickFire) != 0;
+    lines_changed |= cia_a_.set_input(kLeftButton, !left);
+    const bool right = (mouse & kMouseRight) != 0 || (link1 & kStickFire2) != 0;
+    lines_changed |= custom_.set_pot_buttons(right, (link2 & kStickFire2) != 0);
+    if (lines_changed) {
         changed();
     }
 }

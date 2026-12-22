@@ -25,6 +25,7 @@
 
 #include "hardware/amiga_hardware.hpp"
 #include "check.hpp"
+#include "stick_bits.hpp"
 
 using namespace hombre;
 
@@ -49,6 +50,11 @@ constexpr u64 kLineUs = 64;
 constexpr u64 kFrameUs = 20032;
 // A double-sided, 80-cylinder ADF image.
 constexpr u32 kDiskBytes = 901120;
+
+// JOY1DAT and JOY0DAT as a stick reads.
+u32 joy_word(bool up, bool down, bool left, bool right) {
+    return CustomChips::stick_word(up, down, left, right);
+}
 
 struct Rig {
     FakeClock clock;
@@ -419,6 +425,138 @@ void the_joystick_shows_in_joy1dat() {
         CHECK_EQ((((value >> 1) ^ value) & 1u) != 0, down);
         CHECK_EQ((((value >> 9) ^ (value >> 8)) & 1u) != 0, up);
     }
+}
+
+// The keyboard's joystick and a link's stick share port 2: each source's
+// switches are held apart and OR-ed, so one letting go leaves the other's.
+void the_keyboard_and_link_sticks_share_port_2() {
+    Rig r;
+    r.hardware.set_chip_input(true);
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+
+    r.hardware.set_joystick(false, false, true, false);
+    r.hardware.set_joystick_fire(true);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, true, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+
+    r.hardware.set_link_stick(2, 0);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(false, false, true, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, true, false));
+    r.hardware.set_joystick(false, false, false, false);
+    r.hardware.set_joystick_fire(false);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+
+    // The second button of the link's stick in port 2 is POTGOR bit 14,
+    // apart from the right button in bit 10.
+    r.hardware.set_link_stick(2, kStickFire2);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2) & CustomChips::kPotgorSecondButton, 0u);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2) & CustomChips::kPotgorRightButton,
+             static_cast<u32>(CustomChips::kPotgorRightButton));
+    r.hardware.set_link_stick(2, 0);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2), static_cast<u32>(CustomChips::kPotgorIdle));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
+}
+
+// A stick the link plugs into port 1 shows in JOY0DAT in place of the
+// mouse's counters, which keep counting underneath for when it is unplugged.
+void a_plugged_port_1_link_stick_shows_on_joy0dat() {
+    Rig r;
+    r.hardware.set_chip_input(true);
+    r.hardware.move_mouse(3, -2);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFE03u);
+    // Without the plug bit the link's switches leave the mouse's counters be.
+    r.hardware.set_link_stick(1, static_cast<u8>(kStickRight | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFE03u);
+
+    for (u32 held = 0; held < 16; ++held) {
+        const bool up = (held & 1) != 0;
+        const bool down = (held & 2) != 0;
+        const bool left = (held & 4) != 0;
+        const bool right = (held & 8) != 0;
+        const u8 bits = static_cast<u8>(kStickPlugged | (up ? kStickUp : 0) |
+                                        (down ? kStickDown : 0) | (left ? kStickLeft : 0) |
+                                        (right ? kStickRight : 0));
+        r.hardware.set_link_stick(1, bits);
+        CHECK_EQ(r.hardware.read(0xDFF00A, 2), joy_word(up, down, left, right));
+    }
+
+    // A centred stick reads zero while the mouse counts on underneath.
+    r.hardware.set_link_stick(1, kStickPlugged);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    r.hardware.move_mouse(1, 0);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    r.hardware.set_link_stick(1, 0);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0xFE04u);
+}
+
+// The stick in port 1 shares the mouse's button lines: CIA-A port A bit 6 is
+// low for the mouse's left button or the stick's fire, POTGOR bit 10 for the
+// mouse's right button or the stick's second button.
+void the_port_1_link_stick_shares_the_mouse_buttons() {
+    Rig r;
+    r.hardware.set_chip_input(true);
+    r.hardware.set_left_button(true);
+    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickFire));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0u);
+    r.hardware.set_left_button(false);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0u);
+    r.hardware.set_link_stick(1, kStickPlugged);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0x40u);
+
+    r.hardware.set_right_button(true);
+    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickFire2));
+    CHECK_EQ(r.hardware.read(0xDFF016, 2) & CustomChips::kPotgorRightButton, 0u);
+    r.hardware.set_right_button(false);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2) & CustomChips::kPotgorRightButton, 0u);
+    r.hardware.set_link_stick(1, kStickPlugged);
+    CHECK_EQ(r.hardware.read(0xDFF016, 2), static_cast<u32>(CustomChips::kPotgorIdle));
+}
+
+// A link's stick reaches the lines only while a program has the chips'
+// input; the next call brings the stored switches back once a program has it
+// again. The hook hears of a real change alone, and other ports are ignored.
+void a_link_stick_reaches_the_lines_only_with_chip_input() {
+    Rig r;
+    u32 changes = 0;
+    r.hardware.set_change_hook([](void* ctx) { ++*static_cast<u32*>(ctx); }, &changes);
+
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickRight | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
+    CHECK_EQ(changes, 0u);
+
+    r.hardware.set_chip_input(true);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    CHECK_EQ(changes, 0u);
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), joy_word(false, false, false, true));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0u);
+    CHECK_EQ(changes, 1u);
+
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickRight | kStickFire));
+    r.hardware.set_link_stick(0, kStickDown);
+    r.hardware.set_link_stick(3, kStickDown);
+    CHECK_EQ(changes, 1u);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+
+    r.hardware.set_chip_input(false);
+    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0x40u);
+    CHECK_EQ(changes, 2u);
 }
 
 // A program reads the joystick once it reads JOY1DAT, a word or either
@@ -1574,6 +1712,10 @@ int main() {
     the_left_button_shows_on_cia_a_port_a();
     the_right_button_shows_in_potgor();
     the_joystick_shows_in_joy1dat();
+    the_keyboard_and_link_sticks_share_port_2();
+    a_plugged_port_1_link_stick_shows_on_joy0dat();
+    the_port_1_link_stick_shares_the_mouse_buttons();
+    a_link_stick_reaches_the_lines_only_with_chip_input();
     a_read_of_joy1dat_reads_the_joystick();
     the_mouse_steps_joy0dat();
     the_keyboard_and_fire_reach_cia_a();
