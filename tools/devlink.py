@@ -606,9 +606,10 @@ def parse_shot_begin(plain):
     if len(plain) != 19 or plain[0] != SHOT_BEGIN:
         raise LinkClosed("a malformed SHOT_BEGIN")
     width, height, fmt, encoding, size, capture_us = struct.unpack("<IIBBII", plain[1:])
-    # 16 bits hold each side, and no encoding is larger than a raw row.
-    if (not 1 <= width <= 65535 or not 1 <= height <= 65535 or fmt not in (0, 1)
-            or encoding != 1 or size > height * (1 + 4 * width)):
+    # 16 bits hold each side, no picture has more than 64 Mpixel, and no
+    # encoding is larger than a raw row.
+    if (not 1 <= width <= 65535 or not 1 <= height <= 65535 or width * height > 1 << 26
+            or fmt not in (0, 1) or encoding != 1 or size > height * (1 + 4 * width)):
         raise LinkClosed("a malformed SHOT_BEGIN")
     return width, height, fmt, encoding, size, capture_us
 
@@ -2185,10 +2186,18 @@ def write_shot_file(path, data, explicit):
     Returns the path written.
     """
     if explicit:
+        # Written beside the name and moved over it, so a full disk leaves
+        # an older file of that name as it was.
+        part = path + ".part"
         try:
-            with open(path, "wb") as f:
+            with open(part, "wb") as f:
                 f.write(data)
+            os.replace(part, path)
         except OSError as error:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
             raise ToolError("cannot write %s: %s" % (path, error.strerror or error),
                             EXIT_FAILED) from error
         return path
@@ -2205,6 +2214,10 @@ def write_shot_file(path, data, explicit):
         with os.fdopen(fd, "wb") as f:
             f.write(data)
     except OSError as error:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
         raise ToolError("cannot write %s: %s" % (path, error.strerror or error),
                         EXIT_FAILED) from error
     return path

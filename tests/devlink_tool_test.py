@@ -2492,7 +2492,7 @@ class ShotTest(ScriptedTest):
                 shot_begin(0, 900, 0, 1, 1, 0), shot_begin(65536, 1, 0, 1, 1, 0),
                 shot_begin(1, 0, 0, 1, 1, 0), shot_begin(1, 65536, 0, 1, 1, 0),
                 shot_begin(1, 1, 2, 1, 1, 0), shot_begin(1, 1, 0, 2, 1, 0),
-                shot_begin(2, 1, 0, 1, 10, 0))
+                shot_begin(2, 1, 0, 1, 10, 0), shot_begin(65535, 65535, 0, 1, 1, 0))
         for bad in bads:
             with self.subTest(bad=bad.hex()):
                 with self.assertRaises(devlink.LinkClosed):
@@ -2551,6 +2551,52 @@ class ShotTest(ScriptedTest):
             with contextlib.redirect_stdout(io.StringIO()):
                 devlink.shot(link, str(path), 5)
         self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_a_write_that_fails_leaves_the_old_file_and_no_part(self):
+        encoded, _ = self.picture(0)
+        path = self.folder / "picture.png"
+        path.write_bytes(b"old")
+        link, _ = self.connect(lambda plain: self.frames(encoded))
+        real_replace = os.replace
+
+        def failing(src, dst):
+            raise OSError(28, "No space left on device")
+
+        os.replace = failing
+        try:
+            with self.assertRaises(devlink.ToolError) as raised:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    devlink.shot(link, str(path), 5)
+        finally:
+            os.replace = real_replace
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertEqual(path.read_bytes(), b"old")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["picture.png"])
+
+    def test_a_default_name_that_cannot_be_filled_is_removed(self):
+        path = self.folder / "default.png"
+        real_fdopen = os.fdopen
+
+        class Failing:
+            def __init__(self, f):
+                self.f = f
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.f.close()
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+        os.fdopen = lambda fd, mode: Failing(real_fdopen(fd, mode))
+        try:
+            with self.assertRaises(devlink.ToolError):
+                devlink.write_shot_file(str(path), b"data", False)
+        finally:
+            os.fdopen = real_fdopen
+        self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":
