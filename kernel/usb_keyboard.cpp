@@ -108,6 +108,8 @@ constinit PollGate ps2_gate{};
 // A PS/2 keyboard or mouse is attached beside any USB ones.
 constinit bool ps2_keyboard = false;
 constinit bool ps2_mouse = false;
+// The dev link plays a keyboard and a mouse beside the USB ones.
+constinit bool link_present = false;
 constinit bool input_keyboard = false;
 // Sources with a keyboard or mouse entry at the last input change.
 constinit u32 keyboard_sources = 0;
@@ -342,10 +344,22 @@ void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line) {
     }
 }
 
-bool usb_queue_key_report(const u8 report[8]) {
+void usb_attach_link() {
+    if (__atomic_load_n(&link_present, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    __atomic_store_n(&link_present, true, __ATOMIC_RELEASE);
+    input_keyboard = true;
+    if (status != UsbStatus::Ready) {
+        status = UsbStatus::Ready;
+        last_message = "devlink: keyboard over the link";
+    }
+}
+
+bool usb_queue_key_report_from(u32 source, const u8 report[8]) {
     boot_log::key_report(report);
     u8 merged[8] = {};
-    keyboard_merge.update(hid::kPs2Source, report, merged);
+    keyboard_merge.update(source, report, merged);
     KeyReport item{};
     __builtin_memcpy(item.bytes, merged, sizeof item.bytes);
     if (!key_reports.push(item)) {
@@ -355,15 +369,47 @@ bool usb_queue_key_report(const u8 report[8]) {
     return true;
 }
 
-bool usb_queue_mouse_report(const u8 report[4]) {
+bool usb_queue_key_report(const u8 report[8]) {
+    return usb_queue_key_report_from(hid::kPs2Source, report);
+}
+
+bool usb_queue_mouse_report_from(u32 source, const u8 report[4]) {
     u8 merged[4] = {};
-    mouse_merge.update(hid::kPs2Source, report, merged);
+    mouse_merge.update(source, report, merged);
     MouseReport item{};
     __builtin_memcpy(item.bytes, merged, sizeof item.bytes);
     if (!mouse_reports.push(item)) {
         return false;
     }
     note_mouse_report(item.bytes);
+    return true;
+}
+
+bool usb_queue_mouse_report(const u8 report[4]) {
+    return usb_queue_mouse_report_from(hid::kPs2Source, report);
+}
+
+bool usb_release_source(u32 source, bool keys, bool buttons) {
+    if (keys && keyboard_merge.holds(source)) {
+        hid::KeyboardMerge copy = keyboard_merge;
+        KeyReport report{};
+        copy.forget(source, report.bytes);
+        if (!key_reports.push(report)) {
+            return false;
+        }
+        keyboard_merge.forget(source, report.bytes);
+        note_key_report(report.bytes);
+    }
+    if (buttons && mouse_merge.holds(source)) {
+        hid::MouseMerge copy = mouse_merge;
+        MouseReport report{};
+        copy.forget(source, report.bytes);
+        if (!mouse_reports.push(report)) {
+            return false;
+        }
+        mouse_merge.forget(source, report.bytes);
+        note_mouse_report(report.bytes);
+    }
     return true;
 }
 
@@ -489,7 +535,8 @@ void usb_input_changed() {
     irq_restore(flags);
     keyboard_sources = new_keyboards;
     mouse_sources = new_mice;
-    const bool keyboard = ps2_keyboard || usb_keyboard;
+    const bool keyboard = ps2_keyboard || __atomic_load_n(&link_present, __ATOMIC_ACQUIRE) ||
+                          usb_keyboard;
     const bool was_keyboard = input_keyboard;
     input_keyboard = keyboard;
     asm volatile("" : : : "memory");
@@ -615,7 +662,7 @@ bool usb_key_waiting() {
 }
 
 bool usb_mouse_present() {
-    if (ps2_mouse) {
+    if (ps2_mouse || __atomic_load_n(&link_present, __ATOMIC_ACQUIRE)) {
         return true;
     }
     const u32 started = __atomic_load_n(&controllers_started, __ATOMIC_ACQUIRE);

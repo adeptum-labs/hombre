@@ -138,13 +138,32 @@ bool usb_key_waiting();
 // is. The PS/2 driver calls this once, when its devices are up.
 void usb_attach_ps2(bool keyboard, bool mouse, const char* keyboard_line);
 
-// Queues a keyboard report, as an interrupt pump of a device does. False
-// when the queue is full, and the report is not queued. Only the timer
-// interrupt may call it.
+// The dev link joins the USB devices as one more keyboard and mouse source.
+// A keyboard makes the status Ready, with "devlink: keyboard over the link"
+// as the result's message when no USB keyboard is. Only the first call
+// counts; it runs in the timer interrupt and prints nothing.
+void usb_attach_link();
+
+// Queues a keyboard report for `source`, as an interrupt pump of a device
+// does. False when the queue is full, and the report is not queued. Only
+// the timer interrupt may call it.
+bool usb_queue_key_report_from(u32 source, const u8 report[8]);
+
+// The same for a mouse report.
+bool usb_queue_mouse_report_from(u32 source, const u8 report[4]);
+
+// Queues a keyboard report from PS/2.
 bool usb_queue_key_report(const u8 report[8]);
 
 // The same for a mouse report.
 bool usb_queue_mouse_report(const u8 report[4]);
+
+// Lets go of what `source` holds as it is closed: its keys when `keys` is
+// set and its buttons when `buttons` is set, on the merged report the other
+// sources keep. False while a ring is full, and the release waits for the
+// next call; a part that went through is not repeated. Only the timer
+// interrupt may call it.
+bool usb_release_source(u32 source, bool keys, bool buttons);
 
 // When the last keyboard or mouse report was queued, in microseconds since
 // boot, 0 before the first.
@@ -153,7 +172,8 @@ u64 usb_input_last_us();
 // Whether the last keyboard report queued had a key or a modifier down.
 bool usb_keys_held();
 
-// Returns true while a configured USB boot mouse is Ready, or a PS/2 mouse.
+// Returns true while a configured USB boot mouse is Ready, or a PS/2 or dev
+// link mouse.
 bool usb_mouse_present();
 
 // Pops one pending mouse report (up to 4 bytes, zero-padded). A failed transfer or unplugged mouse logs "usb: mouse lost" on

@@ -29,6 +29,9 @@ namespace hombre::hid {
 
 inline constexpr u32 kMergeSources = 40;
 inline constexpr u32 kPs2Source = 0;
+// The dev link's source, past the 32 sources xHCI controllers use.
+inline constexpr u32 kLinkSource = 33;
+static_assert(kLinkSource < kMergeSources);
 
 // What several boot keyboards hold together, each source's latest report
 // kept apart so that one keyboard letting go does not lift another's keys.
@@ -57,6 +60,19 @@ public:
             }
         }
         write(out);
+    }
+
+    // Whether the source holds a modifier or a key.
+    constexpr bool holds(u32 source) const {
+        if (source >= kMergeSources) {
+            return false;
+        }
+        for (u32 i = 0; i < 8; ++i) {
+            if (reports_[source][i] != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     constexpr void clear() {
@@ -147,6 +163,11 @@ public:
         }
         buttons(out);
         return held;
+    }
+
+    // Whether the source holds a button.
+    constexpr bool holds(u32 source) const {
+        return source < kMergeSources && reports_[source][0] != 0;
     }
 
     constexpr void clear() {

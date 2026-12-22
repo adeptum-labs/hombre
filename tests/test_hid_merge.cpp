@@ -162,6 +162,83 @@ void out_of_range_source_is_ignored() {
     expect_bytes(mouse_out, button, 4);
 }
 
+void link_source_is_its_own() {
+    CHECK(hid::kLinkSource != hid::kPs2Source);
+    CHECK(hid::kLinkSource < hid::kMergeSources);
+}
+
+void holds_tells_whether_a_source_has_keys_or_buttons() {
+    hid::KeyboardMerge keys;
+    u8 key_out[8] = {};
+    const u8 key4[8] = {0, 0, 0x04, 0, 0, 0, 0, 0};
+    const u8 left_shift[8] = {0x02, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(!keys.holds(hid::kLinkSource));
+    keys.update(hid::kLinkSource, key4, key_out);
+    CHECK(keys.holds(hid::kLinkSource));
+    keys.forget(hid::kLinkSource, key_out);
+    CHECK(!keys.holds(hid::kLinkSource));
+    keys.update(hid::kLinkSource, left_shift, key_out);
+    CHECK(keys.holds(hid::kLinkSource));
+    CHECK(!keys.holds(hid::kMergeSources));
+
+    hid::MouseMerge mice;
+    u8 mouse_out[4] = {};
+    const u8 move[4] = {0, 5, 0, 0};
+    const u8 left[4] = {1, 0, 0, 0};
+    CHECK(!mice.holds(hid::kLinkSource));
+    mice.update(hid::kLinkSource, move, mouse_out);
+    CHECK(!mice.holds(hid::kLinkSource));
+    mice.update(hid::kLinkSource, left, mouse_out);
+    CHECK(mice.holds(hid::kLinkSource));
+    CHECK(!mice.holds(hid::kMergeSources));
+}
+
+void forgetting_a_copy_leaves_the_keyboard_merge() {
+    hid::KeyboardMerge merge;
+    u8 out[8] = {};
+    const u8 link[8] = {0x02, 0, 0x04, 0, 0, 0, 0, 0};
+    const u8 other[8] = {0, 0, 0x05, 0, 0, 0, 0, 0};
+    const u8 both[8] = {0x02, 0, 0x05, 0x04, 0, 0, 0, 0};
+    const u8 other_only[8] = {0, 0, 0x05, 0, 0, 0, 0, 0};
+    merge.update(hid::kLinkSource, link, out);
+    merge.update(1, other, out);
+    expect_bytes(out, both, 8);
+
+    hid::KeyboardMerge copy = merge;
+    u8 released[8] = {};
+    copy.forget(hid::kLinkSource, released);
+    expect_bytes(released, other_only, 8);
+    CHECK(!copy.holds(hid::kLinkSource));
+    CHECK(merge.holds(hid::kLinkSource));
+
+    u8 unchanged[8] = {};
+    merge.forget(hid::kMergeSources, unchanged);
+    expect_bytes(unchanged, both, 8);
+}
+
+void forgetting_a_copy_leaves_the_mouse_merge() {
+    hid::MouseMerge merge;
+    u8 out[4] = {};
+    const u8 link[4] = {1, 0, 0, 0};
+    const u8 other[4] = {2, 0, 0, 0};
+    const u8 both[4] = {3, 0, 0, 0};
+    const u8 other_only[4] = {2, 0, 0, 0};
+    merge.update(hid::kLinkSource, link, out);
+    merge.update(1, other, out);
+    expect_bytes(out, both, 4);
+
+    hid::MouseMerge copy = merge;
+    u8 released[4] = {};
+    copy.forget(hid::kLinkSource, released);
+    expect_bytes(released, other_only, 4);
+    CHECK(!copy.holds(hid::kLinkSource));
+    CHECK(merge.holds(hid::kLinkSource));
+
+    u8 unchanged[4] = {};
+    merge.forget(hid::kMergeSources, unchanged);
+    expect_bytes(unchanged, both, 4);
+}
+
 }
 
 int main() {
@@ -175,5 +252,9 @@ int main() {
     mouse_buttons_are_ored_and_motion_passes();
     mouse_forget_releases_buttons();
     out_of_range_source_is_ignored();
+    link_source_is_its_own();
+    holds_tells_whether_a_source_has_keys_or_buttons();
+    forgetting_a_copy_leaves_the_keyboard_merge();
+    forgetting_a_copy_leaves_the_mouse_merge();
     return check::finish("test_hid_merge");
 }
