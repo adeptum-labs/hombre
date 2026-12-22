@@ -48,6 +48,7 @@
 #include "../common/devlink/input_player.hpp"
 #include "../common/devlink/session.hpp"
 #include "../common/devlink/stream_ring.hpp"
+#include "../common/devlink/system_want.hpp"
 #include "../common/elf.hpp"
 #include "../common/format.hpp"
 #include "../common/kernel_image.hpp"
@@ -195,7 +196,10 @@ constinit bool task_running_ = false;
 // written to a disk.
 constinit bool stopped_ = false;
 // A request that needs dos came before the DevLink task ran: the sad disk
-// then starts the system without a disk.
+// then starts the system without a disk. The tick keeps the request in
+// want_, which lets it lapse, and publishes whether it stands in
+// system_wanted_ for the sad disk to read.
+constinit devlink::SystemWant want_{};
 constinit bool system_wanted_ = false;
 // For the task poll: a job to wake the task for, a BREAK for the run.
 constinit bool wake_wanted_ = false;
@@ -542,9 +546,21 @@ void close_log() {
     log_waiting_ = false;
 }
 
+// Shows the sad disk whether a request for the system stands.
+void publish_system_want() {
+    __atomic_store_n(&system_wanted_, want_.wanted(), __ATOMIC_RELEASE);
+}
+
+// The connection that asked for the system is gone, and with it the ask.
+void release_system_want() {
+    want_.released(conn_count_);
+    publish_system_want();
+}
+
 // Lets go of the connection of a session that is closed: politely when it
 // ended cleanly, so what it queued still goes out, otherwise with a reset.
 void end_connection(bool polite) {
+    release_system_want();
     devlink_input_cancel();
     input_answer_pending_ = false;
     tcp_pcb* const pcb = conn_;
@@ -595,6 +611,7 @@ void on_err(void*, err_t err) {
     if (conn_ == nullptr) {
         return;
     }
+    release_system_want();
     devlink_input_cancel();
     input_answer_pending_ = false;
     conn_ = nullptr;
@@ -825,11 +842,22 @@ bool post_job(DevLinkJob::Kind kind, const char* path, const char* args, const u
 bool job_busy() { return __atomic_load_n(&job_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
 
 // A request needs dos before the DevLink task runs: the sad disk is asked
-// to start the system without a disk, which its monitor's window holds
-// back as it holds back a disk's boot. The answer says which.
+// to start the system without a disk. The ask is kept for this connection
+// only, and only while it keeps asking. While the monitor's window is open
+// nothing is kept, as the window holds back a disk's boot too: the PC is
+// told so and asks again once it has closed. The answer says which.
 const char* want_system() {
-    __atomic_store_n(&system_wanted_, true, __ATOMIC_RELEASE);
-    return boot_monitor::covered() ? "not ready: close the monitor" : "not ready";
+    const bool covered = boot_monitor::covered();
+    const devlink::SystemWant::Ask ask = want_.ask(conn_count_, now_ms_, covered);
+    publish_system_want();
+    if (ask == devlink::SystemWant::Ask::Covered) {
+        return "not ready: close the monitor";
+    }
+    if (ask == devlink::SystemWant::Ask::First) {
+        Line line;
+        tick_event(line.add(peer_name_).add(" asked for dos: the sad disk starts the system"));
+    }
+    return "not ready";
 }
 
 bool disk_busy() { return __atomic_load_n(&disk_state_, __ATOMIC_ACQUIRE) != kJobIdle; }
@@ -2018,6 +2046,8 @@ void devlink_tick(u64 now_us) {
         return;
     }
     now_ms_ = now_us / 1000;
+    want_.expire(now_ms_);
+    publish_system_want();
     apply_requests(now_ms_);
     if (settings_.on && have_identity_ && listener_ == nullptr && now_ms_ >= bind_retry_ms_) {
         open_listener(now_ms_);
@@ -2120,6 +2150,8 @@ void devlink_quiesce() {
     quiescing_ = true;
     devlink_input_cancel();
     input_answer_pending_ = false;
+    want_.clear();
+    publish_system_want();
     conn_ = nullptr;
     listener_ = nullptr;
     rx_ = nullptr;
