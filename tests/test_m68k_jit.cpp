@@ -32,11 +32,13 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <pthread.h>
 #include <string>
 #include <sys/mman.h>
@@ -6473,6 +6475,98 @@ void a_cache_clear_over_a_changed_wait_loop_runs_the_new_code() {
     g_jit.set_idle_hooks({});
 }
 
+// A processor halted in a wait loop, which halts until it is woken, leaves it
+// when another processor's cache clear finds the loop's code changed: the
+// pause before the block is dropped posts it the event that ends the halt,
+// and the processor goes on with the new code.
+struct BlockingIdle {
+    std::mutex mutex;
+    std::condition_variable woken_up;
+    std::atomic<bool> halted{false};
+    std::atomic<bool> gave_up{false};
+    bool woken = false;
+    std::atomic<u64> clock{0};
+
+    Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this}; }
+
+    static BlockingIdle& of(void* ctx) { return *static_cast<BlockingIdle*>(ctx); }
+
+    static bool halt(void* ctx, const u32* events, u32 wanted, u64, const void*) {
+        BlockingIdle& h = of(ctx);
+        std::unique_lock<std::mutex> guard(h.mutex);
+        h.halted = true;
+        const bool ok = h.woken_up.wait_for(guard, std::chrono::seconds(5), [&] {
+            return h.woken || (__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0;
+        });
+        h.woken = false;
+        if (!ok) {
+            // Nobody woke it: let the loop's data end the wait, so the test
+            // fails rather than hangs.
+            h.gave_up = true;
+        }
+        return true;
+    }
+
+    static void wake(void* ctx, u32 core) {
+        if (core == 1) {
+            BlockingIdle& h = of(ctx);
+            {
+                const std::lock_guard<std::mutex> guard(h.mutex);
+                h.woken = true;
+            }
+            h.woken_up.notify_all();
+        }
+    }
+
+    static u64 now_us(void* ctx) { return of(ctx).clock += 50; }
+};
+
+void a_cache_clear_wakes_another_processor_halted_in_a_changed_wait_loop() {
+    Rig r;
+    CHECK(g_jit.set_code_watch(&g_code_marks));
+    SharedHost h(r.m);
+    BlockingIdle idle;
+    g_jit.set_idle_hooks(idle.hooks());
+    r.program(0x20000, {0x7201});  // MOVEQ #1,D1
+    r.program(kCode, kWaitForData);
+    r.put16(kData, 0);
+    SharedTask main_task(0);
+    main_task.releasable = false;
+    main_task.cpu.a[7] = kStack;
+    CHECK_EQ(h.run(main_task, 0x20000), ExitReason::Halt);
+    SharedTask waiter(1);
+    waiter.cpu.a[7] = kStack + 0x100;
+    std::atomic<bool> done{false};
+    ExitReason why = ExitReason::None;
+    std::thread thread([&] {
+        why = h.run(waiter, kCode, ~0ull);
+        done = true;
+    });
+    wait_until([&] { return idle.halted.load(); });
+    const u64 flushes = g_jit.flush_count();
+    const u64 dropped = g_jit.dropped_block_count();
+    u32 relaxes = 0;
+    h.on_relax = [&] { ++relaxes; };
+    h.enter(main_task);
+    r.put16(kCode + 8, 0x4E71);  // NOP over the BMI
+    g_jit.cache_cleared();
+    r.m.cpu.pc = 0x20000;
+    r.m.cpu.exit = ExitReason::None;
+    CHECK_EQ(g_jit.run(1000), ExitReason::Halt);
+    CHECK_EQ(g_jit.flush_count(), flushes);
+    CHECK_EQ(g_jit.dropped_block_count(), dropped + 1);
+    // The pause waited for the halted processor to leave translated code.
+    CHECK(relaxes > 0u);
+    CHECK(!g_jit.in_translated_code(1));
+    h.leave(main_task);
+    wait_until([&] { return done.load(); });
+    thread.join();
+    CHECK(!idle.gave_up.load());
+    CHECK_EQ(why, ExitReason::Halt);
+    CHECK_EQ(h.wrong.load(), 0u);
+    g_jit.set_idle_hooks({});
+}
+
 // A change of the hardware, reported while the translator is looking,
 // keeps that look from halting: the look after it halts.
 void a_change_before_a_halt_keeps_the_processor_from_halting() {
@@ -7353,6 +7447,7 @@ int main() {
     a_loop_whose_code_changes_while_it_halts_runs_the_new_code();
     a_cache_clear_keeps_a_wait_loop_that_halts();
     a_cache_clear_over_a_changed_wait_loop_runs_the_new_code();
+    a_cache_clear_wakes_another_processor_halted_in_a_changed_wait_loop();
     a_change_before_a_halt_keeps_the_processor_from_halting();
     a_change_of_the_hardware_wakes_a_processor_that_halts();
     code_written_just_before_a_halt_is_seen_by_the_halt();
