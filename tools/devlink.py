@@ -25,6 +25,9 @@ The PC connects to Hombre on TCP port 6510 and runs Noise XX
 (Noise_XX_25519_ChaChaPoly_BLAKE2b) as the initiator. Every frame is a
 2-byte big-endian length and one Noise message; after the handshake each
 message holds one plaintext: a type byte, then the body.
+
+The key and type commands send keyboard input over INPUT; they need a
+kernel whose WELCOME reports version 2 or newer.
 """
 import argparse
 import hashlib
@@ -76,6 +79,7 @@ INSERT = 0x60
 EJECT = 0x61
 MOUNT_ARCHIVE = 0x62
 UNMOUNT_ARCHIVE = 0x63
+INPUT = 0x70
 WELCOME = 0x80
 PAIR_NONCE = 0x81
 PAIR_RESULT = 0x82
@@ -88,6 +92,29 @@ OUTPUT = 0x90
 EXIT = 0x91
 LOG_TEXT = 0x92
 LOST = 0x93
+
+# INPUT: 1..MAX_INPUT_EVENTS events of after_ms, kind, code, x and y.
+INPUT_VERSION = 2
+MAX_INPUT_EVENTS = MAX_DATA // 8
+MAX_AFTER_MS = 0xFFFF
+IN_WAIT = 0
+IN_KEY_DOWN = 1
+IN_KEY_UP = 2
+IN_BUTTON_DOWN = 3
+IN_BUTTON_UP = 4
+IN_MOVE = 5
+IN_MOVE_TO = 6
+IN_WHEEL = 7
+IN_STICK_DOWN = 8
+IN_STICK_UP = 9
+IN_UNPLUG = 10
+IN_RELEASE = 11
+KEY_HOLD_MS = 50
+KEY_GAP_MS = 30
+TYPE_HOLD_MS = 30
+TYPE_GAP_MS = 30
+# Commands whose tokens may start with - and are read by the command itself.
+TOKEN_COMMANDS = {"key", "type"}
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -1105,6 +1132,532 @@ def run_program(link, program, arguments, timeout):
         signal.signal(signal.SIGINT, previous)
 
 
+# Key names, the HID usage each sends and the Amiga raw code its key has,
+# or None where the Amiga keyboard has no such key.
+KEYS = [
+    (("a",), 0x04, 0x20),
+    (("b",), 0x05, 0x35),
+    (("c",), 0x06, 0x33),
+    (("d",), 0x07, 0x22),
+    (("e",), 0x08, 0x12),
+    (("f",), 0x09, 0x23),
+    (("g",), 0x0A, 0x24),
+    (("h",), 0x0B, 0x25),
+    (("i",), 0x0C, 0x17),
+    (("j",), 0x0D, 0x26),
+    (("k",), 0x0E, 0x27),
+    (("l",), 0x0F, 0x28),
+    (("m",), 0x10, 0x37),
+    (("n",), 0x11, 0x36),
+    (("o",), 0x12, 0x18),
+    (("p",), 0x13, 0x19),
+    (("q",), 0x14, 0x10),
+    (("r",), 0x15, 0x13),
+    (("s",), 0x16, 0x21),
+    (("t",), 0x17, 0x14),
+    (("u",), 0x18, 0x16),
+    (("v",), 0x19, 0x34),
+    (("w",), 0x1A, 0x11),
+    (("x",), 0x1B, 0x32),
+    (("y",), 0x1C, 0x15),
+    (("z",), 0x1D, 0x31),
+    (("1",), 0x1E, 0x01),
+    (("2",), 0x1F, 0x02),
+    (("3",), 0x20, 0x03),
+    (("4",), 0x21, 0x04),
+    (("5",), 0x22, 0x05),
+    (("6",), 0x23, 0x06),
+    (("7",), 0x24, 0x07),
+    (("8",), 0x25, 0x08),
+    (("9",), 0x26, 0x09),
+    (("0",), 0x27, 0x0A),
+    (("ret", "enter", "return"), 0x28, 0x44),
+    (("esc", "escape"), 0x29, 0x45),
+    (("backspace", "bs"), 0x2A, 0x41),
+    (("tab",), 0x2B, 0x42),
+    (("spc", "space"), 0x2C, 0x40),
+    (("minus",), 0x2D, 0x0B),
+    (("equal",), 0x2E, 0x0C),
+    (("bracket_left",), 0x2F, 0x1A),
+    (("bracket_right",), 0x30, 0x1B),
+    (("backslash",), 0x31, 0x0D),
+    (("numbersign",), 0x32, 0x2B),
+    (("semicolon",), 0x33, 0x29),
+    (("apostrophe",), 0x34, 0x2A),
+    (("grave_accent",), 0x35, 0x00),
+    (("comma",), 0x36, 0x38),
+    (("dot",), 0x37, 0x39),
+    (("slash",), 0x38, 0x3A),
+    (("caps_lock",), 0x39, 0x62),
+    (("f1",), 0x3A, 0x50),
+    (("f2",), 0x3B, 0x51),
+    (("f3",), 0x3C, 0x52),
+    (("f4",), 0x3D, 0x53),
+    (("f5",), 0x3E, 0x54),
+    (("f6",), 0x3F, 0x55),
+    (("f7",), 0x40, 0x56),
+    (("f8",), 0x41, 0x57),
+    (("f9",), 0x42, 0x58),
+    (("f10",), 0x43, 0x59),
+    (("f11",), 0x44, None),
+    (("f12",), 0x45, None),
+    (("print", "sysrq"), 0x46, None),
+    (("scroll_lock",), 0x47, None),
+    (("pause",), 0x48, None),
+    (("insert", "help"), 0x49, 0x5F),
+    (("home",), 0x4A, None),
+    (("pgup", "pageup"), 0x4B, None),
+    (("delete", "del"), 0x4C, 0x46),
+    (("end",), 0x4D, None),
+    (("pgdn", "pagedown"), 0x4E, None),
+    (("right",), 0x4F, 0x4E),
+    (("left",), 0x50, 0x4F),
+    (("down",), 0x51, 0x4D),
+    (("up",), 0x52, 0x4C),
+    (("num_lock",), 0x53, None),
+    (("kp_divide",), 0x54, 0x5C),
+    (("kp_multiply",), 0x55, 0x5D),
+    (("kp_subtract",), 0x56, 0x4A),
+    (("kp_add",), 0x57, 0x5E),
+    (("kp_enter",), 0x58, 0x43),
+    (("kp_1",), 0x59, 0x1D),
+    (("kp_2",), 0x5A, 0x1E),
+    (("kp_3",), 0x5B, 0x1F),
+    (("kp_4",), 0x5C, 0x2D),
+    (("kp_5",), 0x5D, 0x2E),
+    (("kp_6",), 0x5E, 0x2F),
+    (("kp_7",), 0x5F, 0x3D),
+    (("kp_8",), 0x60, 0x3E),
+    (("kp_9",), 0x61, 0x3F),
+    (("kp_0",), 0x62, 0x0F),
+    (("kp_decimal",), 0x63, 0x3C),
+    (("less",), 0x64, 0x30),
+    (("menu",), 0x65, None),
+    (("ctrl", "ctrl_l", "lctrl"), 0xE0, 0x63),
+    (("shift", "shift_l", "lshift"), 0xE1, 0x60),
+    (("alt", "alt_l", "lalt"), 0xE2, 0x64),
+    (("meta_l", "lgui", "lamiga"), 0xE3, 0x66),
+    (("ctrl_r", "rctrl"), 0xE4, 0x63),
+    (("shift_r", "rshift"), 0xE5, 0x61),
+    (("alt_r", "ralt", "altgr"), 0xE6, 0x65),
+    (("meta_r", "rgui", "ramiga"), 0xE7, 0x67),
+]
+
+KEY_BY_NAME = {name: hid for names, hid, _ in KEYS for name in names}
+SHIFT_USAGE = KEY_BY_NAME["shift"]
+ALTGR_USAGE = KEY_BY_NAME["altgr"]
+
+
+def amiga_to_usage():
+    """The lowest HID usage of each Amiga raw key code."""
+    table = {}
+    for _, hid, amiga in KEYS:
+        if amiga is not None and (amiga not in table or hid < table[amiga]):
+            table[amiga] = hid
+    return table
+
+
+AMIGA_TO_USAGE = amiga_to_usage()
+
+# The Swedish layout's key faces, as key_face has them: the normal, shifted
+# and AltGr Latin-1 characters of a usage, zero for none.
+SE_FACES = {
+    0x1E: (0x31, 0x21, 0),
+    0x1F: (0x32, 0x22, 0x40),
+    0x20: (0x33, 0x23, 0xA3),
+    0x21: (0x34, 0xA4, 0x24),
+    0x22: (0x35, 0x25, 0),
+    0x23: (0x36, 0x26, 0),
+    0x24: (0x37, 0x2F, 0x7B),
+    0x25: (0x38, 0x28, 0x5B),
+    0x26: (0x39, 0x29, 0x5D),
+    0x27: (0x30, 0x3D, 0x7D),
+    0x28: (0x0A, 0x0A, 0),
+    0x29: (0x1B, 0x1B, 0),
+    0x2A: (0x08, 0x08, 0),
+    0x2B: (0x09, 0x09, 0),
+    0x2C: (0x20, 0x20, 0),
+    0x2D: (0x2B, 0x3F, 0x5C),
+    0x30: (0, 0, 0x7E),
+    0x31: (0x27, 0x2A, 0),
+    0x32: (0x27, 0x2A, 0),
+    0x35: (0xA7, 0xBD, 0),
+    0x36: (0x2C, 0x3B, 0),
+    0x37: (0x2E, 0x3A, 0),
+    0x38: (0x2D, 0x5F, 0),
+    0x4C: (0x7F, 0x7F, 0),
+    0x54: (0x2F, 0x2F, 0),
+    0x55: (0x2A, 0x2A, 0),
+    0x56: (0x2D, 0x2D, 0),
+    0x57: (0x2B, 0x2B, 0),
+    0x58: (0x0A, 0x0A, 0),
+    0x59: (0x31, 0x31, 0),
+    0x5A: (0x32, 0x32, 0),
+    0x5B: (0x33, 0x33, 0),
+    0x5C: (0x34, 0x34, 0),
+    0x5D: (0x35, 0x35, 0),
+    0x5E: (0x36, 0x36, 0),
+    0x5F: (0x37, 0x37, 0),
+    0x60: (0x38, 0x38, 0),
+    0x61: (0x39, 0x39, 0),
+    0x62: (0x30, 0x30, 0),
+    0x63: (0x2C, 0x2C, 0),
+    0x64: (0x3C, 0x3E, 0x7C),
+}
+
+# The lower-case letter of each usage, as keymap_letter has it.
+SE_LETTERS = {0x04 + at: chr(0x61 + at) for at in range(26)}
+SE_LETTERS.update({0x2F: "å", 0x33: "ö", 0x34: "ä"})
+
+# The printable US characters by key position: char -> (usage, needs Shift).
+US_CHARS = {
+    "a": (0x04, False), "A": (0x04, True),
+    "b": (0x05, False), "B": (0x05, True),
+    "c": (0x06, False), "C": (0x06, True),
+    "d": (0x07, False), "D": (0x07, True),
+    "e": (0x08, False), "E": (0x08, True),
+    "f": (0x09, False), "F": (0x09, True),
+    "g": (0x0A, False), "G": (0x0A, True),
+    "h": (0x0B, False), "H": (0x0B, True),
+    "i": (0x0C, False), "I": (0x0C, True),
+    "j": (0x0D, False), "J": (0x0D, True),
+    "k": (0x0E, False), "K": (0x0E, True),
+    "l": (0x0F, False), "L": (0x0F, True),
+    "m": (0x10, False), "M": (0x10, True),
+    "n": (0x11, False), "N": (0x11, True),
+    "o": (0x12, False), "O": (0x12, True),
+    "p": (0x13, False), "P": (0x13, True),
+    "q": (0x14, False), "Q": (0x14, True),
+    "r": (0x15, False), "R": (0x15, True),
+    "s": (0x16, False), "S": (0x16, True),
+    "t": (0x17, False), "T": (0x17, True),
+    "u": (0x18, False), "U": (0x18, True),
+    "v": (0x19, False), "V": (0x19, True),
+    "w": (0x1A, False), "W": (0x1A, True),
+    "x": (0x1B, False), "X": (0x1B, True),
+    "y": (0x1C, False), "Y": (0x1C, True),
+    "z": (0x1D, False), "Z": (0x1D, True),
+    "1": (0x1E, False), "!": (0x1E, True),
+    "2": (0x1F, False), "@": (0x1F, True),
+    "3": (0x20, False), "#": (0x20, True),
+    "4": (0x21, False), "$": (0x21, True),
+    "5": (0x22, False), "%": (0x22, True),
+    "6": (0x23, False), "^": (0x23, True),
+    "7": (0x24, False), "&": (0x24, True),
+    "8": (0x25, False), "*": (0x25, True),
+    "9": (0x26, False), "(": (0x26, True),
+    "0": (0x27, False), ")": (0x27, True),
+    " ": (0x2C, False),
+    "-": (0x2D, False), "_": (0x2D, True),
+    "=": (0x2E, False), "+": (0x2E, True),
+    "[": (0x2F, False), "{": (0x2F, True),
+    "]": (0x30, False), "}": (0x30, True),
+    "\\": (0x31, False), "|": (0x31, True),
+    ";": (0x33, False), ":": (0x33, True),
+    "'": (0x34, False), '"': (0x34, True),
+    "`": (0x35, False), "~": (0x35, True),
+    ",": (0x36, False), "<": (0x36, True),
+    ".": (0x37, False), ">": (0x37, True),
+    "/": (0x38, False), "?": (0x38, True),
+}
+
+
+def derive_se_chars():
+    """The Swedish layout as char -> (usage, modifier usages) for type."""
+    chars = {}
+    for usage in range(0x04, 0x65):
+        if 0x54 <= usage <= 0x63:
+            continue
+        letter = SE_LETTERS.get(usage)
+        if letter is not None:
+            lower = ord(letter)
+            faces = (lower, lower - 0x20, 0xB5 if usage == 0x10 else 0)
+        else:
+            faces = SE_FACES.get(usage, (0, 0, 0))
+        for code, modifiers in zip(faces, ((), (SHIFT_USAGE,), (ALTGR_USAGE,))):
+            if code != 0:
+                chars.setdefault(chr(code), (usage, modifiers))
+    return chars
+
+
+def derive_us_chars():
+    """The US layout as char -> (usage, modifier usages) for type."""
+    chars = {char: (usage, (SHIFT_USAGE,) if shifted else ())
+             for char, (usage, shifted) in US_CHARS.items()}
+    chars["\n"] = (0x28, ())
+    chars["\t"] = (0x2B, ())
+    return chars
+
+
+KEYMAP_CHARS = {"se": derive_se_chars(), "us": derive_us_chars()}
+
+
+def parse_ms(text):
+    """A hold or gap in milliseconds, zero or more."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise ToolError("%r is not a number of milliseconds." % text, EXIT_FAILED) from None
+    if value < 0:
+        raise ToolError("%r is not a number of milliseconds: give zero or more." % text,
+                        EXIT_FAILED)
+    return value
+
+
+def parse_keymap_name(text):
+    """'se' or 'us', the keymap of type."""
+    name = text.lower()
+    if name not in KEYMAP_CHARS:
+        raise ToolError("%r is not a keymap: give se or us." % text, EXIT_FAILED)
+    return name
+
+
+KEY_OPTIONS = {
+    "--hold": (parse_ms, KEY_HOLD_MS),
+    "--gap": (parse_ms, KEY_GAP_MS),
+    "--list": (None, False),
+}
+TYPE_OPTIONS = {
+    "--keymap": (parse_keymap_name, "se"),
+    "--enter": (None, False),
+    "--hold": (parse_ms, TYPE_HOLD_MS),
+    "--gap": (parse_ms, TYPE_GAP_MS),
+}
+
+
+def split_options(tokens, spec):
+    """Reads a command's options from the front of tokens: (options, rest).
+
+    spec maps each option to (converter, default); None makes it a flag. The
+    separator main() puts ahead of the tokens is dropped; -- ends the options.
+    """
+    options = {name: default for name, (_, default) in spec.items()}
+    options["help"] = False
+    tokens = list(tokens)
+    if tokens[:1] == ["--"]:
+        tokens = tokens[1:]
+    while tokens and tokens[0] != "--":
+        token = tokens[0]
+        if token in ("-h", "--help"):
+            options["help"] = True
+            tokens = tokens[1:]
+            continue
+        name, eq, attached = token.partition("=")
+        if name not in spec:
+            break
+        converter, _ = spec[name]
+        tokens = tokens[1:]
+        if converter is None:
+            if eq:
+                raise ToolError("%s takes no value." % name, EXIT_FAILED)
+            options[name] = True
+            continue
+        if not eq:
+            if not tokens:
+                raise ToolError("%s needs a value." % name, EXIT_FAILED)
+            attached = tokens[0]
+            tokens = tokens[1:]
+        options[name] = converter(attached)
+    if tokens[:1] == ["--"]:
+        tokens = tokens[1:]
+    return options, tokens
+
+
+def is_number(text):
+    """Whether text is one or more ASCII digits."""
+    return bool(text) and all("0" <= char <= "9" for char in text)
+
+
+def split_hold(part):
+    """(key name, hold in ms or None) of a key name that may end in :MS."""
+    prefix, colon, tail = part.rpartition(":")
+    if not colon:
+        return part, None
+    if part.lower().startswith("amiga:") and part.count(":") == 1:
+        return part, None
+    if not prefix or not is_number(tail):
+        raise ToolError("bad key spec '%s'" % part, EXIT_FAILED)
+    return prefix, int(tail)
+
+
+def parse_key_name(text):
+    """The HID usage a key name or amiga:NN stands for."""
+    name = text.lower()
+    if name.startswith("amiga:"):
+        code = name[len("amiga:"):]
+        if (not 1 <= len(code) <= 2 or
+                any(char not in "0123456789abcdef" for char in code)):
+            raise ToolError("bad Amiga key code '%s'" % text, EXIT_FAILED)
+        usage = AMIGA_TO_USAGE.get(int(code, 16))
+        if usage is None:
+            raise ToolError("unknown Amiga key code '%s'" % text, EXIT_FAILED)
+        return usage
+    usage = KEY_BY_NAME.get(name)
+    if usage is None:
+        raise ToolError("unknown key '%s'" % text, EXIT_FAILED)
+    return usage
+
+
+def parse_key_token(token, default_hold):
+    """(mode, usages, hold_ms) of one key token; mode is press, down or up."""
+    if token[:1] == "+":
+        mode, body = "down", token[1:]
+    elif token[:1] == "-":
+        mode, body = "up", token[1:]
+    else:
+        mode, body = "press", token
+    if mode != "press" and body[:1] in ("+", "-"):
+        raise ToolError("unknown key '%s'" % token, EXIT_FAILED)
+    parts = body.split("+")
+    if not body or any(not part for part in parts):
+        raise ToolError("bad key spec '%s'" % token, EXIT_FAILED)
+    name, hold = split_hold(parts[-1])
+    if hold is not None and mode != "press":
+        raise ToolError("a hold needs a press: '%s'" % token, EXIT_FAILED)
+    usages = [parse_key_name(part) for part in parts[:-1]]
+    usages.append(parse_key_name(name))
+    return mode, usages, default_hold if hold is None else hold
+
+
+def delay_events(events, after_ms, kind, code=0, x=0, y=0):
+    """Appends an event after after_ms, carrying longer waits in WAIT events."""
+    while after_ms > MAX_AFTER_MS:
+        events.append((MAX_AFTER_MS, IN_WAIT, 0, 0, 0))
+        after_ms -= MAX_AFTER_MS
+    events.append((after_ms, kind, code, x, y))
+
+
+def parse_key_specs(tokens, hold_ms, gap_ms):
+    """The INPUT events of key's KEY tokens, checked before connecting."""
+    events = []
+    for index, token in enumerate(tokens):
+        mode, usages, hold = parse_key_token(token, hold_ms)
+        first = 0 if index == 0 else gap_ms
+        if mode == "up":
+            for at, usage in enumerate(reversed(usages)):
+                delay_events(events, first if at == 0 else 0, IN_KEY_UP, usage)
+            continue
+        for at, usage in enumerate(usages):
+            delay_events(events, first if at == 0 else 0, IN_KEY_DOWN, usage)
+        if mode == "down":
+            continue
+        for at, usage in enumerate(reversed(usages)):
+            delay_events(events, hold if at == 0 else 0, IN_KEY_UP, usage)
+    return events
+
+
+def unescape(text):
+    """The text of type with \\n, \\t and \\\\ unescaped."""
+    escapes = {"n": "\n", "t": "\t", "\\": "\\"}
+    out, at = [], 0
+    while at < len(text):
+        if text[at] == "\\" and text[at + 1:at + 2] in escapes:
+            out.append(escapes[text[at + 1]])
+            at += 2
+        else:
+            out.append(text[at])
+            at += 1
+    return "".join(out)
+
+
+def build_type_events(text, keymap, enter, hold_ms, gap_ms):
+    """The INPUT events that type text, then Return when enter is true."""
+    chars = KEYMAP_CHARS.get(keymap)
+    if chars is None:
+        raise ToolError("%r is not a keymap: give se or us." % keymap, EXIT_FAILED)
+    events = []
+    typed = text + ("\n" if enter else "")
+    for index, char in enumerate(typed):
+        found = chars.get(char)
+        if found is None:
+            raise ToolError("cannot type '%s' with the %s keymap" % (char, keymap),
+                            EXIT_FAILED)
+        usage, modifiers = found
+        first = 0 if index == 0 else gap_ms
+        for at, modifier in enumerate(modifiers):
+            delay_events(events, first if at == 0 else 0, IN_KEY_DOWN, modifier)
+        delay_events(events, 0 if modifiers else first, IN_KEY_DOWN, usage)
+        delay_events(events, hold_ms, IN_KEY_UP, usage)
+        for modifier in reversed(modifiers):
+            delay_events(events, 0, IN_KEY_UP, modifier)
+    return events
+
+
+def send_input(link, events, timeout):
+    """Sends events over INPUT; each message waits for its DONE."""
+    if link.welcome[1] < INPUT_VERSION:
+        raise ToolError("Hombre's kernel takes no input over the link: boot a newer one.",
+                        EXIT_FAILED)
+    for at in range(0, len(events), MAX_INPUT_EVENTS):
+        chunk = events[at:at + MAX_INPUT_EVENTS]
+        packed = b"".join(struct.pack("<HBBhh", *event) for event in chunk)
+        link.send(bytes([INPUT]) + packed)
+        wait = sum(event[0] for event in chunk) / 1000.0 + timeout
+        reply = link.wait({DONE, FAILED}, wait)
+        if reply[0] == FAILED:
+            failed, text = parse_failed(reply)
+            if failed != INPUT:
+                raise LinkClosed("a FAILED for 0x%02x" % failed)
+            if text == b"busy":
+                raise ToolError("busy", EXIT_BUSY)
+            raise ToolError(text.decode("latin-1"), EXIT_FAILED)
+        done, played = parse_done(reply)
+        if done != INPUT:
+            raise LinkClosed("a DONE for 0x%02x" % done)
+        if played != len(chunk):
+            raise LinkClosed("Hombre played %d of %d input events" % (played, len(chunk)))
+
+
+def print_key_list():
+    """Prints the key names, HID usages and Amiga raw codes, a key per line."""
+    for names, hid, amiga in KEYS:
+        code = "-" if amiga is None else "%02x" % amiga
+        print("%s  0x%02x  %s" % (", ".join(names), hid, code))
+
+
+def cmd_key(args, config):
+    try:
+        options, specs = split_options(args.tokens, KEY_OPTIONS)
+        if options["help"]:
+            print(args.help_text, end="")
+            return EXIT_OK
+        if options["--list"]:
+            print_key_list()
+            return EXIT_OK
+        if not specs:
+            raise ToolError("key needs a key", EXIT_FAILED)
+        events = parse_key_specs(specs, options["--hold"], options["--gap"])
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_input(link, events, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_type(args, config):
+    try:
+        options, words = split_options(args.tokens, TYPE_OPTIONS)
+        if options["help"]:
+            print(args.help_text, end="")
+            return EXIT_OK
+        text = unescape(" ".join(words))
+        if not text and not options["--enter"]:
+            raise ToolError("type needs text", EXIT_FAILED)
+        events = build_type_events(text, options["--keymap"], options["--enter"],
+                                   options["--hold"], options["--gap"])
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        send_input(link, events, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
 def cmd_put(args, config):
     def action(link):
         put_file(link, args.local, args.remote, args.timeout)
@@ -1350,6 +1903,24 @@ def cmd_pair(args, config):
         link.close()
 
 
+def insert_separator(argv):
+    """argv with -- after a token command's name, so -shift stays a token."""
+    argv = list(argv)
+    at = 0
+    while at < len(argv):
+        arg = argv[at]
+        if arg in ("--config", "--host", "--timeout"):
+            at += 2
+            continue
+        if arg.startswith(("--config=", "--host=", "--timeout=")):
+            at += 1
+            continue
+        if arg in TOKEN_COMMANDS:
+            argv.insert(at + 1, "--")
+        break
+    return argv
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -1430,10 +2001,53 @@ def main(argv=None):
                     "loader and so the kernel on the boot stick.")
     reboot_command.add_argument("--reset", action="store_true",
                                 help="reset the machine instead")
-    args = parser.parse_args(argv)
+    key_parser = commands.add_parser(
+        "key", help="press keys on Hombre's keyboard",
+        description="Presses keys on Hombre as if its own keyboard did. KEY is a key "
+                    "name (press, hold, release), MOD+...+NAME (press in order, hold, "
+                    "release in reverse), +NAME (down), -NAME (up), NAME:MS (hold MS "
+                    "milliseconds) or amiga:NN (the PC key whose Amiga raw code is NN, "
+                    "in hex). Names are case-insensitive; key --list shows them with "
+                    "their HID usages and Amiga raw codes. Defaults: hold 50 ms, gap "
+                    "30 ms. Needs a kernel of version 2 or newer. Exit codes: 0 played, "
+                    "1 refused or bad key, 5 busy, 2 connect, 3 protocol.")
+    key_parser.add_argument("--hold", metavar="MS", type=int, default=KEY_HOLD_MS,
+                            help="how long to hold each key (50 ms)")
+    key_parser.add_argument("--gap", metavar="MS", type=int, default=KEY_GAP_MS,
+                            help="how long to wait between keys (30 ms)")
+    key_parser.add_argument("--list", action="store_true",
+                            help="list the key names, HID usages and Amiga raw codes")
+    key_parser.add_argument("tokens", metavar="KEY", nargs=argparse.REMAINDER,
+                            help="the keys to press")
+    type_parser = commands.add_parser(
+        "type", help="type text on Hombre's keyboard",
+        description="Types TEXT on Hombre as if its own keyboard did, one character "
+                    "at a time. Words are joined with spaces; \\n, \\t and \\\\ in "
+                    "the text are Return, Tab and a backslash. --enter presses Return "
+                    "after the text. Keymap se (the default) types Latin-1 characters "
+                    "of Hombre's Swedish layout; keymap us types the US layout's "
+                    "printable ASCII characters. Defaults: hold 30 ms, gap 30 ms. "
+                    "Needs a kernel of version 2 or newer. Exit codes: 0 played, 1 "
+                    "refused, untypeable or bad text, 5 busy, 2 connect, 3 protocol.")
+    type_parser.add_argument("--keymap", metavar="se|us", default="se",
+                             help="the layout to type with: se or us (se by default)")
+    type_parser.add_argument("--enter", action="store_true",
+                             help="press Return after the text")
+    type_parser.add_argument("--hold", metavar="MS", type=int, default=TYPE_HOLD_MS,
+                             help="how long to hold each key (30 ms)")
+    type_parser.add_argument("--gap", metavar="MS", type=int, default=TYPE_GAP_MS,
+                             help="how long to wait between characters (30 ms)")
+    type_parser.add_argument("tokens", metavar="TEXT", nargs=argparse.REMAINDER,
+                             help="the text to type")
+    token_parsers = {"key": key_parser, "type": type_parser}
+    argv = sys.argv[1:] if argv is None else list(argv)
+    args = parser.parse_args(insert_separator(argv))
+    if args.command in token_parsers:
+        args.help_text = token_parsers[args.command].format_help()
     config = Config(args.config)
     try:
-        return {"pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
+        return {"key": cmd_key, "type": cmd_type,
+                "pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
                 "log": cmd_log, "install": cmd_install, "save": cmd_save,
                 "reboot": cmd_reboot, "boot": cmd_boot}[args.command](args, config)

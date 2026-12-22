@@ -19,10 +19,13 @@
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
 """Tests of tools/devlink.py."""
+import ast
 import contextlib
 import importlib.util
 import io
 import os
+import re
+import select
 import socket
 import stat
 import struct
@@ -387,9 +390,9 @@ class HostTest(unittest.TestCase):
 class ScriptedHombre(threading.Thread):
     """Hombre's side over one socket: the handshake, WELCOME, then scripted frames."""
 
-    def __init__(self, sock, answer):
+    def __init__(self, sock, answer, welcome=H(WELCOME_PLAIN)):
         super().__init__(daemon=True)
-        self.sock, self.answer = sock, answer
+        self.sock, self.answer, self.welcome = sock, answer, welcome
         self.received = []
         self.error = None
 
@@ -400,7 +403,7 @@ class ScriptedHombre(threading.Thread):
             self.sock.sendall(frame(res.write2()))
             res.read3(read_frame(self.sock))
             send, recv = res.split()
-            self.sock.sendall(frame(send.enc(b"", H(WELCOME_PLAIN))))
+            self.sock.sendall(frame(send.enc(b"", self.welcome)))
             while True:
                 plain = recv.dec(b"", read_frame(self.sock))
                 self.received.append(plain)
@@ -444,16 +447,76 @@ def mounted(device, volume, files, damaged_after=0):
             struct.pack("<II", files, damaged_after))
 
 
+def input_events(plain):
+    """The events of an INPUT message, unpacked from the wire."""
+    return [struct.unpack("<HBBhh", plain[at:at + 8])
+            for at in range(1, len(plain), 8)]
+
+
+def key_strokes(events):
+    """(usage, modifiers held) of each non-modifier key pressed in events."""
+    modifiers, strokes = [], []
+    for _, kind, code, _, _ in events:
+        if kind == devlink.IN_KEY_DOWN and code >= 0xE0:
+            modifiers.append(code)
+        elif kind == devlink.IN_KEY_UP and code >= 0xE0:
+            modifiers.remove(code)
+        elif kind == devlink.IN_KEY_DOWN:
+            strokes.append((code, tuple(modifiers)))
+    return strokes
+
+
+class DelayedHombre(threading.Thread):
+    """Hombre's side over one socket: WELCOME, PONGs, and INPUT after a delay."""
+
+    def __init__(self, sock, delay):
+        super().__init__(daemon=True)
+        self.sock, self.delay = sock, delay
+        self.received = []
+        self.error = None
+
+    def run(self):
+        try:
+            res = Responder(key(HOMBRE_STATIC), key(HOMBRE_EPHEMERAL), devlink.PROLOGUE)
+            res.read1(read_frame(self.sock))
+            self.sock.sendall(frame(res.write2()))
+            res.read3(read_frame(self.sock))
+            send, recv = res.split()
+            self.sock.sendall(frame(send.enc(b"", H(WELCOME_PLAIN))))
+            due = []
+            while True:
+                if due and time.monotonic() >= due[0][0]:
+                    self.sock.sendall(frame(send.enc(b"", due.pop(0)[1])))
+                    continue
+                self.sock.settimeout(0.01)
+                try:
+                    plain = recv.dec(b"", read_frame(self.sock))
+                except socket.timeout:
+                    continue
+                self.received.append(plain)
+                if plain[0] == devlink.PING:
+                    self.sock.sendall(frame(send.enc(b"", bytes([devlink.PONG]) + plain[1:])))
+                elif plain[0] == devlink.INPUT:
+                    due.append((time.monotonic() + self.delay,
+                                done(devlink.INPUT, (len(plain) - 1) // 8)))
+        except (devlink.LinkClosed, OSError):
+            pass
+        except Exception as error:  # reported by the test
+            self.error = error
+        finally:
+            self.sock.close()
+
+
 class ScriptedTest(unittest.TestCase):
     """A link over a socketpair to a ScriptedHombre that answers as `answer` says."""
 
-    def connect(self, answer):
+    def connect(self, answer, welcome=H(WELCOME_PLAIN)):
         pc_sock, hombre_sock = socket.socketpair()
         pc_sock.settimeout(5)
-        hombre = ScriptedHombre(hombre_sock, answer)
+        hombre = ScriptedHombre(hombre_sock, answer, welcome)
         hombre.start()
         link = devlink.Link.connect_sock(pc_sock, key(PC_STATIC), key(PC_EPHEMERAL))
-        link.recv()
+        link.welcome = devlink.parse_welcome(link.recv())
 
         def finish():
             link.close()
@@ -1287,6 +1350,466 @@ class LogTest(ScriptedTest):
         finally:
             timer.cancel()
         self.assertEqual(out.getvalue(), "live\n")
+
+
+class KeySpecTest(unittest.TestCase):
+    def test_a_key_is_pressed_held_and_released(self):
+        self.assertEqual(devlink.parse_key_specs(["f12"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0x45, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x45, 0, 0)])
+
+    def test_a_chord_presses_in_order_and_releases_in_reverse(self):
+        self.assertEqual(devlink.parse_key_specs(["ctrl+alt+2"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE0, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0xE2, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0x1F, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x1F, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE2, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE0, 0, 0)])
+
+    def test_down_and_up_keep_a_key_held_between_tokens(self):
+        self.assertEqual(devlink.parse_key_specs(["+shift", "a", "-shift"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE1, 0, 0),
+                          (30, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (30, devlink.IN_KEY_UP, 0xE1, 0, 0)])
+
+    def test_down_and_up_chains_keep_their_written_order(self):
+        self.assertEqual(devlink.parse_key_specs(["+ctrl+shift"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE0, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0xE1, 0, 0)])
+        self.assertEqual(devlink.parse_key_specs(["-ctrl+shift"], 50, 30),
+                         [(0, devlink.IN_KEY_UP, 0xE1, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE0, 0, 0)])
+
+    def test_a_key_may_name_its_hold(self):
+        self.assertEqual(devlink.parse_key_specs(["f12:500"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0x45, 0, 0),
+                          (500, devlink.IN_KEY_UP, 0x45, 0, 0)])
+        self.assertEqual(devlink.parse_key_specs(["ctrl+a:80"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE0, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (80, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE0, 0, 0)])
+
+    def test_amiga_codes_pick_the_pc_key_of_that_raw_code(self):
+        self.assertEqual(devlink.parse_key_specs(["amiga:5f"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0x49, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x49, 0, 0)])
+        for code, usage in (("63", 0xE0), ("60", 0xE1), ("64", 0xE2), ("66", 0xE3)):
+            with self.subTest(code=code):
+                events = devlink.parse_key_specs(["amiga:" + code], 50, 30)
+                self.assertEqual(events[0][2], usage)
+        events = devlink.parse_key_specs(["amiga:5f:70"], 50, 30)
+        self.assertEqual(events[1], (70, devlink.IN_KEY_UP, 0x49, 0, 0))
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.parse_key_specs(["amiga:fe"], 50, 30)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_key_names_are_case_insensitive(self):
+        self.assertEqual(devlink.parse_key_specs(["F12"], 50, 30),
+                         devlink.parse_key_specs(["f12"], 50, 30))
+        self.assertEqual(devlink.parse_key_specs(["Ctrl+A"], 50, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE0, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE0, 0, 0)])
+
+    def test_unknown_or_bad_keys_fail_with_exit_one(self):
+        for token, text in (("foo", "unknown key 'foo'"),
+                            ("ctrl+foo", "unknown key 'foo'"),
+                            ("f12:abc", "bad key spec 'f12:abc'"),
+                            ("+a:100", "a hold needs a press")):
+            with self.subTest(token=token):
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.parse_key_specs([token], 50, 30)
+                self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+                self.assertIn(text, str(raised.exception))
+
+    def test_a_long_hold_is_carried_by_wait_events(self):
+        events = devlink.parse_key_specs(["f12:140000"], 50, 30)
+        self.assertEqual(events[0], (0, devlink.IN_KEY_DOWN, 0x45, 0, 0))
+        self.assertEqual([event[1] for event in events],
+                         [devlink.IN_KEY_DOWN, devlink.IN_WAIT, devlink.IN_WAIT,
+                          devlink.IN_KEY_UP])
+        self.assertTrue(all(0 <= event[0] <= 65535 for event in events))
+        self.assertEqual(sum(event[0] for event in events[1:]), 140000)
+
+    def test_a_long_gap_is_carried_by_wait_events(self):
+        events = devlink.parse_key_specs(["a", "b"], 40, 70000)
+        self.assertEqual(events[2], (65535, devlink.IN_WAIT, 0, 0, 0))
+        self.assertEqual(events[3], (4465, devlink.IN_KEY_DOWN, 0x05, 0, 0))
+        self.assertEqual(sum(event[0] for event in events[2:4]), 70000)
+
+    def test_gaps_fall_between_keys_and_the_first_event_starts_at_zero(self):
+        self.assertEqual(devlink.parse_key_specs(["a", "b"], 40, 10),
+                         [(0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (40, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (10, devlink.IN_KEY_DOWN, 0x05, 0, 0),
+                          (40, devlink.IN_KEY_UP, 0x05, 0, 0)])
+
+    def test_options_only_lead_the_tokens(self):
+        options, rest = devlink.split_options(
+            ["--", "--hold", "40", "a", "--gap", "10"], devlink.KEY_OPTIONS)
+        self.assertEqual((options["--hold"], options["--gap"]), (40, 30))
+        self.assertEqual(rest, ["a", "--gap", "10"])
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.parse_key_specs(rest, 50, 30)
+        self.assertEqual(str(raised.exception), "unknown key '--gap'")
+
+
+class TypeTest(unittest.TestCase):
+    def test_swedish_layout_types_shifted_characters(self):
+        events = devlink.build_type_events("echo Link:test/1=(ok)", "se", False, 30, 30)
+        self.assertEqual(key_strokes(events), [
+            (0x08, ()), (0x06, ()), (0x0B, ()), (0x12, ()), (0x2C, ()),
+            (0x0F, (0xE1,)), (0x0C, ()), (0x11, ()), (0x0E, ()),
+            (0x37, (0xE1,)), (0x17, ()), (0x08, ()), (0x16, ()), (0x17, ()),
+            (0x24, (0xE1,)), (0x1E, ()), (0x27, (0xE1,)), (0x25, (0xE1,)),
+            (0x12, ()), (0x0E, ()), (0x26, (0xE1,))])
+
+    def test_swedish_layout_types_altgr_characters(self):
+        events = devlink.build_type_events("@~{", "se", False, 30, 30)
+        self.assertEqual(key_strokes(events),
+                         [(0x1F, (0xE6,)), (0x30, (0xE6,)), (0x24, (0xE6,))])
+
+    def test_swedish_letters_and_the_micro_sign(self):
+        events = devlink.build_type_events("åäöÅµ", "se", False, 30, 30)
+        self.assertEqual(key_strokes(events),
+                         [(0x2F, ()), (0x34, ()), (0x33, ()), (0x2F, (0xE1,)),
+                          (0x10, (0xE6,))])
+
+    def test_each_character_presses_modifiers_around_its_key(self):
+        self.assertEqual(devlink.build_type_events("A", "se", False, 30, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0xE1, 0, 0),
+                          (0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (30, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (0, devlink.IN_KEY_UP, 0xE1, 0, 0)])
+        self.assertEqual(devlink.build_type_events("ab", "se", False, 30, 30),
+                         [(0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (30, devlink.IN_KEY_UP, 0x04, 0, 0),
+                          (30, devlink.IN_KEY_DOWN, 0x05, 0, 0),
+                          (30, devlink.IN_KEY_UP, 0x05, 0, 0)])
+
+    def test_newline_tab_and_enter(self):
+        self.assertEqual(devlink.unescape("a\\nb\\tc\\\\d"), "a\nb\tc\\d")
+        strokes = key_strokes(devlink.build_type_events("a\nb", "se", False, 30, 30))
+        self.assertEqual([usage for usage, _ in strokes], [0x04, 0x28, 0x05])
+        strokes = key_strokes(devlink.build_type_events("a\tb", "us", False, 30, 30))
+        self.assertEqual([usage for usage, _ in strokes], [0x04, 0x2B, 0x05])
+        events = devlink.build_type_events("x", "se", True, 30, 5)
+        self.assertEqual(events[-2:], [(5, devlink.IN_KEY_DOWN, 0x28, 0, 0),
+                                       (30, devlink.IN_KEY_UP, 0x28, 0, 0)])
+
+    def test_untypeable_characters_fail_with_the_keymap_named(self):
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.build_type_events("é", "se", False, 30, 30)
+        self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+        self.assertEqual(str(raised.exception), "cannot type 'é' with the se keymap")
+        with self.assertRaises(devlink.ToolError) as raised:
+            devlink.build_type_events("€", "us", False, 30, 30)
+        self.assertEqual(str(raised.exception), "cannot type '€' with the us keymap")
+
+    def test_us_layout_types_its_printable_characters(self):
+        self.assertEqual(set(devlink.US_CHARS), {chr(code) for code in range(0x20, 0x7F)})
+        events = devlink.build_type_events("Hello, World! {x}", "us", False, 30, 30)
+        self.assertEqual(key_strokes(events), [
+            (0x0B, (0xE1,)), (0x08, ()), (0x0F, ()), (0x0F, ()), (0x12, ()),
+            (0x36, ()), (0x2C, ()), (0x1A, (0xE1,)), (0x12, ()), (0x15, ()),
+            (0x0F, ()), (0x07, ()), (0x1E, (0xE1,)), (0x2C, ()),
+            (0x2F, (0xE1,)), (0x1B, ()), (0x30, (0xE1,))])
+
+
+class InputTest(ScriptedTest):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.config = os.path.join(folder.name, "cfg")
+
+    def answer_input(self, plain):
+        self.assertEqual(plain[0], devlink.INPUT)
+        return [done(devlink.INPUT, (len(plain) - 1) // 8)]
+
+    def run_tool(self, link, argv):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: link
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = devlink.main(["--config", self.config] + argv)
+        finally:
+            devlink.open_link = saved
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_done_ends_with_exit_zero_and_no_output(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(link, ["key", "f12"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(input_events(hombre.received[0]),
+                         [(0, devlink.IN_KEY_DOWN, 0x45, 0, 0),
+                          (50, devlink.IN_KEY_UP, 0x45, 0, 0)])
+
+    def test_input_message_has_the_wire_layout(self):
+        link, hombre = self.connect(self.answer_input)
+        events = devlink.parse_key_specs(["a", "b"], 40, 10)
+        devlink.send_input(link, events, 5)
+        self.assertEqual(hombre.received[0],
+                         bytes([devlink.INPUT]) +
+                         struct.pack("<HBBhh", 0, devlink.IN_KEY_DOWN, 0x04, 0, 0) +
+                         struct.pack("<HBBhh", 40, devlink.IN_KEY_UP, 0x04, 0, 0) +
+                         struct.pack("<HBBhh", 10, devlink.IN_KEY_DOWN, 0x05, 0, 0) +
+                         struct.pack("<HBBhh", 40, devlink.IN_KEY_UP, 0x05, 0, 0))
+
+    def test_failed_busy_is_exit_five(self):
+        link, _ = self.connect(lambda plain: [failed(devlink.INPUT, b"busy")])
+        rc, out, err = self.run_tool(link, ["key", "f12"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_BUSY, "", "busy\n"))
+
+    def test_other_refusals_are_exit_one_with_their_text(self):
+        link, _ = self.connect(
+            lambda plain: [failed(devlink.INPUT, b"more than six keys down")])
+        rc, out, err = self.run_tool(link, ["key", "f12"])
+        self.assertEqual((rc, out, err),
+                         (devlink.EXIT_FAILED, "", "more than six keys down\n"))
+
+    def test_a_done_for_another_request_is_a_protocol_error(self):
+        link, _ = self.connect(lambda plain: [done(devlink.RUN, 1)])
+        rc, out, err = self.run_tool(link, ["key", "f12"])
+        self.assertEqual(rc, devlink.EXIT_PROTOCOL)
+        self.assertEqual(out, "")
+        self.assertIn("DONE", err)
+
+    def test_an_old_kernel_is_refused_before_sending(self):
+        old = H(WELCOME_PLAIN)
+        old = old[:2] + struct.pack("<H", 1) + old[4:]
+        link, hombre = self.connect(self.answer_input, welcome=old)
+        rc, out, err = self.run_tool(link, ["key", "f12"])
+        self.assertEqual(rc, devlink.EXIT_FAILED)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "Hombre's kernel takes no input over the link: "
+                             "boot a newer one.\n")
+        self.assertEqual(hombre.received, [])
+
+    def test_many_events_split_into_full_input_messages(self):
+        counts = []
+
+        def answer(plain):
+            counts.append((len(plain) - 1) // 8)
+            if len(counts) < 3:
+                readable, _, _ = select.select([hombre.sock], [], [], 0.05)
+                self.assertEqual(readable, [], "next INPUT came before DONE")
+            return [done(devlink.INPUT, counts[-1])]
+
+        link, hombre = self.connect(answer)
+        events = [(0, devlink.IN_KEY_DOWN, 0x04, 0, 0)] * 5000
+        devlink.send_input(link, events, 5)
+        self.assertEqual(counts, [2047, 2047, 906])
+        self.assertEqual([message[0] for message in hombre.received],
+                         [devlink.INPUT] * 3)
+
+    def test_a_long_play_pings_while_waiting(self):
+        saved = devlink.PING_SECONDS, devlink.WAIT_SLICE
+        devlink.PING_SECONDS = 0.05
+        devlink.WAIT_SLICE = 0.02
+
+        def restore():
+            devlink.PING_SECONDS, devlink.WAIT_SLICE = saved
+        self.addCleanup(restore)
+        pc_sock, hombre_sock = socket.socketpair()
+        pc_sock.settimeout(5)
+        hombre = DelayedHombre(hombre_sock, 0.3)
+        hombre.start()
+        link = devlink.Link.connect_sock(pc_sock, key(PC_STATIC), key(PC_EPHEMERAL))
+        link.welcome = devlink.parse_welcome(link.recv())
+
+        def finish():
+            link.close()
+            hombre.join(5)
+            if hombre.error is not None:
+                raise hombre.error
+        self.addCleanup(finish)
+        devlink.send_input(link, [(0, devlink.IN_KEY_DOWN, 0x45, 0, 0)], 5)
+        link.close()
+        hombre.join(5)
+        self.assertIsNone(hombre.error)
+        self.assertIn(devlink.PING, [message[0] for message in hombre.received])
+
+    def test_key_list_prints_every_row_without_connecting(self):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: self.fail("--list connected")
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = devlink.main(["--config", self.config, "key", "--list"])
+        self.assertEqual((rc, err.getvalue()), (devlink.EXIT_OK, ""))
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), len(devlink.KEYS))
+        self.assertIn("f12  0x45  -", lines)
+        self.assertIn("ret, enter, return  0x28  44", lines)
+        self.assertFalse(Path(self.config).exists())
+
+    def test_key_help_prints_help_and_exits_zero(self):
+        for option in ("--help", "-h"):
+            with self.subTest(option=option):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = devlink.main(["--config", self.config, "key", option])
+                self.assertEqual(rc, devlink.EXIT_OK)
+                self.assertIn("HID", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = devlink.main(["--config", self.config, "type", "--help"])
+        self.assertEqual(rc, devlink.EXIT_OK)
+        self.assertIn("keymap", out.getvalue())
+
+    def test_dash_tokens_reach_the_command(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(link, ["key", "-shift"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(input_events(hombre.received[0]),
+                         [(0, devlink.IN_KEY_UP, 0xE1, 0, 0)])
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(link, ["type", "-10"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(key_strokes(input_events(hombre.received[0])),
+                         [(0x38, ()), (0x1E, ()), (0x27, ())])
+
+    def test_bad_keys_and_text_fail_before_connecting(self):
+        saved = devlink.open_link
+        calls = []
+
+        def connect(args, config):
+            calls.append(1)
+            raise AssertionError("connected")
+        devlink.open_link = connect
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        cases = [
+            (["key", "foo"], "unknown key 'foo'"),
+            (["key"], "key needs a key"),
+            (["key", "--hold", "abc", "a"], "'abc' is not a number"),
+            (["type", "é"], "cannot type 'é' with the se keymap"),
+            (["type", "--keymap", "us", "é"], "cannot type 'é' with the us keymap"),
+            (["type"], "type needs text"),
+        ]
+        for argv, text in cases:
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(err):
+                    rc = devlink.main(["--config", self.config] + argv)
+                self.assertEqual(rc, devlink.EXIT_FAILED)
+                self.assertIn(text, err.getvalue())
+        self.assertEqual(calls, [])
+        self.assertFalse(Path(self.config).exists())
+
+    def test_type_command_sends_typed_characters(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(
+            link, ["type", "--hold", "20", "--gap", "10", "--enter", "a\\nb"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        events = input_events(hombre.received[0])
+        self.assertEqual(key_strokes(events),
+                         [(0x04, ()), (0x28, ()), (0x05, ()), (0x28, ())])
+        self.assertEqual([event[0] for event in events],
+                         [0, 20, 10, 20, 10, 20, 10, 20])
+
+    def test_type_keymap_option_selects_the_layout(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err = self.run_tool(link, ["type", "--keymap", "us", "{x}"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(key_strokes(input_events(hombre.received[0])),
+                         [(0x2F, (0xE1,)), (0x1B, ()), (0x30, (0xE1,))])
+
+
+class KeyTableDriftTest(unittest.TestCase):
+    """The key tables stay in step with the kernel's own headers."""
+
+    def setUp(self):
+        common = Path(__file__).resolve().parent.parent / "common"
+        self.keymap = (common / "keymap_se.hpp").read_text(encoding="utf-8")
+        self.rawkey = (common / "hid_rawkey.hpp").read_text(encoding="utf-8")
+
+    def test_swedish_faces_match_keymap_se(self):
+        pattern = re.compile(r"'(?:\\.|[^'\\])'|0x[0-9A-Fa-f]+|\d+")
+
+        def value(token):
+            return ord(ast.literal_eval(token)) if token.startswith("'") else int(token, 0)
+
+        faces = {}
+        for usage, body in re.findall(
+                r"case 0x([0-9A-Fa-f]+):\s*\n\s*return KeyFace\{((?:'(?:\\.|[^'\\])'|[^}'])*)\};",
+                self.keymap):
+            faces[int(usage, 16)] = tuple(value(match.group(0))
+                                          for match in pattern.finditer(body))
+        self.assertEqual(faces, devlink.SE_FACES)
+
+    def test_swedish_letters_match_keymap_se(self):
+        match = re.search(r"constexpr u8 keymap_letter\(u8 usage\) \{(.*?)\n\}",
+                          self.keymap, re.S)
+        self.assertIsNotNone(match)
+        body = match.group(1)
+        low, high = (int(value, 16) for value in re.search(
+            r"usage >= 0x([0-9A-Fa-f]+) && usage <= 0x([0-9A-Fa-f]+)", body).groups())
+        offset = int(re.search(
+            r"return static_cast<u8>\('a' \+ \(usage - 0x([0-9A-Fa-f]+)\)\);",
+            body).group(1), 16)
+        letters = {usage: chr(ord("a") + usage - offset)
+                   for usage in range(low, high + 1)}
+        for usage, code in re.findall(
+                r"case 0x([0-9A-Fa-f]+):\s*return 0x([0-9A-Fa-f]+);", body):
+            letters[int(usage, 16)] = chr(int(code, 16))
+        self.assertEqual(letters, devlink.SE_LETTERS)
+
+    def test_amiga_codes_match_hid_rawkey(self):
+        def hex_list(text):
+            return [int(value, 0) for value in text.replace("\n", " ").split(",")
+                    if value.strip()]
+
+        header = self.rawkey
+        amiga = {}
+        letters = hex_list(re.search(r"kLetters\[26\] = \{([^}]*)\}", header).group(1))
+        for at, code in enumerate(letters):
+            amiga[0x04 + at] = code
+        keypad = hex_list(re.search(r"kKeypadKeys\[\] = \{([^}]*)\}", header).group(1))
+        low = int(re.search(r"kKeypadLow = 0x([0-9A-Fa-f]+)", header).group(1), 16)
+        for at, code in enumerate(keypad):
+            amiga[low + at] = code
+        function = re.search(r"constexpr u8 hid_to_amiga\(u8 usage\) \{(.*?)\n\}",
+                             header, re.S).group(1)
+        digits = re.search(
+            r"usage >= 0x1E && usage <= 0x27\) \{\s*"
+            r"return static_cast<u8>\(usage - 0x([0-9A-Fa-f]+)\);", function)
+        for usage in range(0x1E, 0x28):
+            amiga[usage] = usage - int(digits.group(1), 16)
+        fkeys = re.search(
+            r"usage >= 0x3A && usage <= 0x43\) \{\s*"
+            r"return static_cast<u8>\(0x([0-9A-Fa-f]+) \+ usage - 0x([0-9A-Fa-f]+)\);",
+            function)
+        base, offset = (int(value, 16) for value in fkeys.groups())
+        for usage in range(0x3A, 0x44):
+            amiga[usage] = base + usage - offset
+        for usage, code in re.findall(
+                r"case 0x([0-9A-Fa-f]+):\s*return 0x([0-9A-Fa-f]+);", function):
+            amiga[int(usage, 16)] = int(code, 16)
+        caps_usage = int(re.search(r"kUsageCapsLock = 0x([0-9A-Fa-f]+)",
+                                   self.keymap).group(1), 16)
+        caps_code = int(re.search(r"kAmigaCapsLock = 0x([0-9A-Fa-f]+)",
+                                  header).group(1), 16)
+        amiga[caps_usage] = caps_code
+        no_key = int(re.search(r"kNoAmigaKey = 0x([0-9A-Fa-f]+)", header).group(1), 16)
+        expected = {}
+        for usage in range(0x04, 0x66):
+            code = amiga.get(usage, no_key)
+            expected[usage] = None if code == no_key else code
+        table = {hid: code for _, hid, code in devlink.KEYS if 0x04 <= hid <= 0x65}
+        self.assertEqual(table, expected)
+        self.assertEqual({hid for _, hid, _ in devlink.KEYS},
+                         set(range(0x04, 0x66)) | set(range(0xE0, 0xE8)))
+        modifiers = hex_list(re.search(r"kModifierCodes\[8\] = \{([^}]*)\}",
+                                       header).group(1))
+        self.assertEqual({0xE0 + at: code for at, code in enumerate(modifiers)},
+                         {hid: code for _, hid, code in devlink.KEYS
+                          if 0xE0 <= hid <= 0xE7})
 
 
 if __name__ == "__main__":
