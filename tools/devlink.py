@@ -26,14 +26,15 @@ The PC connects to Hombre on TCP port 6510 and runs Noise XX
 2-byte big-endian length and one Noise message; after the handshake each
 message holds one plaintext: a type byte, then the body.
 
-The key, type, mouse and joy commands send input over INPUT; they need
-a kernel whose WELCOME reports version 2 or newer.
+The key, type, mouse, joy and script commands send input over INPUT; they
+need a kernel whose WELCOME reports version 2 or newer.
 """
 import argparse
 import hashlib
 import hmac
 import os
 import re
+import shlex
 import signal
 import socket
 import struct
@@ -119,6 +120,7 @@ MOUSE_DOUBLE_MS = 80
 JOY_HOLD_MS = 100
 JOY_GAP_MS = 60
 MAX_INPUT_VALUE = 32767
+WAIT_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # Commands whose tokens may start with - and are read by the command itself.
 TOKEN_COMMANDS = {"key", "type", "mouse", "joy"}
 
@@ -1810,6 +1812,142 @@ def send_input(link, events, timeout):
             raise LinkClosed("Hombre played %d of %d input events" % (played, len(chunk)))
 
 
+def sleep_seconds(seconds):
+    """Sleeps on the PC, separate from time.sleep so tests can replace it."""
+    time.sleep(seconds)
+
+
+def ping_once(link, timeout):
+    """Sends a PING and waits for a PONG."""
+    token = int.from_bytes(os.urandom(4), "little")
+    link.send(struct.pack("<BI", PING, token))
+    link.wait({PONG}, timeout)
+
+
+def wait_step(link, seconds, timeout):
+    """Sleeps on the PC, pinging Hombre between slices so its idle timeout stays off."""
+    left = seconds
+    while left > 0:
+        part = min(left, PING_SECONDS)
+        sleep_seconds(part)
+        left -= part
+        if left > 0:
+            ping_once(link, timeout)
+
+
+def parse_wait_seconds(text):
+    """The non-negative decimal seconds of wait."""
+    if WAIT_NUMBER.fullmatch(text):
+        return float(text)
+    if text.startswith("-") and WAIT_NUMBER.fullmatch(text[1:]):
+        raise ToolError("%r is not a number of seconds: give zero or more." % text,
+                        EXIT_FAILED)
+    raise ToolError("%r is not a number of seconds." % text, EXIT_FAILED)
+
+
+def script_line_words(line):
+    """The words of one script line: ';' separate, '#' comments, shell quoting."""
+    lex = shlex.shlex(line, posix=True, punctuation_chars=";")
+    lex.whitespace_split = True
+    lex.commenters = "#"
+    return list(lex)
+
+
+def script_commands(text):
+    """(line number, words) of each command in a script's text."""
+    commands = []
+    for number, line in enumerate(text.splitlines(), 1):
+        try:
+            words = script_line_words(line)
+        except ValueError as error:
+            raise ToolError("line %d: %s" % (number, error), EXIT_FAILED) from error
+        command = []
+        for word in words + [";"]:
+            separator = word and all(char == ";" for char in word)
+            if not separator:
+                command.append(word)
+            elif command:
+                commands.append((number, command))
+                command = []
+    return commands
+
+
+def script_options(tokens, spec):
+    """split_options for a script command, with the separator main() puts there."""
+    options, rest = split_options(["--"] + tokens, spec)
+    if options["help"]:
+        token = next((word for word in tokens if word in ("-h", "--help")), "--help")
+        raise ToolError("%s is not a script command" % token, EXIT_FAILED)
+    return options, rest
+
+
+def parse_script_command(words):
+    """The effect of one script command: ("input", events) or ("wait", seconds)."""
+    name, tokens = words[0], words[1:]
+    if name == "key":
+        options, specs = script_options(tokens, KEY_OPTIONS)
+        if options["--list"]:
+            raise ToolError("--list is not a script command", EXIT_FAILED)
+        if not specs:
+            raise ToolError("key needs a key", EXIT_FAILED)
+        return "input", parse_key_specs(specs, options["--hold"], options["--gap"])
+    if name == "type":
+        options, text_words = script_options(tokens, TYPE_OPTIONS)
+        text = unescape(" ".join(text_words))
+        if not text and not options["--enter"]:
+            raise ToolError("type needs text", EXIT_FAILED)
+        return "input", build_type_events(text, options["--keymap"],
+                                          options["--enter"], options["--hold"],
+                                          options["--gap"])
+    if name == "mouse":
+        options, actions = script_options(tokens, MOUSE_OPTIONS)
+        return "input", parse_mouse_specs(actions, options["--abs"],
+                                          options["--hold"], options["--gap"])
+    if name == "joy":
+        options, actions = script_options(tokens, JOY_OPTIONS)
+        if not actions:
+            raise ToolError("the port is 1 or 2", EXIT_FAILED)
+        return "input", parse_joy_specs(parse_joy_port(actions[0]), actions[1:],
+                                        options["--hold"], options["--gap"])
+    if name == "wait":
+        if len(tokens) != 1:
+            raise ToolError("wait needs one number of seconds", EXIT_FAILED)
+        return "wait", parse_wait_seconds(tokens[0])
+    if name == "release":
+        if tokens:
+            raise ToolError("release takes no arguments", EXIT_FAILED)
+        return "input", [(0, IN_RELEASE, 0, 0, 0)]
+    raise ToolError("unknown command '%s'" % name, EXIT_FAILED)
+
+
+def parse_script(text):
+    """The commands of a script: (line, ("input", events) or ("wait", seconds))."""
+    commands = []
+    for line, words in script_commands(text):
+        try:
+            commands.append((line, parse_script_command(words)))
+        except ToolError as error:
+            raise ToolError("line %d: %s" % (line, error), error.code) from error
+    if not commands:
+        raise ToolError("the script is empty", EXIT_FAILED)
+    return commands
+
+
+def read_script(args):
+    """The script's text from -e, from FILE, or from stdin for - or no FILE."""
+    if args.eval is not None and args.file is not None:
+        raise ToolError("Give -e TEXT or a FILE, not both.", EXIT_FAILED)
+    if args.eval is not None:
+        return args.eval
+    if args.file is None or args.file == "-":
+        return sys.stdin.read()
+    try:
+        return Path(args.file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise ToolError("cannot read %s: %s" % (
+            args.file, getattr(error, "strerror", None) or error), EXIT_FAILED) from error
+
+
 def print_key_list():
     """Prints the key names, HID usages and Amiga raw codes, a key per line."""
     for names, hid, amiga in KEYS:
@@ -1894,6 +2032,30 @@ def cmd_joy(args, config):
 
     def action(link):
         send_input(link, events, args.timeout)
+        return EXIT_OK
+    return with_link(args, config, action)
+
+
+def cmd_script(args, config):
+    try:
+        commands = parse_script(read_script(args))
+    except ToolError as error:
+        print(error, file=sys.stderr)
+        return error.code
+
+    def action(link):
+        for line, (kind, value) in commands:
+            try:
+                if kind == "wait":
+                    wait_step(link, value, args.timeout)
+                else:
+                    send_input(link, value, args.timeout)
+            except ToolError as error:
+                raise ToolError("line %d: %s" % (line, error), error.code) from error
+            except LinkClosed as error:
+                raise ToolError("line %d: %s" % (line, error), EXIT_PROTOCOL) from error
+            except OSError as error:
+                raise ToolError("line %d: %s" % (line, error), EXIT_CONNECT) from error
         return EXIT_OK
     return with_link(args, config, action)
 
@@ -2325,6 +2487,26 @@ def main(argv=None):
     joy_parser.add_argument("tokens", metavar="PORT [ACTION...]",
                             nargs=argparse.REMAINDER,
                             help="the port, then the actions to play")
+    script_parser = commands.add_parser(
+        "script", help="play a script of input commands on Hombre",
+        description="Runs a script of input commands over one connection: key, type, "
+                    "mouse and joy take the same arguments and options as the "
+                    "commands, wait SECONDS sleeps on the PC (pinging Hombre so its "
+                    "idle timeout does not fire), and release lets go of every key, "
+                    "mouse button and joystick switch. Commands are separated by "
+                    "newlines or ';'; '#' starts a comment and words are quoted as in "
+                    "a shell. The whole script is checked before connecting, and a "
+                    "failure names the line it happened on. Keys held with +NAME stay "
+                    "down across lines until -NAME, release or the end of the script; "
+                    "the connection then ends and the kernel lets go. With -e, TEXT "
+                    "is the script; FILE '-' or no FILE reads standard input. Needs a "
+                    "kernel of version 2 or newer. Exit codes: 0 played, 1 refused or "
+                    "bad script, 5 busy, 2 connect, 3 protocol. Example: "
+                    "devlink.py script -e 'key f12; wait 1; key f12'")
+    script_parser.add_argument("-e", "--eval", metavar="TEXT",
+                               help="run TEXT as the script")
+    script_parser.add_argument("file", metavar="FILE", nargs="?",
+                               help="the script to run ('-' for standard input)")
     token_parsers = {"key": key_parser, "type": type_parser,
                      "mouse": mouse_parser, "joy": joy_parser}
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -2334,7 +2516,7 @@ def main(argv=None):
     config = Config(args.config)
     try:
         return {"key": cmd_key, "type": cmd_type,
-                "mouse": cmd_mouse, "joy": cmd_joy,
+                "mouse": cmd_mouse, "joy": cmd_joy, "script": cmd_script,
                 "pair": cmd_pair, "ping": cmd_ping, "put": cmd_put,
                 "run": cmd_run, "insert": cmd_insert, "eject": cmd_eject,
                 "log": cmd_log, "install": cmd_install, "save": cmd_save,

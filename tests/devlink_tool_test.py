@@ -1926,6 +1926,269 @@ class InputTest(ScriptedTest):
                          [(0, devlink.IN_STICK_UP, (1 << 4) | 4, 0, 0)])
 
 
+class ScriptParseTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = folder.name
+        self.config = os.path.join(self.dir, "cfg")
+
+    def run_without_link(self, argv, stdin=None):
+        saved_open, saved_stdin = devlink.open_link, sys.stdin
+        calls = []
+
+        def connect(args, config):
+            calls.append(1)
+            raise devlink.ToolError("connected", devlink.EXIT_CONNECT)
+        devlink.open_link = connect
+        if stdin is not None:
+            sys.stdin = io.StringIO(stdin)
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = devlink.main(["--config", self.config] + argv)
+        finally:
+            devlink.open_link, sys.stdin = saved_open, saved_stdin
+        return rc, out.getvalue(), err.getvalue(), len(calls)
+
+    def test_semicolons_comments_and_quoting_split_commands(self):
+        commands = devlink.parse_script(
+            'key f12 # comment\n'
+            'key --hold 100 f12; type "a;b # c"\n'
+            "type --keymap us 'dir'\n"
+            'key +shift a -shift\n')
+        self.assertEqual(commands, [
+            (1, ("input", devlink.parse_key_specs(["f12"], devlink.KEY_HOLD_MS,
+                                                  devlink.KEY_GAP_MS))),
+            (2, ("input", devlink.parse_key_specs(["f12"], 100, devlink.KEY_GAP_MS))),
+            (2, ("input", devlink.build_type_events("a;b # c", "se", False,
+                                                    devlink.TYPE_HOLD_MS,
+                                                    devlink.TYPE_GAP_MS))),
+            (3, ("input", devlink.build_type_events("dir", "us", False,
+                                                    devlink.TYPE_HOLD_MS,
+                                                    devlink.TYPE_GAP_MS))),
+            (4, ("input", devlink.parse_key_specs(["+shift", "a", "-shift"],
+                                                  devlink.KEY_HOLD_MS,
+                                                  devlink.KEY_GAP_MS)))])
+
+    def test_wait_parses_decimal_seconds(self):
+        self.assertEqual(devlink.parse_script("wait 0.5"), [(1, ("wait", 0.5))])
+        self.assertEqual(devlink.parse_script("wait 25"), [(1, ("wait", 25.0))])
+        self.assertEqual(devlink.parse_script("wait 0"), [(1, ("wait", 0.0))])
+
+    def test_errors_name_the_command_line(self):
+        cases = [
+            ("key a\nkey b\nkey nope\nkey c\n", "line 3: unknown key 'nope'"),
+            ("key a\nkey b; bogus\n", "line 2: unknown command 'bogus'"),
+            ("foo\n", "line 1: unknown command 'foo'"),
+            ("wait abc\n", "line 1: 'abc' is not a number of seconds."),
+            ("wait -1\n", "line 1: '-1' is not a number of seconds: give zero or more."),
+            ("key --help\n", "line 1: --help is not a script command"),
+            ("key -h\n", "line 1: -h is not a script command"),
+            ("key --list\n", "line 1: --list is not a script command"),
+            ("release now\n", "line 1: release takes no arguments"),
+        ]
+        for text, message in cases:
+            with self.subTest(text=text):
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.parse_script(text)
+                self.assertEqual(str(raised.exception), message)
+                self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_an_empty_script_is_an_error(self):
+        for text in ("", "  \n", "# only a comment\n\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(devlink.ToolError) as raised:
+                    devlink.parse_script(text)
+                self.assertEqual(str(raised.exception), "the script is empty")
+                self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
+
+    def test_a_parse_error_connects_and_sends_nothing(self):
+        rc, out, err, calls = self.run_without_link(
+            ["script", "-e", "key a\nfoo\nkey b\n"])
+        self.assertEqual((rc, out, err, calls),
+                         (devlink.EXIT_FAILED, "", "line 2: unknown command 'foo'\n", 0))
+
+    def test_eval_file_and_standard_input_run_the_same_script(self):
+        path = os.path.join(self.dir, "actions.script")
+        Path(path).write_text("key f12\n", encoding="utf-8")
+        for argv, stdin in ((["script", "-e", "key f12"], None),
+                            (["script", path], None),
+                            (["script", "-"], "key f12\n"),
+                            (["script"], "key f12\n")):
+            with self.subTest(argv=argv):
+                rc, out, err, calls = self.run_without_link(argv, stdin)
+                self.assertEqual((rc, out, err, calls),
+                                 (devlink.EXIT_CONNECT, "", "connected\n", 1))
+
+    def test_eval_and_a_file_together_are_refused(self):
+        rc, out, err, calls = self.run_without_link(
+            ["script", "-e", "key f12", "actions.script"])
+        self.assertEqual((rc, out, calls), (devlink.EXIT_FAILED, "", 0))
+        self.assertIn("-e", err)
+
+    def test_an_unreadable_file_is_refused(self):
+        missing = os.path.join(self.dir, "missing.script")
+        rc, out, err, calls = self.run_without_link(["script", missing])
+        self.assertEqual((rc, out, calls), (devlink.EXIT_FAILED, "", 0))
+        self.assertTrue(err.startswith("cannot read %s: " % missing))
+
+
+class ScriptTest(ScriptedTest):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = folder.name
+        self.config = os.path.join(self.dir, "cfg")
+
+    def answer_input(self, plain):
+        self.assertEqual(plain[0], devlink.INPUT)
+        return [done(devlink.INPUT, (len(plain) - 1) // 8)]
+
+    def run_tool(self, link, argv):
+        saved = devlink.open_link
+        connections = []
+
+        def connect(args, config):
+            connections.append(1)
+            return link
+        devlink.open_link = connect
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = devlink.main(["--config", self.config] + argv)
+        finally:
+            devlink.open_link = saved
+        return rc, out.getvalue(), err.getvalue(), len(connections)
+
+    def patch_sleep(self):
+        slices = []
+        saved = devlink.sleep_seconds
+        devlink.sleep_seconds = slices.append
+        self.addCleanup(setattr, devlink, "sleep_seconds", saved)
+        return slices
+
+    def test_a_script_runs_every_command_over_one_connection(self):
+        slices = self.patch_sleep()
+        link, hombre = self.connect(self.answer_input)
+        script = ("key a\n"
+                  "wait 1\n"
+                  "mouse 5 -5\n"
+                  "joy 1 fire\n"
+                  "release\n"
+                  "type --keymap us 'dir'\n")
+        rc, out, err, connections = self.run_tool(link, ["script", "-e", script])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_OK, "", "", 1))
+        self.assertEqual(slices, [1.0])
+        self.assertEqual([message[0] for message in hombre.received],
+                         [devlink.INPUT] * 5)
+        self.assertEqual([input_events(message) for message in hombre.received], [
+            devlink.parse_key_specs(["a"], devlink.KEY_HOLD_MS, devlink.KEY_GAP_MS),
+            devlink.parse_mouse_specs(["5", "-5"], False, devlink.MOUSE_HOLD_MS,
+                                      devlink.MOUSE_GAP_MS),
+            devlink.parse_joy_specs(1, ["fire"], devlink.JOY_HOLD_MS,
+                                    devlink.JOY_GAP_MS),
+            [(0, devlink.IN_RELEASE, 0, 0, 0)],
+            devlink.build_type_events("dir", "us", False, devlink.TYPE_HOLD_MS,
+                                      devlink.TYPE_GAP_MS)])
+
+    def test_wait_sleeps_in_ping_sized_slices_between_pings(self):
+        slices = self.patch_sleep()
+        saved_ping = devlink.PING_SECONDS
+        devlink.PING_SECONDS = 10.0
+        self.addCleanup(setattr, devlink, "PING_SECONDS", saved_ping)
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err, connections = self.run_tool(
+            link, ["script", "-e", "key a; wait 25; key b"])
+        self.assertEqual((rc, out, err), (devlink.EXIT_OK, "", ""))
+        self.assertEqual(slices, [10.0, 10.0, 5.0])
+        self.assertEqual([message[0] for message in hombre.received],
+                         [devlink.INPUT, devlink.PING, devlink.PING, devlink.INPUT])
+
+    def test_held_keys_stay_down_across_lines(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err, connections = self.run_tool(
+            link, ["script", "-e", "key +shift\nkey a -shift\n"])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_OK, "", "", 1))
+        self.assertEqual([input_events(message) for message in hombre.received], [
+            [(0, devlink.IN_KEY_DOWN, 0xE1, 0, 0)],
+            [(0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+             (devlink.KEY_HOLD_MS, devlink.IN_KEY_UP, 0x04, 0, 0),
+             (devlink.KEY_GAP_MS, devlink.IN_KEY_UP, 0xE1, 0, 0)]])
+
+    def test_a_busy_failure_names_the_line_and_stops_the_script(self):
+        seen = []
+
+        def answer(plain):
+            seen.append(plain)
+            if len(seen) == 2:
+                return [failed(devlink.INPUT, b"busy")]
+            return [done(devlink.INPUT, (len(plain) - 1) // 8)]
+
+        link, hombre = self.connect(answer)
+        rc, out, err, connections = self.run_tool(
+            link, ["script", "-e", "key a\nkey b\nkey c\n"])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_BUSY, "", "line 2: busy\n", 1))
+        self.assertEqual(len(hombre.received), 2)
+
+    def test_an_old_kernel_is_refused_before_sending(self):
+        old = H(WELCOME_PLAIN)
+        old = old[:2] + struct.pack("<H", 1) + old[4:]
+        link, hombre = self.connect(self.answer_input, welcome=old)
+        rc, out, err, connections = self.run_tool(link, ["script", "-e", "key f12\n"])
+        self.assertEqual((rc, out, connections), (devlink.EXIT_FAILED, "", 1))
+        self.assertEqual(err, "line 1: Hombre's kernel takes no input over the link: "
+                             "boot a newer one.\n")
+        self.assertEqual(hombre.received, [])
+
+    def test_negative_tokens_inside_a_script_reach_the_commands(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err, connections = self.run_tool(
+            link, ["script", "-e", "key -shift; mouse -5 -5"])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_OK, "", "", 1))
+        self.assertEqual([input_events(message) for message in hombre.received], [
+            [(0, devlink.IN_KEY_UP, 0xE1, 0, 0)],
+            [(0, devlink.IN_MOVE, 0, -5, -5)]])
+
+    def test_release_sends_one_release_event(self):
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err, connections = self.run_tool(link, ["script", "-e", "release"])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_OK, "", "", 1))
+        self.assertEqual(len(hombre.received), 1)
+        self.assertEqual(input_events(hombre.received[0]),
+                         [(0, devlink.IN_RELEASE, 0, 0, 0)])
+
+    def test_a_script_file_runs_over_the_link(self):
+        path = os.path.join(self.dir, "actions.script")
+        Path(path).write_text("key a\n", encoding="utf-8")
+        link, hombre = self.connect(self.answer_input)
+        rc, out, err, connections = self.run_tool(link, ["script", path])
+        self.assertEqual((rc, out, err, connections),
+                         (devlink.EXIT_OK, "", "", 1))
+        self.assertEqual(input_events(hombre.received[0]),
+                         [(0, devlink.IN_KEY_DOWN, 0x04, 0, 0),
+                          (devlink.KEY_HOLD_MS, devlink.IN_KEY_UP, 0x04, 0, 0)])
+
+    def test_script_help_names_the_grammar_and_needs_version_two(self):
+        saved = devlink.open_link
+        devlink.open_link = lambda args, config: self.fail("--help connected")
+        self.addCleanup(setattr, devlink, "open_link", saved)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                devlink.main(["--config", self.config, "script", "--help"])
+        self.assertEqual((raised.exception.code, err.getvalue()), (0, ""))
+        help_text = " ".join(out.getvalue().split())
+        for word in ("key", "wait", "release", "version 2",
+                     "script -e 'key f12; wait 1; key f12'"):
+            self.assertIn(word, help_text)
+
+
 class KeyTableDriftTest(unittest.TestCase):
     """The key tables stay in step with the kernel's own headers."""
 
