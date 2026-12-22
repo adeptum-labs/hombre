@@ -53,10 +53,9 @@
 // no fast RAM, and its data accesses to chip RAM wait for the chip bus; that
 // is not modelled (no bus share is applied to the 68020 either), so code
 // that moves much data runs faster than on the real machine. AGA fetch modes
-// are not considered. Counted waits on the 68020 keep the 68000-cycle
-// approximation, and delay-loop counted halts are for the 68000 only, so a
-// 68020 delay loop is paced per block with the 68020 table. A paced 68020
-// runs register-bound code roughly 4-6 times as fast as a paced 68000, more
+// are not considered. Counted waits and delay loops halt and are timed on
+// the 68020 with its own table, like the 68000's. A paced 68020 runs
+// register-bound code roughly 4-6 times as fast as a paced 68000, more
 // than the clock's 2x, as the real chip does.
 //
 // An instruction the table does not give costs 4 * words + 4 cycles on the

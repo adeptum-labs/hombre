@@ -34,6 +34,7 @@ using namespace hombre::m68k;
 namespace {
 
 constexpr u32 kPal68000 = 7093790;
+constexpr u32 kPal68020 = 14187580;
 constexpr u32 kNtsc68000 = 7159090;
 constexpr u32 kLeaveEvent = 4;
 // The rig's guest is 16 MiB, below kChipBytes: its last page is the highest
@@ -861,24 +862,39 @@ void an_unpaced_chain_does_not_halt_a_counted_delay_loop() {
     CHECK(pace.calls >= 1u);
 }
 
-// A paced 68020 recognises the loop but does not halt for its turns.
-void a_paced_68020_does_not_halt_a_counted_delay_loop() {
+// DBF D7,* counts its word down to 0xFFFF with no memory read: paced on a
+// 68020 it halts for the turns left, 6 cycles a turn and all plain (a 68020
+// counts no instruction fetch on the chip bus), and its word is left right
+// after the halt. The turns it ran before the halt are charged ahead of the
+// clock, so the halt ends where all the turns of the word have their time.
+void a_paced_68020_halts_a_counted_delay_loop() {
     Rig020 r(CpuModel::M68020);
     FakeClock clock;
     PaceFlag pace;
-    start_paced(clock, pace);
+    start_paced(clock, pace, kPal68020);
     r.program(kCode, {0x51CF, 0xFFFE});  // DBF D7,*
-    r.cpu().d[7] = 0x12340200u;
-    clock.on_halt = [&] { return true; };
+    r.cpu().d[7] = 0x1234FFFFu;
+    const u64 start = clock.now;
+    u64 halt_until = 0;
+    clock.on_halt = [&] {
+        halt_until = clock.halt_until;
+        clock.now = clock.halt_until;
+        return true;
+    };
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
-    CHECK_EQ(clock.halt_calls, 0u);
+    CHECK_EQ(clock.halt_calls, 1u);
+    // The lead of the turns run before the halt and the turns left are each
+    // cut to whole microseconds.
+    const u64 whole = start + pace_us(0xFFFFu * 6u, kPal68020);
+    CHECK(halt_until <= whole && halt_until + 2 >= whole);
     CHECK_EQ(r.cpu().d[7], 0x1234FFFFu);
-    CHECK(pace.calls >= 1u);
+    CHECK_EQ(g_jit020.pace_halts(), 0u);
 }
 
-// SUBQ.L #1,D0 ; BNE.S back reads nothing too: it halts paced on a 68000 and
-// runs its turns elsewhere.
-void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
+// SUBQ.L #1,D0 ; BNE.S back reads nothing too: it halts paced on either
+// processor, for 999 turns of its own cycles (18 on the 68000, 8 on the
+// 68020), and runs its turns unpaced.
+void a_counted_subtracting_delay_halts_only_on_a_paced_processor() {
     {
         Rig020 r(CpuModel::M68000);
         FakeClock clock;
@@ -916,7 +932,29 @@ void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
         Rig020 r(CpuModel::M68020);
         FakeClock clock;
         PaceFlag pace;
-        start_paced(clock, pace);
+        start_paced(clock, pace, kPal68020);
+        r.program(kCode, {0x5380, 0x66FC});
+        r.cpu().d[0] = 1000;
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        // SUBQ.L #1,D0 is 2 cycles and a taken BNE.S 6.
+        const u64 whole = start + pace_us(999u * 8u, kPal68020);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
+        CHECK_EQ(r.cpu().d[0], 0u);
+    }
+    {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace, kPal68020);
         r.program(kCode, {0x5380, 0x66FC});
         r.cpu().d[0] = 200;
         clock.on_halt = [&] { return true; };
@@ -928,8 +966,9 @@ void a_counted_subtracting_delay_halts_only_on_a_paced_68000() {
 }
 
 // MOVE.W #$F000,D7 ; DBF D7,* in chip memory counts 0xF001 turns down to
-// 0xFFFF: a paced 68000 halts for their time at the bus share, and at maximum
-// speed for their chip bus time alone.
+// 0xFFFF: a paced 68000 halts for their time at the bus share, a paced 68020
+// for their plain 6 cycles a turn (it makes no data access), and at maximum
+// speed only for the 68000's chip bus time.
 void a_counted_delay_in_chip_memory_halts_for_the_bus_share() {
     {
         Rig020 r(CpuModel::M68000);
@@ -972,6 +1011,28 @@ void a_counted_delay_in_chip_memory_halts_for_the_bus_share() {
         CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
     }
     {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace, kPal68020);
+        BusMeter bus(436);
+        r.program(kCode, {0x3E3C, 0xF000, 0x51CF, 0xFFFE});
+        const u64 start = clock.now;
+        u64 halt_until = 0;
+        clock.on_halt = [&] {
+            halt_until = clock.halt_until;
+            clock.now = clock.halt_until;
+            return true;
+        };
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.halt_calls, 1u);
+        // DBF D7,* is 6 plain cycles a turn on the 68020, so free does not
+        // scale it, and MOVE.W #$F000,D7 is outside the loop.
+        const u64 whole = start + pace_us(0xF001u * 6u, kPal68020);
+        CHECK(halt_until <= whole && halt_until + 2 >= whole);
+        CHECK_EQ(r.cpu().d[7] & 0xFFFFu, 0xFFFFu);
+    }
+    {
         Rig020 r(CpuModel::M68000);
         FakeClock clock;
         PaceFlag pace;
@@ -995,9 +1056,10 @@ void a_counted_delay_in_chip_memory_halts_for_the_bus_share() {
     }
 }
 
-// A counted delay at maximum speed halts only for chip-bus turns: in fast
-// memory, or on a 68020, there are none and the turns run on.
-void a_counted_delay_in_fast_memory_or_on_a_68020_does_not_halt_at_maximum_speed() {
+// A counted delay at maximum speed halts only for the chip bus part, and a
+// 68020 loop with no data access has none: in fast memory on either
+// processor, or in chip memory on a 68020, the turns run on.
+void a_counted_delay_without_a_chip_bus_lane_does_not_halt_at_maximum_speed() {
     {
         Rig020 r(CpuModel::M68000);
         FakeClock clock;
@@ -1566,10 +1628,10 @@ int main() {
     a_paced_68000_halts_a_counted_delay_loop();
     a_paced_68000_halts_a_dbcc_delay_whose_condition_counts();
     an_unpaced_chain_does_not_halt_a_counted_delay_loop();
-    a_paced_68020_does_not_halt_a_counted_delay_loop();
-    a_counted_subtracting_delay_halts_only_on_a_paced_68000();
+    a_paced_68020_halts_a_counted_delay_loop();
+    a_counted_subtracting_delay_halts_only_on_a_paced_processor();
     a_counted_delay_in_chip_memory_halts_for_the_bus_share();
-    a_counted_delay_in_fast_memory_or_on_a_68020_does_not_halt_at_maximum_speed();
+    a_counted_delay_without_a_chip_bus_lane_does_not_halt_at_maximum_speed();
     bus_model_off_charges_the_table_cycles();
     a_paced_68000_in_chip_memory_waits_for_the_bus();
     a_chip_memory_loop_at_maximum_speed_waits_for_the_bus();

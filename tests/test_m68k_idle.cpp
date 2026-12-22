@@ -26,6 +26,7 @@
 
 #include "m68k_decode.hpp"
 #include "m68k_idle.hpp"
+#include "m68k_timing.hpp"
 #include "check.hpp"
 
 using namespace hombre;
@@ -253,7 +254,8 @@ void pc_relative_immediate_operands_count_from_after_the_immediate() {
 }
 
 // The words at kAt, and whether they make a longer loop that only waits.
-bool recognise_run(std::initializer_list<u16> words, IdleRun& out) {
+bool recognise_run(std::initializer_list<u16> words, IdleRun& out,
+                   CpuModel model = CpuModel::M68000) {
     std::vector<u8> bytes(0x2000);
     u32 at = kAt;
     for (u16 word : words) {
@@ -261,7 +263,7 @@ bool recognise_run(std::initializer_list<u16> words, IdleRun& out) {
         bytes[at++] = static_cast<u8>(word);
     }
     const GuestMemory memory{bytes.data(), static_cast<u32>(bytes.size())};
-    return idle_run_at(memory, kAt, kNoMask, out);
+    return idle_run_at(memory, kAt, kNoMask, out, model);
 }
 
 bool run_recognised_words(const std::vector<u16>& words) {
@@ -555,6 +557,35 @@ void a_counted_wait_turn_takes_its_68000_cycles() {
     // tst.w $dff01e.l: 4 + 12; subq.w #1,d0: 4; bne.s taken: 10.
     CHECK(recognise_run({0x4A79, 0x00DF, 0xF01E, 0x5340, 0x66F6}, run));
     CHECK_EQ(idle_run_turn_cycles(run), 30u);
+    CHECK_EQ(run.turn_cycles, 30u);
+}
+
+void a_counted_wait_turn_takes_its_68020_cycles() {
+    IdleRun run{};
+    // btst #1,$1f(a6): 4 + 5; bne.s not taken: 4; subq.l #1,d2: 2;
+    // bne.s taken: 6.
+    CHECK(recognise_run({0x082E, 0x0001, 0x001F, 0x6606, 0x5382, 0x66F4}, run,
+                        CpuModel::M68020));
+    const u32 toki = timing::fall_cycles(run.insns[0], CpuModel::M68020) +
+                     timing::fall_cycles(run.insns[1], CpuModel::M68020) +
+                     timing::fall_cycles(run.insns[2], CpuModel::M68020) +
+                     timing::cycles(run.insns[3], CpuModel::M68020);
+    CHECK_EQ(toki, 21u);
+    CHECK_EQ(idle_run_turn_cycles(run, CpuModel::M68020), toki);
+    CHECK_EQ(run.turn_cycles, toki);
+    // tst.w $dff01e.l: 2 + 4; subq.w #1,d0: 2; bne.s taken: 6.
+    CHECK(recognise_run({0x4A79, 0x00DF, 0xF01E, 0x5340, 0x66F6}, run,
+                        CpuModel::M68020));
+    const u32 beam = timing::fall_cycles(run.insns[0], CpuModel::M68020) +
+                     timing::fall_cycles(run.insns[1], CpuModel::M68020) +
+                     timing::cycles(run.insns[2], CpuModel::M68020);
+    CHECK_EQ(beam, 14u);
+    CHECK_EQ(idle_run_turn_cycles(run, CpuModel::M68020), beam);
+    CHECK_EQ(run.turn_cycles, beam);
+    // On the 68000 the same loops keep the hand table's cycles.
+    CHECK(recognise_run({0x082E, 0x0001, 0x001F, 0x6606, 0x5382, 0x66F4}, run));
+    CHECK_EQ(run.turn_cycles, 42u);
+    CHECK(recognise_run({0x4A79, 0x00DF, 0xF01E, 0x5340, 0x66F6}, run));
     CHECK_EQ(run.turn_cycles, 30u);
 }
 
@@ -1242,6 +1273,7 @@ int main() {
     loops_that_carry_or_change_more_are_not_long_waits();
     a_counted_wait_is_a_longer_wait();
     a_counted_wait_turn_takes_its_68000_cycles();
+    a_counted_wait_turn_takes_its_68020_cycles();
     a_delay_loop_is_a_longer_wait();
     a_dbcc_closed_wait_is_a_longer_wait();
     a_dbcc_turn_counts_its_word_down();

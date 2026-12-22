@@ -25,6 +25,7 @@
 
 #include "m68k_cpu.hpp"
 #include "m68k_decode.hpp"
+#include "m68k_timing.hpp"
 #include "types.hpp"
 
 // Loops that only wait: a program that polls the beam, a hardware port or a
@@ -225,7 +226,8 @@ struct IdleRun {
     IdleCounterKind counter_kind = IdleCounterKind::Sub;
     u32 counter_step = 0;  // immediate subtracted each turn, 1 for a DBcc
     u32 counter_bytes = 0; // bytes of the counter: 1, 2 or 4
-    u32 turn_cycles = 0;   // 68000 cycles of a turn that goes round, 0 when none counter
+    u32 turn_cycles = 0;   // cycles of the processor's own table for a turn that goes
+                           // round, 0 when none counter
     u64 turn_lanes = 0;  // lanes of a turn that goes round (m68k_lanes.hpp), 0 when not worked out
     Insn insns[kIdleRunInsns];
 };
@@ -515,11 +517,12 @@ inline bool run_ea_cycles(const Ea& ea, bool long_ea, u32& out) {
 
 }
 
-// Clock cycles on the 68000 of one turn of run that goes round again; 0
-// when an instruction cannot be timed. A 68020 loop has its turn counted
-// the same way, on the 68020's clock. Exits (a Bcc that is not last) are
-// not taken, and the closing branch or DBcc is.
-inline u32 idle_run_turn_cycles(const IdleRun& run) {
+// Clock cycles of one turn of run that goes round again; 0 when the 68000
+// hand table cannot time it, which decides whether a turn can be timed at
+// all. A 68020 turn is then charged the 68020 table's cycles, cache case.
+// Exits (a Bcc that is not last) are not taken, and the closing branch or
+// DBcc is.
+inline u32 idle_run_turn_cycles(const IdleRun& run, CpuModel model = CpuModel::M68000) {
     u32 total = 0;
     const auto ea = [](const Ea& operand, Size size, u32& out) {
         return detail::run_ea_cycles(operand, size == Size::Long, out);
@@ -650,7 +653,16 @@ inline u32 idle_run_turn_cycles(const IdleRun& run) {
         }
         total += cycles;
     }
-    return total;
+    if (model != CpuModel::M68020 || total == 0) {
+        return total;
+    }
+    u32 cycles020 = 0;
+    for (u32 i = 0; i < run.count; ++i) {
+        const Insn& in = run.insns[i];
+        cycles020 += i + 1 == run.count ? timing::cycles(in, model)
+                                        : timing::fall_cycles(in, model);
+    }
+    return cycles020;
 }
 
 // Whether the code at pc, decoded from code with the address mask for the
@@ -738,7 +750,7 @@ inline bool idle_run_at(const GuestMemory& code, u32 pc, u32 address_mask, IdleR
     // A loop that reads no memory is a delay.
     out.delay = !out.reads;
     if (counter >= 0) {
-        const u32 cycles = idle_run_turn_cycles(out);
+        const u32 cycles = idle_run_turn_cycles(out, model);
         if (cycles == 0) {
             return false;
         }

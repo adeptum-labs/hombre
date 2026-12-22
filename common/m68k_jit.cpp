@@ -4162,18 +4162,16 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
     const u64 turn_n = fold_numerator(run.turn_lanes & core.lane_mask, model_, free);
     // A delay, or a loop a DBcc closes, halts for the turns' time: paced, or
     // at maximum speed for the chip bus part only. Without a chip-bus lane,
-    // or on a 68020, or unpaced in fast RAM, it was not recognised as waiting
-    // and runs on as before.
-    const bool timed_68000 = core.pace.hz != 0 && core.pace_live && now != 0 &&
-                             model_ == CpuModel::M68000 && turn_n != 0;
-    if (counted && (run.delay || db) && !timed_68000) {
+    // or unpaced in fast RAM, it is not timed and runs on as before.
+    const bool timed = core.pace.hz != 0 && core.pace_live && now != 0 && turn_n != 0;
+    if (counted && (run.delay || db) && !timed) {
         return true;
     }
     // The cycles charged ahead of the clock are turns of the loop that ran
     // before the halt: the halt's own time counts as turns only from where
     // those end.
     u64 start = now;
-    if (timed_68000) {
+    if (timed) {
         const i64 lead = pace_lead_us(core.pace, now);
         if (lead > 0) {
             start += static_cast<u64>(lead);

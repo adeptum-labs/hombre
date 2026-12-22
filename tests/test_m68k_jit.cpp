@@ -5881,6 +5881,9 @@ struct CountedBeam {
 // request: btst #1,$1f(a6); bne.s done; subq.l #1,d2; bne.s back.
 constexpr std::initializer_list<u16> kCountedWait = {0x082E, 0x0001, 0x001F, 0x6606,
                                                      0x5382, 0x66F4, 0x4E71};
+// A turn of kCountedWait on the 68020: btst 4 + 5; bne.s not taken 4;
+// subq.l #1,d2 2; bne.s taken 6.
+constexpr u32 kCountedWaitTurn020 = 21;
 
 void a_counted_wait_halts_and_counts_down_by_time() {
     constexpr u32 kClock = 7093790;
@@ -5944,6 +5947,76 @@ void a_counted_wait_times_out_in_the_processors_time() {
     CHECK_EQ(beam.reads - reads_at_halt, 1u);
     CHECK_EQ(r.cpu().d[2], 0u);
     g_jit.set_idle_hooks({});
+}
+
+void a_counted_wait_on_a_68020_halts_and_counts_down_by_time() {
+    constexpr u32 kClock = 14187580;
+    Rig r;
+    g_jit.set_cpu_model(CpuModel::M68020);
+    IdleHost idle;
+    CountedBeam beam;
+    beam.idle = &idle;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(kClock);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = 0xDFEFFF;
+    r.cpu().d[2] = 100000;
+    u32 reads_at_halt = 0;
+    idle.on_halt = [&] {
+        reads_at_halt = beam.reads;
+        idle.clock = idle.until;
+        beam.done = true;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK_EQ(beam.address, 0xDFF01Eu);
+    CHECK_EQ(beam.bytes, 1u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(idle.until, beam.now_us + 500);
+    CHECK_EQ(idle.until, beam.last_until);
+    // The halt lasted its 500 us, and the look after it moved the fake
+    // clock on another 50 us.
+    const u32 spent =
+        static_cast<u32>((500 + 50) * u64{kClock} / (u64{kCountedWaitTurn020} * 1000000));
+    CHECK_EQ(r.cpu().d[2], 100000u - reads_at_halt - spent);
+    g_jit.set_idle_hooks({});
+    g_jit.set_cpu_model(CpuModel::M68000);
+}
+
+void a_counted_wait_on_a_68020_times_out_in_the_processors_time() {
+    constexpr u32 kClock = 14187580;
+    Rig r;
+    g_jit.set_cpu_model(CpuModel::M68020);
+    IdleHost idle;
+    CountedBeam beam;
+    beam.idle = &idle;
+    beam.no_end = true;
+    CHECK(g_jit.set_hardware(beam.hooks()));
+    g_jit.set_idle_hooks(idle.hooks());
+    g_jit.set_cpu_clock(kClock);
+    r.program(kCode, kCountedWait);
+    r.cpu().a[6] = 0xDFEFFF;
+    r.cpu().d[2] = 100000;
+    u32 reads_at_halt = 0;
+    idle.on_halt = [&] {
+        reads_at_halt = beam.reads;
+        idle.clock = idle.until;
+    };
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(idle.halts.load(), 1u);
+    CHECK_EQ(beam.asked, 1u);
+    CHECK(beam.keeps_ok);
+    CHECK_EQ(beam.last_until, ~0ull);
+    const u64 counter_at_halt = 100000 - reads_at_halt;
+    CHECK_EQ(idle.until,
+             beam.now_us + (counter_at_halt - 1) * kCountedWaitTurn020 * 1000000 / kClock);
+    // The halt left one turn on the counter, which the next turn took off.
+    CHECK_EQ(beam.reads - reads_at_halt, 1u);
+    CHECK_EQ(r.cpu().d[2], 0u);
+    g_jit.set_idle_hooks({});
+    g_jit.set_cpu_model(CpuModel::M68000);
 }
 
 void a_counted_wait_does_not_halt_without_a_clock() {
@@ -7005,6 +7078,8 @@ int main() {
     a_longer_loop_that_reads_a_hardware_register_halts();
     a_counted_wait_halts_and_counts_down_by_time();
     a_counted_wait_times_out_in_the_processors_time();
+    a_counted_wait_on_a_68020_halts_and_counts_down_by_time();
+    a_counted_wait_on_a_68020_times_out_in_the_processors_time();
     a_counted_wait_does_not_halt_without_a_clock();
     a_counted_loop_on_memory_alone_spins_then_halts_to_the_counters_end();
     a_longer_loop_with_two_hardware_reads_does_not_halt();
