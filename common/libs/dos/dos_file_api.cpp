@@ -41,29 +41,27 @@ constexpr FunctionDef kInfo{dos_lvo::Info, "Info", DosOps::info, 2, {Reg::D1, Re
 
 // What a hunk load allocated, so that a failed load can give it back.
 struct SegmentTracker {
+    struct Segment {
+        u32 addr;
+        u32 bytes;
+    };
+
     Exec* exec;
-    u32 addr[kMaxHunks];
-    u32 bytes[kMaxHunks];
-    u32 count;
+    std::vector<Segment> segments;
 
     static u32 alloc(void* ctx, u32 bytes, u32 flags) {
         SegmentTracker& t = *static_cast<SegmentTracker*>(ctx);
-        if (t.count == kMaxHunks) {
-            return 0;
-        }
         const u32 at = t.exec->alloc_mem(bytes, MEMF_PUBLIC | flags);
         if (at != 0) {
-            t.addr[t.count] = at;
-            t.bytes[t.count] = bytes;
-            ++t.count;
+            t.segments.push_back({at, bytes});
         }
         return at;
     }
 
     void free_all() {
-        while (count > 0) {
-            --count;
-            exec->free_mem(addr[count], bytes[count]);
+        while (!segments.empty()) {
+            exec->free_mem(segments.back().addr, segments.back().bytes);
+            segments.pop_back();
         }
     }
 };
@@ -126,7 +124,7 @@ u32 Dos::load_seg_body(const char* path) {
         DosOps::set_io_err(*this, b, ERROR_FILE_NOT_OBJECT);
         return 0;
     }
-    SegmentTracker tracker{exec_, {}, {}, 0};
+    SegmentTracker tracker{exec_, {}};
     u32 seglist = 0;
     const HunkError loaded = hunk_load(m_->mem.base + file, got, m_->mem,
                                        HunkAllocator{SegmentTracker::alloc, &tracker}, seglist);

@@ -129,37 +129,17 @@ void DosOps::exit(void* ctx, Machine& m) {
 
 void DosOps::unload(Dos& d, u32 seglist) {
     const GuestMemory& mem = d.m_->mem;
-    // Code a library vector jumps into (SetFunction) or a slot of the BCPL
-    // global vector points into stays loaded, as the program that patched it
-    // left it.
-    {
-        u32 at = seglist;
-        for (u32 n = 0; at != 0 && n < kMaxHunks; ++n) {
-            const u64 link = native::guest_address(*d.m_, at << 2);
-            u32 size = 0;
-            u32 next = 0;
-            if (link < 4 || link + 4 > mem.ram_size ||
-                !mem.read32(static_cast<u32>(link - 4), size) ||
-                !mem.read32(static_cast<u32>(link), next)) {
-                break;
-            }
-            const u32 lo = static_cast<u32>(link - 4);
-            if (d.exec_->function_set_within(lo, lo + size) ||
-                bcpl_global_within(d, lo, lo + size)) {
-                LogLine().text("dos: seglist ").hex(seglist)
-                    .text(" kept loaded, a library vector or a BCPL global jumps into it")
-                    .send();
-                return;
-            }
-            at = next;
-        }
-    }
+    struct Segment {
+        u32 addr;
+        u32 bytes;
+    };
+    std::vector<Segment> segments;
     u32 bptr = seglist;
-    for (u32 n = 0; bptr != 0; ++n) {
-        if (n == kMaxHunks) {
-            LogLine().text("dos: unloaded only the first ").dec(kMaxHunks)
-                .text(" segments of seglist ").hex(seglist).send();
-            break;
+    for (ListLoop loop; bptr != 0;) {
+        if (loop.met(bptr)) {
+            LogLine().text("dos: seglist ").hex(seglist)
+                .text(" kept loaded, it goes round").send();
+            return;
         }
         // The seglist may come from the guest: the link goes through
         // the address mask as the 68000's would.
@@ -171,8 +151,21 @@ void DosOps::unload(Dos& d, u32 seglist) {
             !mem.read32(static_cast<u32>(link), next)) {
             break;
         }
-        d.exec_->free_mem(static_cast<u32>(link - 4), size);
+        // Code a library vector jumps into (SetFunction) or a slot of the
+        // BCPL global vector points into stays loaded, as the program that
+        // patched it left it.
+        const u32 at = static_cast<u32>(link - 4);
+        if (d.exec_->function_set_within(at, at + size) || bcpl_global_within(d, at, at + size)) {
+            LogLine().text("dos: seglist ").hex(seglist)
+                .text(" kept loaded, a library vector or a BCPL global jumps into it")
+                .send();
+            return;
+        }
+        segments.push_back({at, size});
         bptr = next;
+    }
+    for (const Segment& segment : segments) {
+        d.exec_->free_mem(segment.addr, segment.bytes);
     }
     d.m_->jit->flush();
 }

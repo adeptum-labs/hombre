@@ -242,7 +242,7 @@ void g_globin(BcplCall& c) {
     const u32 gv = c.vector();
     const u32 size = c.b.r32(gv);  // G0
     u32 seg = c.arg(0);
-    for (u32 n = 0; seg != 0 && n < kMaxHunks && c.b.ok(); ++n) {
+    for (ListLoop loop; seg != 0 && c.b.ok() && !loop.met(seg);) {
         const u32 link = native::guest_address(c.m, seg << 2);
         if (link == c.rom + kSegmentAt) {
             copy_rom_globals(c, gv, size);

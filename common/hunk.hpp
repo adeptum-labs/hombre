@@ -26,6 +26,8 @@
 #include "types.hpp"
 #include "m68k_cpu.hpp"
 
+#include <vector>
+
 namespace hombre {
 
 enum class HunkError : u32 {
@@ -34,8 +36,7 @@ enum class HunkError : u32 {
     Truncated,
     UnsupportedHunk,
     BadReloc,
-    OutOfMemory,
-    TooManyHunks
+    OutOfMemory
 };
 
 struct HunkAllocator {
@@ -44,8 +45,6 @@ struct HunkAllocator {
     u32 (*alloc)(void* ctx, u32 bytes, u32 flags);
     void* ctx;
 };
-
-inline constexpr u32 kMaxHunks = 64;
 
 namespace hunk_detail {
 
@@ -288,16 +287,16 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
     if (first_hunk != 0 || last_hunk < first_hunk) {
         return HunkError::BadHeader;
     }
-    const u64 hunk_count64 = static_cast<u64>(last_hunk) - first_hunk + 1;
-    if (hunk_count64 > kMaxHunks) {
-        return HunkError::TooManyHunks;
-    }
-    const u32 hunk_count = static_cast<u32>(hunk_count64);
-    if (table_size < hunk_count) {
+    if (table_size <= last_hunk) {
         return HunkError::BadHeader;
     }
+    const u32 hunk_count = last_hunk + 1;
+    // Each hunk has a size of at least 4 bytes in the file.
+    if (hunk_count > (reader.size - reader.pos) / 4) {
+        return HunkError::Truncated;
+    }
 
-    SegmentSlot segments[kMaxHunks] = {};
+    std::vector<SegmentSlot> segments(hunk_count);
     u64 total_bytes = 0;
     for (u32 i = 0; i < hunk_count; ++i) {
         u32 raw = 0;
@@ -353,6 +352,10 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         // A hunk's type word may carry the memory flags its size word in
         // the header has, as a HUNK_DATA marked for chip memory does.
         type &= kSizeMask;
+        // Some linkers end a hunk twice: LoadSeg passes over the spare one.
+        if (type == kHunkEnd) {
+            continue;
+        }
         if (type == kHunkCode || type == kHunkData) {
             u32 raw = 0;
             if (!reader.read_long(raw)) {
@@ -395,9 +398,9 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
             }
             HunkError error = HunkError::Ok;
             if (block == kHunkReloc32) {
-                error = apply_reloc32(reader, mem, segments, hunk_count, current);
+                error = apply_reloc32(reader, mem, segments.data(), hunk_count, current);
             } else if (block == kHunkReloc32Short) {
-                error = apply_reloc32_short(reader, mem, segments, hunk_count, current);
+                error = apply_reloc32_short(reader, mem, segments.data(), hunk_count, current);
             } else if (block == kHunkSymbol) {
                 error = skip_symbol(reader);
             } else if (block == kHunkDebug || block == kHunkName) {

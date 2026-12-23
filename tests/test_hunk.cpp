@@ -345,16 +345,63 @@ void rejects_a_huge_declared_size_without_overflow() {
     CHECK(load(file.bytes, fixture.mem, fixture.bump).error == HunkError::OutOfMemory);
 }
 
-void rejects_too_many_hunks() {
+void loads_more_than_64_hunks() {
+    constexpr u32 kCount = 200;
+    HunkFile file;
+    put_header(file, std::vector<u32>(kCount, 1));
+    for (u32 i = 0; i < kCount; ++i) {
+        file.push_long(kCode);
+        file.push_long(1);
+        file.push_long(0x70000000 + i);
+        file.push_long(kEnd);
+    }
+
+    Fixture fixture;
+    const Loaded loaded = load(file.bytes, fixture.mem, fixture.bump);
+    CHECK(loaded.error == HunkError::Ok);
+    u32 count = 0;
+    for (u32 at = loaded.seglist; at != 0 && count <= kCount; ++count) {
+        CHECK_EQ(read_long(fixture.mem, (at << 2) + 4), 0x70000000 + count);
+        at = read_long(fixture.mem, at << 2);
+    }
+    CHECK_EQ(count, kCount);
+}
+
+void passes_over_a_spare_hunk_end() {
+    HunkFile file;
+    put_header(file, {1, 0, 1});
+    file.push_long(kCode);
+    file.push_long(1);
+    file.push_long(0x4E714E75);
+    file.push_long(kEnd);
+    file.push_long(kBss);
+    file.push_long(0);
+    file.push_long(kEnd);
+    file.push_long(kEnd);
+    file.push_long(kCode);
+    file.push_long(1);
+    file.push_long(0x70014E75);
+    file.push_long(kEnd);
+
+    Fixture fixture;
+    const Loaded loaded = load(file.bytes, fixture.mem, fixture.bump);
+    CHECK(loaded.error == HunkError::Ok);
+    const u32 second = read_long(fixture.mem, loaded.seglist << 2);
+    const u32 third = read_long(fixture.mem, second << 2);
+    CHECK_EQ(read_long(fixture.mem, (third << 2) + 4), 0x70014E75u);
+    CHECK_EQ(read_long(fixture.mem, third << 2), 0u);
+}
+
+void rejects_more_hunks_than_the_file_has_sizes_for() {
     HunkFile file;
     file.push_long(kHeader);
     file.push_long(0);
-    file.push_long(65);
+    file.push_long(0xFFFFFFFF);
     file.push_long(0);
-    file.push_long(64);
+    file.push_long(0xFFFFFFFE);
 
     Fixture fixture;
-    CHECK(load(file.bytes, fixture.mem, fixture.bump).error == HunkError::TooManyHunks);
+    CHECK(load(file.bytes, fixture.mem, fixture.bump).error == HunkError::Truncated);
 }
 
 void fails_when_the_second_allocation_fails() {
@@ -541,7 +588,9 @@ int main() {
     rejects_a_reloc_offset_beyond_the_hunk();
     rejects_a_reloc_to_a_hunk_that_does_not_exist();
     rejects_a_huge_declared_size_without_overflow();
-    rejects_too_many_hunks();
+    loads_more_than_64_hunks();
+    passes_over_a_spare_hunk_end();
+    rejects_more_hunks_than_the_file_has_sizes_for();
     fails_when_the_second_allocation_fails();
     rejects_a_drel32_hunk();
     rejects_an_unknown_hunk_type();
