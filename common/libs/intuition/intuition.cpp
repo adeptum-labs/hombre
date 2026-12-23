@@ -35,10 +35,7 @@ namespace {
 // The instance data of frameiclass: its IA_FrameType and its flags.
 constexpr u32 kFrameClassBytes = 4;
 
-// The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
-// ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
-// and Micros.
-constexpr u32 kViewLordAt = 34;
+// The IntuitionBase past the ViewLord.
 constexpr u32 kActiveWindowAt = 52;
 constexpr u32 kActiveScreenAt = 56;
 constexpr u32 kFirstScreenAt = 60;
@@ -280,6 +277,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::DisplayBeep, IntuitionNatives::display_beep, "DisplayBeep"},
     {intuition_lvo::DisplayAlert, IntuitionNatives::display_alert, "DisplayAlert"},
     {intuition_lvo::ShowTitle, IntuitionNatives::show_title, "ShowTitle"},
+    {intuition_lvo::ViewAddress, IntuitionNatives::view_address, "ViewAddress"},
     {intuition_lvo::ViewPortAddress, IntuitionNatives::view_port_address, "ViewPortAddress"},
     {intuition_lvo::ActivateWindow, IntuitionNatives::activate_window, "ActivateWindow"},
     {intuition_lvo::MakeScreen, IntuitionNatives::make_screen, "MakeScreen"},
@@ -545,7 +543,12 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     }
     strg_class_ = boopsi_.find_class_named("strgclass");
     base_ = base;
-    return true;
+    // The screens' View, at the place InitView gives one.
+    Bus b(m);
+    b.w16(base + kViewLordAt + ndk::v_DyOffset, kViewLordDy);
+    b.w16(base + kViewLordAt + ndk::v_DxOffset, kViewLordDx);
+    graphics.set_system_view(base + kViewLordAt);
+    return b.ok();
 }
 
 // The fields of the IntuitionBase past the Library node: ViewLord (a View)

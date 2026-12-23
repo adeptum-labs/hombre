@@ -1204,12 +1204,15 @@ bool Intuition::change_screen_buffer(u32 screen, u32 sb) {
 
 // A screen's ViewPort shows another bitmap: the display shows it at once,
 // and compose takes it as it finds it.
-void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
+bool Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     Intuition& self = *static_cast<Intuition*>(ctx);
     ScreenRecord* rec = self.screen_records_.find_if(
         [vp](const ScreenRecord& r) { return r.addr + ndk::sc_ViewPort == vp; });
-    if (rec == nullptr || bitmap == rec->shown) {
-        return;
+    if (rec == nullptr) {
+        return false;
+    }
+    if (bitmap == rec->shown) {
+        return true;
     }
     self.unshare_screen_windows(rec->addr);
     rec->shown = bitmap;
@@ -1225,6 +1228,7 @@ void Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     if (orphan != 0) {
         self.graphics_->free_bitmap(orphan);
     }
+    return true;
 }
 
 }

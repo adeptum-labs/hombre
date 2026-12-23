@@ -4081,7 +4081,12 @@ void change_vp_bitmap_replies_at_the_next_frame() {
 void load_view_and_the_system_copper_list() {
     GfxRig r;
     u32 loaded = 0;
-    r.graphics.set_view_loaded([](void* ctx) { ++*static_cast<u32*>(ctx); }, &loaded);
+    r.graphics.set_view_loaded(
+        [](void* ctx, u32 list) {
+            CHECK_EQ(list, 0u);
+            ++*static_cast<u32*>(ctx);
+        },
+        &loaded);
     native::Bus b(r.machine);
     const u32 base = r.base(Base::Graphics);
     const u32 copinit = b.r32(base + 38);
@@ -4102,9 +4107,10 @@ void load_view_and_the_system_copper_list() {
     CHECK_EQ(b.r16(view), 0xFFFFu);
     CHECK_EQ(b.r16(view + 2), 0xFFFEu);
     CHECK_EQ(r.graphics.system_view_list(), view);
-    // LOFlist names the end COP2LC holds while the system draws.
+    // LOFlist names the end COP2LC holds while the system draws, and
+    // ActiView the screens' View.
     CHECK_EQ(b.r32(base + 50), view);
-    CHECK_EQ(b.r32(base + 34), 0u);
+    CHECK_EQ(b.r32(base + 34), r.base(Base::Intuition) + 34);
     b.w32(base + 50, 0);
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);

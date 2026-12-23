@@ -205,16 +205,60 @@ constexpr u32 rr_Prev = 4;
 constexpr u32 rr_bounds = 8;
 constexpr u32 RegionRectangle_SIZEOF = 16;
 
+// struct View: ViewPorts one below the other, and the copper lists that
+// show them.
+constexpr u32 v_ViewPort = 0;
+constexpr u32 v_LOFCprList = 4;
+constexpr u32 v_SHFCprList = 8;
+constexpr u32 v_DyOffset = 12;
+constexpr u32 v_DxOffset = 14;
+constexpr u32 v_Modes = 16;
+constexpr u32 View_SIZEOF = 18;
+
 // struct ViewPort
+constexpr u32 vp_Next = 0;
 constexpr u32 vp_ColorMap = 4;
+constexpr u32 vp_DspIns = 8;
+constexpr u32 vp_SprIns = 12;
+constexpr u32 vp_ClrIns = 16;
+constexpr u32 vp_UCopIns = 20;
 constexpr u32 vp_DWidth = 24;
 constexpr u32 vp_DHeight = 26;
 constexpr u32 vp_Modes = 32;
 constexpr u32 vp_DxOffset = 28;
 constexpr u32 vp_DyOffset = 30;
+constexpr u32 vp_SpritePriorities = 34;
 constexpr u32 vp_RasInfo = 36;
 constexpr u32 ViewPort_SIZEOF = 40;
 static_assert(ViewPort_SIZEOF == 40);
+
+// struct CopIns: a move, or a wait for a line counted from the CopList's.
+constexpr u32 ci_OpCode = 0;
+constexpr u32 ci_DestAddr = 2;
+constexpr u32 ci_VWaitPos = 2;
+constexpr u32 ci_DestData = 4;
+constexpr u32 ci_HWaitPos = 4;
+constexpr u32 CopIns_SIZEOF = 6;
+constexpr u32 COPPER_MOVE = 0;
+constexpr u32 COPPER_WAIT = 1;
+
+// struct CopList: a ViewPort's instructions before MrgCop puts them
+// together with the others'.
+constexpr u32 cl_ViewPort = 8;
+constexpr u32 cl_CopIns = 12;
+constexpr u32 cl_CopPtr = 16;
+constexpr u32 cl_CopLStart = 20;
+constexpr u32 cl_CopSStart = 24;
+constexpr u32 cl_Count = 28;
+constexpr u32 cl_MaxCount = 30;
+constexpr u32 cl_DyOffset = 32;
+constexpr u32 CopList_SIZEOF = 38;
+
+// struct cprlist: a list the copper runs.
+constexpr u32 crl_Next = 0;
+constexpr u32 crl_start = 4;
+constexpr u32 crl_MaxCount = 8;
+constexpr u32 cprlist_SIZEOF = 10;
 
 // struct RasInfo: a bitmap and where it shows within its view.
 constexpr u32 ri_Next = 0;

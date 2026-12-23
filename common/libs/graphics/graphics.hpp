@@ -102,8 +102,9 @@ public:
     // no more.
     void change_vp_bitmap(u32 vp, u32 bitmap, u32 dbi);  // gate: ChangeVPBitMap
 
-    // Told when ChangeVPBitMap has a ViewPort show another bitmap.
-    using VpBitmapShown = void (*)(void* ctx, u32 vp, u32 bitmap);
+    // Told when ChangeVPBitMap or MakeVPort has a ViewPort show another
+    // bitmap; true when it is a screen's ViewPort.
+    using VpBitmapShown = bool (*)(void* ctx, u32 vp, u32 bitmap);
     // helper: sets Hombre up
     void set_vp_bitmap_shown(VpBitmapShown shown, void* ctx) {
         vp_bitmap_shown_ = shown;
@@ -307,15 +308,24 @@ public:
         text_backdrop_ = backdrop;
         text_backdrop_ctx_ = ctx;
     }
-    // Called by LoadView, which on an Amiga has COP2LC follow the view it
-    // shows: the system's list then jumps to the system's end through it
-    // again, whatever list a program put there.
-    using ViewLoaded = void (*)(void* ctx);
+    // Called by LoadView, which has COP2LC follow the view it shows: list is
+    // the view's copper list, or 0 to have the system's list jump to the
+    // system's end through it again, whatever list a program put there.
+    using ViewLoaded = void (*)(void* ctx, u32 list);
     // helper: sets Hombre up
     void set_view_loaded(ViewLoaded loaded, void* ctx) {
         view_loaded_ = loaded;
         view_loaded_ctx_ = ctx;
     }
+    // The View of the screens, which LoadView brings back. GfxBase's
+    // ActiView names it until a program shows its own.
+    // helper: sets Hombre up
+    void set_system_view(u32 view);
+    // The screens are shown again in place of a program's View.
+    // helper: display state
+    void show_system_view();
+    // helper: display state
+    bool program_view_shown() const { return shown_list_ != 0; }
     // Whether a blit a processor started on the chips still has rows to run,
     // which WaitBlit waits for; without one WaitBlit returns at once.
     using BlitterBusy = bool (*)(void* ctx);
@@ -464,6 +474,39 @@ private:
     void* text_backdrop_ctx_ = nullptr;
     ViewLoaded view_loaded_ = nullptr;
     void* view_loaded_ctx_ = nullptr;
+    // The lists MakeVPort made, each with the first of the instructions that
+    // load its colours, their number, and where MrgCop put it last: the
+    // cprlist and the instruction in that. An empty one has no colours.
+    struct CopList {
+        u32 address;
+        u32 viewport;
+        u32 capacity;
+        u32 colours;
+        u32 colours_at;
+        u32 merged;
+        u32 merged_at;
+    };
+    // The cprlists MrgCop made and the copper's lists they name.
+    struct CprList {
+        u32 address;
+        u32 start;
+        u32 capacity;
+    };
+    std::vector<CopList> cop_lists_;
+    std::vector<CprList> cpr_lists_;
+    // The list of the program's View shown, 0 while the screens are.
+    u32 shown_list_ = 0;
+    u32 system_view_ = 0;
+    u32 make_vport_body(u32 view, u32 vp);
+    u32 mrg_cop_body(u32 view);
+    void free_cpr_list_body(u32 address);
+    CopList* cop_list(u32 address);
+    CprList* cpr_list(u32 address);
+    void free_cop_list(u32 address);
+    void forget_merged(u32 address);
+    void set_view_colour(native::Bus& b, u32 vp, u32 index, u32 high, u32 low);
+    void show_list(u32 list);
+    static void view_program_ended(void* ctx, u32 program);
     BlitterBusy blitter_busy_ = nullptr;
     void* blitter_busy_ctx_ = nullptr;
     gfx::VideoMemory video_memory_{};

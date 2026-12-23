@@ -92,6 +92,10 @@ inline u32 pack_point(i32 x, i32 y) {
 // The IntuitionBase past the Library node: ViewLord (a View, 18 bytes),
 // ActiveWindow, ActiveScreen, FirstScreen, Flags, MouseY, MouseX, Seconds
 // and Micros.
+inline constexpr u32 kViewLordAt = 34;
+// Where the screens' View stands, as InitView places one.
+inline constexpr u32 kViewLordDx = 0x81;
+inline constexpr u32 kViewLordDy = 0x2C;
 inline constexpr u32 kMouseYAt = 68;
 inline constexpr u32 kMouseXAt = 70;
 
@@ -900,6 +904,9 @@ struct IntuitionNatives {
     // DisplayBeep(screen A0): there is no flash or sound to give, and the
     // call only asks for attention, so it does nothing.
     static void display_beep(void*, Machine&) {}
+
+    // ViewAddress(): the View of the screens.
+    static void view_address(void* ctx, Machine& m);
 
     // ViewPortAddress(window A0): the ViewPort of the window's screen.
     static void view_port_address(void* ctx, Machine& m);

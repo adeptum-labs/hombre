@@ -53,18 +53,23 @@ void mark_colormap_dirty(DisplayState* display, Machine& m, u32 map) {
     }
 }
 
+// The high and the low halves of a colour's components, as a ColorMap's two
+// tables and COLOR00's two writes have them.
+u32 high_halves(u32 r, u32 g, u32 b) {
+    return (r >> 28) << 8 | (g >> 28) << 4 | b >> 28;
+}
+
+u32 low_halves(u32 r, u32 g, u32 b) {
+    return ((r >> 24) & 0xF) << 8 | ((g >> 24) & 0xF) << 4 | ((b >> 24) & 0xF);
+}
+
 bool write_rgb32_entry(Bus& b, const ColorMapTables& t, u32 index, u32 r, u32 g, u32 bl) {
     if (!t.ok || index >= t.limit) {
         return false;
     }
-    const u32 r8 = (r >> 24) & 0xFF;
-    const u32 g8 = (g >> 24) & 0xFF;
-    const u32 b8 = (bl >> 24) & 0xFF;
-    const u32 hi = ((r8 >> 4) << 8) | ((g8 >> 4) << 4) | (b8 >> 4);
-    b.w16(t.table + index * 2, hi);
+    b.w16(t.table + index * 2, high_halves(r, g, bl));
     if (t.low_table != 0) {
-        const u32 lo = ((r8 & 0xF) << 8) | ((g8 & 0xF) << 4) | (b8 & 0xF);
-        b.w16(t.low_table + index * 2, lo);
+        b.w16(t.low_table + index * 2, low_halves(r, g, bl));
     }
     return b.ok();
 }
@@ -81,6 +86,11 @@ void GraphicsNatives::load_rgb4(void* ctx, Machine& m) {
         return;
     }
     const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    const u32 shown = std::min(count, t.ok ? t.limit : Graphics::kPens);
+    for (u32 i = 0; i < shown; ++i) {
+        const u32 rgb4 = b.r16(colors + i * 2);
+        g.set_view_colour(b, vp, i, rgb4, rgb4);
+    }
     if (!t.ok) {
         return;
     }
@@ -107,11 +117,12 @@ void GraphicsNatives::set_rgb4(void* ctx, Machine& m) {
     }
     const u32 index = m.cpu.d[0];
     const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    const u32 value =
+        ((m.cpu.d[1] & 15) << 8) | ((m.cpu.d[2] & 15) << 4) | (m.cpu.d[3] & 15);
+    g.set_view_colour(b, vp, index, value, value);
     if (!t.ok || index >= t.limit) {
         return;
     }
-    const u32 value =
-        ((m.cpu.d[1] & 15) << 8) | ((m.cpu.d[2] & 15) << 4) | (m.cpu.d[3] & 15);
     b.w16(t.table + index * 2, value);
     if (t.low_table != 0) {
         b.w16(t.low_table + index * 2, value);
@@ -197,6 +208,8 @@ void GraphicsNatives::set_rgb32(void* ctx, Machine& m) {
     if (vp == 0) {
         return;
     }
+    g.set_view_colour(b, vp, m.cpu.d[0], high_halves(m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]),
+                      low_halves(m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]));
     const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
     if (write_rgb32_entry(b, t, m.cpu.d[0], m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
         g.palettes_changed();
@@ -242,6 +255,7 @@ void GraphicsNatives::load_rgb32(void* ctx, Machine& m) {
             if (!b.ok()) {
                 return;
             }
+            g.set_view_colour(b, vp, first + i, high_halves(r, gr, bl), low_halves(r, gr, bl));
             if (write_rgb32_entry(b, t, first + i, r, gr, bl)) {
                 changed = true;
             }

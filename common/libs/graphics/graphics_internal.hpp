@@ -47,6 +47,10 @@ namespace graphics_detail {
 // turns interrupts off, so that nothing writes COP2LC again, can put a
 // list of its own there and keep COP1LC at the system's. The two zero
 // words after the end are the blank sprite.
+inline constexpr u32 gb_ActiView = 34;
+// The list the system's list jumps to through COP2LC, the long frame's: a
+// program that gives the copper back writes it to COP2LC, as on an Amiga.
+inline constexpr u32 gb_LOFlist = 50;
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
 inline constexpr u32 gb_ChipRevBits0 = 236;
@@ -356,6 +360,12 @@ struct GraphicsNatives {
 
     static void wait_tof(void* ctx, Machine&);
 
+    static void init_view(void* ctx, Machine& m);
+    static void init_vport(void* ctx, Machine& m);
+    static void make_vport(void* ctx, Machine& m);
+    static void mrg_cop(void* ctx, Machine& m);
+    static void free_vport_cop_lists(void* ctx, Machine& m);
+    static void free_cpr_list(void* ctx, Machine& m);
     static void load_view(void* ctx, Machine& m);
 
     static void v_beam_pos(void* ctx, Machine& m);

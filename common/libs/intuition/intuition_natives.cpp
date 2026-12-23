@@ -484,7 +484,8 @@ void IntuitionNatives::refresh_window_frame(void* ctx, Machine& m) {
 
 // MakeScreen(screen A0), RemakeDisplay() and RethinkDisplay(): the
 // screens are shown from what they hold, so these have the display
-// drawn again from it and give 0, the call's answer for success.
+// drawn again from it and give 0, the call's answer for success. The last
+// two load the screens' View, in place of one a program shows.
 void IntuitionNatives::make_screen(void* ctx, Machine& m) {
     if (m.cpu.a[0] != 0) {
         of(ctx).refresh_screen(m.cpu.a[0]);
@@ -494,6 +495,9 @@ void IntuitionNatives::make_screen(void* ctx, Machine& m) {
 
 void IntuitionNatives::rethink_display(void* ctx, Machine& m) {
     Intuition& in = of(ctx);
+    if (in.graphics_->program_view_shown()) {
+        in.graphics_->show_system_view();
+    }
     if (in.front_screen() != 0) {
         in.refresh_screen(in.front_screen());
     }
@@ -532,6 +536,14 @@ void IntuitionNatives::display_alert(void* ctx, Machine& m) {
     if (answer >= 0) {
         native::set_result(m, static_cast<u32>(answer));
     }
+}
+
+// ViewAddress(): the View of the screens, at the start of IntuitionBase's
+// own fields. In A0 too, where Kickstart's leaves it and some programs, Bar
+// Games' installer among them, take it from.
+void IntuitionNatives::view_address(void* ctx, Machine& m) {
+    m.cpu.a[0] = of(ctx).base_ + kViewLordAt;
+    native::set_result(m, m.cpu.a[0]);
 }
 
 // ViewPortAddress(window A0): the ViewPort of the window's screen, the
@@ -893,14 +905,18 @@ u64 pref_time(const u8* prefs, u32 at) {
 }
 
 // The default struct Preferences: topaz 8, the double-click and key repeat
-// times and the default colours; the rest stays 0 until SetPrefs gives more.
+// times, the default colours and where the screens' View stands; the rest stays 0 until SetPrefs gives more.
 void IntuitionNatives::default_prefs(u8* prefs) {
     for (u32 i = 0; i < Intuition::kPrefsBytes; ++i) {
         prefs[i] = 0;
     }
     constexpr u32 kFontHeight = 0;
     constexpr u32 kDoubleClick = 20;  // struct timeval: seconds, micros
+    constexpr u32 kViewInitX = 120;
+    constexpr u32 kViewInitY = 122;
     prefs[kFontHeight] = 8;
+    prefs[kViewInitX + 1] = kViewLordDx;
+    prefs[kViewInitY + 1] = kViewLordDy;
     put_pref_time(prefs, kDoubleClick, kDoubleClickUs);
     put_pref_time(prefs, kPrefsKeyRptSpeed, InputDevice::kDefaultPeriodUs);
     put_pref_time(prefs, kPrefsKeyRptDelay, InputDevice::kDefaultThresholdUs);

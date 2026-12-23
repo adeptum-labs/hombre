@@ -81,13 +81,8 @@ constexpr u32 kIsCode = 18;
 constexpr u32 kBlitHandlerAt = 22;
 constexpr u16 kBlitHandler[] = {0x33FC, 0x0040, 0x00DF, 0xF09C, 0x4E75};
 constexpr u32 kBlitInterruptBytes = kBlitHandlerAt + sizeof kBlitHandler;
-// The View LoadView last showed, and the copper list a program that takes
-// the copper over gives back.
-constexpr u32 gb_ActiView = 34;
+// The copper list a program that takes the copper over gives back.
 constexpr u32 gb_copinit = 38;
-// The list the system's list jumps to through COP2LC, the long frame's: a
-// program that gives the copper back writes it to COP2LC, as on an Amiga.
-constexpr u32 gb_LOFlist = 50;
 
 bool same_string(const char* one, const char* other) {
     for (; *one == *other; ++one, ++other) {
@@ -141,21 +136,6 @@ void GraphicsNatives::wait_blit(void* ctx, Machine&) {
     Graphics& g = of(ctx);
     while (g.blitter_busy_ != nullptr && g.blitter_busy_(g.blitter_busy_ctx_) &&
            g.exec_->sleep_turn(kBlitWaitUs)) {
-    }
-}
-
-// LoadView(view A1): the view to show. The display shows the front
-// screen whichever it is, so ActiView follows, and COP2LC goes back to
-// the system's end, as LoadView writes it on an Amiga: a program that
-// put a list of its own there and gives the display back this way
-// stops showing it. LOFlist names that end again.
-void GraphicsNatives::load_view(void* ctx, Machine& m) {
-    Graphics& g = of(ctx);
-    Bus b(m);
-    b.w32(g.base_ + gb_ActiView, m.cpu.a[1]);
-    b.w32(g.base_ + gb_LOFlist, g.system_view_list());
-    if (g.view_loaded_ != nullptr) {
-        g.view_loaded_(g.view_loaded_ctx_);
     }
 }
 
@@ -221,6 +201,13 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
     {graphics_lvo::WaitBOVP, GraphicsNatives::wait_bovp, "WaitBOVP"},
     {graphics_lvo::LoadView, GraphicsNatives::load_view, "LoadView"},
+    {graphics_lvo::InitView, GraphicsNatives::init_view, "InitView"},
+    {graphics_lvo::InitVPort, GraphicsNatives::init_vport, "InitVPort"},
+    {graphics_lvo::MakeVPort, GraphicsNatives::make_vport, "MakeVPort"},
+    {graphics_lvo::MrgCop, GraphicsNatives::mrg_cop, "MrgCop"},
+    {graphics_lvo::FreeVPortCopLists, GraphicsNatives::free_vport_cop_lists,
+     "FreeVPortCopLists"},
+    {graphics_lvo::FreeCprList, GraphicsNatives::free_cpr_list, "FreeCprList"},
     {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
     {graphics_lvo::UnlockLayerRom, GraphicsNatives::unlock_layer_rom, "UnlockLayerRom"},
@@ -436,6 +423,10 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     topaz_name_ = 0;
     topaz_attr_ = 0;
     vp_mode_ids_.clear();
+    cop_lists_.clear();
+    cpr_lists_.clear();
+    shown_list_ = 0;
+    system_view_ = 0;
     bitmap_locks_.clear();
     frame_reply_count_ = 0;
     vp_bitmap_shown_ = nullptr;
@@ -463,7 +454,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     copinit_ = copinit;
     if (!exec.add_timer_hook(TimerHook{&Graphics::expire_replies, &Graphics::has_replies, this,
                                        &Graphics::next_reply_us}) ||
-        !exec.add_timer_drop_hook(&Graphics::drop_replies, this)) {
+        !exec.add_timer_drop_hook(&Graphics::drop_replies, this) ||
+        !exec.add_program_end_hook(&Graphics::view_program_ended, this)) {
         return false;
     }
     Bus b(m);

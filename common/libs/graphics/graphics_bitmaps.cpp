@@ -294,7 +294,7 @@ void Graphics::change_vp_bitmap_body(u32 vp, u32 bitmap, u32 dbi) {
         b.w32(ras_info + ndk::ri_BitMap, bitmap);
     }
     if (vp_bitmap_shown_ != nullptr) {
-        vp_bitmap_shown_(vp_bitmap_shown_ctx_, vp, bitmap);
+        (void)vp_bitmap_shown_(vp_bitmap_shown_ctx_, vp, bitmap);
     }
     if (dbi != 0) {
         reply_at_next_frame(b, dbi + ndk::dbi_SafeMessage);

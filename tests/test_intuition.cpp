@@ -907,6 +907,31 @@ void screen_buffers_swap_the_shown_bitmap() {
     CHECK_EQ(heap_capacity(r), before);
 }
 
+// A program that animates its screen by hand gives the ViewPort's RasInfo
+// another bitmap and has the screens' View made anew: the screen shows it,
+// with no copper list of its own.
+void make_vport_shows_a_screens_other_bitmap() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    const u32 copy = alloc_buffer(r, screen, SB_COPY_BITMAP);
+    const u32 bitmap = r.get32(copy + sb_BitMap);
+    const u32 vp = screen + sc_ViewPort;
+    r.put32(r.get32(vp + vp_RasInfo) + ri_BitMap, bitmap);
+    const u32 view = r.result(Base::Intuition, intuition_lvo::ViewAddress);
+    r.cpu().a[0] = view;
+    r.cpu().a[1] = vp;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::MakeVPort), 0u);
+    CHECK_EQ(r.display.shown[0].bitmap, bitmap);
+    CHECK_EQ(r.get32(vp + vp_DspIns), 0u);
+    r.cpu().a[1] = view;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::MrgCop), 0u);
+    r.cpu().a[1] = view;
+    r.call(Base::Graphics, graphics_lvo::LoadView);
+    CHECK_EQ(r.display.shown[0].bitmap, bitmap);
+    CHECK(!r.graphics.program_view_shown());
+}
+
 // A buffer of the screen's bitmap keeps one that freed buffers left shown,
 // and one it shares with a buffer freed later: showing another buffer frees
 // neither, and closing the screen gives every byte back.
@@ -9986,6 +10011,9 @@ void preferences_hold_the_default_and_the_iprefs_colours() {
         CHECK_EQ(r.get16(kPrefsAt + kColor17), 0x0E44u);
         CHECK_EQ(r.get16(kPrefsAt + kColor17 + 2), 0x0000u);
         CHECK_EQ(r.get16(kPrefsAt + kColor17 + 4), 0x0EECu);
+        // ViewInitX and ViewInitY, where InitView places a View.
+        CHECK_EQ(r.get16(kPrefsAt + 120), 0x81u);
+        CHECK_EQ(r.get16(kPrefsAt + 122), 0x2Cu);
     };
     read(intuition_lvo::GetDefPrefs);
     defaults();
@@ -15147,6 +15175,7 @@ int main() {
     pointer_input_waits_for_the_screen_under_the_pointer();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
+    make_vport_shows_a_screens_other_bitmap();
     screen_buffers_swap_the_shown_bitmap();
     a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed();
     a_copy_buffer_fills_the_bitmap_the_program_gives();

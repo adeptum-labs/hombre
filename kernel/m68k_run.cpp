@@ -129,6 +129,9 @@ namespace {
 
 using m68k::ExitReason;
 
+// The task whose 68000 code runs on this processor; 0 for none.
+u32 running_task();
+
 void monitor_pen_watch(void*, const u32* pen_rgb);
 
 constexpr u64 page_size = 4096;
@@ -344,6 +347,10 @@ constinit bool theme_system_ready = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
+// The task whose View LoadView shows, 0 while the screens are shown. It
+// gives the display back when it ends, as copper_owner does, but it leaves
+// the chips to the system and so runs at full speed.
+constinit volatile u32 view_owner = 0;
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
@@ -629,17 +636,24 @@ void put_sprites_away() {
     point_sprites_at_blank();
 }
 
-// LoadView: COP2LC follows the view again, the system's end, and with it
-// the system's standard comes back if the program has no list left.
-void view_loaded(void*) {
-    const u32 view = graphics.system_view_list();
+// LoadView: COP2LC follows the view, to the copper list of a program's or
+// to the system's end, and with that the system's standard comes back if
+// the program has no list left. A program that shows a view for every frame
+// changes only the list.
+void view_loaded(void*, u32 list) {
+    const u32 view = list != 0 ? list : graphics.system_view_list();
     if (view == 0) {
         return;
     }
+    view_owner = list != 0 ? running_task() : 0;
     CustomChips& chips = amiga_hardware.custom();
+    if (chips.cop2lc() == view) {
+        return;
+    }
     chips.write_word(CustomChips::COP2LCH, static_cast<u16>(view >> 16));
     chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
     give_back_standard_soon();
+    follow_chip_input();
 }
 
 // WaitBlit: whether a big blit a processor started still has rows for the
@@ -3352,21 +3366,30 @@ void give_back_audio_of(u32 task) {
     }
 }
 
-// A program that took the copper over and ended gives the display back to
-// the front screen, whether or not it pointed the copper back itself, and
-// the Workbench screen is drawn again where the program's writes damaged
-// it.
+// A program that took the copper over, or showed a View, and ended gives
+// the display back to the front screen, whether or not it pointed the
+// copper back itself, and the Workbench screen is drawn again where the
+// program's writes damaged it.
 void give_back_copper_of(u32 task) {
-    if (task == 0 || task != copper_owner) {
+    if (task == 0 || (task != copper_owner && task != view_owner)) {
         return;
     }
-    copper_owner = 0;
+    if (task == copper_owner) {
+        copper_owner = 0;
+    }
+    if (task == view_owner) {
+        view_owner = 0;
+    }
     CustomChips& chips = amiga_hardware.custom();
     if (graphics.system_copper_list() == 0) {
         return;
     }
-    if (chips.cop1lc() != graphics.system_copper_list() ||
-        chips.cop2lc() != graphics.system_view_list()) {
+    const bool held = chips.cop1lc() != graphics.system_copper_list() ||
+                      chips.cop2lc() != graphics.system_view_list();
+    if (graphics.program_view_shown()) {
+        graphics.show_system_view();
+    }
+    if (held) {
         point_copper_at_system();
         log_line("display: copper given back for an ended program");
     }
@@ -5378,9 +5401,10 @@ void follow_program_standard() {
 }
 
 // The task of the program the chip set's picture is shown for: the one that
-// took the copper, else a boot block's, which owns the machine.
+// took the copper or shows its View, else a boot block's, which owns the
+// machine.
 u32 display_task() {
-    const u32 copper = copper_owner;
+    const u32 copper = copper_owner != 0 ? copper_owner : view_owner;
     return copper != 0 ? copper : machine_owns_display ? exec.machine_owner() : 0;
 }
 
@@ -5625,7 +5649,9 @@ void report_chipset() {
         halt_us_seen = 0;
         return;
     }
-    const u32 owner = copper_owner != 0 ? copper_owner : interrupt_owner;
+    const u32 owner = copper_owner != 0 ? copper_owner
+                      : view_owner != 0 ? view_owner
+                                        : interrupt_owner;
     const i32 core = owner != 0 ? core_running(owner) : -1;
     if (core >= 0) {
         chipset_core = core;
