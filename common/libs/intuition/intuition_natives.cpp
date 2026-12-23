@@ -23,6 +23,7 @@
 
 #include "intuition_internal.hpp"
 
+#include "../input_device/input_device.hpp"
 #include "../lock_set.hpp"
 
 namespace hombre {
@@ -868,8 +869,31 @@ void IntuitionNatives::put_pref_colour(u8* prefs, u32 at, u32 rgb) {
     prefs[at + 1] = static_cast<u8>(value);
 }
 
-// The default struct Preferences: topaz 8, the double-click time and the
-// default colours; the rest stays 0 until SetPrefs gives more.
+// The key repeat period and delay of struct Preferences, struct timevals.
+constexpr u32 kPrefsKeyRptSpeed = 4;
+constexpr u32 kPrefsKeyRptDelay = 12;
+
+void put_pref_time(u8* prefs, u32 at, u64 us) {
+    const u32 seconds = static_cast<u32>(us / 1000000);
+    const u32 micros = static_cast<u32>(us % 1000000);
+    for (u32 i = 0; i < 4; ++i) {
+        prefs[at + i] = static_cast<u8>(seconds >> (24 - 8 * i));
+        prefs[at + 4 + i] = static_cast<u8>(micros >> (24 - 8 * i));
+    }
+}
+
+u64 pref_time(const u8* prefs, u32 at) {
+    u32 seconds = 0;
+    u32 micros = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        seconds = seconds << 8 | prefs[at + i];
+        micros = micros << 8 | prefs[at + 4 + i];
+    }
+    return static_cast<u64>(seconds) * 1000000 + micros;
+}
+
+// The default struct Preferences: topaz 8, the double-click and key repeat
+// times and the default colours; the rest stays 0 until SetPrefs gives more.
 void IntuitionNatives::default_prefs(u8* prefs) {
     for (u32 i = 0; i < Intuition::kPrefsBytes; ++i) {
         prefs[i] = 0;
@@ -877,12 +901,9 @@ void IntuitionNatives::default_prefs(u8* prefs) {
     constexpr u32 kFontHeight = 0;
     constexpr u32 kDoubleClick = 20;  // struct timeval: seconds, micros
     prefs[kFontHeight] = 8;
-    const u32 seconds = static_cast<u32>(kDoubleClickUs / 1000000);
-    const u32 micros = static_cast<u32>(kDoubleClickUs % 1000000);
-    for (u32 i = 0; i < 4; ++i) {
-        prefs[kDoubleClick + i] = static_cast<u8>(seconds >> (24 - 8 * i));
-        prefs[kDoubleClick + 4 + i] = static_cast<u8>(micros >> (24 - 8 * i));
-    }
+    put_pref_time(prefs, kDoubleClick, kDoubleClickUs);
+    put_pref_time(prefs, kPrefsKeyRptSpeed, InputDevice::kDefaultPeriodUs);
+    put_pref_time(prefs, kPrefsKeyRptDelay, InputDevice::kDefaultThresholdUs);
     for (u32 i = 0; i < kPrefsPointerColours; ++i) {
         put_pref_colour(prefs, kPrefsColor17 + i * 2, kDefaultPointerShape.rgb[1 + i]);
     }
@@ -936,7 +957,8 @@ void IntuitionNatives::get_prefs(void* ctx, Machine& m) {
 }
 
 // SetPrefs(prefs A0, size D0, inform D1): keeps prefs for GetPrefs.
-// Nothing on the screen follows them yet. TODO: apply them.
+// The key repeat follows the times in it, unless they are 0. Nothing on the
+// screen follows the rest yet. TODO: apply it.
 void IntuitionNatives::set_prefs(void* ctx, Machine& m) {
     Intuition& in = of(ctx);
     Bus b(m);
@@ -945,6 +967,11 @@ void IntuitionNatives::set_prefs(void* ctx, Machine& m) {
     const u32 size = m.cpu.d[0] < Intuition::kPrefsBytes ? m.cpu.d[0] : Intuition::kPrefsBytes;
     for (u32 i = 0; from != 0 && i < size && b.ok(); ++i) {
         prefs[i] = static_cast<u8>(b.r8(from + i));
+    }
+    const u64 delay = pref_time(prefs, kPrefsKeyRptDelay);
+    const u64 period = pref_time(prefs, kPrefsKeyRptSpeed);
+    if (in.key_repeat_hook_ != nullptr && delay != 0 && period != 0) {
+        in.key_repeat_hook_(delay, period);
     }
     native::set_result(m, from);
 }

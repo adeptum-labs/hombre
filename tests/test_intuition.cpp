@@ -6441,6 +6441,31 @@ void raw_key_posts_rawkey_with_code_and_qualifier() {
     CHECK_EQ(get_msg(r, r.get32(window + wd_UserPort)), 0u);
 }
 
+// Three repeats of a held key wait at most, or as many as WA_RptQueue says;
+// other keys are not held back.
+void repeated_keys_wait_for_replies() {
+    constexpr u16 kRepeat = 0x0200;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    const u32 window = open_key_window(r, 50, IDCMP_RAWKEY);
+    CHECK(window != 0);
+    r.intuition.raw_key(0x20, 0);
+    for (u32 i = 0; i < 6; ++i) {
+        r.intuition.raw_key(0x20, kRepeat);
+    }
+    r.intuition.raw_key(0x20 | kKeyUp, 0);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0x20, 0);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0x20, kRepeat);
+    r.intuition.raw_key(0x20, kRepeat);
+    r.intuition.raw_key(0x20, kRepeat);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0x20, kRepeat);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0x20, kRepeat);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0xA0, 0);
+    expect_key_message(r, window, IDCMP_RAWKEY, 0x20, kRepeat);
+    CHECK_EQ(get_msg(r, r.get32(window + wd_UserPort)), 0u);
+}
+
 void raw_key_posts_vanillakey_characters() {
     GfxRig r;
     KeymapLibrary keymaps;
@@ -13559,11 +13584,27 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     for (u32 i = 0; i < 232; ++i) {
         r.put8(kPrefsAt + i, 0);
     }
+    static u64 repeat_delay = 0;
+    static u64 repeat_period = 0;
+    r.intuition.set_key_repeat_hook([](u64 delay_us, u64 period_us) {
+        repeat_delay = delay_us;
+        repeat_period = period_us;
+    });
     r.put32(kPrefsAt + 20, 0);
     r.put32(kPrefsAt + 24, 300000);
     r.cpu().a[0] = kPrefsAt;
     r.cpu().d[0] = 232;
     r.call(Base::Intuition, intuition_lvo::SetPrefs);
+    // Key repeat times of 0 leave the key repeat as it is.
+    CHECK_EQ(repeat_delay, 0u);
+    r.put32(kPrefsAt + 8, 80000);
+    r.put32(kPrefsAt + 12, 1);
+    r.put32(kPrefsAt + 16, 200000);
+    r.cpu().a[0] = kPrefsAt;
+    r.cpu().d[0] = 232;
+    r.call(Base::Intuition, intuition_lvo::SetPrefs);
+    CHECK_EQ(repeat_delay, 1200000u);
+    CHECK_EQ(repeat_period, 80000u);
     r.cpu().d[0] = 10;
     r.cpu().d[1] = 0;
     r.cpu().d[2] = 10;
@@ -15223,6 +15264,7 @@ int main() {
     close_during_knob_drag();
     wheel_event_posts_newmouse_rawkey();
     raw_key_posts_rawkey_with_code_and_qualifier();
+    repeated_keys_wait_for_replies();
     raw_key_posts_vanillakey_characters();
     a_window_with_both_key_flags_gets_rawkey();
     a_window_without_key_flags_gets_no_keys();

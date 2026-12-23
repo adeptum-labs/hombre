@@ -43,6 +43,7 @@
 #include "../common/hardware/moving_registers.hpp"
 #include "../common/hardware/rom_image.hpp"
 #include "../common/idle_pace.hpp"
+#include "../common/key_repeat.hpp"
 #include "../common/libs/audio_device/audio_device.hpp"
 #include "../common/libs/battclock_resource/battclock_resource.hpp"
 #include "../common/libs/cia_resource/cia_resource.hpp"
@@ -232,6 +233,8 @@ constinit u8 prev_key_slots[KeyDecoder::kKeySlots]{};
 constinit KeyDecoder typed_decoder{};
 // The same reports as Amiga raw key events, for windows that read keys.
 constinit RawKeyTracker raw_tracker{};
+// The same reports again, for the key that repeats while it is held.
+constinit KeyRepeat key_repeat{};
 // The mouse buttons the last mouse report held.
 constinit u8 raw_mouse_buttons = 0;
 
@@ -1422,7 +1425,7 @@ void input_event(void*, const InputEventData& e) {
         // A menu's command key is Intuition's alone: it types nothing.
         const bool command = intuition.is_command_key(code, qualifier);
         if ((qualifier & kQualControl) != 0 && !command) {
-            if ((code & kAmigaKeyUp) == 0) {
+            if ((code & kAmigaKeyUp) == 0 && (qualifier & kQualRepeat) == 0) {
                 ctrl_key(c, amiga_to_hid(code), hid_modifiers(qualifier));
             }
         } else if (!command) {
@@ -1581,6 +1584,40 @@ void wake_for_chip_keys() {
     }
 }
 
+// Sends the held key again when its time has come, as input.device's event
+// with the repeat qualifier. A repeat waits for the events before it, so
+// that a slow handler gets no backlog of them. The monitor's keys do not
+// repeat, nor does a key let go while it was open.
+void repeat_key() {
+    if (monitor_window_open() || !usb_keys_held()) {
+        key_repeat.stop();
+        return;
+    }
+    if (input_device.has_pending()) {
+        return;
+    }
+    const u8 usage =
+        key_repeat.due(clock_us(), input_device.threshold_us(), input_device.period_us());
+    if (usage == 0) {
+        return;
+    }
+    const u8 code = hid_to_amiga(usage);
+    if (code != kNoAmigaKey) {
+        InputEventData e{};
+        e.ie_class = ndk::IECLASS_RAWKEY;
+        e.code = code;
+        e.qualifier = static_cast<u16>(raw_tracker.qualifier() | kQualRepeat |
+                                       (hid_is_keypad(usage) ? kQualNumericPad : 0) |
+                                       button_qualifier(raw_mouse_buttons));
+        input_device.submit(e);
+        return;
+    }
+    u8 seq[KeyDecoder::kMaxBytesPerKey];
+    if (KeyDecoder::decode(usage, key_repeat.modifiers(), false, seq) != 0) {
+        input_device.submit_host_key(usage, key_repeat.modifiers());
+    }
+}
+
 // Reads the keyboard and routes each decoded byte to the active console:
 // Ctrl+C signals that console's shell process, Ctrl+\ ends its console
 // input, and every other byte waits for the console's reader or line editor.
@@ -1607,6 +1644,7 @@ void poll_keys() {
         const usize count = typed_decoder.feed(report, chars, sizeof(chars));
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize event_count = raw_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
+        key_repeat.feed(report, clock_us());
         update_peek_qualifier();
         if (input_device.chain_active()) {
             submit_keys(report, events, event_count);
@@ -1646,6 +1684,7 @@ void poll_keys() {
             prev_key_slots[s] = slots[s];
         }
     }
+    repeat_key();
 }
 
 i8 read_chip_sample(void*, u32 address) {
@@ -3790,6 +3829,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         return false;
     }
     input_device.set_sink(&input_event, nullptr);
+    intuition.set_key_repeat_hook(
+        [](u64 delay_us, u64 period_us) { input_device.set_key_repeat(delay_us, period_us); });
     // Any program may store a branch into its own code and run it in the same
     // block, without a CacheClearU, so stores to code are watched for every
     // program, not only for a boot block.

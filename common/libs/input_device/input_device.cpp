@@ -313,8 +313,8 @@ bool InputDevice::init(Machine& m, Exec& exec) {
         p = PendingRemove{};
     }
     qualifier_ = 0;
-    threshold_us_ = 0;
-    period_us_ = 0;
+    threshold_us_ = kDefaultThresholdUs;
+    period_us_ = kDefaultPeriodUs;
     mouse_port_ = 0;
     mouse_type_ = 0;
     base_ = exec.make_native_device("input.device", kVersion, kInputVectors,

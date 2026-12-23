@@ -45,6 +45,7 @@ inline constexpr u16 kQualRAlt = 0x0020;
 inline constexpr u16 kQualLCommand = 0x0040;
 inline constexpr u16 kQualRCommand = 0x0080;
 inline constexpr u16 kQualNumericPad = 0x0100;
+inline constexpr u16 kQualRepeat = 0x0200;
 
 namespace hid_rawkey_detail {
 

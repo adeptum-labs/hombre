@@ -77,6 +77,7 @@ inline constexpr u32 IECODE_RBUTTON = 0x69;
 inline constexpr u32 IECODE_UP_PREFIX = 0x80;
 inline constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
 inline constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
+inline constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
 
 // The instance data of propgclass, laid out with the class.
 inline constexpr u32 kPropClassBytes = 44;
@@ -288,6 +289,7 @@ struct WindowArgs {
     bool custom_screen = false;
     bool has_zoom = false;  // WA_Zoom gave the window a zoom gadget and its other box
     Intuition::WindowBox zoom_box{};
+    u32 repeat_queue = Intuition::kRepeatQueue;
 };
 
 inline void read_new_window(Bus& b, u32 nw, WindowArgs& a) {
@@ -411,6 +413,9 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
         break;
     case ndk::WA_SizeBBottom:
         set_window_flag(a.flags, ndk::WFLG_SIZEBBOTTOM, data);
+        break;
+    case ndk::WA_RptQueue:
+        a.repeat_queue = data;
         break;
     case ndk::WA_Zoom:
         a.has_zoom = data != 0;

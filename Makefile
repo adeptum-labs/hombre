@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-copper check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1905,6 +1905,19 @@ check-copper: image $(TEST_DISK)
 	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
+
+# Holds X down for a second and a half in the shell, on a PS/2 and on a USB
+# keyboard, and enters the line once the key is up: it has to hold the
+# repeats, and no more of them than the time gives.
+KEY_REPEAT_RUN := sendkey x 1500;$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);sendkey ret
+
+check-key-repeat: image $(TEST_DISK)
+	for keyboard in "" --usb-kbd; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh $$keyboard --disk $(TEST_DISK) \
+	        --hmp-after "shell: ready" "$(KEY_REPEAT_RUN)" \
+	        --absent "panic:" --absent "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
+	        "xxxxxxxxxxxx" || exit 1; \
+	done
 
 # Runs copperirq from the shell on one and four processors: its copper list
 # raises an interrupt every line and the program's own handler edits the

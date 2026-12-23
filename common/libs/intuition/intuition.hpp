@@ -75,6 +75,8 @@ constexpr u32 IDCMP_INTUITICKS = 0x00400000;
 // WA_Zoom: ti_Data points to four WORDs, the left, top, width and height of
 // the box a window's zoom gadget swaps it with, and gives it that gadget.
 constexpr u32 WA_Zoom = 0x8000007D;
+// WA_RptQueue: how many repeated key messages may wait for their reply.
+constexpr u32 WA_RptQueue = 0x80000080;
 
 }
 
@@ -140,6 +142,7 @@ public:
     static constexpr u32 kMaxTagItems = 256;
     static constexpr u32 kInvalidModeId = 0xFFFFFFFF;
     static constexpr u32 kMaxMessages = 4096;
+    static constexpr u32 kRepeatQueue = 3;
     static constexpr u32 kMaxGadgets = 64;
     static constexpr u32 kMaxGadgetHooks = 64;
 
@@ -168,6 +171,12 @@ public:
 
     // helper: sets Hombre up
     void set_clock(u64 (*now_us)()) { clock_ = now_us; }
+
+    // Told the key repeat delay and period, in microseconds, that SetPrefs
+    // gives.
+    using KeyRepeatHook = void (*)(u64 delay_us, u64 period_us);
+    // helper: sets Hombre up
+    void set_key_repeat_hook(KeyRepeatHook hook) { key_repeat_hook_ = hook; }
 
     // The keymap IDCMP_VANILLAKEY characters come from. Without one a
     // window gets no VANILLAKEY messages.
@@ -944,6 +953,8 @@ private:
         bool survives_reset = false;
         // The box its zoom gadget swaps it with.
         WindowBox zoom_box{};
+        // How many repeated key messages may wait for their reply.
+        u32 repeat_queue = kRepeatQueue;
         // Closed, but still in the screen's lists until their locks are free.
         bool closing = false;
     };
@@ -1432,6 +1443,9 @@ private:
     // The IDCMPFlags of an open window, 0 for any other.
     u32 window_idcmp(u32 window) const;
     bool tick_outstanding(u32 window) const;
+    // Whether the window has as many repeated key messages waiting for their
+    // reply as it takes.
+    bool repeats_full(const WindowRecord& rec) const;
     static void notify_idcmp_update(void* ctx, u32 window, const u32* tags, u32 count,
                                     u32 flags, u16 code);
     void post_idcmp_update(u32 window, const u32* tags, u32 count, u16 code);
@@ -1630,6 +1644,7 @@ private:
     Graphics* graphics_ = nullptr;
     DisplayState* display_ = nullptr;
     u64 (*clock_)() = nullptr;
+    KeyRepeatHook key_repeat_hook_ = nullptr;
     KeymapLibrary* keymaps_ = nullptr;
     u16 qualifier_ = 0;
     u32 base_ = 0;

@@ -122,6 +122,9 @@ public:
     static constexpr u64 kHandlerBlocks = 1ull << 24;
     // The signal that wakes the device's task.
     static constexpr u32 kWakeSignal = 16;
+    // The key repeat threshold and period until a program sets them.
+    static constexpr u64 kDefaultThresholdUs = 500000;
+    static constexpr u64 kDefaultPeriodUs = 40000;
     // A key with no Amiga raw key code, which bypasses the handlers in its
     // turn: code is its HID usage and qualifier its report's modifier byte.
     static constexpr u8 kClassHostKey = 0xFF;
@@ -176,10 +179,14 @@ public:
     void set_qualifier(u16 qualifier) { qualifier_ = qualifier; }  // helper: the machine's own feed
     u16 qualifier() const { return qualifier_; }  // helper: reads the device's state
 
-    // The key repeat threshold and period IND_SETTHRESH and IND_SETPERIOD
-    // last set, in microseconds.
+    // The key repeat threshold and period IND_SETTHRESH, IND_SETPERIOD or
+    // Intuition's Preferences last set, in microseconds.
     u64 threshold_us() const { return threshold_us_; }  // helper: reads the device's state
     u64 period_us() const { return period_us_; }  // helper: reads the device's state
+    void set_key_repeat(u64 threshold_us, u64 period_us) {  // helper: sets Hombre up
+        threshold_us_ = threshold_us;
+        period_us_ = period_us;
+    }
 
     // Runs every queued event through the handlers and the sink. The
     // device's task calls it each time it wakes; it must run in that task.
@@ -249,8 +256,8 @@ private:
     u32 running_ = 0;  // the Interrupt whose handler runs
     PendingRemove pending_[kMaxPending]{};
     u16 qualifier_ = 0;
-    u64 threshold_us_ = 0;
-    u64 period_us_ = 0;
+    u64 threshold_us_ = kDefaultThresholdUs;
+    u64 period_us_ = kDefaultPeriodUs;
     u8 mouse_port_ = 0;
     u8 mouse_type_ = 0;
 };

@@ -37,7 +37,6 @@ namespace {
 constexpr u16 IEQUALIFIER_LALT = 0x0010;
 constexpr u16 IEQUALIFIER_RALT = 0x0020;
 constexpr u16 IEQUALIFIER_LCOMMAND = 0x0040;
-constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
 
 // Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
 // strips carry.

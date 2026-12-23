@@ -1029,6 +1029,18 @@ bool Intuition::tick_outstanding(u32 window) const {
     });
 }
 
+bool Intuition::repeats_full(const WindowRecord& rec) const {
+    Bus b(*machine_);
+    const auto waiting =
+        std::count_if(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
+            const u32 idcmp_class = b.r32(tracked.message + ndk::im_Class);
+            return (idcmp_class == ndk::IDCMP_RAWKEY || idcmp_class == ndk::IDCMP_VANILLAKEY) &&
+                   (b.r16(tracked.message + ndk::im_Qualifier) & IEQUALIFIER_REPEAT) != 0 &&
+                   b.r32(tracked.message + ndk::im_IDCMPWindow) == rec.addr;
+        });
+    return static_cast<u32>(waiting) >= rec.repeat_queue;
+}
+
 void Intuition::wheel_now(i32 steps) {
     if (steps == 0 || active_window_ == 0) {
         return;
@@ -1120,6 +1132,12 @@ void Intuition::raw_key_now(u16 code, u16 qualifier) {
         return;
     }
     const u32 idcmp = window_idcmp(active_window_);
+    if ((qualifier & IEQUALIFIER_REPEAT) != 0) {
+        const WindowRecord* rec = find_window_record(active_window_);
+        if (rec == nullptr || repeats_full(*rec)) {
+            return;
+        }
+    }
     if ((idcmp & ndk::IDCMP_RAWKEY) != 0) {
         post_intuimessage(active_window_, ndk::IDCMP_RAWKEY, code, 0, 0, qualifier);
         return;

@@ -867,6 +867,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->newsize_w = width;
     rec->newsize_h = height;
     rec->zoom_box = a.zoom_box;
+    rec->repeat_queue = a.repeat_queue;
     place_layers(b, *rec);
     // What was written into the screen's bitmap belongs to what showed it
     // before the window came in front.

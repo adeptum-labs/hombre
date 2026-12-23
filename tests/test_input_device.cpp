@@ -322,14 +322,16 @@ void with_no_handler_events_go_straight_to_the_sink() {
 
 void the_settings_commands_and_peek_qualifier() {
     Rig r;
+    CHECK_EQ(g_input.threshold_us(), InputDevice::kDefaultThresholdUs);
+    CHECK_EQ(g_input.period_us(), InputDevice::kDefaultPeriodUs);
     r.put32(r.request + 32, 0);
-    r.put32(r.request + 36, 500000);
+    r.put32(r.request + 36, 700000);
     CHECK_EQ(r.do_io(IND_SETTHRESH, 0), 0);
     r.put32(r.request + 32, 0);
-    r.put32(r.request + 36, 40000);
+    r.put32(r.request + 36, 60000);
     CHECK_EQ(r.do_io(IND_SETPERIOD, 0), 0);
-    CHECK_EQ(g_input.threshold_us(), 500000u);
-    CHECK_EQ(g_input.period_us(), 40000u);
+    CHECK_EQ(g_input.threshold_us(), 700000u);
+    CHECK_EQ(g_input.period_us(), 60000u);
     r.put8(kData + 0x300, 1);
     CHECK_EQ(r.do_io(IND_SETMPORT, kData + 0x300), 0);
     CHECK_EQ(r.do_io(IND_SETMTYPE, kData + 0x300), 0);
