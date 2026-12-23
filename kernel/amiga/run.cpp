@@ -21,111 +21,91 @@
  * Contact: info@adeptum.se
  */
 
+#include "run.hpp"
+
+#include "machine.hpp"
+#include "sound.hpp"
+
+#include "../apic.hpp"
 #include "../archive_mounts.hpp"
+#include "../bochs_vga.hpp"
 #include "../boot_disk.hpp"
+#include "../boot_framebuffer.hpp"
+#include "../boot_log.hpp"
+#include "../clock.hpp"
+#include "../code_region.hpp"
 #include "../devlink.hpp"
 #include "../devlink_input.hpp"
-#include "run.hpp"
+#include "../failsafe.hpp"
+#include "../fault_test.hpp"
+#include "../g80/g80_display_api.hpp"
+#include "../gfx_select.hpp"
+#include "../guest_map.hpp"
+#include "../hard_disks.hpp"
 #include "../hda.hpp"
-#include "../monitor.hpp"
+#include "../high_memory.hpp"
+#include "../kheap.hpp"
 #include "../monitor_store.hpp"
+#include "../net.hpp"
+#include "../panic.hpp"
+#include "../percpu.hpp"
+#include "../private_map.hpp"
+#include "../rtc.hpp"
+#include "../smp.hpp"
 #include "../splash.hpp"
+#include "../task_cores.hpp"
+#include "../usb_keyboard.hpp"
+#include "../vram_window.hpp"
 
-#include "../../common/audio_stats.hpp"
-#include "../../common/chip_keyboard.hpp"
-#include "../../common/chipset_stats.hpp"
-#include "../../common/console_keys.hpp"
 #include "../../common/dos_date.hpp"
 #include "../../common/format.hpp"
-#include "../../common/hardware/amiga_hardware.hpp"
 #include "../../common/hardware/bus_share.hpp"
 #include "../../common/hardware/copper.hpp"
 #include "../../common/hardware/moving_registers.hpp"
 #include "../../common/hardware/rom_image.hpp"
-#include "../../common/idle_pace.hpp"
+#include "../../common/hid_rawkey.hpp"
+#include "../../common/irq_ring.hpp"
 #include "../../common/key_repeat.hpp"
-#include "../../common/libs/audio_device/audio_device.hpp"
 #include "../../common/libs/battclock_resource/battclock_resource.hpp"
-#include "../../common/libs/cia_resource/cia_resource.hpp"
 #include "../../common/libs/clicktab/clicktab.hpp"
-#include "../../common/libs/cybergraphics/cybergraphics.hpp"
-#include "../../common/libs/display_modes.hpp"
-#include "../../common/libs/scsi_device/scsi_device.hpp"
-#include "../../common/libs/con_handler.hpp"
 #include "../../common/libs/console_device/console_device.hpp"
+#include "../../common/libs/cybergraphics/cybergraphics.hpp"
 #include "../../common/libs/datatype_descriptors.hpp"
-#include "../../common/libs/dos/dos.hpp"
-#include "../../common/libs/exec/exec.hpp"
-#include "../../common/libs/graphics/graphics.hpp"
+#include "../../common/libs/display_modes.hpp"
+#include "../../common/libs/expansion_library/expansion_library.hpp"
 #include "../../common/libs/gadtools/gadtools.hpp"
 #include "../../common/libs/icon/icon.hpp"
 #include "../../common/libs/image_dt/image_dt.hpp"
-#include "../../common/libs/input_device/input_device.hpp"
 #include "../../common/libs/keymap_library/keymap_library.hpp"
 #include "../../common/libs/layers/layers.hpp"
-#include "../../common/libs/expansion_library/expansion_library.hpp"
 #include "../../common/libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
-#include "../../common/libs/version_library/version_library.hpp"
-#include "../../common/libs/bsdsocket/bsdsocket.hpp"
-#include "../../common/libs/intuition/intuition.hpp"
 #include "../../common/libs/native.hpp"
 #include "../../common/libs/picture_dt/picture_dt.hpp"
+#include "../../common/libs/scsi_device/scsi_device.hpp"
 #include "../../common/libs/timer_device/timer_device.hpp"
 #include "../../common/libs/utility/utility.hpp"
-#include "../../common/libs/workbench/workbench.hpp"
+#include "../../common/libs/version_library/version_library.hpp"
 #include "../../common/m68k/decode.hpp"
-#include "../../common/m68k/jit.hpp"
 #include "../../common/machine_choice.hpp"
-#include "../../common/monitor_prefs.hpp"
-#include "../net.hpp"
 #include "../../common/pointer_trace.hpp"
 #include "../../common/printable.hpp"
 #include "../../common/sched_watchdog.hpp"
-#include "../../common/hid_keyboard.hpp"
-#include "../../common/hid_mouse.hpp"
-#include "../../common/hid_rawkey.hpp"
-#include "../../common/irq_ring.hpp"
-#include "../../common/mouse_feed.hpp"
 #include "../../common/serial.hpp"
-#include "../../common/shell.hpp"
-#include "../../common/shell_commands.hpp"
 #include "../../common/shell_script.hpp"
-#include "../../common/shell_window.hpp"
-#include "../amiga_display.hpp"
-#include "../bochs_vga.hpp"
-#include "../apic.hpp"
-#include "../boot_framebuffer.hpp"
-#include "../boot_log.hpp"
-#include "../g80/g80_display_api.hpp"
-#include "../gfx_select.hpp"
-#include "../hard_disks.hpp"
-#include "../guest_map.hpp"
-#include "../high_memory.hpp"
-#include "../private_map.hpp"
-#include "../clock.hpp"
-#include "../code_region.hpp"
-#include "../kheap.hpp"
-#include "../failsafe.hpp"
-#include "../panic.hpp"
-#include "../fault_test.hpp"
-#include "../percpu.hpp"
-#include "../smp.hpp"
-#include "../rtc.hpp"
-#include "../task_cores.hpp"
-#include "../task_switch.hpp"
-#include "../usb_keyboard.hpp"
-#include "../vram_window.hpp"
 
 #include <new>
 
 namespace hombre {
 
-// With the chip set's display, further down.
-void give_back_standard_soon();
-// Whether a program has the copper on a list of its own.
-bool program_copper_running();
+namespace amiga {
 
 namespace {
+
+// With the chip set's display, further down.
+void give_back_standard_soon();
+
+// Whether a program has the copper on a list of its own.
+bool program_copper_running();
 
 using m68k::ExitReason;
 
@@ -146,7 +126,9 @@ constexpr u32 address_mask = 0xFFFFFFFF;
 // where some controllers need their buffers.
 constexpr u64 kernel_reserve_bytes = 64ull << 20;
 constexpr u64 kGuestAlignPages = (2ull << 20) / page_size;
+
 static_assert((m68k::kChipBytes | m68k::kFastBytes) % (2u << 20) == 0);
+
 // The guest is laid over at most this many runs of physical memory.
 constexpr u32 kGuestRunCapacity = 32;
 constexpr u64 kFourGiBPage = (4ull << 30) / page_size;
@@ -158,6 +140,7 @@ constexpr u32 boot_stack = 0x8000;
 constexpr u32 free_start = 0x100000;
 
 enum class BootMode : u8 { Command, BootBlock };
+
 // A command runs as long as it needs, as a task does: one that runs on and
 // on, as a demo does until a click, is ended from the system monitor.
 constexpr u64 block_budget = ~0ull;
@@ -171,6 +154,7 @@ constexpr u8 usage_key_backslash_iso = 0x32;
 constexpr u8 ctrl_backslash = 0x1C;
 // The signals Ctrl+C and Ctrl+D send.
 constexpr u32 sigbreakf_ctrl_c = 1u << 12;
+// The signal Ctrl+D sends.
 constexpr u32 sigbreakf_ctrl_d = 1u << 13;
 // The raw key codes NewMouse gives a notch of the wheel.
 constexpr u8 kWheelUpCode = 0x7A;
@@ -179,14 +163,8 @@ constexpr u8 kWheelDownCode = 0x7B;
 constexpr u32 poll_budget = 64;
 // The keys a console holds until its reader takes them.
 constexpr u32 key_queue_cap = 64;
-
-// All the state is constant initialised, so it sits in .bss (or .data)
-// without a constructor run.
-//
-// The machine programs run on, its translator and its chips.
-constinit m68k::Machine machine{};
 constinit m68k::Jit jit{};
-constinit AmigaHardware amiga_hardware{};
+
 // The kernel's memory.
 constinit PhysAllocator* page_allocator = nullptr;
 
@@ -208,14 +186,10 @@ constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit Icon icon{};
-
-// The libraries, devices and resources that other code calls too.
-constinit Exec exec{};
 constinit Dos dos{};
 constinit Graphics graphics{};
 constinit Intuition intuition{};
 constinit Workbench workbench{};
-constinit AudioDevice audio_device{};
 constinit InputDevice input_device{};
 constinit CiaResource cia_resource{};
 constinit BsdSocket bsdsocket{};
@@ -370,9 +344,7 @@ constinit volatile u32 copper_owner = 0;
 // gives the display back when it ends, as copper_owner does, but it leaves
 // the chips to the system and so runs at full speed.
 constinit volatile u32 view_owner = 0;
-// The task that last wrote INTENA. While it runs, the interrupts it enabled
-// there go to the handlers it put at the autovectors, until it ends.
-constinit volatile u32 interrupt_owner = 0;
+
 // The task that last wrote Paula's registers or DMACON's audio bits, whose
 // sound stops when it ends.
 constinit volatile u32 audio_owner = 0;
@@ -393,18 +365,10 @@ constinit u32 interrupt_writes = 0;
 // Where the autovectors of the levels lie.
 constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
+// Where the autovectors of levels 4 and 6 lie, and the first of all.
 constexpr u32 kLevel4Vector = 0x70;
 constexpr u32 kLevel6Vector = 0x78;
 constexpr u32 kAutovectorBase = 0x60;
-
-// The sound counters of the span being counted, and when it began.
-constinit AudioMeter audio_meter{};
-constinit u64 audio_span_start_us = 0;
-// The sound counters of the last full second, for the F11 figures.
-constinit AudioFigures audio_figures{};
-constinit bool audio_figures_known = false;
-// Plays what programs have Paula's channels play, beside audio.device.
-constinit PaulaMixer hardware_mixer{};
 
 struct Console;
 
@@ -414,6 +378,7 @@ struct TypedShell {
 };
 
 bool run_in_new_shell(void* ctx, const char* command);
+
 bool open_new_shell(void* ctx);
 
 // One shell: its window, its console callbacks and buffers, its command
@@ -1545,6 +1510,7 @@ void input_event(void*, const InputEventData& e) {
 // those Intuition gets, and how many reports the tick has given the chips.
 constinit ChipKeyboard chip_keyboard{};
 constinit u32 chip_key_reports = 0;
+// How many of the reports the tick gave the chips a poll has seen.
 constinit u32 chip_key_reports_seen = 0;
 
 // Reports the tick gave the chips that the system's keyboard reads too
@@ -1553,6 +1519,7 @@ constinit u32 chip_key_reports_seen = 0;
 struct ChipKeyReport {
     u8 bytes[KeyDecoder::kReportBytes];
 };
+
 constinit IrqRing<ChipKeyReport, 16> system_key_reports{};
 constinit IrqSpinLock<> system_key_takers{};
 
@@ -1576,6 +1543,7 @@ bool take_system_key_report(u8 (&report)[KeyDecoder::kReportBytes]) {
 // it took or has yet to take from system_key_reports: the boot processor's
 // polls and its tick note each they hand it.
 static_assert(KeyDecoder::kReportBytes == sizeof(u64));
+
 constinit u64 system_keys = 0;
 
 void note_system_keys(const u8 (&report)[KeyDecoder::kReportBytes]) {
@@ -1756,152 +1724,6 @@ void poll_keys() {
         }
     }
     repeat_key();
-}
-
-// A sample byte as Paula fetches it from chip memory.
-i8 read_chip_sample(void*, u32 address) {
-    const u32 chip_bytes =
-        machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
-    return address < chip_bytes ? static_cast<i8>(machine.mem.base[address]) : 0;
-}
-
-// Whether the hardware still gives sound: a voice plays, or a level held or
-// ramping out and the output filter's decay still give sound.
-bool hardware_sound_active() {
-    if (amiga_hardware.custom().paula().ringing()) {
-        return true;
-    }
-    for (u32 voice = 0; voice < PaulaMixer::kVoices; ++voice) {
-        if (hardware_mixer.playing(voice)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Adds the channels' sound to the frames, saturating.
-void mix_hardware_sound(i16* out, u32 frames) {
-    constexpr u32 kChunk = 256;
-    static i16 chunk[kChunk * 2];
-    const u64 now = clock_us();
-    for (u32 done = 0; done < frames;) {
-        const u32 want = frames - done < kChunk ? frames - done : kChunk;
-        // The time the chunk's last frame ends at.
-        const u64 behind = u64{frames - done - want} * 1000000 / PaulaMixer::kOutputRate;
-        amiga_hardware.custom().paula().render(hardware_mixer, chunk, want,
-                                               now > behind ? now - behind : 0);
-        for (u32 i = 0; i < want * 2; ++i) {
-            const i32 sum = i32{out[done * 2 + i]} + chunk[i];
-            const i32 kept = sum > 32767 ? 32767 : (sum < -32768 ? -32768 : sum);
-            out[done * 2 + i] = static_cast<i16>(kept);
-        }
-        done += want;
-    }
-}
-
-// The master volume, 0 to 100, and the mute bit above it, in one word: the
-// monitor sets it from the timer interrupt while a fill may be under way.
-// Chosen once it is more than the default nobody picked, which a restart
-// then hands on.
-constexpr u32 kMasterFull = monitor_prefs::kFullVolume;
-constexpr u32 kMasterMuted = 1u << 8;
-constinit u32 master_volume = monitor_prefs::kDefaultVolume;
-constinit bool master_chosen = false;
-
-// The master volume.
-monitor_prefs::Volume current_volume() {
-    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
-    return {master & ~kMasterMuted, (master & kMasterMuted) != 0};
-}
-
-// Scales the frames by the square of the level, which the ear takes for an
-// even slope.
-void apply_master_volume(i16* out, u32 frames) {
-    const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
-    if (master == kMasterFull) {
-        return;
-    }
-    const u32 level = (master & kMasterMuted) != 0 ? 0 : master;
-    const i32 gain = static_cast<i32>(level * level);
-    for (u32 i = 0; i < frames * 2; ++i) {
-        out[i] = static_cast<i16>(out[i] * gain / static_cast<i32>(kMasterFull * kMasterFull));
-    }
-}
-
-u32 mix_sound(i16* out, u32 frames) {
-    const u32 filled = audio_device.render(out, frames);
-    if (!amiga_hardware.custom().paula().sounding() && !hardware_sound_active()) {
-        return filled;
-    }
-    for (u32 i = filled * 2; i < frames * 2; ++i) {
-        out[i] = 0;
-    }
-    mix_hardware_sound(out, frames);
-    return frames;
-}
-
-u32 audio_fill(void*, i16* out, u32 frames) {
-    const u32 filled = mix_sound(out, frames);
-    apply_master_volume(out, filled);
-    return filled;
-}
-
-void audio_resync(void*) { amiga_hardware.custom().paula().resync(); }
-
-// Whether anything is to be heard: audio.device plays or waits for a
-// cycle, or Paula's sound path is still active: a channel's DMA is on, a
-// voice plays, is held or ramps out, or the output filter decays.
-bool sound_to_play() {
-    if (audio_device.active()) {
-        return true;
-    }
-    return amiga_hardware.custom().paula().sounding() || hardware_sound_active();
-}
-
-// What the machine looks like to the question whether the boot processor's
-// tick may come slow.
-IdleQuiet idle_quiet(bool all_idle) {
-    IdleQuiet quiet{};
-    quiet.all_cores_idle = all_idle;
-    quiet.display_taken = m68k_display_taken();
-    quiet.sound = sound_to_play() || hda_stream_running();
-    quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
-    quiet.monitor_open = monitor_window_open();
-    quiet.keys_held = usb_keys_held();
-    // In this order, so that input the tick reads meanwhile is not after now.
-    quiet.last_input_us = usb_input_last_us();
-    quiet.last_network_us = net_last_activity_us();
-    quiet.now_us = clock_us();
-    quiet.next_deadline_us = exec.next_deadline_us();
-    return quiet;
-}
-
-// Asked by the first processor before a halt of its own, with the lock held.
-bool may_slow_first(void*, bool all_idle) {
-    return boot_tick_may_slow(idle_quiet(all_idle));
-}
-
-// The sound card asks for frames as it plays them. Without one,
-// audio.device still plays in real time, its frames dropped, so programs
-// waiting for their sounds to end go on.
-void pump_audio() {
-    static u64 last_us = 0;
-    if (hda_ready()) {
-        hda_pump(&audio_fill, nullptr, sound_to_play(), &audio_resync);
-        audio_device.deliver();
-        return;
-    }
-    const u64 now = clock_us();
-    if (!audio_device.active()) {
-        last_us = now;
-        return;
-    }
-    constexpr u64 kRate = 48000;
-    const u64 frames = (now - last_us) * kRate / 1000000;
-    if (frames != 0) {
-        audio_device.pump_discard(static_cast<u32>(frames < 4096 ? frames : 4096));
-        last_us = now;
-    }
 }
 
 #ifdef HOMBRE_PATCH_SELFTEST
@@ -3647,6 +3469,7 @@ void redraw_system_windows(void*, u32 screen) {
 }
 
 void reclaim_after_task(void* ctx, u32 task);
+
 bool end_shell_of(void* ctx, u32 task);
 
 // A 68000 runs at twice the colour clock of the video standard and a 68020
@@ -4046,7 +3869,6 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     return true;
 }
 
-
 // What a finished program may have left behind: its windows and screens, the
 // messages it never replied to and the signals it allocated. Ending child
 // tasks and resetting signals belongs to the boot task; a shell's command
@@ -4364,14 +4186,21 @@ void write_shell_prompt(Console& c) {
 }
 
 void typed_echo(void* ctx, u8 ch) { typed_console(ctx).shell.echo(ch); }
+
 void typed_erase(void* ctx) { typed_console(ctx).shell.erase_last(); }
+
 void typed_cursor_back(void* ctx, u32 back) {
     typed_console(ctx).shell.set_cursor_back(back);
 }
+
 void typed_end_line(void* ctx) { typed_console(ctx).shell.end_line(); }
+
 void typed_message(void* ctx, const char* text) { typed_console(ctx).shell.print_line(text); }
+
 void typed_prompt(void* ctx) { write_shell_prompt(typed_console(ctx)); }
+
 void typed_scroll_to_bottom(void* ctx) { typed_console(ctx).shell.scroll_to_bottom(); }
+
 void typed_log(void*, const char* text) {
     write_filtered(text);
     serial::write_char('\n');
@@ -4482,8 +4311,6 @@ bool typed_run(void* ctx, const char* path, const char* args) {
     }
     return loaded;
 }
-
-// --- scripts ---------------------------------------------------------------
 
 Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
 
@@ -4636,6 +4463,7 @@ void log_new_shell(u32 cli) {
 }
 
 void shell_loop(Console& c);
+
 void shell_task(void* arg);
 
 // The system monitor's End of a task that runs no 68000 code: a shell's
@@ -4828,8 +4656,6 @@ void make_ram_defaults() {
     }
 }
 
-}
-
 constexpr char kAddDataTypes[] = "C:AddDataTypes";
 constexpr char kStartupSequence[] = "S:Startup-Sequence";
 constexpr u64 kStartupGraceUs = 750000;
@@ -4849,6 +4675,7 @@ struct BootRun {
     BootMode mode;
     u64 caller_rsp;
 };
+
 static constinit BootRun boot_run{};
 
 static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
@@ -5103,40 +4930,6 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     }
 }
 
-void m68k_interrupt_took(u64 ticks) {
-    chipset_meter.interrupt_took(ticks);
-}
-
-void m68k_beam_wake_late(u64 us) {
-    chipset_meter.wake_late(us);
-}
-
-void m68k_timer_wake() {
-    raise_program_interrupt();
-}
-
-void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
-    task_cores_tick(frame, slice_end, jit);
-    raise_program_interrupt();
-}
-
-// Called on any processor's tick with interrupts off, because the boot
-// processor's own tick can be held up in a handler for 100 ms and more. A
-// pump more than kHdaTickPumpUs late renders the whole mix here: audio.device
-// and Paula hold their locks with interrupts off and HdaPumpTurn keeps the
-// tick out of a pump it interrupted, so this is safe on one processor too.
-// Replies wait for the next poll in task context, and every tick watches the
-// stream.
-void m68k_audio_tick() {
-    if (!hda_ready()) {
-        return;
-    }
-    if (hda_pump_late(clock_us(), hda_last_pump_us())) {
-        hda_pump(&audio_fill, nullptr, sound_to_play(), &audio_resync);
-    }
-    hda_watch(clock_us());
-}
-
 // The words of a blit the tick runs at most, one the copper started or the
 // rows of a processor's past what its write ran (kWriteBlitWords), about
 // half a millisecond's work; a blit of 64 by 1024 words takes 16 ticks, and
@@ -5146,6 +4939,7 @@ void m68k_audio_tick() {
 // time ends unless ticks are lost. The copper waits for the rest, as for a
 // blitter that is still busy.
 constexpr u32 kBlitWordsPerTick = 4096;
+
 static_assert(kBlitWordsPerTick >= kLargestBigBlit.words,
               "a tick runs at least a row of the widest blit");
 
@@ -5159,11 +4953,6 @@ bool program_copper_running() {
         return false;
     }
     return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
-}
-
-bool m68k_display_taken() {
-    return __atomic_load_n(&chipset_shown, __ATOMIC_RELAXED) ||
-           program_copper_running();
 }
 
 // Whether the chip set's picture is shown. A program that owns the machine
@@ -5652,7 +5441,6 @@ void chipset_tick() {
 }
 
 constexpr u64 kChipsetSpanUs = 1000000;
-
 constexpr u64 kNoteMargin = 4;
 constexpr u32 kNoteFontSize = 8;
 constexpr u32 kNotePitch = 10;
@@ -5818,6 +5606,54 @@ void report_chipset() {
 constexpr u32 kWatchBytesPerTick = 4096;
 constexpr u64 kWatchPixelsPerTick = 32768;
 
+// The blitter's tick while no chip set display runs it: a blit a processor
+// or the copper started still ends, as on the chips, and one that ends asks
+// for level 3.
+void run_blitter_without_display() {
+    if (!amiga_hardware.custom().blitter_busy()) {
+        return;
+    }
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    u32 blit_words = kBlitWordsPerTick;
+    (void)amiga_hardware.custom().run_blit(blit_words);
+    copper_beam_lock.unlock(saved);
+    post_program_interrupt();
+}
+
+}
+
+constinit m68k::Machine machine{};
+constinit AmigaHardware amiga_hardware{};
+constinit Exec exec{};
+constinit AudioDevice audio_device{};
+constinit volatile u32 interrupt_owner = 0;
+
+}
+
+using namespace amiga;
+
+void m68k_interrupt_took(u64 ticks) {
+    chipset_meter.interrupt_took(ticks);
+}
+
+void m68k_beam_wake_late(u64 us) {
+    chipset_meter.wake_late(us);
+}
+
+void m68k_timer_wake() {
+    raise_program_interrupt();
+}
+
+void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
+    task_cores_tick(frame, slice_end, jit);
+    raise_program_interrupt();
+}
+
+bool m68k_display_taken() {
+    return __atomic_load_n(&chipset_shown, __ATOMIC_RELAXED) ||
+           program_copper_running();
+}
+
 u64 m68k_code_fault_exit(u64 rip) {
     return jit.fault_exit_for(rip);
 }
@@ -5845,43 +5681,6 @@ bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {
     __builtin_memcpy(name, info.name, sizeof name);
     name[sizeof name - 1] = '\0';
     return true;
-}
-
-// The blitter's tick while no chip set display runs it: a blit a processor
-// or the copper started still ends, as on the chips, and one that ends asks
-// for level 3.
-void run_blitter_without_display() {
-    if (!amiga_hardware.custom().blitter_busy()) {
-        return;
-    }
-    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
-    u32 blit_words = kBlitWordsPerTick;
-    (void)amiga_hardware.custom().run_blit(blit_words);
-    copper_beam_lock.unlock(saved);
-    post_program_interrupt();
-}
-
-// A second of the sound counters goes to the serial log; only a second in
-// which something was counted is logged, so a quiet run logs nothing. The
-// figures are kept for the F11 figures either way.
-void report_audio() {
-    if (!hda_ready()) {
-        return;
-    }
-    const u64 now = clock_us();
-    if (audio_span_start_us != 0 && now - audio_span_start_us < 1000000) {
-        return;
-    }
-    audio_span_start_us = now;
-    audio_figures = audio_meter.take(hda_take_counters(),
-                                     amiga_hardware.custom().paula().counters() +
-                                         hardware_mixer.counters());
-    audio_figures_known = true;
-    if (audio_figures_active(audio_figures)) {
-        char line[kAudioLineBytes];
-        format_audio_line(audio_figures, line, sizeof line);
-        monitor_log(line);
-    }
 }
 
 void m68k_pointer_tick() {
@@ -5933,18 +5732,6 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
         return;
     }
     task_switch(&boot_run.caller_rsp, task_stacks.saved_rsp(0));
-}
-
-void set_master_volume(const monitor_prefs::Volume& volume) {
-    const u32 level = volume.level < kMasterFull ? volume.level : kMasterFull;
-    __atomic_store_n(&master_volume, level | (volume.muted ? kMasterMuted : 0),
-                     __ATOMIC_RELAXED);
-    __atomic_store_n(&master_chosen, true, __ATOMIC_RELAXED);
-}
-
-bool chosen_master_volume(monitor_prefs::Volume& out) {
-    out = current_volume();
-    return __atomic_load_n(&master_chosen, __ATOMIC_RELAXED);
 }
 
 void set_floppy_model_image(u32 drive, const u8* image, u32 bytes) {
