@@ -25,8 +25,8 @@
 
 #include "types.hpp"
 #include "m68k_cpu.hpp"
+#include "nothrow_array.hpp"
 
-#include <vector>
 
 namespace hombre {
 
@@ -252,6 +252,8 @@ inline HunkError skip_symbol(Reader& reader) {
 // Loads an AmigaOS hunk executable image held in file[0, bytes) into guest
 // memory and builds the LoadSeg seglist. Every file read and guest write is
 // bounds checked; sizes are computed in u64 so hostile values cannot wrap.
+// After an error seglist_bptr still has the segments allocated so far, each
+// with its size and link, for the caller to free; 0 if there are none.
 inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
                            const HunkAllocator& allocator, u32& seglist_bptr) {
     using namespace hunk_detail;
@@ -296,7 +298,15 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         return HunkError::Truncated;
     }
 
-    std::vector<SegmentSlot> segments(hunk_count);
+    // Every hunk takes at least its 8 byte header of memory, so a count that
+    // cannot fit is refused before anything is allocated for it.
+    if (static_cast<u64>(hunk_count) * 8 > mem.ram_size) {
+        return HunkError::OutOfMemory;
+    }
+    NothrowArray<SegmentSlot> segments;
+    if (!segments.resize(hunk_count, SegmentSlot{})) {
+        return HunkError::OutOfMemory;
+    }
     u64 total_bytes = 0;
     for (u32 i = 0; i < hunk_count; ++i) {
         u32 raw = 0;
@@ -398,9 +408,9 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
             }
             HunkError error = HunkError::Ok;
             if (block == kHunkReloc32) {
-                error = apply_reloc32(reader, mem, segments.data(), hunk_count, current);
+                error = apply_reloc32(reader, mem, segments.begin(), hunk_count, current);
             } else if (block == kHunkReloc32Short) {
-                error = apply_reloc32_short(reader, mem, segments.data(), hunk_count, current);
+                error = apply_reloc32_short(reader, mem, segments.begin(), hunk_count, current);
             } else if (block == kHunkSymbol) {
                 error = skip_symbol(reader);
             } else if (block == kHunkDebug || block == kHunkName) {

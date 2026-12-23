@@ -129,43 +129,36 @@ void DosOps::exit(void* ctx, Machine& m) {
 
 void DosOps::unload(Dos& d, u32 seglist) {
     const GuestMemory& mem = d.m_->mem;
-    struct Segment {
-        u32 addr;
-        u32 bytes;
+    // The seglist may come from the guest: the link goes through the
+    // address mask as the 68000's would. at is the segment's size longword.
+    const auto read_segment = [&](u32 bptr, u32& at, u32& size, u32& next) {
+        const u64 link = native::guest_address(*d.m_, bptr << 2);
+        at = static_cast<u32>(link - 4);
+        return link >= 4 && link + 4 <= mem.ram_size && mem.read32(at, size) &&
+               mem.read32(static_cast<u32>(link), next);
     };
-    std::vector<Segment> segments;
-    u32 bptr = seglist;
-    for (ListLoop loop; bptr != 0;) {
+    u32 at = 0;
+    u32 size = 0;
+    u32 next = 0;
+    ListLoop loop;
+    for (u32 bptr = seglist; bptr != 0 && read_segment(bptr, at, size, next); bptr = next) {
         if (loop.met(bptr)) {
             LogLine().text("dos: seglist ").hex(seglist)
                 .text(" kept loaded, it goes round").send();
             return;
         }
-        // The seglist may come from the guest: the link goes through
-        // the address mask as the 68000's would.
-        const u64 link = native::guest_address(*d.m_, bptr << 2);
-        u32 size = 0;
-        u32 next = 0;
-        if (link < 4 || link + 4 > mem.ram_size ||
-            !mem.read32(static_cast<u32>(link - 4), size) ||
-            !mem.read32(static_cast<u32>(link), next)) {
-            break;
-        }
         // Code a library vector jumps into (SetFunction) or a slot of the
         // BCPL global vector points into stays loaded, as the program that
         // patched it left it.
-        const u32 at = static_cast<u32>(link - 4);
         if (d.exec_->function_set_within(at, at + size) || bcpl_global_within(d, at, at + size)) {
             LogLine().text("dos: seglist ").hex(seglist)
                 .text(" kept loaded, a library vector or a BCPL global jumps into it")
                 .send();
             return;
         }
-        segments.push_back({at, size});
-        bptr = next;
     }
-    for (const Segment& segment : segments) {
-        d.exec_->free_mem(segment.addr, segment.bytes);
+    for (u32 bptr = seglist; bptr != 0 && read_segment(bptr, at, size, next); bptr = next) {
+        d.exec_->free_mem(at, size);
     }
     d.m_->jit->flush();
 }

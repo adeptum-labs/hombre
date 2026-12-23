@@ -39,32 +39,9 @@ constexpr FunctionDef kExNext{dos_lvo::ExNext, "ExNext", DosOps::ex_next, 2,
 constexpr FunctionDef kInfo{dos_lvo::Info, "Info", DosOps::info, 2, {Reg::D1, Reg::D2}, false, 0,
                             false};
 
-// What a hunk load allocated, so that a failed load can give it back.
-struct SegmentTracker {
-    struct Segment {
-        u32 addr;
-        u32 bytes;
-    };
-
-    Exec* exec;
-    std::vector<Segment> segments;
-
-    static u32 alloc(void* ctx, u32 bytes, u32 flags) {
-        SegmentTracker& t = *static_cast<SegmentTracker*>(ctx);
-        const u32 at = t.exec->alloc_mem(bytes, MEMF_PUBLIC | flags);
-        if (at != 0) {
-            t.segments.push_back({at, bytes});
-        }
-        return at;
-    }
-
-    void free_all() {
-        while (!segments.empty()) {
-            exec->free_mem(segments.back().addr, segments.back().bytes);
-            segments.pop_back();
-        }
-    }
-};
+u32 alloc_segment(void* ctx, u32 bytes, u32 flags) {
+    return static_cast<Exec*>(ctx)->alloc_mem(bytes, MEMF_PUBLIC | flags);
+}
 
 }
 
@@ -124,13 +101,12 @@ u32 Dos::load_seg_body(const char* path) {
         DosOps::set_io_err(*this, b, ERROR_FILE_NOT_OBJECT);
         return 0;
     }
-    SegmentTracker tracker{exec_, {}};
     u32 seglist = 0;
     const HunkError loaded = hunk_load(m_->mem.base + file, got, m_->mem,
-                                       HunkAllocator{SegmentTracker::alloc, &tracker}, seglist);
+                                       HunkAllocator{alloc_segment, exec_}, seglist);
     exec_->raw_free(file, file_size);
     if (loaded != HunkError::Ok) {
-        tracker.free_all();
+        DosOps::unload(*this, seglist);
         DosOps::set_io_err(*this, b,
                            loaded == HunkError::OutOfMemory ? ERROR_NO_FREE_STORE : ERROR_BAD_HUNK);
         return 0;
