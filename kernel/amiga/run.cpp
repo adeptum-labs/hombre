@@ -161,38 +161,41 @@ enum class BootMode : u8 { Command, BootBlock };
 // A command runs as long as it needs, as a task does: one that runs on and
 // on, as a demo does until a click, is ended from the system monitor.
 constexpr u64 block_budget = ~0ull;
-constexpr u32 poll_budget = 64;
+
+// The keyboard's usage codes that Ctrl turns into a control character.
 constexpr u8 usage_key_c = 0x06;
 constexpr u8 usage_key_d = 0x07;
 constexpr u8 usage_key_backslash_us = 0x31;
 constexpr u8 usage_key_backslash_iso = 0x32;
+// The byte Ctrl+Backslash types, which ends a console's input.
 constexpr u8 ctrl_backslash = 0x1C;
-constexpr u32 key_queue_cap = 64;
+// The signals Ctrl+C and Ctrl+D send.
 constexpr u32 sigbreakf_ctrl_c = 1u << 12;
 constexpr u32 sigbreakf_ctrl_d = 1u << 13;
 // The raw key codes NewMouse gives a notch of the wheel.
 constexpr u8 kWheelUpCode = 0x7A;
 constexpr u8 kWheelDownCode = 0x7B;
+// The reports one poll takes from the keyboard or the mouse at most.
+constexpr u32 poll_budget = 64;
+// The keys a console holds until its reader takes them.
+constexpr u32 key_queue_cap = 64;
 
-// Constant initialised, so they sit in .bss (or .data) without a
-// constructor run.
+// All the state is constant initialised, so it sits in .bss (or .data)
+// without a constructor run.
+//
+// The machine programs run on, its translator and its chips.
 constinit m68k::Machine machine{};
 constinit m68k::Jit jit{};
-// The Amiga's registers, which translated code reaches in place of memory.
 constinit AmigaHardware amiga_hardware{};
-// The page allocator start() was given, kept for the system monitor.
+// The kernel's memory.
 constinit PhysAllocator* page_allocator = nullptr;
-constinit Exec exec{};
+
+// The libraries and devices only start() sets up.
 constinit TimerDevice timer_device{};
-constinit AudioDevice audio_device{};
 constinit ScsiDevice scsi_device{};
 constinit ScsiDevice trackdisk_device{};
 constinit CyberGraphics cybergraphics{};
-constinit TaskStacks task_stacks{};
 constinit Utility utility{};
-constinit Dos dos{};
-constinit Graphics graphics{};
-constinit Intuition intuition{};
 constinit GadTools gadtools{};
 constinit ClickTab clicktab{};
 constinit PictureDataType picture_datatype{};
@@ -200,36 +203,49 @@ constinit ImageDataType image_datatype{};
 constinit Layers layers{};
 constinit VersionLibrary version_library{};
 constinit MathIeeeSingBasLibrary mathieeesingbas_library{};
-constinit BsdSocket bsdsocket{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
-constinit CiaResource cia_resource{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
-constinit ConHandler con_handler{};
-constinit InputDevice input_device{};
 constinit Icon icon{};
+
+// The libraries, devices and resources that other code calls too.
+constinit Exec exec{};
+constinit Dos dos{};
+constinit Graphics graphics{};
+constinit Intuition intuition{};
 constinit Workbench workbench{};
+constinit AudioDevice audio_device{};
+constinit InputDevice input_device{};
+constinit CiaResource cia_resource{};
+constinit BsdSocket bsdsocket{};
+constinit ConHandler con_handler{};
+
+// The stacks of exec's tasks.
+constinit TaskStacks task_stacks{};
+
+// The front screen as graphics.library shows it, the display that draws it,
+// and the pointer on it.
 constinit DisplayState display{};
 constinit AmigaDisplay amiga_display{};
 constinit PointerState pointer{};
-// The mouse reports between the USB driver and poll_mouse, and the pointer
-// as the monitor shows it: see MouseFeed for who owns what.
-constinit MouseFeed<> mouse_feed{};
 // The default Amiga screen; 0 until it is open.
 constinit u32 amiga_screen = 0;
+// Whether the Amiga display is up.
+constinit volatile bool amiga_display_ready = false;
 // The libraries and the boot shell's screen are up, so the boot task's end
 // need not stop the machine.
 constinit bool system_started = false;
-// For the system monitor: whether the Amiga screen is on the display, and
-// the polls the tasks have made.
-constinit volatile bool amiga_display_ready = false;
-constinit volatile u32 task_polls = 0;
-// The monitor's requests to suspend, resume or end tasks, and to have one
-// processor or all run them, which the timer interrupt queues and exec takes
-// one at a time.
-constinit IrqRing<MonitorRequest, 4> rescue_requests{};
-constinit SchedWatchdog watchdog{};
+// The machine is set up and the floppy model holds the drive images.
+constinit bool floppy_model_live = false;
+// A boot block is running and the host's keyboard and mouse drive the chips.
+constinit bool boot_input_live = false;
+
+// The mouse reports between the USB driver and poll_mouse, and the pointer
+// as the monitor shows it: see MouseFeed for who owns what.
+constinit MouseFeed<> mouse_feed{};
+// The mouse buttons the last mouse report held.
+constinit u8 raw_mouse_buttons = 0;
 // The key slots of the last keyboard report seen.
 constinit u8 prev_key_slots[KeyDecoder::kKeySlots]{};
 // The one keyboard's decoder.
@@ -238,18 +254,30 @@ constinit KeyDecoder typed_decoder{};
 constinit RawKeyTracker raw_tracker{};
 // The same reports again, for the key that repeats while it is held.
 constinit KeyRepeat key_repeat{};
-// The mouse buttons the last mouse report held.
-constinit u8 raw_mouse_buttons = 0;
+
+// The polls the tasks have made, for the system monitor.
+constinit volatile u32 task_polls = 0;
+
+// The monitor's requests to suspend, resume or end tasks, and to have one
+// processor or all run them, which the timer interrupt queues and exec takes
+// one at a time.
+constinit IrqRing<MonitorRequest, 4> rescue_requests{};
+constinit SchedWatchdog watchdog{};
+// A theme picked in the monitor, for the task side to apply through
+// intuition. The interrupt only stores these; the boot store saves it from
+// monitor_store.
+constinit u8 theme_pending = 0;
+constinit bool theme_requested = false;
+// dos and intuition are up, so a requested theme can be applied.
+constinit bool theme_system_ready = false;
 
 // The chip set's display: the copper's last whole frame, the frame it was
 // run for and its standard; which frame the drawing follows, the one the
 // copper runs through or that last whole one, with the rows it has still to
-// look at, and when the frame drawn came; whether the window is the
-// overscan one, and whether the display shows it; and the frame the copper
-// runs through now, with its number and standard. The tick of the boot
-// processor alone touches these. The frames and the tracker, too large for
-// the kernel image, come from the heap with the Amiga display; without them
-// nothing is shown.
+// look at, and when the frame drawn came; and whether the window is the
+// overscan one. The tick of the boot processor alone touches these. The
+// frames and the tracker, too large for the kernel image, come from the heap
+// with the Amiga display; without them nothing is shown.
 constinit CopperFrame* copper_frame = nullptr;
 constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
@@ -259,26 +287,27 @@ constinit FrameDraw copper_draw{};
 constinit u64 copper_frame_ready_us = 0;
 constinit bool copper_overscan = false;
 constinit u32 copper_overscan_program = 0;  // the program shown last
+// Whether the display shows the chip set's picture. The boot processor's
+// tick alone writes it.
 constinit bool chipset_shown = false;
-// What the chip set's display costs: the span being counted, when it began,
-// 0 for none, whether the monitor covered the display during it, the core
-// the program's task was last seen on, the figures of the last whole span
-// shown, and whether they stand beside the picture. The tick of the boot
-// processor alone touches these, the meter's counts for any processor aside.
+// What the chip set's display costs. The tick of the boot processor alone
+// touches the meter, its counts for any processor aside.
 constinit ChipsetMeter chipset_meter{};
+// The span the meter counts: when it began, 0 for none, whether the monitor
+// covered the display during it, and the core the program's task was last
+// seen on; and whether the figures stand beside the picture. The same tick
+// alone touches these.
 constinit u64 chipset_span_start_us = 0;
 constinit bool chipset_span_covered = false;
 constinit i32 chipset_core = -1;
+constinit bool chipset_note_shown = false;
+// The figures of the last whole span shown, and whether there are any.
 constinit ChipsetFigures chipset_figures{};
 constinit bool chipset_figures_known = false;
-constinit bool chipset_note_shown = false;
-// The sound counters of the last full second, for the F11 figures.
-constinit AudioMeter audio_meter{};
-constinit AudioFigures audio_figures{};
-constinit bool audio_figures_known = false;
-constinit u64 audio_span_start_us = 0;
+// The frame the copper runs through now, with its number.
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
+// The standard of the frame the copper runs through now.
 constinit VideoStandard copper_beam_standard = VideoStandard::Pal;
 // The frame and line a processor last brought the copper up to, under the
 // copper's lock.
@@ -334,17 +363,6 @@ constinit bool pacing_on = false;
 // Written on several processors and zeroed from the interrupt; a lost
 // update only logs a line twice.
 constinit u32 last_paced_program = 0;
-// The machine is set up and the floppy model holds the drive images.
-constinit bool floppy_model_live = false;
-// A boot block is running and the host's keyboard and mouse drive the chips.
-constinit bool boot_input_live = false;
-// A theme picked in the monitor, for the task side to apply through
-// intuition. The interrupt only stores these; the boot store saves it from
-// monitor_store.
-constinit u8 theme_pending = 0;
-constinit bool theme_requested = false;
-// dos and intuition are up, so a requested theme can be applied.
-constinit bool theme_system_ready = false;
 // The task that last wrote the copper's location or DMA registers, which
 // gets them back from Hombre when it ends without giving them back itself.
 constinit volatile u32 copper_owner = 0;
@@ -355,26 +373,36 @@ constinit volatile u32 view_owner = 0;
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
 constinit volatile u32 interrupt_owner = 0;
-// INTENA as it was before a program first took the interrupts, and the
-// level 2, 3, 4 and 6 autovectors as the system keeps them: what a program
-// that ends with the interrupts gives back.
+// The task that last wrote Paula's registers or DMACON's audio bits, whose
+// sound stops when it ends.
+constinit volatile u32 audio_owner = 0;
+// INTENA as it was before a program first took the interrupts, which a
+// program that ends with the interrupts gives back.
 constinit volatile u16 system_intena = 0;
+// The level 2 and 3 autovectors as the system keeps them, given back the
+// same way.
 constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
+// The same of levels 4 and 6.
 constinit u32 system_level4_vector = 0;
 constinit u32 system_level6_vector = 0;
 // The processor's writes to INTENA and INTREQ, counted for exec, which
 // calls a handler SetIntVector put in place again only after one when the
 // handler left its request.
 constinit u32 interrupt_writes = 0;
-constexpr u32 kAutovectorBase = 0x60;
+// Where the autovectors of the levels lie.
 constexpr u32 kLevel2Vector = 0x68;
 constexpr u32 kLevel3Vector = 0x6C;
 constexpr u32 kLevel4Vector = 0x70;
 constexpr u32 kLevel6Vector = 0x78;
-// The task that last wrote Paula's registers or DMACON's audio bits, whose
-// sound stops when it ends.
-constinit volatile u32 audio_owner = 0;
+constexpr u32 kAutovectorBase = 0x60;
+
+// The sound counters of the span being counted, and when it began.
+constinit AudioMeter audio_meter{};
+constinit u64 audio_span_start_us = 0;
+// The sound counters of the last full second, for the F11 figures.
+constinit AudioFigures audio_figures{};
+constinit bool audio_figures_known = false;
 // Plays what programs have Paula's channels play, beside audio.device.
 constinit PaulaMixer hardware_mixer{};
 
@@ -385,13 +413,11 @@ struct TypedShell {
     Console* console = nullptr;
 };
 
-// One shell: its window, its console callbacks and buffers, its command
-// process, and the line editor and builtins that run on it.
-// Execute Command's shell, and the one a NewShell run by System opens, both
-// opened with the other shells further down.
 bool run_in_new_shell(void* ctx, const char* command);
 bool open_new_shell(void* ctx);
 
+// One shell: its window, its console callbacks and buffers, its command
+// process, and the line editor and builtins that run on it.
 struct Console {
     ShellWindow shell;
     CsiFilter filter;
@@ -438,6 +464,7 @@ struct Consoles {
 
 constinit Consoles consoles{};
 
+// Puts the consoles in pages of their own. False without memory for them.
 bool make_consoles(PhysAllocator& pages) {
     constexpr u64 count = (Dos::kMaxConsoles * sizeof(Console) + page_size - 1) / page_size;
     const u64 first = pages.alloc_pages(count);
@@ -931,6 +958,7 @@ void flush_mouse_move() {
     intuition.pointer_event(pointer_screen_x(), pointer_screen_y(), pointer.buttons(), 0, 0, true);
 }
 
+// Logs what part of its text a shell's window shows.
 void on_shell_view(void*, u32 view) {
     if (!serial_at_line_start) {
         serial::write_char('\n');
@@ -1730,6 +1758,7 @@ void poll_keys() {
     repeat_key();
 }
 
+// A sample byte as Paula fetches it from chip memory.
 i8 read_chip_sample(void*, u32 address) {
     const u32 chip_bytes =
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
@@ -1779,6 +1808,7 @@ constexpr u32 kMasterMuted = 1u << 8;
 constinit u32 master_volume = monitor_prefs::kDefaultVolume;
 constinit bool master_chosen = false;
 
+// The master volume.
 monitor_prefs::Volume current_volume() {
     const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
     return {master & ~kMasterMuted, (master & kMasterMuted) != 0};
@@ -1899,6 +1929,7 @@ void patch_self_test() {
 }
 #endif
 
+// Has the system monitor follow the screen's pens.
 void monitor_pen_watch(void*, const u32* pen_rgb) {
     monitor_set_pens(pen_rgb);
 }
@@ -1917,6 +1948,7 @@ void monitor_theme(chrome::Theme theme) {
     __atomic_store_n(&theme_requested, true, __ATOMIC_RELEASE);
 }
 
+// Applies a theme picked in the monitor, once nothing holds it up.
 void poll_theme() {
     if (!__atomic_load_n(&theme_requested, __ATOMIC_ACQUIRE) || !theme_system_ready) {
         return;
@@ -1977,6 +2009,8 @@ void poll_link_task() {
     }
 }
 
+// What exec has a task do now and then: the first processor's looks after the
+// sound, the input, the disks and the shells' windows.
 void task_host_poll(void*) {
     const SchedBusy busy(exec);
     // A request for tasks that all wait is carried out here.
@@ -2018,6 +2052,8 @@ void task_host_forbidden_poll(void*) {
     pump_audio();
 }
 
+// Halts a processor no task wants until an interrupt, after a poll. False
+// when nothing could wake a task any more.
 bool hook_trampoline(void*) {
     task_host_poll(nullptr);
     // With one processor every task waits in this halt; the tick may come
@@ -2356,7 +2392,8 @@ Rescue rescue_of(MonitorOp op) {
     }
 }
 
-// What exec calls, with the lock held, for the next of those requests.
+// What exec calls, with the lock held, for the next request the monitor made
+// of a task.
 void take_rescue_request(void*) {
     MonitorRequest request;
     if (!rescue_requests.pop(request)) {
@@ -2393,10 +2430,12 @@ bool forbid_input_waiting(void*) {
     return usb_mouse_waiting() || mouse_feed.waiting();
 }
 
+// What ends a Forbid that a program keeps while the user waits for it.
 ForbidWatch forbid_watch() {
     return ForbidWatch{&forbid_gadget_pressed, &forbid_input_waiting, nullptr};
 }
 
+// The clock exec, the chips and the libraries run by.
 u64 task_host_now_us(void*) {
     return clock_us();
 }
@@ -2678,6 +2717,7 @@ u64 cia_host_due_us(void*, u32 unit) {
     return amiga_hardware.cia_line_due_us(g_video_timing.at(clock_us()), unit);
 }
 
+// What the CIA resources reach the chips through.
 CiaResource::Host cia_host() {
     return CiaResource::Host{&cia_host_read, &cia_host_write, &cia_host_due_us, nullptr};
 }
@@ -2758,6 +2798,7 @@ void chip_lines_serving(void*, u16 lines) {
     copper_beam_lock.unlock(saved);
 }
 
+// The chips' interrupt requests as exec serves them.
 Exec::ChipLines chip_lines() {
     return Exec::ChipLines{&chip_line_requests, &chip_lines_due_us, &enter_chip_lines,
                            &chip_line_writes,   nullptr,            &chip_lines_serving};
@@ -3605,8 +3646,6 @@ void redraw_system_windows(void*, u32 screen) {
     con_handler.redraw_windows(screen);
 }
 
-// Prepares guest memory, the translator, exec, utility and dos. Logs one
-// line and returns false when a step fails.
 void reclaim_after_task(void* ctx, u32 task);
 bool end_shell_of(void* ctx, u32 task);
 
@@ -3617,6 +3656,8 @@ u32 cpu_clock_for(VideoStandard standard) {
            (jit.cpu_model() == m68k::CpuModel::M68000 ? 2u : 4u);
 }
 
+// Prepares guest memory, the translator, exec, utility and dos. Logs one
+// line and returns false when a step fails.
 bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, BootMode mode) {
     const bool boot_block = mode == BootMode::BootBlock;
     page_allocator = &pages;
@@ -4024,6 +4065,7 @@ void reclaim_windows_of(u32 task) {
     intuition.reclaim_owned_by(task, keep, count, amiga_screen);
 }
 
+// Takes back what the program task ran left behind when it ended.
 void reclaim_after_program(u32 task) {
     if (exec.this_task() == dos.process()) {
         exec.end_child_tasks();
@@ -4058,9 +4100,6 @@ void clear_ctrl_c(u32 process) {
     }
 }
 
-// Runs the command in process, from that process's own task, and reports
-// on serial how it went; out says so too. A shell's console notes that a
-// command runs, and that the system monitor stopped it.
 bool reopen_boot_shell(Console& boot);
 
 // A program that the processor stopped is reported in the shell it ran
@@ -4087,6 +4126,9 @@ void tell_of_failure(Console& c, const char* path, const char* what) {
     c.shell.print_line(line);
 }
 
+// Runs the command in process, from that process's own task, and reports
+// on serial how it went; out says so too. A shell's console notes that a
+// command runs, and that the system monitor stopped it.
 void execute_in(u32 process, const char* path, const char* args, u32 input, u32 output,
                 DevLinkRunResult& out, Console* console = nullptr) {
     out.loaded = true;
@@ -4314,6 +4356,7 @@ void typed_redirect(void* ctx, const char* input, const char* output, bool appen
     c.redirect_append = append;
 }
 
+// Prints the prompt of the shell on the console.
 void write_shell_prompt(Console& c) {
     char buf[260];
     format_prompt(dos, c.cli, buf, sizeof buf, c.process);
@@ -4666,11 +4709,13 @@ bool open_shell(const char* command) {
     return true;
 }
 
+// The shell a NewShell run by System opens.
 bool open_new_shell(void* ctx) {
     (void)ctx;
     return open_shell(nullptr);
 }
 
+// Execute Command's shell, with command as its first line.
 bool run_in_new_shell(void* ctx, const char* command) {
     (void)ctx;
     return open_shell(command);
