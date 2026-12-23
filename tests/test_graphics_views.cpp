@@ -844,9 +844,130 @@ void an_ended_program_gives_its_lists_back() {
     CHECK_EQ(r.exec.avail_mem(0), before);
 }
 
+// The screens of a program that showed a View of its own are published as
+// such from then on, and only those: not one a program before it in the same
+// task left, nor one of a program after it.
+void a_program_with_a_view_has_its_screens_marked() {
+    ViewRig r;
+    constexpr u32 kTask = kData + 0x800;
+    constexpr u32 kCode = kData + 0xA00;
+    constexpr u32 kNewScreen = kData + 0xB00;
+    r.put8(kTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.put32(kCode, 0x40);
+    r.put32(kCode + 4, 0);
+    r.exec.set_this_task(kTask);
+    const auto start = [&r] {
+        CHECK(r.exec.begin_program(kTask, (kCode + 4) >> 2, true) != 0);
+    };
+    const auto open = [&r] {
+        for (u32 i = 0; i < 32; i += 4) {
+            r.put32(kNewScreen + i, 0);
+        }
+        r.put16(kNewScreen + 4, 320);
+        r.put16(kNewScreen + 6, 200);
+        r.put16(kNewScreen + 8, 2);
+        r.put16(kNewScreen + 14, 0x000F);
+        r.cpu().a[0] = kNewScreen;
+        const u32 screen = r.result(Base::Intuition, intuition_lvo::OpenScreen);
+        CHECK(screen != 0);
+        return screen;
+    };
+    const auto call = [&r](u32 lvo, u32 screen) {
+        r.cpu().a[0] = screen;
+        r.call(Base::Intuition, lvo);
+    };
+    start();
+    const u32 others = open();
+    r.exec.end_program(kTask);
+    start();
+    const u32 mine = open();
+    CHECK(!r.display.mode_as_view);
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    // The View of the screens is not the program's own.
+    r.load(r.result(Base::Intuition, intuition_lvo::ViewAddress));
+    CHECK(!r.display.mode_as_view);
+    const u32 serial = r.display.shown_serial;
+    r.show(1);
+    CHECK(r.display.mode_as_view);
+    CHECK(r.display.shown_serial != serial);
+    const u32 marked = r.display.shown_serial;
+    r.load(kView);
+    CHECK_EQ(r.display.shown_serial, marked);
+    r.load(r.result(Base::Intuition, intuition_lvo::ViewAddress));
+    CHECK(r.display.mode_as_view);
+
+    call(intuition_lvo::ScreenToFront, others);
+    CHECK(!r.display.mode_as_view);
+    call(intuition_lvo::ScreenToFront, mine);
+    CHECK(r.display.mode_as_view);
+    const u32 later = open();
+    CHECK(r.display.mode_as_view);
+    call(intuition_lvo::CloseScreen, later);
+    CHECK(r.display.mode_as_view);
+
+    r.display.palette_dirty = false;
+    r.exec.end_program(kTask);
+    CHECK_EQ(r.display.front_screen, mine);
+    CHECK(!r.display.mode_as_view);
+    CHECK(r.display.palette_dirty);
+    start();
+    const u32 fresh = open();
+    CHECK(!r.display.mode_as_view);
+    call(intuition_lvo::CloseScreen, fresh);
+    CHECK_EQ(r.display.front_screen, mine);
+    CHECK(!r.display.mode_as_view);
+}
+
+// Neither the Workbench screen nor an alert is a program's own, though one
+// that showed a View had it opened.
+void the_systems_screens_are_never_marked() {
+    ViewRig r;
+    constexpr u32 kTask = kData + 0x800;
+    constexpr u32 kCode = kData + 0xA00;
+    constexpr u32 kNewScreen = kData + 0xB00;
+    constexpr u32 kText = kData + 0xC00;
+    r.put8(kTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.put32(kCode, 0x40);
+    r.put32(kCode + 4, 0);
+    r.exec.set_this_task(kTask);
+    CHECK(r.exec.begin_program(kTask, (kCode + 4) >> 2, true) != 0);
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    r.show(1);
+    for (u32 i = 0; i < 32; i += 4) {
+        r.put32(kNewScreen + i, 0);
+    }
+    r.put16(kNewScreen + 4, 640);
+    r.put16(kNewScreen + 6, 200);
+    r.put16(kNewScreen + 8, 2);
+    r.put16(kNewScreen + 12, 0x8000);
+    r.put16(kNewScreen + 14, 0x000F);
+    r.cpu().a[0] = kNewScreen;
+    const u32 screen = r.result(Base::Intuition, intuition_lvo::OpenScreen);
+    CHECK(screen != 0);
+    CHECK(r.display.mode_as_view);
+    r.intuition.set_default_screen(screen);
+    CHECK(!r.display.mode_as_view);
+
+    r.put16(kText, 16);
+    r.put8(kText + 2, 14);
+    r.put8(kText + 3, 'A');
+    r.put8(kText + 4, 0);
+    r.put8(kText + 5, 0);
+    r.cpu().d[0] = 0x80000000;
+    r.cpu().a[0] = kText;
+    r.cpu().d[1] = 40;
+    r.call(Base::Intuition, intuition_lvo::DisplayAlert);
+    CHECK(r.display.front_screen != screen);
+    CHECK(!r.display.mode_as_view);
+}
+
 }
 
 int main() {
+    the_systems_screens_are_never_marked();
+    a_program_with_a_view_has_its_screens_marked();
     init_calls_give_the_usual_values();
     a_view_shows_its_bitmap_on_every_chip_set();
     a_view_scrolls_over_a_larger_bitmap();

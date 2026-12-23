@@ -834,6 +834,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     for (Keeper& k : keepers_) {
         k = Keeper{};
     }
+    set_view_program_gone(nullptr, nullptr);
     for (EndHook& h : end_hooks_) {
         h = EndHook{};
     }

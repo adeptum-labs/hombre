@@ -378,6 +378,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     display_ = &display;
     graphics.set_text_backdrop(&Intuition::bar_behind_text, this);
     graphics.set_vp_bitmap_shown(&Intuition::on_vp_bitmap, this);
+    graphics.set_own_view_shown(
+        [](void* ctx) { static_cast<Intuition*>(ctx)->publish_view(); }, this);
+    exec.set_view_program_gone(&Intuition::view_program_gone, this);
     display.palette.ctx = this;
     display.palette.colormap_of = [](void* ctx, u32 bitmap) {
         return static_cast<const Intuition*>(ctx)->colormap_of_bitmap(bitmap);
@@ -649,6 +652,9 @@ void Intuition::set_default_screen(u32 screen) {
     if (rec == nullptr) {
         return;
     }
+    // The system's own, whichever program had it opened.
+    rec->program = 0;
+    publish_view();
     apply_font_prefs(screen);
     apply_palette_prefs(*rec);
     apply_pen_prefs(screen);
@@ -1267,6 +1273,17 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
 }
 
 // A program that was ended gives up the visits its code made.
+// A screen the program left open goes back to the usual place, drawn there
+// with the next flush.
+void Intuition::view_program_gone(void* ctx) {
+    Intuition& self = *static_cast<Intuition*>(ctx);
+    if (self.display_ != nullptr && self.display_->mode_as_view) {
+        self.publish_view();
+        self.display_->palette_dirty = self.display_->palette_dirty ||
+                                       !self.display_->mode_as_view;
+    }
+}
+
 void Intuition::program_ended(void* ctx, u32 program) {
     static_cast<Intuition*>(ctx)->drop_visits(
         [program](const Visit& v) { return v.program == program; });

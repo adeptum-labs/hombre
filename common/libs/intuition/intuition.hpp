@@ -799,6 +799,9 @@ private:
 
         u32 addr = 0;
         u32 owner = 0;
+        // The program that opened it, by its number, which no later program
+        // of the same task has; 0 for none and for an alert.
+        u32 program = 0;
         u32 screen_bytes = 0;
         u32 planes = 0;
         u32 planes_bytes = 0;
@@ -1151,6 +1154,7 @@ private:
 
     static void task_ended(void* ctx, u32 task, bool self);
     static void program_ended(void* ctx, u32 program);
+    static void view_program_gone(void* ctx);
     void screen_locks(LockSet& locks, u32 screen) const;
     void window_locks(LockSet& locks, u32 window) const;
     // What opening a window on the screen takes with those flags: the screen's

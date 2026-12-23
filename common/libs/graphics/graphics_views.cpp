@@ -796,6 +796,9 @@ void GraphicsNatives::load_view(void* ctx, Machine& m) {
     }
     b.w32(g.base_ + gb_ActiView, view);
     b.w32(g.base_ + gb_LOFlist, list != 0 ? list : g.system_view_list());
+    if (list != 0 && g.exec_->note_view_shown() && g.own_view_shown_ != nullptr) {
+        g.own_view_shown_(g.own_view_shown_ctx_);
+    }
     g.show_list(list);
 }
 

@@ -1391,6 +1391,18 @@ public:
     // The program the task at task runs, 0 for none.
     u32 program_of(u32 task) const;  // helper: reads exec's state
 
+    // Notes that the running task's program showed a View of its own, which
+    // counts until it ends. True the first time; false without a program.
+    bool note_view_shown();  // helper: records what a program does
+    bool program_shows_views(u32 program) const;  // helper: reads exec's state
+    // Calls gone once a program that showed a View has ended, however it
+    // did. Reset on init.
+    // helper: sets Hombre up
+    void set_view_program_gone(void (*gone)(void* ctx), void* ctx) {
+        view_program_gone_ = gone;
+        view_program_gone_ctx_ = ctx;
+    }
+
     // Whether task is the root of the program it runs and the program did not
     // hand its code to tasks through cli_Module that outlive it: the program
     // ends with the task.
@@ -1532,6 +1544,7 @@ private:
         bool detached = false;
         // A task of it was released, which may have been its last.
         bool lost_task = false;
+        bool shows_views = false;  // showed a graphics.library View it made
     };
 
     struct ProgramBlock {
@@ -2302,6 +2315,8 @@ private:
         void* ctx = nullptr;
     };
     EndHook end_hooks_[kMaxKeepers]{};
+    void (*view_program_gone_)(void* ctx) = nullptr;
+    void* view_program_gone_ctx_ = nullptr;
     void tell_program_ended(u32 id);
     // Takes off ex_MemHandlers the handlers whose node, code or data the
     // program holds.

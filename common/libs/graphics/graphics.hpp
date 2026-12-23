@@ -318,6 +318,13 @@ public:
         view_loaded_ = loaded;
         view_loaded_ctx_ = ctx;
     }
+    // Called when LoadView shows a program's own View for the first time.
+    using OwnViewShown = void (*)(void* ctx);
+    // helper: sets Hombre up
+    void set_own_view_shown(OwnViewShown shown, void* ctx) {
+        own_view_shown_ = shown;
+        own_view_shown_ctx_ = ctx;
+    }
     // The View of the screens, which LoadView brings back. GfxBase's
     // ActiView names it until a program shows its own.
     // helper: sets Hombre up
@@ -475,6 +482,8 @@ private:
     void* text_backdrop_ctx_ = nullptr;
     ViewLoaded view_loaded_ = nullptr;
     void* view_loaded_ctx_ = nullptr;
+    OwnViewShown own_view_shown_ = nullptr;
+    void* own_view_shown_ctx_ = nullptr;
     // The lists MakeVPort made, each with the first of the instructions that
     // load its colours, their number, and where MrgCop put it last: the
     // cprlist and the instruction in that. An empty one has no colours.

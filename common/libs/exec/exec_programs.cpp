@@ -329,6 +329,20 @@ void Exec::end_program(u32 task) {
     private_enter(sched_.current());
 }
 
+bool Exec::note_view_shown() {
+    Program* const program = find_program(program_of(task_));
+    if (program == nullptr || program->shows_views) {
+        return false;
+    }
+    program->shows_views = true;
+    return true;
+}
+
+bool Exec::program_shows_views(u32 program) const {
+    const i32 entry = program != 0 ? program_index_.find(program) : -1;
+    return entry >= 0 && programs_[static_cast<u32>(entry)].shows_views;
+}
+
 void Exec::claim_for_program(u32 addr, u32 bytes, u8 release) {
     if (m_ == nullptr || addr == 0 || bytes == 0 || bytes > 0xFFFFFFF0u ||
         release > kMaxReleasers || (release != 0 && releasers_[release].fn == nullptr) ||
@@ -479,7 +493,11 @@ void Exec::settle_program(u32 id) {
         }
     }
     program_index_.erase(id, static_cast<u32>(program_index_.find(id)));
+    const bool showed_views = p->shows_views;
     *p = Program{};
+    if (showed_views && view_program_gone_ != nullptr) {
+        view_program_gone_(view_program_gone_ctx_);
+    }
     if (doomed) {
         free_program_blocks(id, keep_ports);
         return;

@@ -102,6 +102,10 @@ struct DisplayState {
     // pixels are square.
     bool mode_deep = false;
     PixFmt mode_fmt = PixFmt::Lut8;
+    // The front screen's program shows Views of its own as well: the screen
+    // lies where the chip set's picture shows a View, in the same size, so
+    // that a program which goes from one to the other sees no difference.
+    bool mode_as_view = false;
     // Changes drawn into any bitmap go here, the front screen's too.
     DamageSink damage{nullptr, nullptr};
     PaletteSource palette{nullptr, nullptr};

@@ -1152,6 +1152,8 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     if (dead_end) {
         rec->owner = 0;
     }
+    rec->program = 0;
+    publish_view();
     draw_alert(*rec, dead_end, lines, count, height);
     LogLine()
         .text(dead_end ? "intuition: dead-end alert shown" : "intuition: recovery alert shown")

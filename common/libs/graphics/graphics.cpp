@@ -432,6 +432,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     frame_reply_count_ = 0;
     vp_bitmap_shown_ = nullptr;
     vp_bitmap_shown_ctx_ = nullptr;
+    own_view_shown_ = nullptr;
+    own_view_shown_ctx_ = nullptr;
     for (NativeVector& v : vectors_) {
         v = NativeVector{nullptr, nullptr};
     }

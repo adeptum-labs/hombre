@@ -531,6 +531,7 @@ void Intuition::publish_view() {
         }
     }
     __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+    display_->mode_as_view = front != nullptr && exec_->program_shows_views(front->program);
     std::copy(std::begin(list), std::end(list), display_->shown);
     display_->shown_count = count;
     __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
@@ -744,6 +745,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     ScreenRecord* rec = screen_records_.add();
     rec->addr = screen;
     rec->owner = exec_->this_task();
+    rec->program = exec_->program_of(rec->owner);
     rec->screen_bytes = ndk::Screen_SIZEOF;
     rec->take(buffers);
     rec->backdrop_bitmap = backdrop_bitmap;
