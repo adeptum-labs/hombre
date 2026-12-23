@@ -1006,6 +1006,17 @@ constexpr char kStoppedText[] = "the system stopped: only LOG, SHOT, BOOT and RE
 
 bool stopped() { return __atomic_load_n(&stopped_, __ATOMIC_ACQUIRE); }
 
+// Opens a transfer of bytes into the buffer, with nothing left of what the
+// one before it was for.
+void open_transfer(u32 bytes) {
+    received_ = false;
+    transfer_disk_ = false;
+    transfer_archive_ = false;
+    transfer_bytes_ = bytes;
+    transfer_received_ = 0;
+    transfer_open_ = true;
+}
+
 // SEND_BEGIN: opens the transfer its SEND_DATA frames fill. DONE comes
 // before any data, so a refusal never buffers bytes that would be thrown
 // away.
@@ -1029,13 +1040,9 @@ bool send_begin_request(const u8* body, usize bytes) {
     if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
         return send_failed(MsgType::SendBegin, "not ready");
     }
-    received_ = false;
+    open_transfer(begin.bytes);
     transfer_kind_ = begin.kind;
-    transfer_disk_ = false;
-    transfer_bytes_ = begin.bytes;
-    transfer_received_ = 0;
     copy_text(transfer_path_, begin.path);
-    transfer_open_ = true;
     return send_done(MsgType::SendBegin, 0);
 }
 
@@ -1183,12 +1190,9 @@ bool insert_request(const u8* body, usize bytes) {
     if (__atomic_load_n(&transfer_, __ATOMIC_ACQUIRE) == nullptr) {
         return send_failed(MsgType::Insert, "not ready");
     }
-    received_ = false;
+    open_transfer(size);
     transfer_disk_ = true;
     transfer_drive_ = drive;
-    transfer_bytes_ = size;
-    transfer_received_ = 0;
-    transfer_open_ = true;
     return send_done(MsgType::Insert, 0);
 }
 
@@ -1227,14 +1231,10 @@ bool mount_archive_request(const u8* body, usize bytes) {
     if (!__atomic_load_n(&task_running_, __ATOMIC_ACQUIRE)) {
         return send_failed(MsgType::MountArchive, want_system());
     }
-    received_ = false;
-    transfer_disk_ = false;
+    open_transfer(size);
     transfer_archive_ = true;
     __atomic_store_n(&archive_ready_, false, __ATOMIC_RELEASE);
-    transfer_bytes_ = size;
-    transfer_received_ = 0;
     copy_text(transfer_path_, name);
-    transfer_open_ = true;
     post_disk(DevLinkDiskJob::ReserveArchive, 0, nullptr, size, name);
     return true;
 }
