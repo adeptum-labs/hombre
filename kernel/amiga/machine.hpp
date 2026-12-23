@@ -25,7 +25,6 @@
 
 #include "../amiga_display.hpp"
 #include "../page_alloc.hpp"
-#include "../task_switch.hpp"
 
 #include "../../common/chipset_stats.hpp"
 #include "../../common/console_keys.hpp"
@@ -79,9 +78,7 @@ extern constinit Intuition intuition;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
 extern constinit CiaResource cia_resource;
-
-// The stacks of exec's tasks.
-extern constinit TaskStacks task_stacks;
+extern constinit BsdSocket bsdsocket;
 
 // The front screen as graphics.library shows it, the display that draws it,
 // and the pointer on it.
@@ -91,12 +88,12 @@ extern constinit PointerState pointer;
 
 // Whether the Amiga display is up.
 extern constinit volatile bool amiga_display_ready;
+// The libraries and the boot shell's screen are up, so the boot task's end
+// need not stop the machine.
+extern constinit bool system_started;
 
 // A boot block is running and the host's keyboard and mouse drive the chips.
 extern constinit bool boot_input_live;
-
-// The polls the tasks have made, for the system monitor.
-extern constinit volatile u32 task_polls;
 
 // The figures of the last whole span shown, and whether there are any.
 extern constinit ChipsetFigures chipset_figures;
@@ -177,10 +174,23 @@ extern constinit Consoles consoles;
 // The console the last keyboard report went to.
 extern constinit u8 last_active_console;
 
+// Whether what reached the serial log so far ends a line.
+extern constinit bool serial_at_line_start;
+
+// Takes the waiters in [from, to) off the list.
+void unlink_console_waiters(u64 from, u64 to);
+
+// The native libraries' diagnostics, one line each. They can carry names
+// from the guest, so they go through the printable filter.
+void log_line(const char* line);
+
 // The console of the active window: its shell's console, or the console
 // whose process opened the window; the last console keys went to when there
 // is no such console.
 Console& active_console();
+
+// Signals each task whose wait on its console is over.
+void wake_console_waiters();
 
 void key_queue_push(Console& c, u8 ch);
 
@@ -188,9 +198,19 @@ void key_queue_push(Console& c, u8 ch);
 // so it takes no lock and logs nothing; the monitor logs the new speed.
 void apply_max_speed(bool max_speed);
 
+// Wakes the DevLink task for a job the dev link posted, and gives the run
+// it does Ctrl+C for a BREAK from the PC.
+void poll_link_task();
+
 // Tells the program that owns INTENA at once that the hardware asks for an
 // interrupt, instead of at the next tick.
 void post_program_interrupt();
+
+// For the tick and the early wake of each processor: the processor running
+// the task that enabled the interrupt takes it before its next block, and
+// wakes for that task's next audio request. Raised every tick while
+// requested, so one lost to a task switch comes again.
+void raise_program_interrupt();
 
 // Whether a program has the copper on a list of its own.
 bool program_copper_running();

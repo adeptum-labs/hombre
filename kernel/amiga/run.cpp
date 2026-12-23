@@ -27,6 +27,7 @@
 #include "machine.hpp"
 #include "monitor.hpp"
 #include "sound.hpp"
+#include "tasks.hpp"
 
 #include "../apic.hpp"
 #include "../archive_mounts.hpp"
@@ -38,18 +39,15 @@
 #include "../code_region.hpp"
 #include "../devlink.hpp"
 #include "../devlink_input.hpp"
-#include "../failsafe.hpp"
 #include "../fault_test.hpp"
 #include "../g80/g80_display_api.hpp"
 #include "../gfx_select.hpp"
 #include "../guest_map.hpp"
 #include "../hard_disks.hpp"
 #include "../high_memory.hpp"
-#include "../panic.hpp"
 #include "../percpu.hpp"
 #include "../private_map.hpp"
 #include "../rtc.hpp"
-#include "../smp.hpp"
 #include "../splash.hpp"
 #include "../task_cores.hpp"
 #include "../usb_keyboard.hpp"
@@ -152,15 +150,11 @@ constinit ConsoleDevice console_device{};
 constinit Icon icon{};
 constinit Graphics graphics{};
 constinit Workbench workbench{};
-constinit BsdSocket bsdsocket{};
 constinit ConHandler con_handler{};
 
 // The default Amiga screen; 0 until it is open.
 constinit u32 amiga_screen = 0;
 
-// The libraries and the boot shell's screen are up, so the boot task's end
-// need not stop the machine.
-constinit bool system_started = false;
 // The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
 
@@ -314,37 +308,10 @@ constinit ConsoleWaiter* console_waiters = nullptr;
 // Counts the waiters taken off the list.
 constinit u64 console_waiters_gone = 0;
 
-// Takes the waiters in [from, to) off the list.
-void unlink_console_waiters(u64 from, u64 to) {
-    for (ConsoleWaiter** link = &console_waiters; *link != nullptr;) {
-        const u64 at = reinterpret_cast<u64>(*link);
-        if (at >= from && at < to) {
-            *link = (*link)->next;
-            ++console_waiters_gone;
-        } else {
-            link = &(*link)->next;
-        }
-    }
-}
-
-// Whether what reached the serial log so far ends a line.
-constinit bool serial_at_line_start = true;
-
 void write_filtered(const char* text) {
     for (; *text != '\0'; ++text) {
         serial::write_char(printable_char(static_cast<u8>(*text)));
     }
-}
-
-// The native libraries' diagnostics, one line each. They can carry names
-// from the guest, so they go through the printable filter.
-void log_line(const char* line) {
-    if (!serial_at_line_start) {
-        serial::write_char('\n');
-        serial_at_line_start = true;
-    }
-    write_filtered(line);
-    serial::write_char('\n');
 }
 
 // The INTREQ lines, the vertical blank aside, whose handlers the program
@@ -756,25 +723,6 @@ bool console_has_news(const Console& c, bool prompt) {
                       wants_room(c));
 }
 
-// Signals each task whose wait on its console is over.
-void wake_console_waiters() {
-    for (ConsoleWaiter* waiter = console_waiters; waiter != nullptr; waiter = waiter->next) {
-        const Scheduler::Slot& s = exec.scheduler().slot(waiter->slot);
-        // A task removed while it waited stays listed until its stack goes.
-        if (s.task_addr != waiter->task || s.state == TaskState::Removed ||
-            !console_has_news(*waiter->console, waiter->prompt)) {
-            continue;
-        }
-        const u64 gone = console_waiters_gone;
-        exec.signal_task(waiter->task, ndk::SIGF_SINGLE);
-        // A patch of Signal may have ended waits: the next poll sees to the
-        // rest.
-        if (gone != console_waiters_gone) {
-            return;
-        }
-    }
-}
-
 // The wait of a task that cannot block where it is. It gives other tasks the CPU
 // while one wants it; with only shells waiting at their prompts left, one yield
 // lets another shell run before this task halts, so two idle shells do not
@@ -862,189 +810,6 @@ void patch_self_test() {
 
 // The DevLink task's process, 0 until it runs.
 constinit u32 link_process = 0;
-
-// Wakes the DevLink task for a job the dev link posted, and gives the run
-// it does Ctrl+C for a BREAK from the PC.
-void poll_link_task() {
-    if (link_process == 0) {
-        return;
-    }
-    if (devlink_job_posted()) {
-        exec.signal_task(link_process, ndk::SIGF_SINGLE);
-    }
-    if (devlink_break_wanted()) {
-        exec.signal_task(link_process, sigbreakf_ctrl_c);
-    }
-}
-
-// What exec has a task do now and then: the first processor's looks after the
-// sound, the input, the disks and the shells' windows.
-void task_host_poll(void*) {
-    const SchedBusy busy(exec);
-    // A request for tasks that all wait is carried out here.
-    exec.run_rescue();
-    // The devices and the display are the boot processor's to look after.
-    if (this_cpu().core != 0) {
-        return;
-    }
-    // The sound goes first, so its replies reach tasks in this poll.
-    pump_audio();
-    task_polls = task_polls + 1;
-    wake_for_chip_keys();
-    // A boot block's program has no intuition, console or dos to look after,
-    // but its disks can still be changed.
-    if (boot_input_live) {
-        poll_mouse();
-        poll_keys();
-        boot_disk_poll_media(nullptr);
-        boot_disk_poll(nullptr, exec);
-        return;
-    }
-    poll_theme();
-    intuition.flush_palette();
-    poll_mouse();
-    poll_keys();
-    intuition.intui_ticks();
-    for (Console& c : consoles) {
-        c.shell.refresh();
-    }
-    wake_console_waiters();
-    bsdsocket.poll();
-    poll_link_task();
-    boot_disk_poll_media(&dos);
-    boot_disk_poll(&dos, exec);
-}
-
-// A task holding Forbid keeps the polls out, but not its sound.
-void task_host_forbidden_poll(void*) {
-    pump_audio();
-}
-
-// Halts a processor no task wants until an interrupt, after a poll. False
-// when nothing could wake a task any more.
-bool hook_trampoline(void*) {
-    task_host_poll(nullptr);
-    // With one processor every task waits in this halt; the tick may come
-    // slow when nothing on the machine needs it sooner.
-    const bool slow = apic_active() && boot_tick_may_slow(idle_quiet(true));
-    if (slow) {
-        monitor_core_slowed(true);
-        apic_slow_timer_to(kApicIdleTimerHz);
-    }
-    idle_wait();
-    if (slow) {
-        apic_resume_timer();
-        monitor_core_slowed(false);
-    }
-    // Without a possible keyboard nothing could stop a blocked program: let
-    // the run end.
-    return usb_keyboard_possible();
-}
-
-void task_entry(void* arg) {
-    const u32 id = static_cast<u32>(reinterpret_cast<usize>(arg));
-    exec.task_main(id);
-}
-
-bool task_host_reserve(void*, u32 id) {
-    return task_stacks.reserve(id) && monitor_reserve_task(id);
-}
-
-bool task_host_create(void*, u32 id) {
-    return task_stacks.create(id, &task_entry, reinterpret_cast<void*>(static_cast<usize>(id)));
-}
-
-void task_host_switch(void*, u32 from, u32 to) {
-    task_stacks.switch_to(from, to);
-}
-
-// What is left below the caller of the task stack it runs on, be it a task's
-// or a processor's own; all of it as far as anyone can tell on another stack.
-u64 host_stack_left(void*) {
-    const u64 here = reinterpret_cast<u64>(__builtin_frame_address(0));
-    const u64 bottom = task_stacks.bottom_holding(here);
-    return bottom != 0 ? here - bottom : ~0ull;
-}
-
-// What each processor but the boot one runs, on its own stack.
-void core_entry(void*) {
-    private_map_enter_cpu();
-    exec.enter_core();
-}
-
-// The end of the machine's work, for the processor that comes to it: the
-// others stop, and the monitor stays on F12 with the last line the log held
-// before this one as the reason.
-[[noreturn]] void halt_system() {
-    failsafe_note_reason();
-    if (!serial_at_line_start) {
-        serial::write_char('\n');
-    }
-    serial::write("halting\n");
-    Failure failure;
-    failure.kind = FailureKind::Stopped;
-    panic_with(failure);
-}
-
-// The boot shell is over, whatever ended it: the boot task sleeps for good,
-// and the other tasks, the timer, the network, the dev link and the system
-// monitor go on, so F12 still opens the monitor to reboot or change disks.
-[[noreturn]] void rest_boot_task(const char* why) {
-    if (!serial_at_line_start) {
-        serial::write_char('\n');
-        serial_at_line_start = true;
-    }
-    log_line(why);
-    log_line("boot: the system runs on, F12 opens the monitor");
-    for (;;) {
-        // No signal is waited for, so only a task that cannot wait, which
-        // the boot task is not, would come back; it then halts until the
-        // next interrupt instead of spinning.
-        if (!exec.await_signals(0, ~u64{0})) {
-            idle_wait();
-        }
-    }
-}
-
-void task_host_destroy(void*, u32 id) {
-    // What the task left on lists from its stack goes before the stack does.
-    unlink_console_waiters(task_stacks.stack_bottom(id), task_stacks.stack_top(id));
-    task_stacks.destroy(id);
-}
-
-bool task_host_slice_over(void*) {
-    return take_need_resched();
-}
-
-bool forbid_gadget_pressed(void*, u32 task) {
-    return intuition.gadget_held_by(task);
-}
-
-bool forbid_input_waiting(void*) {
-    return usb_mouse_waiting() || mouse_feed.waiting();
-}
-
-// What ends a Forbid that a program keeps while the user waits for it.
-ForbidWatch forbid_watch() {
-    return ForbidWatch{&forbid_gadget_pressed, &forbid_input_waiting, nullptr};
-}
-
-// The clock exec, the chips and the libraries run by.
-u64 task_host_now_us(void*) {
-    return clock_us();
-}
-
-// What exec's tasks run on: their stacks, the clock, and the polls between
-// their blocks.
-TaskHost task_host() {
-    TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
-                  &task_host_slice_over, &task_host_poll,   &hook_trampoline,
-                  &task_host_now_us,     nullptr};
-    host.reserve = &task_host_reserve;
-    host.forbidden_poll = &task_host_forbidden_poll;
-    host.may_slow_first = &may_slow_first;
-    return host;
-}
 
 // The longest a late handler's beam lags: a frame of the slower standard.
 constexpr u64 kBeamLagLimitUs = 1000000 / 50;
@@ -1874,24 +1639,6 @@ m68k::HardwareHooks hardware_hooks() {
     hooks.quiet_until = &hardware_quiet_until;
     hooks.interrupt_due = &hardware_interrupt_due;
     return hooks;
-}
-
-// For the tick and the early wake of each processor: the processor running
-// the task that enabled the interrupt takes it before its next block, and
-// wakes for that task's next audio request. Raised every tick while
-// requested, so one lost to a task switch comes again.
-void raise_program_interrupt() {
-    const u32 owner = interrupt_owner;
-    u32 core = 0;
-    VideoNow now{};
-    if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
-        !g_video_timing.try_at(clock_us(), now)) {
-        return;
-    }
-    if (amiga_hardware.interrupt_requests(now) != 0) {
-        jit.raise_interrupt(core);
-    }
-    wake_for_audio(now);
 }
 
 // The program's handler takes the vertical blank of the frame now: the
@@ -4365,13 +4112,13 @@ constinit Intuition intuition{};
 constinit AudioDevice audio_device{};
 constinit InputDevice input_device{};
 constinit CiaResource cia_resource{};
-constinit TaskStacks task_stacks{};
+constinit BsdSocket bsdsocket{};
 constinit DisplayState display{};
 constinit AmigaDisplay amiga_display{};
 constinit PointerState pointer{};
 constinit volatile bool amiga_display_ready = false;
+constinit bool system_started = false;
 constinit bool boot_input_live = false;
-constinit volatile u32 task_polls = 0;
 constinit ChipsetFigures chipset_figures{};
 constinit bool chipset_figures_known = false;
 constinit volatile u32 copper_owner = 0;
@@ -4380,6 +4127,29 @@ constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
 constinit Consoles consoles{};
 constinit u8 last_active_console = 0;
+
+void unlink_console_waiters(u64 from, u64 to) {
+    for (ConsoleWaiter** link = &console_waiters; *link != nullptr;) {
+        const u64 at = reinterpret_cast<u64>(*link);
+        if (at >= from && at < to) {
+            *link = (*link)->next;
+            ++console_waiters_gone;
+        } else {
+            link = &(*link)->next;
+        }
+    }
+}
+
+constinit bool serial_at_line_start = true;
+
+void log_line(const char* line) {
+    if (!serial_at_line_start) {
+        serial::write_char('\n');
+        serial_at_line_start = true;
+    }
+    write_filtered(line);
+    serial::write_char('\n');
+}
 
 Console& active_console() {
     const u32 window = intuition.active_window();
@@ -4400,6 +4170,24 @@ Console& active_console() {
     return last.open ? last : consoles[0];
 }
 
+void wake_console_waiters() {
+    for (ConsoleWaiter* waiter = console_waiters; waiter != nullptr; waiter = waiter->next) {
+        const Scheduler::Slot& s = exec.scheduler().slot(waiter->slot);
+        // A task removed while it waited stays listed until its stack goes.
+        if (s.task_addr != waiter->task || s.state == TaskState::Removed ||
+            !console_has_news(*waiter->console, waiter->prompt)) {
+            continue;
+        }
+        const u64 gone = console_waiters_gone;
+        exec.signal_task(waiter->task, ndk::SIGF_SINGLE);
+        // A patch of Signal may have ended waits: the next poll sees to the
+        // rest.
+        if (gone != console_waiters_gone) {
+            return;
+        }
+    }
+}
+
 void key_queue_push(Console& c, u8 ch) {
     if (c.key_count >= key_queue_cap) {
         return;
@@ -4416,6 +4204,18 @@ void apply_max_speed(bool max_speed) {
     __atomic_store_n(&last_paced_program, 0u, __ATOMIC_RELAXED);
     g_machine_choice.set_running_max_speed(max_speed);
     jit.pacing_changed();
+}
+
+void poll_link_task() {
+    if (link_process == 0) {
+        return;
+    }
+    if (devlink_job_posted()) {
+        exec.signal_task(link_process, ndk::SIGF_SINGLE);
+    }
+    if (devlink_break_wanted()) {
+        exec.signal_task(link_process, sigbreakf_ctrl_c);
+    }
 }
 
 // Tells the program that owns INTENA that the hardware asks for an
@@ -4445,6 +4245,20 @@ void post_program_interrupt() {
     jit.raise_interrupt(core);
 }
 
+void raise_program_interrupt() {
+    const u32 owner = interrupt_owner;
+    u32 core = 0;
+    VideoNow now{};
+    if (owner == 0 || !task_cores_self(core) || running_task() != owner ||
+        !g_video_timing.try_at(clock_us(), now)) {
+        return;
+    }
+    if (amiga_hardware.interrupt_requests(now) != 0) {
+        jit.raise_interrupt(core);
+    }
+    wake_for_audio(now);
+}
+
 // Whether a program has the copper on a list of its own: in COP1LC, or in
 // COP2LC, which the system's list jumps to.
 bool program_copper_running() {
@@ -4469,15 +4283,6 @@ void m68k_beam_wake_late(u64 us) {
     chipset_meter.wake_late(us);
 }
 
-void m68k_timer_wake() {
-    raise_program_interrupt();
-}
-
-void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
-    task_cores_tick(frame, slice_end, jit);
-    raise_program_interrupt();
-}
-
 bool m68k_display_taken() {
     return __atomic_load_n(&chipset_shown, __ATOMIC_RELAXED) ||
            program_copper_running();
@@ -4485,31 +4290,6 @@ bool m68k_display_taken() {
 
 u64 m68k_code_fault_exit(u64 rip) {
     return jit.fault_exit_for(rip);
-}
-
-bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {
-    if (!system_started) {
-        return false;
-    }
-    u32 core = 0;
-    if (cpu_id != 0) {
-        const PerCpu* cpu = smp_cpu(cpu_id);
-        if (cpu == nullptr || !exec.multiprocessor()) {
-            return false;
-        }
-        core = cpu->core;
-    }
-    if (core >= exec.cores()) {
-        return false;
-    }
-    const i32 slot = exec.scheduler().current_of(core);
-    TaskInfo info;
-    if (slot < 0 || !exec.task_info(static_cast<u32>(slot), info)) {
-        return false;
-    }
-    __builtin_memcpy(name, info.name, sizeof name);
-    name[sizeof name - 1] = '\0';
-    return true;
 }
 
 void m68k_pointer_tick() {

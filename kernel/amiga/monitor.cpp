@@ -27,6 +27,7 @@
 #include "machine.hpp"
 #include "run.hpp"
 #include "sound.hpp"
+#include "tasks.hpp"
 
 #include "../boot_disk.hpp"
 #include "../code_region.hpp"
