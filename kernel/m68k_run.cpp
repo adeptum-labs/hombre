@@ -606,6 +606,16 @@ void fail(const char* reason) {
     serial::write("\n");
 }
 
+// Notes the autovectors as the system has them, which a program that takes
+// the interrupts gives back.
+void keep_system_vectors() {
+    native::Bus bus(machine);
+    system_level2_vector = bus.r32(kLevel2Vector);
+    system_level3_vector = bus.r32(kLevel3Vector);
+    system_level4_vector = bus.r32(kLevel4Vector);
+    system_level6_vector = bus.r32(kLevel6Vector);
+}
+
 // Points one of the copper's location registers, high being its first word,
 // at list, whole: a frame that begins meanwhile takes no half of it.
 void point_copper(u32 high, u32 list) {
@@ -825,6 +835,16 @@ bool bochs_set_mode(u32 width, u32 height, Framebuffer& out) {
     return true;
 }
 
+// The memory the chip set's display draws from.
+void make_chipset_frames() {
+    copper_frame = new (std::nothrow) CopperFrame{};
+    copper_next = new (std::nothrow) CopperFrame{};
+    copper_window = new (std::nothrow) WindowTracker{};
+    blit_shadow.set_buffer(new (std::nothrow) u16[kBlitShadowWords], kBlitShadowWords,
+                           new (std::nothrow) BlitShadow::Blit[kBlitShadowBlits],
+                           kBlitShadowBlits);
+}
+
 // Hands the framebuffer to the Amiga display: the boot log stops drawing,
 // though its ring keeps recording, and the screen, when there is one, is
 // painted in full. Without a screen the system's view stays blank until a
@@ -848,12 +868,7 @@ void start_amiga_display(const BootInfo& info, u32 screen) {
                              new (std::nothrow) u8[shadow_rows], shadow_rows);
     amiga_display.init(fb);
     amiga_display.set_plane_copy(new (std::nothrow) u8[kPlaneCopyBytes], kPlaneCopyBytes);
-    copper_frame = new (std::nothrow) CopperFrame{};
-    copper_next = new (std::nothrow) CopperFrame{};
-    copper_window = new (std::nothrow) WindowTracker{};
-    blit_shadow.set_buffer(new (std::nothrow) u16[kBlitShadowWords], kBlitShadowWords,
-                           new (std::nothrow) BlitShadow::Blit[kBlitShadowBlits],
-                           kBlitShadowBlits);
+    make_chipset_frames();
     if (native_display) {
         amiga_display.set_mode_switch(&g84_set_mode);
     } else if (bochs_vga_present()) {
@@ -2354,6 +2369,18 @@ void monitor_disk(const MonitorRequest& request) {
     boot_disk_request(request);
 }
 
+// What the system monitor shows and does of the running system.
+MonitorHost monitor_host() {
+    return MonitorHost{&monitor_current_task, &monitor_enter, &monitor_leave,
+                       &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
+                       &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
+                       &monitor_pointer, &monitor_snapshot, &monitor_tasks,
+                       &monitor_inspect, &monitor_rescue, &monitor_disk,
+                       &monitor_volume, &monitor_theme, &net_request,
+                       &monitor_hardware, &monitor_cycles,
+                       &monitor_half_line_us};
+}
+
 bool task_host_slice_over(void*) {
     return take_need_resched();
 }
@@ -2366,8 +2393,24 @@ bool forbid_input_waiting(void*) {
     return usb_mouse_waiting() || mouse_feed.waiting();
 }
 
+ForbidWatch forbid_watch() {
+    return ForbidWatch{&forbid_gadget_pressed, &forbid_input_waiting, nullptr};
+}
+
 u64 task_host_now_us(void*) {
     return clock_us();
+}
+
+// What exec's tasks run on: their stacks, the clock, and the polls between
+// their blocks.
+TaskHost task_host() {
+    TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
+                  &task_host_slice_over, &task_host_poll,   &hook_trampoline,
+                  &task_host_now_us,     nullptr};
+    host.reserve = &task_host_reserve;
+    host.forbidden_poll = &task_host_forbidden_poll;
+    host.may_slow_first = &may_slow_first;
+    return host;
 }
 
 // The longest a late handler's beam lags: a frame of the slower standard.
@@ -3214,6 +3257,17 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
 }
 
+// The chips' registers as translated code reaches them.
+m68k::HardwareHooks hardware_hooks() {
+    m68k::HardwareHooks hooks{&hardware_read, &hardware_write, &amiga_hardware, kHardwareStart,
+                              kHardwareEnd};
+    hooks.steady_while = &hardware_steady_while;
+    hooks.is_interrupt_enables = &hardware_is_interrupt_enables;
+    hooks.quiet_until = &hardware_quiet_until;
+    hooks.interrupt_due = &hardware_interrupt_due;
+    return hooks;
+}
+
 // For the tick and the early wake of each processor: the processor running
 // the task that enabled the interrupt takes it before its next block, and
 // wakes for that task's next audio request. Raised every tick while
@@ -3719,13 +3773,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
     amiga_hardware.set_chip_memory(machine.mem.base, chip_bytes);
     hardware_mixer.set_reader(&read_chip_sample, nullptr);
-    m68k::HardwareHooks hardware_hooks{&hardware_read, &hardware_write, &amiga_hardware,
-                                       kHardwareStart, kHardwareEnd};
-    hardware_hooks.steady_while = &hardware_steady_while;
-    hardware_hooks.is_interrupt_enables = &hardware_is_interrupt_enables;
-    hardware_hooks.quiet_until = &hardware_quiet_until;
-    hardware_hooks.interrupt_due = &hardware_interrupt_due;
-    if (!jit.set_hardware(hardware_hooks)) {
+    if (!jit.set_hardware(hardware_hooks())) {
         fail("translator hardware failed");
         return false;
     }
@@ -3742,18 +3790,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
             CustomChips::INTENA,
             static_cast<u16>(CustomChips::kSetClear | AmigaHardware::kKickstartIntena));
     }
-    system_level2_vector = native::Bus(machine).r32(kLevel2Vector);
-    system_level3_vector = native::Bus(machine).r32(kLevel3Vector);
-    system_level4_vector = native::Bus(machine).r32(kLevel4Vector);
-    system_level6_vector = native::Bus(machine).r32(kLevel6Vector);
+    keep_system_vectors();
     g_log = &log_line;
     jit.set_stack_probe(&host_stack_left, nullptr);
-    TaskHost host{&task_host_create,     &task_host_switch, &task_host_destroy,
-                  &task_host_slice_over, &task_host_poll,   &hook_trampoline,
-                  &task_host_now_us,     nullptr};
-    host.reserve = &task_host_reserve;
-    host.forbidden_poll = &task_host_forbidden_poll;
-    host.may_slow_first = &may_slow_first;
+    TaskHost host = task_host();
     // With more processors than the boot one, the tasks run on all of them.
     const u32 cores = task_cores_prepare(task_stacks, &core_entry);
     if (cores > 1) {
@@ -3785,18 +3825,11 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     exec.set_idle_hook(IdleHook{&hook_trampoline, nullptr});
     exec.set_end_hook(&end_shell_of, nullptr);
-    exec.set_forbid_watch(ForbidWatch{&forbid_gadget_pressed, &forbid_input_waiting, nullptr});
+    exec.set_forbid_watch(forbid_watch());
 #ifdef HOMBRE_PATCH_SELFTEST
     patch_self_test();
 #endif
-    monitor_set_host(MonitorHost{&monitor_current_task, &monitor_enter, &monitor_leave,
-                                 &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
-                                 &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
-                                 &monitor_pointer, &monitor_snapshot, &monitor_tasks,
-                                 &monitor_inspect, &monitor_rescue, &monitor_disk,
-                                 &monitor_volume, &monitor_theme, &net_request,
-                                 &monitor_hardware, &monitor_cycles,
-                                 &monitor_half_line_us});
+    monitor_set_host(monitor_host());
     // From here the monitor's tick applies at once; a pick made while the
     // machine was starting (the boot monitor only picked it) takes effect now.
     apply_max_speed(g_machine_choice.chosen().max_speed == monitor_prefs::MaxSpeedChoice::On);
