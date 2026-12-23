@@ -5971,6 +5971,59 @@ void add_and_remove_glist_positions() {
     CHECK_EQ(r.get32(kGad1 + gg_NextGadget), kGad2);
 }
 
+// A long chain goes in and comes out whole, its links untouched.
+void a_chain_of_a_hundred_gadgets_stays_whole() {
+    constexpr u32 kCount = 100;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 20, 20, 200, 100, 0, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 gadgets = r.exec.raw_alloc(kCount * Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(gadgets != 0);
+    const auto at = [&](u32 i) { return gadgets + i * Gadget_SIZEOF; };
+    for (u32 i = 0; i < kCount; ++i) {
+        put_gadget(r, at(i), i + 1 < kCount ? at(i + 1) : 0, 10, 15, 10, 10, 0, 0,
+                   GTYP_BOOLGADGET, 0);
+    }
+    put_gadget(r, kGad1, 0, 30, 15, 10, 10, 0, 0, GTYP_BOOLGADGET, 0);
+    CHECK_EQ(r.intuition.add_glist(window, kGad1, -1, 1), 0u);
+    CHECK_EQ(r.intuition.add_glist(window, gadgets, 0, -1), 0u);
+    for (u32 i = 0; i + 1 < kCount; ++i) {
+        CHECK_EQ(r.get32(at(i) + gg_NextGadget), at(i + 1));
+    }
+    CHECK_EQ(r.get32(at(kCount - 1) + gg_NextGadget), kGad1);
+    CHECK_EQ(r.intuition.remove_glist(window, kGad1, 1), kCount);
+    CHECK_EQ(r.intuition.add_glist(window, kGad1, -1, 1), kCount);
+    CHECK_EQ(r.intuition.remove_glist(window, gadgets, -1), 0u);
+    CHECK_EQ(r.get32(window + wd_FirstGadget), 0u);
+}
+
+// A chain that goes round is refused, and the walks along one end.
+void a_chain_that_goes_round_ends() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 20, 20, 200, 100, 0, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    put_gadget(r, kGad1, kGad2, 10, 15, 10, 10, 0, 0, GTYP_BOOLGADGET, 0);
+    put_gadget(r, kGad2, kGad3, 30, 15, 10, 10, 0, 0, GTYP_BOOLGADGET, 0);
+    put_gadget(r, kGad3, kGad2, 50, 15, 10, 10, 0, 0, GTYP_BOOLGADGET, 0);
+    CHECK_EQ(r.intuition.add_glist(window, kGad1, -1, -1), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(window + wd_FirstGadget), 0u);
+    CHECK_EQ(r.get32(kGad3 + gg_NextGadget), kGad2);
+
+    // The program links its window's gadgets into a ring itself.
+    r.put32(window + wd_FirstGadget, kGad1);
+    r.intuition.refresh_glist(kGad1, window, -1);
+    CHECK_EQ(r.intuition.remove_glist(window, kGad4, 1), 0xFFFFFFFFu);
+    CHECK_EQ(r.intuition.remove_glist(window, kGad1, -1), 0xFFFFFFFFu);
+    CHECK_EQ(r.intuition.add_glist(window, kGad4, -1, 1), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(window + wd_FirstGadget), kGad1);
+}
+
 void new_modify_prop_moves_knob() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15251,6 +15304,8 @@ int main() {
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();
     add_and_remove_glist_positions();
+    a_chain_of_a_hundred_gadgets_stays_whole();
+    a_chain_that_goes_round_ends();
     new_modify_prop_moves_knob();
     relative_geometry_follows_resize();
     knob_drag_updates_pot_and_hook();

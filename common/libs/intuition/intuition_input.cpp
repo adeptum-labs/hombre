@@ -572,7 +572,7 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         const u32 first = window_open(target) ? b.r32(target + ndk::wd_FirstGadget) : 0;
         if (first != 0) {
             begin_batch();
-            draw_gadget_list(b, target, first, kMaxGadgets);
+            draw_gadget_list(b, target, first, kAllGadgets);
             end_batch();
         }
         break;
@@ -1051,7 +1051,7 @@ void Intuition::wheel_now(i32 steps) {
         Bus b(*machine_);
         const WindowView w = load_window(b, active_window_);
         u32 gadget = w.ok ? w.first_gadget : 0;
-        for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+        for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
             const u32 type = b.r16(gadget + ndk::gg_GadgetType);
             const u32 next = b.r32(gadget + ndk::gg_NextGadget);
             if (!b.ok()) {

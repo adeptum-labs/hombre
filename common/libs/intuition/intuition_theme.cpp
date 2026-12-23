@@ -179,7 +179,7 @@ void Intuition::refresh_screen_gadgets(u32 screen) {
         }
         const u32 first = b.r32(id + ndk::wd_FirstGadget);
         if (b.ok() && first != 0) {
-            draw_gadget_list(b, id, first, kMaxGadgets);
+            draw_gadget_list(b, id, first, kAllGadgets);
         }
         // The window's requesters lie over its gadgets, the oldest lowest;
         // each is drawn again whole, its gadgets with it.
@@ -374,7 +374,7 @@ void Intuition::redraw_workbench_screen_now(u32 screen) {
         }
         const u32 first = b.r32(window + ndk::wd_FirstGadget);
         if (b.ok() && first != 0) {
-            draw_gadget_list(b, window, first, kMaxGadgets);
+            draw_gadget_list(b, window, first, kAllGadgets);
         }
     }
     if (workbench_redraw_ != nullptr) {

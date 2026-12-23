@@ -1302,7 +1302,7 @@ u32 Intuition::find_gadget_window(u32 gadget) const {
     Bus b(*machine_);
     for (u32 window : windows_) {
         u32 cur = b.r32(window + ndk::wd_FirstGadget);
-        for (u32 step = 0; step < kMaxGadgets && cur != 0; ++step) {
+        for (ListLoop loop; cur != 0 && !loop.met(cur);) {
             if (native::guest_address(*machine_, cur) == target) {
                 return window;
             }
@@ -1331,7 +1331,7 @@ void Intuition::clear_window_gadget_hooks(u32 window) {
     }
     Bus b(*machine_);
     u32 gadget = b.r32(window + ndk::wd_FirstGadget);
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         clear_gadget_hook(gadget);
         gadget = b.r32(gadget + ndk::gg_NextGadget);
         if (!b.ok()) {
@@ -1377,7 +1377,7 @@ void Intuition::set_gadget_hook(u32 gadget, GadgetHook hook, void* ctx) {
     const GadgetHookEntry entry{gadget, find_gadget_window(gadget), hook, ctx};
     if (slot != gadget_hooks_.end()) {
         *slot = entry;
-    } else if (gadget_hooks_.size() < kMaxGadgetHooks) {
+    } else {
         gadget_hooks_.push_back(entry);
     }
 }

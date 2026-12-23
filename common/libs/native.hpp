@@ -44,6 +44,30 @@ struct NativeVector {
     const char* name;
 };
 
+// Notices when a walk along a guest list goes round, for lists whose length
+// only the program knows. met is asked at every node; it keeps one of them
+// back and doubles the steps to the next, so that a list which loops is
+// noticed within a few rounds, whatever its length.
+class ListLoop {
+public:
+    bool met(u32 node) {
+        if (node == kept_) {
+            return true;
+        }
+        if (++steps_ == until_) {
+            kept_ = node;
+            steps_ = 0;
+            until_ *= 2;
+        }
+        return false;
+    }
+
+private:
+    u32 kept_ = 0;
+    u32 steps_ = 0;
+    u32 until_ = 1;
+};
+
 namespace native {
 
 using hombre::LogLine;

@@ -79,7 +79,7 @@ void Intuition::redraw_window_bar(u32 window) {
         // state, over the gadgets in the borders, which come back on top of
         // it.
         if (w.first_gadget != 0) {
-            draw_gadget_list(b, window, w.first_gadget, kMaxGadgets, true);
+            draw_gadget_list(b, window, w.first_gadget, kAllGadgets, true);
         }
         rec = find_window_record(window);
         if (rec != nullptr && rec->width > 0 && rec->height > 0) {
@@ -399,7 +399,7 @@ u32 Intuition::window_at(i32 x, i32 y) const {
 // whose left edge counts from the window's right edge takes no room there.
 u32 left_border_for_gadgets(Bus& b, u32 first) {
     u32 border = 0;
-    for (u32 step = 0; step < Intuition::kMaxGadgets && first != 0; ++step) {
+    for (ListLoop loop; first != 0 && !loop.met(first);) {
         const u32 next = b.r32(first + ndk::gg_NextGadget);
         const u32 activation = b.r16(first + ndk::gg_Activation);
         const u32 flags = b.r16(first + ndk::gg_Flags);
@@ -421,7 +421,7 @@ u32 left_border_for_gadgets(Bus& b, u32 first) {
 // window's height, takes no room below it.
 u32 top_border_for_gadgets(Bus& b, u32 first, i32 bar_line) {
     u32 border = 0;
-    for (u32 step = 0; step < Intuition::kMaxGadgets && first != 0; ++step) {
+    for (ListLoop loop; first != 0 && !loop.met(first);) {
         const u32 next = b.r32(first + ndk::gg_NextGadget);
         const u32 activation = b.r16(first + ndk::gg_Activation);
         const u32 flags = b.r16(first + ndk::gg_Flags);
@@ -906,8 +906,8 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         graphics_->copy_super_bitmap(inner_layer);
     }
     if (a.gadgets != 0) {
-        layout_gadgets(b, window, a.gadgets, kMaxGadgets, true);
-        draw_gadget_list(b, window, a.gadgets, kMaxGadgets);
+        layout_gadgets(b, window, a.gadgets, kAllGadgets, true);
+        draw_gadget_list(b, window, a.gadgets, kAllGadgets);
     }
     // A gadget's method may have closed the window and its screen.
     const ScreenRecord* now = find_screen_record(screen);

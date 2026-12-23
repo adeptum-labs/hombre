@@ -503,7 +503,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
                                                  pens));
         }
         if (w.first_gadget != 0) {
-            draw_gadget_list(b, window, w.first_gadget, kMaxGadgets);
+            draw_gadget_list(b, window, w.first_gadget, kAllGadgets);
         }
         exec_->free_mem(old_planes, old_planes_bytes);
         // A gadget's own drawing code may close the window, and the hook too.

@@ -836,7 +836,7 @@ void Intuition::draw_requester(Bus& b, Block block) {
         }
     }
     u32 gadget = b.r32(rq + rq_ReqGadget);
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0 && b.ok(); ++step) {
+    for (ListLoop loop; gadget != 0 && b.ok() && !loop.met(gadget);) {
         draw_requester_gadget(b, block, gadget);
         gadget = b.r32(gadget + ndk::gg_NextGadget);
     }
@@ -916,7 +916,7 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
     u32 gadget = b.r32(block.requester + rq_ReqGadget);
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 activation = b.r16(gadget + ndk::gg_Activation);
         const u32 type = b.r16(gadget + ndk::gg_GadgetType);

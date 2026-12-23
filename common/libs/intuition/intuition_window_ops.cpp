@@ -658,8 +658,8 @@ void Intuition::relayout_window(u32 window) {
         return;
     }
     begin_batch();
-    layout_gadgets(b, window, first, kMaxGadgets, false);
-    draw_gadget_list(b, window, first, kMaxGadgets);
+    layout_gadgets(b, window, first, kAllGadgets, false);
+    draw_gadget_list(b, window, first, kAllGadgets);
     rec = window_open(window) ? find_window_record(window) : nullptr;
     const ScreenRecord* now = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
     if (rec != nullptr && now != nullptr) {
@@ -747,9 +747,9 @@ void Intuition::resize_window(u32 window, i32 width, i32 height, bool layout) {
     }
     if (w.first_gadget != 0) {
         if (layout) {
-            layout_gadgets(b, window, w.first_gadget, kMaxGadgets, false);
+            layout_gadgets(b, window, w.first_gadget, kAllGadgets, false);
         }
-        draw_gadget_list(b, window, w.first_gadget, kMaxGadgets, false, !layout);
+        draw_gadget_list(b, window, w.first_gadget, kAllGadgets, false, !layout);
     }
     // A gadget's own drawing code may close the window, and the hook too.
     rec = find_window_record(window);

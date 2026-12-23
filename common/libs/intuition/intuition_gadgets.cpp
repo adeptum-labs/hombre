@@ -85,9 +85,9 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
     w.rp = rec->rp;
     const chrome::DrawInfoPens pens = screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
     const RastPortKeeper keeper(b, *graphics_, w.rp);
-    const u32 limit = max_count < kMaxGadgets ? max_count : kMaxGadgets;
     u32 gadget = first;
-    for (u32 step = 0; step < limit && gadget != 0; ++step) {
+    ListLoop loop;
+    for (u32 step = 0; step < max_count && gadget != 0 && !loop.met(gadget); ++step) {
         u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         // A custom-typed gadget that is no object is a plain gadget of the
         // old kind, drawn from its borders and text.
@@ -248,7 +248,7 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
     u32 gadget = w.first_gadget;
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 activation = b.r16(gadget + ndk::gg_Activation);
         const u32 type = b.r16(gadget + ndk::gg_GadgetType);
@@ -368,13 +368,14 @@ u32 Intuition::add_glist_body(u32 window, u32 gadget, i32 position, i32 count) {
         return 0xFFFFFFFF;
     }
     Bus b(*machine_);
-    const u32 max_add = count < 0 ? kMaxGadgets : static_cast<u32>(count);
-    const u32 add_limit = max_add < kMaxGadgets ? max_add : kMaxGadgets;
+    const u32 add_limit = count < 0 ? kAllGadgets : static_cast<u32>(count);
     u32 last = gadget;
     u32 added = 1;
+    ListLoop adding;
+    adding.met(last);
     while (added < add_limit) {
         const u32 next = b.r32(last + ndk::gg_NextGadget);
-        if (!b.ok()) {
+        if (!b.ok() || adding.met(next)) {
             return 0xFFFFFFFF;
         }
         if (next == 0) {
@@ -390,8 +391,12 @@ u32 Intuition::add_glist_body(u32 window, u32 gadget, i32 position, i32 count) {
     }
     u32 prev = 0;
     u32 pos = 0;
-    const u32 target = position < 0 ? kMaxGadgets : static_cast<u32>(position);
-    while (cur != 0 && pos < target && pos < kMaxGadgets) {
+    const u32 target = position < 0 ? kAllGadgets : static_cast<u32>(position);
+    ListLoop present;
+    while (cur != 0 && pos < target) {
+        if (present.met(cur)) {
+            return 0xFFFFFFFF;
+        }
         prev = cur;
         cur = b.r32(cur + ndk::gg_NextGadget);
         if (!b.ok()) {
@@ -433,8 +438,7 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
     }
     Bus b(*machine_);
     const u32 target = native::guest_address(*machine_, gadget);
-    const u32 max_rem = count < 0 ? kMaxGadgets : static_cast<u32>(count);
-    const u32 rem_limit = max_rem < kMaxGadgets ? max_rem : kMaxGadgets;
+    const u32 rem_limit = count < 0 ? kAllGadgets : static_cast<u32>(count);
     // The active gadget, when it is one of those to go, is ended first,
     // while it is still in the window.
     if (custom_.gadget != 0 && custom_.window == window && custom_calls_ == 0) {
@@ -443,7 +447,7 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
         bool from_target = false;
         u32 taken = 0;
         u32 at = b.r32(window + ndk::wd_FirstGadget);
-        for (u32 pos = 0; pos < kMaxGadgets && at != 0 && b.ok() && taken < rem_limit; ++pos) {
+        for (ListLoop loop; at != 0 && b.ok() && taken < rem_limit && !loop.met(at);) {
             from_target = from_target || native::guest_address(*machine_, at) == target;
             if (from_target) {
                 going = going || native::guest_address(*machine_, at) == active;
@@ -463,7 +467,8 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
     if (!b.ok()) {
         return 0xFFFFFFFF;
     }
-    for (u32 pos = 0; pos < kMaxGadgets && cur != 0; ++pos) {
+    ListLoop loop;
+    for (u32 pos = 0; cur != 0 && !loop.met(cur); ++pos) {
         if (native::guest_address(*machine_, cur) == target) {
             u32 tail = cur;
             u32 after = b.r32(tail + ndk::gg_NextGadget);
@@ -471,7 +476,11 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
                 return 0xFFFFFFFF;
             }
             u32 removed = 1;
+            ListLoop removing;
             while (removed < rem_limit && after != 0) {
+                if (removing.met(after)) {
+                    return 0xFFFFFFFF;
+                }
                 tail = after;
                 after = b.r32(tail + ndk::gg_NextGadget);
                 if (!b.ok()) {
@@ -525,7 +534,7 @@ void Intuition::refresh_glist_body(u32 gadget, u32 window, i32 count) {
         return;
     }
     Bus b(*machine_);
-    const u32 max_count = count < 0 ? kMaxGadgets : static_cast<u32>(count);
+    const u32 max_count = count < 0 ? kAllGadgets : static_cast<u32>(count);
     begin_batch();
     draw_gadget_list(b, window, gadget, max_count);
     end_batch();
@@ -604,7 +613,7 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
     u32 gadget = w.first_gadget;
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 activation = b.r16(gadget + ndk::gg_Activation);
         const u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;

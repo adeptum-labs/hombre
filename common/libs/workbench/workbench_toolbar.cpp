@@ -336,9 +336,13 @@ void Workbench::set_toolbar(u32 window_id, bool on) {
     const u32 window = w.window;
     if (on) {
         u32 last = b.r32(window + ndk::wd_FirstGadget);
-        for (u32 i = 0; last != 0 && i < Intuition::kMaxGadgets; ++i) {
+        for (ListLoop loop; last != 0;) {
             const u32 next = b.r32(last + ndk::gg_NextGadget);
             if (!b.ok() || next == 0) {
+                break;
+            }
+            if (loop.met(next)) {
+                last = 0;
                 break;
             }
             last = next;
@@ -349,7 +353,7 @@ void Workbench::set_toolbar(u32 window_id, bool on) {
     } else {
         u32 prev = 0;
         u32 at = b.r32(window + ndk::wd_FirstGadget);
-        for (u32 i = 0; at != 0 && at != w.toolbar && i < Intuition::kMaxGadgets; ++i) {
+        for (ListLoop loop; at != 0 && at != w.toolbar && !loop.met(at);) {
             prev = at;
             at = b.r32(at + ndk::gg_NextGadget);
             if (!b.ok()) {

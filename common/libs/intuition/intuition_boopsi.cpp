@@ -84,7 +84,7 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
     u32 gadget = w.first_gadget;
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
@@ -263,7 +263,7 @@ u32 Intuition::tab_target(Bus& b, u32 window, u32 from, bool back) {
     usize from_at = 0;
     bool from_in = false;
     u32 gadget = w.first_gadget;
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 flags = b.r16(gadget + ndk::gg_Flags);
         const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
@@ -296,9 +296,9 @@ u32 Intuition::tab_target(Bus& b, u32 window, u32 from, bool back) {
 void Intuition::layout_gadgets(Bus& b, u32 window, u32 first, u32 max_count, bool initial) {
     constexpr u32 kRelative = ndk::GFLG_RELRIGHT | ndk::GFLG_RELBOTTOM | ndk::GFLG_RELWIDTH |
                               ndk::GFLG_RELHEIGHT | ndk::GFLG_RELSPECIAL;
-    const u32 limit = max_count < kMaxGadgets ? max_count : kMaxGadgets;
     u32 gadget = first;
-    for (u32 step = 0; step < limit && gadget != 0 && window_open(window); ++step) {
+    ListLoop loop;
+    for (u32 step = 0; step < max_count && gadget != 0 && !loop.met(gadget) && window_open(window); ++step) {
         const u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         const u32 flags = b.r16(gadget + ndk::gg_Flags);
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);

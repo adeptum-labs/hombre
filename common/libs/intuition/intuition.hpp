@@ -143,8 +143,8 @@ public:
     static constexpr u32 kInvalidModeId = 0xFFFFFFFF;
     static constexpr u32 kMaxMessages = 4096;
     static constexpr u32 kRepeatQueue = 3;
-    static constexpr u32 kMaxGadgets = 64;
-    static constexpr u32 kMaxGadgetHooks = 64;
+    // A gadget count that takes a list to its end.
+    static constexpr u32 kAllGadgets = 0xFFFFFFFF;
 
     // The close, depth and zoom buttons of a window at left, top whose title
     // bar has the metrics, topaz 8's unless given. The zoom button's place

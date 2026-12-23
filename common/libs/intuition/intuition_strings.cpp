@@ -204,7 +204,7 @@ bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
         return false;
     }
     u32 gadget = w.first_gadget;
-    for (u32 step = 0; step < kMaxGadgets && gadget != 0; ++step) {
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
         if (!b.ok()) {
