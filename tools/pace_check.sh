@@ -48,6 +48,7 @@ for ((boot = 1; boot <= boots; ++boot)); do
     "$tools_dir/boot_check.sh" --absent "$out_of_range" "$@" || status=$?
     ((status != 0)) || exit 0
     grep -qaF -- "$out_of_range" "$serial_log" 2> /dev/null || exit "$status"
+    ! grep -qaF 'panic:' "$serial_log" || exit "$status"
     counts=$(grep -aoE 'pacetest: [0-9]+ ticks, [0-9]+ steps' "$serial_log" | tail -1) || true
     echo "pace_check: $step: ${counts#pacetest: } out of range, boot $boot of $boots" >&2
 done

@@ -378,6 +378,10 @@ class PaceCheck(unittest.TestCase):
         result, boots = self.run_pace("1|panic: here\\n", PASSED)
         self.assertEqual((result.returncode, boots), (1, 1), result.stderr)
 
+    def test_a_panic_beside_counts_out_of_range_is_final(self):
+        result, boots = self.run_pace(OUT_OF_RANGE + "panic: here\\n", PASSED)
+        self.assertEqual((result.returncode, boots), (1, 1), result.stderr)
+
     def test_another_failure_after_counts_out_of_range_is_final(self):
         result, boots = self.run_pace(OUT_OF_RANGE, "1|panic: here\\n", PASSED)
         self.assertEqual((result.returncode, boots), (1, 2), result.stderr)
