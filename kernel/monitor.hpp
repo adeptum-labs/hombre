@@ -117,6 +117,9 @@ struct MonitorHost {
     // The cycles of translated code the numbered processor ran so far, and
     // those of them run while paced; read without a lock, for the speed shown.
     void (*cycles)(u32 core, u64& run, u64& paced) = nullptr;
+    // Half a line of the picture a program has on the screen, in microseconds,
+    // 0 while none has it. Called from the interrupt.
+    u32 (*half_line_us)() = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);
@@ -150,6 +153,9 @@ void monitor_failsafe_tick();
 // Queues a line for the serial log from an interrupt, which writes it
 // between the lines other code writes; dropped when the queue is full.
 void monitor_log(const char* text);
+
+// Writes the queued lines at once, for a restart that is about to drop them.
+void monitor_log_flush();
 
 // Whether F11 last asked for the figures of the chip set's display to be
 // drawn beside its picture.

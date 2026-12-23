@@ -65,11 +65,27 @@ void it_goes_round_many_times() {
     CHECK(ring.empty());
 }
 
+void its_size_is_what_waits() {
+    IrqRing<u32, 4> ring;
+    u32 out = 0;
+    CHECK_EQ(ring.size(), 0u);
+    for (u32 i = 0; i < 10; ++i) {
+        CHECK(ring.push(i));
+        CHECK(ring.push(i));
+        CHECK_EQ(ring.size(), 2u);
+        CHECK(ring.pop(out));
+        CHECK(ring.pop(out));
+    }
+    CHECK(ring.push(1));
+    CHECK_EQ(ring.size(), 1u);
+}
+
 }
 
 int main() {
     entries_come_out_in_order();
     a_full_ring_refuses_more();
     it_goes_round_many_times();
+    its_size_is_what_waits();
     return check::finish("test_irq_ring");
 }

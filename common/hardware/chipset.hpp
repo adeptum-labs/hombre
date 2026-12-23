@@ -58,6 +58,15 @@ constexpr const StandardTiming& timing_of(VideoStandard standard) {
     return standard == VideoStandard::Pal ? kPalTiming : kNtscTiming;
 }
 
+// Half the time of a line of the standard's picture, to the nearest
+// microsecond; the two lines of a pair may differ by one colour clock.
+constexpr u32 half_line_us(VideoStandard standard) {
+    const StandardTiming& timing = timing_of(standard);
+    const u64 quarter_pair = u64{timing.line_pair_clocks} * 1000000;
+    const u64 hz = u64{timing.colour_clock_hz} * 4;
+    return static_cast<u32>((quarter_pair + hz / 2) / hz);
+}
+
 constexpr u32 eclock_hz(VideoStandard standard) {
     return timing_of(standard).colour_clock_hz / 5;
 }

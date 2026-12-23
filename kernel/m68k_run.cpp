@@ -2096,6 +2096,10 @@ void monitor_refresh_screen() {
     }
 }
 
+u32 monitor_half_line_us() {
+    return m68k_display_taken() ? half_line_us(g_video_timing.standard()) : 0;
+}
+
 u32 monitor_polls() {
     return task_polls;
 }
@@ -3717,7 +3721,8 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
                                  &monitor_pointer, &monitor_snapshot, &monitor_tasks,
                                  &monitor_inspect, &monitor_rescue, &monitor_disk,
                                  &monitor_volume, &monitor_theme, &net_request,
-                                 &monitor_hardware, &monitor_cycles});
+                                 &monitor_hardware, &monitor_cycles,
+                                 &monitor_half_line_us});
     // From here the monitor's tick applies at once; a pick made while the
     // machine was starting (the boot monitor only picked it) takes effect now.
     apply_max_speed(g_machine_choice.chosen().max_speed == monitor_prefs::MaxSpeedChoice::On);

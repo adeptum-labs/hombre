@@ -24,6 +24,7 @@
 #pragma once
 
 #include "format.hpp"
+#include "line_drain.hpp"
 #include "port_io.hpp"
 #include "spin_lock.hpp"
 #include "types.hpp"
@@ -72,13 +73,85 @@ inline void send(char c) {
     outb(com1, static_cast<u8>(c));
 }
 
-// Held, with interrupts off, around each character with its mid_line mark, and
-// around a whole line from an interrupt, so that such a line stays whole
-// whatever the other CPUs write.
+// Held, with interrupts off, around each character with its mid_line mark,
+// around a whole line from an interrupt and around each part of a line that
+// drains, so that such lines stay whole whatever the other CPUs write.
 inline constinit IrqSpinLock<> lock;
 
 // A CPU may write before it knows its own number, so the lock records none.
 constexpr u32 lock_owner = 0;
+
+// The line from an interrupt that leaves a part at a time, under the lock. Any
+// other writer sends the rest of it before writing anything of its own.
+inline constinit LineDrain drain;
+
+// The port as the draining line uses it. Spent tells whether the time of a
+// part is used up.
+template <typename Spent>
+struct DrainPort {
+    Spent spent;
+
+    bool ready() const {
+        return port_dead || (inb(com1 + 5) & line_status_transmit_empty) != 0;
+    }
+
+    void put(char c) const {
+        if (record != nullptr) {
+            record(c);
+        }
+        if (!port_dead) {
+            outb(com1, static_cast<u8>(c));
+        }
+    }
+
+    void send(char c) const {
+        if (record != nullptr) {
+            record(c);
+        }
+        serial::send(c);
+    }
+};
+
+// Called with the lock held, or with the port taken over.
+inline void finish_drain() {
+    const auto unbounded = [] { return false; };
+    DrainPort<decltype(unbounded)> port{unbounded};
+    drain.finish(port);
+}
+
+// Starts a line from an interrupt that drain_line then sends; the text must
+// stay as it is until drain_line answers false. False, with nothing started,
+// while a line is unfinished or drains, or another CPU writes.
+inline bool start_line(const char* line) {
+    u64 saved = 0;
+    if (!lock.try_lock(lock_owner, saved)) {
+        return false;
+    }
+    const bool free = !mid_line && !drain.active();
+    if (free) {
+        drain.start(line);
+    }
+    lock.unlock(saved);
+    return free;
+}
+
+// Sends the next part of the line start_line took, without waiting for the port
+// or the lock. False once none is left, whoever sent the rest.
+template <typename Spent>
+inline bool drain_line(Spent spent) {
+    u64 saved = 0;
+    if (!lock.try_lock(lock_owner, saved)) {
+        return true;
+    }
+    // A writer that could not take the lock may be in the middle of a line.
+    if (!mid_line) {
+        DrainPort<Spent> port{spent};
+        drain.part(port);
+    }
+    const bool more = drain.active();
+    lock.unlock(saved);
+    return more;
+}
 
 // A whole line from an interrupt, which only the port and the record get:
 // the mirror draws on the screen. False, with nothing written, while a line is unfinished or
@@ -90,6 +163,7 @@ inline bool write_line_from_interrupt(const char* line) {
     }
     const bool between_lines = !mid_line;
     if (between_lines) {
+        finish_drain();
         for (; *line; ++line) {
             send(*line);
             if (record != nullptr) {
@@ -116,6 +190,11 @@ inline void write_char(char c) {
     } else {
         locked = lock.try_lock(lock_owner, saved);
     }
+    // Without the lock the draining line is left to its holder, and broken
+    // into like any other.
+    if (locked) {
+        finish_drain();
+    }
     // Marked before the first character leaves, and unmarked after the last.
     if (c != '\n') {
         mid_line = true;
@@ -133,9 +212,11 @@ inline void write_char(char c) {
 }
 
 // For a CPU that has stopped the others, or is about to reset the machine:
-// frees the port whoever held it and ends a line that was cut off.
+// frees the port whoever held it, sends the rest of a draining line and ends a
+// line that was cut off.
 inline void take_over() {
     lock.break_lock();
+    finish_drain();
     if (mid_line) {
         send('\n');
         mid_line = false;

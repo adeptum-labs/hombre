@@ -56,6 +56,12 @@ public:
         return true;
     }
 
+    // How many wait; a push or pop under way may or may not be counted.
+    u32 size() const {
+        return __atomic_load_n(&head_, __ATOMIC_ACQUIRE) -
+               __atomic_load_n(&tail_, __ATOMIC_RELAXED);
+    }
+
     bool empty() const {
         return __atomic_load_n(&tail_, __ATOMIC_RELAXED) ==
                __atomic_load_n(&head_, __ATOMIC_ACQUIRE);

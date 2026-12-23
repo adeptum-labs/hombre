@@ -2697,6 +2697,7 @@ void devlink_restart_tick() {
         return;
     }
     __atomic_store_n(&restart_wanted_, kRestartNone, __ATOMIC_RELAXED);
+    monitor_log_flush();
     if (wanted == kRestartWarm) {
         serial::write_line_from_interrupt("devlink: restart");
         warm_boot_restart(&machine_reset_now);

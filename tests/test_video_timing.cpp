@@ -46,6 +46,8 @@ void facts_are_the_documented_ones() {
     CHECK_EQ(static_cast<u32>(kNtscTiming.agnus_id), 0x30u);
     CHECK_EQ(eclock_hz(VideoStandard::Pal), 709379u);
     CHECK_EQ(eclock_hz(VideoStandard::Ntsc), 715909u);
+    CHECK_EQ(half_line_us(VideoStandard::Pal), 32u);
+    CHECK_EQ(half_line_us(VideoStandard::Ntsc), 32u);
 }
 
 void pal_beam_follows_the_colour_clock() {

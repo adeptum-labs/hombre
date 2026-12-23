@@ -180,6 +180,24 @@ constinit MonitorUi::Tab last_tab = MonitorUi::Tab::Monitor;
 constinit IrqRing<LogLine, kLogLines> log_lines{};
 constinit LogLine log_next{};
 constinit bool log_pending = false;
+// Whether log_next is still leaving the port, and so has to stay as it is.
+constinit bool log_draining = false;
+
+// Writes the lines still waiting, each whole, before a restart or a reset
+// that was asked for takes the queue with it. What another writer keeps from
+// the port is given up.
+void flush_log() {
+    // The tick takes from the queue as well.
+    irq_disable();
+    if (log_pending) {
+        serial::write_line_from_interrupt(log_next.text);
+        log_pending = false;
+    }
+    LogLine line;
+    while (log_lines.pop(line)) {
+        serial::write_line_from_interrupt(line.text);
+    }
+}
 
 void log_text(const char* text) {
     LogLine line;
@@ -481,6 +499,7 @@ void reset_machine_now() {
 // Restarts Hombre without a machine reset, keeping the floppy disks (see
 // kernel/warm_boot.hpp), or resets the machine where that cannot be done.
 [[noreturn]] void reboot() {
+    flush_log();
     serial::write_line_from_interrupt("monitor: reboot");
     warm_boot_restart(&reset_machine_now);
     reset_machine();
@@ -601,6 +620,7 @@ void dispatch_request(const MonitorRequest& request) {
         reboot();
     }
     if (request.op == MonitorOp::Reset) {
+        flush_log();
         reset_machine();
     }
     if (request.op == MonitorOp::SetTheme) {
@@ -1004,13 +1024,32 @@ void run_monitor(const TrapFrame& frame) {
     }
 }
 
-void write_log() {
-    if (!log_pending) {
-        log_pending = log_lines.pop(log_next);
+// Sends a part of the line under way. While a program has the chip set's
+// display, a part is over after half a line of its picture, so that one which
+// polls the beam keeps its frames; a queue more than half full is sent as fast
+// as the port takes it, so that no line is dropped.
+void drain_log() {
+    u32 budget_us = 0;
+    if (monitor_host.half_line_us != nullptr && log_lines.size() <= kLogLines / 2) {
+        budget_us = monitor_host.half_line_us();
     }
-    if (log_pending && serial::write_line_from_interrupt(log_next.text)) {
+    const LocalDeadline end = local_deadline_in_us(budget_us);
+    log_draining = serial::drain_line(
+        [budget_us, end] { return budget_us != 0 && expired(end); });
+}
+
+// Each tick takes a line on by one part, or starts the next one.
+void write_log() {
+    if (!log_draining) {
+        if (!log_pending) {
+            log_pending = log_lines.pop(log_next);
+        }
+        if (!log_pending || !serial::start_line(log_next.text)) {
+            return;
+        }
         log_pending = false;
     }
+    drain_log();
 }
 
 }
@@ -1039,6 +1078,10 @@ void monitor_set_pens(const u32 pen_rgb[chrome::kDrawInfoPens]) {
 
 void monitor_log(const char* text) {
     log_text(text);
+}
+
+void monitor_log_flush() {
+    flush_log();
 }
 
 bool monitor_chipset_figures_wanted() {
