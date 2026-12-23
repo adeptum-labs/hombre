@@ -641,6 +641,16 @@ void put_sprites_away() {
     point_sprites_at_blank();
 }
 
+// The registers a View or a program sets for its own mode, back as they are
+// from reset: a program that takes the display later may count on them.
+void put_modes_away() {
+    CustomChips& chips = amiga_hardware.custom();
+    chips.write_word(CustomChips::FMODE, 0);
+    chips.write_word(CustomChips::BPLCON2, 0x0024);
+    chips.write_word(CustomChips::BPLCON3, 0x0C00);
+    chips.write_word(CustomChips::BPLCON4, 0x0011);
+}
+
 // LoadView: COP2LC follows the view, to the copper list of a program's or
 // to the system's end, and with that the system's standard comes back if
 // the program has no list left. A program that shows a view for every frame
@@ -5451,6 +5461,7 @@ void chipset_tick() {
         if (chipset_shown && amiga_display.end_chipset_if_idle()) {
             chipset_shown = false;
             put_sprites_away();
+            put_modes_away();
             display.palette_dirty = true;
             monitor_log("display: front screen back");
         }
