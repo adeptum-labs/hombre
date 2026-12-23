@@ -28,12 +28,10 @@
 #include "../page_alloc.hpp"
 #include "../task_switch.hpp"
 
-#include "../../common/chip_keyboard.hpp"
 #include "../../common/chipset_stats.hpp"
 #include "../../common/console_keys.hpp"
 #include "../../common/hardware/amiga_hardware.hpp"
 #include "../../common/hardware/chipset.hpp"
-#include "../../common/hid_keyboard.hpp"
 #include "../../common/hid_mouse.hpp"
 #include "../../common/libs/audio_device/audio_device.hpp"
 #include "../../common/libs/bsdsocket/bsdsocket.hpp"
@@ -47,7 +45,6 @@
 #include "../../common/libs/intuition/intuition.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
 #include "../../common/m68k/jit.hpp"
-#include "../../common/mouse_feed.hpp"
 #include "../../common/shell.hpp"
 #include "../../common/shell_commands.hpp"
 #include "../../common/shell_window.hpp"
@@ -55,6 +52,14 @@
 // The machine programs run on: the translator, the chips and the libraries,
 // which run.cpp makes and starts and the other sources here share.
 namespace hombre::amiga {
+
+// The byte Ctrl+Backslash types, which ends a console's input.
+inline constexpr u8 ctrl_backslash = 0x1C;
+// The signal Ctrl+C sends.
+inline constexpr u32 sigbreakf_ctrl_c = 1u << 12;
+
+// The keys a console holds until its reader takes them.
+inline constexpr u32 key_queue_cap = 64;
 
 // All the state is constant initialised, so it sits in .bss (or .data)
 // without a constructor run.
@@ -65,10 +70,103 @@ extern constinit AmigaHardware amiga_hardware;
 
 // The libraries, devices and resources that other code calls too.
 extern constinit Exec exec;
+extern constinit Intuition intuition;
 extern constinit AudioDevice audio_device;
+extern constinit InputDevice input_device;
+extern constinit CiaResource cia_resource;
+
+// The front screen as graphics.library shows it, the display that draws it,
+// and the pointer on it.
+extern constinit DisplayState display;
+extern constinit AmigaDisplay amiga_display;
+extern constinit PointerState pointer;
+
+// A boot block is running and the host's keyboard and mouse drive the chips.
+extern constinit bool boot_input_live;
 
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
 extern constinit volatile u32 interrupt_owner;
+
+// The level 2 and 3 autovectors as the system keeps them, given back the
+// same way.
+extern constinit u32 system_level2_vector;
+extern constinit u32 system_level3_vector;
+
+// Where the autovectors of levels 2 and 3 lie.
+inline constexpr u32 kLevel2Vector = 0x68;
+inline constexpr u32 kLevel3Vector = 0x6C;
+
+struct Console;
+
+// What a shell's line editor callbacks look up from their context.
+struct TypedShell {
+    Console* console = nullptr;
+};
+
+// One shell: its window, its console callbacks and buffers, its command
+// process, and the line editor and builtins that run on it.
+struct Console {
+    ShellWindow shell;
+    CsiFilter filter;
+    u8 key_queue[key_queue_cap]{};
+    u32 key_head = 0;
+    u32 key_count = 0;
+    bool mid_line = false;
+    bool command_running = false;
+    bool line_mode = false;
+    bool input_wait = false;
+    bool open = false;
+    // The system monitor ended the shell at its prompt: it ends as EndCLI.
+    bool end_requested = false;
+    u8 index = 0;
+    u32 process = 0;
+    u32 cli = 0;
+    Shell line_editor;
+    // A command line the shell runs as it starts, as if typed.
+    char first_line[Workbench::kMaxCommand]{};
+    ShellCommands commands;
+    TypedShell typed{};
+    ShellHost host{};      // what its lines and scripts run through
+    bool break_script = false;  // Ctrl+D asks a running script to stop
+    // The system monitor ended a command of the script that runs: the
+    // whole script stops.
+    bool stop_script = false;
+    // Where the next command's input and output go, from <, > and >>.
+    char redirect_in[Shell::kMaxLine + 1]{};
+    char redirect_out[Shell::kMaxLine + 1]{};
+    bool redirect_append = false;
+    u32 out_handle = 0;      // where builtins print, when not the console
+    u32 capture_handle = 0;  // where a backquoted command's output goes
+};
+
+// The shells, too large for the kernel image, which must fit below the first
+// memory the firmware keeps: start() puts them in pages. Empty until then.
+struct Consoles {
+    Console* at = nullptr;
+
+    Console& operator[](u32 index) const { return at[index]; }
+    Console* begin() const { return at; }
+    Console* end() const { return at == nullptr ? at : at + Dos::kMaxConsoles; }
+};
+
+extern constinit Consoles consoles;
+
+// The console the last keyboard report went to.
+extern constinit u8 last_active_console;
+
+// The console of the active window: its shell's console, or the console
+// whose process opened the window; the last console keys went to when there
+// is no such console.
+Console& active_console();
+
+void key_queue_push(Console& c, u8 ch);
+
+// Tells the program that owns INTENA at once that the hardware asks for an
+// interrupt, instead of at the next tick.
+void post_program_interrupt();
+
+// Whether a program has the copper on a list of its own.
+bool program_copper_running();
 
 }
