@@ -45,6 +45,10 @@ inline void (*record)(char) = nullptr;
 // would break into it.
 inline volatile bool mid_line = false;
 
+// How many bytes the port takes once its transmitter is empty: 16 with the
+// FIFO of a 16550A, one until init finds that FIFO.
+inline u32 transmit_room = 1;
+
 inline void init() {
     outb(com1 + 1, 0x00);  // no interrupts
     outb(com1 + 3, 0x80);  // unlock the baud rate divisor
@@ -53,6 +57,9 @@ inline void init() {
     outb(com1 + 3, 0x03);  // 8 data bits, no parity, 1 stop bit
     outb(com1 + 2, 0xC7);  // enable and clear the FIFOs
     outb(com1 + 4, 0x0B);  // DTR, RTS and OUT2
+    // Both bits read set only where the FIFOs work.
+    constexpr u8 kFifosOn = 0xC0;
+    transmit_room = (inb(com1 + 2) & kFifosOn) == kFifosOn ? 16 : 1;
 }
 
 // Set once the port stayed busy for kSendTries looks: a machine without one
@@ -91,8 +98,9 @@ template <typename Spent>
 struct DrainPort {
     Spent spent;
 
-    bool ready() const {
-        return port_dead || (inb(com1 + 5) & line_status_transmit_empty) != 0;
+    u32 room() const {
+        const bool empty = port_dead || (inb(com1 + 5) & line_status_transmit_empty) != 0;
+        return empty ? transmit_room : 0;
     }
 
     void put(char c) const {
@@ -153,6 +161,22 @@ inline bool drain_line(Spent spent) {
     return more;
 }
 
+// A whole line and its newline, to the port and the record, after the draining
+// line. Called with the lock held.
+inline void put_line(const char* line) {
+    finish_drain();
+    for (; *line; ++line) {
+        send(*line);
+        if (record != nullptr) {
+            record(*line);
+        }
+    }
+    send('\n');
+    if (record != nullptr) {
+        record('\n');
+    }
+}
+
 // A whole line from an interrupt, which only the port and the record get:
 // the mirror draws on the screen. False, with nothing written, while a line is unfinished or
 // another CPU writes: an interrupt does not wait.
@@ -163,20 +187,24 @@ inline bool write_line_from_interrupt(const char* line) {
     }
     const bool between_lines = !mid_line;
     if (between_lines) {
-        finish_drain();
-        for (; *line; ++line) {
-            send(*line);
-            if (record != nullptr) {
-                record(*line);
-            }
-        }
-        send('\n');
-        if (record != nullptr) {
-            record('\n');
-        }
+        put_line(line);
     }
     lock.unlock(saved);
     return between_lines;
+}
+
+// A whole line from a CPU about to restart the machine, which may be in an
+// interrupt: it waits for another CPU's write, whose holder has interrupts off
+// and so is not what this CPU interrupted, and ends an unfinished line, whose
+// writer may never run again.
+inline void write_line_before_restart(const char* line) {
+    const u64 saved = lock.lock(lock_owner);
+    if (mid_line) {
+        send('\n');
+        mid_line = false;
+    }
+    put_line(line);
+    lock.unlock(saved);
 }
 
 inline void write_char(char c) {

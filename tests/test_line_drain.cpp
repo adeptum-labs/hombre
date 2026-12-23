@@ -33,10 +33,10 @@ namespace {
 // A serial port with a transmit FIFO. A byte costs byte_us of the processor's
 // time, and what a part may take of it is budget_us, 0 for no bound.
 struct FakePort {
-    bool ready() {
+    u32 room() {
         ++looks;
         used_us = 0;
-        return empty;
+        return empty ? fifo : 0;
     }
     void put(char c) { out += c; used_us += byte_us; ++in_part; }
     void send(char c) { out += c; }
@@ -49,6 +49,7 @@ struct FakePort {
     }
 
     bool empty = true;
+    u32 fifo = 16;
     u32 byte_us = 0;
     u32 budget_us = 0;
     u32 used_us = 0;
@@ -92,11 +93,23 @@ void a_fast_port_gets_a_fifo_a_part() {
     FakePort port;
     drain.start(kLine);
     CHECK(port.part(drain));
-    CHECK_EQ(port.in_part, LineDrain::kPartBytes);
+    CHECK_EQ(port.in_part, port.fifo);
     while (port.part(drain)) {
-        CHECK(port.in_part <= LineDrain::kPartBytes);
+        CHECK(port.in_part <= port.fifo);
     }
     CHECK(port.out == std::string(kLine) + "\n");
+}
+
+void a_port_without_a_fifo_gets_a_byte_a_look() {
+    LineDrain drain;
+    FakePort port;
+    port.fifo = 1;
+    drain.start(kLine);
+    while (port.part(drain)) {
+        CHECK_EQ(port.in_part, 1u);
+    }
+    CHECK(port.out == std::string(kLine) + "\n");
+    CHECK_EQ(port.looks, port.out.size());
 }
 
 void a_part_ends_once_its_time_is_used() {
@@ -149,6 +162,7 @@ int main() {
     a_port_that_is_never_ready_gets_nothing();
     a_slow_port_gets_a_byte_a_part();
     a_fast_port_gets_a_fifo_a_part();
+    a_port_without_a_fifo_gets_a_byte_a_look();
     a_part_ends_once_its_time_is_used();
     another_writer_gets_the_rest_of_the_line_out_first();
     a_line_another_writer_finished_is_not_sent_again();

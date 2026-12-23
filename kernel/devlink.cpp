@@ -2699,10 +2699,10 @@ void devlink_restart_tick() {
     __atomic_store_n(&restart_wanted_, kRestartNone, __ATOMIC_RELAXED);
     monitor_log_flush();
     if (wanted == kRestartWarm) {
-        serial::write_line_from_interrupt("devlink: restart");
+        serial::write_line_before_restart("devlink: restart");
         warm_boot_restart(&machine_reset_now);
     } else if (wanted == kRestartInto) {
-        serial::write_line_from_interrupt("devlink: restart into the received kernel");
+        serial::write_line_before_restart("devlink: restart into the received kernel");
         warm_boot_restart_into(&machine_reset_now);
     }
     // A restart that could not be made resets the machine instead.

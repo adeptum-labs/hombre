@@ -184,18 +184,17 @@ constinit bool log_pending = false;
 constinit bool log_draining = false;
 
 // Writes the lines still waiting, each whole, before a restart or a reset
-// that was asked for takes the queue with it. What another writer keeps from
-// the port is given up.
+// that was asked for takes the queue with it.
 void flush_log() {
     // The tick takes from the queue as well.
     irq_disable();
     if (log_pending) {
-        serial::write_line_from_interrupt(log_next.text);
+        serial::write_line_before_restart(log_next.text);
         log_pending = false;
     }
     LogLine line;
     while (log_lines.pop(line)) {
-        serial::write_line_from_interrupt(line.text);
+        serial::write_line_before_restart(line.text);
     }
 }
 
@@ -500,7 +499,7 @@ void reset_machine_now() {
 // kernel/warm_boot.hpp), or resets the machine where that cannot be done.
 [[noreturn]] void reboot() {
     flush_log();
-    serial::write_line_from_interrupt("monitor: reboot");
+    serial::write_line_before_restart("monitor: reboot");
     warm_boot_restart(&reset_machine_now);
     reset_machine();
 }
