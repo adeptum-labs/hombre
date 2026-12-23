@@ -23,6 +23,7 @@
 
 #include "m68k_jit.hpp"
 
+#include "idle_pace.hpp"
 #include "log.hpp"
 #include "m68k_decode.hpp"
 #include "m68k_idle.hpp"
@@ -4098,7 +4099,7 @@ void Jit::pace_halt(Core& core, u32 wanted, u64 until) {
     }
 }
 
-void Jit::pace_point() {
+void Jit::pace_point(bool exact) {
     Core& core = own_core();
     // A hardware access is where time is seen: a chain ahead of the clock, by
     // its clock time paced or by its chip bus time at maximum speed, waits
@@ -4112,9 +4113,23 @@ void Jit::pace_point() {
     if (now == 0) {
         return;
     }
-    const u64 until = pace_look(core.pace, now, kPaceAccessUs);
+    const u64 until = pace_look(core.pace, now, exact ? kPaceAccessUs : kPaceShortestHaltUs);
     if (until == 0) {
         return;
+    }
+    if (!exact) {
+        pace_halt(core, kLeave, until);
+        if ((__atomic_load_n(&core.events, __ATOMIC_SEQ_CST) & kLeave) != 0) {
+            return;
+        }
+        // Still ahead by a halt's length, the halt was refused: the processor
+        // that shows the display halts only to its tick. Going on would let
+        // the lead grow to a tick, for a later write to wait out, so it waits
+        // as for an exact access.
+        now = idle_.now_us(idle_.ctx);
+        if (now + kPaceShortestHaltUs >= until) {
+            return;
+        }
     }
     // A poll of the beam sees a line only if its reads come close in time:
     // the wait ends in a spin, as a halt wakes late by more than a line.

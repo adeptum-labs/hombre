@@ -40,6 +40,7 @@
 #include "../common/hardware/amiga_hardware.hpp"
 #include "../common/hardware/bus_share.hpp"
 #include "../common/hardware/copper.hpp"
+#include "../common/hardware/moving_registers.hpp"
 #include "../common/hardware/rom_image.hpp"
 #include "../common/idle_pace.hpp"
 #include "../common/libs/audio_device/audio_device.hpp"
@@ -2516,10 +2517,7 @@ u32 read_collisions(AmigaHardware& hardware, u32 address, u32 bytes) {
     return value;
 }
 
-// The custom chip registers that report the beam position: VPOSR and
-// VHPOSR, read a byte or a word at a time; and CLXDAT, the collisions.
-constexpr u32 kBeamRegistersStart = 0xDFF004;
-constexpr u32 kBeamRegistersEnd = 0xDFF008;
+// CLXDAT, the collisions.
 constexpr u32 kCollisionsStart = 0xDFF00E;
 constexpr u32 kCollisionsEnd = 0xDFF010;
 
@@ -2713,7 +2711,7 @@ u64 follow_handler_read(u64 asked_us) {
 }
 
 u32 hardware_read(void* ctx, u32 address, u32 bytes) {
-    jit.pace_point();
+    jit.pace_point(reads_a_counter(address, bytes));
     wait_for_cia(address);
     if (address >= kBeamRegistersStart && address < kBeamRegistersEnd) {
         chipset_meter.beam_read();

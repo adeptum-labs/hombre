@@ -667,8 +667,11 @@ public:
     // From a hardware hook: if the running chain is metered, paced or
     // charged its chip bus time, and may halt, halts the calling processor
     // until its clock catches up with the work charged so far. Needs no lock and touches only that processor's own
-    // state.
-    void pace_point();
+    // state. An access that is not exact reads what waits for the program, a
+    // port or a latched flag, which a late look still sees: it halts when a
+    // halt can be that short and goes on ahead otherwise, spinning only where
+    // a halt long enough is refused.
+    void pace_point(bool exact = true);
 
     // How often the calling processor has halted for its pace clock, ever:
     // only that processor's own counter, so it needs no lock.

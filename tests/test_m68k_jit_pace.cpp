@@ -24,6 +24,7 @@
 // Charging translated blocks their cycles against the processor's clock,
 // and halting a paced processor until the clock catches up.
 
+#include "idle_pace.hpp"
 #include "jit020_rig.hpp"
 
 #include <functional>
@@ -537,14 +538,21 @@ void pace_halts_counts_each_halt() {
 
 struct PacedHardware {
     u32 reads = 0;
+    bool exact = true;
+    const FakeClock* clock = nullptr;
+    u64 written_us = 0;
 
     static u32 read(void* ctx, u32, u32) {
         ++static_cast<PacedHardware*>(ctx)->reads;
-        g_jit020.pace_point();
+        g_jit020.pace_point(static_cast<PacedHardware*>(ctx)->exact);
         return 0;
     }
 
-    static void write(void*, u32, u32, u32) {}
+    static void write(void* ctx, u32, u32, u32) {
+        PacedHardware& hw = *static_cast<PacedHardware*>(ctx);
+        g_jit020.pace_point();
+        hw.written_us = hw.clock != nullptr ? hw.clock->now : 0;
+    }
 
     HardwareHooks hooks() { return {&read, &write, this, 0xA00000, 0xA01000}; }
 };
@@ -604,29 +612,186 @@ void pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock() {
     }
 }
 
-void pace_point_waits_for_the_chip_bus_time_at_maximum_speed() {
-    // A hardware read in a block whose chip stores are already charged: the
-    // chain is ahead of the clock by its chip bus time and waits there.
+void pace_point_never_spins_for_a_read_that_need_not_be_exact() {
+    {
+        // 60 microseconds ahead: it halts to the end instead of spinning.
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        PacedHardware hw;
+        hw.exact = false;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        const u64 cycles = put_hardware_read_block(r, 6, 0);
+        const u64 epoch = clock.now;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 1u);
+        CHECK_EQ(clock.last_until, epoch + pace_us(cycles, kPal68000));
+        CHECK_EQ(g_jit020.pace_halts(), 1u);
+    }
+    {
+        // Ahead by less than a halt can be: it goes on, neither halting
+        // nor spinning on the clock.
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        start_paced(clock, pace);
+        clock.step = 1;
+        PacedHardware hw;
+        hw.exact = false;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        const u64 cycles = put_hardware_read_block(r, 1, 5);
+        CHECK(pace_us(cycles, kPal68000) > kPaceAccessUs);
+        CHECK(pace_us(cycles, kPal68000) <= kPaceShortestHaltUs);
+        const u64 epoch = clock.now;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(clock.pace_calls, 0u);
+        CHECK(clock.now < epoch + pace_us(cycles, kPal68000));
+        CHECK_EQ(g_jit020.pace_halts(), 0u);
+    }
+}
+
+void a_read_that_need_not_be_exact_waits_where_no_halt_can_end_it() {
+    // The processor that shows the display halts only to its tick, so a
+    // shorter halt is refused: running on would let the lead grow to a tick.
     Rig020 r(CpuModel::M68000);
     FakeClock clock;
     PaceFlag pace;
-    pace.paced = false;
     start_paced(clock, pace);
-    BusMeter bus(kBusFreeOne);
+    clock.step = 1;
+    clock.on_pace = [](const u32*, u32, u64) { return false; };
     PacedHardware hw;
+    hw.exact = false;
     CHECK(g_jit020.set_hardware(hw.hooks()));
-    r.put16(kCode, 0x2010);
-    u32 at = kCode + 2;
-    for (u32 i = 0; i < 100; ++i) {
-        r.put16(at, 0x2281);
-        at += 2;
-    }
-    r.code(at, {0x4EF8, 0x0400});
+    const u64 cycles = put_hardware_read_block(r, 6, 0);
+    const u64 epoch = clock.now;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK(clock.now >= epoch + pace_us(cycles, kPal68000));
+}
+
+void a_read_that_need_not_be_exact_leaves_when_the_chain_is_asked_to() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    clock.step = 1;
+    clock.on_pace = [](const u32*, u32, u64) {
+        g_jit020.pacing_changed();
+        return false;
+    };
+    PacedHardware hw;
+    hw.exact = false;
+    CHECK(g_jit020.set_hardware(hw.hooks()));
+    const u64 cycles = put_hardware_read_block(r, 6, 0);
+    const u64 epoch = clock.now;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK(clock.now < epoch + pace_us(cycles, kPal68000));
+}
+
+// MOVE.L (A0),D0, six MULS.W and DBF D1 back: a poll or a delay of reads.
+// Gives the cycles of all the turns and of the JMP after them.
+u64 put_hardware_read_loop(Rig020& r, u32 turns) {
+    r.code(kCode, {0x2010, 0xC1C1, 0xC1C1, 0xC1C1, 0xC1C1, 0xC1C1, 0xC1C1, 0x51C9, 0xFFF0,
+                   0x4EF8, 0x0400});
     r.cpu().a[0] = 0xA00000;
-    r.cpu().a[1] = kData;
+    r.cpu().d[1] = turns - 1;
+    return u64{turns} * (12 + 6 * 70 + 10) + 4 + 10;
+}
+
+void a_delay_made_of_reads_takes_its_time() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    PacedHardware hw;
+    hw.exact = false;
+    CHECK(g_jit020.set_hardware(hw.hooks()));
+    constexpr u32 kReads = 200;
+    const u64 cycles = put_hardware_read_loop(r, kReads);
+    const u64 epoch = clock.now;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(hw.reads, kReads);
+    CHECK(clock.now + kPaceShortestHaltUs >= epoch + pace_us(cycles, kPal68000));
+    CHECK(clock.now <= epoch + pace_us(cycles, kPal68000));
+}
+
+void a_late_wake_is_made_up_by_running_on() {
+    // Every halt ends 300 microseconds late: the reads after it go on until
+    // the clock's time is used, so the loop is late by one wake, not by all.
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    constexpr u64 kLateUs = 300;
+    clock.on_pace = [&clock](const u32*, u32, u64 until) {
+        clock.now = until + kLateUs;
+        return true;
+    };
+    PacedHardware hw;
+    hw.exact = false;
+    CHECK(g_jit020.set_hardware(hw.hooks()));
+    constexpr u32 kReads = 200;
+    const u64 cycles = put_hardware_read_loop(r, kReads);
+    const u64 epoch = clock.now;
+    CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    CHECK_EQ(hw.reads, kReads);
+    CHECK(clock.pace_calls > 1u);
+    CHECK(clock.pace_calls < kReads / 4);
+    CHECK(clock.now <= epoch + pace_us(cycles, kPal68000) + kLateUs);
+}
+
+void a_write_after_a_read_that_ran_on_keeps_its_time() {
+    // MOVE.L (A0),D0 and MOVE.L D0,(A0): the read goes on ahead, the write
+    // waits until the block's cycles are due.
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    start_paced(clock, pace);
+    clock.step = 1;
+    PacedHardware hw;
+    hw.exact = false;
+    hw.clock = &clock;
+    CHECK(g_jit020.set_hardware(hw.hooks()));
+    r.code(kCode, {0x2010, 0x2080, 0xC1C1, 0x4EF8, 0x0400});
+    r.cpu().a[0] = 0xA00000;
+    const u64 cycles = 12 + 12 + 70 + 10;
+    CHECK(pace_us(cycles, kPal68000) > kPaceAccessUs);
+    CHECK(pace_us(cycles, kPal68000) <= kPaceShortestHaltUs);
+    const u64 epoch = clock.now;
     CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
     CHECK_EQ(hw.reads, 1u);
-    CHECK_EQ(g_jit020.pace_halts(), 1u);
+    CHECK_EQ(clock.pace_calls, 0u);
+    CHECK(hw.written_us >= epoch + pace_us(cycles, kPal68000));
+}
+
+void pace_point_waits_for_the_chip_bus_time_at_maximum_speed() {
+    for (const bool exact : {true, false}) {
+        // A hardware read in a block whose chip stores are already charged: the
+        // chain is ahead of the clock by its chip bus time and waits there.
+        Rig020 r(CpuModel::M68000);
+        FakeClock clock;
+        PaceFlag pace;
+        pace.paced = false;
+        start_paced(clock, pace);
+        BusMeter bus(kBusFreeOne);
+        PacedHardware hw;
+        hw.exact = exact;
+        CHECK(g_jit020.set_hardware(hw.hooks()));
+        r.put16(kCode, 0x2010);
+        u32 at = kCode + 2;
+        for (u32 i = 0; i < 100; ++i) {
+            r.put16(at, 0x2281);
+            at += 2;
+        }
+        r.code(at, {0x4EF8, 0x0400});
+        r.cpu().a[0] = 0xA00000;
+        r.cpu().a[1] = kData;
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+        CHECK_EQ(hw.reads, 1u);
+        CHECK_EQ(g_jit020.pace_halts(), 1u);
+    }
 }
 
 void pace_point_needs_a_live_chain() {
@@ -1622,6 +1787,12 @@ int main() {
     pace_halts_counts_each_halt();
     pace_point_waits_for_a_hardware_access_that_is_ahead_of_the_clock();
     pace_point_needs_a_live_chain();
+    pace_point_never_spins_for_a_read_that_need_not_be_exact();
+    a_read_that_need_not_be_exact_waits_where_no_halt_can_end_it();
+    a_read_that_need_not_be_exact_leaves_when_the_chain_is_asked_to();
+    a_delay_made_of_reads_takes_its_time();
+    a_late_wake_is_made_up_by_running_on();
+    a_write_after_a_read_that_ran_on_keeps_its_time();
     pace_point_waits_for_the_chip_bus_time_at_maximum_speed();
     an_idle_halt_settles_the_pace_clock();
     wait_stopped_settles_the_pace_clock();

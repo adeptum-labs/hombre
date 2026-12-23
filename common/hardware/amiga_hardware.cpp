@@ -23,13 +23,12 @@
 
 #include "amiga_hardware.hpp"
 
+#include "moving_registers.hpp"
+
 
 namespace hombre {
 
 namespace {
-
-constexpr u32 kCustomStart = 0xDFF000;
-constexpr u32 kCustomEnd = 0xE00000;
 
 // The port A inputs the board pulls up: CIA-A has bits 2 to 7 high and CIA-B
 // has bits 0 to 5 high. CIA-A's time of day counts frames, CIA-B's lines.
@@ -69,25 +68,6 @@ constexpr u8 kFloppyInputs = 0x3C;
 
 bool is_custom(u32 addr) {
     return addr >= kCustomStart && addr < kCustomEnd;
-}
-
-// The register number is in address bits 8 to 11. CIA-A answers odd bytes
-// with bit 12 clear and CIA-B even bytes with bit 13 clear, so a big-endian
-// word carries CIA-B in its high byte and CIA-A in its low one.
-u32 cia_register(u32 addr) {
-    return (addr >> 8) & Cia::kRegisterMask;
-}
-
-u32 custom_register(u32 addr) {
-    return addr & CustomChips::kRegisterMask;
-}
-
-bool selects_cia_a(u32 addr) {
-    return (addr & 1) != 0 && (addr & 0x1000) == 0;
-}
-
-bool selects_cia_b(u32 addr) {
-    return (addr & 1) == 0 && (addr & 0x2000) == 0;
 }
 
 }
