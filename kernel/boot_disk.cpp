@@ -68,7 +68,7 @@
 #include "../common/warm_boot.hpp"
 #include "g80/g80_display_api.hpp"
 #include "gfx_select.hpp"
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "monitor_store.hpp"
 #include "mmio.hpp"

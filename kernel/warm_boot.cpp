@@ -37,7 +37,7 @@
 #include "gfx_select.hpp"
 #include "hda.hpp"
 #include "ide.hpp"
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "net.hpp"
 #include "nvme.hpp"
 #include "panic.hpp"

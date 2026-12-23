@@ -31,7 +31,7 @@
 #include "failsafe.hpp"
 #include "fault_test.hpp"
 #include "gdt.hpp"
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
 #include "panic.hpp"

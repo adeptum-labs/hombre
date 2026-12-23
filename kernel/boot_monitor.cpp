@@ -28,7 +28,7 @@
 #include "boot_framebuffer.hpp"
 #include "boot_log.hpp"
 #include "hda.hpp"
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "monitor_store.hpp"
 

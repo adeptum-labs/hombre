@@ -27,7 +27,7 @@
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"

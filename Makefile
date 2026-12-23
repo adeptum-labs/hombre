@@ -331,7 +331,7 @@ LHASA_KCFLAGS := -std=c11 -O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone \
                  -isystem common/archive/kernel -Dcalloc=archive_lhasa_calloc \
                  -Dfree=archive_lhasa_free -I$(LHASA_DIR) -Werror -MMD -MP
 
-KERNEL_SRC := $(wildcard kernel/*.cpp kernel/g80/*.cpp)
+KERNEL_SRC := $(wildcard kernel/*.cpp kernel/amiga/*.cpp kernel/g80/*.cpp)
 KERNEL_OBJ := $(KERNEL_SRC:%.cpp=$(BUILD)/%.o) $(BUILD)/kernel/mem.o $(COMMON_KOBJ)
 KERNEL     := $(BUILD)/KERNEL.ELF
 
@@ -2654,10 +2654,10 @@ endif
 # A kernel that patches itself once at boot, through the x86-64 interface.
 # The object with the self-test is made again on both sides of the check.
 check-patch-selftest: $(TEST_DISK)
-	touch kernel/m68k_run.cpp
+	touch kernel/amiga/run.cpp
 	$(MAKE) image KCXXEXTRA=-DHOMBRE_PATCH_SELFTEST
 	$(BOOT_CHECK) --no-startup --disk $(TEST_DISK) "patch: self-test ok"
-	touch kernel/m68k_run.cpp
+	touch kernel/amiga/run.cpp
 
 # Runs WBPattern from the 3.1 Extras disk in DF1:, given as DISK1 beside the
 # Workbench disk in DISK: a preset and Use write its prefs, and the

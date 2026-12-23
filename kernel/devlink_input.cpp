@@ -23,7 +23,7 @@
 
 #include "devlink_input.hpp"
 
-#include "m68k_run.hpp"
+#include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "usb_keyboard.hpp"
 
