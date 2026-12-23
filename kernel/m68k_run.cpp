@@ -605,15 +605,20 @@ void fail(const char* reason) {
     serial::write("\n");
 }
 
+// Points one of the copper's location registers, high being its first word,
+// at list, whole: a frame that begins meanwhile takes no half of it.
+void point_copper(u32 high, u32 list) {
+    CustomChips& chips = amiga_hardware.custom();
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    chips.write_word(high, static_cast<u16>(list >> 16));
+    chips.write_word(high + 2, static_cast<u16>(list));
+    copper_beam_lock.unlock(saved);
+}
+
 // COP1LC at the system's list and COP2LC at the empty one it jumps to.
 void point_copper_at_system() {
-    CustomChips& chips = amiga_hardware.custom();
-    const u32 list = graphics.system_copper_list();
-    const u32 view = graphics.system_view_list();
-    chips.write_word(CustomChips::COP1LCH, static_cast<u16>(list >> 16));
-    chips.write_word(CustomChips::COP1LCL, static_cast<u16>(list));
-    chips.write_word(CustomChips::COP2LCH, static_cast<u16>(view >> 16));
-    chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
+    point_copper(CustomChips::COP1LCH, graphics.system_copper_list());
+    point_copper(CustomChips::COP2LCH, graphics.system_view_list());
 }
 
 // The sprite pointers as the system's list loads them each frame.
@@ -646,12 +651,10 @@ void view_loaded(void*, u32 list) {
         return;
     }
     view_owner = list != 0 ? running_task() : 0;
-    CustomChips& chips = amiga_hardware.custom();
-    if (chips.cop2lc() == view) {
+    if (amiga_hardware.custom().cop2lc() == view) {
         return;
     }
-    chips.write_word(CustomChips::COP2LCH, static_cast<u16>(view >> 16));
-    chips.write_word(CustomChips::COP2LCL, static_cast<u16>(view));
+    point_copper(CustomChips::COP2LCH, view);
     give_back_standard_soon();
     follow_chip_input();
 }
