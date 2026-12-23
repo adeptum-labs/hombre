@@ -28,6 +28,7 @@
 
 #include "../clock.hpp"
 #include "../hda.hpp"
+#include "../monitor.hpp"
 #include "../net.hpp"
 #include "../usb_keyboard.hpp"
 

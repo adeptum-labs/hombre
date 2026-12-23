@@ -25,6 +25,7 @@
 
 #include "input.hpp"
 #include "machine.hpp"
+#include "monitor.hpp"
 #include "sound.hpp"
 
 #include "../apic.hpp"
@@ -43,11 +44,7 @@
 #include "../gfx_select.hpp"
 #include "../guest_map.hpp"
 #include "../hard_disks.hpp"
-#include "../hda.hpp"
 #include "../high_memory.hpp"
-#include "../kheap.hpp"
-#include "../monitor_store.hpp"
-#include "../net.hpp"
 #include "../panic.hpp"
 #include "../percpu.hpp"
 #include "../private_map.hpp"
@@ -64,7 +61,6 @@
 #include "../../common/hardware/copper.hpp"
 #include "../../common/hardware/moving_registers.hpp"
 #include "../../common/hardware/rom_image.hpp"
-#include "../../common/irq_ring.hpp"
 #include "../../common/libs/battclock_resource/battclock_resource.hpp"
 #include "../../common/libs/clicktab/clicktab.hpp"
 #include "../../common/libs/console_device/console_device.hpp"
@@ -87,7 +83,6 @@
 #include "../../common/m68k/decode.hpp"
 #include "../../common/machine_choice.hpp"
 #include "../../common/printable.hpp"
-#include "../../common/sched_watchdog.hpp"
 #include "../../common/serial.hpp"
 #include "../../common/shell_script.hpp"
 
@@ -107,9 +102,6 @@ using m68k::ExitReason;
 // The task whose 68000 code runs on this processor; 0 for none.
 u32 running_task();
 
-void monitor_pen_watch(void*, const u32* pen_rgb);
-
-constexpr u64 page_size = 4096;
 // Generated code; the translator starts over when it is full.
 constexpr u64 code_region_bytes = 2ull << 20;
 // Guest memory reaches far above 16 MiB, so addresses are 32 bits wide, as
@@ -139,10 +131,6 @@ enum class BootMode : u8 { Command, BootBlock };
 // A command runs as long as it needs, as a task does: one that runs on and
 // on, as a demo does until a click, is ended from the system monitor.
 constexpr u64 block_budget = ~0ull;
-constinit m68k::Jit jit{};
-
-// The kernel's memory.
-constinit PhysAllocator* page_allocator = nullptr;
 
 // The libraries and devices only start() sets up.
 constinit TimerDevice timer_device{};
@@ -162,40 +150,19 @@ constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit Icon icon{};
-constinit Dos dos{};
 constinit Graphics graphics{};
 constinit Workbench workbench{};
 constinit BsdSocket bsdsocket{};
 constinit ConHandler con_handler{};
 
-// The stacks of exec's tasks.
-constinit TaskStacks task_stacks{};
-
 // The default Amiga screen; 0 until it is open.
 constinit u32 amiga_screen = 0;
-// Whether the Amiga display is up.
-constinit volatile bool amiga_display_ready = false;
+
 // The libraries and the boot shell's screen are up, so the boot task's end
 // need not stop the machine.
 constinit bool system_started = false;
 // The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
-
-// The polls the tasks have made, for the system monitor.
-constinit volatile u32 task_polls = 0;
-
-// The monitor's requests to suspend, resume or end tasks, and to have one
-// processor or all run them, which the timer interrupt queues and exec takes
-// one at a time.
-constinit IrqRing<MonitorRequest, 4> rescue_requests{};
-constinit SchedWatchdog watchdog{};
-// A theme picked in the monitor, for the task side to apply through
-// intuition. The interrupt only stores these; the boot store saves it from
-// monitor_store.
-constinit u8 theme_pending = 0;
-constinit bool theme_requested = false;
-// dos and intuition are up, so a requested theme can be applied.
-constinit bool theme_system_ready = false;
 
 // The chip set's display: the copper's last whole frame, the frame it was
 // run for and its standard; which frame the drawing follows, the one the
@@ -227,9 +194,7 @@ constinit u64 chipset_span_start_us = 0;
 constinit bool chipset_span_covered = false;
 constinit i32 chipset_core = -1;
 constinit bool chipset_note_shown = false;
-// The figures of the last whole span shown, and whether there are any.
-constinit ChipsetFigures chipset_figures{};
-constinit bool chipset_figures_known = false;
+
 // The frame the copper runs through now, with its number.
 constinit CopperBeam copper_beam{};
 constinit u64 copper_beam_frame = ~0ull;
@@ -289,9 +254,7 @@ constinit bool pacing_on = false;
 // Written on several processors and zeroed from the interrupt; a lost
 // update only logs a line twice.
 constinit u32 last_paced_program = 0;
-// The task that last wrote the copper's location or DMA registers, which
-// gets them back from Hombre when it ends without giving them back itself.
-constinit volatile u32 copper_owner = 0;
+
 // The task whose View LoadView shows, 0 while the screens are shown. It
 // gives the display back when it ends, as copper_owner does, but it leaves
 // the chips to the system and so runs at full speed.
@@ -897,69 +860,6 @@ void patch_self_test() {
 }
 #endif
 
-// Has the system monitor follow the screen's pens.
-void monitor_pen_watch(void*, const u32* pen_rgb) {
-    monitor_set_pens(pen_rgb);
-}
-
-// The monitor's interrupt side names a theme. A boot block has no intuition,
-// so the theme is set at once; otherwise the task side applies it through
-// intuition when the system is ready. The boot store saves it from the poll
-// either way.
-void monitor_theme(chrome::Theme theme) {
-    monitor_store_theme(theme);
-    if (boot_input_live) {
-        chrome::set_theme(theme);
-        return;
-    }
-    __atomic_store_n(&theme_pending, static_cast<u8>(theme), __ATOMIC_RELAXED);
-    __atomic_store_n(&theme_requested, true, __ATOMIC_RELEASE);
-}
-
-// Applies a theme picked in the monitor, once nothing holds it up.
-void poll_theme() {
-    if (!__atomic_load_n(&theme_requested, __ATOMIC_ACQUIRE) || !theme_system_ready) {
-        return;
-    }
-    if (exec.forbidden() || !dos.disk_change_possible()) {
-        return;
-    }
-    __atomic_store_n(&theme_requested, false, __ATOMIC_RELAXED);
-    const chrome::Theme theme = static_cast<chrome::Theme>(
-        __atomic_load_n(&theme_pending, __ATOMIC_RELAXED));
-    // Queued for Intuition's input task: this poll runs on whatever task it
-    // interrupted, which may be in the middle of drawing with its locks held.
-    intuition.set_theme(theme);
-}
-
-// Applies the maximum speed tick at once. Runs in the monitor's interrupt,
-// so it takes no lock and logs nothing; the monitor logs the new speed.
-void apply_max_speed(bool max_speed) {
-    const bool paced = !max_speed;
-    if (__atomic_exchange_n(&pacing_on, paced, __ATOMIC_SEQ_CST) == paced) {
-        return;
-    }
-    __atomic_store_n(&last_paced_program, 0u, __ATOMIC_RELAXED);
-    g_machine_choice.set_running_max_speed(max_speed);
-    jit.pacing_changed();
-}
-
-// The monitor's interrupt side picks the processor, chip set and floppy speed
-// for the next start, and applies the keyboard joystick choice and the
-// maximum speed tick at once; the task side saves the choice from monitor_store.
-void monitor_hardware(u8 cpu, u8 chipset, u8 floppy, u8 joystick, u8 max_speed) {
-    g_machine_choice.pick(cpu, chipset, floppy, joystick, max_speed);
-    apply_max_speed(max_speed == static_cast<u8>(monitor_prefs::MaxSpeedChoice::On));
-    u8 keys[KeyDecoder::kReportBytes]{};
-    if (chip_keyboard.set_joystick_enabled(
-            joystick == static_cast<u8>(monitor_prefs::JoystickChoice::On), amiga_hardware,
-            keys)) {
-        give_system_keys(keys, system_reads_chip_keys());
-        __atomic_fetch_add(&chip_key_reports, 1, __ATOMIC_RELEASE);
-        post_program_interrupt();
-    }
-}
-
 // The DevLink task's process, 0 until it runs.
 constinit u32 link_process = 0;
 
@@ -1110,280 +1010,6 @@ void task_host_destroy(void*, u32 id) {
     // What the task left on lists from its stack goes before the stack does.
     unlink_console_waiters(task_stacks.stack_bottom(id), task_stacks.stack_top(id));
     task_stacks.destroy(id);
-}
-
-bool monitor_current_task(u32 core, i32& slot, u32& task_addr) {
-    slot = exec.scheduler().current_of(core);
-    task_addr = slot >= 0 ? exec.scheduler().slot(static_cast<u32>(slot)).task_addr : 0;
-    const u32 owner = task_cores_lock().owner();
-    return !exec.waits_for_lock(core) && (owner == LibraryLock<>::kNobody || owner == core);
-}
-
-void monitor_cycles(u32 core, u64& run, u64& paced) {
-    run = jit.cycles_run(core);
-    paced = jit.cycles_run_paced(core);
-}
-
-LockEntry monitor_enter() {
-    return exec.multiprocessor() ? task_cores_lock().enter_from_interrupt(this_cpu().core)
-                                 : LockEntry::Taken;
-}
-
-void monitor_leave() {
-    if (exec.multiprocessor()) {
-        task_cores_unlock();
-    }
-}
-
-bool monitor_lock_stats(MonitorLockStats& out) {
-    if (!exec.multiprocessor()) {
-        return false;
-    }
-    const Exec::LockStats stats = exec.lock_stats();
-    out = {stats.takes, stats.waits, stats.waited_us, stats.longest_us,
-           task_cores_parks_with_irqs_off()};
-    return true;
-}
-
-bool monitor_stranded(u64 now_us, MonitorStranded& out) {
-    if (!exec.multiprocessor()) {
-        return false;
-    }
-    const bool held = task_cores_lock().owner() != LibraryLock<>::kNobody;
-    SchedWatchdog::Stranded stranded;
-    if (!watchdog.look(exec.scheduler(), held, now_us, stranded)) {
-        return false;
-    }
-    TaskInfo info;
-    const bool known = exec.task_info(stranded.slot, info);
-    __builtin_memcpy(out.name, known ? info.name : "?", known ? sizeof out.name : 2);
-    out.core = stranded.core;
-    out.waited_us = stranded.waited_us;
-    return true;
-}
-
-bool monitor_take_screen(Framebuffer& out) {
-    if (!amiga_display_ready || amiga_display.switching_mode()) {
-        return false;
-    }
-    amiga_display.set_covered(true);
-    out = amiga_display.framebuffer();
-    return true;
-}
-
-void monitor_give_screen() {
-    amiga_display.set_covered(false);
-    display.palette_dirty = true;
-}
-
-void monitor_refresh_screen() {
-    if (!amiga_display.drawing() && display.front_screen != 0) {
-        AmigaDisplay::refresh(&amiga_display, machine, display.front_screen,
-                              Rect{0, 0, 4095, 4095});
-    }
-}
-
-u32 monitor_half_line_us() {
-    return m68k_display_taken() ? half_line_us(g_video_timing.standard()) : 0;
-}
-
-u32 monitor_polls() {
-    return task_polls;
-}
-
-void monitor_pointer(PointerShape& shape, i32& x, i32& y, u8& buttons) {
-    copy_pointer_shape(display.pointer, shape);
-    x = pointer.x();
-    y = pointer.y();
-    buttons = pointer.buttons();
-}
-
-void monitor_tasks(MonitorSnapshot& out) {
-    out.task_cores = exec.cores();
-    out.one_core = exec.one_core();
-    out.task_count = 0;
-    out.tasks_total = 0;
-    const u32 slots = exec.task_slots();
-    for (u32 slot = 0; slot < slots; ++slot) {
-        TaskInfo info;
-        if (!exec.task_info(slot, info)) {
-            continue;
-        }
-        ++out.tasks_total;
-        if (out.task_count == MonitorSnapshot::kMaxRows) {
-            continue;
-        }
-        MonitorTask& task = out.tasks[out.task_count++];
-        task.slot = slot;
-        task.task_addr = info.task_addr;
-        task.state = info.state;
-        task.priority = info.priority;
-        task.forbid = info.forbid;
-        task.disable = info.disable;
-        task.owns_machine = info.task_addr != 0 &&
-                            (info.task_addr == interrupt_owner || info.task_addr == copper_owner) &&
-                            program_copper_running();
-        task.suspended = info.suspended;
-        task.core = info.core;
-        task.last_core = info.last_core;
-        for (u32 i = 0; i < sizeof info.name; ++i) {
-            task.name[i] = info.name[i];
-        }
-    }
-}
-
-void monitor_snapshot(MonitorSnapshot& out) {
-    monitor_tasks(out);
-    net_snapshot(out.network);
-    out.chip_free = exec.free_bytes(ndk::MEMF_CHIP);
-    out.chip_total = exec.total_bytes(ndk::MEMF_CHIP);
-    out.fast_free = exec.free_bytes(ndk::MEMF_FAST);
-    out.fast_total = exec.total_bytes(ndk::MEMF_FAST);
-    out.heap_used = static_cast<u32>(kheap_bytes_in_use());
-    out.heap_size = static_cast<u32>(kheap_arena_bytes());
-    out.code_used = static_cast<u32>(jit.code_used());
-    out.code_total = static_cast<u32>(jit.code_total());
-    if (page_allocator != nullptr) {
-        out.physical_free = page_allocator->free_page_count() * page_size;
-        out.physical_total = page_allocator->managed_page_count() * page_size;
-    }
-
-    for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
-        // A boot block runs without dos: the drives tell what they hold.
-        out.drives[i].inserted =
-            boot_input_live ? boot_disk_has_image(i) : dos.has_disk(i) || dos.not_dos_disk(i);
-        const char* name = !boot_input_live ? (dos.not_dos_disk(i) ? "NDOS" : dos.volume_name(i))
-                           : out.drives[i].inserted ? "disk"
-                                                    : "";
-        u32 j = 0;
-        for (; j < sizeof out.drives[i].volume - 1 && name[j] != '\0'; ++j) {
-            out.drives[i].volume[j] = name[j];
-        }
-        out.drives[i].volume[j] = '\0';
-    }
-    boot_disk_snapshot(out);
-    const monitor_prefs::Volume volume = current_volume();
-    out.sound_present = hda_ready();
-    out.volume = volume.level;
-    out.muted = volume.muted;
-    out.chipset_shown = chipset_figures_known;
-    out.chipset = chipset_figures;
-    describe(g_machine_choice, out);
-}
-
-void monitor_volume(u32 level, bool muted) {
-    set_master_volume({level, muted});
-    monitor_store_volume(current_volume());
-}
-
-// A running task is where its processor's last tick found it, in translated
-// code with the address of its instruction in R15; another is where it last
-// gave up the processor. One that runs on another processor without the lock
-// has its registers there, as has one whose chain of blocks this processor's
-// tick interrupted.
-void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorInspect& out) {
-    out = MonitorInspect{};
-    TaskInfo info;
-    m68k::CpuState cpu;
-    const char* native = nullptr;
-    if (!exec.task_info(slot, info) || info.task_addr != task_addr ||
-        !exec.task_context(slot, cpu, native)) {
-        return;
-    }
-    const bool running = info.state == TaskState::Running;
-    const i32 core = running ? exec.scheduler().slot(slot).core : -1;
-    if (core >= 0) {
-        (void)jit.chain_registers(static_cast<u32>(core), cpu);
-    }
-    out.slot = slot;
-    out.task_addr = task_addr;
-    __builtin_memcpy(out.name, info.name, sizeof out.name);
-    for (u32 i = 0; i < 8; ++i) {
-        out.d[i] = cpu.d[i];
-        out.a[i] = cpu.a[i];
-    }
-    out.pc = cpu.pc;
-    out.sr = static_cast<u16>(cpu.sr);
-    for (u32 i = 0; native != nullptr && native[i] != '\0' && i + 1 < sizeof out.native; ++i) {
-        out.native[i] = native[i];
-    }
-    if (running) {
-        // The tick interrupted the boot processor; the others tell of theirs.
-        CoreSample at{frame.rip, frame.rsp, frame.rflags, frame.r15};
-        if (core > 0 && !task_cores_sample(static_cast<u32>(core), at)) {
-            out.valid = true;
-            return;
-        }
-        out.has_x86 = true;
-        out.rip = at.rip;
-        out.rsp = at.rsp;
-        out.rflags = at.rflags;
-        if (at.rip - kCodeExecBase < jit.code_total()) {
-            out.pc = static_cast<u32>(at.r15);
-            out.pc_exact = true;
-        }
-    } else if (const u64 saved = task_stacks.saved_rsp(slot); saved != 0) {
-        // The switch left r15, r14, r13, r12, rbp, rbx, rflags and the
-        // return address on the task's stack.
-        constexpr u32 kFlagsWord = 6;
-        constexpr u32 kReturnWord = 7;
-        const u64* words = reinterpret_cast<const u64*>(saved);
-        out.has_x86 = true;
-        out.rip = words[kReturnWord];
-        out.rflags = words[kFlagsWord];
-        out.rsp = saved + (kReturnWord + 1) * sizeof(u64);
-    }
-    out.valid = true;
-}
-
-// A request the full queue has no room for is dropped: the user asks again.
-bool monitor_rescue(const MonitorRequest& request) {
-    const bool queued = rescue_requests.push(request);
-    jit.raise_attention();
-    return queued;
-}
-
-Rescue rescue_of(MonitorOp op) {
-    switch (op) {
-    case MonitorOp::Suspend:
-        return Rescue::Suspend;
-    case MonitorOp::Resume:
-        return Rescue::Resume;
-    case MonitorOp::End:
-        return Rescue::End;
-    case MonitorOp::OneCore:
-        return Rescue::OneCore;
-    case MonitorOp::AllCores:
-        return Rescue::AllCores;
-    default:
-        return Rescue::None;
-    }
-}
-
-// What exec calls, with the lock held, for the next request the monitor made
-// of a task.
-void take_rescue_request(void*) {
-    MonitorRequest request;
-    if (!rescue_requests.pop(request)) {
-        return;
-    }
-    exec.request_rescue(rescue_of(request.op), request.slot, request.task_addr);
-}
-
-void monitor_disk(const MonitorRequest& request) {
-    boot_disk_request(request);
-}
-
-// What the system monitor shows and does of the running system.
-MonitorHost monitor_host() {
-    return MonitorHost{&monitor_current_task, &monitor_enter, &monitor_leave,
-                       &monitor_lock_stats, &monitor_stranded, &monitor_take_screen,
-                       &monitor_give_screen, &monitor_refresh_screen, &monitor_polls,
-                       &monitor_pointer, &monitor_snapshot, &monitor_tasks,
-                       &monitor_inspect, &monitor_rescue, &monitor_disk,
-                       &monitor_volume, &monitor_theme, &net_request,
-                       &monitor_hardware, &monitor_cycles,
-                       &monitor_half_line_us};
 }
 
 bool task_host_slice_over(void*) {
@@ -4730,16 +4356,25 @@ void run_blitter_without_display() {
 }
 
 constinit m68k::Machine machine{};
+constinit m68k::Jit jit{};
 constinit AmigaHardware amiga_hardware{};
+constinit PhysAllocator* page_allocator = nullptr;
 constinit Exec exec{};
+constinit Dos dos{};
 constinit Intuition intuition{};
 constinit AudioDevice audio_device{};
 constinit InputDevice input_device{};
 constinit CiaResource cia_resource{};
+constinit TaskStacks task_stacks{};
 constinit DisplayState display{};
 constinit AmigaDisplay amiga_display{};
 constinit PointerState pointer{};
+constinit volatile bool amiga_display_ready = false;
 constinit bool boot_input_live = false;
+constinit volatile u32 task_polls = 0;
+constinit ChipsetFigures chipset_figures{};
+constinit bool chipset_figures_known = false;
+constinit volatile u32 copper_owner = 0;
 constinit volatile u32 interrupt_owner = 0;
 constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
@@ -4771,6 +4406,16 @@ void key_queue_push(Console& c, u8 ch) {
     }
     c.key_queue[(c.key_head + c.key_count) % key_queue_cap] = ch;
     ++c.key_count;
+}
+
+void apply_max_speed(bool max_speed) {
+    const bool paced = !max_speed;
+    if (__atomic_exchange_n(&pacing_on, paced, __ATOMIC_SEQ_CST) == paced) {
+        return;
+    }
+    __atomic_store_n(&last_paced_program, 0u, __ATOMIC_RELAXED);
+    g_machine_choice.set_running_max_speed(max_speed);
+    jit.pacing_changed();
 }
 
 // Tells the program that owns INTENA that the hardware asks for an

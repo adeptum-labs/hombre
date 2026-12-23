@@ -23,7 +23,7 @@ free_bytes	common/archive/archive_cache.hpp	1	the archive cache's own count of t
 free_bytes	common/high_store.hpp	1	the block source's count of what it could still hand out
 free_bytes	common/libs/exec/exec.hpp	2	exec's own count and the monitor's figures
 free_bytes	common/libs/exec/exec_memory.cpp	17	exec's own count and the monitor's figures
-free_bytes	kernel/amiga/run.cpp	2	exec's own count and the monitor's figures
+free_bytes	kernel/amiga/monitor.cpp	2	exec's own count and the monitor's figures
 kJmpAbsL	common/libs/exec/exec_devices.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/exec/exec_libraries.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/exec/exec_patches.cpp	3	write_vector, MakeFunctions and the readers of jump vectors
@@ -38,7 +38,7 @@ total_bytes	common/archive/archive_cache.hpp	1	the archive cache's own count of 
 total_bytes	common/hunk.hpp	3	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec.hpp	1	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec_memory.cpp	1	the monitor's figures, and local names
-total_bytes	kernel/amiga/run.cpp	2	the monitor's figures, and local names
+total_bytes	kernel/amiga/monitor.cpp	2	the monitor's figures, and local names
 raw_alloc	common/libs/dos/dos_file_api.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_alloc	common/libs/dos/dos_internal.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_alloc	common/libs/dos/dos_processes.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers

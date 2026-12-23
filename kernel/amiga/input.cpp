@@ -26,6 +26,7 @@
 #include "machine.hpp"
 
 #include "../clock.hpp"
+#include "../monitor.hpp"
 #include "../percpu.hpp"
 #include "../usb_keyboard.hpp"
 

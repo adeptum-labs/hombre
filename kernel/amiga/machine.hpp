@@ -24,7 +24,6 @@
 #pragma once
 
 #include "../amiga_display.hpp"
-#include "../monitor.hpp"
 #include "../page_alloc.hpp"
 #include "../task_switch.hpp"
 
@@ -53,6 +52,8 @@
 // which run.cpp makes and starts and the other sources here share.
 namespace hombre::amiga {
 
+inline constexpr u64 page_size = 4096;
+
 // The byte Ctrl+Backslash types, which ends a console's input.
 inline constexpr u8 ctrl_backslash = 0x1C;
 // The signal Ctrl+C sends.
@@ -66,14 +67,21 @@ inline constexpr u32 key_queue_cap = 64;
 //
 // The machine programs run on, its translator and its chips.
 extern constinit m68k::Machine machine;
+extern constinit m68k::Jit jit;
 extern constinit AmigaHardware amiga_hardware;
+// The kernel's memory.
+extern constinit PhysAllocator* page_allocator;
 
 // The libraries, devices and resources that other code calls too.
 extern constinit Exec exec;
+extern constinit Dos dos;
 extern constinit Intuition intuition;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
 extern constinit CiaResource cia_resource;
+
+// The stacks of exec's tasks.
+extern constinit TaskStacks task_stacks;
 
 // The front screen as graphics.library shows it, the display that draws it,
 // and the pointer on it.
@@ -81,8 +89,22 @@ extern constinit DisplayState display;
 extern constinit AmigaDisplay amiga_display;
 extern constinit PointerState pointer;
 
+// Whether the Amiga display is up.
+extern constinit volatile bool amiga_display_ready;
+
 // A boot block is running and the host's keyboard and mouse drive the chips.
 extern constinit bool boot_input_live;
+
+// The polls the tasks have made, for the system monitor.
+extern constinit volatile u32 task_polls;
+
+// The figures of the last whole span shown, and whether there are any.
+extern constinit ChipsetFigures chipset_figures;
+extern constinit bool chipset_figures_known;
+
+// The task that last wrote the copper's location or DMA registers, which
+// gets them back from Hombre when it ends without giving them back itself.
+extern constinit volatile u32 copper_owner;
 
 // The task that last wrote INTENA. While it runs, the interrupts it enabled
 // there go to the handlers it put at the autovectors, until it ends.
@@ -161,6 +183,10 @@ extern constinit u8 last_active_console;
 Console& active_console();
 
 void key_queue_push(Console& c, u8 ch);
+
+// Applies the maximum speed tick at once. Runs in the monitor's interrupt,
+// so it takes no lock and logs nothing; the monitor logs the new speed.
+void apply_max_speed(bool max_speed);
 
 // Tells the program that owns INTENA at once that the hardware asks for an
 // interrupt, instead of at the next tick.
