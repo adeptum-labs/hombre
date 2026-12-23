@@ -2455,9 +2455,15 @@ void chipset_rows_wait_for_the_present() {
         }
     }));
     // 320 by 100 square pixels on 640 by 512: 640 by 200 rows from row 156.
-    CHECK_EQ(fb.pixel(0, 156), 0u);
-    CHECK_EQ(fb.pixel(639, 355), 0u);
+    // Until the first present the screen shown before stays, borders too.
+    const u32 before = fb.pixel(0, 0);
+    CHECK(before != 0);
+    CHECK_EQ(fb.pixel(0, 156), before);
+    CHECK_EQ(fb.pixel(639, 355), before);
+    CHECK_EQ(fb.pixel(639, 511), before);
     CHECK_EQ(display.present_chipset_if_idle(), 640u * 200u);
+    CHECK_EQ(fb.pixel(0, 0), 0u);
+    CHECK_EQ(fb.pixel(639, 511), 0u);
     CHECK_EQ(fb.pixel(0, 156), 0x112233u);
     CHECK_EQ(fb.pixel(639, 355), 0x112233u);
     CHECK_EQ(fb.pixel(0, 155), 0u);
@@ -2566,8 +2572,9 @@ void a_covered_chipset_presents_nothing() {
     CHECK(fb.guards_intact());
 }
 
-// A new window enters the chip set display whole: its box is cleared and
-// every row of it presented, whatever rows the frame puts.
+// A new window enters the chip set display whole: the first present clears
+// what lies beside its box and copies every row of it, whatever rows the
+// frame puts.
 void a_new_chipset_fit_presents_the_whole_box() {
     Screen fb(640, 512, 640 * 4, kBgrx);
     AmigaDisplay display;
@@ -2594,9 +2601,11 @@ void a_new_chipset_fit_presents_the_whole_box() {
         CHECK_EQ(put(0, row.data()), 0u);
     }));
     CHECK(whole_seen);
-    CHECK_EQ(fb.pixel(0, 156), 0u);
-    CHECK_EQ(fb.pixel(0, 206), 0u);
+    CHECK_EQ(fb.pixel(0, 156), 0x112233u);
+    CHECK_EQ(fb.pixel(0, 206), 0x112233u);
     CHECK_EQ(display.present_chipset_if_idle(), 640u * 100u);
+    CHECK_EQ(fb.pixel(0, 156), 0u);
+    CHECK_EQ(fb.pixel(639, 355), 0u);
     CHECK_EQ(fb.pixel(0, 206), 0x445566u);
     CHECK_EQ(fb.pixel(639, 207), 0x445566u);
     CHECK_EQ(fb.pixel(0, 208), 0u);

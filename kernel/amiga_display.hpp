@@ -313,6 +313,10 @@ public:
         u64 stored = 0;
         if (chipset_ && chipset_backed_ && !covered_ && !switching_) {
             const u32 bottom = chipset_fit_.y + chipset_fit_.height;
+            if (chipset_border_due_) {
+                chipset_border_due_ = false;
+                fill_beside_chipset();
+            }
             for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
                 if (dirty_[y] == 0) {
                     continue;
@@ -1239,10 +1243,15 @@ private:
                 static_cast<u32>(box.y + u64{in} * box.height / frame.height);
         }
         pointer_drawn_ = false;
-        fb_.fill(kChipsetBorder);
         chipset_backed_ = can_back_chipset();
+        // What is shown stays until the first frame is whole, so that a
+        // program that goes back and forth between a screen and the chip
+        // set's picture shows no black in between.
+        chipset_border_due_ = chipset_backed_;
         if (chipset_backed_) {
             clear_back(kChipsetBorder);
+        } else {
+            fb_.fill(kChipsetBorder);
         }
     }
 
@@ -1271,6 +1280,21 @@ private:
         asm volatile("rep movsq" : "+D"(to), "+S"(from), "+c"(pairs) : : "memory");
         if (count % 2 != 0) {
             *to = *from;
+        }
+    }
+
+    // The border colour on all sides of the chip set's box.
+    void fill_beside_chipset() {
+        const u64 right = u64{chipset_fit_.x} + chipset_fit_.width;
+        const u64 bottom = u64{chipset_fit_.y} + chipset_fit_.height;
+        fb_.fill_rect(0, 0, fb_.width(), chipset_fit_.y, kChipsetBorder);
+        fb_.fill_rect(0, chipset_fit_.y, chipset_fit_.x, chipset_fit_.height, kChipsetBorder);
+        if (right < fb_.width()) {
+            fb_.fill_rect(right, chipset_fit_.y, fb_.width() - right, chipset_fit_.height,
+                          kChipsetBorder);
+        }
+        if (bottom < fb_.height()) {
+            fb_.fill_rect(0, bottom, fb_.width(), fb_.height() - bottom, kChipsetBorder);
         }
     }
 
@@ -1644,6 +1668,7 @@ private:
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
     bool chipset_backed_ = false;
+    bool chipset_border_due_ = false;  // the first frame has yet to be shown
     u32 chipset_width_ = 0;
     u32 chipset_height_ = 0;
     u32 chipset_aspect_ = 0;
