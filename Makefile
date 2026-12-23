@@ -1882,7 +1882,7 @@ check-idle: image $(TEST_DISK)
 # whose write of 0 to BEAMCON0 picks NTSC, and gives the shell back with
 # the system's standard restored.
 COPPER_SHOTS := $(BUILD)/copperbars
-COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
+COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;$(MONITOR_STEP);screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
 
 check-copper: image $(TEST_DISK)
 	for cores in 1 4; do \
@@ -1912,7 +1912,7 @@ check-copper: image $(TEST_DISK)
 # gives the shell back. With the leave argument it ends with its View shown,
 # and the display comes back by itself.
 VIEW_SHOTS := $(BUILD)/viewtest
-VIEW_RUN := screendump $(VIEW_SHOTS)-1.ppm;screendump $(VIEW_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(VIEW_SHOTS)-3.ppm
+VIEW_RUN := screendump $(VIEW_SHOTS)-1.ppm;$(MONITOR_STEP);screendump $(VIEW_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(VIEW_SHOTS)-3.ppm
 
 check-view: image $(TEST_DISK)
 	for cores in 1 4; do \
