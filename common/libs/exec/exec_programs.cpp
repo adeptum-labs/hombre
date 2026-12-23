@@ -204,8 +204,8 @@ bool Exec::program_alive(u32 id) const {
 bool Exec::in_program_code(const Program& p, u32 pc) const {
     const GuestMemory& mem = m_->mem;
     for (u32 seglist : p.code) {
-        u32 bptr = seglist;
-        for (u32 n = 0; bptr != 0 && n < kMaxSegments; ++n) {
+        ListLoop loop;
+        for (u32 bptr = seglist; bptr != 0 && !loop.met(bptr);) {
             const u64 link = static_cast<u64>(bptr) << 2;
             u32 size = 0;
             u32 next = 0;

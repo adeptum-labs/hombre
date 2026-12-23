@@ -56,7 +56,6 @@ inline constexpr u32 kMaxLoadDepth = 3;
 inline constexpr u64 kProviderWaitUs = 1000;
 inline constexpr u32 kMaxListNodes = 1u << 20;
 inline constexpr u32 kMaxName = 256;
-inline constexpr u32 kMaxSegments = 64;
 inline constexpr u32 kMaxQueued = 4096;
 inline constexpr u32 kIntVertb = 5;
 inline constexpr u32 kMaxMemLists = 4096;

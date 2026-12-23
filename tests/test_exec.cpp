@@ -2524,7 +2524,7 @@ void library_loaded_through_the_segment_loader() {
     CHECK_EQ(r.exec(exec_lvo::OpenLibrary), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0u);
     CHECK(logged_containing("exec: seglist $"));
-    CHECK(logged_containing(" has more than 64 segments"));
+    CHECK(logged_containing(" goes round"));
     r.cpu().a[1] = r.str(kNames + 0x60, "missing.library");
     CHECK_EQ(r.exec(exec_lvo::OpenLibrary), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], 0u);
@@ -6149,6 +6149,24 @@ void an_ended_program_gives_back_what_it_asked_for() {
     g_exec.raw_free(own, 64);
     CHECK(r.chunks() == before);
     CHECK_EQ(ExecTest::task_program(g_exec, 0), 0u);
+}
+
+// A call from the last of a program's many hunks is the program's too.
+void every_hunk_of_a_program_counts() {
+    Rig r;
+    const u32 boot = make_test_task(r);
+    // A hundred empty segments before the one the calls come from.
+    constexpr u32 kSegments = kData + 0x1000;
+    for (u32 n = 0; n < 100; ++n) {
+        r.put32(kSegments + n * 8, 8);
+        r.put32(kSegments + n * 8 + 4,
+                n < 99 ? (kSegments + n * 8 + 12) >> 2 : program_segment(r));
+    }
+    CHECK(g_exec.begin_program(boot, (kSegments + 4) >> 2, true) != 0);
+    const u32 block = program_alloc_mem(r, 40);
+    CHECK_EQ(ExecTest::program_blocks(g_exec), 1u);
+    g_exec.end_program(boot);
+    g_exec.raw_free(block, 40);
 }
 
 void a_program_frees_an_unaligned_absolute_block_once() {
@@ -11821,6 +11839,7 @@ int main() {
     ending_the_damaged_waiting_boot_task();
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
+    every_hunk_of_a_program_counts();
     a_program_frees_an_unaligned_absolute_block_once();
     a_program_end_gives_its_private_memory_back();
     a_program_ends_with_its_root_unless_it_detached();

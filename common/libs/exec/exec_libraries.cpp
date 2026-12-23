@@ -366,11 +366,10 @@ u32 ExecOps::init_resident(Exec& e, Bus& b, u32 res, u32 seglist) {
 // rt_MatchTag points at itself. Plain reads: a seglist that leaves
 // guest memory just ends the search.
 u32 ExecOps::find_resident(const GuestMemory& mem, u32 seglist) {
-    u32 bptr = seglist;
-    for (u32 n = 0; bptr != 0; ++n) {
-        if (n == kMaxSegments) {
-            LogLine().text("exec: seglist ").hex(seglist).text(" has more than ")
-                .dec(kMaxSegments).text(" segments").send();
+    ListLoop loop;
+    for (u32 bptr = seglist; bptr != 0;) {
+        if (loop.met(bptr)) {
+            LogLine().text("exec: seglist ").hex(seglist).text(" goes round").send();
             return 0;
         }
         const u64 link = static_cast<u64>(bptr) << 2;
@@ -399,23 +398,25 @@ u32 ExecOps::find_resident(const GuestMemory& mem, u32 seglist) {
 // Frees the segments of a seglist made by the segment loader.
 void ExecOps::unload(Exec& e, u32 seglist) {
     const GuestMemory& mem = e.m_->mem;
-    u32 bptr = seglist;
-    for (u32 n = 0; bptr != 0; ++n) {
-        if (n == kMaxSegments) {
-            LogLine().text("exec: unloaded only the first ").dec(kMaxSegments)
-                .text(" segments of seglist ").hex(seglist).send();
-            break;
-        }
+    const auto read_segment = [&mem](u32 bptr, u32& at, u32& size, u32& next) {
         const u64 link = static_cast<u64>(bptr) << 2;
-        u32 size = 0;
-        u32 next = 0;
-        if (link < 4 || link + 4 > mem.ram_size ||
-            !mem.read32(static_cast<u32>(link - 4), size) ||
-            !mem.read32(static_cast<u32>(link), next)) {
-            break;
+        at = static_cast<u32>(link - 4);
+        return link >= 4 && link + 4 <= mem.ram_size && mem.read32(at, size) &&
+               mem.read32(static_cast<u32>(link), next);
+    };
+    u32 at = 0;
+    u32 size = 0;
+    u32 next = 0;
+    ListLoop loop;
+    for (u32 bptr = seglist; bptr != 0 && read_segment(bptr, at, size, next); bptr = next) {
+        if (loop.met(bptr)) {
+            LogLine().text("exec: seglist ").hex(seglist)
+                .text(" kept loaded, it goes round").send();
+            return;
         }
-        e.free_mem(static_cast<u32>(link - 4), size);
-        bptr = next;
+    }
+    for (u32 bptr = seglist; bptr != 0 && read_segment(bptr, at, size, next); bptr = next) {
+        e.free_mem(at, size);
     }
     e.m_->jit->flush();
 }
