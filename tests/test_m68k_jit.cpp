@@ -6495,13 +6495,14 @@ struct BlockingIdle {
         BlockingIdle& h = of(ctx);
         std::unique_lock<std::mutex> guard(h.mutex);
         h.halted = true;
-        const bool ok = h.woken_up.wait_for(guard, std::chrono::seconds(5), [&] {
-            return h.woken || (__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0;
-        });
+        // An event posted before the halt keeps it from halting; one posted
+        // during it ends it only with a wake.
+        const bool ok =
+            (__atomic_load_n(events, __ATOMIC_SEQ_CST) & wanted) != 0 ||
+            h.woken_up.wait_for(guard, std::chrono::seconds(5), [&] { return h.woken; });
         h.woken = false;
         if (!ok) {
-            // Nobody woke it: let the loop's data end the wait, so the test
-            // fails rather than hangs.
+            // Nobody woke it: the test fails rather than hangs.
             h.gave_up = true;
         }
         return true;
