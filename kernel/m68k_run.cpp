@@ -258,6 +258,7 @@ constinit VideoStandard copper_standard = VideoStandard::Pal;
 constinit FrameDraw copper_draw{};
 constinit u64 copper_frame_ready_us = 0;
 constinit bool copper_overscan = false;
+constinit u32 copper_overscan_program = 0;  // the program shown last
 constinit bool chipset_shown = false;
 // What the chip set's display costs: the span being counted, when it began,
 // 0 for none, whether the monitor covered the display during it, the core
@@ -5479,7 +5480,9 @@ void chipset_tick() {
             end_beam_lag();
             blit_shadow.clear();
             copper_beam_frame = ~0ull;
-            copper_overscan = false;
+            // A program that goes back and forth between its View and a
+            // screen has them in the same place each time.
+            copper_overscan = copper_overscan && display.mode_as_view;
         }
         copper_beam_lock.unlock(saved);
         place_display_task(0, false);
@@ -5489,6 +5492,13 @@ void chipset_tick() {
         return;
     }
     follow_program_standard();
+    if (copper_frame_number == ~0ull) {
+        // The picture begins: a window kept from another program's View is
+        // not this one's.
+        const u32 program = exec.program_of(display_task());
+        copper_overscan = copper_overscan && program == copper_overscan_program;
+        copper_overscan_program = program;
+    }
     // A lag whose handlers never told of their return, ended or removed on
     // the way, lasts a frame at most.
     if (beam_lag_since_us != 0 && clock_us() - beam_lag_since_us >= kBeamLagLimitUs) {

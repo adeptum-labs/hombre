@@ -139,8 +139,10 @@ public:
         applied_height_ = kDefaultModeHeight;
         applied_ticks_x_ = kDefaultTicks;
         applied_ticks_y_ = kDefaultTicks;
+        place_ = NormalPlace{};
         map_mode();
         clear(kBorder, true);
+        beside_due_ = false;
     }
 
     // A display adapter that can change mode: a deep screen then gets a
@@ -315,7 +317,9 @@ public:
             const u32 bottom = chipset_fit_.y + chipset_fit_.height;
             if (chipset_border_due_) {
                 chipset_border_due_ = false;
-                fill_beside(chipset_fit_, kChipsetBorder);
+                fill_between(Fit{0, 0, static_cast<u32>(fb_.width()),
+                                 static_cast<u32>(fb_.height())},
+                             chipset_fit_, kChipsetBorder);
             }
             for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
                 if (dirty_[y] == 0) {
@@ -579,7 +583,9 @@ private:
             stacked[j] = screen_stack::Stacked{layout.shown[j].top,
                                                at_least_one(layout.shown[j].view_height)};
         }
-        return screen_stack::band_of(stacked, i, box_height_);
+        return screen_stack::band_of(stacked, i, box_height_, [this](u32 top, u32 view_height) {
+            return first_host_row(top, view_height);
+        });
     }
 
     // The screen column under each host column for a view view_width wide.
@@ -588,7 +594,7 @@ private:
             return column_x_;
         }
         for (u32 column = 0; column < box_width_; ++column) {
-            band_columns_[column] = static_cast<u16>(u64{column} * view_width / box_width_);
+            band_columns_[column] = static_cast<u16>(screen_column(column, view_width));
         }
         return band_columns_;
     }
@@ -622,13 +628,18 @@ private:
             if (cover) {
                 cover_area(shown_width, shown_height);
             }
+            bool read = false;
             if (s.deep) {
-                refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt, shown_width,
-                             shown_height, dirty);
+                read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
+                                    shown_width, shown_height, dirty);
             } else {
                 const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
-                refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
-                               shown_width, shown_height, dirty, copied);
+                read = refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
+                                      shown_width, shown_height, dirty, copied);
+            }
+            if (!read) {
+                // The background goes where the pixels could not be read.
+                reach = Reach{0, map_.first_row};
             }
         }
         map_ = front_map_;
@@ -650,12 +661,14 @@ private:
         const u32 right = view_column(x1 + 1);
         const u32 top = view_row(y0);
         const u32 bottom = view_row(y1 + 1);
-        const u32 background = applied_deep_ ? kBars : kBorder;
         u32 uncovered = box_height_;
+        u32 above_all = backgrounds_[0];
         for (u32 i = 0; i < layout.count && !covered_; ++i) {
             const ShownScreen& s = layout.shown[i];
             const screen_stack::Band band = band_in_box(layout, i);
             uncovered = band.top < uncovered ? band.top : uncovered;
+            const u32 background = backgrounds_[i];
+            above_all = band.empty() ? above_all : background;
             if (band.empty() || band.bottom <= top || band.top >= bottom) {
                 continue;
             }
@@ -682,7 +695,39 @@ private:
             // Covered on the way, as by an interrupt: nothing more is drawn.
             return;
         }
-        fill_host(left, top, right, uncovered < bottom ? uncovered : bottom, background);
+        fill_host(left, top, right, uncovered < bottom ? uncovered : bottom, above_all);
+    }
+
+    // Reads what goes beside, below and above the screens of layout inside
+    // the box: the border colour, black for deep screens, and for screens
+    // that lie as a View does each one's own colour 0, which the chips show
+    // where they fetch no planes. True when one of them changed.
+    bool take_backgrounds(m68k::Machine& m, const Layout& layout) {
+        bool changed = false;
+        for (u32 i = 0; i < layout.count; ++i) {
+            native::Bus b(m);
+            u32 rgb = applied_deep_ ? kBars : kBorder;
+            if (place_.lines != 0 && !read_background(b, layout.shown[i].screen, rgb)) {
+                rgb = kBars;
+            }
+            changed = changed || rgb != backgrounds_[i];
+            backgrounds_[i] = rgb;
+        }
+        return changed;
+    }
+
+    // Colours what lies beside the box. Around a screen that lies as a View
+    // does, the rest of the chip set's picture shows the screen's colour 0,
+    // and black lies around that.
+    void fill_beside_box() {
+        const Fit all{0, 0, static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height())};
+        const Fit box{box_x_, box_y_, box_width_, box_height_};
+        if (place_.lines != 0) {
+            fill_between(all, place_.picture, kChipsetBorder);
+            fill_between(place_.picture, box, backgrounds_[0]);
+        } else {
+            fill_between(all, box, applied_deep_ ? kBars : kBorder);
+        }
     }
 
     void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty) {
@@ -691,6 +736,8 @@ private:
         }
         if (screen == 0) {
             clear(kBorder, true);
+            // A screen after it may want another colour there.
+            beside_due_ = true;
             applied_screen_ = 0;
             applied_layout_ = Layout{};
             area_right_ = box_x_;
@@ -705,7 +752,17 @@ private:
             return;
         }
         native::Bus b(m);
-        box_stale_ = adopt_front(layout.shown[0].screen) || box_stale_;
+        // What covered the display may have drawn all over it.
+        beside_due_ = beside_due_ || layout_stale_;
+        box_stale_ = adopt_front(layout.shown[0].screen) || box_stale_ || layout_stale_;
+        if (take_backgrounds(m, layout)) {
+            box_stale_ = true;
+            beside_due_ = true;
+        }
+        if (beside_due_) {
+            beside_due_ = false;
+            fill_beside_box();
+        }
         const Layout before = applied_layout_;
         const bool changed = layout_stale_ || !(layout == before);
         layout_stale_ = false;
@@ -786,6 +843,21 @@ private:
                 palette[pen] = colour(b.r16(table + pen * 2));
             }
         }
+        return b.ok();
+    }
+
+    // The colour 0 of a screen, as read_palette has it.
+    static bool read_background(native::Bus& b, u32 screen, u32& rgb) {
+        const u32 colour_map = b.r32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
+        const u32 table = colour_map != 0 ? b.r32(colour_map + ndk::cm_ColorTable) : 0;
+        if (table == 0 || b.r16(colour_map + ndk::cm_Count) == 0) {
+            return false;
+        }
+        const u32 low_table = b.r8(colour_map + ndk::cm_Type) >= ndk::COLORMAP_TYPE_V39
+                                  ? b.r32(colour_map + ndk::cm_LowColorBits)
+                                  : 0;
+        const u32 high = b.r16(table);
+        rgb = low_table != 0 ? colour24(high, b.r16(low_table)) : colour(high);
         return b.ok();
     }
 
@@ -915,7 +987,8 @@ private:
 
     // The dirty part of a screen of bitplanes, a row at a time.
     // With copied, the bytes drawn are kept in the copy and drawn from it.
-    void refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
+    // False when the planes cannot be read.
+    bool refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
                         const u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
                         bool copied) {
         const i32 last_x = at_most(dirty.x1, shown_width);
@@ -923,14 +996,14 @@ private:
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
         const i32 first_y = dirty.y0 > 0 ? dirty.y0 : 0;
         if (first_x > last_x || first_y > last_y) {
-            return;
+            return true;
         }
         const u32 host_left = host_column(first_x);
         const u32 host_right = host_column(last_x + 1);
         const u32 host_top = host_row(first_y);
         const u32 host_bottom = host_row(last_y + 1);
         if (host_left == host_right || host_top == host_bottom) {
-            return;
+            return true;
         }
         const u32 count = static_cast<u32>(last_x - first_x + 1);
         const u32 first_bx = static_cast<u32>(first_x) >> 3;
@@ -950,7 +1023,7 @@ private:
                 plane_ptrs[plane] = b.bytes_at(planes[plane] + row_offset + first_bx, bx_count);
             }
             if (!b.ok()) {
-                return;
+                return false;
             }
             for (u32 plane = 0; copied && plane < used; ++plane) {
                 u8* kept = copy_row(plane, static_cast<u32>(y)) + first_bx;
@@ -960,6 +1033,7 @@ private:
             chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
             put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
+        return true;
     }
 
     // Clears the framebuffer, or only the box, to rgb, and the shadow with
@@ -1021,9 +1095,9 @@ private:
 
     // Where the pointer at x, y of the applied mode lies.
     Placement place(i32 x, i32 y) const {
-        const i64 left = box_x_ + host_offset(x, box_width_, applied_width_) -
+        const i64 left = box_x_ + host_x(x) -
                          static_cast<i64>(shape_.hot_x) * pointer_pixel_width_;
-        const i64 top = box_y_ + host_offset(y, box_height_, applied_height_) -
+        const i64 top = box_y_ + host_y(y) -
                         static_cast<i64>(shape_.hot_y) * pointer_pixel_height_;
         const i64 right = left + i64{shape_.width < kMaxPointerWidth ? shape_.width
                                                                      : kMaxPointerWidth} *
@@ -1143,9 +1217,10 @@ private:
         const u32 ticks_x = mode_ticks_x();
         const u32 ticks_y = mode_ticks_y();
         const bool deep = state_ != nullptr && state_->mode_deep;
+        NormalPlace place = wanted_place();
         if (screen == applied_screen_ && width == applied_width_ && height == applied_height_ &&
             ticks_x == applied_ticks_x_ && ticks_y == applied_ticks_y_ &&
-            deep == applied_deep_) {
+            deep == applied_deep_ && place == place_) {
             return false;
         }
         const Fit before{box_x_, box_y_, box_width_, box_height_};
@@ -1185,7 +1260,7 @@ private:
         // A deep screen's pixels are square: it fills as much of the
         // framebuffer as its shape allows, with black beside it. An Amiga
         // screen gets the box its pixel shape allows between it and 16:10,
-        // with the border colour beside it.
+        // with the border colour beside it, or the place of a View.
         applied_deep_ = deep;
         const u32 shape_width = static_cast<u32>(u64{width} * ticks_x);
         const u32 shape_height = static_cast<u32>(u64{height} * ticks_y);
@@ -1196,30 +1271,51 @@ private:
                                    kMaxBoxWidth, kMaxBoxHeight);
         box.width = box.width < kMaxBoxWidth ? box.width : kMaxBoxWidth;
         box.height = box.height < kMaxBoxHeight ? box.height : kMaxBoxHeight;
+        // The pointer is as large in either box.
+        const Fit usual = box;
+        place = wanted_place();
+        const bool place_changed = !(place == place_);
+        place_ = place;
+        if (place.lines != 0) {
+            box = place.box;
+        }
         const bool box_moved = !(box == before);
         box_x_ = box.x;
         box_y_ = box.y;
         box_width_ = box.width;
         box_height_ = box.height;
         if (deep) {
-            pointer_pixel_width_ = at_least_one(box_width_ / width);
-            pointer_pixel_height_ = at_least_one(box_height_ / height);
+            pointer_pixel_width_ = at_least_one(usual.width / width);
+            pointer_pixel_height_ = at_least_one(usual.height / height);
         } else {
-            pointer_pixel_width_ = at_least_one(box_width_ / kPointerPixelsAcross);
-            pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
+            pointer_pixel_width_ = at_least_one(usual.width / kPointerPixelsAcross);
+            pointer_pixel_height_ = at_least_one(usual.height / kPointerPixelsDown);
         }
         map_mode();
         pointer_drawn_ = false;
         // The chip set's display may have drawn outside the box, and a new
         // framebuffer holds nothing yet.
-        const u32 beside = deep ? kBars : kBorder;
         if (switched) {
-            clear(beside, true);
-        } else if (deep || kind_changed || chipset_left_ || box_moved) {
-            fill_beside(box, beside);
+            clear(deep ? kBars : kBorder, true);
         }
+        beside_due_ = beside_due_ || deep || kind_changed || chipset_left_ || box_moved ||
+                      place_changed;
         chipset_left_ = false;
         return true;
+    }
+
+    // Where the front screen goes when it lies as a View does: only one
+    // that a normal display of the chip set holds.
+    NormalPlace wanted_place() const {
+        if (state_ == nullptr || !state_->mode_as_view || state_->mode_deep) {
+            return NormalPlace{};
+        }
+        const NormalPlace place =
+            normal_place(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
+                         chipset_frame_, normal_lines(mode_width(), mode_height()));
+        return place.picture.width <= kMaxBoxWidth && place.picture.height <= kMaxBoxHeight
+                   ? place
+                   : NormalPlace{};
     }
 
     // Clears the framebuffer for the chip set's display, fits the frame of
@@ -1292,17 +1388,22 @@ private:
         }
     }
 
-    // Colour rgb on all sides of box.
-    void fill_beside(const Fit& box, u32 rgb) {
-        const u64 right = u64{box.x} + box.width;
-        const u64 bottom = u64{box.y} + box.height;
-        fb_.fill_rect(0, 0, fb_.width(), box.y, rgb);
-        fb_.fill_rect(0, box.y, box.x, box.height, rgb);
-        if (right < fb_.width()) {
-            fb_.fill_rect(right, box.y, fb_.width() - right, box.height, rgb);
-        }
-        if (bottom < fb_.height()) {
-            fb_.fill_rect(0, bottom, fb_.width(), fb_.height() - bottom, rgb);
+    // Colour rgb on the part of outer that inner, which lies in it, leaves.
+    void fill_between(const Fit& outer, const Fit& inner, u32 rgb) {
+        const u32 right = inner.x + inner.width;
+        const u32 bottom = inner.y + inner.height;
+        const u32 outer_right = outer.x + outer.width;
+        const u32 outer_bottom = outer.y + outer.height;
+        fill_span(outer.x, outer.y, outer_right, inner.y, rgb);
+        fill_span(outer.x, inner.y, inner.x, bottom, rgb);
+        fill_span(right, inner.y, outer_right, bottom, rgb);
+        fill_span(outer.x, bottom, outer_right, outer_bottom, rgb);
+    }
+
+    // The framebuffer from left, top to right, bottom, both excluded.
+    void fill_span(u32 left, u32 top, u32 right, u32 bottom, u32 rgb) {
+        if (left < right && top < bottom) {
+            fb_.fill_rect(left, top, right - left, bottom - top, rgb);
         }
     }
 
@@ -1358,8 +1459,9 @@ private:
     }
 
     // The dirty part of a deep screen, a row at a time: its pixels from the
-    // bitmap's pixel memory, through the palette on LUT8.
-    void refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
+    // bitmap's pixel memory, through the palette on LUT8. False when it
+    // cannot be read.
+    bool refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
                       PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
@@ -1367,16 +1469,18 @@ private:
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
         const i32 first_y = dirty.y0 > 0 ? dirty.y0 : 0;
-        if (!b.ok() || first_x > last_x || first_y > last_y ||
-            u64{shown_width} * step > bytes_per_row) {
-            return;
+        if (!b.ok() || u64{shown_width} * step > bytes_per_row) {
+            return false;
+        }
+        if (first_x > last_x || first_y > last_y) {
+            return true;
         }
         const u32 host_left = host_column(first_x);
         const u32 host_right = host_column(last_x + 1);
         const u32 host_top = host_row(first_y);
         const u32 host_bottom = host_row(last_y + 1);
         if (host_left == host_right || host_top == host_bottom) {
-            return;
+            return true;
         }
         const u32 count = static_cast<u32>(last_x - first_x + 1);
         for (i32 y = first_y; y <= last_y && !covered_; ++y) {
@@ -1389,21 +1493,43 @@ private:
                                            static_cast<u32>(first_x) * step,
                                        count * step);
             if (src == nullptr) {
-                return;
+                return false;
             }
             row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
             put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
+        return true;
+    }
+
+    // The first host column and row of the box that show a column and a row
+    // of a view of the size given, and what a host column and row show: the
+    // view fills the box, or lies in it as the chip set's picture has it.
+    u32 first_host_column(u32 x, u32 view_width) const {
+        return place_.lines != 0
+                   ? place_.first_column(x, view_width)
+                   : static_cast<u32>((u64{x} * box_width_ + view_width - 1) / view_width);
+    }
+    u32 first_host_row(u32 y, u32 view_height) const {
+        return place_.lines != 0 ? place_.first_row(y, view_height)
+                                 : screen_stack::first_row(y, view_height, box_height_);
+    }
+    u32 screen_column(u32 host, u32 view_width) const {
+        return place_.lines != 0 ? place_.column_at(host, view_width)
+                                 : static_cast<u32>(u64{host} * view_width / box_width_);
+    }
+    u32 screen_row(u32 host, u32 view_height) const {
+        return place_.lines != 0 ? place_.row_at(host, view_height)
+                                 : static_cast<u32>(u64{host} * view_height / box_height_);
     }
 
     // Looks up, for every host column and row of the box, the screen pixel it
     // shows in the applied mode.
     void map_mode() {
         for (u32 column = 0; column < box_width_; ++column) {
-            column_x_[column] = static_cast<u16>(column * applied_width_ / box_width_);
+            column_x_[column] = static_cast<u16>(screen_column(column, applied_width_));
         }
         for (u32 row = 0; row < box_height_; ++row) {
-            row_y_[row] = static_cast<u16>(row * applied_height_ / box_height_);
+            row_y_[row] = static_cast<u16>(screen_row(row, applied_height_));
         }
         front_map_ = BandMap{applied_width_, applied_height_, 0, 0, box_height_, column_x_};
         map_ = front_map_;
@@ -1414,30 +1540,37 @@ private:
     // column no host column shows has the same value as the next, so that
     // its range is empty.
     u32 host_column(i32 x) const {
-        return static_cast<u32>((u64{static_cast<u32>(x)} * box_width_ + map_.view_width - 1) /
-                                map_.view_width);
+        return first_host_column(static_cast<u32>(x), map_.view_width);
     }
 
     // The first host row of the box that shows view row y of the band,
     // kept inside the band it may draw on.
     u32 host_row(i32 y) const {
-        const u32 row = screen_stack::first_row(map_.top + static_cast<u32>(y), map_.view_height,
-                                                box_height_);
+        const u32 row = first_host_row(map_.top + static_cast<u32>(y), map_.view_height);
         return row < map_.first_row ? map_.first_row : row > map_.end_row ? map_.end_row : row;
     }
 
     // The first host column and row of a pixel of the front screen's view.
     u32 view_column(i32 x) const {
-        return (static_cast<u32>(x) * box_width_ + applied_width_ - 1) / applied_width_;
+        return first_host_column(static_cast<u32>(x), applied_width_);
     }
 
     u32 view_row(i32 y) const {
-        return (static_cast<u32>(y) * box_height_ + applied_height_ - 1) / applied_height_;
+        return first_host_row(static_cast<u32>(y), applied_height_);
     }
 
     // The position of a screen pixel as host pixels from the top left of the box.
-    static i64 host_offset(i32 screen_pixel, u32 box_side, u32 mode_side) {
-        return static_cast<i64>(screen_pixel) * box_side / mode_side;
+    i64 host_x(i32 x) const {
+        if (place_.lines != 0 && x >= 0) {
+            return first_host_column(static_cast<u32>(x), applied_width_);
+        }
+        return i64{x} * box_width_ / applied_width_;
+    }
+    i64 host_y(i32 y) const {
+        if (place_.lines != 0 && y >= 0) {
+            return first_host_row(static_cast<u32>(y), applied_height_);
+        }
+        return i64{y} * box_height_ / applied_height_;
     }
 
     // Takes into the copy only the bits of the pixels drawn: the edge bytes
@@ -1505,10 +1638,10 @@ private:
         const i64 hot_y = static_cast<i64>(shape.hot_y) * pointer_pixel_height_;
         const i64 image_width = static_cast<i64>(shape.width) * pointer_pixel_width_;
         const i64 image_height = static_cast<i64>(shape.height) * pointer_pixel_height_;
-        const i64 left_a = host_offset(x0, box_width_, applied_width_);
-        const i64 left_b = host_offset(x1, box_width_, applied_width_);
-        const i64 top_a = host_offset(y0, box_height_, applied_height_);
-        const i64 top_b = host_offset(y1, box_height_, applied_height_);
+        const i64 left_a = host_x(x0);
+        const i64 left_b = host_x(x1);
+        const i64 top_a = host_y(y0);
+        const i64 top_b = host_y(y1);
         const i64 left = (left_a < left_b ? left_a : left_b) - hot_x;
         const i64 top = (top_a < top_b ? top_a : top_b) - hot_y;
         const i64 right = (left_a > left_b ? left_a : left_b) - hot_x + image_width - 1;
@@ -1676,6 +1809,11 @@ private:
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
     bool box_stale_ = false;  // the box still shows what was there before
+    bool beside_due_ = false;  // so does what lies beside it
+    // The place of the front screen when it lies as a View does, and the
+    // background of each screen of the layout.
+    NormalPlace place_{};
+    u32 backgrounds_[DisplayState::kMaxShownScreens]{};
     bool chipset_backed_ = false;
     bool chipset_border_due_ = false;  // the first frame has yet to be shown
     u32 chipset_width_ = 0;

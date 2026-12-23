@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace hombre;
@@ -62,6 +63,8 @@ constexpr u32 kPlanesBytes = kPlanes * kPlaneBytes;
 constexpr u32 kMemoryBytes = 1 << 19;
 constexpr u32 kScreen2 = 0x0C00;
 constexpr u32 kPlanes2 = 0x20000;
+constexpr u32 kOtherColourMap = 0x1800;
+constexpr u32 kOtherColourTable = 0x1900;
 
 // Pixel memory on the heap with guard bytes before and after it, so that a
 // write outside the buffer shows up in the guards (and in ASan).
@@ -186,6 +189,24 @@ public:
         }
     }
 
+    // Gives the screen at at a ColorMap of its own, the same but for colour 0.
+    void use_other_colours(u32 at, u32 rgb4) {
+        std::memcpy(memory_.data() + kOtherColourMap, memory_.data() + kColourMap,
+                    ndk::ColorMap_SIZEOF);
+        std::memcpy(memory_.data() + kOtherColourTable, memory_.data() + kColourTable,
+                    usize{2} << depth_);
+        put32(kOtherColourMap + ndk::cm_ColorTable, kOtherColourTable);
+        put16(kOtherColourTable, rgb4);
+        put32(at + ndk::sc_ViewPort + ndk::vp_ColorMap, kOtherColourMap);
+    }
+
+    // Points the screen's planes outside the memory.
+    void lose_planes() {
+        for (u32 plane = 0; plane < depth_; ++plane) {
+            put32(kScreen + ndk::sc_BitMap + ndk::bm_Planes + plane * 4, kMemoryBytes + 0x1000);
+        }
+    }
+
 private:
     void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
 
@@ -256,6 +277,16 @@ public:
     Machine& machine() { return m_; }
 
     void set_pixel(u32 x, u32 y, u32 argb) { put32(kPlaneBase + (y * width_ + x) * 4, argb); }
+
+    // Points the screen's pixels outside the memory.
+    void lose_pixels() {
+        put32(kScreen + ndk::sc_BitMap + ndk::bm_Planes, kMemoryBytes + 0x1000);
+    }
+
+    // Gives the bitmap rows too short for the screen's width.
+    void shorten_rows() {
+        put16(kScreen + ndk::sc_BitMap + ndk::bm_BytesPerRow, width_ * 2);
+    }
 
 private:
     void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
@@ -2712,9 +2743,502 @@ void no_border_colour_shows_while_the_front_screen_changes() {
     CHECK_EQ(border.load(), 0u);
 }
 
+// One of the chip set's windows as the kernel draws it: its columns and
+// rows, its width in pixels, the part shown, and where a normal display of
+// lines lines starts in it.
+struct ChipWindow {
+    u32 rows;
+    u32 width;
+    WindowFrame frame;
+    u32 left;
+    u32 top;
+    u32 lines;
+};
+
+constexpr ChipWindow kChipWindows[] = {
+    {256, 320, {320, 256, 0, 0}, 0, 0, 256},
+    {286, 384, {366, 280, 18, 6}, 41, 18, 256},
+    {200, 320, {320, 200, 0, 0}, 0, 0, 200},
+    {241, 384, {366, 236, 18, 5}, 41, 23, 200},
+};
+
+constexpr u32 kBlue = 0x224466;
+
+// A guest whose screen of two planes has a pattern without a period that a
+// wrong column or row would hide, on colour 0 kBlue.
+void pattern_on_blue(Guest& guest, u32 width, u32 height) {
+    guest.set_rgb24(0, kBlue);
+    Noise noise(7);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            guest.set_pixel(x, y, noise.next(4));
+        }
+    }
+}
+
+u32 blue_pattern_colour(u32 pen) {
+    constexpr u32 kColours[] = {kBlue, 0x000000, 0xFFFFFF, 0x6688BB};
+    return kColours[pen];
+}
+
+DisplayState as_view(u32 width, u32 height) {
+    DisplayState state;
+    state.mode_width = static_cast<u16>(width);
+    state.mode_height = static_cast<u16>(height);
+    state.mode_as_view = true;
+    return state;
+}
+
+// Shows the chip set's picture of a View with the pattern of width by
+// height pixels at the top left of the normal display.
+void show_pattern_view(AmigaDisplay& display, const ChipWindow& window, u32 width, u32 height) {
+    std::vector<std::vector<u32>> rows(window.rows, std::vector<u32>(window.width * 2, kBlue));
+    Noise noise(7);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u32 colour = blue_pattern_colour(noise.next(4));
+            const u32 wide = 640 / width;
+            for (u32 i = 0; i < wide; ++i) {
+                rows[window.top + y][window.left * 2 + x * wide + i] = colour;
+            }
+        }
+    }
+    CHECK(display.draw_chipset_if_idle(window.width * 2, window.rows, window.width, window.frame,
+                                       [&](auto put, bool) {
+                                           for (u32 r = 0; r < window.rows; ++r) {
+                                               (void)put(r, rows[r].data());
+                                           }
+                                       }));
+    (void)display.present_chipset_if_idle();
+}
+
+// A screen of a program that shows Views lies exactly where the chip set's
+// picture has the View: the same bitmap gives the same framebuffer, the
+// colour 0 below a short screen and beside an overscan window included.
+void a_screen_shown_as_a_view_matches_the_view() {
+    struct Size {
+        u32 width;
+        u32 height;
+    };
+    for (const Size size : {Size{640, 400}, Size{1280, 800}, Size{1920, 1080}, Size{1366, 768},
+                            Size{1280, 1024}}) {
+        for (const ChipWindow& window : kChipWindows) {
+            for (const u32 width : {320u, 640u}) {
+                for (const u32 height : {150u, 200u, window.lines}) {
+                    for (const bool buffered : {true, false}) {
+                        Screen fb(size.width, size.height, size.width * 4, kBgrx);
+                        std::vector<u32> shadow(usize{size.width} * size.height);
+                        std::vector<u8> dirty(size.height);
+                        Guest guest(kPlanes, width, height);
+                        pattern_on_blue(guest, width, height);
+                        AmigaDisplay display;
+                        if (buffered) {
+                            display.set_shadow(shadow.data(), shadow.size(), dirty.data(),
+                                               dirty.size());
+                        }
+                        DisplayState state = as_view(width, window.lines);
+                        display.init(fb.framebuffer());
+                        display.follow_pointer_shape(state);
+                        show_pattern_view(display, window, width, height);
+                        const std::vector<u8> view = fb.snapshot();
+                        CHECK(display.end_chipset_if_idle());
+                        if (!buffered) {
+                            // Nothing that is not drawn passes for drawn.
+                            fb.fill_inside(0, 0, size.width, size.height, 0x55);
+                        }
+                        refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+                        CHECK(fb.snapshot() == view);
+                        CHECK(fb.guards_intact());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The place is taken and left with the same screen, also where the box
+// stays as it was, and never by a deep screen or one no normal display
+// holds.
+void a_screen_goes_to_the_place_of_a_view_and_back() {
+    // A screen of the border's own grey takes its place as one of another.
+    for (const auto& [height, colour0] : {std::pair{200u, kBlue}, std::pair{256u, kBlue},
+                                          std::pair{200u, kBorder}, std::pair{256u, kBorder}}) {
+        Screen fb(1280, 1024, 1280 * 4, kBgrx);
+        Guest guest(kPlanes, 320, 200);
+        pattern_on_blue(guest, 320, 200);
+        guest.set_rgb24(0, colour0);
+        AmigaDisplay display;
+        DisplayState state = as_view(320, height);
+        state.mode_as_view = false;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        const std::vector<u8> usual = fb.snapshot();
+        state.mode_as_view = true;
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 0, 0});
+        if (height == 200) {
+            CHECK_EQ(display.box_y(), 112u);
+            CHECK_EQ(display.box_height(), 800u);
+            CHECK_EQ(fb.pixel(640, 50), 0u);
+            CHECK_EQ(fb.pixel(640, 1000), 0u);
+        } else {
+            CHECK_EQ(display.box_height(), 1024u);
+            CHECK_EQ(fb.pixel(640, 1000), colour0);
+        }
+        state.mode_as_view = false;
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 0, 0});
+        CHECK(fb.snapshot() == usual);
+
+        const u32 box_height = display.box_height();
+        state.mode_height = 283;
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        const std::vector<u8> large = fb.snapshot();
+        state.mode_as_view = true;
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK(fb.snapshot() == large);
+        CHECK(box_height != 0);
+    }
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    DeepGuest deep(320, 200);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 200);
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    state.mode_as_view = false;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, deep.machine(), kScreen, Rect{0, 0, 319, 199});
+    const std::vector<u8> before = fb.snapshot();
+    state.mode_as_view = true;
+    refresh(display, deep.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK(fb.snapshot() == before);
+}
+
+// A program that fades colour 0 has all of it change, whatever part of the
+// screen is drawn.
+void a_changed_colour_0_shows_beside_and_below_the_screen() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 200);
+    pattern_on_blue(guest, 320, 200);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 256);
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    show_pattern_view(display, kChipWindows[1], 320, 200);
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK_EQ(fb.pixel(640, 740), kBlue);
+    CHECK_EQ(fb.pixel(640, 10), kBlue);
+    CHECK_EQ(fb.pixel(150, 400), kBlue);
+    CHECK_EQ(fb.pixel(50, 400), 0u);
+    guest.set_rgb24(0, 0x886644);
+    refresh(display, guest.machine(), kScreen, Rect{5, 5, 5, 5});
+    CHECK_EQ(fb.pixel(640, 740), 0x886644u);
+    CHECK_EQ(fb.pixel(640, 10), 0x886644u);
+    CHECK_EQ(fb.pixel(150, 400), 0x886644u);
+    CHECK_EQ(fb.pixel(50, 400), 0u);
+}
+
+// Each of two screens has its own colour 0 below its last row, and the
+// upper one's shows above both.
+void stacked_screens_each_show_their_colour_0() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 100);
+    guest.set_rgb24(0, kBlue);
+    guest.set_all_pixels(1);
+    guest.add_screen(kScreen2, kPlanes2, 2, 50);
+    guest.use_other_colours(kScreen2, 0x0C40);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 200);
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 90, 320, 200, false,
+                                 PixFmt::Lut8};
+    state.shown[1] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 10, 320, 200, false,
+                                 PixFmt::Lut8};
+    state.shown_count = 2;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
+    CHECK_EQ(fb.pixel(640, 5 * 4), 0xCC4400u);     // above both
+    CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);    // the screen behind
+    CHECK_EQ(fb.pixel(640, 75 * 4), 0xCC4400u);    // below it
+    CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);   // the front screen
+    CHECK_EQ(fb.pixel(640, 195 * 4), kBlue);       // below that
+}
+
+// In a place inside an overscan picture two screens change over at the same
+// host rows as two ViewPorts do.
+void stacked_screens_change_over_where_viewports_do() {
+    for (const ChipWindow& window : kChipWindows) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        Guest guest(kPlanes, 320, window.lines);
+        guest.set_rgb24(0, kBlue);
+        guest.set_all_pixels(1);
+        guest.add_screen(kScreen2, kPlanes2, 2, window.lines);
+        AmigaDisplay display;
+        DisplayState state = as_view(320, window.lines);
+        const u16 lines = static_cast<u16>(window.lines);
+        state.shown[1] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 0, 320, lines, false,
+                                     PixFmt::Lut8};
+        state.shown_count = 2;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        u32 wrong = 0;
+        for (u32 top = 1; top < window.lines; top += 7) {
+            const std::vector<u32> white(window.width * 2, 0xFFFFFF);
+            const std::vector<u32> black(window.width * 2, 0);
+            CHECK(display.draw_chipset_if_idle(
+                window.width * 2, window.rows, window.width, window.frame, [&](auto put, bool) {
+                    for (u32 row = 0; row < window.rows; ++row) {
+                        (void)put(row, row < window.top + top ? white.data() : black.data());
+                    }
+                }));
+            (void)display.present_chipset_if_idle();
+            std::vector<u32> view(800);
+            for (u32 y = 0; y < 800; ++y) {
+                view[y] = fb.pixel(640, y);
+            }
+            CHECK(display.end_chipset_if_idle());
+            state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, static_cast<u16>(top),
+                                         320, lines, false, PixFmt::Lut8};
+            refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 255});
+            for (u32 y = display.box_y(); y < display.box_y() + display.box_height(); ++y) {
+                wrong += fb.pixel(640, y) != view[y] ? 1 : 0;
+            }
+        }
+        CHECK_EQ(wrong, 0u);
+    }
+}
+
+// What covered the display drew over all of it: the first refresh after it
+// brings back what lies beside and below the screen as well.
+void uncovering_repaints_beside_and_below_the_screen() {
+    for (const bool view : {false, true}) {
+        Screen fb(1920, 1080, 1920 * 4, kBgrx);
+        Guest guest(kPlanes, 320, 200);
+        pattern_on_blue(guest, 320, 200);
+        AmigaDisplay display;
+        DisplayState state = as_view(320, 256);
+        state.mode_as_view = view;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        const std::vector<u8> before = fb.snapshot();
+        display.set_covered(true);
+        fb.fill_inside(0, 0, 1920, 1080, 0x55);
+        display.set_covered(false);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 4095, 4095});
+        CHECK(fb.snapshot() == before);
+    }
+}
+
+// A screen whose planes cannot be read leaves nothing of the picture before.
+void an_unreadable_screen_shows_the_background() {
+    for (const bool view : {false, true}) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        Guest guest(kPlanes, 320, 200);
+        pattern_on_blue(guest, 320, 200);
+        AmigaDisplay display;
+        DisplayState state = as_view(320, 200);
+        state.mode_as_view = view;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        show_pattern_view(display, kChipWindows[2], 320, 200);
+        CHECK(display.end_chipset_if_idle());
+        guest.lose_planes();
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        u32 other = 0;
+        for (u32 y = 0; y < 800; ++y) {
+            for (u32 x = 0; x < 1280; ++x) {
+                other += fb.pixel(x, y) != (view ? kBlue : kBorder) ? 1 : 0;
+            }
+        }
+        CHECK_EQ(other, 0u);
+    }
+}
+
+// After no screen, one in the same place has its surroundings drawn again.
+void a_screen_after_none_gets_its_surroundings() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 200);
+    pattern_on_blue(guest, 320, 200);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 256);
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    show_pattern_view(display, kChipWindows[1], 320, 200);
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    const std::vector<u8> before = fb.snapshot();
+    refresh(display, guest.machine(), 0, Rect{0, 0, 319, 199});
+    CHECK_EQ(fb.pixel(150, 400), kBorder);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK(fb.snapshot() == before);
+}
+
+// The chip set's picture leaves nothing beside a screen that is not shown
+// as a View, though its box is where it was.
+void an_ordinary_screen_clears_the_picture_beside_it() {
+    Screen fb(1920, 1080, 1920 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 200);
+    pattern_on_blue(guest, 320, 200);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 256);
+    state.mode_as_view = false;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    const std::vector<u8> before = fb.snapshot();
+    show_pattern_view(display, kChipWindows[1], 320, 200);
+    CHECK(fb.snapshot() != before);
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK(fb.snapshot() == before);
+}
+
+// A deep screen whose pixels cannot be read leaves nothing either.
+void an_unreadable_deep_screen_is_black() {
+    for (const bool lost : {true, false}) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        DeepGuest guest(320, 200);
+        AmigaDisplay display;
+        DisplayState state;
+        state.mode_width = 320;
+        state.mode_height = 200;
+        state.mode_deep = true;
+        state.mode_fmt = PixFmt::Argb32;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        show_pattern_view(display, kChipWindows[2], 320, 200);
+        CHECK(display.end_chipset_if_idle());
+        if (lost) {
+            guest.lose_pixels();
+        } else {
+            guest.shorten_rows();
+        }
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        u32 lit = 0;
+        for (u32 y = 0; y < 800; ++y) {
+            for (u32 x = 0; x < 1280; ++x) {
+                lit += fb.pixel(x, y) != 0 ? 1 : 0;
+            }
+        }
+        CHECK_EQ(lit, 0u);
+    }
+}
+
+// A screen of twice the columns behind one shown as a View has them where
+// the chip set's picture has them.
+void a_wider_screen_behind_keeps_its_columns() {
+    Screen fb(1920, 1080, 1920 * 4, kBgrx);
+    Guest guest(kPlanes, 640, 256);
+    pattern_on_blue(guest, 640, 256);
+    guest.add_screen(kScreen2, kPlanes2, 1, 256);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 256);
+    state.shown[0] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 200, 320, 256, false,
+                                 PixFmt::Lut8};
+    state.shown[1] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 0, 640, 256, false,
+                                 PixFmt::Lut8};
+    state.shown_count = 2;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    show_pattern_view(display, kChipWindows[1], 640, 256);
+    const std::vector<u8> view = fb.snapshot();
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, guest.machine(), kScreen2, Rect{0, 0, 319, 255});
+    const NormalPlace place = normal_place(1920, 1080, kChipWindows[1].frame, 256);
+    u32 wrong = 0;
+    for (u32 y = 0; y < place.first_row(200, 256); ++y) {
+        const usize at = (usize{place.box.y + y} * 1920 + place.box.x) * 4;
+        wrong += std::memcmp(fb.base() + at, &view[at], place.box.width * 4) != 0 ? 1 : 0;
+    }
+    CHECK_EQ(wrong, 0u);
+}
+
+// The pointer on a screen shown as a View is as large as on others, points
+// at the first host pixel of its screen pixel, and leaves nothing behind,
+// with a back buffer and without.
+void the_pointer_leaves_a_view_like_screen_as_it_was() {
+    for (const bool buffered : {true, false}) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        Guest guest(kPlanes, 320, 256);
+        guest.set_rgb24(0, kBlue);
+        std::vector<u32> shadow(1280 * 800);
+        std::vector<u8> dirty(800);
+        AmigaDisplay display;
+        if (buffered) {
+            display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+        }
+        DisplayState state = as_view(320, 256);
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        // Where the pointer's pixels are, and how many.
+        struct Seen {
+            u32 left = 1280;
+            u32 top = 800;
+            u32 count = 0;
+        };
+        const auto look = [&fb](const std::vector<u8>& bare) {
+            const std::vector<u8> now = fb.snapshot();
+            Seen seen;
+            for (u32 y = 0; y < 800; ++y) {
+                for (u32 x = 0; x < 1280; ++x) {
+                    const usize at = (usize{y} * 1280 + x) * 4;
+                    if (std::memcmp(&now[at], &bare[at], 4) != 0) {
+                        seen.left = x < seen.left ? x : seen.left;
+                        seen.top = y < seen.top ? y : seen.top;
+                        ++seen.count;
+                    }
+                }
+            }
+            return seen;
+        };
+        u32 usual = 0;
+        for (const bool view : {false, true}) {
+            state.mode_as_view = view;
+            if (view) {
+                show_pattern_view(display, kChipWindows[1], 320, 256);
+                CHECK(display.end_chipset_if_idle());
+            }
+            refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 255});
+            const std::vector<u8> bare = fb.snapshot();
+            display.move_pointer(guest.machine(), kScreen, 100, 100);
+            display.set_pointer_visible(guest.machine(), kScreen, true);
+            if (!view) {
+                usual = look(bare).count;
+                CHECK(usual != 0);
+            }
+            for (i32 at = 0; view && at < 200; ++at) {
+                display.move_pointer(guest.machine(), kScreen, at, at);
+                const Seen seen = look(bare);
+                CHECK_EQ(seen.count, usual);
+                const NormalPlace place =
+                    normal_place(1280, 800, kChipWindows[1].frame, 256);
+                CHECK_EQ(seen.left, place.box.x + place.first_column(static_cast<u32>(at), 320));
+                CHECK_EQ(seen.top, place.box.y + place.first_row(static_cast<u32>(at), 256));
+            }
+            display.set_pointer_visible(guest.machine(), kScreen, false);
+            CHECK(fb.snapshot() == bare);
+        }
+        CHECK(fb.guards_intact());
+    }
+}
+
 }
 
 int main() {
+    a_screen_shown_as_a_view_matches_the_view();
+    a_screen_goes_to_the_place_of_a_view_and_back();
+    a_changed_colour_0_shows_beside_and_below_the_screen();
+    stacked_screens_each_show_their_colour_0();
+    stacked_screens_change_over_where_viewports_do();
+    uncovering_repaints_beside_and_below_the_screen();
+    an_unreadable_screen_shows_the_background();
+    the_pointer_leaves_a_view_like_screen_as_it_was();
+    a_screen_after_none_gets_its_surroundings();
+    an_ordinary_screen_clears_the_picture_beside_it();
+    an_unreadable_deep_screen_is_black();
+    a_wider_screen_behind_keeps_its_columns();
     deep_screen_is_square_and_pillarboxed();
     the_watch_draws_what_was_written_into_the_planes();
     the_watch_leaves_held_planes_alone();
