@@ -28,6 +28,7 @@
 #include "../common/spin_lock.hpp"
 #include "clock.hpp"
 #include "hda_codec.hpp"
+#include "io_wait.hpp"
 #include "pci.hpp"
 
 namespace hombre {
@@ -252,10 +253,6 @@ constinit u32 report_codec_count = 0;
 constinit u32 report_group_count = 0;
 constinit u32 report_pin_count = 0;
 
-void cpu_pause() {
-    asm volatile("pause");
-}
-
 // Orders memory writes the controller reads before the register write that
 // tells it to read them.
 void memory_fence() {
@@ -280,14 +277,7 @@ void write_address(volatile u8* base, u32 offset, u64 phys) {
 
 template <typename T>
 bool wait_for(const volatile u8* base, u32 offset, T mask, T value, u64 timeout_us) {
-    const Deadline deadline = deadline_in_us(timeout_us);
-    while ((read<T>(base, offset) & mask) != value) {
-        if (expired(deadline)) {
-            return false;
-        }
-        cpu_pause();
-    }
-    return true;
+    return io_wait([&] { return (read<T>(base, offset) & mask) == value; }, timeout_us);
 }
 
 void log(const char* text) {
@@ -390,12 +380,9 @@ bool reset_controller() {
 // none did in time.
 u16 wait_for_codecs() {
     delay_us(kCodecWakeUs);
-    const Deadline deadline = deadline_in_us(kResetTimeoutUs);
-    u16 codecs = read<u16>(hda.regs, kStatests) & 0x7FFFu;
-    while (codecs == 0 && !expired(deadline)) {
-        cpu_pause();
-        codecs = read<u16>(hda.regs, kStatests) & 0x7FFFu;
-    }
+    u16 codecs = 0;
+    io_wait([&] { return (codecs = read<u16>(hda.regs, kStatests) & 0x7FFFu) != 0; },
+            kResetTimeoutUs);
     return codecs;
 }
 
@@ -472,23 +459,25 @@ u32 command(u32 encoded) {
     }
     verb_lock.lock(kVerbLockOwner);
     send_to_corb(encoded);
-    const Deadline deadline = deadline_in_us(kVerbTimeoutUs);
-    while (!expired(deadline)) {
+    u32 response = 0;
+    const auto answered = [&response] {
         while (hda.rirb_rp != (read<u16>(hda.regs, kRirbWp) & hda.rirb_mask)) {
             hda.rirb_rp = (hda.rirb_rp + 1) & hda.rirb_mask;
-            const u32 response = hda.rirb[2 * hda.rirb_rp];
+            response = hda.rirb[2 * hda.rirb_rp];
             const u32 extended = hda.rirb[2 * hda.rirb_rp + 1];
             write<u8>(hda.regs, kRirbSts, kRirbStatusClear);
             if ((extended & kRirbUnsolicited) == 0) {
-                verb_lock.unlock();
-                return response;
+                return true;
             }
         }
-        cpu_pause();
+        return false;
+    };
+    if (!io_wait(answered, kVerbTimeoutUs)) {
+        hda.no_response = true;
+        response = 0;
     }
-    hda.no_response = true;
     verb_lock.unlock();
-    return 0;
+    return response;
 }
 
 // Sends one command without waiting for its answer, which a later call
