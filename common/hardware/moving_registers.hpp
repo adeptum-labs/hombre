@@ -25,7 +25,7 @@
 
 #include "../types.hpp"
 
-#include "address_map.hpp"
+#include "../address_map.hpp"
 #include "cia.hpp"
 #include "custom_chips.hpp"
 

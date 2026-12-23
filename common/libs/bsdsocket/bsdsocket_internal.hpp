@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../../hardware/address_map.hpp"
+#include "../../address_map.hpp"
 #include "../../net/bsd_abi.hpp"
 #include "bsdsocket.hpp"
 

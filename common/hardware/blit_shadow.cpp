@@ -23,7 +23,7 @@
 
 #include "blit_shadow.hpp"
 
-#include "address_map.hpp"
+#include "../address_map.hpp"
 
 namespace hombre {
 

@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../types.hpp"
+#include "types.hpp"
 
 // The guest address range that holds hardware instead of memory: the CIAs
 // from 0xA00000 and the custom chips from 0xDFF000. The last 512 KiB, where a

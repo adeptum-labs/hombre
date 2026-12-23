@@ -25,7 +25,7 @@
 
 #include "exec.hpp"
 
-#include "../../hardware/address_map.hpp"
+#include "../../address_map.hpp"
 #include "../../m68k_frame.hpp"
 
 #include <algorithm>

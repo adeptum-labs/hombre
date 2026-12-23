@@ -23,7 +23,7 @@
 
 #include "rom_image.hpp"
 
-#include "address_map.hpp"
+#include "../address_map.hpp"
 #include "custom_chips.hpp"
 
 namespace hombre {

@@ -23,7 +23,7 @@
 
 #include "copper.hpp"
 
-#include "address_map.hpp"
+#include "../address_map.hpp"
 #include "bus_share.hpp"
 
 namespace hombre {

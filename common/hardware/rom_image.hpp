@@ -26,7 +26,7 @@
 #include "../m68k_cpu.hpp"
 #include "../types.hpp"
 
-#include "address_map.hpp"
+#include "../address_map.hpp"
 
 // A Kickstart ROM is where programs look for the system's version: its header
 // and the ID string exec points to are at 0xF80000. Hombre has no ROM, so

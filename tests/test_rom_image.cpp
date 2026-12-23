@@ -26,7 +26,7 @@
 
 #include "check.hpp"
 #include "test_guest.hpp"
-#include "hardware/address_map.hpp"
+#include "address_map.hpp"
 
 #include <cstring>
 #include <vector>

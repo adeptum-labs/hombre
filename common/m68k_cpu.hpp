@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "hardware/address_map.hpp"
+#include "address_map.hpp"
 #include "types.hpp"
 
 namespace hombre::m68k {
