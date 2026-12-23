@@ -7936,6 +7936,31 @@ void assign_lock_and_remove() {
     CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
 }
 
+// The accented letters of an assign's name match in either case, as those of
+// a file's do.
+void an_assign_matches_accented_letters_in_either_case() {
+    Rig r;
+    r.str(kData, "C:");
+    const u32 lock_c = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(lock_c != 0);
+    r.str(kData, "B\xFC" "cher");
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, lock_c), DOSTRUE);
+    for (const char* const path : {"B\xFC" "cher:Echo", "B\xDC" "CHER:Echo"}) {
+        r.str(kData + 0x40, path);
+        const u32 lock = r.call(dos_lvo::Lock, kData + 0x40, SHARED_LOCK);
+        CHECK(lock != 0);
+        r.call(dos_lvo::UnLock, lock);
+    }
+    // The multiplication and division signs are no pair of letters.
+    r.str(kData, "A\xD7");
+    r.str(kData + 0x40, "C:");
+    const u32 other = r.call(dos_lvo::Lock, kData + 0x40, SHARED_LOCK);
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData, other), DOSTRUE);
+    r.str(kData + 0x40, "A\xF7:Echo");
+    CHECK_EQ(r.call(dos_lvo::Lock, kData + 0x40, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_DEVICE_NOT_MOUNTED);
+}
+
 // With a store past the guest, a file in RAM: takes no guest memory.
 void ram_files_live_past_the_guest() {
     FakeSource src(8);
@@ -13039,6 +13064,7 @@ int main() {
     compare_dates_sign();
     default_assigns_resolve();
     assign_lock_and_remove();
+    an_assign_matches_accented_letters_in_either_case();
     ram_files_live_past_the_guest();
     ram_writes_lower_the_high_figures();
     system_runs_avail();

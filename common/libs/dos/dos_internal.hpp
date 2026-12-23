@@ -31,6 +31,7 @@
 
 #include "../../amiga_fs_write.hpp"
 #include "../../con_spec.hpp"
+#include "../../dos_pattern.hpp"
 #include "../lock_set.hpp"
 
 #include <algorithm>
@@ -166,8 +167,10 @@ inline constexpr FaultText kFaults[] = {
     {ERROR_NOT_EXECUTABLE, "not marked executable"},
 };
 
+// As names compare: ASCII and Latin-1 letters, as the pattern matcher and
+// the file systems fold them.
 inline char upper(char c) {
-    return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+    return static_cast<char>(detail::dos_to_upper(static_cast<u8>(c)));
 }
 
 // Compares count bytes of a with the NUL-terminated b, without regard to case.
