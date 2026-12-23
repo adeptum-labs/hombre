@@ -66,6 +66,7 @@ struct OpenArgs {
     u32 font = 0;
     bool sys_font_given = false;
     u32 sys_font = 0;
+    u32 bitmap = 0;  // the program's own: NewScreen.CustomBitMap or SA_BitMap
     bool quiet = false;  // SCREENQUIET or SA_Quiet
     bool draggable = true;  // SA_Draggable
     bool show_title = true;  // SA_ShowTitle
@@ -94,7 +95,9 @@ void read_new_screen(Bus& b, u32 ns, OpenArgs& a) {
     a.detail = b.r8(ns + ndk::ns_DetailPen);
     a.block = b.r8(ns + ndk::ns_BlockPen);
     a.view_modes = old_view_modes(b.r16(ns + ndk::ns_ViewModes));
-    a.quiet = (b.r16(ns + ndk::ns_Type) & ndk::SCREENQUIET) != 0;
+    const u16 type = b.r16(ns + ndk::ns_Type);
+    a.quiet = (type & ndk::SCREENQUIET) != 0;
+    a.bitmap = (type & ndk::CUSTOMBITMAP) != 0 ? b.r32(ns + ndk::ns_CustomBitMap) : 0;
     a.font = b.r32(ns + ndk::ns_Font);
     a.title = b.r32(ns + ndk::ns_DefaultTitle);
 }
@@ -143,6 +146,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
     case ndk::SA_SysFont:
         a.sys_font_given = true;
         a.sys_font = data;
+        break;
+    case ndk::SA_BitMap:
+        a.bitmap = data;
         break;
     case ndk::SA_Quiet:
         a.quiet = data != 0;
@@ -701,12 +707,12 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     }
 
     graphics_->init_rastport(rp);
-    b.w32(rp + ndk::rp_BitMap, bitmap);
+    b.w32(rp + ndk::rp_BitMap, a.bitmap != 0 ? a.bitmap : bitmap);
     graphics_->init_rastport(backdrop_rp);
     b.w32(backdrop_rp + ndk::rp_BitMap, backdrop_bitmap);
 
     b.w32(vp + ndk::vp_ColorMap, map);
-    b.w32(ras_info + ndk::ri_BitMap, bitmap);
+    b.w32(ras_info + ndk::ri_BitMap, a.bitmap != 0 ? a.bitmap : bitmap);
     b.w32(vp + ndk::vp_RasInfo, ras_info);
     b.w8(map + ndk::cm_Flags, 0);
     b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
@@ -757,7 +763,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->draggable = a.draggable;
     rec->show_title = a.show_title;
     rec->ras_info = ras_info;
-    rec->shown = bitmap;
+    rec->shown = a.bitmap != 0 ? a.bitmap : bitmap;
     rec->retake = false;
     rec->buffer_count = 0;
     rec->orphan = 0;
@@ -785,6 +791,18 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     begin_batch();
     graphics_->set_pens(backdrop_rp, 0, 0, ndk::JAM2);
     graphics_->rect_fill(backdrop_rp, 0, 0, right, bottom);
+    // What the program's own bitmap holds stays, under the title bar.
+    raster::Bitmap given{};
+    raster::Bitmap backdrop{};
+    if (a.bitmap != 0 && raster::load_bitmap(b, a.bitmap, given) &&
+        raster::load_bitmap(b, backdrop_bitmap, backdrop)) {
+        const raster::AccelGuard accel;
+        raster::copy_rect(b, given, 0, 0, backdrop, 0, 0, right + 1, bottom + 1);
+        // The screen's own BitMap names the same planes.
+        for (u32 at = 0; !surface.deep && at < ndk::BitMap_SIZEOF; at += 4) {
+            b.w32(bitmap + at, b.r32(a.bitmap + at));
+        }
+    }
     // A quiet screen shows no title bar: Intuition draws none on it.
     if (!a.quiet) {
         chrome::draw_screen_bar(*graphics_, b, backdrop_rp, a.width, title,

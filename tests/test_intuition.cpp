@@ -932,6 +932,57 @@ void make_vport_shows_a_screens_other_bitmap() {
     CHECK(!r.graphics.program_view_shown());
 }
 
+// A screen over the program's own BitMap shows it as the program filled it,
+// names its planes, and leaves it alone when it closes.
+void open_screen_takes_the_programs_bitmap() {
+    GfxRig r;
+    r.cpu().d[0] = 40 * 200 * 2 + BitMap_SIZEOF;
+    r.cpu().d[1] = MEMF_CHIP | MEMF_CLEAR;
+    const u32 planes = r.result(Base::Exec, exec_lvo::AllocMem);
+    const u32 bitmap = planes + 40 * 200 * 2;
+    r.cpu().a[0] = bitmap;
+    r.cpu().d[0] = 2;
+    r.cpu().d[1] = 320;
+    r.cpu().d[2] = 200;
+    r.call(Base::Graphics, graphics_lvo::InitBitMap);
+    r.put32(bitmap + bm_Planes, planes);
+    r.put32(bitmap + bm_Planes + 4, planes + 40 * 200);
+    r.put16(planes + 40 * 100, 0xA5C3);
+    r.put16(planes + 40 * 200 + 40 * 100, 0x0F0F);
+    const u32 before = heap_capacity(r);
+
+    const auto check = [&](u32 screen) {
+        CHECK(screen != 0);
+        CHECK_EQ(r.display.shown[0].bitmap, bitmap);
+        CHECK_EQ(r.get32(r.get32(screen + sc_ViewPort + vp_RasInfo) + ri_BitMap), bitmap);
+        CHECK_EQ(r.get32(screen + sc_RastPort + rp_BitMap), bitmap);
+        CHECK_EQ(r.get32(screen + sc_BitMap + bm_Planes), planes);
+        CHECK_EQ(r.get32(screen + sc_BitMap + bm_Planes + 4), planes + 40 * 200);
+        CHECK_EQ(r.get16(planes + 40 * 100), 0xA5C3u);
+        CHECK_EQ(r.get16(planes + 40 * 200 + 40 * 100), 0x0F0Fu);
+        r.cpu().a[0] = screen;
+        r.call(Base::Intuition, intuition_lvo::CloseScreen);
+        CHECK_EQ(heap_capacity(r), before);
+        CHECK_EQ(r.get16(planes + 40 * 100), 0xA5C3u);
+    };
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN | CUSTOMBITMAP | SCREENQUIET);
+    r.put32(kNewScreen + ns_CustomBitMap, bitmap);
+    check(open_new(r, kNewScreen));
+    CHECK_EQ(r.get16(planes), 0u);
+
+    // With a title bar, which goes into the program's bitmap.
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    check(open_tags(r, kNewScreen, r.tags(kTagList, {{SA_BitMap, bitmap}, {TAG_DONE, 0}})));
+    CHECK(r.get16(planes + 40 * 200 + 40 * 3) != 0);
+
+    // Without CUSTOMBITMAP the field does not count.
+    put_new_screen(r, kNewScreen, 320, 200, 2, 0, 1, 0);
+    r.put32(kNewScreen + ns_CustomBitMap, bitmap);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK_EQ(r.display.shown[0].bitmap, screen + sc_BitMap);
+}
+
 // A buffer of the screen's bitmap keeps one that freed buffers left shown,
 // and one it shares with a buffer freed later: showing another buffer frees
 // neither, and closing the screen gives every byte back.
@@ -15176,6 +15227,7 @@ int main() {
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
     make_vport_shows_a_screens_other_bitmap();
+    open_screen_takes_the_programs_bitmap();
     screen_buffers_swap_the_shown_bitmap();
     a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed();
     a_copy_buffer_fills_the_bitmap_the_program_gives();
