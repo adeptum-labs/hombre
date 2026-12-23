@@ -24,7 +24,9 @@
 #include "graphics_internal.hpp"
 
 #include "../../hardware/custom_chips.hpp"
+#include "../../hardware/video_timing.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace hombre {
@@ -46,6 +48,7 @@ namespace {
 
 constexpr u32 kModeLace = 0x0004;
 constexpr u32 kModeSuperHires = 0x0020;
+constexpr u32 kModeExtraHalfBrite = 0x0080;
 constexpr u32 kModeDualPlayfield = 0x0400;
 constexpr u32 kModeHam = 0x0800;
 constexpr u32 kModeHide = 0x2000;
@@ -86,6 +89,10 @@ constexpr u32 kCon3Low = 0x0200;    // LOCT: the low halves of the colours
 constexpr u32 kCon4 = 0x0011;       // the sprites' colours from entry 16
 constexpr u32 kKillEhb = 0x0200;
 constexpr i32 kEndLine = 10000;     // the wait that ends a CopList
+// The frames after which the copper has surely left a list it is no longer
+// pointed at: it takes the new one as the next frame begins, and runs a
+// little behind the clock.
+constexpr u64 kRetiredFrames = 2;
 
 // The colours of a ViewPort without a ColorMap: eight full ones, black,
 // red, green, yellow, blue, magenta, cyan and white, and eight darker.
@@ -102,6 +109,21 @@ struct Instruction {
     u16 first;
     u16 second;
 };
+
+// Takes the entries that are gone out of a table of lists.
+template <typename Table, typename Gone>
+void drop(Table& table, const Gone& gone) {
+    for (u32 i = table.size(); i-- > 0;) {
+        if (gone(table[i])) {
+            table.erase(i);
+        }
+    }
+}
+
+template <typename Table>
+void drop_address(Table& table, u32 address) {
+    drop(table, [address](const auto& list) { return list.address == address; });
+}
 
 struct Builder {
     std::vector<Instruction> list;
@@ -223,16 +245,19 @@ void GraphicsNatives::free_vport_cop_lists(void* ctx, Machine& m) {
     Bus b(m);
     // TODO: free the lists of user copper instructions and sprites, once
     // there are functions that make them.
-    g.free_cop_list(b.r32(vp + ndk::vp_DspIns));
+    const u32 list = b.r32(vp + ndk::vp_DspIns);
     b.w32(vp + ndk::vp_DspIns, 0);
     b.w32(vp + ndk::vp_SprIns, 0);
     b.w32(vp + ndk::vp_ClrIns, 0);
     b.w32(vp + ndk::vp_UCopIns, 0);
+    g.free_cop_list(list);
 }
 
 // FreeCprList(cprlist A0): a list MrgCop made.
 void GraphicsNatives::free_cpr_list(void* ctx, Machine& m) {
-    of(ctx).free_cpr_list_body(m.cpu.a[0]);
+    Graphics& g = of(ctx);
+    g.free_retired_lists();
+    g.free_cpr_list_body(m.cpu.a[0]);
 }
 
 Graphics::CopList* Graphics::cop_list(u32 address) {
@@ -253,28 +278,60 @@ Graphics::CprList* Graphics::cpr_list(u32 address) {
     return nullptr;
 }
 
+// A list leaves the records before it is freed: freeing may run patched
+// guest code, which must not find it there.
 void Graphics::free_cop_list(u32 address) {
-    if (address == 0 || cop_list(address) == nullptr) {
-        return;
-    }
-    exec_->free_mem(address, ndk::CopList_SIZEOF +
-                                 cop_list(address)->capacity * ndk::CopIns_SIZEOF);
-    std::erase_if(cop_lists_, [address](const CopList& l) { return l.address == address; });
-}
-
-void Graphics::free_cpr_list_body(u32 address) {
-    const CprList* list = address != 0 ? cpr_list(address) : nullptr;
+    const CopList* list = address != 0 ? cop_list(address) : nullptr;
     if (list == nullptr) {
         return;
     }
+    const u32 bytes = ndk::CopList_SIZEOF + list->capacity * ndk::CopIns_SIZEOF;
+    drop_address(cop_lists_, address);
+    exec_->free_mem(address, bytes);
+}
+
+void Graphics::free_cpr_list_body(u32 address) {
+    const CprList* record = address != 0 ? cpr_list(address) : nullptr;
+    if (record == nullptr) {
+        return;
+    }
+    const CprList list = *record;
     // The copper must not run memory that is no longer the list's.
-    if (list->start == shown_list_) {
+    if (list.start == shown_list_) {
         show_system_view();
     }
-    exec_->free_mem(list->start, list->capacity * 4);
-    exec_->free_mem(address, ndk::cprlist_SIZEOF);
     forget_merged(address);
-    std::erase_if(cpr_lists_, [address](const CprList& l) { return l.address == address; });
+    drop_address(cpr_lists_, address);
+    free_list_memory(list);
+}
+
+void Graphics::free_list_memory(const CprList& list) {
+    exec_->free_mem(list.start, list.capacity * 4);
+    exec_->free_mem(list.address, ndk::cprlist_SIZEOF);
+}
+
+// Lets go of a list the copper was just pointed away from: its memory is
+// freed by one of the calls that come once the copper has left it. Without
+// a clock no copper runs.
+void Graphics::retire_cpr_list(u32 address) {
+    const CprList list = *cpr_list(address);
+    const u64 now = exec_->now_us();
+    if (now == 0 ||
+        !retired_lists_.push_back(RetiredList{list, g_video_timing.at(now).frames})) {
+        free_cpr_list_body(address);
+        return;
+    }
+    forget_merged(address);
+    drop_address(cpr_lists_, address);
+}
+
+void Graphics::free_retired_lists() {
+    while (!retired_lists_.empty() &&
+           g_video_timing.at(exec_->now_us()).frames >= retired_lists_[0].frame + kRetiredFrames) {
+        const CprList list = retired_lists_[0].list;
+        retired_lists_.erase(0);
+        free_list_memory(list);
+    }
 }
 
 // No ViewPort's colours are in the list at address any more.
@@ -300,8 +357,9 @@ void Graphics::view_program_ended(void* ctx, u32 program) {
             g.forget_merged(list.address);
         }
     }
-    std::erase_if(g.cpr_lists_, gone);
-    std::erase_if(g.cop_lists_, gone);
+    drop(g.cpr_lists_, gone);
+    drop(g.cop_lists_, gone);
+    drop(g.retired_lists_, [&gone](const RetiredList& retired) { return gone(retired.list); });
 }
 
 // body of: MakeVPort make_vport
@@ -309,6 +367,7 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
     if (view == 0 || vp == 0 || exec_ == nullptr) {
         return kMvpNoDisplay;
     }
+    free_retired_lists();
     Bus b(*machine_);
     const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
     const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
@@ -396,9 +455,10 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
         const u32 map = b.r32(vp + ndk::vp_ColorMap);
         const ColorMapTables t = colormap_tables(b, map);
         const bool ham = (modes & kModeHam) != 0;
-        // Six planes are extra half bright unless there are colours for all
-        // 64 values.
-        const bool full64 = aga && depth == 6 && !ham && t.limit > kBankColours;
+        // Six planes are extra half bright when the mode says so or there
+        // are not colours for all 64 values.
+        const bool full64 = aga && depth == 6 && !ham && (modes & kModeExtraHalfBrite) == 0 &&
+                            t.limit > kBankColours;
         colours = aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
         if (t.ok) {
             colours = std::min(colours, t.limit);
@@ -453,14 +513,16 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
         record = nullptr;
     }
     if (record == nullptr) {
-        const u32 address = exec_->alloc_mem(ndk::CopList_SIZEOF + count * ndk::CopIns_SIZEOF,
-                                             ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-        if (address == 0) {
+        const u32 bytes = ndk::CopList_SIZEOF + count * ndk::CopIns_SIZEOF;
+        const u32 address = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        // A record at the address is of a list the program freed itself.
+        drop_address(cop_lists_, address);
+        if (address == 0 || !cop_lists_.push_back(CopList{address, vp, count, 0, 0, 0, 0})) {
             b.w32(vp + ndk::vp_DspIns, 0);
+            exec_->free_mem(address, bytes);
             return kMvpNoDspIns;
         }
-        std::erase_if(cop_lists_, [address](const CopList& l) { return l.address == address; });
-        cop_lists_.push_back(CopList{address, vp, count, 0, 0, 0, 0});
+        exec_->claim_for_program(address, bytes);
         record = &cop_lists_.back();
         b.w32(vp + ndk::vp_DspIns, address);
     }
@@ -492,47 +554,68 @@ u32 Graphics::mrg_cop_body(u32 view) {
     if (view == system_view_) {
         return kMcopOk;
     }
+    free_retired_lists();
     Bus b(*machine_);
     // The ViewPorts that show something, from the top of the display down.
     struct Part {
         u32 list;
         i32 top;
         u32 at;
+        u32 count;
+        u32 order;    // among the View's ViewPorts
     };
-    std::vector<Part> parts;
+    NothrowArray<Part> parts;
+    bool room = true;
+    bool made = false;
     ListLoop loop;
     for (u32 vp = b.r32(view + ndk::v_ViewPort); vp != 0 && b.ok() && !loop.met(vp);
          vp = b.r32(vp + ndk::vp_Next)) {
         const u32 list = b.r32(vp + ndk::vp_DspIns);
         const CopList* record = list != 0 ? cop_list(list) : nullptr;
-        if (record != nullptr && record->colours != 0) {
-            parts.push_back(Part{list, sword(b, list + ndk::cl_DyOffset), 0});
+        // Each ViewPort has a list of its own, so none comes twice.
+        if (record == nullptr || record->viewport != vp) {
+            continue;
+        }
+        made = true;
+        if (record->colours != 0) {
+            const u32 count = std::min(b.r16(list + ndk::cl_Count), record->capacity);
+            room = room && parts.push_back(Part{list, sword(b, list + ndk::cl_DyOffset), 0, count,
+                                                parts.size()});
         }
     }
-    if (parts.empty() || !b.ok()) {
+    if (!made || !b.ok()) {
         return kMcopNop;
     }
-    std::stable_sort(parts.begin(), parts.end(),
-                     [](const Part& one, const Part& other) { return one.top < other.top; });
+    std::sort(parts.begin(), parts.end(), [](const Part& one, const Part& other) {
+        return one.top != other.top ? one.top < other.top : one.order < other.order;
+    });
 
-    std::vector<u32> code;
+    NothrowArray<u32> code;
+    const auto put = [&code, &room](u32 instruction) {
+        room = room && code.push_back(instruction);
+    };
     bool past_255 = false;
-    const auto wait_for = [&code, &past_255](i32 line) {
+    const auto wait_for = [&put, &past_255](i32 line) {
         // The copper compares the beam's low 8 bits only: past line 255 it
         // first waits for that line's end.
         if (line > 255 && !past_255) {
-            code.push_back(0xFFDFFFFE);
+            put(0xFFDFFFFE);
             past_255 = true;
         }
-        code.push_back((static_cast<u32>(line) & 0xFF) << 24 | 0x0001FFFE);
+        put((static_cast<u32>(line) & 0xFF) << 24 | 0x0001FFFE);
     };
+    const u32 planes_off = u32{CustomChips::BPLCON0} << 16 | kPlanesOff;
+    // A View that shows nothing blanks the display.
+    if (parts.empty()) {
+        put(planes_off);
+    }
     // The wait that turns the ViewPort above off, not written before it is
     // known where the next one's registers have to load.
     i32 off_line = -1;
     i32 last_top = 0;
     for (Part& part : parts) {
-        const u32 from = b.r32(part.list + ndk::cl_CopIns);
-        const u32 count = b.r16(part.list + ndk::cl_Count);
+        const u32 from = part.list + ndk::CopList_SIZEOF;
+        const u32 count = part.count;
         const auto word = [&b, from](u32 i, u32 field) {
             return b.r16(from + i * ndk::CopIns_SIZEOF + field);
         };
@@ -547,11 +630,11 @@ u32 Graphics::mrg_cop_body(u32 view) {
                                       last_top + 1);
             if (off_line < load) {
                 wait_for(off_line);
-                code.push_back(u32{CustomChips::BPLCON0} << 16 | kPlanesOff);
+                put(planes_off);
             }
             wait_for(load);
         }
-        part.at = static_cast<u32>(code.size());
+        part.at = code.size();
         off_line = -1;
         for (u32 i = 0; i < count; ++i) {
             const u32 opcode = word(i, ndk::ci_OpCode);
@@ -559,8 +642,7 @@ u32 Graphics::mrg_cop_body(u32 view) {
                 // The move after the last wait turns the planes off: it goes
                 // where the next ViewPort allows.
                 if (off_line < 0) {
-                    code.push_back((word(i, ndk::ci_DestAddr) & 0x1FE) << 16 |
-                                   word(i, ndk::ci_DestData));
+                    put((word(i, ndk::ci_DestAddr) & 0x1FE) << 16 | word(i, ndk::ci_DestData));
                 }
                 continue;
             }
@@ -578,28 +660,31 @@ u32 Graphics::mrg_cop_body(u32 view) {
     }
     if (off_line >= 0 && off_line < kFrameLines) {
         wait_for(off_line);
-        code.push_back(u32{CustomChips::BPLCON0} << 16 | kPlanesOff);
+        put(planes_off);
     }
-    code.push_back(0xFFFFFFFE);
+    put(0xFFFFFFFE);
+    if (!room) {
+        return kMcopNoMem;
+    }
     if (!b.ok()) {
         return kMcopNop;
     }
 
-    const u32 count = static_cast<u32>(code.size());
+    const u32 count = code.size();
     const u32 old = b.r32(view + ndk::v_LOFCprList);
     CprList* record = old != 0 ? cpr_list(old) : nullptr;
-    const bool shown = record != nullptr && record->start == shown_list_;
     if (record == nullptr || record->capacity < count) {
         const u32 address = exec_->alloc_mem(ndk::cprlist_SIZEOF,
                                              ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         const u32 start = exec_->alloc_mem(count * 4, ndk::MEMF_CHIP);
-        if (address == 0 || start == 0) {
+        drop_address(cpr_lists_, address);
+        if (address == 0 || start == 0 || !cpr_lists_.push_back(CprList{address, start, count})) {
             exec_->free_mem(address, ndk::cprlist_SIZEOF);
             exec_->free_mem(start, count * 4);
             return kMcopNoMem;
         }
-        std::erase_if(cpr_lists_, [address](const CprList& l) { return l.address == address; });
-        cpr_lists_.push_back(CprList{address, start, count});
+        exec_->claim_for_program(address, ndk::cprlist_SIZEOF);
+        exec_->claim_for_program(start, count * 4);
         record = &cpr_lists_.back();
     }
     const CprList list = *record;
@@ -609,21 +694,28 @@ u32 Graphics::mrg_cop_body(u32 view) {
     b.w32(list.address + ndk::crl_start, list.start);
     b.w16(list.address + ndk::crl_MaxCount, list.capacity);
     b.w32(view + ndk::v_LOFCprList, list.address);
-    if (list.address != old) {
-        // The new list takes the place of one that was too short.
-        if (shown) {
-            show_list(list.start);
-        }
-        free_cpr_list_body(old);
-    }
     forget_merged(list.address);
     for (const Part& part : parts) {
+        // Allocating may have run patched guest code that freed it.
+        CopList* const from = cop_list(part.list);
+        if (from == nullptr) {
+            continue;
+        }
         const u32 start = list.start + part.at * 4;
         b.w32(part.list + ndk::cl_CopLStart, start);
         b.w32(part.list + ndk::cl_CopSStart, start);
-        CopList* const from = cop_list(part.list);
         from->merged = list.address;
         from->merged_at = part.at;
+    }
+    // The new list takes the place of one that was too short.
+    if (list.address != old) {
+        const CprList* const replaced = old != 0 ? cpr_list(old) : nullptr;
+        if (replaced != nullptr && replaced->start == shown_list_) {
+            show_list(list.start);
+            retire_cpr_list(old);
+        } else {
+            free_cpr_list_body(old);
+        }
     }
     return b.ok() ? kMcopOk : kMcopNop;
 }
@@ -694,6 +786,7 @@ void Graphics::set_system_view(u32 view) {
 // display back this way stops showing it.
 void GraphicsNatives::load_view(void* ctx, Machine& m) {
     Graphics& g = of(ctx);
+    g.free_retired_lists();
     Bus b(m);
     const u32 view = m.cpu.a[1];
     u32 list = 0;

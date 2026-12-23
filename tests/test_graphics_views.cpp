@@ -644,6 +644,206 @@ void a_list_that_goes_round_ends() {
     CHECK_EQ(r.wrong(0, shape, 0, 10), 0u);
 }
 
+// A View whose ViewPorts all hide or have left the display is blank: the
+// picture it had before goes.
+void a_view_of_hidden_viewports_is_blank() {
+    ViewRig r;
+    const Shape shape{.height = 50, .bitmap_height = 50};
+    r.add(0, shape);
+    r.show(1);
+    CHECK_EQ(r.wrong(0, shape, 0, 50), 0u);
+    const u32 shown = r.list;
+    const auto lit = [&r] {
+        u32 count = 0;
+        for (u32 y = 0; y < 50; ++y) {
+            for (u32 x = 0; x < 640; x += 2) {
+                count += r.at(x, y) != rgb4(ViewRig::colour(0, 0)) ? 1 : 0;
+            }
+        }
+        return count;
+    };
+    r.put16(kVp + ndk::vp_Modes, 0x2000);
+    r.show(1);
+    CHECK_EQ(r.list, shown);
+    CHECK_EQ(lit(), 0u);
+    r.put16(kVp + ndk::vp_Modes, 0);
+    r.show(1);
+    CHECK(lit() != 0);
+    r.put16(kVp + ndk::vp_DyOffset, 400);
+    r.show(1);
+    CHECK_EQ(lit(), 0u);
+}
+
+// Six planes with EXTRA_HALFBRITE show the colours from 32 on as the first
+// 32 at half brightness, though the ColorMap has 64.
+void extra_half_brite_does_not_use_a_large_colormap() {
+    for (const u32 modes : {0x0080u, 0u}) {
+        ViewRig r;
+        const Shape shape{.height = 20, .modes = modes, .depth = 6, .bitmap_height = 20};
+        r.add(0, shape);
+        r.show(1);
+        u32 bad = 0;
+        for (i32 y = 0; y < 20; ++y) {
+            for (i32 x = 0; x < 320; ++x) {
+                const u32 pen = ViewRig::pen(0, x, y, 6);
+                const u32 half = rgb4(ViewRig::colour(0, pen & 31)) >> 1 & 0x7F7F7F;
+                const u32 want =
+                    modes != 0 && pen >= 32 ? half : rgb4(ViewRig::colour(0, pen));
+                bad += r.at(static_cast<u32>(x) * 2, static_cast<u32>(y)) != want ? 1 : 0;
+            }
+        }
+        CHECK_EQ(bad, 0u);
+    }
+}
+
+// MrgCop goes by what MakeVPort made, not by what a program writes into the
+// CopList, and takes a list for its own ViewPort only.
+void a_changed_coplist_is_read_within_its_bounds() {
+    ViewRig r;
+    const Shape shape{.height = 10, .bitmap_height = 10};
+    r.add(0, shape);
+    CHECK_EQ(r.make(0), 0u);
+    const u32 list = r.get32(kVp + ndk::vp_DspIns);
+    r.put16(list + ndk::cl_Count, 0xFFFF);
+    r.put32(list + ndk::cl_CopIns, kFreeStart);
+    for (u32 n = 1; n < 4; ++n) {
+        r.put32(r.vp(n - 1) + ndk::vp_Next, r.vp(n));
+        r.put32(r.vp(n) + ndk::vp_DspIns, list);
+    }
+    CHECK_EQ(r.merge(), 0u);
+    const u32 merged = r.get32(kView + ndk::v_LOFCprList);
+    CHECK(r.get16(merged + ndk::crl_MaxCount) < 200u);
+    r.load(kView);
+    r.run();
+    CHECK_EQ(r.wrong(0, shape, 0, 10), 0u);
+}
+
+// Has the program's own code, which calls the graphics.library function at
+// call with argument in A0 the first time, run in front of exec's at lvo.
+void patch_exec(ViewRig& r, u32 lvo, u32 call, u32 argument) {
+    constexpr u32 kPatch = 0x1A00;
+    constexpr u32 kCells = 0x1A80;
+    r.cpu().a[1] = r.base(Base::Exec);
+    r.cpu().a[0] = 0u - lvo;
+    r.cpu().d[0] = kPatch;
+    const u32 old = r.result(Base::Exec, exec_lvo::SetFunction);
+    r.put16(kCells, 0);
+    r.put32(kCells + 4, r.base(Base::Graphics));
+    r.put32(kCells + 8, argument);
+    const u32 code[] = {
+        0x4A78, kCells,                // TST.W cells
+        0x6618,                        // BNE.S to the JMP
+        0x5278, kCells,                // ADDQ.W #1,cells
+        0x48E7, 0xC0C2,                // MOVEM.L D0-D1/A0-A1/A6,-(SP)
+        0x2C78, kCells + 4,            // MOVEA.L cells+4,A6
+        0x2078, kCells + 8,            // MOVEA.L cells+8,A0
+        0x4EAE, 0x10000 - call,        // JSR -call(A6)
+        0x4CDF, 0x4303,                // MOVEM.L (SP)+,D0-D1/A0-A1/A6
+        0x4EF9, old >> 16, old & 0xFFFF,
+    };
+    u32 at = kPatch;
+    for (const u32 word : code) {
+        r.put16(at, word);
+        at += 2;
+    }
+    r.jit.flush();
+}
+
+// A patched FreeMem that frees the same list again, and a patched AllocMem
+// that frees a ViewPort's list while MrgCop works on it, do no harm.
+void patched_memory_calls_may_free_lists() {
+    constexpr u32 kRan = 0x1A80;
+    const Shape shape{.height = 10, .bitmap_height = 10};
+    for (const bool copper : {true, false}) {
+        ViewRig r;
+        r.add(0, shape);
+        const u32 before = r.exec.avail_mem(0);
+        CHECK_EQ(r.make(0), 0u);
+        CHECK_EQ(r.merge(), 0u);
+        const u32 merged = r.get32(kView + ndk::v_LOFCprList);
+        const u32 unpatched = r.exec.avail_mem(0);
+        patch_exec(r, exec_lvo::FreeMem,
+                   copper ? lvo::FreeCprList : lvo::FreeVPortCopLists, copper ? merged : kVp);
+        const u32 stub = unpatched - r.exec.avail_mem(0);
+        r.cpu().a[0] = merged;
+        CHECK_EQ(r.call(Base::Graphics, lvo::FreeCprList), ExitReason::Halt);
+        CHECK_EQ(r.get16(kRan), 1u);
+        r.cpu().a[0] = kVp;
+        CHECK_EQ(r.call(Base::Graphics, lvo::FreeVPortCopLists), ExitReason::Halt);
+        CHECK_EQ(r.exec.avail_mem(0), before - stub);
+        CHECK(!logged_containing("FreeMem of"));
+    }
+    ViewRig r;
+    r.add(0, shape);
+    CHECK_EQ(r.make(0), 0u);
+    patch_exec(r, exec_lvo::AllocMem, lvo::FreeVPortCopLists, kVp);
+    CHECK_EQ(r.merge(), 0u);
+    CHECK_EQ(r.get16(kRan), 1u);
+    CHECK_EQ(r.get32(kVp + ndk::vp_DspIns), 0u);
+    r.load(kView);
+    r.run();
+    CHECK_EQ(r.wrong(0, shape, 0, 10), 0u);
+}
+
+// The memory of a list MrgCop replaced while it was shown stays the
+// copper's until it has left the list.
+void a_replaced_list_stays_until_the_copper_left_it() {
+    ViewRig r;
+    u64 now = 1000000;
+    TaskHost host{};
+    host.now_us = [](void* ctx) { return *static_cast<u64*>(ctx); };
+    host.ctx = &now;
+    r.exec.set_task_host(host);
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    r.add(1, Shape{.dy = 30, .height = 10, .bitmap_height = 10});
+    r.put32(kVp + ndk::vp_Next, 0);
+    r.show(1);
+    const u32 old = r.list;
+    const u32 bytes = r.get16(r.get32(kView + ndk::v_LOFCprList) + ndk::crl_MaxCount) * 4;
+    r.put32(kVp + ndk::vp_Next, r.vp(1));
+    CHECK_EQ(r.make(1), 0u);
+    const u32 before = r.exec.avail_mem(0);
+    CHECK_EQ(r.merge(), 0u);
+    CHECK(r.list != old);
+    const u32 longer = r.get16(r.get32(kView + ndk::v_LOFCprList) + ndk::crl_MaxCount) * 4;
+    const auto rounded = [](u32 size) { return (size + 7) & ~7u; };
+    const u32 taken = rounded(longer) + rounded(ndk::cprlist_SIZEOF);
+    CHECK_EQ(r.exec.avail_mem(0), before - taken);
+    r.load(kView);
+    CHECK_EQ(r.exec.avail_mem(0), before - taken);
+    now += 100000;
+    r.load(kView);
+    CHECK_EQ(r.exec.avail_mem(0), before - taken + rounded(bytes) +
+                                      rounded(ndk::cprlist_SIZEOF));
+}
+
+// A program the system monitor ends gives the lists it had made back, and
+// the screens are shown again.
+void an_ended_program_gives_its_lists_back() {
+    ViewRig r;
+    constexpr u32 kTask = kData + 0x800;
+    r.put8(kTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.exec.set_this_task(kTask);
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    const u32 before = r.exec.avail_mem(0);
+    // Its code is what the rig calls the libraries from.
+    r.put32(kCall - 8, 0x808);
+    r.put32(kCall - 4, 0);
+    CHECK(r.exec.begin_program(kTask, (kCall - 4) >> 2, true) != 0);
+    r.show(1);
+    CHECK(r.exec.avail_mem(0) < before);
+    r.put16(0x1000, 0x60FE);
+    r.jit.flush();
+    r.exec.request_rescue(Rescue::End, 0, kTask);
+    r.cpu().pc = 0x1000;
+    r.cpu().a[7] = kStack;
+    CHECK_EQ(r.jit.run(100), ExitReason::Stopped);
+    r.exec.end_program(kTask);
+    CHECK_EQ(r.list, 0u);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+}
+
 }
 
 int main() {
@@ -664,5 +864,11 @@ int main() {
     a_program_swaps_two_lists();
     the_old_view_brings_the_screens_back();
     a_list_that_goes_round_ends();
+    a_view_of_hidden_viewports_is_blank();
+    extra_half_brite_does_not_use_a_large_colormap();
+    a_changed_coplist_is_read_within_its_bounds();
+    patched_memory_calls_may_free_lists();
+    a_replaced_list_stays_until_the_copper_left_it();
+    an_ended_program_gives_its_lists_back();
     return check::finish("test_graphics_views");
 }

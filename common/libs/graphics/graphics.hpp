@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../../gfx/video_memory.hpp"
+#include "../../nothrow_array.hpp"
 #include "../../types.hpp"
 #include "../deep_bitmaps.hpp"
 #include "../gfx.hpp"
@@ -492,14 +493,24 @@ private:
         u32 start;
         u32 capacity;
     };
-    std::vector<CopList> cop_lists_;
-    std::vector<CprList> cpr_lists_;
+    // One MrgCop replaced while it was shown: the copper may be in it until
+    // the frame it began ends.
+    struct RetiredList {
+        CprList list;
+        u64 frame;
+    };
+    NothrowArray<CopList> cop_lists_;
+    NothrowArray<CprList> cpr_lists_;
+    NothrowArray<RetiredList> retired_lists_;
     // The list of the program's View shown, 0 while the screens are.
     u32 shown_list_ = 0;
     u32 system_view_ = 0;
     u32 make_vport_body(u32 view, u32 vp);
     u32 mrg_cop_body(u32 view);
     void free_cpr_list_body(u32 address);
+    void free_list_memory(const CprList& list);
+    void retire_cpr_list(u32 address);
+    void free_retired_lists();
     CopList* cop_list(u32 address);
     CprList* cpr_list(u32 address);
     void free_cop_list(u32 address);
