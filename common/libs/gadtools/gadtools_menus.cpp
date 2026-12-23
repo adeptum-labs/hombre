@@ -226,18 +226,9 @@ u32 GadToolsNatives::layout_items(GadTools& g, Bus& b, u32 first, i32 left, i32 
 GadToolsNatives::MenuFont GadToolsNatives::menu_font(GadTools& g, Bus& b, u32 vi, u32 tags,
                                                      u32& opened) {
     u32 attr = 0;
-    for (u32 item = tags, i = 0; item != 0 && i < kMaxTags && b.ok(); ++i) {
-        const u32 tag = b.r32(item);
-        const u32 data = b.r32(item + 4);
-        if (tag == ndk::TAG_DONE) {
-            break;
-        }
-        if (tag == ndk::TAG_MORE) {
-            item = data;
-            continue;
-        }
-        item += tag == ndk::TAG_SKIP ? (data + 1) * 8 : 8;
-        attr = tag == GTMN_TextAttr ? data : attr;
+    u32 budget = tags::kMaxTagItems;
+    while (const u32 item = tags::next(b, tags, budget)) {
+        attr = b.r32(item) == GTMN_TextAttr ? b.r32(item + 4) : attr;
     }
     opened = attr != 0 && b.ok() ? g.graphics_->open_font(attr) : 0;
     return g.menu_font(opened != 0 ? opened : g.visual_font(b, vi),

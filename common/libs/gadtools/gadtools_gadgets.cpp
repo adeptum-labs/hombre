@@ -245,16 +245,10 @@ void GadToolsNatives::apply_tags(GadTools& g, Bus& b, u32 gadget, u32 tags, bool
     u32 text = 0;
     bool has_text = false;
     bool selection = false;
-    for (u32 item = tags, i = 0; item != 0 && i < kMaxTags && b.ok(); ++i) {
+    u32 budget = tags::kMaxTagItems;
+    while (const u32 item = tags::next(b, tags, budget)) {
         const u32 tag = b.r32(item);
         const u32 data = b.r32(item + 4);
-        if (tag == ndk::TAG_DONE) {
-            break;
-        }
-        if (tag == ndk::TAG_MORE) {
-            item = data;
-            continue;
-        }
         const u16 options = static_cast<u16>(b.r16(gadget + gt_Options));
         switch (tag) {
         case GA_Disabled: {
@@ -461,7 +455,6 @@ void GadToolsNatives::apply_tags(GadTools& g, Bus& b, u32 gadget, u32 tags, bool
         default:
             break;
         }
-        item += 8;
     }
     if (has_text) {
         const bool keep_copy = copy || b.r32(gadget + gt_CopyBytes) != 0;
@@ -884,17 +877,11 @@ void GadToolsNatives::get_gadget_attrs(void*, Machine& m) {
     const u32 gadget = m.cpu.a[0];
     Bus b(m);
     u32 answered = 0;
-    for (u32 item = m.cpu.a[3], i = 0; gadget != 0 && item != 0 && i < kMaxTags && b.ok();
-         ++i) {
+    u32 at = gadget != 0 ? m.cpu.a[3] : 0;
+    u32 budget = tags::kMaxTagItems;
+    while (const u32 item = tags::next(b, at, budget)) {
         const u32 tag = b.r32(item);
         const u32 data = b.r32(item + 4);
-        if (tag == ndk::TAG_DONE) {
-            break;
-        }
-        if (tag == ndk::TAG_MORE) {
-            item = data;
-            continue;
-        }
         if (tag == GA_Disabled) {
             b.w32(data, (b.r16(gadget + gg_Flags) & ndk::GFLG_DISABLED) != 0 ? 1 : 0);
             ++answered;
@@ -934,7 +921,6 @@ void GadToolsNatives::get_gadget_attrs(void*, Machine& m) {
             b.w32(data, b.r16(gadget + gt_Visible));
             ++answered;
         }
-        item += 8;
     }
     native::set_result(m, answered);
 }

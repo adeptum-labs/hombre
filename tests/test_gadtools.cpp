@@ -772,6 +772,49 @@ void a_button_draws_raised_and_pressed() {
     CHECK_EQ(gt_call(r, g, gadtools_lvo::FreeGadgets), ExitReason::Halt);
 }
 
+// TAG_SKIP passes over the items it counts, wherever GadTools reads tags:
+// a skipped one is neither applied nor answered.
+void skipped_tags_are_passed_over() {
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r);
+    r.cpu().a[0] = rp;
+    r.cpu().a[1] = r.tags(kTags, {{TAG_SKIP, 1}, {GTBB_Recessed, 1}, {TAG_DONE, 0}});
+    r.cpu().d[0] = 20;
+    r.cpu().d[1] = 20;
+    r.cpu().d[2] = 40;
+    r.cpu().d[3] = 30;
+    CHECK_EQ(gt_call(r, g, gadtools_lvo::DrawBevelBoxA), ExitReason::Halt);
+    CHECK_EQ(read_pixel(r, rp, 30, 20), kShinePen);
+
+    r.put32(kAnswer, 0);
+    r.cpu().a[0] = kAnswer;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    put_new_gadget(r, 10, 60, 100, 12, 0, 9, 0, 0);
+    const u32 number = create_gadget(r, g, NUMBER_KIND, context,
+                                     r.tags(kTags, {{GTNM_Number, 42},
+                                                    {TAG_SKIP, 1},
+                                                    {GA_Disabled, 1},
+                                                    {TAG_DONE, 0}}));
+    CHECK(number != 0);
+    CHECK_EQ(r.get16(number + gg_Flags) & GFLG_DISABLED, 0u);
+    r.cpu().a[0] = number;
+    r.cpu().a[1] = 0;
+    r.cpu().a[3] = r.tags(kTags, {{TAG_SKIP, 0}, {GTNM_Number, 7}, {TAG_SKIP, 1},
+                                  {GTNM_Number, 8}, {TAG_DONE, 0}});
+    CHECK_EQ(gt_call(r, g, gadtools_lvo::GT_SetGadgetAttrsA), ExitReason::Halt);
+    r.put32(kAnswer, 0x5555);
+    r.cpu().a[0] = number;
+    r.cpu().a[3] = r.tags(kTags, {{TAG_SKIP, 1}, {GTNM_Number, kAnswer}, {TAG_DONE, 0}});
+    CHECK_EQ(gt_result(r, g, gadtools_lvo::GT_GetGadgetAttrsA), 0u);
+    CHECK_EQ(r.get32(kAnswer), 0x5555u);
+    r.cpu().a[0] = number;
+    r.cpu().a[3] = r.tags(kTags, {{GTNM_Number, kAnswer}, {TAG_DONE, 0}});
+    CHECK_EQ(gt_result(r, g, gadtools_lvo::GT_GetGadgetAttrsA), 1u);
+    CHECK_EQ(r.get32(kAnswer), 7u);
+}
+
 }
 
 void cycles_step_through_their_labels_and_palettes_pick_colours() {
@@ -2230,6 +2273,7 @@ int main() {
     draw_bevel_box_uses_shine_and_shadow_pens();
     draw_bevel_box_recessed_swaps_the_pens();
     draw_bevel_box_leaves_the_rastport_as_it_was();
+    skipped_tags_are_passed_over();
     create_gadget_makes_buttons_and_displays();
     a_button_draws_raised_and_pressed();
     gadgets_draw_in_the_font_of_their_newgadget();

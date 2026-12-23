@@ -28,6 +28,7 @@
 #include "../chrome.hpp"
 #include "../intuition/intuition.hpp"
 #include "../sysimage.hpp"
+#include "../tags.hpp"
 
 #include "../gfx.hpp"
 #include "../graphics/graphics.hpp"
@@ -138,7 +139,6 @@ inline constexpr u32 kShadowPen = 1;
 
 // Gadget chains a walk visits at most.
 inline constexpr u32 kMaxChain = 1024;
-inline constexpr u32 kMaxTags = 256;
 
 // The pens, draw mode, pen position and area pattern of a RastPort, put
 // back when it goes: gadgets draw through the window's RastPort, whose

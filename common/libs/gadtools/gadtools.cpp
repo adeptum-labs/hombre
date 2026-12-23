@@ -164,21 +164,12 @@ void GadToolsNatives::draw_bevel_box(void* ctx, Machine& m) {
     }
     Bus b(m);
     bool recessed = false;
-    u32 item = m.cpu.a[1];
-    for (u32 i = 0; item != 0 && i < kMaxTags; ++i) {
-        const u32 tag = b.r32(item);
-        const u32 data = b.r32(item + 4);
-        if (!b.ok() || tag == ndk::TAG_DONE) {
-            break;
+    u32 at = m.cpu.a[1];
+    u32 budget = tags::kMaxTagItems;
+    while (const u32 item = tags::next(b, at, budget)) {
+        if (b.r32(item) == GTBB_Recessed) {
+            recessed = b.r32(item + 4) != 0;
         }
-        if (tag == ndk::TAG_MORE) {
-            item = data;
-            continue;
-        }
-        if (tag == GTBB_Recessed) {
-            recessed = data != 0;
-        }
-        item += 8;
     }
     const RastPortState keep(b, rp);
     const u32 light = recessed ? kShadowPen : kShinePen;
