@@ -405,6 +405,9 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
         cpu.a[i] = 0;
     }
     cpu.d[0] = n;
+    // RunCommand's stack size is still in D2, where the startup code of some
+    // compilers takes it from.
+    cpu.d[2] = stack_bytes;
     cpu.a[0] = p.args;
     DosOps::bcpl_entry_registers(d, cpu, stack);
     cpu.a[7] = top - 4;
@@ -1791,6 +1794,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         cpu.a[i] = 0;
     }
     cpu.d[0] = length;
+    cpu.d[2] = stack_bytes;  // as RunCommand leaves it
     cpu.a[0] = p.args;
     DosOps::bcpl_entry_registers(*this, cpu, stack);
     cpu.a[7] = top - 4;

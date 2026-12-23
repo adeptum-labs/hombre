@@ -883,6 +883,14 @@ std::vector<u8> entry_command() {
     return hunk_file(a.build());
 }
 
+std::vector<u8> longs(std::initializer_list<u32> values) {
+    std::vector<u8> out;
+    for (u32 v : values) {
+        put_be32(out, v);
+    }
+    return out;
+}
+
 // Stores its Task's TC_SPLOWER and TC_SPUPPER, A7, 4(A7) and pr_StackSize at
 // kOut + 20 on.
 std::vector<u8> stack_span_command() {
@@ -2536,6 +2544,7 @@ void bcpl_vector_is_in_dos_base() {
 void a_cli_stack_size_gives_commands_their_stack() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"C/StackSpan", stack_span_command()});
+    files.push_back({"C/StackD2", longs({1011, 0, 1, 0, 0, 1, 1001, 1, 0x20024E75, 1010})});
     Rig r(files);
     const u32 p = r.proc();
     const u32 lower = r.get32(p + TC_SPLOWER);
@@ -2546,6 +2555,10 @@ void a_cli_stack_size_gives_commands_their_stack() {
     CHECK_EQ(result, 0u);
     CHECK_EQ(r.get32(kOut + 32), Dos::kStackBytes);
     CHECK_EQ(r.get32(kOut + 36), Dos::kStackBytes);
+
+    // The stack size is in D2 as well: MOVE.L D2,D0, RTS.
+    CHECK(g_dos.run_command("C:StackD2", "", result, kBlocks));
+    CHECK_EQ(result, Dos::kStackBytes);
 
     const u32 free_before = g_exec.avail_mem(0);
     g_dos.set_default_stack(65600);
@@ -5642,14 +5655,6 @@ void loaded_segments_come_from_alloc_mem() {
     const u32 seg = r.call(dos_lvo::LoadSeg, kData);
     CHECK(seg != 0 && (seg << 2) < kTestChipEnd);
     r.call(dos_lvo::UnLoadSeg, seg);
-}
-
-std::vector<u8> longs(std::initializer_list<u32> values) {
-    std::vector<u8> out;
-    for (u32 v : values) {
-        put_be32(out, v);
-    }
-    return out;
 }
 
 void load_seg_of_bad_hunks() {
