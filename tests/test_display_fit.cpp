@@ -25,6 +25,8 @@
 #include "display_fit.hpp"
 #include "check.hpp"
 
+#include <initializer_list>
+
 using namespace hombre;
 
 namespace {
@@ -140,9 +142,65 @@ void a_window_beside_the_middle_is_shown_whole() {
     CHECK(centred_frame(150, 100, 30, 20, 100, 100, 10, 40) == (WindowFrame{100, 20, 0, 0}));
 }
 
+// The normal display's part of the picture, and the way back from its host
+// pixels to a view's, for views of every resolution.
+void a_normal_place_lies_where_the_picture_has_it() {
+    const NormalPlace pal = normal_place(1280, 800, WindowFrame{366, 280, 18, 6}, 256);
+    CHECK(pal.picture == (Fit{117, 0, 1045, 800}));
+    CHECK(pal.box == (Fit{183, 34, 914, 731}));
+    const NormalPlace ntsc = normal_place(1920, 1080, WindowFrame{366, 236, 18, 5}, 200);
+    CHECK(ntsc.box == (Fit{229, 82, 1463, 915}));
+    CHECK(normal_place(1280, 1024, WindowFrame{320, 256, 0, 0}, 256).box ==
+          (Fit{0, 0, 1280, 1024}));
+    // A frame of the other standard, or none, is the normal display alone.
+    for (const WindowFrame frame : {WindowFrame{}, WindowFrame{366, 236, 18, 5}}) {
+        CHECK(normal_place(1280, 800, frame, 256).box == (Fit{140, 0, 1000, 800}));
+    }
+    CHECK(normal_place(1280, 800, WindowFrame{366, 280, 18, 6}, 200).box == (Fit{0, 0, 1280, 800}));
+    CHECK(normal_place(1280, 800, WindowFrame{}, 0) == NormalPlace{});
+    CHECK(normal_place(0, 800, WindowFrame{}, 256) == NormalPlace{});
+    for (const NormalPlace& place : {pal, ntsc}) {
+        for (const u32 width : {320u, 640u, 1280u}) {
+            CHECK_EQ(place.first_column(0, width), 0u);
+            CHECK_EQ(place.first_column(width, width), place.box.width);
+            u32 wrong = 0;
+            for (u32 x = 0; x < width; ++x) {
+                for (u32 c = place.first_column(x, width); c < place.first_column(x + 1, width);
+                     ++c) {
+                    wrong += place.column_at(c, width) != x ? 1 : 0;
+                }
+            }
+            CHECK_EQ(wrong, 0u);
+        }
+        for (const u32 height : {place.lines, place.lines * 2}) {
+            CHECK_EQ(place.first_row(0, height), 0u);
+            CHECK_EQ(place.first_row(height, height), place.box.height);
+            u32 wrong = 0;
+            for (u32 y = 0; y < height; ++y) {
+                for (u32 r = place.first_row(y, height); r < place.first_row(y + 1, height); ++r) {
+                    wrong += place.row_at(r, height) != y ? 1 : 0;
+                }
+            }
+            CHECK_EQ(wrong, 0u);
+        }
+    }
+}
+
+void only_the_chip_sets_sizes_have_normal_lines() {
+    CHECK_EQ(normal_lines(320, 256), 256u);
+    CHECK_EQ(normal_lines(1280, 512), 256u);
+    CHECK_EQ(normal_lines(640, 400), 200u);
+    CHECK_EQ(normal_lines(640, 200), 200u);
+    CHECK_EQ(normal_lines(640, 480), 0u);
+    CHECK_EQ(normal_lines(352, 256), 0u);
+    CHECK_EQ(normal_lines(0, 0), 0u);
+}
+
 }
 
 int main() {
+    a_normal_place_lies_where_the_picture_has_it();
+    only_the_chip_sets_sizes_have_normal_lines();
     same_size_is_one_to_one();
     shrink_1440p_on_1080p_keeps_the_shape();
     four_by_three_on_wide_screen_is_pillarboxed();

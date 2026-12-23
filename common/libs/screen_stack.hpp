@@ -52,15 +52,23 @@ constexpr u32 first_row(u32 top, u32 view_height, u32 rows) {
     return static_cast<u32>((u64{top} * rows + view_height - 1) / view_height);
 }
 
-// The rows screen i of screens, front first, shows on.
-constexpr Band band_of(const Stacked* screens, u32 i, u32 rows) {
+// The rows screen i of screens, front first, shows on, where first(top,
+// view_height) is the first of rows rows that shows a row of a view.
+template <typename First>
+constexpr Band band_of(const Stacked* screens, u32 i, u32 rows, First first) {
     u32 bottom = rows;
     for (u32 j = 0; j < i; ++j) {
-        const u32 first = first_row(screens[j].top, screens[j].view_height, rows);
-        bottom = first < bottom ? first : bottom;
+        const u32 row = first(screens[j].top, screens[j].view_height);
+        bottom = row < bottom ? row : bottom;
     }
-    const u32 top = first_row(screens[i].top, screens[i].view_height, rows);
+    const u32 top = first(screens[i].top, screens[i].view_height);
     return Band{top < bottom ? top : bottom, bottom};
+}
+
+constexpr Band band_of(const Stacked* screens, u32 i, u32 rows) {
+    return band_of(screens, i, rows, [rows](u32 top, u32 view_height) {
+        return first_row(top, view_height, rows);
+    });
 }
 
 // The screen of count showing on row, count when none does.

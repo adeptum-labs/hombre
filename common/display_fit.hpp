@@ -146,4 +146,95 @@ constexpr WindowFrame centred_frame(u32 left, u32 width, u32 first, u32 height, 
     return WindowFrame{across.size, down.size, across.into, down.into};
 }
 
+
+// The lines of the normal display a mode of width by height pixels fills, in
+// any resolution, laced or not: 256 on PAL, 200 on NTSC, 0 for another size.
+constexpr u32 normal_lines(u32 width, u32 height) {
+    if (width != 320 && width != 640 && width != 1280) {
+        return 0;
+    }
+    return height == 256 || height == 512 ? 256 : height == 200 || height == 400 ? 200 : 0;
+}
+
+// Where a screen goes that has to lie on the framebuffer as the normal
+// display does in the chip set's picture, host pixel for host pixel. The
+// picture shows frame, with the normal display in its middle
+// (centred_frame), and takes for host column c of it the pixel at
+// c * frame.width / picture.width, and lets line r start at host row
+// r * frame.height / picture.height, both rounded down. lines is 0 for no
+// such place.
+struct NormalPlace {
+    static constexpr u32 kWidth = 320;
+
+    u32 lines = 0;
+    WindowFrame frame{};
+    Fit picture{};
+    Fit box{};    // the normal display's part of the picture
+
+    bool operator==(const NormalPlace&) const = default;
+
+    constexpr u32 beside() const { return (frame.width - kWidth) / 2; }
+    constexpr u32 above() const { return (frame.height - lines) / 2; }
+
+    // The first host column of the box that shows column x of a view
+    // view_width wide, the box's width for the column after the last.
+    constexpr u32 first_column(u32 x, u32 view_width) const {
+        return column_in_picture(x, view_width) - (box.x - picture.x);
+    }
+    // The first host row of the box that shows row y of a view view_height
+    // high, the box's height for the row after the last.
+    constexpr u32 first_row(u32 y, u32 view_height) const {
+        return row_in_picture(y, view_height) - (box.y - picture.y);
+    }
+    // The view's column under a host column of the box, and its row under a
+    // host row.
+    constexpr u32 column_at(u32 host, u32 view_width) const {
+        const u64 into = u64{host + (box.x - picture.x)} * frame.width -
+                         u64{beside()} * picture.width;
+        return static_cast<u32>(into * view_width / (u64{picture.width} * kWidth));
+    }
+    constexpr u32 row_at(u32 host, u32 view_height) const {
+        const u64 into = (u64{host + (box.y - picture.y)} + 1) * frame.height * view_height -
+                         u64{above()} * view_height * picture.height;
+        const u64 line = u64{lines} * picture.height;
+        return static_cast<u32>((into + line - 1) / line - 1);
+    }
+
+    constexpr u32 column_in_picture(u32 x, u32 view_width) const {
+        const u64 across = (u64{beside()} * view_width + u64{kWidth} * x) * picture.width;
+        const u64 whole = u64{frame.width} * view_width;
+        return static_cast<u32>((across + whole - 1) / whole);
+    }
+    constexpr u32 row_in_picture(u32 y, u32 view_height) const {
+        return static_cast<u32>((u64{above()} * view_height + u64{lines} * y) * picture.height /
+                                (u64{frame.height} * view_height));
+    }
+};
+
+// The place on a framebuffer of fb_width by fb_height when the chip set's
+// picture shows frame. A frame that does not hold a normal display of lines
+// lines, as one of the other video standard, is taken as the normal display
+// alone.
+constexpr NormalPlace normal_place(u32 fb_width, u32 fb_height, const WindowFrame& frame,
+                                   u32 lines) {
+    NormalPlace out{};
+    if (lines == 0 || fb_width == 0 || fb_height == 0) {
+        return out;
+    }
+    const bool holds = frame.width >= NormalPlace::kWidth && frame.height >= lines &&
+                       (frame.height >= 256) == (lines == 256);
+    out.lines = lines;
+    out.frame = holds ? frame : WindowFrame{NormalPlace::kWidth, lines, 0, 0};
+    out.picture = fit_square(fb_width, fb_height, out.frame.width, out.frame.height);
+    if (out.picture.width == 0 || out.picture.height == 0) {
+        return NormalPlace{};
+    }
+    const u32 left = out.column_in_picture(0, NormalPlace::kWidth);
+    const u32 top = out.row_in_picture(0, lines);
+    out.box = Fit{out.picture.x + left, out.picture.y + top,
+                  out.column_in_picture(NormalPlace::kWidth, NormalPlace::kWidth) - left,
+                  out.row_in_picture(lines, lines) - top};
+    return out;
+}
+
 }
