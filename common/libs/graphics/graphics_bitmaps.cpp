@@ -74,14 +74,16 @@ u32 raster_bytes(u32 width, u32 height) {
 
 }
 
+// InitBitMap(bitmap A0, depth D0.B, width D1.W, height D2.W): what lies above
+// them in the registers does not count.
 void GraphicsNatives::init_bitmap(void*, Machine& m) {
     const u32 bitmap = m.cpu.a[0];
     if (bitmap == 0) {
         return;
     }
     Bus b(m);
-    const u64 row = (static_cast<u64>(m.cpu.d[1]) + 15) / 16 * 2;
-    b.w16(bitmap + ndk::bm_BytesPerRow, static_cast<u32>(row));
+    const u32 row = ((m.cpu.d[1] & 0xFFFF) + 15) / 16 * 2;
+    b.w16(bitmap + ndk::bm_BytesPerRow, row);
     b.w16(bitmap + ndk::bm_Rows, m.cpu.d[2]);
     b.w8(bitmap + ndk::bm_Flags, 0);
     b.w8(bitmap + ndk::bm_Depth, m.cpu.d[0]);

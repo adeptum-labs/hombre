@@ -215,6 +215,16 @@ void init_bitmap_fills_the_fields() {
     CHECK_EQ(r.get16(kBitmap + bm_BytesPerRow), 6u);
     CHECK_EQ(r.get16(kBitmap + bm_Rows), 7u);
     CHECK_EQ(r.get8(kBitmap + bm_Depth), 1u);
+
+    // A program that loads the sizes with MOVE.W leaves the rest as it was.
+    r.cpu().a[0] = kBitmap;
+    r.cpu().d[0] = 0x00010005;
+    r.cpu().d[1] = 0x00010140;
+    r.cpu().d[2] = 0x000100C8;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::InitBitMap), ExitReason::Halt);
+    CHECK_EQ(r.get16(kBitmap + bm_BytesPerRow), 40u);
+    CHECK_EQ(r.get16(kBitmap + bm_Rows), 200u);
+    CHECK_EQ(r.get8(kBitmap + bm_Depth), 5u);
 }
 
 // alloc_bitmap makes planar bitmaps in chip memory and deep ones past
