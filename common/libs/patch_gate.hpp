@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../m68k_jit.hpp"
+#include "../m68k/jit.hpp"
 #include "../types.hpp"
 
 // What a gate needs: a C++ method that performs a library function runs its

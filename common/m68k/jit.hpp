@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "m68k_idle.hpp"
-#include "m68k_pace.hpp"
-#include "sched.hpp"
-#include "types.hpp"
+#include "../sched.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
+#include "idle.hpp"
+#include "pace.hpp"
 
 // Translates 68000 or 68020 code (set_cpu_model) to x86-64, one block at a
 // time, and runs it.
@@ -89,7 +89,7 @@
 // the bits the processor has) and MOVE USP moves between An and cpu.usp,
 // which A7 never sees, unless cpu.banked is set: then an SR write or RTE
 // that clears S keeps A7 in cpu.ssp and takes A7 from cpu.usp
-// (m68k_cpu.hpp). RESET ends the run with Reset, pc at the next
+// (cpu.hpp). RESET ends the run with Reset, pc at the next
 // instruction; whatever owns the machine decides what a reset does. STOP
 // with S set loads SR, goes on at the next instruction and waits, halted
 // when the run may halt, until an interrupt hook enters a handler. MOVE
@@ -121,7 +121,7 @@
 // library vector). Ids 0 and 1 are Halt and Returned.
 //
 // With idle hooks (set_idle_hooks) an open run may halt its processor in a
-// loop that only waits (m68k_idle.hpp) until something could change the
+// loop that only waits (idle.hpp) until something could change the
 // loop's outcome. A halt consumes no blocks, so only a run with an unlimited
 // budget halts.
 
@@ -1035,7 +1035,7 @@ private:
     u8 idle_of_[kSlots]{};
     // The cycles charged for each slot's block, capped at 0x7FFF.
     u16 pace_cost_[kSlots]{};
-    // The lanes of each slot's block, packed as in m68k_pace.hpp.
+    // The lanes of each slot's block, packed as in pace.hpp.
     u64 pace_lanes_[kSlots]{};
     IdleEntry idle_loops_[kIdleLoops]{};
     u32 idle_count_ = 0;

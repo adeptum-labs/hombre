@@ -25,8 +25,8 @@
 
 #include "../../high_figures.hpp"
 #include "../../library_lock.hpp"
-#include "../../m68k_cpu.hpp"
-#include "../../m68k_jit.hpp"
+#include "../../m68k/cpu.hpp"
+#include "../../m68k/jit.hpp"
 #include "../../private_spaces.hpp"
 #include "../../sched.hpp"
 #include "../../addr_index.hpp"

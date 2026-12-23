@@ -25,7 +25,7 @@
 
 #include "../types.hpp"
 
-#include "../m68k_pace.hpp"
+#include "../m68k/pace.hpp"
 #include "bitplanes.hpp"
 
 // The share of the chip bus a line's bitplane fetch leaves the processor:

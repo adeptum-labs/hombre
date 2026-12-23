@@ -25,8 +25,8 @@
 
 #include "../format.hpp"
 #include "../log.hpp"
-#include "../m68k_cpu.hpp"
-#include "../m68k_jit.hpp"
+#include "../m68k/cpu.hpp"
+#include "../m68k/jit.hpp"
 #include "../types.hpp"
 
 // What the native AmigaOS libraries share: guest memory as a native sees

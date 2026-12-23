@@ -24,7 +24,7 @@
 #pragma once
 
 #include "check.hpp"
-#include "m68k_jit.hpp"
+#include "m68k/jit.hpp"
 #include "test_guest.hpp"
 
 #include <initializer_list>

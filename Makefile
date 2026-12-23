@@ -213,13 +213,13 @@ KCFLAGS      := -std=c11 -O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone \
 # their loops back into calls to the very functions being defined.
 KMEMFLAGS := -fno-builtin -fno-tree-loop-distribute-patterns
 
-# The shared sources in common/, the native AmigaOS libraries in common/libs/
-# and the Amiga hardware in common/hardware/, other than the mem* routines,
-# are built once for the kernel, into $(BUILD)/common/, and once for the
-# host, into $(BUILD)/host/common/, where every test program and host tool
-# links them.
+# The shared sources in common/, the native AmigaOS libraries in common/libs/,
+# the 68k processor in common/m68k/ and the Amiga hardware in
+# common/hardware/, other than the mem* routines, are built once for the
+# kernel, into $(BUILD)/common/, and once for the host, into
+# $(BUILD)/host/common/, where every test program and host tool links them.
 COMMON_SRC  := $(filter-out common/mem.cpp,$(wildcard common/*.cpp common/libs/*.cpp \
-                    common/libs/*/*.cpp \
+                    common/libs/*/*.cpp common/m68k/*.cpp \
                     common/hardware/*.cpp common/gfx/g80/*.cpp common/net/*.cpp \
                     common/crypto/*.cpp common/devlink/*.cpp \
                     common/archive/*.cpp))

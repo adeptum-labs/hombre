@@ -21,16 +21,16 @@
  * Contact: info@adeptum.se
  */
 
-#include "m68k_jit.hpp"
+#include "jit.hpp"
 
-#include "idle_pace.hpp"
-#include "log.hpp"
-#include "m68k_decode.hpp"
-#include "m68k_idle.hpp"
-#include "m68k_lanes.hpp"
-#include "m68k_ops020.hpp"
-#include "m68k_pace.hpp"
-#include "m68k_timing.hpp"
+#include "../idle_pace.hpp"
+#include "../log.hpp"
+#include "decode.hpp"
+#include "idle.hpp"
+#include "lanes.hpp"
+#include "ops020.hpp"
+#include "pace.hpp"
+#include "timing.hpp"
 #include "x86_emit.hpp"
 
 namespace hombre::m68k {

@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
 
 // The frames the processor stacks for an exception, as RTE expects them.
 //

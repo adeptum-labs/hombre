@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "m68k_decode.hpp"
+#include "m68k/decode.hpp"
 #include "m68k_objdump.hpp"
 
 #include <cstdio>

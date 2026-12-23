@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "m68k_ops020.hpp"
+#include "m68k/ops020.hpp"
 
 using namespace hombre;
 using namespace hombre::m68k;

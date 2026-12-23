@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "m68k_decode.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
+#include "decode.hpp"
 
 // Clock cycles of the instructions the Jit translates, from the documented
 // tables of the processors.

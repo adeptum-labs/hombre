@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
 
 // Pacing code to a processor's clock: the cycles charged for work done
 // against the time that has passed, in microseconds. A positive lead means

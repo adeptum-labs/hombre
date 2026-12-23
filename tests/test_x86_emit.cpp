@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "x86_emit.hpp"
+#include "m68k/x86_emit.hpp"
 
 #include <cctype>
 #include <cstdio>

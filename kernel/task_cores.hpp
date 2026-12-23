@@ -30,7 +30,7 @@
 
 #include "../common/library_lock.hpp"
 #include "../common/libs/exec/exec.hpp"
-#include "../common/m68k_jit.hpp"
+#include "../common/m68k/jit.hpp"
 #include "../common/types.hpp"
 #include "task_switch.hpp"
 #include "trap_frame.hpp"

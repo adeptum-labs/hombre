@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "m68k_decode.hpp"
-#include "m68k_pace.hpp"
-#include "m68k_timing.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
+#include "decode.hpp"
+#include "pace.hpp"
+#include "timing.hpp"
 
 // One instruction's clock cycles and chip bus accesses as packed lanes, for the Jit
 // to sum over a translated block.

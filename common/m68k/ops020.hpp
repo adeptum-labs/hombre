@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "m68k_decode.hpp"
+#include "decode.hpp"
 
 // The 68020's 32- and 64-bit multiply and divide, its bounds checks, its
 // packed BCD conversions and its bit fields as pure functions of the operands

@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
 
 // Decoder for the 68000 instruction set and the instructions the 68020
 // adds beyond it, its full-format addressing modes and long branches, one

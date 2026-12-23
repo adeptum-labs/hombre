@@ -24,7 +24,7 @@
 #include <initializer_list>
 
 #include "check.hpp"
-#include "m68k_pace.hpp"
+#include "m68k/pace.hpp"
 
 using namespace hombre;
 using namespace hombre::m68k;

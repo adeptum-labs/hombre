@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "m68k_cpu.hpp"
-#include "m68k_decode.hpp"
-#include "m68k_timing.hpp"
-#include "types.hpp"
+#include "../types.hpp"
+#include "cpu.hpp"
+#include "decode.hpp"
+#include "timing.hpp"
 
 // Loops that only wait: a program that polls the beam, a hardware port or a
 // flag another task sets runs a test and a branch back to it until the test
@@ -228,7 +228,7 @@ struct IdleRun {
     u32 counter_bytes = 0; // bytes of the counter: 1, 2 or 4
     u32 turn_cycles = 0;   // cycles of the processor's own table for a turn that goes
                            // round, 0 when none counter
-    u64 turn_lanes = 0;  // lanes of a turn that goes round (m68k_lanes.hpp), 0 when not worked out
+    u64 turn_lanes = 0;  // lanes of a turn that goes round (lanes.hpp), 0 when not worked out
     Insn insns[kIdleRunInsns];
 };
 

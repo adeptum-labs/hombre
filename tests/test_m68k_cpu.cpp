@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "m68k_cpu.hpp"
+#include "m68k/cpu.hpp"
 
 #include <atomic>
 #include <string_view>

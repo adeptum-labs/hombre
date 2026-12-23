@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../../m68k_cpu.hpp"
+#include "../../m68k/cpu.hpp"
 #include "../../slot_list.hpp"
 #include "../../types.hpp"
 #include "../dos/dos.hpp"

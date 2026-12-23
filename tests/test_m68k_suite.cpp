@@ -91,9 +91,9 @@
 // state or leaves a stray store; any failure makes the exit status
 // non-zero. STOP and RESET, which are not compared, and RTE do not gate.
 
-#include "m68k_jit.hpp"
-#include "m68k_decode.hpp"
-#include "m68k_timing.hpp"
+#include "m68k/jit.hpp"
+#include "m68k/decode.hpp"
+#include "m68k/timing.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>

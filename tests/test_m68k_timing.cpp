@@ -24,8 +24,8 @@
 #include <initializer_list>
 #include <vector>
 
-#include "m68k_decode.hpp"
-#include "m68k_timing.hpp"
+#include "m68k/decode.hpp"
+#include "m68k/timing.hpp"
 #include "check.hpp"
 
 using namespace hombre;

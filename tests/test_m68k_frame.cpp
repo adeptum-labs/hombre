@@ -24,7 +24,7 @@
 // The exception frames the 68000 and the 68020 stack.
 
 #include "check.hpp"
-#include "m68k_frame.hpp"
+#include "m68k/frame.hpp"
 
 #include <initializer_list>
 

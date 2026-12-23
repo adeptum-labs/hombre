@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../../m68k_cpu.hpp"
+#include "../../m68k/cpu.hpp"
 #include "../../types.hpp"
 #include "../exec/exec.hpp"
 #include "../native_class_lib.hpp"

@@ -25,8 +25,8 @@
 #include "hardware/amiga_hardware.hpp"
 #include "library_lock.hpp"
 #include "log.hpp"
-#include "m68k_frame.hpp"
-#include "m68k_jit.hpp"
+#include "m68k/frame.hpp"
+#include "m68k/jit.hpp"
 #include "test_guest.hpp"
 
 #include <atomic>

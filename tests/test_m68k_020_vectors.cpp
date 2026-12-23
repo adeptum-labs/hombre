@@ -33,7 +33,7 @@
 // here, in the frame too.
 
 #include "jit020_rig.hpp"
-#include "m68k_frame.hpp"
+#include "m68k/frame.hpp"
 
 #include <cstdio>
 #include <fstream>

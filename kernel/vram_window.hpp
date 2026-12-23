@@ -24,7 +24,7 @@
 #pragma once
 
 #include "../common/gfx/video_memory.hpp"
-#include "../common/m68k_jit.hpp"
+#include "../common/m68k/jit.hpp"
 #include "page_alloc.hpp"
 
 namespace hombre {

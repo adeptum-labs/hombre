@@ -27,7 +27,7 @@
 #include "../common/gfx/g80/g80_layout.hpp"
 #include "../common/gfx/vram_window.hpp"
 #include "../common/libs/raster.hpp"
-#include "../common/m68k_cpu.hpp"
+#include "../common/m68k/cpu.hpp"
 #include "../common/serial.hpp"
 #include "boot_log.hpp"
 #include "g80/g80_device.hpp"

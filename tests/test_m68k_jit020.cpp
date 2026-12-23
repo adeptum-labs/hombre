@@ -24,7 +24,7 @@
 // The translator as a 68020, and what stays as it was on a 68000.
 
 #include "jit020_rig.hpp"
-#include "m68k_frame.hpp"
+#include "m68k/frame.hpp"
 
 #include <vector>
 

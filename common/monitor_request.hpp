@@ -128,7 +128,7 @@ struct MonitorRequest {
 //   derivation, which hmac_sha1_key builds in buffers it wipes.
 // Copies the compiler makes on the interrupt stack cannot be named here.
 // Later calls overwrite them, and 68k code never reads them: every access
-// it makes is checked (common/m68k_jit.hpp).
+// it makes is checked (common/m68k/jit.hpp).
 inline void wipe_request(MonitorRequest& request) {
     crypto::secure_zero(request.passphrase, sizeof request.passphrase);
 }

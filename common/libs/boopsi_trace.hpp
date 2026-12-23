@@ -26,7 +26,7 @@
 
 #include "../format.hpp"
 #include "../log.hpp"
-#include "../m68k_jit.hpp"
+#include "../m68k/jit.hpp"
 #include "../types.hpp"
 #include "boopsi.hpp"
 #include "tags.hpp"

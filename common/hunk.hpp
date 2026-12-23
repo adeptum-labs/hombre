@@ -24,7 +24,7 @@
 #pragma once
 
 #include "types.hpp"
-#include "m68k_cpu.hpp"
+#include "m68k/cpu.hpp"
 #include "nothrow_array.hpp"
 
 
