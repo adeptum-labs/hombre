@@ -341,7 +341,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -1905,6 +1905,32 @@ check-copper: image $(TEST_DISK)
 	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
+
+# Runs viewtest from the shell on one and four processors: the View it makes
+# with graphics.library shows, two screendumps differ as its stripes scroll,
+# it is not paced as a program that takes the chips over is, and a click
+# gives the shell back. With the leave argument it ends with its View shown,
+# and the display comes back by itself.
+VIEW_SHOTS := $(BUILD)/viewtest
+VIEW_RUN := screendump $(VIEW_SHOTS)-1.ppm;screendump $(VIEW_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(VIEW_SHOTS)-3.ppm
+
+check-view: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(VIEW_SHOTS)-1.ppm $(VIEW_SHOTS)-2.ppm $(VIEW_SHOTS)-3.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --keys "v i e w t e s t ret" \
+	        --mouse-after "display: chip set shown" --mouse "$(VIEW_RUN)" \
+	        --absent "panic:" --absent "m68k: paced" \
+	        --absent "display: copper given back for an ended program" \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:viewtest returned 0" && \
+	    ! cmp -s $(VIEW_SHOTS)-1.ppm $(VIEW_SHOTS)-2.ppm && \
+	    ! cmp -s $(VIEW_SHOTS)-2.ppm $(VIEW_SHOTS)-3.ppm || exit 1; \
+	done
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "v i e w t e s t spc l ret" --absent "panic:" \
+	    "display: chip set shown" "m68k: C:viewtest returned 0" \
+	    "display: copper given back for an ended program" "display: front screen back"
 
 # Holds X down for a second and a half in the shell, on a PS/2 and on a USB
 # keyboard, and enters the line once the key is up: it has to hold the
@@ -3887,7 +3913,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest
+                 speedtest joytest viewtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
