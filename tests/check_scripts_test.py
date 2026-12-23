@@ -20,7 +20,7 @@
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
 """Tests of tools/check_gates.py, tools/check_fd_regs.py,
-tools/ppm_isolated.py and tools/ppm_moved.py."""
+tools/ppm_isolated.py, tools/ppm_moved.py and tools/pace_check.sh."""
 import os
 import shutil
 import subprocess
@@ -317,6 +317,70 @@ class Moved(unittest.TestCase):
         result = self.run_moved(["a.a."], [["a..."], ["...a"]])
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("no standing row", result.stderr)
+
+
+# A boot_check.sh that takes its boots from the file "runs", one a line: the
+# exit status and what reaches the serial log.
+FAKE_BOOT_CHECK = """#!/usr/bin/env bash
+dir=$(dirname "$0")
+echo "$*" >> "$dir/boots"
+IFS='|' read -r status log <<< "$(sed -n "$(wc -l < "$dir/boots")p" "$dir/runs")"
+printf '%b' "$log" > "$HOMBRE_BUILD/serial.log"
+exit "$status"
+"""
+
+PASSED = "0|pacetest: 40 ticks, 49 steps\\nm68k: C:pacetest returned 0\\n"
+OUT_OF_RANGE = "1|pacetest: 40 ticks, 31 steps\\nm68k: C:pacetest returned 20\\n"
+
+
+class PaceCheck(unittest.TestCase):
+    def run_pace(self, *runs):
+        """The result of pace_check.sh and how often it booted, for boots
+        that go as the runs say."""
+        directory = tempfile.mkdtemp()
+        try:
+            shutil.copy(os.path.join(TOOLS, "pace_check.sh"), directory)
+            with open(os.path.join(directory, "boot_check.sh"), "w") as out:
+                out.write(FAKE_BOOT_CHECK)
+            os.chmod(os.path.join(directory, "boot_check.sh"), 0o755)
+            with open(os.path.join(directory, "runs"), "w") as out:
+                out.write("".join(run + "\n" for run in runs))
+            result = subprocess.run(
+                ["bash", os.path.join(directory, "pace_check.sh"),
+                 "pacetest a1200, smp 1", "--smp", "1", "a marker"],
+                capture_output=True, text=True,
+                env=dict(os.environ, HOMBRE_BUILD=directory))
+            with open(os.path.join(directory, "boots")) as boots:
+                lines = boots.read().splitlines()
+            for line in lines:
+                self.assertEqual(
+                    line, "--absent m68k: C:pacetest returned 20 --smp 1 a marker")
+            return result, len(lines)
+        finally:
+            shutil.rmtree(directory)
+
+    def test_a_step_that_passes_boots_once_and_says_nothing(self):
+        result, boots = self.run_pace(PASSED)
+        self.assertEqual((result.returncode, boots), (0, 1), result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_counts_out_of_range_once_are_reported_and_booted_again(self):
+        result, boots = self.run_pace(OUT_OF_RANGE, PASSED)
+        self.assertEqual((result.returncode, boots), (0, 2), result.stderr)
+        self.assertIn("pacetest a1200, smp 1: 40 ticks, 31 steps out of range, "
+                      "boot 1 of 3", result.stderr)
+
+    def test_counts_out_of_range_in_every_boot_fail(self):
+        result, boots = self.run_pace(*[OUT_OF_RANGE] * 3, PASSED)
+        self.assertEqual((result.returncode, boots), (1, 3), result.stderr)
+
+    def test_another_failure_is_final(self):
+        result, boots = self.run_pace("1|panic: here\\n", PASSED)
+        self.assertEqual((result.returncode, boots), (1, 1), result.stderr)
+
+    def test_another_failure_after_counts_out_of_range_is_final(self):
+        result, boots = self.run_pace(OUT_OF_RANGE, "1|panic: here\\n", PASSED)
+        self.assertEqual((result.returncode, boots), (1, 2), result.stderr)
 
 
 if __name__ == "__main__":
