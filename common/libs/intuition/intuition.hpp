@@ -1469,6 +1469,8 @@ private:
     bool change_screen_buffer(u32 screen, u32 sb);
     void release_buffer(ScreenRecord& rec, const ScreenRecord::Buffer& buffer);
     static bool on_vp_bitmap(void* ctx, u32 vp, u32 bitmap);
+    // Shows the bitmap the screen's RasInfo names.
+    void remake_screen(u32 screen);
     void route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released, bool moved);
     bool menu_strip_ready(native::Bus& b) const;
     bool enter_menu_mode(native::Bus& b, i32 x, i32 y);

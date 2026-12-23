@@ -899,6 +899,7 @@ struct IntuitionNatives {
     static void refresh_window_frame(void* ctx, Machine& m);
     static void make_screen(void* ctx, Machine& m);
     static void rethink_display(void* ctx, Machine& m);
+    static void remake_display(void* ctx, Machine& m);
     static void activate_window(void* ctx, Machine& m);
 
     // DisplayBeep(screen A0): there is no flash or sound to give, and the

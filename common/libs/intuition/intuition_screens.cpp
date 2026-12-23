@@ -1249,4 +1249,16 @@ bool Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     return true;
 }
 
+void Intuition::remake_screen(u32 screen) {
+    Bus b(*machine_);
+    const ScreenRecord* const rec = find_screen_record(screen);
+    const u32 ras_info = rec != nullptr ? b.r32(screen + ndk::sc_ViewPort + ndk::vp_RasInfo) : 0;
+    const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
+    if (b.ok() && bitmap != 0 && bitmap != rec->shown) {
+        (void)on_vp_bitmap(this, screen + ndk::sc_ViewPort, bitmap);
+        return;
+    }
+    refresh_screen(screen);
+}
+
 }

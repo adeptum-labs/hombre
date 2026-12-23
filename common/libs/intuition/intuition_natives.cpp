@@ -484,13 +484,23 @@ void IntuitionNatives::refresh_window_frame(void* ctx, Machine& m) {
 
 // MakeScreen(screen A0), RemakeDisplay() and RethinkDisplay(): the
 // screens are shown from what they hold, so these have the display
-// drawn again from it and give 0, the call's answer for success. The last
-// two load the screens' View, in place of one a program shows.
+// drawn again from it and give 0, the call's answer for success. The first
+// two take the bitmap a screen's RasInfo names, which a program changes to
+// show another one, RemakeDisplay for every screen. The last two load the
+// screens' View, in place of one a program shows.
 void IntuitionNatives::make_screen(void* ctx, Machine& m) {
     if (m.cpu.a[0] != 0) {
-        of(ctx).refresh_screen(m.cpu.a[0]);
+        of(ctx).remake_screen(m.cpu.a[0]);
     }
     native::set_result(m, 0);
+}
+
+void IntuitionNatives::remake_display(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    for (u32 i = 0; i < in.screens_.size(); ++i) {
+        in.remake_screen(in.screens_[i]);
+    }
+    rethink_display(ctx, m);
 }
 
 void IntuitionNatives::rethink_display(void* ctx, Machine& m) {

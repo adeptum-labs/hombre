@@ -281,7 +281,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::ViewPortAddress, IntuitionNatives::view_port_address, "ViewPortAddress"},
     {intuition_lvo::ActivateWindow, IntuitionNatives::activate_window, "ActivateWindow"},
     {intuition_lvo::MakeScreen, IntuitionNatives::make_screen, "MakeScreen"},
-    {intuition_lvo::RemakeDisplay, IntuitionNatives::rethink_display, "RemakeDisplay"},
+    {intuition_lvo::RemakeDisplay, IntuitionNatives::remake_display, "RemakeDisplay"},
     {intuition_lvo::RethinkDisplay, IntuitionNatives::rethink_display, "RethinkDisplay"},
     {intuition_lvo::ScreenToFront, IntuitionNatives::screen_to_front, "ScreenToFront"},
     {intuition_lvo::MoveScreen, IntuitionNatives::move_screen, "MoveScreen"},

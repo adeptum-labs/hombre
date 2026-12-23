@@ -983,6 +983,40 @@ void open_screen_takes_the_programs_bitmap() {
     CHECK_EQ(r.display.shown[0].bitmap, screen + sc_BitMap);
 }
 
+// A program flips two bitmaps of its own through the screen's RasInfo:
+// MakeScreen shows the one it names, and so does RemakeDisplay.
+void make_screen_shows_the_bitmap_the_rasinfo_names() {
+    GfxRig r;
+    r.cpu().d[0] = 2 * (40 * 200 + BitMap_SIZEOF);
+    r.cpu().d[1] = MEMF_CHIP | MEMF_CLEAR;
+    const u32 planes = r.result(Base::Exec, exec_lvo::AllocMem);
+    const u32 bitmaps = planes + 2 * 40 * 200;
+    for (u32 n = 0; n < 2; ++n) {
+        r.cpu().a[0] = bitmaps + n * BitMap_SIZEOF;
+        r.cpu().d[0] = 1;
+        r.cpu().d[1] = 320;
+        r.cpu().d[2] = 200;
+        r.call(Base::Graphics, graphics_lvo::InitBitMap);
+        r.put32(bitmaps + n * BitMap_SIZEOF + bm_Planes, planes + n * 40 * 200);
+    }
+    put_new_screen(r, kNewScreen, 320, 200, 1, 0, 1, 0);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN | CUSTOMBITMAP | SCREENQUIET);
+    r.put32(kNewScreen + ns_CustomBitMap, bitmaps);
+    const u32 screen = open_new(r, kNewScreen);
+    const u32 ras_info = r.get32(screen + sc_ViewPort + vp_RasInfo);
+    for (u32 turn = 1; turn < 6; ++turn) {
+        const u32 next = bitmaps + turn % 2 * BitMap_SIZEOF;
+        r.put32(ras_info + ri_BitMap, next);
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.result(Base::Intuition, turn < 4 ? intuition_lvo::MakeScreen
+                                                    : intuition_lvo::RemakeDisplay),
+                 0u);
+        CHECK_EQ(r.display.shown[0].bitmap, next);
+        r.call(Base::Intuition, intuition_lvo::RethinkDisplay);
+        CHECK_EQ(r.display.shown[0].bitmap, next);
+    }
+}
+
 // A buffer of the screen's bitmap keeps one that freed buffers left shown,
 // and one it shares with a buffer freed later: showing another buffer frees
 // neither, and closing the screen gives every byte back.
@@ -15228,6 +15262,7 @@ int main() {
     dragging_a_title_bar_moves_its_screen();
     make_vport_shows_a_screens_other_bitmap();
     open_screen_takes_the_programs_bitmap();
+    make_screen_shows_the_bitmap_the_rasinfo_names();
     screen_buffers_swap_the_shown_bitmap();
     a_buffer_of_the_shown_bitmap_keeps_it_from_being_freed();
     a_copy_buffer_fills_the_bitmap_the_program_gives();
