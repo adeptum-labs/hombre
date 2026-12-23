@@ -176,9 +176,9 @@ public:
     // Draws the pixels of dirty, clipped to the part of the screen inside its
     // band. The display draws the screens Intuition lays out, each on its band;
     // a refresh of a screen not shown draws nothing. A change of layout draws
-    // every band; a change of the screen or mode first clears the box, or the
-    // whole framebuffer when the box moves, to the border colour, so the caller
-    // redraws the whole screen then. Screen 0 clears the framebuffer to the
+    // every band; a change of the screen or mode draws the whole box over what
+    // it showed, and the border colour beside it when the box moves. Screen 0
+    // clears the framebuffer to the
     // border colour, and a screen larger than 4096 pixels on a side is ignored.
     static void refresh(void* ctx, m68k::Machine& m, u32 screen, const Rect& dirty) {
         AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
@@ -315,7 +315,7 @@ public:
             const u32 bottom = chipset_fit_.y + chipset_fit_.height;
             if (chipset_border_due_) {
                 chipset_border_due_ = false;
-                fill_beside_chipset();
+                fill_beside(chipset_fit_, kChipsetBorder);
             }
             for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
                 if (dirty_[y] == 0) {
@@ -705,9 +705,9 @@ private:
             return;
         }
         native::Bus b(m);
-        const bool cleared = adopt_front(layout.shown[0].screen);
+        box_stale_ = adopt_front(layout.shown[0].screen) || box_stale_;
         const Layout before = applied_layout_;
-        const bool changed = cleared || layout_stale_ || !(layout == before);
+        const bool changed = layout_stale_ || !(layout == before);
         layout_stale_ = false;
         applied_layout_ = layout;
         front_map_ = band_map(layout, 0);
@@ -717,12 +717,14 @@ private:
             cover_to(u64{box_x_} + box_width_, u64{box_y_} + box_height_);
         }
         // A single screen at the top is drawn as asked, the caller drawing
-        // all of it after a change; any other change draws every band.
-        if (changed && !(one && simple(before))) {
+        // all of it after a change; any other change draws every band, and
+        // over a box that shows something else everything is drawn.
+        if (box_stale_ || (changed && !(one && simple(before)))) {
             draw_layout(b, layout,
                         Rect{0, 0, static_cast<i32>(applied_width_) - 1,
                              static_cast<i32>(applied_height_) - 1},
                         one);
+            box_stale_ = covered_;
         } else {
             const u32 i = index_of(layout, screen);
             if (i == layout.count) {
@@ -1131,10 +1133,10 @@ private:
     }
 
     // Makes the box show screen in the mode and pixel shape of the state. A
-    // change of them clears the box to the border colour, or the whole
-    // framebuffer when the box moved or the kind changed, and the pointer
-    // keeps its place on the monitor, not its screen pixel. True when it
-    // changed.
+    // change of them keeps the picture in the box until the caller draws all
+    // of it, so that no empty box shows in between; beside the box goes the
+    // border colour when the box moved or the kind changed. The pointer keeps
+    // its place on the monitor, not its screen pixel. True when it changed.
     bool adopt_front(u32 screen) {
         const u32 width = mode_width();
         const u32 height = mode_height();
@@ -1157,7 +1159,8 @@ private:
         copy_valid_ = false;
         // With an adapter that changes mode, the display takes a deep
         // screen's own size, and the size it started in for an Amiga one.
-        bool kind_changed = deep != applied_deep_;
+        const bool kind_changed = deep != applied_deep_;
+        bool switched = false;
         if (mode_switch_ != nullptr) {
             // The adapter's framebuffer may be the same memory mapped
             // otherwise: what goes to the old one goes first.
@@ -1166,8 +1169,8 @@ private:
             const u32 want_width = deep ? width : home_width_;
             const u32 want_height = deep ? height : home_height_;
             Framebuffer next;
-            bool switched = (want_width != fb_.width() || want_height != fb_.height()) &&
-                            mode_switch_(want_width, want_height, next);
+            switched = (want_width != fb_.width() || want_height != fb_.height()) &&
+                       mode_switch_(want_width, want_height, next);
             // A size the adapter cannot show falls back to the starting size,
             // and the screen is scaled into that.
             if (!switched && deep && (want_width != fb_.width() || want_height != fb_.height()) &&
@@ -1176,7 +1179,6 @@ private:
             }
             if (switched) {
                 fb_ = next;
-                kind_changed = true;
             }
             switching_ = false;
         }
@@ -1207,8 +1209,15 @@ private:
             pointer_pixel_height_ = at_least_one(box_height_ / kPointerPixelsDown);
         }
         map_mode();
-        // The chip set's display may have drawn outside the box.
-        clear(deep ? kBars : kBorder, deep || kind_changed || chipset_left_ || box_moved);
+        pointer_drawn_ = false;
+        // The chip set's display may have drawn outside the box, and a new
+        // framebuffer holds nothing yet.
+        const u32 beside = deep ? kBars : kBorder;
+        if (switched) {
+            clear(beside, true);
+        } else if (deep || kind_changed || chipset_left_ || box_moved) {
+            fill_beside(box, beside);
+        }
         chipset_left_ = false;
         return true;
     }
@@ -1283,18 +1292,17 @@ private:
         }
     }
 
-    // The border colour on all sides of the chip set's box.
-    void fill_beside_chipset() {
-        const u64 right = u64{chipset_fit_.x} + chipset_fit_.width;
-        const u64 bottom = u64{chipset_fit_.y} + chipset_fit_.height;
-        fb_.fill_rect(0, 0, fb_.width(), chipset_fit_.y, kChipsetBorder);
-        fb_.fill_rect(0, chipset_fit_.y, chipset_fit_.x, chipset_fit_.height, kChipsetBorder);
+    // Colour rgb on all sides of box.
+    void fill_beside(const Fit& box, u32 rgb) {
+        const u64 right = u64{box.x} + box.width;
+        const u64 bottom = u64{box.y} + box.height;
+        fb_.fill_rect(0, 0, fb_.width(), box.y, rgb);
+        fb_.fill_rect(0, box.y, box.x, box.height, rgb);
         if (right < fb_.width()) {
-            fb_.fill_rect(right, chipset_fit_.y, fb_.width() - right, chipset_fit_.height,
-                          kChipsetBorder);
+            fb_.fill_rect(right, box.y, fb_.width() - right, box.height, rgb);
         }
         if (bottom < fb_.height()) {
-            fb_.fill_rect(0, bottom, fb_.width(), fb_.height() - bottom, kChipsetBorder);
+            fb_.fill_rect(0, bottom, fb_.width(), fb_.height() - bottom, rgb);
         }
     }
 
@@ -1667,6 +1675,7 @@ private:
     bool chipset_ = false;
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
+    bool box_stale_ = false;  // the box still shows what was there before
     bool chipset_backed_ = false;
     bool chipset_border_due_ = false;  // the first frame has yet to be shown
     u32 chipset_width_ = 0;

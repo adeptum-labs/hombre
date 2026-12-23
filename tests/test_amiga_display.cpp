@@ -28,10 +28,12 @@
 #include "pointer_image.hpp"
 #include "read_trap.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace hombre;
@@ -1264,6 +1266,8 @@ void dirty_rect_only_touches_its_blocks() {
     AmigaDisplay display;
     display.init(fb.framebuffer());
 
+    // Pen 0 has the border's colour.
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     guest.set_all_pixels(1);
 
     // Screen x 1 to 2 and y 1 to 2 are framebuffer x 2 to 5 and y 2 to 5.
@@ -1283,6 +1287,7 @@ void dirty_rect_is_clipped_to_the_screen() {
     AmigaDisplay display;
     display.init(fb.framebuffer());
 
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     guest.set_all_pixels(1);
     refresh(display, guest.machine(), kScreen, Rect{600, 380, 10000, 10000});
 
@@ -1577,6 +1582,9 @@ void refresh_matches_pixel_reference() {
     display.init(fb.framebuffer());
     CHECK_EQ(display.box_width(), 1280u);
 
+    // The screen starts out plain, pen 0 in the border's colour.
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+
     u8* mem = guest.machine().mem.base;
     u32 rng = 0x13579BDFu;
     for (u32 i = 0; i < kPlanesBytes; ++i) {
@@ -1667,6 +1675,10 @@ void depth8_dirty_rect_matches_pixel_reference() {
     AmigaDisplay display;
     display.init(fb.framebuffer());
     CHECK_EQ(display.box_width(), 1280u);
+
+    guest.set_rgb24(0, kBorder);
+    // The screen starts out plain, pen 0 in the border's colour.
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
 
     u8* mem = guest.machine().mem.base;
     u32 rng = 0xCAFEBABEu;
@@ -1821,7 +1833,7 @@ void screen_smaller_than_its_mode_leaves_the_rest_of_the_box_in_border_colour() 
     CHECK(fb.guards_intact());
 }
 
-void changing_the_mode_clears_the_box_and_a_larger_screen_shows_its_top_left() {
+void changing_the_mode_draws_the_whole_box_and_a_larger_screen_shows_its_top_left() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest;
     AmigaDisplay display;
@@ -1833,17 +1845,17 @@ void changing_the_mode_clears_the_box_and_a_larger_screen_shows_its_top_left() {
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(1279, 799), 0u);
 
-    // Only the first screen pixel is redrawn, so the rest of the box shows
-    // that the mode change cleared it.
+    // Only the first screen pixel is asked for, but the box holds the picture
+    // of the old mode: all of it is drawn.
+    guest.set_pixel(319, 199, 2);
     state.mode_width = 320;
     state.mode_height = 200;
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 0, 0});
     CHECK_EQ(fb.pixel(3, 3), 0u);
-    CHECK_EQ(fb.pixel(4, 0), kBorder);
-    CHECK_EQ(fb.pixel(1279, 799), kBorder);
+    CHECK_EQ(fb.pixel(4, 0), 0u);
+    CHECK_EQ(fb.pixel(1279, 799), 0xFFFFFFu);
 
     // The 640x400 screen shows its top left 320x200 pixels in the box.
-    guest.set_pixel(319, 199, 2);
     guest.set_pixel(320, 0, 2);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(1276, 796), 0xFFFFFFu);
@@ -2648,6 +2660,58 @@ void leaving_the_chip_set_restores_the_front_screen() {
     CHECK(fb.guards_intact());
 }
 
+
+// Coming back from the chip set's picture, or going from one screen to
+// another, the new screen is drawn straight over the old picture: no pixel
+// of it shows the border colour on the way.
+void no_border_colour_shows_while_the_front_screen_changes() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(1);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    DisplayState state;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(640, 700), 0u);
+
+    std::atomic<bool> done{false};
+    std::atomic<u32> border{0};
+    const Framebuffer shown = fb.framebuffer();
+    const volatile u32* const watched =
+        reinterpret_cast<const volatile u32*>(fb.base() + 700 * 1280 * 4) + 640;
+    const u32 value = shown.pixel_value(kBorder);
+    std::thread watcher([&] {
+        while (!done.load(std::memory_order_relaxed)) {
+            if (*watched == value) {
+                border.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+    const std::vector<u32> row(768, 0xFF0000u);
+    for (u32 turn = 0; turn < 20; ++turn) {
+        if (turn % 2 == 0) {
+            CHECK(display.draw_chipset_if_idle(768, 100, 384, [&](auto put, bool) {
+                for (u32 r = 0; r < 100; ++r) {
+                    (void)put(r, row.data());
+                }
+            }));
+            (void)display.present_chipset_if_idle();
+            CHECK(display.end_chipset_if_idle());
+        }
+        state.mode_width = turn % 4 < 2 ? 320 : 640;
+        state.mode_height = turn % 4 < 2 ? 200 : 400;
+        refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+    }
+    done = true;
+    watcher.join();
+    CHECK_EQ(border.load(), 0u);
+}
+
 }
 
 int main() {
@@ -2663,6 +2727,7 @@ int main() {
     a_covered_chipset_presents_nothing();
     a_new_chipset_fit_presents_the_whole_box();
     leaving_the_chip_set_restores_the_front_screen();
+    no_border_colour_shows_while_the_front_screen_changes();
     the_watch_needs_a_copy_and_the_screen_drawn();
     a_screen_moved_down_shows_the_screen_behind_above_it();
     the_pointer_over_moved_screens_draws_nothing_while_covered();
@@ -2701,7 +2766,7 @@ int main() {
     pal_low_res_screen_rows_are_three_or_four_host_rows_covering_the_box();
     super_high_res_laced_screen_is_one_by_two();
     screen_smaller_than_its_mode_leaves_the_rest_of_the_box_in_border_colour();
-    changing_the_mode_clears_the_box_and_a_larger_screen_shows_its_top_left();
+    changing_the_mode_draws_the_whole_box_and_a_larger_screen_shows_its_top_left();
     pointer_keeps_its_host_size_in_a_low_res_mode_and_its_place_when_the_mode_changes();
     drawing_and_moving_the_pointer_never_reads_the_framebuffer();
     a_shadowed_move_writes_only_the_old_and_new_pointer();
