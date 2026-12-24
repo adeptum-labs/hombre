@@ -28,20 +28,19 @@
 #include "libs/icon/icon_internal.hpp"
 #include "libs/icon/icon_png.hpp"
 #include "check.hpp"
+#include "guest_rig.hpp"
 #include "ofs_writer.hpp"
 #include "png_icon_fixtures.hpp"
-#include "test_guest.hpp"
 
 #include <algorithm>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+using namespace guest_rig;
 using namespace hombre::png_icon_fixtures;
 namespace tag = hombre::icon_detail::tag;
 
@@ -139,20 +138,6 @@ Jit g_jit;
 Exec g_exec;
 Dos g_dos;
 Icon g_icon;
-std::vector<std::string> g_lines;
-
-void capture(const char* line) { g_lines.push_back(line); }
-
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-u16 disp(u32 offset) { return static_cast<u16>(0x10000 - offset); }
 
 // A big-endian .info builder: a DiskObject and the parts that follow it.
 struct Info {
@@ -445,27 +430,11 @@ std::vector<AdfFile> test_files() {
     };
 }
 
-// One memfd mapped twice for the code region, 16 MiB of guest memory, the
-// Jit, exec, dos and icon.library over them.
-class Rig {
+// The shared rig with exec, dos and icon.library over it.
+class Rig : public GuestRig {
 public:
     explicit Rig(const std::vector<AdfFile>& files = test_files())
-        : memory_(kTestGuestBytes), image_(build_adf("TestDisk", false, files)) {
-        fd_ = memfd_create("icon", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
-        g_log = capture;
+        : GuestRig(g_jit, g_exec), image_(build_adf("TestDisk", false, files)) {
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
         CHECK(g_dos.init(m, g_exec, volume, nullptr, nullptr));
@@ -473,70 +442,12 @@ public:
         m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     AdfVolume volume{};
-
-    u32 put8(u32 at, u32 v) {
-        memory_[at] = static_cast<u8>(v);
-        return at;
-    }
-
-    u32 put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-        return at;
-    }
-
-    u32 put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-        return at;
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    u32 str(u32 at, const std::string& s) {
-        for (usize i = 0; i < s.size(); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        put8(at + static_cast<u32>(s.size()), 0);
-        return at;
-    }
-
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0 && s.size() < 4096) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
 
     // JSR -lvo(A6) with A6 = the library base, from hand-written 68000 code.
     ExitReason call(u32 base, u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, disp(lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = base;
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(1000000);
+        return call_to_halt(kCall, base, lvo);
     }
 
     u32 result(u32 base, u32 lvo) {
@@ -567,13 +478,7 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-
-    std::vector<u8> memory_;
     std::vector<u8> image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 u32 get_disk_object(Rig& r, const std::string& name) {
