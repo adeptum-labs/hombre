@@ -26,8 +26,8 @@
 #include "graphics.hpp"
 
 #include "../exec/exec.hpp"
-#include "../lock_set.hpp"
 #include "../raster_text.hpp"
+#include "lock_set.hpp"
 
 #include <algorithm>
 

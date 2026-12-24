@@ -26,7 +26,7 @@
 #include "../chrome_amiga.hpp"
 #include "../chrome_paint.hpp"
 #include "../chrome_skins.hpp"
-#include "../lock_set.hpp"
+#include "../graphics/lock_set.hpp"
 
 namespace hombre {
 

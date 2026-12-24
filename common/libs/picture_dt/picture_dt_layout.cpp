@@ -24,7 +24,7 @@
 #include "picture_dt_internal.hpp"
 
 #include "../dos/dos.hpp"
-#include "../lock_set.hpp"
+#include "../graphics/lock_set.hpp"
 #include "../tags.hpp"
 
 namespace hombre {

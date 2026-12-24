@@ -29,8 +29,8 @@
 #include "chrome_palette.hpp"
 #include "chrome_skins.hpp"
 #include "graphics/graphics.hpp"
+#include "graphics/lock_set.hpp"
 #include "intuition/intuition.hpp"
-#include "lock_set.hpp"
 
 namespace hombre::chrome {
 

@@ -23,7 +23,7 @@
 
 #include "intuition_internal.hpp"
 
-#include "../lock_set.hpp"
+#include "../graphics/lock_set.hpp"
 
 namespace hombre {
 

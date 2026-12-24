@@ -23,8 +23,8 @@
 
 #include "intuition_internal.hpp"
 
+#include "../graphics/lock_set.hpp"
 #include "../input_device/input_device.hpp"
-#include "../lock_set.hpp"
 
 namespace hombre {
 

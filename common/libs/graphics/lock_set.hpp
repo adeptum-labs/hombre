@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "exec/exec.hpp"
+#include "../../types.hpp"
+#include "../exec/exec.hpp"
 
 #include <vector>
 

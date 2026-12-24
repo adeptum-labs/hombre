@@ -23,7 +23,7 @@
 
 #include "lock_set.hpp"
 
-#include "graphics/graphics.hpp"
+#include "graphics.hpp"
 
 #include <algorithm>
 

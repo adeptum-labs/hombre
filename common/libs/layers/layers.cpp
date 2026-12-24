@@ -24,7 +24,7 @@
 #include "layers.hpp"
 
 #include "../../log.hpp"
-#include "../lock_set.hpp"
+#include "../graphics/lock_set.hpp"
 
 #include <algorithm>
 

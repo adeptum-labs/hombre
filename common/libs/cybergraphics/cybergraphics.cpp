@@ -25,7 +25,7 @@
 
 #include "../display_modes.hpp"
 #include "../graphics/graphics.hpp"
-#include "../lock_set.hpp"
+#include "../graphics/lock_set.hpp"
 #include "../raster.hpp"
 #include "../tags.hpp"
 

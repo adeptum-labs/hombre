@@ -24,8 +24,8 @@
 #include "intuition_internal.hpp"
 
 #include "../../hid_mouse.hpp"
+#include "../graphics/lock_set.hpp"
 #include "../keymap_library/keymap_library.hpp"
-#include "../lock_set.hpp"
 
 namespace hombre {
 
