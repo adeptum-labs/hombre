@@ -34,7 +34,11 @@
 #include "../apic.hpp"
 #include "../boot_disk.hpp"
 #include "../clock.hpp"
+#include "../devlink_input.hpp"
 #include "../failsafe.hpp"
+#include "../hda.hpp"
+#include "../monitor.hpp"
+#include "../net.hpp"
 #include "../panic.hpp"
 #include "../percpu.hpp"
 #include "../private_map.hpp"
@@ -42,6 +46,8 @@
 #include "../task_cores.hpp"
 #include "../usb_keyboard.hpp"
 
+#include "../../common/hid_mouse.hpp"
+#include "../../common/idle_pace.hpp"
 #include "../../common/serial.hpp"
 
 namespace hombre {
@@ -49,6 +55,36 @@ namespace hombre {
 namespace amiga {
 
 namespace {
+
+// The front screen's planes the tick compares with what was drawn, and the
+// host pixels it stores at most for the rows that differ: a 640 by 256
+// screen of one plane is looked through in 5 ms, and the framebuffer work
+// stays about 128 KiB a tick, however large the framebuffer is.
+constexpr u32 kWatchBytesPerTick = 4096;
+constexpr u64 kWatchPixelsPerTick = 32768;
+
+// What the machine looks like to the question whether the boot processor's
+// tick may come slow.
+IdleQuiet idle_quiet(bool all_idle) {
+    IdleQuiet quiet{};
+    quiet.all_cores_idle = all_idle;
+    quiet.display_taken = m68k_display_taken();
+    quiet.sound = sound_to_play() || hda_stream_running();
+    quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
+    quiet.monitor_open = monitor_window_open();
+    quiet.keys_held = usb_keys_held();
+    // In this order, so that input the tick reads meanwhile is not after now.
+    quiet.last_input_us = usb_input_last_us();
+    quiet.last_network_us = net_last_activity_us();
+    quiet.now_us = clock_us();
+    quiet.next_deadline_us = exec.next_deadline_us();
+    return quiet;
+}
+
+// Asked by the first processor before a halt of its own, with the lock held.
+bool may_slow_first(void*, bool all_idle) {
+    return boot_tick_may_slow(idle_quiet(all_idle));
+}
 
 // A task holding Forbid keeps the polls out, but not its sound.
 void task_host_forbidden_poll(void*) {
@@ -218,6 +254,30 @@ void m68k_timer_wake() {
 void m68k_timer_tick(const TrapFrame& frame, bool slice_end) {
     task_cores_tick(frame, slice_end, jit);
     raise_program_interrupt();
+}
+
+void m68k_pointer_tick() {
+    report_audio();
+    if (!amiga_display_ready) {
+        run_blitter_without_display();
+        return;
+    }
+    follow_chip_input();
+    feed_chip_keys_from_tick();
+    (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
+    amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
+    amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
+    amiga_hardware.set_link_stick(1, devlink_input_stick(1));
+    amiga_hardware.set_link_stick(2, devlink_input_stick(2));
+    const u64 from = __builtin_ia32_rdtsc();
+    chipset_tick();
+    chipset_meter.tick_took(__builtin_ia32_rdtsc() - from);
+    report_chipset();
+    if (!chipset_shown) {
+        (void)amiga_display.redraw_written_if_idle(machine, display.front_screen,
+                                                   kWatchBytesPerTick, kWatchPixelsPerTick);
+    }
+    (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }
 
 bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]) {

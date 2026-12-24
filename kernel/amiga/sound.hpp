@@ -25,7 +25,6 @@
 
 #include "../../common/audio_stats.hpp"
 #include "../../common/hardware/paula_mixer.hpp"
-#include "../../common/idle_pace.hpp"
 #include "../../common/monitor_prefs.hpp"
 
 // What the PC plays: audio.device's sound and what programs have Paula's
@@ -44,12 +43,10 @@ i8 read_chip_sample(void*, u32 address);
 // The master volume.
 monitor_prefs::Volume current_volume();
 
-// What the machine looks like to the question whether the boot processor's
-// tick may come slow.
-IdleQuiet idle_quiet(bool all_idle);
-
-// Asked by the first processor before a halt of its own, with the lock held.
-bool may_slow_first(void*, bool all_idle);
+// Whether anything is to be heard: audio.device plays or waits for a
+// cycle, or Paula's sound path is still active: a channel's DMA is on, a
+// voice plays, is held or ramps out, or the output filter decays.
+bool sound_to_play();
 
 // The sound card asks for frames as it plays them. Without one,
 // audio.device still plays in real time, its frames dropped, so programs

@@ -23,15 +23,12 @@
 
 #include "sound.hpp"
 
-#include "chipset.hpp"
 #include "machine.hpp"
 #include "run.hpp"
 
 #include "../clock.hpp"
 #include "../hda.hpp"
 #include "../monitor.hpp"
-#include "../net.hpp"
-#include "../usb_keyboard.hpp"
 
 namespace hombre {
 
@@ -120,16 +117,6 @@ u32 audio_fill(void*, i16* out, u32 frames) {
 
 void audio_resync(void*) { amiga_hardware.custom().paula().resync(); }
 
-// Whether anything is to be heard: audio.device plays or waits for a
-// cycle, or Paula's sound path is still active: a channel's DMA is on, a
-// voice plays, is held or ramps out, or the output filter decays.
-bool sound_to_play() {
-    if (audio_device.active()) {
-        return true;
-    }
-    return amiga_hardware.custom().paula().sounding() || hardware_sound_active();
-}
-
 }
 
 constinit AudioFigures audio_figures{};
@@ -147,24 +134,11 @@ monitor_prefs::Volume current_volume() {
     return {master & ~kMasterMuted, (master & kMasterMuted) != 0};
 }
 
-IdleQuiet idle_quiet(bool all_idle) {
-    IdleQuiet quiet{};
-    quiet.all_cores_idle = all_idle;
-    quiet.display_taken = m68k_display_taken();
-    quiet.sound = sound_to_play() || hda_stream_running();
-    quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
-    quiet.monitor_open = monitor_window_open();
-    quiet.keys_held = usb_keys_held();
-    // In this order, so that input the tick reads meanwhile is not after now.
-    quiet.last_input_us = usb_input_last_us();
-    quiet.last_network_us = net_last_activity_us();
-    quiet.now_us = clock_us();
-    quiet.next_deadline_us = exec.next_deadline_us();
-    return quiet;
-}
-
-bool may_slow_first(void*, bool all_idle) {
-    return boot_tick_may_slow(idle_quiet(all_idle));
+bool sound_to_play() {
+    if (audio_device.active()) {
+        return true;
+    }
+    return amiga_hardware.custom().paula().sounding() || hardware_sound_active();
 }
 
 void pump_audio() {

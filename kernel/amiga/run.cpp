@@ -38,7 +38,6 @@
 #include "../boot_log.hpp"
 #include "../clock.hpp"
 #include "../code_region.hpp"
-#include "../devlink_input.hpp"
 #include "../g80/g80_display_api.hpp"
 #include "../gfx_select.hpp"
 #include "../guest_map.hpp"
@@ -192,7 +191,8 @@ void open_amiga_screen(const BootInfo& info) {
         return;
     }
     constexpr char title[] = "Hombre Workbench";
-    const u32 new_screen = exec.alloc_mem(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 new_screen =
+        exec.alloc_mem(ndk::NewScreen_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     const u32 title_at = exec.alloc_mem(sizeof(title), ndk::MEMF_PUBLIC);
     if (new_screen == 0 || title_at == 0) {
         fail("no memory for the screen");
@@ -1056,13 +1056,6 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     }
 }
 
-// The front screen's planes the tick compares with what was drawn, and the
-// host pixels it stores at most for the rows that differ: a 640 by 256
-// screen of one plane is looked through in 5 ms, and the framebuffer work
-// stays about 128 KiB a tick, however large the framebuffer is.
-constexpr u32 kWatchBytesPerTick = 4096;
-constexpr u64 kWatchPixelsPerTick = 32768;
-
 }
 
 constinit m68k::Machine machine{};
@@ -1107,30 +1100,6 @@ using namespace amiga;
 
 u64 m68k_code_fault_exit(u64 rip) {
     return jit.fault_exit_for(rip);
-}
-
-void m68k_pointer_tick() {
-    report_audio();
-    if (!amiga_display_ready) {
-        run_blitter_without_display();
-        return;
-    }
-    follow_chip_input();
-    feed_chip_keys_from_tick();
-    (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
-    amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
-    amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);
-    amiga_hardware.set_link_stick(1, devlink_input_stick(1));
-    amiga_hardware.set_link_stick(2, devlink_input_stick(2));
-    const u64 from = __builtin_ia32_rdtsc();
-    chipset_tick();
-    chipset_meter.tick_took(__builtin_ia32_rdtsc() - from);
-    report_chipset();
-    if (!chipset_shown) {
-        (void)amiga_display.redraw_written_if_idle(machine, display.front_screen,
-                                                   kWatchBytesPerTick, kWatchPixelsPerTick);
-    }
-    (void)amiga_display.move_pointer_if_idle(&shown_pointer_at);
 }
 
 // The front screen's mode changes from task context while the pump reads

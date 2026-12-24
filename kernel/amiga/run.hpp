@@ -81,9 +81,9 @@ u64 m68k_code_fault_exit(u64 rip);
 bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]);
 
 // Runs the 68000 program at `path` on the boot volume with the argument
-// line `args`, as translated code over exec and dos. The guest gets 16 MiB
-// of memory from `pages`, seen through a 24-bit address bus as on a 68000,
-// and the run stops after 2^24 blocks.
+// line `args`, as translated code over exec and dos. The guest gets the
+// memory the PC can spare, up to the guest's limit, seen through a 32-bit
+// address bus, and the program runs as long as it needs.
 //
 // The serial console shows "m68k: running <path>", the program's output
 // (bytes outside printable ASCII other than newline and tab show as '.'),
@@ -92,10 +92,11 @@ bool m68k_task_of_cpu(u32 cpu_id, char (&name)[32]);
 // <path>". Diagnostics of the native libraries appear as lines of their
 // own. A setup step that fails logs one "m68k: " line.
 //
-// With several processors online its tasks run on all of them, and it does
-// not return: once the boot task is done it logs "halting" and stops the
-// machine as a failure does, leaving the monitor on F12.
-// With one it returns.
+// With several processors online its tasks run on all of them. It does not
+// return once the system has started: when the boot shell ends, the boot task
+// sleeps and the other tasks go on. When a setup step fails it returns with
+// one processor; with several it logs "halting" and stops the machine as a
+// failure does, leaving the monitor on F12.
 //
 // Call it once per boot, after mem_init and after the lower half is gone.
 // drives holds the volume in each drive. With none to boot from, DF0: is
