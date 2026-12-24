@@ -22,16 +22,13 @@
  */
 
 #include "libs/input_device/input_device.hpp"
-#include "check.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
-#include <cstring>
 #include <initializer_list>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -46,7 +43,6 @@ constexpr u32 kStack = 0x8000;
 constexpr u32 kData = 0x9000;
 constexpr u32 kNames = 0x9800;
 constexpr u32 kFreeStart = 0x10000;
-constexpr usize kRegion = 1 << 20;
 
 // The handlers, as m68k-linux-gnu-as assembles them. Each is called with
 // the events in A0 and is_Data in A1 and returns the events in D0.
@@ -69,21 +65,7 @@ const std::initializer_list<u16> kForbidder = {0x4EAE, 0xFF7C, 0x2008, 0x4E75};
 Jit g_jit;
 Exec g_exec;
 InputDevice g_input;
-std::vector<std::string> g_lines;
 std::vector<InputEventData> g_sunk;
-
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
-
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
 
 u32 logged_count(const std::string& text) {
     u32 count = 0;
@@ -151,92 +133,33 @@ InputEventData move(i16 x, i16 y) {
 
 // Guest memory, the Jit, exec on a host whose tasks never switch, and an
 // open input.device with its sink captured. The test runs as the boot task.
-class Rig {
+class Rig : public GuestRig {
 public:
-    Rig() : memory_(kTestGuestBytes) {
-        fd_ = memfd_create("input_device", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
+    Rig() : GuestRig(g_jit, g_exec) {
         g_sunk.clear();
-        g_log = capture;
         g_exec.set_task_host(TaskHost{fake_create, nullptr, fake_destroy, fake_slice_over,
                                       fake_poll, fake_idle, fake_now_us, &now_us});
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_input.init(m, g_exec));
         g_input.set_sink(sink, nullptr);
         m.cpu.a[7] = kStack;
-        for (u32 i = 0; i < TC_SIZE; ++i) {
-            put8(kData + i, 0);
-        }
-        put8(kData + LN_TYPE, NT_TASK);
-        put32(kData + TC_SIGALLOC, 0x0000FFFF);
-        g_exec.set_this_task(kData);
+        run_as_task(kData);
         open_device();
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_task_host(TaskHost{});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     u64 now_us = 5'250'000;
     u32 request = 0;
 
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
+    // Flushes the Jit too: the tests also run code by other ways than call().
     u32 code(u32 at, std::initializer_list<u16> words) {
-        for (u16 w : words) {
-            put16(at, w);
-            at += 2;
-        }
+        const u32 end = GuestRig::code(at, words);
         g_jit.flush();
-        return at;
+        return end;
     }
 
-    u32 str(u32 at, const char* s) {
-        for (usize i = 0; i <= std::strlen(s); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        return at;
-    }
-
-    // JSR -offset(A6) with A6 = lib, then the Halt stub.
     ExitReason call(u32 lib, u32 offset) {
-        code(kCall, {0x4EAE, static_cast<u16>(0x10000 - offset), 0x4EF8, 0x0400});
-        m.cpu.a[6] = lib;
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(1000000);
+        return call_to_halt(kCall, lib, offset);
     }
 
     ExitReason exec(u32 offset) { return call(g_exec.exec_base(), offset); }
@@ -281,11 +204,6 @@ private:
         CHECK_EQ(m.cpu.d[0], 0u);
         CHECK_EQ(get32(request + io_Device), g_input.device_base());
     }
-
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 void with_no_handler_events_go_straight_to_the_sink() {
