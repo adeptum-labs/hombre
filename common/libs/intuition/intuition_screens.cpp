@@ -165,33 +165,14 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
 }
 
 void read_tags(Bus& b, u32 tags, OpenArgs& a) {
-    u32 item = tags;
     u32 budget = Intuition::kMaxTagItems;
-    while (item != 0 && budget != 0) {
-        const u32 tag = b.r32(item + ndk::ti_Tag);
-        // Neither TAG_DONE nor TAG_IGNORE has data.
-        const u32 data = tag > ndk::TAG_IGNORE ? b.r32(item + ndk::ti_Data) : 0;
+    while (const u32 item = tags::next(b, tags, budget)) {
+        const u32 tag = b.r32(item);
+        const u32 data = b.r32(item + 4);
         if (!b.ok()) {
             return;
         }
-        --budget;
-        switch (tag) {
-        case ndk::TAG_DONE:
-            return;
-        case ndk::TAG_IGNORE:
-            item += ndk::ti_SIZEOF;
-            break;
-        case ndk::TAG_MORE:
-            item = data;
-            break;
-        case ndk::TAG_SKIP:
-            item += ndk::ti_SIZEOF * (data + 1);
-            break;
-        default:
-            apply_tag(a, tag, data);
-            item += ndk::ti_SIZEOF;
-            break;
-        }
+        apply_tag(a, tag, data);
     }
 }
 
