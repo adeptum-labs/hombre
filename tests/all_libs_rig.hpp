@@ -26,9 +26,9 @@
 // Exec with every native library and device in it.
 
 #include "libs/audio_device/audio_device.hpp"
-#include "libs/con_handler.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
+#include "libs/dos/con_handler.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/expansion_library/expansion_library.hpp"
 #include "libs/gadtools/gadtools.hpp"

@@ -31,7 +31,7 @@
 #include "../../common/libs/audio_device/audio_device.hpp"
 #include "../../common/libs/bsdsocket/bsdsocket.hpp"
 #include "../../common/libs/cia_resource/cia_resource.hpp"
-#include "../../common/libs/con_handler.hpp"
+#include "../../common/libs/dos/con_handler.hpp"
 #include "../../common/libs/dos/dos.hpp"
 #include "../../common/libs/exec/exec.hpp"
 #include "../../common/libs/gfx.hpp"

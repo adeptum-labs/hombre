@@ -196,7 +196,8 @@ KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000 --gc-sections
 # GCC caps the code inlining adds only in units above large-unit-insns. The
 # libraries and the 68k runner, split over several sources, fall below it
 # file by file, so the cap is applied to them as it was to their single
-# sources, so the split does not grow the kernel.
+# sources, so the split does not grow the kernel. A file that joins one of
+# their folders gets it too.
 SPLIT_LIBS := exec dos intuition workbench graphics gadtools picture_dt
 $(foreach l,$(SPLIT_LIBS),$(BUILD)/common/libs/$(l)/%.o): KCXXFLAGS += --param large-unit-insns=1
 $(BUILD)/kernel/amiga/%.o: KCXXFLAGS += --param large-unit-insns=1

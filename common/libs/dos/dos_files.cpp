@@ -25,7 +25,7 @@
 
 #include "../../private_spaces.hpp"
 #include "../../table_memory.hpp"
-#include "../con_handler.hpp"
+#include "con_handler.hpp"
 
 namespace hombre {
 

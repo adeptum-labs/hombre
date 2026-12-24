@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "../con_spec.hpp"
-#include "../slot_list.hpp"
-#include "../types.hpp"
+#include "../../con_spec.hpp"
+#include "../../slot_list.hpp"
+#include "../../types.hpp"
 
 // The CON: and RAW: handlers. Each Open of such a name gets a window of its
 // own on the default screen, with a console.device unit in it, and a
