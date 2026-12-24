@@ -589,6 +589,74 @@ void fat_partitions_in_a_gpt_are_found() {
     CHECK_EQ(parts[1].sector_count, 3200u);
 }
 
+void gpt_entries_that_cross_a_sector_boundary_are_found() {
+    // Three entries of 384 bytes: the first is unused, the second runs past
+    // the disk and the third ends in the sector after the one it starts in.
+    constexpr u32 entry_bytes = 384;
+    Disk d{std::vector<u8>(8192 * sector_bytes, 0)};
+    place(d.image, 4096, build_rdb_disk(geometry(100), {RdbPartitionSpec{"GPT0", 52, 99}}));
+    write_gpt(d.image, {});
+    u8* array = d.image.data() + 2 * sector_bytes;
+    std::memcpy(array + entry_bytes, kBasicData, 16);
+    put_u64(array + entry_bytes + 32, 1000);
+    put_u64(array + entry_bytes + 40, 8192);
+    std::memcpy(array + 2 * entry_bytes, kBasicData, 16);
+    put_u64(array + 2 * entry_bytes + 32, 4096);
+    put_u64(array + 2 * entry_bytes + 40, 7295);
+    array[3 * entry_bytes - 1] = 0x5A;
+    u8* header = d.image.data() + sector_bytes;
+    put_u32(header + 80, 3);
+    put_u32(header + 84, entry_bytes);
+    put_u32(header + 88, pc_partitions_detail::crc32(array, 3 * entry_bytes));
+    fix_gpt_header(d.image, 1);
+
+    FatPartition fat[4];
+    u32 count = 0;
+    CHECK_EQ(fat_scan(d, fat, 4, count), FatScan::Ok);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(fat[0].start_lba, 4096u);
+    CHECK_EQ(fat[0].sector_count, 3200u);
+
+    AmigaPartitions parts;
+    CHECK_EQ(scan(d, parts), RdbError::Ok);
+    CHECK_EQ(parts.table, PcTable::Gpt);
+    CHECK_EQ(parts.count, 1u);
+    CHECK_EQ(parts.list[0].disk_first_sector, u64{4096} + u64{52} * 32);
+
+    // The walk itself passes over the unused entry and hands out whole ones.
+    u32 used = 0;
+    u8 last_byte = 0;
+    const pc_partitions_detail::TableDisk disk{read_sector, &d, 1, d.sectors()};
+    pc_partitions_detail::for_each_gpt_entry(disk, 1, [&](u64, u64, const u8* entry) {
+        ++used;
+        last_byte = entry[entry_bytes - 1];
+    });
+    CHECK_EQ(used, 2u);
+    CHECK_EQ(last_byte, 0x5A);
+}
+
+void only_the_amiga_scan_takes_a_gpt_entry_from_sector_0() {
+    RdbGeometry g = geometry(100);
+    g.rdsk_block = 8;
+    Disk d{build_rdb_disk(g, {RdbPartitionSpec{"GPT0", 52, 99}})};
+    write_gpt(d.image, {{0, d.sectors() - 1, true}});
+    set_gpt_type(d.image, 0, kBasicData);
+    AmigaPartitions amiga;
+    CHECK_EQ(scan(d, amiga), RdbError::Ok);
+    CHECK_EQ(amiga.table, PcTable::Gpt);
+    CHECK_EQ(amiga.count, 1u);
+    FatPartition fat[4];
+    u32 count = 0;
+    CHECK_EQ(fat_scan(d, fat, 4, count), FatScan::Ok);
+    CHECK_EQ(count, 0u);
+
+    // Not even that scan takes one that ends past the disk.
+    write_gpt(d.image, {{0, d.sectors(), true}});
+    CHECK_EQ(scan(d, amiga), RdbError::Ok);
+    CHECK_EQ(amiga.table, PcTable::Gpt);
+    CHECK_EQ(amiga.count, 0u);
+}
+
 void a_bad_primary_gpt_header_uses_the_backup() {
     Disk d{std::vector<u8>(8192 * sector_bytes, 0)};
     write_gpt(d.image, {{100, 199, true}});
@@ -712,6 +780,8 @@ int main() {
     a_fat_boot_sector_with_a_used_mbr_entry_is_no_superfloppy();
     a_hostile_boot_sector_is_no_superfloppy();
     fat_partitions_in_a_gpt_are_found();
+    gpt_entries_that_cross_a_sector_boundary_are_found();
+    only_the_amiga_scan_takes_a_gpt_entry_from_sector_0();
     a_bad_primary_gpt_header_uses_the_backup();
     a_gpt_that_lies_about_its_entry_array_is_refused();
     fat_partitions_with_4096_byte_sectors_are_found();

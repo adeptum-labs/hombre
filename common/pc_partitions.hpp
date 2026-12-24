@@ -564,11 +564,13 @@ inline GptRead gpt_array_crc(const TableDisk& disk, const GptHeader& header, u32
     return GptRead::Ok;
 }
 
-// The FAT partitions of one GPT copy. The header and the entry array are
-// checked with their CRC32s before any entry is looked at, and an entry that
-// leaves the disk is ignored.
-inline GptRead scan_fat_gpt_at(const TableDisk& disk, u64 header_lba, FatPartition* out,
-                               u32 max, u32& count) {
+// Calls visit(first LBA, last LBA, entry) for every used entry of one GPT
+// copy, in table order. The header and the entry array are checked with their
+// CRC32s before any entry is looked at. The LBAs are passed as the entry has
+// them, so the visitor checks the range. An entry crossing a sector boundary
+// is assembled from the two sectors it touches.
+template <typename Visitor>
+inline GptRead for_each_gpt_entry(const TableDisk& disk, u64 header_lba, Visitor visit) {
     GptHeader header;
     const GptRead header_result = read_gpt_header(disk, header_lba, header);
     if (header_result != GptRead::Ok) {
@@ -599,18 +601,24 @@ inline GptRead scan_fat_gpt_at(const TableDisk& disk, u64 header_lba, FatPartiti
         for (u32 b = 0; b < 16; ++b) {
             used = used || entry[b] != 0;
         }
-        if (!used || !gpt_fat(entry)) {
-            continue;
+        if (used) {
+            visit(le64(entry + 32), le64(entry + 40), entry);
         }
-        const u64 first = le64(entry + 32);
-        const u64 last = le64(entry + 40);
-        if (!inside_disk(first, last >= first ? last - first + 1 : 0, disk.lbas)) {
-            continue;
-        }
-        add_fat_partition(out, max, count, first, last - first + 1, FatPartitionKind::Gpt, 0,
-                          disk.scale);
     }
     return GptRead::Ok;
+}
+
+// The FAT partitions of one GPT copy. An entry that leaves the disk is
+// ignored.
+inline GptRead scan_fat_gpt_at(const TableDisk& disk, u64 header_lba, FatPartition* out,
+                               u32 max, u32& count) {
+    return for_each_gpt_entry(disk, header_lba, [&](u64 first, u64 last, const u8* entry) {
+        if (gpt_fat(entry) &&
+            inside_disk(first, last >= first ? last - first + 1 : 0, disk.lbas)) {
+            add_fat_partition(out, max, count, first, last - first + 1, FatPartitionKind::Gpt, 0,
+                              disk.scale);
+        }
+    });
 }
 
 inline GptRead scan_fat_gpt(const TableDisk& disk, FatPartition* out, u32 max, u32& count) {
@@ -624,52 +632,14 @@ inline GptRead scan_fat_gpt(const TableDisk& disk, FatPartition* out, u32 max, u
     return result;
 }
 
-// Scans one GPT copy: its header, its entry array, then every used entry that
-// lies inside the disk. An entry crossing a sector boundary is assembled from
-// the two sectors it touches.
+// Scans every used entry of one GPT copy that lies inside the disk.
 inline GptRead scan_gpt_at(const TableDisk& disk, u64 header_lba, AmigaPartitions& out) {
-    GptHeader header;
-    const GptRead header_result = read_gpt_header(disk, header_lba, header);
-    if (header_result != GptRead::Ok) {
-        return header_result;
-    }
-    u32 array_crc = 0;
-    const GptRead crc_result = gpt_array_crc(disk, header, array_crc);
-    if (crc_result != GptRead::Ok) {
-        return crc_result;
-    }
-    if (array_crc != header.array_crc) {
-        return GptRead::Bad;
-    }
-    u8 block[2 * sector_bytes];
-    for (u32 i = 0; i < header.entry_count; ++i) {
-        const u64 offset = u64{i} * header.entry_size;
-        const u64 array_sector = offset / sector_bytes;
-        const u32 within = static_cast<u32>(offset % sector_bytes);
-        if (!disk.read_lba(header.entry_lba, block, array_sector)) {
-            return GptRead::Io;
+    return for_each_gpt_entry(disk, header_lba, [&](u64 first, u64 last, const u8*) {
+        if (first <= last && last < disk.lbas) {
+            scan_container(disk.read, disk.ctx, first * disk.scale,
+                           (last - first + 1) * disk.scale, PartitionSource::Gpt, out);
         }
-        if (within + header.entry_size > sector_bytes &&
-            !disk.read_lba(header.entry_lba, block + sector_bytes, array_sector + 1)) {
-            return GptRead::Io;
-        }
-        const u8* entry = block + within;
-        bool used = false;
-        for (u32 b = 0; b < 16; ++b) {
-            used = used || entry[b] != 0;
-        }
-        if (!used) {
-            continue;
-        }
-        const u64 first = le64(entry + 32);
-        const u64 last = le64(entry + 40);
-        if (first > last || last >= disk.lbas) {
-            continue;
-        }
-        scan_container(disk.read, disk.ctx, first * disk.scale, (last - first + 1) * disk.scale,
-                       PartitionSource::Gpt, out);
-    }
-    return GptRead::Ok;
+    });
 }
 
 // The primary GPT header, or the backup at the disk's last sector when the
