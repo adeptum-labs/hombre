@@ -37,10 +37,10 @@
 #include "image/decode.hpp"
 #include "image/remap.hpp"
 #include "check.hpp"
+#include "guest_rig.hpp"
 #include "image_fixtures.hpp"
 #include "ofs_writer.hpp"
 #include "png_icon_fixtures.hpp"
-#include "test_guest.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -48,14 +48,13 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+using namespace guest_rig;
 using namespace hombre::png_icon_fixtures;
 namespace icon_tag = hombre::icon_detail::tag;
 
@@ -136,18 +135,6 @@ Graphics g_graphics;
 Intuition g_intuition;
 GadTools g_gadtools;
 DisplayState g_display;
-std::vector<std::string> g_lines;
-
-void capture(const char* line) { g_lines.push_back(line); }
-
-bool logged(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line == text) {
-            return true;
-        }
-    }
-    return false;
-}
 
 u32 logged_count(const std::string& text) {
     u32 count = 0;
@@ -481,33 +468,17 @@ bool read_image_block(void* ctx, u32 block, u8* out) {
     return true;
 }
 
-// One memfd mapped twice for the code region, 16 MiB of guest memory, the
-// Jit and the native libraries over them, with the Workbench's screen open
-// and made the default one. A second drive after the floppy drives holds
-// its image as a hard disk partition.
-class Rig {
+// The shared rig with the native libraries over it and the Workbench's
+// screen open and made the default one. A second drive after the floppy
+// drives holds its image as a hard disk partition.
+class Rig : public GuestRig {
 public:
     explicit Rig(const std::vector<AdfFile>& files = test_files(),
                  std::vector<u8> second = {}, u32 second_drive = 1, u32 depth = 2,
                  u32 screen_height = 400, u32 mode_id = 0)
-        : memory_(kTestGuestBytes),
+        : GuestRig(g_jit, g_exec),
           image_(build_adf("HombreTest", false, files)),
           second_image_(std::move(second)) {
-        fd_ = memfd_create("workbench", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
-        g_log = capture;
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
         if (second_image_.empty()) {
@@ -545,49 +516,14 @@ public:
     }
 
     ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
         g_intuition.set_default_screen(0);
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
     }
 
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     AdfVolume volume{};
     AdfVolume second_volume{};
     Workbench workbench;
     u32 screen = 0;
     u32 free_bytes() const { return g_exec.free_bytes(); }
-
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    std::string str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0 && s.size() < 4096) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
 
     u32 open_screen(u32 depth, u32 height, u32 mode_id = 0) {
         put16(kData + ns_Width, 640);
@@ -635,19 +571,12 @@ public:
         return nullptr;
     }
 
-    std::string window_title(u32 window) const { return str(get32(window + wd_Title)); }
+    std::string window_title(u32 window) const { return read_str(get32(window + wd_Title)); }
 
     // JSR -lvo(A6) with A6 = base, from hand-written 68000 code.
     ExitReason call(u32 base, u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, static_cast<u32>(0x10000 - lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = base;
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(1000000);
+        return call_to_halt(kCall, base, lvo);
     }
 
     // Calls the vector, which must return; D0 is what it gave.
@@ -814,20 +743,13 @@ public:
         return place;
     }
 
-    u32 put_string(u32 at, const std::string& text) {
-        for (usize i = 0; i <= text.size(); ++i) {
-            put8(at + static_cast<u32>(i), i < text.size() ? static_cast<u8>(text[i]) : 0);
-        }
-        return at;
-    }
-
     void rescan(const std::string& path) {
-        CHECK(workbench.update_workbench(put_string(kData + 0x400, path)));
+        CHECK(workbench.update_workbench(str(kData + 0x400, path)));
     }
 
     // CreateDir and UnLock through dos.library.
     void make_dir(const std::string& path) {
-        m.cpu.d[1] = put_string(kData + 0x500, path);
+        m.cpu.d[1] = str(kData + 0x500, path);
         const u32 lock = result(g_dos.dos_base(), dos_lvo::CreateDir);
         CHECK(lock != 0);
         m.cpu.d[1] = lock;
@@ -835,13 +757,8 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-    std::vector<u8> memory_;
     std::vector<u8> image_;
     std::vector<u8> second_image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 // The Icons menu's items, one bit for each, Open in bit 0.
@@ -875,7 +792,7 @@ u32 open_hasklig(Rig& r, u32 attr, u32 name, u32 y_size) {
     r.put16(attr + ta_YSize, y_size);
     r.put8(attr + ta_Style, 0);
     r.put8(attr + ta_Flags, 0);
-    r.put_string(name, "hasklig.font");
+    r.str(name, "hasklig.font");
     const u32 font = g_graphics.open_font(attr);
     CHECK(font != 0);
     return font;
@@ -893,7 +810,7 @@ u32 put_font_config(Rig& r, u32 at, u32 font, u32 mode, u32 front, u32 back) {
     r.put16(at + 12 + ta_YSize, 8);
     r.put8(at + 12 + ta_Style, 0);
     r.put8(at + 12 + ta_Flags, 0);
-    r.put_string(at + 20, "topaz.font");
+    r.str(at + 20, "topaz.font");
     return at;
 }
 
@@ -1052,7 +969,7 @@ void start_starts_the_workbench_once() {
 }
 
 u32 workbench_task_tag(Rig& r) {
-    r.m.cpu.a[1] = r.put_string(kData + 0x400, "workbench.task");
+    r.m.cpu.a[1] = r.str(kData + 0x400, "workbench.task");
     return r.result(g_exec.exec_base(), exec_lvo::FindResident);
 }
 
@@ -1064,7 +981,7 @@ void workbench_task_resident_is_on_the_array() {
     CHECK_EQ(r.get8(tag + RT_FLAGS), 0u);
     CHECK_EQ(r.get32(tag + RT_INIT), 0u);
     CHECK_EQ(r.get8(tag + RT_TYPE), NT_TASK);
-    CHECK(r.str(r.get32(tag + RT_NAME)) == "workbench.task");
+    CHECK(r.read_str(r.get32(tag + RT_NAME)) == "workbench.task");
     for (const u32 entry : {26u, 34u, 42u}) {
         CHECK_EQ(r.get32(tag + entry), 0u);
         const u32 opcode = r.get16(tag + entry + 4);
@@ -1145,7 +1062,7 @@ void the_title_asks_avail_mem() {
     source.free = 3ull << 30;
     g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighSource::read});
     r.workbench.open_desktop();
-    const std::string title = r.str(r.get32(r.screen + sc_Title));
+    const std::string title = r.read_str(r.get32(r.screen + sc_Title));
     CHECK(title.find(" graphics mem  0.000 KB other mem") != std::string::npos);
     CHECK(logged("workbench: title other mem 0"));
     g_exec.set_high_figures_source(HighFiguresSource{});
@@ -1169,7 +1086,7 @@ void the_title_counts_high_memory() {
     source.free = 3ull << 30;
     g_exec.set_high_figures_source(HighFiguresSource{&source, &FakeHighSource::read});
     r.workbench.open_desktop();
-    const std::string title = r.str(r.get32(r.screen + sc_Title));
+    const std::string title = r.read_str(r.get32(r.screen + sc_Title));
     CHECK(title == "Hombre Workbench  1.000 MB graphics mem  3.000 GB other mem");
     g_exec.write_vector(g_exec.exec_base(), g_exec.exec_base() - exec_lvo::AvailMem, old);
     g_exec.set_high_figures_source(HighFiguresSource{});
@@ -1200,7 +1117,7 @@ void desktop_shows_the_volumes_and_their_menus() {
     CHECK_EQ(r.get16(backdrop.window + wd_Height), 386u);
     CHECK_EQ(r.get32(backdrop.window + 28), r.workbench.menu());  // wd_MenuStrip
 
-    const std::string title = r.str(r.get32(r.screen + sc_Title));
+    const std::string title = r.read_str(r.get32(r.screen + sc_Title));
     // "<free chip> graphics mem  <free fast> other mem", each a share of its region.
     const std::string prefix = "Hombre Workbench  ";
     const std::string chip_label = " graphics mem  ";
@@ -1481,12 +1398,12 @@ void tool_startup_message_has_the_documented_layout() {
     CHECK_EQ(r.get32(message + sm_Process), 0x1234u + pr_MsgPort);
     CHECK_EQ(r.get32(message + sm_Segment), 0x5678u);
     CHECK_EQ(r.get32(message + sm_NumArgs), 1u);
-    CHECK(r.str(r.get32(message + sm_ToolWindow)) == "CON:0/0/100/50/Tiny");
+    CHECK(r.read_str(r.get32(message + sm_ToolWindow)) == "CON:0/0/100/50/Tiny");
 
     const u32 arglist = r.get32(message + sm_ArgList);
     CHECK_EQ(arglist, message + WBStartup_SIZEOF);
     CHECK_EQ(r.get32(arglist + wa_Lock), locks[0]);
-    CHECK(r.str(r.get32(arglist + wa_Name)) == "Tiny");
+    CHECK(r.read_str(r.get32(arglist + wa_Name)) == "Tiny");
     CHECK_EQ(bytes, WBStartup_SIZEOF + 8 + 5 + 20);
 
     CHECK(g_dos.unlock_path(locks[0]));
@@ -1509,9 +1426,9 @@ void project_startup_names_the_tool_and_the_project() {
 
     const u32 arglist = r.get32(message + sm_ArgList);
     CHECK_EQ(r.get32(arglist + wa_Lock), locks[0]);
-    CHECK(r.str(r.get32(arglist + wa_Name)) == "Tiny");
+    CHECK(r.read_str(r.get32(arglist + wa_Name)) == "Tiny");
     CHECK_EQ(r.get32(arglist + 8 + wa_Lock), locks[1]);
-    CHECK(r.str(r.get32(arglist + 8 + wa_Name)) == "Proj");
+    CHECK(r.read_str(r.get32(arglist + 8 + wa_Name)) == "Proj");
     CHECK_EQ(bytes, WBStartup_SIZEOF + 16 + 5 + 5);
 
     CHECK(g_dos.unlock_path(locks[0]));
@@ -1537,7 +1454,7 @@ void reply_unloads_the_seglist_and_unlocks() {
     CHECK_EQ(tool.lock_count, 1u);
     CHECK(tool.locks[0] != 0);
     const u32 message = r.get32(tool.message + sm_ArgList);
-    CHECK(r.str(r.get32(message + wa_Name)) == "Tiny");
+    CHECK(r.read_str(r.get32(message + wa_Name)) == "Tiny");
 
     const u32 before = r.free_bytes();
     CHECK(r.workbench.tool_reply(tool.message));
@@ -1568,8 +1485,8 @@ void a_project_starts_its_default_tool() {
     const Workbench::RunningTool tool = *started;
     const u32 arglist = r.get32(tool.message + sm_ArgList);
     CHECK_EQ(r.get32(tool.message + sm_NumArgs), 2u);
-    CHECK(r.str(r.get32(arglist + wa_Name)) == "Tiny");
-    CHECK(r.str(r.get32(arglist + 8 + wa_Name)) == "Proj");
+    CHECK(r.read_str(r.get32(arglist + wa_Name)) == "Tiny");
+    CHECK(r.read_str(r.get32(arglist + 8 + wa_Name)) == "Proj");
     CHECK(r.workbench.tool_reply(tool.message));
 }
 
@@ -2023,7 +1940,7 @@ void menu_strip_lists_the_titles_and_disabled_items() {
     const char* titles[] = {"Workbench", "Window", "Icons", "Tools"};
     for (const char* want : titles) {
         CHECK(menu != 0);
-        CHECK(r.str(r.get32(menu + mu_MenuName)) == want);
+        CHECK(r.read_str(r.get32(menu + mu_MenuName)) == want);
         CHECK_EQ(r.get16(menu + mu_Flags), MENUENABLED);
         menu = r.get32(menu + mu_NextMenu);
     }
@@ -2036,40 +1953,40 @@ void menu_strip_lists_the_titles_and_disabled_items() {
 
     const u32 new_drawer = r.get32(windows + mu_FirstItem);
     const u32 open_parent = r.get32(new_drawer + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(new_drawer + mi_ItemFill) + it_IText)) == "New Drawer");
+    CHECK(r.read_str(r.get32(r.get32(new_drawer + mi_ItemFill) + it_IText)) == "New Drawer");
     CHECK_EQ(r.get16(new_drawer + mi_Flags) & ITEMENABLED, ITEMENABLED);
-    CHECK(r.str(r.get32(r.get32(open_parent + mi_ItemFill) + it_IText)) == "Open Parent");
+    CHECK(r.read_str(r.get32(r.get32(open_parent + mi_ItemFill) + it_IText)) == "Open Parent");
     CHECK_EQ(r.get16(open_parent + mi_Flags) & ITEMENABLED, ITEMENABLED);
     CHECK_EQ(r.get16(open_parent + mi_Flags) & ITEMTEXT, ITEMTEXT);
 
     const u32 open = r.get32(icons + mu_FirstItem);
-    CHECK(r.str(r.get32(r.get32(open + mi_ItemFill) + it_IText)) == "Open");
+    CHECK(r.read_str(r.get32(r.get32(open + mi_ItemFill) + it_IText)) == "Open");
     CHECK_EQ(r.get16(open + mi_Flags) & ITEMENABLED, 0u);
     const u32 copy = r.get32(open + mi_NextItem);
     CHECK_EQ(r.get16(copy + mi_Flags) & ITEMENABLED, 0u);
     const u32 rename = r.get32(copy + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(rename + mi_ItemFill) + it_IText)) == "Rename...");
+    CHECK(r.read_str(r.get32(r.get32(rename + mi_ItemFill) + it_IText)) == "Rename...");
     CHECK_EQ(r.get16(rename + mi_Flags) & ITEMENABLED, 0u);
     const u32 information = r.get32(rename + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(information + mi_ItemFill) + it_IText)) == "Information...");
+    CHECK(r.read_str(r.get32(r.get32(information + mi_ItemFill) + it_IText)) == "Information...");
     CHECK_EQ(r.get16(information + mi_Flags) & ITEMENABLED, 0u);
 
     const u32 workbench_items = r.get32(first + mu_FirstItem);
     const u32 redraw_all = r.get32(r.get32(workbench_items + mi_NextItem) + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(redraw_all + mi_ItemFill) + it_IText)) == "Redraw All");
+    CHECK(r.read_str(r.get32(r.get32(redraw_all + mi_ItemFill) + it_IText)) == "Redraw All");
     CHECK_EQ(r.get16(redraw_all + mi_Flags) & ITEMENABLED, ITEMENABLED);
     const u32 update_all = r.get32(redraw_all + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(update_all + mi_ItemFill) + it_IText)) == "Update All");
+    CHECK(r.read_str(r.get32(r.get32(update_all + mi_ItemFill) + it_IText)) == "Update All");
     CHECK_EQ(r.get16(update_all + mi_Flags) & ITEMENABLED, ITEMENABLED);
     const u32 last_message = r.get32(update_all + mi_NextItem);
     CHECK_EQ(r.get16(last_message + mi_Flags) & ITEMENABLED, ITEMENABLED);
     const u32 about = r.get32(last_message + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(about + mi_ItemFill) + it_IText)) == "About...");
+    CHECK(r.read_str(r.get32(r.get32(about + mi_ItemFill) + it_IText)) == "About...");
     CHECK_EQ(r.get16(about + mi_Flags) & ITEMENABLED, ITEMENABLED);
     CHECK_EQ(r.get16(about + mi_Flags) & ITEMTEXT, ITEMTEXT);
 
     const u32 update = r.get32(r.get32(open_parent + mi_NextItem) + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(update + mi_ItemFill) + it_IText)) == "Update");
+    CHECK(r.read_str(r.get32(r.get32(update + mi_ItemFill) + it_IText)) == "Update");
     CHECK_EQ(r.get16(update + mi_Flags) & ITEMENABLED, ITEMENABLED);
 
     // Window > Snapshot opens Window and All; Icons > Snapshot and
@@ -2078,22 +1995,22 @@ void menu_strip_lists_the_titles_and_disabled_items() {
     for (u32 i = 0; i < 6; ++i) {
         window_item = r.get32(window_item + mi_NextItem);
     }
-    CHECK(r.str(r.get32(r.get32(window_item + mi_ItemFill) + it_IText)) == "Snapshot");
+    CHECK(r.read_str(r.get32(r.get32(window_item + mi_ItemFill) + it_IText)) == "Snapshot");
     CHECK_EQ(r.get16(window_item + mi_Flags) & ITEMENABLED, ITEMENABLED);
     const u32 sub_window = r.get32(window_item + mi_SubItem);
     CHECK(sub_window != 0);
-    CHECK(r.str(r.get32(r.get32(sub_window + mi_ItemFill) + it_IText)) == "Window");
+    CHECK(r.read_str(r.get32(r.get32(sub_window + mi_ItemFill) + it_IText)) == "Window");
     const u32 sub_all = r.get32(sub_window + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(sub_all + mi_ItemFill) + it_IText)) == "All");
+    CHECK(r.read_str(r.get32(r.get32(sub_all + mi_ItemFill) + it_IText)) == "All");
     CHECK_EQ(r.get32(sub_all + mi_NextItem), 0u);
     u32 icon_item = r.get32(icons + mu_FirstItem);
     for (u32 i = 0; i < 4; ++i) {
         icon_item = r.get32(icon_item + mi_NextItem);
     }
-    CHECK(r.str(r.get32(r.get32(icon_item + mi_ItemFill) + it_IText)) == "Snapshot");
+    CHECK(r.read_str(r.get32(r.get32(icon_item + mi_ItemFill) + it_IText)) == "Snapshot");
     CHECK_EQ(r.get16(icon_item + mi_Flags) & ITEMENABLED, 0u);
     const u32 unsnapshot = r.get32(icon_item + mi_NextItem);
-    CHECK(r.str(r.get32(r.get32(unsnapshot + mi_ItemFill) + it_IText)) == "Unsnapshot");
+    CHECK(r.read_str(r.get32(r.get32(unsnapshot + mi_ItemFill) + it_IText)) == "Unsnapshot");
     CHECK_EQ(r.get16(unsnapshot + mi_Flags) & ITEMENABLED, 0u);
 
     // Window > View By opens the five views, Icon checked.
@@ -2101,16 +2018,16 @@ void menu_strip_lists_the_titles_and_disabled_items() {
     for (u32 i = 0; i < 8; ++i) {
         view_by = r.get32(view_by + mi_NextItem);
     }
-    CHECK(r.str(r.get32(r.get32(view_by + mi_ItemFill) + it_IText)) == "View By");
+    CHECK(r.read_str(r.get32(r.get32(view_by + mi_ItemFill) + it_IText)) == "View By");
     CHECK_EQ(r.get16(view_by + mi_Flags) & ITEMENABLED, ITEMENABLED);
     u32 view = r.get32(view_by + mi_SubItem);
-    CHECK(r.str(r.get32(r.get32(view + mi_ItemFill) + it_IText)) == "Icon");
+    CHECK(r.read_str(r.get32(r.get32(view + mi_ItemFill) + it_IText)) == "Icon");
     CHECK_EQ(r.get16(view + mi_Flags) & CHECKED, CHECKED);
     const char* views[] = {"Name", "Date", "Size", "Type"};
     for (const char* want : views) {
         view = r.get32(view + mi_NextItem);
         CHECK(view != 0);
-        CHECK(r.str(r.get32(r.get32(view + mi_ItemFill) + it_IText)) == want);
+        CHECK(r.read_str(r.get32(r.get32(view + mi_ItemFill) + it_IText)) == want);
         CHECK_EQ(r.get16(view + mi_Flags) & CHECKED, 0u);
         CHECK_EQ(r.get16(view + mi_Flags) & ITEMENABLED, ITEMENABLED);
     }
@@ -2125,7 +2042,7 @@ void backdrop_toggles_the_root_window() {
     CHECK_EQ(r.get32(backdrop_window + wd_Flags) & WFLG_BACKDROP, WFLG_BACKDROP);
 
     const u32 item = r.get32(r.workbench.menu() + mu_FirstItem);
-    CHECK(r.str(r.get32(r.get32(item + mi_ItemFill) + it_IText)) == "Backdrop");
+    CHECK(r.read_str(r.get32(r.get32(item + mi_ItemFill) + it_IText)) == "Backdrop");
     const u32 flags = r.get16(item + mi_Flags);
     CHECK_EQ(flags & ITEMENABLED, ITEMENABLED);
     CHECK_EQ(flags & (CHECKIT | MENUTOGGLE | CHECKED), static_cast<u32>(CHECKIT | MENUTOGGLE | CHECKED));
@@ -2168,7 +2085,7 @@ void backdrop_toggles_the_root_window() {
     }
     CHECK_EQ(r.find_window("HombreTest:"), drawer);
     CHECK_EQ(r.workbench.window(drawer).window, drawer_window);
-    CHECK(r.str(r.get32(r.screen + sc_Title)).rfind("Hombre Workbench", 0) == 0);
+    CHECK(r.read_str(r.get32(r.screen + sc_Title)).rfind("Hombre Workbench", 0) == 0);
 
     // A double click on the disk in the window finds its drawer open.
     const Workbench::IconEntry& disk = r.workbench.icon(volume);
@@ -4376,7 +4293,7 @@ u32 info_gadget(const Rig& r, const Workbench::InfoRequest& request, u16 id) {
 constexpr u32 kGadgetText = 52;
 
 std::string info_value(const Rig& r, const Workbench::InfoRequest& request, u16 id) {
-    return r.str(r.get32(info_gadget(r, request, id) + kGadgetText));
+    return r.read_str(r.get32(info_gadget(r, request, id) + kGadgetText));
 }
 
 bool info_checked(const Rig& r, const Workbench::InfoRequest& request, u16 id) {
@@ -4392,7 +4309,7 @@ constexpr u32 kGadgetPlace = 46;
 constexpr u32 kGadgetLabel = 48;
 
 std::string info_label(const Rig& r, const Workbench::InfoRequest& request, u16 id) {
-    return r.str(r.get32(info_gadget(r, request, id) + kGadgetLabel));
+    return r.read_str(r.get32(info_gadget(r, request, id) + kGadgetLabel));
 }
 
 u32 info_place(const Rig& r, const Workbench::InfoRequest& request, u16 id) {
@@ -4414,7 +4331,7 @@ GadgetBox gadget_box(const Rig& r, u32 gadget) {
 
 std::string info_gadget_text(const Rig& r, u32 gadget) {
     const u32 string_info = r.get32(gadget + ndk::gg_SpecialInfo);
-    return r.str(r.get32(string_info + ndk::si_Buffer));
+    return r.read_str(r.get32(string_info + ndk::si_Buffer));
 }
 
 std::string info_comment(const Rig& r, const Workbench::InfoRequest& request) {
@@ -4436,7 +4353,7 @@ i32 info_stack(const Rig& r, const Workbench::InfoRequest& request) {
 }
 
 std::string info_row(const Rig& r, const Workbench::InfoRequest& request, u32 row) {
-    return r.str(request.rows + row * (Workbench::kMaxToolTypeLength + 1));
+    return r.read_str(request.rows + row * (Workbench::kMaxToolTypeLength + 1));
 }
 
 void click_info(Rig& r, const Workbench::InfoRequest& request, u16 id) {
@@ -4497,7 +4414,7 @@ u32 load_ram_object(const std::string& name) { return g_icon.load_object(("RAM:"
 
 std::string object_default_tool(const Rig& r, u32 object) {
     const u32 text = r.get32(object + do_DefaultTool);
-    return text != 0 ? r.str(text) : std::string();
+    return text != 0 ? r.read_str(text) : std::string();
 }
 
 std::vector<std::string> object_tool_types(const Rig& r, u32 object) {
@@ -4508,7 +4425,7 @@ std::vector<std::string> object_tool_types(const Rig& r, u32 object) {
         if (entry == 0) {
             break;
         }
-        types.push_back(r.str(entry));
+        types.push_back(r.read_str(entry));
     }
     return types;
 }
@@ -7594,13 +7511,13 @@ void the_show_menu_offers_only_icons_and_all_files() {
     Rig r;
     r.workbench.open_desktop();
     const u32 show = show_parent(r);
-    CHECK(r.str(r.get32(r.get32(show + mi_ItemFill) + it_IText)) == "Show");
+    CHECK(r.read_str(r.get32(r.get32(show + mi_ItemFill) + it_IText)) == "Show");
     CHECK_EQ(r.get16(show + mi_Flags) & ITEMENABLED, ITEMENABLED);
     const u32 only = r.get32(show + mi_SubItem);
     const u32 all = r.get32(only + mi_NextItem);
     CHECK(only != 0 && all != 0);
-    CHECK(r.str(r.get32(r.get32(only + mi_ItemFill) + it_IText)) == "Only Icons");
-    CHECK(r.str(r.get32(r.get32(all + mi_ItemFill) + it_IText)) == "All Files");
+    CHECK(r.read_str(r.get32(r.get32(only + mi_ItemFill) + it_IText)) == "Only Icons");
+    CHECK(r.read_str(r.get32(r.get32(all + mi_ItemFill) + it_IText)) == "All Files");
     CHECK_EQ(r.get32(all + mi_NextItem), 0u);
     for (u32 item : {only, all}) {
         const u16 flags = r.get16(item + mi_Flags);
@@ -8778,7 +8695,7 @@ void draw_icon_from_68k(Rig& r, u32 rp, u32 object, const char* label, i32 left,
     r.put32(at + 4, 0);
     r.m.cpu.a[0] = rp;
     r.m.cpu.a[1] = object;
-    r.m.cpu.a[2] = label != nullptr ? r.put_string(kData + 0x500, label) : 0;
+    r.m.cpu.a[2] = label != nullptr ? r.str(kData + 0x500, label) : 0;
     r.m.cpu.d[0] = static_cast<u32>(left);
     r.m.cpu.d[1] = static_cast<u32>(top);
     r.m.cpu.d[2] = state;
@@ -8988,7 +8905,7 @@ void get_icon_rectangle_reports_the_icon_and_its_label() {
     // The label widens the box and adds its height below the image.
     r.put32(tags, TAG_DONE);
     r.put32(tags + 4, 0);
-    const u32 label = r.put_string(kData + 0x500, "Tool");
+    const u32 label = r.str(kData + 0x500, "Tool");
     const u32 font = r.get32(root.rp + rp_Font);
     const u32 text_width =
         g_graphics.text_width(font, reinterpret_cast<const u8*>("Tool"), 4);
