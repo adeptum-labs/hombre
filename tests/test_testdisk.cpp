@@ -31,19 +31,17 @@
 
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
-#include "check.hpp"
 #include "dms.hpp"
+#include "guest_rig.hpp"
 #include "ofs_writer.hpp"
-#include "test_guest.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 
@@ -52,19 +50,13 @@ namespace {
 constexpr u32 kStack = 0x8000;
 constexpr u32 kFreeStart = 0x10000;
 constexpr u64 kBlocks = 1000000;
-constexpr usize kRegion = 1 << 20;
 constexpr usize kMaxImage = 80u * 22528u;  // an HD disk
 
 Jit g_jit;
 Exec g_exec;
 TimerDevice g_timer;
 Dos g_dos;
-std::vector<std::string> g_lines;
 std::string g_console;
-
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
 
 void console(void*, const u8* data, u32 bytes) {
     g_console.append(reinterpret_cast<const char*>(data), bytes);
@@ -108,26 +100,11 @@ std::vector<u8> file_bytes(const AdfVolume& volume, const char* path) {
 
 // The translator, exec and dos over one volume, with the log and the
 // console captured.
-class Rig {
+class Rig : public GuestRig {
 public:
-    explicit Rig(const std::vector<u8>& image) : memory_(kTestGuestBytes), image_(image) {
-        fd_ = memfd_create("testdisk", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
+    explicit Rig(const std::vector<u8>& image) : GuestRig(g_jit, g_exec), image_(image) {
         g_jit.set_address_mask(0x00FFFFFF);  // the 68000's 24-bit bus, as the kernel runs it
-        g_lines.clear();
         g_console.clear();
-        g_log = capture;
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_timer.init(m, g_exec));
         CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
@@ -135,27 +112,10 @@ public:
         m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     AdfVolume volume{};
 
 private:
-    std::vector<u8> memory_;
     std::vector<u8> image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 void version_command_prints_the_library_version(const std::vector<u8>& image) {
