@@ -63,7 +63,6 @@
 #include "../common/monitor/machine_choice.hpp"
 #include "../common/monitor/monitor_prefs.hpp"
 #include "net.hpp"
-#include "../common/monitor/monitor_ui.hpp"
 #include "../common/printable.hpp"
 #include "../common/serial.hpp"
 #include "../common/warm_boot.hpp"
