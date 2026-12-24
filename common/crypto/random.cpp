@@ -21,10 +21,10 @@
  * Contact: info@adeptum.se
  */
 
-#include "random.hpp"
+#include "../random.hpp"
 
-#include "crypto/csprng.hpp"
-#include "crypto/wipe.hpp"
+#include "csprng.hpp"
+#include "wipe.hpp"
 
 namespace hombre::random {
 
