@@ -82,7 +82,8 @@ u32 extension_tag(Bus& b, u32 font, u32 wanted) {
     u32 tags = tfe != 0 ? b.r32(tfe + kTfeTags) : 0;
     for (u32 step = 0; tags != 0 && step < 4 * kMaxFontTags; ++step) {
         const u32 tag = b.r32(tags);
-        const u32 data = b.r32(tags + 4);
+        // Neither TAG_DONE nor TAG_IGNORE has data.
+        const u32 data = tag > 1 ? b.r32(tags + 4) : 0;
         if (!b.ok() || tag == 0) {
             break;
         }
@@ -345,7 +346,8 @@ u32 GraphicsNatives::copy_tags(Graphics& g, Bus& b, u32 tags) {
     u32 at = tags;
     for (u32 step = 0; at != 0 && step < 4 * kMaxFontTags && count < kMaxFontTags; ++step) {
         const u32 tag = b.r32(at);
-        const u32 data = b.r32(at + 4);
+        // Neither TAG_DONE nor TAG_IGNORE has data.
+        const u32 data = tag > 1 ? b.r32(at + 4) : 0;
         if (!b.ok() || tag == 0) {
             break;
         }

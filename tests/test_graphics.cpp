@@ -1488,6 +1488,8 @@ void extend_font_walks_its_tags_to_their_end() {
         r.tags(kTestGuestBytes - i * 8, {{kTag, i}});
     }
     CHECK_EQ(r.get32(extended_tags(r, kTestGuestBytes - 64 * 8) + 63 * 8 + 4), 1u);
+    r.put32(kTestGuestBytes - 4, TAG_DONE);
+    CHECK_EQ(r.get32(extended_tags(r, kTestGuestBytes - 4)), TAG_DONE);
     for (u32 list : {kTestGuestBytes - 63 * 8, kTestGuestBytes - 4}) {
         r.put32(list, kTag);
         r.cpu().a[0] = r.exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
@@ -3535,6 +3537,8 @@ void text_blends_on_an_eight_plane_palette() {
     r.tags(kTags + 254 * 8, {{TAG_IGNORE, 0}, {kTagCoverage, coverage},
                              {kTagCoverageModulo, modulo}});
     CHECK(!blends_with(kTags));
+    r.put32(kTestGuestBytes - 4, TAG_DONE);
+    CHECK(!blends_with(kTestGuestBytes - 4));
     for (u32 bytes : {8u, 4u}) {
         const u32 list = kTestGuestBytes - bytes;
         r.put32(kTestGuestBytes - 4, kTagCoverageModulo);
