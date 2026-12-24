@@ -345,6 +345,62 @@ void the_settings_commands_and_peek_qualifier() {
     CHECK_EQ(r.m.cpu.d[0], 0x4009u);
 }
 
+void opens_are_counted_and_a_null_request_faults() {
+    Rig r;
+    const u32 dev = g_input.device_base();
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+
+    // Every unit number opens, and there is no unit.
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.put8(r.request + io_Error, 0x7F);
+    r.put32(r.request + io_Unit, 1);
+    r.m.cpu.d[0] = 99;
+    r.m.cpu.a[1] = r.request;
+    CHECK_EQ(r.call(dev, dev_lvo::Open), ExitReason::Halt);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK_EQ(r.get8(r.request + io_Error), 0u);
+    CHECK_EQ(r.get32(r.request + io_Unit), 0u);
+    CHECK_EQ(r.get32(r.request + io_Device), dev);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, 0u);
+
+    // The count stops at 0, and a close takes no request as well, writing
+    // nothing at address 0.
+    r.put32(io_Unit, 1);
+    for (const u32 left : {1u, 0u, 0u}) {
+        r.put32(r.request + io_Unit, 0);
+        r.put32(r.request + io_Device, dev);
+        r.m.cpu.a[1] = left == 1 ? 0 : r.request;
+        CHECK_EQ(r.call(dev, dev_lvo::Close), ExitReason::Halt);
+        CHECK_EQ(r.m.cpu.d[0], 0u);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), left);
+        CHECK_EQ(r.get32(io_Unit), 1u);
+        CHECK_EQ(r.get32(r.request + io_Unit), left == 1 ? 0u : 0xFFFFFFFFu);
+        CHECK_EQ(r.get32(r.request + io_Device), left == 1 ? dev : 0xFFFFFFFFu);
+    }
+
+    for (const u32 lvo : {dev_lvo::Open, dev_lvo::BeginIO, dev_lvo::AbortIO}) {
+        r.m.cpu.a[1] = 0;
+        CHECK_EQ(r.call(dev, lvo), ExitReason::BusError);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    }
+}
+
+void only_requests_without_the_quick_flag_are_replied() {
+    Rig r;
+    const u32 port = r.get32(r.request + mn_ReplyPort);
+    r.put16(r.request + io_Command, IND_SETMTRIG);
+    for (const u8 flags : {IOF_QUICK, u8{0}}) {
+        r.put8(r.request + io_Flags, flags);
+        r.put8(r.request + io_Error, 0x7F);
+        r.m.cpu.a[1] = r.request;
+        CHECK_EQ(r.call(g_input.device_base(), dev_lvo::BeginIO), ExitReason::Halt);
+        CHECK_EQ(r.get8(r.request + io_Error), 0u);
+        CHECK_EQ(r.get8(r.request + io_Flags), flags);
+        CHECK_EQ(g_exec.get_message(port), flags != 0 ? 0u : r.request);
+    }
+}
+
 void handlers_change_swallow_and_see_events_by_priority() {
     Rig r;
     r.code(kHandlers, kChanger);
@@ -684,6 +740,8 @@ void an_ended_program_drops_its_events_from_the_pass() {
 int main() {
     with_no_handler_events_go_straight_to_the_sink();
     the_settings_commands_and_peek_qualifier();
+    opens_are_counted_and_a_null_request_faults();
+    only_requests_without_the_quick_flag_are_replied();
     handlers_change_swallow_and_see_events_by_priority();
     queued_mouse_moves_join();
     a_handler_that_crashes_is_taken_out();

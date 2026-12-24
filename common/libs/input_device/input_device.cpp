@@ -74,14 +74,6 @@ struct Mem {
 struct InputOps {
     static InputDevice& of(void* ctx) { return *static_cast<InputDevice*>(ctx); }
 
-    static void complete_now(InputDevice& d, Bus& b, u32 io_raw, u8 flags, i8 err) {
-        b.w8(io_raw + io_Error, static_cast<u8>(err));
-        if (!b.ok() || (flags & IOF_QUICK) != 0) {
-            return;
-        }
-        d.exec_->reply_message(io_raw);
-    }
-
     static void open(void*, Machine& m) {
         Bus b(m);
         const u32 io_raw = m.cpu.a[1];
@@ -90,8 +82,7 @@ struct InputOps {
             fault_null(b);
             return;
         }
-        b.w16(dev + LIB_OPENCNT, b.r16(dev + LIB_OPENCNT) + 1);
-        b.w8(dev + LIB_FLAGS, b.r8(dev + LIB_FLAGS) & ~LIBF_DELEXP);
+        count_open(b, dev);
         b.w32(io_raw + io_Unit, 0);
         b.w8(io_raw + io_Error, 0);
         if (b.ok()) {
@@ -103,10 +94,7 @@ struct InputOps {
         Bus b(m);
         const u32 io_raw = m.cpu.a[1];
         const u32 dev = m.cpu.a[6];
-        const u32 count = b.r16(dev + LIB_OPENCNT);
-        if (count != 0) {
-            b.w16(dev + LIB_OPENCNT, count - 1);
-        }
+        count_close(b, dev);
         if (native::guest_address(m, io_raw) != 0) {
             b.w32(io_raw + io_Device, 0xFFFFFFFF);
             b.w32(io_raw + io_Unit, 0xFFFFFFFF);
@@ -138,7 +126,7 @@ struct InputOps {
         switch (cmd) {
         case IND_ADDHANDLER: {
             if (data == 0) {
-                complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+                complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
                 return;
             }
             b.r8(data + LN_PRI);
@@ -149,7 +137,7 @@ struct InputOps {
             if (added) {
                 d.log_handler("added the", data, nullptr, true);
             }
-            complete_now(d, b, io_raw, flags, added ? 0 : -1);
+            complete_now(*d.exec_, b, io_raw, flags, added ? 0 : -1);
             return;
         }
         case IND_REMHANDLER: {
@@ -174,12 +162,12 @@ struct InputOps {
                     }
                 }
             }
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case IND_WRITEEVENT: {
             if (data == 0) {
-                complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+                complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
                 return;
             }
             InputEventData e{};
@@ -196,7 +184,7 @@ struct InputOps {
                 return;
             }
             d.submit(e);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case IND_SETTHRESH:
@@ -206,7 +194,7 @@ struct InputOps {
                 return;
             }
             (cmd == IND_SETTHRESH ? d.threshold_us_ : d.period_us_) = us;
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case IND_SETMPORT:
@@ -216,7 +204,7 @@ struct InputOps {
                 return;
             }
             (cmd == IND_SETMPORT ? d.mouse_port_ : d.mouse_type_) = value;
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case IND_SETMTRIG:
@@ -224,10 +212,10 @@ struct InputOps {
         case CMD_FLUSH:
         case CMD_START:
         case CMD_STOP:
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         default:
-            complete_now(d, b, io_raw, flags, IOERR_NOCMD);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_NOCMD);
             return;
         }
     }
