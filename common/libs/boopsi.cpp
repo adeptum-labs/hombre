@@ -24,10 +24,9 @@
 #include "boopsi.hpp"
 
 #include "boopsi_trace.hpp"
-#include "chrome.hpp"
-
 #include "gfx.hpp"
 #include "tags.hpp"
+#include "window_borders.hpp"
 
 #include <algorithm>
 

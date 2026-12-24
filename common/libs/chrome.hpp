@@ -30,6 +30,7 @@
 #include "native.hpp"
 #include "raster.hpp"
 #include "sysimage.hpp"
+#include "window_borders.hpp"
 
 namespace hombre {
 
@@ -59,15 +60,6 @@ constexpr Style style_for_depth(u32 depth) { return depth >= 5 ? Style::Modern :
 struct DrawInfoPens {
     u16 pen[sysimage::kPenCount]{};
 };
-
-// The screen's WBorTop: programs size a title bar as WBorTop plus the
-// height of the screen's font plus one.
-constexpr u32 kWBorTop = 6;
-constexpr u32 kBorderLeft = 2;
-constexpr u32 kBorderRight = 2;
-constexpr u32 kBorderBottom = 2;
-constexpr u32 kSizeBorderRight = 14;
-constexpr u32 kSizeBorderBottom = 14;
 
 // The tallest font a title bar is made for: sc_BarHeight and wd_BorderTop
 // are bytes.
