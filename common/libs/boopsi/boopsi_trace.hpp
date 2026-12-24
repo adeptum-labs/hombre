@@ -24,12 +24,12 @@
 
 #pragma once
 
-#include "../format.hpp"
-#include "../log.hpp"
-#include "../m68k/jit.hpp"
-#include "../types.hpp"
+#include "../../format.hpp"
+#include "../../log.hpp"
+#include "../../m68k/jit.hpp"
+#include "../../types.hpp"
+#include "../tags.hpp"
 #include "boopsi.hpp"
-#include "tags.hpp"
 
 #include <algorithm>
 

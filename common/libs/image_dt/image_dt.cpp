@@ -24,7 +24,7 @@
 #include "image_dt.hpp"
 
 #include "../../image/ilbm.hpp"
-#include "../boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
 #include "../display_modes.hpp"
 #include "../dos/dos.hpp"
 #include "../intuition/intuition.hpp"

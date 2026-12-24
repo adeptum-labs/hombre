@@ -26,8 +26,8 @@
 #include "../../image/decode.hpp"
 #include "../../m68k/cpu.hpp"
 #include "../../types.hpp"
+#include "../boopsi/native_class_lib.hpp"
 #include "../exec/exec.hpp"
-#include "../native_class_lib.hpp"
 
 // png.datatype, jpeg.datatype and ilbm24.datatype, subclasses of
 // picture.datatype that load an ordinary file of their kind in their

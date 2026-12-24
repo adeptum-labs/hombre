@@ -23,7 +23,7 @@
 
 #include "chrome.hpp"
 
-#include "boopsi.hpp"
+#include "boopsi/boopsi.hpp"
 #include "chrome_amiga.hpp"
 #include "chrome_paint.hpp"
 #include "chrome_palette.hpp"

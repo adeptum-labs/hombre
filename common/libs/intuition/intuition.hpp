@@ -27,7 +27,7 @@
 #include "../../pixel_format.hpp"
 #include "../../slot_list.hpp"
 #include "../../types.hpp"
-#include "../boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
 #include "../chrome.hpp"
 #include "../chrome_palette.hpp"
 #include "../gfx.hpp"

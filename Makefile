@@ -171,7 +171,7 @@ IMAGE_BIOS_NOKERN := $(BUILD)/hombre-bios-nokernel.img
 # KCXXEXTRA=-DHOMBRE_BOOPSI_TRACE logs BOOPSI methods: those C++ sends or
 # dispatches, with their tag lists and results, and the ones 68000 code
 # sends to 68000 dispatchers, seen as a block starting at a class's h_Entry
-# (see common/libs/boopsi_trace.hpp).
+# (see common/libs/boopsi/boopsi_trace.hpp).
 # KCXXEXTRA=-DHOMBRE_TRACE_POINTER logs, every 200 pointer moves, the time
 # the moves took to draw and the time between mouse polls (see
 # common/pointer_trace.hpp).

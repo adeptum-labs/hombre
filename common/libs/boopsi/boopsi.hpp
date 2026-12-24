@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include "../m68k/cpu.hpp"
-#include "../slot_list.hpp"
-#include "../types.hpp"
-#include "exec/exec.hpp"
-#include "native.hpp"
+#include "../../m68k/cpu.hpp"
+#include "../../slot_list.hpp"
+#include "../../types.hpp"
+#include "../exec/exec.hpp"
+#include "../native.hpp"
 
 #include <vector>
 

@@ -23,10 +23,10 @@
 
 #include "boopsi.hpp"
 
+#include "../gfx.hpp"
+#include "../tags.hpp"
+#include "../window_borders.hpp"
 #include "boopsi_trace.hpp"
-#include "gfx.hpp"
-#include "tags.hpp"
-#include "window_borders.hpp"
 
 #include <algorithm>
 

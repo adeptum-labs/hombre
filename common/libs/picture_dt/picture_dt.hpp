@@ -25,8 +25,8 @@
 
 #include "../../m68k/cpu.hpp"
 #include "../../types.hpp"
+#include "../boopsi/native_class_lib.hpp"
 #include "../exec/exec.hpp"
-#include "../native_class_lib.hpp"
 
 // picture.datatype, the superclass of the picture datatypes (ilbm.datatype
 // and the like), written in C++ over datatypes.library's datatypesclass.

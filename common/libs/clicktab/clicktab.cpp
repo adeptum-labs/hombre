@@ -23,7 +23,7 @@
 
 #include "clicktab.hpp"
 
-#include "../boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
 #include "../chrome.hpp"
 #include "../chrome_amiga.hpp"
 #include "../chrome_skins.hpp"

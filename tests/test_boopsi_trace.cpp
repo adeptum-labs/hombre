@@ -26,7 +26,7 @@
 // run, each task keeps its own depth, and long lists and lines are marked.
 
 #include "check.hpp"
-#include "libs/boopsi_trace.hpp"
+#include "libs/boopsi/boopsi_trace.hpp"
 
 #include <string>
 #include <vector>

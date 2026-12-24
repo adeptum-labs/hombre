@@ -1,6 +1,6 @@
 # What goes around a library vector: symbol, file, count and reason.
 # tools/check_gates.py compares the tree with this list.
-call_guest	common/libs/boopsi.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
+call_guest	common/libs/boopsi/boopsi.cpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/dos/dos_processes.cpp	2	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_internal.hpp	1	calls into program code: hooks, dispatchers, handlers, commands
 call_guest	common/libs/exec/exec_interrupts.cpp	3	calls into program code: hooks, dispatchers, handlers, commands

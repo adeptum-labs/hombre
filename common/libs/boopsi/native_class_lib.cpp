@@ -23,8 +23,8 @@
 
 #include "native_class_lib.hpp"
 
+#include "../version.hpp"
 #include "boopsi.hpp"
-#include "version.hpp"
 
 namespace hombre {
 

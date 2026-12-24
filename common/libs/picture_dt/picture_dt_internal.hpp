@@ -27,7 +27,7 @@
 
 #include "../../image/ilbm.hpp"
 #include "../../image/remap.hpp"
-#include "../boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
 #include "../graphics/graphics.hpp"
 #include "../intuition/intuition.hpp"
 

@@ -28,9 +28,9 @@
 // thread of its own, and tasks move between the threads with their stacks.
 
 #include "hardware/video_timing.hpp"
+#include "libs/boopsi/native_class_lib.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/exec/exec.hpp"
-#include "libs/native_class_lib.hpp"
 #include "check.hpp"
 #include "exec_rig.hpp"
 #include "ofs_writer.hpp"

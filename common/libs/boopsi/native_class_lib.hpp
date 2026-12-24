@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../m68k/cpu.hpp"
-#include "../types.hpp"
-#include "exec/exec.hpp"
-#include "native.hpp"
+#include "../../m68k/cpu.hpp"
+#include "../../types.hpp"
+#include "../exec/exec.hpp"
+#include "../native.hpp"
 
 // A BOOPSI class library written in C++, as datatypes.library opens one
 // (datatypes/<name>.datatype): its first Open makes the class (an Open
