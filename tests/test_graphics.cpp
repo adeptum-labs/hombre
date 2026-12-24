@@ -1438,6 +1438,65 @@ void extend_font_and_strip_font() {
     CHECK_EQ(r.get8(font + tf_Style), 0x02u);
 }
 
+// The copy ExtendFont makes of the tags, 0 for none.
+u32 extended_tags(GfxRig& r, u32 list) {
+    const u32 font = r.exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(font != 0);
+    r.cpu().a[0] = font;
+    r.cpu().a[1] = list;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ExtendFont), 1u);
+    return r.get32(r.get32(font + mn_ReplyPort) + 12);
+}
+
+// ExtendFont copies the tags its list leads to, 64 of them at most and
+// from the first 256 items, control tags included.
+void extend_font_walks_its_tags_to_their_end() {
+    GfxRig r;
+    constexpr u32 kTags = kData + 0x1000;
+    constexpr u32 kMore = kTags + 0x80;
+    constexpr u32 kTag = 0x80001000;
+    r.tags(kMore, {{TAG_SKIP, 0}, {kTag + 3, 30}, {TAG_DONE, 0}, {kTag + 4, 40}});
+    r.tags(kTags, {{TAG_IGNORE, kTag}, {kTag + 1, 10}, {TAG_SKIP, 1}, {kTag + 2, 20},
+                   {TAG_MORE, kMore}, {kTag + 5, 50}});
+    const u32 copy = extended_tags(r, kTags);
+    CHECK(copy != 0);
+    CHECK_EQ(r.get32(copy), kTag + 1);
+    CHECK_EQ(r.get32(copy + 4), 10u);
+    CHECK_EQ(r.get32(copy + 8), kTag + 3);
+    CHECK_EQ(r.get32(copy + 12), 30u);
+    CHECK_EQ(r.get32(copy + 16), TAG_DONE);
+    CHECK_EQ(extended_tags(r, 0), 0u);
+
+    r.tags(kTags, {{kTag, 1}, {TAG_MORE, kTags}});
+    const u32 looped = extended_tags(r, kTags);
+    CHECK_EQ(r.get32(looped + 63 * 8), kTag);
+    CHECK_EQ(r.get32(looped + 64 * 8), TAG_DONE);
+    r.tags(kTags, {{TAG_MORE, kTags}});
+    CHECK_EQ(r.get32(extended_tags(r, kTags)), TAG_DONE);
+
+    for (u32 i = 0; i < 256; ++i) {
+        r.tags(kTags + i * 8, {{TAG_IGNORE, 0}});
+    }
+    r.tags(kTags + 255 * 8, {{kTag, 1}, {kTag + 1, 2}, {TAG_DONE, 0}});
+    const u32 last = extended_tags(r, kTags);
+    CHECK_EQ(r.get32(last), kTag);
+    CHECK_EQ(r.get32(last + 8), TAG_DONE);
+
+    // Nothing is read past the 64th tag; before it, the list has to be in
+    // memory.
+    for (u32 i = 1; i <= 64; ++i) {
+        r.tags(kTestGuestBytes - i * 8, {{kTag, i}});
+    }
+    CHECK_EQ(r.get32(extended_tags(r, kTestGuestBytes - 64 * 8) + 63 * 8 + 4), 1u);
+    for (u32 list : {kTestGuestBytes - 63 * 8, kTestGuestBytes - 4}) {
+        r.put32(list, kTag);
+        r.cpu().a[0] = r.exec.raw_alloc(64, MEMF_PUBLIC | MEMF_CLEAR);
+        r.cpu().a[1] = list;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ExtendFont), ExitReason::BusError);
+        CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    }
+}
+
 void set_rgb32_get_rgb32_and_load_rgb32_v39_palette() {
     GfxRig r;
     const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
@@ -3430,6 +3489,65 @@ void text_blends_on_an_eight_plane_palette() {
     }
     CHECK(intermediate > 0);
 
+    // The coverage tags are found wherever the font's list leads, in its
+    // first 256 items.
+    const u32 tfe = r.get32(font + mn_ReplyPort);
+    const u32 own_tags = r.get32(tfe + 12);
+    const u32 coverage = r.get32(own_tags + 4);
+    const u32 modulo = r.get32(own_tags + 12);
+    const auto blends_with = [&](u32 list) {
+        clear_planes(r, planes, plane_bytes);
+        r.put32(tfe + 12, list);
+        move(r, kRastPort, 3, 20);
+        draw_text(r, kRastPort, "H");
+        r.put32(tfe + 12, own_tags);
+        std::vector<u32> drawn;
+        for (u32 row = 0; row < height; ++row) {
+            for (u32 col = 0; col < width; ++col) {
+                drawn.push_back(read_pixel(r, kRastPort, left + static_cast<i32>(col),
+                                           top + static_cast<i32>(row)));
+            }
+        }
+        return drawn == blended;
+    };
+    constexpr u32 kTags = kData + 0x1000;
+    constexpr u32 kMore = kTags + 0x80;
+    r.tags(kMore, {{TAG_SKIP, 0}, {kTagCoverage, coverage}, {TAG_DONE, 0}});
+    r.tags(kTags, {{TAG_IGNORE, kTagCoverage}, {TAG_SKIP, 1}, {kTagCoverage, 0},
+                   {kTagCoverageModulo, modulo}, {TAG_MORE, kMore}});
+    CHECK(blends_with(kTags));
+    r.tags(kTags, {{kTagCoverageModulo, modulo}, {TAG_DONE, 0}, {kTagCoverage, coverage}});
+    CHECK(!blends_with(kTags));
+    r.tags(kTags, {{kTagCoverage, coverage}, {TAG_MORE, kTags}});
+    CHECK(!blends_with(kTags));
+    // No list is not a list at address 0.
+    r.put32(0, TAG_IGNORE);
+    r.tags(8, {{kTagCoverage, coverage}, {kTagCoverageModulo, modulo}, {TAG_DONE, 0}});
+    CHECK(!blends_with(0));
+    r.tags(8, {{0, 0}, {0, 0}});
+    r.put32(0, 0);
+    for (u32 i = 0; i < 256; ++i) {
+        r.tags(kTags + i * 8, {{TAG_IGNORE, 0}});
+    }
+    r.tags(kTags + 254 * 8, {{kTagCoverage, coverage}, {kTagCoverageModulo, modulo},
+                             {TAG_DONE, 0}});
+    CHECK(blends_with(kTags));
+    r.tags(kTags + 254 * 8, {{TAG_IGNORE, 0}, {kTagCoverage, coverage},
+                             {kTagCoverageModulo, modulo}});
+    CHECK(!blends_with(kTags));
+    for (u32 bytes : {8u, 4u}) {
+        const u32 list = kTestGuestBytes - bytes;
+        r.put32(kTestGuestBytes - 4, kTagCoverageModulo);
+        r.put32(list, kTagCoverageModulo);
+        r.put32(tfe + 12, list);
+        r.cpu().a[1] = kRastPort;
+        r.cpu().a[0] = r.str(kStrings, "H");
+        r.cpu().d[0] = 1;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::Text), ExitReason::BusError);
+        CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    }
+    r.put32(tfe + 12, own_tags);
+
     clear_planes(r, planes, plane_bytes);
     r.display.palette = DisplayState::PaletteSource{nullptr, nullptr};
     move(r, kRastPort, 3, 20);
@@ -4323,6 +4441,7 @@ int main() {
     text_blends_on_an_eight_plane_palette();
     text_blends_on_a_five_to_seven_plane_palette();
     extend_font_and_strip_font();
+    extend_font_walks_its_tags_to_their_end();
     weigh_ta_match_rates_by_size_style_and_flags();
     text_fit_pens_and_bitmaps_of_v39();
     blt_bitmap_copies_through_the_minterm_and_mask();
