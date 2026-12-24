@@ -21,8 +21,8 @@
  * Contact: info@adeptum.se
  */
 
-// Every function of every native library and device takes a patch and gives
-// the function back.
+// Every function of every native library, device and resource takes a patch
+// and gives the function back.
 
 #include "all_libs_rig.hpp"
 
@@ -46,12 +46,26 @@ u32 set_function(Rig& r, u32 lib, u32 offset, u32 function) {
 
 void do_nothing(HombreCall*, HombreRegs*, void*) {}
 
-// The vectors of a list of libraries or devices that lead to a native.
+// The class libraries, which exec makes when they are first opened. The open
+// of a datatype fails without datatypes.library, but leaves the library made.
+void make_class_libraries() {
+    for (const char* name : {"gadgets/clicktab.gadget", "datatypes/picture.datatype",
+                             "datatypes/png.datatype", "datatypes/jpeg.datatype",
+                             "datatypes/ilbm24.datatype"}) {
+        (void)g_exec.open_library(name, 0);
+    }
+}
+
+// The vectors of a list of exec's that lead to a native.
 u32 check_list(Rig& r, u32 list, u32& libraries) {
     constexpr u32 kTarget = 0x3000;
     const HombrePatchApi* api = hombre_patch_api(HOMBRE_PATCH_ABI);
     u32 checked = 0;
     for (u32 lib = r.get32(list); r.get32(lib) != 0; lib = r.get32(lib)) {
+        // A list of keymaps, without functions.
+        if (r.read_str(r.get32(lib + LN_NAME)) == "keymap.resource") {
+            continue;
+        }
         ++libraries;
         const u32 neg = r.get16(lib + LIB_NEGSIZE);
         bool x86_done = false;
@@ -97,12 +111,14 @@ u32 check_list(Rig& r, u32 list, u32& libraries) {
 void every_native_function_takes_a_patch() {
     Rig r;
     make_every_library(r);
+    make_class_libraries();
     u32 libraries = 0;
     u32 checked = check_list(r, r.base() + LibList, libraries);
     checked += check_list(r, r.base() + DeviceList, libraries);
-    std::printf("%u functions in %u libraries and devices\n", checked, libraries);
-    CHECK(libraries >= 12);
-    CHECK(checked >= 500);
+    checked += check_list(r, r.base() + ResourceList, libraries);
+    std::printf("%u functions in %u libraries, devices and resources\n", checked, libraries);
+    CHECK(libraries >= 29);
+    CHECK(checked >= 925);
     // The SetFunction vector's restore is the one record left.
     CHECK_EQ(g_exec.patch_records(), 1u);
 }

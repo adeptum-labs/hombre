@@ -23,9 +23,13 @@
 
 #pragma once
 
-// Exec with every native library and device in it.
+// Exec with every native library, device and resource in it.
 
 #include "libs/audio_device/audio_device.hpp"
+#include "libs/battclock_resource/battclock_resource.hpp"
+#include "libs/bsdsocket/bsdsocket.hpp"
+#include "libs/cia_resource/cia_resource.hpp"
+#include "libs/clicktab/clicktab.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/dos/con_handler.hpp"
@@ -64,6 +68,9 @@ Layers g_layers;
 VersionLibrary g_version;
 ExpansionLibrary g_expansion;
 MathIeeeSingBasLibrary g_math;
+BsdSocket g_bsdsocket;
+BattClockResource g_battclock;
+CiaResource g_cia;
 KeymapLibrary g_keymap;
 ConsoleDevice g_console;
 ConHandler g_con;
@@ -74,6 +81,7 @@ DisplayState g_display;
 Graphics g_graphics;
 Intuition g_intuition;
 GadTools g_gadtools;
+ClickTab g_clicktab;
 CyberGraphics g_cybergraphics;
 PictureDataType g_picture;
 ImageDataType g_images;
@@ -148,6 +156,10 @@ void make_floppy_units() {
     name_product(df2, "DF2");
 }
 
+u64 clock_at_zero(void*) {
+    return 0;
+}
+
 void make_every_library(Rig& r) {
     static std::vector<u8> image = build_adf("Cover", false, {});
     static AdfVolume volume;
@@ -160,8 +172,11 @@ void make_every_library(Rig& r) {
     CHECK(g_utility.init(r.m, g_exec));
     CHECK(g_layers.init(r.m, g_exec));
     CHECK(g_version.init(r.m, g_exec));
-    CHECK(g_expansion.init(r.m, g_exec));
     CHECK(g_math.init(r.m, g_exec));
+    CHECK(g_bsdsocket.init(r.m, g_exec));
+    CHECK(g_expansion.init(r.m, g_exec));
+    CHECK(g_battclock.init(r.m, g_exec, &clock_at_zero, nullptr));
+    CHECK(g_cia.init(r.m, g_exec, CiaResource::Host{}));
     CHECK(g_keymap.init(r.m, g_exec));
     CHECK(g_console.init(r.m, g_exec, g_keymap));
     CHECK(g_input.init(r.m, g_exec));
@@ -175,6 +190,7 @@ void make_every_library(Rig& r) {
     g_con.init(r.m, g_exec, g_intuition, g_console, g_keymap);
     g_dos.set_con_handler(&g_con);
     CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
+    CHECK(g_clicktab.init(r.m, g_exec, g_intuition, g_graphics));
     CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
     CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));
     CHECK(g_images.init(r.m, g_exec, g_intuition, g_dos));
