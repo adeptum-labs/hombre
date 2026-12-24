@@ -21,8 +21,8 @@
  * Contact: info@adeptum.se
  */
 
-#include "gfx/accel2d.hpp"
 #include "gfx/cpu_accel.hpp"
+#include "libs/accel2d.hpp"
 #include "pixel_format.hpp"
 #include "check.hpp"
 

@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "../gfx/accel2d.hpp"
 #include "../pixel_format.hpp"
 #include "../types.hpp"
+#include "accel2d.hpp"
 #include "deep_bitmaps.hpp"
 #include "gfx.hpp"
 #include "native.hpp"

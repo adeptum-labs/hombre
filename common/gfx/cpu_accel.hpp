@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "accel2d.hpp"
+#include "../libs/accel2d.hpp"
 
 // The CPU as the 2D engine over video memory at the address it is given.
 // Every operation finishes before it returns, so fence and wait do nothing.

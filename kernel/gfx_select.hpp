@@ -24,7 +24,7 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
-#include "../common/gfx/accel2d.hpp"
+#include "../common/libs/accel2d.hpp"
 #include "framebuffer.hpp"
 
 // The one place that chooses the graphics drivers at boot: the G84's 2D

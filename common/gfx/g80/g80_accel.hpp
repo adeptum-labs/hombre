@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../accel2d.hpp"
+#include "../../libs/accel2d.hpp"
 #include "g80_bus.hpp"
 #include "g80_pushbuf.hpp"
 #include "g80_scale.hpp"

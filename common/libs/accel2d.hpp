@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "../libs/gfx.hpp"
 #include "../pixel_format.hpp"
 #include "../types.hpp"
+#include "gfx.hpp"
 
 // What a 2D accelerator draws into, and the operations it offers. A surface
 // is an offset into video memory with a row pitch; the deep formats keep
