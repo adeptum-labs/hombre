@@ -290,7 +290,12 @@ void get_tag_data_and_find_tag_item() {
     // The ti_Data of TAG_IGNORE is no tag; a control tag is never found.
     CHECK_EQ(r.get_tag_data(kTagUser + 2, 5, list), 5u);
     CHECK_EQ(r.get_tag_data(TAG_IGNORE, 5, list), 5u);
+    // No list is not a list at address 0.
+    r.put32(0, TAG_IGNORE);
+    r.tags(8, {{kTagUser + 1, 10}});
     CHECK_EQ(r.get_tag_data(kTagUser + 1, 6, 0), 6u);
+    r.tags(8, {{0, 0}});
+    r.put32(0, 0);
 
     CHECK_EQ(r.find_tag_item(kTagUser + 4, list), list + 32);
     CHECK_EQ(r.find_tag_item(kTagUser + 7, list), more);
@@ -330,6 +335,12 @@ void tag_walks_are_bounded() {
     // A TAG_MORE that points back at itself.
     const u32 loop = r.tags(kData, {{TAG_MORE, kData}});
     CHECK_EQ(r.get_tag_data(kTagUser + 1, 5, loop), 5u);
+    CHECK(logged("utility: tag list at $9000 has no end"));
+    g_lines.clear();
+    r.put32(kData + 0x400, loop);
+    r.cpu().a[0] = kData + 0x400;
+    CHECK_EQ(r.result(utility_lvo::NextTagItem), 0u);
+    CHECK_EQ(r.get32(kData + 0x400), 0u);
     CHECK(logged("utility: tag list at $9000 has no end"));
 
     // The whole walk of one search shares one budget: a loop of control
