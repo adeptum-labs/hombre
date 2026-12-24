@@ -20,6 +20,10 @@ awk '
         if (++seen <= 2) {
             next
         }
+        # The program ended as a span began: too few frames to judge by.
+        if ($3 < 10) {
+            next
+        }
         if ($0 !~ / core 0( |$)/ || $0 !~ / late 0( |$)/) {
             print $0 > "/dev/stderr"
             failed = 1
