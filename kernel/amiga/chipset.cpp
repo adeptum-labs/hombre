@@ -23,6 +23,7 @@
 
 #include "chipset.hpp"
 
+#include "consoles.hpp"
 #include "input.hpp"
 #include "machine.hpp"
 #include "run.hpp"

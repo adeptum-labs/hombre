@@ -24,6 +24,7 @@
 #include "tasks.hpp"
 
 #include "chipset.hpp"
+#include "consoles.hpp"
 #include "input.hpp"
 #include "machine.hpp"
 #include "monitor.hpp"

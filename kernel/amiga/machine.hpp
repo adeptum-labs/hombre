@@ -26,7 +26,6 @@
 #include "../amiga_display.hpp"
 #include "../page_alloc.hpp"
 
-#include "../../common/console_keys.hpp"
 #include "../../common/hardware/amiga_hardware.hpp"
 #include "../../common/hid_mouse.hpp"
 #include "../../common/libs/audio_device/audio_device.hpp"
@@ -41,9 +40,6 @@
 #include "../../common/libs/intuition/intuition.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
 #include "../../common/m68k/jit.hpp"
-#include "../../common/shell.hpp"
-#include "../../common/shell_commands.hpp"
-#include "../../common/shell_window.hpp"
 
 // The machine programs run on: the translator, the chips and the libraries,
 // which run.cpp makes and starts and the other sources here share.
@@ -51,13 +47,16 @@ namespace hombre::amiga {
 
 inline constexpr u64 page_size = 4096;
 
-// The byte Ctrl+Backslash types, which ends a console's input.
-inline constexpr u8 ctrl_backslash = 0x1C;
+// Guest memory reaches far above 16 MiB, so addresses are 32 bits wide, as
+// on a 68020 or later Amiga.
+inline constexpr u32 address_mask = 0xFFFFFFFF;
+
+// A command runs as long as it needs, as a task does: one that runs on and
+// on, as a demo does until a click, is ended from the system monitor.
+inline constexpr u64 block_budget = ~0ull;
+
 // The signal Ctrl+C sends.
 inline constexpr u32 sigbreakf_ctrl_c = 1u << 12;
-
-// The keys a console holds until its reader takes them.
-inline constexpr u32 key_queue_cap = 64;
 
 // All the state is constant initialised, so it sits in .bss (or .data)
 // without a constructor run.
@@ -74,17 +73,20 @@ extern constinit Exec exec;
 extern constinit Dos dos;
 extern constinit Graphics graphics;
 extern constinit Intuition intuition;
+extern constinit Workbench workbench;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
 extern constinit CiaResource cia_resource;
 extern constinit BsdSocket bsdsocket;
+extern constinit ConHandler con_handler;
 
 // The front screen as graphics.library shows it, the display that draws it,
 // and the pointer on it.
 extern constinit DisplayState display;
 extern constinit AmigaDisplay amiga_display;
 extern constinit PointerState pointer;
-
+// The default Amiga screen; 0 until it is open.
+extern constinit u32 amiga_screen;
 // Whether the Amiga display is up.
 extern constinit volatile bool amiga_display_ready;
 // The libraries and the boot shell's screen are up, so the boot task's end
@@ -94,86 +96,7 @@ extern constinit bool system_started;
 // A boot block is running and the host's keyboard and mouse drive the chips.
 extern constinit bool boot_input_live;
 
-struct Console;
-
-// What a shell's line editor callbacks look up from their context.
-struct TypedShell {
-    Console* console = nullptr;
-};
-
-// One shell: its window, its console callbacks and buffers, its command
-// process, and the line editor and builtins that run on it.
-struct Console {
-    ShellWindow shell;
-    CsiFilter filter;
-    u8 key_queue[key_queue_cap]{};
-    u32 key_head = 0;
-    u32 key_count = 0;
-    bool mid_line = false;
-    bool command_running = false;
-    bool line_mode = false;
-    bool input_wait = false;
-    bool open = false;
-    // The system monitor ended the shell at its prompt: it ends as EndCLI.
-    bool end_requested = false;
-    u8 index = 0;
-    u32 process = 0;
-    u32 cli = 0;
-    Shell line_editor;
-    // A command line the shell runs as it starts, as if typed.
-    char first_line[Workbench::kMaxCommand]{};
-    ShellCommands commands;
-    TypedShell typed{};
-    ShellHost host{};      // what its lines and scripts run through
-    bool break_script = false;  // Ctrl+D asks a running script to stop
-    // The system monitor ended a command of the script that runs: the
-    // whole script stops.
-    bool stop_script = false;
-    // Where the next command's input and output go, from <, > and >>.
-    char redirect_in[Shell::kMaxLine + 1]{};
-    char redirect_out[Shell::kMaxLine + 1]{};
-    bool redirect_append = false;
-    u32 out_handle = 0;      // where builtins print, when not the console
-    u32 capture_handle = 0;  // where a backquoted command's output goes
-};
-
-// The shells, too large for the kernel image, which must fit below the first
-// memory the firmware keeps: start() puts them in pages. Empty until then.
-struct Consoles {
-    Console* at = nullptr;
-
-    Console& operator[](u32 index) const { return at[index]; }
-    Console* begin() const { return at; }
-    Console* end() const { return at == nullptr ? at : at + Dos::kMaxConsoles; }
-};
-
-extern constinit Consoles consoles;
-
-// The console the last keyboard report went to.
-extern constinit u8 last_active_console;
-
-// Whether what reached the serial log so far ends a line.
-extern constinit bool serial_at_line_start;
-
-// Takes the waiters in [from, to) off the list.
-void unlink_console_waiters(u64 from, u64 to);
-
-// The native libraries' diagnostics, one line each. They can carry names
-// from the guest, so they go through the printable filter.
-void log_line(const char* line);
-
-// The console of the active window: its shell's console, or the console
-// whose process opened the window; the last console keys went to when there
-// is no such console.
-Console& active_console();
-
-// Signals each task whose wait on its console is over.
-void wake_console_waiters();
-
-void key_queue_push(Console& c, u8 ch);
-
-// Wakes the DevLink task for a job the dev link posted, and gives the run
-// it does Ctrl+C for a BREAK from the PC.
-void poll_link_task();
+// Takes back what the program task ran left behind when it ended.
+void reclaim_after_program(u32 task);
 
 }

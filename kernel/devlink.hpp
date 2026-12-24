@@ -103,7 +103,7 @@ struct DevLinkRunResult {
     char text[96];  // why it stopped, as the serial log says it
 };
 
-// From amiga/run.cpp once the DevLink task is started: jobs are taken from
+// From amiga/consoles.cpp once the DevLink task is started: jobs are taken from
 // then on. Until then the link answers them with "not ready".
 void devlink_task_started();
 
@@ -114,7 +114,7 @@ void devlink_task_started();
 // connection ends, and none is kept while the System screen is open.
 bool devlink_system_wanted();
 
-// For the DevLink task in amiga/run.cpp. It takes the posted job, if any,
+// For the DevLink task in amiga/consoles.cpp. It takes the posted job, if any,
 // and then gives its result with devlink_job_done (PutFile) or
 // devlink_job_done_run (Run).
 bool devlink_take_job(DevLinkJob& out);

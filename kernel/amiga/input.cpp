@@ -24,6 +24,7 @@
 #include "input.hpp"
 
 #include "chipset.hpp"
+#include "consoles.hpp"
 #include "machine.hpp"
 
 #include "../clock.hpp"
