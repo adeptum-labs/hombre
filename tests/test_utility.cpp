@@ -23,17 +23,9 @@
 
 #include "libs/tags.hpp"
 #include "libs/utility/utility.hpp"
-#include "check.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
-#include <cstring>
-#include <initializer_list>
-#include <string>
-#include <sys/mman.h>
-#include <unistd.h>
-#include <utility>
-#include <vector>
-
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -51,127 +43,21 @@ constexpr u32 kTagUser = 0x80000000;
 Jit g_jit;
 Exec g_exec;
 Utility g_utility;
-std::vector<std::string> g_lines;
 
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
-
-bool logged(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line == text) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-u16 disp(u32 offset) {
-    return static_cast<u16>(0x10000 - offset);
-}
-
-// One memfd mapped twice for the code region, 16 MiB of guest memory, the
-// Jit, exec and utility initialised over them, the log captured.
-class Rig {
+// The shared rig with exec and utility initialised over it.
+class Rig : public GuestRig {
 public:
-    Rig() : memory_(kTestGuestBytes) {
-        fd_ = memfd_create("utility", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
-        g_log = capture;
+    Rig() : GuestRig(g_jit, g_exec) {
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_utility.init(m, g_exec));
         m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
-
-    CpuState& cpu() { return m.cpu; }
     u32 base() const { return g_utility.utility_base(); }
 
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    u32 str(u32 at, const char* s) {
-        for (usize i = 0; i <= std::strlen(s); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        return at;
-    }
-
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
-
-    // Tag items (tag, data) from at on.
-    u32 tags(u32 at, std::initializer_list<std::pair<u32, u32>> items) {
-        u32 p = at;
-        for (const auto& [tag, data] : items) {
-            put32(p, tag);
-            put32(p + 4, data);
-            p += 8;
-        }
-        return at;
-    }
-
-    // JSR -offset(A6) with A6 = UtilityBase, from hand-written 68000 code.
     ExitReason call(u32 offset) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, disp(offset));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = base();
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(1000000);
+        return call_to_halt(kCall, base(), offset);
     }
 
     // Calls the vector, which must return; D0 is what it gave.
@@ -222,14 +108,6 @@ public:
         m.cpu.d[0] = count;
         return result(lvo);
     }
-
-private:
-    static constexpr usize kRegion = 1 << 20;
-
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 void utility_base_is_built() {
@@ -250,14 +128,7 @@ void utility_base_is_built() {
     r.str(kData, "utility.library");
     r.cpu().a[1] = kData;
     r.cpu().d[0] = 37;
-    r.put16(kCall, 0x4EAE);
-    r.put16(kCall + 2, disp(exec_lvo::OpenLibrary));
-    r.put16(kCall + 4, 0x4EF8);
-    r.put16(kCall + 6, 0x0400);
-    g_jit.flush();
-    r.cpu().a[6] = g_exec.exec_base();
-    r.cpu().pc = kCall;
-    CHECK_EQ(g_jit.run(1000000), ExitReason::Halt);
+    CHECK_EQ(r.call_to_halt(kCall, g_exec.exec_base(), exec_lvo::OpenLibrary), ExitReason::Halt);
     CHECK_EQ(r.cpu().d[0], lib);
     CHECK_EQ(r.get16(lib + LIB_OPENCNT), 1u);
 }
@@ -531,15 +402,6 @@ constexpr u32 h_Entry = 8;
 constexpr u32 kHook = kData + 0x300;
 constexpr u32 kSeen = kData + 0x400;  // where a test hook stores what it got
 
-// Writes the words at addr and returns the address after them.
-u32 put_code(Rig& r, u32 addr, std::initializer_list<u32> words) {
-    for (u32 w : words) {
-        r.put16(addr, w);
-        addr += 2;
-    }
-    return addr;
-}
-
 u32 make_hook(Rig& r, u32 at, u32 entry) {
     for (u32 i = 0; i < 20; ++i) {
         r.put8(at + i, 0);
@@ -553,16 +415,16 @@ void call_hook_pkt_runs_the_entry_with_hook_object_and_message() {
     CHECK_EQ(utility_lvo::CallHookPkt, 102u);
     // The entry stores A0, A2 and A1, spoils D1, D7, A1 and A3 and returns
     // $12345678.
-    put_code(r, kCode,
-             {0x23C8, kSeen >> 16, kSeen & 0xFFFF,              // move.l a0,kSeen
-              0x23CA, kSeen >> 16, (kSeen + 4) & 0xFFFF,        // move.l a2,kSeen+4
-              0x23C9, kSeen >> 16, (kSeen + 8) & 0xFFFF,        // move.l a1,kSeen+8
-              0x72FF,                                           // moveq #-1,d1
-              0x7EFF,                                           // moveq #-1,d7
-              0x93C9,                                           // suba.l a1,a1
-              0x97CB,                                           // suba.l a3,a3
-              0x203C, 0x1234, 0x5678,                           // move.l #$12345678,d0
-              0x4E75});                                         // rts
+    r.code(kCode,
+           {0x23C8, kSeen >> 16, kSeen & 0xFFFF,              // move.l a0,kSeen
+            0x23CA, kSeen >> 16, (kSeen + 4) & 0xFFFF,        // move.l a2,kSeen+4
+            0x23C9, kSeen >> 16, (kSeen + 8) & 0xFFFF,        // move.l a1,kSeen+8
+            0x72FF,                                           // moveq #-1,d1
+            0x7EFF,                                           // moveq #-1,d7
+            0x93C9,                                           // suba.l a1,a1
+            0x97CB,                                           // suba.l a3,a3
+            0x203C, 0x1234, 0x5678,                           // move.l #$12345678,d0
+            0x4E75});                                         // rts
     const u32 hook = make_hook(r, kHook, kCode);
     r.cpu().a[0] = hook;
     r.cpu().a[2] = 0x00AB0000;
@@ -604,12 +466,12 @@ void a_hook_may_call_another_hook() {
     constexpr u32 kInnerHook = kHook + 0x40;
     // The outer entry calls the inner hook through A6 and adds one to what
     // it returned; the inner one returns 41.
-    put_code(r, kCode,
-             {0x41F9, kInnerHook >> 16, kInnerHook & 0xFFFF,   // lea kInnerHook,a0
-              0x4EAE, 0x10000 - utility_lvo::CallHookPkt,     // jsr CallHookPkt(a6)
-              0x5280,                                          // addq.l #1,d0
-              0x4E75});                                        // rts
-    put_code(r, kInner, {0x7029, 0x4E75});                     // moveq #41,d0 ; rts
+    r.code(kCode,
+           {0x41F9, kInnerHook >> 16, kInnerHook & 0xFFFF,   // lea kInnerHook,a0
+            0x4EAE, 0x10000 - utility_lvo::CallHookPkt,     // jsr CallHookPkt(a6)
+            0x5280,                                          // addq.l #1,d0
+            0x4E75});                                        // rts
+    r.code(kInner, {0x7029, 0x4E75});                        // moveq #41,d0 ; rts
     make_hook(r, kInnerHook, kInner);
     r.cpu().a[0] = make_hook(r, kHook, kCode);
     r.cpu().a[1] = 0;
@@ -622,10 +484,10 @@ void a_hook_that_calls_itself_stops_at_the_nesting_limit() {
     Rig r;
     // The entry calls its own hook again and counts the levels on the way
     // back; the call exec refuses returns 0.
-    put_code(r, kCode,
-             {0x4EAE, 0x10000 - utility_lvo::CallHookPkt,     // jsr CallHookPkt(a6)
-              0x5280,                                          // addq.l #1,d0
-              0x4E75});                                        // rts
+    r.code(kCode,
+           {0x4EAE, 0x10000 - utility_lvo::CallHookPkt,     // jsr CallHookPkt(a6)
+            0x5280,                                          // addq.l #1,d0
+            0x4E75});                                        // rts
     r.cpu().a[0] = make_hook(r, kHook, kCode);
     r.cpu().a[1] = 0;
     r.cpu().a[2] = 0;
@@ -643,22 +505,20 @@ void a_hook_that_calls_itself_stops_at_the_nesting_limit() {
 
 void a_hook_that_faults_ends_the_run_and_frees_its_nesting_level() {
     Rig r;
-    put_code(r, kCode, {0x4AFC});  // illegal
+    r.code(kCode, {0x4AFC});  // illegal
     r.cpu().a[0] = make_hook(r, kHook, kCode);
     CHECK_EQ(r.call(utility_lvo::CallHookPkt), ExitReason::Illegal);
 
     // A hook that returns runs as before afterwards, as deep as before.
     r.cpu() = CpuState{};
-    put_code(r, kCode,
-             {0x4EAE, 0x10000 - utility_lvo::CallHookPkt, 0x5280, 0x4E75});
+    r.code(kCode, {0x4EAE, 0x10000 - utility_lvo::CallHookPkt, 0x5280, 0x4E75});
     r.cpu().a[0] = kHook;
     const u32 levels = r.result(utility_lvo::CallHookPkt);
-    put_code(r, kCode, {0x4AFC});
+    r.code(kCode, {0x4AFC});
     r.cpu().a[0] = kHook;
     CHECK_EQ(r.call(utility_lvo::CallHookPkt), ExitReason::Illegal);
     r.cpu() = CpuState{};
-    put_code(r, kCode,
-             {0x4EAE, 0x10000 - utility_lvo::CallHookPkt, 0x5280, 0x4E75});
+    r.code(kCode, {0x4EAE, 0x10000 - utility_lvo::CallHookPkt, 0x5280, 0x4E75});
     r.cpu().a[0] = kHook;
     CHECK_EQ(r.result(utility_lvo::CallHookPkt), levels);
 }
