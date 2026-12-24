@@ -23,6 +23,7 @@
 
 #include "sound.hpp"
 
+#include "chipset.hpp"
 #include "machine.hpp"
 #include "run.hpp"
 

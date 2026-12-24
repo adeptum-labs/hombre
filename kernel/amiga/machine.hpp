@@ -26,10 +26,8 @@
 #include "../amiga_display.hpp"
 #include "../page_alloc.hpp"
 
-#include "../../common/chipset_stats.hpp"
 #include "../../common/console_keys.hpp"
 #include "../../common/hardware/amiga_hardware.hpp"
-#include "../../common/hardware/chipset.hpp"
 #include "../../common/hid_mouse.hpp"
 #include "../../common/libs/audio_device/audio_device.hpp"
 #include "../../common/libs/bsdsocket/bsdsocket.hpp"
@@ -74,6 +72,7 @@ extern constinit PhysAllocator* page_allocator;
 // The libraries, devices and resources that other code calls too.
 extern constinit Exec exec;
 extern constinit Dos dos;
+extern constinit Graphics graphics;
 extern constinit Intuition intuition;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
@@ -94,27 +93,6 @@ extern constinit bool system_started;
 
 // A boot block is running and the host's keyboard and mouse drive the chips.
 extern constinit bool boot_input_live;
-
-// The figures of the last whole span shown, and whether there are any.
-extern constinit ChipsetFigures chipset_figures;
-extern constinit bool chipset_figures_known;
-
-// The task that last wrote the copper's location or DMA registers, which
-// gets them back from Hombre when it ends without giving them back itself.
-extern constinit volatile u32 copper_owner;
-
-// The task that last wrote INTENA. While it runs, the interrupts it enabled
-// there go to the handlers it put at the autovectors, until it ends.
-extern constinit volatile u32 interrupt_owner;
-
-// The level 2 and 3 autovectors as the system keeps them, given back the
-// same way.
-extern constinit u32 system_level2_vector;
-extern constinit u32 system_level3_vector;
-
-// Where the autovectors of levels 2 and 3 lie.
-inline constexpr u32 kLevel2Vector = 0x68;
-inline constexpr u32 kLevel3Vector = 0x6C;
 
 struct Console;
 
@@ -194,25 +172,8 @@ void wake_console_waiters();
 
 void key_queue_push(Console& c, u8 ch);
 
-// Applies the maximum speed tick at once. Runs in the monitor's interrupt,
-// so it takes no lock and logs nothing; the monitor logs the new speed.
-void apply_max_speed(bool max_speed);
-
 // Wakes the DevLink task for a job the dev link posted, and gives the run
 // it does Ctrl+C for a BREAK from the PC.
 void poll_link_task();
-
-// Tells the program that owns INTENA at once that the hardware asks for an
-// interrupt, instead of at the next tick.
-void post_program_interrupt();
-
-// For the tick and the early wake of each processor: the processor running
-// the task that enabled the interrupt takes it before its next block, and
-// wakes for that task's next audio request. Raised every tick while
-// requested, so one lost to a task switch comes again.
-void raise_program_interrupt();
-
-// Whether a program has the copper on a list of its own.
-bool program_copper_running();
 
 }

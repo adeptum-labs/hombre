@@ -23,6 +23,7 @@
 
 #include "monitor.hpp"
 
+#include "chipset.hpp"
 #include "input.hpp"
 #include "machine.hpp"
 #include "run.hpp"

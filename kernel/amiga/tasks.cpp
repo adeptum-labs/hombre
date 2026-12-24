@@ -23,6 +23,7 @@
 
 #include "tasks.hpp"
 
+#include "chipset.hpp"
 #include "input.hpp"
 #include "machine.hpp"
 #include "monitor.hpp"
