@@ -25,9 +25,9 @@
 
 #include "../common/cpu_meter.hpp"
 #include "../common/library_lock.hpp"
-#include "../common/machine_choice.hpp"
-#include "../common/monitor_snapshot.hpp"
-#include "../common/monitor_ui.hpp"
+#include "../common/monitor/machine_choice.hpp"
+#include "../common/monitor/monitor_snapshot.hpp"
+#include "../common/monitor/monitor_ui.hpp"
 #include "../common/pointer_image.hpp"
 #include "../common/types.hpp"
 #include "framebuffer.hpp"

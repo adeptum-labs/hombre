@@ -40,7 +40,7 @@
 #include "../task_cores.hpp"
 
 #include "../../common/irq_ring.hpp"
-#include "../../common/machine_choice.hpp"
+#include "../../common/monitor/machine_choice.hpp"
 #include "../../common/sched_watchdog.hpp"
 
 namespace hombre {

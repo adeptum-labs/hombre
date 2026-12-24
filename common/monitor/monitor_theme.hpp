@@ -23,12 +23,12 @@
 
 #pragma once
 
-#include "libs/chrome/chrome.hpp"
-#include "libs/chrome/chrome_paint.hpp"
-#include "libs/chrome/chrome_skins.hpp"
-#include "libs/chrome_palette.hpp"
+#include "../libs/chrome/chrome.hpp"
+#include "../libs/chrome/chrome_paint.hpp"
+#include "../libs/chrome/chrome_skins.hpp"
+#include "../libs/chrome_palette.hpp"
+#include "../types.hpp"
 #include "monitor_view.hpp"
-#include "types.hpp"
 
 // The monitor's parts drawn in the Workbench 3.1, OS4 and Elementary
 // themes, and what they share with the Hombre one.

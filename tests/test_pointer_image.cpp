@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "pointer_paint.hpp"
+#include "libs/pointer_paint.hpp"
 #include "check.hpp"
 
 #include <vector>

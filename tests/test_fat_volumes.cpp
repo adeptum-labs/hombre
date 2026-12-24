@@ -22,9 +22,9 @@
  */
 
 #include "check.hpp"
-#include "disk_browser.hpp"
 #include "fat_volumes.hpp"
 #include "fat_writer.hpp"
+#include "monitor/disk_browser.hpp"
 
 #include <cstdio>
 #include <cstdlib>

@@ -26,7 +26,7 @@
 #include "../../common/amiga_fs.hpp"
 #include "../../common/boot_info.hpp"
 #include "../../common/libs/dos/dos.hpp"
-#include "../../common/monitor_prefs.hpp"
+#include "../../common/monitor/monitor_prefs.hpp"
 #include "../page_alloc.hpp"
 #include "../trap_frame.hpp"
 

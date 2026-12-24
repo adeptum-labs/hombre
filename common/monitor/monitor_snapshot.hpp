@@ -23,13 +23,13 @@
 
 #pragma once
 
-#include "chipset_stats.hpp"
-#include "devlink/link_status.hpp"
-#include "format.hpp"
-#include "net/net_types.hpp"
-#include "net/wifi_types.hpp"
-#include "sched.hpp"
-#include "types.hpp"
+#include "../chipset_stats.hpp"
+#include "../devlink/link_status.hpp"
+#include "../format.hpp"
+#include "../net/net_types.hpp"
+#include "../net/wifi_types.hpp"
+#include "../sched.hpp"
+#include "../types.hpp"
 
 namespace hombre {
 

@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "libs/chrome_theme.hpp"
+#include "../libs/chrome_theme.hpp"
+#include "../settings_store.hpp"
+#include "../types.hpp"
 #include "monitor_prefs.hpp"
-#include "settings_store.hpp"
-#include "types.hpp"
 
 // The monitor's three settings in the boot store, as the keys monitor.theme,
 // monitor.volume and monitor.hardware. Each load returns false, leaving its

@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "monitor_visit.hpp"
+#include "monitor/monitor_visit.hpp"
 #include "check.hpp"
 
 #include <initializer_list>

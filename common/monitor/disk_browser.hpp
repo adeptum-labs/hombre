@@ -23,12 +23,12 @@
 
 #pragma once
 
-#include "amiga_fs.hpp"
-#include "boot_files.hpp"
-#include "fat32_reader.hpp"
+#include "../amiga_fs.hpp"
+#include "../boot_files.hpp"
+#include "../fat32_reader.hpp"
+#include "../types.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
-#include "types.hpp"
 
 // The monitor's disk browser: the directory listings it shows and the paths
 // its requests carry. Header only, so the host tests and the kernel share it.

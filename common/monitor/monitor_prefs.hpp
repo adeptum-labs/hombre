@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "libs/chrome_theme.hpp"
+#include "../libs/chrome_theme.hpp"
+#include "../types.hpp"
 #include "theme_names.hpp"
-#include "types.hpp"
 
 // The monitor's prefs file: one line, theme=<name>. The first line alone is
 // read; spaces and a final CR are ignored. A theme's prefs name and its

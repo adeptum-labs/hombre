@@ -24,11 +24,11 @@
 
 #pragma once
 
+#include "../types.hpp"
 #include "monitor_network.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
-#include "types.hpp"
 
 namespace hombre {
 

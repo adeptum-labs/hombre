@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "library_lock.hpp"
-#include "types.hpp"
+#include "../library_lock.hpp"
+#include "../types.hpp"
 
 namespace hombre {
 

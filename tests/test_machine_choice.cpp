@@ -23,7 +23,7 @@
 
 #include "boot_info.hpp"
 #include "check.hpp"
-#include "machine_choice.hpp"
+#include "monitor/machine_choice.hpp"
 
 using namespace hombre;
 using monitor_prefs::ChipsetChoice;

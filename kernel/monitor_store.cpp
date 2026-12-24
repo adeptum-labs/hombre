@@ -23,7 +23,7 @@
 
 #include "monitor_store.hpp"
 
-#include "../common/machine_choice.hpp"
+#include "../common/monitor/machine_choice.hpp"
 #include "../common/serial.hpp"
 #include "boot_store.hpp"
 #include "clock.hpp"

@@ -73,7 +73,7 @@
 #include "../../common/libs/utility/utility.hpp"
 #include "../../common/libs/version_library/version_library.hpp"
 #include "../../common/m68k/decode.hpp"
-#include "../../common/machine_choice.hpp"
+#include "../../common/monitor/machine_choice.hpp"
 #include "../../common/serial.hpp"
 
 #include <new>

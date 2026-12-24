@@ -25,8 +25,8 @@
 
 #include "../common/format.hpp"
 #include "../common/irq_ring.hpp"
-#include "../common/machine_choice.hpp"
-#include "../common/monitor_snapshot.hpp"
+#include "../common/monitor/machine_choice.hpp"
+#include "../common/monitor/monitor_snapshot.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "boot_framebuffer.hpp"

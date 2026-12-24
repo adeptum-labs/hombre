@@ -23,14 +23,14 @@
 
 #pragma once
 
-#include "crypto/pbkdf2.hpp"
-#include "crypto/wipe.hpp"
-#include "devlink/pairing.hpp"
-#include "format.hpp"
+#include "../crypto/pbkdf2.hpp"
+#include "../crypto/wipe.hpp"
+#include "../devlink/pairing.hpp"
+#include "../format.hpp"
+#include "../types.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
-#include "types.hpp"
 
 namespace hombre {
 

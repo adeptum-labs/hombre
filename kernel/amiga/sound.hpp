@@ -25,7 +25,7 @@
 
 #include "../../common/audio_stats.hpp"
 #include "../../common/hardware/paula_mixer.hpp"
-#include "../../common/monitor_prefs.hpp"
+#include "../../common/monitor/monitor_prefs.hpp"
 
 // What the PC plays: audio.device's sound and what programs have Paula's
 // channels play, mixed at the master volume.

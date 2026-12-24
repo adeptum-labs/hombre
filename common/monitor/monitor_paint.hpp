@@ -23,13 +23,13 @@
 
 #pragma once
 
-#include "libs/chrome/chrome.hpp"
-#include "libs/chrome/chrome_paint.hpp"
-#include "libs/chrome_palette.hpp"
-#include "libs/chrome_surface.hpp"
+#include "../libs/chrome/chrome.hpp"
+#include "../libs/chrome/chrome_paint.hpp"
+#include "../libs/chrome_palette.hpp"
+#include "../libs/chrome_surface.hpp"
+#include "../types.hpp"
 #include "monitor_theme.hpp"
 #include "monitor_view.hpp"
-#include "types.hpp"
 
 namespace hombre {
 

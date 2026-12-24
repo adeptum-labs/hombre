@@ -33,8 +33,8 @@
 #include "monitor_store.hpp"
 
 #include "../common/libs/chrome_theme.hpp"
-#include "../common/machine_choice.hpp"
-#include "../common/monitor_snapshot.hpp"
+#include "../common/monitor/machine_choice.hpp"
+#include "../common/monitor/monitor_snapshot.hpp"
 #include "../common/serial.hpp"
 
 #include <new>

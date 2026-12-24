@@ -23,7 +23,7 @@
 
 #include "check.hpp"
 #include "devlink/link_settings.hpp"
-#include "monitor_store.hpp"
+#include "monitor/monitor_store.hpp"
 #include "net/net_settings.hpp"
 
 #include <string>

@@ -24,8 +24,8 @@
 #pragma once
 
 #include "../common/libs/chrome_theme.hpp"
-#include "../common/monitor_prefs.hpp"
-#include "../common/monitor_store.hpp"
+#include "../common/monitor/monitor_prefs.hpp"
+#include "../common/monitor/monitor_store.hpp"
 
 // The monitor's theme, volume and hardware choices until they reach the boot
 // store. The monitor picks from its interrupt, so the marks below use

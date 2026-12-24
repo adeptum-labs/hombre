@@ -21,17 +21,17 @@
  * Contact: info@adeptum.se
  */
 
-#include "bitmap_surface.hpp"
-#include "tests/check.hpp"
-#include "libs/chrome_palette.hpp"
 #include "libs/chrome/chrome_paint.hpp"
 #include "libs/chrome/chrome_skins.hpp"
-#include "libs/chrome_theme.hpp"
 #include "libs/chrome/nine_slice.hpp"
-#include "monitor_paint.hpp"
-#include "monitor_prefs.hpp"
-#include "monitor_snapshot.hpp"
-#include "monitor_ui.hpp"
+#include "libs/chrome_palette.hpp"
+#include "libs/chrome_theme.hpp"
+#include "monitor/bitmap_surface.hpp"
+#include "monitor/monitor_paint.hpp"
+#include "monitor/monitor_prefs.hpp"
+#include "monitor/monitor_snapshot.hpp"
+#include "monitor/monitor_ui.hpp"
+#include "tests/check.hpp"
 
 // The pictures build on the NineSlice declared above.
 #include "chrome_themes.hpp"

@@ -22,8 +22,8 @@
  */
 
 #include "../common/chipset_stats.hpp"
-#include "../common/monitor_hotkey.hpp"
-#include "../common/monitor_ui.hpp"
+#include "../common/monitor/monitor_hotkey.hpp"
+#include "../common/monitor/monitor_ui.hpp"
 
 #include <cstring>
 #include <string>

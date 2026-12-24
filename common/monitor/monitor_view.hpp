@@ -23,11 +23,11 @@
 
 #pragma once
 
+#include "../libs/chrome_theme.hpp"
+#include "../libs/gfx.hpp"
+#include "../types.hpp"
 #include "bitmap_surface.hpp"
-#include "libs/chrome_theme.hpp"
-#include "libs/gfx.hpp"
 #include "theme_names.hpp"
-#include "types.hpp"
 
 namespace hombre {
 

@@ -23,17 +23,17 @@
 
 #pragma once
 
-#include "chipset_stats.hpp"
-#include "format.hpp"
-#include "hid_keyboard.hpp"
-#include "libs/chrome/chrome.hpp"
+#include "../chipset_stats.hpp"
+#include "../format.hpp"
+#include "../hid_keyboard.hpp"
+#include "../libs/chrome/chrome.hpp"
+#include "../types.hpp"
 #include "monitor_disks.hpp"
 #include "monitor_network.hpp"
 #include "monitor_prefs.hpp"
 #include "monitor_request.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_view.hpp"
-#include "types.hpp"
 
 namespace hombre {
 

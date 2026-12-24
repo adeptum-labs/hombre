@@ -24,8 +24,8 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
-#include "../common/monitor_request.hpp"
-#include "../common/monitor_snapshot.hpp"
+#include "../common/monitor/monitor_request.hpp"
+#include "../common/monitor/monitor_snapshot.hpp"
 #include "../common/net/wifi_radio.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"

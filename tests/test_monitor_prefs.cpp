@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "monitor_prefs.hpp"
+#include "monitor/monitor_prefs.hpp"
 #include "theme_lookup.hpp"
 
 #include <cctype>

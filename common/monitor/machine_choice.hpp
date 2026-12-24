@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include "hardware/chipset.hpp"
-#include "libs/display_modes.hpp"
+#include "../hardware/chipset.hpp"
+#include "../libs/display_modes.hpp"
+#include "../types.hpp"
 #include "monitor_prefs.hpp"
 #include "monitor_snapshot.hpp"
-#include "types.hpp"
 
 // The processor, chip set, floppy speed, keyboard joystick and maximum speed
 // tick chosen on the monitor's Hardware tab, read from the prefs file at

@@ -27,9 +27,9 @@
 #include "monitor.hpp"
 #include "usb_keyboard.hpp"
 
-#include "../common/bitmap_surface.hpp"
 #include "../common/devlink/input_player.hpp"
 #include "../common/hid_merge.hpp"
+#include "../common/monitor/bitmap_surface.hpp"
 #include "../common/serial.hpp"
 
 namespace hombre {

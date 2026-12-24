@@ -40,7 +40,7 @@
 #include "../../common/hardware/moving_registers.hpp"
 #include "../../common/hardware/rom_image.hpp"
 #include "../../common/libs/native.hpp"
-#include "../../common/machine_choice.hpp"
+#include "../../common/monitor/machine_choice.hpp"
 
 #include <new>
 

@@ -21,13 +21,13 @@
  * Contact: info@adeptum.se
  */
 
-#include "bitmap_surface.hpp"
 #include "check.hpp"
 #include "libs/chrome_palette.hpp"
-#include "monitor_paint.hpp"
-#include "monitor_snapshot.hpp"
-#include "monitor_ui.hpp"
-#include "monitor_view.hpp"
+#include "monitor/bitmap_surface.hpp"
+#include "monitor/monitor_paint.hpp"
+#include "monitor/monitor_snapshot.hpp"
+#include "monitor/monitor_ui.hpp"
+#include "monitor/monitor_view.hpp"
 
 #include <array>
 #include <initializer_list>

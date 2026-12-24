@@ -24,7 +24,7 @@
 #include "warm_boot.hpp"
 
 #include "../common/ap_trampoline.hpp"
-#include "../common/machine_choice.hpp"
+#include "../common/monitor/machine_choice.hpp"
 #include "../common/serial.hpp"
 #include "../common/warm_boot.hpp"
 #include "ahci.hpp"

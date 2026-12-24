@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "libs/chrome_palette.hpp"
-#include "libs/chrome_surface.hpp"
-#include "libs/raster_text.hpp"
-#include "libs/rom_fonts.hpp"
+#include "../libs/chrome_palette.hpp"
+#include "../libs/chrome_surface.hpp"
+#include "../libs/raster_text.hpp"
+#include "../libs/rom_fonts.hpp"
 
 // The system monitor draws its windows into an 8-bit bitmap in memory the
 // caller owns, from a timer interrupt: an m68k::Machine over that memory

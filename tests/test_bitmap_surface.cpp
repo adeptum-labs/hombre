@@ -21,9 +21,9 @@
  * Contact: info@adeptum.se
  */
 
-#include "bitmap_surface.hpp"
 #include "gfx_rig.hpp"
 #include "libs/chrome/chrome_paint.hpp"
+#include "monitor/bitmap_surface.hpp"
 
 #include <vector>
 

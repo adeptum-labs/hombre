@@ -21,8 +21,8 @@
  * Contact: info@adeptum.se
  */
 
-#include "bitmap_surface.hpp"
 #include "check.hpp"
+#include "monitor/bitmap_surface.hpp"
 
 using namespace hombre;
 

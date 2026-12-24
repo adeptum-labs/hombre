@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "libs/gfx.hpp"
-#include "pointer_image.hpp"
+#include "../pointer_image.hpp"
+#include "gfx.hpp"
 
 namespace hombre {
 

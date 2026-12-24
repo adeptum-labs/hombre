@@ -21,10 +21,10 @@
  * Contact: info@adeptum.se
  */
 
-#include "bitmap_surface.hpp"
 #include "check.hpp"
-#include "monitor_snapshot.hpp"
-#include "monitor_ui.hpp"
+#include "monitor/bitmap_surface.hpp"
+#include "monitor/monitor_snapshot.hpp"
+#include "monitor/monitor_ui.hpp"
 
 #include <array>
 #include <cstring>

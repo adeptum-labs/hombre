@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "../common/monitor_hotkey.hpp"
+#include "../common/monitor/monitor_hotkey.hpp"
 
 #include "check.hpp"
 

@@ -26,7 +26,7 @@
 #include "../common/boot_info.hpp"
 #include "../common/devlink/link_settings.hpp"
 #include "../common/devlink/link_status.hpp"
-#include "../common/monitor_request.hpp"
+#include "../common/monitor/monitor_request.hpp"
 #include "../common/settings_store.hpp"
 #include "page_alloc.hpp"
 

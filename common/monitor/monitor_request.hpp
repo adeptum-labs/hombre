@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "crypto/wipe.hpp"
-#include "net/net_types.hpp"
-#include "net/wifi_types.hpp"
-#include "types.hpp"
+#include "../crypto/wipe.hpp"
+#include "../net/net_types.hpp"
+#include "../net/wifi_types.hpp"
+#include "../types.hpp"
 
 namespace hombre {
 
