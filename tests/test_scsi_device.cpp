@@ -22,15 +22,13 @@
  */
 
 #include "libs/scsi_device/scsi_device.hpp"
-#include "check.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
 #include <cstring>
 #include <initializer_list>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -48,7 +46,6 @@ constexpr u32 kScsi = 0x9A00;
 constexpr u32 kSense = 0x9B00;
 constexpr u32 kQuery = 0x9C00;
 constexpr u32 kFreeStart = 0x10000;
-constexpr usize kRegion = 1 << 20;
 constexpr u32 kSectorSize = 512;
 
 Jit g_jit;
@@ -144,64 +141,18 @@ DiskUnit unit_of(TestDisk& disk) {
     return unit;
 }
 
-class Rig {
+class Rig : public GuestRig {
 public:
-    Rig() : memory_(kTestGuestBytes) {
-        fd_ = memfd_create("scsi_device", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_log = nullptr;
+    Rig() : GuestRig(g_jit, g_exec) {
         g_exec.set_task_host(TaskHost{fake_create, fake_switch, fake_destroy, fake_slice_over,
                                       fake_poll, fake_idle, fake_now_us, &host});
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_scsi.init(m, g_exec, &g_units));
         m.cpu.a[7] = kStack;
-        make_task();
+        run_as_task(kData);
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_task_host(TaskHost{});
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     FakeHost host{};
-
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    u32 str(u32 at, const char* s) {
-        for (usize i = 0; i <= std::strlen(s); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        return at;
-    }
 
     ExitReason call_exec(u32 lvo) { return call_vec(g_exec.exec_base(), lvo); }
 
@@ -243,33 +194,9 @@ public:
     }
 
 private:
-    void make_task() {
-        const u32 task = kData;
-        for (u32 i = 0; i < TC_SIZE; ++i) {
-            put8(task + i, 0);
-        }
-        put8(task + LN_TYPE, NT_TASK);
-        put32(task + TC_SIGALLOC, 0x0000FFFF);
-        g_exec.set_this_task(task);
-    }
-
     ExitReason call_vec(u32 base, u32 lvo) {
-        put16(kCode, 0x4EAE);  // JSR d16(A6)
-        put16(kCode + 2, static_cast<u16>(0x10000 - lvo));
-        put16(kCode + 4, 0x4E75);
-        g_jit.flush();
-        m.cpu.a[6] = base;
-        m.cpu.a[7] = kStack;
-        m.cpu.pc = kCode;
-        put32(kStack - 4, kReturnStub);
-        m.cpu.a[7] = kStack - 4;
-        return g_jit.run(100000);
+        return call_to_return(kCode, kStack, base, lvo);
     }
-
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 void opens_units_and_fails_for_missing_ones() {
