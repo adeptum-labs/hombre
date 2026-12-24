@@ -79,17 +79,6 @@ struct TimerOps {
         return next != 0 ? next : ~u64{0};
     }
 
-    static void complete_now(TimerDevice& t, Bus& b, u32 io_raw, u8 flags, i8 err) {
-        b.w8(io_raw + io_Error, static_cast<u8>(err));
-        if (!b.ok()) {
-            return;
-        }
-        if ((flags & IOF_QUICK) != 0) {
-            return;
-        }
-        t.exec_->reply_message(io_raw);
-    }
-
     static void open(void* ctx, Machine& m) {
         TimerDevice& t = of(ctx);
         Bus b(m);
@@ -101,16 +90,10 @@ struct TimerOps {
             return;
         }
         if (unit >= TimerDevice::kUnitCount) {
-            b.w32(io_raw + io_Unit, 0);
-            b.w32(io_raw + io_Device, 0);
-            b.w8(io_raw + io_Error, static_cast<u8>(IOERR_OPENFAIL));
-            if (b.ok()) {
-                native::set_result(m, static_cast<u32>(-1));
-            }
+            fail_open(b, io_raw);
             return;
         }
-        b.w16(dev + LIB_OPENCNT, b.r16(dev + LIB_OPENCNT) + 1);
-        b.w8(dev + LIB_FLAGS, b.r8(dev + LIB_FLAGS) & ~LIBF_DELEXP);
+        count_open(b, dev);
         b.w32(io_raw + io_Unit, t.units_base_ + unit * TimerDevice::kUnitSize);
         b.w8(io_raw + io_Error, 0);
         if (b.ok()) {
@@ -122,10 +105,7 @@ struct TimerOps {
         Bus b(m);
         const u32 io_raw = m.cpu.a[1];
         const u32 dev = m.cpu.a[6];
-        const u32 count = b.r16(dev + LIB_OPENCNT);
-        if (count != 0) {
-            b.w16(dev + LIB_OPENCNT, count - 1);
-        }
+        count_close(b, dev);
         if (native::guest_address(m, io_raw) != 0) {
             b.w32(io_raw + io_Unit, 0);
         }
@@ -152,7 +132,7 @@ struct TimerOps {
             const u64 sys_us = t.sys_time_us();
             b.w32(io_raw + tv_secs, static_cast<u32>(sys_us / kMicroPerSec));
             b.w32(io_raw + tv_micro, static_cast<u32>(sys_us % kMicroPerSec));
-            complete_now(t, b, io_raw, flags, 0);
+            complete_now(*t.exec_, b, io_raw, flags, 0);
             return;
         }
         if (cmd == TR_SETSYSTIME) {
@@ -163,17 +143,17 @@ struct TimerOps {
             }
             const u64 target_us = static_cast<u64>(secs) * kMicroPerSec + micro;
             t.set_sys_time_us(target_us, t.current_now_us());
-            complete_now(t, b, io_raw, flags, 0);
+            complete_now(*t.exec_, b, io_raw, flags, 0);
             return;
         }
         if (cmd != TR_ADDREQUEST) {
-            complete_now(t, b, io_raw, flags, IOERR_NOCMD);
+            complete_now(*t.exec_, b, io_raw, flags, IOERR_NOCMD);
             return;
         }
 
         u32 unit = 0;
         if (!decode_unit(t, unit_val, unit)) {
-            complete_now(t, b, io_raw, flags, IOERR_OPENFAIL);
+            complete_now(*t.exec_, b, io_raw, flags, IOERR_OPENFAIL);
             return;
         }
         const u32 f0 = b.r32(io_raw + TR_TIME);
@@ -218,17 +198,17 @@ struct TimerOps {
             break;
         }
         default:
-            complete_now(t, b, io_raw, flags, IOERR_OPENFAIL);
+            complete_now(*t.exec_, b, io_raw, flags, IOERR_OPENFAIL);
             return;
         }
 
         if (already_past) {
-            complete_now(t, b, io_raw, flags, 0);
+            complete_now(*t.exec_, b, io_raw, flags, 0);
             return;
         }
         if (t.queue_.full()) {
             LogLine().text("timer.device: request queue full").send();
-            complete_now(t, b, io_raw, flags, -1);
+            complete_now(*t.exec_, b, io_raw, flags, -1);
             return;
         }
         b.w8(io_raw + io_Flags, flags & ~IOF_QUICK);

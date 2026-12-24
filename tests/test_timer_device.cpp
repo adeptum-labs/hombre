@@ -426,6 +426,75 @@ void sys_time_setsystime_and_readeclock() {
     CHECK_EQ(r.call_exec(exec_lvo::DeleteMsgPort), ExitReason::Returned);
 }
 
+void opens_are_counted_and_a_null_request_faults() {
+    Rig r;
+    u32 port = 0;
+    const u32 req = make_timer_request(r, port);
+    const u32 dev = g_timer.device_base();
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.put8(req + io_Error, 0x7F);
+    r.m.cpu.d[0] = UNIT_VBLANK;
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_timer(dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK_EQ(r.get8(req + io_Error), 0u);
+    CHECK_EQ(r.get32(req + io_Device), dev);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, 0u);
+
+    // A failed open counts nothing and leaves LIBF_DELEXP.
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.m.cpu.d[0] = UNIT_WAITECLOCK + 1;
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_timer(dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0xFFFFFFFFu);
+    CHECK_EQ(r.get8(req + io_Error), static_cast<u8>(IOERR_OPENFAIL));
+    CHECK_EQ(r.get32(req + io_Unit), 0u);
+    CHECK_EQ(r.get32(req + io_Device), 0u);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, LIBF_DELEXP);
+
+    // The count stops at 0, and a close takes no request as well, writing
+    // nothing at address 0.
+    r.put32(io_Unit, 1);
+    for (const u32 left : {1u, 0u, 0u}) {
+        r.put32(req + io_Unit, 1);
+        r.put32(req + io_Device, dev);
+        r.m.cpu.a[1] = left == 1 ? 0 : req;
+        CHECK_EQ(r.call_timer(dev_lvo::Close), ExitReason::Returned);
+        CHECK_EQ(r.m.cpu.d[0], 0u);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), left);
+        CHECK_EQ(r.get32(io_Unit), 1u);
+        CHECK_EQ(r.get32(req + io_Unit), left == 1 ? 1u : 0u);
+        CHECK_EQ(r.get32(req + io_Device), dev);
+    }
+
+    for (const u32 lvo : {dev_lvo::Open, dev_lvo::BeginIO, dev_lvo::AbortIO}) {
+        r.m.cpu.d[0] = UNIT_MICROHZ;
+        r.m.cpu.a[1] = 0;
+        CHECK_EQ(r.call_timer(lvo), ExitReason::BusError);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    }
+}
+
+void only_requests_without_the_quick_flag_are_replied() {
+    Rig r;
+    u32 port = 0;
+    const u32 req = make_timer_request(r, port);
+    r.put16(req + io_Command, TR_GETSYSTIME);
+    for (const u8 flags : {IOF_QUICK, u8{0}}) {
+        r.put8(req + io_Flags, flags);
+        r.put8(req + io_Error, 0x7F);
+        r.m.cpu.a[1] = req;
+        CHECK_EQ(r.call_timer(dev_lvo::BeginIO), ExitReason::Returned);
+        CHECK_EQ(r.get8(req + io_Error), 0u);
+        CHECK_EQ(r.get8(req + io_Flags), flags);
+        CHECK_EQ(g_exec.get_message(port), flags != 0 ? 0u : req);
+    }
+}
+
 void requests_idle_until_deadline_abort_and_queue_full() {
     Rig r;
     r.host.now_us = 10000;
@@ -753,6 +822,8 @@ int main() {
     timer_queue_ordering_exact_deadline_abort_capacity();
     add_sub_cmp_time_carry_borrow_and_signs();
     sys_time_setsystime_and_readeclock();
+    opens_are_counted_and_a_null_request_faults();
+    only_requests_without_the_quick_flag_are_replied();
     requests_idle_until_deadline_abort_and_queue_full();
     waituntil_and_eclock_units();
     readeclock_follows_the_standard();
