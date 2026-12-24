@@ -28,14 +28,8 @@
 #include "libs/graphics/graphics.hpp"
 #include "libs/intuition/intuition.hpp"
 #include "check.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
-#include <cstring>
-#include <initializer_list>
-#include <string>
-#include <sys/mman.h>
-#include <unistd.h>
-#include <utility>
 #include <vector>
 
 // A machine, translator, exec and graphics.library over 16 MiB of guest
@@ -55,8 +49,6 @@ using hombre::u32;
 using hombre::u8;
 using hombre::usize;
 using hombre::i32;
-using hombre::m68k::CodeRegion;
-using hombre::m68k::CpuState;
 using hombre::m68k::ExitReason;
 using hombre::m68k::GuestMemory;
 using hombre::m68k::Jit;
@@ -68,51 +60,29 @@ constexpr u32 kStack = 0x8000;
 constexpr u32 kData = 0x9000;  // test structures up to 0xFFFF
 constexpr u32 kFreeStart = 0x10000;
 
+using guest_rig::g_lines;
+using guest_rig::logged;
+using guest_rig::logged_containing;
+
 enum class Base { Exec, Graphics, Intuition };
 
-inline std::vector<std::string> g_lines;
+// Made before the rig that works over them: two rigs may be alive.
+struct GfxParts {
+    explicit GfxParts(usize bytes) : memory(bytes) {}
 
-inline void capture(const char* line) { g_lines.push_back(line); }
+    std::vector<u8> memory;
+    Jit jit;
+    Exec exec;
+};
 
-inline bool logged(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line == text) {
-            return true;
-        }
-    }
-    return false;
-}
-
-inline bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-class GfxRig {
+class GfxRig : public GfxParts, public guest_rig::GuestRig {
 public:
     // window_bytes behind the RAM, which a video memory hook may hand out
     // from kTestGuestBytes on.
-    explicit GfxRig(u32 window_bytes = 0) : memory_(kTestGuestBytes + window_bytes) {
-        fd_ = memfd_create("graphics", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        machine.cpu = CpuState{};
-        machine.mem =
-            GuestMemory{memory_.data(), kTestGuestBytes + window_bytes, kTestGuestBytes};
-        machine.jit = nullptr;
-        CHECK(jit.init(CodeRegion{rw_, rx_, kRegion}, machine));
-        g_lines.clear();
-        hombre::g_log = capture;
+    explicit GfxRig(u32 window_bytes = 0)
+        : GfxParts(kTestGuestBytes + window_bytes),
+          GuestRig(jit, exec,
+                   GuestMemory{memory.data(), kTestGuestBytes + window_bytes, kTestGuestBytes}) {
         CHECK(exec.init(machine, kFreeStart, kTestChipEnd, kTestGuestBytes));
         display.sink = DisplaySink{record, this};
         display.front_screen = 0;
@@ -127,25 +97,14 @@ public:
     // machine again.
     ~GfxRig() {
         hombre::g_video_timing.init(nullptr, nullptr, hombre::VideoStandard::Ntsc);
-        hombre::g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
     }
 
-    GfxRig(const GfxRig&) = delete;
-    GfxRig& operator=(const GfxRig&) = delete;
-
-    Machine machine;
-    Jit jit;
-    Exec exec;
+    Machine& machine = m;
     Graphics graphics;
     Intuition intuition;
     DisplayState display;
     std::vector<Rect> refreshes;
     std::vector<u32> refreshed_screens;
-
-    CpuState& cpu() { return machine.cpu; }
 
     u32 base(Base which) const {
         switch (which) {
@@ -159,66 +118,17 @@ public:
         return 0;
     }
 
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
     // The host's bytes of guest memory, as a video memory accelerator sees
     // them.
-    u8* host(u32 at) { return memory_.data() + at; }
-
-    u32 str(u32 at, const char* s) {
-        for (usize i = 0; i <= std::strlen(s); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        return at;
-    }
-
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
-
-    // Tag items (tag, data) from at on.
-    u32 tags(u32 at, std::initializer_list<std::pair<u32, u32>> items) {
-        u32 p = at;
-        for (const auto& [tag, data] : items) {
-            put32(p, tag);
-            put32(p + 4, data);
-            p += 8;
-        }
-        return at;
-    }
+    u8* host(u32 at) { return guest_ + at; }
 
     // JSR -lvo(A6) with A6 = the library base, from hand-written 68000 code.
     ExitReason call(Base which, u32 lvo) { return call_at(base(which), lvo); }
 
     // The same for a library the rig itself does not hold.
     ExitReason call_at(u32 library, u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, disp(lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        jit.flush();
-        machine.cpu.a[6] = library;
         machine.cpu.a[7] = kStack;
-        machine.cpu.pc = kCall;
-        return jit.run(1000000);
+        return call_to_halt(kCall, library, lvo);
     }
 
     // Calls the vector, which must return; D0 is what it gave.
@@ -228,20 +138,11 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-
     static void record(void* ctx, Machine&, u32 screen, const Rect& dirty) {
         GfxRig* rig = static_cast<GfxRig*>(ctx);
         rig->refreshes.push_back(dirty);
         rig->refreshed_screens.push_back(screen);
     }
-
-    static u16 disp(u32 offset) { return static_cast<u16>(0x10000 - offset); }
-
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 }

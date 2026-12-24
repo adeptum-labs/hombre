@@ -32,6 +32,7 @@
 #include "libs/utility/utility.hpp"
 #include "hardware/video_timing.hpp"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
