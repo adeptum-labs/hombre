@@ -60,17 +60,6 @@ struct ScsiOps {
         return true;
     }
 
-    static void complete_now(ScsiDevice& d, Bus& b, u32 io_raw, u8 flags, i8 err) {
-        b.w8(io_raw + io_Error, static_cast<u8>(err));
-        if (!b.ok()) {
-            return;
-        }
-        if ((flags & IOF_QUICK) != 0) {
-            return;
-        }
-        d.exec_->reply_message(io_raw);
-    }
-
     static void open(void* ctx, Machine& m) {
         ScsiDevice& d = of(ctx);
         Bus b(m);
@@ -82,16 +71,10 @@ struct ScsiOps {
             return;
         }
         if (d.units_ == nullptr || unit >= d.units_->count || unit >= DiskUnits::kMax) {
-            b.w32(io_raw + io_Unit, 0);
-            b.w32(io_raw + io_Device, 0);
-            b.w8(io_raw + io_Error, static_cast<u8>(IOERR_OPENFAIL));
-            if (b.ok()) {
-                native::set_result(m, static_cast<u32>(-1));
-            }
+            fail_open(b, io_raw);
             return;
         }
-        b.w16(dev + LIB_OPENCNT, b.r16(dev + LIB_OPENCNT) + 1);
-        b.w8(dev + LIB_FLAGS, b.r8(dev + LIB_FLAGS) & ~LIBF_DELEXP);
+        count_open(b, dev);
         b.w32(io_raw + io_Unit, d.units_base_ + unit * ScsiDevice::kUnitSize);
         b.w8(io_raw + io_Error, 0);
         if (b.ok()) {
@@ -103,10 +86,7 @@ struct ScsiOps {
         Bus b(m);
         const u32 io_raw = m.cpu.a[1];
         const u32 dev = m.cpu.a[6];
-        const u32 count = b.r16(dev + LIB_OPENCNT);
-        if (count != 0) {
-            b.w16(dev + LIB_OPENCNT, count - 1);
-        }
+        count_close(b, dev);
         if (native::guest_address(m, io_raw) != 0) {
             b.w32(io_raw + io_Unit, 0);
         }
@@ -121,17 +101,17 @@ struct ScsiOps {
             return;
         }
         if ((offset % kSectorSize) != 0 || (length % kSectorSize) != 0) {
-            complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
             return;
         }
         const u64 start = offset / kSectorSize;
         const u64 count = length / kSectorSize;
         if (start > unit.sectors || count > unit.sectors - start) {
-            complete_now(d, b, io_raw, flags, IOERR_BADADDRESS);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADADDRESS);
             return;
         }
         if (writing && unit.write == nullptr) {
-            complete_now(d, b, io_raw, flags, TDERR_WriteProt);
+            complete_now(*d.exec_, b, io_raw, flags, TDERR_WriteProt);
             return;
         }
         u8* data = length == 0 ? nullptr : b.bytes_at(data_addr, length);
@@ -155,16 +135,16 @@ struct ScsiOps {
         }
         if (failed) {
             b.w32(io_raw + io_Actual, done);
-            complete_now(d, b, io_raw, flags, TDERR_NotSpecified);
+            complete_now(*d.exec_, b, io_raw, flags, TDERR_NotSpecified);
             return;
         }
         if (writing && unit.flush != nullptr && !unit.flush(unit.ctx)) {
             b.w32(io_raw + io_Actual, done);
-            complete_now(d, b, io_raw, flags, TDERR_NotSpecified);
+            complete_now(*d.exec_, b, io_raw, flags, TDERR_NotSpecified);
             return;
         }
         b.w32(io_raw + io_Actual, done);
-        complete_now(d, b, io_raw, flags, 0);
+        complete_now(*d.exec_, b, io_raw, flags, 0);
     }
 
     static void drive_geometry(ScsiDevice& d, Bus& b, u32 io_raw, u8 flags,
@@ -175,7 +155,7 @@ struct ScsiOps {
             return;
         }
         if (length < DG_SIZE) {
-            complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
             return;
         }
         const DiskGeometry geometry = disk_geometry(unit.sectors);
@@ -195,7 +175,7 @@ struct ScsiOps {
         b.w8(data_addr + dg_Flags, d.floppies_ ? DGF_REMOVABLE : 0);
         b.w16(data_addr + dg_Reserved, 0);
         b.w32(io_raw + io_Actual, DG_SIZE);
-        complete_now(d, b, io_raw, flags, 0);
+        complete_now(*d.exec_, b, io_raw, flags, 0);
     }
 
     static void scsi_command(ScsiDevice& d, Bus& b, u32 io_raw, u8 flags, const DiskUnit& unit) {
@@ -205,7 +185,7 @@ struct ScsiOps {
             return;
         }
         if (length < SCSICMD_SIZE) {
-            complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
             return;
         }
         const u32 data_addr = b.r32(struct_addr + scsi_Data);
@@ -219,7 +199,7 @@ struct ScsiOps {
             return;
         }
         if (cdb_len == 0 || cdb_len > 16) {
-            complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
             return;
         }
         const u8* cdb = b.bytes_at(cdb_addr, cdb_len);
@@ -245,7 +225,7 @@ struct ScsiOps {
         }
         b.w16(struct_addr + scsi_SenseActual, static_cast<u16>(sense_actual));
         b.w32(io_raw + io_Actual, length);
-        complete_now(d, b, io_raw, flags, result.status != 0 ? HFERR_BadStatus : 0);
+        complete_now(*d.exec_, b, io_raw, flags, result.status != 0 ? HFERR_BadStatus : 0);
     }
 
     static void device_query(ScsiDevice& d, Bus& b, u32 io_raw, u8 flags) {
@@ -255,7 +235,7 @@ struct ScsiOps {
             return;
         }
         if (length < NSDQR_SIZE) {
-            complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
             return;
         }
         b.w32(data_addr + nsdqr_DevQueryFormat, 0);
@@ -264,7 +244,7 @@ struct ScsiOps {
         b.w16(data_addr + nsdqr_DeviceSubType, 0);
         b.w32(data_addr + nsdqr_SupportedCommands, d.supported_commands_);
         b.w32(io_raw + io_Actual, NSDQR_SIZE);
-        complete_now(d, b, io_raw, flags, 0);
+        complete_now(*d.exec_, b, io_raw, flags, 0);
     }
 
     static bool extended(u16 cmd) {
@@ -290,7 +270,7 @@ struct ScsiOps {
         const u16 cmd = is_extended ? static_cast<u16>(raw_cmd & ~TDF_EXTCOM) : raw_cmd;
         u32 unit = 0;
         if (!decode_unit(d, unit_val, unit)) {
-            complete_now(d, b, io_raw, flags, TDERR_BadUnitNum);
+            complete_now(*d.exec_, b, io_raw, flags, TDERR_BadUnitNum);
             return;
         }
         const DiskUnit& u = d.units_->unit[unit];
@@ -300,7 +280,7 @@ struct ScsiOps {
                 return;
             }
             if (u.changes > count) {
-                complete_now(d, b, io_raw, flags, TDERR_DiskChanged);
+                complete_now(*d.exec_, b, io_raw, flags, TDERR_DiskChanged);
                 return;
             }
         }
@@ -317,33 +297,33 @@ struct ScsiOps {
         case TD_REMOVE:
         case TD_EJECT:
         case TD_REMCHANGEINT:
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_MOTOR:
             b.w32(io_raw + io_Actual, 1);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_CHANGENUM:
             b.w32(io_raw + io_Actual, u.changes);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_GETDRIVETYPE:
             b.w32(io_raw + io_Actual, DRIVE3_5);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_CHANGESTATE:
             b.w32(io_raw + io_Actual, (d.floppies_ && u.sectors == 0) ? 1 : 0);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_PROTSTATUS:
             b.w32(io_raw + io_Actual, u.write == nullptr ? 1 : 0);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         case TD_GETNUMTRACKS: {
             const DiskGeometry geometry = disk_geometry(u.sectors);
             b.w32(io_raw + io_Actual, d.floppies_ ? static_cast<u32>(u.sectors / 11)
                                                   : geometry.cylinders * geometry.heads);
-            complete_now(d, b, io_raw, flags, 0);
+            complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case TD_ADDCHANGEINT:
@@ -352,9 +332,9 @@ struct ScsiOps {
             return;
         case CMD_UPDATE:
             if (u.flush != nullptr && !u.flush(u.ctx)) {
-                complete_now(d, b, io_raw, flags, TDERR_NotSpecified);
+                complete_now(*d.exec_, b, io_raw, flags, TDERR_NotSpecified);
             } else {
-                complete_now(d, b, io_raw, flags, 0);
+                complete_now(*d.exec_, b, io_raw, flags, 0);
             }
             return;
         case CMD_READ:
@@ -408,7 +388,7 @@ struct ScsiOps {
             const u32 track = static_cast<u32>(u.sectors / 160) * kSectorSize;
             if (d.floppies_ && format && u.write != nullptr && track != 0 &&
                 ((offset % track) != 0 || (length % track) != 0)) {
-                complete_now(d, b, io_raw, flags, IOERR_BADLENGTH);
+                complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
                 return;
             }
             read_write(d, b, io_raw, flags, u, true, offset);
@@ -419,7 +399,7 @@ struct ScsiOps {
             return;
         case HD_SCSICMD:
             if (d.floppies_) {
-                complete_now(d, b, io_raw, flags, IOERR_NOCMD);
+                complete_now(*d.exec_, b, io_raw, flags, IOERR_NOCMD);
             } else {
                 scsi_command(d, b, io_raw, flags, u);
             }
@@ -428,7 +408,7 @@ struct ScsiOps {
             device_query(d, b, io_raw, flags);
             return;
         default:
-            complete_now(d, b, io_raw, flags, IOERR_NOCMD);
+            complete_now(*d.exec_, b, io_raw, flags, IOERR_NOCMD);
             return;
         }
     }

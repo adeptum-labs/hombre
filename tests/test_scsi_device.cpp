@@ -302,6 +302,87 @@ void opens_units_and_fails_for_missing_ones() {
     r.close_request(req, port);
 }
 
+void opens_are_counted_and_a_null_request_faults() {
+    TestDisk disk = make_test_disk(64);
+    g_units = DiskUnits{};
+    g_units.count = 1;
+    g_units.unit[0] = unit_of(disk);
+
+    Rig r;
+    u32 port = 0;
+    const u32 req = r.create_request(port);
+    const u32 dev = g_scsi.device_base();
+    CHECK_EQ(r.open_device(req, 0), 0u);
+
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.put8(req + io_Error, 0x7F);
+    r.m.cpu.d[0] = 0;
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_scsi(dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK_EQ(r.get8(req + io_Error), 0u);
+    CHECK_EQ(r.get32(req + io_Device), dev);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, 0u);
+
+    // A failed open counts nothing and leaves LIBF_DELEXP.
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.m.cpu.d[0] = 1;
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_scsi(dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0xFFFFFFFFu);
+    CHECK_EQ(r.get8(req + io_Error), static_cast<u8>(IOERR_OPENFAIL));
+    CHECK_EQ(r.get32(req + io_Unit), 0u);
+    CHECK_EQ(r.get32(req + io_Device), 0u);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, LIBF_DELEXP);
+
+    // The count stops at 0, and a close takes no request as well, writing
+    // nothing at address 0.
+    r.put32(io_Unit, 1);
+    for (const u32 left : {1u, 0u, 0u}) {
+        r.put32(req + io_Unit, 1);
+        r.put32(req + io_Device, dev);
+        r.m.cpu.a[1] = left == 1 ? 0 : req;
+        CHECK_EQ(r.call_scsi(dev_lvo::Close), ExitReason::Returned);
+        CHECK_EQ(r.m.cpu.d[0], 0u);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), left);
+        CHECK_EQ(r.get32(io_Unit), 1u);
+        CHECK_EQ(r.get32(req + io_Unit), left == 1 ? 1u : 0u);
+        CHECK_EQ(r.get32(req + io_Device), dev);
+    }
+
+    for (const u32 lvo : {dev_lvo::Open, dev_lvo::BeginIO, dev_lvo::AbortIO}) {
+        r.m.cpu.d[0] = 0;
+        r.m.cpu.a[1] = 0;
+        CHECK_EQ(r.call_scsi(lvo), ExitReason::BusError);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    }
+}
+
+void only_requests_without_the_quick_flag_are_replied() {
+    TestDisk disk = make_test_disk(64);
+    g_units = DiskUnits{};
+    g_units.count = 1;
+    g_units.unit[0] = unit_of(disk);
+
+    Rig r;
+    u32 port = 0;
+    const u32 req = r.create_request(port);
+    CHECK_EQ(r.open_device(req, 0), 0u);
+    r.put16(req + io_Command, TD_CHANGENUM);
+    for (const u8 flags : {IOF_QUICK, u8{0}}) {
+        r.put8(req + io_Flags, flags);
+        r.put8(req + io_Error, 0x7F);
+        r.m.cpu.a[1] = req;
+        CHECK_EQ(r.call_scsi(dev_lvo::BeginIO), ExitReason::Returned);
+        CHECK_EQ(r.get8(req + io_Error), 0u);
+        CHECK_EQ(r.get8(req + io_Flags), flags);
+        CHECK_EQ(g_exec.get_message(port), flags != 0 ? 0u : req);
+    }
+    r.close_request(req, port);
+}
+
 void reads_and_writes_through_byte_offsets() {
     TestDisk disk = make_test_disk(2048);
     g_units = DiskUnits{};
@@ -726,6 +807,8 @@ void invalid_units_unknown_commands_and_abort() {
 
 int main() {
     opens_units_and_fails_for_missing_ones();
+    opens_are_counted_and_a_null_request_faults();
+    only_requests_without_the_quick_flag_are_replied();
     reads_and_writes_through_byte_offsets();
     reads_and_writes_at_64_bit_offsets();
     geometry_protection_and_change_state();
