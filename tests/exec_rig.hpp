@@ -23,24 +23,16 @@
 
 #pragma once
 
-#include "libs/exec/exec.hpp"
 #include "hardware/rom_image.hpp"
-#include "check.hpp"
-#include "private_spaces.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
-#include <cstdio>
-#include <cstring>
-#include <initializer_list>
-#include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
 // A guest machine with exec in it, for the tests of exec and of patching.
 namespace exec_rig {
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -56,41 +48,12 @@ constexpr u32 kTaskMemEntry = 74;  // tc_MemEntry in a Task
 // Static storage, as the kernel keeps them.
 Jit g_jit;
 Exec g_exec;
-std::vector<std::string> g_lines;
 
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
-
-bool logged(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line == text) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-u16 disp(u32 offset) {
-    return static_cast<u16>(0x10000 - offset);
-}
-
-// One memfd mapped twice for the code region, 16 MiB of guest memory, the
-// Jit and exec initialised over them, the log captured.
-class Rig {
+// exec initialised over a machine, with the boot stack in A7.
+class Rig : public GuestRig {
 public:
     explicit Rig(u32 first_free = kFreeStart, CpuModel model = CpuModel::M68000)
-        : memory_(kTestGuestBytes) {
-        guest_ = memory_.data();
+        : GuestRig(g_jit, g_exec) {
         setup(first_free, model);
     }
 
@@ -98,89 +61,18 @@ public:
     // writable from guest, such as the start of a reservation of the whole
     // 32-bit space.
     Rig(u8* guest, u32 first_free = kFreeStart, CpuModel model = CpuModel::M68000)
-        : memory_(0) {
-        guest_ = guest;
+        : GuestRig(g_jit, g_exec, GuestMemory{guest, kTestGuestBytes}) {
         setup(first_free, model);
     }
 
-    // exec keeps the task, the loader and the idle hook across init: the next
-    // rig starts without them.
-    ~Rig() {
-        // While the task host still says which processor this is.
-        g_jit.set_reach_limit(0);
-        g_exec.set_private_host(PrivateHost{}, 0);
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_idle_hook(IdleHook{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
-        g_exec.set_forbid_watch(ForbidWatch{});
-        g_exec.set_reply_handler(0, nullptr, nullptr);
-        m.reach = m68k::PrivateReach{};
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
-
-    CpuState& cpu() { return m.cpu; }
     u32 base() const { return g_exec.exec_base(); }
-
-    void put8(u32 at, u32 v) { guest_[at] = static_cast<u8>(v); }
-
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-
-    u32 get8(u32 at) const { return guest_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    u32 code(u32 at, std::initializer_list<u16> words) {
-        for (u16 w : words) {
-            put16(at, w);
-            at += 2;
-        }
-        return at;
-    }
-
-    u32 str(u32 at, const char* s) {
-        for (usize i = 0; i <= std::strlen(s); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        return at;
-    }
-
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (guest_[at] != 0) {
-            s += static_cast<char>(guest_[at++]);
-        }
-        return s;
-    }
 
     ExitReason go(u32 pc = kCode, u64 max_blocks = 1000000) {
         m.cpu.pc = pc;
         return g_jit.run(max_blocks);
     }
 
-    // JSR -offset(A6) with A6 = lib, from hand-written 68000 code.
-    ExitReason call(u32 lib, u32 offset) {
-        code(kCall, {0x4EAE, disp(offset), 0x4EF8, 0x0400});  // JSR -offset(A6) ; JMP $400.w
-        g_jit.flush();
-        m.cpu.a[6] = lib;
-        return go(kCall);
-    }
+    ExitReason call(u32 lib, u32 offset) { return call_to_halt(kCall, lib, offset); }
 
     ExitReason exec(u32 offset) { return call(base(), offset); }
 
@@ -240,33 +132,11 @@ public:
 
 private:
     void setup(u32 first_free, CpuModel model) {
-        fd_ = memfd_create("exec", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{guest_, kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
         g_jit.set_cpu_model(model);
-        g_lines.clear();
-        g_log = capture;
         CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));
         CHECK(install_system_vectors(m.mem));
         m.cpu.a[7] = kStack;
     }
-
-    static constexpr usize kRegion = 1 << 20;
-    u8* guest_ = nullptr;
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 }  // namespace exec_rig
