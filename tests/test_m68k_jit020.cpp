@@ -34,7 +34,7 @@ using namespace hombre::m68k;
 namespace {
 
 void cpu_model_defaults_to_68000_and_switches() {
-    CodePages020 pages(1 << 20);
+    guest_rig::CodePages pages(1 << 20);
     std::vector<u8> memory(kTestGuestBytes);
     Machine m{};
     m.mem = GuestMemory{memory.data(), kTestGuestBytes};
