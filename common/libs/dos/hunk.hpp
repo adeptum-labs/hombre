@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "types.hpp"
-#include "m68k/cpu.hpp"
-#include "nothrow_array.hpp"
+#include "../../types.hpp"
+#include "../../m68k/cpu.hpp"
+#include "../../nothrow_array.hpp"
 
 
 namespace hombre {

@@ -28,9 +28,9 @@
 
 #include "dos_internal.hpp"
 
-#include "../../hunk.hpp"
 #include "../exec/exec_lvo.hpp"
 #include "../timer_device/timer_device.hpp"
+#include "hunk.hpp"
 
 namespace hombre {
 

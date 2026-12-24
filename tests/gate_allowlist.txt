@@ -35,7 +35,7 @@ put_native_vector	common/libs/exec/exec.cpp	5	builds a new table
 put_native_vector	common/libs/exec/exec_libraries.cpp	2	builds a new table
 put_native_vector	common/libs/native.hpp	1	builds a new table
 total_bytes	common/archive/archive_cache.hpp	1	the archive cache's own count of what it holds
-total_bytes	common/hunk.hpp	3	the monitor's figures, and local names
+total_bytes	common/libs/dos/hunk.hpp	3	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec.hpp	1	the monitor's figures, and local names
 total_bytes	common/libs/exec/exec_memory.cpp	1	the monitor's figures, and local names
 total_bytes	kernel/amiga/monitor.cpp	2	the monitor's figures, and local names

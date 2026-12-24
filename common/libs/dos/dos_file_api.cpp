@@ -23,7 +23,7 @@
 
 #include "dos_internal.hpp"
 
-#include "../../hunk.hpp"
+#include "hunk.hpp"
 
 namespace hombre {
 

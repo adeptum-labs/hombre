@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "hunk.hpp"
+#include "libs/dos/hunk.hpp"
 
 #include <vector>
 
