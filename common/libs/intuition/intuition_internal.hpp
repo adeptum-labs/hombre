@@ -26,13 +26,13 @@
 #include "intuition.hpp"
 
 #include "../../hardware/video_timing.hpp"
-#include "../chrome.hpp"
+#include "../chrome/chrome.hpp"
+#include "../chrome/sysimage.hpp"
 #include "../chrome_palette.hpp"
 #include "../display_modes.hpp"
 #include "../exec/exec.hpp"
 #include "../graphics/graphics.hpp"
 #include "../raster.hpp"
-#include "../sysimage.hpp"
 #include "../utility/utility.hpp"
 
 #include <algorithm>

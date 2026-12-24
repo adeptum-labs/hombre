@@ -22,9 +22,9 @@
  */
 
 #include "gfx_rig.hpp"
+#include "libs/chrome/sysimage.hpp"
 #include "libs/clicktab/clicktab.hpp"
 #include "libs/input_device/input_device.hpp"
-#include "libs/sysimage.hpp"
 #include "libs/tags.hpp"
 #include "libs/utility/utility.hpp"
 #include "libs/version.hpp"

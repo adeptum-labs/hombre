@@ -22,8 +22,8 @@
  */
 
 #include "check.hpp"
-#include "libs/chrome_paint.hpp"
-#include "libs/nine_slice.hpp"
+#include "libs/chrome/chrome_paint.hpp"
+#include "libs/chrome/nine_slice.hpp"
 
 using namespace hombre;
 using namespace hombre::chrome;

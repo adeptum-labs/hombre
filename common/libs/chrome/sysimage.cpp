@@ -23,12 +23,12 @@
 
 #include "sysimage.hpp"
 
-#include "boopsi/boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
+#include "../chrome_palette.hpp"
+#include "../graphics/graphics.hpp"
 #include "chrome.hpp"
 #include "chrome_amiga.hpp"
-#include "chrome_palette.hpp"
 #include "chrome_skins.hpp"
-#include "graphics/graphics.hpp"
 
 namespace hombre::sysimage {
 

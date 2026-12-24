@@ -24,13 +24,13 @@
 #include "clicktab.hpp"
 
 #include "../boopsi/boopsi.hpp"
-#include "../chrome.hpp"
-#include "../chrome_amiga.hpp"
-#include "../chrome_skins.hpp"
+#include "../chrome/chrome.hpp"
+#include "../chrome/chrome_amiga.hpp"
+#include "../chrome/chrome_skins.hpp"
+#include "../chrome/sysimage.hpp"
 #include "../graphics/graphics.hpp"
 #include "../input_device/input_device.hpp"
 #include "../intuition/intuition.hpp"
-#include "../sysimage.hpp"
 #include "../tags.hpp"
 #include "../version.hpp"
 

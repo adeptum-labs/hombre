@@ -25,9 +25,9 @@
 
 #include "gadtools.hpp"
 
-#include "../chrome.hpp"
+#include "../chrome/chrome.hpp"
+#include "../chrome/sysimage.hpp"
 #include "../intuition/intuition.hpp"
-#include "../sysimage.hpp"
 #include "../tags.hpp"
 
 #include "../gfx.hpp"

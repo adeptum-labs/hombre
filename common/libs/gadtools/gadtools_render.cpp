@@ -23,8 +23,8 @@
 
 #include "gadtools_internal.hpp"
 
-#include "../chrome_amiga.hpp"
-#include "../chrome_skins.hpp"
+#include "../chrome/chrome_amiga.hpp"
+#include "../chrome/chrome_skins.hpp"
 
 namespace hombre {
 

@@ -28,7 +28,7 @@
 #include "../../slot_list.hpp"
 #include "../../types.hpp"
 #include "../boopsi/boopsi.hpp"
-#include "../chrome.hpp"
+#include "../chrome/chrome.hpp"
 #include "../chrome_palette.hpp"
 #include "../gfx.hpp"
 #include "../menu_layout.hpp"

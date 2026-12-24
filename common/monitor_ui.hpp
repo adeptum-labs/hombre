@@ -26,7 +26,7 @@
 #include "chipset_stats.hpp"
 #include "format.hpp"
 #include "hid_keyboard.hpp"
-#include "libs/chrome.hpp"
+#include "libs/chrome/chrome.hpp"
 #include "monitor_disks.hpp"
 #include "monitor_network.hpp"
 #include "monitor_prefs.hpp"

@@ -23,7 +23,7 @@
 
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
-#include "libs/chrome.hpp"
+#include "libs/chrome/chrome.hpp"
 #include "libs/menu_layout.hpp"
 #include "libs/raster.hpp"
 #include "theme_lookup.hpp"

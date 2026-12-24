@@ -26,7 +26,7 @@
 #include "workbench.hpp"
 #include "workbench_list.hpp"
 
-#include "../chrome.hpp"
+#include "../chrome/chrome.hpp"
 #include "../../format.hpp"
 
 #include <algorithm>

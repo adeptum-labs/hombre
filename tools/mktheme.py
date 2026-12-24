@@ -850,7 +850,7 @@ def header(skins, pens):
         "",
         "#pragma once",
         "",
-        '// Include libs/nine_slice.hpp before this header.',
+        '// Include libs/chrome/nine_slice.hpp before this header.',
         "",
         "namespace hombre::chrome::skins {",
     ]

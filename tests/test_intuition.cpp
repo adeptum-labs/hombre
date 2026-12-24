@@ -24,7 +24,7 @@
 #include "failing_memory.hpp"
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
-#include "libs/chrome.hpp"
+#include "libs/chrome/chrome.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/keymap_library/keymap_library.hpp"

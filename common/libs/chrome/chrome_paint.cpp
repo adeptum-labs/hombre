@@ -23,7 +23,7 @@
 
 #include "chrome_paint.hpp"
 
-#include "chrome_palette.hpp"
+#include "../chrome_palette.hpp"
 #include "chrome_skins.hpp"
 #include "nine_slice.hpp"
 

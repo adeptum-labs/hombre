@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../types.hpp"
+#include "../../types.hpp"
+#include "../chrome_palette.hpp"
+#include "../chrome_surface.hpp"
 #include "chrome.hpp"
-#include "chrome_palette.hpp"
-#include "chrome_surface.hpp"
 
 namespace hombre::chrome {
 

@@ -23,14 +23,14 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "chrome_theme.hpp"
-#include "gfx.hpp"
-#include "menu_layout.hpp"
-#include "native.hpp"
-#include "raster.hpp"
+#include "../../types.hpp"
+#include "../chrome_theme.hpp"
+#include "../gfx.hpp"
+#include "../menu_layout.hpp"
+#include "../native.hpp"
+#include "../raster.hpp"
+#include "../window_borders.hpp"
 #include "sysimage.hpp"
-#include "window_borders.hpp"
 
 namespace hombre {
 

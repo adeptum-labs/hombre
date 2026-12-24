@@ -23,13 +23,13 @@
 
 #include "chrome.hpp"
 
-#include "boopsi/boopsi.hpp"
+#include "../boopsi/boopsi.hpp"
+#include "../chrome_palette.hpp"
+#include "../graphics/graphics.hpp"
+#include "../graphics/lock_set.hpp"
 #include "chrome_amiga.hpp"
 #include "chrome_paint.hpp"
-#include "chrome_palette.hpp"
 #include "chrome_skins.hpp"
-#include "graphics/graphics.hpp"
-#include "graphics/lock_set.hpp"
 
 namespace hombre::chrome {
 

@@ -23,9 +23,9 @@
 
 #include "intuition_internal.hpp"
 
-#include "../chrome_amiga.hpp"
-#include "../chrome_paint.hpp"
-#include "../chrome_skins.hpp"
+#include "../chrome/chrome_amiga.hpp"
+#include "../chrome/chrome_paint.hpp"
+#include "../chrome/chrome_skins.hpp"
 #include "../graphics/lock_set.hpp"
 
 namespace hombre {

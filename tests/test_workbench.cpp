@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "libs/chrome.hpp"
+#include "libs/chrome/chrome.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/dos/dos.hpp"

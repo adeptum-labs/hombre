@@ -23,8 +23,8 @@
 
 #include "bitmap_surface.hpp"
 #include "check.hpp"
-#include "libs/chrome_paint.hpp"
-#include "libs/chrome_skins.hpp"
+#include "libs/chrome/chrome_paint.hpp"
+#include "libs/chrome/chrome_skins.hpp"
 #include "monitor_paint.hpp"
 #include "monitor_snapshot.hpp"
 #include "monitor_ui.hpp"

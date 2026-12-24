@@ -23,7 +23,7 @@
 
 #pragma once
 
-#include "../types.hpp"
+#include "../../types.hpp"
 #include "chrome_paint.hpp"
 
 // The shapes of the OS4 and Elementary skins, shared by the system

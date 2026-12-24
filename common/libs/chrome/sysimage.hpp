@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "../types.hpp"
-#include "chrome_theme.hpp"
-#include "gfx.hpp"
-#include "native.hpp"
+#include "../../types.hpp"
+#include "../chrome_theme.hpp"
+#include "../gfx.hpp"
+#include "../native.hpp"
 
 // The glyphs of the sysiclass system images, drawn on a RastPort with
 // graphics.library. BOOPSI has no drawing of its own, so intuition hands

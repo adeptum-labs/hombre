@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "libs/chrome.hpp"
-#include "libs/chrome_paint.hpp"
+#include "libs/chrome/chrome.hpp"
+#include "libs/chrome/chrome_paint.hpp"
+#include "libs/chrome/chrome_skins.hpp"
 #include "libs/chrome_palette.hpp"
-#include "libs/chrome_skins.hpp"
 #include "monitor_view.hpp"
 #include "types.hpp"
 

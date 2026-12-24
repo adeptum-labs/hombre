@@ -23,7 +23,7 @@
 
 #include "chrome_skins.hpp"
 
-#include "chrome_palette.hpp"
+#include "../chrome_palette.hpp"
 #include "nine_slice.hpp"
 
 // The pictures build on the NineSlice declared above.

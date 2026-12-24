@@ -23,10 +23,10 @@
 
 #include "bitmap_surface.hpp"
 #include "check.hpp"
+#include "libs/chrome/chrome_skins.hpp"
+#include "libs/chrome/nine_slice.hpp"
 #include "libs/chrome_palette.hpp"
-#include "libs/chrome_skins.hpp"
 #include "libs/chrome_theme.hpp"
-#include "libs/nine_slice.hpp"
 #include "theme_lookup.hpp"
 
 // The pictures build on the NineSlice declared above.

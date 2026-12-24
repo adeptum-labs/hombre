@@ -22,8 +22,8 @@
  */
 
 #include "check.hpp"
-#include "libs/chrome_paint.hpp"
-#include "libs/chrome_skins.hpp"
+#include "libs/chrome/chrome_paint.hpp"
+#include "libs/chrome/chrome_skins.hpp"
 
 #include <cstring>
 
