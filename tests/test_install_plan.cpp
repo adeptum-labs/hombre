@@ -529,10 +529,10 @@ void installs_a_gpt_image() {
     }
     const u8* array = target.image.data() + 2 * sector_bytes;
     const u32 array_crc =
-        pc_partitions_detail::crc32(array, 2 * pc_partitions_detail::min_gpt_entry_bytes);
+        pc_partitions_detail::crc32(array, 2 * pc_partitions_detail::gpt_entry_bytes);
     CHECK_EQ(get_le32(target.image.data() + sector_bytes + 88), array_crc);
     CHECK(std::memcmp(target.image.data() + (8192 - 33) * sector_bytes, array,
-                      2 * pc_partitions_detail::min_gpt_entry_bytes) == 0);
+                      2 * pc_partitions_detail::gpt_entry_bytes) == 0);
     CHECK(region_is(target.image, 8192 - 32, 8192 - 1, 0));
 
     CHECK(region_is(target.image, 3001, 8192 - 33, untouched));

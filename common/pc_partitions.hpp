@@ -126,11 +126,13 @@ inline constexpr u8 mbr_type_extended_lba = 0x0F;
 inline constexpr u8 mbr_type_linux_extended = 0x85;
 inline constexpr u32 max_ebr_chain = 64;
 inline constexpr u32 max_gpt_entries = 1024;
-inline constexpr u32 min_gpt_entry_bytes = 128;
+// The size of a GPT entry in real tables, and the least one may have.
+inline constexpr u32 gpt_entry_bytes = 128;
 // An entry may straddle one sector boundary, which lets an entry be read
-// without keeping the whole entry array in memory. Real tables use 128.
+// without keeping the whole entry array in memory.
 inline constexpr u32 max_gpt_entry_bytes = 512;
 inline constexpr u32 gpt_header_bytes = 92;
+inline constexpr char gpt_signature_text[8] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'};
 // A disk without a PC table counts as blank when this much of its start
 // reads as zeroes: it holds no boot code, table, RDB or file system.
 inline constexpr u32 blank_sectors = 128;
@@ -500,9 +502,8 @@ struct GptHeader {
 };
 
 inline bool gpt_signature(const u8* header) {
-    constexpr char signature[8] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'};
     for (u32 i = 0; i < 8; ++i) {
-        if (header[i] != static_cast<u8>(signature[i])) {
+        if (header[i] != static_cast<u8>(gpt_signature_text[i])) {
             return false;
         }
     }
@@ -547,8 +548,8 @@ inline GptRead read_gpt_header(const TableDisk& disk, u64 lba, GptHeader& out) {
     if (!parse_gpt_header(sector, out)) {
         return GptRead::Bad;
     }
-    if (out.entry_count > max_gpt_entries || out.entry_size < min_gpt_entry_bytes ||
-        out.entry_size > max_gpt_entry_bytes || out.entry_size % min_gpt_entry_bytes != 0) {
+    if (out.entry_count > max_gpt_entries || out.entry_size < gpt_entry_bytes ||
+        out.entry_size > max_gpt_entry_bytes || out.entry_size % gpt_entry_bytes != 0) {
         return GptRead::Bad;
     }
     if (out.entry_lba == 0 || out.entry_lba >= disk.lbas) {

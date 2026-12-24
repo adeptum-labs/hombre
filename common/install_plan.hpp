@@ -182,11 +182,11 @@ struct YesLine {
 
 namespace install_detail {
 
-inline constexpr u32 sector_bytes = 512;
-inline constexpr u32 mbr_entry_base = 446;
-inline constexpr u32 mbr_entry_bytes = 16;
-inline constexpr u32 mbr_entries = 4;
-inline constexpr u32 gpt_entry_bytes = 128;
+using pc_partitions_detail::gpt_entry_bytes;
+using pc_partitions_detail::mbr_entries;
+using pc_partitions_detail::mbr_entry_base;
+using pc_partitions_detail::mbr_entry_bytes;
+using pc_partitions_detail::sector_bytes;
 inline constexpr u32 gpt_entries_max = 128;
 
 // A fixed output buffer for the short device descriptions.

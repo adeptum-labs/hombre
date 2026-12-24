@@ -41,6 +41,7 @@
 #include "../common/fat32_reader.hpp"
 #include "../common/kernel_image.hpp"
 #include "../common/kernel_slot.hpp"
+#include "../common/pc_partitions.hpp"
 #include "bios_call.hpp"
 #include "disk.hpp"
 #include "display.hpp"
@@ -100,18 +101,19 @@ void mount_boot_partition() {
     if (!disk_read(nullptr, 0, 1, sector)) {
         bios_log::fatal("cannot read the MBR");
     }
+    using namespace pc_partitions_detail;
     const u8* entry = nullptr;
-    for (u32 i = 0; i < 4; ++i) {
-        if (sector[446 + i * 16] == 0x80) {
-            entry = sector + 446 + i * 16;
+    for (u32 i = 0; i < mbr_entries; ++i) {
+        const u8* candidate = sector + mbr_entry_base + i * mbr_entry_bytes;
+        if (candidate[0] == mbr_bootable) {
+            entry = candidate;
             break;
         }
     }
     if (entry == nullptr) {
         bios_log::fatal("the MBR has no active partition");
     }
-    const u32 start = static_cast<u32>(entry[8] | entry[9] << 8 | entry[10] << 16) |
-                      static_cast<u32>(entry[11]) << 24;
+    const u32 start = le32(entry + 8);
     bios_log::write("bios: boot partition at sector ");
     bios_log::write_dec(start);
     bios_log::write(", type ");

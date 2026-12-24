@@ -73,13 +73,17 @@ struct GptPartitionSpec {
 
 namespace rdb_writer_detail {
 
-inline constexpr u32 sector_bytes = 512;
+using pc_partitions_detail::gpt_entry_bytes;
+using pc_partitions_detail::gpt_header_bytes;
+using pc_partitions_detail::gpt_signature_text;
+using pc_partitions_detail::mbr_bootable;
+using pc_partitions_detail::mbr_entries;
+using pc_partitions_detail::mbr_entry_base;
+using pc_partitions_detail::mbr_entry_bytes;
+using pc_partitions_detail::mbr_type_gpt;
+using pc_partitions_detail::sector_bytes;
+
 inline constexpr u32 summed_longs = 64;
-inline constexpr u32 mbr_entry_base = 446;
-inline constexpr u32 mbr_entry_bytes = 16;
-inline constexpr u32 mbr_entries = 4;
-inline constexpr u32 gpt_entry_bytes = 128;
-inline constexpr u32 gpt_header_bytes = 92;
 
 inline void put32(std::vector<u8>& image, u32 block, u32 index, u32 value) {
     u8* p = image.data() + static_cast<usize>(block) * sector_bytes + index * 4;
@@ -216,7 +220,7 @@ inline void write_mbr_sector(std::vector<u8>& image, u64 lba,
             continue;
         }
         const MbrPartitionSpec& spec = entries[slot];
-        entry[0] = spec.bootable ? 0x80 : 0x00;
+        entry[0] = spec.bootable ? mbr_bootable : 0x00;
         entry[4] = spec.type;
         store_le32(entry + 8, spec.first_lba);
         store_le32(entry + 12, spec.sectors);
@@ -242,9 +246,8 @@ inline void write_gpt_header(std::vector<u8>& image, u64 lba, u64 entries_lba,
     for (usize i = 0; i < sector_bytes; ++i) {
         image[base + i] = 0;
     }
-    const char signature[8] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'};
     for (u32 i = 0; i < 8; ++i) {
-        image[base + i] = static_cast<u8>(signature[i]);
+        image[base + i] = static_cast<u8>(gpt_signature_text[i]);
     }
     store_le32(image.data() + base + 8, 0x00010000u);
     store_le32(image.data() + base + 12, gpt_header_bytes);
@@ -274,7 +277,7 @@ inline void write_gpt(std::vector<u8>& image, const std::vector<GptPartitionSpec
         throw std::runtime_error("too many GPT entries");
     }
     MbrPartitionSpec protective;
-    protective.type = 0xEE;
+    protective.type = mbr_type_gpt;
     protective.first_lba = 1;
     protective.sectors =
         static_cast<u32>(sectors - 1 > 0xFFFFFFFFu ? 0xFFFFFFFFu : sectors - 1);
