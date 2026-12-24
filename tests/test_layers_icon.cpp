@@ -29,17 +29,16 @@
 #include "libs/expansion_library/expansion_library.hpp"
 #include "libs/version_library/version_library.hpp"
 #include "check.hpp"
+#include "guest_rig.hpp"
 #include "ofs_writer.hpp"
-#include "test_guest.hpp"
 
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
+using namespace guest_rig;
 
 namespace {
 
@@ -60,46 +59,18 @@ VersionLibrary g_version;
 ExpansionLibrary g_expansion;
 BattClockResource g_battclock;
 Icon g_icon;
-std::vector<std::string> g_lines;
-
-void capture(const char* line) { g_lines.push_back(line); }
 
 // The host time the battery clock reads, in microseconds.
 u64 g_now_us = 0;
 
 u64 now_us(void*) { return g_now_us; }
 
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// 16 MiB of guest memory, the Jit, exec, layers.library, dos and
-// icon.library over them.
-class Rig {
+// The shared rig with exec, layers.library, dos and icon.library over it.
+class Rig : public GuestRig {
 public:
     Rig()
-        : memory_(kTestGuestBytes), image_(build_adf("LayersIcon", false,
-                                                 {{"Readme", std::vector<u8>{'h', 'i'}}})) {
-        fd_ = memfd_create("layers-icon", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
-        g_log = capture;
+        : GuestRig(g_jit, g_exec),
+          image_(build_adf("LayersIcon", false, {{"Readme", std::vector<u8>{'h', 'i'}}})) {
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_layers.init(m, g_exec));
         CHECK(g_version.init(m, g_exec));
@@ -112,60 +83,15 @@ public:
         m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     AdfVolume volume{};
 
     u32 layers_base() const { return g_layers.base(); }
     u32 icon_base() const { return g_icon.base(); }
 
-    u32 put8(u32 at, u32 v) {
-        memory_[at] = static_cast<u8>(v);
-        return at;
-    }
-
-    u32 put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-        return at;
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get32(u32 at) const {
-        return (get8(at) << 24) | (get8(at + 1) << 16) | (get8(at + 2) << 8) | get8(at + 3);
-    }
-
-    u32 str(u32 at, const std::string& s) {
-        for (usize i = 0; i < s.size(); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        put8(at + static_cast<u32>(s.size()), 0);
-        return at;
-    }
-
     // JSR -lvo(A6) with A6 = base, from hand-written 68000 code.
     ExitReason call(u32 base, u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, static_cast<u32>(0x10000 - lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = base;
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(1000000);
+        return call_to_halt(kCall, base, lvo);
     }
 
     // Calls the vector, which must return; D0 is what it gave.
@@ -175,13 +101,7 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-
-    std::vector<u8> memory_;
     std::vector<u8> image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 // Layers and Layer_Infos without semaphores, as a program may build them,
@@ -255,17 +175,13 @@ void which_layer_finds_the_frontmost_layer_at_a_point() {
         r.put16(layer + ly_MaxX, x1);
         r.put16(layer + ly_MaxY, y1);
     };
-    const auto put32 = [&](u32 at, u32 v) {
-        r.put16(at, v >> 16);
-        r.put16(at + 2, v & 0xFFFF);
-    };
     bounds(front, 50, 50, 149, 99);
     bounds(back, 0, 0, 99, 79);
-    put32(info + li_top_layer, front);
-    put32(front + ly_front, 0);
-    put32(front + ly_back, back);
-    put32(back + ly_front, front);
-    put32(back + ly_back, 0);
+    r.put32(info + li_top_layer, front);
+    r.put32(front + ly_front, 0);
+    r.put32(front + ly_back, back);
+    r.put32(back + ly_front, front);
+    r.put32(back + ly_back, 0);
 
     const auto which = [&](u32 li, i32 x, i32 y) {
         r.m.cpu.a[0] = li;
@@ -283,17 +199,17 @@ void which_layer_finds_the_frontmost_layer_at_a_point() {
     CHECK_EQ(which(info, -1, 10), 0u);
 
     // A layer brought forward is found first.
-    put32(info + li_top_layer, back);
-    put32(back + ly_front, 0);
-    put32(back + ly_back, front);
-    put32(front + ly_front, back);
-    put32(front + ly_back, 0);
+    r.put32(info + li_top_layer, back);
+    r.put32(back + ly_front, 0);
+    r.put32(back + ly_back, front);
+    r.put32(front + ly_front, back);
+    r.put32(front + ly_back, 0);
     CHECK_EQ(which(info, 60, 60), back);
     CHECK_EQ(which(info, 120, 60), front);
 
     // No Layer_Info and one without layers hold none.
     CHECK_EQ(which(0, 60, 60), 0u);
-    put32(info + li_top_layer, 0);
+    r.put32(info + li_top_layer, 0);
     CHECK_EQ(which(info, 60, 60), 0u);
 }
 
