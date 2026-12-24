@@ -22,15 +22,12 @@
  */
 
 #include "libs/audio_device/audio_device.hpp"
-#include "check.hpp"
-#include "test_guest.hpp"
+#include "guest_rig.hpp"
 
-#include <cstring>
 #include <initializer_list>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -48,7 +45,6 @@ constexpr u32 kRequests = 0x9400;
 constexpr u32 kRequestStride = 0x80;
 constexpr u32 kMasks = 0x9E00;
 constexpr u32 kFreeStart = 0x10000;
-constexpr usize kRegion = 1 << 20;
 
 constexpr u32 kPeriod = 428;
 constexpr u32 kNoWrite = 0;
@@ -57,26 +53,12 @@ Jit g_jit;
 Exec g_exec;
 AudioDevice g_audio;
 
-class Rig {
+class Rig : public GuestRig {
 public:
-    Rig() : memory_(kTestGuestBytes) {
-        fd_ = memfd_create("audio_device", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_log = nullptr;
+    Rig() : GuestRig(g_jit, g_exec) {
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_audio.init(m, g_exec));
-        make_task();
+        run_as_task(kTask);
         port = g_exec.create_port();
         message_port = g_exec.create_port();
         CHECK(port != 0);
@@ -87,66 +69,16 @@ public:
         }
     }
 
-    ~Rig() {
-        g_exec.set_this_task(0);
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     u32 port = 0;          // where requests are replied
     u32 message_port = 0;  // where write messages are replied
-
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    void str(u32 at, const char* s) {
-        std::memcpy(&memory_[at], s, std::strlen(s) + 1);
-    }
 
     ExitReason call_exec(u32 lvo) { return call_vec(g_exec.exec_base(), lvo); }
     ExitReason call_audio(u32 lvo) { return call_vec(g_audio.device_base(), lvo); }
 
 private:
-    void make_task() {
-        for (u32 i = 0; i < TC_SIZE; ++i) {
-            put8(kTask + i, 0);
-        }
-        put8(kTask + LN_TYPE, NT_TASK);
-        put32(kTask + TC_SIGALLOC, 0x0000FFFF);
-        g_exec.set_this_task(kTask);
-    }
-
     ExitReason call_vec(u32 base, u32 lvo) {
-        put16(kCode, 0x4EAE);
-        put16(kCode + 2, static_cast<u16>(0x10000 - lvo));
-        put16(kCode + 4, 0x4E75);
-        g_jit.flush();
-        m.cpu.a[6] = base;
-        m.cpu.pc = kCode;
-        put32(kStack - 4, kReturnStub);
-        m.cpu.a[7] = kStack - 4;
-        return g_jit.run(100000);
+        return call_to_return(kCode, kStack, base, lvo);
     }
-
-    std::vector<u8> memory_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 // --- helpers to build and issue requests ------------------------------------
