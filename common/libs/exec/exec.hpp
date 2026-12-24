@@ -35,10 +35,10 @@
 #include "../../slot_table.hpp"
 #include "../../types.hpp"
 #include "../native.hpp"
-#include "../patch_gate.hpp"
-#include "../patch_native.hpp"
-#include "../patch_registry.hpp"
 #include "../version.hpp"
+#include "patch_gate.hpp"
+#include "patch_native.hpp"
+#include "patch_registry.hpp"
 #include "exec_lvo.hpp"
 
 #include <vector>

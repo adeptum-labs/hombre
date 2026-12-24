@@ -192,7 +192,7 @@ KCXXFLAGS := -std=c++23 -O2 -ffreestanding -fno-exceptions -fno-rtti -fno-thread
 KLDFLAGS  := -nostdlib -T kernel/linker.ld -z max-page-size=0x1000 --gc-sections
 # x86-64 patches run on their caller's stack in ring 0, where no FPU state
 # is saved.
-%/common/libs/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
+%/common/libs/exec/patch_native.o: KCXXFLAGS += -mgeneral-regs-only
 # GCC caps the code inlining adds only in units above large-unit-insns. The
 # libraries and the 68k runner, split over several sources, fall below it
 # file by file, so the cap is applied to them as it was to their single

@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "../abi/hombre_patch.h"
-#include "../types.hpp"
+#include "../../abi/hombre_patch.h"
+#include "../../types.hpp"
 
 // The x86-64 patches: what exec keeps of each one installed through
 // abi/hombre_patch.h. The function on the vector is a stub in guest memory

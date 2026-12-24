@@ -28,7 +28,7 @@ kJmpAbsL	common/libs/exec/exec_devices.cpp	1	write_vector, MakeFunctions and the
 kJmpAbsL	common/libs/exec/exec_libraries.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/exec/exec_patches.cpp	3	write_vector, MakeFunctions and the readers of jump vectors
 kJmpAbsL	common/libs/native.hpp	2	write_vector, MakeFunctions and the readers of jump vectors
-kJmpAbsL	common/libs/patch_native.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
+kJmpAbsL	common/libs/exec/patch_native.cpp	1	write_vector, MakeFunctions and the readers of jump vectors
 put_jump_vector	common/libs/bsdsocket/bsdsocket.cpp	1	builds a new base's table, jumping to the library's
 put_jump_vector	common/libs/native.hpp	1	builds a new table
 put_native_vector	common/libs/exec/exec.cpp	5	builds a new table
@@ -45,9 +45,9 @@ raw_alloc	common/libs/dos/dos_processes.cpp	1	what no library function hands out
 raw_alloc	common/libs/exec/exec.cpp	2	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/exec/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_alloc	common/libs/exec/exec_libraries.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
-raw_alloc	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_alloc	common/libs/exec/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/dos/dos_file_api.cpp	3	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_free	common/libs/dos/dos_internal.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches; dos's further file handles, locks and CLI numbers
 raw_free	common/libs/exec/exec.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
 raw_free	common/libs/exec/exec.hpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
-raw_free	common/libs/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches
+raw_free	common/libs/exec/patch_native.cpp	1	what no library function hands out: patch stubs, exec's base, the LoadSeg file buffer, copies for patches

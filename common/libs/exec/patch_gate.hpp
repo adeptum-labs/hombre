@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "../m68k/jit.hpp"
-#include "../types.hpp"
+#include "../../m68k/jit.hpp"
+#include "../../types.hpp"
 
 // What a gate needs: a C++ method that performs a library function runs its
 // own code while the function's vector holds what it was made with, and else

@@ -21,7 +21,7 @@
  * Contact: info@adeptum.se
  */
 
-#include "exec/exec.hpp"
+#include "exec.hpp"
 
 using hombre::m68k::Machine;
 

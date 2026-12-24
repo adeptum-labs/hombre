@@ -27,9 +27,9 @@
 #include "../../nothrow_array.hpp"
 #include "../../types.hpp"
 #include "../deep_bitmaps.hpp"
+#include "../exec/patch_gate.hpp"
 #include "../gfx.hpp"
 #include "../native.hpp"
-#include "../patch_gate.hpp"
 #include "../text_blend.hpp"
 #include "graphics_lvo.hpp"
 
