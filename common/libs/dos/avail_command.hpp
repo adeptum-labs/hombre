@@ -23,9 +23,9 @@
 
 #pragma once
 
-#include "high_figures.hpp"
-#include "private_spaces.hpp"
-#include "types.hpp"
+#include "../../high_figures.hpp"
+#include "../../private_spaces.hpp"
+#include "../../types.hpp"
 
 namespace hombre {
 

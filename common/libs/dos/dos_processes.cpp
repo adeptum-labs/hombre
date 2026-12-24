@@ -23,7 +23,7 @@
 
 #include "dos_internal.hpp"
 
-#include "../../avail_command.hpp"
+#include "avail_command.hpp"
 #include "hunk.hpp"
 
 namespace hombre {

@@ -23,8 +23,6 @@
 
 #include "dos_internal.hpp"
 
-#include "../../shell_commands.hpp"
-
 namespace hombre {
 
 using namespace dos_detail;
@@ -34,6 +32,12 @@ namespace {
 // dos's gated functions.
 constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::current_dir, 1,
                                   {Reg::D1}, false, 0, false};
+
+// The commands the shell runs itself, as Resident lists them.
+constexpr const char* kShellInternalCommands[] = {
+    "Ask", "Avail", "CD", "Echo", "EndCLI", "Execute", "FailAt", "Get", "Getenv",
+    "NewShell", "Path", "Prompt", "Resident", "Run", "Set", "Setenv", "Stack",
+    "Unset", "Unsetenv", "Why"};
 
 // Writes one line of the Resident list: name in 27 columns, or with one
 // blank after a longer name, then value and a newline.

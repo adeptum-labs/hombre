@@ -32,12 +32,6 @@ class Dos;
 // Output callback for shell builtins; text may contain '\n'.
 using ShellPrint = void (*)(void* ctx, const char* text);
 
-// The commands the shell runs itself, as Resident lists them.
-inline constexpr const char* kShellInternalCommands[] = {
-    "Ask", "Avail", "CD", "Echo", "EndCLI", "Execute", "FailAt", "Get", "Getenv",
-    "NewShell", "Path", "Prompt", "Resident", "Run", "Set", "Setenv", "Stack",
-    "Unset", "Unsetenv", "Why"};
-
 // Internal AmigaDOS Shell commands (CD, ECHO, PATH, WHY, PROMPT, ASK, FAILAT,
 // STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, ENDCLI,
 // RESIDENT, AVAIL)

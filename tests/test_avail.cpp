@@ -21,8 +21,8 @@
  * Contact: info@adeptum.se
  */
 
-#include "avail_command.hpp"
 #include "check.hpp"
+#include "libs/dos/avail_command.hpp"
 
 #include <string>
 

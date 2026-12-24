@@ -23,9 +23,9 @@
 
 #include "avail_command.hpp"
 
-#include "format.hpp"
-#include "libs/dos/dos.hpp"
-#include "libs/exec/exec.hpp"
+#include "../../format.hpp"
+#include "../exec/exec.hpp"
+#include "dos.hpp"
 
 namespace hombre {
 

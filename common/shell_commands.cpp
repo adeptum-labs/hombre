@@ -23,8 +23,8 @@
 
 #include "shell_commands.hpp"
 
-#include "avail_command.hpp"
 #include "format.hpp"
+#include "libs/dos/avail_command.hpp"
 #include "libs/dos/dos.hpp"
 
 namespace hombre {
