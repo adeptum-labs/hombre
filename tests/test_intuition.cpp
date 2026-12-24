@@ -2062,6 +2062,86 @@ void open_window_null_newwindow_gives_zero_and_faults() {
     CHECK_EQ(other.cpu().fault_addr, kTestGuestBytes);
 }
 
+// OpenScreenTagList and OpenWindowTagList pass over the control tags, end
+// at a list that loops as if it ended there, and fail on one they cannot
+// read.
+void open_tag_lists_are_walked_to_their_end() {
+    GfxRig r;
+    const u32 more = kTagList + 0x80;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    r.tags(more, {{TAG_SKIP, 0}, {SA_BlockPen, 3}, {TAG_DONE, 0}, {SA_BlockPen, 2}});
+    r.tags(kTagList, {{TAG_IGNORE, SA_Depth}, {SA_Depth, 3}, {TAG_SKIP, 1}, {SA_Depth, 4},
+                      {SA_Width, 320}, {TAG_SKIP, 0}, {TAG_MORE, more}, {SA_Depth, 1}});
+    const u32 screen = open_tags(r, kNewScreen, kTagList);
+    CHECK(screen != 0);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 3u);
+    CHECK_EQ(r.get16(screen + sc_Width), 320u);
+    CHECK_EQ(r.get8(screen + sc_BlockPen), 3u);
+    r.tags(kTagList, {{SA_Depth, 1}, {TAG_MORE, kTagList}});
+    const u32 looped = open_tags(r, kNewScreen, kTagList);
+    CHECK(looped != 0);
+    CHECK_EQ(r.get8(looped + sc_BitMap + bm_Depth), 1u);
+    // No list is not a list at address 0.
+    r.put32(0, TAG_IGNORE);
+    r.tags(8, {{SA_Depth, 1}});
+    const u32 plain = open_tags(r, kNewScreen, 0);
+    CHECK(plain != 0);
+    CHECK_EQ(r.get8(plain + sc_BitMap + bm_Depth), 2u);
+    r.tags(8, {{0, 0}});
+    r.put32(0, 0);
+
+    put_new_window(r, kNewWindow, 10, 20, 100, 50, 0, 0, plain, CUSTOMSCREEN);
+    r.tags(more, {{TAG_SKIP, 0}, {WA_Height, 60}, {TAG_DONE, 0}, {WA_Height, 70}});
+    r.tags(kTagList, {{TAG_IGNORE, WA_Left}, {WA_Left, 30}, {TAG_SKIP, 1}, {WA_Left, 40},
+                      {WA_Width, 120}, {TAG_SKIP, 0}, {TAG_MORE, more}, {WA_Left, 50}});
+    const u32 window = open_win_tags(r, kNewWindow, kTagList);
+    CHECK(window != 0);
+    CHECK_EQ(r.get16(window + wd_LeftEdge), 30u);
+    CHECK_EQ(r.get16(window + wd_TopEdge), 20u);
+    CHECK_EQ(r.get16(window + wd_Width), 120u);
+    CHECK_EQ(r.get16(window + wd_Height), 60u);
+    r.tags(kTagList, {{WA_Left, 33}, {TAG_MORE, kTagList}});
+    const u32 round = open_win_tags(r, kNewWindow, kTagList);
+    CHECK(round != 0);
+    CHECK_EQ(r.get16(round + wd_LeftEdge), 33u);
+    r.put32(0, TAG_IGNORE);
+    r.tags(8, {{WA_Left, 30}});
+    const u32 untagged = open_win_tags(r, kNewWindow, 0);
+    r.tags(8, {{0, 0}});
+    r.put32(0, 0);
+    CHECK(untagged != 0);
+    CHECK_EQ(r.get16(untagged + wd_LeftEdge), 10u);
+
+    // The last item a walk comes to, and the first it does not.
+    const u32 filler = r.exec.raw_alloc((Intuition::kMaxTagItems + 1) * 8, MEMF_PUBLIC);
+    CHECK(filler != 0);
+    for (u32 i = 0; i <= Intuition::kMaxTagItems; ++i) {
+        r.tags(filler + i * 8, {{TAG_IGNORE, 0}});
+    }
+    r.tags(filler + (Intuition::kMaxTagItems - 1) * 8, {{WA_Left, 44}, {WA_Top, 55}});
+    const u32 full = open_win_tags(r, kNewWindow, filler);
+    CHECK(full != 0);
+    CHECK_EQ(r.get16(full + wd_LeftEdge), 44u);
+    CHECK_EQ(r.get16(full + wd_TopEdge), 20u);
+    r.tags(filler + (Intuition::kMaxTagItems - 1) * 8, {{SA_Depth, 1}, {SA_Depth, 3}});
+    const u32 full_screen = open_tags(r, kNewScreen, filler);
+    CHECK(full_screen != 0);
+    CHECK_EQ(r.get8(full_screen + sc_BitMap + bm_Depth), 1u);
+
+    // A list that runs off the memory, and an item cut in half there.
+    for (u32 lvo : {intuition_lvo::OpenScreenTagList, intuition_lvo::OpenWindowTagList}) {
+        for (u32 bytes : {8u, 4u}) {
+            const u32 list = kTestGuestBytes - bytes;
+            r.put32(kTestGuestBytes - 4, WA_Left);
+            r.put32(list, WA_Left);
+            r.cpu().a[0] = lvo == intuition_lvo::OpenScreenTagList ? kNewScreen : kNewWindow;
+            r.cpu().a[1] = list;
+            CHECK_EQ(r.call(Base::Intuition, lvo), ExitReason::BusError);
+            CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+        }
+    }
+}
+
 void open_window_alloc_failure_gives_zero_and_frees() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15316,6 +15396,7 @@ int main() {
     a_moved_shared_window_keeps_its_writes();
     windows_follow_the_pointer();
     open_window_null_newwindow_gives_zero_and_faults();
+    open_tag_lists_are_walked_to_their_end();
     open_window_alloc_failure_gives_zero_and_frees();
     a_window_there_is_no_memory_for_gives_zero();
     more_than_sixteen_windows_open_and_close_in_any_order();
