@@ -1678,6 +1678,71 @@ void fill_drives_for_restart(const BootInfo& info, bool (&filled)[kFloppyDrives]
     }
 }
 
+// Reads the prefs files of the volume or volumes prefs_from names, until read
+// says one had what it wanted.
+template <typename Read>
+bool find_prefs(ThemeVolume prefs_from, const bool (&floppy_mounted)[kFloppyDrives], Read read) {
+    if (prefs_from == ThemeVolume::Df0) {
+        return read(drive_volumes[0]);
+    }
+    if (prefs_from == ThemeVolume::BootHard) {
+        const HardVolume* boot_hard = nullptr;
+        i32 best_priority = 0;
+        for (u32 i = 0; i < hard_volume_count && i < kHardVolumes; ++i) {
+            const HardVolume& hard = hard_volumes[i];
+            if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
+                boot_hard = &hard;
+                best_priority = hard.boot_pri;
+            }
+        }
+        return boot_hard != nullptr && read(boot_hard->volume);
+    }
+    for (u32 i = 0; i < hard_volume_count && i < kHardVolumes; ++i) {
+        if (read(hard_volumes[i].volume)) {
+            return true;
+        }
+    }
+    for (u32 n = 0; n < kFloppyDrives; ++n) {
+        if (floppy_mounted[n] && read(drive_volumes[n])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void restore_choices(SavedChoices& choices, ThemeVolume prefs_from,
+                     const bool (&floppy_mounted)[kFloppyDrives]) {
+    choices.each([&](auto& choice) {
+        choice.source = choice_source(
+            choice.source == ChoiceSource::Carried, [&] { return choice.in_store(); },
+            [&] {
+                return find_prefs(
+                    prefs_from, floppy_mounted,
+                    [&](const AdfVolume& volume) { return choice.in_file(volume); });
+            });
+        if (choice.source == ChoiceSource::Default) {
+            choice.log("default");
+            return;
+        }
+        choice.take();
+        choice.log(choice.source == ChoiceSource::Carried ? "carried over the restart"
+                                                          : "saved");
+    });
+}
+
+// The disk the system starts from after the sad disk names the choices
+// nothing else decided.
+void restore_waited_choices(SavedChoices& choices, bool diskless) {
+    choices.each([&](auto& choice) {
+        if (waited_disk_names_choice(choice.source, choice.picked(), diskless) &&
+            choice.in_file(drive_volumes[0])) {
+            choice.source = ChoiceSource::File;
+            choice.take();
+            choice.log("saved");
+        }
+    });
+}
+
 }
 
 void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& mmio) {
@@ -1916,49 +1981,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     // then the first floppy that has the file.
     const ThemeVolume prefs_from =
         theme_volume(df0, boot_block, hard_boot, hard_boot_priority);
-    const auto find_prefs = [&](auto read) {
-        if (prefs_from == ThemeVolume::Df0) {
-            return read(drive_volumes[0]);
-        }
-        if (prefs_from == ThemeVolume::BootHard) {
-            const HardVolume* boot_hard = nullptr;
-            i32 best_priority = 0;
-            for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
-                const HardVolume& hard = hard_volumes[i];
-                if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
-                    boot_hard = &hard;
-                    best_priority = hard.boot_pri;
-                }
-            }
-            return boot_hard != nullptr && read(boot_hard->volume);
-        }
-        for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
-            if (read(hard_volumes[i].volume)) {
-                return true;
-            }
-        }
-        for (u32 n = 0; n < kFloppyDrives; ++n) {
-            if (floppy_mounted[n] && read(drive_volumes[n])) {
-                return true;
-            }
-        }
-        return false;
-    };
-    choices.each([&](auto& choice) {
-        choice.source = choice_source(
-            choice.source == ChoiceSource::Carried, [&] { return choice.in_store(); },
-            [&] {
-                return find_prefs(
-                    [&](const AdfVolume& volume) { return choice.in_file(volume); });
-            });
-        if (choice.source == ChoiceSource::Default) {
-            choice.log("default");
-            return;
-        }
-        choice.take();
-        choice.log(choice.source == ChoiceSource::Carried ? "carried over the restart"
-                                                          : "saved");
-    });
+    restore_choices(choices, prefs_from, floppy_mounted);
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }
@@ -1979,16 +2002,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             boot_boot_block(info, phys_pages, mmio, drives, present);
         }
         diskless = waited.kind == BootDiskKind::NotBootable;
-        // The disk the system now starts from names the choices nothing else
-        // decided.
-        choices.each([&](auto& choice) {
-            if (waited_disk_names_choice(choice.source, choice.picked(), diskless) &&
-                choice.in_file(drive_volumes[0])) {
-                choice.source = ChoiceSource::File;
-                choice.take();
-                choice.log("saved");
-            }
-        });
+        restore_waited_choices(choices, diskless);
         df0 = !diskless;
     }
     splash_progress(6, kSplashKernelSteps);
