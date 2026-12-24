@@ -158,8 +158,7 @@ struct AudioOps {
             }
             return;
         }
-        b.w16(dev + LIB_OPENCNT, b.r16(dev + LIB_OPENCNT) + 1);
-        b.w8(dev + LIB_FLAGS, b.r8(dev + LIB_FLAGS) & ~LIBF_DELEXP);
+        count_open(b, dev);
         put_allocation(b, request, granted, want.key);
         b.w8(request + io_Error, 0);
         if (b.ok()) {
@@ -174,10 +173,7 @@ struct AudioOps {
         Bus b(m);
         const u32 request = native::guest_address(m, m.cpu.a[1]);
         const u32 dev = m.cpu.a[6];
-        const u32 count = b.r16(dev + LIB_OPENCNT);
-        if (count != 0) {
-            b.w16(dev + LIB_OPENCNT, count - 1);
-        }
+        count_close(b, dev);
         if (request != 0) {
             const u16 key = static_cast<u16>(b.r16(request + ioa_AllocKey));
             for (u32 channel = 0; channel < AudioDevice::kChannels; ++channel) {

@@ -308,6 +308,45 @@ void open_and_close_without_channels() {
     CHECK(!g_audio.active());
 }
 
+void opens_are_counted_and_a_null_request_faults() {
+    Rig r;
+    const u32 dev = g_audio.device_base();
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    const u32 req = open_device(r, 0, 0, {1});
+    CHECK_EQ(error_of(r, req), 0);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, 0u);
+
+    // A failed open counts nothing and leaves LIBF_DELEXP.
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    const u32 failed = open_device(r, 1, 0, {1});
+    CHECK_EQ(error_of(r, failed), ADIOERR_ALLOCFAILED);
+    CHECK_EQ(r.m.cpu.d[0], static_cast<u32>(static_cast<i32>(ADIOERR_ALLOCFAILED)));
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, LIBF_DELEXP);
+
+    // The count stops at 0, and a close takes no request as well, writing
+    // nothing at address 0.
+    r.put32(io_Unit, 1);
+    r.m.cpu.a[1] = 0;
+    CHECK_EQ(r.call_audio(dev_lvo::Close), ExitReason::Returned);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    CHECK_EQ(r.get32(req + io_Unit), 1u);
+    CHECK_EQ(r.get32(io_Unit), 1u);
+    r.m.cpu.a[1] = req;
+    CHECK_EQ(r.call_audio(dev_lvo::Close), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    CHECK_EQ(r.get32(req + io_Unit), 0u);
+    CHECK_EQ(r.get32(req + io_Device), dev);
+
+    for (const u32 lvo : {dev_lvo::Open, dev_lvo::BeginIO, dev_lvo::AbortIO}) {
+        r.m.cpu.a[1] = 0;
+        CHECK_EQ(r.call_audio(lvo), ExitReason::BusError);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    }
+}
+
 void open_allocates_and_a_failed_open_stays_closed() {
     Rig r;
     const u32 base = g_audio.device_base();
@@ -940,6 +979,7 @@ void dropping_a_task_drops_its_queued_replies() {
 
 int main() {
     open_and_close_without_channels();
+    opens_are_counted_and_a_null_request_faults();
     open_allocates_and_a_failed_open_stays_closed();
     allocate_uses_keys_precedence_and_nowait();
     allocate_prefers_the_combination_that_steals_the_least();
