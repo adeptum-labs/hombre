@@ -3416,7 +3416,7 @@ define devlink_pair
 	      "$(DEVLINK_TOOL) pair 127.0.0.1:$(DEVLINK_PORT) --name test-pc --yes > $(BUILD)/devlink-pair.out" \
 	    --run-after "devlink: pairing code" \
 	      "for i in {1..100}; do grep -q '^Code: ' $(BUILD)/devlink-pair.out 2>/dev/null && break; sleep 0.1; done; sed -n 's/^Code: //p' $(BUILD)/devlink-pair.out | tr -d ' ' > $(BUILD)/devlink-code-pc.out; sed -n 's/.*devlink: pairing code \([0-9]*\) from.*/\1/p' \$$BOOT_CHECK_LOG | tail -n 1 > $(BUILD)/devlink-code-hombre.out; cmp -s $(BUILD)/devlink-code-pc.out $(BUILD)/devlink-code-hombre.out" \
-	    --hmp-after "devlink: pairing code" "sendkey y" \
+	    --hmp-after "devlink: pairing code" "$(WAIT_1S);sendkey y" \
 	    --absent "panic:" "devlink: paired with test-pc" \
 	    "settings: saved to the boot stick, sequence 2"
 	grep -q "Paired." $(BUILD)/devlink-pair.out
@@ -3595,7 +3595,7 @@ check-devlink-saddisk: image $(TEST_DISK) $(M68K_HUNKS)
 	      "$(DEVLINK_TOOL) --timeout 3 run $(BUILD)/m68k/version.hunk 2> $(BUILD)/devlink-stale.out; test \$$? -eq 1" \
 	    --hmp-after "devlink: closed: peer closed" "sendkey f12" \
 	    --run-after "monitor: closed" \
-	      "sleep 12; $(DEVLINK_TOOL) log > $(BUILD)/devlink-stale-log.out || exit 1; if grep -qE 'starting for the dev link|window opened HombreShell|shell: ready' \$$BOOT_CHECK_LOG; then exit 1; fi; $(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
+	      "sleep 12; $(DEVLINK_TOOL) log > $(BUILD)/devlink-stale-log.out || exit 1; if grep -qE 'starting for the dev link|window opened HombreShell|shell: ready' \$$BOOT_CHECK_LOG; then exit 1; fi; sleep 1; $(DEVLINK_TOOL) run $(BUILD)/m68k/version.hunk > /dev/null; test \$$? -eq 20" \
 	    --after "monitor: closed" \
 	    --absent "panic:" "disk: DF0: none, starting for the dev link" \
 	    "m68k: RAM:version.hunk returned 20"
