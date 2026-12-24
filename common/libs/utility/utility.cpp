@@ -23,6 +23,8 @@
 
 #include "utility.hpp"
 
+#include "../tags.hpp"
+
 namespace hombre {
 
 using m68k::Machine;
@@ -87,58 +89,25 @@ constexpr u32 kSecondsPerDay = 86400;
 
 // --- tag lists ---------------------------------------------------------------
 
-// The next item of the list at item that is no control tag: TAG_IGNORE is
-// passed over, TAG_MORE continues at the list in its ti_Data, TAG_SKIP
-// passes over itself and ti_Data more items, and TAG_DONE or a null list
-// ends it. item is left after the item returned. Every item visited takes
-// one from budget, which the whole walk shares. 0 at the end, if a guest
-// access faults, or when the budget runs out, which is logged.
-u32 next_tag(Bus& b, u32& item, u32& budget) {
-    for (; budget != 0; --budget) {
-        if (item == 0) {
-            return 0;
-        }
-        const u32 tag = b.r32(item + ti_Tag);
-        if (!b.ok()) {
-            return 0;
-        }
-        switch (tag) {
-        case TAG_DONE:
-            return 0;
-        case TAG_IGNORE:
-            item += ti_SIZEOF;
-            break;
-        case TAG_MORE:
-            item = b.r32(item + ti_Data);
-            break;
-        case TAG_SKIP:
-            item += ti_SIZEOF * (b.r32(item + ti_Data) + 1);
-            break;
-        default: {
-            const u32 found = item;
-            item += ti_SIZEOF;
-            --budget;
-            return found;
-        }
-        }
+// Logs a walk that gave found and left item and budget as they are, if it
+// ended because the budget ran out.
+u32 log_endless(u32 found, u32 item, u32 budget) {
+    if (found == 0 && budget == 0) {
+        LogLine().text("utility: tag list at ").hex(item).text(" has no end").send();
     }
-    LogLine().text("utility: tag list at ").hex(item).text(" has no end").send();
-    return 0;
+    return found;
 }
 
-// The first item of the list with the tag, within one walk of at most
-// Utility::kMaxTagItems items.
+// tags::next and tags::find, with a list that has no end logged.
+u32 next_tag(Bus& b, u32& item, u32& budget) {
+    const u32 found = tags::next(b, item, budget);
+    return log_endless(found, item, budget);
+}
+
 u32 find_tag(Bus& b, u32 tag, u32 list) {
-    u32 budget = Utility::kMaxTagItems;
-    for (;;) {
-        const u32 item = next_tag(b, list, budget);
-        if (item == 0) {
-            return 0;
-        }
-        if (b.r32(item + ti_Tag) == tag) {
-            return b.ok() ? item : 0;
-        }
-    }
+    u32 budget = tags::kMaxTagItems;
+    const u32 found = tags::find(b, tag, list, budget);
+    return log_endless(found, list, budget);
 }
 
 // --- dates -------------------------------------------------------------------
@@ -228,7 +197,7 @@ void next_tag_item(void*, Machine& m) {
     Bus b(m);
     const u32 at = m.cpu.a[0];
     u32 item = b.r32(at);
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     const u32 found = next_tag(b, item, budget);
     b.w32(at, found != 0 ? item : 0);
     if (b.ok()) {
@@ -418,7 +387,7 @@ void call_hook_pkt(void* ctx, Machine& m) {
 constexpr u32 kTagHeader = 4;
 
 u32 alloc_tags(Exec& exec, Bus& b, u32 count) {
-    if (count >= Utility::kMaxTagItems) {
+    if (count >= tags::kMaxTagItems) {
         return 0;
     }
     const u32 block = exec.alloc_mem(kTagHeader + count * ti_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
@@ -430,7 +399,7 @@ u32 alloc_tags(Exec& exec, Bus& b, u32 count) {
 }
 
 bool in_array(Bus& b, u32 tag, u32 array) {
-    for (u32 i = 0; array != 0 && i < Utility::kMaxTagItems; ++i) {
+    for (u32 i = 0; array != 0 && i < tags::kMaxTagItems; ++i) {
         const u32 entry = b.r32(array + i * 4);
         if (!b.ok() || entry == TAG_DONE) {
             return false;
@@ -449,7 +418,7 @@ void pack_bool_tags(void*, Machine& m) {
     Bus b(m);
     u32 flags = m.cpu.d[0];
     u32 map = m.cpu.a[1];
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     for (;;) {
         const u32 entry = next_tag(b, map, budget);
         if (entry == 0) {
@@ -482,7 +451,7 @@ void tag_in_array(void*, Machine& m) {
 void filter_tag_items(void*, Machine& m) {
     Bus b(m);
     u32 at = m.cpu.a[0];
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     u32 left = 0;
     for (;;) {
         const u32 item = next_tag(b, at, budget);
@@ -507,7 +476,7 @@ void filter_tag_items(void*, Machine& m) {
 void map_tags(void*, Machine& m) {
     Bus b(m);
     u32 at = m.cpu.a[0];
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     for (;;) {
         const u32 item = next_tag(b, at, budget);
         if (item == 0) {
@@ -533,7 +502,7 @@ void allocate_tag_items(void* ctx, Machine& m) {
 void clone_tag_items(void* ctx, Machine& m) {
     Bus b(m);
     u32 at = m.cpu.a[0];
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     u32 count = 0;
     while (next_tag(b, at, budget) != 0) {
         ++count;
@@ -544,7 +513,7 @@ void clone_tag_items(void* ctx, Machine& m) {
         return;
     }
     at = m.cpu.a[0];
-    budget = Utility::kMaxTagItems;
+    budget = tags::kMaxTagItems;
     for (u32 i = 0; i < count; ++i) {
         const u32 item = next_tag(b, at, budget);
         b.w32(clone + i * ti_SIZEOF + ti_Tag, b.r32(item + ti_Tag));
@@ -559,7 +528,7 @@ void clone_tag_items(void* ctx, Machine& m) {
 void refresh_tag_item_clones(void*, Machine& m) {
     Bus b(m);
     u32 at = m.cpu.a[1];
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     for (u32 i = 0; m.cpu.a[0] != 0; ++i) {
         const u32 item = next_tag(b, at, budget);
         const u32 clone = m.cpu.a[0] + i * ti_SIZEOF;

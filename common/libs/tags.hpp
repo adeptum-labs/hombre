@@ -76,18 +76,24 @@ inline u32 next(native::Bus& b, u32& item, u32& budget) {
     return 0;
 }
 
+// The first item with the tag from item on, 0 if there is none. item and
+// budget are left as next leaves them.
+inline u32 find(native::Bus& b, u32 tag, u32& item, u32& budget) {
+    for (;;) {
+        const u32 found = next(b, item, budget);
+        if (found == 0) {
+            return 0;
+        }
+        if (b.r32(found) == tag) {
+            return b.ok() ? found : 0;
+        }
+    }
+}
+
 // The first item of the list with the tag, 0 if it has none.
 inline u32 find(native::Bus& b, u32 tag, u32 list) {
     u32 budget = kMaxTagItems;
-    for (;;) {
-        const u32 item = next(b, list, budget);
-        if (item == 0) {
-            return 0;
-        }
-        if (b.r32(item) == tag) {
-            return b.ok() ? item : 0;
-        }
-    }
+    return find(b, tag, list, budget);
 }
 
 // The data of the tag in the list, fallback if it has none.
