@@ -24,13 +24,12 @@
 #include "libs/dos/datatype_descriptors.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
-#include "check.hpp"
 #include "failing_memory.hpp"
 #include "fake_private.hpp"
 #include "fs_check.hpp"
+#include "guest_rig.hpp"
 #include "high_store.hpp"
 #include "ofs_writer.hpp"
-#include "test_guest.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -39,11 +38,10 @@
 #include <initializer_list>
 #include <map>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -68,34 +66,11 @@ Jit g_jit;
 Exec g_exec;
 TimerDevice g_timer;
 Dos g_dos;
-std::vector<std::string> g_lines;
 std::string g_console;
-
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
 
 void console(void* ctx, const u8* data, u32 bytes) {
     CHECK(ctx == &g_console);
     g_console.append(reinterpret_cast<const char*>(data), bytes);
-}
-
-bool logged(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line == text) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool logged_containing(const std::string& text) {
-    for (const std::string& line : g_lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
 }
 
 struct FakeSource {
@@ -131,10 +106,6 @@ struct FakeSource {
     }
     HighBlockSource source() { return HighBlockSource{this, &take, &give, &at}; }
 };
-
-u16 disp(u32 offset) {
-    return static_cast<u16>(0x10000 - offset);
-}
 
 // A little 68000 assembler for the test commands: code, then the strings
 // it takes the address of with LEA d16(PC).
@@ -1080,10 +1051,9 @@ std::vector<AdfFile> standard_files() {
     };
 }
 
-// One memfd mapped twice for the code region, 16 MiB of guest memory, the
-// Jit, exec and dos initialised over them, the log and the console
-// captured.
-class Rig {
+// The Jit, exec and dos over 16 MiB of guest memory, the log and the
+// console captured.
+class Rig : public GuestRig {
 public:
     explicit Rig(const std::vector<AdfFile>& files = standard_files(), bool ffs = false)
         : Rig(build_adf("HombreTest", ffs, files)) {}
@@ -1095,7 +1065,9 @@ public:
     // A free_end below the chip memory's end leaves no fast memory.
     explicit Rig(std::vector<u8> image, u32 free_end = kTestGuestBytes,
                  std::vector<u8> second = {}, u32 second_drive = 1)
-        : memory_(kTestGuestBytes), image_(std::move(image)), second_image_(std::move(second)) {
+        : GuestRig(g_jit, g_exec),
+          image_(std::move(image)),
+          second_image_(std::move(second)) {
         start(free_end);
         CHECK(adf_mount(image_.data(), image_.size(), volume) == FsError::Ok);
         if (second_image_.empty()) {
@@ -1113,66 +1085,20 @@ public:
 
     // Dos over drives the test mounted itself, which must stay mounted;
     // booted tells whether dos found a volume to boot from.
-    explicit Rig(const Drives& drives) : memory_(kTestGuestBytes) {
+    explicit Rig(const Drives& drives) : GuestRig(g_jit, g_exec) {
         start(kTestGuestBytes);
         booted = g_dos.init(m, g_exec, drives, console, &g_console);
         m.cpu.a[7] = kStack;
     }
 
-    ~Rig() {
-        g_dos.set_high_store(nullptr);
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
+    ~Rig() { g_dos.set_high_store(nullptr); }
 
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine m;
     AdfVolume volume{};
     AdfVolume second_volume{};
     bool booted = false;
 
-    CpuState& cpu() { return m.cpu; }
     u32 base() const { return g_dos.dos_base(); }
     u32 proc() const { return g_dos.process(); }
-
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-
-    void put32(u32 at, u32 v) {
-        put16(at, v >> 16);
-        put16(at + 2, v);
-    }
-
-    u32 get8(u32 at) const { return memory_[at]; }
-    u32 get16(u32 at) const { return (get8(at) << 8) | get8(at + 1); }
-    u32 get32(u32 at) const { return (get16(at) << 16) | get16(at + 2); }
-
-    u32 str(u32 at, const std::string& s) {
-        for (usize i = 0; i < s.size(); ++i) {
-            put8(at + static_cast<u32>(i), static_cast<u8>(s[i]));
-        }
-        put8(at + static_cast<u32>(s.size()), 0);
-        return at;
-    }
-
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0 && s.size() < 4096) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
 
     std::string read_bstr(u32 bptr) const {
         const u32 at = bptr << 2;
@@ -1184,33 +1110,13 @@ public:
     }
 
     std::vector<u8> bytes(u32 at, u32 count) const {
-        return std::vector<u8>(memory_.begin() + at, memory_.begin() + at + count);
+        return std::vector<u8>(guest_ + at, guest_ + at + count);
     }
 
     // JSR -lvo(A6) with A6 = DOSBase, from hand-written 68000 code.
-    ExitReason dos(u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, disp(lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = base();
-        m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(kBlocks);
-    }
+    ExitReason dos(u32 lvo) { return call_vec(base(), lvo); }
 
-    ExitReason exec(u32 lvo) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, disp(lvo));
-        put16(kCall + 4, 0x4EF8);  // JMP $400.w
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
-        m.cpu.a[6] = g_exec.exec_base();
-        m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        return g_jit.run(kBlocks);
-    }
+    ExitReason exec(u32 lvo) { return call_vec(g_exec.exec_base(), lvo); }
 
     // D1..D7 set, the vector called, D0 returned; the run must halt.
     u32 call(u32 lvo, u32 d1 = 0, u32 d2 = 0, u32 d3 = 0, u32 d4 = 0, u32 d5 = 0, u32 d6 = 0,
@@ -1241,35 +1147,19 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
+    ExitReason call_vec(u32 lib, u32 lvo) {
+        m.cpu.a[7] = kStack;
+        return call_to_halt(kCall, lib, lvo);
+    }
 
     void start(u32 free_end) {
-        fd_ = memfd_create("dos", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
         g_console.clear();
-        g_log = capture;
         CHECK(g_exec.init(m, kFreeStart, std::min(kTestChipEnd, free_end), free_end));
         CHECK(g_timer.init(m, g_exec));
     }
 
-    std::vector<u8> memory_;
     std::vector<u8> image_;
     std::vector<u8> second_image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 i32 as_signed(u32 v) {
