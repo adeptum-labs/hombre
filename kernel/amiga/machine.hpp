@@ -65,7 +65,7 @@ inline constexpr u32 sigbreakf_ctrl_c = 1u << 12;
 extern constinit m68k::Machine machine;
 extern constinit m68k::Jit jit;
 extern constinit AmigaHardware amiga_hardware;
-// The kernel's memory.
+// The kernel's page allocator; null until the machine is set up.
 extern constinit PhysAllocator* page_allocator;
 
 // The libraries, devices and resources that other code calls too.

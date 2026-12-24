@@ -86,7 +86,8 @@ struct Console {
 };
 
 // The shells, too large for the kernel image, which must fit below the first
-// memory the firmware keeps: start() puts them in pages. Empty until then.
+// memory the firmware keeps: make_consoles puts them in pages. Empty until
+// then.
 struct Consoles {
     Console* at = nullptr;
 

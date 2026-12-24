@@ -53,9 +53,6 @@ namespace {
 // With the chip set's display, further down.
 void give_back_standard_soon();
 
-// The task whose 68000 code runs on this processor; 0 for none.
-u32 running_task();
-
 // The chip set's display: the copper's last whole frame, the frame it was
 // run for and its standard; which frame the drawing follows, the one the
 // copper runs through or that last whole one, with the rows it has still to
@@ -147,7 +144,8 @@ constinit volatile u32 audio_owner = 0;
 // program that ends with the interrupts gives back.
 constinit volatile u16 system_intena = 0;
 
-// The same of levels 4 and 6.
+// The level 4 and 6 autovectors as the system keeps them, given back when a
+// program that took the interrupts ends.
 constinit u32 system_level4_vector = 0;
 constinit u32 system_level6_vector = 0;
 // The processor's writes to INTENA and INTREQ, counted for exec, which
@@ -486,7 +484,8 @@ u64 chip_lines_due_us(void*, u16 lines) {
 }
 
 // As the processor taking the interrupt: a blit that has ended and an audio
-// block that has started show their requests in INTREQ, and the frame's vertical blank counts as taken.
+// block that has started show their requests in INTREQ, and the frame's
+// vertical blank counts as taken.
 u16 enter_chip_lines(void*, u16 lines) {
     const VideoNow now = g_video_timing.at(clock_us());
     const u16 requests = amiga_hardware.interrupt_requests(now);
@@ -628,8 +627,9 @@ u32 hardware_read(void* ctx, u32 address, u32 bytes) {
     return static_cast<AmigaHardware*>(ctx)->read(address, bytes);
 }
 
-// The task on this processor, as the scheduler has it: exec's own idea of
-// the running task holds only under the library lock.
+// The task whose 68000 code runs on this processor, 0 for none, as the
+// scheduler has it: exec's own idea of the running task holds only under the
+// library lock.
 u32 running_task() {
     u32 core = 0;
     if (!task_cores_self(core)) {

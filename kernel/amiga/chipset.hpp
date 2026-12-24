@@ -64,8 +64,8 @@ extern constinit volatile u32 copper_owner;
 // there go to the handlers it put at the autovectors, until it ends.
 extern constinit volatile u32 interrupt_owner;
 
-// The level 2 and 3 autovectors as the system keeps them, given back the
-// same way.
+// The level 2 and 3 autovectors as the system keeps them, given back when a
+// program that took the interrupts ends.
 extern constinit u32 system_level2_vector;
 extern constinit u32 system_level3_vector;
 

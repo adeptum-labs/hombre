@@ -37,11 +37,11 @@ void monitor_pen_watch(void*, const u32* pen_rgb);
 // Applies a theme picked in the monitor, once nothing holds it up.
 void poll_theme();
 
-// What exec calls, with the lock held, for the next request the monitor made
-// of a task.
+// What exec calls, with the lock held, for the monitor's next request:
+// to suspend, resume or end a task, or to have one processor or all run them.
 void take_rescue_request(void*);
 
-// What the system monitor shows and does of the running system.
+// The functions the system monitor calls for it.
 MonitorHost monitor_host();
 
 }

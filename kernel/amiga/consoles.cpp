@@ -295,8 +295,6 @@ u32 link_read(void*, u8*, u32) { return 0; }
 
 bool link_ready(void*, u32) { return false; }
 
-void link_task(void* arg);
-
 // A Ctrl+C pressed at a prompt belongs to no command.
 void clear_ctrl_c(u32 process) {
     u32 recvd = 0;
