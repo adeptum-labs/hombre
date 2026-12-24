@@ -58,6 +58,7 @@
 #include "../common/image/decode.hpp"
 #include "../common/libs/dos/dos.hpp"
 #include "../common/libs/exec/exec.hpp"
+#include "../common/monitor/choice_source.hpp"
 #include "../common/monitor/disk_browser.hpp"
 #include "../common/monitor/machine_choice.hpp"
 #include "../common/monitor/monitor_prefs.hpp"
@@ -583,68 +584,163 @@ bool read_prefs_file(const AdfVolume& volume, const char* path, u8 (&line)[N], u
     return adf_read(volume, file, 0, line, sizeof line, read) == FsError::Ok;
 }
 
-// The monitor's prefs file in the volume, if it holds a line that names a
-// theme.
-bool read_theme_file(const AdfVolume& volume, chrome::Theme& theme) {
-    u8 line[64]{};
-    u32 read = 0;
-    if (!read_prefs_file(volume, "Prefs/Env-Archive/Sys/monitor.prefs", line, read)) {
-        return false;
+// The choices the boot restores, each described once. carried, in_store and
+// in_file say whether a restart, the boot store or a volume's prefs file has
+// the choice, and fill in value when it does. picked says whether the user
+// chose in the monitor meanwhile, take puts the value from source in place,
+// and log says where it came from.
+
+// Never carried by a restart.
+struct ThemeChoice {
+    chrome::Theme value = chrome::kDefaultTheme;
+    ChoiceSource source = ChoiceSource::Default;
+
+    bool carried(u32) { return false; }
+    bool in_store() { return monitor_store::load_theme(boot_store_text(), value); }
+    bool in_file(const AdfVolume& volume) {
+        u8 line[64]{};
+        u32 read = 0;
+        return read_prefs_file(volume, "Prefs/Env-Archive/Sys/monitor.prefs", line, read) &&
+               monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read, value);
     }
-    return monitor_prefs::parse_theme(reinterpret_cast<const char*>(line), read, theme);
-}
+    bool picked() const { return boot_monitor::theme_picked(); }
 
-// The saved master volume of the volume; a file that does not hold one counts
-// as none.
-bool read_volume_file(const AdfVolume& volume, monitor_prefs::Volume& saved) {
-    u8 line[64]{};
-    u32 read = 0;
-    return read_prefs_file(volume, "Prefs/Env-Archive/Sys/volume.prefs", line, read) &&
-           monitor_prefs::parse_volume(reinterpret_cast<const char*>(line), read, saved);
-}
-
-void log_master_volume(const char* from) {
-    monitor_prefs::Volume volume;
-    chosen_master_volume(volume);
-    serial::write("sound: volume ");
-    serial::write_dec(volume.level);
-    serial::write(volume.muted ? "% muted, " : "%, ");
-    serial::write(from);
-    serial::write("\n");
-}
-
-void log_theme(chrome::Theme theme, const char* from) {
-    serial::write("theme: ");
-    serial::write(monitor_prefs::theme_name(theme));
-    serial::write(", ");
-    serial::write(from);
-    serial::write("\n");
-}
-
-// The hardware choices the volume saved, if it holds a file that names them.
-bool read_hardware_file(const AdfVolume& volume, monitor_prefs::Hardware& saved) {
-    u8 line[96]{};
-    u32 read = 0;
-    return read_prefs_file(volume, "Prefs/Env-Archive/Sys/hardware.prefs", line, read) &&
-           monitor_prefs::parse_hardware(reinterpret_cast<const char*>(line), read, saved);
-}
-
-void log_hardware(const monitor_prefs::Hardware& hardware, const char* from) {
-    serial::write("hardware: ");
-    serial::write(monitor_prefs::cpu_label(hardware.cpu));
-    serial::write(", ");
-    serial::write(monitor_prefs::chipset_label(hardware.chipset));
-    serial::write(", ");
-    serial::write(monitor_prefs::floppy_label(hardware.floppy));
-    serial::write(", ");
-    serial::write(monitor_prefs::joystick_label(hardware.joystick));
-    if (hardware.max_speed == monitor_prefs::MaxSpeedChoice::On) {
-        serial::write(", maximum speed");
+    void take() {
+        chrome::set_theme(value);
+        monitor_set_theme(value);
+        if (source == ChoiceSource::File) {
+            monitor_store_theme(value);
+        }
     }
-    serial::write(", ");
-    serial::write(from);
-    serial::write("\n");
-}
+
+    void log(const char* from) const {
+        serial::write("theme: ");
+        serial::write(monitor_prefs::theme_name(value));
+        serial::write(", ");
+        serial::write(from);
+        serial::write("\n");
+    }
+};
+
+struct VolumeChoice {
+    monitor_prefs::Volume value;
+    ChoiceSource source = ChoiceSource::Default;
+
+    // Set at once, before anything can play.
+    bool carried(u32 warm_flags) {
+        if (!warm_volume(warm_flags, value.level, value.muted)) {
+            return false;
+        }
+        set_master_volume(value);
+        return true;
+    }
+    bool in_store() { return monitor_store::load_volume(boot_store_text(), value); }
+    // A file that does not hold a volume counts as none.
+    bool in_file(const AdfVolume& volume) {
+        u8 line[64]{};
+        u32 read = 0;
+        return read_prefs_file(volume, "Prefs/Env-Archive/Sys/volume.prefs", line, read) &&
+               monitor_prefs::parse_volume(reinterpret_cast<const char*>(line), read, value);
+    }
+    bool picked() const { return boot_monitor::volume_picked(); }
+
+    void take() {
+        if (source == ChoiceSource::Carried) {
+            // Stored again when the store holds another.
+            monitor_prefs::Volume stored;
+            if (!monitor_store::load_volume(boot_store_text(), stored) ||
+                stored.level != value.level || stored.muted != value.muted) {
+                monitor_store_volume(value, true);
+            }
+            return;
+        }
+        set_master_volume(value);
+        if (source == ChoiceSource::File) {
+            monitor_store_volume(value, true);
+        }
+    }
+
+    void log(const char* from) const {
+        monitor_prefs::Volume volume;
+        chosen_master_volume(volume);
+        serial::write("sound: volume ");
+        serial::write_dec(volume.level);
+        serial::write(volume.muted ? "% muted, " : "%, ");
+        serial::write(from);
+        serial::write("\n");
+    }
+};
+
+// The processor, chip set, floppy speed, joystick and maximum speed tick.
+struct HardwareChoice {
+    monitor_prefs::Hardware value;
+    ChoiceSource source = ChoiceSource::Default;
+
+    bool carried(u32 warm_flags) {
+        u8 cpu = 0;
+        u8 chipset = 0;
+        u8 floppy = 0;
+        u8 joystick = 1;
+        u8 max_speed = 0;
+        bool unsaved = false;
+        if (!warm_hardware(warm_flags, cpu, chipset, floppy, joystick, max_speed, unsaved)) {
+            return false;
+        }
+        value = monitor_prefs::hardware_from_codes(cpu, chipset, floppy, joystick, max_speed);
+        g_machine_choice.carry(value, unsaved);
+        return true;
+    }
+    bool in_store() { return monitor_store::load_hardware(boot_store_text(), value); }
+    bool in_file(const AdfVolume& volume) {
+        u8 line[96]{};
+        u32 read = 0;
+        return read_prefs_file(volume, "Prefs/Env-Archive/Sys/hardware.prefs", line, read) &&
+               monitor_prefs::parse_hardware(reinterpret_cast<const char*>(line), read, value);
+    }
+    bool picked() const { return g_machine_choice.picked(); }
+
+    void take() {
+        if (source == ChoiceSource::Carried) {
+            return;
+        }
+        g_machine_choice.set_saved(value);
+        if (source == ChoiceSource::File) {
+            g_machine_choice.mark_unsaved();
+        }
+    }
+
+    void log(const char* from) const {
+        const monitor_prefs::Hardware hardware = g_machine_choice.chosen();
+        serial::write("hardware: ");
+        serial::write(monitor_prefs::cpu_label(hardware.cpu));
+        serial::write(", ");
+        serial::write(monitor_prefs::chipset_label(hardware.chipset));
+        serial::write(", ");
+        serial::write(monitor_prefs::floppy_label(hardware.floppy));
+        serial::write(", ");
+        serial::write(monitor_prefs::joystick_label(hardware.joystick));
+        if (hardware.max_speed == monitor_prefs::MaxSpeedChoice::On) {
+            serial::write(", maximum speed");
+        }
+        serial::write(", ");
+        serial::write(from);
+        serial::write("\n");
+    }
+};
+
+struct SavedChoices {
+    ThemeChoice theme;
+    VolumeChoice volume;
+    HardwareChoice hardware;
+
+    // In the order they are taken and logged.
+    template <typename Act>
+    void each(Act act) {
+        act(theme);
+        act(volume);
+        act(hardware);
+    }
+};
 
 // The drive a virtio-blk device at the address is: its PCI slot on bus 0,
 // or kFloppyDrives for none.
@@ -1591,30 +1687,14 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     use_boot_files(info, phys_pages);
     gfx_select::start(info, mmio);
     start_floppy_units();
-    // The volume a restart handed on is in place before anything can play,
-    // and before the sad disk, from where another restart hands it on again.
-    monitor_prefs::Volume carried;
-    const bool volume_carried = warm_volume(info.warm_flags, carried.level, carried.muted);
-    if (volume_carried) {
-        set_master_volume(carried);
-    }
-    // So is the processor, chip set, floppy speed, joystick and maximum speed
-    // tick choice a restart handed on.
-    u8 carried_cpu = 0;
-    u8 carried_chipset = 0;
-    u8 carried_floppy = 0;
-    u8 carried_joystick = 1;
-    u8 carried_max_speed = 0;
-    bool carried_unsaved = false;
-    const bool hardware_carried =
-        warm_hardware(info.warm_flags, carried_cpu, carried_chipset, carried_floppy,
-                      carried_joystick, carried_max_speed, carried_unsaved);
-    if (hardware_carried) {
-        g_machine_choice.carry(
-            monitor_prefs::hardware_from_codes(carried_cpu, carried_chipset, carried_floppy,
-                                               carried_joystick, carried_max_speed),
-            carried_unsaved);
-    }
+    // What a restart handed on is in place before the sad disk, from where
+    // another restart hands it on again.
+    SavedChoices choices;
+    choices.each([&](auto& choice) {
+        if (choice.carried(info.warm_flags)) {
+            choice.source = ChoiceSource::Carried;
+        }
+    });
     // The keyboard and the audio controller come up before the disks are
     // looked at: a boot that ends at the sad disk can still show the log,
     // and the hardware report has the codecs to describe.
@@ -1864,58 +1944,21 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         }
         return false;
     };
-    chrome::Theme theme = chrome::kDefaultTheme;
-    const bool theme_in_store = monitor_store::load_theme(boot_store_text(), theme);
-    if (theme_in_store) {
-        chrome::set_theme(theme);
-        monitor_set_theme(theme);
-        log_theme(theme, "saved");
-    } else if (find_prefs([&](const AdfVolume& volume) {
-                   return read_theme_file(volume, theme);
-               })) {
-        chrome::set_theme(theme);
-        monitor_set_theme(theme);
-        monitor_store_theme(theme);
-        log_theme(theme, "saved");
-    } else {
-        log_theme(theme, "default");
-    }
-    monitor_prefs::Volume saved;
-    const bool volume_in_store = monitor_store::load_volume(boot_store_text(), saved);
-    if (volume_carried) {
-        if (!volume_in_store || saved.level != carried.level || saved.muted != carried.muted) {
-            monitor_store_volume(carried, true);
+    choices.each([&](auto& choice) {
+        choice.source = choice_source(
+            choice.source == ChoiceSource::Carried, [&] { return choice.in_store(); },
+            [&] {
+                return find_prefs(
+                    [&](const AdfVolume& volume) { return choice.in_file(volume); });
+            });
+        if (choice.source == ChoiceSource::Default) {
+            choice.log("default");
+            return;
         }
-        log_master_volume("carried over the restart");
-    } else if (volume_in_store) {
-        set_master_volume(saved);
-        log_master_volume("saved");
-    } else if (find_prefs([&](const AdfVolume& volume) {
-                   return read_volume_file(volume, saved);
-               })) {
-        set_master_volume(saved);
-        log_master_volume("saved");
-        monitor_store_volume(saved, true);
-    } else {
-        log_master_volume("default");
-    }
-    monitor_prefs::Hardware saved_hardware;
-    const bool hardware_in_store =
-        !hardware_carried && monitor_store::load_hardware(boot_store_text(), saved_hardware);
-    if (hardware_carried) {
-        log_hardware(g_machine_choice.chosen(), "carried over the restart");
-    } else if (hardware_in_store) {
-        g_machine_choice.set_saved(saved_hardware);
-        log_hardware(g_machine_choice.chosen(), "saved");
-    } else if (find_prefs([&](const AdfVolume& volume) {
-                   return read_hardware_file(volume, saved_hardware);
-               })) {
-        g_machine_choice.set_saved(saved_hardware);
-        g_machine_choice.mark_unsaved();
-        log_hardware(g_machine_choice.chosen(), "saved");
-    } else {
-        log_hardware(g_machine_choice.chosen(), "default");
-    }
+        choice.take();
+        choice.log(choice.source == ChoiceSource::Carried ? "carried over the restart"
+                                                          : "saved");
+    });
     if (!df0 && boot_block && !hard_boot_wins) {
         boot_boot_block(info, phys_pages, mmio, drives, present);
     }
@@ -1936,29 +1979,16 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
             boot_boot_block(info, phys_pages, mmio, drives, present);
         }
         diskless = waited.kind == BootDiskKind::NotBootable;
-        // The disk the system now starts from names the theme and the other
-        // choices, unless the boot store or a carried value already has them
-        // or the user picked one at the sad disk.
-        if (!diskless && !theme_in_store && !boot_monitor::theme_picked() &&
-            read_theme_file(drive_volumes[0], theme)) {
-            chrome::set_theme(theme);
-            monitor_set_theme(theme);
-            monitor_store_theme(theme);
-            log_theme(theme, "saved");
-        }
-        if (!diskless && !volume_carried && !volume_in_store &&
-            !boot_monitor::volume_picked() && read_volume_file(drive_volumes[0], saved)) {
-            set_master_volume(saved);
-            log_master_volume("saved");
-            monitor_store_volume(saved, true);
-        }
-        if (!diskless && !hardware_carried && !hardware_in_store &&
-            !g_machine_choice.picked() &&
-            read_hardware_file(drive_volumes[0], saved_hardware)) {
-            g_machine_choice.set_saved(saved_hardware);
-            g_machine_choice.mark_unsaved();
-            log_hardware(g_machine_choice.chosen(), "saved");
-        }
+        // The disk the system now starts from names the choices nothing else
+        // decided.
+        choices.each([&](auto& choice) {
+            if (waited_disk_names_choice(choice.source, choice.picked(), diskless) &&
+                choice.in_file(drive_volumes[0])) {
+                choice.source = ChoiceSource::File;
+                choice.take();
+                choice.log("saved");
+            }
+        });
         df0 = !diskless;
     }
     splash_progress(6, kSplashKernelSteps);
