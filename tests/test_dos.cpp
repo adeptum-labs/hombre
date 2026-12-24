@@ -11014,6 +11014,75 @@ void a_hundred_processes_run_beside_each_other() {
     CHECK_EQ(cli_lists(r)[3].second[1], 0u);
 }
 
+// Writes the items, tag and data in turn, as a tag list at at.
+u32 put_tags(Rig& r, u32 at, std::initializer_list<u32> longs) {
+    u32 n = at;
+    for (u32 value : longs) {
+        r.put32(n, value);
+        n += 4;
+    }
+    return at;
+}
+
+// CreateNewProc and SystemTagList pass over the control tags, end at a list
+// that loops as if it ended there, and fail on one they cannot read.
+void process_tag_lists_are_walked_to_their_end() {
+    Rig r;
+    use_noop_task_host();
+    const u32 seglist = load_echo_seg(r);
+    r.str(kData + 0x500, "walked");
+    r.str(kData + 0x520, "skipped");
+    r.str(kData + 0x540, "ignored");
+    r.str(kData + 0x560, "past");
+    const u32 list = kData + 0x400;
+    const u32 more = put_tags(r, kData + 0x480, {TAG_SKIP, 0, NP_Name, kData + 0x500,
+                                                TAG_DONE, 0, NP_Name, kData + 0x560});
+    put_tags(r, list, {TAG_IGNORE, NP_Seglist, NP_Seglist, seglist, NP_FreeSeglist, 0,
+                       TAG_SKIP, 1, NP_Priority, 5, NP_Name, kData + 0x520,
+                       TAG_MORE, more, NP_Name, kData + 0x560});
+    const u32 process = r.call(dos_lvo::CreateNewProc, list);
+    CHECK(process != 0);
+    CHECK_EQ(r.get8(process + LN_PRI), 0u);
+    CHECK(r.read_str(r.get32(process + LN_NAME)) == "walked");
+    end_process(r, process);
+
+    // The tags of a list that loops count, the last of each.
+    put_tags(r, list, {NP_Seglist, seglist, NP_FreeSeglist, 0, NP_Name, kData + 0x500,
+                       TAG_MORE, list});
+    const u32 looped = r.call(dos_lvo::CreateNewProc, list);
+    CHECK(looped != 0);
+    end_process(r, looped);
+    put_tags(r, list, {TAG_MORE, list});
+    CHECK_EQ(r.call(dos_lvo::CreateNewProc, list), 0u);
+    r.str(kData, "Avail CHIP");
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, kData, list), 0u);
+
+    // No list, which is not one at address 0, and one whose TAG_DONE has no
+    // data in memory.
+    r.put32(0, TAG_IGNORE);
+    put_tags(r, 8, {NP_Seglist, seglist});
+    CHECK_EQ(r.call(dos_lvo::CreateNewProc, 0), 0u);
+    put_tags(r, 8, {0, 0});
+    r.put32(0, 0);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, kData, 0), 0u);
+    r.put32(kTestGuestBytes - 4, TAG_DONE);
+    CHECK_EQ(r.call(dos_lvo::CreateNewProc, kTestGuestBytes - 4), 0u);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, kData, kTestGuestBytes - 4), 0u);
+
+    // A list that runs off the memory, and an item cut in half there.
+    put_tags(r, kTestGuestBytes - 8, {NP_Seglist, seglist});
+    r.cpu().d[1] = kTestGuestBytes - 8;
+    CHECK_EQ(r.dos(dos_lvo::CreateNewProc), ExitReason::BusError);
+    CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    r.put32(kTestGuestBytes - 4, SYS_Asynch);
+    r.cpu().d[1] = kData;
+    r.cpu().d[2] = kTestGuestBytes - 4;
+    CHECK_EQ(r.dos(dos_lvo::SystemTagList), ExitReason::BusError);
+    CHECK_EQ(r.cpu().fault_addr, kTestGuestBytes);
+    r.m.cpu.exit = ExitReason::None;
+    CHECK_EQ(r.call(dos_lvo::FindCliProc, 2), 0u);
+}
+
 // A Workbench tool such as System/CLI starts without a CLI, makes one with
 // AllocDosObject and names its directory with SetCurrentDirName: the names
 // go into the buffers that CLI came with, and low memory, AbsExecBase among
@@ -13114,6 +13183,7 @@ int main() {
     a_process_there_is_no_memory_for_is_not_made();
     a_cli_number_there_is_no_memory_for_is_not_given();
     contexts_keep_their_state_apart();
+    process_tag_lists_are_walked_to_their_end();
     cli_of_alloc_dos_object_keeps_its_names();
     background_process_uses_and_leaves_its_shell_output();
     background_commands_have_their_program_directory();
