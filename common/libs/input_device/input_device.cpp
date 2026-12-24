@@ -23,6 +23,8 @@
 
 #include "input_device.hpp"
 
+#include "../exec/device_common.hpp"
+
 namespace hombre {
 
 using m68k::ExitReason;
@@ -40,10 +42,6 @@ constexpr u32 kTaskBlock = TC_SIZE + sizeof kTaskName;
 // The InputEvents of a pass sit on even addresses.
 constexpr u32 kEventStride = (ie_SIZEOF + 1) & ~1u;
 constexpr u32 kTimerTime = 32;  // tr_time in a timerequest
-
-void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
-}
 
 bool is_mouse_move(const InputEventData& e) {
     return e.ie_class == IECLASS_RAWMOUSE && e.code == IECODE_NOBUTTON;

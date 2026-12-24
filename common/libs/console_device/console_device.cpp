@@ -23,6 +23,7 @@
 
 #include "console_device.hpp"
 
+#include "../exec/device_common.hpp"
 #include "../graphics/graphics.hpp"
 #include "../intuition/intuition.hpp"
 
@@ -44,10 +45,6 @@ constexpr u32 kAllSoftStyles = 7;
 // What a unit shows on a window it cannot measure.
 constexpr u32 kUnknownColumns = 80;
 constexpr u32 kUnknownRows = 24;
-
-void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
-}
 
 void copy_keymap(Bus& b, u32 to, u32 from) {
     for (u32 i = 0; i < KEYMAP_SIZE; i += 4) {

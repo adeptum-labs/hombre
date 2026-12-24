@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "device_common.hpp"
 #include "exec.hpp"
 
 #include "../../address_map.hpp"
@@ -71,11 +72,6 @@ inline void end_run(Machine& m, ExitReason why) {
     if (m.cpu.exit == ExitReason::None) {
         m.cpu.exit = why;
     }
-}
-
-// Ends the run with BusError when a native is given a null guest pointer.
-inline void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
 }
 
 inline void put_string(Bus& b, u32 at, const char* s) {

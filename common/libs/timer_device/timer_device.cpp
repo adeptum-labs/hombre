@@ -24,6 +24,7 @@
 #include "timer_device.hpp"
 
 #include "../../hardware/video_timing.hpp"
+#include "../exec/device_common.hpp"
 
 namespace hombre {
 
@@ -35,10 +36,6 @@ using namespace ndk;
 namespace {
 
 constexpr u64 kMicroPerSec = 1000000ull;
-
-void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
-}
 
 // The microseconds ticks of the E clock take at the present rate, rounded
 // up.

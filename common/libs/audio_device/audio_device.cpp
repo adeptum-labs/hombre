@@ -23,6 +23,8 @@
 
 #include "audio_device.hpp"
 
+#include "../exec/device_common.hpp"
+
 namespace hombre {
 
 using m68k::Machine;
@@ -31,10 +33,6 @@ using native::LogLine;
 using namespace ndk;
 
 namespace {
-
-void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
-}
 
 // A fault on a request's memory belongs to the request, not to the run that
 // happens to be executing when the device replies to it, so the run's state

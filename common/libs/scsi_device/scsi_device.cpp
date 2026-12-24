@@ -24,6 +24,7 @@
 #include "scsi_device.hpp"
 
 #include "../../scsi_disk.hpp"
+#include "../exec/device_common.hpp"
 
 #include <cstring>
 
@@ -36,10 +37,6 @@ using namespace ndk;
 namespace {
 
 constexpr u32 kSectorSize = 512;
-
-void fault_null(Bus& b) {
-    b.bytes_at(0, b.machine().mem.size + 1);
-}
 
 }
 
