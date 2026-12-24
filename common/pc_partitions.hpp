@@ -261,6 +261,16 @@ inline bool gpt_type(const u8* entry, const u8 (&guid)[16]) {
     return true;
 }
 
+// An entry whose type GUID is all zeroes is unused.
+inline bool gpt_used(const u8* entry) {
+    for (u32 i = 0; i < 16; ++i) {
+        if (entry[i] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The GPT types a FAT volume sits in: Basic data and EFI System.
 inline bool gpt_fat(const u8* entry) {
     constexpr u8 basic_data[16] = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44,
@@ -479,9 +489,10 @@ inline RdbError scan_whole_disk(DiskRead read, void* ctx, u64 disk_sectors,
     return RdbError::Ok;
 }
 
-// The fields of a GPT header that the entry scan needs, once the header's
+// The fields of a GPT header that its readers need, once the header's
 // signature, size and CRC have been checked.
 struct GptHeader {
+    u64 my_lba;
     u64 entry_lba;
     u32 entry_count;
     u32 entry_size;
@@ -498,20 +509,17 @@ inline bool gpt_signature(const u8* header) {
     return true;
 }
 
-// Reads and checks one GPT header. The CRC covers HeaderSize bytes with the
-// CRC field itself read as zero. The entry array must lie inside the disk and
-// be addressable with 32 bit sector numbers.
-inline GptRead read_gpt_header(const TableDisk& disk, u64 lba, GptHeader& out) {
-    u8 sector[sector_bytes];
-    if (!disk.read_lba(lba, sector)) {
-        return GptRead::Io;
-    }
+// Checks the signature, size and CRC of the GPT header in a 512 byte sector
+// and takes out its fields, which the caller must check. The CRC covers
+// HeaderSize bytes with the CRC field itself read as zero, and that field is
+// left zeroed in the sector.
+inline bool parse_gpt_header(u8* sector, GptHeader& out) {
     if (!gpt_signature(sector)) {
-        return GptRead::Bad;
+        return false;
     }
     const u32 header_bytes = le32(sector + 12);
     if (header_bytes < gpt_header_bytes || header_bytes > sector_bytes) {
-        return GptRead::Bad;
+        return false;
     }
     const u32 stored_crc = le32(sector + 16);
     sector[16] = 0;
@@ -519,28 +527,39 @@ inline GptRead read_gpt_header(const TableDisk& disk, u64 lba, GptHeader& out) {
     sector[18] = 0;
     sector[19] = 0;
     if (crc32(sector, header_bytes) != stored_crc) {
+        return false;
+    }
+    out.my_lba = le64(sector + 24);
+    out.entry_lba = le64(sector + 72);
+    out.entry_count = le32(sector + 80);
+    out.entry_size = le32(sector + 84);
+    out.array_crc = le32(sector + 88);
+    return true;
+}
+
+// Reads and checks one GPT header. The entry array must lie inside the disk
+// and be addressable with 32 bit sector numbers.
+inline GptRead read_gpt_header(const TableDisk& disk, u64 lba, GptHeader& out) {
+    u8 sector[sector_bytes];
+    if (!disk.read_lba(lba, sector)) {
+        return GptRead::Io;
+    }
+    if (!parse_gpt_header(sector, out)) {
         return GptRead::Bad;
     }
-    const u64 entry_lba = le64(sector + 72);
-    const u32 entry_count = le32(sector + 80);
-    const u32 entry_size = le32(sector + 84);
-    if (entry_count > max_gpt_entries || entry_size < min_gpt_entry_bytes ||
-        entry_size > max_gpt_entry_bytes || entry_size % min_gpt_entry_bytes != 0) {
+    if (out.entry_count > max_gpt_entries || out.entry_size < min_gpt_entry_bytes ||
+        out.entry_size > max_gpt_entry_bytes || out.entry_size % min_gpt_entry_bytes != 0) {
         return GptRead::Bad;
     }
-    if (entry_lba == 0 || entry_lba >= disk.lbas) {
+    if (out.entry_lba == 0 || out.entry_lba >= disk.lbas) {
         return GptRead::Bad;
     }
-    const u64 array_bytes = u64{entry_count} * entry_size;
+    const u64 array_bytes = u64{out.entry_count} * out.entry_size;
     const u64 lba_bytes = u64{sector_bytes} * disk.scale;
     const u64 array_lbas = (array_bytes + lba_bytes - 1) / lba_bytes;
-    if (entry_lba + array_lbas > disk.lbas) {
+    if (out.entry_lba + array_lbas > disk.lbas) {
         return GptRead::Bad;
     }
-    out.entry_lba = entry_lba;
-    out.entry_count = entry_count;
-    out.entry_size = entry_size;
-    out.array_crc = le32(sector + 88);
     return GptRead::Ok;
 }
 
@@ -597,11 +616,7 @@ inline GptRead for_each_gpt_entry(const TableDisk& disk, u64 header_lba, Visitor
             return GptRead::Io;
         }
         const u8* entry = block + within;
-        bool used = false;
-        for (u32 b = 0; b < 16; ++b) {
-            used = used || entry[b] != 0;
-        }
-        if (used) {
+        if (gpt_used(entry)) {
             visit(le64(entry + 32), le64(entry + 40), entry);
         }
     }

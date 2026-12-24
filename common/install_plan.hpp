@@ -188,7 +188,6 @@ inline constexpr u32 mbr_entry_bytes = 16;
 inline constexpr u32 mbr_entries = 4;
 inline constexpr u32 gpt_entry_bytes = 128;
 inline constexpr u32 gpt_entries_max = 128;
-inline constexpr u32 gpt_header_bytes_min = 92;
 
 // A fixed output buffer for the short device descriptions.
 class Text {
@@ -242,42 +241,20 @@ inline void seal_gpt_header(u8* header) {
     put_le32(header + 16, pc_partitions_detail::crc32(header, bytes));
 }
 
-struct GptHeader {
-    u64 entry_lba;
-    u32 entry_count;
-    u32 array_crc;
-};
+using pc_partitions_detail::GptHeader;
+using pc_partitions_detail::GptRead;
 
-enum class GptRead : u8 {
-    Ok,
-    Bad,
-    Io,
-};
-
+// Reads the primary header, which must be one the installer can copy: in
+// sector 1, with an array of at most 128 entries of 128 bytes.
 inline GptRead read_gpt_header(const InstallSource& source, u8* sector, GptHeader& out,
                                u64& failed_sector) {
     failed_sector = 1;
     if (!source.read(source.ctx, 1, 1, sector)) {
         return GptRead::Io;
     }
-    if (!pc_partitions_detail::gpt_signature(sector)) {
-        return GptRead::Bad;
-    }
-    const u32 bytes = pc_partitions_detail::le32(sector + 12);
-    if (bytes < gpt_header_bytes_min || bytes > sector_bytes) {
-        return GptRead::Bad;
-    }
-    const u32 stored_crc = pc_partitions_detail::le32(sector + 16);
-    put_le32(sector + 16, 0);
-    if (pc_partitions_detail::crc32(sector, bytes) != stored_crc) {
-        return GptRead::Bad;
-    }
-    out.entry_lba = pc_partitions_detail::le64(sector + 72);
-    out.entry_count = pc_partitions_detail::le32(sector + 80);
-    out.array_crc = pc_partitions_detail::le32(sector + 88);
-    if (pc_partitions_detail::le64(sector + 24) != 1 || out.entry_lba == 0 ||
-        out.entry_count > gpt_entries_max ||
-        pc_partitions_detail::le32(sector + 84) != gpt_entry_bytes) {
+    if (!pc_partitions_detail::parse_gpt_header(sector, out) || out.my_lba != 1 ||
+        out.entry_lba == 0 || out.entry_count > gpt_entries_max ||
+        out.entry_size != gpt_entry_bytes) {
         return GptRead::Bad;
     }
     return GptRead::Ok;
@@ -308,11 +285,7 @@ inline GptRead read_gpt_entries(const InstallSource& source, const GptHeader& he
                 break;
             }
             const u8* entry = sector + i * gpt_entry_bytes;
-            bool entry_used = false;
-            for (u32 b = 0; b < 16; ++b) {
-                entry_used = entry_used || entry[b] != 0;
-            }
-            if (!entry_used) {
+            if (!pc_partitions_detail::gpt_used(entry)) {
                 continue;
             }
             used = true;
