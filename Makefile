@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
         check-wbpattern \
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
-        check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-usb-storage check-usb-ehci \
+        check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-layers check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
         test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input check-devlink-shot \
         test-dms iso \
@@ -3364,7 +3364,7 @@ bench-chipset: | $(THEME_STAMP)
 
 # The test of the test disk needs the disk itself, which it finds through
 # the environment.
-test: check-patching theme-check check-devlink-tool $(TEST_BIN) $(TEST_DISK)
+test: check-patching check-layers theme-check check-devlink-tool $(TEST_BIN) $(TEST_DISK)
 	@for t in $(TEST_BIN); do HOMBRE_TEST_DISK="$(TEST_DISK)" $$t || exit 1; done
 
 # The PC side of the dev link, against the same published vectors as the
@@ -3748,6 +3748,11 @@ check-patching:
 	python3 -I tools/check_gates.py
 	python3 -I tools/check_fd_regs.py
 	python3 -I tests/check_scripts_test.py
+
+# No folders of the sources include each other in a ring.
+check-layers:
+	python3 -I tools/check_layers.py
+	python3 -I tests/check_layers_test.py
 
 # Host tools, built like the tests.
 
