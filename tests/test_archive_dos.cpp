@@ -23,12 +23,11 @@
 
 #include "archive/archive_source.hpp"
 #include "amiga_fs_write.hpp"
-#include "check.hpp"
+#include "guest_rig.hpp"
 #include "high_store.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "ofs_writer.hpp"
-#include "test_guest.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -36,10 +35,9 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -55,17 +53,8 @@ Jit g_jit;
 Exec g_exec;
 TimerDevice g_timer;
 Dos g_dos;
-std::vector<std::string> g_lines;
-
-void capture(const char* line) {
-    g_lines.push_back(line);
-}
 
 void console(void*, const u8*, u32) {}
-
-bool logged(const std::string& text) {
-    return std::find(g_lines.begin(), g_lines.end(), text) != g_lines.end();
-}
 
 std::vector<u8> load(const char* path) {
     std::FILE* f = std::fopen(path, "rb");
@@ -141,30 +130,15 @@ BlockSource image_source(std::vector<u8>& bytes) {
 }
 
 // A DOS over one floppy disk, with the archive memory of the test.
-class Rig {
+class Rig : public GuestRig {
 public:
     // block_limit: the blocks the high pool has, shared by RAM: and the
     // archive cache; 0 leaves RAM: in guest memory. with_dh0 adds a hard
     // disk partition in DH0:.
     explicit Rig(u32 block_limit = 0, bool with_dh0 = false)
-        : memory_(kTestGuestBytes),
+        : GuestRig(g_jit, g_exec),
           image_(1760 * 512),
           partition_image_(with_dh0 ? 1760 * 512 : 0) {
-        fd_ = memfd_create("dos", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m.cpu = CpuState{};
-        m.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m));
-        g_lines.clear();
-        g_log = capture;
         CHECK(g_exec.init(m, kFreeStart, std::min(kTestChipEnd, kTestGuestBytes),
                           kTestGuestBytes));
         CHECK(g_timer.init(m, g_exec));
@@ -202,63 +176,21 @@ public:
             CHECK(g_dos.unmount_archive(v));
         }
         g_dos.set_high_store(nullptr);
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        g_exec.set_task_host(TaskHost{});
-        g_log = nullptr;
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
     }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
 
     // Leaves the archives to the Dos that outlives the rig.
     bool keep_mounted = false;
-    Machine m;
     AdfVolume volume{};
     AdfVolume partition_volume{};
     HeapBlocks blocks;
     HighStore high;
 
-    void put8(u32 at, u32 v) { memory_[at] = static_cast<u8>(v); }
-    void put16(u32 at, u32 v) {
-        put8(at, v >> 8);
-        put8(at + 1, v);
-    }
-    u32 get32(u32 at) const {
-        return (static_cast<u32>(memory_[at]) << 24) |
-               (static_cast<u32>(memory_[at + 1]) << 16) |
-               (static_cast<u32>(memory_[at + 2]) << 8) | static_cast<u32>(memory_[at + 3]);
-    }
-    void put_string(u32 at, const char* s) {
-        u32 i = 0;
-        for (; s[i] != '\0'; ++i) {
-            put8(at + i, static_cast<u8>(s[i]));
-        }
-        put8(at + i, 0);
-    }
-    std::string read_str(u32 at) const {
-        std::string s;
-        while (memory_[at] != 0 && s.size() < 4096) {
-            s += static_cast<char>(memory_[at++]);
-        }
-        return s;
-    }
     u32 call(u32 lvo, u32 d1 = 0, u32 d2 = 0, u32 d3 = 0) {
-        put16(kCall, 0x4EAE);
-        put16(kCall + 2, static_cast<u16>(0x10000 - lvo));
-        put16(kCall + 4, 0x4EF8);
-        put16(kCall + 6, 0x0400);
-        g_jit.flush();
         m.cpu.d[1] = d1;
         m.cpu.d[2] = d2;
         m.cpu.d[3] = d3;
-        m.cpu.a[6] = g_dos.dos_base();
         m.cpu.a[7] = kStack;
-        m.cpu.pc = kCall;
-        CHECK(g_jit.run(1000000) == ExitReason::Halt);
+        CHECK(call_to_halt(kCall, g_dos.dos_base(), lvo) == ExitReason::Halt);
         return m.cpu.d[0];
     }
     std::string name_from_lock(u32 lock) {
@@ -268,13 +200,8 @@ public:
     }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-    std::vector<u8> memory_;
     std::vector<u8> image_;
     std::vector<u8> partition_image_;
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 std::string file_text(const char* path) {
@@ -468,7 +395,7 @@ void archive_paths_name_shadowed_archives_by_device() {
         if (std::strcmp(name, "Libs") == 0) {
             const u32 ram = g_dos.lock_path("RAM:");
             CHECK(ram != 0);
-            r.put_string(kData, "LIBS");
+            r.str(kData, "LIBS");
             CHECK_EQ(r.call(dos_lvo::AssignLock, kData, ram), DOSTRUE);
         }
         const std::string file = std::string(name) + ".lzh";
@@ -511,7 +438,7 @@ void device_proc_and_volume_names_follow_resolve() {
     Rig r(0, true);
     const u32 ram = g_dos.lock_path("RAM:");
     CHECK(ram != 0);
-    r.put_string(kData, "LIBS");
+    r.str(kData, "LIBS");
     CHECK_EQ(r.call(dos_lvo::AssignLock, kData, ram), DOSTRUE);
     const Dos::MountResult sys = mount(*g_hello, "Sys.lzh");
     const Dos::MountResult libs = mount(*g_hello, "Libs.lzh");
@@ -520,7 +447,7 @@ void device_proc_and_volume_names_follow_resolve() {
     CHECK(libs.error == ArchiveError::None);
     CHECK(dh0.error == ArchiveError::None);
 
-    r.put_string(kData + 0x80, "LIBS:");
+    r.str(kData + 0x80, "LIBS:");
     u32 dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
     CHECK(dp != 0);
     CHECK((r.get32(dp + dvp_Flags) & DVPF_ASSIGN) != 0);
@@ -528,7 +455,7 @@ void device_proc_and_volume_names_follow_resolve() {
     CHECK(r.get32(dp + dvp_DevNode) != g_dos.archive_slot(libs.vol)->volume_node);
     r.call(dos_lvo::FreeDeviceProc, dp);
 
-    r.put_string(kData + 0x80, "DH0:");
+    r.str(kData + 0x80, "DH0:");
     dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
     CHECK(dp != 0);
     CHECK_EQ(r.get32(dp + dvp_Flags), 0u);
@@ -536,15 +463,15 @@ void device_proc_and_volume_names_follow_resolve() {
     CHECK(r.get32(dp + dvp_DevNode) != g_dos.archive_slot(dh0.vol)->volume_node);
     r.call(dos_lvo::FreeDeviceProc, dp);
 
-    r.put_string(kData + 0x80, "LH0:");
+    r.str(kData + 0x80, "LH0:");
     dp = r.call(dos_lvo::GetDeviceProc, kData + 0x80, 0);
     CHECK(dp != 0);
     CHECK_EQ(r.get32(dp + dvp_Flags), 0u);
     CHECK_EQ(r.get32(dp + dvp_DevNode), g_dos.archive_slot(sys.vol)->device_node);
     r.call(dos_lvo::FreeDeviceProc, dp);
 
-    r.put_string(kData, "DH0:");
-    r.put_string(kData + 0x40, "Work2");
+    r.str(kData, "DH0:");
+    r.str(kData + 0x40, "Work2");
     CHECK_EQ(r.call(dos_lvo::Relabel, kData, kData + 0x40), DOSTRUE);
     CHECK(std::strcmp(g_dos.volume_name(kFloppyDrives), "Work2") == 0);
     CHECK(std::strcmp(g_dos.volume_name(dh0.vol), "Dh0") == 0);
