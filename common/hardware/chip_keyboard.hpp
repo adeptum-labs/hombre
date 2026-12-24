@@ -23,10 +23,10 @@
 
 #pragma once
 
-#include "hardware/amiga_hardware.hpp"
-#include "hid_rawkey.hpp"
-#include "keymap_se.hpp"
-#include "types.hpp"
+#include "../hid_rawkey.hpp"
+#include "../keymap_se.hpp"
+#include "../types.hpp"
+#include "amiga_hardware.hpp"
 
 namespace hombre {
 

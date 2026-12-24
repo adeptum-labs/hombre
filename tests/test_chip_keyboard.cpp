@@ -23,7 +23,7 @@
 
 #include <vector>
 
-#include "chip_keyboard.hpp"
+#include "hardware/chip_keyboard.hpp"
 #include "check.hpp"
 #include "stick_bits.hpp"
 

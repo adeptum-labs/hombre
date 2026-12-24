@@ -25,7 +25,7 @@
 
 #include "../amiga_display.hpp"
 
-#include "../../common/chip_keyboard.hpp"
+#include "../../common/hardware/chip_keyboard.hpp"
 #include "../../common/hid_keyboard.hpp"
 #include "../../common/libs/input_device/input_device.hpp"
 #include "../../common/mouse_feed.hpp"
