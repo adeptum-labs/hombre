@@ -39,6 +39,7 @@ constexpr u8 untouched = 0x5A;
 
 using Bytes = std::vector<u8>;
 
+void put_le32(u8* p, u32 value);
 void put_le64(u8* p, u64 value);
 void reseal_header(Bytes& image, u64 lba);
 
@@ -148,6 +149,23 @@ Disk gpt_without_entries() {
     Disk disk{Bytes(4096 * sector_bytes, 0)};
     fill_pattern(disk.image, 9);
     write_gpt(disk.image, {{0, 0, false}});
+    return disk;
+}
+
+// A GPT of 128 entries, the most the installer takes, whose array fills
+// sectors 2 to 33. Only the first and the last entry are used.
+Disk gpt_with_a_full_array(u32 entries = 128) {
+    Disk disk = gpt_source(3000);
+    u8* array = disk.image.data() + 2 * sector_bytes;
+    u8* last = array + (entries - 1) * 128;
+    std::memset(array + 128, 0, (entries - 1) * 128);
+    std::memcpy(last, array, 128);
+    put_le64(last + 32, 2048);
+    put_le64(last + 40, 3000);
+    u8* header = disk.image.data() + sector_bytes;
+    put_le32(header + 80, entries);
+    put_le32(header + 88, pc_partitions_detail::crc32(array, entries * 128));
+    reseal_header(disk.image, 1);
     return disk;
 }
 
@@ -335,6 +353,103 @@ void refuses_bad_primary_gpt_headers() {
     CHECK(!result.target_touched);
 
     CHECK(target.writes.empty());
+}
+
+// Analyzes a sound source after one header field was changed and the header
+// sealed again.
+InstallOutcome analyze_with_field(u32 offset, u64 value, bool wide) {
+    Disk source = gpt_source(3000);
+    u8* field = source.image.data() + sector_bytes + offset;
+    if (wide) {
+        put_le64(field, value);
+    } else {
+        put_le32(field, static_cast<u32>(value));
+    }
+    reseal_header(source.image, 1);
+    return analyze(source);
+}
+
+void demands_a_primary_gpt_it_can_copy() {
+    // The header must say that it is the one in sector 1.
+    for (const u64 my_lba : {0ull, 2ull, 4095ull}) {
+        const InstallOutcome result = analyze_with_field(24, my_lba, true);
+        CHECK_EQ(result.result, InstallResult::BadGpt);
+        CHECK_EQ(result.failed_sector, 1u);
+    }
+    for (const u32 entry_bytes : {0u, 64u, 127u, 129u, 256u, 512u}) {
+        CHECK_EQ(analyze_with_field(84, entry_bytes, false).result, InstallResult::BadGpt);
+    }
+    CHECK_EQ(analyze_with_field(80, 0xFFFFFFFFu, false).result, InstallResult::BadGpt);
+    Disk crowded = gpt_with_a_full_array(129);
+    CHECK_EQ(analyze(crowded).result, InstallResult::BadGpt);
+
+    // An array in sector 0 is refused even when its CRC holds.
+    Disk at_mbr = gpt_source(3000);
+    u8* header = at_mbr.image.data() + sector_bytes;
+    put_le64(header + 72, 0);
+    put_le32(header + 88, pc_partitions_detail::crc32(at_mbr.image.data(), 2 * 128));
+    reseal_header(at_mbr.image, 1);
+    CHECK_EQ(analyze(at_mbr).result, InstallResult::BadGpt);
+
+    // A wrong signature under a sound CRC, then a wrong CRC over fields that
+    // are all sound: byte 56 is in the disk's GUID.
+    CHECK_EQ(analyze_with_field(0, 0, true).result, InstallResult::BadGpt);
+    Disk header_crc = gpt_source(3000);
+    header_crc.image[sector_bytes + 56] ^= 1;
+    CHECK_EQ(analyze(header_crc).result, InstallResult::BadGpt);
+
+    CHECK_EQ(analyze_with_field(12, 91, false).result, InstallResult::BadGpt);
+    CHECK_EQ(analyze_with_field(12, 512, false).result, InstallResult::Ok);
+    Disk long_header = gpt_source(3000);
+    put_le32(long_header.image.data() + sector_bytes + 12, 513);
+    CHECK_EQ(analyze(long_header).result, InstallResult::BadGpt);
+
+    Disk full = gpt_with_a_full_array();
+    const InstallOutcome result = analyze(full);
+    CHECK_EQ(result.result, InstallResult::Ok);
+    CHECK_EQ(result.extent, 3001u);
+}
+
+void names_the_gpt_sector_that_cannot_be_read() {
+    // The header, then each sector of the entry array.
+    for (u64 sector = 1; sector < 34; ++sector) {
+        Disk source = gpt_with_a_full_array();
+        source.fail_read = sector;
+        const InstallOutcome result = analyze(source);
+        CHECK_EQ(result.result, InstallResult::SourceReadError);
+        CHECK_EQ(result.failed_sector, sector);
+    }
+}
+
+void an_entry_array_outside_the_disk_is_a_read_error() {
+    InstallOutcome result = analyze_with_field(72, 4096, true);
+    CHECK_EQ(result.result, InstallResult::SourceReadError);
+    CHECK_EQ(result.failed_sector, 4096u);
+
+    // One that starts on the disk fails at the first sector past it.
+    Disk source = gpt_with_a_full_array();
+    put_le64(source.image.data() + sector_bytes + 72, 4090);
+    reseal_header(source.image, 1);
+    result = analyze(source);
+    CHECK_EQ(result.result, InstallResult::SourceReadError);
+    CHECK_EQ(result.failed_sector, 4096u);
+
+    // An array of no entries is never read, wherever it is said to be.
+    Disk empty = gpt_without_entries();
+    u8* header = empty.image.data() + sector_bytes;
+    put_le64(header + 72, 4096);
+    put_le32(header + 80, 0);
+    put_le32(header + 88, 0);
+    reseal_header(empty.image, 1);
+    CHECK_EQ(analyze(empty).result, InstallResult::NoPartition);
+
+    // On the disk, but past the last partition and so not copied.
+    Disk beyond = gpt_source(3000);
+    std::memcpy(beyond.image.data() + 3001 * sector_bytes,
+                beyond.image.data() + 2 * sector_bytes, sector_bytes);
+    put_le64(beyond.image.data() + sector_bytes + 72, 3001);
+    reseal_header(beyond.image, 1);
+    CHECK_EQ(analyze(beyond).result, InstallResult::BadGpt);
 }
 
 void refuses_source_read_errors_before_writing() {
@@ -652,6 +767,9 @@ int main() {
     refuses_a_target_that_is_too_small();
     refuses_a_source_shorter_than_its_table();
     refuses_bad_primary_gpt_headers();
+    demands_a_primary_gpt_it_can_copy();
+    names_the_gpt_sector_that_cannot_be_read();
+    an_entry_array_outside_the_disk_is_a_read_error();
     refuses_source_read_errors_before_writing();
     installs_an_mbr_image();
     an_mbr_image_fills_a_target_of_its_own_size();
