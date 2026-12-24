@@ -24,6 +24,7 @@
 #include "graphics_internal.hpp"
 
 #include "../rom_fonts.hpp"
+#include "../tags.hpp"
 
 namespace hombre {
 
@@ -58,6 +59,7 @@ constexpr u32 kTfeSize = 24;
 constexpr u32 kTeMatchWord = 0xF100;
 constexpr u32 kFsfTagged = 0x40;
 constexpr u32 kMaxFontTags = 64;
+constexpr u32 kMaxFontTagSteps = 4 * kMaxFontTags;  // items a walk visits at most
 constexpr u32 kSoftStyles = 0x07;  // FSF_UNDERLINED, FSF_BOLD and FSF_ITALIC
 
 // The font's extension, 0 when it has none: FSF_TAGGED set and an
@@ -80,25 +82,13 @@ u32 font_extension(Bus& b, u32 font) {
 u32 extension_tag(Bus& b, u32 font, u32 wanted) {
     const u32 tfe = font_extension(b, font);
     u32 tags = tfe != 0 ? b.r32(tfe + kTfeTags) : 0;
-    for (u32 step = 0; tags != 0 && step < 4 * kMaxFontTags; ++step) {
-        const u32 tag = b.r32(tags);
-        // Neither TAG_DONE nor TAG_IGNORE has data.
-        const u32 data = tag > 1 ? b.r32(tags + 4) : 0;
-        if (!b.ok() || tag == 0) {
-            break;
-        }
-        if (tag == 2) {  // TAG_MORE
-            tags = data;
-            continue;
-        }
-        if (tag == 3) {  // TAG_SKIP
-            tags += 8 * (data + 1);
-            continue;
-        }
+    u32 budget = kMaxFontTagSteps;
+    while (const u32 item = tags::next(b, tags, budget)) {
+        const u32 tag = b.r32(item);
+        const u32 data = b.r32(item + 4);
         if (tag == wanted) {
             return data;
         }
-        tags += 8;
     }
     return 0;
 }
@@ -343,28 +333,18 @@ u32 GraphicsNatives::copy_tags(Graphics& g, Bus& b, u32 tags) {
     }
     u32 items[kMaxFontTags][2];
     u32 count = 0;
-    u32 at = tags;
-    for (u32 step = 0; at != 0 && step < 4 * kMaxFontTags && count < kMaxFontTags; ++step) {
-        const u32 tag = b.r32(at);
-        // Neither TAG_DONE nor TAG_IGNORE has data.
-        const u32 data = tag > 1 ? b.r32(at + 4) : 0;
-        if (!b.ok() || tag == 0) {
+    u32 budget = kMaxFontTagSteps;
+    while (count < kMaxFontTags) {
+        const u32 item = tags::next(b, tags, budget);
+        if (item == 0) {
             break;
         }
-        if (tag == 2) {  // TAG_MORE
-            at = data;
-            continue;
+        items[count][0] = b.r32(item);
+        items[count][1] = b.r32(item + 4);
+        if (!b.ok()) {
+            break;
         }
-        if (tag == 3) {  // TAG_SKIP
-            at += 8 * (data + 1);
-            continue;
-        }
-        if (tag != 1) {  // TAG_IGNORE
-            items[count][0] = tag;
-            items[count][1] = data;
-            ++count;
-        }
-        at += 8;
+        ++count;
     }
     const u32 bytes = 4 + (count + 1) * 8;
     const u32 block = g.exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
