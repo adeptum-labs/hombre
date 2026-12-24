@@ -37,7 +37,7 @@
 #include "../../common/libs/native.hpp"
 #include "../../common/printable.hpp"
 #include "../../common/serial.hpp"
-#include "../../common/shell_script.hpp"
+#include "../../common/shell/shell_script.hpp"
 
 #include <new>
 

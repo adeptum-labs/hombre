@@ -28,9 +28,9 @@
 #include "../../common/console_keys.hpp"
 #include "../../common/libs/dos/dos.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
-#include "../../common/shell.hpp"
-#include "../../common/shell_commands.hpp"
-#include "../../common/shell_window.hpp"
+#include "../../common/shell/shell.hpp"
+#include "../../common/shell/shell_commands.hpp"
+#include "../../common/shell/shell_window.hpp"
 
 // The shells and their windows, the commands and scripts they run, and the
 // console of the dev link.

@@ -25,7 +25,7 @@
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "ofs_writer.hpp"
-#include "shell_commands.hpp"
+#include "shell/shell_commands.hpp"
 #include "test_guest.hpp"
 
 #include <algorithm>

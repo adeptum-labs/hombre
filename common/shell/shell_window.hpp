@@ -23,8 +23,8 @@
 
 #pragma once
 
-#include "types.hpp"
-#include "libs/gfx.hpp"
+#include "../types.hpp"
+#include "../libs/gfx.hpp"
 #include "shell_text.hpp"
 
 // The HombreShell console: a window with a character grid, drawn and

@@ -26,7 +26,7 @@
 #include "hid_mouse.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/raster.hpp"
-#include "shell_window.hpp"
+#include "shell/shell_window.hpp"
 
 #include <vector>
 

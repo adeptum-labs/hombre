@@ -22,9 +22,9 @@
  */
 
 #include "check.hpp"
-#include "shell.hpp"
-#include "shell_text.hpp"
-#include "shell_window.hpp"
+#include "shell/shell.hpp"
+#include "shell/shell_text.hpp"
+#include "shell/shell_window.hpp"
 
 #include <string>
 

@@ -22,7 +22,7 @@
  */
 
 #include "check.hpp"
-#include "shell_script.hpp"
+#include "shell/shell_script.hpp"
 
 #include <cstdio>
 #include <cstring>

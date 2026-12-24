@@ -31,7 +31,7 @@
 #include "all_libs_rig.hpp"
 #include "hid_mouse.hpp"
 #include "libs/display_modes.hpp"
-#include "shell_window.hpp"
+#include "shell/shell_window.hpp"
 
 #include <algorithm>
 #include <cstring>
