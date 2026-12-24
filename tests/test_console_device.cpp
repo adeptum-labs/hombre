@@ -212,6 +212,106 @@ void opening_without_a_window_or_with_a_bad_unit_fails() {
     CHECK_EQ(r.get16(g_console.device_base() + LIB_OPENCNT), 0u);
 }
 
+void opens_are_counted_and_a_null_request_faults() {
+    Rig r;
+    const u32 dev = g_console.device_base();
+    CHECK_EQ(r.open(CONU_LIBRARY, 0), 0u);
+
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.put8(kRequest + io_Error, 0x7F);
+    r.m.cpu.d[0] = CONU_LIBRARY;
+    r.m.cpu.a[1] = kRequest;
+    CHECK_EQ(r.call(dev, dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0u);
+    CHECK_EQ(r.get8(kRequest + io_Error), 0u);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, 0u);
+
+    // A failed open counts nothing and leaves LIBF_DELEXP.
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    r.put32(kOtherRequest + io_Data, kWindow);
+    r.put32(kOtherRequest + io_Unit, 1);
+    r.put32(kOtherRequest + io_Device, dev);
+    r.m.cpu.d[0] = 2;
+    r.m.cpu.a[1] = kOtherRequest;
+    CHECK_EQ(r.call(dev, dev_lvo::Open), ExitReason::Returned);
+    CHECK_EQ(r.m.cpu.d[0], 0xFFFFFFFFu);
+    CHECK_EQ(r.get8(kOtherRequest + io_Error), static_cast<u8>(IOERR_OPENFAIL));
+    CHECK_EQ(r.get32(kOtherRequest + io_Unit), 0u);
+    CHECK_EQ(r.get32(kOtherRequest + io_Device), 0u);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 2u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, LIBF_DELEXP);
+
+    // The count stops at 0, and a close takes no request as well, writing
+    // nothing at address 0.
+    r.put32(io_Unit, 1);
+    for (const u32 left : {1u, 0u, 0u}) {
+        r.put32(kRequest + io_Unit, 1);
+        r.m.cpu.a[1] = left == 1 ? 0 : kRequest;
+        CHECK_EQ(r.call(dev, dev_lvo::Close), ExitReason::Returned);
+        CHECK_EQ(r.m.cpu.d[0], 0u);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), left);
+        CHECK_EQ(r.get32(io_Unit), 1u);
+        CHECK_EQ(r.get32(kRequest + io_Unit), left == 1 ? 1u : 0u);
+        CHECK_EQ(r.get32(kRequest + io_Device), dev);
+    }
+
+    for (const u32 lvo : {dev_lvo::Open, dev_lvo::BeginIO}) {
+        r.m.cpu.d[0] = CONU_LIBRARY;
+        r.m.cpu.a[1] = 0;
+        CHECK_EQ(r.call(dev, lvo), ExitReason::BusError);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+    }
+}
+
+void units_opened_by_the_host_are_counted_too() {
+    Rig r;
+    const u32 dev = g_console.device_base();
+    r.put8(dev + LIB_FLAGS, r.get8(dev + LIB_FLAGS) | LIBF_DELEXP);
+    CHECK(g_console.open_unit(kRequest, kWindow));
+    CHECK(r.get32(kRequest + io_Unit) != 0);
+    CHECK_EQ(r.get16(dev + LIB_OPENCNT), 1u);
+    CHECK_EQ(r.get8(dev + LIB_FLAGS) & LIBF_DELEXP, LIBF_DELEXP);
+    for (u32 closed = 0; closed < 2; ++closed) {
+        g_console.close_unit(kRequest);
+        CHECK_EQ(r.get16(dev + LIB_OPENCNT), 0u);
+        CHECK_EQ(r.get32(kRequest + io_Unit), 0u);
+        CHECK_EQ(r.get32(kRequest + io_Device), 0u);
+    }
+}
+
+void only_requests_without_the_quick_flag_are_replied() {
+    Rig r;
+    CHECK_EQ(r.open(CONU_LIBRARY, 0), 0u);
+    const u32 port = g_exec.create_port();
+    CHECK(port != 0);
+    r.put32(kRequest + mn_ReplyPort, port);
+    r.put16(kRequest + io_Command, CD_ASKDEFAULTKEYMAP);
+    r.put32(kRequest + io_Data, kBuffer);
+    for (const u32 length : {KEYMAP_SIZE, KEYMAP_SIZE - 1}) {
+        for (const u8 flags : {IOF_QUICK, u8{0}}) {
+            r.put32(kRequest + io_Length, length);
+            r.put8(kRequest + io_Flags, flags);
+            r.put8(kRequest + io_Error, 0x7F);
+            r.m.cpu.a[1] = kRequest;
+            CHECK_EQ(r.call(g_console.device_base(), dev_lvo::BeginIO), ExitReason::Returned);
+            CHECK_EQ(r.get8(kRequest + io_Error),
+                     length == KEYMAP_SIZE ? 0u : static_cast<u8>(IOERR_BADLENGTH));
+            CHECK_EQ(r.get8(kRequest + io_Flags), flags);
+            CHECK_EQ(g_exec.get_message(port), flags != 0 ? 0u : kRequest);
+        }
+    }
+
+    // One whose buffer faults is not, and keeps its error.
+    r.put32(kRequest + io_Length, KEYMAP_SIZE);
+    r.put32(kRequest + io_Data, kTestGuestBytes);
+    r.put8(kRequest + io_Error, 0x7F);
+    r.m.cpu.a[1] = kRequest;
+    CHECK_EQ(r.call(g_console.device_base(), dev_lvo::BeginIO), ExitReason::BusError);
+    CHECK_EQ(r.get8(kRequest + io_Error), 0x7Fu);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+}
+
 void ask_keymap_returns_the_default_keymap() {
     Rig r;
     CHECK_EQ(r.open(CONU_STANDARD, kWindow), 0u);
@@ -362,6 +462,9 @@ void snip_and_snip_hooks() {
 int main() {
     window_units_open_and_library_unit_needs_no_window();
     opening_without_a_window_or_with_a_bad_unit_fails();
+    opens_are_counted_and_a_null_request_faults();
+    units_opened_by_the_host_are_counted_too();
+    only_requests_without_the_quick_flag_are_replied();
     ask_keymap_returns_the_default_keymap();
     set_keymap_changes_only_that_unit();
     default_keymap_commands_use_the_keymap_library_default();
