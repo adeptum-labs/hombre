@@ -21,20 +21,18 @@
  * Contact: info@adeptum.se
  */
 
-#include "check.hpp"
+#include "guest_rig.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "ofs_writer.hpp"
 #include "shell/shell_commands.hpp"
-#include "test_guest.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <string>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <vector>
 
+using namespace guest_rig;
 using namespace hombre;
 using namespace hombre::m68k;
 using namespace hombre::ndk;
@@ -68,10 +66,10 @@ std::vector<u8> rts_hunk() {
     };
 }
 
-class Rig {
+class Rig : public GuestRig {
 public:
     Rig()
-        : memory_(kTestGuestBytes),
+        : GuestRig(g_jit, g_exec),
           image_(build_adf("HombreTest", false,
                            {
                                {"C/Echo", {'x'}},
@@ -79,47 +77,15 @@ public:
                                {"S/Startup-Sequence", {'e', 'c', 'h', 'o', '\n'}},
                                {"Devs/Sub/Deep", {'d'}},
                            })) {
-        fd_ = memfd_create("shell_commands", 0);
-        CHECK(fd_ >= 0);
-        CHECK(ftruncate(fd_, static_cast<off_t>(kRegion)) == 0);
-        void* rw = mmap(nullptr, kRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
-        void* rx = mmap(nullptr, kRegion, PROT_READ | PROT_EXEC, MAP_SHARED, fd_, 0);
-        CHECK(rw != MAP_FAILED);
-        CHECK(rx != MAP_FAILED);
-        rw_ = static_cast<u8*>(rw);
-        rx_ = static_cast<const u8*>(rx);
-        m_.cpu = CpuState{};
-        m_.mem = GuestMemory{memory_.data(), kTestGuestBytes};
-        m_.jit = nullptr;
-        CHECK(g_jit.init(CodeRegion{rw_, rx_, kRegion}, m_));
-        CHECK(g_exec.init(m_, kFreeStart, kTestChipEnd, kTestGuestBytes));
-        CHECK(g_timer.init(m_, g_exec));
+        CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+        CHECK(g_timer.init(m, g_exec));
         CHECK(adf_mount(image_.data(), image_.size(), volume_) == FsError::Ok);
-        CHECK(g_dos.init(m_, g_exec, volume_, nullptr, nullptr));
+        CHECK(g_dos.init(m, g_exec, volume_, nullptr, nullptr));
     }
-
-    ~Rig() {
-        g_exec.set_this_task(0);
-        g_exec.set_segment_loader(SegmentLoader{nullptr, nullptr});
-        munmap(rw_, kRegion);
-        munmap(const_cast<u8*>(rx_), kRegion);
-        close(fd_);
-    }
-
-    Rig(const Rig&) = delete;
-    Rig& operator=(const Rig&) = delete;
-
-    Machine& machine() { return m_; }
 
 private:
-    static constexpr usize kRegion = 1 << 20;
-    std::vector<u8> memory_;
     std::vector<u8> image_;
-    Machine m_{};
     AdfVolume volume_{};
-    int fd_ = -1;
-    u8* rw_ = nullptr;
-    const u8* rx_ = nullptr;
 };
 
 struct FakeReader {
@@ -628,7 +594,7 @@ void env_variable_readable_via_dos_open() {
     CHECK_EQ(g_dos.last_return_code(), 0u);
 
     // Call dos.library Open/Read on ENV:Editor from m68k code via Rig's Machine.
-    Machine& m = rig.machine();
+    Machine& m = rig.m;
     const u32 block = g_exec.raw_alloc(0x1000, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(block != 0);
     const u32 name_addr = block;
