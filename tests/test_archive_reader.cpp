@@ -29,7 +29,7 @@
 #include "archive/lha_header.hpp"
 #include "archive/lha_stream.hpp"
 #include "archive/lzx_header.hpp"
-#include "check.hpp"
+#include "archive_rig.hpp"
 #include "dos_errors.hpp"
 #include "crc32.hpp"
 #include "dos_date.hpp"
@@ -37,69 +37,14 @@
 #include "lzx_writer.hpp"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <vector>
 
+using namespace archive_rig;
 using namespace hombre;
 using namespace lzx_test;
 
 namespace {
-
-std::vector<u8> load(const char* path) {
-    std::FILE* f = std::fopen(path, "rb");
-    CHECK(f != nullptr);
-    if (f == nullptr) {
-        return {};
-    }
-    CHECK(std::fseek(f, 0, SEEK_END) == 0);
-    const long end = std::ftell(f);
-    CHECK(end >= 0);
-    std::rewind(f);
-    const usize size = end > 0 ? static_cast<usize>(end) : 0;
-    std::vector<u8> data(size);
-    if (size > 0) {
-        CHECK(std::fread(data.data(), 1, size, f) == size);
-    }
-    std::fclose(f);
-    return data;
-}
-
-struct HeapBlocks {
-    bool allow = true;
-    u32 out = 0;
-    u64 free_answer = 0;
-
-    static u64 take(void* ctx) {
-        HeapBlocks& blocks = *static_cast<HeapBlocks*>(ctx);
-        if (!blocks.allow) {
-            return 0;
-        }
-        void* block = std::aligned_alloc(static_cast<usize>(ArchiveArena::kRunBytes),
-                                         static_cast<usize>(ArchiveArena::kBlockBytes));
-        if (block == nullptr) {
-            return 0;
-        }
-        ++blocks.out;
-        return static_cast<u64>(reinterpret_cast<usize>(block));
-    }
-    static void give(void* ctx, u64 phys) {
-        HeapBlocks& blocks = *static_cast<HeapBlocks*>(ctx);
-        CHECK(phys != 0);
-        std::free(reinterpret_cast<void*>(static_cast<usize>(phys)));
-        --blocks.out;
-    }
-    static u8* at(void*, u64 phys) {
-        return reinterpret_cast<u8*>(static_cast<usize>(phys));
-    }
-    static u64 free_bytes(void* ctx) {
-        return static_cast<HeapBlocks*>(ctx)->free_answer;
-    }
-    HighBlockSource source() {
-        return HighBlockSource{this, &take, &give, &at, &free_bytes};
-    }
-};
 
 bool lha_method_is_stored(const char method[6]) {
     const char* const names[] = {"-lh0-", "-lz4-", "-pm0-"};
