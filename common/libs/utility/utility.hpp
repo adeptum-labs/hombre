@@ -102,9 +102,6 @@ constexpr u32 UtilityBase_SIZEOF = 36;
 
 class Utility {
 public:
-    // Tag list items one walk visits at most.
-    static constexpr u32 kMaxTagItems = 65536;
-
     // Makes utility.library and adds it to exec's library list. exec must
     // be initialised. False if exec runs out of memory or native ids.
     // helper: makes the library itself, no library function

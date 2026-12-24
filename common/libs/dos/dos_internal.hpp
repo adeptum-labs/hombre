@@ -1371,7 +1371,6 @@ struct DosOps {
 
     // --- processes ---------------------------------------------------------
 
-    static u32 next_tag(Bus& b, u32& item, u32& budget);
     struct ProcTags;
     static bool read_proc_tags(Bus& b, u32 list, ProcTags& t);
 

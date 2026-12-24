@@ -23,6 +23,7 @@
 
 #include "dos_internal.hpp"
 
+#include "../tags.hpp"
 #include "avail_command.hpp"
 #include "hunk.hpp"
 
@@ -198,42 +199,6 @@ bool DosOps::load_segment(void* ctx, const char* path, u32& seglist) {
 
 // --- processes ---------------------------------------------------------
 
-// The next item of the tag list at item that is no control tag: TAG_IGNORE
-// is passed over, TAG_MORE continues at the list in its ti_Data, TAG_SKIP
-// passes over itself and ti_Data more items, and TAG_DONE or a null list
-// ends it. item is left after the item returned.
-u32 DosOps::next_tag(Bus& b, u32& item, u32& budget) {
-    for (; budget != 0; --budget) {
-        if (item == 0) {
-            return 0;
-        }
-        const u32 tag = b.r32(item + ti_Tag);
-        if (!b.ok()) {
-            return 0;
-        }
-        switch (tag) {
-        case TAG_DONE:
-            return 0;
-        case TAG_IGNORE:
-            item += ti_SIZEOF;
-            break;
-        case TAG_MORE:
-            item = b.r32(item + ti_Data);
-            break;
-        case TAG_SKIP:
-            item += ti_SIZEOF * (b.r32(item + ti_Data) + 1);
-            break;
-        default: {
-            const u32 found = item;
-            item += ti_SIZEOF;
-            --budget;
-            return found;
-        }
-        }
-    }
-    return 0;
-}
-
 struct DosOps::ProcTags {
     u32 seglist = 0;
     bool has_seglist = false;
@@ -256,9 +221,9 @@ struct DosOps::ProcTags {
 
 bool DosOps::read_proc_tags(Bus& b, u32 list, ProcTags& t) {
     u32 item = list;
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     for (;;) {
-        const u32 found = next_tag(b, item, budget);
+        const u32 found = tags::next(b, item, budget);
         if (found == 0) {
             return b.ok();
         }
@@ -296,9 +261,9 @@ bool DosOps::read_proc_tags(Bus& b, u32 list, ProcTags& t) {
 
 bool DosOps::read_sys_tags(Bus& b, u32 list, SysTags& t) {
     u32 item = list;
-    u32 budget = Utility::kMaxTagItems;
+    u32 budget = tags::kMaxTagItems;
     for (;;) {
-        const u32 found = next_tag(b, item, budget);
+        const u32 found = tags::next(b, item, budget);
         if (found == 0) {
             return b.ok();
         }

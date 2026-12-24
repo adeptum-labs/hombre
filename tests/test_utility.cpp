@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "libs/tags.hpp"
 #include "libs/utility/utility.hpp"
 #include "check.hpp"
 #include "test_guest.hpp"
@@ -349,7 +350,7 @@ void tag_walks_are_bounded() {
     CHECK(logged_containing("has no end"));
     // A tag past kMaxTagItems items in all is not found, though no part of
     // the list between two items is that long.
-    const u32 half = Utility::kMaxTagItems / 2 + 1;
+    const u32 half = tags::kMaxTagItems / 2 + 1;
     at = kLong;
     for (u32 part = 0; part < 2; ++part) {
         for (u32 i = 0; i < half; ++i, at += ti_SIZEOF) {
