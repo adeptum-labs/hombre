@@ -440,7 +440,8 @@ inline void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
     u32 budget = Intuition::kMaxTagItems;
     while (item != 0 && budget != 0) {
         const u32 tag = b.r32(item + ndk::ti_Tag);
-        const u32 data = b.r32(item + ndk::ti_Data);
+        // Neither TAG_DONE nor TAG_IGNORE has data.
+        const u32 data = tag > ndk::TAG_IGNORE ? b.r32(item + ndk::ti_Data) : 0;
         if (!b.ok()) {
             return;
         }

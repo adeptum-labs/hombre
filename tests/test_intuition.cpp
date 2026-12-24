@@ -2062,6 +2062,19 @@ void open_window_null_newwindow_gives_zero_and_faults() {
     CHECK_EQ(other.cpu().fault_addr, kTestGuestBytes);
 }
 
+// The TAG_DONE that ends a list needs no data: it may be the last long of
+// the memory.
+void a_tag_done_is_read_without_its_data() {
+    GfxRig r;
+    const u32 last = kTestGuestBytes - 4;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    r.put32(last, TAG_DONE);
+    const u32 screen = open_tags(r, kNewScreen, last);
+    CHECK(screen != 0);
+    put_new_window(r, kNewWindow, 10, 20, 100, 50, 0, 0, screen, CUSTOMSCREEN);
+    CHECK(open_win_tags(r, kNewWindow, last) != 0);
+}
+
 // OpenScreenTagList and OpenWindowTagList pass over the control tags, end
 // at a list that loops as if it ended there, and fail on one they cannot
 // read.
@@ -15396,6 +15409,7 @@ int main() {
     a_moved_shared_window_keeps_its_writes();
     windows_follow_the_pointer();
     open_window_null_newwindow_gives_zero_and_faults();
+    a_tag_done_is_read_without_its_data();
     open_tag_lists_are_walked_to_their_end();
     open_window_alloc_failure_gives_zero_and_frees();
     a_window_there_is_no_memory_for_gives_zero();
