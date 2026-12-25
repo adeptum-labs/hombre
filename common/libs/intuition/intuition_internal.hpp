@@ -217,6 +217,26 @@ inline void write_screen_size(Bus& b, u32 screen, u32 width, u32 height, const d
     b.w16(vp + ndk::vp_Modes, view_modes_of(mode));
 }
 
+// A screen's ColorMap and the ViewPortExtra that follows it, in one block.
+constexpr u32 kColorMapBytes = ndk::ColorMap_SIZEOF + ndk::ViewPortExtra_SIZEOF;
+
+// The ViewPortExtra of the screen's ColorMap. A screen larger than its mode
+// is shown whole, so its clip is the larger of the two.
+inline void write_view_extra(Bus& b, u32 screen, u32 map, u32 width, u32 height,
+                             const display_modes::Mode& mode) {
+    const u32 extra = map + ndk::ColorMap_SIZEOF;
+    const u32 clip = extra + ndk::vpe_DisplayClip;
+    b.w8(extra + ndk::xln_Type, ndk::NT_GRAPHICS);
+    b.w8(extra + ndk::xln_Subsystem, ndk::SS_GRAPHICS);
+    b.w8(extra + ndk::xln_Subtype, ndk::VIEWPORT_EXTRA_TYPE);
+    b.w32(extra + ndk::vpe_ViewPort, screen + ndk::sc_ViewPort);
+    b.w16(clip + ndk::ra_MinX, 0);
+    b.w16(clip + ndk::ra_MinY, 0);
+    b.w16(clip + ndk::ra_MaxX, std::max<u32>(width, mode.width) - 1);
+    b.w16(clip + ndk::ra_MaxY, std::max<u32>(height, mode.height) - 1);
+    b.w32(map + ndk::cm_vpe, extra);
+}
+
 // Tells the display the nominal size and flags of the front screen's mode. A
 // mode the table does not know, or no screen, is 640x400 without flags.
 inline void set_front_mode(DisplayState& display, u32 mode_id) {

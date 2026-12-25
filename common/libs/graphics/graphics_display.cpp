@@ -179,9 +179,11 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
 
 // VideoControl(colorMap A0, tags A1): there is no copper list to control,
 // so every request is accepted and a _GET tag reads back as not set.
-// A tag naming the view port's mode reads back INVALID_ID.
+// A tag naming the view port's mode reads back INVALID_ID. The view port's
+// ViewPortExtra is kept in the ColorMap.
 void GraphicsNatives::video_control(void*, Machine& m) {
     Bus b(m);
+    const u32 map = m.cpu.a[0];
     u32 budget = tags::kMaxTagItems;
     u32 at = m.cpu.a[1];
     for (;;) {
@@ -190,10 +192,17 @@ void GraphicsNatives::video_control(void*, Machine& m) {
             break;
         }
         const u32 tag = b.r32(item);
-        if (tag == 0x80000020) {
+        if (tag == ndk::VTAG_VIEWPORTEXTRA_GET) {
+            b.w32(item, ndk::VTAG_VIEWPORTEXTRA_SET);
+            b.w32(item + 4, map != 0 ? b.r32(map + ndk::cm_vpe) : 0);
+        } else if (tag == ndk::VTAG_VIEWPORTEXTRA_SET) {
+            if (map != 0) {
+                b.w32(map + ndk::cm_vpe, b.r32(item + 4));
+            }
+        } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
-            const bool get = tag == 0x8000000F || tag == 0x80000011 || tag == 0x80000013 ||
+            const bool get = tag == 0x8000000F || tag == 0x80000011 ||
                              (tag >= 0x80000015 && tag <= 0x8000001D) || tag == 0x80000023 ||
                              (tag >= 0x80000026 && tag <= 0x80000029) || tag == 0x8000002E ||
                              tag == 0x80000032 || tag == 0x80000034 || tag == 0x80000036 ||

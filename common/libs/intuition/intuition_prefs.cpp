@@ -416,6 +416,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     }
     rec.palette = surface.deep ? graphics_->palette_for(rec.colormap) : nullptr;
     write_screen_size(b, screen, width, height, *mode);
+    write_view_extra(b, screen, rec.colormap, width, height, *mode);
     fresh.attach(b, *graphics_, screen + ndk::sc_BitMap, rec.backdrop_bitmap, rec.colormap,
                  height, depth, rec.palette);
     write_default_palette(b, depth, fresh.colors, fresh.low_colors, nullptr, nullptr);

@@ -1640,6 +1640,28 @@ u32 colormap_rgb24(const GfxRig& r, u32 map, u32 pen) {
     return (red << 16) | (green << 8) | blue;
 }
 
+// A screen blanker sizes its screen by the DisplayClip of the front one.
+void a_screens_view_port_extra_has_its_display_clip() {
+    GfxRig r;
+    const u32 screen = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, kModePalLowRes},
+                                                         {SA_Depth, 2},
+                                                         {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 tags = r.tags(kTagList, {{VTAG_VIEWPORTEXTRA_GET, 0}, {TAG_DONE, 0}});
+    r.cpu().a[0] = r.get32(vp + vp_ColorMap);
+    r.cpu().a[1] = tags;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::VideoControl), 0u);
+    CHECK_EQ(r.get32(tags), VTAG_VIEWPORTEXTRA_SET);
+    const u32 extra = r.get32(tags + 4);
+    CHECK(extra != 0);
+    CHECK_EQ(r.get32(extra + vpe_ViewPort), vp);
+    CHECK_EQ(r.get16(extra + vpe_DisplayClip + ra_MinX), 0u);
+    CHECK_EQ(r.get16(extra + vpe_DisplayClip + ra_MinY), 0u);
+    CHECK_EQ(r.get16(extra + vpe_DisplayClip + ra_MaxX), 319u);
+    CHECK_EQ(r.get16(extra + vpe_DisplayClip + ra_MaxY), 255u);
+}
+
 // SA_Colors sets single pens, SA_Colors32 whole runs of them.
 void a_screen_opens_with_its_programs_colours() {
     constexpr u32 kSpecs = kData + 0x2800;
@@ -15703,6 +15725,7 @@ int main() {
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
     a_screen_opens_with_its_programs_colours();
+    a_screens_view_port_extra_has_its_display_clip();
     the_pointers_sprite_takes_a_programs_image();
     set_iprefs_type8_pens_8_to_10_are_the_pointer_colours();
     set_iprefs_type9_and_apply_pen_prefs_rewrite_the_draw_info();

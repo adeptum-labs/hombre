@@ -277,10 +277,26 @@ constexpr u32 cm_Flags = 0;
 constexpr u32 cm_Type = 1;
 constexpr u32 cm_Count = 2;
 constexpr u32 cm_ColorTable = 4;
+constexpr u32 cm_vpe = 8;
 constexpr u32 cm_LowColorBits = 12;
 constexpr u32 cm_vp = 20;
 constexpr u32 ColorMap_SIZEOF = 52;
 static_assert(ColorMap_SIZEOF == 52);
+
+// struct ViewPortExtra: an ExtendedNode, its view port and the part of it
+// that shows.
+constexpr u32 xln_Type = 8;
+constexpr u32 xln_Subsystem = 14;
+constexpr u32 xln_Subtype = 15;
+constexpr u32 vpe_ViewPort = 24;
+constexpr u32 vpe_DisplayClip = 28;
+constexpr u32 ViewPortExtra_SIZEOF = 66;
+constexpr u32 NT_GRAPHICS = 18;
+constexpr u32 SS_GRAPHICS = 2;
+constexpr u32 VIEWPORT_EXTRA_TYPE = 2;
+
+constexpr u32 VTAG_VIEWPORTEXTRA_GET = 0x80000013;
+constexpr u32 VTAG_VIEWPORTEXTRA_SET = 0x80000014;
 
 constexpr u8 COLORMAP_TYPE_V1_2 = 0x00;
 constexpr u8 COLORMAP_TYPE_V1_4 = 0x01;

@@ -649,7 +649,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
             exec_->free_mem(title, title_bytes);
         }
         if (map != 0) {
-            exec_->free_mem(map, ndk::ColorMap_SIZEOF);
+            exec_->free_mem(map, kColorMapBytes);
         }
         if (backdrop_rp != 0) {
             exec_->free_mem(backdrop_rp, ndk::RastPort_SIZEOF);
@@ -681,7 +681,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (backdrop_rp == 0) {
         return fail();
     }
-    map = exec_->alloc_mem(ndk::ColorMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
+    map = exec_->alloc_mem(kColorMapBytes, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
     if (map == 0) {
         return fail();
     }
@@ -715,6 +715,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w16(screen + ndk::sc_Flags, a.show_title ? ndk::SHOWTITLE : 0);
 
     write_screen_size(b, screen, a.width, a.height, *mode);
+    write_view_extra(b, screen, map, a.width, a.height, *mode);
     const u32* palette = surface.deep ? graphics_->palette_for(map) : nullptr;
     if (!buffers.attach(b, *graphics_, bitmap, backdrop_bitmap, map, a.height, a.depth,
                         palette)) {
@@ -768,7 +769,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->backdrop_rp = backdrop_rp;
     rec->backdrop_rp_bytes = ndk::RastPort_SIZEOF;
     rec->colormap = map;
-    rec->colormap_bytes = ndk::ColorMap_SIZEOF;
+    rec->colormap_bytes = kColorMapBytes;
     rec->title = title;
     rec->title_bytes = title_bytes;
     rec->font_attr = font_attr;
