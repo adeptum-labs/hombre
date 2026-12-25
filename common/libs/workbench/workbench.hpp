@@ -873,6 +873,7 @@ private:
     // Reads with Examine what a list view shows of each icon's file.
     void read_details(u32 window_id);
     void place_icons(const DrawerWindow& drawer);
+    void place_down_columns(const DrawerWindow& drawer);
     void place_rows(DrawerWindow& drawer);
     // Lays a drawer's icons out as its view asks: rows or the grid.
     void lay_out(DrawerWindow& drawer);

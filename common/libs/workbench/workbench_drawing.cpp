@@ -31,13 +31,6 @@ using namespace workbench_detail;
 
 namespace {
 
-// The desktop's spacing: the right-hand column of volume icons, the label
-// rows under an image, and the grid Clean Up and the unplaced icons use.
-constexpr i32 kLabelBaseline = 10;  // from the bottom of the image to a topaz label's
-                                    // baseline
-constexpr i32 kTopazBaseline = 6;   // the built-in font's rows above its baseline
-constexpr i32 kLabelGap = kLabelBaseline - kTopazBaseline;  // blank rows above a label
-
 // The struct IPrefs passes over for the icon and the system font: the
 // TextAttr and TextFont it opened, the draw mode and pens to draw text
 // with, and a TextAttr and name the struct keeps.
@@ -532,7 +525,7 @@ Workbench::Extent Workbench::extent(u32 window_id) const {
         e.min_x = x0 < e.min_x ? x0 : e.min_x;
         e.min_y = y0 < e.min_y ? y0 : e.min_y;
         e.max_x = x1 + kGridMarginX > e.max_x ? x1 + kGridMarginX : e.max_x;
-        e.max_y = y1 + kGridMarginY > e.max_y ? y1 + kGridMarginY : e.max_y;
+        e.max_y = y1 + kColumnGapY > e.max_y ? y1 + kColumnGapY : e.max_y;
     }
     return e;
 }

@@ -1185,8 +1185,8 @@ void drawer_icons_keep_their_positions_and_use_the_grid() {
 
     const u32 free = r.find_icon("Free");
     CHECK(free != Workbench::kNoIcon);
-    CHECK_EQ(r.workbench.icon(free).left, 8);
-    CHECK_EQ(r.workbench.icon(free).top, 8);
+    CHECK_EQ(r.workbench.icon(free).left, 19 + 4);
+    CHECK_EQ(r.workbench.icon(free).top, 4 + 3);
 
     // Opening the same drawer again brings its window forward instead of
     // opening a second one.
@@ -1225,6 +1225,133 @@ void an_icons_place_is_its_frames_corner() {
                           error));
     CHECK(got > do_CurrentX + sizeof place);
     CHECK(std::memcmp(saved.data() + do_CurrentX, place, sizeof place) == 0);
+}
+
+// An icon for the drawers below: its name, the size of its image, and the
+// place its frame has, or is to get when fixed is not set.
+struct PlacedIcon {
+    std::string name;
+    u32 width;
+    u32 height;
+    i32 left;
+    i32 top;
+    bool fixed = false;
+};
+
+// The places 3.1 gives the icons of a drawer whose window has room for 109
+// rows, or 129, inside.
+void icons_without_a_place_go_where_3_1_puts_them() {
+    const struct {
+        i32 inner_height;
+        std::vector<PlacedIcon> icons;
+    } drawers[] = {
+        // The label is wider than the image, and shows whole.
+        {109, {{"Intellifont", 54, 26, 19, 4}}},
+        {109,
+         {{"a", 20, 10, 25, 4},
+          {"bb", 54, 22, 8, 32},
+          {"cccccccccccccccc", 30, 14, 51, 72},
+          {"dddd", 20, 30, 103, 4},
+          {"eeeeeeeeeeee", 60, 10, 176, 4},
+          {"ff", 20, 10, 181, 32},
+          {"gggggggg", 40, 20, 171, 60},
+          {"hhhhhhhhhhhh", 20, 10, 274, 32},
+          {"ii", 30, 10, 254, 60}}},
+        {129,
+         {{"aaa", 40, 20, 15, 4},
+          {"bbbbbbbbbbbb", 40, 20, 30, 42},
+          {"ccc", 40, 20, 15, 80},
+          {"ddd", 40, 20, 93, 4},
+          {"eeeeeeeeeeeeee", 40, 20, 116, 80},
+          {"fff", 40, 20, 171, 4},
+          {"ggg", 40, 20, 171, 42},
+          {"hhh", 40, 20, 249, 4},
+          {"iiiiiiiiii", 40, 20, 256, 42},
+          {"jjj", 40, 20, 249, 80}}},
+        // A frame wider than the column, and one it is too close to.
+        {109,
+         {{"a", 62, 5, 6, 4},
+          {"b", 63, 5, 6, 27},
+          {"c", 80, 5, 6, 50},
+          {"d", 121, 5, 6, 73},
+          {"e", 61, 5, 162, 4},
+          {"ggggggggg", 41, 5, 174, 27},
+          {"hhhhhhhhh", 31, 5, 179, 50},
+          {"iiiiiiii", 31, 5, 176, 73},
+          {"jj", 21, 5, 259, 73}}},
+        // What fits under the first icon and what does not; a later icon
+        // still takes the room that was left.
+        {109, {{"p0", 40, 42, 15, 4, true}, {"p1", 40, 41, 93, 4, true}, {"aaa", 40, 28, 93, 63}}},
+        {109, {{"p0", 40, 65, 15, 4, true}, {"p1", 40, 64, 93, 4, true}, {"aaa", 40, 5, 93, 86}}},
+        {109,
+         {{"aaa", 40, 40, 15, 4}, {"bbb", 40, 33, 93, 4}, {"ccc", 40, 10, 15, 62}}},
+        // Taller than the window.
+        {109,
+         {{"aaa", 40, 10, 15, 4}, {"ttt", 40, 150, 93, 4}, {"uuu", 40, 10, 15, 32}}},
+        // Round icons that have a place, labels included.
+        {109,
+         {{"pppppppppppppppppppp", 20, 10, 100, 4, true},
+          {"aaa", 40, 20, 15, 32},
+          {"bbb", 40, 20, 15, 70},
+          {"ccc", 40, 20, 93, 32},
+          {"ddd", 40, 20, 93, 70},
+          {"zzz", 40, 20, 171, 32}}},
+        {109,
+         {{"p0", 40, 20, 15, 42, true},
+          {"p1", 40, 20, 93, 41, true},
+          {"p2", 40, 20, 171, 40, true},
+          {"aaa", 40, 20, 15, 4},
+          {"bbb", 40, 20, 249, 4}}},
+        {109,
+         {{"p1", 40, 10, 15, 32, true},
+          {"p2", 40, 10, 15, 100, true},
+          {"p3", 40, 10, 60, 74, true},
+          {"aaa", 40, 10, 15, 4},
+          {"bbb", 40, 10, 93, 4},
+          {"ccc", 40, 20, 93, 32},
+          {"ddd", 40, 20, 171, 4}}},
+        {109, {{"p0", 40, 20, 84, 4, true}, {"aaa", 40, 20, 15, 4}}},
+    };
+    for (const auto& drawer : drawers) {
+        Rig r;
+        r.make_dir("RAM:Room");
+        u32 error = 0;
+        const std::vector<u8> room =
+            drawer_icon_info(static_cast<i32>(kNoIconPosition), static_cast<i32>(kNoIconPosition),
+                             100, 60, 300, drawer.inner_height + 29);
+        CHECK(g_dos.write_file("RAM:Room.info", room.data(), static_cast<u32>(room.size()),
+                               error));
+        for (const PlacedIcon& icon : drawer.icons) {
+            Info f;
+            const i32 none = static_cast<i32>(kNoIconPosition);
+            put_header(f, kWBTool, icon.fixed ? icon.left + 4 : none,
+                       icon.fixed ? icon.top + 3 : none, false, false);
+            const u32 size = do_Gadget + 8;  // gg_Width, gg_Height
+            f.bytes[size + 1] = static_cast<u8>(icon.width);
+            f.bytes[size + 3] = static_cast<u8>(icon.height + 1);
+            put_image(f, icon.width, icon.height, 1, icon.height);
+            CHECK(g_dos.write_file(("RAM:Room/" + icon.name + ".info").c_str(), f.bytes.data(),
+                                   static_cast<u32>(f.bytes.size()), error));
+        }
+        r.workbench.open_desktop();
+        r.workbench.open_icon(0, r.find_icon("Ram Disk"));
+        const u32 ram = r.find_window("Ram Disk:");
+        r.workbench.open_icon(ram, r.find_icon_in(ram, "Room"));
+        const u32 id = r.find_window("Ram Disk:Room");
+        CHECK(id != Workbench::kNoWindow);
+        CHECK_EQ(r.workbench.window(id).inner_height, drawer.inner_height);
+        for (const PlacedIcon& want : drawer.icons) {
+            const u32 icon = r.find_icon_in(id, want.name);
+            CHECK(icon != Workbench::kNoIcon);
+            CHECK_EQ(r.workbench.icon(icon).left, want.left + 4);
+            CHECK_EQ(r.workbench.icon(icon).top, want.top + 3);
+        }
+        // What fits to the last row leaves nothing to scroll to.
+        if (drawer.icons[0].name == "p0" && drawer.icons[0].height == 42) {
+            const u32 vert = r.workbench.window(id).gadgets;
+            CHECK_EQ(r.get16(r.get32(vert + gg_SpecialInfo) + pi_VertBody), MAXBODY);
+        }
+    }
 }
 
 void clicks_select_and_double_click_opens() {
@@ -2576,7 +2703,7 @@ void selected_icons_drag_together() {
     const u32 tool = r.find_icon_in(w.tools, "Tool");
     const u32 free = r.find_icon_in(w.tools, "Free");
     r.click(w.tools, 103, 43);
-    shift_click_at(r, w.tools, 11, 11);
+    shift_click_at(r, w.tools, 26, 10);
     CHECK_EQ(r.workbench.window(w.tools).clicks.selected().size(), 2u);
 
     r.press(w.tools, 103, 43);
@@ -2584,8 +2711,8 @@ void selected_icons_drag_together() {
     r.release(r.screen_x(w.tools, 123), r.screen_y(w.tools, 63));
     CHECK_EQ(r.workbench.icon(tool).left, 120);
     CHECK_EQ(r.workbench.icon(tool).top, 60);
-    CHECK_EQ(r.workbench.icon(free).left, 28);
-    CHECK_EQ(r.workbench.icon(free).top, 28);
+    CHECK_EQ(r.workbench.icon(free).left, 43);
+    CHECK_EQ(r.workbench.icon(free).top, 27);
     CHECK(r.workbench.icon(tool).placed);
     CHECK(r.workbench.icon(free).placed);
 }
@@ -2596,17 +2723,17 @@ void a_dragged_group_keeps_its_offset_at_the_edge() {
     const u32 tool = r.find_icon_in(w.tools, "Tool");
     const u32 free = r.find_icon_in(w.tools, "Free");
     r.click(w.tools, 103, 43);
-    shift_click_at(r, w.tools, 11, 11);
+    shift_click_at(r, w.tools, 26, 10);
 
     r.press(w.tools, 103, 43);
     r.move_held(r.screen_x(w.tools, 13), r.screen_y(w.tools, 13));
     r.release(r.screen_x(w.tools, 13), r.screen_y(w.tools, 13));
     CHECK_EQ(r.workbench.icon(free).left, 0);
     CHECK_EQ(r.workbench.icon(free).top, 0);
-    CHECK_EQ(r.workbench.icon(tool).left, 92);
-    CHECK_EQ(r.workbench.icon(tool).top, 32);
-    CHECK_EQ(r.workbench.icon(tool).left - r.workbench.icon(free).left, 92);
-    CHECK_EQ(r.workbench.icon(tool).top - r.workbench.icon(free).top, 32);
+    CHECK_EQ(r.workbench.icon(tool).left, 77);
+    CHECK_EQ(r.workbench.icon(tool).top, 33);
+    CHECK_EQ(r.workbench.icon(tool).left - r.workbench.icon(free).left, 77);
+    CHECK_EQ(r.workbench.icon(tool).top - r.workbench.icon(free).top, 33);
 }
 
 void two_projects_dragged_to_a_window_arrive_there() {
@@ -2713,8 +2840,8 @@ void a_row_dropped_on_a_drawer_row_moves_its_file() {
     const u32 moved = r.find_icon_in(box_window, "Proj");
     CHECK(moved != Workbench::kNoIcon);
     CHECK(!r.workbench.icon(moved).placed);
-    CHECK_EQ(r.workbench.icon(moved).left, 8);
-    CHECK_EQ(r.workbench.icon(moved).top, 8);
+    CHECK_EQ(r.workbench.icon(moved).left, 19);
+    CHECK_EQ(r.workbench.icon(moved).top, 7);
 }
 
 void an_icon_from_an_icon_view_dropped_in_a_list_gets_no_place() {
@@ -2747,7 +2874,7 @@ void a_shift_press_on_a_selected_icon_drags_the_selection() {
     const u32 tool = r.find_icon_in(w.tools, "Tool");
     const u32 free = r.find_icon_in(w.tools, "Free");
     r.click(w.tools, 103, 43);
-    shift_click_at(r, w.tools, 11, 11);
+    shift_click_at(r, w.tools, 26, 10);
     CHECK_EQ(r.workbench.window(w.tools).clicks.selected().size(), 2u);
 
     g_intuition.set_qualifier(1);
@@ -2757,8 +2884,8 @@ void a_shift_press_on_a_selected_icon_drags_the_selection() {
     r.release(r.screen_x(w.tools, 123), r.screen_y(w.tools, 63));
     CHECK_EQ(r.workbench.icon(tool).left, 120);
     CHECK_EQ(r.workbench.icon(tool).top, 60);
-    CHECK_EQ(r.workbench.icon(free).left, 28);
-    CHECK_EQ(r.workbench.icon(free).top, 28);
+    CHECK_EQ(r.workbench.icon(free).left, 43);
+    CHECK_EQ(r.workbench.icon(free).top, 27);
     CHECK_EQ(r.workbench.window(w.tools).clicks.selected().size(), 2u);
 }
 
@@ -9214,6 +9341,7 @@ int main() {
     the_title_counts_high_memory();
     drawer_icons_keep_their_positions_and_use_the_grid();
     an_icons_place_is_its_frames_corner();
+    icons_without_a_place_go_where_3_1_puts_them();
     clicks_select_and_double_click_opens();
     a_double_click_opens_when_the_button_comes_up();
     clicks_shift_adds_and_removes_on_release();

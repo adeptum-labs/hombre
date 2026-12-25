@@ -29,10 +29,17 @@ using namespace workbench_detail;
 
 namespace {
 
-// The raised frame round an icon's image, as on 3.1: how far its lines sit
-// out from the image on either side and above and below it.
+// The room between two cells of the rows All Files fills.
 constexpr i32 kCellGapX = 16;
 constexpr i32 kCellGapY = 12;
+// The columns of icons without a place, as on 3.1: where the first begins,
+// how wide each is and the room between two, how far down the first icon's
+// frame stands, and the rows under a label before the next frame or the
+// window's bottom.
+constexpr i32 kColumnLeft = 6;
+constexpr i32 kColumnWidth = 66;
+constexpr i32 kColumnGapX = 12;
+constexpr i32 kColumnTop = 4;
 constexpr i32 kDefaultDrawerWidth = 320;
 constexpr i32 kDefaultDrawerHeight = 160;
 // Tall enough for the title bar, both vertical arrows and a slider.
@@ -242,32 +249,33 @@ void Workbench::fill_drawer(DrawerWindow& drawer) {
 }
 
 void Workbench::place_icons(const DrawerWindow& drawer) {
-    const i32 label_height = label_metrics().y_size;
     // The icons go down the columns. All Files, which has many, fills rows
     // across the window instead, so it scrolls downwards, in cells wide
     // enough for the names under them.
-    const bool across = drawer.show_all;
+    if (!drawer.show_all) {
+        place_down_columns(drawer);
+        return;
+    }
+    const i32 label_height = label_metrics().y_size;
     i32 cell_width = 16;
     i32 cell_height = 16;
     for (const IconEntry& icon : icons_) {
         if (icon.owner != drawer.id) {
             continue;
         }
-        const i32 span = across ? std::max(icon.width, label_span(icon)) : icon.width;
-        cell_width = std::max(span + kCellGapX, cell_width);
+        cell_width = std::max(std::max(icon.width, label_span(icon)) + kCellGapX, cell_width);
         cell_height = icon.height + label_height + kCellGapY > cell_height
                           ? icon.height + label_height + kCellGapY
                           : cell_height;
     }
-    i32 run = across ? (drawer.inner_width - kGridMarginX) / cell_width
-                     : (drawer.inner_height - kGridMarginY) / cell_height;
+    i32 run = (drawer.inner_width - kGridMarginX) / cell_width;
     if (run < 1) {
         run = 1;
     }
     // Whether the icon at left, top would cover one with a place of its own,
-    // in rows counting the frames both icons stand in.
-    const i32 frame_x = across ? 2 * kFrameOutX : 0;
-    const i32 frame_y = across ? 2 * kFrameOutY : 0;
+    // counting the frames both icons stand in.
+    const i32 frame_x = 2 * kFrameOutX;
+    const i32 frame_y = 2 * kFrameOutY;
     const auto taken = [&](const IconEntry& icon, i32 left, i32 top) {
         for (const IconEntry& other : icons_) {
             if (other.owner == drawer.id && other.placed &&
@@ -288,11 +296,103 @@ void Workbench::place_icons(const DrawerWindow& drawer) {
         do {
             const i32 along = static_cast<i32>(slot % static_cast<u32>(run));
             const i32 line = static_cast<i32>(slot / static_cast<u32>(run));
-            icon.left = kGridMarginX + (across ? along : line) * cell_width +
-                        (across ? (cell_width - kCellGapX - icon.width) / 2 : 0);
-            icon.top = kGridMarginY + (across ? line : along) * cell_height;
+            icon.left = kGridMarginX + along * cell_width +
+                        (cell_width - kCellGapX - icon.width) / 2;
+            icon.top = kGridMarginY + line * cell_height;
             ++slot;
         } while (taken(icon, icon.left, icon.top));
+    }
+}
+
+// The columns 3.1 fills: an icon takes the first gap, going down each column
+// from the left, that its frame and the label under it fit in, both centred
+// in the column or, when wider than it, from its left edge on.
+void Workbench::place_down_columns(const DrawerWindow& drawer) {
+    struct Box {
+        i64 left;
+        i64 top;
+        i64 right;
+        i64 bottom;
+    };
+    Bus b(*machine_);
+    const i32 below = kLabelGap + label_metrics().y_size;  // image to the label's end
+    // The image is what the frame and the label go by; its gadget may be
+    // larger.
+    const auto width_of = [](const IconArt& art, const IconEntry& icon) {
+        return art.render != 0 && art.width > 0 ? art.width : icon.width;
+    };
+    const auto height_of = [](const IconArt& art, const IconEntry& icon) {
+        return art.render != 0 && art.width > 0 ? art.height : icon.height;
+    };
+    const auto box_of = [&](const IconEntry& icon) {
+        const IconArt art = art_of(b, icon.object, icon_);
+        const i64 width = width_of(art, icon);
+        const i64 span = label_span(icon);
+        const i64 label = icon.left + (width - span) / 2;
+        const i64 frame = i64{icon.left} - kFrameOutX;
+        return Box{std::min(label, frame), i64{icon.top} - kFrameOutY,
+                   std::max(label + span, frame + width + 2 * kFrameOutX),
+                   i64{icon.top} + height_of(art, icon) + below};
+    };
+    std::vector<Box> taken;
+    for (const IconEntry& icon : icons_) {
+        if (icon.owner == drawer.id && icon.placed) {
+            taken.push_back(box_of(icon));
+        }
+    }
+    // The smallest cell each column had no gap for. A column only fills up,
+    // so it has none for a cell at least as large either.
+    struct Cell {
+        i32 width;
+        i32 height;
+    };
+    std::vector<Cell> refused;
+    for (IconEntry& icon : icons_) {
+        if (icon.owner != drawer.id || icon.placed) {
+            continue;
+        }
+        const IconArt art = art_of(b, icon.object, icon_);
+        const i32 frame = width_of(art, icon) + 2 * kFrameOutX;
+        const Cell cell{std::max({kColumnWidth, frame, label_span(icon)}),
+                        kFrameOutY + height_of(art, icon) + below};
+        // The top of the first gap in a column, or -1.
+        const auto gap_in = [&](i64 left) {
+            i64 top = kColumnTop;
+            for (;;) {
+                const auto hit = std::find_if(taken.begin(), taken.end(), [&](const Box& box) {
+                    return left < box.right + kColumnGapX &&
+                           box.left < left + cell.width + kColumnGapX &&
+                           top < box.bottom + kColumnGapY &&
+                           box.top < top + cell.height + kColumnGapY;
+                });
+                if (hit == taken.end()) {
+                    return top;
+                }
+                top = hit->bottom + kColumnGapY;
+                if (top + cell.height + kColumnGapY > drawer.inner_height) {
+                    return i64{-1};
+                }
+            }
+        };
+        i64 left = kColumnLeft;
+        i64 top = -1;
+        for (usize column = 0; top < 0; ++column) {
+            if (column == refused.size()) {
+                refused.push_back(Cell{INT32_MAX, INT32_MAX});
+            }
+            Cell& no = refused[column];
+            left = kColumnLeft + static_cast<i64>(column) * (kColumnWidth + kColumnGapX);
+            if (cell.width >= no.width && cell.height >= no.height) {
+                continue;
+            }
+            top = gap_in(left);
+            if (top < 0 && cell.width <= no.width && cell.height <= no.height) {
+                no = cell;
+            }
+        }
+        icon.left = static_cast<i32>(left) + cell.width / 2 - frame / 2 + kFrameOutX;
+        icon.top = static_cast<i32>(top) + kFrameOutY;
+        taken.push_back(box_of(icon));
     }
 }
 

@@ -104,10 +104,16 @@ inline constexpr u32 mi_Flags = 12;
 // keeps is the frame's top left corner; IconEntry's is the image's.
 inline constexpr i32 kFrameOutX = 4;
 inline constexpr i32 kFrameOutY = 3;
+inline constexpr i32 kLabelBaseline = 10;  // from the bottom of the image to a topaz
+                                           // label's baseline
+inline constexpr i32 kTopazBaseline = 6;   // the built-in font's rows above its baseline
+inline constexpr i32 kLabelGap = kLabelBaseline - kTopazBaseline;  // blank rows above a label
 inline constexpr u32 kFrameShinePen = 2;
 inline constexpr u32 kFrameShadowPen = 1;
 inline constexpr i32 kGridMarginX = 8;
 inline constexpr i32 kGridMarginY = 8;
+// The rows between two icons of a column, and below the last.
+inline constexpr i32 kColumnGapY = 3;
 inline constexpr u32 kMinDrawerWidth = 90;
 // Tall enough for the title bar, both vertical arrows and a slider.
 inline constexpr u32 kMinDrawerHeight = 56;
