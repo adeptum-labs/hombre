@@ -3872,18 +3872,19 @@ $(LISTVIEW_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK)
 	$(MKHDF) --add DH0:Disk.info=$(LISTVIEW_DIR)/Disk.info $@ $(TEST_DISK)
 
 # The old monitor prefs files the saved-prefs boot check reads from a hard
-# disk before they are written into the boot store.
-$(SAVED_PREFS_MONITOR):
+# disk before they are written into the boot store. They are made again when
+# their contents here change.
+$(SAVED_PREFS_MONITOR): Makefile
 	@mkdir -p $(@D)
 	printf 'theme=os4\n' > $@
 
-$(SAVED_PREFS_VOLUME):
+$(SAVED_PREFS_VOLUME): Makefile
 	@mkdir -p $(@D)
 	printf 'volume=70\n' > $@
 
 # The old maximum speed word is kept on purpose: a saved file that still
 # holds it has to keep working.
-$(SAVED_PREFS_HARDWARE):
+$(SAVED_PREFS_HARDWARE): Makefile
 	@mkdir -p $(@D)
 	printf 'cpu=68000 chipset=ocs floppy=normal joystick=off max68000=on\n' > $@
 
@@ -3895,7 +3896,7 @@ $(SAVED_PREFS_HDF): $(MKHDF) $(SAVED_PREFS_MONITOR) $(SAVED_PREFS_VOLUME) \
 	    --add DH0:Prefs/Env-Archive/Sys/hardware.prefs=$(SAVED_PREFS_HARDWARE) \
 	    $@
 
-$(MAX_SPEED_PREFS_HARDWARE):
+$(MAX_SPEED_PREFS_HARDWARE): Makefile
 	@mkdir -p $(@D)
 	printf 'maxspeed=on\n' > $@
 
