@@ -62,14 +62,15 @@ constexpr u32 kStrgLongMaxChars = 15;
 
 // --- BOOPSI gadgets --------------------------------------------------------
 
-// GM_RENDER: the gadget draws itself whole through the window's RastPort.
-void Intuition::draw_custom_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
-    (void)b;
+// GM_RENDER: the gadget draws itself whole through its GadgetInfo's
+// RastPort.
+void Intuition::draw_custom_gadget(Bus& b, u32 window, u32 gadget) {
     const u32 info = make_gadget_info(window);
     if (info == 0) {
         return;
     }
-    const u32 msg[] = {ndk::GM_RENDER, info, rp, ndk::GREDRAW_REDRAW};
+    const u32 msg[] = {ndk::GM_RENDER, info, b.r32(info + ndk::gi_RastPort),
+                       ndk::GREDRAW_REDRAW};
     boopsi_.send(boopsi_.custom_dispatcher(gadget), gadget, msg, 4);
     free_gadget_info(info);
 }

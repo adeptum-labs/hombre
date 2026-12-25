@@ -186,25 +186,43 @@ u32 Intuition::screen_draw_info_body(u32 screen) {
     return rec.draw_info;
 }
 
+namespace {
+
+// A GadgetInfo and the RastPort its gi_RastPort names.
+constexpr u32 kGadgetRastPort = ndk::GadgetInfo_SIZEOF + 2;
+constexpr u32 kGadgetInfoBytes = kGadgetRastPort + ndk::RastPort_SIZEOF;
+
+}
+
 u32 Intuition::make_gadget_info(u32 window) {
     const WindowRecord* rec = find_window_record(window);
     if (rec == nullptr || exec_ == nullptr) {
         return 0;
     }
-    const u32 info = exec_->alloc_mem(ndk::GadgetInfo_SIZEOF + 2, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 info = exec_->alloc_mem(kGadgetInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (info == 0) {
         return 0;
     }
+    const u32 rp = info + kGadgetRastPort;
+    graphics_->init_rastport(rp);
     rec = find_window_record(window);
     if (rec == nullptr) {
-        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
+        exec_->free_mem(info, kGadgetInfoBytes);
         return 0;
     }
     Bus b(*machine_);
     const u32 screen = b.r32(window + ndk::wd_WScreen);
     b.w32(info + ndk::gi_Screen, screen);
     b.w32(info + ndk::gi_Window, window);
-    b.w32(info + ndk::gi_RastPort, rec->rp);
+    b.w32(info + ndk::gi_RastPort, rp);
+    b.w32(rp + ndk::rp_Layer, b.r32(rec->rp + ndk::rp_Layer));
+    b.w32(rp + ndk::rp_BitMap, b.r32(rec->rp + ndk::rp_BitMap));
+    b.w32(rp + ndk::rp_Font, b.r32(rec->rp + ndk::rp_Font));
+    b.w8(rp + ndk::rp_AlgoStyle, b.r8(rec->rp + ndk::rp_AlgoStyle));
+    for (const u32 field :
+         {ndk::rp_TxHeight, ndk::rp_TxWidth, ndk::rp_TxBaseline, ndk::rp_TxSpacing}) {
+        b.w16(rp + field, b.r16(rec->rp + field));
+    }
     b.w32(info + ndk::gi_Layer, rec->layer);
     b.w16(info + ndk::gi_Domain, 0);
     b.w16(info + ndk::gi_Domain + 2, 0);
@@ -214,15 +232,17 @@ u32 Intuition::make_gadget_info(u32 window) {
     b.w8(info + ndk::gi_Pens + 1, b.r8(window + ndk::wd_BlockPen));
     b.w32(info + ndk::gi_DrInfo, screen_draw_info(screen));
     if (!b.ok()) {
-        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
+        exec_->free_mem(info, kGadgetInfoBytes);
         return 0;
     }
+    gadget_infos_.push_back(info);
     return info;
 }
 
 void Intuition::free_gadget_info(u32 info) {
     if (info != 0 && exec_ != nullptr) {
-        exec_->free_mem(info, ndk::GadgetInfo_SIZEOF + 2);
+        std::erase(gadget_infos_, info);
+        exec_->free_mem(info, kGadgetInfoBytes);
     }
 }
 

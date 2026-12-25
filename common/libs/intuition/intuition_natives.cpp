@@ -1183,8 +1183,8 @@ void IntuitionNatives::do_gadget_method(void* ctx, Machine& m) {
 }
 
 // ObtainGIRPort(ginfo A0): the RastPort a custom gadget draws through,
-// its window's own, with the layer locked until ReleaseGIRPort; 0 for
-// none, or when the window went while the caller waited.
+// the GadgetInfo's, with the window's layer locked until ReleaseGIRPort;
+// 0 for none, or when the window went while the caller waited.
 void IntuitionNatives::obtain_gi_rport(void* ctx, Machine& m) {
     Exec& exec = *of(ctx).exec_;
     Bus b(m);

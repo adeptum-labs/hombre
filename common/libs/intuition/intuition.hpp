@@ -372,7 +372,9 @@ public:
     Boopsi& boopsi() { return boopsi_; }
 
     // A GadgetInfo for a gadget of the window, in guest memory, and its
-    // release. 0 if the window is not open or memory runs out.
+    // release. 0 if the window is not open or memory runs out. It has a
+    // RastPort of its own, so that what a gadget sets does not stay in the
+    // window's.
     // helper: sets Hombre up
     u32 make_gadget_info(u32 window);
     // helper: sets Hombre up
@@ -1348,6 +1350,8 @@ private:
     // Takes what was written into the screen's bitmap under the window into
     // its own bitmap, and points its RastPort and layer back at it.
     void unshare_screen_bitmap(WindowRecord& rec);
+    // The bitmap the window's gadgets draw in, as its own RastPort has it.
+    void follow_window_bitmap(const WindowRecord& rec);
     void unshare_screen_windows(u32 screen);
     // Copies what was drawn through the window's layer into the window's
     // own bitmap.
@@ -1512,7 +1516,7 @@ private:
                           bool border_only = false, bool laid_out_only = false);
     bool hit_prop_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     bool hit_bool_gadget(native::Bus& b, u32 window, i32 x, i32 y);
-    void draw_custom_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
+    void draw_custom_gadget(native::Bus& b, u32 window, u32 gadget);
     void draw_string_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
     // How a string gadget's text is drawn: the box it shows in, its font
     // and pens, whether its background is filled and whether it shows the
@@ -1858,6 +1862,7 @@ private:
     // The screen of an alert that has been answered and is still to close.
     u32 alert_closing_ = 0;
     std::vector<GadgetHookEntry> gadget_hooks_;
+    std::vector<u32> gadget_infos_;
     bool unhandled_gadget_types_[8]{};
     NativeVector vectors_[kVectors]{};
     // The vectors of the gated functions, as make_native_library fills them.

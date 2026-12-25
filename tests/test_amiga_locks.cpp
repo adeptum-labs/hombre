@@ -1038,7 +1038,8 @@ void obtain_gir_port_locks_the_gadgets_window() {
     const u32 info = g_intuition.make_gadget_info(s.first);
     CHECK(info != 0);
     const u32 rp = call(intui(), intuition_lvo::ObtainGIRPort, {{Reg::A0, info}});
-    CHECK_EQ(rp, s.r.get32(s.first + wd_RPort));
+    CHECK(rp != 0);
+    CHECK_EQ(s.r.get32(rp + rp_Layer), s.layer(s.first));
     const std::vector<u8> before = s.pixels(s.first);
     bool done = false;
     const u32 other = s.tasks.spawn([&] {

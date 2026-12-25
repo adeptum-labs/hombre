@@ -469,6 +469,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     alert_ = Alert{};
     alert_release_ = 0;
     gadget_hooks_.clear();
+    gadget_infos_.clear();
     blocks_.clear();
     for (bool& set : palette_prefs_set_) {
         set = false;

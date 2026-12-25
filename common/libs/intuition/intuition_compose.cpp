@@ -697,6 +697,7 @@ void Intuition::share_screen_bitmap(WindowRecord& rec) {
     Bus b(*machine_);
     b.w32(rec.rp + ndk::rp_BitMap, rec.screen + ndk::sc_BitMap);
     b.w32(rec.layer + ndk::ly_SuperBitMap, 0);
+    follow_window_bitmap(rec);
     rec.shares_screen_bitmap = true;
 }
 
@@ -710,8 +711,19 @@ void Intuition::unshare_screen_bitmap(WindowRecord& rec) {
         Bus b(*machine_);
         b.w32(rec.rp + ndk::rp_BitMap, rec.bitmap);
         b.w32(rec.layer + ndk::ly_SuperBitMap, rec.bitmap);
+        follow_window_bitmap(rec);
     }
     rec.shares_screen_bitmap = false;
+}
+
+void Intuition::follow_window_bitmap(const WindowRecord& rec) {
+    Bus b(*machine_);
+    const u32 bitmap = b.r32(rec.rp + ndk::rp_BitMap);
+    for (const u32 info : gadget_infos_) {
+        if (b.r32(info + ndk::gi_Window) == rec.addr) {
+            b.w32(b.r32(info + ndk::gi_RastPort) + ndk::rp_BitMap, bitmap);
+        }
+    }
 }
 
 void Intuition::unshare_screen_windows(u32 screen) {

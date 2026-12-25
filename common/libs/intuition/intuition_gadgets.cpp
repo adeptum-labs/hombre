@@ -114,7 +114,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         } else if (gtype == ndk::GTYP_BOOLGADGET) {
             draw_bool_gadget(b, window, w.rp, gadget);
         } else if (gtype == ndk::GTYP_CUSTOMGADGET) {
-            draw_custom_gadget(b, window, w.rp, gadget);
+            draw_custom_gadget(b, window, gadget);
         } else if (gtype == ndk::GTYP_STRGADGET) {
             draw_string_gadget(b, window, w.rp, gadget);
         } else {

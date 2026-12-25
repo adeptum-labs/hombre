@@ -12922,6 +12922,44 @@ void do_gadget_method_gives_every_method_its_gadget_info() {
     bo.dispose_object(gadget);
 }
 
+// The month in Time preferences sets JAM1 for its days and never puts it
+// back, and the program then relies on the window's JAM2.
+void a_gadgets_rastport_is_not_the_windows() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 window_rp = r.get32(window + wd_RPort);
+    r.put8(window_rp + rp_FgPen, 3);
+    r.put8(window_rp + rp_DrawMode, JAM2);
+    r.intuition.free_gadget_info(r.intuition.make_gadget_info(window));
+    const u32 before = r.exec.free_bytes();
+
+    const u32 info = r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    r.cpu().a[0] = info;
+    const u32 rp = r.result(Base::Intuition, intuition_lvo::ObtainGIRPort);
+    CHECK(rp != 0 && rp != window_rp);
+    CHECK_EQ(r.get32(rp + rp_Layer), r.get32(window_rp + rp_Layer));
+    CHECK_EQ(r.get32(rp + rp_BitMap), r.get32(window_rp + rp_BitMap));
+    CHECK_EQ(r.get32(rp + rp_Font), r.get32(window_rp + rp_Font));
+    CHECK_EQ(r.get8(rp + rp_DrawMode), JAM2);
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = JAM1;
+    r.call(Base::Graphics, graphics_lvo::SetDrMd);
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = 2;
+    r.call(Base::Graphics, graphics_lvo::SetAPen);
+    r.cpu().a[0] = rp;
+    r.call(Base::Intuition, intuition_lvo::ReleaseGIRPort);
+    CHECK_EQ(r.get8(window_rp + rp_DrawMode), JAM2);
+    CHECK_EQ(r.get8(window_rp + rp_FgPen), 3u);
+    r.intuition.free_gadget_info(info);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 void a_boopsi_notify_posts_idcmpupdate() {
     GfxRig r;
     Boopsi& bo = r.intuition.boopsi();
@@ -15327,6 +15365,7 @@ int main() {
     a_boopsi_gadget_draws_itself_and_takes_the_click();
     removing_the_active_custom_gadget_ends_its_input();
     do_gadget_method_gives_every_method_its_gadget_info();
+    a_gadgets_rastport_is_not_the_windows();
     a_boopsi_notify_posts_idcmpupdate();
     a_boopsi_notify_without_idcmpupdate_is_dropped();
     a_boopsi_notify_chains_through_an_object_target();
