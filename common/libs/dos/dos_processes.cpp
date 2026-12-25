@@ -158,6 +158,7 @@ void DosOps::unload(Dos& d, u32 seglist) {
             return;
         }
     }
+    detach_overlay(d, seglist);
     for (u32 bptr = seglist; bptr != 0 && read_segment(bptr, at, size, next); bptr = next) {
         d.exec_->free_mem(at, size);
     }
@@ -167,12 +168,15 @@ void DosOps::unload(Dos& d, u32 seglist) {
 void DosOps::load_seg_lvo(void* ctx, Machine& m) {
     Dos& d = of(ctx);
     Bus b(m);
+    // Without a name D2 is a hunk table and D3 a file, for the next node of
+    // an overlaid program.
+    u32 seglist = 0;
     char name[kMaxName];
-    if (!read_name(d, b, m.cpu.d[1], name)) {
-        native::set_result(m, 0);
-        return;
+    if (m.cpu.d[1] == 0) {
+        seglist = load_overlay_node(d, m.cpu.d[2], m.cpu.d[3]);
+    } else if (read_name(d, b, m.cpu.d[1], name)) {
+        seglist = d.load_seg_body(name);
     }
-    const u32 seglist = d.load_seg_body(name);
     native::set_result(m, seglist);
     // D1 has it too, where the overlay manager reads it.
     m.cpu.d[1] = seglist;

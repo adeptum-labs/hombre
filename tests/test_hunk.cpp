@@ -111,6 +111,64 @@ u32 read_long(const GuestMemory& mem, u32 addr) {
     return value;
 }
 
+// The root of an overlaid file ends at HUNK_OVERLAY, here before its second
+// hunk came, and its table is found. A node's hunks are numbered on from the
+// root's, whose addresses its relocations take from the hunk table.
+void an_overlaid_file_loads_in_parts() {
+    HunkFile file;
+    for (u32 v : {kHeader, 0u, 3u, 0u, 1u, 1u, 0u, kCode, 1u, 0x4E714E75u, kEnd, 1013u, 1u, 0xAAu,
+                  0xBBu, 1014u}) {
+        file.push_long(v);
+    }
+    const u64 node_at = file.bytes.size();
+    for (u32 v : {kHeader, 0u, 3u, 2u, 2u, 2u, kCode, 2u, 0u, 4u, 1004u, 1u, 0u, 0u, 1u, 2u, 4u, 0u,
+                  kEnd, 1014u, 0x12345678u}) {
+        file.push_long(v);
+    }
+    Fixture fixture;
+    const HunkAllocator allocator{bump_alloc, &fixture.bump};
+    u32 root = 0;
+    HunkNode part{};
+    CHECK(hunk_load(file.bytes.data(), file.bytes.size(), fixture.mem, allocator, root, part) ==
+          HunkError::Ok);
+    CHECK(part.overlaid);
+    CHECK_EQ(part.hunks, 3u);
+    CHECK_EQ(part.last, 1u);
+    CHECK_EQ(part.overlay_longs, 2u);
+    CHECK_EQ(part.overlay_at, 13u * 4);
+    CHECK_EQ(part.end, node_at - 4);
+    CHECK_EQ(read_long(fixture.mem, 0x1008), 0x4E714E75u);
+
+    constexpr u32 kTable = 0x100;
+    CHECK(fixture.mem.write32(kTable, root));
+    HunkNode node{};
+    node.table = kTable;
+    node.table_hunks = 3;
+    u32 seglist = 0;
+    CHECK(hunk_load(file.bytes.data() + node_at, file.bytes.size() - node_at, fixture.mem,
+                    allocator, seglist, node) == HunkError::Ok);
+    CHECK(!node.overlaid);
+    CHECK_EQ(node.first, 2u);
+    CHECK_EQ(node.last, 2u);
+    CHECK_EQ(node.end, 19u * 4);
+    const u32 data = (seglist << 2) + 4;
+    CHECK_EQ(read_long(fixture.mem, data), (root << 2) + 4);
+    CHECK_EQ(read_long(fixture.mem, data + 4), data + 4);
+
+    // A hunk the table has no room for, and one not loaded.
+    node.table_hunks = 2;
+    CHECK(hunk_load(file.bytes.data() + node_at, file.bytes.size() - node_at, fixture.mem,
+                    allocator, seglist, node) == HunkError::BadHeader);
+    node.table_hunks = 3;
+    CHECK(fixture.mem.write32(kTable, 0));
+    CHECK(hunk_load(file.bytes.data() + node_at, file.bytes.size() - node_at, fixture.mem,
+                    allocator, seglist, node) == HunkError::BadReloc);
+    // A table that the file ends in.
+    HunkNode cut{};
+    CHECK(hunk_load(file.bytes.data(), 14 * 4, fixture.mem, allocator, root, cut) ==
+          HunkError::Truncated);
+}
+
 void loads_one_code_hunk() {
     HunkFile file;
     put_header(file, {2});
@@ -577,6 +635,7 @@ void rejects_a_total_larger_than_guest_memory() {
 int main() {
     a_hunk_type_marked_for_chip_memory_loads();
     loads_one_code_hunk();
+    an_overlaid_file_loads_in_parts();
     reloc32_adds_the_target_data_address();
     copies_only_the_body_size_of_a_short_hunk();
     bss_segment_is_zero_filled();

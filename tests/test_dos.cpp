@@ -5598,6 +5598,49 @@ u32 patch_alloc_mem_to_chip(Rig& r, u32 at) {
     return old;
 }
 
+// An overlaid program gets its file, open after the root, and its tables
+// after the marker in its first hunk; LoadSeg without a name loads its nodes;
+// UnLoadSeg closes the file and frees the tables.
+void an_overlaid_program_loads_its_nodes() {
+    const std::vector<u8> file = longs(
+        {1011, 0, 3, 0, 1, 6, 0, 1001, 6, 0x60000016, 0xABCD, 0, 0, 0, 0, 1010, 1013, 1, 0xAA, 0xBB,
+         1014, 1011, 0, 3, 2, 2, 1, 1001, 1, 0, 1004, 1, 0, 0, 0, 1010, 1014});
+    Rig r({{"C/Overlaid", file}});
+    const auto before = r.chunks();
+    r.str(kData, "C:Overlaid");
+    const u32 seg = r.call(dos_lvo::LoadSeg, kData);
+    CHECK(seg != 0);
+    const u32 root = (seg << 2) + 4;
+    const u32 fh = r.get32(root + 8);
+    const u32 table = r.get32(root + 12);
+    const u32 hunks = r.get32(root + 16);
+    CHECK(fh != 0);
+    CHECK_EQ(r.get32(table), 0xAAu);
+    CHECK_EQ(r.get32(table + 4), 0xBBu);
+    CHECK_EQ(r.get32(hunks << 2), seg);
+    CHECK_EQ(r.get32((hunks << 2) + 4), r.get32(seg << 2));
+    CHECK_EQ(r.get32((hunks << 2) + 8), 0u);
+    CHECK_EQ(r.get32(root + 20), g_dos.bcpl_global_vector());
+
+    // The manager seeks to a node and asks for it.
+    CHECK_EQ(r.call(dos_lvo::Seek, fh, 21 * 4, static_cast<u32>(OFFSET_BEGINNING)), 20u * 4);
+    const u32 node = r.call(dos_lvo::LoadSeg, 0, hunks, fh);
+    CHECK(node != 0);
+    CHECK_EQ(r.cpu().d[1], node);
+    CHECK_EQ(r.get32((hunks << 2) + 8), node);
+    CHECK_EQ(r.get32((node << 2) + 4), root);
+    CHECK_EQ(r.call(dos_lvo::Seek, fh, 0, static_cast<u32>(OFFSET_CURRENT)), 36u * 4);
+    r.call(dos_lvo::UnLoadSeg, node);
+    // Nothing more to load there but the end of the last node.
+    CHECK_EQ(r.call(dos_lvo::LoadSeg, 0, hunks, fh), 0u);
+    CHECK_EQ(r.call(dos_lvo::LoadSeg, 0, hunks, 0), 0u);
+    CHECK_EQ(r.call(dos_lvo::LoadSeg, 0, 0, fh), 0u);
+
+    r.call(dos_lvo::UnLoadSeg, seg);
+    CHECK_EQ(r.call(dos_lvo::Seek, fh, 0, static_cast<u32>(OFFSET_CURRENT)), 0xFFFFFFFFu);
+    CHECK(r.chunks() == before);
+}
+
 void loaded_segments_come_from_alloc_mem() {
     Rig r;
     r.str(kData, "C:Hello");
@@ -13041,6 +13084,7 @@ int main() {
     examine_and_ex_next();
     info_on_the_volume();
     load_seg_and_unload_seg();
+    an_overlaid_program_loads_its_nodes();
     loaded_segments_come_from_alloc_mem();
     a_library_or_device_not_on_disk_keeps_io_err();
     a_patched_vector_keeps_its_code_loaded();

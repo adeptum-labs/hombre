@@ -28,6 +28,7 @@
 // functions' definitions.
 
 #include "dos.hpp"
+#include "hunk.hpp"
 
 #include "../../amiga_fs_write.hpp"
 #include "../../con_spec.hpp"
@@ -1358,6 +1359,14 @@ struct DosOps {
     // --- loading ---------------------------------------------------------------
 
     static void unload(Dos& d, u32 seglist);
+    class FileImage;
+    static u32 alloc_longs(Dos& d, u32 longs);
+    static void free_longs(Dos& d, u32 at);
+    static bool attach_overlay(Dos& d, Bus& b, u32 seglist, const HunkNode& root,
+                               const u8* table, const DirEntry& entry, VolumeId vol,
+                               const char* path);
+    static void detach_overlay(Dos& d, u32 seglist);
+    static u32 load_overlay_node(Dos& d, u32 table_bptr, u32 fh);
     static void load_seg_lvo(void* ctx, Machine& m);
     static void unload_seg(void* ctx, Machine& m);
     static bool load_segment(void* ctx, const char* path, u32& seglist);

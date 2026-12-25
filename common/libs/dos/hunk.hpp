@@ -46,6 +46,30 @@ struct HunkAllocator {
     void* ctx;
 };
 
+// The part of an overlaid file to load, and what the loader found. An
+// overlaid file has a root, which HUNK_OVERLAY ends, and after it nodes, each
+// with a header of its own and ended by HUNK_BREAK. The nodes' hunks are
+// numbered on from the root's, and refer to hunks loaded before them through
+// a table of the file's segments, BPTRs as in a seglist.
+struct HunkNode {
+    // Set to load a node: the guest address of the table and its entries.
+    // Without a table the root of a file is loaded.
+    u32 table = 0;
+    u32 table_hunks = 0;
+
+    // The hunks the header has a table for, and those it loads.
+    u32 hunks = 0;
+    u32 first = 0;
+    u32 last = 0;
+    // Where the loader stopped reading.
+    u64 end = 0;
+    // The root of an overlaid file was loaded: where in the file the table of
+    // its HUNK_OVERLAY is, and the longwords in it.
+    bool overlaid = false;
+    u64 overlay_at = 0;
+    u32 overlay_longs = 0;
+};
+
 namespace hunk_detail {
 
 inline constexpr u32 kHunkName = 1000;
@@ -57,6 +81,8 @@ inline constexpr u32 kHunkSymbol = 1008;
 inline constexpr u32 kHunkDebug = 1009;
 inline constexpr u32 kHunkEnd = 1010;
 inline constexpr u32 kHunkHeader = 1011;
+inline constexpr u32 kHunkOverlay = 1013;
+inline constexpr u32 kHunkBreak = 1014;
 inline constexpr u32 kHunkReloc32Short = 1020;
 inline constexpr u32 kSizeMask = 0x3FFFFFFF;
 inline constexpr u32 kSizeFlags = 0xC0000000;
@@ -186,7 +212,7 @@ inline HunkError apply_reloc32(Reader& reader, m68k::GuestMemory& mem, const Seg
         if (!reader.read_long(target)) {
             return HunkError::Truncated;
         }
-        if (target >= hunk_count) {
+        if (target >= hunk_count || segments[target].data_addr == 0) {
             return HunkError::BadReloc;
         }
         for (u32 i = 0; i < groups; ++i) {
@@ -215,7 +241,7 @@ inline HunkError apply_reloc32_short(Reader& reader, m68k::GuestMemory& mem,
         if (!reader.read_word(target)) {
             return HunkError::Truncated;
         }
-        if (target >= hunk_count) {
+        if (target >= hunk_count || segments[target].data_addr == 0) {
             return HunkError::BadReloc;
         }
         for (u32 i = 0; i < groups; ++i) {
@@ -247,15 +273,29 @@ inline HunkError skip_symbol(Reader& reader) {
     }
 }
 
+// Reads the HUNK_OVERLAY whose type was just read: the number of its last
+// longword, and the longwords.
+inline HunkError read_overlay(Reader& reader, HunkNode& node) {
+    u32 last = 0;
+    if (!reader.read_long(last) || last == 0xFFFFFFFF) {
+        return HunkError::Truncated;
+    }
+    node.overlaid = true;
+    node.overlay_at = reader.pos;
+    node.overlay_longs = last + 1;
+    return reader.skip_longs(node.overlay_longs) ? HunkError::Ok : HunkError::Truncated;
+}
+
 }
 
 // Loads an AmigaOS hunk executable image held in file[0, bytes) into guest
 // memory and builds the LoadSeg seglist. Every file read and guest write is
 // bounds checked; sizes are computed in u64 so hostile values cannot wrap.
 // After an error seglist_bptr still has the segments allocated so far, each
-// with its size and link, for the caller to free; 0 if there are none.
+// with its size and link, for the caller to free; 0 if there are none. node
+// says which part of an overlaid file to load; its table is only read.
 inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
-                           const HunkAllocator& allocator, u32& seglist_bptr) {
+                           const HunkAllocator& allocator, u32& seglist_bptr, HunkNode& node) {
     using namespace hunk_detail;
 
     seglist_bptr = 0;
@@ -286,15 +326,18 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         !reader.read_long(last_hunk)) {
         return HunkError::Truncated;
     }
-    if (first_hunk != 0 || last_hunk < first_hunk) {
+    if (last_hunk < first_hunk || table_size <= last_hunk) {
         return HunkError::BadHeader;
     }
-    if (table_size <= last_hunk) {
+    if (node.table == 0 ? first_hunk != 0 : last_hunk >= node.table_hunks) {
         return HunkError::BadHeader;
     }
+    node.hunks = table_size;
+    node.first = first_hunk;
+    node.last = last_hunk;
     const u32 hunk_count = last_hunk + 1;
     // Each hunk has a size of at least 4 bytes in the file.
-    if (hunk_count > (reader.size - reader.pos) / 4) {
+    if (last_hunk - first_hunk >= (reader.size - reader.pos) / 4) {
         return HunkError::Truncated;
     }
 
@@ -307,8 +350,15 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
     if (!segments.resize(hunk_count, SegmentSlot{})) {
         return HunkError::OutOfMemory;
     }
+    for (u32 i = 0; i < first_hunk; ++i) {
+        u32 bptr = 0;
+        if (!read_be32(mem, node.table + i * 4, bptr)) {
+            return HunkError::BadHeader;
+        }
+        segments[i].data_addr = bptr != 0 ? (bptr << 2) + 4 : 0;
+    }
     u64 total_bytes = 0;
-    for (u32 i = 0; i < hunk_count; ++i) {
+    for (u32 i = first_hunk; i < hunk_count; ++i) {
         u32 raw = 0;
         if (!reader.read_long(raw)) {
             return HunkError::Truncated;
@@ -332,7 +382,7 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
     }
 
     u32 previous_segment = 0;
-    for (u32 i = 0; i < hunk_count; ++i) {
+    for (u32 i = first_hunk; i < hunk_count; ++i) {
         // total_bytes already proved every segment fits in mem, so this
         // addition cannot overflow.
         const u32 total = segments[i].data_bytes + 8;
@@ -353,7 +403,7 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         segments[i].data_addr = segment + 8;
     }
 
-    u32 current = 0;
+    u32 current = first_hunk;
     while (current < hunk_count) {
         u32 type = 0;
         if (!reader.read_long(type)) {
@@ -365,6 +415,12 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         // Some linkers end a hunk twice: LoadSeg passes over the spare one.
         if (type == kHunkEnd) {
             continue;
+        }
+        // The end of the root or of a node, which may come before all of its
+        // hunks did: the others stay empty.
+        if (type == kHunkOverlay || type == kHunkBreak) {
+            reader.pos -= 4;
+            break;
         }
         if (type == kHunkCode || type == kHunkData) {
             u32 raw = 0;
@@ -402,7 +458,8 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
             // HUNK_END, as LoadSeg accepts: it is read again as the type
             // of the next.
             const u32 next_type = block & kSizeMask;
-            if (next_type == kHunkCode || next_type == kHunkData || next_type == kHunkBss) {
+            if (next_type == kHunkCode || next_type == kHunkData || next_type == kHunkBss ||
+                next_type == kHunkOverlay || next_type == kHunkBreak) {
                 reader.pos -= 4;
                 break;
             }
@@ -426,7 +483,23 @@ inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
         }
         ++current;
     }
+    // What follows the last hunk says whether this was a root.
+    const u64 after = reader.pos;
+    u32 type = 0;
+    if (node.table == 0 && reader.read_long(type) && type == kHunkOverlay) {
+        const HunkError error = read_overlay(reader, node);
+        node.end = reader.pos;
+        return error;
+    }
+    node.end = after;
     return HunkError::Ok;
+}
+
+// The same for a file, or the root of an overlaid one.
+inline HunkError hunk_load(const u8* file, usize bytes, m68k::GuestMemory& mem,
+                           const HunkAllocator& allocator, u32& seglist_bptr) {
+    HunkNode root{};
+    return hunk_load(file, bytes, mem, allocator, seglist_bptr, root);
 }
 
 }

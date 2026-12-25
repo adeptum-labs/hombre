@@ -45,6 +45,192 @@ u32 alloc_segment(void* ctx, u32 bytes, u32 flags) {
 
 }
 
+// Memory for longwords in front of which their size stands, as dos keeps the
+// tables of an overlaid program; 0 without memory.
+u32 DosOps::alloc_longs(Dos& d, u32 longs) {
+    const u64 bytes = (u64{longs} + 1) * 4;
+    if (bytes > d.m_->mem.ram_size) {
+        return 0;
+    }
+    const u32 at = d.exec_->alloc_mem(static_cast<u32>(bytes), MEMF_PUBLIC | MEMF_CLEAR);
+    if (at == 0 || !d.m_->mem.write32(at, static_cast<u32>(bytes))) {
+        return 0;
+    }
+    return at + 4;
+}
+
+void DosOps::free_longs(Dos& d, u32 at) {
+    u32 bytes = 0;
+    if (at > 4 && d.m_->mem.read32(at - 4, bytes)) {
+        d.exec_->free_mem(at - 4, bytes);
+    }
+}
+
+namespace {
+
+// Where the first hunk of an overlaid program has the marker that asks for
+// what its overlay manager needs, and the longwords after it.
+constexpr u32 kOverlayMarker = 0xABCD;
+constexpr u32 kOverlayMarkerAt = 4;
+constexpr u32 kOverlayStreamAt = 8;    // the file, open, a BPTR
+constexpr u32 kOverlayTableAt = 12;    // the contents of HUNK_OVERLAY
+constexpr u32 kOverlayHunksAt = 16;    // the segment of each hunk, a BPTR
+constexpr u32 kOverlayGlobalsAt = 20;  // the BCPL global vector
+constexpr u32 kOverlayRootBytes = 24;
+
+// The first hunk's data when it starts as an overlay manager does, else 0.
+u32 overlay_root(const m68k::GuestMemory& mem, u32 seglist) {
+    const u64 segment = u64{seglist} << 2;
+    u32 size = 0;
+    u32 marker = 0;
+    if (seglist == 0 || segment + 4 + kOverlayRootBytes > mem.ram_size ||
+        !mem.read32(static_cast<u32>(segment) - 4, size) || size < 8 + kOverlayRootBytes ||
+        !mem.read32(static_cast<u32>(segment) + 4 + kOverlayMarkerAt, marker) ||
+        marker != kOverlayMarker) {
+        return 0;
+    }
+    return static_cast<u32>(segment) + 4;
+}
+
+}
+
+// Gives the overlay manager in the root of an overlaid program the program's
+// file, open where the root ends, and its tables. A root without a manager
+// is left as it is. False without memory. UnLoadSeg closes the file, so it
+// belongs to no command.
+bool DosOps::attach_overlay(Dos& d, Bus& b, u32 seglist, const HunkNode& root, const u8* table,
+                            const DirEntry& entry, VolumeId vol, const char* path) {
+    const u32 manager = overlay_root(d.m_->mem, seglist);
+    if (manager == 0) {
+        return true;
+    }
+    const u32 longs = alloc_longs(d, root.overlay_longs);
+    const u32 hunks = alloc_longs(d, root.hunks);
+    const i64 slot = longs != 0 && hunks != 0 ? free_handle(d) : -1;
+    if (slot < 0) {
+        free_longs(d, longs);
+        free_longs(d, hunks);
+        return false;
+    }
+    __builtin_memcpy(d.m_->mem.base + longs, table, u64{root.overlay_longs} * 4);
+    u32 segment = seglist;
+    for (u32 i = root.first; i <= root.last; ++i) {
+        b.w32(hunks + i * 4, segment);
+        segment = b.r32(segment << 2);
+    }
+    char canonical[Dos::kMaxPath];
+    fs_canonical(d, vol, path, canonical);
+    Dos::FileSlot file = make_file_slot(Dos::Stream::File, entry, canonical);
+    file.pos = static_cast<u32>(root.end);
+    open_slot(d, static_cast<u32>(slot), file);
+    retain_entry(d, entry);
+    init_handle(d, b, static_cast<u32>(slot), false);
+    b.w32(manager + kOverlayStreamAt, handle_bptr(d, static_cast<u32>(slot)));
+    b.w32(manager + kOverlayTableAt, longs);
+    b.w32(manager + kOverlayHunksAt, hunks >> 2);
+    b.w32(manager + kOverlayGlobalsAt, d.bcpl_global_vector());
+    return true;
+}
+
+// Closes the file of an overlaid program and frees its tables. The global
+// vector after the marker tells a root that LoadSeg filled in from a program
+// that only looks like one.
+void DosOps::detach_overlay(Dos& d, u32 seglist) {
+    const u32 manager = overlay_root(d.m_->mem, seglist);
+    if (manager == 0) {
+        return;
+    }
+    Bus b(*d.m_);
+    const u32 stream = b.r32(manager + kOverlayStreamAt);
+    if (b.r32(manager + kOverlayGlobalsAt) != d.bcpl_global_vector() || stream == 0) {
+        return;
+    }
+    close_handle(d, stream);
+    free_longs(d, b.r32(manager + kOverlayTableAt));
+    free_longs(d, b.r32(manager + kOverlayHunksAt) << 2);
+}
+
+// The bytes of a file from a position on, in guest memory for the loader and
+// dropped after.
+class DosOps::FileImage {
+public:
+    FileImage(Dos& d, const DirEntry& entry, u32 start, u32 bytes)
+        : d_(d), bytes_(bytes), at_(d.exec_->raw_alloc(bytes, MEMF_PUBLIC)) {
+        if (at_ == 0) {
+            error_ = ERROR_NO_FREE_STORE;
+        } else if (fs_read(d, entry, start, d.m_->mem.base + at_, bytes, got_) != 0) {
+            error_ = ERROR_NOT_A_DOS_DISK;
+        }
+    }
+    ~FileImage() {
+        if (at_ != 0) {
+            d_.exec_->raw_free(at_, bytes_);
+        }
+    }
+    FileImage(const FileImage&) = delete;
+    FileImage& operator=(const FileImage&) = delete;
+
+    // The IoErr of a file that could not be read, else 0.
+    u32 error() const { return error_; }
+    const u8* data() const { return d_.m_->mem.base + at_; }
+    u32 size() const { return got_; }
+
+private:
+    Dos& d_;
+    u32 bytes_;
+    u32 at_;
+    u32 got_ = 0;
+    u32 error_ = 0;
+};
+
+// LoadSeg without a name, as an overlay manager calls it: loads the node at
+// the position of fh, puts its segments in the hunk table and leaves fh after
+// the node. The manager links them to the ones before.
+u32 DosOps::load_overlay_node(Dos& d, u32 table_bptr, u32 fh) {
+    Bus b(*d.m_);
+    const i64 slot = handle_slot(d, fh);
+    const u32 table = table_bptr << 2;
+    u32 table_bytes = 0;
+    if (slot < 0 || d.files_[slot].stream != Dos::Stream::File || table <= 4 ||
+        !d.m_->mem.read32(table - 4, table_bytes) || table_bytes < 8 ||
+        !d.m_->mem.range_ok(table - 4, table_bytes)) {
+        set_io_err(d, b, ERROR_REQUIRED_ARG_MISSING);
+        return 0;
+    }
+    const u32 start = d.files_[slot].pos;
+    const u32 size = fs_size(d, d.files_[slot].entry);
+    if (start >= size) {
+        set_io_err(d, b, ERROR_BAD_HUNK);
+        return 0;
+    }
+    const FileImage image(d, d.files_[slot].entry, start, size - start);
+    if (image.error() != 0) {
+        set_io_err(d, b, image.error());
+        return 0;
+    }
+    u32 seglist = 0;
+    HunkNode node{};
+    node.table = table;
+    node.table_hunks = table_bytes / 4 - 1;
+    const HunkError loaded = hunk_load(image.data(), image.size(), d.m_->mem,
+                                       HunkAllocator{alloc_segment, d.exec_}, seglist, node);
+    if (loaded != HunkError::Ok) {
+        unload(d, seglist);
+        set_io_err(d, b, loaded == HunkError::OutOfMemory ? ERROR_NO_FREE_STORE : ERROR_BAD_HUNK);
+        return 0;
+    }
+    u32 segment = seglist;
+    for (u32 i = node.first; i <= node.last; ++i) {
+        b.w32(table + i * 4, segment);
+        segment = b.r32(segment << 2);
+    }
+    d.files_[slot].pos = start + static_cast<u32>(node.end);
+    d.files_[slot].has_unget = false;
+    d.files_[slot].has_last = false;
+    d.m_->jit->flush();
+    return b.ok() ? seglist : 0;
+}
+
 // body of: LoadSeg load_seg load_seg_lvo
 u32 Dos::load_seg_body(const char* path) {
     if (m_ == nullptr || path == nullptr) {
@@ -81,30 +267,28 @@ u32 Dos::load_seg_body(const char* path) {
         DosOps::set_io_err(*this, b, ERROR_FILE_NOT_OBJECT);
         return 0;
     }
-    // The file is read into guest memory for the loader and dropped after.
-    const u32 file = exec_->raw_alloc(file_size, MEMF_PUBLIC);
-    if (file == 0) {
-        DosOps::set_io_err(*this, b, ERROR_NO_FREE_STORE);
-        return 0;
-    }
-    u32 got = 0;
-    if (DosOps::fs_read(*this, entry, 0, m_->mem.base + file, file_size, got) != 0) {
-        exec_->raw_free(file, file_size);
-        DosOps::set_io_err(*this, b, ERROR_NOT_A_DOS_DISK);
+    const DosOps::FileImage image(*this, entry, 0, file_size);
+    if (image.error() != 0) {
+        DosOps::set_io_err(*this, b, image.error());
         return 0;
     }
     // A file that does not start with HUNK_HEADER is no executable; one
     // that does but fails to load is a bad one.
     u32 magic = 0;
-    if (got < 4 || !m_->mem.read32(file, magic) || magic != hunk_detail::kHunkHeader) {
-        exec_->raw_free(file, file_size);
+    hunk_detail::Reader start{image.data(), image.size(), 0};
+    if (!start.read_long(magic) || magic != hunk_detail::kHunkHeader) {
         DosOps::set_io_err(*this, b, ERROR_FILE_NOT_OBJECT);
         return 0;
     }
     u32 seglist = 0;
-    const HunkError loaded = hunk_load(m_->mem.base + file, got, m_->mem,
-                                       HunkAllocator{alloc_segment, exec_}, seglist);
-    exec_->raw_free(file, file_size);
+    HunkNode root{};
+    HunkError loaded = hunk_load(image.data(), image.size(), m_->mem,
+                                 HunkAllocator{alloc_segment, exec_}, seglist, root);
+    if (loaded == HunkError::Ok && root.overlaid &&
+        !DosOps::attach_overlay(*this, b, seglist, root, image.data() + root.overlay_at, entry,
+                                vol, resolved)) {
+        loaded = HunkError::OutOfMemory;
+    }
     if (loaded != HunkError::Ok) {
         DosOps::unload(*this, seglist);
         DosOps::set_io_err(*this, b,
