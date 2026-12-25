@@ -317,6 +317,9 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
     pos = pos > count ? count : pos;
     if (csi == 1) {
         csi = 0;
+        if (byte == 'Z') {
+            return StringKey::Tab;  // Tab with Shift
+        }
         if (byte == 'C' && pos < count) {
             ++pos;
         } else if (byte == 'D' && pos > 0) {

@@ -152,6 +152,13 @@ void raw_keys_type_their_characters() {
     CHECK_EQ(r.map_raw(0x4C, 0), 2u);
     CHECK_EQ(r.get8(kOut), 0x9Bu);
     CHECK_EQ(r.get8(kOut + 1), u32{'A'});
+    CHECK_EQ(r.map_raw(0x42, 0), 1u);
+    CHECK_EQ(r.get8(kOut), 0x09u);
+    CHECK_EQ(r.map_raw(0x42, IEQUALIFIER_CONTROL), 1u);
+    CHECK_EQ(r.get8(kOut), 0x09u);
+    CHECK_EQ(r.map_raw(0x42, IEQUALIFIER_LSHIFT), 2u);  // the back tab, CSI Z
+    CHECK_EQ(r.get8(kOut), 0x9Bu);
+    CHECK_EQ(r.get8(kOut + 1), u32{'Z'});
     CHECK_EQ(r.map_raw(0xA0, 0), 0u);
     CHECK_EQ(r.map_raw(0x20, IEQUALIFIER_CAPSLOCK), 1u);
     CHECK_EQ(r.get8(kOut), u32{'A'});

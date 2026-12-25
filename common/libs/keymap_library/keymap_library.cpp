@@ -126,7 +126,7 @@ constexpr u8 kUsaHiRepeatable[kHiKeys / 8] = {0x47, 0xFF, 0xFF, 0x7F, 0x00, 0x80
 // strings and the map entries of the string keys and of Space, a dead-capable
 // key, are filled in by init.
 constexpr u32 kUsaHiMap[kHiKeys] = {
-    0, plain(0x08), plain(0x09), plain(0x0D),                // space bs tab pad enter
+    0, plain(0x08), 0, plain(0x0D),                          // space bs tab pad enter
     qualified(0x0D, 0x0A), qualified(0x1B, 0x9B), plain(0x7F), 0,  // return esc del
     0, 0, plain('-'), 0,                                     // 0x48 0x49 pad - 0x4B
     0, 0, 0, 0,                                              // cursor strings
@@ -138,7 +138,8 @@ constexpr u32 kUsaHiMap[kHiKeys] = {
 };
 
 constexpr u8 kUsaHiTypes[kHiKeys] = {
-    KCF_DEAD | KCF_ALT, KC_NOQUAL, KC_NOQUAL, KC_NOQUAL,     // space bs tab pad enter
+    KCF_DEAD | KCF_ALT, KC_NOQUAL,                           // space bs
+    KCF_STRING | KCF_SHIFT, KC_NOQUAL,                       // tab pad enter
     KCF_CONTROL, KCF_ALT, KC_NOQUAL, KCF_NOP,                // return esc del 0x47
     KCF_NOP, KCF_NOP, KC_NOQUAL, KCF_NOP,                    // 0x48 0x49 pad - 0x4B
     KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // up down
@@ -164,9 +165,10 @@ struct UsaString {
     const char* shifted;
 };
 
-// The cursor and function keys send ANSI CSI sequences; the numeric pad
-// keys do not shift.
+// The cursor and function keys and a shifted Tab send ANSI CSI sequences;
+// the numeric pad keys do not shift.
 constexpr UsaString kUsaStrings[] = {
+    {0x42, "\t", "\x9B" "Z"},          // tab
     {0x4C, "\x9B" "A", "\x9B" "T"},    // up
     {0x4D, "\x9B" "B", "\x9B" "S"},    // down
     {0x4E, "\x9B" "C", "\x9B" " @"},   // right

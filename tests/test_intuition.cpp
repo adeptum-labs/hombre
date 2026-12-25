@@ -14470,6 +14470,19 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     r.intuition.string_key(0x1B);
     CHECK(!r.intuition.string_active());
     CHECK_EQ(get_msg(r, port), 0u);
+    // Tab with Shift, which types CSI Z, ends it as Tab does.
+    r.cpu().a[0] = gad;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
+    r.intuition.string_key(0x9B);
+    r.intuition.string_key('Z');
+    CHECK(!r.intuition.string_active());
+    const u32 tabbed = get_msg(r, port);
+    CHECK(tabbed != 0);
+    CHECK_EQ(r.get32(tabbed + im_Class), IDCMP_GADGETUP);
+    CHECK_EQ(r.get16(tabbed + im_Code), 0x09u);
+    reply_msg(r, tabbed);
     // Typing is not taken past MaxChars - 1.
     r.cpu().a[0] = gad;
     r.cpu().a[1] = window;
