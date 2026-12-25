@@ -101,8 +101,37 @@ void GadToolsNatives::release_program_visual_info(void* ctx, u32 vi) {
 void GadToolsNatives::get_imsg(void* ctx, Machine& m) {
     GadTools& g = of(ctx);
     Bus b(m);
-    g.draw_pending_levels(b, m.cpu.a[0]);
-    native::set_result(m, g.exec_->get_message(m.cpu.a[0]));
+    const u32 port = m.cpu.a[0];
+    for (;;) {
+        g.draw_pending_levels(b, port);
+        g.draw_pending_lists(b, port);
+        if (m.cpu.exit != m68k::ExitReason::None) {
+            return;  // the run ended inside the program's function or hook
+        }
+        const u32 message = g.exec_->get_message(port);
+        if (!g.is_list_message(b, message)) {
+            native::set_result(m, message);
+            return;
+        }
+        g.exec_->reply_message(message);
+    }
+}
+
+// GT_FilterIMsg: the message at A1, or 0 for one that was only to have a
+// list view's rows drawn, which its caller replies.
+void GadToolsNatives::filter_imsg(void* ctx, Machine& m) {
+    GadTools& g = of(ctx);
+    const u32 message = m.cpu.a[1];
+    Bus b(m);
+    if (!g.is_list_message(b, message)) {
+        native::set_result(m, message);
+        return;
+    }
+    const u32 window = b.r32(message + ndk::im_IDCMPWindow);
+    if (g.intuition_ != nullptr && g.intuition_->window_open(window)) {
+        g.draw_pending_lists(b, b.r32(window + ndk::wd_UserPort));
+    }
+    native::set_result(m, 0);
 }
 
 void GadToolsNatives::reply_imsg(void* ctx, Machine& m) {
@@ -122,7 +151,7 @@ void GadToolsNatives::draw_gadgets(GadTools& g, Bus& b, u32 window) {
     for (u32 i = 0; gadget != 0 && i < kMaxChain && b.ok(); ++i) {
         const u32 next = b.r32(gadget + gg_NextGadget);
         if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) != 0) {
-            g.render(window, rp, gadget);
+            g.draw_gadget(window, rp, gadget, true);
         }
         gadget = next;
     }
@@ -224,6 +253,7 @@ bool GadTools::init(Machine& m, Exec& exec, Graphics& graphics) {
     exec_ = &exec;
     graphics_ = &graphics;
     base_ = 0;
+    hooked_lists_.clear();
     for (bool& seen : unhandled_kinds_) {
         seen = false;
     }

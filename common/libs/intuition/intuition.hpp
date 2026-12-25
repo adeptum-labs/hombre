@@ -302,6 +302,18 @@ public:
     void set_gadget_prop_code(GadgetPropCode code) { gadget_prop_code_ = code; }
     // helper: sets Hombre up
     void set_gadget_wheel(GadgetWheel wheel) { gadget_wheel_ = wheel; }
+    // Sends the window's program a message from the gadget, of whichever
+    // class of gadget messages the window asks for. False when none went out.
+    // helper: feeds a message
+    bool post_gadget_message(u32 window, u32 gadget);
+    // Whether a message to the window's program from the gadget has yet to
+    // be replied.
+    // helper: reads state
+    bool gadget_message_waiting(u32 window, u32 gadget) const;
+    // Takes the gadget's messages no program has fetched yet off the
+    // window's port.
+    // helper: frees Intuition's own messages
+    void drop_gadget_messages(u32 window, u32 gadget);
     // The window gets the mouse wheel as IDCMP_RAWKEY whether or not its
     // IDCMP asks for the keys.
     // helper: sets Hombre up
@@ -1539,7 +1551,8 @@ private:
     void drag_to(i32 x, i32 y);
     void end_drag();
     void flush_window_messages(u32 port);
-    void remove_window_messages(u32 port, u32 window);
+    // The window's messages at the port, only those of gadget unless it is 0.
+    void remove_window_messages(u32 port, u32 window, u32 gadget = 0);
     bool is_tracked_message(u32 message) const;
     void free_tracked_message(u32 message);
     u32 window_at(i32 x, i32 y) const;

@@ -42,6 +42,8 @@ constexpr u32 kBackgroundPen = 0;
 
 // Blocks of 68000 code a display function may run for one level.
 constexpr u64 kLevelFuncBlocks = 1ull << 20;
+// Blocks of 68000 code a list view's hook may run for one row.
+constexpr u64 kRowHookBlocks = 1ull << 20;
 // The characters of a level's text kept, as many as a format can usefully give.
 constexpr u32 kMaxLevelText = 128;
 
@@ -122,6 +124,23 @@ constexpr i32 kCycleGlyphHeight = 7;
 // The part of a cycle gadget left of its separator.
 constexpr i32 kCycleKnob = 20;
 
+// struct Hook: the code that is called.
+constexpr u32 h_Entry = 8;
+
+// struct LVDrawMsg, the message to a list view's hook, and its values.
+constexpr u32 lvdm_MethodID = 0;
+constexpr u32 lvdm_RastPort = 4;
+constexpr u32 lvdm_DrawInfo = 8;
+constexpr u32 lvdm_Bounds = 12;
+constexpr u32 lvdm_State = 20;
+constexpr u32 LVDrawMsg_SIZEOF = 24;
+constexpr u32 LV_DRAW = 0x202;
+constexpr u32 LVCB_OK = 0;
+constexpr u32 LVR_NORMAL = 0;
+constexpr u32 LVR_SELECTED = 1;
+constexpr u32 LVR_NORMALDISABLED = 2;
+constexpr u32 LVR_SELECTEDDISABLED = 8;
+
 // A palette's cells: the area they fill and how many columns and rows,
 // chosen so a cell is as near square as the area allows.
 struct PaletteGrid {
@@ -194,11 +213,133 @@ chrome::Skin GadTools::gadget_skin(u32 rp) const {
     return chrome::skin_for_depth(chrome::rastport_depth(b, rp));
 }
 
+// One pass over a list view's rows by the hook of its program. The hook
+// draws through a copy of the window's RastPort, made anew for each row, so
+// the window's own stays as the program left it.
+class GadTools::RowHook {
+public:
+    RowHook(GadTools& g, Bus& b, u32 window, u32 rp, u32 gadget)
+        : g_(g),
+          b_(b),
+          window_(window),
+          rp_(rp),
+          gadget_(gadget),
+          font_(b.r32(gadget + gt_Font)),
+          disabled_((b.r16(gadget + gg_Flags) & ndk::GFLG_DISABLED) != 0) {
+        const Machine& m = *g_.machine_;
+        hook_ = b_.r32(gadget + gt_CallBack);
+        // A hook that cannot be read is one that cannot be called.
+        if (!b_.ok() || (hook_ & 1) != 0 ||
+            !m.mem.read32(native::guest_address(m, hook_ + h_Entry), entry_) || entry_ == 0) {
+            entry_ = 0;
+            return;
+        }
+        draw_info_ = g_.intuition_->screen_draw_info(b_.r32(window + ndk::wd_WScreen));
+        message_ = draw_info_ != 0
+                       ? g_.exec_->alloc_mem(LVDrawMsg_SIZEOF + ndk::RastPort_SIZEOF,
+                                             ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR)
+                       : 0;
+    }
+    ~RowHook() {
+        if (message_ != 0) {
+            g_.exec_->free_mem(message_, LVDrawMsg_SIZEOF + ndk::RastPort_SIZEOF);
+        }
+    }
+    RowHook(const RowHook&) = delete;
+    RowHook& operator=(const RowHook&) = delete;
+
+    bool disabled() const { return disabled_; }
+
+    // Whether the list view and its window are still there: the hook may do
+    // away with either.
+    bool alive() const {
+        return b_.ok() && g_.hooked_list(gadget_) != nullptr &&
+               g_.intuition_->window_open(window_);
+    }
+
+    // True when the hook drew the row of the node in the box.
+    bool draw(u32 node, const Rect& box, bool chosen) {
+        Machine& m = *g_.machine_;
+        // After a run that ended in the hook no more of the program runs.
+        if (message_ == 0 || m.cpu.exit != m68k::ExitReason::None) {
+            return false;
+        }
+        fill_message(box, chosen);
+        if (!b_.ok() || !g_.exec_->enter_nested_run()) {
+            return false;
+        }
+        u32 d[8];
+        u32 a[8];
+        for (u32 i = 0; i < 8; ++i) {
+            d[i] = m.cpu.d[i];
+            a[i] = m.cpu.a[i];
+        }
+        m.cpu.a[0] = hook_;
+        m.cpu.a[1] = message_;
+        m.cpu.a[2] = node;
+        m68k::ExitReason why = m68k::ExitReason::None;
+        {
+            const GuestRun guest(*g_.exec_);
+            why = m.jit->call_guest(entry_, kRowHookBlocks);
+        }
+        g_.exec_->leave_nested_run();
+        if (why != m68k::ExitReason::Returned) {
+            return false;
+        }
+        const u32 answer = m.cpu.d[0];
+        for (u32 i = 0; i < 8; ++i) {
+            m.cpu.d[i] = d[i];
+            m.cpu.a[i] = a[i];
+        }
+        return answer == LVCB_OK;
+    }
+
+private:
+    void fill_message(const Rect& box, bool chosen) {
+        const u32 rp = message_ + LVDrawMsg_SIZEOF;
+        for (u32 at = 0; at < ndk::RastPort_SIZEOF; at += 2) {
+            b_.w16(rp + at, b_.r16(rp_ + at));
+        }
+        b_.w32(rp + ndk::rp_AreaPtrn, 0);
+        b_.w8(rp + ndk::rp_AreaPtSz, 0);
+        b_.w8(rp + ndk::rp_Mask, 0xFF);
+        b_.w8(rp + ndk::rp_AlgoStyle, 0);
+        b_.w16(rp + ndk::rp_TxSpacing, 0);
+        g_.graphics_->set_pens(rp, kTextPen, kBackgroundPen, ndk::JAM2);
+        g_.graphics_->set_font(rp, font_);
+        const u32 state = disabled_ ? (chosen ? LVR_SELECTEDDISABLED : LVR_NORMALDISABLED)
+                                    : (chosen ? LVR_SELECTED : LVR_NORMAL);
+        b_.w32(message_ + lvdm_MethodID, LV_DRAW);
+        b_.w32(message_ + lvdm_RastPort, rp);
+        b_.w32(message_ + lvdm_DrawInfo, draw_info_);
+        b_.w16(message_ + lvdm_Bounds, static_cast<u16>(box.x0));
+        b_.w16(message_ + lvdm_Bounds + 2, static_cast<u16>(box.y0));
+        b_.w16(message_ + lvdm_Bounds + 4, static_cast<u16>(box.x1));
+        b_.w16(message_ + lvdm_Bounds + 6, static_cast<u16>(box.y1));
+        b_.w32(message_ + lvdm_State, state);
+    }
+
+    GadTools& g_;
+    Bus& b_;
+    u32 window_;
+    u32 rp_;
+    u32 gadget_;
+    u32 font_;
+    bool disabled_;
+    u32 hook_ = 0;
+    u32 entry_ = 0;
+    u32 draw_info_ = 0;
+    // The LVDrawMsg and the RastPort after it, 0 when no hook can be called.
+    u32 message_ = 0;
+};
+
 // A list view's rows: the names of its nodes a row each from its top
 // ordinal on, as many as it has rows for. The selected one shows in the
-// fill pens when GTLV_ShowSelected was given.
+// fill pens when GTLV_ShowSelected was given. With a hook each row is the
+// hook's to draw, its background too, and those it leaves are drawn here,
+// over the background, as is what is left below the last.
 void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
-                         i32 bottom, u32 font) {
+                         i32 bottom, u32 font, RowHook* hook) {
     Graphics& gfx = *graphics_;
     const u32 list = b.r32(gadget + gt_Text);
     const u32 first = b.r32(gadget + gt_Total);
@@ -208,14 +349,27 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
     const u32 rows = b.r16(gadget + gt_Visible);
     const Graphics::FontMetrics cell = gfx.font_metrics(font);
     const i32 room = right - left - 6;
+    i32 y = top + kListViewFrame;
+    const auto clear = [&](i32 y1) {
+        if (hook != nullptr && y <= y1 && left + 2 <= right - 2) {
+            gfx.set_pens(rp, kBackgroundPen, 0, ndk::JAM1);
+            gfx.rect_fill(rp, left + 2, y, right - 2, y1);
+        }
+    };
+    const auto dot = [&](i32 y1) {
+        if (hook != nullptr && hook->disabled()) {
+            ghost(rp, ndk::GFLG_DISABLED, left + 2, y, right - 2, y1);
+        }
+    };
     if (list == 0 || room < cell.x_size || row_h <= 0) {
+        clear(bottom - kListViewFrame);
+        dot(bottom - kListViewFrame);
         return;
     }
     const chrome::Skin skin = gadget_skin(rp);
     const chrome::Look look{chrome::rastport_depth(b, rp)};
     const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
     u32 ordinal = 0;
-    i32 y = top + kListViewFrame;
     for (u32 node = b.r32(list); node != 0 && b.r32(node) != 0 && ordinal < kMaxListNodes &&
                                  b.ok();
          node = b.r32(node), ++ordinal) {
@@ -226,6 +380,18 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
             break;
         }
         const bool chosen = ordinal == selected;
+        if (hook != nullptr) {
+            const Rect box{left + 2, y, right - 2, y + row_h - 1};
+            const bool drawn = hook->draw(node, box, chosen);
+            if (!hook->alive()) {
+                return;
+            }
+            if (drawn) {
+                y += row_h;
+                continue;
+            }
+            clear(y + row_h - 1);
+        }
         if (chosen) {
             gfx.set_pens(rp, themed ? look(chrome::kActiveBar4) : kFillPen, 0, ndk::JAM1);
             gfx.rect_fill(rp, left + 2, y, right - 2, y + row_h - 1);
@@ -244,7 +410,161 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
             gfx.move(rp, left + 4, text_top + cell.baseline);
             gfx.plain_text_in(rp, font, chars, shown);
         }
+        dot(y + row_h - 1);
         y += row_h;
+    }
+    clear(bottom - kListViewFrame);
+    dot(bottom - kListViewFrame);
+}
+
+// The rows alone of a list view of the window, by its hook.
+void GadTools::draw_list_rows(Bus& b, u32 window, u32 rp, u32 gadget) {
+    const i32 left = static_cast<i16>(b.r16(gadget + ndk::gg_LeftEdge));
+    const i32 top = static_cast<i16>(b.r16(gadget + ndk::gg_TopEdge));
+    const i32 width = static_cast<i16>(b.r16(gadget + ndk::gg_Width));
+    const i32 height = static_cast<i16>(b.r16(gadget + ndk::gg_Height));
+    if (rp == 0 || !b.ok() || width <= 0 || height <= 0) {
+        return;
+    }
+    RowHook hook(*this, b, window, rp, gadget);
+    draw_list(b, rp, gadget, left, top, left + width - 1, top + height - 1,
+              b.r32(gadget + gt_Font), &hook);
+}
+
+// The background between a list view's rows and its box, under its frame.
+void GadTools::draw_list_edge(u32 rp, i32 left, i32 top, i32 right, i32 bottom) {
+    if (right - left < 2 * kListViewFrame || bottom - top < 2 * kListViewFrame) {
+        return;
+    }
+    Graphics& gfx = *graphics_;
+    gfx.set_pens(rp, kBackgroundPen, 0, ndk::JAM1);
+    gfx.rect_fill(rp, left, top, right, top + kListViewFrame - 1);
+    gfx.rect_fill(rp, left, bottom - kListViewFrame + 1, right, bottom);
+    gfx.rect_fill(rp, left, top, left + kListViewFrame - 1, bottom);
+    gfx.rect_fill(rp, right - kListViewFrame + 1, top, right, bottom);
+}
+
+GadTools::HookedList* GadTools::hooked_list(u32 list) {
+    for (HookedList& h : hooked_lists_) {
+        if (h.list == list) {
+            return &h;
+        }
+    }
+    return nullptr;
+}
+
+// Notes a list view just made that has a hook. Those a program left behind
+// when it ended go: their memory holds no such list view any more.
+void GadTools::keep_hooked_list(Bus& b, u32 list) {
+    std::erase_if(hooked_lists_, [&](const HookedList& h) {
+        return h.list == list || b.r16(h.list + gt_Kind) != LISTVIEW_KIND ||
+               b.r32(h.list + gt_CallBack) == 0 || b.r32(h.list + gt_Scroller) != h.scroller ||
+               b.r32(h.scroller + gt_Owner) != h.list;
+    });
+    if (b.r32(list + gt_CallBack) != 0 && b.ok()) {
+        hooked_lists_.push_back(HookedList{list, b.r32(list + gt_Scroller), 0, 0});
+    }
+}
+
+// A list view, or the scroller of one, is about to be freed: a message of
+// the scroller still waiting would name whatever its memory holds next.
+void GadTools::forget_hooked_list(u32 gadget) {
+    for (usize i = 0; i < hooked_lists_.size(); ++i) {
+        const HookedList h = hooked_lists_[i];
+        if (h.list != gadget && h.scroller != gadget) {
+            continue;
+        }
+        hooked_lists_.erase(hooked_lists_.begin() + i);
+        if (h.told != 0 && intuition_ != nullptr) {
+            intuition_->drop_gadget_messages(h.told, h.scroller);
+        }
+        return;
+    }
+}
+
+// The rows of the list view are to be drawn when its program next fetches a
+// message. The message sent wakes it when it waits for one; until the rows
+// are drawn it needs no second.
+void GadTools::queue_list(u32 window, u32 list) {
+    HookedList* h = hooked_list(list);
+    if (h == nullptr) {
+        return;
+    }
+    const bool waits =
+        h->window == window && intuition_->gadget_message_waiting(window, h->scroller);
+    h->window = window;
+    if (!waits) {
+        h->told = window;
+        intuition_->post_gadget_message(window, h->scroller);
+    }
+}
+
+bool GadTools::is_list_message(Bus& b, u32 message) const {
+    const Machine& m = b.machine();
+    u32 idcmp_class = 0;
+    u32 address = 0;
+    if (message == 0 || (message & 1) != 0 || hooked_lists_.empty() ||
+        !m.mem.read32(native::guest_address(m, message + ndk::im_Class), idcmp_class) ||
+        !m.mem.read32(native::guest_address(m, message + ndk::im_IAddress), address)) {
+        return false;
+    }
+    // Only the message is read: its IAddress is compared with the scrollers
+    // gadtools made and, for one of a program that ended, what it holds now.
+    if (idcmp_class != ndk::IDCMP_GADGETUP && idcmp_class != ndk::IDCMP_GADGETDOWN &&
+        idcmp_class != ndk::IDCMP_MOUSEMOVE) {
+        return false;
+    }
+    for (const HookedList& h : hooked_lists_) {
+        if (h.scroller == address) {
+            return (b.r16(address + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) != 0 &&
+                   b.r16(address + gt_Kind) == kListScrollerKind &&
+                   b.r32(address + gt_Owner) == h.list;
+        }
+    }
+    return false;
+}
+
+// Draws the rows queue_list noted for the windows whose messages go to
+// port. The program calls, so its hooks may run; rows noted meanwhile wait
+// for the next pass.
+void GadTools::draw_pending_lists(Bus& b, u32 port) {
+    struct Due {
+        u32 window;
+        u32 list;
+    };
+    std::vector<Due> due;
+    for (HookedList& h : hooked_lists_) {
+        if (h.window == 0) {
+            continue;
+        }
+        if (!intuition_->window_open(h.window)) {
+            h.window = 0;
+        } else if (b.r32(h.window + ndk::wd_UserPort) == port) {
+            due.push_back(Due{h.window, h.list});
+            h.window = 0;
+        }
+    }
+    for (const Due& d : due) {
+        if (machine_->cpu.exit != m68k::ExitReason::None || !b.ok()) {
+            return;
+        }
+        if (hooked_list(d.list) == nullptr || !intuition_->window_open(d.window)) {
+            continue;
+        }
+        // One taken out of the window meanwhile is not drawn.
+        u32 gadget = b.r32(d.window + ndk::wd_FirstGadget);
+        for (ListLoop loop; gadget != 0 && gadget != d.list && b.ok() && !loop.met(gadget);) {
+            gadget = b.r32(gadget + gg_NextGadget);
+        }
+        if (gadget != d.list || !b.ok()) {
+            continue;
+        }
+        const u32 rp = b.r32(d.window + ndk::wd_RPort);
+        RastPortState keep(b, rp);
+        draw_list_rows(b, d.window, rp, d.list);
+        if (!intuition_->window_open(d.window)) {
+            keep.forget();
+        }
     }
 }
 
@@ -285,11 +605,17 @@ void GadTools::draw_list_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32
 
 // A list view drawn again after its labels, top or selection changed: its
 // rows, its scroller and its arrows.
-void GadTools::draw_list_view(Bus& b, u32 window, u32 gadget) {
+void GadTools::draw_list_view(Bus& b, u32 window, u32 gadget, bool in_program) {
     if (window == 0) {
         return;
     }
-    render(window, b.r32(window + ndk::wd_RPort), gadget);
+    const bool hooked = hooked_list(gadget) != nullptr;
+    draw_gadget(window, b.r32(window + ndk::wd_RPort), gadget, in_program);
+    // The program's hook may have closed the window or freed the list view.
+    if (hooked && (hooked_list(gadget) == nullptr || intuition_ == nullptr ||
+                   !intuition_->window_open(window))) {
+        return;
+    }
     const u32 scroller = b.r32(gadget + gt_Scroller);
     if (scroller != 0 && intuition_ != nullptr && b.ok()) {
         intuition_->refresh_glist(scroller, window, 3);
@@ -594,7 +920,7 @@ bool GadTools::wheel(u32 window, u32 gadget, i32 steps, u16& code, bool& report)
     b.w32(list + gt_Total, moved < 0 ? 0u : moved > 0xFFFF ? 0xFFFFu : static_cast<u32>(moved));
     GadToolsNatives::sync_list(b, list);
     if (b.r32(list + gt_Total) != top) {
-        draw_list_view(b, window, list);
+        draw_list_view(b, window, list, false);
     }
     return b.ok();
 }
@@ -666,7 +992,7 @@ bool GadTools::release(u32 window, u32 gadget, i32 x, i32 y, u16& code) {
             b.w32(list + gt_Total, kind == kListUpKind ? top - 1 : top + 1);
             GadToolsNatives::sync_list(b, list);
             if (b.r32(list + gt_Total) != top) {
-                draw_list_view(b, window, list);
+                draw_list_view(b, window, list, false);
             }
         }
         return false;
@@ -878,7 +1204,7 @@ void GadTools::draw_slider_level(Bus& b, u32 rp, u32 gadget) {
     gfx.plain_text_in(rp, font, chars, shown);
 }
 
-bool GadTools::render(u32 window, u32 rp, u32 gadget) {
+bool GadTools::draw_gadget(u32 window, u32 rp, u32 gadget, bool in_program) {
     if (machine_ == nullptr || graphics_ == nullptr || rp == 0 || gadget == 0) {
         return true;
     }
@@ -898,7 +1224,7 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     if (!b.ok() || width <= 0 || height <= 0) {
         return true;
     }
-    const RastPortState keep(b, rp);
+    RastPortState keep(b, rp);
     Graphics& gfx = *graphics_;
     const i32 right = left + width - 1;
     const i32 bottom = top + height - 1;
@@ -935,6 +1261,12 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     chrome::AmigaSurface surface_state{gfx, rp};
     const chrome::Surface surface = chrome::amiga_surface(surface_state, depth);
     const Rect box{left, top, right, bottom};
+    // Rows a hook draws are not cleared first: they stay until it does.
+    const bool hooked = kind == LISTVIEW_KIND && window != 0 && intuition_ != nullptr &&
+                        b.r32(gadget + gt_CallBack) != 0;
+    if (hooked) {
+        draw_list_edge(rp, left, top, right, bottom);
+    }
     gfx.set_pens(rp, themed ? 0 : (selected ? kFillPen : 0), 0, ndk::JAM1);
     if (prop) {
         if (intuition_ != nullptr && window != 0) {
@@ -947,8 +1279,10 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
         }
         draw_checkbox(rp, left, top, right, bottom, selected, skin);
     } else if (themed) {
-        gfx.set_pens(rp, 0, 0, ndk::JAM1);
-        gfx.rect_fill(rp, left, top, right, bottom);
+        if (!hooked) {
+            gfx.set_pens(rp, 0, 0, ndk::JAM1);
+            gfx.rect_fill(rp, left, top, right, bottom);
+        }
         if (kind == BUTTON_KIND || kind == CYCLE_KIND) {
             const bool pressed = selected && !disabled;
             if (elementary) {
@@ -970,7 +1304,9 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
             }
         }
     } else if (framed && width > 2 && height > 2) {
-        gfx.rect_fill(rp, left + 1, top + 1, right - 1, bottom - 1);
+        if (!hooked) {
+            gfx.rect_fill(rp, left + 1, top + 1, right - 1, bottom - 1);
+        }
         gfx.set_pens(rp, recessed ? kShadowPen : kShinePen, 0, ndk::JAM1);
         gfx.move(rp, left, bottom);
         gfx.draw_line(rp, left, top);
@@ -1008,8 +1344,20 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
         draw_cycle(b, rp, gadget, left, top, right, bottom, baseline, selected, font, disabled);
     } else if (kind == PALETTE_KIND) {
         draw_palette(b, rp, gadget, left, top, right, bottom);
+    } else if (hooked && !in_program) {
+        queue_list(window, gadget);
+    } else if (hooked) {
+        draw_list_rows(b, window, rp, gadget);
+        // The hook may have done away with either.
+        if (!intuition_->window_open(window)) {
+            keep.forget();
+            return true;
+        }
+        if (hooked_list(gadget) == nullptr) {
+            return true;
+        }
     } else if (kind == LISTVIEW_KIND) {
-        draw_list(b, rp, gadget, left, top, right, bottom, font);
+        draw_list(b, rp, gadget, left, top, right, bottom, font, nullptr);
     }
     const u32 shown = gfx.text_fit(font, reinterpret_cast<const u8*>(text), length, room);
     if (shown != 0) {
@@ -1024,7 +1372,8 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     // A themed button shows that it is disabled in the ink of its text, and
     // a display is never disabled. The dots leave the frame of a slider or a
     // string gadget clear, and a little inside it.
-    const bool dotted = kind != TEXT_KIND && kind != NUMBER_KIND &&
+    // Rows a hook draws have their dots already.
+    const bool dotted = kind != TEXT_KIND && kind != NUMBER_KIND && !hooked &&
                         (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND));
     const bool typed = kind == STRING_KIND || kind == INTEGER_KIND;
     const i32 clear_x = typed ? 6 : prop ? 4 : 0;

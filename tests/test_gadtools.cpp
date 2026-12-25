@@ -2354,6 +2354,455 @@ void mx_gadgets_show_their_choices_and_report_the_one_clicked() {
     r.intuition.set_gadget_release(nullptr);
 }
 
+constexpr u32 GTLV_CallBack = 0x80080053;
+constexpr u32 GTLV_MaxPen = 0x80080054;
+constexpr u32 LV_DRAW = 0x202;
+constexpr u32 LVR_NORMAL = 0;
+constexpr u32 LVR_SELECTED = 1;
+constexpr u32 LVR_NORMALDISABLED = 2;
+constexpr u32 LVR_SELECTEDDISABLED = 8;
+constexpr u32 LVCB_OK = 0;
+constexpr u32 LVCB_UNKNOWN = 1;
+constexpr u32 kRowHook = kData + 0x1400;
+constexpr u32 kRowHookCode = kData + 0x1420;
+constexpr u32 kRowHookAnswer = kData + 0x14F0;
+constexpr u32 kRowLog = kData + 0x2000;
+
+// A window with a list view whose rows a hook of the program draws. The
+// hook notes each call at kRowLog and answers the long at kRowHookAnswer;
+// when that is LVCB_OK it fills the row with pen 3 first.
+struct RowHookRig {
+    GfxRig r;
+    GadTools g;
+    u32 screen = 0;
+    u32 context = 0;
+    u32 list = 0;
+    u32 window = 0;
+    u32 port = 0;
+    u32 wrp = 0;
+
+    explicit RowHookRig(u32 labels, u32 depth = 2, u32 idcmp = IDCMP_GADGETUP) {
+        init_gadtools(r, g);
+        r.intuition.set_gadget_renderer(&GadTools::render_gadget, &g);
+        r.intuition.set_gadget_release(&GadTools::release_gadget);
+        r.intuition.set_gadget_prop_code(&GadTools::prop_gadget_moved);
+        r.intuition.set_gadget_wheel(&GadTools::wheel_gadget);
+        g.set_intuition(&r.intuition);
+        put_new_screen(r, kNewScreen, 640, 400, depth, 0);
+        screen = open_new_screen(r, kNewScreen);
+        CHECK(screen != 0);
+        put_hook();
+        r.cpu().a[0] = kList;
+        context = gt_result(r, g, gadtools_lvo::CreateContext);
+        put_list(r, kHead, kNodes, kEightNames, labels);
+        put_new_gadget(r, 20, 30, 120, 40, 0, 7, 0, 0);
+        list = create_gadget(r, g, LISTVIEW_KIND, context,
+                             r.tags(kTags, {{GTLV_ShowSelected, 0}, {GTLV_Labels, kHead},
+                                            {GTLV_Selected, 1}, {GTLV_CallBack, kRowHook},
+                                            {GTLV_MaxPen, 3}, {TAG_DONE, 0}}));
+        CHECK(list != 0);
+        for (u32 i = 0; i < NewWindow_SIZEOF; ++i) {
+            r.put8(kNewWindow + i, 0);
+        }
+        r.put16(kNewWindow + nw_LeftEdge, 50);
+        r.put16(kNewWindow + nw_TopEdge, 50);
+        r.put16(kNewWindow + nw_Width, 200);
+        r.put16(kNewWindow + nw_Height, 120);
+        r.put8(kNewWindow + nw_BlockPen, 1);
+        r.put32(kNewWindow + nw_IDCMPFlags, idcmp);
+        r.put32(kNewWindow + nw_Flags, WFLG_ACTIVATE | WFLG_BORDERLESS);
+        r.put32(kNewWindow + nw_FirstGadget, context);
+        r.cpu().a[0] = kNewWindow;
+        window = r.result(Base::Intuition, intuition_lvo::OpenWindow);
+        CHECK(window != 0);
+        port = r.get32(window + wd_UserPort);
+        wrp = r.get32(window + wd_RPort);
+    }
+
+    ~RowHookRig() {
+        r.intuition.set_gadget_renderer(nullptr, nullptr);
+        r.intuition.set_gadget_release(nullptr);
+        r.intuition.set_gadget_prop_code(nullptr);
+        r.intuition.set_gadget_wheel(nullptr);
+    }
+
+    void put_hook() {
+        const auto high = [](u32 v) { return v >> 16; };
+        const auto low = [](u32 v) { return v & 0xFFFF; };
+        const u32 gfx = r.graphics.graphics_base();
+        const u32 code[] = {
+            0x48E7, 0x3012,                              // movem.l d2-d3/a3/a6,-(sp)
+            0x47F9, high(kRowLog), low(kRowLog),         // lea kRowLog,a3
+            0x2013,                                      // move.l (a3),d0
+            0x5293,                                      // addq.l #1,(a3)
+            0xEB88,                                      // lsl.l #5,d0
+            0x47F3, 0x0804,                              // lea 4(a3,d0.l),a3
+            0x26CA,                                      // move.l a2,(a3)+
+            0x26D1,                                      // move.l (a1),(a3)+
+            0x26E9, 0x0008,                              // move.l 8(a1),(a3)+
+            0x26E9, 0x000C,                              // move.l 12(a1),(a3)+
+            0x26E9, 0x0010,                              // move.l 16(a1),(a3)+
+            0x26E9, 0x0014,                              // move.l 20(a1),(a3)+
+            0x2069, 0x0004,                              // move.l 4(a1),a0
+            0x26E8, 0x0034,                              // move.l rp_Font(a0),(a3)+
+            0x26E8, 0x0018,                              // move.l rp_Mask(a0),(a3)+
+            0x2039, high(kRowHookAnswer), low(kRowHookAnswer),  // move.l answer,d0
+            0x6634,                                      // bne.s out
+            0x2649,                                      // move.l a1,a3
+            0x2C7C, high(gfx), low(gfx),                 // move.l #GfxBase,a6
+            0x226B, 0x0004,                              // move.l 4(a3),a1
+            0x7003,                                      // moveq #3,d0
+            0x4EAE, 0x10000 - graphics_lvo::SetAPen,     // jsr SetAPen(a6)
+            0x226B, 0x0004,                              // move.l 4(a3),a1
+            0x302B, 0x000C, 0x48C0,                      // move.w 12(a3),d0; ext.l d0
+            0x322B, 0x000E, 0x48C1,                      // move.w 14(a3),d1; ext.l d1
+            0x342B, 0x0010, 0x48C2,                      // move.w 16(a3),d2; ext.l d2
+            0x362B, 0x0012, 0x48C3,                      // move.w 18(a3),d3; ext.l d3
+            0x4EAE, 0x10000 - graphics_lvo::RectFill,    // jsr RectFill(a6)
+            0x7000,                                      // moveq #0,d0
+            0x4CDF, 0x480C,                              // out: movem.l (sp)+,d2-d3/a3/a6
+            0x4E75,                                      // rts
+        };
+        u32 at = kRowHookCode;
+        for (const u32 word : code) {
+            r.put16(at, word);
+            at += 2;
+        }
+        CHECK(at <= kRowHookAnswer);
+        r.jit.flush();
+        r.put32(kRowHook, 0);
+        r.put32(kRowHook + 4, 0);
+        r.put32(kRowHook + 8, kRowHookCode);
+        r.put32(kRowHookAnswer, LVCB_OK);
+        r.put32(kRowLog, 0);
+    }
+
+    u32 calls() { return r.get32(kRowLog); }
+    void forget_calls() { r.put32(kRowLog, 0); }
+    u32 noted(u32 call, u32 field) { return r.get32(kRowLog + 4 + call * 32 + field * 4); }
+
+    void check_row(u32 call, u32 ordinal, u32 row, u32 state) {
+        CHECK_EQ(noted(call, 0), kNodes + ordinal * 0x40);
+        CHECK_EQ(noted(call, 1), LV_DRAW);
+        CHECK_EQ(noted(call, 3), 22u << 16 | (32 + row * 8));
+        CHECK_EQ(noted(call, 4), 121u << 16 | (39 + row * 8));
+        CHECK_EQ(noted(call, 5), state);
+    }
+
+    u32 gt_message() {
+        r.cpu().a[0] = port;
+        return gt_result(r, g, gadtools_lvo::GT_GetIMsg);
+    }
+
+    void refresh() {
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = 0;
+        CHECK_EQ(gt_call(r, g, gadtools_lvo::GT_RefreshWindow), ExitReason::Halt);
+    }
+
+    void click(i32 x, i32 y) {
+        r.intuition.pointer_event(50 + x, 50 + y, 1, 1, 0, true);
+        r.intuition.pointer_event(50 + x, 50 + y, 0, 0, 1, false);
+    }
+
+    void close() {
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+        r.cpu().a[0] = context;
+        gt_result(r, g, gadtools_lvo::FreeGadgets);
+    }
+};
+
+// GTLV_CallBack's hook draws each row: it gets the row's node, its box
+// inside the frame, its state, the screen's DrawInfo and a RastPort in the
+// gadget's font. The window's RastPort stays as it was.
+void a_list_views_hook_draws_its_rows() {
+    RowHookRig h(3);
+    GfxRig& r = h.r;
+    // Opening the window runs no code of the program.
+    CHECK_EQ(h.calls(), 0u);
+    r.cpu().a[0] = h.screen;
+    const u32 draw_info = r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo);
+    CHECK(draw_info != 0);
+    const u32 before = avail_mem(r);
+    std::string state;
+    for (u32 i = 0; i < RastPort_SIZEOF; ++i) {
+        state += static_cast<char>(r.get8(h.wrp + i));
+    }
+    r.cpu().d[3] = 0xCAFE;
+    r.cpu().a[2] = 0x1234;
+    h.refresh();
+    CHECK_EQ(r.cpu().d[3], 0xCAFEu);
+    CHECK_EQ(r.cpu().a[2], 0x1234u);
+    CHECK_EQ(h.calls(), 3u);
+    h.check_row(0, 0, 0, LVR_NORMAL);
+    h.check_row(1, 1, 1, LVR_SELECTED);
+    h.check_row(2, 2, 2, LVR_NORMAL);
+    for (u32 i = 0; i < 3; ++i) {
+        CHECK_EQ(h.noted(i, 2), draw_info);
+        CHECK(h.noted(i, 6) != 0);
+        CHECK_EQ(h.noted(i, 7) >> 8, 0xFF0100u);
+    }
+    for (u32 i = 0; i < RastPort_SIZEOF; ++i) {
+        CHECK_EQ(r.get8(h.wrp + i), static_cast<u32>(static_cast<u8>(state[i])));
+    }
+    CHECK_EQ(avail_mem(r), before);
+    // The rows fill their boxes up to the frame, the unused one is clean.
+    CHECK_EQ(read_pixel(r, h.wrp, 20, 30), kShinePen);
+    CHECK_EQ(read_pixel(r, h.wrp, 21, 31), 0u);
+    CHECK_EQ(read_pixel(r, h.wrp, 22, 32), 3u);
+    CHECK_EQ(read_pixel(r, h.wrp, 121, 55), 3u);
+    CHECK_EQ(read_pixel(r, h.wrp, 122, 55), 0u);
+    CHECK(!box_has_pen(r, h.wrp, 22, 56, 121, 63, 3));
+
+    // Fewer labels leave the rows they no longer reach clean.
+    h.forget_calls();
+    set_list_view(r, h.g, h.list, h.window,
+                  r.tags(kTags, {{GTLV_Labels, 0xFFFFFFFF}, {TAG_DONE, 0}}));
+    CHECK_EQ(h.calls(), 0u);
+    put_list(r, kHead, kNodes, kEightNames, 2);
+    set_list_view(r, h.g, h.list, h.window,
+                  r.tags(kTags, {{GTLV_Labels, kHead}, {ndk::GA_Disabled, 1}, {TAG_DONE, 0}}));
+    CHECK_EQ(h.calls(), 2u);
+    h.check_row(0, 0, 0, LVR_NORMALDISABLED);
+    h.check_row(1, 1, 1, LVR_SELECTEDDISABLED);
+    CHECK_EQ(read_pixel(r, h.wrp, 60, 47), 3u);
+    CHECK(!box_has_pen(r, h.wrp, 22, 48, 121, 63, 3));
+    h.close();
+}
+
+// The scroller, the arrows, the wheel and a click on a row move or mark the
+// rows from input, where no code of the program may run: the rows are drawn
+// when the program fetches its messages, which a message of the scroller
+// has it do and which it never sees.
+void a_list_views_hook_runs_when_the_program_fetches_messages() {
+    RowHookRig h(8, 2, IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEMOVE);
+    GfxRig& r = h.r;
+    h.refresh();
+    CHECK_EQ(h.gt_message(), 0u);
+    const u32 before = avail_mem(r);
+    h.forget_calls();
+
+    // The down arrow, twice before the program looks: drawn once.
+    h.click(124 + 5, 30 + 26 + 5);
+    h.click(124 + 5, 30 + 26 + 5);
+    CHECK_EQ(list_view_top(r, h.g, h.list), 2u);
+    CHECK_EQ(h.calls(), 0u);
+    CHECK(r.get32(h.port + mp_MsgList) != h.port + mp_MsgList + 4);
+    CHECK_EQ(h.gt_message(), 0u);
+    CHECK_EQ(h.calls(), 4u);
+    h.check_row(0, 2, 0, LVR_NORMAL);
+    h.check_row(3, 5, 3, LVR_NORMAL);
+    CHECK_EQ(avail_mem(r), before);
+    h.forget_calls();
+    CHECK_EQ(h.gt_message(), 0u);
+    CHECK_EQ(h.calls(), 0u);
+
+    // The knob dragged to the bottom.
+    r.intuition.pointer_event(50 + 124 + 8, 50 + 30 + 12, 1, 1, 0, true);
+    r.intuition.pointer_event(50 + 124 + 8, 50 + 30 + 25, 1, 0, 0, true);
+    r.intuition.pointer_event(50 + 124 + 8, 50 + 30 + 25, 0, 0, 1, false);
+    CHECK_EQ(list_view_top(r, h.g, h.list), 4u);
+    CHECK_EQ(h.calls(), 0u);
+    CHECK_EQ(h.gt_message(), 0u);
+    CHECK_EQ(h.calls(), 4u);
+    h.check_row(0, 4, 0, LVR_NORMAL);
+    h.forget_calls();
+
+    // The wheel over the rows.
+    r.intuition.pointer_event(50 + 40, 50 + 40, 0, 0, 0, true);
+    r.intuition.wheel_event(4);
+    CHECK_EQ(h.calls(), 0u);
+    CHECK_EQ(h.gt_message(), 0u);
+    CHECK_EQ(h.calls(), 4u);
+    h.check_row(1, 1, 1, LVR_SELECTED);
+    h.forget_calls();
+
+    // A click on the third row: the program gets that message alone.
+    h.click(30, 30 + 2 + 16 + 3);
+    CHECK_EQ(h.calls(), 0u);
+    const u32 msg = h.gt_message();
+    CHECK(msg != 0);
+    CHECK_EQ(r.get32(msg + im_Class), IDCMP_GADGETUP);
+    CHECK_EQ(r.get32(msg + im_IAddress), h.list);
+    CHECK_EQ(r.get16(msg + im_Code), 2u);
+    CHECK_EQ(h.calls(), 4u);
+    h.check_row(1, 1, 1, LVR_NORMAL);
+    h.check_row(2, 2, 2, LVR_SELECTED);
+    reply_msg(r, msg);
+    CHECK_EQ(h.gt_message(), 0u);
+    h.forget_calls();
+
+    // A program that filters its messages itself replies the one it is told
+    // is not for it.
+    h.click(124 + 5, 30 + 26 + 5);
+    const u32 part = get_msg(r, h.port);
+    CHECK(part != 0);
+    CHECK_EQ(h.calls(), 0u);
+    r.cpu().a[1] = part;
+    CHECK_EQ(gt_result(r, h.g, gadtools_lvo::GT_FilterIMsg), 0u);
+    CHECK_EQ(h.calls(), 4u);
+    h.check_row(0, 1, 0, LVR_NORMAL);
+    reply_msg(r, part);
+    CHECK_EQ(get_msg(r, h.port), 0u);
+    // Any other message is the program's, whatever its IAddress is.
+    r.put32(kMessage + im_Class, IDCMP_RAWKEY);
+    r.put32(kMessage + im_IAddress, 0xFFFFFFF1);
+    r.cpu().a[1] = kMessage;
+    CHECK_EQ(gt_result(r, h.g, gadtools_lvo::GT_FilterIMsg), kMessage);
+    r.put32(kMessage + im_Class, IDCMP_GADGETUP);
+    r.cpu().a[1] = kMessage;
+    CHECK_EQ(gt_result(r, h.g, gadtools_lvo::GT_FilterIMsg), kMessage);
+    h.close();
+}
+
+// Intuition drawing a window's gadgets leaves the rows a hook drew as they
+// are until the program draws them again.
+void a_window_drawn_again_keeps_the_rows_of_a_hook() {
+    for (const u32 depth : {2u, 5u, 6u}) {
+        RowHookRig h(4, depth);
+        GfxRig& r = h.r;
+        h.refresh();
+        CHECK_EQ(h.gt_message(), 0u);
+        const std::string rows = pixels_of(r, h.wrp, 20, 30, 123, 65);
+        h.forget_calls();
+        r.cpu().a[0] = h.context;
+        r.cpu().a[1] = h.window;
+        r.cpu().a[2] = 0;
+        r.cpu().d[0] = 0xFFFFFFFF;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+        CHECK_EQ(h.calls(), 0u);
+        CHECK(pixels_of(r, h.wrp, 20, 30, 123, 65) == rows);
+        CHECK_EQ(h.gt_message(), 0u);
+        CHECK_EQ(h.calls(), 4u);
+        CHECK(pixels_of(r, h.wrp, 20, 30, 123, 65) == rows);
+        h.close();
+    }
+}
+
+// The rows of a list view without a hook, for the comparisons below.
+std::string plain_rows(u32 labels) {
+    RowHookRig h(labels);
+    GfxRig& r = h.r;
+    h.r.put32(kRowHook + 8, 0);
+    h.refresh();
+    CHECK_EQ(h.calls(), 0u);
+    const std::string rows = pixels_of(r, h.wrp, 20, 30, 123, 65);
+    CHECK(box_has_pen(r, h.wrp, 24, 32, 70, 39, kTextPen));
+    CHECK_EQ(read_pixel(r, h.wrp, 100, 41), kFillPen);
+    h.close();
+    return rows;
+}
+
+// A row whose hook does not know the message is drawn as any other list
+// view's, over whatever was there.
+void a_row_its_hook_does_not_know_is_drawn_the_ordinary_way() {
+    const std::string plain = plain_rows(3);
+    RowHookRig h(3);
+    GfxRig& r = h.r;
+    h.refresh();
+    CHECK(pixels_of(r, h.wrp, 20, 30, 123, 65) != plain);
+    h.forget_calls();
+    r.put32(kRowHookAnswer, LVCB_UNKNOWN);
+    h.refresh();
+    CHECK_EQ(h.calls(), 3u);
+    CHECK(pixels_of(r, h.wrp, 20, 30, 123, 65) == plain);
+    h.close();
+}
+
+// A hook that faults ends the run as any fault of the program does. It is
+// not called again for the rows after, which are drawn the ordinary way,
+// and nothing of the call stays allocated.
+void a_list_views_faulting_hook_leaves_ordinary_rows() {
+    const std::string plain = plain_rows(3);
+    RowHookRig h(3);
+    GfxRig& r = h.r;
+    h.refresh();
+    CHECK_EQ(h.gt_message(), 0u);
+    const u32 before = avail_mem(r);
+    h.forget_calls();
+    // addq.l #1,kRowLog; move.l $FFFFFFF0,d0; rts
+    const u32 code[] = {0x52B9, kRowLog >> 16, kRowLog & 0xFFFF, 0x2039, 0xFFFF, 0xFFF0, 0x4E75};
+    for (u32 i = 0; i < 7; ++i) {
+        r.put16(kRowHookCode + 2 * i, code[i]);
+    }
+    r.jit.flush();
+    r.cpu().a[0] = h.window;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(gt_call(r, h.g, gadtools_lvo::GT_RefreshWindow), ExitReason::BusError);
+    CHECK_EQ(h.calls(), 1u);
+    CHECK(pixels_of(r, h.wrp, 20, 30, 123, 65) == plain);
+    CHECK_EQ(avail_mem(r), before);
+
+    // The same from input, when the program fetches its messages.
+    h.forget_calls();
+    r.intuition.pointer_event(50 + 40, 50 + 40, 0, 0, 0, true);
+    h.click(30, 30 + 2 + 16 + 3);
+    CHECK_EQ(h.calls(), 0u);
+    r.cpu().a[0] = h.port;
+    CHECK_EQ(gt_call(r, h.g, gadtools_lvo::GT_GetIMsg), ExitReason::BusError);
+    CHECK_EQ(h.calls(), 1u);
+    h.close();
+}
+
+// A hook may close the window its rows are in: no row after it is drawn and
+// nothing is written to the window's memory any more.
+void a_list_views_hook_may_close_its_window() {
+    RowHookRig h(4);
+    GfxRig& r = h.r;
+    h.refresh();
+    CHECK_EQ(h.gt_message(), 0u);
+    h.forget_calls();
+    h.click(124 + 5, 30 + 26 + 5);
+    const u32 intuition = r.intuition.intuition_base();
+    const u32 code[] = {0x52B9, kRowLog >> 16, kRowLog & 0xFFFF,       // addq.l #1,kRowLog
+                        0x207C, h.window >> 16, h.window & 0xFFFF,     // move.l #window,a0
+                        0x2C7C, intuition >> 16, intuition & 0xFFFF,   // move.l #base,a6
+                        0x4EAE, 0x10000 - intuition_lvo::CloseWindow,  // jsr CloseWindow(a6)
+                        0x23FC, 0xA5A5, 0xA5A5, h.wrp >> 16, h.wrp & 0xFFFF,  // mark rp_Layer
+                        0x33FC, 0xA5A5, (h.wrp + rp_cp_x) >> 16,
+                        (h.wrp + rp_cp_x) & 0xFFFF,                    // mark rp_cp_x
+                        0x7000, 0x4E75};                               // moveq #0,d0; rts
+    u32 at = kRowHookCode;
+    for (const u32 word : code) {
+        r.put16(at, word);
+        at += 2;
+    }
+    r.jit.flush();
+    r.cpu().a[0] = h.window;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(gt_call(r, h.g, gadtools_lvo::GT_RefreshWindow), ExitReason::Halt);
+    CHECK_EQ(h.calls(), 1u);
+    CHECK(!r.intuition.window_open(h.window));
+    CHECK_EQ(r.get16(h.wrp + rp_cp_x), 0xA5A5u);
+    r.cpu().a[0] = h.context;
+    gt_result(r, h.g, gadtools_lvo::FreeGadgets);
+}
+
+// Freeing a list view takes back the message of its scroller, whose memory
+// the next gadget may get; closing its window or taking it out of the window
+// forgets the rows still to be drawn.
+void a_freed_list_views_messages_go_with_it() {
+    RowHookRig h(8);
+    GfxRig& r = h.r;
+    h.refresh();
+    CHECK_EQ(h.gt_message(), 0u);
+    h.forget_calls();
+    h.click(124 + 5, 30 + 26 + 5);
+    CHECK(r.get32(h.port + mp_MsgList) != h.port + mp_MsgList + 4);
+    r.cpu().a[0] = h.window;
+    r.cpu().a[1] = h.context;
+    r.cpu().d[0] = 0xFFFFFFFF;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RemoveGList), ExitReason::Halt);
+    r.cpu().a[0] = h.context;
+    gt_result(r, h.g, gadtools_lvo::FreeGadgets);
+    CHECK_EQ(get_msg(r, h.port), 0u);
+    CHECK_EQ(h.gt_message(), 0u);
+    CHECK_EQ(h.calls(), 0u);
+    r.cpu().a[0] = h.window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+}
+
 int main() {
     mx_gadgets_show_their_choices_and_report_the_one_clicked();
     the_wheel_moves_sliders_and_scrollers();
@@ -2364,6 +2813,13 @@ int main() {
     a_shorter_level_clears_the_wider_one();
     list_views_lay_out_their_parts_and_show_the_selected_label();
     a_list_view_draws_its_rows_and_arrows();
+    a_list_views_hook_draws_its_rows();
+    a_list_views_hook_runs_when_the_program_fetches_messages();
+    a_window_drawn_again_keeps_the_rows_of_a_hook();
+    a_row_its_hook_does_not_know_is_drawn_the_ordinary_way();
+    a_list_views_faulting_hook_leaves_ordinary_rows();
+    a_list_views_hook_may_close_its_window();
+    a_freed_list_views_messages_go_with_it();
     list_arrows_take_the_look_of_the_surface();
     a_list_view_in_a_window_reports_rows_and_scrolls_by_itself();
     the_wheel_scrolls_the_list_view_under_the_pointer();

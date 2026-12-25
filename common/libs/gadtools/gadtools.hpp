@@ -142,8 +142,13 @@ public:
     // Intuition calls it when a button is pressed or let go. False for a
     // GENERIC_KIND gadget, which its program draws, as Intuition does any
     // other boolean gadget.
+    // It may do so outside the program's task: the rows of a list view the
+    // program's hook draws stay as they are until the program fetches its
+    // messages.
     // helper: draws a gadget from gadtools' own data
-    bool render(u32 window, u32 rp, u32 gadget);
+    bool render(u32 window, u32 rp, u32 gadget) {
+        return draw_gadget(window, rp, gadget, false);
+    }
     // helper: the render callback
     static bool render_gadget(void* ctx, u32 window, u32 rp, u32 gadget) {
         return static_cast<GadTools*>(ctx)->render(window, rp, gadget);
@@ -230,11 +235,18 @@ private:
                  chrome::Skin skin);
     void draw_palette(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
                       i32 bottom);
+    // Draws a gadget; in_program tells that a function the program called
+    // does, so that the program's own code may be run.
+    bool draw_gadget(u32 window, u32 rp, u32 gadget, bool in_program);
+    // The rows, drawn by the program's hook unless hook is null.
+    class RowHook;
     void draw_list(native::Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 right,
-                   i32 bottom, u32 font);
+                   i32 bottom, u32 font, RowHook* hook);
+    void draw_list_rows(native::Bus& b, u32 window, u32 rp, u32 gadget);
+    void draw_list_edge(u32 rp, i32 left, i32 top, i32 right, i32 bottom);
     void draw_list_arrow(native::Bus& b, u32 rp, i32 left, i32 top, i32 width, i32 height,
                          bool down, bool pressed);
-    void draw_list_view(native::Bus& b, u32 window, u32 gadget);
+    void draw_list_view(native::Bus& b, u32 window, u32 gadget, bool in_program);
     void ghost(u32 rp, u32 flags, i32 left, i32 top, i32 right, i32 bottom);
     // A slider's level as text beside its box, when it has a level format.
     void draw_slider_level(native::Bus& b, u32 rp, u32 gadget);
@@ -243,6 +255,24 @@ private:
     // Draws the levels of sliders moved since the program last fetched a
     // message from port, whose level text needs its own function.
     void draw_pending_levels(native::Bus& b, u32 port);
+    // A list view whose rows a hook of the program draws. Input and
+    // Intuition's refreshes only note in window that its rows are to be
+    // drawn, and send a message from its scroller to have the program fetch
+    // its messages, which draws them. window is 0 for nothing to draw, told
+    // the window the last message was of.
+    struct HookedList {
+        u32 list;
+        u32 scroller;
+        u32 window;
+        u32 told;
+    };
+    HookedList* hooked_list(u32 list);
+    void keep_hooked_list(native::Bus& b, u32 list);
+    void forget_hooked_list(u32 list);
+    void queue_list(u32 window, u32 list);
+    void draw_pending_lists(native::Bus& b, u32 port);
+    // Whether the message is one queue_list sent.
+    bool is_list_message(native::Bus& b, u32 message) const;
     // The font of the VisualInfo at vi; the default screen's for 0 or for
     // what is no VisualInfo, and 0, the built-in font, without one.
     u32 visual_font(native::Bus& b, u32 vi) const;
@@ -266,6 +296,7 @@ private:
     };
     static constexpr u32 kPendingLevels = 256;
     std::vector<PendingLevel> pending_levels_;
+    std::vector<HookedList> hooked_lists_;
     NativeVector vectors_[kVectors]{};
     FunctionSlot slots_[kVectors]{};
 };

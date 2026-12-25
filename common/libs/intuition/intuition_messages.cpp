@@ -128,7 +128,7 @@ void Intuition::flush_window_messages(u32 port) {
     }
 }
 
-void Intuition::remove_window_messages(u32 port, u32 window) {
+void Intuition::remove_window_messages(u32 port, u32 window, u32 gadget) {
     if (port == 0 || window == 0 || exec_ == nullptr || machine_ == nullptr) {
         return;
     }
@@ -140,7 +140,8 @@ void Intuition::remove_window_messages(u32 port, u32 window) {
         if (!b.ok() || succ == 0) {
             break;
         }
-        if (is_tracked_message(node) && b.r32(node + ndk::im_IDCMPWindow) == window) {
+        if (is_tracked_message(node) && b.r32(node + ndk::im_IDCMPWindow) == window &&
+            (gadget == 0 || b.r32(node + ndk::im_IAddress) == gadget)) {
             const u32 pred = b.r32(node + ndk::LN_PRED);
             if (!b.ok()) {
                 break;
@@ -207,6 +208,33 @@ bool Intuition::tell_console(const WindowRecord& rec, u32 idcmp_class, u16 code,
     input.micros = static_cast<u32>(us % 1000000);
     rec.console_hook(rec.console_ctx, rec.addr, input);
     return true;
+}
+
+bool Intuition::post_gadget_message(u32 window, u32 gadget) {
+    // Of a class the window did not ask for, its console would hear.
+    const u32 idcmp = window_idcmp(window);
+    for (const u32 idcmp_class :
+         {ndk::IDCMP_GADGETUP, ndk::IDCMP_GADGETDOWN, ndk::IDCMP_MOUSEMOVE}) {
+        if ((idcmp & idcmp_class) != 0) {
+            return post_intuimessage(window, idcmp_class, 0, gadget);
+        }
+    }
+    return false;
+}
+
+bool Intuition::gadget_message_waiting(u32 window, u32 gadget) const {
+    Bus b(*machine_);
+    return std::any_of(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
+        return b.r32(tracked.message + ndk::im_IDCMPWindow) == window &&
+               b.r32(tracked.message + ndk::im_IAddress) == gadget;
+    });
+}
+
+void Intuition::drop_gadget_messages(u32 window, u32 gadget) {
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec != nullptr && gadget != 0) {
+        remove_window_messages(rec->user_port, window, gadget);
+    }
 }
 
 bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iaddress,

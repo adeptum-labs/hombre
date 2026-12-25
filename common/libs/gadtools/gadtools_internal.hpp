@@ -100,6 +100,8 @@ inline constexpr u32 gt_LevelFunc = gt_LevelFormat + 4;
 inline constexpr u32 gt_LevelArg = gt_LevelFunc + 4;
 inline constexpr u32 gt_LevelLen = gt_LevelArg + 4;
 inline constexpr u32 gt_LevelPlace = gt_LevelLen + 2;
+// The Hook of the program that draws a list view's rows, 0 for none.
+inline constexpr u32 gt_CallBack = gt_LevelPlace + 2;
 inline constexpr u16 kOptBorder = 0x1;
 
 // The parts of a list view, which no program asks for.
@@ -157,6 +159,9 @@ public:
         b.w32(rp + ndk::rp_AreaPtrn, 0);
     }
     ~RastPortState() {
+        if (rp_ == 0) {
+            return;
+        }
         b_.w8(rp_ + ndk::rp_FgPen, fg_);
         b_.w8(rp_ + ndk::rp_BgPen, bg_);
         b_.w8(rp_ + ndk::rp_DrawMode, mode_);
@@ -164,6 +169,8 @@ public:
         b_.w16(rp_ + ndk::rp_cp_y, y_);
         b_.w32(rp_ + ndk::rp_AreaPtrn, pattern_);
     }
+    // The RastPort is gone, with its window.
+    void forget() { rp_ = 0; }
     RastPortState(const RastPortState&) = delete;
     RastPortState& operator=(const RastPortState&) = delete;
 
@@ -288,7 +295,7 @@ struct GadToolsNatives {
 
     static void reply_imsg(void* ctx, Machine& m);
 
-    static void filter_imsg(void*, Machine& m) { native::set_result(m, m.cpu.a[1]); }
+    static void filter_imsg(void* ctx, Machine& m);
 
     static void post_filter_imsg(void*, Machine& m) { native::set_result(m, m.cpu.a[1]); }
 

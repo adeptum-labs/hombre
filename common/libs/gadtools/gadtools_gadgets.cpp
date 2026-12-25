@@ -41,7 +41,7 @@ constexpr u32 gt_CopyBytes = 64;
 // How a slider shows its level: the format string and the display function
 // the program gave, the one argument the format takes, the characters its
 // field holds and where the field is placed.
-constexpr u32 kGadgetBytes = gt_LevelPlace + 2;
+constexpr u32 kGadgetBytes = gt_CallBack + 4;
 constexpr u32 kMaxCycleLabels = 256;
 constexpr u32 kMaxPaletteColors = 256;
 constexpr u16 kOptScaled = 0x4;
@@ -87,6 +87,8 @@ constexpr u32 kDefaultSliderMax = 15;
 constexpr u32 GTLV_Top = 0x80080005;
 constexpr u32 GTLV_ReadOnly = 0x80080007;
 constexpr u32 GTLV_ScrollWidth = 0x80080008;
+constexpr u32 GTLV_CallBack = 0x80080053;
+constexpr u32 GTLV_MaxPen = 0x80080054;
 constexpr u32 LAYOUTA_Spacing = 0x80038002;
 // The size of a button not scaled, MX_WIDTH by MX_HEIGHT.
 constexpr u32 kMxWidth = 17;
@@ -177,6 +179,7 @@ void GadToolsNatives::drop_gadgets(GadTools& g, Bus& b, u32 gadget) {
         const u32 next = b.r32(gadget + gg_NextGadget);
         // A gadget of the program's own in the chain is its to free.
         if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) != 0) {
+            g.forget_hooked_list(gadget);
             drop_text_copy(g, b, gadget);
             g.graphics_->close_font(b.r32(gadget + gt_Font));
             g.exec_->free_mem(gadget, kGadgetBytes);
@@ -405,6 +408,14 @@ void GadToolsNatives::apply_tags(GadTools& g, Bus& b, u32 gadget, u32 tags, bool
             if (creating && data != 0) {
                 b.w16(gadget + gt_RowHeight, data > 0x7FFF ? 0x7FFF : data);
             }
+            break;
+        case GTLV_CallBack:
+            if (creating) {
+                b.w32(gadget + gt_CallBack, data);
+            }
+            break;
+        case GTLV_MaxPen:
+            // Rows are always drawn in all planes.
             break;
         case LAYOUTA_Spacing:
             // GTMX_Spacing wins over it.
@@ -821,6 +832,7 @@ u32 GadToolsNatives::make_gadget(GadTools& g, Bus& b, u32 kind, u32 previous, u3
             g.exec_->free_mem(gadget, kGadgetBytes);
             return 0;
         }
+        g.keep_hooked_list(b, gadget);
         sync_list(b, gadget);
         show_selected(g, b, 0, gadget);
     }
@@ -864,9 +876,9 @@ void GadToolsNatives::set_attrs(GadTools& g, Bus& b, u32 gadget, u32 window, u32
                 g.draw_slider_level(b, b.r32(window + ndk::wd_RPort), gadget);
             }
         } else if (kind == LISTVIEW_KIND) {
-            g.draw_list_view(b, window, gadget);
+            g.draw_list_view(b, window, gadget, true);
         } else {
-            g.render(window, b.r32(window + ndk::wd_RPort), gadget);
+            g.draw_gadget(window, b.r32(window + ndk::wd_RPort), gadget, true);
         }
     }
 }
