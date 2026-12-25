@@ -129,6 +129,8 @@ void ExecOps::add_port_lvo(void* ctx, Machine& m) {
         fault_null(b);
         return;
     }
+    // The caller sets the name and priority; the message list is made here.
+    new_list(b, port + mp_MsgList, NT_MESSAGE);
     add_tail(b, e.base_ + PortList, port);
 }
 

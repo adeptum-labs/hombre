@@ -4249,6 +4249,45 @@ void add_find_remove_port_by_name() {
     g_exec.delete_port(port2);
 }
 
+// The caller of AddPort sets the name and priority only: AddPort makes the
+// message list, whatever the memory held before.
+void add_port_prepares_the_message_list() {
+    Rig r;
+    make_test_task(r);
+    const u32 port = kData + 0x300;
+    const u32 msg = kData + 0x340;
+    for (const u8 fill : {u8{0}, u8{0xA5}}) {
+        for (u32 i = 0; i < LH_SIZE; ++i) {
+            r.put8(port + mp_MsgList + i, fill);
+        }
+        r.put32(port + LN_NAME, r.str(kNames, "bare.port"));
+        r.put8(port + LN_PRI, 0);
+        r.put8(port + mp_Flags, PA_IGNORE);
+        for (u32 i = 0; i < 20; ++i) {
+            r.put8(msg + i, 0);
+        }
+        r.put32(msg + mn_ReplyPort, port);
+        r.cpu().exit = ExitReason::None;
+
+        r.cpu().a[1] = port;
+        CHECK_EQ(r.exec(exec_lvo::AddPort), ExitReason::Halt);
+        r.cpu().a[0] = port;
+        CHECK_EQ(r.exec(exec_lvo::GetMsg), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], 0u);
+        CHECK_EQ(r.get8(port + mp_MsgList + LH_TYPE), u32{NT_MESSAGE});
+
+        r.cpu().a[1] = msg;
+        CHECK_EQ(r.exec(exec_lvo::ReplyMsg), ExitReason::Halt);
+        r.cpu().a[0] = port;
+        CHECK_EQ(r.exec(exec_lvo::GetMsg), ExitReason::Halt);
+        CHECK_EQ(r.cpu().d[0], msg);
+
+        r.cpu().exit = ExitReason::None;
+        r.cpu().a[1] = port;
+        CHECK_EQ(r.exec(exec_lvo::RemPort), ExitReason::Halt);
+    }
+}
+
 void signal_sets_the_bit_for_the_current_task_only() {
     Rig r;
     const u32 task = make_test_task(r);
@@ -11778,6 +11817,7 @@ int main() {
     reply_msg_without_a_reply_port_marks_the_message_free();
     reply_msg_runs_the_registered_handler_instead_of_queueing();
     add_find_remove_port_by_name();
+    add_port_prepares_the_message_list();
     signal_sets_the_bit_for_the_current_task_only();
     null_and_unreadable_port_pointers_fault_cleanly();
     add_task_populates_lists_stack_and_d0();
