@@ -26,6 +26,7 @@
 #include "../boopsi/boopsi.hpp"
 #include "../chrome_palette.hpp"
 #include "../graphics/graphics.hpp"
+#include "../raster_text.hpp"
 #include "../graphics/lock_set.hpp"
 #include "chrome_amiga.hpp"
 #include "chrome_paint.hpp"
@@ -313,17 +314,17 @@ struct MenuTarget {
     const raster::Clip& clip;
 };
 
-// The guest string at text in font, cut to the whole characters that fit
-// before right, with its baseline at baseline.
-void draw_guest_text(const MenuTarget& t, u8 pen, u32 font, i32 x, i32 baseline, u32 text,
-                     i32 right) {
+// The guest string at text in font and style, cut to the whole characters
+// that fit before right, with its baseline at baseline.
+void draw_guest_text(const MenuTarget& t, u8 pen, u32 font, const raster::TextStyle& style, i32 x,
+                     i32 baseline, u32 text, i32 right) {
     u8 chars[kMaxTitleChars];
     const i32 room = right - x + 1;
     const u32 length = read_title(t.b, text, chars);
     const u32 fitting = t.b.ok() && room > 0 ? t.graphics.text_fit(font, chars, length, room) : 0;
     if (fitting != 0) {
-        t.graphics.text_on(t.b, t.bitmap, t.bitmap_addr, t.clip, pen, font, x, baseline, chars,
-                           fitting);
+        t.graphics.text_on(t.b, t.bitmap, t.bitmap_addr, t.clip, pen, font, style, x, baseline,
+                           chars, fitting);
     }
 }
 
@@ -577,7 +578,8 @@ void draw_menu_items(const MenuTarget& t, const menu_layout::Item* items, const 
             label = pens.ghost;
             shortcut = pens.ghost;
         }
-        // An item whose IntuiText names a font in memory is drawn in it.
+        // An item whose IntuiText names a font in memory is drawn in it and
+        // the styles asked for with it, its command key without them.
         const u32 own = item.font != 0 ? t.graphics.open_font(item.font) : 0;
         const u32 font = own != 0 ? own : metrics.font;
         Graphics::FontMetrics cell{metrics.font_height, metrics.font_baseline,
@@ -601,8 +603,8 @@ void draw_menu_items(const MenuTarget& t, const menu_layout::Item* items, const 
             draw_glyph(b, bitmap, clip, kAmigaKeyGlyph, kAmigaKeyGlyphWidth, kAmigaKeyGlyphHeight,
                        key_x, centred(text_top, cell.y_size, kAmigaKeyGlyphHeight), shortcut);
             if (item.command != 0) {
-                t.graphics.text_on(b, bitmap, t.bitmap_addr, clip, shortcut, font, letter_x,
-                                   baseline, &item.command, 1);
+                t.graphics.text_on(b, bitmap, t.bitmap_addr, clip, shortcut, font,
+                                   raster::TextStyle{}, letter_x, baseline, &item.command, 1);
             }
             text_right = key_x - 4;
         } else if (item.sub != 0) {
@@ -611,7 +613,8 @@ void draw_menu_items(const MenuTarget& t, const menu_layout::Item* items, const 
                        arrow_x, centred(text_top, cell.y_size, kSubmenuGlyphHeight), shortcut);
             text_right = arrow_x - 4;
         }
-        draw_guest_text(t, label, font, text_x, baseline, item.label, text_right);
+        draw_guest_text(t, label, font, t.graphics.asked_style(item.font, own), text_x, baseline,
+                        item.label, text_right);
         if (own != 0) {
             t.graphics.close_font(own);
         }
@@ -723,8 +726,8 @@ void part_text(void* ctx, u32 font, i32 x, i32 baseline, u8 pen, const u8* chars
     if (clip.x0 > clip.x1 || clip.y0 > clip.y1) {
         return;
     }
-    s.graphics.text_on(s.b, v.bitmap, v.bitmap_addr, clip, pen, font, x + v.origin_x,
-                       baseline + v.origin_y, chars, count);
+    s.graphics.text_on(s.b, v.bitmap, v.bitmap_addr, clip, pen, font, raster::TextStyle{},
+                       x + v.origin_x, baseline + v.origin_y, chars, count);
 }
 
 }
@@ -918,7 +921,8 @@ void draw_menu(Graphics& graphics, Bus& b, const raster::Bitmap& bitmap, const R
         } else if (!enabled && pens.modern) {
             pen = pens.ghost;
         }
-        draw_guest_text(target, pen, menu.metrics.font, title.x0 + kMenuTitleInset, baseline,
+        draw_guest_text(target, pen, menu.metrics.font, raster::TextStyle{},
+                        title.x0 + kMenuTitleInset, baseline,
                         menu.titles[i].name, title.x1 - 4);
         finish_classic_entry(target, Rect{title.x0, 0, title.x1, line - 1}, open, !enabled, pens);
     }

@@ -795,11 +795,12 @@ u32 Graphics::styled_text_in(u32 rp, u32 font, const raster::TextStyle& style, c
 }
 
 u32 Graphics::text_on(Bus& b, const raster::Bitmap& bitmap, u32 bitmap_addr,
-                      const raster::Clip& clip, u8 pen, u32 font, i32 x, i32 baseline,
-                      const u8* chars, u32 count) {
+                      const raster::Clip& clip, u8 pen, u32 font,
+                      const raster::TextStyle& style, i32 x, i32 baseline, const u8* chars,
+                      u32 count) {
     raster::Font loaded = raster::builtin_font();
-    raster::TextStyle style;
-    if (chars == nullptr || !text_font(b, 0, font, loaded, style)) {
+    raster::TextStyle none;
+    if (chars == nullptr || !text_font(b, 0, font, loaded, none)) {
         return 0;
     }
     const raster::Pens pens{pen, 0, static_cast<u8>(ndk::JAM1)};
@@ -807,6 +808,18 @@ u32 Graphics::text_on(Bus& b, const raster::Bitmap& bitmap, u32 bitmap_addr,
     raster::draw_text(b, bitmap, clip, pens, loaded, style, x, baseline, chars, count, advance,
                       blend_for(bitmap_addr, bitmap.depth));
     return advance;
+}
+
+raster::TextStyle Graphics::asked_style(u32 attr, u32 font) const {
+    constexpr u32 kSoftStyles = ndk::FSF_UNDERLINED | ndk::FSF_BOLD | ndk::FSF_ITALIC;
+    raster::TextStyle style;
+    if (attr != 0 && font != 0) {
+        Bus b(*machine_);
+        const u32 algo =
+            b.r8(attr + ndk::ta_Style) & kSoftStyles & ~b.r8(font + ndk::tf_Style);
+        style.algo = b.ok() ? algo : 0;
+    }
+    return style;
 }
 
 u32 Graphics::draw_text(u32 rp, const u8* chars, u32 count, bool own_font) {

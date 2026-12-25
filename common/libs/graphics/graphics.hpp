@@ -245,11 +245,16 @@ public:
                        u32 count);
     // Draws the characters in font, 0 for the built-in one, in pen on the
     // BitMap at bitmap_addr, loaded as bitmap, from x with their baseline
-    // at baseline, antialiased as Text is. How far a pen would move.
+    // at baseline and in the style given, antialiased as Text is. How far a
+    // pen would move.
     // helper: Hombre's own drawing
     u32 text_on(native::Bus& b, const raster::Bitmap& bitmap, u32 bitmap_addr,
-                const raster::Clip& clip, u8 pen, u32 font, i32 x, i32 baseline,
-                const u8* chars, u32 count);
+                const raster::Clip& clip, u8 pen, u32 font, const raster::TextStyle& style,
+                i32 x, i32 baseline, const u8* chars, u32 count);
+    // The style to draw text in font with for the TextAttr that asked for it:
+    // the styles asked for which the font does not have of its own.
+    // helper: reads the two structures
+    raster::TextStyle asked_style(u32 attr, u32 font) const;
 
     void init_rastport(u32 rp);  // gate: InitRastPort
     // helper: sets the three pens through their gates

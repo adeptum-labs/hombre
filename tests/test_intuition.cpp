@@ -35,7 +35,9 @@
 #include "hardware/video_timing.hpp"
 
 #include <cstring>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace hombre;
@@ -11087,6 +11089,65 @@ void menu_bar_and_boxes_follow_the_screen_font() {
     reply_msg(r, msg);
 }
 
+// A menu item's text is drawn in the styles its ITextFont asks for, its
+// command key without them.
+void menu_items_are_drawn_in_their_styles() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_two_title_strip(r);
+    r.str(kTitle, "HH");
+    r.str(kTitle + 0x40, "topaz.font");
+    const u32 attr = kBuffer;
+    r.put32(attr, kTitle + 0x40);
+    r.put16(attr + ta_YSize, 8);
+    put_item(r, kItemA0, kFillA0, kTitle, 0, 0, 100, 12, ITEMTEXT | ITEMENABLED | COMMSEQ, 0, 0, 0,
+             'H');
+    r.put32(kFillA0 + 8, attr);
+    const u32 window = open_menu_window(r, WFLG_ACTIVATE, kMenuIdcmp);
+    set_strip(r, window, kMenuA);
+
+    // The pixels of the open item's label and those of its command key.
+    const auto drawn = [&](u32 style) {
+        r.put8(attr + ta_Style, style);
+        menu_press(r, 300, 50);
+        menu_move(r, 20, 5);
+        std::vector<u32> label;
+        std::vector<u32> key;
+        for (i32 y = 16; y < 30; ++y) {
+            for (i32 x = 3; x < 100; ++x) {
+                (x < 45 ? label : key).push_back(screen_pixel(r, screen, x, y));
+            }
+        }
+        menu_release(r, 300, 50);
+        reply_msg(r, window_message(r, window));
+        return std::pair{label, key};
+    };
+    const auto plain = drawn(0);
+    const auto ink = [](const std::vector<u32>& pixels) {
+        std::map<u32, u32> pens;
+        for (const u32 pen : pixels) {
+            ++pens[pen];
+        }
+        u32 most = 0;
+        for (const auto& [pen, count] : pens) {
+            most = std::max(most, count);
+        }
+        return static_cast<u32>(pixels.size()) - most;
+    };
+    CHECK(ink(plain.first) != 0 && ink(plain.second) != 0);
+    CHECK(drawn(0) == plain);
+    for (const u32 style : {FSF_BOLD, FSF_ITALIC, FSF_UNDERLINED}) {
+        const auto styled = drawn(style);
+        CHECK(styled.first != plain.first);
+        CHECK(styled.second == plain.second);
+        if (style != FSF_ITALIC) {
+            CHECK(ink(styled.first) > ink(plain.first));
+        }
+    }
+}
+
 void menu_right_press_opens_the_bar_and_the_second_item_picks() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -16472,6 +16533,7 @@ int main() {
     item_address_follows_the_menu_numbers();
     on_menu_and_off_menu_follow_the_menu_numbers();
     report_mouse_sets_the_window_flag();
+    menu_items_are_drawn_in_their_styles();
     menu_right_press_opens_the_bar_and_the_second_item_picks();
     menu_release_over_nothing_posts_menunull();
     menu_disabled_item_posts_menunull();

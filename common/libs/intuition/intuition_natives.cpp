@@ -805,13 +805,8 @@ void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 le
         if (chars != 0) {
             const u32 own = open_itext_font(in, b, it);
             const u32 font = own != 0 ? own : b.r32(rp + ndk::rp_Font);
-            raster::TextStyle drawn = style;
-            if (own != 0) {
-                constexpr u32 kSoftStyles =
-                    ndk::FSF_UNDERLINED | ndk::FSF_BOLD | ndk::FSF_ITALIC;
-                drawn.algo = b.r8(b.r32(it + kItTextFont) + ndk::ta_Style) & kSoftStyles &
-                             ~b.r8(own + ndk::tf_Style);
-            }
+            const raster::TextStyle drawn =
+                own != 0 ? in.graphics_->asked_style(b.r32(it + kItTextFont), own) : style;
             in.graphics_->set_pens(rp, front, back, mode);
             in.graphics_->move(rp, x, y + in.graphics_->font_metrics(font).baseline);
             in.graphics_->styled_text_in(rp, font, drawn, buffer, chars);
