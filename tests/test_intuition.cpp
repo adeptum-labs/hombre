@@ -15869,6 +15869,49 @@ void a_requester_body_is_painted_again_for_a_new_theme() {
     CHECK_EQ(window_pixel(r, window, x, y), static_cast<u32>(chrome::kFrameLight));
 }
 
+// The field of a requester's text is as wide as its row of buttons, and the
+// lines stand in its middle as one block.
+void a_requesters_text_is_centred_over_its_buttons() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    r.str(kEasyTitle, "R");
+    r.str(kEasyText, "HH\nHHHHHH");
+    r.str(kEasyGadgets, "A long button|A long button|A long button");
+    put_easy(r, kEasy, 0, kEasyTitle, kEasyText, kEasyGadgets);
+    const u32 window = build_requester(r, 0, kEasy, 0, 0);
+    CHECK(window != 0);
+    const Rect field = IntuitionTest::text_box(r.intuition, window);
+    CHECK_EQ(field.x0, IntuitionTest::button(r.intuition, window, 0).x0);
+    CHECK_EQ(field.x1, IntuitionTest::button(r.intuition, window, 2).x1);
+
+    const u32 paper = window_pixel(r, window, field.x0 + 4, field.y0 + 4);
+    std::vector<i32> starts;
+    i32 first = field.x1;
+    i32 last = field.x0;
+    for (i32 y = field.y0 + 3; y <= field.y1 - 3; ++y) {
+        i32 start = -1;
+        for (i32 x = field.x0 + 3; x <= field.x1 - 3; ++x) {
+            if (window_pixel(r, window, x, y) != paper) {
+                start = start < 0 ? x : start;
+                last = std::max(last, x);
+            }
+        }
+        if (start >= 0) {
+            starts.push_back(start);
+            first = std::min(first, start);
+        }
+    }
+    CHECK(starts.size() >= 14);
+    CHECK_EQ(starts.front(), starts.back());
+    const i32 before = first - field.x0;
+    const i32 after = field.x1 - last;
+    CHECK(before > 40);
+    CHECK(before - after <= 2 && after - before <= 2);
+}
+
 void a_borderless_backdrop_window_draws_into_its_screens_bitmap() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -16464,6 +16507,7 @@ int main() {
     a_theme_change_leaves_a_classic_screen_alone();
     a_theme_change_paints_the_pictures_of_the_new_theme();
     a_requester_body_is_painted_again_for_a_new_theme();
+    a_requesters_text_is_centred_over_its_buttons();
     a_theme_change_waits_for_the_input_task();
     a_theme_change_recolours_after_the_base_pens_change();
     a_requester_gadget_is_drawn_again_for_a_new_theme();

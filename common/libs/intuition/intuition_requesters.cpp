@@ -229,9 +229,11 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
         return static_cast<i32>(
             graphics_->text_width(style.font, reinterpret_cast<const u8*>(chars), length));
     };
+    i32 text_left = text_count != 0 ? text[0].left : 0;
     i32 text_right = 0;
     i32 text_bottom = 0;
     for (u32 i = 0; i < text_count; ++i) {
+        text_left = smaller(text_left, text[i].left);
         text_right = larger(text_right, text[i].left + text_span(text[i].text, text[i].length));
         text_bottom = larger(text_bottom, text[i].top + style.font_height);
     }
@@ -326,8 +328,11 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
         req.buttons[i] = Rect{x, button_y0, x + button_w - 1, button_y1};
     }
     req.window = requester;
-    req.text_box = Rect{inner_x0, inner_y0,
-                        smaller(inner_x0 + text_box_w - 1, inner_x1),
+    // The field is as wide as the row of buttons, with the lines in its middle
+    // as one block. Text too wide for it starts at its left edge.
+    const i32 spare = span - 2 * kRequesterTextPad - (text_right - text_left);
+    const i32 text_shift = larger(0, spare) / 2 - text_left;
+    req.text_box = Rect{inner_x0, inner_y0, inner_x1,
                         smaller(inner_y0 + text_box_h - 1, button_y0 - kRequesterGap - 1)};
     for (u32 i = 0; i < text_count && req.run_count < kMaxRequesterLines; ++i) {
         const u32 room = req.text_bytes < kMaxRequesterText ? kMaxRequesterText - req.text_bytes
@@ -337,7 +342,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
             req.text[req.text_bytes + j] = text[i].text[j];
         }
         req.runs[req.run_count++] =
-            Requester::Run{req.text_bytes, length, text[i].left, text[i].top};
+            Requester::Run{req.text_bytes, length, text[i].left + text_shift, text[i].top};
         req.text_bytes += length;
     }
     Requester* stored = requesters_.add();
