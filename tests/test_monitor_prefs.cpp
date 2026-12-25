@@ -142,12 +142,12 @@ void the_line_needs_room_for_its_newline() {
     CHECK(std::strcmp(line, "theme=elementary\n") == 0);
 }
 
-bool read_volume(const char* text, monitor_prefs::Volume& out) {
+bool read_volume(const char* text, Volume& out) {
     return monitor_prefs::parse_volume(text, static_cast<u32>(std::strlen(text)), out);
 }
 
 void the_volume_starts_at_forty_percent_unmuted() {
-    const monitor_prefs::Volume volume;
+    const Volume volume;
     CHECK_EQ(volume.level, 40u);
     CHECK(!volume.muted);
 }
@@ -162,7 +162,7 @@ void every_volume_is_written_and_read_back() {
             const std::string expected =
                 "volume=" + std::to_string(level) + (muted ? " muted\n" : "\n");
             CHECK(std::string(line) == expected);
-            monitor_prefs::Volume read{(level + 1) % 100, !muted};
+            Volume read{(level + 1) % 100, !muted};
             CHECK(read_volume(line, read));
             CHECK_EQ(read.level, level);
             CHECK(read.muted == muted);
@@ -171,7 +171,7 @@ void every_volume_is_written_and_read_back() {
 }
 
 void a_volume_line_ignores_case_outer_spaces_and_what_follows() {
-    monitor_prefs::Volume volume;
+    Volume volume;
     CHECK(read_volume("  VOLUME=7 \t MUTED \r\nvolume=90\n", volume));
     CHECK_EQ(volume.level, 7u);
     CHECK(volume.muted);
@@ -186,12 +186,12 @@ void anything_else_is_no_volume() {
          {"", "\n", "volume=", "volume= 40", "volume =40", "volume=101", "volume=1000",
           "volume=4294967336", "volume=-1", "volume=4x", "volume=40muted", "volume=40 mute",
           "volume=40 muted now", "volume=40 50", "theme=hombre", "40", "\nvolume=40"}) {
-        monitor_prefs::Volume volume{12, true};
+        Volume volume{12, true};
         CHECK(!read_volume(text, volume));
         CHECK_EQ(volume.level, 12u);
         CHECK(volume.muted);
     }
-    monitor_prefs::Volume volume;
+    Volume volume;
     CHECK(!monitor_prefs::parse_volume(nullptr, 0, volume));
 }
 

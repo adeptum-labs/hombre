@@ -366,7 +366,7 @@ void warm_boot_init(const BootInfo& info, PhysAllocator& pages) {
     next.kernel_elf_bytes = ready.file_bytes;
     next.kernel_phys_start = ready.plan.kernel.start;
     next.kernel_phys_end = ready.plan.kernel.end;
-    monitor_prefs::Volume volume;
+    Volume volume;
     if (chosen_master_volume(volume)) {
         next.warm_flags |= warm_volume_flags(volume.level, volume.muted);
     }

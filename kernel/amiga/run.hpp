@@ -106,11 +106,15 @@ void m68k_run_command(const BootInfo& info, PhysAllocator& pages, const Drives& 
                       const char* path, const char* args);
 
 // Sets the master volume everything Hombre plays is scaled by.
-void set_master_volume(const monitor_prefs::Volume& volume);
+void set_master_volume(const Volume& volume);
+
+// Carries out a press of a keyboard's volume key and has the new volume saved.
+// Needs no lock; called from the timer interrupt.
+void press_volume_key(VolumeKey key);
 
 // The master volume in `out`; true when it was set, false while it is still
 // the default.
-bool chosen_master_volume(monitor_prefs::Volume& out);
+bool chosen_master_volume(Volume& out);
 
 // Points a floppy drive's model at a new image, or at none, before the image
 // it held is given back. Ignored until the machine is set up, which hands

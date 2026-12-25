@@ -41,7 +41,7 @@ extern constinit PaulaMixer hardware_mixer;
 i8 read_chip_sample(void*, u32 address);
 
 // The master volume.
-monitor_prefs::Volume current_volume();
+Volume current_volume();
 
 // Whether anything is to be heard: audio.device plays or waits for a
 // cycle, or Paula's sound path is still active: a channel's DMA is on, a

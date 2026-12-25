@@ -72,19 +72,19 @@ void themes_round_trip_and_unknown_names_are_refused() {
 
 void volumes_round_trip_and_bad_values_are_refused() {
     Text empty;
-    monitor_prefs::Volume kept{12, true};
+    Volume kept{12, true};
     CHECK(!monitor_store::load_volume(empty, kept));
     CHECK_EQ(kept.level, 12u);
     CHECK(kept.muted);
 
-    for (u32 level = 0; level <= monitor_prefs::kFullVolume; ++level) {
+    for (u32 level = 0; level <= kFullVolume; ++level) {
         for (const bool muted : {false, true}) {
-            const monitor_prefs::Volume volume{level, muted};
+            const Volume volume{level, muted};
             Text text;
             CHECK(monitor_store::store_volume(volume, text));
             CHECK(value_of(text, monitor_store::kVolumeKey) ==
                   std::to_string(level) + (muted ? " muted" : ""));
-            monitor_prefs::Volume loaded{0, !muted};
+            Volume loaded{0, !muted};
             CHECK(monitor_store::load_volume(text, loaded));
             CHECK_EQ(loaded.level, level);
             CHECK(loaded.muted == muted);
@@ -95,7 +95,7 @@ void volumes_round_trip_and_bad_values_are_refused() {
          {"", "101", "-1", "40 louder", "volume=40", "40 50", "40muted"}) {
         Text text;
         CHECK(settings::set(text, monitor_store::kVolumeKey, value));
-        monitor_prefs::Volume refused{12, true};
+        Volume refused{12, true};
         CHECK(!monitor_store::load_volume(text, refused));
         CHECK_EQ(refused.level, 12u);
         CHECK(refused.muted);
@@ -103,7 +103,7 @@ void volumes_round_trip_and_bad_values_are_refused() {
 
     Text spaces;
     CHECK(settings::set(spaces, monitor_store::kVolumeKey, "7 MUTED "));
-    monitor_prefs::Volume loaded;
+    Volume loaded;
     CHECK(monitor_store::load_volume(spaces, loaded));
     CHECK_EQ(loaded.level, 7u);
     CHECK(loaded.muted);
@@ -211,7 +211,7 @@ void network_and_devlink_lines_survive_storing_all_three() {
     CHECK(std::string(link_loaded.peers[0].name) == "test-pc");
     chrome::Theme theme;
     CHECK(monitor_store::load_theme(text, theme) && theme == chrome::Theme::OS4);
-    monitor_prefs::Volume volume;
+    Volume volume;
     CHECK(monitor_store::load_volume(text, volume) && volume.level == 65 && volume.muted);
     monitor_prefs::Hardware hardware;
     CHECK(monitor_store::load_hardware(text, hardware) &&

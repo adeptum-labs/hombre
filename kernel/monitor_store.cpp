@@ -49,12 +49,12 @@ struct Save {
     bool theme = false;
     chrome::Theme theme_value = chrome::kDefaultTheme;
     bool volume = false;
-    monitor_prefs::Volume volume_value{};
+    Volume volume_value{};
     bool hardware = false;
     monitor_prefs::Hardware hardware_value{};
 };
 
-bool take_volume(monitor_prefs::Volume& out) {
+bool take_volume(Volume& out) {
     for (;;) {
         const u32 state = __atomic_load_n(&pending_volume, __ATOMIC_ACQUIRE);
         if ((state & kVolumePending) == 0) {
@@ -68,7 +68,7 @@ bool take_volume(monitor_prefs::Volume& out) {
         u32 expected = state;
         if (__atomic_compare_exchange_n(&pending_volume, &expected, 0, false,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            out = monitor_prefs::Volume{state & 0xFF, (state & kVolumeMuted) != 0};
+            out = Volume{state & 0xFF, (state & kVolumeMuted) != 0};
             return true;
         }
     }
@@ -147,10 +147,10 @@ void monitor_store_theme(chrome::Theme theme) {
                      __ATOMIC_RELEASE);
 }
 
-void monitor_store_volume(const monitor_prefs::Volume& volume, bool rested) {
-    const u32 level = volume.level < monitor_prefs::kFullVolume
+void monitor_store_volume(const Volume& volume, bool rested) {
+    const u32 level = volume.level < kFullVolume
                           ? volume.level
-                          : monitor_prefs::kFullVolume;
+                          : kFullVolume;
     const u64 now = clock_us();
     const u64 changed = rested ? now - kVolumeSaveDelayUs : now;
     __atomic_store_n(&volume_changed_us, changed, __ATOMIC_RELAXED);

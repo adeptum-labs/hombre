@@ -25,6 +25,7 @@
 
 #include "../libs/chrome_theme.hpp"
 #include "../types.hpp"
+#include "../volume.hpp"
 #include "theme_names.hpp"
 
 // The monitor's prefs file: one line, theme=<name>. The first line alone is
@@ -149,14 +150,6 @@ inline u32 format_theme(chrome::Theme theme, char* out, u32 capacity) {
     out[length] = '\0';
     return length;
 }
-
-inline constexpr u32 kFullVolume = 100;
-inline constexpr u32 kDefaultVolume = 40;
-
-struct Volume {
-    u32 level = kDefaultVolume;
-    bool muted = false;
-};
 
 // Steps over `word`, whatever its case, when the text at `at` starts with it.
 inline bool take_word(const char* data, u32 end, u32& at, const char* word) {

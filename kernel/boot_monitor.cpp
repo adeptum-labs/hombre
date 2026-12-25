@@ -102,7 +102,7 @@ void snapshot(MonitorSnapshot& out) {
     }
     boot_disk_snapshot(out);
     net_snapshot(out.network);
-    monitor_prefs::Volume volume;
+    Volume volume;
     (void)chosen_master_volume(volume);
     out.volume = volume.level;
     out.muted = volume.muted;

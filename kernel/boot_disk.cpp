@@ -622,7 +622,7 @@ struct ThemeChoice {
 };
 
 struct VolumeChoice {
-    monitor_prefs::Volume value;
+    Volume value;
     ChoiceSource source = ChoiceSource::Default;
 
     // Set at once, before anything can play.
@@ -646,7 +646,7 @@ struct VolumeChoice {
     void take() {
         if (source == ChoiceSource::Carried) {
             // Stored again when the store holds another.
-            monitor_prefs::Volume stored;
+            Volume stored;
             if (!monitor_store::load_volume(boot_store_text(), stored) ||
                 stored.level != value.level || stored.muted != value.muted) {
                 monitor_store_volume(value, true);
@@ -660,7 +660,7 @@ struct VolumeChoice {
     }
 
     void log(const char* from) const {
-        monitor_prefs::Volume volume;
+        Volume volume;
         chosen_master_volume(volume);
         serial::write("sound: volume ");
         serial::write_dec(volume.level);

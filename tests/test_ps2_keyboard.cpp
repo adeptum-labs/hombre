@@ -312,6 +312,49 @@ void an_unheld_make_code_is_told() {
     CHECK(unheld.extended);
 }
 
+// The volume keys are told apart from the keys of the report. Down and up
+// step again with the typematic repeat, a mute held does not.
+void the_volume_keys_are_no_keys_of_the_report() {
+    Keys k;
+    Ps2KeyDecoder::Unheld unheld{};
+    const auto press = [&](u8 code) {
+        const u8 make[] = {0xE0, code};
+        CHECK_EQ(k.feed(make, 2), 0u);
+        return k.decoder.take_volume_key();
+    };
+    CHECK(k.decoder.take_volume_key() == VolumeKey::None);
+    CHECK(press(0x2E) == VolumeKey::Down);
+    CHECK(k.decoder.take_volume_key() == VolumeKey::None);
+    CHECK(press(0x2E) == VolumeKey::Down);
+    CHECK(press(0xAE) == VolumeKey::None);
+    CHECK(press(0x30) == VolumeKey::Up);
+    CHECK(press(0xB0) == VolumeKey::None);
+    CHECK(press(0x20) == VolumeKey::Mute);
+    CHECK(press(0x20) == VolumeKey::None);
+    CHECK(press(0xA0) == VolumeKey::None);
+    CHECK(press(0x20) == VolumeKey::Mute);
+    CHECK(!k.decoder.take_unheld(unheld));
+    // Without E0 the codes are D, C and B.
+    CHECK_EQ(k.feed(0x2E), 1u);
+    CHECK_EQ(k.last[2], 0x06);
+    CHECK(k.decoder.take_volume_key() == VolumeKey::None);
+}
+
+void the_volume_steps_and_ends_a_mute() {
+    const auto after = [](Volume volume, VolumeKey key) {
+        const Volume next = volume_after(volume, key);
+        return static_cast<i32>(next.level) * (next.muted ? -1 : 1);
+    };
+    CHECK_EQ(after({40, false}, VolumeKey::Up), 50);
+    CHECK_EQ(after({43, false}, VolumeKey::Up), 50);
+    CHECK_EQ(after({100, true}, VolumeKey::Up), 100);
+    CHECK_EQ(after({43, false}, VolumeKey::Down), 40);
+    CHECK_EQ(after({40, true}, VolumeKey::Down), 30);
+    CHECK_EQ(after({0, false}, VolumeKey::Down), 0);
+    CHECK_EQ(after({40, false}, VolumeKey::Mute), -40);
+    CHECK_EQ(after({40, true}, VolumeKey::Mute), 40);
+}
+
 // A typematic repeat, a release, a command reply and the fake shifts of the
 // cursor block are no unheld keys.
 void repeats_and_replies_are_not_unheld() {
@@ -390,6 +433,8 @@ int main() {
     keys_fill_the_slots_in_order_and_close_up();
     a_seventh_key_is_not_tracked_and_its_release_is_quiet();
     an_unheld_make_code_is_told();
+    the_volume_keys_are_no_keys_of_the_report();
+    the_volume_steps_and_ends_a_mute();
     repeats_and_replies_are_not_unheld();
     command_replies_and_overruns_are_not_keys();
     a_release_of_a_key_never_pressed_is_quiet();

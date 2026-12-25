@@ -111,14 +111,14 @@ inline bool store_theme(chrome::Theme theme, settings::Text& text) {
            settings::set(text, kThemeKey, value);
 }
 
-inline bool load_volume(const settings::Text& text, monitor_prefs::Volume& out) {
+inline bool load_volume(const settings::Text& text, Volume& out) {
     char value[64]{};
     if (!settings::get(text, kVolumeKey, value, sizeof value)) {
         return false;
     }
     char line[80]{};
     const u32 bytes = monitor_store_detail::joined("volume=", value, line, sizeof line);
-    monitor_prefs::Volume volume;
+    Volume volume;
     if (bytes == 0 || !monitor_prefs::parse_volume(line, bytes, volume)) {
         return false;
     }
@@ -126,7 +126,7 @@ inline bool load_volume(const settings::Text& text, monitor_prefs::Volume& out) 
     return true;
 }
 
-inline bool store_volume(const monitor_prefs::Volume& volume, settings::Text& text) {
+inline bool store_volume(const Volume& volume, settings::Text& text) {
     char line[32]{};
     const u32 bytes = monitor_prefs::format_volume(volume, line, sizeof line);
     char value[32]{};

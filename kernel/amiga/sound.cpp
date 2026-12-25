@@ -78,9 +78,9 @@ void mix_hardware_sound(i16* out, u32 frames) {
 // monitor sets it from the timer interrupt while a fill may be under way.
 // Chosen once it is more than the default nobody picked, which a restart
 // then hands on.
-constexpr u32 kMasterFull = monitor_prefs::kFullVolume;
+constexpr u32 kMasterFull = kFullVolume;
 constexpr u32 kMasterMuted = 1u << 8;
-constinit u32 master_volume = monitor_prefs::kDefaultVolume;
+constinit u32 master_volume = kDefaultVolume;
 constinit bool master_chosen = false;
 
 // Scales the frames by the square of the level, which the ear takes for an
@@ -129,7 +129,7 @@ i8 read_chip_sample(void*, u32 address) {
     return address < chip_bytes ? static_cast<i8>(machine.mem.base[address]) : 0;
 }
 
-monitor_prefs::Volume current_volume() {
+Volume current_volume() {
     const u32 master = __atomic_load_n(&master_volume, __ATOMIC_RELAXED);
     return {master & ~kMasterMuted, (master & kMasterMuted) != 0};
 }
@@ -202,14 +202,14 @@ void m68k_audio_tick() {
     hda_watch(clock_us());
 }
 
-void set_master_volume(const monitor_prefs::Volume& volume) {
+void set_master_volume(const Volume& volume) {
     const u32 level = volume.level < kMasterFull ? volume.level : kMasterFull;
     __atomic_store_n(&master_volume, level | (volume.muted ? kMasterMuted : 0),
                      __ATOMIC_RELAXED);
     __atomic_store_n(&master_chosen, true, __ATOMIC_RELAXED);
 }
 
-bool chosen_master_volume(monitor_prefs::Volume& out) {
+bool chosen_master_volume(Volume& out) {
     out = current_volume();
     return __atomic_load_n(&master_chosen, __ATOMIC_RELAXED);
 }

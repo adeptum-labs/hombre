@@ -25,6 +25,7 @@
 
 #include "keymap_se.hpp"
 #include "types.hpp"
+#include "volume.hpp"
 
 namespace hombre {
 
@@ -76,6 +77,15 @@ public:
         return true;
     }
 
+    // The last press of a volume key since the last call. Down and up held
+    // go on with the typematic repeat, a mute does not. The keys are in no
+    // report, as the boot keyboard has none.
+    VolumeKey take_volume_key() {
+        const VolumeKey key = volume_key_;
+        volume_key_ = VolumeKey::None;
+        return key;
+    }
+
 private:
     enum class Prefix : u8 { None, E0, E1First, E1Second };
 
@@ -88,6 +98,7 @@ private:
 
     static Key plain_key(u8 code);
     static Key extended_key(u8 code);
+    static VolumeKey volume_key(u8 code);
     bool press(Key key);
     bool release(Key key);
     bool make_or_break(u8 byte, bool extended);
@@ -100,6 +111,8 @@ private:
     u8 held_[kKeySlots] = {};
     Unheld unheld_{};
     bool unheld_pending_ = false;
+    VolumeKey volume_key_ = VolumeKey::None;
+    bool mute_down_ = false;
 };
 
 // The usage Pause and Break give.
@@ -156,6 +169,16 @@ inline Ps2KeyDecoder::Key Ps2KeyDecoder::extended_key(u8 code) {
     // 0x2A and 0x36 are the fake shifts that come with Insert, Delete and
     // the cursor block while Num Lock is on; the others have no key here.
     default: return Key{0, 0};
+    }
+}
+
+// The volume keys, by the code that follows E0.
+inline VolumeKey Ps2KeyDecoder::volume_key(u8 code) {
+    switch (code) {
+    case 0x20: return VolumeKey::Mute;
+    case 0x2E: return VolumeKey::Down;
+    case 0x30: return VolumeKey::Up;
+    default: return VolumeKey::None;
     }
 }
 
@@ -252,6 +275,18 @@ inline bool Ps2KeyDecoder::feed(u8 byte) {
 
 inline bool Ps2KeyDecoder::make_or_break(u8 byte, bool extended) {
     const u8 code = static_cast<u8>(byte & 0x7F);
+    if (extended) {
+        const VolumeKey volume = volume_key(code);
+        if (volume != VolumeKey::None) {
+            const bool down = (byte & 0x80) == 0;
+            const bool mute = volume == VolumeKey::Mute;
+            if (down && !(mute && mute_down_)) {
+                volume_key_ = volume;
+            }
+            mute_down_ = mute ? down : mute_down_;
+            return false;
+        }
+    }
     const Key key = extended ? extended_key(code) : plain_key(code);
     if ((byte & 0x80) != 0) {
         return release(key);

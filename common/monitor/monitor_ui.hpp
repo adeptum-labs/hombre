@@ -128,7 +128,6 @@ private:
     // The knob's travel from silent to full, one step of the keys and wheel.
     static constexpr i32 kVolumeTravel = 84;
     static constexpr i32 kVolumeKnobWidth = 12;
-    static constexpr i32 kVolumeStep = 10;
     static constexpr i32 kVolumeMax = 100;
     static constexpr i32 kMuteWidth = 48;
     static constexpr i32 kSpeakerGap = 5;
@@ -239,8 +238,6 @@ private:
         return x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
     }
     static u32 volume_of(const MonitorSnapshot& snapshot);
-    static u32 louder(u32 level);
-    static u32 quieter(u32 level);
     static MonitorRequest volume_request(const MonitorSnapshot& snapshot, u32 level);
     static MonitorRequest mute_request(const MonitorSnapshot& snapshot);
     void add_volume(MonitorView& view, const MonitorSnapshot& snapshot) const;
@@ -805,15 +802,6 @@ inline MonitorRequest MonitorUi::cores_request(const MonitorSnapshot& snapshot) 
 
 inline u32 MonitorUi::volume_of(const MonitorSnapshot& snapshot) {
     return snapshot.volume < kVolumeMax ? snapshot.volume : kVolumeMax;
-}
-
-inline u32 MonitorUi::louder(u32 level) {
-    const u32 next = (level / kVolumeStep + 1) * kVolumeStep;
-    return next < kVolumeMax ? next : kVolumeMax;
-}
-
-inline u32 MonitorUi::quieter(u32 level) {
-    return level == 0 ? 0 : (level - 1) / kVolumeStep * kVolumeStep;
 }
 
 // A new level ends a mute; the level it already has asks for nothing.

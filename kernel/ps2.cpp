@@ -25,6 +25,7 @@
 
 #include "boot_log.hpp"
 #include "clock.hpp"
+#include "amiga/run.hpp"
 
 #include "../common/port_io.hpp"
 #include "../common/ps2_keyboard.hpp"
@@ -465,6 +466,9 @@ void log_unheld() {
 void take_key(u8 byte, const UsbFilter* filter) {
     const bool changed = key_decoder.feed(byte);
     log_unheld();
+    if (const auto key = key_decoder.take_volume_key(); key != VolumeKey::None) {
+        press_volume_key(key);
+    }
     if (!changed) {
         return;
     }

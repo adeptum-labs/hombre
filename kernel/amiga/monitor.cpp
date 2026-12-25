@@ -240,7 +240,7 @@ void monitor_snapshot(MonitorSnapshot& out) {
         out.drives[i].volume[j] = '\0';
     }
     boot_disk_snapshot(out);
-    const monitor_prefs::Volume volume = current_volume();
+    const Volume volume = current_volume();
     out.sound_present = hda_ready();
     out.volume = volume.level;
     out.muted = volume.muted;
@@ -384,6 +384,11 @@ MonitorHost monitor_host() {
                        &monitor_half_line_us};
 }
 
+}
+
+void press_volume_key(VolumeKey key) {
+    const Volume next = volume_after(amiga::current_volume(), key);
+    amiga::monitor_volume(next.level, next.muted);
 }
 
 }

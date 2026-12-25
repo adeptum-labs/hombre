@@ -39,7 +39,7 @@ void monitor_store_theme(chrome::Theme theme);
 // Marks the master volume to be saved at the next poll, once it has rested
 // kVolumeSaveDelayUs; `rested` skips the wait for a value read from an old
 // prefs file.
-void monitor_store_volume(const monitor_prefs::Volume& volume, bool rested = false);
+void monitor_store_volume(const Volume& volume, bool rested = false);
 
 // Saves the pending theme and hardware choice at once and the volume once it
 // has rested, as one boot store write when any is due. Does nothing unless
