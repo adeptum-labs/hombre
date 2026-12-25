@@ -2946,6 +2946,54 @@ void border_gadgets_need_no_flag() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
 }
 
+// In a theme that paints the whole frame with the title, the gadgets in the
+// borders come back over it when the title changes.
+void a_new_title_keeps_the_border_gadgets() {
+    const chrome::Theme before = chrome::theme();
+    chrome::set_theme(chrome::Theme::OS4);
+    {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+        CHECK(open_new(r, kNewScreen) != 0);
+        put_new_window(r, kNewWindow, 50, 60, 200, 100, WFLG_SIZEGADGET | WFLG_SIZEBRIGHT, 0, 0,
+                       0);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        const i32 left = 200 - r.get8(window + wd_BorderRight) + 2;
+
+        const u32 gadget = r.exec.alloc_mem(Gadget_SIZEOF + PropInfo_SIZEOF, MEMF_CLEAR);
+        const u32 info = gadget + Gadget_SIZEOF;
+        CHECK(gadget != 0);
+        r.put16(gadget + gg_LeftEdge, static_cast<u32>(left));
+        r.put16(gadget + gg_TopEdge, 30);
+        r.put16(gadget + gg_Width, 10);
+        r.put16(gadget + gg_Height, 40);
+        r.put16(gadget + gg_GadgetType, GTYP_PROPGADGET);
+        r.put32(gadget + gg_SpecialInfo, info);
+        r.put16(info + pi_Flags, AUTOKNOB | FREEVERT | PROPNEWLOOK);
+        r.put16(info + pi_HorizBody, 0xFFFF);
+        r.put16(info + pi_VertBody, 0xFFFF);
+        const u32 frame = window_pixel(r, window, left + 4, 40);
+        r.intuition.add_glist(window, gadget, -1, 1);
+        r.intuition.refresh_glist(gadget, window, 1);
+        const u32 knob = window_pixel(r, window, left + 4, 40);
+        CHECK(knob != frame);
+
+        r.str(kWinTitle, "B");
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = kWinTitle;
+        r.cpu().a[2] = 0xFFFFFFFF;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SetWindowTitles), ExitReason::Halt);
+        CHECK_EQ(window_pixel(r, window, left + 4, 40), knob);
+
+        r.intuition.remove_glist(window, gadget, 1);
+        r.exec.free_mem(gadget, Gadget_SIZEOF + PropInfo_SIZEOF);
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    }
+    chrome::set_theme(before);
+}
+
 void set_window_titles_redraws_title() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15788,6 +15836,7 @@ int main() {
     a_saved_window_title_can_be_put_back();
     refresh_window_frame_redraws_the_border_only();
     border_gadgets_need_no_flag();
+    a_new_title_keeps_the_border_gadgets();
     window_refresh_reaches_the_sink();
     open_window_reads_32_bit_flags();
     window_open_is_true_until_closed();

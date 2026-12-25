@@ -177,7 +177,7 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
     // Where they cannot be waited for, the titles change at once and the bar
     // is drawn later.
     LockSet locks(*exec_);
-    const bool drawable = take_window(locks, window);
+    take_window(locks, window);
     WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr) {
         return;
@@ -249,27 +249,10 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
         }
     }
     if (redraw) {
-        rec = window_open(window) ? find_window_record(window) : nullptr;
-        if (rec == nullptr) {
-            return;
-        }
-        const ScreenRecord* srec = find_screen_record(rec->screen);
-        WindowView w = load_window(b, window);
-        w.rp = rec->rp;
-        if (!drawable) {
-            ask_later(Change{Change::Kind::RefreshFrame, window});
-        } else if (srec != nullptr && (w.flags & ndk::WFLG_BORDERLESS) == 0) {
-            begin_batch();
-            {
-                const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
-                chrome::draw_window_bar(
-                    *graphics_, b, rec->rp,
-                    to_chrome(w, active_window_ == window, held_bar_button(window),
-                              window_metrics(window),
-                              screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
-            }
-            end_batch();
-        }
+        // Later, when the window cannot be drawn in now.
+        begin_batch();
+        redraw_window_bar(window);
+        end_batch();
     }
 }
 
