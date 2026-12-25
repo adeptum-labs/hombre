@@ -780,7 +780,34 @@ WAIT_4S         := $(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STE
 TYPE_ENDTEST    := sendkey e;sendkey x;sendkey e;sendkey c;sendkey u;sendkey t;sendkey e;sendkey spc;sendkey s;sendkey shift-dot;sendkey e;sendkey n;sendkey d;sendkey t;sendkey e;sendkey s;sendkey t;sendkey ret
 MONITOR_KILL    := $(MONITOR_SELECT);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)
 
+# The groups of boot checks, each a target of its own. They run one after
+# another, as every boot writes the same serial log.
+CHECK_GROUPS := check-boot check-disks check-shell check-monitor \
+    check-tasks check-input check-chips check-loadwb
+.PHONY: $(CHECK_GROUPS)
+
 check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL) $(ZERO_DISK) $(CORRUPT_DISK) $(NO_TRACK_ZERO_DISK) check-floppy-write
+	for group in $(CHECK_GROUPS); do \
+	    $(MAKE) --no-print-directory $$group || exit 1; \
+	done
+	$(MAKE) --no-print-directory check-audio
+	$(MAKE) --no-print-directory check-bcpl
+	$(MAKE) --no-print-directory check-tracktest
+	$(MAKE) --no-print-directory check-alerttest
+	$(MAKE) --no-print-directory check-fastmem
+	$(MAKE) --no-print-directory check-highmem
+	$(MAKE) --no-print-directory check-private
+	$(MAKE) --no-print-directory check-avail
+	$(MAKE) --no-print-directory check-direct-draw
+	$(MAKE) --no-print-directory check-pal-display
+	$(MAKE) --no-print-directory check-failsafe
+	$(MAKE) --no-print-directory check-onecore
+	$(MAKE) --no-print-directory check-sad-log
+	$(MAKE) --no-print-directory check-saved-prefs
+
+# Boots from good, damaged and missing disks, and restarts.
+check-boot: image image-nokernel $(TEST_DISK) $(ZERO_DISK) $(CORRUPT_DISK) \
+            $(NO_TRACK_ZERO_DISK)
 	sectors=$$(( ($$(stat -c %s $(TEST_DISK)) + 511) / 512 )) && \
 	$(BOOT_CHECK) --no-ps2 --disk $(TEST_DISK) "Hombre loader" \
 	    "kernel loaded: entry=0xffffffff801" "Hombre kernel booted" "usable memory:" \
@@ -802,6 +829,26 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "drive 1: virtio-blk: $$sectors sectors" "drive 1: virtio-blk: read ok" \
 	    "drive 1: disk: DMS SIMPLE, 80 tracks" "drive 1: volume: HombreTest (OFS)" \
 	    "drive 2: no disk" "drive 3: no disk" "m68k: C:Version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
+	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
+	    "warm: started by a restart" "startup: ended, returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r shift-y" \
+	    --absent "warm: restart" "monitor: open" "monitor: machine reset"
+	$(BOOT_CHECK) --disk $(ZERO_DISK) "virtio-blk: 2 sectors" "disk: unknown format" \
+	    "halting"
+	$(BOOT_CHECK) --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
+	    "halting"
+	$(BOOT_CHECK) --disk $(NO_TRACK_ZERO_DISK) \
+	    "disk: DMS: 1 tracks hold no data (DMS!!ERR), the first track 0" \
+	    "disk: DMS: track 0 is missing from the archive: no boot block" \
+	    "disk: no file system: not a DOS disk" "halting"
+	$(BOOT_CHECK) --no-disk "Hombre kernel booted" "framebuffer: " "pci: " \
+	    "no boot disk" "halting"
+	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
+	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
+
+# Hard disks on each bus, and disk images picked from one in the monitor.
+check-disks: image $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOOL)
 	cp $(TEST_HDF) $(BUILD)/check.hdf
 	$(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(BUILD)/check.hdf \
 	    "hd0: virtio 16448 sectors" "hd0: table none, 1 partitions" \
@@ -857,11 +904,37 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "dos: DF1: disk changed to HombreTest" "dos: DF1: disk removed" \
 	    "monitor: insert DF1 DH0:Disks/test.dms" "monitor: eject DF1" \
 	    "shell: line: dir df1:"
+
+# The shell: its line editor, its commands and its scrollback.
+check-shell: image $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "v e r s i o n ret z z z ret bracket_left apostrophe semicolon ret" \
 	    "usb: keyboard ready" "shell: ready" "shell: line: version" \
 	    "m68k: C:version returned 0" "shell: line: zzz" "shell: unknown command zzz" \
 	    "shell: line: \\xe5\\xe4\\xf6"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "c d spc c ret c d ret c d spc shift-7 ret e c h o spc h e j ret p a t h ret w h y ret up up up spc a ret up down down spc y ret e c x o spc h i left left left left backspace h ret" \
+	    "shell: builtin cd returned 0" "HombreTest:C" "hej" \
+	    "shell: builtin echo returned 0" "Current_directory" \
+	    "shell: builtin path returned 0" "The last command did not set a return code" \
+	    "shell: builtin why returned 0" "shell: line: echo hej a" "shell: line:  y" \
+	    "shell: line: echo hi"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l ret v e r s i o n ret" \
+	    "shell: new shell 2" "shell: builtin newshell returned 0" \
+	    "m68k: C:version returned 0"
+# Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
+# steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
+# wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key
+# returns to the bottom.
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "$(shell awk 'BEGIN { for (i = 0; i < 130; i++) printf "ret " }')" \
+	    --mouse-after "shell: line: " \
+	    --mouse "$(WAIT_4S);$(WAIT_4S);sendkey shift-up;$(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);mouse_move 0 0 1;$(MONITOR_STEP);sendkey x" \
+	    "shell: view 1" "shell: view 60" "shell: view 63" "shell: view 0"
+
+# The system monitor on running, waiting and crashed programs.
+check-monitor: image $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --smp 4 --keys "f12 x f12 v e r s i o n ret" \
 	    "monitor: open" "monitor: closed" "monitor: cpus 4" "monitor: memory chip " \
 	    "monitor: task " "acpi: 4 cpus, 4 enabled" "shell: line: version" \
@@ -919,48 +992,30 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    --mouse-after "monitor: open" \
 	    --mouse "$(MONITOR_STEP);sendkey k;$(MONITOR_STEP);sendkey y;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
 	    "exec: closing Hombre Shell" "shell: boot shell ended"
-	$(BOOT_CHECK) --smp 2 --disk $(TEST_DISK) --keys "c i a t e s t spc c ret" \
-	    --mouse-after "shell: a program closed the boot shell's window, opened again" \
-	    --mouse "$(MONITOR_STEP);$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
-	    --absent "panic:" --absent "halting" \
-	    "cia: ciaa.resource bit 0 taken" "ciatest: timer A ran its handler" \
-	    "ciatest: crashing" "dos: C:ciatest ended with Illegal" \
-	    "interrupts: given back for an ended program" "op=0xf620" \
-	    "shell: a program closed the boot shell's window, opened again" "monitor: open"
-	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "b l i t t e s t ret b l i t t e s t spc k ret v e r s i o n ret" \
-	    --absent "panic:" --absent "exec: took the handler of interrupt" \
-	    "blittest: graphics had the blitter interrupt" \
-	    "blittest: the blitter interrupt ran its handler" \
-	    "blittest: graphics has the blitter interrupt again" \
-	    "exec: interrupt vector 6 given back for an ended program" \
+
+# Tasks, timers and background programs.
+check-tasks: image $(TEST_DISK)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t ret t a s k t e s t spc 2 ret" \
+	    "tasktest: signalled" "tasktest: preempted" "tasktest: blocked wait ok" \
+	    "tasktest: run2" "tasktest: done" "m68k: C:tasktest returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t i m e r t e s t ret" \
+	    "timertest: timer ok" "timertest: abort ok" "timertest: delay ok" \
+	    "m68k: C:timertest returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc t i m e r t e s t ret v e r s i o n ret" \
+	    "[CLI 2]" "m68k: C:version returned 0" "timertest: delay ok" \
+	    "dos: CLI 2 ended, returned 0"
+	bash tools/log_order.sh build/serial.log "shell: builtin run returned 0" \
+	    "timertest: slept" "dos: CLI 2 ended, returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t spc f a u l t ret" \
+	    --mouse-after "exec: task tasktest.fault ended with Illegal" \
+	    --mouse "sendkey ctrl-c;sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret" \
+	    "exec: task tasktest.fault ended with Illegal" \
+	    "exec: Wait interrupted by Ctrl+C" \
+	    "m68k: Break at pc=" \
 	    "m68k: C:version returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "b e a m t e s t ret" \
-	    --absent "panic:" --absent "beamtest: the copper interrupt came late" \
-	    --absent "beamtest: the vertical blank came late" \
-	    "beamtest: the copper interrupt came at its line" \
-	    "beamtest: the vertical blank came at its line" \
-	    "interrupts: given back for an ended program" "m68k: C:beamtest returned 0"
-	rm -f $(SPLIT_SHOTS)-*.ppm && \
-	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) --keys "s p l i t t e s t ret" \
-	    --mouse-after "display: chip set shown" --mouse "$(SPLIT_RUN)" \
-	    --absent "panic:" "splittest: split display shown" \
-	    "interrupts: given back for an ended program" "m68k: C:splittest returned 0" && \
-	for n in 1 2 3 4 5 6; do \
-	    python3 -I tools/ppm_split.py $(SPLIT_SHOTS)-$$n.ppm 00FF00 0000FF FF0000 || exit 1; \
-	done
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r y" --after "warm: restart" \
-	    --absent "panic:" "Hombre kernel booted" "kernel heap ok" \
-	    "warm: started by a restart" "startup: ended, returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "f12 r shift-y" \
-	    --absent "warm: restart" "monitor: open" "monitor: machine reset"
-	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "c d spc c ret c d ret c d spc shift-7 ret e c h o spc h e j ret p a t h ret w h y ret up up up spc a ret up down down spc y ret e c x o spc h i left left left left backspace h ret" \
-	    "shell: builtin cd returned 0" "HombreTest:C" "hej" \
-	    "shell: builtin echo returned 0" "Current_directory" \
-	    "shell: builtin path returned 0" "The last command did not set a return code" \
-	    "shell: builtin why returned 0" "shell: line: echo hej a" "shell: line:  y" \
-	    "shell: line: echo hi"
+
+# The mouse, windows moved by it, and input.device.
+check-input: image $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "m o u s e t e s t ret" \
 	    --mouse-after "mousetest: ready" \
 	    --mouse "mouse_move 10 -35;mouse_button 1;mouse_button 0;sendkey ctrl-c" \
@@ -975,20 +1030,6 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    "mousetest: change at 250,120 size 240x160" "mousetest: newsize 200x130" \
 	    "mousetest: change at 250,120 size 200x130" "mousetest: break" \
 	    "m68k: C:mousetest returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "c g x t e s t ret" \
-	    "cgxtest: mode 51001042" "cgxtest: locked ARGB32" "cgxtest: done" \
-	    "m68k: C:cgxtest returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t ret t a s k t e s t spc 2 ret" \
-	    "tasktest: signalled" "tasktest: preempted" "tasktest: blocked wait ok" \
-	    "tasktest: run2" "tasktest: done" "m68k: C:tasktest returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t i m e r t e s t ret" \
-	    "timertest: timer ok" "timertest: abort ok" "timertest: delay ok" \
-	    "m68k: C:timertest returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "r u n spc t i m e r t e s t ret v e r s i o n ret" \
-	    "[CLI 2]" "m68k: C:version returned 0" "timertest: delay ok" \
-	    "dos: CLI 2 ended, returned 0"
-	bash tools/log_order.sh build/serial.log "shell: builtin run returned 0" \
-	    "timertest: slept" "dos: CLI 2 ended, returned 0"
 # input.device: a handler at priority 60 makes X a Y and takes the press of
 # Q out before the shell sees them, after the Z the program wrote; once it
 # is taken out, keys go straight to the shell again. A handler left by a
@@ -1031,6 +1072,45 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    --mouse "sendkey f12;$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP);$(TYPE_VERSION)" \
 	    "input.device: removed the handler inputtest at" "Budget" "monitor: open" \
 	    "monitor: closed" "m68k: C:version returned 0"
+
+# Chip interrupts, copper lists and direct drawing by programs.
+check-chips: image $(TEST_DISK)
+	$(BOOT_CHECK) --smp 2 --disk $(TEST_DISK) --keys "c i a t e s t spc c ret" \
+	    --mouse-after "shell: a program closed the boot shell's window, opened again" \
+	    --mouse "$(MONITOR_STEP);$(MONITOR_STEP);sendkey f12;$(MONITOR_STEP)" \
+	    --absent "panic:" --absent "halting" \
+	    "cia: ciaa.resource bit 0 taken" "ciatest: timer A ran its handler" \
+	    "ciatest: crashing" "dos: C:ciatest ended with Illegal" \
+	    "interrupts: given back for an ended program" "op=0xf620" \
+	    "shell: a program closed the boot shell's window, opened again" "monitor: open"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "b l i t t e s t ret b l i t t e s t spc k ret v e r s i o n ret" \
+	    --absent "panic:" --absent "exec: took the handler of interrupt" \
+	    "blittest: graphics had the blitter interrupt" \
+	    "blittest: the blitter interrupt ran its handler" \
+	    "blittest: graphics has the blitter interrupt again" \
+	    "exec: interrupt vector 6 given back for an ended program" \
+	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "b e a m t e s t ret" \
+	    --absent "panic:" --absent "beamtest: the copper interrupt came late" \
+	    --absent "beamtest: the vertical blank came late" \
+	    "beamtest: the copper interrupt came at its line" \
+	    "beamtest: the vertical blank came at its line" \
+	    "interrupts: given back for an ended program" "m68k: C:beamtest returned 0"
+	rm -f $(SPLIT_SHOTS)-*.ppm && \
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) --keys "s p l i t t e s t ret" \
+	    --mouse-after "display: chip set shown" --mouse "$(SPLIT_RUN)" \
+	    --absent "panic:" "splittest: split display shown" \
+	    "interrupts: given back for an ended program" "m68k: C:splittest returned 0" && \
+	for n in 1 2 3 4 5 6; do \
+	    python3 -I tools/ppm_split.py $(SPLIT_SHOTS)-$$n.ppm 00FF00 0000FF FF0000 || exit 1; \
+	done
+	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "c g x t e s t ret" \
+	    "cgxtest: mode 51001042" "cgxtest: locked ARGB32" "cgxtest: done" \
+	    "m68k: C:cgxtest returned 0"
+
+# Workbench started from the shell, and the programs it starts.
+check-loadwb: image $(TEST_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "l o a d w b ret" \
 	    "m68k: running C:loadwb" "m68k: C:loadwb returned 0" \
 	    "workbench: started" "workbench: volume HombreTest" \
@@ -1045,52 +1125,6 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	    --absent "ended task workbench.task" \
 	    "m68k: C:wbtask returned 0" "workbench: started" \
 	    "dos: process workbench.task ended, returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "n e w s h e l l ret v e r s i o n ret" \
-	    "shell: new shell 2" "shell: builtin newshell returned 0" \
-	    "m68k: C:version returned 0"
-	$(BOOT_CHECK) --disk $(TEST_DISK) --keys "t a s k t e s t spc f a u l t ret" \
-	    --mouse-after "exec: task tasktest.fault ended with Illegal" \
-	    --mouse "sendkey ctrl-c;sendkey v;sendkey e;sendkey r;sendkey s;sendkey i;sendkey o;sendkey n;sendkey ret" \
-	    "exec: task tasktest.fault ended with Illegal" \
-	    "exec: Wait interrupted by Ctrl+C" \
-	    "m68k: Break at pc=" \
-	    "m68k: C:version returned 0"
-# Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
-# steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
-# wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key
-# returns to the bottom.
-	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "$(shell awk 'BEGIN { for (i = 0; i < 130; i++) printf "ret " }')" \
-	    --mouse-after "shell: line: " \
-	    --mouse "$(WAIT_4S);$(WAIT_4S);sendkey shift-up;$(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);mouse_move 0 0 1;$(MONITOR_STEP);sendkey x" \
-	    "shell: view 1" "shell: view 60" "shell: view 63" "shell: view 0"
-	$(BOOT_CHECK) --disk $(ZERO_DISK) "virtio-blk: 2 sectors" "disk: unknown format" \
-	    "halting"
-	$(BOOT_CHECK) --disk $(CORRUPT_DISK) "disk: dms error: TrackCrc track 0" \
-	    "halting"
-	$(BOOT_CHECK) --disk $(NO_TRACK_ZERO_DISK) \
-	    "disk: DMS: 1 tracks hold no data (DMS!!ERR), the first track 0" \
-	    "disk: DMS: track 0 is missing from the archive: no boot block" \
-	    "disk: no file system: not a DOS disk" "halting"
-	$(BOOT_CHECK) --no-disk "Hombre kernel booted" "framebuffer: " "pci: " \
-	    "no boot disk" "halting"
-	$(BOOT_CHECK) --no-disk --no-kernel "KERNEL.ELF not found"
-	$(BOOT_CHECK) --no-disk --no-gop "no framebuffer" "halting"
-	$(MAKE) --no-print-directory check-audio
-	$(MAKE) --no-print-directory check-bcpl
-	$(MAKE) --no-print-directory check-tracktest
-	$(MAKE) --no-print-directory check-alerttest
-	$(MAKE) --no-print-directory check-fastmem
-	$(MAKE) --no-print-directory check-highmem
-	$(MAKE) --no-print-directory check-private
-	$(MAKE) --no-print-directory check-avail
-	$(MAKE) --no-print-directory check-direct-draw
-	$(MAKE) --no-print-directory check-pal-display
-	$(MAKE) --no-print-directory check-failsafe
-	$(MAKE) --no-print-directory check-onecore
-	$(MAKE) --no-print-directory check-sad-log
-	$(MAKE) --no-print-directory check-saved-prefs
 
 # Failures that stop the machine: a page fault early in the boot, a double
 # fault on a stack that is not mapped, an interrupt no handler expects, a
