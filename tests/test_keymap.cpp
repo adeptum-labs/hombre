@@ -156,7 +156,7 @@ void raw_keys_type_their_characters() {
     CHECK_EQ(r.map_raw(0x20, IEQUALIFIER_CAPSLOCK), 1u);
     CHECK_EQ(r.get8(kOut), u32{'A'});
     CHECK_EQ(r.map_raw(0x20, IEQUALIFIER_CAPSLOCK | IEQUALIFIER_LSHIFT), 1u);
-    CHECK_EQ(r.get8(kOut), u32{'a'});
+    CHECK_EQ(r.get8(kOut), u32{'A'});  // Shift does not turn Caps Lock over
     CHECK_EQ(r.map_raw(0x4C, 0, 1), 0xFFFFFFFFu);
 }
 

@@ -316,11 +316,11 @@ KeyRef locate_key(Bus& b, u32 keymap, u32 code) {
 
 // The position of the entry a key of the type has for the qualifier: one per
 // combination of the shift, alt and control bits the type has, in that
-// order. Caps Lock swaps the shift state of a capsable key.
+// order. Caps Lock shifts a capsable key, Shift held or not.
 u32 pair_index(u32 type, u32 qualifier, bool capsable) {
     const bool shift = (qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) != 0;
     const bool caps = capsable && (qualifier & IEQUALIFIER_CAPSLOCK) != 0;
-    const bool states[] = {shift != caps, (qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_RALT)) != 0,
+    const bool states[] = {shift || caps, (qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_RALT)) != 0,
                            (qualifier & IEQUALIFIER_CONTROL) != 0};
     const u32 bits[] = {KCF_SHIFT, KCF_ALT, KCF_CONTROL};
     u32 index = 0;
