@@ -36,6 +36,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "tools", "devlink.py")
 spec = importlib.util.spec_from_file_location("devlink", TOOL)
@@ -651,6 +652,21 @@ class PutRunTest(ScriptedTest):
             devlink.run_program(link, "RAM:x", [], 0.2)
         self.assertEqual(raised.exception.code, devlink.EXIT_FAILED)
         self.assertEqual(str(raised.exception), "Hombre is not ready: close the monitor.")
+
+    def test_a_late_refusal_of_the_last_try_is_no_start(self):
+        runs = []
+
+        def answer(plain):
+            runs.append(plain)
+            if len(runs) == 2:
+                time.sleep(0.2)
+            return [failed(devlink.RUN, b"not ready: close the monitor")]
+
+        link, _ = self.connect(answer)
+        with mock.patch.object(devlink, "RETRY_SECONDS", 0.5), \
+                self.assertRaises(devlink.ToolError):
+            devlink.run_program(link, "RAM:x", [], 0.6)
+        self.assertEqual(len(runs), 2)
 
     def test_a_put_retries_while_hombre_is_not_ready(self):
         begins = []

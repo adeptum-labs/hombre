@@ -731,8 +731,9 @@ def request(link, message, wanted, expected, timeout, refusal=None):
     without a disk. What follows "not ready: " says what holds it back,
     and the tool says it when it gives up. A run that was taken answers
     nothing until its program writes or ends, so silence there means it
-    went ahead. A refusal callback turns a FAILED text into the ToolError
-    for requests whose reasons have exit codes of their own.
+    went ahead: the last try too gets the time to be refused. A refusal
+    callback turns a FAILED text into the ToolError for requests whose
+    reasons have exit codes of their own.
     """
     deadline = time.monotonic() + timeout
     why = b""
@@ -745,7 +746,7 @@ def request(link, message, wanted, expected, timeout, refusal=None):
             raise ToolError("Hombre is not ready.", EXIT_FAILED)
         link.send(message)
         try:
-            plain = link.wait(wanted | {FAILED}, left)
+            plain = link.wait(wanted | {FAILED}, max(left, RETRY_SECONDS))
         except socket.timeout:
             if expected == RUN:
                 return None
