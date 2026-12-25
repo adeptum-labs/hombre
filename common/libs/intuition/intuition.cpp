@@ -540,6 +540,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     }
     boopsi_.set_idcmp_update_hook(notify_idcmp_update, this);
     boopsi_.set_sys_image_renderer(draw_sys_image, this);
+    boopsi_.set_own_pens_test(has_own_pens);
     if (boopsi_.make_native_class("buttongclass", boopsi_.gadget_class(), 0, button_class,
                                   this) == 0 ||
         boopsi_.make_native_class("propgclass", boopsi_.gadget_class(), kPropClassBytes,

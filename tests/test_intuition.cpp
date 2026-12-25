@@ -9579,6 +9579,41 @@ void set_iprefs_type9_and_apply_pen_prefs_rewrite_the_draw_info() {
     CHECK_EQ(r.get16(pens + 10 * 2), 7u);
 }
 
+// Images made with pens of the program's own have the sizes of 3.1 and its
+// plain look on any screen; a copy of the screen's DrawInfo has the screen's.
+void images_with_own_pens_have_the_classic_look() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.cpu().a[0] = screen;
+    const u32 info = r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo);
+    constexpr u32 kInfo = kData + 0x2800;
+    constexpr u32 kPens = kData + 0x2840;
+    for (u32 i = 0; i < 48; i += 2) {
+        r.put16(kInfo + i, r.get16(info + i));
+    }
+    const auto width_of = [&](u32 which) {
+        Boopsi& boopsi = r.intuition.boopsi();
+        const u32 tags = r.tags(kTagList, {{SYSIA_Which, which}, {SYSIA_DrawInfo, kInfo},
+                                           {TAG_DONE, 0}});
+        const u32 image = boopsi.new_object(boopsi.sysi_class(), 0, tags);
+        CHECK(image != 0);
+        const u32 width = r.get16(image + 4);
+        boopsi.dispose_object(image);
+        return width;
+    };
+    const u32 themed = width_of(UPIMAGE);
+    for (u32 i = 0; i < 12; ++i) {
+        r.put16(kPens + i * 2, i % 4);
+    }
+    r.put16(kPens + 24, 0xFFFF);
+    r.put32(kInfo + dri_Pens, kPens);
+    CHECK_EQ(width_of(UPIMAGE), 18u);
+    CHECK_EQ(width_of(SIZEIMAGE), 18u);
+    CHECK(themed != 18u);
+}
+
 // SetIPrefs type 2 opens the font it names and keeps it: type 0 as the
 // default font InitRastPort gives a RastPort, type 1 as the screen font.
 // The TextAttr is copied out of IPrefs' stack, and a font the screen font
@@ -15813,6 +15848,7 @@ int main() {
     toolbar_buttons_take_the_skins_face();
     hombre_arrow_images_are_knobs();
     os4_check_and_radio_images_match_the_buttons();
+    images_with_own_pens_have_the_classic_look();
     elementary_border_arrows_keep_the_window_outline();
     shallow_modern_arrow_buttons_use_the_mapped_pens();
     depth2_screen_has_no_corners_and_no_shadow();

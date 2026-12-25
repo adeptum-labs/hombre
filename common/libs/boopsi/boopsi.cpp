@@ -81,15 +81,25 @@ constexpr SysImageDimensions kSysImageDimensions[] = {
     {AMIGAKEY, 23, 8},
 };
 
+// The sizes 3.1 has where they are others.
+constexpr SysImageDimensions kClassicDimensions[] = {
+    {DEPTHIMAGE, 24, 11}, {SIZEIMAGE, 18, 10}, {LEFTIMAGE, 16, 10},
+    {RIGHTIMAGE, 16, 10}, {UPIMAGE, 18, 11},   {DOWNIMAGE, 18, 11},
+};
+
 // The size SYSIA_Which and SYSIA_Size give an image, with a reference font
 // setting the height of those that follow one; false for an unknown Which.
-bool sys_image_dimensions(Bus& b, u32 which, u32 size, u32 reference_font, u16& width,
-                          u16& height) {
+bool sys_image_dimensions(Bus& b, u32 which, u32 size, u32 reference_font, bool classic,
+                          u16& width, u16& height) {
     const SysImageDimensions* found = nullptr;
-    for (const SysImageDimensions& dimensions : kSysImageDimensions) {
-        if (dimensions.which == which) {
+    for (const SysImageDimensions& dimensions : kClassicDimensions) {
+        if (classic && dimensions.which == which) {
             found = &dimensions;
-            break;
+        }
+    }
+    for (const SysImageDimensions& dimensions : kSysImageDimensions) {
+        if (found == nullptr && dimensions.which == which) {
+            found = &dimensions;
         }
     }
     if (found == nullptr) {
@@ -1703,8 +1713,10 @@ u32 Boopsi::sysi_dispatch(u32 cl, u32 object, u32 msg) {
         }
         u16 width = 0;
         u16 height = 0;
+        const bool classic = draw_info != 0 && own_pens_test_ != nullptr &&
+                             own_pens_test_(sys_image_renderer_ctx_, draw_info);
         if (!b.ok() ||
-            !sys_image_dimensions(b, which, size, reference_font, width, height)) {
+            !sys_image_dimensions(b, which, size, reference_font, classic, width, height)) {
             const u32 dispose[] = {OM_DISPOSE};
             send(class_of(image), image, dispose, 1);
             return 0;

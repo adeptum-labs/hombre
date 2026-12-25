@@ -449,6 +449,24 @@ void Intuition::draw_drag_box(Bus& b, const raster::Bitmap& bitmap, const Screen
     }
 }
 
+// A program that shows how other pens would look, as Palette does, draws
+// with a DrawInfo it made itself. A copy of a screen's has the screen's pens.
+bool Intuition::has_own_pens(void* ctx, u32 draw_info) {
+    const Intuition& in = *static_cast<const Intuition*>(ctx);
+    if (in.machine_ == nullptr || draw_info == 0) {
+        return false;
+    }
+    Bus b(*in.machine_);
+    const u32 pens = b.r32(draw_info + kDriPens);
+    for (const ScreenRecord& rec : in.screen_records_) {
+        if (rec.draw_info != 0 &&
+            (rec.draw_info == draw_info || b.r32(rec.draw_info + kDriPens) == pens)) {
+            return false;
+        }
+    }
+    return b.ok();
+}
+
 void Intuition::draw_sys_image(void* ctx, u32 rp, u32 which, i32 left, i32 top, i32 width,
                                i32 height, u32 state, u32 draw_info) {
     Intuition& in = *static_cast<Intuition*>(ctx);
@@ -465,7 +483,7 @@ void Intuition::draw_sys_image(void* ctx, u32 rp, u32 which, i32 left, i32 top, 
     const u32 mode = b.r8(rp + ndk::rp_DrawMode);
     sysimage::draw(*in.graphics_, b, rp, which,
                    Rect{left, top, left + width - 1, top + height - 1}, state, pens,
-                   in.gadget_skin(rp));
+                   has_own_pens(ctx, draw_info) ? chrome::Skin::Classic : in.gadget_skin(rp));
     if (b.ok()) {
         in.graphics_->set_pens(rp, fg, bg, mode);
     }

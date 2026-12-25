@@ -1627,6 +1627,7 @@ private:
     void call_gadget_hook(u32 gadget, u32 vert_pot);
     void report_image_damage(const raster::RastPortView& view, const Rect& rect);
     void draw_image_mode(u32 rp, u32 image, i32 left, i32 top, u32 state, u32 draw_info);
+    static bool has_own_pens(void* ctx, u32 draw_info);
     static void draw_sys_image(void* ctx, u32 rp, u32 which, i32 left, i32 top, i32 width,
                                i32 height, u32 state, u32 draw_info);
     // How draw_image_view complements an image: not, in the two low planes

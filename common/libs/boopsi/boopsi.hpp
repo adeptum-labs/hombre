@@ -329,6 +329,7 @@ public:
     // How intuition draws a sysiclass image, which needs graphics.library.
     using SysImageRenderer = void (*)(void* ctx, u32 rp, u32 which, i32 left, i32 top,
                                       i32 width, i32 height, u32 state, u32 draw_info);
+    using OwnPensTest = bool (*)(void* ctx, u32 draw_info);
 
     // How intuition turns a gadget's notification for ICTARGET_IDCMP into
     // an IDCMP_IDCMPUPDATE: the window from the GadgetInfo, the mapped
@@ -449,6 +450,9 @@ public:
         sys_image_renderer_ = renderer;
         sys_image_renderer_ctx_ = ctx;
     }
+    // Tells a DrawInfo with pens of the program's own from a screen's: its
+    // images have the sizes they had on 3.1.
+    void set_own_pens_test(OwnPensTest test) { own_pens_test_ = test; }  // helper: wiring
 
     // helper: sets Hombre up
     void set_idcmp_update_hook(IdcmpUpdateHook hook, void* ctx) {
@@ -554,6 +558,7 @@ private:
     u32 native_count_ = 0;
     SysImageRenderer sys_image_renderer_ = nullptr;
     void* sys_image_renderer_ctx_ = nullptr;
+    OwnPensTest own_pens_test_ = nullptr;  // called with the renderer's context
     IdcmpUpdateHook idcmp_update_hook_ = nullptr;
     void* idcmp_update_hook_ctx_ = nullptr;
     SlotList<IcaEntry> ica_{kMaxIcaEntries};
