@@ -3566,6 +3566,34 @@ void a_disk_can_be_swapped_in_a_drive() {
     CHECK(!g_dos.replace_disk(Dos::kMaxDrives, &third_volume));
 }
 
+// An assign made of a lock outlives the change of its disk: the name finds
+// nothing while the disk is out, no new lock takes the place of its own, and
+// it is good again when the disk is back.
+void an_assign_is_good_again_when_its_disk_is_back() {
+    std::vector<u8> second = second_disk("Second");
+    Rig r(build_adf("HombreTest", false, standard_files()), second, 1);
+    r.str(kData, "Second:Docs");
+    r.str(kData + 0x80, "PAPERS");
+    const u32 lock = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(lock != 0);
+    CHECK_EQ(r.call(dos_lvo::AssignLock, kData + 0x80, lock), DOSTRUE);
+    CHECK(read_whole(r, "PAPERS:Readme") == "on the second disk");
+
+    CHECK(g_dos.replace_disk(1, nullptr));
+    r.str(kData, "PAPERS:Readme");
+    CHECK_EQ(r.call(dos_lvo::Open, kData, MODE_OLDFILE), 0u);
+    r.str(kData, "HombreTest:");
+    const u32 other = r.call(dos_lvo::Lock, kData, SHARED_LOCK);
+    CHECK(other != 0);
+    CHECK(other != lock);
+    r.call(dos_lvo::UnLock, other);
+
+    AdfVolume back{};
+    CHECK(adf_mount(second.data(), second.size(), back) == FsError::Ok);
+    CHECK(g_dos.replace_disk(1, &back));
+    CHECK(read_whole(r, "PAPERS:Readme") == "on the second disk");
+}
+
 // A disk without a file system is in the drive and is no volume: the drive's
 // port says it is not a DOS disk, and every name on it fails so.
 void a_disk_without_a_file_system_is_not_a_dos_disk() {
@@ -12876,6 +12904,7 @@ int main() {
     a_second_drive_is_its_own_volume();
     add_buffers_counts_per_drive();
     a_disk_can_be_swapped_in_a_drive();
+    an_assign_is_good_again_when_its_disk_is_back();
     a_disk_without_a_file_system_is_not_a_dos_disk();
     a_start_with_a_disk_without_a_file_system();
     a_made_dos_entry_joins_the_list_and_leaves_it();

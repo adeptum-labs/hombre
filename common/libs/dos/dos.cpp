@@ -325,10 +325,19 @@ bool Dos::swap_disk(u32 drive, const AdfVolume* volume, bool not_dos) {
         return false;
     }
     // What the old disk had locked or open goes: a program that still holds
-    // them finds the handles dead.
+    // them finds the handles dead. The lock an assign has stays, so the name
+    // is good again once the disk is back, and no other lock takes its place.
+    const auto assigned = [this](u32 lock) {
+        for (const AssignEntry& e : assigns_) {
+            if (std::find(e.locks, e.locks + e.dir_count, lock) != e.locks + e.dir_count) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (u32 i = 0; i < lock_slots_.size(); ++i) {
         LockSlot& l = lock_slots_[i];
-        if (l.used && l.entry.volume == vol) {
+        if (l.used && l.entry.volume == vol && !assigned(DosOps::lock_bptr(*this, i))) {
             l.used = false;
             l.owner = 0;
             l.exclusive = false;
