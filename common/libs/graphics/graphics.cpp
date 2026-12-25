@@ -502,8 +502,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     // A font a program adds stays when the program is ended.
     exec.add_kept_list(fonts, false);
 
-    // The fonts in memory: topaz 8, drawn from the built-in glyphs, then
-    // the fonts kept in the ROM.
+    // The fonts in memory: topaz 8, drawn from the built-in glyphs, topaz 9,
+    // then the other fonts kept in the ROM.
     RomFont topaz{};
     topaz.name = kTopazName;
     topaz.y_size = raster::kBuiltinSize;
@@ -516,7 +516,7 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     topaz.data = raster::kBuiltinTables.data;
     topaz_name_ = guest_string(exec, b, kTopazName);
     topaz_ = topaz_name_ != 0 ? add_rom_font(b, topaz, topaz_name_) : 0;
-    if (topaz_ == 0) {
+    if (topaz_ == 0 || add_rom_font(b, topaz_9(), topaz_name_) == 0) {
         return false;
     }
     b.w32(attr + ndk::ta_Name, topaz_name_);

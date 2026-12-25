@@ -488,7 +488,8 @@ u32 Graphics::add_rom_font(Bus& b, const RomFont& font, u32 name) {
     b.w8(tf + ndk::LN_TYPE, kNtFont);
     b.w32(tf + ndk::LN_NAME, name);
     b.w16(tf + ndk::tf_YSize, font.y_size);
-    b.w8(tf + ndk::tf_Flags, ndk::FPF_ROMFONT | ndk::FPF_DESIGNED);
+    b.w8(tf + ndk::tf_Style, font.style);
+    b.w8(tf + ndk::tf_Flags, ndk::FPF_ROMFONT | ndk::FPF_DESIGNED | font.flags);
     b.w16(tf + ndk::tf_XSize, font.x_size);
     b.w16(tf + ndk::tf_Baseline, font.baseline);
     b.w16(tf + ndk::tf_BoldSmear, font.bold_smear);

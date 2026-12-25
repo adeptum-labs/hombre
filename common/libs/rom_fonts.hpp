@@ -25,9 +25,10 @@
 
 #include "../types.hpp"
 
-// The bitmap fonts kept in the ROM beside the built-in topaz, as
-// tools/mkfont.py writes them. graphics.library puts them in its list of
-// fonts in memory, so they can be opened whatever disks are in the drives.
+// The bitmap fonts kept in the ROM beside the built-in topaz 8: topaz 9, from
+// the glyphs of font_10x9.hpp, and those tools/mkfont.py writes.
+// graphics.library puts them in its list of fonts in memory, so they can be
+// opened whatever disks are in the drives.
 
 namespace hombre {
 
@@ -35,7 +36,9 @@ namespace hombre {
 // in the one bit plane at data, modulo bytes a row: a cell for every
 // character from lo_char to hi_char, then the one drawn for all others.
 // Beside it the same cells of coverage, four bits a pixel, the left pixel
-// in the high nibble of a byte, coverage_modulo bytes a row at coverage.
+// in the high nibble of a byte, coverage_modulo bytes a row at coverage, or
+// none. style and flags are the tf_Style of the font and the tf_Flags it has
+// besides those of every ROM font.
 struct RomFont {
     const char* name;
     u32 y_size;
@@ -48,8 +51,14 @@ struct RomFont {
     u32 coverage_modulo;
     const u8* data;
     const u8* coverage;
+    u32 style = 0;
+    u32 flags = 0;
 };
 
+// topaz 9, whose characters are a fifth wider than those of topaz 8.
+RomFont topaz_9();
+
+// The fonts tools/mkfont.py wrote.
 u32 rom_font_count();
 
 // The font at index, counted from 0. False past the last one.

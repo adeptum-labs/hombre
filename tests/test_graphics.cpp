@@ -27,6 +27,7 @@
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/layers/layers.hpp"
+#include "font_10x9.hpp"
 #include "libs/rom_fonts.hpp"
 #include "libs/text_blend.hpp"
 #include "libs/utility/utility.hpp"
@@ -553,9 +554,19 @@ void open_font_finds_the_nearest_font_of_the_name() {
     r.cpu().a[0] = kTextAttr;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::OpenFont), r.graphics.topaz_font());
 
-    r.put16(kTextAttr + ta_YSize, 9);
-    r.cpu().a[0] = kTextAttr;
-    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::OpenFont), r.graphics.topaz_font());
+    // Up to 8 rows it is topaz 8, from 9 on topaz 9, however the request
+    // names the style and flags topaz 9 has.
+    for (u32 size = 1; size < 32; ++size) {
+        for (const u32 look : {0x0000u, 0x0001u, 0x0002u, 0x0040u, 0x0200u, 0x0041u}) {
+            r.put16(kTextAttr + ta_YSize, size);
+            r.put16(kTextAttr + ta_Style, look);
+            r.cpu().a[0] = kTextAttr;
+            const u32 font = r.result(Base::Graphics, graphics_lvo::OpenFont);
+            CHECK_EQ(r.get16(font + tf_YSize), size <= 8 ? 8u : 9u);
+            CHECK(r.read_str(r.get32(font + LN_NAME)) == "topaz.font");
+        }
+    }
+    r.put16(kTextAttr + ta_Style, 0);
 
     r.put16(kTextAttr + ta_YSize, 8);
     r.str(kStrings, "chargen.font");
@@ -874,8 +885,8 @@ void exec_base_holds_gfx_base_for_the_blitter_interrupt() {
     CHECK_EQ(r.get16(code + 8), 0x4E75u);
 }
 
-// GfxBase holds the list of the fonts in memory: topaz 8 and hasklig in
-// three sizes, all from the ROM and each with its glyph tables.
+// GfxBase holds the list of the fonts in memory: topaz in two sizes and
+// hasklig in three, all from the ROM and each with its glyph tables.
 void gfx_base_lists_the_memory_fonts() {
     GfxRig r;
     const u32 list = r.base(Base::Graphics) + 140;  // gb_TextFonts
@@ -883,10 +894,13 @@ void gfx_base_lists_the_memory_fonts() {
         const char* name;
         u32 y_size;
         u32 x_size;
+        u32 style = 0;
+        u32 flags = 0;
     };
+    // topaz 9 is FSF_EXTENDED and FPF_WIDEDOT, as on AmigaOS 3.1.
     const Expected expected[] = {
-        {"topaz.font", 8, 8}, {"hasklig.font", 8, 6}, {"hasklig.font", 11, 6},
-        {"hasklig.font", 13, 7}};
+        {"topaz.font", 8, 8}, {"topaz.font", 9, 10, 0x08, 0x08}, {"hasklig.font", 8, 6},
+        {"hasklig.font", 11, 6}, {"hasklig.font", 13, 7}};
     u32 font = r.get32(list);
     u32 previous = list;
     for (const Expected& e : expected) {
@@ -896,7 +910,8 @@ void gfx_base_lists_the_memory_fonts() {
         CHECK(r.read_str(r.get32(font + LN_NAME)) == e.name);
         CHECK_EQ(r.get16(font + tf_YSize), e.y_size);
         CHECK_EQ(r.get16(font + tf_XSize), e.x_size);
-        CHECK_EQ(r.get8(font + tf_Flags), FPF_ROMFONT | FPF_DESIGNED);
+        CHECK_EQ(r.get8(font + tf_Flags), FPF_ROMFONT | FPF_DESIGNED | e.flags);
+        CHECK_EQ(r.get8(font + tf_Style) & 0x0Fu, e.style);
         CHECK_EQ(r.get8(font + tf_LoChar), 32u);
         CHECK_EQ(r.get8(font + tf_HiChar), 255u);
         CHECK(r.get16(font + tf_Baseline) < e.y_size);
@@ -935,6 +950,50 @@ void topaz_font_holds_the_built_in_glyphs() {
     holds(0xE5 - 32, glyph(static_cast<char>(0xE5)));
     holds(0x80 - 32, glyph('?'));
     holds(224, glyph('?'));
+}
+
+// topaz 9 opened by its size, on the baseline of topaz 8.
+u32 open_topaz_9(GfxRig& r) {
+    r.str(kStrings + 0x40, "topaz.font");
+    r.put32(kTextAttr + ta_Name, kStrings + 0x40);
+    r.put16(kTextAttr + ta_YSize, 9);
+    r.put16(kTextAttr + ta_Style, 0);
+    r.cpu().a[0] = kTextAttr;
+    const u32 font = r.result(Base::Graphics, graphics_lvo::OpenFont);
+    CHECK_EQ(r.get16(font + tf_YSize), 9u);
+    CHECK_EQ(r.get16(font + tf_Baseline), 6u);
+    CHECK_EQ(r.get16(font + tf_BoldSmear), 1u);
+    CHECK_EQ(r.get32(font + tf_CharKern), 0u);
+    return font;
+}
+
+// Whether topaz 9 sets the pixel for the character, the question mark for
+// those it has no glyph for.
+bool topaz_9_sets(u8 code, u32 row, u32 col) {
+    return ((glyph_10x9(static_cast<char>(code))[row] >> col) & 1) != 0;
+}
+
+// The topaz 9 TextFont holds its glyphs side by side in cells ten columns
+// wide, and every character of topaz 8 but the blank ones has ink in it.
+void topaz_9_holds_its_glyphs() {
+    GfxRig r;
+    const u32 font = open_topaz_9(r);
+    const u32 data = r.get32(font + tf_CharData);
+    const u32 modulo = r.get16(font + tf_Modulo);
+    for (u32 i = 0; i < 225; ++i) {
+        const u8 code = static_cast<u8>(i < 224 ? 32 + i : '?');
+        bool ink = false;
+        for (u32 row = 0; row < 9; ++row) {
+            for (u32 col = 0; col < 10; ++col) {
+                const u32 x = i * 10 + col;
+                const bool set = ((r.get8(data + row * modulo + x / 8) >> (7 - x % 8)) & 1) != 0;
+                CHECK_EQ(set, topaz_9_sets(code, row, col));
+                ink = ink || set;
+            }
+        }
+        CHECK_EQ(ink, code != 0x20 && code != 0xA0 && code != 0xAD);
+    }
+    CHECK(glyph_10x9(static_cast<char>(0x80)) == glyph_10x9('?'));
 }
 
 // A proportional font of five rows with the glyphs A, B and C and a box
@@ -3356,6 +3415,27 @@ void clear_planes(GfxRig& r, const u32 (&planes)[8], u32 plane_bytes) {
     }
 }
 
+// The pens of topaz 9's text at 3, 20, which moves the pen ten columns a
+// character.
+void check_topaz_9_text(GfxRig& r, u32 font, u32 fg, u32 bg) {
+    set_font(r, kRastPort, font);
+    r.graphics.set_pens(kRastPort, fg, bg, JAM2);
+    move(r, kRastPort, 3, 20);
+    draw_text(r, kRastPort, "Wg\xE5");
+    CHECK_EQ(r.get16(kRastPort + rp_cp_x), 3u + 30);
+    const u8 text[] = {'W', 'g', 0xE5};
+    for (u32 i = 0; i < 3; ++i) {
+        for (u32 row = 0; row < 9; ++row) {
+            for (u32 col = 0; col < 10; ++col) {
+                CHECK_EQ(read_pixel(r, kRastPort, static_cast<i32>(3 + i * 10 + col),
+                                    static_cast<i32>(14 + row)),
+                         topaz_9_sets(text[i], row, col) ? fg : bg);
+            }
+        }
+    }
+    CHECK_EQ(read_pixel(r, kRastPort, 33, 20), 0u);
+}
+
 // Every ROM font with a coverage plane carries it in Hombre's two
 // TextFontExtension tags, its bytes the same as rom_font()'s. Topaz, which
 // has no coverage, has no extension either.
@@ -3443,6 +3523,11 @@ void text_blends_on_an_eight_plane_palette() {
 
     MapHook hook{kBitmap, kColorMap};
     r.display.palette = DisplayState::PaletteSource{map_of, &hook};
+
+    // topaz 9 has no coverage: its text is in the two pens alone.
+    check_topaz_9_text(r, open_topaz_9(r), 200, 40);
+    r.graphics.set_pens(kRastPort, 0, 0, JAM1);
+    r.graphics.rect_fill(kRastPort, 0, 0, 63, 31);
 
     r.str(kStrings + 0x40, "hasklig.font");
     r.put32(kTextAttr + ta_Name, kStrings + 0x40);
@@ -4432,6 +4517,7 @@ int main() {
     exec_base_holds_gfx_base_for_the_blitter_interrupt();
     gfx_base_lists_the_memory_fonts();
     topaz_font_holds_the_built_in_glyphs();
+    topaz_9_holds_its_glyphs();
     text_draws_a_proportional_font_from_its_tables();
     system_text_keeps_the_built_in_font();
     text_draw_modes_and_spacing_with_a_proportional_font();

@@ -23,6 +23,9 @@
 
 #include "rom_fonts.hpp"
 
+#include "../font_10x9.hpp"
+#include "gfx.hpp"
+
 // The fonts tools/mkfont.py writes, read straight from the object file.
 asm(".section .rodata\n"
     ".balign 16\n"
@@ -53,6 +56,53 @@ u32 le16(const u8* p) {
     return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8);
 }
 
+// topaz 9 has the characters of topaz 8 on the same baseline, and draws the
+// question mark for all others.
+constexpr u32 kTopaz9LoChar = 0x20;
+constexpr u32 kTopaz9HiChar = 0xFF;
+constexpr u32 kTopaz9Baseline = 6;
+constexpr u32 kTopaz9Glyphs = kTopaz9HiChar - kTopaz9LoChar + 2;
+constexpr u32 kTopaz9Modulo = (kTopaz9Glyphs * kFont10x9Columns + 15) / 16 * 2;
+
+struct Topaz9Plane {
+    u8 data[kTopaz9Modulo * kFont10x9Rows];
+};
+
+constexpr Topaz9Plane topaz_9_plane() {
+    Topaz9Plane plane{};
+    for (u32 i = 0; i < kTopaz9Glyphs; ++i) {
+        const u32 code = kTopaz9LoChar + i;
+        const u16* rows = glyph_10x9(code <= kTopaz9HiChar ? static_cast<char>(code) : '?');
+        for (u32 row = 0; row < kFont10x9Rows; ++row) {
+            for (u32 col = 0; col < kFont10x9Columns; ++col) {
+                const u32 x = i * kFont10x9Columns + col;
+                if (((rows[row] >> col) & 1) != 0) {
+                    plane.data[row * kTopaz9Modulo + x / 8] |= static_cast<u8>(0x80u >> (x % 8));
+                }
+            }
+        }
+    }
+    return plane;
+}
+
+constexpr Topaz9Plane kTopaz9Plane = topaz_9_plane();
+
+}
+
+RomFont topaz_9() {
+    RomFont font{};
+    font.name = "topaz.font";
+    font.y_size = kFont10x9Rows;
+    font.x_size = kFont10x9Columns;
+    font.baseline = kTopaz9Baseline;
+    font.bold_smear = 1;
+    font.lo_char = kTopaz9LoChar;
+    font.hi_char = kTopaz9HiChar;
+    font.modulo = kTopaz9Modulo;
+    font.data = kTopaz9Plane.data;
+    font.style = ndk::FSF_EXTENDED;
+    font.flags = ndk::FPF_WIDEDOT;
+    return font;
 }
 
 u32 rom_font_count() {

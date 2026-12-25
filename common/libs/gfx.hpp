@@ -511,7 +511,9 @@ static_assert(TextFont_SIZEOF == 52);
 constexpr u32 FSF_UNDERLINED = 0x01;
 constexpr u32 FSF_BOLD = 0x02;
 constexpr u32 FSF_ITALIC = 0x04;
+constexpr u32 FSF_EXTENDED = 0x08;
 constexpr u32 FPF_ROMFONT = 0x01;
+constexpr u32 FPF_WIDEDOT = 0x08;
 constexpr u32 FPF_DESIGNED = 0x40;
 constexpr u32 FPF_REMOVED = 0x80;
 
