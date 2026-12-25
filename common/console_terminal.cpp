@@ -168,23 +168,19 @@ void ConsoleTerminal::draw_cursor(bool on, TerminalCanvas& canvas) {
 }
 
 bool ConsoleTerminal::queue_reply(const u8* bytes, u32 count) {
-    if (count > kMaxReplies - reply_count_) {
+    if (count > kMaxReplies - replies()) {
         return false;
     }
-    for (u32 i = 0; i < count; ++i) {
-        replies_[(reply_head_ + reply_count_ + i) % kMaxReplies] = bytes[i];
-    }
-    reply_count_ += count;
+    replies_.insert(replies_.end(), bytes, bytes + count);
     return true;
 }
 
 u32 ConsoleTerminal::take_replies(u8* out, u32 max) {
-    const u32 n = min(max, reply_count_);
+    const u32 n = min(max, replies());
     for (u32 i = 0; i < n; ++i) {
-        out[i] = replies_[(reply_head_ + i) % kMaxReplies];
+        out[i] = replies_[i];
     }
-    reply_head_ = (reply_head_ + n) % kMaxReplies;
-    reply_count_ -= n;
+    replies_.erase(replies_.begin(), replies_.begin() + n);
     return n;
 }
 
@@ -200,11 +196,12 @@ void ConsoleTerminal::reply_number(u32 n, u8* out, u32& at) const {
     }
 }
 
-void ConsoleTerminal::report_event(u32 event_class, u32 code, u32 qualifier) {
-    if (!reports(event_class)) {
+void ConsoleTerminal::report_event(const TerminalEvent& event) {
+    if (!reports(event.event_class)) {
         return;
     }
-    const u32 fields[] = {event_class, 0, code, qualifier, 0, 0, 0, 0};
+    const u32 fields[] = {event.event_class, 0,       event.code,    event.qualifier,
+                          event.x,           event.y, event.seconds, event.micros};
     u8 out[96];
     u32 at = 0;
     out[at++] = kCsi;
@@ -341,11 +338,7 @@ void ConsoleTerminal::escape(u8 c, TerminalCanvas& canvas) {
         reverse_index(canvas);
         break;
     case 'c': {
-        const u32 replies = reply_count_;
-        const u32 head = reply_head_;
         reset(columns_, rows_);
-        reply_count_ = replies;
-        reply_head_ = head;
         clear_all(canvas);
         break;
     }

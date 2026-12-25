@@ -72,11 +72,24 @@ protected:
     ~TerminalCanvas() = default;
 };
 
+// An input event as its report gives it.
+struct TerminalEvent {
+    u32 event_class = 0;
+    u32 code = 0;
+    u32 qualifier = 0;
+    u32 x = 0;
+    u32 y = 0;
+    u32 seconds = 0;
+    u32 micros = 0;
+};
+
 class ConsoleTerminal {
 public:
     static constexpr u32 kMaxColumns = 1024;
     static constexpr u32 kMaxRows = 1024;
-    static constexpr u32 kMaxReplies = 512;
+    // The queue for the reader grows as needed up to this, which keeps a
+    // program that asks for reports and never reads from taking all memory.
+    static constexpr u32 kMaxReplies = 64 * 1024;
     static constexpr u8 kCsi = 0x9B;
 
     // The input event classes a program can have reported, as
@@ -110,12 +123,16 @@ public:
     bool queue_reply(const u8* bytes, u32 count);
     // Moves up to max queued bytes to out; how many it moved.
     u32 take_replies(u8* out, u32 max);
-    u32 replies() const { return reply_count_; }
+    u32 replies() const { return static_cast<u32>(replies_.size()); }
+    void clear_replies() { replies_.clear(); }
 
     // Queues the input event report of an event of class: CSI class;
     // subclass;code;qualifier;x;y;seconds;microseconds |. Nothing when
     // the program has not asked for the class.
-    void report_event(u32 event_class, u32 code, u32 qualifier);
+    void report_event(const TerminalEvent& event);
+    void report_event(u32 event_class, u32 code, u32 qualifier) {
+        report_event({.event_class = event_class, .code = code, .qualifier = qualifier});
+    }
 
     bool reports(u32 event_class) const {
         return event_class < 32 && (raw_events_ & (1u << event_class)) != 0;
@@ -235,9 +252,7 @@ private:
     u32 run_row_ = 0;
     u32 run_column_ = 0;
 
-    u8 replies_[kMaxReplies]{};
-    u32 reply_head_ = 0;
-    u32 reply_count_ = 0;
+    std::vector<u8> replies_;
 };
 
 }
