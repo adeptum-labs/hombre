@@ -191,6 +191,12 @@ void show() {
     draw(0);
 }
 
+void redraw() {
+    if (shown()) {
+        draw(back);
+    }
+}
+
 void stop_drawing() {
     __atomic_store_n(&drawing, false, __ATOMIC_RELEASE);
     __atomic_store_n(&scrolled, false, __ATOMIC_RELEASE);

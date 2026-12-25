@@ -27,8 +27,8 @@
 #include "../types.hpp"
 #include "monitor_view.hpp"
 
-// The small panel a volume or panel light key shows over whatever is on the screen, in the
-// look of the system monitor.
+// The small panel a volume or panel light key shows over whatever is on the
+// screen, in the look of the system monitor.
 namespace hombre {
 
 inline constexpr u32 kLevelPanelWidth = 236;

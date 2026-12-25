@@ -319,6 +319,9 @@ void set_screen(Framebuffer fb);
 // stopped the others can call it.
 void show();
 
+// Draws the log again as far back as it shows, over what lies on it.
+void redraw();
+
 // Whether the log is on screen.
 bool shown();
 

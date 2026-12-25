@@ -31,6 +31,7 @@
 #include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "monitor_store.hpp"
+#include "panel_place.hpp"
 
 #include "../common/libs/chrome_theme.hpp"
 #include "../common/monitor/machine_choice.hpp"
@@ -46,6 +47,8 @@ namespace {
 constinit const BootInfo* screen_info = nullptr;
 constinit volatile bool screen_taken = false;
 constinit volatile u32 poll_count = 0;
+// Where a panel lies on the screen; it does not fit while there is none.
+constinit PanelPlace panel{};
 // The user picked a theme or the volume at the sad disk: a disk mounted
 // later does not replace it with the value it saved.
 constinit volatile bool picked = false;
@@ -69,6 +72,7 @@ bool take_screen(Framebuffer& out) {
     }
     out = make_framebuffer(*screen_info);
     screen_taken = true;
+    panel = PanelPlace{};
     return true;
 }
 
@@ -84,6 +88,41 @@ void give_screen() {
 }
 
 void refresh_screen() {}
+
+// The panel lies below the sad disk, whose frames never reach it.
+bool show_panel(const u8* pens, u32 width, u32 height, u32 stride, const u32* colours) {
+    if (screen_taken || screen_info == nullptr || screen_info->fb.phys == 0) {
+        return false;
+    }
+    Framebuffer fb = make_framebuffer(*screen_info);
+    const PanelPlace place = panel_place(fb.width(), fb.height(), width, height);
+    if (!place.fits) {
+        return false;
+    }
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            fb.fill_rect(place.left + x * place.scale, place.top + y * place.scale, place.scale,
+                         place.scale, colours[pens[y * stride + x]]);
+        }
+    }
+    Framebuffer::flush();
+    panel = place;
+    return true;
+}
+
+bool hide_panel() {
+    if (panel.fits && !screen_taken) {
+        if (boot_log::shown()) {
+            boot_log::redraw();
+        } else {
+            make_framebuffer(*screen_info)
+                .fill_rect(panel.left, panel.top, panel.width, panel.height, 0x000000);
+            Framebuffer::flush();
+        }
+    }
+    panel = PanelPlace{};
+    return true;
+}
 
 u32 polls() {
     return poll_count;
@@ -154,6 +193,8 @@ MonitorHost host() {
     host.volume = &volume;
     host.network = &net_request;
     host.hardware = &hardware;
+    host.show_panel = &show_panel;
+    host.hide_panel = &hide_panel;
     return host;
 }
 
@@ -175,6 +216,7 @@ void stop() {
         return;
     }
     monitor_set_host({});
+    (void)hide_panel();
 }
 
 bool covered() {

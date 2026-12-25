@@ -33,6 +33,7 @@
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
 #include "framebuffer.hpp"
+#include "panel_place.hpp"
 
 namespace hombre {
 
@@ -396,22 +397,17 @@ public:
             return false;
         }
         const Fit box = shown_box();
-        u32 scale = box.width / kPanelViewWidth;
-        const u32 by_height = box.height / kPanelViewHeight;
-        scale = at_least_one(by_height < scale ? by_height : scale);
-        const u64 wide = u64{width} * scale;
-        const u64 high = u64{height} * scale;
-        const bool shows = !covered_ && !switching_ && (chipset_ || applied_screen_ != 0) &&
-                           width != 0 && height != 0 && wide <= box.width &&
-                           high <= box.height / 2;
+        const PanelPlace place = panel_place(box.width, box.height, width, height);
+        const bool shows =
+            !covered_ && !switching_ && (chipset_ || applied_screen_ != 0) && place.fits;
         if (shows) {
-            const u32 left = box.x + static_cast<u32>((box.width - wide) / 2);
-            const u32 top = box.y + static_cast<u32>(box.height - box.height / 8 - high);
-            panel_ = Fit{left, top, static_cast<u32>(wide), static_cast<u32>(high)};
+            const u32 left = box.x + place.left;
+            const u32 top = box.y + place.top;
+            panel_ = Fit{left, top, place.width, place.height};
             fb_.clear_hole();
             for (u32 y = 0; y < height; ++y) {
                 row(y, with_pointer_);
-                fb_.put_row(left, top + u64{y} * scale, with_pointer_, width, scale);
+                fb_.put_row(left, top + u64{y} * place.scale, with_pointer_, width, place.scale);
             }
             fb_.set_hole(left, top, left + panel_.width, top + panel_.height);
             Framebuffer::flush();
@@ -503,9 +499,6 @@ private:
     // The pointer pixel is a High Res Laced pixel of the box.
     static constexpr u32 kPointerPixelsAcross = 640;
     static constexpr u32 kPointerPixelsDown = 400;
-    // The view a panel is sized for: the system monitor's.
-    static constexpr u32 kPanelViewWidth = 640;
-    static constexpr u32 kPanelViewHeight = 400;
     static constexpr u32 kMaxPlanes = 8;
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;

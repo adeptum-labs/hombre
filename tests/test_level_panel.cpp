@@ -21,6 +21,8 @@
  * Contact: info@adeptum.se
  */
 
+#include "../kernel/panel_place.hpp"
+#include "../kernel/sad_disk.hpp"
 #include "check.hpp"
 #include "libs/chrome_palette.hpp"
 #include "monitor/bitmap_surface.hpp"
@@ -99,9 +101,28 @@ void every_theme_tells_the_volumes_apart() {
     }
 }
 
+// On the sad disk's screen the panel has to miss the disk, which is painted
+// anew all the time.
+void the_panel_lies_below_the_sad_disk() {
+    constexpr u32 kSizes[][2] = {{640, 480},   {800, 600},   {1024, 768}, {1280, 800},
+                                 {1440, 900},  {1920, 1080}, {3840, 2160}};
+    for (const auto& size : kSizes) {
+        const PanelPlace place =
+            panel_place(size[0], size[1], kLevelPanelWidth, kLevelPanelHeight);
+        CHECK(place.fits);
+        const u32 disk = kSadDiskCells * (size[1] / (kSadDiskCells * 5));
+        CHECK(place.top >= (size[1] + disk) / 2);
+        CHECK(place.top + place.height <= size[1]);
+        CHECK(place.left + place.width <= size[0]);
+    }
+    CHECK(!panel_place(200, 100, kLevelPanelWidth, kLevelPanelHeight).fits);
+    CHECK(!panel_place(0, 0, kLevelPanelWidth, kLevelPanelHeight).fits);
+}
+
 }
 
 int main() {
+    the_panel_lies_below_the_sad_disk();
     the_text_tells_the_level();
     every_part_lies_in_the_panel();
     every_theme_tells_the_volumes_apart();

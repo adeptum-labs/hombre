@@ -26,6 +26,8 @@
 
 #include "../common/types.hpp"
 
+#include <initializer_list>
+
 namespace hombre {
 
 // The face shown when there is no disk to start from: a floppy that blinks
