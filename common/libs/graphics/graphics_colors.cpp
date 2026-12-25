@@ -74,6 +74,12 @@ bool write_rgb32_entry(Bus& b, const ColorMapTables& t, u32 index, u32 r, u32 g,
     return b.ok();
 }
 
+constexpr FunctionDef kSetRgb4{graphics_lvo::SetRGB4, "SetRGB4", GraphicsNatives::set_rgb4, 5,
+                               {Reg::A0, Reg::D0, Reg::D1, Reg::D2, Reg::D3}, false, 0, true};
+constexpr FunctionDef kLoadRgb32{graphics_lvo::LoadRGB32, "LoadRGB32",
+                                 GraphicsNatives::load_rgb32, 2, {Reg::A0, Reg::A1}, false, 0,
+                                 true};
+
 }
 
 void GraphicsNatives::load_rgb4(void* ctx, Machine& m) {
@@ -108,18 +114,31 @@ void GraphicsNatives::load_rgb4(void* ctx, Machine& m) {
     }
 }
 
+// SetRGB4(vp A0, n D0, r D1, g D2, b D3)
 void GraphicsNatives::set_rgb4(void* ctx, Machine& m) {
-    Graphics& g = of(ctx);
-    Bus b(m);
-    const u32 vp = m.cpu.a[0];
-    if (vp == 0) {
+    of(ctx).set_rgb4_body(m.cpu.a[0], m.cpu.d[0], m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]);
+}
+
+void Graphics::set_rgb4(u32 vp, u32 index, u32 red, u32 green, u32 blue) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::SetRGB4)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kSetRgb4, base_, args_of<kSetRgb4>(vp, index, red, green, blue))
+                .state != CallState::Refused) {
         return;
     }
-    const u32 index = m.cpu.d[0];
+    set_rgb4_body(vp, index, red, green, blue);
+}
+
+// body of: SetRGB4 set_rgb4
+void Graphics::set_rgb4_body(u32 vp, u32 index, u32 red, u32 green, u32 blue) {
+    if (vp == 0 || machine_ == nullptr) {
+        return;
+    }
+    Machine& m = *machine_;
+    Bus b(m);
     const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
-    const u32 value =
-        ((m.cpu.d[1] & 15) << 8) | ((m.cpu.d[2] & 15) << 4) | (m.cpu.d[3] & 15);
-    g.set_view_colour(b, vp, index, value, value);
+    const u32 value = ((red & 15) << 8) | ((green & 15) << 4) | (blue & 15);
+    set_view_colour(b, vp, index, value, value);
     if (!t.ok || index >= t.limit) {
         return;
     }
@@ -128,8 +147,8 @@ void GraphicsNatives::set_rgb4(void* ctx, Machine& m) {
         b.w16(t.low_table + index * 2, value);
     }
     if (b.ok()) {
-        g.palettes_changed();
-        mark_viewport_dirty(g.display_, m, vp);
+        palettes_changed();
+        mark_viewport_dirty(display_, m, vp);
     }
 }
 
@@ -217,14 +236,29 @@ void GraphicsNatives::set_rgb32(void* ctx, Machine& m) {
     }
 }
 
+// LoadRGB32(vp A0, table A1)
 void GraphicsNatives::load_rgb32(void* ctx, Machine& m) {
-    Graphics& g = of(ctx);
-    Bus b(m);
-    const u32 vp = m.cpu.a[0];
-    u32 p = m.cpu.a[1];
-    if (vp == 0 || p == 0) {
+    of(ctx).load_rgb32_body(m.cpu.a[0], m.cpu.a[1]);
+}
+
+void Graphics::load_rgb32(u32 vp, u32 table) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::LoadRGB32)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kLoadRgb32, base_, args_of<kLoadRgb32>(vp, table)).state !=
+            CallState::Refused) {
         return;
     }
+    load_rgb32_body(vp, table);
+}
+
+// body of: LoadRGB32 load_rgb32
+void Graphics::load_rgb32_body(u32 vp, u32 table) {
+    if (vp == 0 || table == 0 || machine_ == nullptr) {
+        return;
+    }
+    Machine& m = *machine_;
+    Bus b(m);
+    u32 p = table;
     const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
     if (!t.ok) {
         return;
@@ -255,7 +289,7 @@ void GraphicsNatives::load_rgb32(void* ctx, Machine& m) {
             if (!b.ok()) {
                 return;
             }
-            g.set_view_colour(b, vp, first + i, high_halves(r, gr, bl), low_halves(r, gr, bl));
+            set_view_colour(b, vp, first + i, high_halves(r, gr, bl), low_halves(r, gr, bl));
             if (write_rgb32_entry(b, t, first + i, r, gr, bl)) {
                 changed = true;
             }
@@ -263,8 +297,8 @@ void GraphicsNatives::load_rgb32(void* ctx, Machine& m) {
         p = next;
     }
     if (changed && b.ok()) {
-        g.palettes_changed();
-        mark_viewport_dirty(g.display_, m, vp);
+        palettes_changed();
+        mark_viewport_dirty(display_, m, vp);
     }
 }
 

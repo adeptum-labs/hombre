@@ -70,6 +70,8 @@ struct OpenArgs {
     bool quiet = false;  // SCREENQUIET or SA_Quiet
     bool draggable = true;  // SA_Draggable
     bool show_title = true;  // SA_ShowTitle
+    u32 colors = 0;  // SA_Colors: ColorSpecs
+    u32 colors32 = 0;  // SA_Colors32: a table as LoadRGB32 takes it
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -159,6 +161,12 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
     case ndk::SA_ShowTitle:
         a.show_title = data != 0;
         break;
+    case ndk::SA_Colors:
+        a.colors = data;
+        break;
+    case ndk::SA_Colors32:
+        a.colors32 = data;
+        break;
     default:
         break;
     }
@@ -194,6 +202,31 @@ u32 requested_mode_id(const OpenArgs& a, bool workbench) {
     }
     return on_this_machine(workbench ? display_modes::kHiresLace
                                      : display_modes::from_view_modes(a.view_modes));
+}
+
+// struct ColorSpec: a pen, -1 at the end, and four bits a component.
+constexpr u32 cs_ColorIndex = 0;
+constexpr u32 cs_Red = 2;
+constexpr u32 cs_Green = 4;
+constexpr u32 cs_Blue = 6;
+constexpr u32 ColorSpec_SIZEOF = 8;
+
+// The colours a program opens its screen with.
+void load_screen_colors(Graphics& graphics, Bus& b, u32 vp, const OpenArgs& a) {
+    // A list without its end is read no further than the pens there are.
+    constexpr u32 kMostPens = 256;
+    for (u32 i = 0; a.colors != 0 && i < kMostPens; ++i) {
+        const u32 spec = a.colors + i * ColorSpec_SIZEOF;
+        const u32 pen = b.r16(spec + cs_ColorIndex);
+        const u32 red = b.r16(spec + cs_Red);
+        const u32 green = b.r16(spec + cs_Green);
+        const u32 blue = b.r16(spec + cs_Blue);
+        if (!b.ok() || pen == 0xFFFF) {
+            break;
+        }
+        graphics.set_rgb4(vp, pen, red, green, blue);
+    }
+    graphics.load_rgb32(vp, a.colors32);
 }
 
 // The standard size of a screen: the extent of the DClip rectangle if one
@@ -753,6 +786,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->orphan = 0;
     rec->surface = surface;
     rec->palette = palette;
+    load_screen_colors(*graphics_, b, vp, a);
     record_chrome_pens(*rec);
     rec->chrome_owned = rec->depth >= 5;
     graphics_->set_vp_mode_id(vp, mode->id);

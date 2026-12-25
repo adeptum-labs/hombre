@@ -256,6 +256,8 @@ public:
     u32 set_soft_style(u32 rp, u32 style, u32 enable);  // gate: SetSoftStyle
     void move(u32 rp, i32 x, i32 y);   // gate: Move
     void rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);  // gate: RectFill
+    void set_rgb4(u32 vp, u32 index, u32 red, u32 green, u32 blue);  // gate: SetRGB4
+    void load_rgb32(u32 vp, u32 table);  // gate: LoadRGB32
     // BltBitMap: copies a rectangle between bitmaps, or within one, plane
     // by plane through the minterm and the plane mask. The number of
     // planes written. Blits take bitmaps of up to 16384 pixels a side, as
@@ -455,6 +457,8 @@ private:
     u32 set_soft_style_body(u32 rp, u32 style, u32 enable);
     void move_body(u32 rp, i32 x, i32 y);
     void rect_fill_body(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);
+    void set_rgb4_body(u32 vp, u32 index, u32 red, u32 green, u32 blue);
+    void load_rgb32_body(u32 vp, u32 table);
     void draw_line_body(u32 rp, i32 x1, i32 y1);
     void scroll_body(u32 rp, i32 dx, i32 dy, i32 x0, i32 y0, i32 x1, i32 y1);
     void set_font_body(u32 rp, u32 font);

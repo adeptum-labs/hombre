@@ -1640,6 +1640,32 @@ u32 colormap_rgb24(const GfxRig& r, u32 map, u32 pen) {
     return (red << 16) | (green << 8) | blue;
 }
 
+// SA_Colors sets single pens, SA_Colors32 whole runs of them.
+void a_screen_opens_with_its_programs_colours() {
+    constexpr u32 kSpecs = kData + 0x2800;
+    constexpr u32 kTable = kData + 0x2840;
+    GfxRig r;
+    u32 at = kSpecs;
+    for (const u32 word : {2u, 0xFu, 0u, 8u, 0u, 1u, 2u, 3u, 0xFFFFu, 0u, 0u, 0u}) {
+        r.put16(at, word);
+        at += 2;
+    }
+    r.put32(kTable, 1u << 16 | 3);
+    r.put32(kTable + 4, 0x12000000);
+    r.put32(kTable + 8, 0x34000000);
+    r.put32(kTable + 12, 0x56000000);
+    r.put32(kTable + 16, 0);
+    const u32 screen = open_tags(r, 0, r.tags(kTagList, {{SA_Depth, 2},
+                                                         {SA_Colors, kSpecs},
+                                                         {SA_Colors32, kTable},
+                                                         {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    CHECK_EQ(colormap_rgb24(r, map, 0), 0x112233u);
+    CHECK_EQ(colormap_rgb24(r, map, 2), 0xFF0088u);
+    CHECK_EQ(colormap_rgb24(r, map, 3), 0x123456u);
+}
+
 void open_screen_honours_depth_and_allocates_planes() {
     GfxRig r;
     const u32 before = heap_capacity(r);
@@ -15676,6 +15702,7 @@ int main() {
     set_iprefs_type7_takes_the_pointer_image_and_hands_back_the_previous_bitmap();
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
+    a_screen_opens_with_its_programs_colours();
     the_pointers_sprite_takes_a_programs_image();
     set_iprefs_type8_pens_8_to_10_are_the_pointer_colours();
     set_iprefs_type9_and_apply_pen_prefs_rewrite_the_draw_info();
