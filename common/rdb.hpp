@@ -78,6 +78,7 @@ inline constexpr u32 max_transfer = 13;
 inline constexpr u32 mask = 14;
 inline constexpr u32 boot_pri = 15;
 inline constexpr u32 dos_type = 16;
+inline constexpr u32 boot_blocks = 19;
 inline constexpr u32 longs = 20;
 }
 

@@ -97,13 +97,17 @@ inline constexpr u32 kDeviceAt = kRamVolumeNameAt + 12;
 inline constexpr u32 kDeviceBytes = DosList_SIZEOF + 32;
 inline constexpr u32 kRamDeviceAt = kDeviceAt + Dos::kMaxDrives * kDeviceBytes;
 inline constexpr u32 kRamDeviceNameAt = kRamDeviceAt + DosList_SIZEOF;  // "RAM" BSTR
-// Per hard disk partition a FileSysStartupMsg followed by its copy of the
-// DosEnvec; all of them name scsi.device, as a BSTR, and their own unit.
+// Per drive a FileSysStartupMsg followed by its DosEnvec. The floppy drives
+// name trackdisk.device and the partitions scsi.device, each as a BSTR, and
+// their own unit.
 inline constexpr char kStartupDevice[] = "scsi.device";
 inline constexpr u32 kStartupAt = kRamDeviceNameAt + 8;
 inline constexpr u32 kStartupBytes = FileSysStartupMsg_SIZEOF + envec::longs * 4;
-inline constexpr u32 kStartupDeviceAt = kStartupAt + kHardVolumes * kStartupBytes;
-inline constexpr u32 kPortAt = kStartupDeviceAt + align4(sizeof kStartupDevice + 1);
+inline constexpr u32 kStartupDeviceAt = kStartupAt + Dos::kMaxDrives * kStartupBytes;
+inline constexpr char kFloppyDevice[] = "trackdisk.device";
+inline constexpr u32 kFloppyDeviceAt =
+    kStartupDeviceAt + align4(sizeof kStartupDevice + 1);
+inline constexpr u32 kPortAt = kFloppyDeviceAt + align4(sizeof kFloppyDevice + 1);
 inline constexpr u32 kPortBytes = align4(MP_SIZE);
 inline constexpr u32 kRamPortAt = kPortAt + Dos::kMaxDrives * kPortBytes;
 inline constexpr u32 kProcessAt = align4(kRamPortAt + MP_SIZE);

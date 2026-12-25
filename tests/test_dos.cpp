@@ -4192,14 +4192,37 @@ void the_dos_list_has_the_hard_disk_partitions() {
         CHECK_EQ(r.get32(env + k * 4), part.info.env[k]);
     }
 
-    // A partition without a DosEnvec and the floppy drives have none.
-    for (const char* name : {"DH1", "DF0"}) {
-        r.str(kData, name);
-        const u32 plain = r.call(dos_lvo::FindDosEntry, head, kData, LDF_DEVICES);
-        CHECK(plain != 0);
-        CHECK_EQ(r.get32(plain + dol_Startup), 0u);
-    }
+    // A partition without a DosEnvec has none.
+    r.str(kData, "DH1");
+    const u32 plain = r.call(dos_lvo::FindDosEntry, head, kData, LDF_DEVICES);
+    CHECK(plain != 0);
+    CHECK_EQ(r.get32(plain + dol_Startup), 0u);
     r.call(dos_lvo::UnLockDosList, LDF_ALL | LDF_READ);
+}
+
+// Format lists the drives whose device node tells their geometry.
+void a_floppy_drive_tells_its_geometry() {
+    Rig r(standard_files());
+    const u32 head = r.call(dos_lvo::LockDosList, LDF_DEVICES | LDF_READ);
+    for (u32 drive = 0; drive < 2; ++drive) {
+        r.str(kData, drive == 0 ? "DF0" : "DF1");
+        const u32 device = r.call(dos_lvo::FindDosEntry, head, kData, LDF_DEVICES);
+        CHECK(device != 0);
+        const u32 startup = r.get32(device + dol_Startup) << 2;
+        CHECK(startup != 0);
+        CHECK_EQ(r.get32(startup + fssm_Unit), drive);
+        CHECK(r.read_bstr(r.get32(startup + fssm_Device)) == "trackdisk.device");
+        const u32 env = r.get32(startup + fssm_Environ) << 2;
+        CHECK(env != 0);
+        const u32 expected[envec::longs] = {
+            19, 128, 0, 2,  1,        11,         2, 0, 0, 0,
+            79, 5,   1, 0x200000, 0x7FFFFFFE, drive == 0 ? 5u : static_cast<u32>(-10),
+            0x444F5300, 0, 0, 2};
+        for (u32 k = 0; k < envec::longs; ++k) {
+            CHECK_EQ(r.get32(env + k * 4), expected[k]);
+        }
+    }
+    r.call(dos_lvo::UnLockDosList, LDF_DEVICES | LDF_READ);
 }
 
 // --- writing hard disk partitions ---------------------------------------------
@@ -12917,6 +12940,7 @@ int main() {
     without_a_boot_disk_the_shell_starts_in_ram();
     the_default_assigns_follow_the_boot_volume();
     the_dos_list_has_the_hard_disk_partitions();
+    a_floppy_drive_tells_its_geometry();
     redirected_output_reaches_a_partition();
     a_new_file_on_a_partition_is_written_and_flushed();
     a_file_is_overwritten_extended_and_resized_in_place();

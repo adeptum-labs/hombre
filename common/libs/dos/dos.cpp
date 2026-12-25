@@ -33,8 +33,6 @@ constexpr u32 kConsoleIn = 0;  // the handle slots of pr_CIS and pr_COS
 
 constexpr char kIdString[] = "dos 60.0 (Hombre)\r\n";
 
-// Per hard disk partition a FileSysStartupMsg followed by its copy of the
-// DosEnvec; all of them name scsi.device, as a BSTR, and their own unit.
 constexpr u32 kSetNameAt = kCliAt + cli_SIZEOF;            // up to 255 characters
 constexpr u32 kPromptAt = kSetNameAt + 260;                // up to 255 characters
 constexpr u32 kCommandFileAt = kPromptAt + 260;
@@ -46,6 +44,29 @@ constexpr u32 kAssignLocksAt = kLocksAt + Dos::kBlockLocks * fl_SIZEOF;
 constexpr u32 kArgsAt = kAssignLocksAt + Dos::kMaxAssignLocks * fl_SIZEOF;
 constexpr u32 kStackAt = (kArgsAt + Dos::kMaxArgs + 2 + 7) & ~7u;
 constexpr u32 kBlockBytes = kStackAt + Dos::kStackBytes;
+
+// One long of the DosEnvec of floppy drive `drive`: 80 cylinders of two heads
+// and 11 sectors, and the boot priorities 5, -10, -20 and -30.
+u32 floppy_env(u32 drive, u32 index) {
+    switch (index) {
+    case envec::table_size: return envec::longs - 1;
+    case envec::size_block: return 128;
+    case envec::surfaces: return 2;
+    case envec::sectors_per_block: return 1;
+    case envec::blocks_per_track: return 11;
+    case envec::reserved: return 2;
+    case envec::high_cyl: return 79;
+    case envec::num_buffers: return 5;
+    case envec::buf_mem_type: return MEMF_PUBLIC;
+    case envec::max_transfer: return 0x200000;
+    case envec::mask: return 0x7FFFFFFE;
+    case envec::boot_pri:
+        return drive == 0 ? 5 : static_cast<u32>(-10 * static_cast<i32>(drive));
+    case envec::dos_type: return ID_DOS_DISK;
+    case envec::boot_blocks: return 2;
+    default: return 0;
+    }
+}
 
 // dos's gated functions.
 constexpr FunctionDef kOpen{dos_lvo::Open, "Open", DosOps::open, 2,
@@ -573,6 +594,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     exec.watch_semaphore(info + di_EntryLock);
     exec.watch_semaphore(info + di_DeleteLock);
     put_bstr(b, block_ + kStartupDeviceAt, kStartupDevice, sizeof kStartupDevice - 1);
+    put_bstr(b, block_ + kFloppyDeviceAt, kFloppyDevice, sizeof kFloppyDevice - 1);
     // A volume node for each disk, a device node for each drive in use and a
     // port for each slot.
     for (u32 i = 0; i < kMaxDrives; ++i) {
@@ -583,14 +605,17 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
             b.w32(device + dol_Task, port_[i]);
             put_bstr(b, device + DosList_SIZEOF, drives_[i].info.device, kMaxComponent);
             b.w32(device + dol_Name, (device + DosList_SIZEOF) >> 2);
-            if (i >= kFloppyDrives && drives_[i].info.has_env) {
-                const u32 startup = block_ + kStartupAt + (i - kFloppyDrives) * kStartupBytes;
+            const bool floppy = i < kFloppyDrives;
+            if (floppy || drives_[i].info.has_env) {
+                const u32 startup = block_ + kStartupAt + i * kStartupBytes;
                 const u32 env_at = startup + FileSysStartupMsg_SIZEOF;
-                b.w32(startup + fssm_Unit, drives_[i].info.unit);
-                b.w32(startup + fssm_Device, (block_ + kStartupDeviceAt) >> 2);
+                const u32 device_name = floppy ? kFloppyDeviceAt : kStartupDeviceAt;
+                b.w32(startup + fssm_Unit, floppy ? i : drives_[i].info.unit);
+                b.w32(startup + fssm_Device, (block_ + device_name) >> 2);
                 b.w32(startup + fssm_Environ, env_at >> 2);
                 for (u32 k = 0; k < envec::longs; ++k) {
-                    b.w32(env_at + k * 4, drives_[i].info.env[k]);
+                    b.w32(env_at + k * 4,
+                          floppy ? floppy_env(i, k) : drives_[i].info.env[k]);
                 }
                 b.w32(device + dol_Startup, startup >> 2);
             }
