@@ -176,7 +176,7 @@ void open_amiga_screen(const BootInfo& info) {
     console_device.set_display(graphics, intuition);
     con_handler.init(machine, exec, intuition, console_device, keymap_library);
     dos.set_con_handler(&con_handler);
-    intuition.set_clock(&clock_us);
+    intuition.set_clock([] { return timer_device.sys_time_us(); });
     intuition.set_keymap_library(&keymap_library);
     splash_progress(8, kSplashKernelSteps);
     intuition.set_gadget_renderer(&GadTools::render_gadget, &gadtools);
