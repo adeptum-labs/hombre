@@ -6210,6 +6210,126 @@ void a_boolean_gadget_reports_its_release() {
     r.exec.raw_free(gad, Gadget_SIZEOF);
 }
 
+// A program's boolean gadget with GACT_TOGGLESELECT turns over at each press,
+// before its GADGETDOWN, and stays so when let go over itself. Let go
+// elsewhere with GACT_RELVERIFY it is as it was before, and reports nothing.
+void a_toggle_gadget_keeps_its_state() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(gad != 0);
+    put_gadget(r, gad, 0, 20, 20, 40, 14, GFLG_GADGHCOMP,
+               GACT_RELVERIFY | GACT_IMMEDIATE | GACT_TOGGLESELECT, GTYP_BOOLGADGET, 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETUP | IDCMP_GADGETDOWN);
+    r.put32(kNewWindow + nw_FirstGadget, gad);
+    const u32 window = open_win(r, kNewWindow);
+    r.put32(kNewWindow + nw_FirstGadget, 0);
+    CHECK(window != 0);
+    const u32 port = r.get32(window + wd_UserPort);
+    const u32 plain = window_pixel(r, window, 25, 25);
+    const auto selected = [&] { return (r.get16(gad + gg_Flags) & GFLG_SELECTED) != 0; };
+    const auto stands = [&](bool on) {
+        CHECK_EQ(selected(), on);
+        CHECK_EQ(window_pixel(r, window, 25, 25), on ? ~plain & 3u : plain);
+    };
+    const auto reports = [&](u32 idcmp) {
+        const u32 msg = get_msg(r, port);
+        CHECK(msg != 0);
+        CHECK_EQ(r.get32(msg + im_Class), idcmp);
+        CHECK_EQ(r.get32(msg + im_IAddress), gad);
+        reply_msg(r, msg);
+    };
+    for (const bool on : {true, false, true}) {
+        r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+        stands(on);
+        reports(IDCMP_GADGETDOWN);
+        r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+        stands(on);
+        reports(IDCMP_GADGETUP);
+    }
+    for (const bool before : {true, false}) {
+        stands(before);
+        r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+        stands(!before);
+        reports(IDCMP_GADGETDOWN);
+        r.intuition.pointer_event(200, 120, 1, 0, 0, true);
+        r.intuition.pointer_event(200, 120, 0, 0, 1, false);
+        stands(before);
+        CHECK_EQ(get_msg(r, port), 0u);
+        if (before) {
+            r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+            r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+            reports(IDCMP_GADGETDOWN);
+            reports(IDCMP_GADGETUP);
+        }
+    }
+
+    // Without GACT_RELVERIFY or GACT_IMMEDIATE it only turns over.
+    r.put16(gad + gg_Activation, GACT_TOGGLESELECT);
+    for (const bool on : {true, false}) {
+        r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+        r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+        stands(on);
+        CHECK_EQ(get_msg(r, port), 0u);
+    }
+
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    r.exec.raw_free(gad, Gadget_SIZEOF);
+}
+
+// The same of a gadget in a requester.
+void a_toggle_gadget_of_a_requester_keeps_its_state() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETUP);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gad, 0, 10, 10, 40, 14, GFLG_GADGHCOMP, GACT_RELVERIFY | GACT_TOGGLESELECT,
+               GTYP_BOOLGADGET | 0x1000, 0);
+    const u32 req = kBuffer + 0x100;
+    r.cpu().a[0] = req;
+    r.call(Base::Intuition, intuition_lvo::InitRequester);
+    r.put16(req + 4, 10);
+    r.put16(req + 6, 15);
+    r.put16(req + 8, 120);
+    r.put16(req + 10, 60);
+    r.put32(req + 16, gad);
+    r.put8(req + 30, 1);
+    r.cpu().a[0] = req;
+    r.cpu().a[1] = window;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 1u);
+    const auto stands = [&](bool on) {
+        CHECK_EQ((r.get16(gad + gg_Flags) & GFLG_SELECTED) != 0, on);
+        CHECK_EQ(window_pixel(r, window, 25, 30), on ? 2u : 1u);
+    };
+    stands(false);
+    for (const bool on : {true, false, true}) {
+        r.intuition.pointer_event(75, 80, 1, 1, 0, true);
+        stands(on);
+        r.intuition.pointer_event(75, 80, 0, 0, 1, false);
+        stands(on);
+    }
+    r.intuition.pointer_event(75, 80, 1, 1, 0, true);
+    stands(false);
+    r.intuition.pointer_event(200, 140, 1, 0, 0, true);
+    r.intuition.pointer_event(200, 140, 0, 0, 1, false);
+    stands(true);
+
+    // Without GACT_RELVERIFY it stays as the press left it.
+    r.put16(gad + gg_Activation, GACT_IMMEDIATE | GACT_TOGGLESELECT);
+    r.intuition.pointer_event(75, 80, 1, 1, 0, true);
+    stands(false);
+    r.intuition.pointer_event(200, 140, 1, 0, 0, true);
+    r.intuition.pointer_event(200, 140, 0, 0, 1, false);
+    stands(false);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -16100,6 +16220,8 @@ int main() {
     close_during_drag_ends_drag();
     open_window_links_and_draws_prop_gadget();
     a_boolean_gadget_reports_its_release();
+    a_toggle_gadget_keeps_its_state();
+    a_toggle_gadget_of_a_requester_keeps_its_state();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

@@ -164,6 +164,22 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     }
 }
 
+// A boolean gadget whose flags were old_flags, as its flags now have it.
+void Intuition::redraw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget, u32 old_flags) {
+    if (gadtools_draws(b, window, rp, gadget)) {
+        return;
+    }
+    const bool unselected = (old_flags & ndk::GFLG_SELECTED) != 0 &&
+                            (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_SELECTED) == 0;
+    if (unselected && (old_flags & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP &&
+        (old_flags & ndk::GFLG_GADGIMAGE) == 0) {
+        // Complementing the box again puts back what was under it.
+        complement_gadget(b, window, rp, gadget);
+    } else {
+        draw_bool_gadget(b, window, rp, gadget);
+    }
+}
+
 // A disabled gadget's box under a dot of the window's detail pen, the screen's
 // when the window has none, on every fourth pixel of the window: at x mod 4 = 1
 // in the even rows and 3 in the odd ones. The RastPort's pens, draw mode and
@@ -264,7 +280,8 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
             return false;
         }
         if (gtype != ndk::GTYP_BOOLGADGET || (gflags & ndk::GFLG_DISABLED) != 0 ||
-            (activation & (ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE)) == 0 ||
+            (activation & (ndk::GACT_RELVERIFY | ndk::GACT_IMMEDIATE |
+                           ndk::GACT_TOGGLESELECT)) == 0 ||
             !in_rect(resolve_gadget_box(b, w, gadget), wx, wy)) {
             gadget = next;
             continue;
@@ -286,13 +303,12 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
             reports = gadget_press_(gadget_renderer_ctx_, window, gadget, wx - box.x0,
                                     wy - box.y0, code);
         }
-        // A gadget that toggles its own state takes it when let go; its
+        // A gadtools gadget that toggles takes its state when let go; its
         // release callback turns GFLG_SELECTED over.
-        const bool toggles = (type & ndk::GTYP_GADTOOLS) != 0 &&
-                             (activation & ndk::GACT_TOGGLESELECT) != 0;
-        if (!toggles) {
-            b.w16(gadget + ndk::gg_Flags, gflags | ndk::GFLG_SELECTED);
-            draw_bool_gadget(b, window, rec->rp, gadget);
+        const bool toggles = (activation & ndk::GACT_TOGGLESELECT) != 0;
+        if (!toggles || (type & ndk::GTYP_GADTOOLS) == 0) {
+            b.w16(gadget + ndk::gg_Flags, pressed_flags(gflags, activation));
+            redraw_bool_gadget(b, window, rec->rp, gadget, gflags);
         }
         pressed_gadget_window_ = window;
         pressed_gadget_ = GadgetKind::Bool;
@@ -390,8 +406,8 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     const Rect box = resolve_gadget_box(b, w, gadget);
     const bool inside = window_at(x, y) == window && in_rect(box, x - w.left, y - w.top);
-    const bool toggles = (type & ndk::GTYP_GADTOOLS) != 0 &&
-                         (activation & ndk::GACT_TOGGLESELECT) != 0;
+    const bool toggles = (activation & ndk::GACT_TOGGLESELECT) != 0;
+    const bool gadtools = (type & ndk::GTYP_GADTOOLS) != 0;
     // A gadtools gadget takes its new state before it is drawn again, and
     // says whether the click sends a GADGETUP.
     u16 code = 0;
@@ -401,25 +417,21 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
         // It has moved already.
         reports = false;
         step_arrow(window, gadget, false, arrow);
-    } else if (inside && (type & ndk::GTYP_GADTOOLS) != 0 && gadget_release_ != nullptr) {
+    } else if (inside && gadtools && gadget_release_ != nullptr) {
         reports = gadget_release_(gadget_renderer_ctx_, window, gadget, x - w.left - box.x0,
                                   y - w.top - box.y0, code);
     }
-    if (!toggles) {
-        b.w16(gadget + ndk::gg_Flags, gflags & ~ndk::GFLG_SELECTED);
+    if (!toggles || !gadtools) {
+        b.w16(gadget + ndk::gg_Flags, released_flags(gflags, activation, inside));
     }
     rec = find_window_record(window);
     if (rec == nullptr) {
         return;
     }
-    if (!gadtools_draws(b, window, rec->rp, gadget)) {
-        if ((gflags & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP &&
-            (gflags & ndk::GFLG_GADGIMAGE) == 0) {
-            // Complementing the box again puts back what was under it.
-            complement_gadget(b, window, rec->rp, gadget);
-        } else {
-            draw_bool_gadget(b, window, rec->rp, gadget);
-        }
+    // A toggled gadget let go over itself stands as the press drew it.
+    if (gadtools || !toggles || !inside) {
+        redraw_bool_gadget(b, window, rec->rp, gadget,
+                           toggles ? gflags : gflags | ndk::GFLG_SELECTED);
     }
     if (inside && reports && (activation & ndk::GACT_RELVERIFY) != 0) {
         post_intuimessage(window, ndk::IDCMP_GADGETUP, code, gadget);

@@ -868,6 +868,24 @@ inline u32 itext_chars(Bus& b, u32 text) {
     return n;
 }
 
+// The flags of a boolean gadget once pressed: selected, or with
+// GACT_TOGGLESELECT the other way round than it was.
+inline u32 pressed_flags(u32 flags, u32 activation) {
+    return (activation & ndk::GACT_TOGGLESELECT) != 0 ? flags ^ ndk::GFLG_SELECTED
+                                                      : flags | ndk::GFLG_SELECTED;
+}
+
+// Its flags once let go: unselected, or with GACT_TOGGLESELECT as the press
+// left it. With GACT_RELVERIFY too it is as before the press when let go
+// elsewhere.
+inline u32 released_flags(u32 flags, u32 activation, bool inside) {
+    if ((activation & ndk::GACT_TOGGLESELECT) == 0) {
+        return flags & ~ndk::GFLG_SELECTED;
+    }
+    const bool stays = inside || (activation & ndk::GACT_RELVERIFY) == 0;
+    return stays ? flags : flags ^ ndk::GFLG_SELECTED;
+}
+
 // LockPubScreenList's List and its one PubScreenNode.
 inline constexpr u32 kPubListBytes = 14;
 inline constexpr u32 PSNF_PRIVATE = 1;

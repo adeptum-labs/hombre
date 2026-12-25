@@ -929,8 +929,8 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
-        b.w16(gadget + ndk::gg_Flags, gflags | ndk::GFLG_SELECTED);
-        draw_requester_gadget(b, block, gadget);
+        b.w16(gadget + ndk::gg_Flags, pressed_flags(gflags, activation));
+        redraw_requester_gadget(b, block, gadget, gflags);
         pressed_gadget_window_ = window;
         pressed_gadget_ = GadgetKind::Requester;
         pressed_bool_gadget_ = gadget;
@@ -942,7 +942,29 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     return false;
 }
 
-// The held requester gadget let go: drawn unselected; let go over it, it
+// A requester gadget whose flags were old_flags, as its flags now have it. A
+// complemented box is put back by complementing it again over what the
+// requester showed there. The RastPort's pens and draw mode stay.
+void Intuition::redraw_requester_gadget(Bus& b, Block block, u32 gadget, u32 old_flags) {
+    const WindowRecord* rec = find_window_record(block.window);
+    if (rec == nullptr) {
+        return;
+    }
+    const u32 fg = b.r8(rec->rp + ndk::rp_FgPen);
+    const u32 bg = b.r8(rec->rp + ndk::rp_BgPen);
+    const u32 mode = b.r8(rec->rp + ndk::rp_DrawMode);
+    const bool unselected = (old_flags & ndk::GFLG_SELECTED) != 0 &&
+                            (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_SELECTED) == 0;
+    if (unselected && (old_flags & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP) {
+        complement_box(b, rec->rp, requester_gadget_box(b, block, gadget));
+    } else {
+        draw_requester_gadget(b, block, gadget);
+    }
+    graphics_->set_pens(rec->rp, fg, bg, mode);
+}
+
+// The held requester gadget let go: drawn unselected, or with
+// GACT_TOGGLESELECT as the press left it; let go over it, it
 // reports GADGETUP with GACT_RELVERIFY and ends the requester with
 // GACT_ENDGADGET.
 void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
@@ -961,23 +983,16 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const bool inside = window_at(x, y) == window &&
                         in_rect(requester_gadget_box(b, block, gadget), x - w.left, y - w.top);
     const u32 requester = block.requester;
-    b.w16(gadget + ndk::gg_Flags, b.r16(gadget + ndk::gg_Flags) & ~ndk::GFLG_SELECTED);
+    const u32 gflags = b.r16(gadget + ndk::gg_Flags);
+    const bool toggles = (activation & ndk::GACT_TOGGLESELECT) != 0;
+    const u32 released = released_flags(gflags, activation, inside);
+    b.w16(gadget + ndk::gg_Flags, released);
     if (!b.ok()) {
         return;
     }
-    const WindowRecord* rec = find_window_record(window);
-    if (rec != nullptr) {
-        // A complemented box is put back by drawing the gadget over what the
-        // requester showed there.
-        const u32 fg = b.r8(rec->rp + ndk::rp_FgPen);
-        const u32 bg = b.r8(rec->rp + ndk::rp_BgPen);
-        const u32 mode = b.r8(rec->rp + ndk::rp_DrawMode);
-        if ((b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP) {
-            complement_box(b, rec->rp, requester_gadget_box(b, block, gadget));
-        } else {
-            draw_requester_gadget(b, block, gadget);
-        }
-        graphics_->set_pens(rec->rp, fg, bg, mode);
+    if (!toggles || released != gflags) {
+        redraw_requester_gadget(b, block, gadget,
+                                toggles ? gflags : gflags | ndk::GFLG_SELECTED);
     }
     if (!inside) {
         return;

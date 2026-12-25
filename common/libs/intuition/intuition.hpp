@@ -1678,6 +1678,7 @@ private:
     bool page_prop(native::Bus& b, u32 gadget, u32 data, u32 info, i32 wx, i32 wy);
     void release_bool_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void draw_bool_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
+    void redraw_bool_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget, u32 old_flags);
     bool gadtools_draws(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void complement_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void drag_prop(i32 x, i32 y);
@@ -1841,6 +1842,7 @@ private:
     void draw_requester(native::Bus& b, Block block);
     Rect requester_gadget_box(native::Bus& b, Block block, u32 gadget);
     void draw_requester_gadget(native::Bus& b, Block block, u32 gadget);
+    void redraw_requester_gadget(native::Bus& b, Block block, u32 gadget, u32 old_flags);
     // The newest requester of the window, one with no window when it has none.
     Block top_request(u32 window) const;
     bool hit_requester_gadget(native::Bus& b, u32 window, i32 x, i32 y);
