@@ -106,19 +106,28 @@ void bevel(Graphics& graphics, u32 rp, const Area& area, u32 light, u32 dark) {
 }
 
 // The check mark of a checkbox or a menu: a short stroke down to the bottom
-// and a long one up to the top right, two pixels wide as on a high
-// resolution screen.
-void check_mark(Graphics& graphics, u32 rp, u32 pen, const Area& area) {
+// and a long one up to the top right, thick columns wide.
+void check_mark(Graphics& graphics, u32 rp, u32 pen, const Area& area, i32 thick = 2) {
     if (area.width() < 6 || area.height() < 3) {
         return;
     }
     const i32 w = area.width();
     const i32 bottom_x = area.x0 + w * 2 / 5;
     const i32 mid_y = area.y0 + area.height() / 2;
-    for (i32 dx = 0; dx < 2; ++dx) {
+    for (i32 dx = 0; dx < thick; ++dx) {
         line(graphics, rp, pen, area.x0 + dx, mid_y, bottom_x + dx - 1, area.y1);
-        line(graphics, rp, pen, bottom_x + dx - 1, area.y1, area.x1 - 1 + dx, area.y0);
+        line(graphics, rp, pen, bottom_x + dx - 1, area.y1, area.x1 - thick + 1 + dx, area.y0);
     }
+}
+
+// The check mark of a checkbox keeps its shape in the middle of the box, as
+// wide as three halves of its height.
+void checkbox_mark(Graphics& graphics, u32 rp, u32 pen, const Area& outer) {
+    const Area inside = shrink(outer, 4, 2);
+    const i32 most = inside.height() * 3 / 2 + 1;
+    const i32 wide = inside.width() < most ? inside.width() : most;
+    const i32 left = inside.x0 + (inside.width() - wide) / 2;
+    check_mark(graphics, rp, pen, Area{left, inside.y0, left + wide - 1, inside.y1}, 3);
 }
 
 // The edge lines of a border gadget. A window's border is framed by two
@@ -450,14 +459,18 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
                                chrome::ElFace{face, face, 0}, chrome::ElAa{false, 0},
                                chrome::kElAllCorners);
                 if (down) {
-                    check_mark(graphics, rp, look(chrome::kMenuLitPen), shrink(outer, 4, 2));
+                    checkbox_mark(graphics, rp, look(chrome::kMenuLitPen), outer);
                 }
             } else {
-                chrome::os4_field(surface, look, box_rect, true, chrome::kKnob0);
+                chrome::os4_face(surface, look, box_rect, chrome::Os4State::Normal);
                 if (down) {
-                    check_mark(graphics, rp, look(chrome::kFrameDark), shrink(outer, 4, 2));
+                    checkbox_mark(graphics, rp, look(chrome::kFrameDark), outer);
                 }
             }
+            return;
+        }
+        if (which == MXIMAGE && !elementary) {
+            chrome::os4_radio(surface, look, box_rect, down);
             return;
         }
         if (which == MXIMAGE) {
@@ -465,12 +478,9 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
             for (u32 i = 0; i < kPenCount; ++i) {
                 themed[i] = pens[i];
             }
-            themed[ShadowPen] =
-                elementary ? look(chrome::kTrack) : look(chrome::kFrameDark);
-            themed[ShinePen] =
-                elementary ? look(chrome::kTrack) : look(chrome::kFrameLight);
-            themed[BackgroundPen] =
-                elementary ? look(chrome::kInactiveBar0) : look(chrome::kKnob0);
+            themed[ShadowPen] = look(chrome::kTrack);
+            themed[ShinePen] = look(chrome::kTrack);
+            themed[BackgroundPen] = look(chrome::kInactiveBar0);
             themed[FillPen] = look(chrome::kActiveBar4);
             draw_mx(graphics, rp, outer, themed, down);
             return;
@@ -527,7 +537,7 @@ void draw(Graphics& graphics, native::Bus& bus, u32 rp, u32 which, const Rect& b
     if (which == CHECKIMAGE) {
         bevel(graphics, rp, outer, pens[ShinePen], pens[ShadowPen]);
         if (down) {
-            check_mark(graphics, rp, pens[TextPen], shrink(outer, 4, 2));
+            checkbox_mark(graphics, rp, pens[TextPen], outer);
         }
         return;
     }

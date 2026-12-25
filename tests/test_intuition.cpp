@@ -25,6 +25,8 @@
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
 #include "libs/chrome/chrome.hpp"
+#include "libs/chrome/chrome_amiga.hpp"
+#include "libs/chrome/chrome_skins.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
@@ -8542,6 +8544,59 @@ void hombre_arrow_images_are_knobs() {
     }
 }
 
+// In the OS4 look a checkbox is a button with a check mark that keeps its
+// shape in the middle, and a radio button is outlined all round.
+void os4_check_and_radio_images_match_the_buttons() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    native::Bus bus(r.machine);
+    const u32 rp = screen + sc_RastPort;
+    const chrome::DrawInfoPens drawinfo{{0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1}};
+    const auto image = [&](u32 which, const Rect& box, bool on) {
+        sysimage::draw(r.graphics, bus, rp, which, box, on ? IDS_SELECTED : IDS_NORMAL,
+                       drawinfo.pen, chrome::Skin::OS4);
+    };
+    chrome::AmigaSurface state{r.graphics, rp};
+    const chrome::Surface surface = chrome::amiga_surface(state, 8);
+    chrome::os4_face(surface, chrome::Look{8}, Rect{100, 60, 125, 70},
+                     chrome::Os4State::Normal);
+    image(CHECKIMAGE, Rect{20, 60, 45, 70}, false);
+    for (i32 y = 60; y <= 70; ++y) {
+        for (i32 x = 20; x <= 45; ++x) {
+            CHECK_EQ(screen_pixel(r, screen, x, y), screen_pixel(r, screen, x + 80, y));
+        }
+    }
+    image(CHECKIMAGE, Rect{20, 60, 45, 70}, true);
+    i32 first = 45;
+    i32 last = 20;
+    for (i32 y = 62; y <= 68; ++y) {
+        for (i32 x = 22; x <= 43; ++x) {
+            if (screen_pixel(r, screen, x, y) != screen_pixel(r, screen, x + 80, y)) {
+                first = std::min(first, x);
+                last = std::max(last, x);
+            }
+        }
+    }
+    CHECK(last - first >= 9 && last - first <= 11);
+    CHECK(std::abs((first + last) - (20 + 45)) <= 1);
+
+    const u32 outside = screen_pixel(r, screen, 200, 60);
+    image(MXIMAGE, Rect{200, 60, 216, 68}, false);
+    CHECK_EQ(screen_pixel(r, screen, 200, 60), outside);
+    for (i32 x = 204; x <= 212; ++x) {
+        CHECK_EQ(screen_pixel(r, screen, x, 60), u32{chrome::kFrameDark});
+        CHECK_EQ(screen_pixel(r, screen, x, 68), u32{chrome::kFrameDark});
+    }
+    CHECK_EQ(screen_pixel(r, screen, 200, 64), u32{chrome::kFrameDark});
+    CHECK_EQ(screen_pixel(r, screen, 216, 64), u32{chrome::kFrameDark});
+    CHECK_EQ(screen_pixel(r, screen, 208, 64), u32{chrome::kKnob1});
+    image(MXIMAGE, Rect{200, 60, 216, 68}, true);
+    CHECK_EQ(screen_pixel(r, screen, 208, 64), u32{chrome::kActiveBar6});
+    CHECK_EQ(screen_pixel(r, screen, 202, 64), u32{chrome::kKnob1});
+}
+
 // An Elementary arrow in a window's border has the border's face and leaves
 // the window's outline whole: down the right of an up or down arrow, along
 // the bottom of a left or right one.
@@ -15705,6 +15760,7 @@ int main() {
     classic_arrow_buttons_are_the_system_images();
     toolbar_buttons_take_the_skins_face();
     hombre_arrow_images_are_knobs();
+    os4_check_and_radio_images_match_the_buttons();
     elementary_border_arrows_keep_the_window_outline();
     shallow_modern_arrow_buttons_use_the_mapped_pens();
     depth2_screen_has_no_corners_and_no_shadow();

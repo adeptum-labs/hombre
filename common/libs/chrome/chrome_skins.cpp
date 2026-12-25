@@ -141,6 +141,45 @@ void os4_knob(const Surface& surface, const Look& look, const Rect& box, bool al
     }
 }
 
+// A radio button: a button with round ends, no taller than about half its
+// width, and a dot in the bar's colour when it is the one chosen.
+void os4_radio(const Surface& surface, const Look& look, const Rect& box, bool chosen) {
+    const i32 w = box.x1 - box.x0 + 1;
+    const i32 full = box.y1 - box.y0 + 1;
+    const i32 h = full < w / 2 + 1 ? full : w / 2 + 1;
+    if (w < 6 || h < 5) {
+        return;
+    }
+    const i32 top = box.y0 + (full - h) / 2;
+    // How far in from the sides a row of a round shape so many rows high
+    // starts: two columns more for each row nearer its top or bottom.
+    const auto inset = [](i32 row, i32 rows) {
+        const i32 from_end = row < rows - 1 - row ? row : rows - 1 - row;
+        const i32 round = rows / 4 > 1 ? rows / 4 : 1;
+        return from_end < round ? 2 * (round - from_end) : 0;
+    };
+    constexpr u8 kRows[] = {kKnob0, kKnob1, kKnob2};
+    constexpr i32 kRowPens = 3;
+    for (i32 row = 0; row < h; ++row) {
+        const i32 y = top + row;
+        const i32 left = box.x0 + inset(row, h);
+        const i32 right = box.x1 - inset(row, h);
+        fill(surface, left, y, right, y, look(kFrameDark));
+        if (row == 0 || row == h - 1) {
+            continue;
+        }
+        const i32 in = inset(row - 1, h - 2) + 1;
+        fill(surface, box.x0 + in, y, box.x1 - in, y,
+             look(kRows[(row - 1) * kRowPens / (h - 2)]));
+    }
+    const i32 dot = h - 4;
+    for (i32 row = 0; chosen && row < dot; ++row) {
+        const i32 in = 4 + (dot >= 3 && (row == 0 || row == dot - 1) ? 1 : 0);
+        fill(surface, box.x0 + in, top + 2 + row, box.x1 - in, top + 2 + row,
+             look(row == 0 ? kActiveBar4 : kActiveBar6));
+    }
+}
+
 void el_prop_knob(const Surface& surface, const Look& look, const Rect& knob, bool along_x,
                   bool held) {
     const i32 w = knob.x1 - knob.x0 + 1;
