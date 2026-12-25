@@ -917,6 +917,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     if ((a.flags & ndk::WFLG_ACTIVATE) != 0) {
         (void)new_activation();
         const u32 prev = active_window_;
+        link_parent(window, prev);
         set_active_window(window);
         if (prev != 0) {
             post_intuimessage(prev, ndk::IDCMP_INACTIVEWINDOW, 0);
@@ -977,18 +978,61 @@ void Intuition::close_window_body(u32 window) {
         std::erase(windows_, window);
         return;
     }
-    LockSet locks(*exec_);
-    const bool locked = take_screen(locks, rec->screen,
-                                    removing_ != 0 ? LockWait::WhenFree : LockWait::Block);
-    // It may have closed while this task waited.
-    if (!window_open(window)) {
+    u32 next = 0;
+    {
+        LockSet locks(*exec_);
+        const bool locked = take_screen(locks, rec->screen,
+                                        removing_ != 0 ? LockWait::WhenFree : LockWait::Block);
+        // It may have closed while this task waited.
+        if (!window_open(window)) {
+            return;
+        }
+        next = active_window_ == window ? open_parent(window) : 0;
+        detach_window(window);
+        if (locked) {
+            destroy_window(window);
+        } else {
+            ask_later(Change{Change::Kind::CloseWindow, window});
+        }
+    }
+    if (next != 0 && active_window_ == 0) {
+        activate_window(next);
+    }
+}
+
+// A window that opens active stands in front of the one active before, its
+// parent, which is active again once it closes.
+void Intuition::link_parent(u32 window, u32 parent) {
+    if (parent == 0) {
         return;
     }
-    detach_window(window);
-    if (locked) {
-        destroy_window(window);
-    } else {
-        ask_later(Change{Change::Kind::CloseWindow, window});
+    Bus b(*machine_);
+    const u32 below = b.r32(parent + ndk::wd_Descendant);
+    b.w32(window + ndk::wd_Parent, parent);
+    b.w32(window + ndk::wd_Descendant, below);
+    b.w32(parent + ndk::wd_Descendant, window);
+    if (below != 0 && window_open(below)) {
+        b.w32(below + ndk::wd_Parent, window);
+    }
+}
+
+// The window's parent, 0 for none that is open.
+u32 Intuition::open_parent(u32 window) const {
+    Bus b(*machine_);
+    const u32 parent = b.r32(window + ndk::wd_Parent);
+    return b.ok() && parent != window && window_open(parent) ? parent : 0;
+}
+
+// Takes the window out of its chain of parents.
+void Intuition::unlink_parent(u32 window) {
+    Bus b(*machine_);
+    const u32 parent = open_parent(window);
+    const u32 below = b.r32(window + ndk::wd_Descendant);
+    if (parent != 0) {
+        b.w32(parent + ndk::wd_Descendant, below);
+    }
+    if (below != window && window_open(below)) {
+        b.w32(below + ndk::wd_Parent, parent);
     }
 }
 
@@ -1008,6 +1052,7 @@ void Intuition::detach_window(u32 window) {
         leave_menu_mode();
     }
     std::erase_if(window_pointers_, [&](const WindowPointer& own) { return own.window == window; });
+    unlink_parent(window);
     if (active_window_ == window) {
         active_window_ = 0;
         show_pointer();

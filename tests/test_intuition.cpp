@@ -4986,6 +4986,38 @@ void reclaim_frees_delivered_unreplied_messages_and_balances_memory() {
     CHECK_EQ(avail_mem(r), baseline);
 }
 
+// Closing the active window makes the one active when it opened active
+// again, past those closed in between. One that was not active changes
+// nothing.
+void closing_the_active_window_activates_its_parent() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    u32 windows[4]{};
+    for (u32 i = 0; i < 4; ++i) {
+        put_new_window(r, kNewWindow, 10 + 20 * i, 20 + 10 * i, 100, 60,
+                       i == 3 ? 0 : WFLG_ACTIVATE, 0, 0, 0);
+        windows[i] = open_win(r, kNewWindow);
+        CHECK(windows[i] != 0);
+    }
+    const auto close = [&r](u32 window) {
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    };
+    CHECK_EQ(r.intuition.active_window(), windows[2]);
+    CHECK_EQ(r.get32(windows[2] + wd_Parent), windows[1]);
+    CHECK_EQ(r.get32(windows[1] + wd_Descendant), windows[2]);
+    close(windows[1]);
+    CHECK_EQ(r.intuition.active_window(), windows[2]);
+    CHECK_EQ(r.get32(windows[2] + wd_Parent), windows[0]);
+    close(windows[2]);
+    CHECK_EQ(r.intuition.active_window(), windows[0]);
+    CHECK_EQ(r.get32(windows[0] + wd_Flags) & WFLG_WINDOWACTIVE, WFLG_WINDOWACTIVE);
+    close(windows[0]);
+    CHECK_EQ(r.intuition.active_window(), 0u);
+    close(windows[3]);
+}
+
 void reclaim_clears_a_closed_active_window() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -5004,8 +5036,9 @@ void reclaim_clears_a_closed_active_window() {
     const Rect box = Intuition::close_box_rect(150, 40);
     r.intuition.pointer_event(box.x0 + 1, box.y0 + 1, kMouseLeft, kMouseLeft, 0, false);
 
+    // The window active before is active again.
     r.intuition.reclaim_owned_by(r.exec.this_task(), keep_win, keep_scr);
-    CHECK_EQ(r.intuition.active_window(), 0u);
+    CHECK_EQ(r.intuition.active_window(), keep_win);
     CHECK(r.intuition.window_open(keep_win));
 
     // When keep_win is the active window, reclaim leaves it active.
@@ -15677,6 +15710,7 @@ int main() {
     menu_and_middle_buttons_go_to_the_active_window();
     reclaim_closes_windows_and_screens_but_keeps_the_given_ones();
     reclaim_frees_delivered_unreplied_messages_and_balances_memory();
+    closing_the_active_window_activates_its_parent();
     reclaim_clears_a_closed_active_window();
     reclaim_restores_the_front_screen();
     reclaim_by_a_task_without_screens_leaves_the_front_screen();

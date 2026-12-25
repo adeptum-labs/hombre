@@ -1261,6 +1261,11 @@ private:
     void refresh_screen_gadgets(u32 screen);
     // The field, text and buttons of a system requester's body.
     void paint_requester_body(const Requester& req);
+    // The window that was active when another opened: wd_Parent and
+    // wd_Descendant.
+    void link_parent(u32 window, u32 parent);
+    u32 open_parent(u32 window) const;
+    void unlink_parent(u32 window);
     // CloseWindow in two parts: what the program can still reach through the
     // window, and the window's place on its screen with its memory.
     void detach_window(u32 window);
