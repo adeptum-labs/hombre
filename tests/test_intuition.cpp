@@ -14401,6 +14401,50 @@ void a_window_without_a_depth_gadget_has_the_zoom_button_in_its_place() {
     check_window_box(r, window, 20, 40, 120, 60);
 }
 
+struct ZoomCase {
+    i32 width, height;  // the size the window opens with, at 100, 80
+    u32 max_width, max_height;
+    u32 gadgets;
+    Intuition::WindowBox other;
+};
+
+// Without WA_Zoom the other box is the window's smallest size, or its largest
+// when it opens at its smallest, moved to fit on the screen.
+void a_sizing_and_a_depth_gadget_give_a_zoom_gadget() {
+    constexpr u32 kBoth = WFLG_SIZEGADGET | WFLG_DEPTHGADGET | WFLG_DRAGBAR;
+    const ZoomCase cases[] = {
+        {200, 100, 400, 300, kBoth, {100, 80, 60, 40}},
+        {60, 40, 400, 380, kBoth, {100, 20, 400, 380}},
+        {60, 100, 400, 300, kBoth, {100, 80, 60, 40}},
+        {200, 100, 0xFFFF, 0xFFFF, kBoth, {100, 80, 60, 40}},
+        {200, 100, 400, 300, WFLG_DEPTHGADGET | WFLG_DRAGBAR, {100, 80, 60, 40}},
+        {200, 100, 400, 300, WFLG_SIZEGADGET | WFLG_DRAGBAR, {100, 80, 60, 40}},
+    };
+    for (const ZoomCase& c : cases) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+        CHECK(open_new(r, kNewScreen) != 0);
+        put_new_window(r, kNewWindow, 100, 80, static_cast<u32>(c.width),
+                       static_cast<u32>(c.height), WFLG_ACTIVATE | c.gadgets, 0, 0, 0);
+        r.put16(kNewWindow + nw_MinWidth, 60);
+        r.put16(kNewWindow + nw_MinHeight, 40);
+        r.put16(kNewWindow + nw_MaxWidth, c.max_width);
+        r.put16(kNewWindow + nw_MaxHeight, c.max_height);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        const u32 zoom = c.gadgets == kBoth ? WFLG_HASZOOM : 0u;
+        CHECK_EQ(r.get32(window + wd_Flags) & WFLG_HASZOOM, zoom);
+
+        // ZipWindow needs no gadget.
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ZipWindow), ExitReason::Halt);
+        check_window_box(r, window, c.other.left, c.other.top, c.other.width, c.other.height);
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ZipWindow), ExitReason::Halt);
+        check_window_box(r, window, 100, 80, c.width, c.height);
+    }
+}
+
 void a_window_without_wa_zoom_has_no_zoom_gadget() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -14426,7 +14470,7 @@ void a_window_without_wa_zoom_has_no_zoom_gadget() {
     CHECK(drained_classes(r, window) == mouse);
     check_window_box(r, window, 100, 80, 300, 150);
 
-    // ZipWindow has no other box to take it to.
+    // ZipWindow finds no other size to give it.
     r.cpu().a[0] = window;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ZipWindow), ExitReason::Halt);
     check_window_box(r, window, 100, 80, 300, 150);
@@ -15969,6 +16013,7 @@ int main() {
     wa_zoom_gives_the_window_a_zoom_gadget_beside_the_depth_gadget();
     a_window_without_a_depth_gadget_has_the_zoom_button_in_its_place();
     a_window_without_wa_zoom_has_no_zoom_gadget();
+    a_sizing_and_a_depth_gadget_give_a_zoom_gadget();
     the_classic_zoom_button_sits_left_of_the_depth_button();
     the_modern_zoom_button_sits_left_of_the_depth_button();
     the_title_ends_before_the_zoom_button();

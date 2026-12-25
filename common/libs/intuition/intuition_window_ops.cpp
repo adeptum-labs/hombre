@@ -824,7 +824,7 @@ void Intuition::zip_window_body(u32 window) {
 
 void Intuition::zip_window_now(u32 window) {
     WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
-    if (rec == nullptr || (rec->flags & ndk::WFLG_HASZOOM) == 0) {
+    if (rec == nullptr) {
         return;
     }
     const WindowBox here{rec->left, rec->top, rec->width, rec->height};

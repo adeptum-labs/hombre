@@ -328,7 +328,7 @@ struct WindowArgs {
     u32 super_bitmap = 0;  // the BitMap of a WFLG_SUPER_BITMAP window
     bool super_tag = false;  // WA_SuperBitMap gave one, whatever the flags say
     bool custom_screen = false;
-    bool has_zoom = false;  // WA_Zoom gave the window a zoom gadget and its other box
+    bool has_zoom = false;  // WA_Zoom gave the window its other box
     Intuition::WindowBox zoom_box{};
     u32 repeat_queue = Intuition::kRepeatQueue;
 };

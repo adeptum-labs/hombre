@@ -484,8 +484,13 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     if (!b.ok()) {
         return 0;
     }
-    // Only WA_Zoom gives a window its zoom gadget, whatever the flags say.
-    a.flags = a.has_zoom ? a.flags | ndk::WFLG_HASZOOM : a.flags & ~ndk::WFLG_HASZOOM;
+    // WA_Zoom gives a window its zoom gadget, and so do a sizing and a depth
+    // gadget together, whatever WFLG_HASZOOM says.
+    constexpr u32 kSizeAndDepth = ndk::WFLG_SIZEGADGET | ndk::WFLG_DEPTHGADGET;
+    const bool sized = (a.flags & kSizeAndDepth) == kSizeAndDepth &&
+                       (a.flags & ndk::WFLG_BORDERLESS) == 0;
+    a.flags = a.has_zoom || sized ? a.flags | ndk::WFLG_HASZOOM
+                                  : a.flags & ~ndk::WFLG_HASZOOM;
     // WA_SuperBitMap makes a super bitmap window; without a BitMap there is
     // none, and the window keeps what is hidden as a smart one does.
     if (a.super_tag) {
@@ -633,6 +638,18 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     }
     const i32 max_w = lim_w;
     const i32 max_h = lim_h;
+    if (!a.has_zoom) {
+        // Without WA_Zoom the other box is the smallest one, and the largest
+        // for a window that opens at its smallest.
+        const bool smallest = width == min_w && height == min_h;
+        const i32 other_w = smallest ? max_w : min_w;
+        const i32 other_h = smallest ? max_h : min_h;
+        const auto fitted = [](i32 at, i32 size, i32 room) {
+            return at + size > room ? room - size : at;
+        };
+        a.zoom_box = WindowBox{fitted(left, other_w, screen_w), fitted(top, other_h, screen_h),
+                               other_w, other_h};
+    }
 
     u64 bytes_per_row = (static_cast<u64>(max_w) + 15) / 16 * 2;
     u64 total_planes_bytes = static_cast<u64>(depth) * bytes_per_row * static_cast<u64>(max_h);
