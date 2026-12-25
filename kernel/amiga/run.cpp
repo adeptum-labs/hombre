@@ -309,7 +309,29 @@ u64 dos_now_ticks() {
     return timer_device.sys_time_us() / 20000;
 }
 
+void write_time(const CivilTime& time) {
+    serial::write_dec(time.year);
+    serial::write("-");
+    serial::write_dec(time.month);
+    serial::write("-");
+    serial::write_dec(time.day);
+    serial::write(" ");
+    serial::write_dec(time.hour);
+    serial::write(":");
+    serial::write_dec(time.minute);
+    serial::write("\n");
+}
+
+// The time a program saves in the battery clock goes to the PC's.
+void save_battery_clock(void*, u32 seconds) {
+    const CivilTime time =
+        dos_civil_from_stamp(DosStamp{seconds / 86400, seconds % 86400 / 60, seconds % 60 * 50});
+    serial::write(rtc_write(time) ? "clock: the PC's clock set to " : "clock: cannot be set to ");
+    write_time(time);
+}
+
 void start_dos_clock() {
+    battclock.set_writer(&save_battery_clock, nullptr);
     CivilTime now{};
     if (!rtc_read(now)) {
         serial::write("clock: no real-time clock\n");
@@ -323,16 +345,7 @@ void start_dos_clock() {
     battclock.set_time(static_cast<u32>(boot_dos_ticks / 50));
     dos.set_clock(&dos_now_ticks);
     serial::write("clock: ");
-    serial::write_dec(now.year);
-    serial::write("-");
-    serial::write_dec(now.month);
-    serial::write("-");
-    serial::write_dec(now.day);
-    serial::write(" ");
-    serial::write_dec(now.hour);
-    serial::write(":");
-    serial::write_dec(now.minute);
-    serial::write("\n");
+    write_time(now);
 }
 
 #ifdef HOMBRE_PATCH_SELFTEST

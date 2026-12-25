@@ -32,4 +32,7 @@ namespace hombre {
 // busy updating, consecutive reads do not agree, or decoding fails.
 bool rtc_read(CivilTime& out);
 
+// Sets the PC CMOS real-time clock. False if the clock cannot show the year.
+bool rtc_write(const CivilTime& time);
+
 }  // namespace hombre

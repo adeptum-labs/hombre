@@ -24,6 +24,8 @@
 #include "rtc.hpp"
 
 #include "../common/port_io.hpp"
+#include "../common/spin_lock.hpp"
+#include "percpu.hpp"
 
 namespace hombre {
 
@@ -44,14 +46,29 @@ constexpr u8 kRegStatusB = 0x0B;
 constexpr u8 kRegCentury = 0x32;
 
 constexpr u8 kStatusAUpdateInProgress = 0x80;
+constexpr u8 kStatusBSet = 0x80;  // the clock stands still
 
 constexpr u32 kMaxUpdatePolls = 100000;
 constexpr u32 kMaxReadRounds = 5;
 
+// Held from the choice of a register to the access to it: a processor that
+// chose another in between would have a write end up in that one.
+constinit IrqSpinLock<> cmos_lock;
+
 // Selects a CMOS register using the plain register number (bit 7 = 0).
 u8 cmos_read(u8 reg) {
+    const u64 saved = cmos_lock.lock(this_cpu().cpu_id);
     outb(kCmosIndexPort, reg);
-    return inb(kCmosDataPort);
+    const u8 value = inb(kCmosDataPort);
+    cmos_lock.unlock(saved);
+    return value;
+}
+
+void cmos_write(u8 reg, u8 value) {
+    const u64 saved = cmos_lock.lock(this_cpu().cpu_id);
+    outb(kCmosIndexPort, reg);
+    outb(kCmosDataPort, value);
+    cmos_lock.unlock(saved);
 }
 
 bool wait_not_updating() {
@@ -100,6 +117,26 @@ bool rtc_read(CivilTime& out) {
         prev = curr;
     }
     return false;
+}
+
+bool rtc_write(const CivilTime& time) {
+    const RtcRegisters now = read_registers();
+    RtcRegisters raw{};
+    if (!rtc_encode(time, now, raw)) {
+        return false;
+    }
+    cmos_write(kRegStatusB, static_cast<u8>(now.status_b | kStatusBSet));
+    cmos_write(kRegSeconds, raw.seconds);
+    cmos_write(kRegMinutes, raw.minutes);
+    cmos_write(kRegHours, raw.hours);
+    cmos_write(kRegDay, raw.day);
+    cmos_write(kRegMonth, raw.month);
+    cmos_write(kRegYear, raw.year);
+    if (raw.century != now.century) {
+        cmos_write(kRegCentury, raw.century);
+    }
+    cmos_write(kRegStatusB, static_cast<u8>(now.status_b & ~kStatusBSet));
+    return true;
 }
 
 }  // namespace hombre

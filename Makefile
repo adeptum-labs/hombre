@@ -804,6 +804,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
 	$(MAKE) --no-print-directory check-saved-prefs
+	$(MAKE) --no-print-directory check-clock
 
 # Boots from good, damaged and missing disks, and restarts.
 check-boot: image image-nokernel $(TEST_DISK) $(ZERO_DISK) $(CORRUPT_DISK) \
@@ -3955,7 +3956,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest
+                 speedtest joytest viewtest clocktest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
@@ -4168,6 +4169,14 @@ check-hd-settings: image image-bios $(TEST_DISK)
 	$(call hd_settings_check,$(BOOT_CHECK),hd-settings,ahci)
 	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios,ahci)
 	$(call hd_settings_check,$(BIOS_CHECK) --machine pc --timeout 600,hd-settings-ide,ide)
+
+# A program sets the battery clock, and the restarted system reads that time
+# from the PC's clock.
+.PHONY: check-clock
+check-clock: image $(TEST_DISK)
+	$(BOOT_CHECK) --smp 4 --disk $(TEST_DISK) --keys "c l o c k t e s t ret" \
+	    --hmp-after "m68k: C:clocktest returned 0" "$(MONITOR_STEP);sendkey f12;$(WAIT_4S);sendkey r;$(MONITOR_STEP);sendkey y" \
+	    --absent "panic:" --after "warm: started by a restart" "clock: 2031-5-17 10:2"
 
 # The monitor's theme, volume and hardware choices read from the old ENVARC:
 # files on a hard disk and written into the boot stick, then read from the
