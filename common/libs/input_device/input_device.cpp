@@ -47,6 +47,11 @@ bool is_mouse_move(const InputEventData& e) {
     return e.ie_class == IECLASS_RAWMOUSE && e.code == IECODE_NOBUTTON;
 }
 
+// Whether a move of b goes back on an axis a moved along.
+bool turns_back(const InputEventData& a, const InputEventData& b) {
+    return a.x * b.x < 0 || a.y * b.y < 0;
+}
+
 // A key going up or a mouse button going up: an event the queue must keep,
 // since losing it leaves the key or button down for good.
 bool is_release(const InputEventData& e) {
@@ -453,7 +458,8 @@ void InputDevice::submit(const InputEventData& event) {
     if (is_mouse_move(event) && queue_count_ != 0) {
         QueuedEvent& last = queue_[(queue_head_ + queue_count_ - 1) % kQueueCapacity];
         if (is_mouse_move(last.event) &&
-            last.event.qualifier == event.qualifier && last.event.subclass == event.subclass) {
+            last.event.qualifier == event.qualifier && last.event.subclass == event.subclass &&
+            !turns_back(last.event, event)) {
             const i32 x = last.event.x + event.x;
             const i32 y = last.event.y + event.y;
             if (x >= -32768 && x <= 32767 && y >= -32768 && y <= 32767) {

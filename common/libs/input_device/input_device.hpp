@@ -170,7 +170,8 @@ public:
 
     // Hands an event to the chain: queued for the device's task while the
     // chain is active, otherwise straight to the sink. A mouse move joins
-    // a move still waiting in the queue with the same qualifier.
+    // a move still waiting in the queue with the same qualifier, unless it
+    // turns back: at the edge of the screen their sum is another way.
     void submit(const InputEventData& event);  // helper: the machine's own feed
 
     // Hands a key with no Amiga raw key code to the sink in its turn,

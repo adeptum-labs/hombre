@@ -395,8 +395,8 @@ void queued_mouse_moves_join() {
     CHECK_EQ(r.do_io(IND_ADDHANDLER,
                      r.interrupt(kData + 0x500, 60, kHandlers, count, "counter", kNames + 0x20)),
              0);
-    g_input.submit(move(1, 2));
-    g_input.submit(move(3, -5));
+    g_input.submit(move(1, -2));
+    g_input.submit(move(3, -1));
     InputEventData held = move(1, 1);
     held.qualifier |= IEQUALIFIER_LEFTBUTTON;
     g_input.submit(held);
@@ -405,6 +405,23 @@ void queued_mouse_moves_join() {
     CHECK_EQ(g_sunk[0].x, 4);
     CHECK_EQ(g_sunk[0].y, -3);
     CHECK_EQ(g_sunk[1].qualifier, IEQUALIFIER_RELATIVEMOUSE | IEQUALIFIER_LEFTBUTTON);
+
+    // A move that turns back stays its own: the pointer may have stopped at
+    // the edge of the screen in between.
+    g_sunk.clear();
+    g_input.submit(move(-5000, -5000));
+    g_input.submit(move(-100, 0));
+    g_input.submit(move(200, 0));
+    g_input.submit(move(0, 90));
+    g_input.submit(move(1, -1));
+    g_input.process();
+    CHECK_EQ(g_sunk.size(), 3u);
+    CHECK_EQ(g_sunk[0].x, -5100);
+    CHECK_EQ(g_sunk[0].y, -5000);
+    CHECK_EQ(g_sunk[1].x, 200);
+    CHECK_EQ(g_sunk[1].y, 90);
+    CHECK_EQ(g_sunk[2].x, 1);
+    CHECK_EQ(g_sunk[2].y, -1);
 }
 
 // Handlers get a timer event ten times a second, as commodities that wait
