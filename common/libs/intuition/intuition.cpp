@@ -380,6 +380,11 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     graphics.set_vp_bitmap_shown(&Intuition::on_vp_bitmap, this);
     graphics.set_own_view_shown(
         [](void* ctx) { static_cast<Intuition*>(ctx)->publish_view(); }, this);
+    graphics.set_pointer_sprite(
+        [](void* ctx, u32 data, u32 height) {
+            static_cast<Intuition*>(ctx)->show_sprite_as_pointer(data, height);
+        },
+        this);
     exec.set_view_program_gone(&Intuition::view_program_gone, this);
     display.palette.ctx = this;
     display.palette.colormap_of = [](void* ctx, u32 bitmap) {

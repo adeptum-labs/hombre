@@ -239,8 +239,21 @@ bool Intuition::bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect
 }
 
 // A sprite is two control words, then a row each of a word of the low
-// plane and one of the high plane, leftmost pixel in the top bit; the
-// offsets place its top left corner from the hot spot.
+// plane and one of the high plane, leftmost pixel in the top bit. Reads as
+// many rows and columns as the shape has.
+static void read_sprite(Bus& b, u32 sprite, PointerShape& shape) {
+    for (u32 y = 0; y < shape.height; ++y) {
+        const u32 low = b.r16(sprite + 4 + y * 4);
+        const u32 high = b.r16(sprite + 6 + y * 4);
+        for (u32 x = 0; x < shape.width; ++x) {
+            const u32 bit = 15 - x;
+            shape.pixels[y][x] =
+                static_cast<u8>(((low >> bit) & 1u) | (((high >> bit) & 1u) << 1));
+        }
+    }
+}
+
+// The offsets place the sprite's top left corner from the hot spot.
 void Intuition::set_window_pointer(u32 window, u32 sprite, i32 height, i32 width,
                                    i32 x_offset, i32 y_offset) {
     if (machine_ == nullptr || !window_open(window)) {
@@ -259,15 +272,7 @@ void Intuition::set_window_pointer(u32 window, u32 sprite, i32 height, i32 width
     shape.height = static_cast<u16>(rows);
     shape.hot_x = static_cast<i16>(-x_offset);
     shape.hot_y = static_cast<i16>(-y_offset);
-    for (u32 y = 0; y < rows; ++y) {
-        const u32 low = b.r16(sprite + 4 + y * 4);
-        const u32 high = b.r16(sprite + 6 + y * 4);
-        for (u32 x = 0; x < columns; ++x) {
-            const u32 bit = 15 - x;
-            shape.pixels[y][x] =
-                static_cast<u8>(((low >> bit) & 1u) | (((high >> bit) & 1u) << 1));
-        }
-    }
+    read_sprite(b, sprite, shape);
     if (!b.ok()) {
         return;
     }
@@ -327,6 +332,34 @@ void Intuition::show_pointer() {
         return;
     }
     display_->pointer = shown;
+    redraw_pointer();
+}
+
+void Intuition::show_sprite_as_pointer(u32 sprite, u32 height) {
+    if (machine_ == nullptr || display_ == nullptr) {
+        return;
+    }
+    if (sprite == 0) {
+        show_pointer();
+        return;
+    }
+    const PointerShape& now =
+        display_->pointer != nullptr ? *display_->pointer : kDefaultPointerShape;
+    PointerShape shape{};
+    shape.width = 16;
+    shape.height = static_cast<u16>(std::min(height, kMaxPointerHeight));
+    shape.hot_x = now.hot_x;
+    shape.hot_y = now.hot_y;
+    std::copy(std::begin(now.rgb), std::end(now.rgb), shape.rgb);
+    Bus b(*machine_);
+    read_sprite(b, sprite, shape);
+    // A program may give the same image again and again.
+    if (!b.ok() || (display_->pointer == &sprite_pointer_ &&
+                    __builtin_memcmp(&shape, &sprite_pointer_, sizeof shape) == 0)) {
+        return;
+    }
+    sprite_pointer_ = shape;
+    display_->pointer = &sprite_pointer_;
     redraw_pointer();
 }
 

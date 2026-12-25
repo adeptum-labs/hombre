@@ -1435,6 +1435,9 @@ private:
     // Points the display at the pointer to show now: the active window's
     // own, else the one IPrefs gave, else the built-in one.
     void show_pointer();
+    // Shows the image a program gave the pointer's sprite in its place,
+    // until show_pointer; 0 shows the pointer again.
+    void show_sprite_as_pointer(u32 sprite, u32 height);
     void redraw_window_bar(u32 window);
     void redraw_screen_bar(u32 screen);
     // Whether the screen's depth gadget shows pressed.
@@ -1749,6 +1752,8 @@ private:
     };
     std::vector<WindowPointer> window_pointers_;
     PointerShape shown_window_pointer_{};
+    // The image a program gave the pointer's sprite.
+    PointerShape sprite_pointer_{};
     // The windows a Request() blocks, with its Requester, until EndRequest:
     // a press in one reaches only the gadgets of its newest requester. The
     // box is where the requester shows in the window, and saved a BitMap of

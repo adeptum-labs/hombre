@@ -508,6 +508,7 @@ void IntuitionNatives::rethink_display(void* ctx, Machine& m) {
     if (in.graphics_->program_view_shown()) {
         in.graphics_->show_system_view();
     }
+    in.show_pointer();
     if (in.front_screen() != 0) {
         in.refresh_screen(in.front_screen());
     }

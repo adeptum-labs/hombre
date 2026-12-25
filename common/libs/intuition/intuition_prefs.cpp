@@ -168,6 +168,7 @@ void Intuition::set_pointer_colour(u32 colour, u32 rgb) {
         shape.rgb[colour] = rgb;
     }
     shown_window_pointer_.rgb[colour] = rgb;
+    sprite_pointer_.rgb[colour] = rgb;
 }
 
 void Intuition::redraw_pointer() {

@@ -9298,6 +9298,48 @@ void a_window_shows_its_own_pointer_while_it_is_active() {
     CHECK(r.display.pointer == nullptr);
 }
 
+// A program may take the pointer's sprite, as MouseBlanker does with a blank
+// image while keys are typed; RethinkDisplay brings the pointer back.
+void the_pointers_sprite_takes_a_programs_image() {
+    constexpr u32 kSimple = kData + 0x2800;
+    constexpr u32 kImage = kData + 0x2840;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    CHECK(r.display.pointer == nullptr);
+    for (u32 i = 0; i < 32; i += 4) {
+        r.put32(kSimple + i, 0);
+        r.put32(kImage + i, 0);
+    }
+    const auto change = [&r] {
+        r.cpu().a[0] = 0;
+        r.cpu().a[1] = kSimple;
+        r.cpu().a[2] = kImage;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ChangeSprite), ExitReason::Halt);
+    };
+    r.refreshes.clear();
+    change();
+    CHECK(!r.refreshes.empty());
+    CHECK(r.display.pointer != nullptr);
+    CHECK_EQ(r.display.pointer->height, 0);
+    CHECK_EQ(r.display.pointer->hot_x, kDefaultPointerShape.hot_x);
+
+    // The same again draws nothing.
+    r.refreshes.clear();
+    change();
+    CHECK(r.refreshes.empty());
+
+    r.put16(kSimple + 4, 1);
+    r.put32(kImage + 4, 0x80000000);
+    change();
+    CHECK_EQ(r.display.pointer->height, 1);
+    CHECK_EQ(r.display.pointer->pixels[0][0], 1u);
+    CHECK_EQ(r.display.pointer->rgb[1], kDefaultPointerShape.rgb[1]);
+
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RethinkDisplay), ExitReason::Halt);
+    CHECK(r.display.pointer == nullptr);
+}
+
 void set_iprefs_type8_pens_8_to_10_are_the_pointer_colours() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 8, 0, 1, 0);
@@ -15634,6 +15676,7 @@ int main() {
     set_iprefs_type7_takes_the_pointer_image_and_hands_back_the_previous_bitmap();
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
+    the_pointers_sprite_takes_a_programs_image();
     set_iprefs_type8_pens_8_to_10_are_the_pointer_colours();
     set_iprefs_type9_and_apply_pen_prefs_rewrite_the_draw_info();
     set_iprefs_type2_sets_the_system_and_screen_fonts();
