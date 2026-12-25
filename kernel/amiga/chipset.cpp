@@ -179,13 +179,12 @@ void point_copper_at_system() {
 }
 
 // The sprite pointers as the system's list loads them each frame.
-void point_sprites_at_blank() {
-    const u32 blank = graphics.system_blank_sprite();
-    if (blank == 0) {
-        return;
-    }
+void point_sprites_as_system() {
     for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
-        amiga_hardware.custom().set_sprpt(sprite, blank);
+        const u32 data = graphics.system_sprite(sprite);
+        if (data != 0) {
+            amiga_hardware.custom().set_sprpt(sprite, data);
+        }
     }
 }
 
@@ -195,7 +194,7 @@ void put_sprites_away() {
     for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
         amiga_hardware.custom().write_word(CustomChips::SPR0CTL + sprite * 8, 0);
     }
-    point_sprites_at_blank();
+    point_sprites_as_system();
 }
 
 // The registers a View or a program sets for its own mode, back as they are
@@ -1140,7 +1139,7 @@ void run_static_copper(const VideoNow& now) {
     // A copper that runs here runs the system's list, which loads the
     // sprite pointers every frame.
     if (amiga_hardware.custom().copper_dma_on() && amiga_hardware.custom().cop1lc() != 0) {
-        point_sprites_at_blank();
+        point_sprites_as_system();
     }
     static_copper_frame(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
                         timing_of(now.standard), *copper_next);
@@ -1512,7 +1511,7 @@ void start_system_copper() {
                                CustomChips::kCopperDma | kBitplaneDma | kBlitterDma |
                                CustomChips::kSpriteDma;
     point_copper_at_system();
-    point_sprites_at_blank();
+    point_sprites_as_system();
     amiga_hardware.custom().write_word(CustomChips::DMACON, kSystemDma);
 }
 

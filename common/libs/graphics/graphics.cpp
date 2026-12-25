@@ -201,6 +201,10 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::WaitTOF, GraphicsNatives::wait_tof, "WaitTOF"},
     {graphics_lvo::WaitBOVP, GraphicsNatives::wait_bovp, "WaitBOVP"},
     {graphics_lvo::LoadView, GraphicsNatives::load_view, "LoadView"},
+    {graphics_lvo::GetSprite, GraphicsNatives::get_sprite, "GetSprite"},
+    {graphics_lvo::FreeSprite, GraphicsNatives::free_sprite, "FreeSprite"},
+    {graphics_lvo::ChangeSprite, GraphicsNatives::change_sprite, "ChangeSprite"},
+    {graphics_lvo::MoveSprite, GraphicsNatives::move_sprite, "MoveSprite"},
     {graphics_lvo::InitView, GraphicsNatives::init_view, "InitView"},
     {graphics_lvo::InitVPort, GraphicsNatives::init_vport, "InitVPort"},
     {graphics_lvo::MakeVPort, GraphicsNatives::make_vport, "MakeVPort"},
@@ -467,6 +471,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
         b.w16(copinit + i * 4, static_cast<u16>(CustomChips::SPR0PTH + i * 2));
         b.w16(copinit + i * 4 + 2, static_cast<u16>((i & 1) != 0 ? blank : blank >> 16));
     }
+    std::fill(std::begin(sprite_data_), std::end(sprite_data_), 0u);
+    b.w8(base + gb_SpriteReserved, 1u << kPointerSprite);
     for (u32 i = 0; i < sizeof kJumpToViewList / sizeof kJumpToViewList[0]; ++i) {
         b.w16(copinit + kJumpOffset + i * 2, kJumpToViewList[i]);
     }

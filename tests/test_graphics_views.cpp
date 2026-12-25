@@ -205,6 +205,42 @@ struct ViewRig : GfxRig {
         return row[column];
     }
 
+    // The same with the sprites over it.
+    u32 at_with_sprites(u32 column, u32 line) const {
+        const DisplayWindow window = display_window(VideoStandard::Pal);
+        u32 row[kMaxWindowColumns];
+        const u32 beam = window.first_line + line;
+        window_row(frame->line[beam], frame->bitplanes[beam], window, row, frame->sprites[beam]);
+        return row[column];
+    }
+
+    // GetSprite's result for the SimpleSprite.
+    i32 get_sprite(u32 simple, i32 pick) {
+        cpu().a[0] = simple;
+        cpu().d[0] = static_cast<u32>(pick);
+        return static_cast<i32>(result(Base::Graphics, lvo::GetSprite));
+    }
+
+    void free_sprite(u32 sprite) {
+        cpu().d[0] = sprite;
+        call(Base::Graphics, lvo::FreeSprite);
+    }
+
+    void change_sprite(u32 vp, u32 simple, u32 image) {
+        cpu().a[0] = vp;
+        cpu().a[1] = simple;
+        cpu().a[2] = image;
+        call(Base::Graphics, lvo::ChangeSprite);
+    }
+
+    void move_sprite(u32 vp, u32 simple, i32 x, i32 y) {
+        cpu().a[0] = vp;
+        cpu().a[1] = simple;
+        cpu().d[0] = static_cast<u32>(x);
+        cpu().d[1] = static_cast<u32>(y);
+        call(Base::Graphics, lvo::MoveSprite);
+    }
+
     // The pixels of ViewPort n's lines from first up to stop that do not
     // show its bitmap's, and the border's around them.
     u32 wrong(u32 n, const Shape& shape, u32 first, u32 stop) const {
@@ -963,9 +999,111 @@ void the_systems_screens_are_never_marked() {
     CHECK(!r.display.mode_as_view);
 }
 
+constexpr u32 kSimple = kData + 0x500;
+constexpr u32 kImage = kData + 0x540;
+
+// Sprite 0 is the pointer's, so the first a program gets is 1.
+void sprites_are_given_once() {
+    ViewRig r;
+    CHECK_EQ(r.get_sprite(kSimple, 0), -1);
+    CHECK_EQ(r.get_sprite(kSimple, 3), 3);
+    CHECK_EQ(r.get16(kSimple + 10), 3u);
+    CHECK_EQ(r.get_sprite(kSimple, 3), -1);
+    CHECK_EQ(r.get16(kSimple + 10), 3u);
+    for (const i32 next : {1, 2, 4, 5, 6, 7, -1}) {
+        CHECK_EQ(r.get_sprite(kSimple, -1), next);
+        CHECK_EQ(r.get16(kSimple + 10), static_cast<u32>(next) & 0xFFFF);
+    }
+    CHECK_EQ(r.get_sprite(kSimple, 8), -1);
+    r.free_sprite(5);
+    r.free_sprite(9);
+    CHECK_EQ(r.get_sprite(kSimple, -1), 5);
+}
+
+// A sprite a program places shows over its View until it is freed.
+void a_simple_sprite_shows_over_a_view() {
+    ViewRig r;
+    r.chips.write_word(CustomChips::DMACON, 0x8020);
+    r.add(0, Shape{});
+    const i32 sprite = r.get_sprite(kSimple, 2);
+    CHECK_EQ(sprite, 2);
+    r.put16(kSimple + 4, 2);
+    r.put16(kSimple + 6, 0);
+    r.put16(kSimple + 8, 0);
+    // Two rows: colour 1 at the left, then colour 3 at the right.
+    r.put32(kImage, 0);
+    r.put32(kImage + 4, 0x80000000);
+    r.put32(kImage + 8, 0x00010001);
+    r.put32(kImage + 12, 0);
+    r.change_sprite(r.vp(0), kSimple, kImage);
+    CHECK_EQ(r.get32(kSimple), kImage);
+    r.move_sprite(r.vp(0), kSimple, 10, 5);
+    CHECK_EQ(r.get16(kSimple + 6), 10u);
+    CHECK_EQ(r.get16(kSimple + 8), 5u);
+    r.show(1);
+    const u32 first = rgb4(ViewRig::colour(0, 21));
+    const u32 third = rgb4(ViewRig::colour(0, 23));
+    CHECK_EQ(r.at_with_sprites(20, 5), first);
+    CHECK_EQ(r.at_with_sprites(21, 5), first);
+    CHECK_EQ(r.at_with_sprites(22, 5), r.at(22, 5));
+    CHECK_EQ(r.at_with_sprites(50, 6), third);
+    CHECK_EQ(r.at_with_sprites(20, 4), r.at(20, 4));
+    CHECK_EQ(r.at_with_sprites(50, 7), r.at(50, 7));
+
+    // The attach bit is the program's and stays; lines past 255 carry over.
+    r.put16(kImage + 2, 0x0080);
+    r.move_sprite(r.vp(0), kSimple, 11, 0xD3);
+    CHECK_EQ(r.get16(kImage), 0xFF45u);
+    CHECK_EQ(r.get16(kImage + 2), 0x0183u);
+    r.put16(kImage + 2, 0);
+
+    r.move_sprite(0, kSimple, 10, 5);
+    CHECK_EQ(r.get16(kImage), 0x3145u);
+    CHECK_EQ(r.get16(kImage + 2), 0x3300u);
+    // A finer ViewPort counts in its own pixels and rows.
+    r.put16(r.vp(0) + ndk::vp_Modes, kHires | kLace);
+    r.move_sprite(r.vp(0), kSimple, 20, 10);
+    CHECK_EQ(r.get16(kImage), 0x3145u);
+
+    r.free_sprite(2);
+    CHECK_EQ(r.graphics.system_sprite(2), r.graphics.system_blank_sprite());
+    r.run();
+    CHECK_EQ(r.at_with_sprites(20, 5), r.at(20, 5));
+}
+
+// A program that ends with a sprite on gives it back: its image is gone.
+void an_ended_program_gives_its_sprites_back() {
+    ViewRig r;
+    constexpr u32 kTask = kData + 0x800;
+    constexpr u32 kOwnImage = kCall + 0x700;
+    r.put8(kTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.exec.set_this_task(kTask);
+    r.put32(kCall - 8, 0x808);
+    r.put32(kCall - 4, 0);
+    CHECK(r.exec.begin_program(kTask, (kCall - 4) >> 2, true) != 0);
+    CHECK_EQ(r.get_sprite(kSimple, 4), 4);
+    r.put16(kSimple + 4, 1);
+    r.put32(kOwnImage, 0);
+    r.change_sprite(0, kSimple, kOwnImage);
+    CHECK_EQ(r.graphics.system_sprite(4), kOwnImage);
+    r.put16(0x1000, 0x60FE);
+    r.jit.flush();
+    r.exec.request_rescue(Rescue::End, 0, kTask);
+    r.cpu().pc = 0x1000;
+    r.cpu().a[7] = kStack;
+    CHECK_EQ(r.jit.run(100), ExitReason::Stopped);
+    r.exec.end_program(kTask);
+    CHECK_EQ(r.graphics.system_sprite(4), r.graphics.system_blank_sprite());
+    CHECK_EQ(r.get_sprite(kSimple, 4), 4);
+}
+
 }
 
 int main() {
+    sprites_are_given_once();
+    a_simple_sprite_shows_over_a_view();
+    an_ended_program_gives_its_sprites_back();
     the_systems_screens_are_never_marked();
     a_program_with_a_view_has_its_screens_marked();
     init_calls_give_the_usual_values();

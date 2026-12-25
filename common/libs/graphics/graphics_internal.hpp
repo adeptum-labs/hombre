@@ -53,6 +53,9 @@ inline constexpr u32 gb_ActiView = 34;
 inline constexpr u32 gb_LOFlist = 50;
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
+// The sprites GetSprite gave away, a bit each; the pointer's is Intuition's.
+inline constexpr u32 gb_SpriteReserved = 166;
+inline constexpr u32 kPointerSprite = 0;
 inline constexpr u32 gb_ChipRevBits0 = 236;
 inline constexpr u32 gb_MemType = 237;
 // What GfxBase says of the video standard: its DisplayFlags, the size of a
@@ -359,6 +362,11 @@ struct GraphicsNatives {
     static void disown_blitter(void*, Machine&) {}
 
     static void wait_tof(void* ctx, Machine&);
+
+    static void get_sprite(void* ctx, Machine& m);
+    static void free_sprite(void* ctx, Machine& m);
+    static void change_sprite(void* ctx, Machine& m);
+    static void move_sprite(void* ctx, Machine& m);
 
     static void init_view(void* ctx, Machine& m);
     static void init_vport(void* ctx, Machine& m);

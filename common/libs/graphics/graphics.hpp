@@ -174,6 +174,18 @@ public:
     // system's list points the sprites.
     // helper: reads graphics' state
     u32 system_blank_sprite() const;
+    // What the system's list points a sprite at each frame: the image
+    // ChangeSprite gave it, or the blank one.
+    // helper: reads graphics' state
+    u32 system_sprite(u32 sprite) const;
+    // Called when ChangeSprite gives the pointer's sprite an image of
+    // height rows, and with 0 when that image went with its program.
+    using PointerSprite = void (*)(void* ctx, u32 data, u32 height);
+    // helper: sets Hombre up
+    void set_pointer_sprite(PointerSprite changed, void* ctx) {
+        pointer_sprite_ = changed;
+        pointer_sprite_ctx_ = ctx;
+    }
     // The empty list the system's list jumps to through COP2LC, which COP2LC
     // names while the system draws.
     // helper: reads graphics' state
@@ -514,6 +526,14 @@ private:
     // The list of the program's View shown, 0 while the screens are.
     u32 shown_list_ = 0;
     u32 system_view_ = 0;
+    static constexpr u32 kSprites = 8;
+    // The image of each sprite, 0 while it shows none.
+    u32 sprite_data_[kSprites]{};
+    PointerSprite pointer_sprite_ = nullptr;
+    void* pointer_sprite_ctx_ = nullptr;
+    void point_sprite(u32 sprite, u32 data);
+    void place_sprite(u32 vp, u32 sprite);
+    void drop_sprites_of(u32 program);
     u32 make_vport_body(u32 view, u32 vp);
     u32 mrg_cop_body(u32 view);
     void free_cpr_list_body(u32 address);

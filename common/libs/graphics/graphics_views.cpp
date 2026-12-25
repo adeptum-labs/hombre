@@ -357,6 +357,7 @@ void Graphics::view_program_ended(void* ctx, u32 program) {
             g.forget_merged(list.address);
         }
     }
+    g.drop_sprites_of(program);
     drop(g.cpr_lists_, gone);
     drop(g.cop_lists_, gone);
     drop(g.retired_lists_, [&gone](const RetiredList& retired) { return gone(retired.list); });
