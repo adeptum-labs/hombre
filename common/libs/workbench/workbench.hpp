@@ -1127,7 +1127,7 @@ private:
     void measure(IconEntry& icon);
     bool split_tool(const char* reference, const char* drawer, char (&dir)[Dos::kMaxPath],
                     char (&name)[Dos::kMaxPath]) const;
-    bool start_program(const char* name, u32 seglist, const char* current_dir,
+    bool start_program(const char* name, u32 seglist, const char* home_dir,
                        const StartupArg* args, u32 nargs, const char* tool_window,
                        u32 stack_size);
     u32 record_app(AppKind kind, u32 id, u32 user);

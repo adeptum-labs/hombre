@@ -1167,7 +1167,7 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     for (u32 i = 0; i + 1 < p.path_count; ++i) {
         b.w32(p.path_nodes[i], p.path_nodes[i + 1] >> 2);
     }
-    if (current_dir == 0 && parent_dir != 0) {
+    if (current_dir == 0 && parent_dir != 0 && !spec.boot_dir) {
         const Dos::LockSlot* slot = DosOps::find_lock_slot(*this, parent_dir);
         if (slot == nullptr ||
             !DosOps::alloc_user_lock(*this, b, slot->path, slot->entry, SHARED_LOCK, current_dir,
@@ -1602,14 +1602,15 @@ bool Dos::create_native_process(const char* name, u32 stack_bytes, u32& process)
 }
 
 bool Dos::create_program_process(const char* name, u32 seglist, u32 stack_bytes,
-                                 u32 current_dir, u32& process) {
+                                 u32 home_dir, u32& process) {
     u32 cli = 0;
     NewProcess spec{};
     spec.name = name;
     spec.seglist = seglist;
     spec.free_seglist = false;
     spec.stack_bytes = stack_bytes;
-    spec.current_dir = current_dir;
+    spec.boot_dir = true;
+    spec.home_dir = home_dir;
     spec.args = "";
     spec.start = false;
     return build_process(spec, process, cli);

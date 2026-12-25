@@ -115,7 +115,7 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
     return message;
 }
 
-bool Workbench::start_program(const char* name, u32 seglist, const char* current_dir,
+bool Workbench::start_program(const char* name, u32 seglist, const char* home_dir,
                               const StartupArg* args, u32 nargs, const char* tool_window,
                               u32 stack_size) {
     if (!tools_.reserve()) {
@@ -123,15 +123,15 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* current
         dos_->unload_seg(seglist);
         return false;
     }
-    const u32 current_lock = dos_->lock_path(current_dir);
-    if (current_lock == 0) {
-        LogLine().text("workbench: cannot lock ").text(current_dir).send();
+    const u32 home_lock = dos_->lock_path(home_dir);
+    if (home_lock == 0) {
+        LogLine().text("workbench: cannot lock ").text(home_dir).send();
         dos_->unload_seg(seglist);
         return false;
     }
     u32 process = 0;
-    if (!dos_->create_program_process(name, seglist, stack_size, current_lock, process)) {
-        dos_->unlock_path(current_lock);
+    if (!dos_->create_program_process(name, seglist, stack_size, home_lock, process)) {
+        dos_->unlock_path(home_lock);
         dos_->unload_seg(seglist);
         LogLine().text("workbench: cannot make a process for ").text(name).send();
         return false;
@@ -308,7 +308,7 @@ bool Workbench::start_project(const IconEntry& icon, const char* drawer) {
         window_title[0] = '\0';
     }
     const StartupArg args[2] = {{tool_dir, tool_name}, {drawer, icon.file}};
-    return start_program(tool_name, seglist, drawer, args, 2, window_title, icon.stack_size);
+    return start_program(tool_name, seglist, tool_dir, args, 2, window_title, icon.stack_size);
 }
 
 bool Workbench::launch(const IconEntry& icon, const char* drawer) {

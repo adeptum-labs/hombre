@@ -600,11 +600,12 @@ public:
 
     // Builds, but does not start, a Process for the program in seglist, as
     // a Workbench icon starts one: no CLI, no seglist to free, NIL: as its
-    // input, its own stack, and current_dir as its directory. False when
-    // no process context is free or memory runs out.
+    // input, its own stack, the root of the boot disk as its directory and
+    // home_dir as its program directory. False when no process context is
+    // free or memory runs out.
     // helper: sets Hombre up
     bool create_program_process(const char* name, u32 seglist, u32 stack_bytes,
-                                u32 current_dir, u32& process);
+                                u32 home_dir, u32& process);
 
     // Ends a process whose task never ran, giving back what it holds as the
     // end of its task would.
@@ -1025,6 +1026,7 @@ private:
         bool close_input;
         bool close_output;
         u32 current_dir;  // 0 = the parent's
+        bool boot_dir = false;  // current_dir stays 0, the boot disk's root
         u32 home_dir = 0;  // 0 = a copy of the parent's
         const char* args;
         const char* command_name;

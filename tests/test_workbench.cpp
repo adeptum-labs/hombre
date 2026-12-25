@@ -1455,6 +1455,12 @@ void reply_unloads_the_seglist_and_unlocks() {
     CHECK(tool.locks[0] != 0);
     const u32 message = r.get32(tool.message + sm_ArgList);
     CHECK(r.read_str(r.get32(message + wa_Name)) == "Tiny");
+    // It starts in the root of the boot disk, and PROGDIR: is its drawer.
+    CHECK_EQ(r.get32(tool.process + pr_CurrentDir), 0u);
+    const u32 home = r.get32(tool.process + pr_HomeDir);
+    CHECK(home != 0);
+    CHECK(home != tool.locks[0]);
+    CHECK_EQ(r.get32((home << 2) + fl_Key), r.get32((tool.locks[0] << 2) + fl_Key));
 
     const u32 before = r.free_bytes();
     CHECK(r.workbench.tool_reply(tool.message));
