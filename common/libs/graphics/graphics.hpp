@@ -233,10 +233,16 @@ public:
     // RastPort's pens, draw mode, spacing and styles, with the
     // antialiasing Text has, and moves its pen past them. How far the pen
     // moved.
-    u32 text_in(u32 rp, u32 font, const u8* chars, u32 count);  // gate: Text
+    // helper: draws through styled_text_in
+    u32 text_in(u32 rp, u32 font, const u8* chars, u32 count);
     // The same without the RastPort's spacing and styles: they are its
     // program's, and the system labels its windows and gadgets plainly.
-    u32 plain_text_in(u32 rp, u32 font, const u8* chars, u32 count);  // gate: Text
+    // helper: draws through styled_text_in
+    u32 plain_text_in(u32 rp, u32 font, const u8* chars, u32 count);
+    // The same in the spacing and styles given.
+    // gate: Text
+    u32 styled_text_in(u32 rp, u32 font, const raster::TextStyle& style, const u8* chars,
+                       u32 count);
     // Draws the characters in font, 0 for the built-in one, in pen on the
     // BitMap at bitmap_addr, loaded as bitmap, from x with their baseline
     // at baseline, antialiased as Text is. How far a pen would move.
@@ -471,9 +477,10 @@ private:
     void copy_super_bitmap_body(u32 layer);
     void sync_super_bitmap_body(u32 layer);
     u32 text_body(u32 rp, const u8* chars, u32 count);
-    // Hands the characters in font to a patch on Text. False when Text is not
+    // Hands the characters in font and style to a patch on Text. False when Text is not
     // patched or the patch was refused: the caller then draws them itself.
-    bool text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, u32& advance);
+    bool text_through_patch(u32 rp, u32 font, const raster::TextStyle& style, const u8* chars,
+                            u32 count, u32& advance);
     // Who holds each pen of the screen's colour map, for ObtainPen and
     // ReleasePen: how many programs share it, and whether one holds it alone.
     // Besides them the system holds the first kSystemPens and the chrome's

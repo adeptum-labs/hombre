@@ -155,7 +155,7 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
         }
     }
     IntuitionNatives::itext_chain(*this, b, rp, b.r32(gadget + ndk::gg_GadgetText), box.x0,
-                                  box.y0);
+                                  box.y0, raster::TextStyle{});
     if (selected && highlight == ndk::GFLG_GADGHCOMP) {
         complement_gadget(b, window, rp, gadget);
     }

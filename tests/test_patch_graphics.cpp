@@ -25,6 +25,7 @@
 
 #include "all_libs_rig.hpp"
 #include "abi/hombre_patch.h"
+#include "libs/raster_text.hpp"
 #include "libs/rom_fonts.hpp"
 
 using namespace hombre;
@@ -453,6 +454,48 @@ u32 make_other_font(Libraries& l) {
     return font;
 }
 
+struct Styles {
+    u32 calls = 0;
+    u32 algo = 0;
+    u32 spacing = 0;
+};
+
+void record_styles(HombreCall* call, HombreRegs*, void* user) {
+    Styles& styles = *static_cast<Styles*>(user);
+    ++styles.calls;
+    const HombrePatchApi* api = hombre_patch_api(HOMBRE_PATCH_ABI);
+    const u8* algo = api->guest_bytes(call, kData + rp_AlgoStyle, 1);
+    const u8* spacing = api->guest_bytes(call, kData + rp_TxSpacing, 2);
+    styles.algo = algo != nullptr ? *algo : 0;
+    styles.spacing = spacing != nullptr ? hombre_r16(spacing) : 0;
+}
+
+// A patch on Text finds the styles and spacing asked for in the RastPort,
+// which has its own back afterwards.
+void text_reaches_its_patch_in_the_style_given() {
+    Libraries l;
+    Styles styles;
+    l.r.put8(kData + rp_AlgoStyle, FSF_BOLD);
+    l.r.put16(kData + rp_TxSpacing, 5);
+    install(l.graphics, graphics_lvo::Text, record_styles, &styles);
+    const u8 chars[] = {'a', 'b'};
+    raster::TextStyle italic;
+    italic.algo = FSF_ITALIC;
+    italic.spacing = 3;
+    g_graphics.styled_text_in(kData, 0, italic, chars, 2);
+    CHECK_EQ(styles.algo, FSF_ITALIC);
+    CHECK_EQ(styles.spacing, 3u);
+    g_graphics.plain_text_in(kData, 0, chars, 2);
+    CHECK_EQ(styles.algo, 0u);
+    CHECK_EQ(styles.spacing, 0u);
+    g_graphics.text_in(kData, 0, chars, 2);
+    CHECK_EQ(styles.algo, FSF_BOLD);
+    CHECK_EQ(styles.spacing, 5u);
+    CHECK_EQ(styles.calls, 3u);
+    CHECK_EQ(l.r.get8(kData + rp_AlgoStyle), FSF_BOLD);
+    CHECK_EQ(l.r.get16(kData + rp_TxSpacing), 5u);
+}
+
 // A patch the scheduler may not run leaves the drawing to the library, which
 // still draws in the font it was given.
 void a_refused_text_in_draws_in_the_font_given() {
@@ -518,6 +561,7 @@ int main() {
     text_runs_the_patch_with_the_characters();
     text_in_reaches_the_text_patch_and_restores_the_font();
     a_patch_that_calls_on_allocates_the_same_format();
+    text_reaches_its_patch_in_the_style_given();
     a_refused_text_in_draws_in_the_font_given();
     a_patch_that_calls_on_draws_in_the_font_given();
     an_unpatched_method_runs_its_body();

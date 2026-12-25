@@ -13935,6 +13935,79 @@ void intuitext_is_measured_and_printed_in_its_font() {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::IntuiTextLength), 35u);
 }
 
+// An IntuiText whose ITextFont asks for styles the font lacks is drawn in
+// them, and in no style of the RastPort's; one that names no font is drawn
+// in the RastPort's styles. As on AmigaOS 3.1, the RastPort's stay as they
+// were, and italics lean the top row three pixels over the last.
+void intuitext_is_printed_in_its_styles() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 it = kBuffer + 0x100;
+    r.str(kTitle, "H");
+    r.str(kTitle + 0x40, "topaz.font");
+    r.put32(kBuffer, kTitle + 0x40);
+    r.put16(kBuffer + ta_YSize, 8);
+    r.put8(it, 1);
+    r.put8(it + 1, 0);
+    r.put8(it + 2, JAM1);
+    r.put16(it + 4, 0);
+    r.put16(it + 6, 0);
+    r.put32(it + 12, kTitle);
+    r.put32(it + 16, 0);
+    i32 top = 24;
+    struct Row {
+        i32 first = 0;
+        i32 count = 0;
+    };
+    const auto row_of = [&](i32 y) {
+        Row row;
+        for (i32 x = 39; x >= 10; --x) {
+            if (window_pixel(r, window, x, y) == 1) {
+                row.first = x;
+                ++row.count;
+            }
+        }
+        return row;
+    };
+    struct Look {
+        i32 lean;
+        i32 ink;
+        bool underlined;
+    };
+    const auto look = [&](bool own_font, u32 own, u32 rastports) {
+        r.put32(it + 8, own_font ? kBuffer : 0);
+        r.put8(kBuffer + ta_Style, own);
+        r.put8(rp + rp_AlgoStyle, rastports);
+        r.cpu().a[0] = rp;
+        r.cpu().a[1] = it;
+        r.cpu().d[0] = 20;
+        r.cpu().d[1] = static_cast<u32>(top);
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::PrintIText), ExitReason::Halt);
+        CHECK_EQ(r.get8(rp + rp_AlgoStyle), rastports);
+        const Look seen{row_of(top).first - row_of(top + 6).first, row_of(top).count,
+                        row_of(top + 7).count != 0};
+        top += 9;
+        return seen;
+    };
+    const Look plain = look(true, 0, 0);
+    CHECK_EQ(plain.lean, 0);
+    CHECK(plain.ink != 0);
+    CHECK(!plain.underlined);
+    CHECK_EQ(look(true, FSF_ITALIC, 0).lean, 3);
+    CHECK(look(true, FSF_BOLD, 0).ink > plain.ink);
+    CHECK(look(true, FSF_UNDERLINED, 0).underlined);
+    const Look bold = look(true, FSF_BOLD, FSF_ITALIC);
+    CHECK_EQ(bold.lean, 0);
+    CHECK(bold.ink > plain.ink);
+    CHECK_EQ(look(true, 0, FSF_ITALIC).lean, 0);
+    CHECK_EQ(look(false, 0, FSF_ITALIC).lean, 3);
+}
+
 // However many Borders, IntuiTexts or Images a program chains, all are
 // drawn, and a chain that loops back ends.
 void long_chains_are_drawn_to_their_end() {
@@ -15827,6 +15900,7 @@ int main() {
     a_string_gadget_is_edited_from_the_keyboard();
     a_long_int_gadget_takes_only_numbers_and_keeps_the_value();
     intuitext_is_measured_and_printed_in_its_font();
+    intuitext_is_printed_in_its_styles();
     long_chains_are_drawn_to_their_end();
     intuitext_borders_and_blocking_requests();
     a_requester_shows_and_ends_with_its_gadget();

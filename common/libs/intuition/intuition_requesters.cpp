@@ -827,7 +827,8 @@ void Intuition::draw_requester(Bus& b, Block block) {
             graphics_->rect_fill(rp, box.x0, box.y0, box.x1, box.y1);
         }
         IntuitionNatives::border_chain(*this, b, rp, b.r32(rq + rq_ReqBorder), box.x0, box.y0);
-        IntuitionNatives::itext_chain(*this, b, rp, b.r32(rq + rq_ReqText), box.x0, box.y0);
+        IntuitionNatives::itext_chain(*this, b, rp, b.r32(rq + rq_ReqText), box.x0, box.y0,
+                                      raster::TextStyle{});
         const u32 image = b.r32(rq + rq_ReqImage);
         if ((flags & kReqUseImage) != 0 && image != 0) {
             draw_image(rp, image, box.x0, box.y0);
@@ -883,7 +884,7 @@ void Intuition::draw_requester_gadget(Bus& b, Block block, u32 gadget) {
         }
     }
     IntuitionNatives::itext_chain(*this, b, rp, b.r32(gadget + ndk::gg_GadgetText), box.x0,
-                                  box.y0);
+                                  box.y0, raster::TextStyle{});
     if (selected && highlight == ndk::GFLG_GADGHCOMP) {
         complement_box(b, rp, box);
     }

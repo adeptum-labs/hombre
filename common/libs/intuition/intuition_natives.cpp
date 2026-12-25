@@ -737,14 +737,25 @@ void IntuitionNatives::intui_text_length(void* ctx, Machine& m) {
 
 // PrintIText(rp A0, itext A1, left D0, top D1): each IntuiText of the
 // chain at its place from left, top, the top of its text at that line,
-// in its own font or else in the RastPort's.
+// in its own font and the styles its ITextFont asks for, or else in the
+// RastPort's.
 void IntuitionNatives::print_itext(void* ctx, Machine& m) {
     Bus b(m);
-    itext_chain(of(ctx), b, m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
-                static_cast<i16>(m.cpu.d[1] & 0xFFFF));
+    const u32 rp = m.cpu.a[0];
+    if (rp == 0) {
+        return;
+    }
+    raster::TextStyle style;
+    style.spacing = static_cast<i16>(b.r16(rp + ndk::rp_TxSpacing));
+    style.algo = b.r8(rp + ndk::rp_AlgoStyle);
+    itext_chain(of(ctx), b, rp, m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
+                static_cast<i16>(m.cpu.d[1] & 0xFFFF), style);
 }
 
-void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top) {
+// style is that of the texts which name no font. One that names a font has
+// the styles asked for there which the font does not have of its own drawn.
+void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top,
+                                   const raster::TextStyle& style) {
     for (ListLoop loop; rp != 0 && it != 0 && !loop.met(it);) {
         u8 buffer[kItMaxChars];
         const u32 chars = read_itext(b, it, buffer);
@@ -760,9 +771,16 @@ void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 le
         if (chars != 0) {
             const u32 own = open_itext_font(in, b, it);
             const u32 font = own != 0 ? own : b.r32(rp + ndk::rp_Font);
+            raster::TextStyle drawn = style;
+            if (own != 0) {
+                constexpr u32 kSoftStyles =
+                    ndk::FSF_UNDERLINED | ndk::FSF_BOLD | ndk::FSF_ITALIC;
+                drawn.algo = b.r8(b.r32(it + kItTextFont) + ndk::ta_Style) & kSoftStyles &
+                             ~b.r8(own + ndk::tf_Style);
+            }
             in.graphics_->set_pens(rp, front, back, mode);
             in.graphics_->move(rp, x, y + in.graphics_->font_metrics(font).baseline);
-            in.graphics_->plain_text_in(rp, font, buffer, chars);
+            in.graphics_->styled_text_in(rp, font, drawn, buffer, chars);
             in.graphics_->close_font(own);
         }
         it = next;

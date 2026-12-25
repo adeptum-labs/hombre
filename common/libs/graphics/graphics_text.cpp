@@ -704,9 +704,10 @@ void Graphics::release_font(Bus& b, u32 font) {
     }
 }
 
-// Text draws in the RastPort's font, so the wanted one is set around the
-// patch and the old one put back.
-bool Graphics::text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, u32& advance) {
+// Text draws in the RastPort's font, styles and spacing, so the wanted ones
+// are set around the patch and the old ones put back.
+bool Graphics::text_through_patch(u32 rp, u32 font, const raster::TextStyle& style,
+                                  const u8* chars, u32 count, u32& advance) {
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::Text)];
     if (exec_ == nullptr || machine_ == nullptr || rp == 0 || chars == nullptr) {
         return false;
@@ -720,7 +721,11 @@ bool Graphics::text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, 
     }
     Bus b(*machine_);
     const u32 old = b.r32(rp + ndk::rp_Font);
+    const u32 algo = b.r8(rp + ndk::rp_AlgoStyle);
+    const u32 spacing = b.r16(rp + ndk::rp_TxSpacing);
     set_font(rp, font);
+    b.w8(rp + ndk::rp_AlgoStyle, style.algo);
+    b.w16(rp + ndk::rp_TxSpacing, static_cast<u32>(style.spacing) & 0xFFFF);
     const i32 before = cp_x(b, rp);
     const CallResult c = exec_->call_patched(s, kText, base_, args_of<kText>(rp, copy, count));
     if (c.state == CallState::Ran) {
@@ -730,6 +735,9 @@ bool Graphics::text_through_patch(u32 rp, u32 font, const u8* chars, u32 count, 
     if (old != 0) {
         set_font(rp, old);
     }
+    Bus restored(*machine_);
+    restored.w8(rp + ndk::rp_AlgoStyle, algo);
+    restored.w16(rp + ndk::rp_TxSpacing, spacing);
     return c.state != CallState::Refused;
 }
 
@@ -737,7 +745,7 @@ u32 Graphics::text(u32 rp, const u8* chars, u32 count) {
     const raster::AccelGuard accel;
     u32 advance = 0;
     if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
-        text_through_patch(rp, topaz_, chars, count, advance)) {
+        text_through_patch(rp, topaz_, raster::TextStyle{}, chars, count, advance)) {
         return advance;
     }
     return draw_text(rp, chars, count, false);
@@ -749,38 +757,35 @@ u32 Graphics::text_body(u32 rp, const u8* chars, u32 count) {
 }
 
 u32 Graphics::text_in(u32 rp, u32 font, const u8* chars, u32 count) {
-    const raster::AccelGuard accel;
-    if (rp == 0 || chars == nullptr) {
+    if (rp == 0) {
         return 0;
-    }
-    u32 advance = 0;
-    if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
-        text_through_patch(rp, font != 0 ? font : topaz_, chars, count, advance)) {
-        return advance;
     }
     Bus b(*machine_);
-    raster::Font loaded = raster::builtin_font();
     raster::TextStyle style;
-    if (!text_font(b, rp, font, loaded, style)) {
-        return 0;
-    }
-    return draw_run(b, rp, loaded, style, chars, count, true);
+    style.spacing = static_cast<i16>(b.r16(rp + ndk::rp_TxSpacing));
+    style.algo = b.r8(rp + ndk::rp_AlgoStyle);
+    return b.ok() ? styled_text_in(rp, font, style, chars, count) : 0;
 }
 
 u32 Graphics::plain_text_in(u32 rp, u32 font, const u8* chars, u32 count) {
+    return styled_text_in(rp, font, raster::TextStyle{}, chars, count);
+}
+
+u32 Graphics::styled_text_in(u32 rp, u32 font, const raster::TextStyle& style, const u8* chars,
+                             u32 count) {
     const raster::AccelGuard accel;
     if (rp == 0 || chars == nullptr) {
         return 0;
     }
     u32 advance = 0;
     if (exec_->patched(slots_[slot_of(graphics_lvo::Text)]) &&
-        text_through_patch(rp, font != 0 ? font : topaz_, chars, count, advance)) {
+        text_through_patch(rp, font != 0 ? font : topaz_, style, chars, count, advance)) {
         return advance;
     }
     Bus b(*machine_);
     raster::Font loaded = raster::builtin_font();
-    raster::TextStyle style;
-    if (!text_font(b, 0, font, loaded, style)) {
+    raster::TextStyle none;
+    if (!text_font(b, 0, font, loaded, none)) {
         return 0;
     }
     return draw_run(b, rp, loaded, style, chars, count, true);
