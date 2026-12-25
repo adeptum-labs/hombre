@@ -243,8 +243,9 @@ void GadTools::draw_list(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 righ
         const u8* chars = reinterpret_cast<const u8*>(name);
         const u32 shown = gfx.text_fit(font, chars, length, room);
         if (shown > 0) {
-            // The text sits in the middle of a row higher than the font.
-            const i32 text_top = y + (row_h - cell.y_size) / 2;
+            // The text sits in the middle of a row higher than the font,
+            // the odd line above it.
+            const i32 text_top = y + (row_h - cell.y_size + 1) / 2;
             const u8 ink = chosen ? (themed ? look(chrome::kMenuLitPen) : kFillTextPen)
                                   : kTextPen;
             gfx.set_pens(rp, ink, 0, ndk::JAM1);
@@ -1044,13 +1045,23 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
         draw_slider_level(b, rp, gadget);
     }
 
+    // A themed button shows that it is disabled in the ink of its text, and
+    // a display is never disabled. The dots leave the frame of a slider or a
+    // string gadget clear, and a little inside it.
+    const bool dotted = kind != TEXT_KIND && kind != NUMBER_KIND &&
+                        (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND));
+    const bool typed = kind == STRING_KIND || kind == INTEGER_KIND;
+    const i32 clear_x = typed ? 6 : prop ? 4 : 0;
+    const i32 clear_y = typed ? 3 : prop ? 2 : 0;
+    const Rect dots{left + clear_x, top + clear_y, right - clear_x, bottom - clear_y};
+
     // The label, inside a button or beside the gadget.
     char label[128];
     const u32 label_chars = read_label(b, b.r32(gadget + gt_Label), underscore, label,
                                        sizeof label);
     if (label_chars == 0) {
-        if (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND)) {
-            ghost(rp, flags, left, top, right, bottom);
+        if (dotted) {
+            ghost(rp, flags, dots.x0, dots.y0, dots.x1, dots.y1);
         }
         return true;
     }
@@ -1069,28 +1080,30 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
     const TextOrigin at = text_origin(place, span, whole, width, baseline, cell);
     const bool inside = (place & PLACETEXT_IN) != 0;
     u8 ink = inside && selected ? kFillTextPen : kTextPen;
-    if (themed && (kind == BUTTON_KIND || kind == CYCLE_KIND || inside)) {
+    if (themed && inside) {
         ink = look(disabled ? chrome::kMenuGhostPen : chrome::kFrameDark);
     }
     gfx.set_pens(rp, ink, 0, ndk::JAM1);
     gfx.move(rp, at.x, at.y);
     gfx.plain_text_in(rp, font, label_text, label_chars);
-    if (!themed || (kind != BUTTON_KIND && kind != CYCLE_KIND)) {
-        ghost(rp, flags, left, top, right, bottom);
+    if (dotted) {
+        ghost(rp, flags, dots.x0, dots.y0, dots.x1, dots.y1);
     }
     return true;
 }
 
-// A disabled gadget is drawn over with a dot of the shadow pen at every
-// other pixel, as gadtools ghosts it.
+// A disabled gadget is drawn over with a dot of the text pen at every fourth
+// pixel of the window, two columns further on in every other row, as
+// Intuition ghosts its gadgets.
 void GadTools::ghost(u32 rp, u32 flags, i32 left, i32 top, i32 right, i32 bottom) {
     if ((flags & ndk::GFLG_DISABLED) == 0) {
         return;
     }
     Graphics& gfx = *graphics_;
-    gfx.set_pens(rp, kShadowPen, 0, ndk::JAM1);
+    gfx.set_pens(rp, kTextPen, 0, ndk::JAM1);
     for (i32 y = top; y <= bottom; ++y) {
-        for (i32 x = left + ((y - top) & 1); x <= right; x += 2) {
+        const i32 first = (y & 1) == 0 ? 1 : 3;
+        for (i32 x = left + ((first - left) & 3); x <= right; x += 4) {
             gfx.rect_fill(rp, x, y, x, y);
         }
     }

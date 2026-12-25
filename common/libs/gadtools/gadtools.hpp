@@ -98,7 +98,7 @@ constexpr u32 GTIN_MaxChars = 0x80080030;
 constexpr u32 GTLV_Labels = 0x80080006;
 constexpr u32 GTLV_ShowSelected = 0x80080035;
 constexpr u32 GTLV_Selected = 0x80080036;
-constexpr u32 GTLV_ItemHeight = 0x8008004D;
+constexpr u32 GTLV_ItemHeight = 0x8008004F;
 constexpr u32 GTLV_MakeVisible = 0x8008004E;
 
 // The frame around the rows of a list view.

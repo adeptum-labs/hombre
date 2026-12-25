@@ -23,6 +23,7 @@
 
 #include "gfx_rig.hpp"
 #include "libs/chrome/chrome.hpp"
+#include "libs/chrome/chrome_skins.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/gadtools/gadtools.hpp"
 #include "libs/utility/utility.hpp"
@@ -2145,6 +2146,89 @@ void the_wheel_moves_sliders_and_scrollers() {
     r.intuition.set_gadget_wheel(nullptr);
 }
 
+// A disabled gadget has a dot of the text pen on every fourth pixel of the
+// window. The frame of a string gadget stays clear and so does its label;
+// a checkbox is dotted from edge to edge.
+void disabled_gadgets_are_dotted() {
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    const u32 tags = r.tags(kTags, {{ndk::GA_Disabled, 1}, {TAG_DONE, 0}});
+    put_new_gadget(r, 40, 20, 80, 14, 0, 1, 0, 0);
+    const u32 string = create_gadget(r, g, STRING_KIND, context, tags);
+    put_new_gadget(r, 40, 60, 26, 11, 0, 2, 0, 0);
+    const u32 checkbox = create_gadget(r, g, CHECKBOX_KIND, string, tags);
+    CHECK(checkbox != 0);
+    CHECK(g.render(0, rp, string));
+    CHECK(g.render(0, rp, checkbox));
+    const auto dotted = [](i32 x, i32 y) { return (x & 3) == ((y & 1) == 0 ? 1 : 3); };
+    for (i32 y = 23; y <= 30; ++y) {
+        for (i32 x = 42; x <= 117; ++x) {
+            const bool inside = x >= 46 && x <= 113;
+            CHECK_EQ(read_pixel(r, rp, x, y), inside && dotted(x, y) ? kTextPen : 0u);
+        }
+    }
+    for (i32 y = 61; y <= 69; ++y) {
+        for (i32 x = 41; x <= 64; ++x) {
+            CHECK_EQ(read_pixel(r, rp, x, y), dotted(x, y) ? kTextPen : 0u);
+        }
+    }
+    CHECK_EQ(read_pixel(r, rp, 45, 60), kTextPen);
+    CHECK_EQ(read_pixel(r, rp, 44, 60), kShinePen);
+}
+
+// In a themed look only the text inside a button takes the button's ink: the
+// label beside a cycle gadget is in the text pen, disabled or not.
+void a_label_beside_a_themed_gadget_is_in_the_text_pen() {
+    const chrome::Theme before = chrome::theme();
+    chrome::set_theme(chrome::Theme::OS4);
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r, 8);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    r.str(kText, "Type");
+    r.put32(kText + 0x20, 0);
+    put_new_gadget(r, 100, 20, 80, 14, kText, 1, 0x0001, 0);
+    const u32 cycle = create_gadget(
+        r, g, CYCLE_KIND, context,
+        r.tags(kTags, {{GTCY_Labels, kText + 0x20}, {ndk::GA_Disabled, 1}, {TAG_DONE, 0}}));
+    CHECK(cycle != 0);
+    CHECK(g.render(0, rp, cycle));
+    CHECK(box_has_pen(r, rp, 50, 20, 98, 33, kTextPen));
+    CHECK(!box_has_pen(r, rp, 50, 20, 98, 33, chrome::kFrameDark));
+    CHECK(!box_has_pen(r, rp, 50, 20, 98, 33, chrome::kMenuGhostPen));
+    chrome::set_theme(before);
+}
+
+// GTLV_ItemHeight is the height of a list view's rows, and the text of a
+// higher row stands in its middle.
+void a_list_views_rows_take_the_height_asked_for() {
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    put_list(r, kHead, kNodes, kEightNames, 3);
+    constexpr u32 kItemHeight = 0x80080000 + 79;
+    put_new_gadget(r, 20, 20, 100, 46, 0, 1, 0, 0);
+    const u32 list = create_gadget(
+        r, g, LISTVIEW_KIND, context,
+        r.tags(kTags, {{GTLV_Labels, kHead}, {kItemHeight, 12}, {TAG_DONE, 0}}));
+    CHECK(list != 0);
+    CHECK_EQ(r.get16(list + gg_Height), 40u);
+    CHECK(g.render(0, rp, list));
+    CHECK(!box_has_pen(r, rp, 24, 22, 70, 23, kTextPen));
+    CHECK(box_has_pen(r, rp, 24, 24, 70, 31, kTextPen));
+    CHECK(!box_has_pen(r, rp, 24, 32, 70, 35, kTextPen));
+    CHECK(box_has_pen(r, rp, 24, 36, 70, 43, kTextPen));
+}
+
 // A set of radio buttons: one button a label, the labels to the right of
 // the buttons, a row a button high and LAYOUTA_Spacing apart. The chosen
 // one holds a dot in the fill pen; a click on another chooses it and sends
@@ -2257,6 +2341,9 @@ int main() {
     a_list_view_in_a_window_reports_rows_and_scrolls_by_itself();
     the_wheel_scrolls_the_list_view_under_the_pointer();
     checkboxes_toggle_and_report_their_state();
+    disabled_gadgets_are_dotted();
+    a_label_beside_a_themed_gadget_is_in_the_text_pen();
+    a_list_views_rows_take_the_height_asked_for();
     sliders_carry_levels_and_list_views_pick_rows();
     strings_keep_a_buffer_and_scrollers_their_place();
     integer_gadgets_hold_their_number_as_text();
