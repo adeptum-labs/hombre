@@ -184,6 +184,16 @@ void cd_errors() {
     CHECK_EQ(g_dos.last_error(), ERROR_OBJECT_WRONG_TYPE);
 
     CHECK(!cmds.run("version", ""));
+
+    // As a command alone, a directory is entered and nothing else is said.
+    out.clear();
+    CHECK(!cmds.enter_dir("Missing"));
+    CHECK(!cmds.enter_dir("C:Echo"));
+    CHECK(cmds.enter_dir("C:"));
+    CHECK(out.empty());
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(cmds.run("cd", ""));
+    CHECK(out == "HombreTest:C\n");
 }
 
 void echo_noline_and_escapes() {
@@ -752,7 +762,7 @@ void newshell_calls_the_hook() {
     NewShellHook hook;
     cmds.set_new_shell(open_test_shell, &hook);
 
-    CHECK(cmds.run("newshell", ""));
+    CHECK(cmds.run("newcli", ""));
     CHECK_EQ(hook.calls, 1u);
     CHECK(out.empty());
     CHECK_EQ(g_dos.last_return_code(), 0u);

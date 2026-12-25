@@ -1046,6 +1046,10 @@ u32 run_script_file(Console& c, const char* args, bool early_break) {
     return rc;
 }
 
+bool typed_enter_dir(void* ctx, const char* name) {
+    return typed_console(ctx).commands.enter_dir(name);
+}
+
 void init_console_shell(Console& c) {
     c.commands.init(dos, &shell_print, &c.typed);
     c.commands.set_process(c.process);
@@ -1054,7 +1058,7 @@ void init_console_shell(Console& c) {
     c.host = ShellHost{&typed_echo, &typed_erase, &typed_end_line, &typed_run,
                        &typed_message, &typed_prompt, &typed_log, &c.typed,
                        &typed_builtin, &typed_scroll_to_bottom, &typed_cursor_back,
-                       &typed_expand, &typed_redirect};
+                       &typed_expand, &typed_redirect, &typed_enter_dir};
     c.line_editor.init(c.host);
 }
 

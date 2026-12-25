@@ -234,6 +234,45 @@ void unknown_command_message_and_log_line() {
     CHECK(r.calls.back() == "prompt");
 }
 
+// A directory typed as a command is entered where no command has its name.
+bool enter_work(void* ctx, const char* name) {
+    static_cast<Recorder*>(ctx)->calls.push_back(std::string("enter:") + name);
+    return std::string(name) == "My Work:";
+}
+
+void a_directory_alone_is_entered() {
+    Recorder r;
+    r.run_result = false;
+    ShellHost host = make_host(r);
+    host.enter_dir = enter_work;
+    run_command_line(host, "\"My Work:\"");
+    CHECK(r.messages.empty());
+    CHECK_EQ(calls_with(r, "enter:").size(), 1u);
+    // With arguments it is a command, and an unknown one is still said to be.
+    run_command_line(host, "\"My Work:\" 1");
+    CHECK_EQ(calls_with(r, "enter:").size(), 1u);
+    CHECK_EQ(r.messages.size(), 1u);
+    run_command_line(host, "Other:");
+    CHECK_EQ(calls_with(r, "enter:").size(), 2u);
+    CHECK_EQ(r.messages.size(), 2u);
+    CHECK(r.messages[1] == "Unknown command Other:");
+    // A command that runs is not looked for as a directory.
+    r.run_result = true;
+    run_command_line(host, "My");
+    CHECK_EQ(calls_with(r, "enter:").size(), 2u);
+}
+
+void a_quoted_command_may_have_blanks() {
+    Recorder r;
+    run_command_line(make_host(r), " \"Work:My Tool\" a \"b c\"");
+    CHECK_EQ(r.paths.size(), 1u);
+    CHECK(r.paths[0] == "Work:My Tool");
+    CHECK(r.args[0] == "a \"b c\"");
+    run_command_line(make_host(r), "\"Work:Open");
+    CHECK(r.paths[1] == "Work:Open");
+    CHECK(r.args[1].empty());
+}
+
 void line_log_escapes_latin1() {
     Recorder r;
     Shell shell;
@@ -570,6 +609,8 @@ history_does_nothing_when_empty();
     command_with_colon_or_slash_is_used_as_given();
     empty_and_blank_lines_only_prompt();
     unknown_command_message_and_log_line();
+    a_directory_alone_is_entered();
+    a_quoted_command_may_have_blanks();
     line_log_escapes_latin1();
     line_is_limited_to_512_bytes();
     second_command_after_unknown_one_works();

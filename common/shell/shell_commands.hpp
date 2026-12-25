@@ -33,7 +33,8 @@ class Dos;
 using ShellPrint = void (*)(void* ctx, const char* text);
 
 // Internal AmigaDOS Shell commands (CD, ECHO, PATH, WHY, PROMPT, ASK, FAILAT,
-// STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, ENDCLI,
+// STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, NEWCLI,
+// ENDCLI, ENDSHELL,
 // RESIDENT, AVAIL)
 // backed by a Dos instance and a text output callback.
 class ShellCommands {
@@ -66,6 +67,10 @@ public:
     // Runs word with args if word matches an internal command (case-insensitive).
     // Returns false for non-builtin commands.
     bool run(const char* word, const char* args);
+
+    // Makes the directory name the current one, as CD does; false, with
+    // nothing said, when there is no such directory.
+    bool enter_dir(const char* name);
 
 private:
     void emit(const char* text) const;

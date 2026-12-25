@@ -35,8 +35,8 @@ constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::cur
 
 // The commands the shell runs itself, as Resident lists them.
 constexpr const char* kShellInternalCommands[] = {
-    "Ask", "Avail", "CD", "Echo", "EndCLI", "Execute", "FailAt", "Get", "Getenv",
-    "NewShell", "Path", "Prompt", "Resident", "Run", "Set", "Setenv", "Stack",
+    "Ask", "Avail", "CD", "Echo", "EndCLI", "EndShell", "Execute", "FailAt", "Get", "Getenv",
+    "NewCLI", "NewShell", "Path", "Prompt", "Resident", "Run", "Set", "Setenv", "Stack",
     "Unset", "Unsetenv", "Why"};
 
 // Writes one line of the Resident list: name in 27 columns, or with one

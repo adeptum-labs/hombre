@@ -54,12 +54,17 @@ struct ShellHost {
     // file name each, or null for the console; append when output adds
     // to the file. Without it redirections are dropped.
     void (*redirect)(void* ctx, const char* input, const char* output, bool append) = nullptr;
+    // Makes the directory name the current one; false when there is no such
+    // directory. For a directory typed as a command.
+    bool (*enter_dir)(void* ctx, const char* name) = nullptr;
 };
 
 // Runs one command line through host: expansion, then <file, >file and
 // >>file taken out of it, then a builtin, or the command, found under C:
-// when its name has no ':' or '/'. A command that cannot be loaded gets
-// "Unknown command". Empty lines do nothing.
+// when its name has no ':' or '/'. A command in quotes may have blanks in
+// its name. The name of a directory alone, where no command has it, makes it
+// the current one. Any other command that cannot be loaded gets "Unknown
+// command". Empty lines do nothing.
 void run_command_line(const ShellHost& host, const char* line);
 
 // One shell session: a fixed line buffer edited by the keyboard and parsed

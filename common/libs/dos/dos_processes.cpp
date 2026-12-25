@@ -619,7 +619,8 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
     }
     // The new shell reads its own window; the window and FROM script
     // the arguments may name are left to the shell's defaults.
-    if (same_name(word, w, "NEWSHELL") && d.new_shell_ != nullptr) {
+    if ((same_name(word, w, "NEWSHELL") || same_name(word, w, "NEWCLI")) &&
+        d.new_shell_ != nullptr) {
         rc = d.new_shell_(d.new_shell_ctx_) ? 0u : 20u;
         return true;
     }

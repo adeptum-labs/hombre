@@ -119,11 +119,13 @@ void run_command_line(const ShellHost& host, const char* text) {
     if (begin == end) {
         return;
     }
+    const bool quoted = line[begin] == '"';
+    begin += quoted ? 1 : 0;
     u32 word_end = begin;
-    while (word_end < end && !is_blank(line[word_end])) {
+    while (word_end < end && (quoted ? line[word_end] != '"' : !is_blank(line[word_end]))) {
         ++word_end;
     }
-    u32 args_begin = word_end;
+    u32 args_begin = quoted && word_end < end ? word_end + 1 : word_end;
     while (args_begin < end && is_blank(line[args_begin])) {
         ++args_begin;
     }
@@ -158,7 +160,9 @@ void run_command_line(const ShellHost& host, const char* text) {
         prefixed[n] = '\0';
         path = prefixed;
     }
-    const bool ran = host.run(host.ctx, path, args);
+    const bool ran = host.run(host.ctx, path, args) ||
+                     (*args == '\0' && *word != '\0' && host.enter_dir != nullptr &&
+                      host.enter_dir(host.ctx, word));
     if (host.redirect != nullptr) {
         host.redirect(host.ctx, nullptr, nullptr, false);
     }

@@ -158,7 +158,8 @@ bool is_builtin_word(const char* word) {
     constexpr const char* kNames[] = {"CD",     "ECHO",     "PATH",   "WHY",      "PROMPT",
                                       "ASK",    "FAILAT",   "STACK",  "SET",      "GET",
                                       "UNSET",  "SETENV",   "GETENV", "UNSETENV", "RUN",
-                                      "NEWSHELL", "ENDCLI", "RESIDENT"};
+                                      "NEWSHELL", "NEWCLI", "ENDCLI", "ENDSHELL",
+                                      "RESIDENT"};
     for (const char* name : kNames) {
         if (eq_nocase(word, name)) {
             return true;
@@ -217,11 +218,11 @@ bool ShellCommands::run(const char* word, const char* args) {
         cmd_run(a);
         return true;
     }
-    if (eq_nocase(word, "NEWSHELL")) {
+    if (eq_nocase(word, "NEWSHELL") || eq_nocase(word, "NEWCLI")) {
         cmd_newshell();
         return true;
     }
-    if (eq_nocase(word, "ENDCLI")) {
+    if (eq_nocase(word, "ENDCLI") || eq_nocase(word, "ENDSHELL")) {
         cmd_endcli();
         return true;
     }
@@ -286,6 +287,15 @@ bool ShellCommands::run(const char* word, const char* args) {
         return true;
     }
     return false;
+}
+
+bool ShellCommands::enter_dir(const char* name) {
+    u32 err = 0;
+    if (dos_ == nullptr || name == nullptr || !dos_->change_dir(name, err, process_)) {
+        return false;
+    }
+    dos_->set_return_code(0);
+    return true;
 }
 
 void ShellCommands::cmd_cd(const char* args) {
