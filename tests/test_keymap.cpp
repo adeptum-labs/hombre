@@ -185,6 +185,34 @@ void alt_characters_match_the_rom_map() {
     }
 }
 
+// What the keys type with Control on AmigaOS 3.1, whichever of a key's
+// characters stands for it.
+void control_characters_match_the_rom_map() {
+    Rig r;
+    constexpr u32 kCtrl = IEQUALIFIER_CONTROL;
+    constexpr u32 kCtrlShift = kCtrl | IEQUALIFIER_LSHIFT;
+    constexpr u32 kCtrlAlt = kCtrl | IEQUALIFIER_LALT;
+    constexpr u32 kCtrlShiftAlt = kCtrlAlt | IEQUALIFIER_LSHIFT;
+    const struct {
+        u32 code;
+        u32 qualifier;
+        u32 expected;
+    } cases[] = {
+        {0x00, kCtrl, 0x00}, {0x00, kCtrlShift, 0x1E}, {0x00, kCtrlAlt, 0x80},  // `
+        {0x02, kCtrl, 0x00}, {0x02, kCtrlAlt, 0x80}, {0x02, kCtrlShiftAlt, 0x80},  // 2 @
+        {0x06, kCtrl, 0x1E}, {0x06, kCtrlAlt, 0x9E},                            // 6 ^
+        {0x0B, kCtrl, 0x1F}, {0x0B, kCtrlShift, 0x1F}, {0x0B, kCtrlAlt, 0x9F},  // - _
+        {0x0D, kCtrl, 0x1C}, {0x0D, kCtrlAlt, 0x9C},                            // backslash
+        {0x10, kCtrl, 0x11}, {0x10, kCtrlShift, 0x11}, {0x10, kCtrlAlt, 0x91},  // q
+        {0x21, kCtrl, 0x13}, {0x21, kCtrlAlt, 0x93}, {0x21, kCtrlShiftAlt, 0x93},  // s
+        {0x01, kCtrl, u32{'1'}},  // no vanilla key: Control changes nothing
+    };
+    for (const auto& c : cases) {
+        CHECK_EQ(r.map_raw(c.code, c.qualifier), 1u);
+        CHECK_EQ(r.get8(kOut), c.expected);
+    }
+}
+
 void dead_keys_make_nothing_and_accent_the_next_key() {
     Rig r;
     const u32 acute = 0x23;
@@ -300,6 +328,7 @@ int main() {
     keymap_library_opens_and_answers_its_default();
     raw_keys_type_their_characters();
     alt_characters_match_the_rom_map();
+    control_characters_match_the_rom_map();
     dead_keys_make_nothing_and_accent_the_next_key();
     keys_without_a_dead_key_before_them_type_themselves();
     usa_capsable_and_repeatable_bits_match_the_rom();

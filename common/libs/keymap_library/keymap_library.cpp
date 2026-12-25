@@ -40,7 +40,7 @@ constexpr char kUsa1Name[] = "usa1";
 constexpr u16 kVersion = kHombreLibVersion;
 constexpr u32 kBlockFlags = MEMF_PUBLIC | MEMF_CLEAR;
 constexpr u32 kTooSmall = 0xFFFFFFFF;  // MapRawKey's -1
-constexpr u32 kControlMask = ~0x60u;   // Control clears bits 5 and 6
+constexpr u32 kControlMask = 0x1F;     // what Control keeps of a character
 constexpr u32 kLoKeys = 64;
 constexpr u32 kHiKeys = 56;
 constexpr u8 kKeyUp = 0x80;
@@ -334,6 +334,21 @@ u32 pair_index(u32 type, u32 qualifier, bool capsable) {
         }
     }
     return index;
+}
+
+// The character a vanilla key types with Control: the control character of
+// the state's own character, or if that has none, being outside @ to DEL, of
+// the nearest one before it in the entry, the last following the first. Alt
+// sets the high bit. A key without any such character types the state's own.
+u32 control_character(u32 entry, u32 state, bool alt) {
+    constexpr u32 kStates = 4;
+    for (u32 back = 0; back < kStates; ++back) {
+        const u32 character = (entry >> ((state - back) % kStates * 8)) & 0xFF;
+        if ((character & 0xC0) == 0x40) {
+            return (character & kControlMask) | (alt ? 0x80 : 0);
+        }
+    }
+    return (entry >> (state * 8)) & 0xFF;
 }
 
 // The number of the dead key the key down makes, 0 if it makes none.
@@ -720,15 +735,16 @@ u32 KeymapLibrary::map_code(Bus& b, KeyDown key, KeyDown previous, u32 buffer, u
             return 0;
         }
     } else {
-        // A vanilla key has four characters, and Control strips the character
-        // of the state instead of choosing one; the other types have an
+        // A vanilla key has four characters, and Control makes one of them a
+        // control character instead of choosing one; the other types have an
         // entry for each combination of their bits, as the string keys do.
         const bool vanilla_type = (type & KC_VANILLA) == KC_VANILLA;
         const u32 state = pair_index(vanilla_type ? type & ~KCF_CONTROL : type, qualifier,
                                      ref.capsable);
         character = (ref.entry >> (state * 8)) & 0xFF;
         if (vanilla_type && (qualifier & IEQUALIFIER_CONTROL) != 0) {
-            character &= kControlMask;
+            character = control_character(ref.entry, state,
+                                          (qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_RALT)) != 0);
         }
     }
     if (length == 0) {
