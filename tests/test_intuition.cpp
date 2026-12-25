@@ -2895,6 +2895,57 @@ void refresh_window_frame_redraws_the_border_only() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
 }
 
+// A gadget in a border that does not say so comes back with the frame, and
+// an upright bar there fills the border.
+void border_gadgets_need_no_flag() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, WFLG_SIZEGADGET | WFLG_SIZEBRIGHT, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const i32 border = r.get8(window + wd_BorderRight);
+    const u32 rp = r.get32(window + wd_RPort);
+
+    // A bar six pixels wide, as MultiView makes it.
+    const u32 gadget = r.exec.alloc_mem(Gadget_SIZEOF + PropInfo_SIZEOF, MEMF_CLEAR);
+    const u32 info = gadget + Gadget_SIZEOF;
+    CHECK(gadget != 0);
+    r.put16(gadget + gg_LeftEdge, static_cast<u32>(200 - border + 4));
+    r.put16(gadget + gg_TopEdge, 30);
+    r.put16(gadget + gg_Width, 6);
+    r.put16(gadget + gg_Height, 40);
+    r.put16(gadget + gg_Activation, GACT_IMMEDIATE | GACT_RELVERIFY);
+    r.put16(gadget + gg_GadgetType, GTYP_PROPGADGET);
+    r.put32(gadget + gg_SpecialInfo, info);
+    r.put16(info + pi_Flags, AUTOKNOB | FREEVERT | PROPNEWLOOK);
+    r.put16(info + pi_HorizBody, 0xFFFF);
+    r.put16(info + pi_VertBody, 0xFFFF);
+    r.intuition.add_glist(window, gadget, -1, 1);
+    r.intuition.refresh_glist(gadget, window, 1);
+    const i32 left = 200 - border + 2;
+    const i32 right = 200 - 3;
+    std::vector<u32> drawn;
+    for (i32 x = 200 - border; x < 200; ++x) {
+        drawn.push_back(window_pixel(r, window, x, 50));
+    }
+    CHECK(window_pixel(r, window, left, 50) != window_pixel(r, window, left - 1, 50));
+    CHECK(window_pixel(r, window, right, 50) != window_pixel(r, window, right + 1, 50));
+
+    r.graphics.set_pens(rp, 3, 0, JAM1);
+    r.graphics.rect_fill(rp, 200 - border, 30, 199, 69);
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshWindowFrame), ExitReason::Halt);
+    for (i32 x = left; x <= right; ++x) {
+        CHECK_EQ(window_pixel(r, window, x, 50), drawn[static_cast<usize>(x - (200 - border))]);
+    }
+
+    r.intuition.remove_glist(window, gadget, 1);
+    r.exec.free_mem(gadget, Gadget_SIZEOF + PropInfo_SIZEOF);
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+}
+
 void set_window_titles_redraws_title() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15736,6 +15787,7 @@ int main() {
     set_window_titles_draws_past_a_program_clip_region();
     a_saved_window_title_can_be_put_back();
     refresh_window_frame_redraws_the_border_only();
+    border_gadgets_need_no_flag();
     window_refresh_reaches_the_sink();
     open_window_reads_32_bit_flags();
     window_open_is_true_until_closed();

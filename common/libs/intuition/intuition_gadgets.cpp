@@ -97,7 +97,10 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
         constexpr u32 kBorders = ndk::GACT_RIGHTBORDER | ndk::GACT_LEFTBORDER |
                                  ndk::GACT_TOPBORDER | ndk::GACT_BOTTOMBORDER;
-        const bool in_border = (b.r16(gadget + ndk::gg_Activation) & kBorders) != 0;
+        // A gadget that lies in the borders counts as one of theirs, whether
+        // or not it says so.
+        const bool in_border = (b.r16(gadget + ndk::gg_Activation) & kBorders) != 0 ||
+                               in_window_border(w, resolve_gadget_box(b, w, gadget));
         if (!b.ok()) {
             return;
         }

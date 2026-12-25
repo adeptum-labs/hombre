@@ -675,6 +675,27 @@ inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {
     return Rect{x, y, x + gw - 1, y + gh - 1};
 }
 
+// Whether a box of the window lies wholly in its borders.
+inline bool in_window_border(const WindowView& w, const Rect& box) {
+    const bool empty = box.x1 < box.x0 || box.y1 < box.y0;
+    return !empty && (box.x1 < static_cast<i32>(w.border_left) ||
+                      box.y1 < static_cast<i32>(w.border_top) ||
+                      box.x0 >= w.width - static_cast<i32>(w.border_right) ||
+                      box.y0 >= w.height - static_cast<i32>(w.border_bottom));
+}
+
+// The box of an upright bar in the window's right border, as wide as the
+// border has room for. Programs make theirs for the 18 pixels of a 3.1
+// border, which leaves it thin in the narrower one here.
+inline Rect widened_border_bar(const WindowView& w, const Rect& box) {
+    constexpr i32 kMargin = 2;
+    const Rect wide{w.width - static_cast<i32>(w.border_right) + kMargin, box.y0,
+                    w.width - 1 - kMargin, box.y1};
+    const bool upright = box.y1 - box.y0 > box.x1 - box.x0;
+    const bool inside = box.x0 >= wide.x0 && box.x1 <= wide.x1;
+    return upright && inside && in_window_border(w, box) ? wide : box;
+}
+
 inline PropGeometry load_prop_geometry(Bus& b, const WindowView& w, u32 gadget) {
     PropGeometry g;
     g.box = resolve_gadget_box(b, w, gadget);
@@ -686,6 +707,9 @@ inline PropGeometry load_prop_geometry(Bus& b, const WindowView& w, u32 gadget) 
         return g;
     }
     g.pflags = static_cast<u16>(b.r16(g.pi + ndk::pi_Flags));
+    if ((g.pflags & (ndk::FREEHORIZ | ndk::FREEVERT)) == ndk::FREEVERT) {
+        g.box = widened_border_bar(w, g.box);
+    }
     g.hpot = static_cast<u16>(b.r16(g.pi + ndk::pi_HorizPot));
     g.vpot = static_cast<u16>(b.r16(g.pi + ndk::pi_VertPot));
     g.hbody = static_cast<u16>(b.r16(g.pi + ndk::pi_HorizBody));

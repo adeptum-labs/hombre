@@ -274,7 +274,20 @@ void Intuition::set_window_titles_body(u32 window, u32 title, u32 screen_title, 
 }
 
 // body of: RefreshWindowFrame refresh_window_frame
-void Intuition::refresh_window_frame_body(u32 window) { refresh_window_frame_now(window); }
+void Intuition::refresh_window_frame_body(u32 window) {
+    refresh_window_frame_now(window);
+    if (machine_ == nullptr || !window_open(window)) {
+        return;
+    }
+    // The window's gadgets are drawn again with its frame.
+    Bus b(*machine_);
+    const u32 first = b.r32(window + ndk::wd_FirstGadget);
+    if (first != 0 && b.ok()) {
+        begin_batch();
+        draw_gadget_list(b, window, first, kAllGadgets);
+        end_batch();
+    }
+}
 
 void Intuition::refresh_window_frame_now(u32 window) {
     if (machine_ == nullptr || graphics_ == nullptr || !window_open(window)) {

@@ -96,12 +96,12 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
                                  boopsi_.custom_dispatcher(gadget) != 0
                              ? resolve_gadget_box(b, w, gadget)
                              : Rect{0, 0, -1, -1};
-        if (!in_rect(box, wx, wy)) {
+        if (!in_rect(widened_border_bar(w, box), wx, wy)) {
             gadget = next;
             continue;
         }
         const u32 info = make_gadget_info(window);
-        const u32 point = pack_point(wx - box.x0, wy - box.y0);
+        const u32 point = pack_point(clamp_i32(wx, box.x0, box.x1) - box.x0, wy - box.y0);
         const u32 test[] = {ndk::GM_HITTEST, info, point};
         if (info == 0 ||
             boopsi_.send(boopsi_.custom_dispatcher(gadget), gadget, test, 3) != ndk::GMR_GADGETHIT) {
