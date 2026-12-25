@@ -281,10 +281,19 @@ inline bool run_ended(const m68k::Machine& m) {
     return m.jit != nullptr && m.jit->run_depth() > 0 && m.cpu.exit != m68k::ExitReason::None;
 }
 
-// Writes D0 unless the run has ended inside the native.
+// Writes D0 with the condition codes a MOVE or TST of it leaves. The ROM's
+// functions end with one, and programs branch on them right after a call,
+// though nothing promises it.
+inline void put_result(m68k::CpuState& cpu, u32 value) {
+    cpu.d[0] = value;
+    const u32 codes = ((value >> 31) << 3) | (value == 0 ? 1u << 2 : 0u);
+    cpu.sr = static_cast<u16>((cpu.sr & ~0xFu) | codes);
+}
+
+// The same unless the run has ended inside the native.
 inline void set_result(m68k::Machine& m, u32 value) {
     if (m.cpu.exit == m68k::ExitReason::None) {
-        m.cpu.d[0] = value;
+        put_result(m.cpu, value);
     }
 }
 

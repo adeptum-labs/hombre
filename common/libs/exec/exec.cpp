@@ -174,7 +174,7 @@ void ExecOps::lib_close(void*, Machine& m) {
 // left out: the condition codes in the low word of D0, which is all
 // that changes.
 void ExecOps::get_cc(void*, Machine& m) {
-    native::set_result(m, (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu));
+    m.cpu.d[0] = (m.cpu.d[0] & 0xFFFF0000u) | (m.cpu.sr & 0xFFu);
 }
 
 // SetSR: the condition codes change and the old register comes back in
@@ -187,7 +187,7 @@ void ExecOps::set_sr(void*, Machine& m) {
     const u32 old = m.cpu.sr;
     const u32 change = m.cpu.d[1] & 0x1F;
     m.cpu.sr = static_cast<u16>((old & ~change) | (m.cpu.d[0] & change));
-    native::set_result(m, old);
+    m.cpu.d[0] = old;
 }
 
 // Debug: there is no ROMWack to run, so only the call is noted.

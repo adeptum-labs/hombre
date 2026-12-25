@@ -5641,6 +5641,22 @@ void an_overlaid_program_loads_its_nodes() {
     CHECK(r.chunks() == before);
 }
 
+// A program may branch right after a call on the condition codes D0 gives.
+void a_result_sets_the_condition_codes() {
+    Rig r;
+    const auto codes = [&] { return r.cpu().sr & 0xF; };
+    r.str(kData, "C:Hello");
+    const u32 fh = r.call(dos_lvo::Open, kData, MODE_OLDFILE);
+    CHECK(fh != 0);
+    CHECK_EQ(codes(), fh >> 31 != 0 ? 8 : 0);
+    CHECK_EQ(r.call(dos_lvo::Seek, fh, 1u << 30, static_cast<u32>(OFFSET_BEGINNING)), 0xFFFFFFFFu);
+    CHECK_EQ(codes(), 8);
+    r.call(dos_lvo::Close, fh);
+    r.str(kData, "C:Missing");
+    CHECK_EQ(r.call(dos_lvo::Open, kData, MODE_OLDFILE), 0u);
+    CHECK_EQ(codes(), 4);
+}
+
 void loaded_segments_come_from_alloc_mem() {
     Rig r;
     r.str(kData, "C:Hello");
@@ -13085,6 +13101,7 @@ int main() {
     info_on_the_volume();
     load_seg_and_unload_seg();
     an_overlaid_program_loads_its_nodes();
+    a_result_sets_the_condition_codes();
     loaded_segments_come_from_alloc_mem();
     a_library_or_device_not_on_disk_keeps_io_err();
     a_patched_vector_keeps_its_code_loaded();
