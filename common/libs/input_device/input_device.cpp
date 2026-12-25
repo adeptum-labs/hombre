@@ -301,6 +301,7 @@ bool InputDevice::init(Machine& m, Exec& exec) {
     qualifier_ = 0;
     threshold_us_ = kDefaultThresholdUs;
     period_us_ = kDefaultPeriodUs;
+    last_tick_us_ = 0;
     mouse_port_ = 0;
     mouse_type_ = 0;
     base_ = exec.make_native_device("input.device", kVersion, kInputVectors,
@@ -504,6 +505,21 @@ void InputDevice::drop_queued(u32 from_head) {
             queue_[(queue_head_ + i + 1) % kQueueCapacity];
     }
     --queue_count_;
+}
+
+void InputDevice::tick() {
+    if (handler_count_ == 0 || has_pending()) {
+        return;
+    }
+    const u64 now = now_us();
+    if (now - last_tick_us_ < kTickUs) {
+        return;
+    }
+    last_tick_us_ = now;
+    InputEventData e{};
+    e.ie_class = IECLASS_TIMER;
+    e.qualifier = qualifier_;
+    submit(e);
 }
 
 void InputDevice::submit_host_key(u8 usage, u8 modifiers) {

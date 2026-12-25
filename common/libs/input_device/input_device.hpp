@@ -81,6 +81,7 @@ constexpr u32 ie_SIZEOF = 22;
 constexpr u8 IECLASS_NULL = 0x00;
 constexpr u8 IECLASS_RAWKEY = 0x01;
 constexpr u8 IECLASS_RAWMOUSE = 0x02;
+constexpr u8 IECLASS_TIMER = 0x06;
 
 constexpr u16 IECODE_UP_PREFIX = 0x80;
 constexpr u16 IECODE_LBUTTON = 0x68;
@@ -125,6 +126,8 @@ public:
     // The key repeat threshold and period until a program sets them.
     static constexpr u64 kDefaultThresholdUs = 500000;
     static constexpr u64 kDefaultPeriodUs = 40000;
+    // Between two timer events, ten a second as on an Amiga.
+    static constexpr u64 kTickUs = 100000;
     // A key with no Amiga raw key code, which bypasses the handlers in its
     // turn: code is its HID usage and qualifier its report's modifier byte.
     static constexpr u8 kClassHostKey = 0xFF;
@@ -173,6 +176,11 @@ public:
     // Hands a key with no Amiga raw key code to the sink in its turn,
     // after the events queued before it.
     void submit_host_key(u8 usage, u8 modifiers);  // helper: the machine's own feed
+
+    // Sends the handlers a timer event when the last is kTickUs old. It
+    // waits for the events before it, so that a slow handler gets no
+    // backlog. The machine's poll calls it.
+    void tick();  // helper: the machine's own feed
 
     // What PeekQualifier reports: the keyboard and mouse button qualifiers
     // as the hardware last showed them.
@@ -258,6 +266,7 @@ private:
     u16 qualifier_ = 0;
     u64 threshold_us_ = kDefaultThresholdUs;
     u64 period_us_ = kDefaultPeriodUs;
+    u64 last_tick_us_ = 0;
     u8 mouse_port_ = 0;
     u8 mouse_type_ = 0;
 };

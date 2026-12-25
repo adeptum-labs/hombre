@@ -407,6 +407,49 @@ void queued_mouse_moves_join() {
     CHECK_EQ(g_sunk[1].qualifier, IEQUALIFIER_RELATIVEMOUSE | IEQUALIFIER_LEFTBUTTON);
 }
 
+// Handlers get a timer event ten times a second, as commodities that wait
+// for the machine to rest count them.
+void handlers_get_timer_events() {
+    Rig r;
+    // Without a handler there is nobody to tell.
+    g_input.tick();
+    CHECK(g_sunk.empty());
+
+    r.code(kHandlers, kCounter);
+    constexpr u32 count = kData + 0x400;
+    r.put32(count, 0);
+    const u32 counter =
+        r.interrupt(kData + 0x500, 60, kHandlers, count, "counter", kNames + 0x20);
+    CHECK_EQ(r.do_io(IND_ADDHANDLER, counter), 0);
+    g_input.set_qualifier(0x0001);
+    g_input.tick();
+    g_input.process();
+    CHECK_EQ(r.get32(count), 1u);
+    CHECK_EQ(g_sunk.size(), 1u);
+    CHECK_EQ(g_sunk[0].ie_class, IECLASS_TIMER);
+    CHECK_EQ(g_sunk[0].code, 0u);
+    CHECK_EQ(g_sunk[0].qualifier, 0x0001u);
+
+    r.now_us += InputDevice::kTickUs - 1;
+    g_input.tick();
+    CHECK(!g_input.has_pending());
+    r.now_us += 1;
+    g_input.tick();
+    CHECK(g_input.has_pending());
+
+    // A handler that is slow gets no backlog of them.
+    r.now_us += 5 * InputDevice::kTickUs;
+    g_input.tick();
+    g_input.process();
+    CHECK_EQ(r.get32(count), 2u);
+    CHECK_EQ(g_sunk.size(), 2u);
+
+    CHECK_EQ(r.do_io(IND_REMHANDLER, counter), 0);
+    r.now_us += InputDevice::kTickUs;
+    g_input.tick();
+    CHECK_EQ(g_sunk.size(), 2u);
+}
+
 void a_handler_that_crashes_is_taken_out() {
     Rig r;
     r.code(kHandlers, kChanger);
@@ -662,6 +705,7 @@ int main() {
     only_requests_without_the_quick_flag_are_replied();
     handlers_change_swallow_and_see_events_by_priority();
     queued_mouse_moves_join();
+    handlers_get_timer_events();
     a_handler_that_crashes_is_taken_out();
     forbid_a_handler_leaves_is_undone();
     a_program_ended_from_the_monitor_loses_its_handler();

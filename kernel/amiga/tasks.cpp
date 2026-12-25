@@ -156,6 +156,7 @@ void task_host_poll(void*) {
     intuition.flush_palette();
     poll_mouse();
     poll_keys();
+    input_device.tick();
     intuition.intui_ticks();
     for (Console& c : consoles) {
         c.shell.refresh();
