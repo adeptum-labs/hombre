@@ -540,8 +540,8 @@ void set_font_updates_txheight_txbaseline() {
 }
 
 // OpenFont finds a font in memory by its name, whatever the letter case,
-// and gives the one nearest the height asked for; a name no font in
-// memory has gives 0.
+// and gives the one nearest the height asked for; no height, or a name no
+// font in memory has, gives 0.
 void open_font_finds_the_nearest_font_of_the_name() {
     GfxRig r;
     r.str(kStrings, "topaz.font");
@@ -567,6 +567,9 @@ void open_font_finds_the_nearest_font_of_the_name() {
         }
     }
     r.put16(kTextAttr + ta_Style, 0);
+    r.put16(kTextAttr + ta_YSize, 0);
+    r.cpu().a[0] = kTextAttr;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::OpenFont), 0u);
 
     r.put16(kTextAttr + ta_YSize, 8);
     r.str(kStrings, "chargen.font");

@@ -646,9 +646,11 @@ u32 Graphics::open_font_body(u32 text_attr) {
     }
     Bus b(*machine_);
     const u32 name = text_attr != 0 ? b.r32(text_attr + ndk::ta_Name) : 0;
+    // No font answers a request for no height, as on AmigaOS.
+    const bool sized = text_attr != 0 && b.r16(text_attr + ndk::ta_YSize) != 0;
     u32 result = 0;
     i32 best = 0;
-    u32 font = name != 0 ? b.r32(base_ + gb_TextFonts + ndk::LH_HEAD) : 0;
+    u32 font = name != 0 && sized ? b.r32(base_ + gb_TextFonts + ndk::LH_HEAD) : 0;
     for (u32 i = 0; font != 0 && i < kMaxFonts && b.ok(); ++i) {
         const u32 next = b.r32(font + ndk::LN_SUCC);
         if (next == 0) {
