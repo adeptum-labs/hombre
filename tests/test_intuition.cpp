@@ -6305,6 +6305,23 @@ void new_modify_prop_moves_knob() {
     CHECK_EQ(window_pixel(r, window, 25, 58), 2u);
 }
 
+// However little of it shows, the knob of a slider is KNOBHMIN wide.
+void a_knob_is_no_narrower_than_the_least() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_prop_info(r, kProp1, AUTOKNOB | FREEHORIZ, 0, 0, MAXBODY / 256, MAXBODY);
+    put_gadget(r, kGad1, 0, 20, 20, 50, 14, 0, 0, GTYP_PROPGADGET, kProp1);
+    put_new_window(r, kNewWindow, 50, 50, 160, 100, 0, 0, 0, 0);
+    r.put32(kNewWindow + nw_FirstGadget, kGad1);
+    const u32 window = open_win(r, kNewWindow);
+    r.put32(kNewWindow + nw_FirstGadget, 0);
+    CHECK(window != 0);
+    CHECK_EQ(window_pixel(r, window, 21, 26), 2u);
+    CHECK_EQ(window_pixel(r, window, 26, 26), 1u);
+    CHECK_EQ(window_pixel(r, window, 27, 26), 0u);
+}
+
 void relative_geometry_follows_resize() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15703,6 +15720,7 @@ int main() {
     a_chain_of_a_hundred_gadgets_stays_whole();
     a_chain_that_goes_round_ends();
     new_modify_prop_moves_knob();
+    a_knob_is_no_narrower_than_the_least();
     relative_geometry_follows_resize();
     knob_drag_updates_pot_and_hook();
     container_click_pages_by_body();

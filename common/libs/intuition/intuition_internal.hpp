@@ -595,10 +595,14 @@ inline i32 clamp_i32(i32 v, i32 lo, i32 hi) {
     return v > hi ? hi : v;
 }
 
-inline i32 prop_knob_span(i32 inner_span, u32 body) {
+// KNOBHMIN and KNOBVMIN: a knob is no narrower or lower.
+inline constexpr i32 kKnobMinWidth = 6;
+inline constexpr i32 kKnobMinHeight = 4;
+
+inline i32 prop_knob_span(i32 inner_span, u32 body, i32 least) {
     i32 span = static_cast<i32>((static_cast<u64>(inner_span) * body) / ndk::MAXBODY);
-    if (span < 4) {
-        span = 4;
+    if (span < least) {
+        span = least;
     }
     return span > inner_span ? inner_span : span;
 }
@@ -684,7 +688,7 @@ inline PropGeometry load_prop_geometry(Bus& b, const WindowView& w, u32 gadget) 
     i32 knob_w = inner_w;
     i32 knob_x0 = g.inner.x0;
     if ((g.pflags & ndk::FREEHORIZ) != 0) {
-        knob_w = prop_knob_span(inner_w, g.hbody);
+        knob_w = prop_knob_span(inner_w, g.hbody, kKnobMinWidth);
         g.travel_x = inner_w - knob_w;
         knob_x0 = g.inner.x0 +
                   static_cast<i32>((static_cast<u64>(g.travel_x) * g.hpot) / ndk::MAXPOT);
@@ -692,7 +696,7 @@ inline PropGeometry load_prop_geometry(Bus& b, const WindowView& w, u32 gadget) 
     i32 knob_h = inner_h;
     i32 knob_y0 = g.inner.y0;
     if ((g.pflags & ndk::FREEVERT) != 0) {
-        knob_h = prop_knob_span(inner_h, g.vbody);
+        knob_h = prop_knob_span(inner_h, g.vbody, kKnobMinHeight);
         g.travel_y = inner_h - knob_h;
         knob_y0 = g.inner.y0 +
                   static_cast<i32>((static_cast<u64>(g.travel_y) * g.vpot) / ndk::MAXPOT);
