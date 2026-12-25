@@ -39,7 +39,7 @@ constexpr char kSystemRequestTitle[] = "System Request";
 // Formats the guest format string at format, taking the arguments from the
 // stream at data, into out: at most capacity - 1 characters, NUL included.
 // A null format gives an empty string.
-bool format_requester_text(Bus& b, u32 format, u32& data, char* out, u32 capacity) {
+bool format_requester_text(Exec& exec, Bus& b, u32 format, u32& data, char* out, u32 capacity) {
     out[0] = '\0';
     if (format == 0) {
         return true;
@@ -57,7 +57,7 @@ bool format_requester_text(Bus& b, u32 format, u32& data, char* out, u32 capacit
             return true;
         }
     } sink{out, capacity};
-    native::raw_format(b, format, data, sink);
+    exec.format_text(b, format, data, FormatSink(sink));
     out[sink.length] = '\0';
     return b.ok();
 }
@@ -380,8 +380,8 @@ u32 Intuition::build_easy_request_body(u32 window, u32 easy_struct, u32 idcmp, u
     char text[kMaxRequesterText];
     char gadgets[kMaxRequesterGadgetText];
     u32 stream = args;
-    if (!format_requester_text(b, text_format, stream, text, sizeof text) ||
-        !format_requester_text(b, gadget_format, stream, gadgets, sizeof gadgets)) {
+    if (!format_requester_text(*exec_, b, text_format, stream, text, sizeof text) ||
+        !format_requester_text(*exec_, b, gadget_format, stream, gadgets, sizeof gadgets)) {
         return 0;
     }
 

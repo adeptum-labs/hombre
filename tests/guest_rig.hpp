@@ -211,6 +211,25 @@ public:
 
     CpuState& cpu() { return m.cpu; }
 
+    // Puts a patch on RawDoFmt that gives the character routine a '=' before
+    // the text the function itself makes.
+    void mark_formatted_text() {
+        // MOVEM.L D0/A0-A1,-(SP) ; MOVEQ #'=',D0 ; JSR (A2) ;
+        // MOVEM.L (SP)+,D0/A0-A1 ; JMP old.l
+        const u32 patch = exec_.raw_alloc(32, MEMF_PUBLIC);
+        CHECK(patch != 0);
+        const u32 jump = code(
+            patch, {0x48E7, 0x80C0, 0x703D, 0x4E92, 0x4CDF, 0x0301, 0x4EF9});
+        LibraryCall args;
+        args.a[1] = exec_.exec_base();
+        args.a[0] = 0u - exec_lvo::RawDoFmt;
+        args.d[0] = patch;
+        u32 old = 0;
+        CHECK(exec_.call_library(exec_.exec_base(), exec_lvo::SetFunction, args, old));
+        put32(jump, old);
+        jit_.flush();
+    }
+
     // Makes a Task at the address, the one the test runs as.
     void run_as_task(u32 task) {
         for (u32 i = 0; i < TC_SIZE; ++i) {

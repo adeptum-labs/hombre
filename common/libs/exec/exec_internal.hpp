@@ -733,6 +733,7 @@ struct ExecOps {
     // --- RawDoFmt --------------------------------------------------------
 
     static void raw_do_fmt(void* ctx, Machine& m);
+    static void collect_character(void* ctx, Machine& m);
 };
 
 // exec's gated functions.
@@ -798,6 +799,8 @@ inline constexpr FunctionDef kSetSignal{exec_lvo::SetSignal, "SetSignal", ExecOp
     {Reg::D0, Reg::D1}, false, 0, true};
 inline constexpr FunctionDef kAddTask{exec_lvo::AddTask, "AddTask", ExecOps::add_task_lvo, 3,
     {Reg::A1, Reg::A2, Reg::A3}, false, 0, true};
+inline constexpr FunctionDef kRawDoFmt{exec_lvo::RawDoFmt, "RawDoFmt", ExecOps::raw_do_fmt, 4,
+    {Reg::A0, Reg::A1, Reg::A2, Reg::A3}, false, 0, false};
 
 // In the order of Exec::Gate.
 inline constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAvailMem, &kAllocVec,
@@ -824,7 +827,8 @@ inline constexpr const FunctionDef* kExecGates[] = {&kAllocMem, &kFreeMem, &kAva
     &kAllocSignal,
     &kFreeSignal,
     &kSetSignal,
-    &kAddTask};
+    &kAddTask,
+    &kRawDoFmt};
 
 }
 

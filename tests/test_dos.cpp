@@ -2710,6 +2710,18 @@ void console_output_functions() {
     CHECK(logged_containing("format output limit"));
 }
 
+// A patch on RawDoFmt formats what VPrintf and VFPrintf print.
+void printf_goes_through_a_patched_raw_do_fmt() {
+    Rig r;
+    r.mark_formatted_text();
+    r.str(kData, "%ld");
+    r.put32(kData + 0x200, 9600);
+    g_console.clear();
+    CHECK_EQ(r.call(dos_lvo::VPrintf, kData, kData + 0x200), 5u);
+    CHECK_EQ(r.call(dos_lvo::VFPrintf, r.call(dos_lvo::Output), kData, kData + 0x200), 5u);
+    CHECK(g_console == "=9600=9600");
+}
+
 void select_input_and_output() {
     Rig r;
     const u32 out = r.call(dos_lvo::Output);
@@ -13005,6 +13017,7 @@ int main() {
     commands_that_cannot_run();
     console_input_serves_the_arguments_once();
     console_output_functions();
+    printf_goes_through_a_patched_raw_do_fmt();
     select_input_and_output();
     set_mode_on_the_console();
     output_to_bad_handles();

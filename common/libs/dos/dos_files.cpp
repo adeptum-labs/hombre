@@ -1221,7 +1221,7 @@ void DosOps::printf_to(Machine& m, Dos& d, u32 fh, u32 format, u32 args, const c
     }
     Sink out(d, b, static_cast<u32>(slot));
     u32 data = args;
-    const bool ok = native::raw_format(b, format, data, out);
+    const bool ok = d.exec_->format_text(b, format, data, FormatSink(out));
     out.flush();
     if (!b.ok()) {
         return;

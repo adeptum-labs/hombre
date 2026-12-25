@@ -12374,6 +12374,25 @@ void requester_formats_text_then_gadgets_from_one_stream() {
     free_requester(r, window);
 }
 
+// A patch on RawDoFmt, as locale.library's, formats both texts, the second
+// from where it left the stream.
+void requester_text_goes_through_a_patched_raw_do_fmt() {
+    GfxRig r;
+    open_requester_screen(r);
+    r.mark_formatted_text();
+    r.str(kEasyText, "%ld bytes");
+    r.str(kEasyGadgets, "%s|Cancel");
+    r.str(kEasyArg2, "Save");
+    r.put32(kEasyArgs, 42);
+    r.put32(kEasyArgs + 4, kEasyArg2);
+    put_easy(r, kEasy, 0, 0, kEasyText, kEasyGadgets);
+    const u32 window = build_requester(r, 0, kEasy, 0, kEasyArgs);
+    CHECK(window != 0);
+    CHECK(IntuitionTest::label(r.intuition, window, 0) == "=Save");
+    CHECK(IntuitionTest::label(r.intuition, window, 1) == "Cancel");
+    free_requester(r, window);
+}
+
 void free_sys_request_ignores_zero_and_one() {
     GfxRig r;
     r.cpu().a[0] = 0;
@@ -16399,6 +16418,7 @@ int main() {
     requester_caller_idcmp_class_returns_minus_one();
     requester_title_falls_back_to_the_window_then_the_system();
     requester_formats_text_then_gadgets_from_one_stream();
+    requester_text_goes_through_a_patched_raw_do_fmt();
     free_sys_request_ignores_zero_and_one();
     more_than_eight_requesters_are_kept_at_once();
     making_intuition_again_clears_everything_it_kept();

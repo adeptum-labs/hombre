@@ -2006,6 +2006,29 @@ void a_slider_shows_what_its_display_function_makes_of_the_level() {
     gt_result(r, g, gadtools_lvo::FreeGadgets);
 }
 
+// The level is formatted by the function RawDoFmt's vector leads to, which
+// locale.library replaces with one that groups the digits of %lU.
+void a_slider_level_goes_through_a_patched_raw_do_fmt() {
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    const u32 plain = create_level_slider(r, g, context, 20, 96, GTSL_LevelPlace, 0);
+    const u32 patched = create_level_slider(r, g, plain, 60, 96, GTSL_LevelPlace, 0);
+    CHECK(plain != 0 && patched != 0);
+    r.str(kFormat, "=%ld");
+    CHECK(g.render(0, rp, plain));
+    r.mark_formatted_text();
+    r.str(kFormat, "%ld");
+    CHECK(g.render(0, rp, patched));
+    CHECK(pixels_of(r, rp, 68, 60, 91, 69) == pixels_of(r, rp, 68, 20, 91, 29));
+
+    r.cpu().a[0] = context;
+    gt_result(r, g, gadtools_lvo::FreeGadgets);
+}
+
 // In a window the level is drawn again by GT_SetGadgetAttrs and by each
 // move of the knob, here a click on the track left of it.
 // A level too wide for the room its label leaves before the slider, as
@@ -2984,6 +3007,7 @@ int main() {
     the_wheel_moves_sliders_and_scrollers();
     a_slider_draws_its_level_beside_its_box();
     a_slider_shows_what_its_display_function_makes_of_the_level();
+    a_slider_level_goes_through_a_patched_raw_do_fmt();
     a_slider_in_a_window_draws_its_level_again_when_it_changes();
     a_level_too_wide_for_its_room_is_shown_shorter();
     a_shorter_level_clears_the_wider_one();

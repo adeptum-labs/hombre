@@ -545,6 +545,48 @@ void ExecOps::raw_do_fmt(void* ctx, Machine& m) {
 
 namespace {
 
+// The text a patched RawDoFmt has given so far: the block at kTextBlock,
+// of kTextRoom bytes, holds the first kTextLength characters.
+constexpr u32 kTextBlock = 0;
+constexpr u32 kTextRoom = 4;
+constexpr u32 kTextLength = 8;
+constexpr u32 kCollectedText_SIZEOF = 12;
+constexpr u32 kFirstTextRoom = 256;
+
+}
+
+// The character routine format_text gives a patched RawDoFmt: the character
+// in D0 joins the text at A3, whose block doubles when it is full. Past the
+// characters one format gives at most, or without memory, it is dropped.
+void ExecOps::collect_character(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    Bus b(m);
+    const u32 text = m.cpu.a[3];
+    const u32 length = b.r32(text + kTextLength);
+    u32 room = b.r32(text + kTextRoom);
+    u32 block = b.r32(text + kTextBlock);
+    if (length >= room) {
+        const u32 grown = b.ok() && room <= native::format_detail::kMaxOutput
+                              ? e.raw_alloc(room * 2, MEMF_PUBLIC)
+                              : 0;
+        if (grown == 0) {
+            return;
+        }
+        for (u32 i = 0; i < length; ++i) {
+            b.w8(grown + i, b.r8(block + i));
+        }
+        e.raw_free(block, room);
+        block = grown;
+        room *= 2;
+        b.w32(text + kTextBlock, block);
+        b.w32(text + kTextRoom, room);
+    }
+    b.w8(block + length, m.cpu.d[0]);
+    b.w32(text + kTextLength, length + 1);
+}
+
+namespace {
+
 struct ExecFunction {
     u32 lvo;
     m68k::NativeFn fn;
@@ -727,6 +769,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     reserved_id_ = 0;
     task_exit_stub_ = 0;
     trap_stub_ = 0;
+    collect_stub_ = 0;
     exception_declined_ = false;
     machine_owner_ = 0;
     poll_alone_ = false;
@@ -937,6 +980,15 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     trap_stub_ = task_exit_stub_ + 4;
     b.w16(trap_stub_, native::kALine | trap_id);
     b.w16(trap_stub_ + 2, native::kRts);
+    const u16 collect_id = jit.add_native(ExecOps::collect_character, this, "RawDoFmt text");
+    if (collect_id == 0) {
+        LogLine().text("exec: no native ids left for ").text(kExecName).send();
+        m_ = nullptr;
+        return false;
+    }
+    collect_stub_ = trap_stub_ + 4;
+    b.w16(collect_stub_, native::kALine | collect_id);
+    b.w16(collect_stub_ + 2, native::kRts);
 
     // The resident modules, after the strings: exec's own tag first.
     residents_ = base_ + SYSBASESIZE + kExecStrings;
@@ -1053,6 +1105,34 @@ void Exec::add_resource(u32 node) {
         return;
     }
     add_resource_body(node);
+}
+
+bool Exec::format_text(Bus& b, u32 format, u32& data, FormatSink out) {
+    const FunctionSlot& s = slots_[kGateRawDoFmt];
+    GuestArgs args(*this);
+    const u32 text = b.ok() && patched(s) ? args.buffer(kCollectedText_SIZEOF) : 0;
+    const u32 first = text != 0 ? raw_alloc(kFirstTextRoom, MEMF_PUBLIC) : 0;
+    if (first == 0) {
+        return native::raw_format(b, format, data, out);
+    }
+    b.w32(text + kTextBlock, first);
+    b.w32(text + kTextRoom, kFirstTextRoom);
+    const CallResult c = call_patched(
+        s, kRawDoFmt, base_, args_of<kRawDoFmt>(format, data, collect_stub_, text));
+    const u32 block = b.r32(text + kTextBlock);
+    const u32 room = b.r32(text + kTextRoom);
+    bool all = c.state == CallState::Ran;
+    if (all) {
+        data = c.d0;
+        // The last character is the NUL that ends the text.
+        const u32 length = b.r32(text + kTextLength);
+        for (u32 i = 0; all && i + 1 < length; ++i) {
+            const u32 character = b.r8(block + i);
+            all = b.ok() && out.put(character);
+        }
+    }
+    raw_free(block, room);
+    return c.state == CallState::Refused ? native::raw_format(b, format, data, out) : all;
 }
 
 GuestArgs::~GuestArgs() { release(); }

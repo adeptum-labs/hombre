@@ -3510,6 +3510,58 @@ ExitReason raw_do_fmt_with_a_slow_routine(Rig& r, u64 max_blocks) {
     return r.go(kCall, max_blocks);
 }
 
+// What a format gives C++, and how far it read the data stream.
+std::string formatted(Rig& r, u32 format, u32& data) {
+    struct Text {
+        std::string text;
+        bool put(u32 c) {
+            text += static_cast<char>(c);
+            return true;
+        }
+    } sink;
+    native::Bus b(r.m);
+    CHECK(g_exec.format_text(b, format, data, FormatSink(sink)));
+    return sink.text;
+}
+
+// Text C++ formats goes through a patch on RawDoFmt, however long it is,
+// and the memory it took meanwhile comes back.
+void text_formatted_for_cpp_runs_the_patch() {
+    Rig r;
+    r.str(kData, "%ld %s");
+    r.put32(kData + 0x200, 9600);
+    r.put32(kData + 0x204, r.str(kData + 0x300, std::string(1000, 'x')));
+    u32 data = kData + 0x200;
+    CHECK(formatted(r, kData, data) == "9600 " + std::string(1000, 'x'));
+    CHECK_EQ(data, kData + 0x208);
+
+    r.mark_formatted_text();
+    const u32 before = g_exec.free_bytes();
+    r.cpu().d[3] = 0x3333;
+    r.cpu().a[2] = 0x2222;
+    data = kData + 0x200;
+    CHECK(formatted(r, kData, data) == "=9600 " + std::string(1000, 'x'));
+    CHECK_EQ(data, kData + 0x208);
+    CHECK_EQ(r.cpu().d[3], 0x3333u);
+    CHECK_EQ(r.cpu().a[2], 0x2222u);
+    CHECK_EQ(g_exec.free_bytes(), before);
+
+    // An empty format is a text of the patch's own character alone.
+    r.str(kData, "");
+    CHECK(formatted(r, kData, data) == "=");
+
+    // Out of the patch's reach a sink that stops ends the text.
+    struct Three {
+        u32 count = 0;
+        bool put(u32) { return ++count < 3; }
+    } three;
+    r.str(kData, "12345");
+    native::Bus b(r.m);
+    CHECK(!g_exec.format_text(b, kData, data, FormatSink(three)));
+    CHECK_EQ(three.count, 3u);
+    CHECK_EQ(g_exec.free_bytes(), before);
+}
+
 // The blocks a character routine runs count against the budget of the run
 // that called RawDoFmt: nested calls cannot multiply it.
 void calls_from_natives_share_the_block_budget() {
@@ -11790,6 +11842,7 @@ int main() {
     raw_do_fmt_on_bad_input();
     calls_from_natives_share_the_block_budget();
     raw_do_fmt_output_is_capped();
+    text_formatted_for_cpp_runs_the_patch();
     create_and_delete_port_balance_memory_and_signals();
     delete_port_frees_the_signal_of_the_task_it_signals();
     alloc_signal_picks_bit_16_first_and_free_signal_releases_it();

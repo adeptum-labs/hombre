@@ -1120,7 +1120,7 @@ u32 GadTools::level_text(Bus& b, u32 gadget, i32 level, char* out, u32 capacity)
         b.w32(stream, argument);
     }
     u32 data = stream;
-    native::raw_format(b, format, data, sink);
+    exec_->format_text(b, format, data, FormatSink(sink));
     return sink.length;
 }
 

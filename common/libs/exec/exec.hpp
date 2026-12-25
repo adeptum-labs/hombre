@@ -487,6 +487,21 @@ struct NativeWait {
     bool timed_out = false;
 };
 
+// Where text formatted for Hombre goes, a character at a time: any object
+// whose put(c) returns false to stop.
+class FormatSink {
+public:
+    template <typename Out>
+    explicit FormatSink(Out& out)
+        : out_(&out), put_([](void* o, u32 c) { return static_cast<Out*>(o)->put(c); }) {}
+
+    bool put(u32 c) { return put_(out_, c); }
+
+private:
+    void* out_;
+    bool (*put_)(void* out, u32 c);
+};
+
 class Exec {
 public:
     // Builds ExecBase and exec's memory list in guest memory, stores the
@@ -650,6 +665,14 @@ public:
     void free_trap(u32 number);             // gate: FreeTrap
     u32 alloc_entry(u32 list);              // gate: AllocEntry
     void free_entry(u32 list);              // gate: FreeEntry
+
+    // Formats the string at format for Hombre's own calls as RawDoFmt does,
+    // the arguments taken from the stream at data, which is left where the
+    // function left it. A patch on RawDoFmt, as locale.library puts there to
+    // group the digits of %lU, does the formatting. The closing NUL is not
+    // passed on. False when out stopped, the format did or the patch failed.
+    // gate: RawDoFmt
+    bool format_text(native::Bus& b, u32 format, u32& data, FormatSink out);
 
     // Puts an x86-64 patch on a function, for abi/hombre_patch.h.
     // helper: the patch machinery
@@ -1947,6 +1970,7 @@ private:
         kGateFreeSignal,
         kGateSetSignal,
         kGateAddTask,
+        kGateRawDoFmt,
         kGates
     };
     FunctionSlot slots_[kGates]{};
@@ -2021,6 +2045,7 @@ private:
     u16 reserved_id_ = 0;
     u32 task_exit_stub_ = 0;
     u32 trap_stub_ = 0;  // the default tc_TrapCode
+    u32 collect_stub_ = 0;  // the character routine format_text gives a patch
     // Where the ResModules array starts, 0 before init has made it, how
     // many entries it holds, and the [tag, end) code ranges of the ROM
     // residents add_rom_resident took.
