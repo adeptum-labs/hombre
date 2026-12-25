@@ -2109,6 +2109,8 @@ void backdrop_toggles_the_root_window() {
     CHECK_EQ(r.workbench.icon(volume).top, volume_top);
     CHECK_EQ(r.workbench.icon(ram).left, ram_left);
     CHECK_EQ(r.workbench.icon(ram).top, ram_top);
+    // The window that closed made another active, which its message tells.
+    r.workbench.pump();
     CHECK_EQ(r.free_bytes(), before);
 }
 
@@ -2858,6 +2860,7 @@ void a_resized_drawer_clips_its_icons_and_keeps_their_places() {
     const u32 before = r.free_bytes();
     r.workbench.open_icon(root, r.find_icon_in(root, "Tools"));
     r.workbench.close_drawer(r.find_window("HombreTest:Tools"));
+    r.workbench.pump();
     CHECK_EQ(r.free_bytes(), before);
 }
 
@@ -4490,9 +4493,11 @@ void the_information_window_shows_a_file() {
     // Opening and closing it again and again keeps no memory.
     CHECK(r.workbench.open_info(w.ram, note, request));
     r.workbench.close_dialog(request);
+    r.workbench.pump();
     const u32 before = r.free_bytes();
     CHECK(r.workbench.open_info(w.ram, note, request));
     r.workbench.close_dialog(request);
+    r.workbench.pump();
     CHECK_EQ(r.free_bytes(), before);
 }
 
@@ -4927,6 +4932,7 @@ void tool_types_are_picked_edited_added_and_deleted() {
     // New and Del keep no memory either.
     CHECK(r.workbench.open_info(w.ram, typed, request));
     r.workbench.close_dialog(request);
+    r.workbench.pump();
     const u32 before = r.free_bytes();
     CHECK(r.workbench.open_info(w.ram, typed, request));
     click_info(r, request, Workbench::kInfoNew);
@@ -4934,6 +4940,7 @@ void tool_types_are_picked_edited_added_and_deleted() {
     click_info(r, request, Workbench::kInfoDel);
     CHECK(r.workbench.info_input(request) == Workbench::Reply::Waiting);
     r.workbench.close_dialog(request);
+    r.workbench.pump();
     CHECK_EQ(r.free_bytes(), before);
 }
 
@@ -5194,9 +5201,11 @@ void the_information_window_shows_a_disk() {
     r.workbench.close_dialog(request);
 
     // Opening and closing a disk's window keeps no memory.
+    r.workbench.pump();
     const u32 before = r.free_bytes();
     CHECK(r.workbench.open_info(0, ram, request));
     r.workbench.close_dialog(request);
+    r.workbench.pump();
     CHECK_EQ(r.free_bytes(), before);
 }
 
