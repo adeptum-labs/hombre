@@ -562,6 +562,15 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     // its borders.
     if (a.inner_width != 0) {
         a.width = a.inner_width + border_left + border_right;
+        // A program that sizes its contents to fill the screen counts on the
+        // wider side borders of AmigaOS 3.1, four pixels and eighteen where
+        // the sizing gadget is. Its window reaches the edge here too.
+        const u32 classic_width =
+            a.inner_width + (borderless ? 0 : 4) + (borderless ? 0 : size_right ? 18 : 4);
+        const u32 room = left < screen_w ? static_cast<u32>(screen_w - left) : 0;
+        if (a.width < room && classic_width >= room) {
+            a.width = room;
+        }
     }
     if (a.inner_height != 0) {
         a.height = a.inner_height + border_top + border_bottom;

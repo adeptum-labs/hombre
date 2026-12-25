@@ -2946,6 +2946,30 @@ void border_gadgets_need_no_flag() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
 }
 
+// A window whose contents would have filled the screen between the borders of
+// AmigaOS 3.1 reaches the screen's edge, and a smaller one keeps its size.
+void contents_for_a_full_screen_fill_it() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    const u32 flags = WFLG_SIZEGADGET | WFLG_SIZEBRIGHT;
+    const auto width = [&](u32 left, u32 inner) {
+        const u32 window = open_win_tags(
+            r, 0,
+            r.tags(kTagList, {{WA_Left, left}, {WA_Top, 20}, {WA_InnerWidth, inner},
+                              {WA_InnerHeight, 60}, {WA_Flags, flags}, {TAG_DONE, 0}}));
+        CHECK(window != 0);
+        const u32 opened = r.get16(window + wd_Width);
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+        return opened;
+    };
+    CHECK_EQ(width(0, 618), 640u);
+    CHECK_EQ(width(40, 578), 600u);
+    CHECK_EQ(width(0, 640), 640u);
+    CHECK_EQ(width(0, 617), 617u + chrome::kBorderLeft + chrome::kSizeBorderRight);
+}
+
 // In a theme that paints the whole frame with the title, the gadgets in the
 // borders come back over it when the title changes.
 void a_new_title_keeps_the_border_gadgets() {
@@ -15837,6 +15861,7 @@ int main() {
     refresh_window_frame_redraws_the_border_only();
     border_gadgets_need_no_flag();
     a_new_title_keeps_the_border_gadgets();
+    contents_for_a_full_screen_fill_it();
     window_refresh_reaches_the_sink();
     open_window_reads_32_bit_flags();
     window_open_is_true_until_closed();
