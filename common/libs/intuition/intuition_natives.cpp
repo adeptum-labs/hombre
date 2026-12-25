@@ -701,6 +701,36 @@ void IntuitionNatives::on_gadget(void* ctx, Machine& m) {
     of(ctx).on_gadget_body(m.cpu.a[0], m.cpu.a[1]);
 }
 
+namespace {
+
+// A RastPort's pens and draw mode, put back at the end of drawing that uses
+// others, so that a program's own drawing goes on in them.
+class PenKeeper {
+public:
+    PenKeeper(Graphics& graphics, Bus& b, u32 rp)
+        : graphics_(graphics),
+          rp_(b.ok() ? rp : 0),
+          front_(b.r8(rp + ndk::rp_FgPen)),
+          back_(b.r8(rp + ndk::rp_BgPen)),
+          mode_(b.r8(rp + ndk::rp_DrawMode)) {}
+    ~PenKeeper() {
+        if (rp_ != 0) {
+            graphics_.set_pens(rp_, front_, back_, mode_);
+        }
+    }
+    PenKeeper(const PenKeeper&) = delete;
+    PenKeeper& operator=(const PenKeeper&) = delete;
+
+private:
+    Graphics& graphics_;
+    u32 rp_;
+    u32 front_;
+    u32 back_;
+    u32 mode_;
+};
+
+}
+
 // The characters of an IntuiText's string, at most kItMaxChars.
 u32 IntuitionNatives::read_itext(Bus& b, u32 it, u8* out) {
     const u32 text = it != 0 ? b.r32(it + kItText) : 0;
@@ -756,7 +786,11 @@ void IntuitionNatives::print_itext(void* ctx, Machine& m) {
 // the styles asked for there which the font does not have of its own drawn.
 void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top,
                                    const raster::TextStyle& style) {
-    for (ListLoop loop; rp != 0 && it != 0 && !loop.met(it);) {
+    if (rp == 0 || it == 0) {
+        return;
+    }
+    const PenKeeper keeper(*in.graphics_, b, rp);
+    for (ListLoop loop; it != 0 && !loop.met(it);) {
         u8 buffer[kItMaxChars];
         const u32 chars = read_itext(b, it, buffer);
         const i32 x = left + static_cast<i16>(b.r16(it + kItLeftEdge));
@@ -1090,7 +1124,8 @@ void IntuitionNatives::init_requester(void*, Machine& m) {
 }
 
 // DrawBorder(rp A0, border A1, left D0, top D1): each Border of the
-// chain as lines through its points from left, top.
+// chain as lines through its points from left, top. The RastPort's pen stays
+// where it was.
 void IntuitionNatives::draw_border(void* ctx, Machine& m) {
     Bus b(m);
     border_chain(of(ctx), b, m.cpu.a[0], m.cpu.a[1], static_cast<i16>(m.cpu.d[0] & 0xFFFF),
@@ -1098,7 +1133,13 @@ void IntuitionNatives::draw_border(void* ctx, Machine& m) {
 }
 
 void IntuitionNatives::border_chain(Intuition& in, Bus& b, u32 rp, u32 border, i32 left, i32 top) {
-    for (ListLoop loop; rp != 0 && border != 0 && !loop.met(border);) {
+    if (rp == 0 || border == 0) {
+        return;
+    }
+    const PenKeeper keeper(*in.graphics_, b, rp);
+    const u32 old_x = b.r16(rp + ndk::rp_cp_x);
+    const u32 old_y = b.r16(rp + ndk::rp_cp_y);
+    for (ListLoop loop; border != 0 && !loop.met(border);) {
         const i32 x = left + static_cast<i16>(b.r16(border));
         const i32 y = top + static_cast<i16>(b.r16(border + 2));
         const u32 front = b.r8(border + 4);
@@ -1129,6 +1170,8 @@ void IntuitionNatives::border_chain(Intuition& in, Bus& b, u32 rp, u32 border, i
         }
         border = next;
     }
+    b.w16(rp + ndk::rp_cp_x, old_x);
+    b.w16(rp + ndk::rp_cp_y, old_y);
 }
 
 // BOOPSI. A GadgetInfo goes with a method sent to a gadget of a window.

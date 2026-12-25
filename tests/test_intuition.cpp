@@ -14220,6 +14220,58 @@ void long_chains_are_drawn_to_their_end() {
     }
 }
 
+// PrintIText and DrawBorder leave the RastPort's pens and draw mode as they
+// were. Text moves the pen past its end, a border not at all.
+void intuitext_and_borders_leave_the_pens() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 it = kBuffer;
+    r.str(kTitle, "Text");
+    put_auto_itext(r, it, 6, 3, kTitle);
+    r.put8(it, 1);
+    r.put8(it + 2, JAM1);
+    const u32 border = kBuffer + 0x40;
+    const u32 points = kBuffer + 0x60;
+    r.put32(points, 0);
+    r.put16(points + 4, 20);
+    r.put16(points + 6, 10);
+    r.put32(border, 0);
+    r.put8(border + 4, 1);
+    r.put8(border + 5, 0);
+    r.put8(border + 6, JAM1);
+    r.put8(border + 7, 2);
+    r.put32(border + 8, points);
+    r.put32(border + 12, 0);
+    const auto draw = [&](u32 lvo, u32 what) {
+        r.put8(rp + rp_FgPen, 3);
+        r.put8(rp + rp_BgPen, 2);
+        r.put8(rp + rp_DrawMode, COMPLEMENT);
+        r.put16(rp + rp_cp_x, 77);
+        r.put16(rp + rp_cp_y, 17);
+        r.cpu().a[0] = rp;
+        r.cpu().a[1] = what;
+        r.cpu().d[0] = 24;
+        r.cpu().d[1] = 34;
+        r.call(Base::Intuition, lvo);
+        CHECK_EQ(r.get8(rp + rp_FgPen), 3u);
+        CHECK_EQ(r.get8(rp + rp_BgPen), 2u);
+        CHECK_EQ(r.get8(rp + rp_DrawMode), COMPLEMENT);
+    };
+    draw(intuition_lvo::PrintIText, it);
+    CHECK_EQ(r.get16(rp + rp_cp_x), 24u + 6 + 4 * 8);
+    CHECK_EQ(r.get16(rp + rp_cp_y), 34u + 3 + 6);
+    draw(intuition_lvo::DrawBorder, border);
+    CHECK_EQ(window_pixel(r, window, 24, 34), 1u);
+    CHECK_EQ(window_pixel(r, window, 44, 44), 1u);
+    CHECK_EQ(r.get16(rp + rp_cp_x), 77u);
+    CHECK_EQ(r.get16(rp + rp_cp_y), 17u);
+}
+
 void intuitext_borders_and_blocking_requests() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -16097,6 +16149,7 @@ int main() {
     intuitext_is_measured_and_printed_in_its_font();
     intuitext_is_printed_in_its_styles();
     long_chains_are_drawn_to_their_end();
+    intuitext_and_borders_leave_the_pens();
     intuitext_borders_and_blocking_requests();
     a_requester_shows_and_ends_with_its_gadget();
     boopsi_system_classes_and_gadget_objects();
