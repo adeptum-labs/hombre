@@ -1234,7 +1234,7 @@ void default_icons_cover_the_types() {
         u32 height;
         bool drawer;
     } expected[] = {
-        {kWBDisk, 35, 18, true},   {kWBDrawer, 54, 23, true}, {kWBTool, 40, 23, false},
+        {kWBDisk, 35, 18, true},   {kWBDrawer, 54, 23, true}, {kWBTool, 46, 23, false},
         {kWBProject, 40, 23, false}, {kWBGarbage, 54, 23, true}, {kWBKick, 35, 18, false},
     };
     for (const auto& want : expected) {
@@ -1278,6 +1278,36 @@ void default_icons_cover_the_types() {
     CHECK_EQ(r.icon_call(icon_lvo::PutDefDiskObject, tool), 0u);
     CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
     CHECK_EQ(free_disk_object(r, tool), 0u);
+}
+
+void the_default_tool_is_a_mallet_on_a_sheet() {
+    Rig r;
+    const u32 obj = r.icon_call(icon_lvo::GetDefDiskObject, 0, 0, kWBTool);
+    const u32 render = r.get32(obj + do_Gadget + gg_GadgetRender);
+    const u32 width = r.get16(render + img_Width);
+    const u32 height = r.get16(render + img_Height);
+    const u32 row_bytes = (width + 15) / 16 * 2;
+    const u32 data = r.get32(render + img_ImageData);
+    const auto pen = [&](u32 x, u32 y) {
+        const u32 byte = data + y * row_bytes + x / 8;
+        const u32 shift = 7 - x % 8;
+        return ((r.get8(byte) >> shift) & 1u) |
+               (((r.get8(byte + row_bytes * height) >> shift) & 1u) << 1);
+    };
+    // A white sheet with a black edge, and the head and the handle on it.
+    CHECK_EQ(pen(0, 0), 1u);
+    CHECK_EQ(pen(width - 1, height - 1), 1u);
+    CHECK_EQ(pen(1, 1), 2u);
+    u32 count[4]{};
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            ++count[pen(x, y)];
+        }
+    }
+    CHECK(count[0] > 60);
+    CHECK(count[3] > 30);
+    CHECK(count[2] > width * height / 3);
+    CHECK_EQ(free_disk_object(r, obj), 0u);
 }
 
 void get_disk_object_new_falls_back_to_defaults() {
@@ -2733,6 +2763,7 @@ int main() {
     tool_type_calls_match_case_blind();
     bump_revision_counts_copies_and_truncates();
     default_icons_cover_the_types();
+    the_default_tool_is_a_mallet_on_a_sheet();
     get_disk_object_new_falls_back_to_defaults();
     put_disk_object_round_trips_on_ram();
     a_classic_icon_keeps_its_form_icon_on_put();

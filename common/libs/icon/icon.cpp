@@ -291,8 +291,8 @@ bool info_path(const char* name, char* path, u32 capacity) {
     return true;
 }
 
-// The built-in default icons, drawn as boxes in pens 0-3: 1 black outline,
-// 2 white, 3 blue.
+// The built-in default icons, drawn in pens 0-3 (1 black, 2 white, 3 blue)
+// as boxes, or as rows of one character a pixel: '.', '#', 'o' and '+'.
 struct ArtBox {
     u8 x0;
     u8 y0;
@@ -306,6 +306,7 @@ struct Art {
     u32 height;
     const ArtBox* boxes;
     u32 count;
+    const char* const* rows = nullptr;
 };
 
 constexpr ArtBox kDiskArt[] = {
@@ -320,10 +321,33 @@ constexpr ArtBox kDrawerArt[] = {
 };
 constexpr Art kDrawer{54, 23, kDrawerArt, sizeof kDrawerArt / sizeof kDrawerArt[0]};
 
-constexpr ArtBox kToolArt[] = {
-    {7, 2, 32, 8, 1}, {8, 3, 31, 7, 3}, {16, 8, 23, 21, 1}, {17, 9, 22, 20, 3},
+// A mallet lying across a sheet.
+constexpr const char* kToolArt[] = {
+    "##############################################",
+    "#oooooooooooooooooooooooooooooooooooooooooooo#",
+    "#oooooooooooooooooooooooooooooooooooooooooooo#",
+    "#ooooooooooooooooooooo##ooooooooooooooooooooo#",
+    "#ooooooooooooooooooo##..##ooooooooooooooooooo#",
+    "#oooooooooooooooo###...####oooooooooooooooooo#",
+    "#oooooooooooooo##....##...#oooooooooooooooooo#",
+    "#ooooooooooooo#...###......##oooooooooooooooo#",
+    "#oooooooooooooo###...........#ooooooooooooooo#",
+    "#oooooooooooooooo###..........##ooooooooooooo#",
+    "#ooooooooooooooooooo#...........#oooooooooooo#",
+    "#oooooooooooooooooooo##..........##oooooooooo#",
+    "#ooooooooooooooooo###++#...........#ooooooooo#",
+    "#oooooooooooooo###++++++##..........###oooooo#",
+    "#oooooooooooo##+++++++++#o#...........###oooo#",
+    "#ooooooooo###+++++++++##ooo##......###...#ooo#",
+    "#oooooo###+++++++++###ooooooo#...##....##oooo#",
+    "#oooo##+++++++++###oooooooooo####...###oooooo#",
+    "#ooo#+++++++++##oooooooooooooo##..##ooooooooo#",
+    "#oooo##++++###oooooooooooooooooo##ooooooooooo#",
+    "#oooooo####oooooooooooooooooooooooooooooooooo#",
+    "#oooooooooooooooooooooooooooooooooooooooooooo#",
+    "##############################################",
 };
-constexpr Art kTool{40, 23, kToolArt, sizeof kToolArt / sizeof kToolArt[0]};
+constexpr Art kTool{46, sizeof kToolArt / sizeof kToolArt[0], nullptr, 0, kToolArt};
 
 constexpr ArtBox kProjectArt[] = {
     {1, 1, 34, 21, 1}, {2, 2, 33, 20, 2}, {25, 2, 33, 10, 3},
@@ -368,23 +392,46 @@ const Art* default_art(u32 type) {
     }
 }
 
+u32 pen_of(char pixel) {
+    switch (pixel) {
+    case '#':
+        return 1;
+    case 'o':
+        return 2;
+    case '+':
+        return 3;
+    default:
+        return 0;
+    }
+}
+
 void draw_art(const Art& art, u8* data) {
     const u32 row_bytes = ((art.width + 15) / 16) * 2;
     const u32 plane_bytes = row_bytes * art.height;
     __builtin_memset(data, 0, plane_bytes * 2);
+    const auto plot = [&](u32 x, u32 y, u32 pen) {
+        const u8 bit = static_cast<u8>(0x80u >> (x & 7));
+        for (u32 plane = 0; plane < 2; ++plane) {
+            u8& byte = data[plane * plane_bytes + y * row_bytes + (x >> 3)];
+            if (((pen >> plane) & 1) != 0) {
+                byte = static_cast<u8>(byte | bit);
+            } else {
+                byte = static_cast<u8>(byte & ~bit);
+            }
+        }
+    };
+    if (art.rows != nullptr) {
+        for (u32 y = 0; y < art.height; ++y) {
+            for (u32 x = 0; x < art.width; ++x) {
+                plot(x, y, pen_of(art.rows[y][x]));
+            }
+        }
+    }
     for (u32 i = 0; i < art.count; ++i) {
         const ArtBox& box = art.boxes[i];
         for (u32 y = box.y0; y <= box.y1; ++y) {
             for (u32 x = box.x0; x <= box.x1; ++x) {
-                const u8 bit = static_cast<u8>(0x80u >> (x & 7));
-                for (u32 plane = 0; plane < 2; ++plane) {
-                    u8& byte = data[plane * plane_bytes + y * row_bytes + (x >> 3)];
-                    if (((box.pen >> plane) & 1) != 0) {
-                        byte = static_cast<u8>(byte | bit);
-                    } else {
-                        byte = static_cast<u8>(byte & ~bit);
-                    }
-                }
+                plot(x, y, box.pen);
             }
         }
     }

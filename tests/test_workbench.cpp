@@ -8478,8 +8478,10 @@ void a_plain_icon_moves_and_copies_between_drawers() {
     const TwoWindows w = open_tools_and_ram(r);
     make_tall(r, w);
 
-    // All Files shows the tool without an .info; to another volume it is
-    // copied without one.
+    // All Files shows the tool without an .info, in the lowest row; to
+    // another volume it is copied without one.
+    g_intuition.size_window_to(r.workbench.window(w.tools).window, 300, 190);
+    r.workbench.pump();
     r.workbench.menu_pick(w.tools, show_pick(1));
     const u32 tiny = r.find_icon_in(w.tools, "Tiny");
     CHECK(tiny != Workbench::kNoIcon);
