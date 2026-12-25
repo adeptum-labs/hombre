@@ -135,7 +135,7 @@ constexpr u32 lvdm_Bounds = 12;
 constexpr u32 lvdm_State = 20;
 constexpr u32 LVDrawMsg_SIZEOF = 24;
 constexpr u32 LV_DRAW = 0x202;
-constexpr u32 LVCB_OK = 0;
+constexpr u32 LVCB_UNKNOWN = 1;
 constexpr u32 LVR_NORMAL = 0;
 constexpr u32 LVR_SELECTED = 1;
 constexpr u32 LVR_NORMALDISABLED = 2;
@@ -291,7 +291,8 @@ public:
             m.cpu.d[i] = d[i];
             m.cpu.a[i] = a[i];
         }
-        return answer == LVCB_OK;
+        // Palette's hook draws the row and returns whatever is in D0.
+        return answer != LVCB_UNKNOWN;
     }
 
 private:

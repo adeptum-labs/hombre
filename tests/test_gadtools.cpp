@@ -2513,6 +2513,27 @@ struct RowHookRig {
     }
 };
 
+// Only LVCB_UNKNOWN leaves a row to gadtools: a hook that draws one and
+// returns no answer, as Palette's, has drawn it.
+void a_row_hook_without_an_answer_has_drawn_its_row() {
+    RowHookRig h(3);
+    GfxRig& r = h.r;
+    u32 at = kRowHookCode;
+    while (at < kRowHookAnswer && (r.get16(at) != 0x7000 || r.get16(at + 2) != 0x4CDF)) {
+        at += 2;
+    }
+    CHECK(at < kRowHookAnswer);
+    r.put16(at, 0x7018);  // moveq #24,d0
+    r.jit.flush();
+    h.refresh();
+    CHECK_EQ(h.calls(), 3u);
+    for (i32 row = 0; row < 3; ++row) {
+        for (i32 x = 22; x <= 121; ++x) {
+            CHECK_EQ(read_pixel(r, h.wrp, x, 35 + row * 8), 3u);
+        }
+    }
+}
+
 // GTLV_CallBack's hook draws each row: it gets the row's node, its box
 // inside the frame, its state, the screen's DrawInfo and a RastPort in the
 // gadget's font. The window's RastPort stays as it was.
@@ -2814,6 +2835,7 @@ int main() {
     list_views_lay_out_their_parts_and_show_the_selected_label();
     a_list_view_draws_its_rows_and_arrows();
     a_list_views_hook_draws_its_rows();
+    a_row_hook_without_an_answer_has_drawn_its_row();
     a_list_views_hook_runs_when_the_program_fetches_messages();
     a_window_drawn_again_keeps_the_rows_of_a_hook();
     a_row_its_hook_does_not_know_is_drawn_the_ordinary_way();
