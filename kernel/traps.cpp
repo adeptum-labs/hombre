@@ -34,6 +34,7 @@
 #include "amiga/run.hpp"
 #include "monitor.hpp"
 #include "net.hpp"
+#include "panel_light.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "tlb.hpp"
@@ -343,6 +344,7 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
             devlink_shot_tick();
             devlink_restart_tick();
             entropy_tick();
+            panel_light_tick();
             monitor_timer_tick(*frame);
             m68k_pointer_tick();
             m68k_interrupt_took(__builtin_ia32_rdtsc() - from);

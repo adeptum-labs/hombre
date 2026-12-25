@@ -174,6 +174,9 @@ bool monitor_chipset_figures_wanted();
 // while the monitor's window, which shows it too, is open.
 void monitor_show_volume(const Volume& volume);
 
+// The same for the light of the panel, in percent.
+void monitor_show_light(u32 percent);
+
 // Whether the monitor's window is open and covers the screen.
 bool monitor_window_open();
 

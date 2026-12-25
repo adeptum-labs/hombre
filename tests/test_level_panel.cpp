@@ -35,13 +35,13 @@ using namespace hombre;
 
 namespace {
 
-std::vector<u8> painted_panel(MonitorTheme theme, const Volume& volume) {
+std::vector<u8> painted_panel(MonitorTheme theme, const PanelLevel& level) {
     static MonitorView view;
     std::vector<u8> pens(kMonitorWidth * kMonitorHeight);
     BitmapSurface bitmap;
     bitmap.init(pens.data());
     bitmap.set_theme(theme, nullptr, 0);
-    layout_level_panel(view, theme, volume);
+    layout_level_panel(view, theme, level);
     paint_monitor(bitmap.surface(), view);
     std::vector<u8> panel;
     for (u32 y = 0; y < kLevelPanelHeight; ++y) {
@@ -51,9 +51,9 @@ std::vector<u8> painted_panel(MonitorTheme theme, const Volume& volume) {
     return panel;
 }
 
-std::string shown_text(const Volume& volume) {
+std::string shown_text(const PanelLevel& level) {
     static MonitorView view;
-    layout_level_panel(view, chrome::kDefaultTheme, volume);
+    layout_level_panel(view, chrome::kDefaultTheme, level);
     for (u32 i = 0; i < view.count; ++i) {
         if (view.parts[i].kind == MonitorPartKind::Text) {
             return view.parts[i].text;
@@ -63,17 +63,17 @@ std::string shown_text(const Volume& volume) {
 }
 
 void the_text_tells_the_level() {
-    CHECK(shown_text({0, false}) == "  0%");
-    CHECK(shown_text({40, false}) == " 40%");
-    CHECK(shown_text({100, false}) == "100%");
-    CHECK(shown_text({250, false}) == "100%");
-    CHECK(shown_text({40, true}) == "mute");
+    CHECK(shown_text({PanelLevel::Of::Volume, 0, false}) == "  0%");
+    CHECK(shown_text({PanelLevel::Of::Volume, 40, false}) == " 40%");
+    CHECK(shown_text({PanelLevel::Of::Volume, 100, false}) == "100%");
+    CHECK(shown_text({PanelLevel::Of::Volume, 250, false}) == "100%");
+    CHECK(shown_text({PanelLevel::Of::Volume, 40, true}) == "mute");
 }
 
 void every_part_lies_in_the_panel() {
     static MonitorView view;
     for (const u32 level : {0u, 1u, 55u, 100u}) {
-        layout_level_panel(view, chrome::kDefaultTheme, {level, false});
+        layout_level_panel(view, chrome::kDefaultTheme, {PanelLevel::Of::Volume, level, false});
         for (u32 i = 0; i < view.count; ++i) {
             const MonitorPart& part = view.parts[i];
             CHECK(part.box.x0 >= 0 && part.box.x1 < static_cast<i32>(kLevelPanelWidth));
@@ -91,10 +91,11 @@ void every_part_lies_in_the_panel() {
 void every_theme_tells_the_volumes_apart() {
     for (u32 i = 0; i < chrome::kThemeCount; ++i) {
         const MonitorTheme theme = static_cast<MonitorTheme>(i);
-        const std::vector<u8> quiet = painted_panel(theme, {30, false});
-        CHECK(quiet != painted_panel(theme, {40, false}));
-        CHECK(quiet != painted_panel(theme, {30, true}));
-        CHECK(quiet == painted_panel(theme, {30, false}));
+        const std::vector<u8> quiet = painted_panel(theme, {PanelLevel::Of::Volume, 30, false});
+        CHECK(quiet != painted_panel(theme, {PanelLevel::Of::Volume, 40, false}));
+        CHECK(quiet != painted_panel(theme, {PanelLevel::Of::Volume, 30, true}));
+        CHECK(quiet != painted_panel(theme, {PanelLevel::Of::Light, 30, false}));
+        CHECK(quiet == painted_panel(theme, {PanelLevel::Of::Volume, 30, false}));
     }
 }
 

@@ -97,21 +97,8 @@ inline AcpiTimers timers_from(const u8* hpet, const u8* fadt) {
 // or, without it, the RSDT. Empty when there is no RSDP or the tables fail
 // their lengths or checksums.
 inline AcpiTimers acpi_read_timers(u64 rsdp_phys, AcpiRead read) {
-    AcpiTimers timers{};
-    acpi_detail::Root root{};
-    if (rsdp_phys == 0 || read == nullptr || !acpi_detail::read_root(rsdp_phys, read, root)) {
-        return timers;
-    }
-    auto find = [&](const char* signature) {
-        const u8* table = root.xsdt != 0
-                              ? acpi_detail::find_listed(root.xsdt, true, read, signature)
-                              : nullptr;
-        if (table == nullptr && root.rsdt != 0) {
-            table = acpi_detail::find_listed(root.rsdt, false, read, signature);
-        }
-        return table;
-    };
-    return acpi_detail::timers_from(find("HPET"), find("FACP"));
+    return acpi_detail::timers_from(acpi_find_table(rsdp_phys, read, "HPET"),
+                                    acpi_find_table(rsdp_phys, read, "FACP"));
 }
 
 }

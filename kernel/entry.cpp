@@ -39,6 +39,7 @@
 #include "mem_init.hpp"
 #include "mmio.hpp"
 #include "page_alloc.hpp"
+#include "panel_light.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
 #include "smp.hpp"
@@ -251,6 +252,7 @@ extern "C" [[noreturn]] void kmain(BootInfo* info) {
         serial::write("\n");
     }
     acpi_init(*info);
+    panel_light_init(*info);
     if (info->fb.phys != 0) {
         serial::write("framebuffer: ");
         serial::write_dec(info->fb.width);

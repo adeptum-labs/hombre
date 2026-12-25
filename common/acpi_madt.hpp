@@ -257,4 +257,19 @@ inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
     return list;
 }
 
+// The table of that signature that the RSDP leads to, null if there is none.
+inline const u8* acpi_find_table(u64 rsdp_phys, AcpiRead read, const char* signature) {
+    acpi_detail::Root root{};
+    if (rsdp_phys == 0 || read == nullptr || !acpi_detail::read_root(rsdp_phys, read, root)) {
+        return nullptr;
+    }
+    const u8* table = root.xsdt != 0
+                          ? acpi_detail::find_listed(root.xsdt, true, read, signature)
+                          : nullptr;
+    if (table == nullptr && root.rsdt != 0) {
+        table = acpi_detail::find_listed(root.rsdt, false, read, signature);
+    }
+    return table;
+}
+
 }

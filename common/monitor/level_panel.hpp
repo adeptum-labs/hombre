@@ -25,15 +25,21 @@
 
 #include "../libs/chrome/chrome.hpp"
 #include "../types.hpp"
-#include "../volume.hpp"
 #include "monitor_view.hpp"
 
-// The small panel a volume key shows over whatever is on the screen, in the
+// The small panel a volume or panel light key shows over whatever is on the screen, in the
 // look of the system monitor.
 namespace hombre {
 
 inline constexpr u32 kLevelPanelWidth = 236;
 inline constexpr u32 kLevelPanelHeight = 38;
+
+struct PanelLevel {
+    enum class Of : u8 { Volume, Light };
+    Of of = Of::Volume;
+    u32 percent = 0;
+    bool muted = false;
+};
 
 namespace level_panel {
 
@@ -42,8 +48,8 @@ inline constexpr i32 kLineTop = 12;
 inline constexpr i32 kLineHeight = 13;
 inline constexpr i32 kTextTop = 14;
 inline constexpr i32 kTextHeight = 10;
-inline constexpr i32 kSpeakerLeft = 16;
-inline constexpr i32 kSliderLeft = kSpeakerLeft + kSpeakerWidth + 6;
+inline constexpr i32 kIconLeft = 16;
+inline constexpr i32 kSliderLeft = kIconLeft + kSpeakerWidth + 6;
 inline constexpr i32 kTravel = 136;
 inline constexpr i32 kKnobWidth = 12;
 inline constexpr i32 kTextLeft = kSliderLeft + kTravel + kKnobWidth + 6;
@@ -57,14 +63,15 @@ inline MonitorPart& add(MonitorView& view, MonitorPartKind kind, const Rect& box
 }
 
 // "mute", or the level right-aligned as wide.
-inline void level_text(char* out, const Volume& volume) {
-    if (volume.muted) {
+inline void level_text(char* out, const PanelLevel& level) {
+    if (level.muted) {
         __builtin_memcpy(out, "mute", 5);
         return;
     }
-    out[0] = volume.level >= 100 ? static_cast<char>('0' + volume.level / 100) : ' ';
-    out[1] = volume.level >= 10 ? static_cast<char>('0' + volume.level / 10 % 10) : ' ';
-    out[2] = static_cast<char>('0' + volume.level % 10);
+    const u32 percent = level.percent;
+    out[0] = percent >= 100 ? static_cast<char>('0' + percent / 100) : ' ';
+    out[1] = percent >= 10 ? static_cast<char>('0' + percent / 10 % 10) : ' ';
+    out[2] = static_cast<char>('0' + percent % 10);
     out[3] = '%';
     out[4] = '\0';
 }
@@ -72,31 +79,32 @@ inline void level_text(char* out, const Volume& volume) {
 }
 
 // Lays the panel out in the top left corner of the view.
-inline void layout_level_panel(MonitorView& view, MonitorTheme theme, const Volume& wanted) {
+inline void layout_level_panel(MonitorView& view, MonitorTheme theme, const PanelLevel& wanted) {
     using namespace level_panel;
-    const Volume volume{wanted.level < kFullVolume ? wanted.level : kFullVolume, wanted.muted};
+    const PanelLevel level{wanted.of, wanted.percent < 100 ? wanted.percent : 100, wanted.muted};
     view.count = 0;
     view.theme = theme;
     add(view, MonitorPartKind::Dialog,
         Rect{0, 0, static_cast<i32>(kLevelPanelWidth) - 1,
              static_cast<i32>(kLevelPanelHeight) - 1});
     constexpr i32 kLineBottom = kLineTop + kLineHeight - 1;
-    MonitorPart& speaker =
-        add(view, MonitorPartKind::Speaker,
-            Rect{kSpeakerLeft, kLineTop, kSpeakerLeft + kSpeakerWidth - 1, kLineBottom});
-    speaker.selected = volume.muted;
-    speaker.permille = volume.level * 10;
+    MonitorPart& icon =
+        add(view,
+            level.of == PanelLevel::Of::Light ? MonitorPartKind::Light : MonitorPartKind::Speaker,
+            Rect{kIconLeft, kLineTop, kIconLeft + kSpeakerWidth - 1, kLineBottom});
+    icon.selected = level.muted;
+    icon.permille = level.percent * 10;
     MonitorPart& slider =
         add(view, MonitorPartKind::Slider,
             Rect{kSliderLeft, kLineTop, kSliderLeft + kTravel + kKnobWidth - 1, kLineBottom});
-    const i32 knob = kSliderLeft + static_cast<i32>(volume.level * kTravel / kFullVolume);
+    const i32 knob = kSliderLeft + static_cast<i32>(level.percent * kTravel / 100);
     slider.knob = Rect{knob, kLineTop, knob + kKnobWidth - 1, kLineBottom};
-    slider.permille = volume.muted ? 0 : volume.level * 10;
+    slider.permille = level.muted ? 0 : level.percent * 10;
     MonitorPart& text =
         add(view, MonitorPartKind::Text,
             Rect{kTextLeft, kTextTop, kTextLeft + 4 * chrome::Metrics{}.font_width - 1,
                  kTextTop + kTextHeight - 1});
-    level_text(text.text, volume);
+    level_text(text.text, level);
 }
 
 }

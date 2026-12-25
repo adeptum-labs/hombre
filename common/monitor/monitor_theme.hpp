@@ -144,22 +144,22 @@ inline void field_cursor(const chrome::Surface& surface, const MonitorPart& part
     fill(surface, x0, part.box.y0 + 3, x0 + kFieldCursorWidth - 1, part.box.y1 - 3, pen);
 }
 
-using SpeakerRows = const char[kSpeakerHeight][kSpeakerWidth + 1];
+using IconRows = const char[kSpeakerHeight][kSpeakerWidth + 1];
 
-inline constexpr SpeakerRows kSpeakerCone = {
+inline constexpr IconRows kSpeakerCone = {
     "....#......", "...##......", "..###......", "#####......", "#####......",
     "#####......", "..###......", "...##......", "....#......"};
-inline constexpr SpeakerRows kSpeakerNearWave = {
+inline constexpr IconRows kSpeakerNearWave = {
     "...........", "...........", "......#....", ".......#...", ".......#...",
     ".......#...", "......#....", "...........", "..........."};
-inline constexpr SpeakerRows kSpeakerFarWave = {
+inline constexpr IconRows kSpeakerFarWave = {
     "........#..", ".........#.", "..........#", "..........#", "..........#",
     "..........#", "..........#", ".........#.", "........#.."};
-inline constexpr SpeakerRows kSpeakerCross = {
+inline constexpr IconRows kSpeakerCross = {
     "...........", "...........", "......#...#", ".......#.#.", "........#..",
     ".......#.#.", "......#...#", "...........", "..........."};
 
-inline void speaker_rows(const chrome::Surface& surface, i32 x, i32 y, const SpeakerRows& rows,
+inline void icon_rows(const chrome::Surface& surface, i32 x, i32 y, const IconRows& rows,
                          u8 pen) {
     for (i32 row = 0; row < kSpeakerHeight; ++row) {
         for (i32 column = 0; column < kSpeakerWidth; ++column) {
@@ -174,20 +174,30 @@ inline void paint_speaker(const chrome::Surface& surface, const MonitorPart& par
                           u8 pale) {
     const i32 x = part.box.x0;
     const i32 y = part.box.y0 + (part.box.y1 - part.box.y0 + 1 - kSpeakerHeight) / 2;
-    speaker_rows(surface, x, y, kSpeakerCone, part.disabled ? pale : ink);
+    icon_rows(surface, x, y, kSpeakerCone, part.disabled ? pale : ink);
     if (part.disabled) {
         return;
     }
     if (part.selected) {
-        speaker_rows(surface, x, y, kSpeakerCross, ink);
+        icon_rows(surface, x, y, kSpeakerCross, ink);
         return;
     }
     if (part.permille > 0) {
-        speaker_rows(surface, x, y, kSpeakerNearWave, ink);
+        icon_rows(surface, x, y, kSpeakerNearWave, ink);
     }
     if (part.permille > 500) {
-        speaker_rows(surface, x, y, kSpeakerFarWave, ink);
+        icon_rows(surface, x, y, kSpeakerFarWave, ink);
     }
+}
+
+inline constexpr IconRows kLamp = {
+    ".....#.....", "..#.....#..", "....###....", "...#####...", "#..#####..#",
+    "...#####...", "....###....", "..#.....#..", ".....#....."};
+
+// The panel light's icon, as large as the speaker.
+inline void paint_light(const chrome::Surface& surface, const MonitorPart& part, u8 ink) {
+    const i32 y = part.box.y0 + (part.box.y1 - part.box.y0 + 1 - kSpeakerHeight) / 2;
+    icon_rows(surface, part.box.x0, y, kLamp, ink);
 }
 
 namespace workbench {
@@ -338,6 +348,9 @@ inline void paint_workbench(const chrome::Surface& surface, const MonitorView& v
             break;
         case MonitorPartKind::Speaker:
             paint_speaker(surface, part, chrome::kTitleInactive, 2);
+            break;
+        case MonitorPartKind::Light:
+            paint_light(surface, part, chrome::kTitleInactive);
             break;
         case MonitorPartKind::Dialog:
             fill(surface, b.x0, b.y0, b.x1, b.y1, 0);
@@ -523,6 +536,9 @@ inline void paint_os4(const chrome::Surface& surface, const MonitorView& view,
         }
         case MonitorPartKind::Speaker:
             paint_speaker(surface, part, look(chrome::kFrameDark), look(chrome::kTrack));
+            break;
+        case MonitorPartKind::Light:
+            paint_light(surface, part, look(chrome::kFrameDark));
             break;
         case MonitorPartKind::Dialog:
             os4::dialog(surface, look, part);
@@ -737,6 +753,9 @@ inline void paint_elementary(const chrome::Surface& surface, const MonitorView& 
         }
         case MonitorPartKind::Speaker:
             paint_speaker(surface, part, look(chrome::kFrameDark), look(chrome::kTrack));
+            break;
+        case MonitorPartKind::Light:
+            paint_light(surface, part, look(chrome::kFrameDark));
             break;
         case MonitorPartKind::Dialog: {
             in_dialog = true;

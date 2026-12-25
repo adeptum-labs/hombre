@@ -69,6 +69,10 @@ void acpi_init(const BootInfo& info) {
     }
 }
 
+AcpiRead acpi_reader() {
+    return &read_phys;
+}
+
 const AcpiProcessorList& acpi_processors() {
     return processors;
 }

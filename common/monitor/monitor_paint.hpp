@@ -280,6 +280,9 @@ inline void paint_hombre(const chrome::Surface& surface, const MonitorView& view
         case MonitorPartKind::Speaker:
             monitor_look::paint_speaker(surface, part);
             break;
+        case MonitorPartKind::Light:
+            monitor_theme::paint_light(surface, part, chrome::kFrameDark);
+            break;
         case MonitorPartKind::Tab:
         case MonitorPartKind::Preview:
             break;

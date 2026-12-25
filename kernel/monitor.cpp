@@ -61,7 +61,7 @@ constexpr u64 kSliceUs = 250;
 // How long the tasks have to poll, and so redraw their screen, after the
 // monitor closes before the interrupt draws it for them.
 constexpr u64 kRestoreUs = 100000;
-// How long the volume stays on the screen after a press of its keys.
+// How long a level stays on the screen after a press of its keys.
 constexpr u64 kPanelUs = 1500000;
 // The rows of the window painted and shown in one piece.
 constexpr u32 kBandRows = 16;
@@ -155,9 +155,9 @@ constinit i32 drawn_y = 0;
 constinit bool wanted = false;
 constinit bool open = false;
 constinit bool restoring = false;
-// The volume a key has set, whether it is still to be shown, whether the
+// The level a key has set, whether it is still to be shown, whether the
 // bitmap holds its panel, whether that is on the screen, and until when.
-constinit Volume panel_volume{};
+constinit PanelLevel panel_level{};
 constinit bool panel_due = false;
 constinit bool panel_painted = false;
 constinit bool panel_shown = false;
@@ -1023,7 +1023,7 @@ void paint_panel() {
     monitor_palette(colours, ui.theme(), current_pens, ui.preview_first());
     bitmap.set_clip(Rect{0, 0, static_cast<i32>(kLevelPanelWidth) - 1,
                          static_cast<i32>(kLevelPanelHeight) - 1});
-    layout_level_panel(view, ui.theme(), panel_volume);
+    layout_level_panel(view, ui.theme(), panel_level);
     paint_monitor(bitmap.surface(), view);
 }
 
@@ -1036,7 +1036,7 @@ bool show_panel() {
                                    colours);
 }
 
-// Shows the volume a key has set, and takes it away when its time is up. A
+// Shows the level a key has set, and takes it away when its time is up. A
 // display that is busy is asked again at the next tick.
 void run_panel(u64 now) {
     if (monitor_host.show_panel == nullptr) {
@@ -1051,6 +1051,13 @@ void run_panel(u64 now) {
         panel_due = false;
         panel_shown = true;
     }
+}
+
+void show_level(const PanelLevel& level) {
+    panel_level = level;
+    panel_painted = false;
+    panel_until_us = clock_us() + kPanelUs;
+    panel_due = !open;
 }
 
 void run_monitor(const TrapFrame& frame) {
@@ -1140,10 +1147,11 @@ void monitor_log_flush() {
 }
 
 void monitor_show_volume(const Volume& volume) {
-    panel_volume = volume;
-    panel_painted = false;
-    panel_until_us = clock_us() + kPanelUs;
-    panel_due = !open;
+    show_level({PanelLevel::Of::Volume, volume.level, volume.muted});
+}
+
+void monitor_show_light(u32 percent) {
+    show_level({PanelLevel::Of::Light, percent, false});
 }
 
 bool monitor_chipset_figures_wanted() {

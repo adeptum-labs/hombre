@@ -36,6 +36,9 @@ void acpi_init(const BootInfo& info);
 // The processors the boot found; empty when there is no ACPI.
 const AcpiProcessorList& acpi_processors();
 
+// Reads physical memory for a walk of the tables. After acpi_init.
+AcpiRead acpi_reader();
+
 // The HPET and the ACPI PM timer the boot found; empty when there are none.
 const AcpiTimers& acpi_timers();
 

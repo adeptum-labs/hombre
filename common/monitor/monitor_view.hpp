@@ -45,6 +45,7 @@ enum class MonitorPartKind : u8 {
     Dialog,
     Slider,
     Speaker,
+    Light,
     Tab,
     Preview,
     Field,
