@@ -201,6 +201,16 @@ void look_at(u32 cpu, u64 now) {
     }
 }
 
+void note_beat(Watch& own, u64 now) {
+    // 0 stays the mark of a timer that never beat.
+    __atomic_store_n(&own.beat_us, now != 0 ? now : 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&own.stage, __ATOMIC_ACQUIRE) != kQuiet) {
+        // It beats again: whatever held it ended.
+        __atomic_store_n(&own.stop_sent_us, u64{0}, __ATOMIC_RELEASE);
+        __atomic_store_n(&own.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
+    }
+}
+
 }
 
 void watchdog_arm() {
@@ -220,17 +230,17 @@ void watchdog_arm() {
     }
 }
 
+void watchdog_alive() {
+    Watch& own = watches[this_cpu().cpu_id];
+    if (__atomic_load_n(&own.beat_us, __ATOMIC_ACQUIRE) != 0) {
+        note_beat(own, clock_us());
+    }
+}
+
 void watchdog_tick(const TrapFrame&) {
     const u32 self = this_cpu().cpu_id;
     const u64 now = clock_us();
-    Watch& own = watches[self];
-    // 0 stays the mark of a timer that never beat.
-    __atomic_store_n(&own.beat_us, now != 0 ? now : 1, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&own.stage, __ATOMIC_ACQUIRE) != kQuiet) {
-        // It beats again: whatever held it ended.
-        __atomic_store_n(&own.stop_sent_us, u64{0}, __ATOMIC_RELEASE);
-        __atomic_store_n(&own.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
-    }
+    note_beat(watches[self], now);
     if (!__atomic_load_n(&armed, __ATOMIC_ACQUIRE) || panic_underway()) {
         return;
     }

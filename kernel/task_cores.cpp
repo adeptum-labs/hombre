@@ -34,6 +34,7 @@
 #include "smp.hpp"
 #include "tlb.hpp"
 #include "usb_keyboard.hpp"
+#include "watchdog.hpp"
 
 namespace hombre {
 
@@ -110,6 +111,9 @@ bool halt(void*, const u32* kicks, u32 seen) {
 }
 
 void slow_tick(void*, bool slow) {
+    // A halt starts the slow tick's period anew, and one that keeps ending
+    // sooner lets none come: going to sleep and waking count as beats.
+    watchdog_alive();
     // The meter hears of slow ticks from before they start until after they
     // end. The boot processor keeps a rate the devices it polls can live
     // with; a halted one that only a kick is to end needs no tick.

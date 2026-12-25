@@ -44,6 +44,10 @@ void watchdog_arm();
 // Called on every timer interrupt of every processor, before its work.
 void watchdog_tick(const TrapFrame& frame);
 
+// The calling processor runs, whether or not its timer ticks; nothing before
+// its first tick.
+void watchdog_alive();
+
 // Called for an NMI while no failure is under way: true when the watch sent
 // it, and it was taken care of; it may not return, when it stops a hung
 // processor.
