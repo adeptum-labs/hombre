@@ -108,6 +108,15 @@ inline constexpr u16 kOptBorder = 0x1;
 inline constexpr u32 kListScrollerKind = 0x80;
 inline constexpr u32 kListUpKind = 0x81;
 inline constexpr u32 kListDownKind = 0x82;
+// The arrows GTSC_Arrows gives a scroller, towards its start and its end.
+// They come before the scroller, which is the gadget CreateGadgetA returns
+// and keeps the first of them where a list view keeps its scroller, and the
+// size of an arrow where a list view keeps its scroller's width.
+inline constexpr u32 kScrollLessKind = 0x83;
+inline constexpr u32 kScrollMoreKind = 0x84;
+// GA_Immediate and GA_RelVerify were given, for the arrows' messages.
+inline constexpr u16 kOptImmediate = 0x40;
+inline constexpr u16 kOptRelVerify = 0x80;
 
 // The tags of the gadgets gadtools makes.
 inline constexpr u32 LORIENT_HORIZ = 1;
@@ -257,6 +266,8 @@ struct GadToolsNatives {
     static void show_selected(GadTools& g, Bus& b, u32 window, u32 gadget);
 
     static u32 make_list_parts(GadTools& g, Bus& b, u32 gadget);
+    static u32 make_scroller_arrows(GadTools& g, Bus& b, u32 gadget);
+    static bool sync_arrows(Bus& b, u32 gadget);
 
     static void scroller_span(Bus& b, u32 gadget, u64& top, u64& total, u64& visible);
 

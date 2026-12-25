@@ -63,6 +63,9 @@ constexpr u32 GTPA_ColorTable = 0x80080052;
 constexpr u32 GTSC_Top = 0x80080015;
 constexpr u32 GTSC_Total = 0x80080016;
 constexpr u32 GTSC_Visible = 0x80080017;
+constexpr u32 GTSC_Arrows = 0x8008003B;
+constexpr u32 GA_Immediate = 0x80030015;
+constexpr u32 GA_RelVerify = 0x80030016;
 constexpr u32 PGA_Freedom = 0x80031001;
 // A scroller keeps its total where a palette keeps its colour table, how
 // much shows where a palette keeps its count, and its orientation where a
@@ -427,6 +430,19 @@ void GadToolsNatives::apply_tags(GadTools& g, Bus& b, u32 gadget, u32 tags, bool
         case GTSC_Visible:
             b.w16(gadget + gt_Visible, data > 0xFFFF ? 0xFFFF : data);
             break;
+        case GTSC_Arrows:
+            if (creating && b.r16(gadget + gt_Kind) == SCROLLER_KIND) {
+                b.w16(gadget + gt_ScrollWidth, data > 0x7FFF ? 0x7FFF : data);
+            }
+            break;
+        case GA_Immediate:
+            b.w16(gadget + gt_Options,
+                  data != 0 ? options | kOptImmediate : options & ~kOptImmediate);
+            break;
+        case GA_RelVerify:
+            b.w16(gadget + gt_Options,
+                  data != 0 ? options | kOptRelVerify : options & ~kOptRelVerify);
+            break;
         case PGA_Freedom:
             if (creating) {
                 b.w16(gadget + gt_Freedom, data);
@@ -646,6 +662,72 @@ u32 GadToolsNatives::make_list_parts(GadTools& g, Bus& b, u32 gadget) {
     return parts[0];
 }
 
+// Gives a scroller the two arrows GTSC_Arrows asks for, at the end of its box
+// and as wide or high as the box is across. The first of them, which the
+// gadget before the scroller links to; 0 when memory ran out.
+u32 GadToolsNatives::make_scroller_arrows(GadTools& g, Bus& b, u32 gadget) {
+    const bool across = b.r16(gadget + gt_Freedom) == LORIENT_HORIZ;
+    const u32 start_at = across ? ndk::gg_LeftEdge : ndk::gg_TopEdge;
+    const u32 length_at = across ? ndk::gg_Width : ndk::gg_Height;
+    const i32 start = static_cast<i16>(b.r16(gadget + start_at));
+    const i32 length = static_cast<i16>(b.r16(gadget + length_at));
+    const i32 asked = b.r16(gadget + gt_ScrollWidth);
+    const i32 size = asked > length / 3 ? length / 3 : asked;
+    if (size <= 0) {
+        return gadget;
+    }
+    u32 arrows[2] = {0, 0};
+    for (u32& arrow : arrows) {
+        arrow = g.exec_->alloc_mem(kGadgetBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    }
+    if (arrows[0] == 0 || arrows[1] == 0) {
+        for (const u32 arrow : arrows) {
+            if (arrow != 0) {
+                g.exec_->free_mem(arrow, kGadgetBytes);
+            }
+        }
+        return 0;
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 arrow = arrows[i];
+        b.w32(arrow + gg_NextGadget, i == 0 ? arrows[1] : gadget);
+        for (const u32 field :
+             {ndk::gg_LeftEdge, ndk::gg_TopEdge, ndk::gg_Width, ndk::gg_Height}) {
+            b.w16(arrow + field, b.r16(gadget + field));
+        }
+        b.w16(arrow + start_at,
+              static_cast<u16>(start + length - (i == 0 ? 2 * size : size)));
+        b.w16(arrow + length_at, static_cast<u16>(size));
+        b.w16(arrow + gg_Flags, GFLG_GADGHNONE);
+        b.w16(arrow + ndk::gg_GadgetType, ndk::GTYP_GADTOOLS | ndk::GTYP_BOOLGADGET);
+        b.w16(arrow + ndk::gg_Activation, ndk::GACT_RELVERIFY);
+        b.w16(arrow + gt_Kind, i == 0 ? kScrollLessKind : kScrollMoreKind);
+        b.w16(arrow + gt_Freedom, b.r16(gadget + gt_Freedom));
+        b.w32(arrow + gt_Owner, gadget);
+    }
+    b.w16(gadget + length_at, static_cast<u16>(length - 2 * size));
+    b.w32(gadget + gt_Scroller, arrows[0]);
+    sync_arrows(b, gadget);
+    return arrows[0];
+}
+
+// A disabled scroller's arrows are disabled with it. Whether they changed.
+bool GadToolsNatives::sync_arrows(Bus& b, u32 gadget) {
+    const u32 disabled = b.r16(gadget + gg_Flags) & ndk::GFLG_DISABLED;
+    bool changed = false;
+    u32 arrow = b.r32(gadget + gt_Scroller);
+    for (u32 i = 0; i < 2 && arrow != 0 && b.ok(); ++i) {
+        if (b.r32(arrow + gt_Owner) != gadget) {
+            break;
+        }
+        const u32 flags = b.r16(arrow + gg_Flags);
+        changed = changed || (flags & ndk::GFLG_DISABLED) != disabled;
+        b.w16(arrow + gg_Flags, (flags & ~ndk::GFLG_DISABLED) | disabled);
+        arrow = b.r32(arrow + gg_NextGadget);
+    }
+    return changed;
+}
+
 // A scroller's top, total and visible part; a slider's level less its
 // minimum, its number of levels and one.
 void GadToolsNatives::scroller_span(Bus& b, u32 gadget, u64& top, u64& total, u64& visible) {
@@ -836,6 +918,14 @@ u32 GadToolsNatives::make_gadget(GadTools& g, Bus& b, u32 kind, u32 previous, u3
         sync_list(b, gadget);
         show_selected(g, b, 0, gadget);
     }
+    if (kind == SCROLLER_KIND) {
+        first = make_scroller_arrows(g, b, gadget);
+        if (first == 0) {
+            g.graphics_->close_font(font);
+            g.exec_->free_mem(gadget, kGadgetBytes);
+            return 0;
+        }
+    }
     b.w32(previous + gg_NextGadget, first);
     if (!b.ok()) {
         return 0;
@@ -874,6 +964,9 @@ void GadToolsNatives::set_attrs(GadTools& g, Bus& b, u32 gadget, u32 window, u32
             g.intuition_->refresh_glist(gadget, window, 1);
             if (kind == SLIDER_KIND) {
                 g.draw_slider_level(b, b.r32(window + ndk::wd_RPort), gadget);
+            }
+            if (kind == SCROLLER_KIND && sync_arrows(b, gadget)) {
+                g.intuition_->refresh_glist(b.r32(gadget + gt_Scroller), window, 2);
             }
         } else if (kind == LISTVIEW_KIND) {
             g.draw_list_view(b, window, gadget, true);

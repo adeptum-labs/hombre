@@ -182,6 +182,7 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_renderer(&GadTools::render_gadget, &gadtools);
     intuition.set_gadget_release(&GadTools::release_gadget);
     intuition.set_gadget_press(&GadTools::press_gadget);
+    intuition.set_gadget_arrow(&GadTools::arrow_gadget);
     intuition.set_gadget_prop_code(&GadTools::prop_gadget_moved);
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
     intuition.set_pen_watch(&monitor_pen_watch, nullptr);

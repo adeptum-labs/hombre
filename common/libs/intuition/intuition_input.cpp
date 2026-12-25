@@ -1002,6 +1002,7 @@ void Intuition::intui_ticks() {
 }
 
 void Intuition::do_tick() {
+    repeat_arrow();
     if (custom_.gadget != 0) {
         if (!window_open(custom_.window)) {
             drop_custom_gadget();

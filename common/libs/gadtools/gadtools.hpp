@@ -48,6 +48,11 @@ namespace hombre {
 
 class Graphics;
 class Intuition;
+struct ArrowReport;
+
+namespace chrome {
+enum class Arrow : u8;
+}
 
 // The parts of libraries/gadtools.h that ROM code making gadgets shares
 // with the library.
@@ -187,6 +192,15 @@ public:
     static bool press_gadget(void* ctx, u32 window, u32 gadget, i32 x, i32 y, u16& code) {
         return static_cast<GadTools*>(ctx)->press(window, gadget, x, y, code);
     }
+    // One of a list view's or scroller's arrows, held down in the window:
+    // step moves it on. The messages of a scroller's arrow are the scroller's
+    // and carry its top; a list view's sends none. False for any other gadget.
+    // helper: feeds a held arrow
+    bool arrow(u32 window, u32 gadget, bool step, ArrowReport& report);
+    // helper: the arrow callback
+    static bool arrow_gadget(void* ctx, u32 window, u32 gadget, bool step, ArrowReport& report) {
+        return static_cast<GadTools*>(ctx)->arrow(window, gadget, step, report);
+    }
     // The wheel turned steps notches over a gadget gadtools made, up for
     // positive: a list view, or its scroller or arrows, scrolls a row a
     // notch and sends no message; a slider's level moves a step a notch, up
@@ -244,8 +258,10 @@ private:
                    i32 bottom, u32 font, RowHook* hook);
     void draw_list_rows(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void draw_list_edge(u32 rp, i32 left, i32 top, i32 right, i32 bottom);
-    void draw_list_arrow(native::Bus& b, u32 rp, i32 left, i32 top, i32 width, i32 height,
-                         bool down, bool pressed);
+    void draw_arrow(native::Bus& b, u32 rp, i32 left, i32 top, i32 width, i32 height,
+                    chrome::Arrow arrow, bool pressed);
+    bool scroll_by(native::Bus& b, u32 window, u32 gadget, i32 steps, u16& code);
+    void step_list(native::Bus& b, u32 window, u32 arrow);
     void draw_list_view(native::Bus& b, u32 window, u32 gadget, bool in_program);
     void ghost(u32 rp, u32 flags, i32 left, i32 top, i32 right, i32 bottom);
     // A slider's level as text beside its box, when it has a level format.

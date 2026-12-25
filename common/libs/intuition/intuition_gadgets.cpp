@@ -297,12 +297,66 @@ bool Intuition::hit_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
         pressed_gadget_window_ = window;
         pressed_gadget_ = GadgetKind::Bool;
         pressed_bool_gadget_ = gadget;
+        // An arrow moves its scroller at once, and again while it is held.
+        ArrowReport arrow;
+        arrow_held_ = (type & ndk::GTYP_GADTOOLS) != 0 && step_arrow(window, gadget, true, arrow);
+        arrow_ticks_ = 0;
+        if (arrow.gadget != 0) {
+            post_intuimessage(window,
+                              arrow.immediate ? ndk::IDCMP_GADGETDOWN : ndk::IDCMP_MOUSEMOVE,
+                              arrow.code, arrow.gadget);
+        }
         if ((activation & ndk::GACT_IMMEDIATE) != 0 && reports) {
             post_intuimessage(window, ndk::IDCMP_GADGETDOWN, code, gadget);
         }
         return true;
     }
     return false;
+}
+
+bool Intuition::step_arrow(u32 window, u32 gadget, bool step, ArrowReport& report) {
+    return gadget_arrow_ != nullptr &&
+           gadget_arrow_(gadget_renderer_ctx_, window, gadget, step, report);
+}
+
+// A tick with an arrow held down: past the first half second the arrow steps
+// again while the pointer is over it.
+void Intuition::repeat_arrow() {
+    constexpr u32 kDelayTicks = 5;
+    if (!arrow_held_ || pressed_bool_gadget_ == 0 || !window_open(pressed_gadget_window_) ||
+        ++arrow_ticks_ <= kDelayTicks) {
+        return;
+    }
+    const u32 window = pressed_gadget_window_;
+    const u32 gadget = pressed_bool_gadget_;
+    LockSet locks(*exec_);
+    if (!take_window(locks, window) || !arrow_held_ || pressed_bool_gadget_ != gadget) {
+        return;
+    }
+    Bus b(*machine_);
+    const WindowView w = load_window(b, window);
+    // A program may have taken the arrow out of the window or disabled it.
+    ListLoop loop;
+    u32 linked = w.ok ? w.first_gadget : 0;
+    while (linked != 0 && linked != gadget && !loop.met(linked)) {
+        linked = b.r32(linked + ndk::gg_NextGadget);
+    }
+    if (!b.ok() || linked != gadget) {
+        pressed_bool_gadget_ = 0;
+        arrow_held_ = false;
+        return;
+    }
+    if ((b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0 ||
+        !in_rect(resolve_gadget_box(b, w, gadget), mouse_x_ - w.left, mouse_y_ - w.top)) {
+        return;
+    }
+    ArrowReport arrow;
+    begin_batch();
+    step_arrow(window, gadget, true, arrow);
+    end_batch();
+    if (arrow.gadget != 0 && arrow.moved) {
+        post_intuimessage(window, ndk::IDCMP_MOUSEMOVE, arrow.code, arrow.gadget);
+    }
 }
 
 // The left button let go of the boolean gadget it held: the gadget is
@@ -314,7 +368,9 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
         return;
     }
     const u32 gadget = pressed_bool_gadget_;
+    const bool arrow_held = arrow_held_;
     pressed_bool_gadget_ = 0;
+    arrow_held_ = false;
     const WindowRecord* rec = find_window_record(window);
     if (gadget == 0 || rec == nullptr || !window_open(window)) {
         return;
@@ -340,7 +396,12 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     // says whether the click sends a GADGETUP.
     u16 code = 0;
     bool reports = true;
-    if (inside && (type & ndk::GTYP_GADTOOLS) != 0 && gadget_release_ != nullptr) {
+    ArrowReport arrow;
+    if (arrow_held) {
+        // It has moved already.
+        reports = false;
+        step_arrow(window, gadget, false, arrow);
+    } else if (inside && (type & ndk::GTYP_GADTOOLS) != 0 && gadget_release_ != nullptr) {
         reports = gadget_release_(gadget_renderer_ctx_, window, gadget, x - w.left - box.x0,
                                   y - w.top - box.y0, code);
     }
@@ -362,6 +423,9 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     if (inside && reports && (activation & ndk::GACT_RELVERIFY) != 0) {
         post_intuimessage(window, ndk::IDCMP_GADGETUP, code, gadget);
+    }
+    if (inside && arrow.gadget != 0 && arrow.verify) {
+        post_intuimessage(window, ndk::IDCMP_GADGETUP, arrow.code, arrow.gadget);
     }
 }
 
@@ -508,6 +572,14 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
                     drag_ = Drag::None;
                     drag_window_ = 0;
                     drag_gadget_ = 0;
+                }
+                if (pressed_bool_gadget_ != 0 && pressed_gadget_window_ == window &&
+                    native::guest_address(*machine_, pressed_bool_gadget_) ==
+                        native::guest_address(*machine_, rem)) {
+                    pressed_gadget_ = GadgetKind::None;
+                    pressed_gadget_window_ = 0;
+                    pressed_bool_gadget_ = 0;
+                    arrow_held_ = false;
                 }
                 if (custom_.gadget != 0 && custom_.window == window &&
                     native::guest_address(*machine_, custom_.gadget) ==

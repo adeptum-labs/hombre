@@ -94,6 +94,17 @@ struct ConsoleInput {
     u32 micros = 0;
 };
 
+// What a held arrow of a gadtools scroller tells the program: the scroller,
+// its top, whether it moved, and whether the program asked to hear of the
+// press and of the release.
+struct ArrowReport {
+    u32 gadget = 0;
+    u16 code = 0;
+    bool moved = false;
+    bool immediate = false;
+    bool verify = false;
+};
+
 class Intuition {
 public:
     using WindowHook = void (*)(void* ctx, u32 window);
@@ -115,6 +126,10 @@ public:
     // new state from its PropInfo and gives the code its messages carry.
     // False when the gadget keeps its messages to itself.
     using GadgetPropCode = bool (*)(void* ctx, u32 window, u32 gadget, u16& code);
+    // A held arrow of a gadtools gadget, moved on by step: false for any
+    // other gadget. gadget 0 in the report sends no messages.
+    using GadgetArrow = bool (*)(void* ctx, u32 window, u32 gadget, bool step,
+                                 ArrowReport& report);
     // Turns the wheel steps notches over a gadtools gadget, up for positive;
     // true when the gadget takes the wheel, so it is no key for the window.
     // report says the gadget moved and its GADGETUP is to carry code.
@@ -298,6 +313,8 @@ public:
     void set_gadget_release(GadgetRelease release) { gadget_release_ = release; }
     // helper: sets Hombre up
     void set_gadget_press(GadgetPress press) { gadget_press_ = press; }
+    // helper: sets Hombre up
+    void set_gadget_arrow(GadgetArrow arrow) { gadget_arrow_ = arrow; }
     // helper: sets Hombre up
     void set_gadget_prop_code(GadgetPropCode code) { gadget_prop_code_ = code; }
     // helper: sets Hombre up
@@ -1837,6 +1854,13 @@ private:
     GadgetWheel gadget_wheel_ = nullptr;
     GadgetRelease gadget_release_ = nullptr;
     GadgetPress gadget_press_ = nullptr;
+    GadgetArrow gadget_arrow_ = nullptr;
+    // The held gadget is an arrow, which steps again as it stays held, after
+    // so many ticks.
+    bool arrow_held_ = false;
+    u32 arrow_ticks_ = 0;
+    bool step_arrow(u32 window, u32 gadget, bool step, ArrowReport& report);
+    void repeat_arrow();
     GadgetPropCode gadget_prop_code_ = nullptr;
     void post_prop_message(native::Bus& b, u32 window, u32 idcmp_class, u32 gadget);
     // The window the left button drags, and the pointer's offset from its

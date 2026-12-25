@@ -569,17 +569,21 @@ void GadTools::draw_pending_lists(Bus& b, u32 port) {
     }
 }
 
-// One of a list view's two arrows, in the look of the sliders' knobs on a
+// An arrow of a list view or scroller, in the look of the sliders' knobs on a
 // screen of the modern look and the system image's on a classic one, in the
 // default pens; an arrow too large for that takes the system image's too.
-void GadTools::draw_list_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32 height,
-                               bool down, bool pressed) {
+void GadTools::draw_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32 height,
+                          chrome::Arrow arrow, bool pressed) {
     Graphics& gfx = *graphics_;
     chrome::DrawInfoPens drawinfo;
     sysimage::read_pens(b, 0, drawinfo.pen);
     const chrome::Skin skin = gadget_skin(rp);
     if (static_cast<u32>(width) * static_cast<u32>(height) > kMaxArrowPixels) {
-        sysimage::draw(gfx, b, rp, down ? ndk::DOWNIMAGE : ndk::UPIMAGE,
+        const u32 image = arrow == chrome::Arrow::Up     ? ndk::UPIMAGE
+                          : arrow == chrome::Arrow::Down ? ndk::DOWNIMAGE
+                          : arrow == chrome::Arrow::Left ? ndk::LEFTIMAGE
+                                                         : ndk::RIGHTIMAGE;
+        sysimage::draw(gfx, b, rp, image,
                        Rect{left, top, left + width - 1, top + height - 1},
                        pressed ? ndk::IDS_SELECTED : ndk::IDS_NORMAL, drawinfo.pen, skin);
         return;
@@ -587,8 +591,7 @@ void GadTools::draw_list_arrow(Bus& b, u32 rp, i32 left, i32 top, i32 width, i32
     const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
     const u32 depth = bitmap != 0 ? b.r8(bitmap + ndk::bm_Depth) : 0;
     u8 pens[kMaxArrowPixels];
-    chrome::paint_arrow_button(pens, width, height, down ? chrome::Arrow::Down : chrome::Arrow::Up,
-                               pressed, skin, depth, drawinfo);
+    chrome::paint_arrow_button(pens, width, height, arrow, pressed, skin, depth, drawinfo);
     // Row by row, each run of one pen a line.
     for (i32 y = 0; y < height; ++y) {
         for (i32 x = 0; x < width;) {
@@ -877,6 +880,71 @@ bool GadTools::prop_moved(u32 window, u32 gadget, u16& code) {
 // of its arrows moves it a row. The code its IDCMP_GADGETUP carries; false
 // when the click is to send none, as one on a list view's arrow or below
 // its last label.
+// Moves a scroller's top, or a slider's level, by steps within its range and
+// draws it there. Whether it moved, with the code its messages carry.
+bool GadTools::scroll_by(Bus& b, u32 window, u32 gadget, i32 steps, u16& code) {
+    u64 top = 0;
+    u64 total = 0;
+    u64 visible = 0;
+    GadToolsNatives::scroller_span(b, gadget, top, total, visible);
+    const i64 range = total > visible ? static_cast<i64>(total - visible) : 0;
+    i64 moved = static_cast<i64>(top) + steps;
+    moved = moved < 0 ? 0 : moved > range ? range : moved;
+    const bool slider = b.r16(gadget + gt_Kind) == SLIDER_KIND;
+    const i32 min = slider ? static_cast<i16>(b.r16(gadget + gt_Min)) : 0;
+    code = static_cast<u16>(min + static_cast<i32>(moved));
+    if (!b.ok() || static_cast<u64>(moved) == top) {
+        return false;
+    }
+    b.w32(gadget + gt_Number, static_cast<u32>(min + static_cast<i32>(moved)));
+    GadToolsNatives::sync_scroller(b, gadget);
+    if (window != 0 && intuition_ != nullptr) {
+        intuition_->refresh_glist(gadget, window, 1);
+    }
+    return b.ok();
+}
+
+// Moves the list of a list view's arrow a row. Past the last row the list
+// stays where its labels end.
+void GadTools::step_list(Bus& b, u32 window, u32 arrow) {
+    const bool down = b.r16(arrow + gt_Kind) == kListDownKind;
+    const u32 list = b.r32(arrow + gt_Owner);
+    const u32 top = list != 0 ? b.r32(list + gt_Total) : 0;
+    if (list == 0 || !b.ok() || (!down && top == 0)) {
+        return;
+    }
+    b.w32(list + gt_Total, down ? top + 1 : top - 1);
+    GadToolsNatives::sync_list(b, list);
+    if (b.r32(list + gt_Total) != top) {
+        draw_list_view(b, window, list, false);
+    }
+}
+
+bool GadTools::arrow(u32 window, u32 gadget, bool step, ArrowReport& report) {
+    if (machine_ == nullptr || gadget == 0) {
+        return false;
+    }
+    Bus b(*machine_);
+    const u32 kind = b.r16(gadget + gt_Kind);
+    if (kind == kListUpKind || kind == kListDownKind) {
+        if (step) {
+            step_list(b, window, gadget);
+        }
+        return b.ok();
+    }
+    const u32 scroller = b.r32(gadget + gt_Owner);
+    if ((kind != kScrollLessKind && kind != kScrollMoreKind) || scroller == 0 || !b.ok()) {
+        return false;
+    }
+    const i32 steps = !step ? 0 : kind == kScrollMoreKind ? 1 : -1;
+    const u32 options = b.r16(scroller + gt_Options);
+    report.gadget = scroller;
+    report.moved = scroll_by(b, window, scroller, steps, report.code);
+    report.immediate = (options & kOptImmediate) != 0;
+    report.verify = (options & kOptRelVerify) != 0;
+    return b.ok();
+}
+
 bool GadTools::wheel(u32 window, u32 gadget, i32 steps, u16& code, bool& report) {
     report = false;
     if (machine_ == nullptr || gadget == 0 || steps == 0) {
@@ -885,28 +953,11 @@ bool GadTools::wheel(u32 window, u32 gadget, i32 steps, u16& code, bool& report)
     Bus b(*machine_);
     const u32 kind = b.r16(gadget + gt_Kind);
     if (kind == SLIDER_KIND || kind == SCROLLER_KIND) {
-        u64 top = 0;
-        u64 total = 0;
-        u64 visible = 0;
-        GadToolsNatives::scroller_span(b, gadget, top, total, visible);
-        const i64 range = total > visible ? static_cast<i64>(total - visible) : 0;
-        i64 moved = static_cast<i64>(top) + (kind == SLIDER_KIND ? steps : -steps);
-        moved = moved < 0 ? 0 : moved > range ? range : moved;
-        if (!b.ok()) {
-            return false;
+        if (scroll_by(b, window, gadget, kind == SLIDER_KIND ? steps : -steps, code)) {
+            prop_moved(window, gadget, code);
+            report = b.ok();
         }
-        if (static_cast<u64>(moved) == top) {
-            return true;
-        }
-        const i32 min = kind == SLIDER_KIND ? static_cast<i16>(b.r16(gadget + gt_Min)) : 0;
-        b.w32(gadget + gt_Number, static_cast<u32>(min + static_cast<i32>(moved)));
-        GadToolsNatives::sync_scroller(b, gadget);
-        if (window != 0 && intuition_ != nullptr) {
-            intuition_->refresh_glist(gadget, window, 1);
-        }
-        prop_moved(window, gadget, code);
-        report = b.ok();
-        return true;
+        return b.ok();
     }
     const u32 list = kind == LISTVIEW_KIND ? gadget
                      : kind == kListScrollerKind || kind == kListUpKind || kind == kListDownKind
@@ -986,16 +1037,7 @@ bool GadTools::release(u32 window, u32 gadget, i32 x, i32 y, u16& code) {
         return b.ok();
     }
     if (kind == kListUpKind || kind == kListDownKind) {
-        const u32 list = b.r32(gadget + gt_Owner);
-        const u32 top = list != 0 ? b.r32(list + gt_Total) : 0;
-        if (list != 0 && b.ok() && (kind == kListDownKind || top != 0)) {
-            // Past the last row the list stays where its labels end.
-            b.w32(list + gt_Total, kind == kListUpKind ? top - 1 : top + 1);
-            GadToolsNatives::sync_list(b, list);
-            if (b.r32(list + gt_Total) != top) {
-                draw_list_view(b, window, list, false);
-            }
-        }
+        step_list(b, window, gadget);
         return false;
     }
     return true;
@@ -1235,9 +1277,14 @@ bool GadTools::draw_gadget(u32 window, u32 rp, u32 gadget, bool in_program) {
         ghost(rp, flags, left, top, right, bottom);
         return true;
     }
-    if (kind == kListUpKind || kind == kListDownKind) {
-        draw_list_arrow(b, rp, left, top, width, height, kind == kListDownKind,
-                        (flags & ndk::GFLG_SELECTED) != 0);
+    if (kind == kListUpKind || kind == kListDownKind || kind == kScrollLessKind ||
+        kind == kScrollMoreKind) {
+        const bool more = kind == kListDownKind || kind == kScrollMoreKind;
+        const bool across = (kind == kScrollLessKind || kind == kScrollMoreKind) &&
+                            b.r16(gadget + gt_Freedom) == LORIENT_HORIZ;
+        const chrome::Arrow arrow = across ? (more ? chrome::Arrow::Right : chrome::Arrow::Left)
+                                           : (more ? chrome::Arrow::Down : chrome::Arrow::Up);
+        draw_arrow(b, rp, left, top, width, height, arrow, (flags & ndk::GFLG_SELECTED) != 0);
         ghost(rp, flags, left, top, right, bottom);
         return true;
     }

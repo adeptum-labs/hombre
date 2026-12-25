@@ -1634,6 +1634,161 @@ void a_list_view_in_a_window_reports_rows_and_scrolls_by_itself() {
     r.intuition.set_gadget_prop_code(nullptr);
 }
 
+// GTSC_Arrows puts two arrows at the end of a scroller's box. A press moves
+// the top at once and holding it goes on after a while; the messages are the
+// scroller's and carry its top.
+void a_scrollers_arrows_step_and_repeat() {
+    constexpr u32 kLeft = 1;
+    constexpr u32 GTSC_Arrows = 0x8008003B;
+    constexpr u32 GA_Immediate = 0x80030015;
+    constexpr u32 GA_RelVerify = 0x80030016;
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    r.intuition.set_gadget_renderer(&GadTools::render_gadget, &g);
+    r.intuition.set_gadget_release(&GadTools::release_gadget);
+    r.intuition.set_gadget_arrow(&GadTools::arrow_gadget);
+    r.intuition.set_gadget_prop_code(&GadTools::prop_gadget_moved);
+    g.set_intuition(&r.intuition);
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0);
+    CHECK(open_new_screen(r, kNewScreen) != 0);
+
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    put_new_gadget(r, 20, 20, 18, 100, 0, 1, 0, 0);
+    const u32 upright = create_gadget(
+        r, g, SCROLLER_KIND, context,
+        r.tags(kTags, {{GTSC_Top, 5}, {GTSC_Total, 100}, {GTSC_Visible, 10}, {GTSC_Arrows, 9},
+                       {PGA_Freedom, 2}, {GA_Immediate, 1}, {GA_RelVerify, 1}, {TAG_DONE, 0}}));
+    CHECK(upright != 0);
+    put_new_gadget(r, 60, 20, 100, 12, 0, 2, 0, 0);
+    const u32 across = create_gadget(
+        r, g, SCROLLER_KIND, upright,
+        r.tags(kTags, {{GTSC_Top, 88}, {GTSC_Total, 100}, {GTSC_Visible, 10},
+                       {GTSC_Arrows, 16}, {TAG_DONE, 0}}));
+    CHECK(across != 0);
+
+    // The arrows come before their scroller, each at the end of its box.
+    const i32 boxes[6][4] = {{20, 102, 18, 9}, {20, 111, 18, 9}, {20, 20, 18, 82},
+                             {128, 20, 16, 12}, {144, 20, 16, 12}, {60, 20, 68, 12}};
+    u32 gadgets[6]{};
+    u32 at = r.get32(context);
+    for (u32 i = 0; i < 6; ++i) {
+        CHECK(at != 0);
+        gadgets[i] = at;
+        CHECK_EQ(static_cast<i32>(r.get16(at + gg_LeftEdge)), boxes[i][0]);
+        CHECK_EQ(static_cast<i32>(r.get16(at + gg_TopEdge)), boxes[i][1]);
+        CHECK_EQ(static_cast<i32>(r.get16(at + gg_Width)), boxes[i][2]);
+        CHECK_EQ(static_cast<i32>(r.get16(at + gg_Height)), boxes[i][3]);
+        at = r.get32(at);
+    }
+    CHECK_EQ(at, 0u);
+    CHECK_EQ(gadgets[2], upright);
+    CHECK_EQ(gadgets[5], across);
+
+    for (u32 i = 0; i < NewWindow_SIZEOF; ++i) {
+        r.put8(kNewWindow + i, 0);
+    }
+    r.put16(kNewWindow + nw_LeftEdge, 50);
+    r.put16(kNewWindow + nw_TopEdge, 50);
+    r.put16(kNewWindow + nw_Width, 200);
+    r.put16(kNewWindow + nw_Height, 140);
+    r.put8(kNewWindow + nw_BlockPen, 1);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEMOVE);
+    r.put32(kNewWindow + nw_Flags, WFLG_ACTIVATE);
+    r.put32(kNewWindow + nw_FirstGadget, context);
+    r.cpu().a[0] = kNewWindow;
+    const u32 window = r.result(Base::Intuition, intuition_lvo::OpenWindow);
+    CHECK(window != 0);
+    const u32 port = r.get32(window + wd_UserPort);
+    const u32 wrp = r.get32(window + wd_RPort);
+    CHECK(box_has_pen(r, wrp, 21, 103, 36, 109, kTextPen));
+    CHECK(box_has_pen(r, wrp, 145, 21, 158, 30, kTextPen));
+
+    const auto hears = [&](u32 idcmp_class, u32 code, u32 gadget) {
+        const u32 msg = get_msg(r, port);
+        CHECK(msg != 0);
+        CHECK_EQ(r.get32(msg + im_Class), idcmp_class);
+        CHECK_EQ(r.get16(msg + im_Code), code);
+        CHECK_EQ(r.get32(msg + im_IAddress), gadget);
+        reply_msg(r, msg);
+    };
+    static u64 now;
+    now = 1'000'000;
+    r.intuition.set_clock([] { return now; });
+    const auto ticks = [&](u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            now += 100'000;
+            r.intuition.intui_ticks();
+        }
+    };
+
+    // Down, held for seven ticks: five go by before the first repeat.
+    const i32 x = 50 + 29;
+    const i32 down = 50 + 115;
+    r.intuition.pointer_event(x, down, kLeft, kLeft, 0, true);
+    hears(IDCMP_GADGETDOWN, 6, upright);
+    ticks(5);
+    CHECK_EQ(get_msg(r, port), 0u);
+    ticks(2);
+    hears(IDCMP_MOUSEMOVE, 7, upright);
+    hears(IDCMP_MOUSEMOVE, 8, upright);
+    r.intuition.pointer_event(x, down, 0, 0, kLeft, false);
+    hears(IDCMP_GADGETUP, 8, upright);
+    ticks(9);
+    CHECK_EQ(get_msg(r, port), 0u);
+
+    // Up, let go beside it: it stops there and no GADGETUP follows.
+    r.intuition.pointer_event(x, down - 9, kLeft, kLeft, 0, true);
+    hears(IDCMP_GADGETDOWN, 7, upright);
+    r.intuition.pointer_event(x + 40, down - 9, kLeft, 0, 0, true);
+    ticks(9);
+    r.intuition.pointer_event(x + 40, down - 9, 0, 0, kLeft, false);
+    CHECK_EQ(get_msg(r, port), 0u);
+
+    // A scroller that asked for neither hears of the press as a move, and of
+    // nothing once it stands at its end.
+    const i32 right = 50 + 150;
+    const i32 y = 50 + 25;
+    r.intuition.pointer_event(right, y, kLeft, kLeft, 0, true);
+    hears(IDCMP_MOUSEMOVE, 89, across);
+    ticks(9);
+    hears(IDCMP_MOUSEMOVE, 90, across);
+    CHECK_EQ(get_msg(r, port), 0u);
+    r.intuition.pointer_event(right, y, 0, 0, kLeft, false);
+    CHECK_EQ(get_msg(r, port), 0u);
+
+    // Taken out of the window while held, an arrow stops and its release goes
+    // by unheard.
+    r.intuition.pointer_event(x, down, kLeft, kLeft, 0, true);
+    hears(IDCMP_GADGETDOWN, 8, upright);
+    const u16 place = r.intuition.remove_glist(window, gadgets[1], 1);
+    ticks(9);
+    r.intuition.pointer_event(x, down, 0, 0, kLeft, false);
+    CHECK_EQ(get_msg(r, port), 0u);
+    r.intuition.add_glist(window, gadgets[1], static_cast<i16>(place), 1);
+
+    // Disabled with their scroller.
+    r.cpu().a[0] = upright;
+    r.cpu().a[1] = window;
+    r.cpu().a[2] = 0;
+    r.cpu().a[3] = r.tags(kTags, {{ndk::GA_Disabled, 1}, {TAG_DONE, 0}});
+    gt_result(r, g, gadtools_lvo::GT_SetGadgetAttrsA);
+    CHECK_EQ(r.get16(gadgets[0] + gg_Flags) & GFLG_DISABLED, GFLG_DISABLED);
+    CHECK_EQ(r.get16(gadgets[1] + gg_Flags) & GFLG_DISABLED, GFLG_DISABLED);
+    CHECK_EQ(r.get16(gadgets[3] + gg_Flags) & GFLG_DISABLED, 0u);
+
+    r.cpu().a[0] = window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    r.cpu().a[0] = context;
+    gt_result(r, g, gadtools_lvo::FreeGadgets);
+    r.intuition.set_clock(nullptr);
+    r.intuition.set_gadget_renderer(nullptr, nullptr);
+    r.intuition.set_gadget_release(nullptr);
+    r.intuition.set_gadget_arrow(nullptr);
+    r.intuition.set_gadget_prop_code(nullptr);
+}
+
 // The wheel over a list view scrolls it a row a notch, as its arrows do,
 // with no message to the program; elsewhere in the window it stays a key.
 void the_wheel_scrolls_the_list_view_under_the_pointer() {
@@ -2844,6 +2999,7 @@ int main() {
     a_freed_list_views_messages_go_with_it();
     list_arrows_take_the_look_of_the_surface();
     a_list_view_in_a_window_reports_rows_and_scrolls_by_itself();
+    a_scrollers_arrows_step_and_repeat();
     the_wheel_scrolls_the_list_view_under_the_pointer();
     checkboxes_toggle_and_report_their_state();
     disabled_gadgets_are_dotted();
