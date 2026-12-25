@@ -71,6 +71,13 @@ constexpr u8 kWBTool = 3;
 constexpr u8 kWBProject = 4;
 constexpr u8 kWBGarbage = 5;
 constexpr u32 kNoIconPosition = 0x80000000;
+// An icon's .info keeps the corner of the frame round its image. The places
+// in these tests are the image's own.
+constexpr u32 kFrameLeft = 4;
+constexpr u32 kFrameTop = 3;
+constexpr u32 framed(u32 place, u32 frame) {
+    return place == kNoIconPosition ? place : place - frame;
+}
 constexpr i32 kDefaultDrawerWidth = 320;
 constexpr i32 kDefaultDrawerHeight = 160;
 constexpr u32 kMinimumDrawerWidth = 90;
@@ -273,8 +280,8 @@ void put_header(Info& f, u8 type, i32 current_x, i32 current_y, bool drawer_data
     f.byte(0);
     f.u32v(default_tool ? 1 : 0);
     f.u32v(tool_types ? 1 : 0);
-    f.u32v(static_cast<u32>(current_x));
-    f.u32v(static_cast<u32>(current_y));
+    f.u32v(framed(static_cast<u32>(current_x), kFrameLeft));
+    f.u32v(framed(static_cast<u32>(current_y), kFrameTop));
     f.u32v(drawer_data ? 1 : 0);
     f.u32v(0);  // ToolWindow
     f.u32v(4096);
@@ -357,8 +364,8 @@ std::vector<u8> typed_project_info(const std::string& default_tool,
     f.byte(0);
     f.u32v(1);  // DefaultTool
     f.u32v(1);  // ToolTypes
-    f.u32v(static_cast<u32>(current_x));
-    f.u32v(static_cast<u32>(current_y));
+    f.u32v(framed(static_cast<u32>(current_x), kFrameLeft));
+    f.u32v(framed(static_cast<u32>(current_y), kFrameTop));
     f.u32v(0);  // DrawerData
     f.u32v(0);  // ToolWindow
     f.u32v(static_cast<u32>(stack));
@@ -400,7 +407,8 @@ std::vector<u8> dual_png_icon(u32 type, bool has_place) {
         icon.num(icon_png::attr::Type, type);
     }
     if (has_place) {
-        icon.num(icon_png::attr::IconX, 10).num(icon_png::attr::IconY, 10);
+        icon.num(icon_png::attr::IconX, 10 - kFrameLeft)
+            .num(icon_png::attr::IconY, 10 - kFrameTop);
     }
     return png_icon(24, 16, pattern(24, 16, 0xFF00FF), pattern(24, 16, 0x00FFFF), &icon);
 }
@@ -731,16 +739,18 @@ public:
         return g_dos.examine(path.c_str()).kind != Dos::TargetKind::Missing;
     }
 
-    // The icon's place as its .info keeps it.
+    // The place of the icon's image, from the frame's that its .info keeps.
     std::pair<u32, u32> saved_place(const std::string& path) const {
         const u32 object = g_icon.load_object(path.c_str());
         CHECK(object != 0);
         if (object == 0) {
             return {0, 0};
         }
-        const std::pair<u32, u32> place{get32(object + do_CurrentX), get32(object + do_CurrentY)};
+        const u32 x = get32(object + do_CurrentX);
+        const u32 y = get32(object + do_CurrentY);
         g_icon.free_object(object);
-        return place;
+        return x == kNoIconPosition ? std::pair{x, y}
+                                    : std::pair{x + kFrameLeft, y + kFrameTop};
     }
 
     void rescan(const std::string& path) {
@@ -1182,6 +1192,39 @@ void drawer_icons_keep_their_positions_and_use_the_grid() {
     // opening a second one.
     r.workbench.open_icon(root, tools);
     CHECK_EQ(r.find_window("HombreTest:Tools"), drawer);
+}
+
+// A place in an .info is the top left corner of the frame, as on 3.1: the
+// image stands four pixels in and three down from it.
+void an_icons_place_is_its_frames_corner() {
+    Rig r;
+    u32 error = 0;
+    std::vector<u8> info = icon_info(kWBTool, 0, 0);
+    const u8 place[8] = {0, 0, 0, 50, 0, 0, 0, 20};
+    std::memcpy(info.data() + do_CurrentX, place, sizeof place);
+    CHECK(g_dos.write_file("RAM:Placed.info", info.data(), static_cast<u32>(info.size()),
+                           error));
+    r.workbench.open_desktop();
+    r.workbench.open_icon(0, r.find_icon("Ram Disk"));
+    const u32 ram = r.find_window("Ram Disk:");
+    CHECK(ram != Workbench::kNoWindow);
+    const u32 icon = r.find_icon_in(ram, "Placed");
+    CHECK(icon != Workbench::kNoIcon);
+    CHECK_EQ(r.workbench.icon(icon).left, 54);
+    CHECK_EQ(r.workbench.icon(icon).top, 23);
+    const Workbench::DrawerWindow& w = r.workbench.window(ram);
+    // The frame's light corner, the blank rows inside it and nothing outside.
+    CHECK_EQ(r.window_pixel(w.window, w.inner_left + 50, w.inner_top + 20), 2u);
+    CHECK_EQ(r.window_pixel(w.window, w.inner_left + 52, w.inner_top + 21), 0u);
+    CHECK_EQ(r.window_pixel(w.window, w.inner_left + 49, w.inner_top + 20), 0u);
+
+    CHECK(r.workbench.snapshot_icon(ram, icon));
+    std::vector<u8> saved(info.size() + 64);
+    u32 got = 0;
+    CHECK(g_dos.read_file("RAM:Placed.info", saved.data(), static_cast<u32>(saved.size()), got,
+                          error));
+    CHECK(got > do_CurrentX + sizeof place);
+    CHECK(std::memcmp(saved.data() + do_CurrentX, place, sizeof place) == 0);
 }
 
 void clicks_select_and_double_click_opens() {
@@ -9019,7 +9062,7 @@ void png_icons_show_their_colours(ScreenKind kind) {
         light = encode_rgb(kind == ScreenKind::Argb32 ? PixFmt::Argb32 : PixFmt::Rgb16, red,
                            green, blue);
     }
-    CHECK_EQ(r.window_value(tools.window, tools.inner_left + classic.left - 3,
+    CHECK_EQ(r.window_value(tools.window, tools.inner_left + classic.left - 4,
                             tools.inner_top + classic.top - 3),
              light);  // the frame's light pen
 
@@ -9054,8 +9097,10 @@ void png_icons_show_their_colours(ScreenKind kind) {
     const u32 y_index = static_cast<u32>(icon_png::number_index(icon_png::attr::IconY));
     CHECK(attrs.has[x_index]);
     CHECK(attrs.has[y_index]);
-    CHECK_EQ(attrs.value[x_index], static_cast<u32>(r.workbench.icon(copy_id).left));
-    CHECK_EQ(attrs.value[y_index], static_cast<u32>(r.workbench.icon(copy_id).top));
+    CHECK_EQ(attrs.value[x_index] + kFrameLeft,
+             static_cast<u32>(r.workbench.icon(copy_id).left));
+    CHECK_EQ(attrs.value[y_index] + kFrameTop,
+             static_cast<u32>(r.workbench.icon(copy_id).top));
     if (mode_id != 0) {
         display_modes::configure_hombre(0, 0, 0);
     }
@@ -9168,6 +9213,7 @@ int main() {
     the_title_asks_avail_mem();
     the_title_counts_high_memory();
     drawer_icons_keep_their_positions_and_use_the_grid();
+    an_icons_place_is_its_frames_corner();
     clicks_select_and_double_click_opens();
     a_double_click_opens_when_the_button_comes_up();
     clicks_shift_adds_and_removes_on_release();

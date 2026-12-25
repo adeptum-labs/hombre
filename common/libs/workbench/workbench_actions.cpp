@@ -611,8 +611,8 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
             continue;
         }
         const bool no_place = into_icon || from_list || to_list;
-        const i32 left = no_place ? static_cast<i32>(kNoIconPosition) : new_left(icon);
-        const i32 top = no_place ? static_cast<i32>(kNoIconPosition) : new_top(icon);
+        const i32 left = no_place ? static_cast<i32>(kNoIconPosition) : new_left(icon) - kFrameOutX;
+        const i32 top = no_place ? static_cast<i32>(kNoIconPosition) : new_top(icon) - kFrameOutY;
         if (!transfer(icon, from, dest, left, top)) {
             continue;
         }

@@ -453,8 +453,8 @@ void Workbench::read_position(IconEntry& icon) {
     const u32 x = b.r32(icon.object + do_CurrentX);
     const u32 y = b.r32(icon.object + do_CurrentY);
     if (b.ok() && x != kNoIconPosition && y != kNoIconPosition) {
-        icon.left = static_cast<i32>(x);
-        icon.top = static_cast<i32>(y);
+        icon.left = static_cast<i32>(x + kFrameOutX);
+        icon.top = static_cast<i32>(y + kFrameOutY);
         icon.placed = true;
     }
 }

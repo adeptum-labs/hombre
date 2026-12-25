@@ -53,8 +53,8 @@ bool Workbench::snapshot_icon(u32 window_id, u32 icon_id) {
     char name[32];
     copy_text(name, sizeof name, icon.name);
     Bus b(*machine_);
-    b.w32(icon.object + do_CurrentX, static_cast<u32>(icon.left));
-    b.w32(icon.object + do_CurrentY, static_cast<u32>(icon.top));
+    b.w32(icon.object + do_CurrentX, static_cast<u32>(icon.left) - kFrameOutX);
+    b.w32(icon.object + do_CurrentY, static_cast<u32>(icon.top) - kFrameOutY);
     u32 error = 0;
     if (!b.ok() || !icon_->save_object(path, icon.object, error)) {
         show_error("cannot snapshot", name, error);

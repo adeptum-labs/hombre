@@ -100,8 +100,9 @@ inline constexpr u16 CHECKED = 0x0100;
 inline constexpr u32 mi_Flags = 12;
 
 // The raised frame round an icon's image, as on 3.1: how far its lines sit
-// out from the image on either side and above and below it.
-inline constexpr i32 kFrameOutX = 3;
+// out from the image on either side and above and below it. The place an icon
+// keeps is the frame's top left corner; IconEntry's is the image's.
+inline constexpr i32 kFrameOutX = 4;
 inline constexpr i32 kFrameOutY = 3;
 inline constexpr u32 kFrameShinePen = 2;
 inline constexpr u32 kFrameShadowPen = 1;
