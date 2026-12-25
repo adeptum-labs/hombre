@@ -127,21 +127,25 @@ constexpr u8 kUsaHiRepeatable[kHiKeys / 8] = {0x47, 0xFF, 0xFF, 0x7F, 0x00, 0x80
 // key, are filled in by init.
 constexpr u32 kUsaHiMap[kHiKeys] = {
     0, plain(0x08), 0, plain(0x0D),                          // space bs tab pad enter
-    qualified(0x0D, 0x0A), qualified(0x1B, 0x9B), plain(0x7F), 0,  // return esc del
-    0, 0, plain('-'), 0,                                     // 0x48 0x49 pad - 0x4B
+    qualified(0x0D, 0x0A), qualified(0x1B, 0x9B), plain(0x7F), 0,  // return esc del insert
+    0, 0, plain('-'), 0,                                     // page strings, pad -, F11
     0, 0, 0, 0,                                              // cursor strings
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                            // F1-F10 strings
     plain('('), plain(')'), plain('/'), plain('*'), plain('+'),  // pad ( ) / * +
     0,                                                       // help string
     0, 0, 0, 0, 0, 0, 0, 0,                                  // qualifier keys
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          // 0x68-0x77
+    0, 0, 0, 0, 0, 0,                                        // 0x68-0x6D
+    0, 0, 0, 0,                                              // pause, F12, home, end strings
+    0, 0, 0, 0, 0, 0,                                        // 0x72-0x77
 };
 
 constexpr u8 kUsaHiTypes[kHiKeys] = {
     KCF_DEAD | KCF_ALT, KC_NOQUAL,                           // space bs
     KCF_STRING | KCF_SHIFT, KC_NOQUAL,                       // tab pad enter
-    KCF_CONTROL, KCF_ALT, KC_NOQUAL, KCF_NOP,                // return esc del 0x47
-    KCF_NOP, KCF_NOP, KC_NOQUAL, KCF_NOP,                    // 0x48 0x49 pad - 0x4B
+    KCF_CONTROL, KCF_ALT, KC_NOQUAL,                         // return esc del
+    KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // insert, page up
+    KCF_STRING | KCF_SHIFT, KC_NOQUAL,                       // page down, pad -
+    KCF_STRING | KCF_SHIFT,                                  // F11
     KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // up down
     KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // right left
     KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // F1 F2
@@ -154,7 +158,9 @@ constexpr u8 kUsaHiTypes[kHiKeys] = {
     KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP,                      // shifts, caps
     KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP,                      // controls, alts
     KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP,    // 0x68-0x6D
-    KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP,    // 0x6E-0x73
+    KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // pause, F12
+    KCF_STRING | KCF_SHIFT, KCF_STRING | KCF_SHIFT,          // home, end
+    KCF_NOP, KCF_NOP,                                        // 0x72 0x73
     KCF_NOP, KCF_NOP, KCF_NOP, KCF_NOP,                      // 0x74-0x77
 };
 
@@ -169,6 +175,10 @@ struct UsaString {
 // the numeric pad keys do not shift.
 constexpr UsaString kUsaStrings[] = {
     {0x42, "\t", "\x9B" "Z"},          // tab
+    {0x47, "\x9B" "40~", "\x9B" "50~"},  // insert
+    {0x48, "\x9B" "41~", "\x9B" "51~"},  // page up
+    {0x49, "\x9B" "42~", "\x9B" "52~"},  // page down
+    {0x4B, "\x9B" "20~", "\x9B" "30~"},  // F11
     {0x4C, "\x9B" "A", "\x9B" "T"},    // up
     {0x4D, "\x9B" "B", "\x9B" "S"},    // down
     {0x4E, "\x9B" "C", "\x9B" " @"},   // right
@@ -184,6 +194,10 @@ constexpr UsaString kUsaStrings[] = {
     {0x58, "\x9B" "8~", "\x9B" "18~"},  // F9
     {0x59, "\x9B" "9~", "\x9B" "19~"},  // F10
     {0x5F, "\x9B" "?~", nullptr},       // help
+    {0x6E, "\x9B" "43~", "\x9B" "53~"},  // pause
+    {0x6F, "\x9B" "21~", "\x9B" "31~"},  // F12
+    {0x70, "\x9B" "44~", "\x9B" "54~"},  // home
+    {0x71, "\x9B" "45~", "\x9B" "55~"},  // end
 };
 
 // The descriptor tables of the dead-capable keys: a (flag, value) pair for

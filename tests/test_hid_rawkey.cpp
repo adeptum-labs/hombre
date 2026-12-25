@@ -102,6 +102,14 @@ void keypad_keys() {
 }
 
 void unknown_usages_map_to_nothing() {
+    CHECK_EQ(hid_to_amiga(0x44), 0x4B);  // F11
+    CHECK_EQ(hid_to_amiga(0x45), kNoAmigaKey);  // F12, the system monitor's
+    CHECK_EQ(hid_to_amiga(0x48), 0x6E);  // Pause
+    CHECK_EQ(hid_to_amiga(0x49), 0x5F);  // Insert, as Help
+    CHECK_EQ(hid_to_amiga(0x4A), 0x70);  // Home
+    CHECK_EQ(hid_to_amiga(0x4B), 0x48);  // Page Up
+    CHECK_EQ(hid_to_amiga(0x4D), 0x71);  // End
+    CHECK_EQ(hid_to_amiga(0x4E), 0x49);  // Page Down
     CHECK_EQ(hid_to_amiga(0x00), kNoAmigaKey);
     CHECK_EQ(hid_to_amiga(0x01), kNoAmigaKey);
     CHECK_EQ(hid_to_amiga(0x53), kNoAmigaKey);  // Num Lock

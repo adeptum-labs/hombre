@@ -69,7 +69,8 @@ inline constexpr u8 kModifierCodes[8] = {0x63, 0x60, 0x64, 0x66, 0x63, 0x61, 0x6
 }
 
 // The Amiga raw key code of a HID usage, kNoAmigaKey for a key the Amiga
-// keyboard has no counterpart to. Insert types Help.
+// keyboard has no counterpart to. Insert types Help, which an Amiga keyboard
+// has and a PC's lacks, and F12 is the system monitor's.
 constexpr u8 hid_to_amiga(u8 usage) {
     using namespace hid_rawkey_detail;
     if (usage >= 0x04 && usage <= 0x1D) {
@@ -103,8 +104,14 @@ constexpr u8 hid_to_amiga(u8 usage) {
     case 0x37: return 0x39;  // .
     case 0x38: return 0x3A;  // /
     case kUsageCapsLock: return kAmigaCapsLock;
+    case 0x44: return 0x4B;  // F11
+    case 0x48: return 0x6E;  // Pause
     case 0x49: return 0x5F;  // Insert, as Help
+    case 0x4A: return 0x70;  // Home
+    case 0x4B: return 0x48;  // Page Up
     case 0x4C: return 0x46;  // Delete
+    case 0x4D: return 0x71;  // End
+    case 0x4E: return 0x49;  // Page Down
     case 0x4F: return 0x4E;  // right
     case 0x50: return 0x4F;  // left
     case 0x51: return 0x4D;  // down

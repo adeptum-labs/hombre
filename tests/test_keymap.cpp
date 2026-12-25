@@ -192,6 +192,33 @@ void alt_characters_match_the_rom_map() {
     }
 }
 
+// The keys later keyboards added, as AmigaOS 3.1 has them in its map.
+void the_later_keys_type_their_sequences() {
+    Rig r;
+    const struct {
+        u32 code;
+        const char* normal;
+        const char* shifted;
+    } keys[] = {
+        {0x47, "\x9B" "40~", "\x9B" "50~"}, {0x48, "\x9B" "41~", "\x9B" "51~"},
+        {0x49, "\x9B" "42~", "\x9B" "52~"}, {0x4B, "\x9B" "20~", "\x9B" "30~"},
+        {0x6E, "\x9B" "43~", "\x9B" "53~"}, {0x6F, "\x9B" "21~", "\x9B" "31~"},
+        {0x70, "\x9B" "44~", "\x9B" "54~"}, {0x71, "\x9B" "45~", "\x9B" "55~"},
+    };
+    for (const auto& key : keys) {
+        for (const bool shift : {false, true}) {
+            const std::string expected = shift ? key.shifted : key.normal;
+            CHECK_EQ(r.map_raw(key.code, shift ? IEQUALIFIER_LSHIFT : 0), 4u);
+            for (u32 i = 0; i < 4; ++i) {
+                CHECK_EQ(r.get8(kOut + i), static_cast<u8>(expected[i]));
+            }
+        }
+    }
+    for (const u32 code : {0x68u, 0x6Du, 0x72u, 0x77u}) {
+        CHECK_EQ(r.map_raw(code, 0), 0u);
+    }
+}
+
 // What the keys type with Control on AmigaOS 3.1, whichever of a key's
 // characters stands for it.
 void control_characters_match_the_rom_map() {
@@ -335,6 +362,7 @@ int main() {
     keymap_library_opens_and_answers_its_default();
     raw_keys_type_their_characters();
     alt_characters_match_the_rom_map();
+    the_later_keys_type_their_sequences();
     control_characters_match_the_rom_map();
     dead_keys_make_nothing_and_accent_the_next_key();
     keys_without_a_dead_key_before_them_type_themselves();
