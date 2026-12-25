@@ -4147,6 +4147,77 @@ void the_wheel_scrolls_a_drawer() {
     CHECK_EQ(w.scroll_x, 0);
 }
 
+// A drawer saved with its view before its first icon opens with it. The
+// sliders cover that view until it is left.
+void a_drawer_opens_with_its_view_before_the_icons() {
+    {
+        Rig r(scroll_files(-2, -20));
+        const u32 drawer = open_long(r);
+        const Workbench::DrawerWindow& w = r.workbench.window(drawer);
+        CHECK_EQ(w.scroll_x, -2);
+        CHECK_EQ(w.scroll_y, -20);
+        // The icons show that much further right and down.
+        const u32 icon = r.find_icon_in(drawer, "Top");
+        r.click(drawer, 10 + 2 + 1, 10 + 20 + 1);
+        CHECK(w.clicks.is_selected(icon));
+
+        const u32 vert_info =
+            r.get32(r.workbench.scroll_gadget(drawer, Workbench::kScrollVert) + gg_SpecialInfo);
+        const u32 horiz_info =
+            r.get32(r.workbench.scroll_gadget(drawer, Workbench::kScrollHoriz) + gg_SpecialInfo);
+        CHECK_EQ(r.get16(horiz_info + pi_HorizBody), MAXBODY);
+        CHECK_EQ(r.get16(vert_info + pi_VertPot), 0u);
+        const u32 body = r.get16(vert_info + pi_VertBody);
+        CHECK(body < MAXBODY);
+
+        // Another size leaves the view where it is.
+        g_intuition.size_window_to(w.window, 300, 130);
+        r.workbench.pump();
+        CHECK_EQ(w.scroll_x, -2);
+        CHECK_EQ(w.scroll_y, -20);
+        g_intuition.size_window_to(w.window, 240, 110);
+        r.workbench.pump();
+        CHECK_EQ(r.get16(vert_info + pi_VertBody), body);
+
+        // The arrows go no further out, and back to the icons.
+        click_at(r, r.gadget_middle(drawer, Workbench::kScrollUp));
+        click_at(r, r.gadget_middle(drawer, Workbench::kScrollLeft));
+        CHECK_EQ(w.scroll_x, -2);
+        CHECK_EQ(w.scroll_y, -20);
+        click_at(r, r.gadget_middle(drawer, Workbench::kScrollRight));
+        CHECK_EQ(w.scroll_x, 0);
+        click_at(r, r.gadget_middle(drawer, Workbench::kScrollDown));
+        click_at(r, r.gadget_middle(drawer, Workbench::kScrollDown));
+        CHECK_EQ(w.scroll_y, -20 + 2 * Workbench::kScrollStep);
+        CHECK(r.get16(vert_info + pi_VertBody) > body);
+        for (i32 i = 0; i < 4; ++i) {
+            click_at(r, r.gadget_middle(drawer, Workbench::kScrollUp));
+        }
+        CHECK(w.scroll_y >= -Workbench::kScrollStep && w.scroll_y <= 0);
+    }
+    // A click on the track leaves the view, and the slider lets go of it.
+    {
+        Rig r(scroll_files(0, -60));
+        const u32 drawer = open_long(r);
+        const Workbench::DrawerWindow& w = r.workbench.window(drawer);
+        const u32 vert = r.workbench.scroll_gadget(drawer, Workbench::kScrollVert);
+        CHECK_EQ(w.scroll_y, -60);
+        CHECK_EQ(w.travel_y.first, -60);
+        const Rig::Box track = r.gadget_box(w.window, vert);
+        const i32 x = static_cast<i16>(r.get16(w.window + wd_LeftEdge)) + (track.x0 + track.x1) / 2;
+        const i32 y = static_cast<i16>(r.get16(w.window + wd_TopEdge)) + track.y1 - 1;
+        click_at(r, {x, y});
+        CHECK(w.scroll_y > -60);
+        CHECK_EQ(w.travel_y.first, std::min(w.scroll_y, 0));
+    }
+    // One no window coordinate reaches is brought back to the first.
+    {
+        Rig r(scroll_files(static_cast<i32>(0x80000000u), 0));
+        const u32 drawer = open_long(r);
+        CHECK_EQ(r.workbench.window(drawer).scroll_x, -32768);
+    }
+}
+
 void a_window_snapshot_keeps_its_scroll() {
     // A drawer kept scrolled opens scrolled, as far as its icons reach.
     {
@@ -9429,6 +9500,7 @@ int main() {
     border_gadgets_stay_when_a_drawer_turns_inactive();
     the_arrows_and_sliders_scroll_a_drawer();
     the_wheel_scrolls_a_drawer();
+    a_drawer_opens_with_its_view_before_the_icons();
     a_window_snapshot_keeps_its_scroll();
     drawers_open_below_the_screen_bar();
     every_disk_in_a_drive_gets_an_icon();

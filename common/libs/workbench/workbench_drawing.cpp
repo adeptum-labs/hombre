@@ -143,44 +143,44 @@ LabelPlace label_place(const IconArt& art, const Workbench::IconEntry& icon,
     return place;
 }
 
-// One axis of a window's view, inner wide over icons from min to max
-// (min is never past the origin): it scrolls from min to the furthest
-// point that still shows max, and never less far than the origin, so the
-// view a window opens with is always one it can keep.
-i32 scroll_limit(i32 max, i32 inner) { return max - inner > 0 ? max - inner : 0; }
+// One axis of a window's view, inner wide over icons that end at max: the
+// furthest point it is kept at, which still shows max and is never before
+// the origin.
+i32 scroll_limit(i32 max, i32 inner) { return std::max(max - inner, 0); }
 
-u32 slider_body(i32 min, i32 max, i32 inner) {
-    const i32 travel = scroll_limit(max, inner) - min;
-    if (inner <= 0 || travel <= 0) {
+// The slider covers the icons from min to max and the view at scroll, which
+// a drawer may have been saved with before its first icon.
+Workbench::Travel slider_travel(i32 min, i32 max, i32 inner, i32 scroll) {
+    return {std::min(min, scroll), std::max(max - inner, scroll)};
+}
+
+u32 slider_body(const Workbench::Travel& travel, i32 inner) {
+    const i32 length = travel.last - travel.first;
+    if (inner <= 0 || length <= 0) {
         return ndk::MAXBODY;
     }
-    const u64 total = static_cast<u64>(travel) + static_cast<u64>(inner);
+    const u64 total = static_cast<u64>(length) + static_cast<u64>(inner);
     return static_cast<u32>(static_cast<u64>(inner) * ndk::MAXBODY / total);
 }
 
-u32 slider_pot(i32 min, i32 max, i32 inner, i32 scroll) {
-    const i32 travel = scroll_limit(max, inner) - min;
-    if (travel <= 0) {
+u32 slider_pot(const Workbench::Travel& travel, i32 scroll) {
+    const i32 length = travel.last - travel.first;
+    if (length <= 0) {
         return 0;
     }
-    const u64 offset = static_cast<u64>(scroll - min);
-    return static_cast<u32>((offset * ndk::MAXPOT + static_cast<u64>(travel) / 2) /
-                            static_cast<u64>(travel));
+    const u64 offset = static_cast<u64>(scroll - travel.first);
+    return static_cast<u32>((offset * ndk::MAXPOT + static_cast<u64>(length) / 2) /
+                            static_cast<u64>(length));
 }
 
-i32 scroll_of_pot(i32 min, i32 max, i32 inner, u32 pot) {
-    const i32 travel = scroll_limit(max, inner) - min;
-    if (travel <= 0) {
-        return min;
+i32 scroll_of_pot(const Workbench::Travel& travel, u32 pot) {
+    const i32 length = travel.last - travel.first;
+    if (length <= 0) {
+        return travel.first;
     }
-    return min + static_cast<i32>((static_cast<u64>(pot) * static_cast<u64>(travel) +
-                                   ndk::MAXPOT / 2) /
-                                  ndk::MAXPOT);
-}
-
-i32 clamp_scroll(i32 scroll, i32 min, i32 max, i32 inner) {
-    const i32 limit = scroll_limit(max, inner);
-    return scroll < min ? min : (scroll > limit ? limit : scroll);
+    return travel.first + static_cast<i32>((static_cast<u64>(pot) * static_cast<u64>(length) +
+                                            ndk::MAXPOT / 2) /
+                                           ndk::MAXPOT);
 }
 
 }  // namespace
@@ -530,8 +530,10 @@ Workbench::Extent Workbench::extent(u32 window_id) const {
     return e;
 }
 
-// Keeps the view inside the window's icons and sets the sliders to it; a
-// window without scroll gadgets shows its icons from the origin.
+// Keeps the view from passing the end of the window's icons and sets the
+// sliders to it. A view before the first icon stays, as a drawer can be
+// saved with one; a list has none. A window without scroll gadgets shows its
+// icons from the origin.
 void Workbench::update_scroll(DrawerWindow& w) {
     if (w.gadgets == 0) {
         w.scroll_x = 0;
@@ -539,8 +541,14 @@ void Workbench::update_scroll(DrawerWindow& w) {
         return;
     }
     const Extent e = extent(w.id);
-    w.scroll_x = clamp_scroll(w.scroll_x, e.min_x, e.max_x, w.inner_width);
-    w.scroll_y = clamp_scroll(w.scroll_y, e.min_y, e.max_y, w.inner_height);
+    if (workbench_list::is_list(w.view)) {
+        w.scroll_x = std::max(w.scroll_x, 0);
+        w.scroll_y = std::max(w.scroll_y, 0);
+    }
+    w.scroll_x = std::min(w.scroll_x, scroll_limit(e.max_x, w.inner_width));
+    w.scroll_y = std::min(w.scroll_y, scroll_limit(e.max_y, w.inner_height));
+    w.travel_x = slider_travel(e.min_x, e.max_x, w.inner_width, w.scroll_x);
+    w.travel_y = slider_travel(e.min_y, e.max_y, w.inner_height, w.scroll_y);
     Bus b(*machine_);
     for (u32 i = 0; i < kSliders; ++i) {
         const bool vertical = kScrollSpecs[i].id == kScrollVert;
@@ -552,11 +560,11 @@ void Workbench::update_scroll(DrawerWindow& w) {
         u32 hbody = ndk::MAXBODY;
         u32 vbody = ndk::MAXBODY;
         if (vertical) {
-            vpot = slider_pot(e.min_y, e.max_y, w.inner_height, w.scroll_y);
-            vbody = slider_body(e.min_y, e.max_y, w.inner_height);
+            vpot = slider_pot(w.travel_y, w.scroll_y);
+            vbody = slider_body(w.travel_y, w.inner_height);
         } else {
-            hpot = slider_pot(e.min_x, e.max_x, w.inner_width, w.scroll_x);
-            hbody = slider_body(e.min_x, e.max_x, w.inner_width);
+            hpot = slider_pot(w.travel_x, w.scroll_x);
+            hbody = slider_body(w.travel_x, w.inner_width);
         }
         // Only a slider that changes is drawn again.
         if (b.r16(pi + ndk::pi_HorizPot) == hpot && b.r16(pi + ndk::pi_VertPot) == vpot &&
@@ -575,8 +583,8 @@ void Workbench::scroll_by(u32 window_id, i32 dx, i32 dy) {
     DrawerWindow& w = *found;
     const i32 old_x = w.scroll_x;
     const i32 old_y = w.scroll_y;
-    w.scroll_x += dx;
-    w.scroll_y += dy;
+    w.scroll_x = std::max(w.scroll_x + dx, w.travel_x.first);
+    w.scroll_y = std::max(w.scroll_y + dy, w.travel_y.first);
     update_scroll(w);
     if (w.scroll_x != old_x || w.scroll_y != old_y) {
         paint_window(w);
@@ -599,9 +607,8 @@ void Workbench::follow_sliders(u32 window_id) {
     if (!b.ok()) {
         return;
     }
-    const Extent e = extent(window_id);
-    const i32 x = scroll_of_pot(e.min_x, e.max_x, w.inner_width, hpot);
-    const i32 y = scroll_of_pot(e.min_y, e.max_y, w.inner_height, vpot);
+    const i32 x = scroll_of_pot(w.travel_x, hpot);
+    const i32 y = scroll_of_pot(w.travel_y, vpot);
     if (x != w.scroll_x || y != w.scroll_y) {
         w.scroll_x = x;
         w.scroll_y = y;
@@ -639,6 +646,11 @@ u32 Workbench::scroll_gadget(u32 window_id, u16 id) const {
 void Workbench::scroll_message(u32 window_id, u32 idcmp_class, u16 id) {
     if (id == kScrollVert || id == kScrollHoriz) {
         follow_sliders(window_id);
+        // Once let go, the sliders no longer cover a view that was left.
+        if (DrawerWindow* w = find_window(window_id);
+            w != nullptr && idcmp_class == ndk::IDCMP_GADGETUP) {
+            update_scroll(*w);
+        }
     } else if (idcmp_class == ndk::IDCMP_GADGETDOWN) {
         // TODO: repeat while the arrow is held, once Intuition sends
         // IDCMP_INTUITICKS.

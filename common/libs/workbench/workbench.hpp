@@ -167,6 +167,12 @@ public:
         u64 last_us_ = 0;
     };
 
+    // The first and the last view along one axis that a slider reaches.
+    struct Travel {
+        i32 first = 0;
+        i32 last = 0;
+    };
+
     // An open window of the desktop: the root window (kRootWindow), a
     // backdrop or an ordinary window, or a drawer. clip is a Region of its
     // inner area that the Workbench's drawing stays inside, so icons past the
@@ -192,6 +198,9 @@ public:
         // The drawer point shown at the inner area's top-left corner.
         i32 scroll_x = 0;
         i32 scroll_y = 0;
+        // What the sliders were last set to move over.
+        Travel travel_x;
+        Travel travel_y;
         // All Files: an icon for every file and drawer without an .info.
         bool show_all = false;
         // How the window shows its files: as icons or as a list.

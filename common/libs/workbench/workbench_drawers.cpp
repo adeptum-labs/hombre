@@ -711,9 +711,11 @@ void Workbench::open_drawer_window(const char* path, const char* name, u32 objec
     drawer.gauge = gauge;
     drawer.toolbar = toolbar;
     intuition_->set_size_hook(window, &Workbench::window_sized, this);
-    // The view a snapshot kept; drawing keeps it inside the icons.
-    drawer.scroll_x = scroll_x;
-    drawer.scroll_y = scroll_y;
+    // The view a snapshot kept; drawing keeps it from passing the icons'
+    // end. Window coordinates are 16 bits, so none starts further back.
+    constexpr i32 kFirstCoordinate = -32768;
+    drawer.scroll_x = std::max(scroll_x, kFirstCoordinate);
+    drawer.scroll_y = std::max(scroll_y, kFirstCoordinate);
     drawer.show_all = show_all;
     drawer.view = view;
     const u32 drawer_id = drawer.id;
