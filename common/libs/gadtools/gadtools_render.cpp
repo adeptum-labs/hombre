@@ -132,25 +132,17 @@ struct PaletteGrid {
     i32 cell_w = 0;
     i32 cell_h = 0;
     i32 colors = 0;
-    Rect indicator{0, 0, -1, -1};
 };
 
 PaletteGrid palette_grid(Bus& b, u32 gadget, i32 left, i32 top, i32 right, i32 bottom) {
     PaletteGrid g;
     g.colors = static_cast<i32>(b.r16(gadget + gt_Count));
-    const i32 ind_w = static_cast<i32>(b.r16(gadget + gt_IndicatorWidth));
-    const i32 ind_h = static_cast<i32>(b.r16(gadget + gt_IndicatorHeight));
-    i32 x0 = left + 2;
-    i32 y0 = top + 2;
+    // GTPA_IndicatorWidth and GTPA_IndicatorHeight ask for a box of the
+    // current colour, which gadtools stopped drawing with version 39.
+    const i32 x0 = left + 2;
+    const i32 y0 = top + 1;
     const i32 x1 = right - 2;
-    const i32 y1 = bottom - 2;
-    if (ind_w > 0) {
-        g.indicator = Rect{x0, y0, x0 + ind_w - 1, y1};
-        x0 += ind_w + 2;
-    } else if (ind_h > 0) {
-        g.indicator = Rect{x0, y0, x1, y0 + ind_h - 1};
-        y0 += ind_h + 2;
-    }
+    const i32 y1 = bottom - 1;
     const i32 w = x1 - x0 + 1;
     const i32 h = y1 - y0 + 1;
     g.x = x0;
@@ -364,44 +356,28 @@ void GadTools::draw_palette(Bus& b, u32 rp, u32 gadget, i32 left, i32 top, i32 r
     Graphics& gfx = *graphics_;
     const PaletteGrid g = palette_grid(b, gadget, left, top, right, bottom);
     const u32 color = b.r32(gadget + gt_Number);
-    if (g.indicator.x1 >= g.indicator.x0) {
-        gfx.set_pens(rp, color, 0, ndk::JAM1);
-        gfx.rect_fill(rp, g.indicator.x0 + 1, g.indicator.y0 + 1, g.indicator.x1 - 1,
-                      g.indicator.y1 - 1);
-        gfx.set_pens(rp, kShadowPen, 0, ndk::JAM1);
-        gfx.move(rp, g.indicator.x0, g.indicator.y1);
-        gfx.draw_line(rp, g.indicator.x0, g.indicator.y0);
-        gfx.draw_line(rp, g.indicator.x1, g.indicator.y0);
-        gfx.set_pens(rp, kShinePen, 0, ndk::JAM1);
-        gfx.move(rp, g.indicator.x1, g.indicator.y0 + 1);
-        gfx.draw_line(rp, g.indicator.x1, g.indicator.y1);
-        gfx.draw_line(rp, g.indicator.x0 + 1, g.indicator.y1);
-    }
     for (i32 i = 0; i < g.colors; ++i) {
         const i32 cx = g.x + (i % g.columns) * g.cell_w;
         const i32 cy = g.y + (i / g.columns) * g.cell_h;
+        const i32 x1 = cx + g.cell_w - 1;
+        const i32 y1 = cy + g.cell_h - 1;
         const u32 pen = palette_pen(b, gadget, i);
-        const i32 inset = g.cell_w > 4 && g.cell_h > 4 ? 1 : 0;
-        gfx.set_pens(rp, pen, 0, ndk::JAM1);
-        gfx.rect_fill(rp, cx + inset, cy + inset, cx + g.cell_w - 1 - inset,
-                      cy + g.cell_h - 1 - inset);
-        if (pen == color) {
-            // The chosen colour is framed black inside white.
-            gfx.set_pens(rp, kShinePen, 0, ndk::JAM1);
-            gfx.move(rp, cx, cy);
-            gfx.draw_line(rp, cx + g.cell_w - 1, cy);
-            gfx.draw_line(rp, cx + g.cell_w - 1, cy + g.cell_h - 1);
-            gfx.draw_line(rp, cx, cy + g.cell_h - 1);
-            gfx.draw_line(rp, cx, cy);
-            if (g.cell_w > 4 && g.cell_h > 4) {
-                gfx.set_pens(rp, kTextPen, 0, ndk::JAM1);
-                gfx.move(rp, cx + 1, cy + 1);
-                gfx.draw_line(rp, cx + g.cell_w - 2, cy + 1);
-                gfx.draw_line(rp, cx + g.cell_w - 2, cy + g.cell_h - 2);
-                gfx.draw_line(rp, cx + 1, cy + g.cell_h - 2);
-                gfx.draw_line(rp, cx + 1, cy + 1);
-            }
+        if (g.cell_w <= 6 || g.cell_h <= 4) {
+            gfx.set_pens(rp, pen, 0, ndk::JAM1);
+            gfx.rect_fill(rp, cx, cy, x1, y1);
+            continue;
         }
+        if (pen == color) {
+            // The chosen colour is sunk in.
+            gfx.set_pens(rp, kShadowPen, 0, ndk::JAM1);
+            gfx.rect_fill(rp, cx, cy, x1, cy);
+            gfx.rect_fill(rp, cx, cy, cx + 1, y1);
+            gfx.set_pens(rp, kShinePen, 0, ndk::JAM1);
+            gfx.rect_fill(rp, x1, cy, x1, y1);
+            gfx.rect_fill(rp, cx + 1, y1, x1, y1);
+        }
+        gfx.set_pens(rp, pen, 0, ndk::JAM1);
+        gfx.rect_fill(rp, cx + 2, cy + 1, x1 - 1, y1 - 1);
     }
 }
 
@@ -1094,13 +1070,19 @@ bool GadTools::render(u32 window, u32 rp, u32 gadget) {
 
 // A disabled gadget is drawn over with a dot of the text pen at every fourth
 // pixel of the window, two columns further on in every other row, as
-// Intuition ghosts its gadgets.
+// Intuition ghosts its gadgets. In a themed look the dots are of the grey
+// that a disabled button's text has.
 void GadTools::ghost(u32 rp, u32 flags, i32 left, i32 top, i32 right, i32 bottom) {
     if ((flags & ndk::GFLG_DISABLED) == 0) {
         return;
     }
     Graphics& gfx = *graphics_;
-    gfx.set_pens(rp, kTextPen, 0, ndk::JAM1);
+    const chrome::Skin skin = gadget_skin(rp);
+    const bool themed = skin == chrome::Skin::OS4 || skin == chrome::Skin::Elementary;
+    Bus b(*machine_);
+    const chrome::Look look{chrome::rastport_depth(b, rp)};
+    const u32 ink = themed ? look(chrome::kMenuGhostPen) : kTextPen;
+    gfx.set_pens(rp, ink, 0, ndk::JAM1);
     for (i32 y = top; y <= bottom; ++y) {
         const i32 first = (y & 1) == 0 ? 1 : 3;
         for (i32 x = left + ((first - left) & 3); x <= right; x += 4) {

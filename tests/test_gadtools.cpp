@@ -2205,6 +2205,33 @@ void a_label_beside_a_themed_gadget_is_in_the_text_pen() {
     chrome::set_theme(before);
 }
 
+// A palette of eight colours is eight equal cells side by side, whatever
+// indicator is asked for, and the chosen one is sunk in.
+void a_palette_shows_its_colours_and_no_indicator() {
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    const u32 rp = make_surface(r, 3);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    put_new_gadget(r, 20, 40, 285, 20, 0, 1, 0, 0);
+    const u32 palette = create_gadget(
+        r, g, PALETTE_KIND, context,
+        r.tags(kTags, {{GTPA_Depth, 3}, {GTPA_Color, 3}, {0x80080013, 32}, {TAG_DONE, 0}}));
+    CHECK(palette != 0);
+    CHECK(g.render(0, rp, palette));
+    for (u32 pen = 0; pen < 8; ++pen) {
+        const i32 x = 22 + 35 * static_cast<i32>(pen);
+        CHECK_EQ(read_pixel(r, rp, x + 2, 42), pen);
+        CHECK_EQ(read_pixel(r, rp, x + 33, 57), pen);
+        CHECK_EQ(read_pixel(r, rp, x, 50), pen == 3 ? kShadowPen : 0u);
+        CHECK_EQ(read_pixel(r, rp, x + 34, 50), pen == 3 ? kShinePen : 0u);
+    }
+    u16 code = 0;
+    CHECK(g.release(0, palette, 40, 10, code));
+    CHECK_EQ(code, 1u);
+}
+
 // GTLV_ItemHeight is the height of a list view's rows, and the text of a
 // higher row stands in its middle.
 void a_list_views_rows_take_the_height_asked_for() {
@@ -2342,6 +2369,7 @@ int main() {
     the_wheel_scrolls_the_list_view_under_the_pointer();
     checkboxes_toggle_and_report_their_state();
     disabled_gadgets_are_dotted();
+    a_palette_shows_its_colours_and_no_indicator();
     a_label_beside_a_themed_gadget_is_in_the_text_pen();
     a_list_views_rows_take_the_height_asked_for();
     sliders_carry_levels_and_list_views_pick_rows();
