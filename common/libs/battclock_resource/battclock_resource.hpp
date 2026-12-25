@@ -41,6 +41,8 @@ class BattClockResource {
 public:
     // The host time in microseconds.
     using ClockFn = u64 (*)(void* ctx);
+    // Takes the time a program set, in seconds since 1978.
+    using SetFn = void (*)(void* ctx, u32 seconds);
 
     // Makes battclock.resource and adds it to exec's resource list. exec
     // must be initialised. False if exec runs out of memory or native ids.
@@ -50,6 +52,11 @@ public:
     // Sets the clock to seconds since 1 January 1978, from now on.
     // helper: sets the clock from the machine's real-time clock
     void set_time(u32 seconds);
+
+    // Hands each time WriteBattClock sets to the machine's own clock. Gone
+    // after init. ResetBattClock is not handed on: 1978 is no date for a PC.
+    // helper: sets Hombre up
+    void set_writer(SetFn write, void* ctx);
 
     // helper: gives the base
     u32 base() const { return base_; }
@@ -63,6 +70,8 @@ private:
 
     ClockFn now_us_ = nullptr;
     void* clock_ctx_ = nullptr;
+    SetFn write_ = nullptr;
+    void* write_ctx_ = nullptr;
     u32 base_ = 0;
     bool set_ = false;
     u32 seconds_ = 0;  // what the clock showed at set_at_us_

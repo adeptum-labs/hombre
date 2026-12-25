@@ -65,6 +65,10 @@ u64 g_now_us = 0;
 
 u64 now_us(void*) { return g_now_us; }
 
+void add_written(void* ctx, u32 seconds) {
+    static_cast<std::vector<u32>*>(ctx)->push_back(seconds);
+}
+
 // The shared rig with exec, layers.library, dos and icon.library over it.
 class Rig : public GuestRig {
 public:
@@ -296,9 +300,9 @@ void expansion_library_has_no_boards() {
 }
 
 // battclock.resource is on the resource list. Its clock reads 0 until it is
-// set, then counts whole seconds with the host time; WriteBattClock sets it,
-// ResetBattClock puts it back to the start of 1978, and the two private
-// vectors return 0 instead of ending the run.
+// set, then counts whole seconds with the host time; WriteBattClock sets it
+// for the machine's own clock too, ResetBattClock puts it back to the start
+// of 1978, and the two private vectors return 0 instead of ending the run.
 void battclock_resource_keeps_the_time() {
     Rig r;
     r.m.cpu.a[1] = r.str(kData, "battclock.resource");
@@ -316,6 +320,8 @@ void battclock_resource_keeps_the_time() {
     g_now_us += 2500000;
     CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 1002u);
 
+    std::vector<u32> written;
+    g_battclock.set_writer(add_written, &written);
     r.m.cpu.d[0] = 50000;
     CHECK_EQ(r.call(base, battclock_lvo::WriteBattClock), ExitReason::Halt);
     CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 50000u);
@@ -326,6 +332,7 @@ void battclock_resource_keeps_the_time() {
     CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 0u);
     g_now_us += 3000000;
     CHECK_EQ(r.result(base, battclock_lvo::ReadBattClock), 3u);
+    CHECK(written == std::vector<u32>{50000});
 
     for (u32 lvo : {battclock_lvo::Private1, battclock_lvo::Private2}) {
         r.m.cpu.d[0] = 0x12345678;

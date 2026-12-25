@@ -45,7 +45,14 @@ struct BattClockNatives {
     static void read(void* ctx, Machine& m) { native::set_result(m, of(ctx).seconds_now()); }
 
     // WriteBattClock(time D0)
-    static void write(void* ctx, Machine& m) { of(ctx).set_time(m.cpu.d[0]); }
+    static void write(void* ctx, Machine& m) {
+        BattClockResource& clock = of(ctx);
+        const u32 seconds = m.cpu.d[0];
+        clock.set_time(seconds);
+        if (clock.write_ != nullptr) {
+            clock.write_(clock.write_ctx_, seconds);
+        }
+    }
 
     // The two private vectors, which no program is to call, give 0.
     static void nothing(void*, Machine& m) { native::set_result(m, 0); }
@@ -73,14 +80,14 @@ bool BattClockResource::init(Machine&, Exec& exec, ClockFn now_us, void* ctx) {
     base_ = 0;
     now_us_ = now_us;
     clock_ctx_ = ctx;
+    write_ = nullptr;
+    write_ctx_ = nullptr;
     set_ = false;
     seconds_ = 0;
     set_at_us_ = 0;
     for (const Function& f : kFunctions) {
         vectors_[f.lvo / ndk::LIB_VECTSIZE - 1] = NativeVector{f.fn, f.name};
     }
-    // TODO: WriteBattClock does not reach the PC's real-time clock, so the
-    // time it sets lasts until the machine restarts.
     base_ = exec.make_native_resource(kName, kHombreLibVersion, vectors_, kVectors, this);
     return base_ != 0;
 }
@@ -89,6 +96,11 @@ void BattClockResource::set_time(u32 seconds) {
     seconds_ = seconds;
     set_at_us_ = now_us_ != nullptr ? now_us_(clock_ctx_) : 0;
     set_ = true;
+}
+
+void BattClockResource::set_writer(SetFn write, void* ctx) {
+    write_ = write;
+    write_ctx_ = ctx;
 }
 
 u32 BattClockResource::seconds_now() const {
