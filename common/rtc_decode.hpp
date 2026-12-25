@@ -121,4 +121,35 @@ inline bool rtc_decode(const RtcRegisters& r, CivilTime& out) {
     return true;
 }
 
+// The registers that show the time in the format status_b selects, which is
+// left as it is. now is what the chip holds: only a register that holds a
+// century, as rtc_decode takes one, is given the new one, as on some machines
+// it is another setting's. False for a year outside 1900 to 2199.
+inline bool rtc_encode(const CivilTime& time, const RtcRegisters& now, RtcRegisters& out) {
+    if (time.year < 1900u || time.year > 2199u) {
+        return false;
+    }
+    const bool binary = (now.status_b & 0x04u) != 0u;
+    const auto raw = [binary](u32 value) {
+        return static_cast<u8>(binary ? value : value / 10u << 4 | value % 10u);
+    };
+    u8 hours = raw(time.hour);
+    if ((now.status_b & 0x02u) == 0u) {
+        const u32 hour = time.hour % 12u;
+        hours = static_cast<u8>(raw(hour == 0u ? 12u : hour) | (time.hour >= 12u ? 0x80u : 0u));
+    }
+    u32 century = 0;
+    const bool has_century = detail::decode_rtc_byte(now.century, binary, century) &&
+                             century >= 19u && century <= 21u;
+    out = RtcRegisters{raw(time.second),
+                       raw(time.minute),
+                       hours,
+                       raw(time.day),
+                       raw(time.month),
+                       raw(time.year % 100u),
+                       has_century ? raw(time.year / 100u) : now.century,
+                       now.status_b};
+    return true;
+}
+
 }  // namespace hombre

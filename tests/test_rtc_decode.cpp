@@ -24,6 +24,8 @@
 #include "check.hpp"
 #include "rtc_decode.hpp"
 
+#include <initializer_list>
+
 using namespace hombre;
 
 namespace {
@@ -151,9 +153,40 @@ void invalid_month_fails() {
     CHECK(!rtc_decode(sec_60, out));
 }
 
+// A time encoded in each format reads back as itself, and a register that
+// held no century keeps what it held.
+void encoded_times_read_back() {
+    const CivilTime times[] = {{2026, 12, 25, 0, 0, 0},    {2026, 12, 25, 11, 59, 59},
+                               {2024, 2, 29, 12, 0, 1},    {2031, 5, 17, 23, 20, 30},
+                               {1999, 12, 31, 13, 45, 10}};
+    for (const u8 status_b : {u8{0x00}, u8{0x02}, u8{0x04}, u8{0x06}}) {
+        for (const CivilTime& time : times) {
+            const u8 century = (status_b & 0x04) != 0 ? 20 : 0x20;
+            const RtcRegisters now{0, 0, 0, 1, 1, 7, century, status_b};
+            RtcRegisters raw{};
+            CivilTime back{};
+            CHECK(rtc_encode(time, now, raw));
+            CHECK_EQ(raw.status_b, status_b);
+            CHECK(rtc_decode(raw, back));
+            CHECK_EQ(back.year, time.year);
+            CHECK_EQ(back.month, time.month);
+            CHECK_EQ(back.day, time.day);
+            CHECK_EQ(back.hour, time.hour);
+            CHECK_EQ(back.minute, time.minute);
+            CHECK_EQ(back.second, time.second);
+        }
+    }
+    RtcRegisters raw{};
+    const RtcRegisters other{0, 0, 0, 1, 1, 7, 0x5A, 0x02};
+    CHECK(rtc_encode(times[0], other, raw));
+    CHECK_EQ(raw.century, 0x5Au);
+    CHECK(!rtc_encode(CivilTime{2200, 1, 1, 0, 0, 0}, other, raw));
+}
+
 }  // namespace
 
 int main() {
+    encoded_times_read_back();
     bcd_24h();
     binary_24h();
     bcd_12h_pm();
