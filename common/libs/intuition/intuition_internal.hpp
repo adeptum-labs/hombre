@@ -999,8 +999,6 @@ struct IntuitionNatives {
 
     static constexpr u32 kItTopEdge = 6;
 
-    static constexpr u32 kItChain = 64;
-
     static u32 read_itext(Bus& b, u32 it, u8* out);
     static u32 open_itext_font(Intuition& in, Bus& b, u32 it);
     static void intui_text_length(void* ctx, Machine& m);

@@ -43,8 +43,6 @@ constexpr u32 kDriFlags = 18;
 // strips carry.
 constexpr u32 kDriNewLook = 1;
 
-constexpr u32 kMaxImageChain = 64;
-
 // The outline of a selection box is two rings of dashes, the outer one
 // through the box's corners and the inner one against it, each dash this
 // long. Where the outer ring is dark the inner one is light and the other
@@ -295,7 +293,7 @@ void Intuition::report_mouse_body(u32 window, bool on) {
 Rect Intuition::drag_icon_rect(Bus& b, const DragIcon& icon) const {
     Rect all{0, 0, -1, -1};
     u32 current = icon.image;
-    for (u32 step = 0; current != 0 && step < kMaxImageChain; ++step) {
+    for (ListLoop loop; current != 0 && !loop.met(current);) {
         const i32 left = icon.x + static_cast<i16>(b.r16(current + image::LeftEdge));
         const i32 top = icon.y + static_cast<i16>(b.r16(current + image::TopEdge));
         const i32 width = static_cast<i16>(b.r16(current + image::Width));
@@ -525,7 +523,7 @@ void Intuition::draw_image_view(Bus& b, const raster::RastPortView& view, u32 im
     const i64 origin_x = static_cast<i64>(left) + view.origin_x;
     const i64 origin_y = static_cast<i64>(top) + view.origin_y;
     u32 current = image;
-    for (u32 step = 0; current != 0 && step < kMaxImageChain; ++step) {
+    for (ListLoop loop; current != 0 && !loop.met(current);) {
         const i32 img_left = static_cast<i16>(b.r16(current + image::LeftEdge));
         const i32 img_top = static_cast<i16>(b.r16(current + image::TopEdge));
         const i32 width = static_cast<i16>(b.r16(current + image::Width));
@@ -652,7 +650,7 @@ void Intuition::erase_image_body(u32 rp, u32 image, i32 left, i32 top) {
     const i64 origin_x = static_cast<i64>(left) + view.origin_x;
     const i64 origin_y = static_cast<i64>(top) + view.origin_y;
     u32 current = image;
-    for (u32 step = 0; current != 0 && step < kMaxImageChain; ++step) {
+    for (ListLoop loop; current != 0 && !loop.met(current);) {
         const i32 img_left = static_cast<i16>(b.r16(current + image::LeftEdge));
         const i32 img_top = static_cast<i16>(b.r16(current + image::TopEdge));
         const i32 width = static_cast<i16>(b.r16(current + image::Width));

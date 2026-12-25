@@ -13935,6 +13935,79 @@ void intuitext_is_measured_and_printed_in_its_font() {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::IntuiTextLength), 35u);
 }
 
+// However many Borders, IntuiTexts or Images a program chains, all are
+// drawn, and a chain that loops back ends.
+void long_chains_are_drawn_to_their_end() {
+    constexpr u32 kLinks = 100;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 50, 300, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const auto draw = [&](u32 lvo, u32 first, u32 top) {
+        r.cpu().a[0] = r.get32(window + wd_RPort);
+        r.cpu().a[1] = first;
+        r.cpu().d[0] = 20;
+        r.cpu().d[1] = top;
+        CHECK_EQ(r.call(Base::Intuition, lvo), ExitReason::Halt);
+    };
+    const auto marks = [&](i32 y) {
+        u32 count = 0;
+        for (u32 i = 0; i < kLinks; ++i) {
+            count += window_pixel(r, window, 20 + 2 * static_cast<i32>(i), y) == 1 ? 1 : 0;
+        }
+        return count;
+    };
+    constexpr u32 kLinkBytes = 20;
+    const u32 links = r.exec.raw_alloc(kLinks * kLinkBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(links != 0);
+    const u32 points = kBuffer;
+    r.put32(points, 0);
+    for (const bool looped : {false, true}) {
+        const i32 y = looped ? 50 : 20;
+        const auto next_of = [&](u32 i) {
+            return i + 1 < kLinks ? links + (i + 1) * kLinkBytes : (looped ? links : 0);
+        };
+        for (u32 i = 0; i < kLinks; ++i) {
+            const u32 at = links + i * kLinkBytes;
+            r.put16(at, 2 * i);
+            r.put16(at + 2, 0);
+            r.put8(at + 4, 1);
+            r.put8(at + 5, 0);
+            r.put8(at + 6, JAM1);
+            r.put8(at + 7, 1);
+            r.put32(at + 8, points);
+            r.put32(at + 12, next_of(i));
+        }
+        draw(intuition_lvo::DrawBorder, links, static_cast<u32>(y));
+        CHECK_EQ(marks(y), kLinks);
+        for (u32 i = 0; i < kLinks; ++i) {
+            put_image(r, links + i * kLinkBytes, 2 * static_cast<i32>(i), 0, 1, 1, 0, 0, 0, 1,
+                      next_of(i));
+        }
+        draw(intuition_lvo::DrawImage, links, static_cast<u32>(y + 5));
+        CHECK_EQ(marks(y + 5), kLinks);
+        r.str(kTitle, "|");
+        for (u32 i = 0; i < kLinks; ++i) {
+            const u32 at = links + i * kLinkBytes;
+            r.put32(at, 0x01000000);
+            r.put16(at + 4, 2 * i);
+            r.put16(at + 6, 0);
+            r.put32(at + 8, 0);
+            r.put32(at + 12, kTitle);
+            r.put32(at + 16, next_of(i));
+        }
+        draw(intuition_lvo::PrintIText, links, static_cast<u32>(y + 10));
+        bool last_drawn = false;
+        for (u32 x = 0; x < 8; ++x) {
+            const i32 at = static_cast<i32>(20 + 2 * (kLinks - 1) + x);
+            last_drawn = last_drawn || window_pixel(r, window, at, y + 12) == 1;
+        }
+        CHECK(last_drawn);
+    }
+}
+
 void intuitext_borders_and_blocking_requests() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -15754,6 +15827,7 @@ int main() {
     a_string_gadget_is_edited_from_the_keyboard();
     a_long_int_gadget_takes_only_numbers_and_keeps_the_value();
     intuitext_is_measured_and_printed_in_its_font();
+    long_chains_are_drawn_to_their_end();
     intuitext_borders_and_blocking_requests();
     a_requester_shows_and_ends_with_its_gadget();
     boopsi_system_classes_and_gadget_objects();

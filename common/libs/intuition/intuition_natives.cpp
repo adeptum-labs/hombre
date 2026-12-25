@@ -745,7 +745,7 @@ void IntuitionNatives::print_itext(void* ctx, Machine& m) {
 }
 
 void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top) {
-    for (u32 step = 0; rp != 0 && it != 0 && step < kItChain; ++step) {
+    for (ListLoop loop; rp != 0 && it != 0 && !loop.met(it);) {
         u8 buffer[kItMaxChars];
         const u32 chars = read_itext(b, it, buffer);
         const i32 x = left + static_cast<i16>(b.r16(it + kItLeftEdge));
@@ -1080,7 +1080,7 @@ void IntuitionNatives::draw_border(void* ctx, Machine& m) {
 }
 
 void IntuitionNatives::border_chain(Intuition& in, Bus& b, u32 rp, u32 border, i32 left, i32 top) {
-    for (u32 step = 0; rp != 0 && border != 0 && step < kItChain; ++step) {
+    for (ListLoop loop; rp != 0 && border != 0 && !loop.met(border);) {
         const i32 x = left + static_cast<i16>(b.r16(border));
         const i32 y = top + static_cast<i16>(b.r16(border + 2));
         const u32 front = b.r8(border + 4);
