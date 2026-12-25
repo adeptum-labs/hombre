@@ -29,6 +29,7 @@
 #include "../common/irq_ring.hpp"
 #include "../common/libs/pointer_paint.hpp"
 #include "../common/monitor/bitmap_surface.hpp"
+#include "../common/monitor/level_panel.hpp"
 #include "../common/monitor/machine_choice.hpp"
 #include "../common/monitor/monitor_hotkey.hpp"
 #include "../common/monitor/monitor_paint.hpp"
@@ -60,6 +61,8 @@ constexpr u64 kSliceUs = 250;
 // How long the tasks have to poll, and so redraw their screen, after the
 // monitor closes before the interrupt draws it for them.
 constexpr u64 kRestoreUs = 100000;
+// How long the volume stays on the screen after a press of its keys.
+constexpr u64 kPanelUs = 1500000;
 // The rows of the window painted and shown in one piece.
 constexpr u32 kBandRows = 16;
 constexpr u32 kBands = (kMonitorHeight + kBandRows - 1) / kBandRows;
@@ -152,6 +155,13 @@ constinit i32 drawn_y = 0;
 constinit bool wanted = false;
 constinit bool open = false;
 constinit bool restoring = false;
+// The volume a key has set, whether it is still to be shown, whether the
+// bitmap holds its panel, whether that is on the screen, and until when.
+constinit Volume panel_volume{};
+constinit bool panel_due = false;
+constinit bool panel_painted = false;
+constinit bool panel_shown = false;
+constinit u64 panel_until_us = 0;
 // The band to paint next; kBands when the window is whole.
 constinit u32 band = kBands;
 // Input has changed the window since the paint under way began.
@@ -425,6 +435,9 @@ void open_monitor() {
     }
     open = true;
     restoring = false;
+    // Taking the screen took the panel away.
+    panel_due = false;
+    panel_shown = false;
     place = monitor_placement(screen.width(), screen.height());
     const MonitorTheme theme = ui.theme();
     bitmap.init(painted);
@@ -550,6 +563,7 @@ void apply_preview_page() {
 }
 
 void set_theme_now(MonitorTheme theme, bool tell_host) {
+    panel_painted = false;
     ui.set_theme(theme);
     bitmap.set_theme(theme, current_pens, ui.preview_first());
     monitor_palette(colours, theme, current_pens, ui.preview_first());
@@ -1000,6 +1014,45 @@ void move_pointer() {
     draw_pointer(0, kHeight - 1);
 }
 
+// Paints the panel in the corner of the window's bitmap, which is free while
+// the window is closed.
+void paint_panel() {
+    bitmap.init(painted);
+    take_published_pens();
+    bitmap.set_theme(ui.theme(), current_pens, ui.preview_first());
+    monitor_palette(colours, ui.theme(), current_pens, ui.preview_first());
+    bitmap.set_clip(Rect{0, 0, static_cast<i32>(kLevelPanelWidth) - 1,
+                         static_cast<i32>(kLevelPanelHeight) - 1});
+    layout_level_panel(view, ui.theme(), panel_volume);
+    paint_monitor(bitmap.surface(), view);
+}
+
+bool show_panel() {
+    if (!panel_painted) {
+        paint_panel();
+        panel_painted = true;
+    }
+    return monitor_host.show_panel(painted, kLevelPanelWidth, kLevelPanelHeight, kMonitorWidth,
+                                   colours);
+}
+
+// Shows the volume a key has set, and takes it away when its time is up. A
+// display that is busy is asked again at the next tick.
+void run_panel(u64 now) {
+    if (monitor_host.show_panel == nullptr) {
+        return;
+    }
+    if (now >= panel_until_us) {
+        panel_due = false;
+        if (panel_shown && monitor_host.hide_panel()) {
+            panel_shown = false;
+        }
+    } else if (panel_due && show_panel()) {
+        panel_due = false;
+        panel_shown = true;
+    }
+}
+
 void run_monitor(const TrapFrame& frame) {
     if (wanted && !open) {
         open_monitor();
@@ -1020,6 +1073,9 @@ void run_monitor(const TrapFrame& frame) {
             restoring = false;
             monitor_host.refresh_screen();
         }
+    }
+    if (!open) {
+        run_panel(now);
     }
 }
 
@@ -1083,6 +1139,13 @@ void monitor_log_flush() {
     flush_log();
 }
 
+void monitor_show_volume(const Volume& volume) {
+    panel_volume = volume;
+    panel_painted = false;
+    panel_until_us = clock_us() + kPanelUs;
+    panel_due = !open;
+}
+
 bool monitor_chipset_figures_wanted() {
     return figures_wanted;
 }
@@ -1133,6 +1196,8 @@ void monitor_failsafe_start(const MonitorHost& host) {
     __atomic_store_n(&open, false, __ATOMIC_RELAXED);
     wanted = false;
     restoring = false;
+    panel_due = false;
+    panel_shown = false;
     band = kBands;
     monitor_host = host;
 }

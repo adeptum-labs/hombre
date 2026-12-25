@@ -156,6 +156,9 @@ public:
     // the display, which then stops at the row it is on.
     void set_covered(bool covered) {
         covered_ = covered;
+        if (covered) {
+            drop_panel();
+        }
         layout_stale_ = layout_stale_ || !covered;
         // What covered the chip set's display is drawn over in full.
         chipset_stale_ = chipset_stale_ || (!covered && chipset_);
@@ -354,6 +357,7 @@ public:
         }
         if (chipset_) {
             chipset_ = false;
+            drop_panel();
             applied_screen_ = 0;
             chipset_left_ = true;
         }
@@ -379,6 +383,75 @@ public:
         }
         busy_.unlock();
         return idle;
+    }
+
+    // For an interrupt: shows a panel of width by height pixels low in the
+    // middle of what the display shows, enlarged as the system monitor's
+    // window is. row(y, pixels) gives the 0xRRGGBB pixels of row y. Everything
+    // else is drawn around the panel until it is hidden, or until the display
+    // is covered or shows another box. False when it did not show it.
+    template <typename Row>
+    bool show_panel_if_idle(u32 width, u32 height, Row row) {
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        const Fit box = shown_box();
+        u32 scale = box.width / kPanelViewWidth;
+        const u32 by_height = box.height / kPanelViewHeight;
+        scale = at_least_one(by_height < scale ? by_height : scale);
+        const u64 wide = u64{width} * scale;
+        const u64 high = u64{height} * scale;
+        const bool shows = !covered_ && !switching_ && (chipset_ || applied_screen_ != 0) &&
+                           width != 0 && height != 0 && wide <= box.width &&
+                           high <= box.height / 2;
+        if (shows) {
+            const u32 left = box.x + static_cast<u32>((box.width - wide) / 2);
+            const u32 top = box.y + static_cast<u32>(box.height - box.height / 8 - high);
+            panel_ = Fit{left, top, static_cast<u32>(wide), static_cast<u32>(high)};
+            fb_.clear_hole();
+            for (u32 y = 0; y < height; ++y) {
+                row(y, with_pointer_);
+                fb_.put_row(left, top + u64{y} * scale, with_pointer_, width, scale);
+            }
+            fb_.set_hole(left, top, left + panel_.width, top + panel_.height);
+            Framebuffer::flush();
+        }
+        busy_.unlock();
+        return shows;
+    }
+
+    // For an interrupt: puts back what the panel lies over. False, to be
+    // tried again, while somebody draws. redraw says that the tasks have to
+    // draw the front screen again, for want of a copy of it.
+    bool hide_panel_if_idle(bool& redraw) {
+        redraw = false;
+        if (!busy_.try_lock(kHolder)) {
+            return false;
+        }
+        const Fit panel = panel_;
+        drop_panel();
+        const u32 bottom = panel.y + panel.height;
+        if (panel.height == 0 || covered_) {
+            // Whoever took it away draws there.
+        } else if (chipset_ && chipset_backed_) {
+            for (u32 y = panel.y; y < bottom; ++y) {
+                dirty_[y] = 1;
+            }
+        } else if (chipset_) {
+            chipset_stale_ = true;
+        } else if (shadowed()) {
+            for (u32 y = panel.y; y < bottom; ++y) {
+                __builtin_memcpy(with_pointer_, shadow_at(panel.x, y), u64{panel.width} * 4);
+                paint_into(with_pointer_, panel.x, y, panel.width);
+                fb_.store_row(panel.x, y, with_pointer_, panel.width);
+            }
+        } else {
+            layout_stale_ = true;
+            redraw = true;
+        }
+        Framebuffer::flush();
+        busy_.unlock();
+        return true;
     }
 
     // Memory for the copy of the front screen's planes, count bytes, given
@@ -430,6 +503,9 @@ private:
     // The pointer pixel is a High Res Laced pixel of the box.
     static constexpr u32 kPointerPixelsAcross = 640;
     static constexpr u32 kPointerPixelsDown = 400;
+    // The view a panel is sized for: the system monitor's.
+    static constexpr u32 kPanelViewWidth = 640;
+    static constexpr u32 kPanelViewHeight = 400;
     static constexpr u32 kMaxPlanes = 8;
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;
@@ -479,6 +555,17 @@ private:
         }
         AmigaDisplay& display;
     };
+
+    // Where the picture on the screen lies.
+    Fit shown_box() const {
+        return chipset_ ? chipset_fit_ : Fit{box_x_, box_y_, box_width_, box_height_};
+    }
+
+    // Lets everything be drawn over the panel again.
+    void drop_panel() {
+        fb_.clear_hole();
+        panel_ = Fit{};
+    }
 
     bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
 
@@ -735,6 +822,7 @@ private:
             return;
         }
         if (screen == 0) {
+            drop_panel();
             clear(kBorder, true);
             // A screen after it may want another colour there.
             beside_due_ = true;
@@ -1280,6 +1368,9 @@ private:
             box = place.box;
         }
         const bool box_moved = !(box == before);
+        if (box_moved || switched) {
+            drop_panel();
+        }
         box_x_ = box.x;
         box_y_ = box.y;
         box_width_ = box.width;
@@ -1323,6 +1414,8 @@ private:
     // host column and the first host row of every row, so that drawing a row
     // divides nothing. A row outside the frame covers no host row.
     void enter_chipset(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame) {
+        // One over the same picture stays.
+        const Fit before = shown_box();
         chipset_ = true;
         chipset_stale_ = false;
         chipset_width_ = width;
@@ -1333,6 +1426,9 @@ private:
                                    frame.width, frame.height);
         chipset_fit_ = Fit{box.x, box.y, box.width < kMaxBoxWidth ? box.width : kMaxBoxWidth,
                            box.height};
+        if (!(chipset_fit_ == before)) {
+            drop_panel();
+        }
         // Each host column and row is looked up through the frame, from its
         // edge into the window, so that a normal display in it rounds the
         // same on every side.
@@ -1741,6 +1837,8 @@ private:
     }
 
     Framebuffer fb_{};
+    // The panel over the picture, of no height without one.
+    Fit panel_{};
     u32 box_x_ = 0;
     u32 box_y_ = 0;
     u32 box_width_ = 0;

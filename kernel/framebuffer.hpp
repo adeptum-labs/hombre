@@ -58,6 +58,17 @@ public:
     u32 pitch() const { return pitch_; }
     bool rgbx() const { return rgbx_; }
 
+    // Keeps a rectangle, right and bottom excluded, out of all drawing until
+    // it is cleared; an empty one keeps nothing out. An interrupt may change
+    // it while the code it interrupted draws a row.
+    void set_hole(u32 left, u32 top, u32 right, u32 bottom) {
+        hole_left_ = left;
+        hole_top_ = top;
+        hole_right_ = right;
+        hole_bottom_ = bottom;
+    }
+    void clear_hole() { set_hole(0, 0, 0, 0); }
+
     // rgb is 0xRRGGBB.
     void fill(u32 rgb) { fill_rect(0, 0, width_, height_, rgb); }
 
@@ -96,10 +107,12 @@ public:
         const u32 value = pixel_value(rgb);
         for (u64 y = top; y < bottom; ++y) {
             u8* row = base_ + y * pitch_;
-            for (u64 x = left; x < right; ++x) {
-                // One 32-bit store; memcpy keeps it valid for any alignment.
-                __builtin_memcpy(row + x * 4, &value, sizeof(value));
-            }
+            beside_hole(left, right, y, [row, value](u64 from, u64 to) {
+                for (u64 x = from; x < to; ++x) {
+                    // One 32-bit store; memcpy keeps it valid for any alignment.
+                    __builtin_memcpy(row + x * 4, &value, sizeof(value));
+                }
+            });
         }
     }
 
@@ -140,7 +153,10 @@ public:
             return;
         }
         const u64 span = count > width_ - left ? width_ - left : count;
-        __builtin_memcpy(base_ + y * pitch_ + left * 4, values, span * 4);
+        u8* row = base_ + y * pitch_;
+        beside_hole(left, left + span, y, [row, left, values](u64 from, u64 to) {
+            __builtin_memcpy(row + from * 4, values + (from - left), (to - from) * 4);
+        });
     }
 
     // As store_row, eight bytes at a time, in order of address: for rows
@@ -152,19 +168,11 @@ public:
         if (left >= width_ || y >= height_) {
             return;
         }
-        u64 span = count > width_ - left ? width_ - left : count;
-        u8* to = base_ + y * pitch_ + left * 4;
-        if (span != 0 && (reinterpret_cast<u64>(to) & 7) != 0) {
-            __builtin_memcpy(to, values, 4);
-            to += 4;
-            ++values;
-            --span;
-        }
-        u64 pairs = span / 2;
-        asm volatile("rep movsq" : "+D"(to), "+S"(values), "+c"(pairs) : : "memory");
-        if (span % 2 != 0) {
-            __builtin_memcpy(to, values, 4);
-        }
+        const u64 span = count > width_ - left ? width_ - left : count;
+        u8* row = base_ + y * pitch_;
+        beside_hole(left, left + span, y, [row, left, values](u64 from, u64 to) {
+            store_wide(row + from * 4, values + (from - left), to - from);
+        });
     }
 
     // Copies the width() pixels of row y into out, each as the four bytes
@@ -232,6 +240,38 @@ private:
     // How many pixels are built in memory at a time.
     static constexpr u64 kChunk = 1024;
 
+    // Calls store(from, to) for the parts of the columns left to right
+    // (excluded) of row y that lie outside the hole.
+    template <typename Store>
+    void beside_hole(u64 left, u64 right, u64 y, Store store) const {
+        const u64 hole_left = hole_left_;
+        const u64 hole_right = hole_right_;
+        if (y < hole_top_ || y >= hole_bottom_ || right <= hole_left || left >= hole_right) {
+            store(left, right);
+            return;
+        }
+        if (left < hole_left) {
+            store(left, hole_left);
+        }
+        if (hole_right < right) {
+            store(hole_right, right);
+        }
+    }
+
+    static void store_wide(u8* to, const u32* values, u64 span) {
+        if (span != 0 && (reinterpret_cast<u64>(to) & 7) != 0) {
+            __builtin_memcpy(to, values, 4);
+            to += 4;
+            ++values;
+            --span;
+        }
+        u64 pairs = span / 2;
+        asm volatile("rep movsq" : "+D"(to), "+S"(values), "+c"(pairs) : : "memory");
+        if (span % 2 != 0) {
+            __builtin_memcpy(to, values, 4);
+        }
+    }
+
     static void store_pair(u32*& out, u64 word) {
         *out++ = static_cast<u32>(word);
         *out++ = static_cast<u32>(word >> 32);
@@ -257,6 +297,10 @@ private:
     u8* base_;
     u32 width_, height_, pitch_;
     bool rgbx_;
+    u32 hole_left_ = 0;
+    u32 hole_top_ = 0;
+    u32 hole_right_ = 0;
+    u32 hole_bottom_ = 0;
 };
 
 }

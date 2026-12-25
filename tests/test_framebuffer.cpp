@@ -742,6 +742,56 @@ void row_drawing_does_not_read_the_framebuffer() {
     CHECK_EQ(reads, 0u);
 }
 
+// Every way of drawing leaves the hole as it was, and draws all around it.
+void a_hole_is_drawn_around() {
+    constexpr u32 kHole = 0x11111111u;
+    const std::vector<u32> row(16, 0x445566);
+    const std::vector<u16> columns(16, 0);
+    for (u32 way = 0; way < 5; ++way) {
+        Screen screen(16, 8, 16 * 4, kFramebufferBgrx8);
+        Framebuffer fb = screen.framebuffer();
+        fb.set_hole(5, 2, 10, 6);
+        for (u32 y = 0; y < 8; ++y) {
+            switch (way) {
+            case 0: fb.fill_rect(0, y, 16, 1, 0x445566); break;
+            case 1: fb.store_row(0, y, row.data(), 16); break;
+            case 2: fb.store_row_wide(0, y, row.data(), 16); break;
+            case 3: fb.put_row(0, y, row.data(), 16, 1); break;
+            default: fb.put_mapped_row(0, y, 1, row.data(), columns.data(), 16); break;
+            }
+        }
+        for (u32 y = 0; y < 8; ++y) {
+            for (u32 x = 0; x < 16; ++x) {
+                const bool hole = x >= 5 && x < 10 && y >= 2 && y < 6;
+                CHECK_EQ(screen.pixel(x, y), hole ? kHole : 0x445566u);
+            }
+        }
+        fb.clear_hole();
+        fb.fill(0x010203);
+        CHECK_EQ(screen.pixel(7, 4), 0x010203u);
+        CHECK(screen.guards_intact());
+    }
+}
+
+// The pixels beside a hole are those of their own columns.
+void a_row_keeps_its_place_beside_a_hole() {
+    std::vector<u32> row(15);
+    for (u32 i = 0; i < 15; ++i) {
+        row[i] = 100 + i;
+    }
+    for (u32 left = 0; left < 3; ++left) {
+        for (u32 right = left + 1; right < 16; ++right) {
+            Screen screen(16, 1, 16 * 4, kFramebufferBgrx8);
+            Framebuffer fb = screen.framebuffer();
+            fb.set_hole(left, 0, right, 1);
+            fb.store_row_wide(1, 0, row.data(), 15);
+            for (u32 x = 1; x < 16; ++x) {
+                CHECK_EQ(screen.pixel(x, 0), x >= left && x < right ? 0x11111111u : 99 + x);
+            }
+        }
+    }
+}
+
 int main() {
     fill_sets_every_pixel();
     bgrx_and_rgbx_byte_order();
@@ -760,6 +810,8 @@ int main() {
     load_row_returns_filled_and_written_pixels();
     load_row_past_the_end_changes_nothing();
     getters_return_construction_values();
+    a_hole_is_drawn_around();
+    a_row_keeps_its_place_beside_a_hole();
     row_drawing_does_not_read_the_framebuffer();
     font_has_the_hombre_letters();
     font_glyphs_are_present_and_distinct();

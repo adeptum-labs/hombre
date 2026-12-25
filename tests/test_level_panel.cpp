@@ -1,0 +1,108 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "check.hpp"
+#include "libs/chrome_palette.hpp"
+#include "monitor/bitmap_surface.hpp"
+#include "monitor/level_panel.hpp"
+#include "monitor/monitor_paint.hpp"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace hombre;
+
+namespace {
+
+std::vector<u8> painted_panel(MonitorTheme theme, const Volume& volume) {
+    static MonitorView view;
+    std::vector<u8> pens(kMonitorWidth * kMonitorHeight);
+    BitmapSurface bitmap;
+    bitmap.init(pens.data());
+    bitmap.set_theme(theme, nullptr, 0);
+    layout_level_panel(view, theme, volume);
+    paint_monitor(bitmap.surface(), view);
+    std::vector<u8> panel;
+    for (u32 y = 0; y < kLevelPanelHeight; ++y) {
+        const auto row = pens.begin() + y * kMonitorWidth;
+        panel.insert(panel.end(), row, row + kLevelPanelWidth);
+    }
+    return panel;
+}
+
+std::string shown_text(const Volume& volume) {
+    static MonitorView view;
+    layout_level_panel(view, chrome::kDefaultTheme, volume);
+    for (u32 i = 0; i < view.count; ++i) {
+        if (view.parts[i].kind == MonitorPartKind::Text) {
+            return view.parts[i].text;
+        }
+    }
+    return "";
+}
+
+void the_text_tells_the_level() {
+    CHECK(shown_text({0, false}) == "  0%");
+    CHECK(shown_text({40, false}) == " 40%");
+    CHECK(shown_text({100, false}) == "100%");
+    CHECK(shown_text({250, false}) == "100%");
+    CHECK(shown_text({40, true}) == "mute");
+}
+
+void every_part_lies_in_the_panel() {
+    static MonitorView view;
+    for (const u32 level : {0u, 1u, 55u, 100u}) {
+        layout_level_panel(view, chrome::kDefaultTheme, {level, false});
+        for (u32 i = 0; i < view.count; ++i) {
+            const MonitorPart& part = view.parts[i];
+            CHECK(part.box.x0 >= 0 && part.box.x1 < static_cast<i32>(kLevelPanelWidth));
+            CHECK(part.box.y0 >= 0 && part.box.y1 < static_cast<i32>(kLevelPanelHeight));
+            if (part.kind == MonitorPartKind::Slider) {
+                CHECK(part.knob.x0 >= part.box.x0 && part.knob.x1 <= part.box.x1);
+                CHECK(level != 0 || part.knob.x0 == part.box.x0);
+                CHECK(level != 100 || part.knob.x1 == part.box.x1);
+            }
+        }
+    }
+}
+
+// Each theme shows a louder volume and a muted one as pictures of their own.
+void every_theme_tells_the_volumes_apart() {
+    for (u32 i = 0; i < chrome::kThemeCount; ++i) {
+        const MonitorTheme theme = static_cast<MonitorTheme>(i);
+        const std::vector<u8> quiet = painted_panel(theme, {30, false});
+        CHECK(quiet != painted_panel(theme, {40, false}));
+        CHECK(quiet != painted_panel(theme, {30, true}));
+        CHECK(quiet == painted_panel(theme, {30, false}));
+    }
+}
+
+}
+
+int main() {
+    the_text_tells_the_level();
+    every_part_lies_in_the_panel();
+    every_theme_tells_the_volumes_apart();
+    return check::finish("test_level_panel");
+}

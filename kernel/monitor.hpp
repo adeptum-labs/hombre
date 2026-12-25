@@ -32,6 +32,7 @@
 #include "../common/monitor/monitor_snapshot.hpp"
 #include "../common/pointer_image.hpp"
 #include "../common/types.hpp"
+#include "../common/volume.hpp"
 #include "framebuffer.hpp"
 #include "trap_frame.hpp"
 
@@ -122,6 +123,12 @@ struct MonitorHost {
     // Half a line of the picture a program has on the screen, in microseconds,
     // 0 while none has it. Called from the interrupt.
     u32 (*half_line_us)() = nullptr;
+    // Shows a panel over the picture, width by height pens in rows of stride,
+    // each pen's 0xRRGGBB in colours; false when it cannot now. hide_panel
+    // takes it away; false while it cannot.
+    bool (*show_panel)(const u8* pens, u32 width, u32 height, u32 stride,
+                       const u32* colours) = nullptr;
+    bool (*hide_panel)() = nullptr;
 };
 
 void monitor_set_host(const MonitorHost& host);
@@ -162,6 +169,10 @@ void monitor_log_flush();
 // Whether F11 last asked for the figures of the chip set's display to be
 // drawn beside its picture.
 bool monitor_chipset_figures_wanted();
+
+// Shows the volume over the picture for a moment, in the theme's look; not
+// while the monitor's window, which shows it too, is open.
+void monitor_show_volume(const Volume& volume);
 
 // Whether the monitor's window is open and covers the screen.
 bool monitor_window_open();

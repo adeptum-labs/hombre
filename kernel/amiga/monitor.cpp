@@ -165,6 +165,26 @@ u32 monitor_half_line_us() {
     return m68k_display_taken() ? half_line_us(g_video_timing.standard()) : 0;
 }
 
+bool monitor_show_panel(const u8* pens, u32 width, u32 height, u32 stride, const u32* colours) {
+    return amiga_display_ready &&
+           amiga_display.show_panel_if_idle(width, height, [=](u32 y, u32* pixels) {
+               for (u32 x = 0; x < width; ++x) {
+                   pixels[x] = colours[pens[y * stride + x]];
+               }
+           });
+}
+
+bool monitor_hide_panel() {
+    bool redraw = false;
+    if (!amiga_display.hide_panel_if_idle(redraw)) {
+        return false;
+    }
+    if (redraw) {
+        display.palette_dirty = true;
+    }
+    return true;
+}
+
 u32 monitor_polls() {
     return task_polls;
 }
@@ -381,7 +401,8 @@ MonitorHost monitor_host() {
                        &monitor_inspect, &monitor_rescue, &monitor_disk,
                        &monitor_volume, &monitor_theme, &net_request,
                        &monitor_hardware, &monitor_cycles,
-                       &monitor_half_line_us};
+                       &monitor_half_line_us, &monitor_show_panel,
+                       &monitor_hide_panel};
 }
 
 }
@@ -389,6 +410,7 @@ MonitorHost monitor_host() {
 void press_volume_key(VolumeKey key) {
     const Volume next = volume_after(amiga::current_volume(), key);
     amiga::monitor_volume(next.level, next.muted);
+    monitor_show_volume(amiga::current_volume());
 }
 
 }

@@ -2692,6 +2692,146 @@ void leaving_the_chip_set_restores_the_front_screen() {
 }
 
 
+constexpr u32 kPanelRgb = 0x123456;
+
+bool show_panel(AmigaDisplay& display) {
+    return display.show_panel_if_idle(100, 20, [](u32, u32* pixels) {
+        for (u32 x = 0; x < 100; ++x) {
+            pixels[x] = kPanelRgb;
+        }
+    });
+}
+
+// On 1280x800 the panel is twice its size: 200 by 40 from 540, 660.
+bool panel_is_whole(Screen& fb) {
+    for (u32 y = 660; y < 700; ++y) {
+        for (u32 x = 540; x < 740; ++x) {
+            if (fb.pixel(x, y) != kPanelRgb) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// What is drawn under a panel, the pointer too, shows once it is hidden, with
+// a shadow from there and without one when the tasks draw the screen again.
+void a_panel_lies_over_the_screen_until_hidden() {
+    for (const bool with_shadow : {true, false}) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        Guest guest;
+        pattern_screen(guest);
+        Machine& m = guest.machine();
+        std::vector<u32> shadow(1280 * 800);
+        std::vector<u8> dirty(800);
+        AmigaDisplay display;
+        if (with_shadow) {
+            display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+        }
+        DisplayState state;
+        display.init(fb.framebuffer());
+        display.follow_pointer_shape(state);
+        CHECK(!show_panel(display));
+        refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+        display.set_pointer_visible(m, kScreen, true);
+        CHECK(show_panel(display));
+        CHECK(panel_is_whole(fb));
+        guest.set_pixel(300, 340, 3);
+        refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+        display.move_pointer(m, kScreen, 310, 338);
+        CHECK(panel_is_whole(fb));
+        bool redraw = false;
+        CHECK(display.hide_panel_if_idle(redraw));
+        CHECK_EQ(redraw, !with_shadow);
+        if (redraw) {
+            refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+        }
+        CHECK(fb.snapshot() == drawn_afresh(display, state, m, 1280, 800, 1280 * 4, kBgrx));
+        CHECK(fb.guards_intact());
+    }
+}
+
+// The last screen closing under a panel leaves nothing of it.
+void a_display_without_a_screen_has_no_panel() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK(show_panel(display));
+    refresh(display, guest.machine(), 0, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(640, 680), kBorder);
+}
+
+void a_covered_display_has_no_panel() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    pattern_screen(guest);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK(show_panel(display));
+    display.set_covered(true);
+    Framebuffer over = display.framebuffer();
+    over.fill(0x777777);
+    CHECK_EQ(fb.pixel(640, 680), 0x777777u);
+    CHECK(!show_panel(display));
+    bool redraw = false;
+    CHECK(display.hide_panel_if_idle(redraw));
+    CHECK(!redraw);
+    CHECK_EQ(fb.pixel(640, 680), 0x777777u);
+}
+
+// The chip set's picture goes on around the panel and comes back under it,
+// buffered or not, and the panel is gone when the picture gives way.
+void a_panel_lies_over_the_chip_set_picture() {
+    for (const bool with_shadow : {true, false}) {
+        Screen fb(1280, 800, 1280 * 4, kBgrx);
+        Guest guest;
+        guest.set_all_pixels(1);
+        Machine& m = guest.machine();
+        std::vector<u32> shadow(1280 * 800);
+        std::vector<u8> dirty(800);
+        AmigaDisplay display;
+        if (with_shadow) {
+            display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+        }
+        display.init(fb.framebuffer());
+        refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+        const std::vector<u8> front = fb.snapshot();
+        const auto draw = [&](u32 rows, u32 rgb) {
+            const std::vector<u32> row(640, rgb);
+            CHECK(display.draw_chipset_if_idle(640, rows, 640, [&](auto put, bool) {
+                for (u32 r = 0; r < rows; ++r) {
+                    put(r, row.data());
+                }
+            }));
+            display.present_chipset_if_idle();
+        };
+        draw(400, 0xFF0000);
+        CHECK(show_panel(display));
+        draw(400, 0x00FF00);
+        CHECK(panel_is_whole(fb));
+        CHECK_EQ(fb.pixel(539, 680), 0x00FF00u);
+        CHECK_EQ(fb.pixel(740, 680), 0x00FF00u);
+        bool redraw = false;
+        CHECK(display.hide_panel_if_idle(redraw));
+        CHECK(!redraw);
+        draw(400, 0x00FF00);
+        CHECK_EQ(fb.pixel(640, 680), 0x00FF00u);
+        // A picture of another shape takes its place.
+        CHECK(show_panel(display));
+        draw(300, 0x0000FF);
+        CHECK_EQ(fb.pixel(640, 680), 0x0000FFu);
+        draw(400, 0xFF0000);
+        CHECK(show_panel(display));
+        CHECK(display.end_chipset_if_idle());
+        refresh(display, m, kScreen, Rect{0, 0, 639, 399});
+        CHECK(fb.snapshot() == front);
+        CHECK(fb.guards_intact());
+    }
+}
+
 // Coming back from the chip set's picture, or going from one screen to
 // another, the new screen is drawn straight over the old picture: no pixel
 // of it shows the border colour on the way.
@@ -3251,6 +3391,10 @@ int main() {
     a_covered_chipset_presents_nothing();
     a_new_chipset_fit_presents_the_whole_box();
     leaving_the_chip_set_restores_the_front_screen();
+    a_panel_lies_over_the_screen_until_hidden();
+    a_covered_display_has_no_panel();
+    a_display_without_a_screen_has_no_panel();
+    a_panel_lies_over_the_chip_set_picture();
     no_border_colour_shows_while_the_front_screen_changes();
     the_watch_needs_a_copy_and_the_screen_drawn();
     a_screen_moved_down_shows_the_screen_behind_above_it();
