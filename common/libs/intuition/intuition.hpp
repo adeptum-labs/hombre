@@ -82,9 +82,22 @@ constexpr u32 WA_RptQueue = 0x80000080;
 
 class KeymapLibrary;
 
+// An event of the input stream that a window's IDCMP flags leave to its
+// console. event_class is an IECLASS, or 0 when the window closes; address
+// is the gadget or window the event is about, where it names one.
+struct ConsoleInput {
+    u8 event_class = 0;
+    u16 code = 0;
+    u16 qualifier = 0;
+    u32 address = 0;
+    u32 seconds = 0;
+    u32 micros = 0;
+};
+
 class Intuition {
 public:
     using WindowHook = void (*)(void* ctx, u32 window);
+    using ConsoleHook = void (*)(void* ctx, u32 window, const ConsoleInput& input);
     using GadgetHook = void (*)(void* ctx, u32 gadget, u32 vert_pot);
     // Draws a GTYP_GADTOOLS gadget of the window through rp, as its
     // GFLG_SELECTED flag shows it. False when the gadget is its program's
@@ -257,6 +270,14 @@ public:
     // which asks for no messages, hears the click through it.
     // helper: sets Hombre up
     void set_close_hook(u32 window, WindowHook hook, void* ctx);
+    // Gives a window a console, which gets the window's keys, gadgets, menu
+    // picks, sizes and activations that the window has not asked for as
+    // IDCMP messages, and hears when the window closes. Null takes it away.
+    // helper: sets Hombre up
+    void set_console_hook(u32 window, ConsoleHook hook, void* ctx);
+    // Whether the window's keys go to its console.
+    // helper: reads state
+    bool console_has_keys(u32 window) const;
     u32 add_glist(u32 window, u32 gadget, i32 position, i32 count);  // gate: AddGList
     u32 remove_glist(u32 window, u32 gadget, i32 count);  // gate: RemoveGList
     void refresh_glist(u32 gadget, u32 window, i32 count);  // gate: RefreshGList
@@ -329,15 +350,16 @@ public:
     // helper: feeds input
     void run_input();
 
-    // Whether the window asks for key messages: IDCMP_RAWKEY or
-    // IDCMP_VANILLAKEY.
+    // Whether the window takes the keys: it asks for key messages, with
+    // IDCMP_RAWKEY or IDCMP_VANILLAKEY, or has a console.
     // helper: reads state
     bool wants_keys(u32 window) const;
     // A key event of the keyboard for the active window: code is the Amiga
     // raw key code, with 0x80 set for a release. A command key picks its menu
     // item. Of the others a window with IDCMP_RAWKEY gets every event as it
     // is, and one with only IDCMP_VANILLAKEY a press that types a single
-    // character, with the character as the code.
+    // character, with the character as the code. With neither, the window's
+    // console gets every event.
     // helper: feeds input
     void raw_key(u16 code, u16 qualifier);
     // Whether the key event is a menu's command key: right Amiga is held and
@@ -948,6 +970,8 @@ private:
         void* size_ctx = nullptr;
         WindowHook close_hook = nullptr;
         void* close_ctx = nullptr;
+        ConsoleHook console_hook = nullptr;
+        void* console_ctx = nullptr;
         // A NEWSIZE is queued and not yet replied to, and the size the last
         // NEWSIZE reported.
         bool newsize_pending = false;
@@ -1453,8 +1477,12 @@ private:
     // Shows the held title-bar button pressed or released, redrawing its
     // window's bar when that changes.
     void light_bar_button(bool lit);
+    // Sends the window the message if its IDCMP flags ask for the class, and
+    // otherwise tells its console of the event. False when neither got it.
     bool post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iaddress = 0,
                            u32 iaddress_bytes = 0, u16 qualifier = 0, bool unasked = false);
+    bool tell_console(const WindowRecord& rec, u32 idcmp_class, u16 code, u32 iaddress,
+                      u16 qualifier);
     void post_mouse_button(u16 code);
     // The IDCMPFlags of an open window, 0 for any other.
     u32 window_idcmp(u32 window) const;

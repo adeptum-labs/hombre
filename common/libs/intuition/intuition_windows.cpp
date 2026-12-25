@@ -896,6 +896,8 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->size_ctx = nullptr;
     rec->close_hook = nullptr;
     rec->close_ctx = nullptr;
+    rec->console_hook = nullptr;
+    rec->console_ctx = nullptr;
     rec->newsize_pending = false;
     rec->newsize_w = width;
     rec->newsize_h = height;
@@ -1079,6 +1081,9 @@ void Intuition::detach_window(u32 window) {
     rec->closing = true;
     rec->size_hook = nullptr;
     rec->close_hook = nullptr;
+    if (const ConsoleHook console = std::exchange(rec->console_hook, nullptr)) {
+        console(rec->console_ctx, window, ConsoleInput{});
+    }
     if (rec->user_port != 0) {
         if (rec->user_port_owned) {
             flush_window_messages(rec->user_port);

@@ -324,7 +324,7 @@ void write_clear_read_and_unknown_commands() {
     CHECK_EQ(r.command(kRequest, CMD_WRITE, kText, 0xFFFFFFFF), 0);
     CHECK_EQ(r.get32(kRequest + io_Actual), 5u);
     CHECK_EQ(r.command(kRequest, CMD_CLEAR, 0, 0), 0);
-    CHECK_EQ(r.command(kRequest, CMD_READ, kBuffer, 1), IOERR_NOCMD);
+    CHECK_EQ(r.command(kRequest, CMD_READ, kBuffer, 0), 0);
     CHECK_EQ(r.command(kRequest, 99, 0, 0), IOERR_NOCMD);
 }
 

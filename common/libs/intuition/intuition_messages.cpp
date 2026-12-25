@@ -156,12 +156,68 @@ void Intuition::remove_window_messages(u32 port, u32 window) {
     }
 }
 
+// The class of the input event a console hears of what IDCMP reports with
+// idcmp_class; 0 for what it does not hear of.
+static u8 console_event_class(u32 idcmp_class) {
+    switch (idcmp_class) {
+    case ndk::IDCMP_RAWKEY:
+        return IECLASS_RAWKEY;
+    case ndk::IDCMP_GADGETDOWN:
+        return IECLASS_GADGETDOWN;
+    case ndk::IDCMP_GADGETUP:
+        return IECLASS_GADGETUP;
+    case kIdcmpReqSet:
+    case kIdcmpReqClear:
+        return IECLASS_REQUESTER;
+    case kIdcmpMenuPick:
+        return IECLASS_MENULIST;
+    case ndk::IDCMP_CLOSEWINDOW:
+        return IECLASS_CLOSEWINDOW;
+    case ndk::IDCMP_NEWSIZE:
+        return IECLASS_SIZEWINDOW;
+    case ndk::IDCMP_REFRESHWINDOW:
+        return IECLASS_REFRESHWINDOW;
+    case ndk::IDCMP_ACTIVEWINDOW:
+        return IECLASS_ACTIVEWINDOW;
+    case ndk::IDCMP_INACTIVEWINDOW:
+        return IECLASS_INACTIVEWINDOW;
+    case ndk::IDCMP_CHANGEWINDOW:
+        return IECLASS_CHANGEWINDOW;
+    default:
+        return 0;
+    }
+}
+
+bool Intuition::tell_console(const WindowRecord& rec, u32 idcmp_class, u16 code, u32 iaddress,
+                             u16 qualifier) {
+    const u8 event_class = console_event_class(idcmp_class);
+    // IDCMP_VANILLAKEY takes the keys from the console as IDCMP_RAWKEY does.
+    const u32 takes = idcmp_class == ndk::IDCMP_RAWKEY ? kKeyClasses : idcmp_class;
+    if (rec.console_hook == nullptr || event_class == 0 ||
+        (window_idcmp(rec.addr) & takes) != 0) {
+        return false;
+    }
+    const u64 us = clock_ != nullptr ? clock_() : 0;
+    ConsoleInput input;
+    input.event_class = event_class;
+    input.code = idcmp_class == kIdcmpReqSet ? IECODE_REQSET : code;
+    input.qualifier = qualifier;
+    input.address = idcmp_class == ndk::IDCMP_REFRESHWINDOW ? rec.addr : iaddress;
+    input.seconds = static_cast<u32>(us / 1000000);
+    input.micros = static_cast<u32>(us % 1000000);
+    rec.console_hook(rec.console_ctx, rec.addr, input);
+    return true;
+}
+
 bool Intuition::post_intuimessage(u32 window, u32 idcmp_class, u16 code, u32 iaddress,
                                   u32 iaddress_bytes, u16 qualifier, bool unasked) {
     if (!window_open(window)) {
         return false;
     }
     const WindowRecord* rec = find_window_record(window);
+    if (rec != nullptr && tell_console(*rec, idcmp_class, code, iaddress, qualifier)) {
+        return true;
+    }
     if (rec == nullptr || !display_shows(*display_, rec->screen) || rec->user_port == 0) {
         return false;
     }

@@ -606,14 +606,14 @@ u32 KeymapLibrary::alloc_string(const char* text) {
 }
 
 u32 KeymapLibrary::map_vanilla(u16 code, u16 qualifier, u8* out, u32 max) {
-    if (scratch_ == 0 || max > kScratchBytes) {
+    if (scratch_ == 0 || max > kMaxVanilla) {
         return 0;
     }
     Bus b(*machine_);
     const KeyDown key{code, qualifier};
     const u32 count = map_code(b, key, last_down_, scratch_, max, default_);
     // A qualifier key between a dead key and its letter does not break the pair.
-    if ((code & kKeyUp) == 0 && (code < kFirstQualifierKey || code > kLastQualifierKey)) {
+    if ((code & kKeyUp) == 0 && !is_qualifier_key(code)) {
         last_down_ = key;
     }
     if (!b.ok() || count == 0 || count > max) {
@@ -637,6 +637,36 @@ u8 KeymapLibrary::key_character(u16 code, u16 qualifier) {
     }
     const u8 character = static_cast<u8>(b.r8(scratch_));
     return b.ok() ? character : 0;
+}
+
+u32 KeymapLibrary::map_key(u32 keymap, KeyDown key, KeyDown previous, u8* out) {
+    if (scratch_ == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    const u32 count = map_code(b, key, previous, scratch_, kMaxKeyBytes, keymap);
+    if (!b.ok() || count > kMaxKeyBytes) {
+        return 0;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        out[i] = static_cast<u8>(b.r8(scratch_ + i));
+    }
+    return b.ok() ? count : 0;
+}
+
+bool KeymapLibrary::repeats(u32 keymap, u32 code) const {
+    if (code >= kLoKeys + kHiKeys) {
+        return false;
+    }
+    Bus b(*machine_);
+    const bool hi = code >= kLoKeys;
+    const u32 index = hi ? code - kLoKeys : code;
+    const u32 table = b.r32(keymap + (hi ? km_HiRepeatable : km_LoRepeatable));
+    return table != 0 && (b.r8(table + index / 8) & (1u << (index % 8))) != 0;
+}
+
+bool KeymapLibrary::is_qualifier_key(u32 code) {
+    return code >= kFirstQualifierKey && code <= kLastQualifierKey;
 }
 
 u32 KeymapLibrary::map_raw(Bus& b, u32 event, u32 buffer, u32 length, u32 keymap) {

@@ -117,6 +117,16 @@ public:
     // helper: gives the base
     u32 base() const { return base_; }
 
+    // A raw key code and the qualifier it went down with.
+    struct KeyDown {
+        u32 code = 0;
+        u32 qualifier = 0;
+    };
+
+    // The most characters a key types: a keymap counts them in a byte.
+    static constexpr u32 kMaxKeyBytes = 255;
+    static constexpr u32 kMaxVanilla = 8;
+
     // The KeyMap of the "usa" KeyMapNode, which the library starts with.
     // helper: reads a keymap
     u32 keymap() const { return keymap_; }
@@ -131,7 +141,7 @@ public:
     // The characters the raw key code types under the qualifier in the
     // default keymap, as MapRawKey would give them, copied to out. 0 for a
     // key that types nothing, a key-up code, or more than max characters;
-    // max is at most kScratchBytes. The library keeps the key that went down
+    // max is at most kMaxVanilla. The library keeps the key that went down
     // before, so a dead key followed by a letter types the accented letter.
     // helper: feeds input
     u32 map_vanilla(u16 code, u16 qualifier, u8* out, u32 max);
@@ -141,19 +151,23 @@ public:
     // helper: reads a keymap
     u8 key_character(u16 code, u16 qualifier);
 
+    // The characters key types in keymap after the key down before it,
+    // copied to out, which has room for kMaxKeyBytes; how many.
+    // helper: reads a keymap
+    u32 map_key(u32 keymap, KeyDown key, KeyDown previous, u8* out);
+    // Whether the key repeats while it is held, as keymap has it.
+    // helper: reads a keymap
+    bool repeats(u32 keymap, u32 code) const;
+    // Whether the code is a shift, Caps Lock, Control or Alt key's.
+    static bool is_qualifier_key(u32 code);  // helper: reads a keymap
+
 private:
     friend struct KeymapNatives;
     friend struct ConsoleOps;
 
     static constexpr u32 kVectors = keymap_lvo::Last / 6;
-    // The guest buffer map_vanilla has map_code write the characters to.
-    static constexpr u32 kScratchBytes = 8;
-
-    // A raw key code and the qualifier it went down with.
-    struct KeyDown {
-        u32 code = 0;
-        u32 qualifier = 0;
-    };
+    // The guest buffer map_code writes the characters to for the system.
+    static constexpr u32 kScratchBytes = kMaxKeyBytes + 1;
 
     u32 alloc_string(const char* text);
     void set_default_keymap_body(u32 keymap);

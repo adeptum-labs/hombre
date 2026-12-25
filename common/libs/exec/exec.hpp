@@ -1314,8 +1314,9 @@ public:
     // them, as input.device its handlers, hears through hook of each
     // program the system monitor ends: once when the End is asked for, and
     // again just before the program's blocks are freed. program_holds tells
-    // it which addresses it must let go. False when kMaxKeepers hooks are
+    // it which addresses it must let go. False when kMaxEndHooks hooks are
     // registered. Reset on init.
+    static constexpr u32 kMaxEndHooks = 8;
     // helper: sets Hombre up
     bool add_program_end_hook(void (*hook)(void* ctx, u32 program), void* ctx);
 
@@ -2314,7 +2315,7 @@ private:
         void (*fn)(void* ctx, u32 program) = nullptr;
         void* ctx = nullptr;
     };
-    EndHook end_hooks_[kMaxKeepers]{};
+    EndHook end_hooks_[kMaxEndHooks]{};
     void (*view_program_gone_)(void* ctx) = nullptr;
     void* view_program_gone_ctx_ = nullptr;
     void tell_program_ended(u32 id);

@@ -243,7 +243,7 @@ void ConsoleDevice::sync(Bus& b, const Unit& u) {
     }
 }
 
-bool ConsoleDevice::make_unit(Bus& b, u32 window, u32& conunit) {
+bool ConsoleDevice::make_unit(Bus& b, u32 window, bool hears_input, u32& conunit) {
     conunit = exec_->alloc_mem(ConUnit_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     if (conunit == 0) {
         return false;
@@ -268,17 +268,23 @@ bool ConsoleDevice::make_unit(Bus& b, u32 window, u32& conunit) {
     b.w8(conunit + cu_DrawMode, ndk::JAM2);
     u->conunit = conunit;
     u->window = window;
+    u->hears_input = hears_input;
+    u->program = hears_input ? exec_->program_of(exec_->this_task()) : 0;
     const bool measured = measure(b, window, u->g);
     u->terminal.reset(measured ? static_cast<u32>(u->g.inner_w) / u->g.cell_w : kUnknownColumns,
                       measured ? static_cast<u32>(u->g.inner_h) / u->g.cell_h : kUnknownRows);
     sync(b, *u);
     if (measured) {
         intuition_->set_size_hook(window, &ConsoleDevice::on_size, this);
+        if (hears_input) {
+            intuition_->set_console_hook(window, &ConsoleDevice::on_input, this);
+        }
     }
     return b.ok();
 }
 
 void ConsoleDevice::free_unit(u32 conunit) {
+    abort_reads(conunit);
     Unit* u = find(conunit);
     if (u == nullptr) {
         return;
@@ -290,11 +296,20 @@ void ConsoleDevice::free_unit(u32 conunit) {
     const u32 window = u->window;
     units_.remove(u);
     exec_->free_mem(conunit, ConUnit_SIZEOF);
-    const bool shared = units_.find_if([window](const Unit& other) {
-        return other.window == window;
-    }) != nullptr;
-    if (!shared && intuition_ != nullptr && intuition_->window_open(window)) {
+    if (intuition_ == nullptr || !intuition_->window_open(window)) {
+        return;
+    }
+    bool shared = false;
+    bool heard = false;
+    for (const Unit& other : units_) {
+        shared = shared || other.window == window;
+        heard = heard || (other.window == window && other.hears_input);
+    }
+    if (!shared) {
         intuition_->set_size_hook(window, nullptr, nullptr);
+    }
+    if (!heard) {
+        intuition_->set_console_hook(window, nullptr, nullptr);
     }
 }
 
@@ -355,6 +370,7 @@ void ConsoleDevice::write(u32 unit, const u8* data, u32 count) {
     }
     Bus b(*machine_);
     sync(b, *u);
+    serve_reads(unit);
 }
 
 u32 ConsoleDevice::take_replies(u32 unit, u8* out, u32 max) {
@@ -366,6 +382,7 @@ void ConsoleDevice::report_event(u32 unit, u32 event_class, u32 code, u32 qualif
     Unit* u = find(unit);
     if (u != nullptr) {
         u->terminal.report_event(event_class, code, qualifier);
+        serve_reads(unit);
     }
 }
 
@@ -409,7 +426,7 @@ void ConsoleDevice::redraw(u32 unit) {
 bool ConsoleDevice::open_unit(u32 io, u32 window) {
     Bus b(*machine_);
     u32 conunit = 0;
-    if (!make_unit(b, window, conunit)) {
+    if (!make_unit(b, window, false, conunit)) {
         return false;
     }
     b.w32(io + io_Device, base_);
@@ -442,7 +459,7 @@ struct ConsoleOps {
         if (!opens_a_window(number) || window == 0) {
             return false;
         }
-        return c.make_unit(b, window, unit);
+        return c.make_unit(b, window, true, unit);
     }
 
     static void open(void* ctx, Machine& m) {
@@ -536,11 +553,11 @@ struct ConsoleOps {
             return 0;
         case CMD_WRITE:
             return write(c, b, io_raw, unit);
-        case CMD_CLEAR: {
-            u8 dropped[ConsoleTerminal::kMaxReplies];
-            c.take_replies(unit, dropped, sizeof dropped);
+        case CMD_CLEAR:
+            if (ConsoleDevice::Unit* u = c.find(unit); u != nullptr) {
+                u->terminal.clear_replies();
+            }
             return 0;
-        }
         default:
             return IOERR_NOCMD;
         }
@@ -555,14 +572,30 @@ struct ConsoleOps {
             return;
         }
         const u8 flags = static_cast<u8>(b.r8(io_raw + io_Flags));
-        const i8 err = run_command(c, b, io_raw, static_cast<u16>(b.r16(io_raw + io_Command)));
+        const u16 cmd = static_cast<u16>(b.r16(io_raw + io_Command));
+        if (b.ok() && cmd == CMD_READ) {
+            c.start_read(b, native::guest_address(m, io_raw), flags);
+            return;
+        }
+        const i8 err = run_command(c, b, io_raw, cmd);
         complete_now(*c.exec_, b, io_raw, flags, err);
     }
 
-    // Every request has completed by the time BeginIO returns.
-    static void abort_io(void*, Machine& m) {
-        native::set_result(m, static_cast<u32>(-1));
+    // Only a read that waits for input is still there to abort.
+    static void abort_io(void* ctx, Machine& m) {
+        const u32 request = native::guest_address(m, m.cpu.a[1]);
+        if (request == 0) {
+            Bus b(m);
+            fault_null(b);
+            return;
+        }
+        const bool aborted = of(ctx).abort_read(request);
+        native::set_result(m, aborted ? 0 : static_cast<u32>(-1));
     }
+
+    static void drop_hook(void* ctx, u32 task) { of(ctx).drop_requests_of(task); }
+
+    static void program_end_hook(void* ctx, u32 program) { of(ctx).program_ended(program); }
 
     static void input_handler(void*, Machine& m) {
         native::set_result(m, m.cpu.a[0]);
@@ -667,9 +700,11 @@ bool ConsoleDevice::init(Machine& m, Exec& exec, KeymapLibrary& keymaps) {
     machine_ = &m;
     exec_ = &exec;
     keymaps_ = &keymaps;
+    units_.clear();
     base_ = exec.make_native_device("console.device", kVersion, kConsoleVectors,
                                     sizeof kConsoleVectors / sizeof kConsoleVectors[0], this);
-    return base_ != 0;
+    return base_ != 0 && exec.add_timer_drop_hook(ConsoleOps::drop_hook, this) &&
+           exec.add_program_end_hook(ConsoleOps::program_end_hook, this);
 }
 
 void ConsoleDevice::set_display(Graphics& graphics, Intuition& intuition) {

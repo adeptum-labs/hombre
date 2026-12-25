@@ -1117,7 +1117,13 @@ u32 Intuition::window_idcmp(u32 window) const {
 }
 
 bool Intuition::wants_keys(u32 window) const {
-    return (window_idcmp(window) & (ndk::IDCMP_RAWKEY | ndk::IDCMP_VANILLAKEY)) != 0;
+    return (window_idcmp(window) & kKeyClasses) != 0 || console_has_keys(window);
+}
+
+bool Intuition::console_has_keys(u32 window) const {
+    const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    return rec != nullptr && rec->console_hook != nullptr &&
+           (window_idcmp(window) & kKeyClasses) == 0;
 }
 
 void Intuition::raw_key_now(u16 code, u16 qualifier) {
@@ -1132,6 +1138,11 @@ void Intuition::raw_key_now(u16 code, u16 qualifier) {
         return;
     }
     const u32 idcmp = window_idcmp(active_window_);
+    if ((idcmp & kKeyClasses) == 0) {
+        // Its console's, if it has one.
+        post_intuimessage(active_window_, ndk::IDCMP_RAWKEY, code, 0, 0, qualifier);
+        return;
+    }
     if ((qualifier & IEQUALIFIER_REPEAT) != 0) {
         const WindowRecord* rec = find_window_record(active_window_);
         if (rec == nullptr || repeats_full(*rec)) {

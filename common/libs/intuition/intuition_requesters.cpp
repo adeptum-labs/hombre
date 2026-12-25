@@ -692,8 +692,6 @@ constexpr u32 kReqNoBackFill = 0x0040;
 constexpr u32 kReqActive = 0x2000;
 constexpr u32 wd_FirstRequest = 36;
 constexpr u32 wd_ReqCount = 44;
-constexpr u32 kIdcmpReqSet = 0x00000080;
-constexpr u32 kIdcmpReqClear = 0x00001000;
 
 }
 

@@ -537,6 +537,14 @@ void Intuition::set_close_hook(u32 window, WindowHook hook, void* ctx) {
     rec->close_ctx = ctx;
 }
 
+void Intuition::set_console_hook(u32 window, ConsoleHook hook, void* ctx) {
+    WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec != nullptr) {
+        rec->console_hook = hook;
+        rec->console_ctx = ctx;
+    }
+}
+
 void Intuition::place_layers(Bus& b, const WindowRecord& rec) {
     const auto put = [&](u32 at, i32 value) { b.w16(at, static_cast<u32>(value)); };
     put(rec.layer + ndk::ly_MinX, rec.left);
@@ -854,7 +862,8 @@ void Intuition::post_newsize(WindowRecord& rec) {
         return;
     }
     if (post_intuimessage(rec.addr, ndk::IDCMP_NEWSIZE, 0)) {
-        rec.newsize_pending = true;
+        // A console gives no reply to wait for.
+        rec.newsize_pending = (window_idcmp(rec.addr) & ndk::IDCMP_NEWSIZE) != 0;
         rec.newsize_w = rec.width;
         rec.newsize_h = rec.height;
     }

@@ -73,12 +73,28 @@ inline constexpr u32 ie_Qualifier = 8;
 inline constexpr u32 IECLASS_RAWKEY = 1;
 inline constexpr u32 IECLASS_RAWMOUSE = 2;
 inline constexpr u32 IECLASS_TIMER = 6;
+inline constexpr u32 IECLASS_GADGETDOWN = 7;
+inline constexpr u32 IECLASS_GADGETUP = 8;
+inline constexpr u32 IECLASS_REQUESTER = 9;
+inline constexpr u32 IECLASS_MENULIST = 10;
+inline constexpr u32 IECLASS_CLOSEWINDOW = 11;
+inline constexpr u32 IECLASS_SIZEWINDOW = 12;
+inline constexpr u32 IECLASS_REFRESHWINDOW = 13;
+inline constexpr u32 IECLASS_ACTIVEWINDOW = 17;
+inline constexpr u32 IECLASS_INACTIVEWINDOW = 18;
+inline constexpr u32 IECLASS_CHANGEWINDOW = 21;
+inline constexpr u32 IECODE_REQSET = 1;
 inline constexpr u32 IECODE_LBUTTON = 0x68;
 inline constexpr u32 IECODE_RBUTTON = 0x69;
 inline constexpr u32 IECODE_UP_PREFIX = 0x80;
 inline constexpr u32 IEQUALIFIER_LEFTBUTTON = 0x4000;
 inline constexpr u16 IEQUALIFIER_RCOMMAND = 0x0080;
 inline constexpr u16 IEQUALIFIER_REPEAT = 0x0200;
+inline constexpr u32 kIdcmpReqSet = 0x00000080;
+inline constexpr u32 kIdcmpMenuPick = 0x00000100;
+inline constexpr u32 kIdcmpReqClear = 0x00001000;
+// The IDCMP classes that bring a window its keys.
+inline constexpr u32 kKeyClasses = ndk::IDCMP_RAWKEY | ndk::IDCMP_VANILLAKEY;
 
 // The instance data of propgclass, laid out with the class.
 inline constexpr u32 kPropClassBytes = 44;

@@ -54,7 +54,6 @@ constexpr u32 kMiItemFill = 18;
 constexpr u32 kMiCommand = 26;
 constexpr u32 kMiNextSelect = 32;
 constexpr u16 kMenuNull = 0xFFFF;
-constexpr u32 kIdcmpMenuPick = 0x00000100;
 
 // A command key's letter in either case, among those of Latin-1.
 constexpr u8 lower_case(u8 c) {

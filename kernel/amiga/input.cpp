@@ -293,16 +293,29 @@ bool slots_have_key(const u8* slots, u8 usage) {
     return false;
 }
 
-// True when the active window reads its keys as IDCMP messages: it asks for
-// them and is not the window of a shell, whose keys go to its console.
-bool active_window_reads_keys() {
-    const u32 window = intuition.active_window();
+// Whether the window is a shell's, whose keys go to the shell.
+bool is_shell_window(u32 window) {
     for (const Console& c : consoles) {
         if (c.open && c.shell.window() == window) {
-            return false;
+            return true;
         }
     }
-    return intuition.wants_keys(window);
+    return false;
+}
+
+// True when the active window reads its keys itself, as IDCMP messages or
+// from a console of its own.
+bool active_window_reads_keys() {
+    const u32 window = intuition.active_window();
+    return !is_shell_window(window) && intuition.wants_keys(window);
+}
+
+// True when the active window's keys go to a console a program opened on
+// it: its Ctrl keys are characters like any other there, not signals to the
+// shell the program was started from.
+bool active_window_has_console() {
+    const u32 window = intuition.active_window();
+    return !is_shell_window(window) && intuition.console_has_keys(window);
 }
 
 // A typed byte of a key that is no Ctrl combination: a string gadget being
@@ -584,7 +597,8 @@ void input_event(void*, const InputEventData& e) {
         // A menu's command key is Intuition's alone: it types nothing.
         const bool command = intuition.is_command_key(code, qualifier);
         if ((qualifier & kQualControl) != 0 && !command) {
-            if ((code & kAmigaKeyUp) == 0 && (qualifier & kQualRepeat) == 0) {
+            if ((code & kAmigaKeyUp) == 0 && (qualifier & kQualRepeat) == 0 &&
+                !active_window_has_console()) {
                 ctrl_key(c, amiga_to_hid(code), hid_modifiers(qualifier));
             }
         } else if (!command) {
@@ -728,9 +742,10 @@ void poll_keys() {
             command = command || (commands[k] && (events[k].code & kAmigaKeyUp) == 0);
         }
         if (ctrl && !command) {
+            const bool to_console = active_window_has_console();
             for (usize s = 0; s < KeyDecoder::kKeySlots; ++s) {
                 const u8 usage = slots[s];
-                if (usage == 0 || slots_have_key(prev_key_slots, usage)) {
+                if (to_console || usage == 0 || slots_have_key(prev_key_slots, usage)) {
                     continue;
                 }
                 ctrl_key(c, usage, report[0]);
