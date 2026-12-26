@@ -169,9 +169,9 @@ void four_opens_the_hardware_tab() {
 void the_tab_shows_the_choices() {
     Rig rig;
     rig.open_hardware();
-    const char* cpus[3] = {"Auto", "68000", "68020"};
+    const char* cpus[4] = {"Auto", "68000", "68020", "68040"};
     const i32 lefts[4] = {26, 126, 226, 326};
-    for (u32 i = 0; i < 3; ++i) {
+    for (u32 i = 0; i < 4; ++i) {
         const MonitorPart* part = rig.view.find(MonitorAction::HardwareCpu, i);
         CHECK(part != nullptr);
         if (part != nullptr) {
@@ -297,9 +297,9 @@ void the_groups_and_lines_sit_at_their_rows() {
 void the_maximum_speed_row_has_its_tick() {
     Rig rig;
     rig.open_hardware();
-    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{348, 55, 463, 64}, false));
-    const char* caption[2] = {"Off: A500 (68000) or A1200 (68020) speed for programs that take",
-                              "over the machine. On: no limit."};
+    CHECK(shows_text_part(rig.view, "Maximum speed", Rect{448, 55, 563, 64}, false));
+    const char* caption[2] = {"Off: A500 (68000), A1200 (68020) or A4000 (68040) speed for programs",
+                              "that take over the machine. On: no limit."};
     CHECK(shows_text_part(rig.view, caption[0], Rect{26, 72, 613, 81}, false));
     CHECK(shows_text_part(rig.view, caption[1], Rect{26, 82, 613, 91}, false));
     for (const char* line : caption) {
@@ -312,9 +312,9 @@ void the_maximum_speed_row_has_its_tick() {
     if (part != nullptr) {
         CHECK(part->kind == MonitorPartKind::Tick);
         CHECK_EQ(static_cast<u32>(part->index), 0u);
-        CHECK_EQ(part->box.x0, 332);
+        CHECK_EQ(part->box.x0, 432);
         CHECK_EQ(part->box.y0, 54);
-        CHECK_EQ(part->box.x1, 342);
+        CHECK_EQ(part->box.x1, 442);
         CHECK_EQ(part->box.y1, 64);
         CHECK(!part->selected);
         CHECK(!part->disabled);
@@ -367,6 +367,13 @@ void the_running_speed_is_shown() {
     rig.snapshot.running_max_speed = true;
     rig.layout();
     CHECK(shows_text_part(rig.view, "Running now: 68020 (Auto), ECS, Normal, maximum speed",
+                          Rect{26, 274, 613, 283}, false));
+
+    rig.snapshot.running_cpu = 3;
+    rig.snapshot.running_auto = false;
+    rig.snapshot.running_max_speed = false;
+    rig.layout();
+    CHECK(shows_text_part(rig.view, "Running now: 68040, ECS, Normal, A4000 speed",
                           Rect{26, 274, 613, 283}, false));
 
     // Without a running processor to name the line keeps its three choices.
@@ -454,11 +461,12 @@ void the_tags_say_what_applies_at_once() {
     Rig rig;
     rig.open_hardware();
     const i32 tag_rows[3] = {34, 119, 214};
-    const char* const note[2] = {"Off: A500 (68000) or A1200 (68020) speed for programs that take",
-                                 "over the machine. On: no limit."};
+    const char* const note[2] = {
+        "Off: A500 (68000), A1200 (68020) or A4000 (68040) speed for programs",
+        "that take over the machine. On: no limit."};
     const char* const live_note[2] = {
-        "Off: A500 (68000) or A1200 (68020) speed for programs that take",
-        "over the machine. On: no limit. Takes effect at once."};
+        "Off: A500 (68000), A1200 (68020) or A4000 (68040) speed for programs",
+        "that take over the machine. On: no limit. Takes effect at once."};
     for (const char* text : live_note) {
         const usize pixels = std::string(text).size() * 8;
         CHECK(pixels <= static_cast<usize>(613 - 26 + 1));
@@ -574,23 +582,26 @@ void keys_step_the_choices() {
     Rig rig;
     rig.open_hardware();
     check_request(press(rig.ui, rig.snapshot, kUsageRight), 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 2, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 3, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageDown), 0, 2);
     check_request(press(rig.ui, rig.snapshot, kUsageUp), 0, 0);
     check_request(press(rig.ui, rig.snapshot, kUsageP), 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 2, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 3, 1);
     // c steps the chip set here, though four processors run tasks.
     check_request(press(rig.ui, rig.snapshot, kUsageC), 0, 2);
     check_request(press(rig.ui, rig.snapshot, kUsageC, kShift), 0, 0);
     rig.snapshot.cpu_choice = 2;
     rig.snapshot.chipset_choice = 3;
+    check_request(press(rig.ui, rig.snapshot, kUsageRight), 3, 3);
+    rig.snapshot.cpu_choice = 3;
     check_request(press(rig.ui, rig.snapshot, kUsageRight), 0, 3);
+    rig.snapshot.cpu_choice = 2;
     check_request(press(rig.ui, rig.snapshot, kUsageDown), 2, 0);
     // f flips the floppy speed, shift or not, and keeps the others.
     check_request(press(rig.ui, rig.snapshot, kUsageF), 2, 3, 0);
     check_request(press(rig.ui, rig.snapshot, kUsageF, kShift), 2, 3, 0);
     rig.snapshot.floppy_choice = 0;
-    check_request(press(rig.ui, rig.snapshot, kUsageRight), 0, 3, 0);
+    check_request(press(rig.ui, rig.snapshot, kUsageRight), 3, 3, 0);
     check_request(press(rig.ui, rig.snapshot, kUsageF), 2, 3, 1);
     // j flips the joystick, shift or not, and keeps the others.
     check_request(press(rig.ui, rig.snapshot, kUsageJ), 2, 3, 0, 0);
@@ -644,11 +655,11 @@ void other_keys_keep_the_tick() {
     rig.snapshot.joystick_choice = 1;
     rig.snapshot.max_speed_choice = 1;
     check_request(press(rig.ui, rig.snapshot, kUsageRight), 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageLeft), 3, 1, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageDown), 0, 2, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageUp), 0, 0, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageP), 1, 1, 1, 1, 1);
-    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 2, 1, 1, 1, 1);
+    check_request(press(rig.ui, rig.snapshot, kUsageP, kShift), 3, 1, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageC), 0, 2, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageC, kShift), 0, 0, 1, 1, 1);
     check_request(press(rig.ui, rig.snapshot, kUsageF), 0, 1, 0, 1, 1);

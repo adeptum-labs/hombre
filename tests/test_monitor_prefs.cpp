@@ -286,6 +286,8 @@ void a_hardware_line_ignores_case_blanks_and_unknown_words() {
     CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Hombre, FloppyChoice::Turbo}));
     CHECK(parse_hw("cpu=68000\nchipset=ocs", read));
     CHECK(read == (Hardware{CpuChoice::M68000, ChipsetChoice::Ecs, FloppyChoice::Turbo}));
+    CHECK(parse_hw("cpu=68040 chipset=aga", read));
+    CHECK(read == (Hardware{CpuChoice::M68040, ChipsetChoice::Aga, FloppyChoice::Turbo}));
     CHECK(parse_hw("cpu=68030 chipset=ocs extra=1", read));
     CHECK(read == (Hardware{CpuChoice::Auto, ChipsetChoice::Ocs, FloppyChoice::Turbo}));
     CHECK(parse_hw("cpu=68000 FLOPPY=Normal", read));
@@ -425,14 +427,14 @@ void anything_else_is_no_hardware_choice() {
     CHECK(monitor_prefs::hardware_from_codes(1, 0, 0) ==
           (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
                     monitor_prefs::FloppyChoice::Normal}));
-    CHECK(monitor_prefs::hardware_from_codes(3, 4, 2) == Hardware{});
+    CHECK(monitor_prefs::hardware_from_codes(4, 4, 2) == Hardware{});
     CHECK(monitor_prefs::hardware_from_codes(2, 9, 0) ==
           (Hardware{monitor_prefs::CpuChoice::M68020, monitor_prefs::ChipsetChoice::Ecs,
                     monitor_prefs::FloppyChoice::Normal}));
     CHECK(monitor_prefs::hardware_from_codes(1, 0, 0, 0) ==
           (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
                     monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off}));
-    CHECK(monitor_prefs::hardware_from_codes(3, 4, 2, 9) == Hardware{});
+    CHECK(monitor_prefs::hardware_from_codes(4, 4, 2, 9) == Hardware{});
     CHECK(monitor_prefs::hardware_from_codes(1, 0, 0, 0, 1) ==
           (Hardware{monitor_prefs::CpuChoice::M68000, monitor_prefs::ChipsetChoice::Ocs,
                     monitor_prefs::FloppyChoice::Normal, monitor_prefs::JoystickChoice::Off,
@@ -443,7 +445,7 @@ void anything_else_is_no_hardware_choice() {
                     monitor_prefs::MaxSpeedChoice::Off}));
 }
 
-// A session runs a 68000 or a 68020, never Auto: Auto gets the A1200 text,
+// A session runs a 68000, a 68020 or a 68040, never Auto: Auto gets the A1200 text,
 // the same as any processor that is not a 68000.
 void a_speed_line_names_each_speed_and_auto_gets_the_a1200_text() {
     for (const monitor_prefs::CpuChoice cpu :
@@ -455,6 +457,8 @@ void a_speed_line_names_each_speed_and_auto_gets_the_a1200_text() {
                       "m68k: speed of an A500") == 0);
     CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::M68020),
                       "m68k: speed of an A1200") == 0);
+    CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::M68040),
+                      "m68k: speed of an A4000") == 0);
     CHECK(std::strcmp(monitor_prefs::speed_line(false, monitor_prefs::CpuChoice::Auto),
                       "m68k: speed of an A1200") == 0);
 }

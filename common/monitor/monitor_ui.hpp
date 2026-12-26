@@ -171,8 +171,8 @@ private:
     static constexpr i32 kHardwareTagLeft = 326;
     static constexpr i32 kHardwareTextRight = 613;
     static constexpr i32 kMaxSpeedTick = 11;
-    // Right of the three processor buttons, centred on their row.
-    static constexpr i32 kMaxSpeedLeft = 332;
+    // Right of the four processor buttons, centred on their row.
+    static constexpr i32 kMaxSpeedLeft = 432;
     static constexpr i32 kMaxSpeedTop = kCpuChoiceTop + (kButtonHeight - kMaxSpeedTick) / 2;
     static constexpr i32 kMaxSpeedLabelLeft = kMaxSpeedLeft + 16;
     static constexpr i32 kMaxSpeedLabelRight = kMaxSpeedLabelLeft + 115;
@@ -1635,6 +1635,8 @@ inline void MonitorUi::add_processor_speed(Text<80>& text, u32 tenths, u32 runni
         text.add(" as a 68000");
     } else if (running_cpu == static_cast<u32>(monitor_prefs::CpuChoice::M68020)) {
         text.add(" as a 68020");
+    } else if (running_cpu == static_cast<u32>(monitor_prefs::CpuChoice::M68040)) {
+        text.add(" as a 68040");
     }
 }
 
@@ -1657,6 +1659,7 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         "Auto: boot block disks get a 68000, AmigaDOS gets a 68020.",
         "Every disk and program gets a 68000, as an A500 has.",
         "Every disk and program gets a 68020, as an A1200 has.",
+        "Every disk and program gets a 68040 with its FPU, as an A4000 has.",
     };
     static constexpr const char* kChipsetText[monitor_prefs::kChipsetChoices] = {
         "The original chip set of the A500 and A2000.",
@@ -1674,11 +1677,11 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
          "joystick in port 2 once a program reads it."},
     };
     static constexpr const char* kMaxSpeedText[2] = {
-        "Off: A500 (68000) or A1200 (68020) speed for programs that take",
-        "over the machine. On: no limit.",
+        "Off: A500 (68000), A1200 (68020) or A4000 (68040) speed for programs",
+        "that take over the machine. On: no limit.",
     };
     static constexpr const char* kMaxSpeedLiveText =
-        "over the machine. On: no limit. Takes effect at once.";
+        "that take over the machine. On: no limit. Takes effect at once.";
     static constexpr const char* kNextStartTag = "At the next start";
     static constexpr const char* kRunningTag = "CPU: next start. Max speed: at once";
     const u32 cpu = cpu_of(snapshot);
@@ -1793,6 +1796,9 @@ inline void MonitorUi::layout_hardware(MonitorView& view, const MonitorSnapshot&
         } else if (snapshot.running_cpu ==
                    static_cast<u8>(monitor_prefs::CpuChoice::M68020)) {
             running.add(", A1200 speed");
+        } else if (snapshot.running_cpu ==
+                   static_cast<u8>(monitor_prefs::CpuChoice::M68040)) {
+            running.add(", A4000 speed");
         }
         add_text_part(view, line(kFloppyChoiceGroup.y1 + 18), running.text, false);
         Text<80> speed;

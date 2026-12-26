@@ -145,6 +145,10 @@ void the_choices_name_the_machine() {
     CHECK(resolve_cpu(CpuChoice::Auto, false) == CpuChoice::M68020);
     CHECK(resolve_cpu(CpuChoice::M68000, false) == CpuChoice::M68000);
     CHECK(resolve_cpu(CpuChoice::M68020, true) == CpuChoice::M68020);
+    CHECK(resolve_cpu(CpuChoice::M68040, false) == CpuChoice::M68040);
+    CHECK(cpu_model_of(CpuChoice::M68000) == m68k::CpuModel::M68000);
+    CHECK(cpu_model_of(CpuChoice::M68020) == m68k::CpuModel::M68020);
+    CHECK(cpu_model_of(CpuChoice::M68040) == m68k::CpuModel::M68040);
     CHECK(hardware_chipset(ChipsetChoice::Ocs) == Chipset::Ocs);
     CHECK(hardware_chipset(ChipsetChoice::Ecs) == Chipset::Ecs);
     CHECK(hardware_chipset(ChipsetChoice::Aga) == Chipset::Aga);

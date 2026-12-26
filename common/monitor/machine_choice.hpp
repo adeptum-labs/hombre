@@ -25,6 +25,7 @@
 
 #include "../hardware/chipset.hpp"
 #include "../libs/display_modes.hpp"
+#include "../m68k/cpu.hpp"
 #include "../types.hpp"
 #include "monitor_prefs.hpp"
 #include "monitor_snapshot.hpp"
@@ -188,6 +189,18 @@ constexpr monitor_prefs::CpuChoice resolve_cpu(monitor_prefs::CpuChoice choice,
         return choice;
     }
     return boot_block ? monitor_prefs::CpuChoice::M68000 : monitor_prefs::CpuChoice::M68020;
+}
+
+// The translator's name for the processor a session has.
+constexpr m68k::CpuModel cpu_model_of(monitor_prefs::CpuChoice cpu) {
+    switch (cpu) {
+    case monitor_prefs::CpuChoice::M68000:
+        return m68k::CpuModel::M68000;
+    case monitor_prefs::CpuChoice::M68040:
+        return m68k::CpuModel::M68040;
+    default:
+        return m68k::CpuModel::M68020;
+    }
 }
 
 // The chips programs find: Hombre's chips are AGA's to programs, plus more.

@@ -486,13 +486,12 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     const monitor_prefs::Hardware chosen = g_machine_choice.chosen();
     const monitor_prefs::CpuChoice cpu = resolve_cpu(chosen.cpu, boot_block);
     const bool auto_cpu = chosen.cpu == monitor_prefs::CpuChoice::Auto;
-    jit.set_cpu_model(cpu == monitor_prefs::CpuChoice::M68000 ? m68k::CpuModel::M68000
-                                                              : m68k::CpuModel::M68020);
+    jit.set_cpu_model(cpu_model_of(cpu));
     // The machine starts as PAL, before g_video_timing is initialised below,
     // and copper_beam_standard holds it.
     jit.set_cpu_clock(cpu_clock_for(copper_beam_standard));
-    serial::write(cpu == monitor_prefs::CpuChoice::M68000 ? "m68k: processor 68000"
-                                                          : "m68k: processor 68020");
+    serial::write("m68k: processor ");
+    serial::write(monitor_prefs::cpu_label(cpu));
     serial::write(auto_cpu ? "\n" : ", as chosen\n");
     const bool max_speed = chosen.max_speed == monitor_prefs::MaxSpeedChoice::On;
     __atomic_store_n(&pacing_on, !max_speed, __ATOMIC_RELAXED);

@@ -39,13 +39,14 @@
 //
 // The processor, chip set, floppy speed, keyboard joystick and maximum speed
 // tick the monitor's Hardware tab chose have a file of their own, one line,
-// cpu=<auto|68000|68020> chipset=<ocs|ecs|aga|hombre> floppy=<normal|turbo>
-// joystick=<off|on> maxspeed=<off|on>, whatever the case. The older words
-// max68000= and max68020= are still read: either one with on turns maximum
-// speed on, and a later maxspeed= wins over them. A word it does not know, or
-// a part it does not name, keeps that part's default, which is turbo for the
-// floppy drives, on for the keyboard joystick and off for the maximum speed
-// tick, and a line that names none of them is as good as no file.
+// cpu=<auto|68000|68020|68040> chipset=<ocs|ecs|aga|hombre>
+// floppy=<normal|turbo> joystick=<off|on> maxspeed=<off|on>, whatever the
+// case. The older words max68000= and max68020= are still read: either one
+// with on turns maximum speed on, and a later maxspeed= wins over them. A
+// word it does not know, or a part it does not name, keeps that part's
+// default, which is turbo for the floppy drives, on for the keyboard joystick
+// and off for the maximum speed tick, and a line that names none of them is
+// as good as no file.
 
 namespace hombre::monitor_prefs {
 
@@ -255,7 +256,7 @@ inline u32 format_volume(const Volume& volume, char* out, u32 capacity) {
     return length;
 }
 
-enum class CpuChoice : u8 { Auto = 0, M68000 = 1, M68020 = 2 };
+enum class CpuChoice : u8 { Auto = 0, M68000 = 1, M68020 = 2, M68040 = 3 };
 enum class ChipsetChoice : u8 { Ocs = 0, Ecs = 1, Aga = 2, Hombre = 3 };
 // How fast the floppy drives turn a disk: Normal as a real drive does, Turbo
 // several times faster.
@@ -265,14 +266,14 @@ enum class JoystickChoice : u8 { Off = 0, On = 1 };
 // Whether the processor runs at its real chip's speed or as fast as the host.
 enum class MaxSpeedChoice : u8 { Off = 0, On = 1 };
 
-inline constexpr u32 kCpuChoices = 3;
+inline constexpr u32 kCpuChoices = 4;
 inline constexpr u32 kChipsetChoices = 4;
 inline constexpr u32 kFloppyChoices = 2;
 inline constexpr u32 kJoystickChoices = 2;
 inline constexpr u32 kMaxSpeedChoices = 2;
-inline constexpr const char* kCpuWords[kCpuChoices] = {"auto", "68000", "68020"};
+inline constexpr const char* kCpuWords[kCpuChoices] = {"auto", "68000", "68020", "68040"};
 inline constexpr const char* kChipsetWords[kChipsetChoices] = {"ocs", "ecs", "aga", "hombre"};
-inline constexpr const char* kCpuLabels[kCpuChoices] = {"Auto", "68000", "68020"};
+inline constexpr const char* kCpuLabels[kCpuChoices] = {"Auto", "68000", "68020", "68040"};
 inline constexpr const char* kChipsetLabels[kChipsetChoices] = {"OCS", "ECS", "AGA", "Hombre"};
 inline constexpr const char* kFloppyWords[kFloppyChoices] = {"normal", "turbo"};
 inline constexpr const char* kFloppyLabels[kFloppyChoices] = {"Normal", "Turbo"};
@@ -361,7 +362,11 @@ inline constexpr const char* speed_line(bool max_speed, CpuChoice cpu) {
     if (max_speed) {
         return "m68k: speed maximum";
     }
-    return cpu == CpuChoice::M68000 ? "m68k: speed of an A500" : "m68k: speed of an A1200";
+    switch (cpu) {
+    case CpuChoice::M68000: return "m68k: speed of an A500";
+    case CpuChoice::M68040: return "m68k: speed of an A4000";
+    default: return "m68k: speed of an A1200";
+    }
 }
 
 // The choice the first line holds; false, with `out` left as it was, for a
