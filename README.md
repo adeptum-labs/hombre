@@ -41,8 +41,9 @@ software, on modern hardware and in virtual machines.
   monitor with a disk kept in DF0:.
 - A 64-bit kernel with UEFI boot and preemptive multitasking, with as many
   tasks and processes as memory allows.
-- Multi-core: Amiga tasks run side by side on up to 32 processor cores, while
-  `Forbid`, `Disable` and the AmigaOS locks still exclude other tasks.
+- Multi-core: Amiga tasks run side by side on all of the machine's processor
+  cores, while `Forbid`, `Disable` and the AmigaOS locks still exclude other
+  tasks.
 
 ## Quick start
 
