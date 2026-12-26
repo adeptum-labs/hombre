@@ -695,6 +695,7 @@ constexpr ExecFunction kExecFunctions[] = {
     {exec_lvo::CacheClearU, ExecOps::cache_clear, "CacheClearU"},
     {exec_lvo::CacheClearE, ExecOps::cache_clear, "CacheClearE"},
     {exec_lvo::CacheControl, ExecOps::cache_control, "CacheControl"},
+    {exec_lvo::ColdReboot, ExecOps::cold_reboot, "ColdReboot"},
     {exec_lvo::CreateIORequest, ExecOps::create_io_request_lvo, "CreateIORequest"},
     {exec_lvo::DeleteIORequest, ExecOps::delete_io_request_lvo, "DeleteIORequest"},
     {exec_lvo::CreateMsgPort, ExecOps::create_msg_port_lvo, "CreateMsgPort"},

@@ -332,6 +332,7 @@ struct ExecOps {
     static void cache_post_dma(void*, Machine&) {}
 
     static void cache_control(void* ctx, Machine& m);
+    static void cold_reboot(void* ctx, Machine& m);
     static void add_mem_list_lvo(void* ctx, Machine& m);
     static void sum_kick_data(void* ctx, Machine& m);
 

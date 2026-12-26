@@ -423,6 +423,16 @@ void ExecOps::cache_control(void* ctx, Machine& m) {
     native::set_result(m, old);
 }
 
+// ColdReboot never returns: the machine is asked to restart, and the program
+// ends here meanwhile.
+void ExecOps::cold_reboot(void* ctx, Machine& m) {
+    Exec& e = of(ctx);
+    if (e.cold_reboot_ != nullptr) {
+        e.cold_reboot_();
+    }
+    end_run(m, ExitReason::Reset);
+}
+
 // AddMemList: the area at base becomes a region of its own, its header
 // and first free chunk at its start, and is put on MemList by its
 // priority. A range that is unaligned, too small for the header and a

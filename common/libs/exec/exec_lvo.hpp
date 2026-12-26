@@ -136,6 +136,7 @@ constexpr u32 DeletePool = 702;
 constexpr u32 AllocPooled = 708;
 constexpr u32 FreePooled = 714;
 constexpr u32 AttemptSemaphoreShared = 720;
+constexpr u32 ColdReboot = 726;
 constexpr u32 StackSwap = 732;
 constexpr u32 CachePreDMA = 762;
 constexpr u32 CachePostDMA = 768;

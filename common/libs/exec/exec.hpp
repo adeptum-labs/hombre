@@ -925,6 +925,10 @@ public:
         rescue_source_ctx_ = ctx;
     }
 
+    // Restarts the machine soon, for ColdReboot. Kept across init.
+    // helper: sets Hombre up
+    void set_cold_reboot(void (*reboot)()) { cold_reboot_ = reboot; }
+
     // Asked by an End of the boot task, a shell or the Workbench when it
     // runs no 68000 code: true when the task's owner takes it as a request
     // to end, as a shell's EndCLI. Kept across init.
@@ -2221,6 +2225,7 @@ private:
     void bind_patch_api();
     VectorStub stubs_[kMaxVectorStubs]{};
     u32 stub_count_ = 0;
+    void (*cold_reboot_)() = nullptr;
     u32 cache_bits_ = 0;  // what CacheControl was last given
     // The request waiting for run_rescue, 0 for none: the task's address, its
     // slot above that and the operation in the top byte. One word, written,

@@ -508,6 +508,8 @@ void reset_machine_now() {
     reset_machine();
 }
 
+constinit bool reboot_wanted = false;
+
 // Restarts Hombre without a machine reset, keeping the floppy disks (see
 // kernel/warm_boot.hpp), or resets the machine where that cannot be done.
 [[noreturn]] void reboot() {
@@ -1124,6 +1126,10 @@ void monitor_reboot() {
     reboot();
 }
 
+void monitor_reboot_soon() {
+    __atomic_store_n(&reboot_wanted, true, __ATOMIC_RELEASE);
+}
+
 void monitor_set_theme(chrome::Theme theme) {
     set_theme_now(static_cast<MonitorTheme>(theme), false);
 }
@@ -1191,6 +1197,9 @@ void monitor_core_slowed(bool slow) {
 void monitor_timer_tick(const TrapFrame& frame) {
     usb_pump_from_interrupt(&kInputFilter);
     write_log();
+    if (__atomic_load_n(&reboot_wanted, __ATOMIC_ACQUIRE)) {
+        reboot();
+    }
     if (monitor_host.current_task == nullptr) {
         return;
     }

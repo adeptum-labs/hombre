@@ -3366,6 +3366,16 @@ void cache_control_keeps_the_bits() {
     CHECK_EQ(r.cpu().d[0], 2u);
 }
 
+u32 reboots = 0;
+
+void cold_reboot_asks_for_a_restart_and_ends_the_program() {
+    Rig r;
+    g_exec.set_cold_reboot([] { ++reboots; });
+    CHECK_EQ(r.exec(exec_lvo::ColdReboot), ExitReason::Reset);
+    CHECK_EQ(reboots, 1u);
+    g_exec.set_cold_reboot(nullptr);
+}
+
 // There is no cache for DMA to miss: CachePreDMA answers the address as
 // the one to give the hardware, the length as asked, and CachePostDMA
 // changes nothing.
@@ -11836,6 +11846,7 @@ int main() {
     high_byte_pointers_reach_their_24_bit_alias();
     cache_clear_flushes_the_translations();
     cache_control_keeps_the_bits();
+    cold_reboot_asks_for_a_restart_and_ends_the_program();
     cache_dma_calls_leave_the_memory_as_it_is();
     raw_do_fmt_into_a_buffer();
     raw_do_fmt_through_a_character_routine();

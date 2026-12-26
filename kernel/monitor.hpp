@@ -188,6 +188,9 @@ bool monitor_window_open();
 // The monitor's reboot, for a program that resets the machine.
 [[noreturn]] void monitor_reboot();
 
+// The same at the next tick, for a caller that holds locks. Any CPU.
+void monitor_reboot_soon();
+
 // The theme the monitor opens with, until the user picks another.
 void monitor_set_theme(chrome::Theme theme);
 

@@ -567,6 +567,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     jit.set_bus_model(true);
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);
+    exec.set_cold_reboot(&monitor_reboot_soon);
     if (!exec.init(machine, free_start, m68k::kChipBytes, guest_bytes - kHoleBytes)) {
         fail("exec init failed");
         return false;
