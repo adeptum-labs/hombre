@@ -31,7 +31,7 @@
 #include "idle.hpp"
 #include "pace.hpp"
 
-// Translates 68000 or 68020 code (set_cpu_model) to x86-64, one block at a
+// Translates 68000, 68020 or 68040 code (set_cpu_model) to x86-64, one block at a
 // time, and runs it.
 //
 // A block is straight-line guest code up to a branch, jump, return, A-line
@@ -45,7 +45,7 @@
 // code makes from block level with the stack 16-byte aligned.
 //
 // On a 68000 every word and long access is checked for alignment
-// (AddressError); a 68020 reaches data at odd addresses, and the hardware
+// (AddressError); a 68020 or 68040 reaches data at odd addresses, and the hardware
 // gets such an access as the bytes and words it is made of. On both, every
 // access is checked, after the address mask, for addr + size <= mem.size
 // (BusError, but for a write the hardware's hooks let be lost). Either fault ends the run with fault_addr set and pc at the
@@ -75,7 +75,7 @@
 //  - TRAP #n (Trap, vector 32 + n), TRAPV with V set (Trap, 7), CHK out
 //    of bounds (Chk, 6) and division by zero (DivideByZero, 5) leave pc at
 //    the next instruction, as the 68000 stacks it.
-//  - Trace (Trap, 9): while T is set (68020: T1, or T0 on an instruction
+//  - Trace (Trap, 9): while T is set (68020 on: T1, or T0 on an instruction
 //    that changed the flow), one instruction runs at a time and the trace
 //    exception follows it with pc at the next instruction. An instruction
 //    that sets T is not itself traced.
@@ -101,7 +101,8 @@
 // RTE takes the 6-byte frame of a 68000. Under a 68020 it reads the format
 // and vector word at A7 + 6 first and takes the format 0 frame of 8 bytes
 // or the format 2 frame of 12 bytes; any other format ends the run with
-// Illegal, vector 14, at the RTE, and nothing popped.
+// Illegal, vector 14, at the RTE, and nothing popped. A 68040 also takes
+// formats 1, 3, 4 and 7 (frame.hpp).
 //
 // MOVEC moves between a general register and one of the machine's control
 // registers (control()); a MOVEC to CACR that sets C or CE has the translator
@@ -110,7 +111,10 @@
 // have changed code behind the watch. With cpu.banked set ISP is A7,
 // the supervisor stack pointer while MOVEC runs; MSP is a register of its
 // own either way, as SR keeps M as data and no exception stacks on a
-// master stack. MOVES moves between a register and memory with the
+// master stack. On a 68040 it is CINV and CPUSH of the instruction cache
+// that have the blocks checked. Its translation registers keep what is
+// written to them, but no table is ever walked: PFLUSH does nothing and PTEST
+// finds every address in a page at itself. MOVES moves between a register and memory with the
 // function codes ignored and the flags unchanged.
 //
 // The code region is one set of pages seen through two views: generated
@@ -251,6 +255,9 @@ struct ChainState {
     // Where the memory ends whose accesses the counted routines charge to the
     // chip lane as they are made, 0 while the chain is not charged for them.
     u32 chip_data_end;
+    // Where an instruction of the 68040 whose operand is more than one long
+    // keeps it between its accesses, in the order of memory.
+    u32 operand[25] = {};
 };
 
 // Where the routine that goes from block to block finds what it looks at.
@@ -451,8 +458,8 @@ public:
     // as before. Set it before any processor runs translated code.
     void set_bus_model(bool on) { bus_model_ = on; }
 
-    // The machine's control registers. The vector table lies at vbr under a
-    // 68020; cacr keeps the cache enables and freeze bits CacheControl sets.
+    // The machine's control registers. The vector table lies at vbr from the
+    // 68020 on; cacr keeps the cache enables and freeze bits CacheControl sets.
     ControlRegs& control() { return control_; }
     const ControlRegs& control() const { return control_; }
 

@@ -26,6 +26,7 @@
 #include "../idle_pace.hpp"
 #include "../log.hpp"
 #include "decode.hpp"
+#include "frame.hpp"
 #include "idle.hpp"
 #include "lanes.hpp"
 #include "ops020.hpp"
@@ -1227,20 +1228,28 @@ u32 helper_bitfield_reg(CpuState* cpu, u32 opcode, u32 spec) {
     return 0;
 }
 
+// The bits a 68040 has in CACR, the enables of its two caches, and in the
+// registers of transparent translation.
+constexpr u32 kCacr040 = 0x80008000;
+constexpr u32 kTransparentBits = 0xFFFFE364;
+
 // MOVEC: moves between the general register spec_dir names and a control
 // register. Bit 16 of spec_dir, the low bit of the opcode, is set when the
 // general register goes to the control register. SFC and DFC keep three
 // bits, CACR its E and F bits, and a CACR write that asks for a clear has
 // the translator check which blocks' source bytes changed, dropping all
-// translations without the code watch.
+// translations without the code watch. A 68040 has no such bits in CACR, and
+// clears its caches with CINV and CPUSH. Each of its registers keeps the bits
+// the manual defines.
 u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
     const ControlSpec spec = control_spec(static_cast<u16>(spec_dir));
     u32& general = spec.address ? cpu->a[spec.reg] : cpu->d[spec.reg];
     const bool to_control = (spec_dir & 0x10000) != 0;
     ControlRegs& control = jit->control();
-    auto move = [&](u32& reg) {
+    const bool is040 = jit->cpu_model() == CpuModel::M68040;
+    auto move = [&](u32& reg, u32 kept = ~0u) {
         if (to_control) {
-            __atomic_store_n(&reg, general, __ATOMIC_RELAXED);
+            __atomic_store_n(&reg, general & kept, __ATOMIC_RELAXED);
         } else {
             general = reg;
         }
@@ -1257,7 +1266,9 @@ u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
         break;
     }
     case 0x002:
-        if (to_control) {
+        if (is040) {
+            move(control.cacr, kCacr040);
+        } else if (to_control) {
             __atomic_store_n(&control.cacr, general & 3, __ATOMIC_RELAXED);
             if ((general & 0x0C) != 0) {
                 jit->cache_cleared();
@@ -1266,6 +1277,14 @@ u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
             general = control.cacr & 3;
         }
         break;
+    case 0x003: move(control.tc, 0xC000); break;
+    case 0x004: move(control.itt0, kTransparentBits); break;
+    case 0x005: move(control.itt1, kTransparentBits); break;
+    case 0x006: move(control.dtt0, kTransparentBits); break;
+    case 0x007: move(control.dtt1, kTransparentBits); break;
+    case 0x805: move(control.mmusr, 0xFFFFFFF7); break;
+    case 0x806: move(control.urp, 0xFFFFFE00); break;
+    case 0x807: move(control.srp, 0xFFFFFE00); break;
     case 0x800:
         if (to_control) {
             cpu->usp = general;
@@ -1290,6 +1309,18 @@ u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
     return 0;
 }
 
+// CINV and CPUSH of the instruction cache.
+u32 helper_cache_cleared(CpuState*, Jit* jit) {
+    jit->cache_cleared();
+    return 0;
+}
+
+// PTEST: MMUSR says that the address is resident in the page at itself.
+u32 helper_ptest(CpuState*, Jit* jit, u32 address) {
+    __atomic_store_n(&jit->control().mmusr, (address & 0xFFFFF000) | 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
 // --- one instruction --------------------------------------------------
 
 // Emits the code of one instruction at a time into a block.
@@ -1303,7 +1334,7 @@ public:
     // it counts them as it makes them.
     Translator(Emitter& e, const detail::Prelude& p, CpuModel model, Jit* jit, bool counts_chip)
         : e_(e), p_(p), model_(model), jit_(jit), counts_chip_(counts_chip),
-          sr_bits_(model == CpuModel::M68020 ? kSrBits020 : kSrBits) {}
+          sr_bits_(from_68020(model) ? kSrBits020 : kSrBits) {}
 
     // Returns true if the instruction ends the block.
     bool insn(const Insn& in, u32 pc);
@@ -1415,7 +1446,7 @@ private:
         if ((ea.ext & 0x0800) == 0) {
             e_.movsx(RCX, RCX, 16);
         }
-        if (model_ == CpuModel::M68020) {
+        if (from_68020(model_)) {
             const u32 scale = (ea.ext >> 9) & 3;
             if (scale != 0) {
                 e_.shift_i(Shift::Shl, RCX, static_cast<u8>(scale), 32);
@@ -1487,7 +1518,7 @@ private:
             break;
         case Mode::AnIndex:
             e_.mov_load(R8, RBX, areg(ea.reg), 32);
-            if (model_ == CpuModel::M68020 && (ea.ext & 0x0100) != 0) {
+            if (from_68020(model_) && (ea.ext & 0x0100) != 0) {
                 full_index(ea);
             } else {
                 index(ea);
@@ -1502,7 +1533,7 @@ private:
             e_.mov_ri(R8, ext_pc + ea.value, 32);
             break;
         case Mode::PcIndex:
-            if (model_ == CpuModel::M68020 && (ea.ext & 0x0100) != 0) {
+            if (from_68020(model_) && (ea.ext & 0x0100) != 0) {
                 e_.mov_ri(R8, ext_pc, 32);
                 full_index(ea);
             } else {
@@ -2331,6 +2362,56 @@ private:
         }
     }
 
+    // MOVE16: a line of 16 bytes, aligned, by way of the chain's buffer. The
+    // registers move after both accesses, and once when they are the same.
+    void move_line(const Insn& in) {
+        const auto line = [&](const Ea& ea, u32 ext_pc) {
+            if (ea.mode == Mode::AnPost) {
+                e_.mov_load(R8, RBX, areg(ea.reg), 32);
+            } else {
+                address(ea, Size::Long, ext_pc);
+            }
+            e_.alu_ri(Alu::And, R8, ~15, 32);
+        };
+        line(in.src, src_pc_);
+        for (u32 i = 0; i < 4; ++i) {
+            read_mem(Size::Long);
+            e_.mov_store(RBX, operand_at(i), RAX, 32);
+            add_r8(4);
+        }
+        line(in.dst, dst_pc_);
+        for (u32 i = 0; i < 4; ++i) {
+            e_.mov_load(RAX, RBX, operand_at(i), 32);
+            write_mem(Size::Long);
+            add_r8(4);
+        }
+        const auto advance = [&](const Ea& ea) {
+            if (ea.mode == Mode::AnPost) {
+                e_.mov_load(RCX, RBX, areg(ea.reg), 32);
+                e_.alu_ri(Alu::Add, RCX, 16, 32);
+                e_.mov_store(RBX, areg(ea.reg), RCX, 32);
+            }
+        };
+        advance(in.src);
+        if (in.dst.reg != in.src.reg || in.src.mode != in.dst.mode) {
+            advance(in.dst);
+        }
+    }
+
+    // CINV and CPUSH write nothing back and drop no data: memory is what the
+    // caches hold. Without the instruction cache's bit there is nothing to do.
+    void clear_caches(const Insn& in) {
+        if ((in.opcode & 0x80) != 0) {
+            e_.mov_ri(RSI, reinterpret_cast<u64>(jit_), 64);
+            call_helper(helper_address(helper_cache_cleared));
+        }
+    }
+
+    // Where the chain's operand buffer has its long i.
+    static i32 operand_at(u32 i) {
+        return static_cast<i32>(__builtin_offsetof(detail::ChainState, operand) + 4 * i);
+    }
+
     // ORI, ANDI and EORI to CCR and to SR. Only the bits the processor has
     // in SR can be set.
     void status_immediate(const Insn& in) {
@@ -2758,23 +2839,30 @@ bool Translator::insn(const Insn& in, u32 pc) {
     }
     case Op::RTE:
         require_supervisor();
-        if (model_ == CpuModel::M68020) {
+        if (from_68020(model_)) {
             // The format and vector word comes first: it says how much the
-            // frame takes, and any format but 0 and 2 is a format error.
+            // frame takes, and a format the model does not have is a format
+            // error.
             e_.mov_load(R8, RBX, areg(7), 32);
             e_.alu_ri(Alu::Add, R8, 6, 32);
             read_mem(Size::Word);
             e_.alu_ri(Alu::And, RAX, 0xF000, 32);
-            const usize format0 = e_.jcc_rel32(Cc::E);
-            e_.alu_ri(Alu::Cmp, RAX, 0x2000, 32);
-            const usize format2 = e_.jcc_rel32(Cc::E);
+            usize pop[16];
+            u32 formats = 0;
+            for (u32 format = 0; format < 0x10000; format += 0x1000) {
+                const u32 bytes = frame_bytes_for_format(static_cast<u16>(format), model_);
+                if (bytes == 0) {
+                    continue;
+                }
+                e_.mov_ri(R11, bytes, 32);
+                e_.alu_ri(Alu::Cmp, RAX, static_cast<i32>(format), 32);
+                pop[formats++] = e_.jcc_rel32(Cc::E);
+            }
             stop(ExitReason::Illegal, pc_, 14);
-            e_.patch(format0);
-            e_.mov_ri(R11, 8, 32);
-            const usize pop = e_.jmp_rel32();
-            e_.patch(format2);
-            e_.mov_ri(R11, 12, 32);
-            e_.patch(pop);
+            for (u32 i = 0; i < formats; ++i) {
+                e_.patch(pop[i]);
+            }
+            e_.mov_rr(R14, RAX, 32);
             e_.mov_load(R8, RBX, areg(7), 32);
             read_mem(Size::Word);
             e_.mov_rr(R10, RAX, 32);
@@ -2786,6 +2874,15 @@ bool Translator::insn(const Insn& in, u32 pc) {
             e_.mov_store(RBX, areg(7), R8, 32);
             e_.alu_ri(Alu::And, R10, static_cast<i32>(sr_bits_), 32);
             e_.mov_store(RBX, kOffSr, R10, 16);
+            if (model_ == CpuModel::M68040) {
+                // Under a throwaway frame lies the one to return through: the
+                // RTE runs again, in the state SR now says.
+                e_.alu_ri(Alu::Cmp, R14, 0x1000, 32);
+                const usize real = e_.jcc_rel32(Cc::NE);
+                leave_supervisor_stack(R8, R10);
+                end_at(pc_);
+                e_.patch(real);
+            }
             leave_supervisor_stack(R8, R10);
             end_reg(RAX);
             return true;
@@ -2821,6 +2918,34 @@ bool Translator::insn(const Insn& in, u32 pc) {
         e_.alu_rr(Alu::Xor, RAX, RAX, 32);
         e_.ret();
         return true;
+    case Op::MOVE16:
+        move_line(in);
+        return false;
+    case Op::CINV:
+    case Op::CPUSH:
+        require_supervisor();
+        clear_caches(in);
+        end_at(next_);
+        return true;
+    case Op::PFLUSH:
+        require_supervisor();
+        return false;
+    case Op::PTEST:
+        require_supervisor();
+        e_.mov_load(RDX, RBX, areg(in.src.reg), 32);
+        e_.mov_ri(RSI, reinterpret_cast<u64>(jit_), 64);
+        call_helper(helper_address(helper_ptest));
+        return false;
+    case Op::FOP:
+    case Op::FSTORE:
+    case Op::FMOVE_CTL:
+    case Op::FMOVEM:
+    case Op::FBcc:
+    case Op::FDBcc:
+    case Op::FScc:
+    case Op::FTRAPcc:
+    case Op::FSAVE:
+    case Op::FRESTORE:
     case Op::FLine:
         return stop(ExitReason::Illegal, pc_, 11);
     default:  // Op::Illegal: ILLEGAL and every 68010 and later opcode
@@ -2890,7 +3015,7 @@ bool guest_exception(ExitReason why) {
 
 // The SR bits that call for a trace: T on the 68000, T1 and T0 on the 68020.
 constexpr u32 trace_bits(CpuModel model) {
-    return model == CpuModel::M68020 ? 0xC000u : 0x8000u;
+    return from_68020(model) ? 0xC000u : 0x8000u;
 }
 
 }
@@ -3436,7 +3561,7 @@ void Jit::write_prelude(u32 mask, u32 window) {
     }
     Emitter e(region_.write, region_.bytes);
     emit_prelude(e, prelude_, mask, window, hardware_, watch, next_block(region_),
-                 model_ == CpuModel::M68020);
+                 from_68020(model_));
     address_mask_ = mask;
     window_ = window;
     drop_blocks();
@@ -5076,7 +5201,7 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
                                    instr_exit == ExitReason::DivideByZero);
         }
         bool traced = single && (instr_exit == ExitReason::None || delivered);
-        if (traced && !delivered && model_ == CpuModel::M68020 && (sr_before & 0x8000) == 0) {
+        if (traced && !delivered && from_68020(model_) && (sr_before & 0x8000) == 0) {
             traced = changed_flow(step_pc);
         }
         if (traced) {
