@@ -184,6 +184,8 @@ inline constexpr u32 bm_span = bm_longs * 32;
 // A bitmap extension block holds 127 more page pointers and the next
 // extension block in its last long.
 inline constexpr u32 bm_ext_pages = block_longs - 1;
+// How many stretches the bitmap pages of a sound volume may lie in.
+inline constexpr u32 bm_searches = 64;
 
 inline constexpr u32 t_header = 2;
 inline constexpr u32 t_data = 8;
@@ -508,14 +510,21 @@ inline bool count_used_blocks(const AdfVolume& volume, u32& used) {
     }
     // The root and the bitmap pages are in use even when their own bits say
     // otherwise. Pages mostly follow each other, so the page that has the bits
-    // of one has those of the next.
+    // of one has those of the next. Each other page is looked for from the
+    // start of the chain, so on a damaged disk that has them all over the
+    // search ends, and the bits are taken as they stand.
     u32 held = ~0u;
+    u32 searches = bm_searches + pages / bm_span;
     const auto count_if_free = [&](u32 number) {
         if (number < volume.reserved || number >= volume.block_count) {
             return true;
         }
         const u32 bit = number - volume.reserved;
         if (bit / bm_span != held) {
+            if (searches == 0) {
+                return true;
+            }
+            --searches;
             held = ~0u;
             bool read = false;
             (void)for_each_bitmap_page(volume, pages, [&](u32 index, u32 at) {
@@ -558,13 +567,14 @@ inline u32 adf_used_blocks(const AdfVolume& volume) {
     if (volume.block_count <= volume.reserved) {
         return 0;
     }
+    const u32 blocks = volume.block_count - volume.reserved;
     AdfUsage* const usage = volume.image == nullptr ? volume.source.usage : nullptr;
     if (usage != nullptr && usage->known) {
-        return usage->used;
+        return usage->used < blocks ? usage->used : blocks;
     }
     u32 used = 0;
     if (!amiga_fs_detail::count_used_blocks(volume, used)) {
-        return volume.block_count - volume.reserved;
+        used = blocks;
     }
     if (usage != nullptr) {
         *usage = AdfUsage{true, used};

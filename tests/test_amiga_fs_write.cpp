@@ -52,10 +52,12 @@ struct MemoryDevice {
     u32 blocks = 0;
     std::map<u32, std::vector<u8>> data;
     u32 writes = 0;
+    u32 reads = 0;
 };
 
 bool read_memory(void* ctx, u32 block, u8* out) {
-    const MemoryDevice& d = *static_cast<const MemoryDevice*>(ctx);
+    MemoryDevice& d = *static_cast<MemoryDevice*>(ctx);
+    ++d.reads;
     if (block >= d.blocks) {
         return false;
     }
@@ -293,6 +295,25 @@ void used_blocks_of_a_large_volume() {
     CHECK_EQ(usage.used, adf_used_blocks(d.v));
     CHECK_EQ(adf_set_size(kept, file.header_block, 10 * kBlock, kToday), FsError::Ok);
     CHECK_EQ(usage.used, adf_used_blocks(d.v));
+
+    // Pages all over the disk do not make the count search for ever, and one
+    // that cannot be read is not counted again.
+    const std::vector<u8> chain = d.raw(d.v.root_block + 1 + pages);
+    std::vector<u8> scattered = chain;
+    for (u32 i = 0; i < 127; ++i) {
+        layout::set_long(scattered.data(), i, kReserved + (i * 7919 % pages) * 4064);
+    }
+    CHECK(write_memory(&d.device, kFirst + d.v.root_block + 1 + pages, scattered.data()));
+    d.device.reads = 0;
+    (void)adf_used_blocks(d.v);
+    CHECK(d.device.reads < 4 * pages);
+    layout::set_long(scattered.data(), 0, 0xFFFFFFF0u);
+    CHECK(write_memory(&d.device, kFirst + d.v.root_block + 1 + pages, scattered.data()));
+    usage.known = false;
+    CHECK_EQ(adf_used_blocks(kept), kBlocks - kReserved);
+    d.device.reads = 0;
+    CHECK_EQ(adf_used_blocks(kept), kBlocks - kReserved);
+    CHECK_EQ(d.device.reads, 0u);
 
     // A format starts the count anew.
     CHECK_EQ(adf_format(kept.source, kFirst, kBlocks, kReserved, 1, "Work", kFormatDay),
