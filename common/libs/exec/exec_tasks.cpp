@@ -191,7 +191,9 @@ bool ExecOps::poll_idle(Exec& e, bool may_switch) {
         if (e.m_->cpu.exit == ExitReason::None &&
             !(may_switch && e.next_task() != Exec::kNoTask)) {
             input = e.idle_core(may_switch);
-            e.run_rescue();  // a request the halt ended for
+            if (!e.receiving_move()) {
+                e.run_rescue();  // a request the halt ended for
+            }
         }
         e.poll_nest_ = outer;
         if (outer.active) {

@@ -123,6 +123,7 @@ public:
         core_ = 0;
         core_limit_ = cores_.size();
         off_first_ = -1;
+        handed_ = -1;
         next_seq_ = 1;
         if (!reserve(0)) {
             return false;
@@ -201,6 +202,24 @@ public:
         }
     }
 
+    // Has core alone pick the task in slot id next, whatever else is ready,
+    // and no core pick anything before: for a task that leaves the core that
+    // runs it and goes on on another with nothing let in between.
+    void hand_to(i32 id, u32 core) {
+        if (occupied(id)) {
+            at(id).start_core = static_cast<i32>(core);
+            handed_ = id;
+        }
+    }
+
+    // The task is any other again, should its core not have picked it.
+    void end_hand_over() {
+        if (valid_id(handed_)) {
+            at(handed_).start_core = -1;
+        }
+        handed_ = -1;
+    }
+
     // Whether the core may run the task in slot id, as far as the limit,
     // keep_off_first() and keep_off_first_too() go.
     bool allows_task(i32 id, u32 core) const {
@@ -256,6 +275,9 @@ public:
             at(id) = Slot{};
             if (id == off_first_) {
                 off_first_ = -1;
+            }
+            if (id == handed_) {
+                handed_ = -1;
             }
             if (static_cast<u32>(id) < free_from_) {
                 free_from_ = static_cast<u32>(id);
@@ -336,6 +358,10 @@ public:
         if (!looking_core_allowed()) {
             return -1;
         }
+        if (handed_ >= 0) {
+            const Slot& s = at(handed_);
+            return runnable(s) && s.start_core == core_ && open_to(s, core_) ? handed_ : -1;
+        }
         const i32 floor = top_priority_besides(core_);
         for (i32 id = ready_.head; id >= 0 && at(id).priority >= floor; id = at(id).next) {
             if (may_take(id, core_, floor)) {
@@ -369,6 +395,9 @@ public:
         s.last_core = s.core;
         s.stack_core = -1;
         s.start_core = -1;
+        if (next_id == handed_) {
+            handed_ = -1;
+        }
         make_current(static_cast<u32>(core_), next_id);
         return true;
     }
@@ -706,6 +735,8 @@ private:
     u32 core_limit_ = 1;
     // The task kept off core 0, -1 for none.
     i32 off_first_ = -1;
+    // The task hand_to() has one core pick, -1 for none.
+    i32 handed_ = -1;
     u64 next_seq_ = 1;
 };
 

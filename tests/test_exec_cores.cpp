@@ -1171,6 +1171,118 @@ void forbid_pauses_the_processors_in_translated_code(bool inline_forbid) {
     CHECK_EQ(g_exec.scheduler().find(p_task), -1);
 }
 
+// A task that is kept off the first processor leaves it under Forbid or
+// Disable too: it goes on on an idle one, which owns the lock from then on,
+// and no other task runs on the way.
+void a_forbidding_task_moves_to_an_idle_processor(i32 nest, i32 unnest) {
+    CoresRig m;
+    Rig& r = m.r;
+    r.code(kSub, {0x4EAE, disp(nest), 0x4EF8, 0x0400});
+    r.code(kSub + 0x40, {0x4E71, 0x6002, 0x4E71, 0x4EF8, 0x0400});  // NOP ; BRA.S ; JMP
+    r.code(kSub + 0x80, {0x4EAE, disp(unnest), 0x4EF8, 0x0400});
+    g_jit.flush();
+    m.cores.input = true;
+    u32 d_task = 0;
+    bool high_ran = false;
+    bool done = false;
+    Body high_body = [&] { high_ran = true; };
+    Body d_body = [&] {
+        CHECK_EQ(t_core, 0u);
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub), ExitReason::Halt);
+        CHECK(owner(m, 0));
+        // Nowhere to go: no other processor halts for a task yet.
+        g_exec.keep_off_first_core(d_task);
+        g_jit.request_resched(0);
+        CHECK_EQ(r.go(kSub + 0x40), ExitReason::Halt);
+        CHECK_EQ(t_core, 0u);
+        CHECK(owner(m, 0));
+        g_exec.keep_off_first_core(0);
+        g_jit.request_resched(0);
+        CHECK_EQ(r.go(kSub + 0x40), ExitReason::Halt);
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub + 0x80), ExitReason::Halt);
+        CHECK_EQ(t_core, 0u);
+        CHECK(m.cores.go(1));  // it finds nothing to run
+        CHECK(m.cores.halted[1]);
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub), ExitReason::Halt);
+        CHECK_EQ(t_core, 0u);
+        const u32 high = start_native(r, "high", high_body, 5);
+        g_exec.keep_off_first_core(d_task);
+        r.cpu().d[5] = 0x12345678;
+        g_jit.request_resched(0);
+        CHECK_EQ(r.go(kSub + 0x40), ExitReason::Halt);
+        CHECK_EQ(t_core, 1u);
+        CHECK_EQ(r.cpu().d[5], 0x12345678u);
+        CHECK(owner(m, 1));
+        CHECK_EQ(slot(slot_of(d_task)).core, 1);
+        CHECK_EQ(m.cores.context_of(0), TaskHost::kCoreContext);
+        CHECK_EQ(r.get8(d_task + TC_STATE), TS_RUN);
+        CHECK(m.cores.go(0));  // it comes for the lock, in vain
+        CHECK(!high_ran);
+        CHECK(on_list(r, TaskReady, high));
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub + 0x80), ExitReason::Halt);
+        CHECK(m.cores.go(0));
+        CHECK(high_ran);
+        done = true;
+        g_exec.keep_off_first_core(0);
+        g_exec.signal_task(slot(0).task_addr, 0x10000);
+        CHECK_EQ(wait_signals(r, 0x20000), ExitReason::Halt);
+    };
+    d_task = start_native(r, "d", d_body);
+    CHECK_EQ(wait_signals(r, 0x10000), ExitReason::Halt);
+    CHECK(done);
+}
+
+// The processor it comes to may halt in a task that sleeps, and whose time
+// is up: the moved task goes on first all the same, and still keeps the
+// others out.
+void a_forbidding_task_moves_before_a_sleeper_wakes(bool ended_before) {
+    CoresRig m;
+    Rig& r = m.r;
+    r.code(kSub, {0x4EAE, disp(exec_lvo::Forbid), 0x4EF8, 0x0400});
+    r.code(kSub + 0x40, {0x4E71, 0x6002, 0x4E71, 0x4EF8, 0x0400});  // NOP ; BRA.S ; JMP
+    r.code(kSub + 0x80, {0x4EAE, disp(exec_lvo::Permit), 0x4EF8, 0x0400});
+    g_jit.flush();
+    m.cores.input = true;
+    m.cores.now_us = 1;  // 0 is no clock
+    u32 d_task = 0;
+    bool woke = false;
+    bool done = false;
+    Body d_body = [&] {
+        CHECK(m.cores.go(1));  // it takes the boot task, which sleeps there
+        CHECK(m.cores.halted[1]);
+        CHECK_EQ(m.cores.context_of(1), 0u);
+        CHECK_EQ(slot(0).state, TaskState::Waiting);
+        if (ended_before) {
+            m.cores.now_us += 5000;
+        }
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub), ExitReason::Halt);
+        CHECK_EQ(t_core, 0u);
+        CHECK(!woke);
+        g_exec.keep_off_first_core(d_task);
+        g_jit.request_resched(0);
+        CHECK_EQ(r.go(kSub + 0x40), ExitReason::Halt);
+        CHECK_EQ(t_core, 1u);
+        CHECK(owner(m, 1));
+        CHECK(!woke);
+        m.cores.now_us += 5000;
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(kSub + 0x80), ExitReason::Halt);
+        CHECK(nobody_owns(m));
+        done = true;
+        g_exec.keep_off_first_core(0);
+    };
+    d_task = start_native(r, "d", d_body);
+    CHECK(g_exec.yield_in_native());
+    g_exec.sleep_us(1000);
+    woke = true;
+    CHECK(done);
+}
+
 // An idle processor wakes for a task it may take, not for one that only
 // another may run, nor for a task no higher than those every processor runs.
 void idle_processors_wake_for_the_tasks_they_may_take() {
@@ -5664,6 +5776,10 @@ int main() {
     chains_keep_the_lock_where_no_other_processor_may_come_in();
     forbid_pauses_the_processors_in_translated_code(false);
     forbid_pauses_the_processors_in_translated_code(true);
+    a_forbidding_task_moves_to_an_idle_processor(exec_lvo::Forbid, exec_lvo::Permit);
+    a_forbidding_task_moves_to_an_idle_processor(exec_lvo::Disable, exec_lvo::Enable);
+    a_forbidding_task_moves_before_a_sleeper_wakes(true);
+    a_forbidding_task_moves_before_a_sleeper_wakes(false);
     idle_processors_wake_for_the_tasks_they_may_take();
     a_task_an_idle_processor_stands_on_wakes_there();
     a_kick_before_the_halt_ends_it();

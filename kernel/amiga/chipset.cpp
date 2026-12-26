@@ -1423,9 +1423,10 @@ u32 display_task() {
 // processor and waits for a line of the beam may miss the line and wait a
 // whole frame. While other processors run tasks too, the program that
 // holds the display, task, runs on one of those: exec moves it at its next
-// block, even one that never waits, unless it holds Forbid or Disable,
-// which keep it where it is until they end. Other tasks still run on the
-// boot processor. With task 0 it is placed as any other again. While its
+// block, even one that never waits. One that holds Forbid or Disable, as
+// most demos do for good, moves once another processor is idle, and keeps
+// every other task out on the way. Other tasks still run on the boot
+// processor. With task 0 it is placed as any other again. While its
 // own copper list runs, as servers says, exec's interrupt and vertical
 // blank tasks keep off the boot processor too: a handler there that polls
 // the beam for a line would lose its processor to the tick for most of

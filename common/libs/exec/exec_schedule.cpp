@@ -83,7 +83,7 @@ u64 Exec::next_deadline_us() const {
 
 void Exec::expire_timers() {
     const SchedBusy busy(*this);
-    if (m_ == nullptr || base_ == 0 || task_host_.now_us == nullptr) {
+    if (m_ == nullptr || base_ == 0 || task_host_.now_us == nullptr || receiving_move()) {
         return;
     }
     const PollScope poll(*this);
@@ -251,7 +251,7 @@ void Exec::sleep_task(u64 us, bool quiet) {
                 return;
             }
         }
-        if (!tasks_[cur].sleeping) {
+        if (!tasks_[cur].sleeping && !receiving_move()) {
             if (sched_.slot(static_cast<u32>(cur)).state != TaskState::Running) {
                 ExecOps::restore_task_from_wait(*this, b, cur, cur_addr);
             }
@@ -885,6 +885,12 @@ void Exec::maybe_preempt() {
     // With several processors a library's code run as under Forbid is not
     // preempted either.
     if (forbidden() || (multi_ && forbid_scopes_ != 0)) {
+        // One that is to leave the processor does so all the same, if an
+        // idle one can go on with it at once.
+        if (!scheduler_run && forbid_scopes_ == 0 && switch_hold_ == 0 && must_leave() &&
+            move_forbidding(cur)) {
+            return;
+        }
         // Forbid keeps the vertical blank task out but not the interrupt:
         // the servers run here, in the task that holds it, unless it has
         // interrupts off too.

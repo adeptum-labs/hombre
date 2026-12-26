@@ -96,6 +96,29 @@ void one_processor_holds_it_at_a_time() {
     }
 }
 
+// An owner makes another processor the owner in its place, and nobody else
+// gets the lock on the way.
+void an_owner_passes_the_lock_on() {
+    Lock lock;
+    CHECK(!lock.pass_on(0, 1));  // not holding
+    lock.lock(0);
+    CHECK(!lock.pass_on(0, 1));  // no owner
+    CHECK(lock.claim(0));
+    CHECK(!lock.pass_on(1, 2));
+    CHECK(lock.pass_on(0, 1));
+    CHECK(lock.held_by(0));
+    CHECK(lock.owned_by(1));
+    CHECK(!lock.disclaim(0));
+    CHECK(lock.note_waiter(1));
+    CHECK(lock.note_waiter(2));
+    CHECK_EQ(lock.unlock(), 1u);
+    CHECK(!lock.try_lock(0));
+    CHECK(!lock.try_lock(2));
+    CHECK(lock.try_lock(1));
+    CHECK(lock.disclaim(1));
+    CHECK_EQ(lock.unlock(), 2u);
+}
+
 void only_the_holder_becomes_the_owner() {
     Lock lock;
     CHECK_EQ(lock.owner(), Lock::kNobody);
@@ -565,6 +588,7 @@ int main() {
     alarm(120);
     one_processor_holds_it_at_a_time();
     only_the_holder_becomes_the_owner();
+    an_owner_passes_the_lock_on();
     an_owned_lock_refuses_every_other_processor();
     a_release_names_a_noted_processor_once();
     releases_wake_the_noted_processors_going_round();

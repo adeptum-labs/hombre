@@ -1777,6 +1777,17 @@ private:
     // Makes this processor the lock's owner, and pauses the others, exactly
     // while keeps_others_out says so.
     void update_owner();
+    // The running task holds Forbid or Disable and is to leave the processor:
+    // it goes on on an idle one, which becomes the lock's owner with it, so
+    // that no other gets in between. False, and nothing done, where none is
+    // idle. Back once the task goes on.
+    bool move_forbidding(i32 cur);
+    // Whether a task comes to this processor that way: it goes on before a
+    // timer ends, a request is carried out or another task runs here.
+    bool receiving_move() const { return moving_ >= 0 && moving_to_ == this_core(); }
+    // Ends a move whose processor did not go on with the task, before it lets
+    // go of the lock.
+    void end_lost_move();
     // Interrupts the processors that now have something to do: an idle one for
     // a Ready task it may take and would, one whose task has to give way.
     void kick_cores();
@@ -2303,6 +2314,13 @@ private:
     CoreSet idle_cores_;
     // Those whose latest halt there was to keep their task; under the lock.
     CoreSet keeping_cores_;
+    // Those that halt there, or wait for the lock on their way back, and may
+    // take any task, whether or not they were kicked; under the lock.
+    CoreSet free_cores_;
+    // The task move_forbidding has under way, -1 for none, and the processor
+    // it goes to; under the lock.
+    i32 moving_ = -1;
+    u32 moving_to_ = 0;
     bool softint_logged_ = false;
     bool user_state_logged_ = false;
     // Whether a node may wait on a SoftInts list; whether a handler runs from

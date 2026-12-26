@@ -190,6 +190,18 @@ public:
         return true;
     }
 
+    // The owner, holding the lock, makes another processor the owner in its
+    // place: nobody but that one takes the lock once it is dropped. False,
+    // and nothing changed, for any but an owner that holds it.
+    bool pass_on(u32 core, u32 to) {
+        const u64 seen = load();
+        if (holder_of(seen) != core + 1 || owner_of(seen) != core + 1) {
+            return false;
+        }
+        store((seen & kHolderMask) | u64{to + 1} << kOwnerShift);
+        return true;
+    }
+
     bool held_by(u32 core) const { return holder_of(load()) == core + 1; }
 
     // True while any processor holds it.

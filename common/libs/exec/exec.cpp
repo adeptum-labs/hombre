@@ -727,6 +727,7 @@ bool Exec::reserve_cores() {
            running_.reserve(count) && pending_switch_.reserve(count) && kicks_.reserve(count) &&
            waiting_.reserve(count) && gate_waiters_.reserve(count) &&
            idle_cores_.reserve(count) && keeping_cores_.reserve(count) &&
+           free_cores_.reserve(count) &&
            (host.lock == nullptr || host.lock->reserve(count));
 }
 
@@ -809,6 +810,8 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     kicks_.clear();
     idle_cores_.clear();
     keeping_cores_.clear();
+    free_cores_.clear();
+    moving_ = -1;
     waiting_.clear();
     gate_waiters_.clear();
     lock_stats_ = LockStats{};

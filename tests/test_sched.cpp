@@ -1070,6 +1070,32 @@ void a_task_kept_off_core_0_runs_on_another() {
     CHECK(s.allows_task(0, 0));
 }
 
+// A task handed to a core is picked there before any other, and until then
+// no core picks anything.
+void a_task_handed_to_a_core_is_picked_there_first() {
+    Cores s;
+    s.init(0x1000);
+    const i32 high = add_open(s, 0x2000, 5);
+    s.bind(0);
+    s.hand_to(0, 1);
+    s.leave();
+    CHECK_EQ(s.pick_next(), -1);
+    s.bind(1);
+    CHECK_EQ(s.pick_next(), 0);
+    CHECK(s.switch_to(0));
+    CHECK_EQ(s.slot(0).start_core, -1);
+    s.bind(0);
+    CHECK_EQ(s.pick_next(), high);
+    // One that was not picked is any other again.
+    s.bind(1);
+    s.hand_to(0, 0);
+    s.leave();
+    CHECK_EQ(s.pick_next(), -1);
+    s.end_hand_over();
+    CHECK_EQ(s.pick_next(), high);
+    CHECK_EQ(s.slot(0).start_core, -1);
+}
+
 // Core 0 still starts a task kept off it that it created, and goes on with
 // one on its stack, and then has to leave it: no task waits for good.
 void core_0_keeps_its_claims_on_a_task_kept_off_it() {
@@ -1731,6 +1757,7 @@ int main() {
     a_core_past_the_limit_starts_no_task();
     a_stack_stays_held_until_its_core_leaves_it();
     a_task_kept_off_core_0_runs_on_another();
+    a_task_handed_to_a_core_is_picked_there_first();
     core_0_keeps_its_claims_on_a_task_kept_off_it();
     a_released_task_is_kept_off_no_more();
     tasks_kept_off_core_0_besides_it_run_on_another();

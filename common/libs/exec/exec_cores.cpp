@@ -42,6 +42,15 @@ void Exec::enter_core() {
 void Exec::idle_loop() {
     while (sched_.current() < 0) {
         const SchedBusy busy(*this);
+        // A task that forbids left this processor for another: nothing runs
+        // here, not even a poll, until it permits.
+        if (task_host_.lock->owned_elsewhere(this_core())) {
+            free_cores_.put(this_core(), true);
+            release_core();
+            (void)acquire_core();
+            free_cores_.put(this_core(), false);
+            continue;
+        }
         // A removed task the processor just left for this stack goes now.
         reap_removed();
         // What a poll's code left behind ends with it.
@@ -196,6 +205,7 @@ void Exec::let_others_in() {
 }
 
 void Exec::release_core() {
+    end_lost_move();
     // A Task that cannot be written leaves the saved context whole.
     (void)store_context(sched_.current());
     sched_.unbind();
@@ -264,6 +274,21 @@ void Exec::update_owner() {
         return;
     }
     const u32 core = this_core();
+    if (receiving_move()) {
+        // The owner already, for a task it has yet to go on with.
+        const i32 cur = sched_.current();
+        if (cur < 0 || sched_.slot(static_cast<u32>(cur)).state != TaskState::Running) {
+            return;
+        }
+        const bool arrived = cur == moving_;
+        moving_ = -1;
+        sched_.end_hand_over();
+        if (arrived && keeps_others_out()) {
+            m_->jit->pause_world();
+            list_tasks_elsewhere(true);
+            return;
+        }
+    }
     const bool want = keeps_others_out();
     if (want == task_host_.lock->owned_by(core)) {
         return;
@@ -276,6 +301,41 @@ void Exec::update_owner() {
         list_tasks_elsewhere(false);
         (void)task_host_.lock->disclaim(core);
     }
+}
+
+bool Exec::move_forbidding(i32 cur) {
+    const u32 me = this_core();
+    if (moving_ >= 0 || task_host_.switch_to == nullptr || !task_host_.lock->owned_by(me)) {
+        return false;
+    }
+    u32 to = me;
+    for (u32 core = 0; core < cores() && to == me; ++core) {
+        if (core != me && free_cores_.has(core) && sched_.allows_task(cur, core)) {
+            to = core;
+        }
+    }
+    if (to == me) {
+        return false;
+    }
+    list_tasks_elsewhere(false);
+    (void)task_host_.lock->pass_on(me, to);
+    moving_ = cur;
+    moving_to_ = to;
+    sched_.hand_to(cur, to);
+    pending_switch() = false;
+    kick_core(to);
+    (void)switch_to_task(kOwnStack);
+    return true;
+}
+
+void Exec::end_lost_move() {
+    if (!receiving_move()) {
+        return;
+    }
+    moving_ = -1;
+    sched_.end_hand_over();
+    (void)task_host_.lock->disclaim(this_core());
+    kick_cores();
 }
 
 bool Exec::add_forbid_gate(const ForbidGate& gate) {
@@ -655,6 +715,7 @@ bool Exec::idle_core(bool may_switch) {
     const u32 seen = kicks_[me];
     idle_cores_.put(me, true);
     keeping_cores_.put(me, !may_switch);
+    free_cores_.put(me, may_switch);
     // The first processor polls the devices and looks after the timers, and
     // whatever wakes a task for another kicks it. An owner keeps the others
     // out, so only it can carry out what is asked of it meanwhile. One that
@@ -682,6 +743,7 @@ bool Exec::idle_core(bool may_switch) {
     }
     (void)acquire_core();
     idle_cores_.put(me, false);
+    free_cores_.put(me, false);
     return input;
 }
 
