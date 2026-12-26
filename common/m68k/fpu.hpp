@@ -58,7 +58,14 @@ void store(FpuState& f, u32 command, u32 k, u32* operand, u32 pc);
 enum class Condition : u32 { False, True, Unordered };
 Condition condition(FpuState& f, u32 predicate, u32 pc);
 
-// The frame FSAVE stores, into longs, and how many there are of it: 1 or 13.
+// The longs of the frames there are besides one of a single long: for an
+// instruction with an exception, and for one of the write-back stage, which a
+// 68040 stores too and this unit only takes back.
+constexpr u32 kFrameLongs = 13;
+constexpr u32 kBusyLongs = 25;
+
+// The frame FSAVE stores, into longs, and how many there are of it: 1 or
+// kFrameLongs.
 // What was pending goes with it.
 u32 save(FpuState& f, u32* longs);
 

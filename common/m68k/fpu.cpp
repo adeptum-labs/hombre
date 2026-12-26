@@ -562,8 +562,6 @@ constexpr u32 kExceptionFrame = 0x41300000;
 constexpr u32 kBusyFrame = 0x41600000;
 constexpr u32 kFrameKind = 0xFFFF0000;
 // The longs of an exception frame; a busy frame has the same 12 longs last.
-constexpr u32 kFrameLongs = 13;
-constexpr u32 kBusyLongs = 25;
 constexpr u32 kSourceTag = 3;
 constexpr u32 kCommand = 4;
 constexpr u32 kDestinationTag = 5;

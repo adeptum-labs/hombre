@@ -26,6 +26,7 @@
 #include "../idle_pace.hpp"
 #include "../log.hpp"
 #include "decode.hpp"
+#include "fpu.hpp"
 #include "frame.hpp"
 #include "idle.hpp"
 #include "lanes.hpp"
@@ -48,6 +49,9 @@ constexpr i32 kOffExit = __builtin_offsetof(CpuState, exit);
 constexpr i32 kOffFault = __builtin_offsetof(CpuState, fault_addr);
 constexpr i32 kOffTrap = __builtin_offsetof(CpuState, trap_number);
 constexpr i32 kOffUsp = __builtin_offsetof(CpuState, usp);
+constexpr i32 kOffFpu = __builtin_offsetof(CpuState, fpu);
+constexpr i32 kOffFpuUsed = kOffFpu + __builtin_offsetof(FpuState, used);
+constexpr i32 kOffFpuPending = kOffFpu + __builtin_offsetof(FpuState, pending);
 constexpr i32 kOffSsp = __builtin_offsetof(CpuState, ssp);
 constexpr i32 kOffBanked = __builtin_offsetof(CpuState, banked);
 constexpr i32 kOffStopped = __builtin_offsetof(CpuState, stopped);
@@ -1321,6 +1325,53 @@ u32 helper_ptest(CpuState*, Jit* jit, u32 address) {
     return 0;
 }
 
+// The floating-point helpers. The operands are in the chain's buffer, which
+// the block fills before and empties after.
+u32* float_operand(CpuState* cpu) {
+    return reinterpret_cast<detail::ChainState*>(cpu)->operand;
+}
+
+u32 helper_float_start(CpuState* cpu) {
+    fpu::start(cpu->fpu);
+    return 0;
+}
+
+u32 helper_float_operate(CpuState* cpu, u32 command, u32 pc) {
+    fpu::operate(cpu->fpu, command, float_operand(cpu), pc);
+    return 0;
+}
+
+u32 helper_float_store(CpuState* cpu, u32 command, u32 k, u32 pc) {
+    fpu::store(cpu->fpu, command, k, float_operand(cpu), pc);
+    return 0;
+}
+
+// Whether the condition holds, in the first long of the buffer. One that
+// takes its exception does it before the instruction has done anything.
+u32 helper_float_condition(CpuState* cpu, u32 predicate, u32 pc) {
+    const fpu::Condition holds = fpu::condition(cpu->fpu, predicate, pc);
+    if (holds == fpu::Condition::Unordered) {
+        return take_exception(cpu, ExitReason::Trap, 48, pc);
+    }
+    float_operand(cpu)[0] = static_cast<u32>(holds);
+    return 0;
+}
+
+// How many longs FSAVE stores.
+u32 helper_float_save(CpuState* cpu) {
+    return fpu::save(cpu->fpu, float_operand(cpu));
+}
+
+// How many longs the frame has that starts with the buffer's first, or 0.
+u32 helper_float_frame(CpuState* cpu) {
+    return fpu::frame_longs(float_operand(cpu)[0]);
+}
+
+u32 helper_float_restore(CpuState* cpu) {
+    fpu::restore(cpu->fpu, float_operand(cpu));
+    return 0;
+}
+
 // --- one instruction --------------------------------------------------
 
 // Emits the code of one instruction at a time into a block.
@@ -2050,6 +2101,31 @@ private:
         e_.mov_store(RBX, b, RSI, 32);
     }
 
+    // A branch if the condition in EAX holds, and on to the next instruction
+    // if it does not.
+    void branch_if_true(u32 target) {
+        const usize not_taken = e_.jcc_rel32(Cc::E);
+        end_at(target);
+        e_.patch(not_taken);
+        end_at(next_);
+    }
+
+    // The rest of DBcc and FDBcc after the condition: while it does not hold,
+    // the counter goes down and the branch is taken until it is -1.
+    void count_and_branch(u32 counter_reg, u32 target) {
+        const usize holds = e_.jcc_rel32(Cc::NE);
+        const i32 counter = dreg(counter_reg);
+        e_.mov_load(RSI, RBX, counter, 32);
+        e_.alu_ri(Alu::Sub, RSI, 1, 16);
+        e_.mov_store(RBX, counter, RSI, 16);
+        e_.alu_ri(Alu::Cmp, RSI, -1, 16);
+        const usize expired = e_.jcc_rel32(Cc::E);
+        end_at(target);
+        e_.patch(holds);
+        e_.patch(expired);
+        end_at(next_);
+    }
+
     bool branch(const Insn& in) {
         const u32 target = pc_ + 2 + in.dst.value;
         switch (in.op) {
@@ -2062,25 +2138,12 @@ private:
             return true;
         case Op::Bcc: {
             condition(in.cond);
-            const usize not_taken = e_.jcc_rel32(Cc::E);
-            end_at(target);
-            e_.patch(not_taken);
-            end_at(next_);
+            branch_if_true(target);
             return true;
         }
         default: {  // DBcc
             condition(in.cond);
-            const usize holds = e_.jcc_rel32(Cc::NE);
-            const i32 counter = dreg(in.src.reg);
-            e_.mov_load(RSI, RBX, counter, 32);
-            e_.alu_ri(Alu::Sub, RSI, 1, 16);
-            e_.mov_store(RBX, counter, RSI, 16);
-            e_.alu_ri(Alu::Cmp, RSI, -1, 16);
-            const usize expired = e_.jcc_rel32(Cc::E);
-            end_at(target);
-            e_.patch(holds);
-            e_.patch(expired);
-            end_at(next_);
+            count_and_branch(in.src.reg, target);
             return true;
         }
         }
@@ -2405,6 +2468,316 @@ private:
             e_.mov_ri(RSI, reinterpret_cast<u64>(jit_), 64);
             call_helper(helper_address(helper_cache_cleared));
         }
+    }
+
+    // Ends the run with the exception a floating-point instruction left, the
+    // vector in EAX.
+    void take_float_exception(u32 at) {
+        e_.mov_store(RBX, kOffTrap, RAX, 32);
+        exception_site();
+        e_.mov_ri(RAX, at, 32);
+        e_.mov_store(RBX, kOffPc, RAX, 32);
+        e_.mov_ri(RAX, static_cast<u32>(ExitReason::Trap), 32);
+        e_.mov_store(RBX, kOffExit, RAX, 32);
+        e_.alu_rr(Alu::Xor, RAX, RAX, 32);
+        e_.ret();
+    }
+
+    // What every floating-point instruction starts with but FSAVE and
+    // FRESTORE: the exception the one before it left is taken first.
+    void float_exception_first() {
+        e_.mov_load(RAX, RBX, kOffFpuPending, 32);
+        e_.alu_rr(Alu::Or, RAX, RAX, 32);
+        const usize none = e_.jcc_rel32(Cc::E);
+        take_float_exception(pc_);
+        e_.patch(none);
+    }
+
+    // The registers as after a reset, for an instruction that reaches them
+    // without a helper.
+    void float_registers_ready() {
+        e_.mov_load(RAX, RBX, kOffFpuUsed, 32);
+        e_.alu_rr(Alu::Or, RAX, RAX, 32);
+        const usize ready = e_.jcc_rel32(Cc::NE);
+        call_helper(helper_address(helper_float_start));
+        e_.patch(ready);
+    }
+
+    // Longs between memory from the address in R8D up and the chain's buffer.
+    // R8D is after them then.
+    void load_longs(u32 first, u32 count) {
+        for (u32 i = first; i < first + count; ++i) {
+            read_mem(Size::Long);
+            e_.mov_store(RBX, operand_at(i), RAX, 32);
+            add_r8(4);
+        }
+    }
+    void store_longs(u32 first, u32 count) {
+        for (u32 i = first; i < first + count; ++i) {
+            e_.mov_load(RAX, RBX, operand_at(i), 32);
+            write_mem(Size::Long);
+            add_r8(4);
+        }
+    }
+
+    // The address of an operand of so many longs into R8D, with (An)+ and
+    // -(An) moving by all of them.
+    void address_longs(const Ea& ea, u32 count, u32 ext_pc) {
+        if (ea.mode != Mode::AnPost && ea.mode != Mode::AnPre) {
+            address(ea, Size::Long, ext_pc);
+            return;
+        }
+        const i32 bytes = static_cast<i32>(4 * count);
+        e_.mov_load(R8, RBX, areg(ea.reg), 32);
+        e_.mov_rr(RCX, R8, 32);
+        e_.alu_ri(ea.mode == Mode::AnPost ? Alu::Add : Alu::Sub, RCX, bytes, 32);
+        e_.mov_store(RBX, areg(ea.reg), RCX, 32);
+        if (ea.mode == Mode::AnPre) {
+            e_.mov_rr(R8, RCX, 32);
+        }
+    }
+
+    // FMOVE to a register, and all the arithmetic.
+    void float_operate(const Insn& in) {
+        float_exception_first();
+        if (in.src.mode == Mode::None) {
+            // A register or a constant: nothing to fetch.
+        } else if (in.size != Size::None) {
+            read(in.src, in.size, RAX, src_pc_);
+            e_.mov_store(RBX, operand_at(0), RAX, 32);
+        } else {
+            load_float_operand(in, float_format_bytes(float_command(in.extra[0]).format) / 4);
+        }
+        e_.mov_ri(RSI, in.extra[0], 32);
+        e_.mov_ri(RDX, pc_, 32);
+        call_helper(helper_address(helper_float_operate));
+    }
+
+    void load_float_operand(const Insn& in, u32 longs) {
+        if (in.src.mode == Mode::Imm) {
+            const u32 parts[3] = {in.src.value, in.src.outer, in.imm_low};
+            for (u32 i = 0; i < longs; ++i) {
+                e_.mov_ri(RAX, parts[i], 32);
+                e_.mov_store(RBX, operand_at(i), RAX, 32);
+            }
+            return;
+        }
+        address_longs(in.src, longs, src_pc_);
+        load_longs(0, longs);
+    }
+
+    // FMOVE from a register. An exception it has is taken at once, after the
+    // store, with the operand's address in its frame.
+    void float_store(const Insn& in) {
+        const FloatCommand command = float_command(in.extra[0]);
+        float_exception_first();
+        if (command.format == FloatFormat::PackedK) {
+            e_.mov_load(RDX, RBX, dreg((in.extra[0] >> 4) & 7), 32);
+        } else {
+            e_.mov_ri(RDX, command.operation, 32);
+        }
+        e_.mov_ri(RSI, in.extra[0], 32);
+        e_.mov_ri(RCX, pc_, 32);
+        call_helper(helper_address(helper_float_store));
+        if (in.dst.mode == Mode::Dn) {
+            e_.mov_load(RSI, RBX, operand_at(0), 32);
+            write(in.dst, in.size, RSI, dst_pc_, false);
+            e_.alu_rr(Alu::Xor, R8, R8, 32);
+        } else if (in.size != Size::None) {
+            address(in.dst, in.size, dst_pc_);
+            e_.mov_load(RAX, RBX, operand_at(0), 32);
+            write_mem(in.size);
+        } else {
+            const u32 longs = float_format_bytes(command.format) / 4;
+            address_longs(in.dst, longs, dst_pc_);
+            store_longs(0, longs);
+            e_.alu_ri(Alu::Sub, R8, static_cast<i32>(4 * longs), 32);
+        }
+        e_.mov_load(RAX, RBX, kOffFpuPending, 32);
+        e_.alu_rr(Alu::Or, RAX, RAX, 32);
+        const usize none = e_.jcc_rel32(Cc::E);
+        e_.mov_store(RBX, kOffFault, R8, 32);
+        take_float_exception(next_);
+        e_.patch(none);
+    }
+
+    // FMOVE and FMOVEM of the control registers: FPCR at the lowest address,
+    // then FPSR and FPIAR.
+    void float_control(const Insn& in) {
+        struct Control {
+            u32 bit;
+            i32 at;
+            u32 writable;
+        };
+        constexpr Control kControls[3] = {
+            {4, kOffFpu + __builtin_offsetof(FpuState, fpcr), fpu::kFpcrBits},
+            {2, kOffFpu + __builtin_offsetof(FpuState, fpsr), fpu::kFpsrBits},
+            {1, kOffFpu + __builtin_offsetof(FpuState, fpiar), 0xFFFFFFFF},
+        };
+        const u32 list = (in.extra[0] >> 10) & 7;
+        const bool store = (in.extra[0] & 0x2000) != 0;
+        const Ea& ea = store ? in.dst : in.src;
+        const u32 count = (list & 1) + (list >> 1 & 1) + (list >> 2);
+        const bool one_register = ea.mode == Mode::Dn || ea.mode == Mode::An;
+        const i32 reg = ea.mode == Mode::Dn ? dreg(ea.reg) : areg(ea.reg);
+        float_exception_first();
+        float_registers_ready();
+        if (store) {
+            if (!one_register) {
+                address_longs(ea, count, dst_pc_);
+            }
+            for (const Control& c : kControls) {
+                if ((list & c.bit) == 0) {
+                    continue;
+                }
+                e_.mov_load(RAX, RBX, c.at, 32);
+                if (one_register) {
+                    e_.mov_store(RBX, reg, RAX, 32);
+                } else {
+                    write_mem(Size::Long);
+                    add_r8(4);
+                }
+            }
+            return;
+        }
+        if (one_register) {
+            e_.mov_load(RAX, RBX, reg, 32);
+            e_.mov_store(RBX, operand_at(0), RAX, 32);
+        } else {
+            load_float_operand(in, count);
+        }
+        u32 at = 0;
+        for (const Control& c : kControls) {
+            if ((list & c.bit) == 0) {
+                continue;
+            }
+            e_.mov_load(RAX, RBX, operand_at(at++), 32);
+            e_.alu_ri(Alu::And, RAX, static_cast<i32>(c.writable), 32);
+            e_.mov_store(RBX, c.at, RAX, 32);
+        }
+    }
+
+    // FMOVEM of the data registers, which go as they are and set nothing. A
+    // list in a data register is tested a register at a time.
+    void float_movem(const Insn& in) {
+        const u32 command = in.extra[0];
+        const bool store = (command & 0x2000) != 0;
+        const bool dynamic = (command & 0x0800) != 0;
+        const Ea& ea = store ? in.dst : in.src;
+        const bool down = ea.mode == Mode::AnPre;
+        float_exception_first();
+        float_registers_ready();
+        if (dynamic) {
+            e_.mov_load(R14, RBX, dreg((command >> 4) & 7), 32);
+        }
+        if (down || ea.mode == Mode::AnPost) {
+            e_.mov_load(R8, RBX, areg(ea.reg), 32);
+        } else {
+            address(ea, Size::Long, store ? dst_pc_ : src_pc_);
+        }
+        // FP0 has the lowest address, and downwards the highest bit is FP7's.
+        for (u32 bit = 8; bit-- > 0;) {
+            const u32 reg = down ? bit : 7 - bit;
+            usize skip = 0;
+            if (dynamic) {
+                e_.mov_rr(RAX, R14, 32);
+                e_.alu_ri(Alu::And, RAX, static_cast<i32>(1u << bit), 32);
+                skip = e_.jcc_rel32(Cc::E);
+            } else if ((command >> bit & 1) == 0) {
+                continue;
+            }
+            if (down) {
+                e_.alu_ri(Alu::Sub, R8, 12, 32);
+            }
+            const i32 at = kOffFpu + static_cast<i32>(reg * sizeof(FpuRegister));
+            for (i32 word = 0; word < 12; word += 4) {
+                if (store) {
+                    e_.mov_load(RAX, RBX, at + word, 32);
+                    write_mem(Size::Long);
+                } else {
+                    read_mem(Size::Long);
+                    if (word == 0) {
+                        e_.alu_ri(Alu::And, RAX, static_cast<i32>(0xFFFF0000), 32);
+                    }
+                    e_.mov_store(RBX, at + word, RAX, 32);
+                }
+                add_r8(4);
+            }
+            if (down) {
+                e_.alu_ri(Alu::Sub, R8, 12, 32);
+            }
+            if (dynamic) {
+                e_.patch(skip);
+            }
+        }
+        if (down || ea.mode == Mode::AnPost) {
+            e_.mov_store(RBX, areg(ea.reg), R8, 32);
+        }
+    }
+
+    // EAX = 1 if the floating-point condition holds, else 0, with ZF set when
+    // it does not.
+    void float_condition(const Insn& in) {
+        float_exception_first();
+        exception_site();
+        e_.mov_ri(RSI, in.cond, 32);
+        e_.mov_ri(RDX, pc_, 32);
+        call_helper(helper_address(helper_float_condition));
+        leave_if_stopped();
+        e_.mov_load(RAX, RBX, operand_at(0), 32);
+        e_.alu_rr(Alu::Or, RAX, RAX, 32);
+    }
+
+    void float_save(const Insn& in) {
+        require_supervisor();
+        call_helper(helper_address(helper_float_save));
+        e_.mov_rr(R14, RAX, 32);
+        if (in.dst.mode == Mode::AnPre) {
+            e_.shift_i(Shift::Shl, RAX, 2, 32);
+            e_.mov_load(R8, RBX, areg(in.dst.reg), 32);
+            e_.alu_rr(Alu::Sub, R8, RAX, 32);
+            e_.mov_store(RBX, areg(in.dst.reg), R8, 32);
+        } else {
+            address(in.dst, Size::Long, dst_pc_);
+        }
+        store_longs(0, 1);
+        e_.alu_ri(Alu::Cmp, R14, 1, 32);
+        const usize short_frame = e_.jcc_rel32(Cc::E);
+        store_longs(1, fpu::kFrameLongs - 1);
+        e_.patch(short_frame);
+    }
+
+    void float_restore(const Insn& in) {
+        require_supervisor();
+        const bool up = in.src.mode == Mode::AnPost;
+        if (up) {
+            e_.mov_load(R8, RBX, areg(in.src.reg), 32);
+        } else {
+            address(in.src, Size::Long, src_pc_);
+        }
+        load_longs(0, 1);
+        // The buffer's last long keeps the address over the helper.
+        constexpr u32 kLast = fpu::kBusyLongs - 1;
+        e_.mov_store(RBX, operand_at(kLast), R8, 32);
+        call_helper(helper_address(helper_float_frame));
+        e_.mov_load(R8, RBX, operand_at(kLast), 32);
+        e_.mov_rr(R14, RAX, 32);
+        e_.alu_rr(Alu::Or, RAX, RAX, 32);
+        const usize known = e_.jcc_rel32(Cc::NE);
+        stop(ExitReason::Illegal, pc_, 14);
+        e_.patch(known);
+        e_.alu_ri(Alu::Cmp, R14, 1, 32);
+        const usize short_frame = e_.jcc_rel32(Cc::E);
+        load_longs(1, fpu::kFrameLongs - 1);
+        e_.alu_ri(Alu::Cmp, R14, static_cast<i32>(fpu::kFrameLongs), 32);
+        const usize exception_frame = e_.jcc_rel32(Cc::E);
+        load_longs(fpu::kFrameLongs, fpu::kBusyLongs - fpu::kFrameLongs);
+        e_.patch(exception_frame);
+        e_.patch(short_frame);
+        if (up) {
+            e_.mov_store(RBX, areg(in.src.reg), R8, 32);
+        }
+        call_helper(helper_address(helper_float_restore));
     }
 
     // Where the chain's operand buffer has its long i.
@@ -2937,15 +3310,49 @@ bool Translator::insn(const Insn& in, u32 pc) {
         call_helper(helper_address(helper_ptest));
         return false;
     case Op::FOP:
+        float_operate(in);
+        return false;
     case Op::FSTORE:
+        float_store(in);
+        return false;
     case Op::FMOVE_CTL:
+        float_control(in);
+        return false;
     case Op::FMOVEM:
+        float_movem(in);
+        return false;
     case Op::FBcc:
+        if (in.cond == 0) {
+            // FNOP, which waits for the unit and so for its exception.
+            float_exception_first();
+            return false;
+        }
+        float_condition(in);
+        branch_if_true(dst_pc_ + in.dst.value);
+        return true;
     case Op::FDBcc:
+        float_condition(in);
+        count_and_branch(in.src.reg, dst_pc_ + in.dst.value);
+        return true;
     case Op::FScc:
-    case Op::FTRAPcc:
+        float_condition(in);
+        e_.mov_ri(RSI, 0, 32);
+        e_.alu_rr(Alu::Sub, RSI, RAX, 32);
+        write(in.dst, Size::Byte, RSI, dst_pc_, false);
+        return false;
+    case Op::FTRAPcc: {
+        float_condition(in);
+        const usize fails = e_.jcc_rel32(Cc::E);
+        stop(ExitReason::Trap, next_, 7);
+        e_.patch(fails);
+        return false;
+    }
     case Op::FSAVE:
+        float_save(in);
+        return false;
     case Op::FRESTORE:
+        float_restore(in);
+        return false;
     case Op::FLine:
         return stop(ExitReason::Illegal, pc_, 11);
     default:  // Op::Illegal: ILLEGAL and every 68010 and later opcode
