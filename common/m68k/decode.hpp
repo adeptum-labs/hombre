@@ -27,8 +27,10 @@
 #include "cpu.hpp"
 
 // Decoder for the 68000 instruction set and the instructions the 68020
-// adds beyond it, its full-format addressing modes and long branches, one
-// instruction at a time.
+// adds beyond it, its full-format addressing modes and long branches, and
+// the F-line instructions of the 68040: its floating-point unit, MOVE16 and
+// the ones for the caches and the address translation. One instruction at a
+// time.
 //
 // The opcode word alone fixes the operation, the sizes, every register
 // number and every addressing mode, so the 65536 opcode words are
@@ -36,7 +38,9 @@
 // that follow. How many words those are depends on the model and, for a
 // 68020 full-format operand, on the first extension word. Opcodes that the
 // model does not have decode as Op::Illegal; the A-line and F-line opcode
-// groups decode as Op::ALine and Op::FLine.
+// groups decode as Op::ALine and Op::FLine. The table holds nothing of the
+// 68040's F-line opcodes: decode_line_f() takes those apart, as most of what
+// they do is in the word after the opcode.
 //
 // The table is a plain array in static storage, filled by decode_init().
 // There is no function-local static and so no initialisation guard. Call
@@ -193,6 +197,35 @@
 //    and width from extra[0].
 //  - PACK and UNPK: src and dst are Dn or AnPre, src the register in bits
 //    2-0 and dst the one in bits 11-9; the adjustment is extra[0].
+//
+// The 68040's F-line instructions. extra[0] is the word after the opcode
+// where there is one; size is Byte, Word or Long for an operand that is an
+// integer of that size, Long for a single, and None for the rest.
+//  - FOP: every instruction with a result in a floating-point register, and
+//    FCMP and FTST. extra[0] is the command word, which float_command()
+//    takes apart. src is the operand in memory, a data register or
+//    immediate, and None when it is a floating-point register or a constant
+//    of FMOVECR.
+//  - FSTORE: FMOVE from a floating-point register to dst.
+//  - FMOVE_CTL: FMOVE and FMOVEM of the control registers bits 12-10 of
+//    extra[0] name, FPCR, FPSR and FPIAR, to dst if bit 13 is set and from
+//    src otherwise.
+//  - FMOVEM: the data registers, to dst or from src by the same bit. The
+//    list in bits 7-0 has FP0 in bit 7, for -(An) in bit 0; with bit 11 set
+//    bits 6-4 name the data register that holds the list instead.
+//  - FBcc has dst as Bcc does, FDBcc src and dst as DBcc, but its
+//    displacement counts from the word after the condition; FScc has dst,
+//    FTRAPcc its immediate in src as TRAPcc. cond is the condition, 0 to 31.
+//  - FSAVE has dst, FRESTORE src.
+//  - An immediate of 8 or 12 bytes has its longs in src.value, src.outer
+//    and imm_low, and so do two or three control registers.
+//  - MOVE16: src and dst, both AnPost for the form with an extension word,
+//    whose bits 14-12 name dst's register.
+//  - CINV and CPUSH: bits 7-6 of the opcode are the caches, 1 data and 2
+//    instruction, bits 4-3 what is left of them, a line, a page or all.
+//    PFLUSH: bits 4-3 of the opcode are the form. src is the address
+//    register that names the line or page, as AnInd, where one does; PTEST
+//    has one always, and bit 5 of the opcode set for a read.
 
 namespace hombre::m68k {
 
@@ -203,7 +236,8 @@ enum class Op : u8 { Illegal, ABCD, ADD, ADDA, ADDI, ADDQ, ADDX, AND, ANDI, ANDI
   NOP, NOT, OR, ORI, ORI_CCR, ORI_SR, PEA, RESET, ROL, ROR, ROXL, ROXR, RTE, RTR, RTS, SBCD,
   Scc, STOP, SUB, SUBA, SUBI, SUBQ, SUBX, SWAP, TAS, TRAP, TRAPV, TST, UNLK, ALine, FLine,
   MOVE_FROM_CCR, EXTB, RTD, MOVEC, MOVES, TRAPcc, MULL, DIVL, CAS, CAS2, CHK2, CMP2, BFTST,
-  BFEXTU, BFCHG, BFEXTS, BFCLR, BFFFO, BFSET, BFINS, PACK, UNPK };
+  BFEXTU, BFCHG, BFEXTS, BFCLR, BFFFO, BFSET, BFINS, PACK, UNPK, FOP, FSTORE, FMOVE_CTL,
+  FMOVEM, FBcc, FDBcc, FScc, FTRAPcc, FSAVE, FRESTORE, MOVE16, CINV, CPUSH, PFLUSH, PTEST };
 
 enum class Size : u8 { None, Byte, Word, Long };
 
@@ -229,6 +263,7 @@ struct Insn {
     u16 opcode;
     u8 words;
     u16 extra[2] = {0, 0};  // the instruction's own extension words, read before the operands'
+    u32 imm_low = 0;        // the third long of a 12-byte immediate
 };
 
 // The extension word of MOVEC: address tells an address register from a
@@ -310,6 +345,43 @@ inline CasSpec cas_spec(u16 w) {
                    (w & 0x8000) != 0, static_cast<u8>((w >> 12) & 7)};
 }
 
+// The formats of a floating-point operand, as a command word numbers them.
+// PackedK is packed decimal with its k-factor in a data register, which only
+// an FSTORE has.
+enum class FloatFormat : u8 { Long, Single, Extended, Packed, Word, Double, Byte, PackedK };
+
+constexpr u32 float_format_bytes(FloatFormat format) {
+    switch (format) {
+    case FloatFormat::Byte: return 1;
+    case FloatFormat::Word: return 2;
+    case FloatFormat::Long:
+    case FloatFormat::Single: return 4;
+    case FloatFormat::Double: return 8;
+    default: return 12;
+    }
+}
+
+// The command word of FOP and FSTORE. With from_ea the operand comes from
+// the effective address and format says what it is; otherwise source is the
+// floating-point register it comes from. constant is an FMOVECR, whose
+// operation is the number of the constant. For an FSTORE, reg is the source
+// and operation the k-factor.
+struct FloatCommand {
+    bool from_ea;
+    bool constant;
+    FloatFormat format;
+    u8 source;
+    u8 reg;
+    u8 operation;
+};
+
+inline FloatCommand float_command(u16 w) {
+    const u8 specifier = static_cast<u8>((w >> 10) & 7);
+    const bool from_ea = (w & 0x4000) != 0;
+    return FloatCommand{from_ea, (w & 0xFC00) == 0x5C00, static_cast<FloatFormat>(specifier),
+                        specifier, static_cast<u8>((w >> 7) & 7), static_cast<u8>(w & 0x7F)};
+}
+
 // Fills the opcode table. Runs once; later calls return at once.
 inline void decode_init();
 
@@ -318,9 +390,9 @@ inline void decode_init();
 // outside memory. Otherwise returns true, and an opcode that is no
 // instruction of the model yields Op::Illegal; the A-line and F-line
 // groups yield Op::ALine and Op::FLine, each with words 1. model names the
-// processor to decode for; both models decode the 68000 set, and the
-// 68020 model adds its instructions, the full-format addressing modes and
-// long branches.
+// processor to decode for; all decode the 68000 set, the 68020 model adds its
+// instructions, the full-format addressing modes and long branches, and the
+// 68040 model its control registers and F-line instructions to those.
 inline bool decode(const GuestMemory& mem, u32 pc, Insn& out,
                    CpuModel model = CpuModel::M68000);
 
@@ -1233,7 +1305,7 @@ inline Fetched fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size siz
         }
         pc += 2;
         ea.ext = static_cast<u16>(w);
-        if (model == CpuModel::M68020 && (w & 0x0100) != 0) {
+        if (from_68020(model) && (w & 0x0100) != 0) {
             return fetch_full(mem, pc, ea, w);
         }
         ea.value = (w & 0x80) != 0 ? (w & 0xFF) | 0xFFFFFF00u : (w & 0xFF);
@@ -1265,20 +1337,22 @@ inline Fetched fetch(const GuestMemory& mem, u32& pc, Ea& ea, Ext kind, Size siz
     }
 }
 
-// The control register codes the 68020 defines; any other code is
-// reserved.
-inline bool known_control_code(u16 control) {
-    return control == 0x000 || control == 0x001 || control == 0x002 ||
-           (control >= 0x800 && control <= 0x804);
+// The control register codes the model defines; any other code is reserved.
+// The 68040 has no CAAR, and the registers of its address translation.
+inline bool known_control_code(u16 control, CpuModel model) {
+    if (model == CpuModel::M68040) {
+        return control <= 0x007 || (control >= 0x800 && control <= 0x807 && control != 0x802);
+    }
+    return control <= 0x002 || (control >= 0x800 && control <= 0x804);
 }
 
 // Whether the instruction's own extension words set a bit the manual leaves
-// zero, or name a control register the 68020 does not have. Such an
+// zero, or name a control register the model does not have. Such an
 // instruction is Illegal. Bit 15 of a bit field extension word is ignored.
-inline bool reserved_extra(Op op, const u16* extra) {
+inline bool reserved_extra(Op op, const u16* extra, CpuModel model) {
     switch (op) {
     case Op::MOVEC:
-        return !known_control_code(control_spec(extra[0]).control);
+        return !known_control_code(control_spec(extra[0]).control, model);
     case Op::MOVES: return (extra[0] & 0x07FF) != 0;
     case Op::MULL:
     case Op::DIVL: return (extra[0] & 0x03F8) != 0;
@@ -1305,6 +1379,236 @@ inline void clear(Insn& out) {
     out.words = 0;
     out.extra[0] = 0;
     out.extra[1] = 0;
+    out.imm_low = 0;
+}
+
+// Whether the 68040 and its support software have a floating-point
+// instruction with the operation in the command word: from 0x40 on the ones
+// that round to single or double, which only the 68040 has.
+inline bool known_float_operation(u32 operation) {
+    // A bit for each operation, 0 to 31, 32 to 63 and so on.
+    static constexpr u32 kKnown[4] = {0xF777F75Fu, 0x05FF01FFu, 0x55000033u, 0x000011DDu};
+    return (kKnown[operation >> 5] >> (operation & 31) & 1) != 0;
+}
+
+inline Mode checked_mode(u32 field, u32 allowed) {
+    Mode mode = Mode::None;
+    return ea_mode(field, mode) && (allowed & mode_bit(mode)) != 0 ? mode : Mode::None;
+}
+
+// What an instruction with a known opcode and command word gives, before its
+// operand's extension words. longs is how many longs an immediate has when
+// it is one of 8 or 12 bytes or several control registers.
+struct LineF {
+    Op op = Op::FLine;
+    Size size = Size::None;
+    Mode src = Mode::None;
+    Mode dst = Mode::None;
+    u32 longs = 0;
+};
+
+inline LineF classify_float_general(u32 w, u32 command) {
+    LineF f;
+    const u32 ea = w & 0x3F;
+    const FloatCommand c = float_command(static_cast<u16>(command));
+    const auto operand = [&](u32 allowed) {
+        switch (c.format) {
+        case FloatFormat::Byte: f.size = Size::Byte; break;
+        case FloatFormat::Word: f.size = Size::Word; break;
+        case FloatFormat::Long:
+        case FloatFormat::Single: f.size = Size::Long; break;
+        default:
+            f.longs = float_format_bytes(c.format) / 4;
+            allowed &= ~kDn;
+            break;
+        }
+        return checked_mode(ea, allowed);
+    };
+    switch (command >> 13) {
+    case 0:  // a floating-point register to another
+        if (known_float_operation(c.operation)) {
+            f.op = Op::FOP;
+        }
+        break;
+    case 2:  // an operand or a constant to a register
+        if (c.constant) {
+            f.op = ea == 0 ? Op::FOP : Op::FLine;
+        } else if (known_float_operation(c.operation)) {
+            f.src = operand(kData);
+            f.op = f.src != Mode::None ? Op::FOP : Op::FLine;
+        }
+        break;
+    case 3:  // a register to an operand
+        f.dst = operand(kDataAlt);
+        f.op = f.dst != Mode::None ? Op::FSTORE : Op::FLine;
+        break;
+    case 4:
+    case 5: {  // control registers
+        const u32 list = (command >> 10) & 7;
+        const u32 count = (list & 1) + (list >> 1 & 1) + (list >> 2);
+        const bool store = (command & 0x2000) != 0;
+        u32 allowed = store ? kMemAlt : kData & ~kDn;
+        allowed |= (count == 1 ? kDn : 0) | (list == 1 ? kAn : 0);
+        const Mode mode = (command & 0x3FF) == 0 && list != 0 ? checked_mode(ea, allowed)
+                                                               : Mode::None;
+        (store ? f.dst : f.src) = mode;
+        f.size = Size::Long;
+        f.longs = count;
+        f.op = mode != Mode::None ? Op::FMOVE_CTL : Op::FLine;
+        break;
+    }
+    case 6:
+    case 7: {  // data registers
+        const bool store = (command & 0x2000) != 0;
+        const bool up = (command & 0x1000) != 0;
+        const u32 allowed = !store ? (up ? kMovemLoad : 0)
+                                   : (up ? kControlAlt : mode_bit(Mode::AnPre));
+        const Mode mode = (command & 0x700) == 0 ? checked_mode(ea, allowed) : Mode::None;
+        (store ? f.dst : f.src) = mode;
+        f.op = mode != Mode::None ? Op::FMOVEM : Op::FLine;
+        break;
+    }
+    default:
+        break;
+    }
+    return f;
+}
+
+// The F-line opcodes that are not of the floating-point unit.
+inline LineF classify_cache(u32 w) {
+    LineF f;
+    const u32 form = (w >> 3) & 3;
+    switch ((w >> 8) & 15) {
+    case 4:  // CINV and CPUSH
+        if (form != 0) {
+            f.op = (w & 0x20) != 0 ? Op::CPUSH : Op::CINV;
+            f.src = form != 3 ? Mode::AnInd : Mode::None;
+        }
+        break;
+    case 5:
+        if ((w & 0xE0) == 0) {
+            f.op = Op::PFLUSH;
+            f.src = form < 2 ? Mode::AnInd : Mode::None;
+        } else if ((w & 0xD8) == 0x48) {
+            f.op = Op::PTEST;
+            f.src = Mode::AnInd;
+        }
+        break;
+    case 6:
+        if ((w & 0xF8) == 0x20) {
+            f.op = Op::MOVE16;
+            f.src = Mode::AnPost;
+            f.dst = Mode::AnPost;
+        } else if ((w & 0xE0) == 0) {
+            const Mode reg = form < 2 ? Mode::AnPost : Mode::AnInd;
+            f.op = Op::MOVE16;
+            f.src = (form & 1) == 0 ? reg : Mode::AbsL;
+            f.dst = (form & 1) == 0 ? Mode::AbsL : reg;
+        }
+        break;
+    default:
+        break;
+    }
+    return f;
+}
+
+// Decodes the F-line opcode w at pc for a 68040. As decode(), which has
+// cleared out and set its opcode.
+inline bool decode_line_f(const GuestMemory& mem, u32 pc, u32 w, Insn& out) {
+    const u32 ea = w & 0x3F;
+    const u8 reg = static_cast<u8>(w & 7);
+    u32 next = pc + 2;
+    u32 command = 0;
+    LineF f;
+    out.op = Op::FLine;
+    out.words = 1;
+    const u32 type = (w >> 6) & 7;
+    const bool unit = (w >> 9 & 7) == 1;
+    const bool move16 = (w & 0xFFF8) == 0xF620;
+    if ((unit && type < 2) || move16) {
+        if (!mem.read16(next, command)) {
+            clear(out);
+            return false;
+        }
+        next += 2;
+    }
+    if (!unit) {
+        f = classify_cache(w);
+        if (move16 && (command & 0x8FFF) != 0x8000) {
+            f.op = Op::FLine;
+        }
+    } else if (type == 0) {
+        f = classify_float_general(w, command);
+    } else if (type == 1 && command < 32) {
+        out.cond = static_cast<u8>(command);
+        if ((ea >> 3) == 1) {
+            f.op = Op::FDBcc;
+            f.size = Size::Word;
+            f.src = Mode::Dn;
+        } else if (ea >= 0x3A && ea <= 0x3C) {
+            f.op = Op::FTRAPcc;
+            f.size = ea == 0x3C ? Size::None : (ea == 0x3A ? Size::Word : Size::Long);
+            f.src = ea == 0x3C ? Mode::None : Mode::Imm;
+        } else {
+            f.dst = checked_mode(ea, kDataAlt);
+            f.op = f.dst != Mode::None ? Op::FScc : Op::FLine;
+            f.size = Size::Byte;
+        }
+    } else if (type == 2 || type == 3) {
+        if (ea < 32) {
+            f.op = Op::FBcc;
+            f.size = type == 2 ? Size::Word : Size::Long;
+            out.cond = static_cast<u8>(ea);
+        }
+    } else if (type == 4 || type == 5) {
+        const bool save = type == 4;
+        const Mode mode = checked_mode(ea, save ? kControlAlt | mode_bit(Mode::AnPre) : kMovemLoad);
+        (save ? f.dst : f.src) = mode;
+        f.op = mode == Mode::None ? Op::FLine : (save ? Op::FSAVE : Op::FRESTORE);
+    }
+    if (f.op == Op::FLine) {
+        out.cond = 0;
+        return true;
+    }
+
+    Ea src{f.src, uses_register(f.src) ? reg : u8{0}, 0, 0};
+    Ea dst{f.dst, uses_register(f.dst) ? reg : u8{0}, 0, 0};
+    if (move16) {
+        dst.reg = static_cast<u8>((command >> 12) & 7);
+    }
+    bool ok = true;
+    if (f.op == Op::FBcc || f.op == Op::FDBcc) {
+        dst = Ea{Mode::PcDisp, 0, 0, 0, static_cast<u8>(next - pc), 0};
+        ok = fetch_disp(mem, next, f.size == Size::Long ? 3 : 2, dst.value) == Fetched::Ok;
+    } else if (f.src == Mode::Imm && f.longs != 0) {
+        src.ext_at = static_cast<u8>(next - pc);
+        u32* const parts[3] = {&src.value, &src.outer, &out.imm_low};
+        for (u32 i = 0; ok && i < f.longs; ++i) {
+            ok = fetch_disp(mem, next, 3, *parts[i]) == Fetched::Ok;
+        }
+    } else {
+        Fetched got = fetch(mem, next, src, Ext::Ea, f.size, 0, pc, CpuModel::M68040);
+        if (got == Fetched::Ok) {
+            got = fetch(mem, next, dst, Ext::Ea, f.size, 0, pc, CpuModel::M68040);
+        }
+        if (got == Fetched::Reserved) {
+            out.cond = 0;
+            out.imm_low = 0;
+            return true;
+        }
+        ok = got == Fetched::Ok;
+    }
+    if (!ok) {
+        clear(out);
+        return false;
+    }
+    out.op = f.op;
+    out.size = f.size;
+    out.src = src;
+    out.dst = dst;
+    out.extra[0] = static_cast<u16>(command);
+    out.words = static_cast<u8>((next - pc) / 2);
+    return true;
 }
 
 }
@@ -1334,7 +1638,11 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
         return true;
     }
 
-    if (model == CpuModel::M68020 && (w & 0xFF) == 0xFF &&
+    if (model == CpuModel::M68040 && (w >> 12) == 0xF) {
+        return detail::decode_line_f(mem, pc, w, out);
+    }
+
+    if (from_68020(model) && (w & 0xFF) == 0xFF &&
         (e.op == static_cast<u8>(Op::BRA) || e.op == static_cast<u8>(Op::BSR) ||
          e.op == static_cast<u8>(Op::Bcc))) {
         u32 hi = 0;
@@ -1374,7 +1682,7 @@ inline bool decode(const GuestMemory& mem, u32 pc, Insn& out, CpuModel model) {
     if (op == Op::CMP2 && (out.extra[0] & 0x0800) != 0) {
         op = Op::CHK2;
     }
-    if (detail::reserved_extra(op, out.extra)) {
+    if (detail::reserved_extra(op, out.extra, model)) {
         detail::clear(out);
         out.opcode = static_cast<u16>(w);
         out.words = 1;

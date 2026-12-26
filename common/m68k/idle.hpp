@@ -653,7 +653,7 @@ inline u32 idle_run_turn_cycles(const IdleRun& run, CpuModel model = CpuModel::M
         }
         total += cycles;
     }
-    if (model != CpuModel::M68020 || total == 0) {
+    if (!from_68020(model) || total == 0) {
         return total;
     }
     u32 cycles020 = 0;

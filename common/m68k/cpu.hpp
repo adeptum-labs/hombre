@@ -29,12 +29,21 @@
 namespace hombre::m68k {
 
 // The processor a Jit translates for.
-enum class CpuModel : u8 { M68000, M68020 };
+enum class CpuModel : u8 { M68000, M68020, M68040 };
 
-// The control registers a 68020 has, which MOVEC reaches. Their values are
-// data: the caches they ask for are the host's, which stay coherent.
+// Whether the model has what the 68020 brought: its instructions, addressing
+// modes, accesses to odd addresses, exception frames and vector base.
+constexpr bool from_68020(CpuModel model) {
+    return model != CpuModel::M68000;
+}
+
+// The control registers MOVEC reaches, caar on a 68020 and those from tc on
+// a 68040. Their values are data: the caches they ask for are the host's,
+// which stay coherent, and the translation tables are not walked, as every
+// address is its own physical one.
 struct ControlRegs {
     u32 sfc, dfc, cacr, vbr, caar, msp, isp;
+    u32 tc, itt0, itt1, dtt0, dtt1, mmusr, urp, srp;
 };
 
 enum class ExitReason : u32 {

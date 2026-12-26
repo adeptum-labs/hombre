@@ -788,7 +788,7 @@ struct OperandAccesses {
 inline OperandAccesses movem_accesses(const Insn& in, CpuModel model) {
     const bool store = in.src.mode == Mode::Imm;
     const u32 regs = bits_in(store ? in.src.value : in.dst.value);
-    if (model == CpuModel::M68020) {
+    if (from_68020(model)) {
         return store ? OperandAccesses{0, regs} : OperandAccesses{regs, 0};
     }
     const u32 bus = regs * (in.size == Size::Long ? 2 : 1);
