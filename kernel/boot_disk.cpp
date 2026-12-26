@@ -2012,6 +2012,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         print_startup_sequence(drive_volumes[0]);
     }
 
+    drives.hard_disk_room = HardDiskRoom{&hard_disk_kind, &hard_disk_room, &hard_disk_make_room};
     // The hard disk partitions follow the floppy drives.
     for (u32 i = 0; i < hard_count && i < kHardVolumes; ++i) {
         const HardVolume& hard = hard_volumes[i];

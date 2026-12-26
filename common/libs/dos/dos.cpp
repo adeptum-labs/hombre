@@ -441,6 +441,7 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         }
     }
     floppy_medium_ = drives.floppy_medium;
+    hard_disk_room_ = drives.hard_disk_room;
     for (u32 i = 0; i < kFloppyDrives; ++i) {
         image_files_[i] = drives.floppy_file[i];
     }

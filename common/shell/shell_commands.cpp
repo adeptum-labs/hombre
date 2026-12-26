@@ -159,7 +159,7 @@ bool is_builtin_word(const char* word) {
                                       "ASK",    "FAILAT",   "STACK",  "SET",      "GET",
                                       "UNSET",  "SETENV",   "GETENV", "UNSETENV", "RUN",
                                       "NEWSHELL", "NEWCLI", "ENDCLI", "ENDSHELL",
-                                      "RESIDENT"};
+                                      "RESIDENT", "AMIGAPART"};
     for (const char* name : kNames) {
         if (eq_nocase(word, name)) {
             return true;
@@ -224,6 +224,10 @@ bool ShellCommands::run(const char* word, const char* args) {
     }
     if (eq_nocase(word, "ENDCLI") || eq_nocase(word, "ENDSHELL")) {
         cmd_endcli();
+        return true;
+    }
+    if (eq_nocase(word, "AMIGAPART")) {
+        cmd_amigapart(a);
         return true;
     }
     if (eq_nocase(word, "RESIDENT")) {
@@ -704,6 +708,79 @@ void ShellCommands::cmd_resident(const char* args) {
         return;
     }
     dos_->set_return_code(dos_->resident_command(args));
+}
+
+// AmigaPart: what room each hard disk has for an Amiga partition.
+// AmigaPart <disk> YES [<megabytes>]: makes one on that disk. HDToolBox counts
+// bytes in 32 bits, so without a size it is one that HDToolBox still shows
+// right.
+void ShellCommands::cmd_amigapart(const char* args) {
+    const HardDiskRoom& disks = dos_->hard_disk_room();
+    const auto tell = [&](u32 n, const char* kind, u64 sectors, const AmigaRoom& room) {
+        char figure[32];
+        char msg[kLineBuf];
+        format_u64(figure, sizeof figure, n, 10);
+        u32 pos = append_str(msg, sizeof msg, 0, figure);
+        pos = append_str(msg, sizeof msg, pos, ": ");
+        pos = append_str(msg, sizeof msg, pos, kind);
+        pos = append_str(msg, sizeof msg, pos, ", ");
+        format_u64(figure, sizeof figure, sectors >> 11, 10);
+        pos = append_str(msg, sizeof msg, pos, figure);
+        pos = append_str(msg, sizeof msg, pos, " MB: ");
+        pos = append_str(msg, sizeof msg, pos, amiga_room_text(room.result));
+        if (room.result == AmigaRoomResult::Ok) {
+            pos = append_str(msg, sizeof msg, pos, ", ");
+            format_u64(figure, sizeof figure, room.sectors >> 11, 10);
+            pos = append_str(msg, sizeof msg, pos, figure);
+            pos = append_str(msg, sizeof msg, pos, " MB");
+        }
+        emit_line(msg);
+    };
+    const char* p = args;
+    char word[Dos::kMaxPath];
+    u64 sectors = 0;
+    if (!next_token(p, word, sizeof word)) {
+        for (u32 n = 0; disks.kind != nullptr && n < kHardVolumes; ++n) {
+            if (const char* kind = disks.kind(n, sectors); kind != nullptr) {
+                tell(n, kind, sectors, disks.find(n));
+            }
+        }
+        emit_line("AmigaPart <disk> YES [<MB>] makes one, of 4000 MB when no size is given.");
+        dos_->set_return_code(0);
+        return;
+    }
+    u32 n = 0;
+    char yes[Dos::kMaxPath];
+    u32 megabytes = 4000;
+    if (!parse_u32_decimal(word, n) || !next_token(p, yes, sizeof yes) ||
+        !eq_nocase(yes, "YES") ||
+        (next_token(p, word, sizeof word) &&
+         (!parse_u32_decimal(word, megabytes) || megabytes == 0 ||
+          next_token(p, word, sizeof word)))) {
+        emit_line("Usage: AmigaPart <disk> YES [<MB>]");
+        dos_->set_return_code(20);
+        return;
+    }
+    const char* kind = disks.kind != nullptr ? disks.kind(n, sectors) : nullptr;
+    if (kind == nullptr) {
+        emit_line("AmigaPart: no such disk");
+        dos_->set_return_code(20);
+        return;
+    }
+    const AmigaRoom made = disks.make(n, u64{megabytes} << 11);
+    if (made.result != AmigaRoomResult::Ok) {
+        tell(n, kind, sectors, made);
+        dos_->set_return_code(20);
+        return;
+    }
+    char size[32];
+    char msg[kLineBuf];
+    format_u64(size, sizeof size, made.sectors >> 11, 10);
+    u32 pos = append_str(msg, sizeof msg, 0, "Made one of ");
+    pos = append_str(msg, sizeof msg, pos, size);
+    append_str(msg, sizeof msg, pos, " MB. Restart, then divide it with HDToolBox.");
+    emit_line(msg);
+    dos_->set_return_code(0);
 }
 
 void ShellCommands::cmd_avail(const char* args) {

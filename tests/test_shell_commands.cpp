@@ -1016,9 +1016,46 @@ void set_process_uses_that_cli() {
     g_exec.set_this_task(g_dos.process());
 }
 
+u64 made_sectors = 0;
+
+// AmigaPart lists the disks, and makes a partition only when told YES.
+void amigapart_asks_for_yes() {
+    std::vector<u8> image = build_adf("HombreTest", false, {{"C/Echo", {'x'}}});
+    AdfVolume volume{};
+    CHECK(adf_mount(image.data(), image.size(), volume) == FsError::Ok);
+    Rig rig;
+    Drives drives;
+    drives.volume[0] = &volume;
+    drives.hard_disk_room.kind = [](u32 n, u64& sectors) -> const char* {
+        sectors = 1u << 21;
+        return n == 1 ? "ide" : nullptr;
+    };
+    drives.hard_disk_room.find = [](u32) { return AmigaRoom{AmigaRoomResult::Ok, 1, 2048, 1u << 20}; };
+    drives.hard_disk_room.make = [](u32, u64 sectors) {
+        made_sectors = sectors;
+        return AmigaRoom{AmigaRoomResult::Ok, 1, 2048, static_cast<u32>(sectors)};
+    };
+    CHECK(g_dos.init(rig.m, g_exec, drives, nullptr, nullptr));
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("amigapart", ""));
+    CHECK(out.find("1: ide, 1024 MB: room for an Amiga partition, 512 MB\n") == 0);
+    for (const char* wrong : {"1", "1 no", "x yes", "1 yes many", "1 yes 0", "1 yes 100 200", "2 yes"}) {
+        CHECK(cmds.run("AmigaPart", wrong));
+        CHECK_EQ(g_dos.last_return_code(), 20u);
+        CHECK_EQ(made_sectors, 0u);
+    }
+    CHECK(cmds.run("amigapart", "1 YES"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK_EQ(made_sectors, u64{4000} * 2048);
+    CHECK(cmds.run("amigapart", "1 yes 100"));
+    CHECK_EQ(made_sectors, u64{100} * 2048);
+}
+
 }
 
 int main() {
+    amigapart_asks_for_yes();
     cd_prints_and_changes();
     cd_errors();
     echo_noline_and_escapes();

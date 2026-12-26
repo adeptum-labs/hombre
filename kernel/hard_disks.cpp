@@ -537,6 +537,48 @@ BlockCache* hard_disk_cache(u32 n) {
     return n < kMaxHardDisks && disk_cache_ready[n] ? &disk_caches[n] : nullptr;
 }
 
+const char* hard_disk_kind(u32 n, u64& sectors) {
+    if (n >= mounted_disk_count || hard_disk_cache(n) == nullptr) {
+        return nullptr;
+    }
+    sectors = mounted_disks[n].sectors;
+    return mounted_disks[n].kind;
+}
+
+AmigaRoom hard_disk_room(u32 n) {
+    AmigaRoom room{};
+    BlockCache* cache = hard_disk_cache(n);
+    if (n >= mounted_disk_count || cache == nullptr) {
+        return room;
+    }
+    const Disk& disk = mounted_disks[n];
+    if (disk.read_only || disk.lba_bytes != BlockCache::kSectorBytes) {
+        room.result = AmigaRoomResult::ReadOnly;
+        return room;
+    }
+    return find_amiga_room(*cache, disk.sectors);
+}
+
+AmigaRoom hard_disk_make_room(u32 n, u64 sectors) {
+    AmigaRoom room = hard_disk_room(n);
+    if (room.result != AmigaRoomResult::Ok) {
+        return room;
+    }
+    room = make_amiga_room(*hard_disk_cache(n), mounted_disks[n].sectors, sectors);
+    write_prefix(n);
+    if (room.result == AmigaRoomResult::Ok) {
+        serial::write("made an Amiga partition at sector ");
+        serial::write_dec(room.first);
+        serial::write(", ");
+        serial::write_dec(room.sectors);
+        serial::write(" sectors\n");
+    } else {
+        serial::write(amiga_room_text(room.result));
+        serial::write_char('\n');
+    }
+    return room;
+}
+
 u64 hard_disks_high_cache_bytes() {
     return high_cache_bytes;
 }

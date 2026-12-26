@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../amiga_room.hpp"
 #include "../../addr_index.hpp"
 #include "../../amiga_fs.hpp"
 #include "../../archive/archive_cache.hpp"
@@ -138,6 +139,17 @@ struct FloppyMedium {
     bool (*get)(void* ctx, u32 drive, BlockSource& source, u32& blocks) = nullptr;
 };
 
+// The machine's hard disks, for the shell to make an Amiga partition on. A null
+// kind says there are none.
+struct HardDiskRoom {
+    // What disk n is, null when there is no such disk.
+    const char* (*kind)(u32 n, u64& sectors) = nullptr;
+    // The room it has for an Amiga partition.
+    AmigaRoom (*find)(u32 n) = nullptr;
+    // Makes one of that many sectors, or of all the room.
+    AmigaRoom (*make)(u32 n, u64 sectors) = nullptr;
+};
+
 // The file of a partition a floppy drive's image is saved to; dos keeps it
 // out of use while the drive holds that image.
 struct ImageFile {
@@ -165,6 +177,7 @@ struct Drives {
     u32 floppy_bytes[kFloppyDrives]{};
     FloppyMedium floppy_medium{};
     ImageFile floppy_file[kFloppyDrives]{};
+    HardDiskRoom hard_disk_room{};
 };
 
 class Dos {
@@ -836,6 +849,8 @@ public:
     // Whether Resident made name a command whose file is still there.
     // helper: finds commands as the shell does
     bool has_resident(const char* name);
+    // helper: reads dos's state
+    const HardDiskRoom& hard_disk_room() const { return hard_disk_room_; }
 
     // Writes the Resident list through print, a line at a time, each ending
     // in '\n': the header, the commands Resident made, then the shell's own.
@@ -1176,6 +1191,7 @@ private:
     bool swap_disk(u32 drive, const AdfVolume* volume, bool not_dos);
     VolumeId boot_vol_ = kVolDf0;
     FloppyMedium floppy_medium_{};
+    HardDiskRoom hard_disk_room_{};
     ImageFile image_files_[kFloppyDrives]{};
     RamFs ram_{};
     // Where RAM: keeps its files when the machine has memory past the

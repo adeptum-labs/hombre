@@ -35,7 +35,7 @@ using ShellPrint = void (*)(void* ctx, const char* text);
 // Internal AmigaDOS Shell commands (CD, ECHO, PATH, WHY, PROMPT, ASK, FAILAT,
 // STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, NEWCLI,
 // ENDCLI, ENDSHELL,
-// RESIDENT, AVAIL)
+// RESIDENT, AVAIL, AMIGAPART)
 // backed by a Dos instance and a text output callback.
 class ShellCommands {
 public:
@@ -88,6 +88,7 @@ private:
     void cmd_resident(const char* args);
     void cmd_avail(const char* args);
     void cmd_endcli();
+    void cmd_amigapart(const char* args);
     void cmd_set_var(const char* args, bool global);
     void cmd_get_var(const char* args, bool global);
     void cmd_unset_var(const char* args, bool global);

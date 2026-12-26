@@ -24,6 +24,7 @@
 #pragma once
 
 #include "../common/amiga_fs.hpp"
+#include "../common/amiga_room.hpp"
 #include "../common/disk_unit.hpp"
 #include "../common/rdb.hpp"
 #include "disk.hpp"
@@ -63,6 +64,13 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
 // The sector cache hard_disks_mount put in front of disk n, which every
 // reader of the disk goes through, or null when it has none.
 BlockCache* hard_disk_cache(u32 n);
+
+// What disk n is and how many sectors it has, null for no such disk; the room
+// it has for an Amiga partition, and the making of one, which the next boot
+// finds.
+const char* hard_disk_kind(u32 n, u64& sectors);
+AmigaRoom hard_disk_room(u32 n);
+AmigaRoom hard_disk_make_room(u32 n, u64 sectors);
 
 class HighPool;
 
