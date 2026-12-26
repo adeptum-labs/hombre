@@ -284,12 +284,29 @@ void GraphicsNatives::set_chip_rev(void* ctx, Machine& m) {
     native::set_result(m, b.r8(of(ctx).graphics_base() + gb_ChipRevBits0));
 }
 
+namespace {
+
+constexpr u32 kDisplayHandleBase = 0x10000;
+constexpr u32 kNameInfoTag = 0x80003000;
+constexpr u32 kNameInfoName = 16;  // where a NameInfo has the name
+
+// The mode a handle names, or the ID's without a handle; nullptr for none.
+const display_modes::Mode* mode_asked_for(u32 handle, u32 id) {
+    if (handle == 0) {
+        return id != 0xFFFFFFFF ? display_modes::find(id) : nullptr;
+    }
+    return handle >= kDisplayHandleBase && handle - kDisplayHandleBase < display_modes::count()
+               ? &display_modes::at(handle - kDisplayHandleBase)
+               : nullptr;
+}
+
+}
+
 // FindDisplayInfo(ID D0): the handle of a known display mode, 0 for
 // any other.
 void GraphicsNatives::find_display_info(void*, Machine& m) {
-    constexpr u32 kHandleBase = 0x10000;
     const u32 index = display_modes::index_of(m.cpu.d[0]);
-    native::set_result(m, index < display_modes::count() ? kHandleBase + index : 0);
+    native::set_result(m, index < display_modes::count() ? kDisplayHandleBase + index : 0);
 }
 
 // NextDisplayInfo(last ID D0): the display modes the chips can show in
@@ -311,6 +328,46 @@ void GraphicsNatives::next_display_info(void*, Machine& m) {
     native::set_result(m, next);
 }
 
+// AddDisplayInfoData and SetDisplayInfoData(handle A0, buf A1, size D0,
+// tagID D1, ID D2): the monitor drivers in DEVS:Monitors tell what they know
+// of a display mode, as GetDisplayInfoData gives it; the number of bytes
+// taken, 0 for a mode there is not. The modes are our own, so of all that only
+// the name is kept, which a driver has in the user's language.
+void GraphicsNatives::set_display_info_data(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 buf = m.cpu.a[1];
+    const u32 size = m.cpu.d[0];
+    const display_modes::Mode* const mode = mode_asked_for(m.cpu.a[0], m.cpu.d[2]);
+    if (mode == nullptr || buf == 0) {
+        native::set_result(m, 0);
+        return;
+    }
+    if (m.cpu.d[1] == kNameInfoTag && size > kNameInfoName) {
+        Graphics::ModeName given;
+        given.id = mode->id;
+        const u32 room = size - kNameInfoName;
+        for (u32 i = 0; i + 1 < sizeof given.name && i < room; ++i) {
+            given.name[i] = b.r8(buf + kNameInfoName + i);
+            if (given.name[i] == 0) {
+                break;
+            }
+        }
+        if (!b.ok()) {
+            return;
+        }
+        for (Graphics::ModeName& known : g.mode_names_) {
+            if (known.id == given.id) {
+                known = given;
+                native::set_result(m, size);
+                return;
+            }
+        }
+        g.mode_names_.push_back(given);
+    }
+    native::set_result(m, size);
+}
+
 // GetDisplayInfoData(handle A0, buf A1, size D0, tagID D1, ID D2): the
 // DisplayInfo, DimensionInfo, MonitorInfo or NameInfo of the display
 // mode, the handle's mode when ID is INVALID_ID; the number of bytes
@@ -318,24 +375,13 @@ void GraphicsNatives::next_display_info(void*, Machine& m) {
 void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
     Graphics& g = of(ctx);
     Bus b(m);
-    constexpr u32 kHandleBase = 0x10000;
-    constexpr u32 kInvalidId = 0xFFFFFFFF;
     constexpr u32 kDisp = 0x80000000;
     constexpr u32 kDims = 0x80001000;
     constexpr u32 kMntr = 0x80002000;
-    constexpr u32 kName = 0x80003000;
     const u32 buf = m.cpu.a[1];
     const u32 tag = m.cpu.d[1];
     // The handle names the record; the ID counts only without one.
-    const display_modes::Mode* mode = nullptr;
-    const u32 handle = m.cpu.a[0];
-    if (handle != 0) {
-        if (handle >= kHandleBase && handle - kHandleBase < display_modes::count()) {
-            mode = &display_modes::at(handle - kHandleBase);
-        }
-    } else if (m.cpu.d[2] != kInvalidId) {
-        mode = display_modes::find(m.cpu.d[2]);
-    }
+    const display_modes::Mode* const mode = mode_asked_for(m.cpu.a[0], m.cpu.d[2]);
     if (mode == nullptr) {
         native::set_result(m, 0);
         return;
@@ -423,10 +469,15 @@ void GraphicsNatives::get_display_info_data(void* ctx, Machine& m) {
         put16(76, 1);                // MouseTicks across
         put16(78, 1);                // and down
         put32(84, hombre ? mode->id : display_modes::preferred(monitor));  // PreferredModeID
-    } else if (tag == kName) {
+    } else if (tag == kNameInfoTag) {
         bytes = 56;
         for (u32 i = 0; sized->name[i] != '\0'; ++i) {
-            data[16 + i] = static_cast<u8>(sized->name[i]);
+            data[kNameInfoName + i] = static_cast<u8>(sized->name[i]);
+        }
+        for (const Graphics::ModeName& given : g.mode_names_) {
+            if (given.id == sized->id) {
+                __builtin_memcpy(data + kNameInfoName, given.name, sizeof given.name);
+            }
         }
     }
     if (bytes == 0 || buf == 0) {

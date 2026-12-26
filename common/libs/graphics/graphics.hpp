@@ -405,6 +405,12 @@ private:
     u32 ntsc_monitor_ = 0;
     u32 pal_monitor_ = 0;
     u32 hombre_monitor_ = 0;
+    // The names that monitor drivers gave display modes instead of ours.
+    struct ModeName {
+        u32 id = 0;
+        u8 name[32]{};
+    };
+    std::vector<ModeName> mode_names_;
     DeepBitmaps deep_bitmaps_{};
     // The locks made for deep bitmaps.
     struct BitmapLock {

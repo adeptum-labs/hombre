@@ -561,6 +561,7 @@ struct GraphicsNatives {
 
     static void next_display_info(void*, Machine& m);
 
+    static void set_display_info_data(void* ctx, Machine& m);
     static void get_display_info_data(void* ctx, Machine& m);
 
     static void best_mode_id(void* ctx, Machine& m);

@@ -4354,6 +4354,50 @@ void display_info_handle_wins_over_id() {
     CHECK_EQ(r.get32(kDisplayInfo + 4), kHiresLace);
 }
 
+// A monitor driver gives a mode a name of its own, as PAL in DEVS:Monitors
+// does at every start, whether the mode had one or not.
+void monitor_driver_names_modes() {
+    GfxRig r;
+    constexpr u32 kDisplayInfo = kData + 0xE00;
+    constexpr u32 kDisp = 0x80000000;
+    constexpr u32 kName = 0x80003000;
+    constexpr u32 kPalHires = 0x29000;
+    constexpr u32 kNtscHires = 0x19000;
+    const auto name_of = [&](u32 id) {
+        r.cpu().a[0] = 0;
+        r.cpu().a[1] = kDisplayInfo;
+        r.cpu().d[0] = 56;
+        r.cpu().d[1] = kName;
+        r.cpu().d[2] = id;
+        CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetDisplayInfoData), 56u);
+        return r.read_str(kDisplayInfo + 16);
+    };
+    const auto give = [&](u32 lvo, u32 id, const char* name, u32 tag, u32 size) {
+        r.str(kDisplayInfo + 16, name);
+        r.cpu().a[0] = 0;
+        r.cpu().a[1] = kDisplayInfo;
+        r.cpu().d[0] = size;
+        r.cpu().d[1] = tag;
+        r.cpu().d[2] = id;
+        return r.result(Base::Graphics, lvo);
+    };
+    CHECK(name_of(kPalHires) == "PAL:High Res");
+    CHECK_EQ(give(graphics_lvo::SetDisplayInfoData, kPalHires, "PAL:H\xF6g", kName, 56), 56u);
+    CHECK(name_of(kPalHires) == "PAL:H\xF6g");
+    CHECK_EQ(give(graphics_lvo::AddDisplayInfoData, kPalHires, "PAL:Annan", kName, 56), 56u);
+    CHECK(name_of(kPalHires) == "PAL:Annan");
+    CHECK(name_of(kNtscHires) == "NTSC:High Res");
+    // The name ends within its 32 bytes, however long the one given is.
+    CHECK_EQ(give(graphics_lvo::SetDisplayInfoData, kPalHires,
+                  "0123456789012345678901234567890123456789", kName, 64),
+             64u);
+    CHECK(name_of(kPalHires) == "0123456789012345678901234567890");
+    // What it says of the mode itself is taken, and not kept.
+    CHECK_EQ(give(graphics_lvo::SetDisplayInfoData, kNtscHires, "x", kDisp, 56), 56u);
+    CHECK(name_of(kNtscHires) == "NTSC:High Res");
+    CHECK_EQ(give(graphics_lvo::SetDisplayInfoData, 0x31004, "x", kName, 56), 0u);
+}
+
 // A MonitorInfo gives the lines of a frame and the length of a line, in
 // 280 ns units, of the standard monitors, laced or not.
 void monitor_info_gives_standard_rows_and_clocks() {
@@ -4508,6 +4552,7 @@ int main() {
     the_ocs_chips_have_no_super_hires();
     display_info_presents_ntsc();
     display_info_handle_wins_over_id();
+    monitor_driver_names_modes();
     wait_tof_waits_for_the_next_frame();
     wait_blit_waits_for_a_big_blits_rows();
     wait_bovp_waits_for_the_bottom_of_the_viewport();
