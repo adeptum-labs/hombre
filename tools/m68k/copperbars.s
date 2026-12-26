@@ -28,7 +28,9 @@
 | NTSC's, 0xF4C1; the bars stay in the first 200 lines. One starting with N
 | or n writes 0 to BEAMCON0 once the copper is the program's, which makes
 | the ECS and AGA chips NTSC; the system sets the register again when it
-| has the display back.
+| has the display back. One starting with O or o turns the copper's DMA off
+| for a while once the bars have moved, with the list left in COP1LC, as a
+| demo does between two parts.
 |
 | Seven bars, each a gradient of 15 lines, move up and down the display
 | along a sine. Every line of the display has a WAIT and a MOVE to COLOR00
@@ -93,6 +95,9 @@
 | How far apart the bars are on the sine, and its length, a power of two.
         .set    BAR_SPACING, 6
         .set    SINE_STEPS, 128
+| With O: the frame the copper stops after and how many it stays off.
+        .set    OFF_AFTER, 25
+        .set    OFF_FRAMES, 15
 
 | The list: four MOVEs, a WAIT and a MOVE for each line, the MOVE to black
 | after the last line and the end.
@@ -116,6 +121,7 @@ _start:
         movea.l 4.w,%a6
         moveq   #0,%d7
         sf      ntsc_wanted
+        sf      off_wanted
         moveq   #RETURN_FAIL,%d6
         suba.l  %a1,%a1
         jsr     FindTask(%a6)
@@ -139,7 +145,11 @@ shell_argument:
         bne.s   1f
         st      ntsc_wanted
         bra.s   open_graphics
-1:      cmpi.b  #'P',%d1
+1:      cmpi.b  #'O',%d1
+        bne.s   2f
+        st      off_wanted
+        bra.s   open_graphics
+2:      cmpi.b  #'P',%d1
         bne.s   open_graphics
         move.w  #DIWSTOP_PAL,%d3
 
@@ -186,7 +196,16 @@ frame:
         bsr     wait_vertical_blank
         addq.w  #1,%d4
         bsr     draw_bars
-        btst    #CIAB_GAMEPORT0,CIAA_PRA
+        tst.b   off_wanted
+        beq.s   2f
+        cmpi.w  #OFF_AFTER,%d4
+        bne.s   2f
+        move.w  #DMAF_COPPER,DMACON(%a2)
+        moveq   #OFF_FRAMES-1,%d3
+1:      bsr     wait_vertical_blank
+        dbra    %d3,1b
+        move.w  #DMAF_SETCLR+DMAF_COPPER,DMACON(%a2)
+2:      btst    #CIAB_GAMEPORT0,CIAA_PRA
         bne.s   frame
 
         move.l  gb_copinit(%a5),COP1LC(%a2)
@@ -344,4 +363,6 @@ bar_colours:
 line_colours:
         .space  LINES * 2
 ntsc_wanted:
+        .space  2
+off_wanted:
         .space  2

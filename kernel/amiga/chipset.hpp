@@ -154,7 +154,10 @@ void give_back_copper_of(u32 task);
 // at four times it.
 u32 cpu_clock_for(VideoStandard standard);
 
-// Whether a program has the copper on a list of its own.
+// Whether the copper has a program's list to run, its DMA on or off.
+bool program_list_in_place();
+
+// Whether the copper runs a program's list.
 bool program_copper_running();
 
 // The chip set's display, from the boot processor's tick, which comes under

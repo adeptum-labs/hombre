@@ -1925,7 +1925,9 @@ check-idle: image $(TEST_DISK)
 # program returning 0. Its display window fits an NTSC frame, and the PAL
 # machine stays PAL. One more boot runs copperbars with the ntsc argument,
 # whose write of 0 to BEAMCON0 picks NTSC, and gives the shell back with
-# the system's standard restored.
+# the system's standard restored. The last runs it with the off argument,
+# which stops the copper for some frames: the front screen comes back only
+# once, when the program ends.
 COPPER_SHOTS := $(BUILD)/copperbars
 COPPER_RUN := screendump $(COPPER_SHOTS)-1.ppm;$(MONITOR_STEP);screendump $(COPPER_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(COPPER_SHOTS)-3.ppm
 
@@ -1950,6 +1952,13 @@ check-copper: image $(TEST_DISK)
 	    "display: program picked NTSC" \
 	    "display: system video standard back" \
 	    "m68k: C:copperbars returned 0"
+	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
+	    --keys "c o p p e r b a r s spc o ret" \
+	    --mouse-after "display: chip set shown" \
+	    --mouse "$(WAIT_3S);mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
+	    --absent "panic:" "display: front screen back" \
+	    "m68k: C:copperbars returned 0"
+	test "$$(grep -c 'display: front screen back' $(BUILD)/serial.log)" = 1
 
 # Runs viewtest from the shell on one and four processors: the View it makes
 # with graphics.library shows, two screendumps differ as its stripes scroll,

@@ -1026,11 +1026,15 @@ static_assert(kBlitWordsPerTick >= kLargestBigBlit.words,
 
 // Whether the chip set's picture is shown. A program that owns the machine
 // keeps it, with the registers as they are, whether the copper runs or not.
+// So does one that stops the copper's DMA for a while with its own list
+// still in place, as a demo does between two parts: an Amiga shows what the
+// registers say then, not the screens.
 bool chipset_wanted() {
     if (copper_frame == nullptr || copper_next == nullptr || copper_window == nullptr) {
         return false;
     }
-    return machine_owns_display || program_copper_running();
+    return machine_owns_display || program_copper_running() ||
+           (chipset_shown && (copper_owner != 0 || view_owner != 0) && program_list_in_place());
 }
 
 // Counts a frame that became the one drawn, and when it did.
@@ -1761,16 +1765,20 @@ u32 cpu_clock_for(VideoStandard standard) {
            (jit.cpu_model() == m68k::CpuModel::M68000 ? 2u : 4u);
 }
 
-// Whether a program has the copper on a list of its own: in COP1LC, or in
-// COP2LC, which the system's list jumps to.
-bool program_copper_running() {
+// Whether the copper has a program's list to run: in COP1LC, or in COP2LC,
+// which the system's list jumps to.
+bool program_list_in_place() {
     CustomChips& chips = amiga_hardware.custom();
     const u32 list = chips.cop1lc();
-    const u32 system = graphics.system_copper_list();
-    if (!chips.copper_dma_on() || list == 0) {
+    if (list == 0) {
         return false;
     }
-    return list != system || (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
+    return list != graphics.system_copper_list() ||
+           (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
+}
+
+bool program_copper_running() {
+    return amiga_hardware.custom().copper_dma_on() && program_list_in_place();
 }
 
 void chipset_tick() {
