@@ -1729,6 +1729,7 @@ void take_program_interrupt(void*) {
             continue;
         }
         if (exec.enter_interrupt(level)) {
+            jit.set_lead_aside(mask);
             if (level == 3 && (requests & CustomChips::kVerticalBlank) != 0) {
                 amiga_hardware.custom().take_vertical_blank(now.frames);
                 serve_program_vertical_blank(now);

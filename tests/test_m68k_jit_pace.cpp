@@ -1438,6 +1438,48 @@ void a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit() {
     }
 }
 
+// The work a program is ahead of the clock by, where no halt could end it, is
+// not waited out in the interrupt handler that comes meanwhile, nor in one
+// that interrupts that: the program waits it out once it goes on.
+void an_interrupt_handler_does_not_wait_for_the_work_before_it() {
+    Rig020 r(CpuModel::M68000);
+    FakeClock clock;
+    PaceFlag pace;
+    pace.paced = false;
+    start_paced(clock, pace);
+    BusMeter bus(kBusFreeOne);
+    const u16 sr = r.cpu().sr & ~0x0700;
+    const auto run_at = [&](u32 mask, u32 turns) {
+        r.cpu().sr = static_cast<u16>(sr | mask << 8);
+        put_store_loop(r, kCode, turns);
+        CHECK_EQ(r.go(kCode, ~0ull), ExitReason::Halt);
+    };
+    clock.on_pace = [](const u32*, u32, u64) { return false; };
+    run_at(0, 2000);
+    const u64 lead = pace_us(g_jit020.pace_cycles(), kPal68000);
+    CHECK(lead > 5000);
+    clock.on_pace = nullptr;
+    clock.pace_calls = 0;
+    const u64 start = clock.now;
+    g_jit020.set_lead_aside(0);
+    CHECK_EQ(g_jit020.pace_cycles(), 0u);
+    run_at(3, 20);
+    g_jit020.set_lead_aside(3);
+    run_at(6, 20);
+    run_at(3, 20);
+    CHECK_EQ(clock.pace_calls, 0u);
+    CHECK_EQ(clock.now, start);
+    run_at(0, 208);
+    CHECK_EQ(clock.pace_calls, 1u);
+    CHECK(clock.now >= start + lead);
+    CHECK(clock.now < start + lead + 1000);
+    // It is paid once.
+    clock.pace_calls = 0;
+    clock.now += 5000;
+    run_at(0, 20);
+    CHECK_EQ(clock.pace_calls, 0u);
+}
+
 // The clock cycles a loop of 100 turns is charged for the chip bus at maximum
 // speed, where charged is the answer of the chip data hook: the words at at,
 // closed by DBF D1,*, with A0 at data at the start.
@@ -1940,6 +1982,7 @@ int main() {
     a_paced_68000_in_fast_memory_does_not_wait_for_the_bus();
     a_68020_pays_chip_bus_time_only_when_paced();
     a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit();
+    an_interrupt_handler_does_not_wait_for_the_work_before_it();
     chip_data_from_fast_memory_waits_for_the_bus_where_asked();
     chip_data_from_fast_memory_halts_only_at_maximum_speed();
     a_counted_wait_after_chip_stores_takes_its_whole_time();

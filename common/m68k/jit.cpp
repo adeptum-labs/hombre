@@ -2962,6 +2962,8 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     pace_cycles_ = 0;
     pace_hz_ = 0;
     pace_paced_ = false;
+    aside_us_ = 0;
+    aside_mask_ = 0;
     pace_hook_ = nullptr;
     pace_ctx_ = nullptr;
     chip_data_hook_ = nullptr;
@@ -4132,14 +4134,21 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
             // A clock charged all lanes while paced must not be a lead for a
             // chain charged the chip lane only, and the other way round.
             pace_epoch_us_ = 0;
+            aside_us_ = 0;
         }
         const u64 now = idle_.now_us(idle_.ctx);
         core.pace = PaceClock{pace_epoch_us_, pace_cycles_, pace_hz_};
         pace_start(core.pace, hz, now);
+        if (aside_us_ != 0 && ((cpu.sr >> 8) & 7) <= aside_mask_) {
+            pace_settle(core.pace, now);
+            core.pace.cycles += aside_us_ * hz / 1000000;
+            aside_us_ = 0;
+        }
         (void)pace_look(core.pace, now, ~u64{0});
         core.pace_live = may_idle && idle_.pace != nullptr;
     } else {
         pace_epoch_us_ = 0;
+        aside_us_ = 0;
     }
     // The task's clock is charged paced or not from here on, so a chain of
     // the other kind starts it fresh rather than keeping the other's lead.
@@ -4310,6 +4319,23 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
 void Jit::pace_fold(Core& core) {
     core.pace.cycles += fold_cycles(core.raw, model_, bus_free());
     core.raw = 0;
+}
+
+void Jit::set_lead_aside(u32 mask) {
+    if (pace_epoch_us_ == 0 || idle_.now_us == nullptr) {
+        return;
+    }
+    const u64 now = idle_.now_us(idle_.ctx);
+    const i64 lead = pace_lead_us(PaceClock{pace_epoch_us_, pace_cycles_, pace_hz_}, now);
+    if (now == 0 || lead <= 0) {
+        return;
+    }
+    if (aside_us_ == 0 || mask < aside_mask_) {
+        aside_mask_ = mask;
+    }
+    aside_us_ += static_cast<u64>(lead);
+    pace_epoch_us_ = now;
+    pace_cycles_ = 0;
 }
 
 void Jit::pace_chain_look(Core& core, u32 wanted) {

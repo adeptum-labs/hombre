@@ -321,6 +321,8 @@ public:
         u64 pace_cycles = 0;
         u32 pace_hz = 0;
         bool pace_paced = false;  // whether the task's clock was charged paced
+        u64 aside_us = 0;
+        u32 aside_mask = 0;
     };
 
     using PreemptHook = void (*)(void* ctx);
@@ -723,6 +725,13 @@ public:
     // them; for tests and monitors.
     u64 pace_cycles() const { return pace_cycles_; }
 
+    // The running task is about to go on in an interrupt handler, entered
+    // from interrupt mask mask. The work its clock is ahead by belongs to the
+    // code the interrupt came to, which would do the rest of it after the
+    // handler: the lead is kept aside, and the clock has it again once the
+    // mask is back at mask.
+    void set_lead_aside(u32 mask);
+
     // From a hardware hook: if the running chain is metered, paced or
     // charged its chip bus time, and may halt, halts the calling processor
     // until its clock catches up with the work charged so far. Needs no lock and touches only that processor's own
@@ -739,7 +748,7 @@ public:
     RunState save_run_state() const {
         return RunState{budget_left_, run_depth_, native_, stop_, native_frame_,
                         in_block_native_, open_, pace_epoch_us_, pace_cycles_, pace_hz_,
-                        pace_paced_};
+                        pace_paced_, aside_us_, aside_mask_};
     }
 
     void restore_run_state(const RunState& state) {
@@ -754,6 +763,8 @@ public:
         pace_cycles_ = state.pace_cycles;
         pace_hz_ = state.pace_hz;
         pace_paced_ = state.pace_paced;
+        aside_us_ = state.aside_us;
+        aside_mask_ = state.aside_mask;
     }
 
     // The running task's native frame: it goes with the run state. A
@@ -1033,6 +1044,10 @@ private:
     u64 pace_cycles_ = 0;
     u32 pace_hz_ = 0;
     bool pace_paced_ = false;  // whether the task's clock was charged paced
+    // The lead set aside while interrupt handlers run, in microseconds, and
+    // the mask it goes back at (set_lead_aside).
+    u64 aside_us_ = 0;
+    u32 aside_mask_ = 0;
     const char* native_ = nullptr;
     bool stop_ = false;
     NativeFrame native_frame_{};
