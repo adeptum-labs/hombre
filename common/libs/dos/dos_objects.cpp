@@ -48,6 +48,17 @@ void DosOps::volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32
     }
 }
 
+// Whether a drive that shows no volume, blank or held, has a disk in it that
+// can be written.
+bool DosOps::blank_writable(const Dos& d, VolumeId drive) {
+    if (drive >= kFloppyDrives) {
+        return d.drives_[drive].held.source.write != nullptr;
+    }
+    BlockSource source{};
+    u32 blocks = 0;
+    return floppy_medium(d, drive, source, blocks) && source.write != nullptr;
+}
+
 bool DosOps::fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
                             VolumeId zero_vol) {
     zero_vol = zero_volume(d, zero_vol);
@@ -55,7 +66,8 @@ bool DosOps::fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
         // A drive with no volume in it.
         b.w32(id + id_NumSoftErrors, 0);
         b.w32(id + id_UnitNumber, zero_vol);
-        b.w32(id + id_DiskState, ID_WRITE_PROTECTED);
+        b.w32(id + id_DiskState,
+              blank_writable(d, zero_vol) ? ID_VALIDATED : ID_WRITE_PROTECTED);
         b.w32(id + id_NumBlocks, 0);
         b.w32(id + id_NumBlocksUsed, 0);
         b.w32(id + id_BytesPerBlock, 0);

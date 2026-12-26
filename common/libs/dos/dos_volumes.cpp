@@ -172,6 +172,39 @@ u32 DosOps::pick_boot_volume(const Dos& d) {
     return boot;
 }
 
+i32 DosOps::boot_list_priority(const Dos& d, u32 drive) {
+    if (drive < kFloppyDrives) {
+        return floppy_boot_priority(drive);
+    }
+    const DriveInfo& info = d.drives_[drive].info;
+    return info.bootable ? info.boot_pri : Dos::kNoBoot;
+}
+
+bool Dos::boot_list_device(u32 n, u32& device_node, i32& priority) const {
+    bool taken[kMaxDrives]{};
+    u32 drive = boot_vol_;
+    for (u32 at = 0;; ++at) {
+        if (drive == kMaxDrives) {
+            return false;
+        }
+        if (at == n) {
+            break;
+        }
+        taken[drive] = true;
+        drive = kMaxDrives;
+        for (u32 i = 0; i < kMaxDrives; ++i) {
+            if (!taken[i] && DosOps::has_device(*this, i) &&
+                (drive == kMaxDrives || DosOps::boot_list_priority(*this, i) >
+                                            DosOps::boot_list_priority(*this, drive))) {
+                drive = i;
+            }
+        }
+    }
+    device_node = device_node_[drive];
+    priority = DosOps::boot_list_priority(*this, drive);
+    return device_node != 0;
+}
+
 DirEntry DosOps::ram_entry(const RamFs& fs, VolumeId vol, u32 node) {
     const RamFs::Node& n = fs.node(node);
     DirEntry e{};

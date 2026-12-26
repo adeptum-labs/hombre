@@ -534,7 +534,12 @@ struct DosOps {
     // The boot priority DF0: counts as when it holds a disk.
     static constexpr i32 kFloppyBootPriority = 5;
 
+    static constexpr i32 floppy_boot_priority(u32 drive) {
+        return drive == Dos::kVolDf0 ? kFloppyBootPriority : -10 * static_cast<i32>(drive);
+    }
+
     static u32 pick_boot_volume(const Dos& d);
+    static i32 boot_list_priority(const Dos& d, u32 drive);
 
     // Protection bits that, when set, deny the access (FIBF_DELETE, FIBF_WRITE,
     // FIBF_READ).
@@ -1308,6 +1313,7 @@ struct DosOps {
     static void ex_all(void* ctx, Machine& m);
     static void ex_all_end(void*, Machine&);
     static void volume_blocks(const Dos& d, const DirEntry& entry, u32& blocks, u32& used);
+    static bool blank_writable(const Dos& d, VolumeId drive);
     static bool fill_info_data(Dos& d, Bus& b, u32 lock_bptr, u32 id,
                                VolumeId zero_vol = kBootVolume);
     static void info(void* ctx, Machine& m);

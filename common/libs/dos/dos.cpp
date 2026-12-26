@@ -61,7 +61,7 @@ u32 floppy_env(u32 drive, u32 index) {
     case envec::max_transfer: return 0x200000;
     case envec::mask: return 0x7FFFFFFE;
     case envec::boot_pri:
-        return drive == 0 ? 5 : static_cast<u32>(-10 * static_cast<i32>(drive));
+        return static_cast<u32>(DosOps::floppy_boot_priority(drive));
     case envec::dos_type: return ID_DOS_DISK;
     case envec::boot_blocks: return 2;
     default: return 0;
@@ -416,11 +416,12 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     exec_ = &exec;
     for (u32 i = 0; i < kMaxDrives; ++i) {
         const AdfVolume* disk = drives.volume[i];
-        const bool readable =
+        const bool there =
             disk != nullptr && (disk->image != nullptr || disk->source.read != nullptr);
+        const bool readable = there && !drives.not_dos[i];
         Drive& drive = drives_[i];
         drive = Drive{};
-        if (i >= kFloppyDrives && (!readable || drives.info[i].device[0] == '\0')) {
+        if (i >= kFloppyDrives && (!there || drives.info[i].device[0] == '\0')) {
             continue;
         }
         drive.info = drives.info[i];
@@ -432,8 +433,11 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
         if (readable) {
             drive.has_disk = true;
             drive.volume = *disk;
-        } else if (i < kFloppyDrives) {
+        } else {
             drive.not_dos = drives.not_dos[i];
+            if (there && i >= kFloppyDrives) {
+                drive.held = *disk;
+            }
         }
     }
     floppy_medium_ = drives.floppy_medium;

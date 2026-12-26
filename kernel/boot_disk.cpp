@@ -1689,7 +1689,8 @@ bool find_prefs(ThemeVolume prefs_from, const bool (&floppy_mounted)[kFloppyDriv
         i32 best_priority = 0;
         for (u32 i = 0; i < hard_volume_count && i < kHardVolumes; ++i) {
             const HardVolume& hard = hard_volumes[i];
-            if (hard.bootable && (boot_hard == nullptr || hard.boot_pri > best_priority)) {
+            if (hard.mounted && hard.bootable &&
+                (boot_hard == nullptr || hard.boot_pri > best_priority)) {
                 boot_hard = &hard;
                 best_priority = hard.boot_pri;
             }
@@ -1697,7 +1698,7 @@ bool find_prefs(ThemeVolume prefs_from, const bool (&floppy_mounted)[kFloppyDriv
         return boot_hard != nullptr && read(boot_hard->volume);
     }
     for (u32 i = 0; i < hard_volume_count && i < kHardVolumes; ++i) {
-        if (read(hard_volumes[i].volume)) {
+        if (hard_volumes[i].mounted && read(hard_volumes[i].volume)) {
             return true;
         }
     }
@@ -1856,7 +1857,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
     i32 hard_boot_priority = 0;
     for (u32 i = 0; i < hard_count; ++i) {
         const HardVolume& hard = hard_volumes[i];
-        if (!hard.bootable) {
+        if (!hard.mounted || !hard.bootable) {
             continue;
         }
         if (!hard_boot || hard.boot_pri > hard_boot_priority) {
@@ -2016,6 +2017,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
         const HardVolume& hard = hard_volumes[i];
         DriveInfo& drive = drives.info[kFloppyDrives + i];
         drives.volume[kFloppyDrives + i] = &hard.volume;
+        drives.not_dos[kFloppyDrives + i] = !hard.mounted;
         __builtin_memcpy(drive.device, hard.device, sizeof drive.device);
         drive.boot_pri = df0_chosen && hard.boot_pri > kDf0BootPriority ? kDf0BootPriority
                                                                          : hard.boot_pri;
@@ -2266,10 +2268,25 @@ bool same_device(const char* a, const char* b) {
 const AdfVolume* partition_volume(const char* name, u32* index = nullptr) {
     for (u32 i = 0; i < hard_volume_count && i < kMaxHardVolumes; ++i) {
         if (same_device(hard_volumes[i].device, name)) {
+            HardVolume& hard = hard_volumes[i];
+            // It may have been formatted since the boot.
+            const AdfVolume was = hard.volume;
+            AdfVolume now{};
+            const bool readable = adf_mount_partition(was.source, was.first_block,
+                                                      was.block_count, was.reserved,
+                                                      now) == FsError::Ok;
+            if (!readable) {
+                return nullptr;
+            }
+            if (!hard.mounted || now.dos_type != was.dos_type ||
+                !same_device(now.name, was.name)) {
+                hard.volume = now;
+                hard.mounted = true;
+            }
             if (index != nullptr) {
                 *index = i;
             }
-            return &hard_volumes[i].volume;
+            return &hard.volume;
         }
     }
     return nullptr;

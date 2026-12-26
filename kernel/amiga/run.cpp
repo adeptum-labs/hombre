@@ -727,10 +727,13 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("datatype descriptors failed");
         return false;
     }
-    if (dos.boot_device_node() != 0 &&
-        !expansion_library.add_boot_node(machine, exec, dos.boot_device_node(), 0)) {
-        fail("boot node failed");
-        return false;
+    u32 boot_node = 0;
+    i32 boot_priority = 0;
+    for (u32 i = 0; dos.boot_list_device(i, boot_node, boot_priority); ++i) {
+        if (!expansion_library.add_boot_node(machine, exec, boot_node, boot_priority)) {
+            fail("boot node failed");
+            return false;
+        }
     }
     splash_progress(7, kSplashKernelSteps);
     if (!icon.init(machine, exec, dos)) {

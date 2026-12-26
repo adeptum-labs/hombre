@@ -385,6 +385,14 @@ void hard_disks_use_high_memory(PhysAllocator& pages, HighPool& pool) {
     }
 }
 
+// A partition without a volume, as it waits for the others to be mounted.
+struct BlankPartition {
+    HardVolume volume;
+    PartitionWindow source;
+};
+
+constinit BlankPartition blanks[kMaxHardVolumes]{};
+
 u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, HardVolume* out,
                      u32 max, DiskUnits& units) {
     units.count = 0;
@@ -393,6 +401,7 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
     mounted_disks = disks;
     mounted_disk_count = count;
     u32 mounted = 0;
+    u32 blank_count = 0;
     for (u32 n = 0; n < count; ++n) {
         const Disk& disk = disks[n];
         if (disk.dev.read == nullptr) {
@@ -479,8 +488,11 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
                 serial::write(": mount error: ");
                 serial::write(fs_error_name(error));
                 serial::write_char('\n');
-                continue;
+                if (error == FsError::Io) {
+                    continue;
+                }
             }
+            volume.mounted = error == FsError::Ok;
             volume.boot_pri = part.part.boot_pri;
             volume.bootable = part.part.bootable;
             volume.writable = block_source.write != nullptr;
@@ -494,8 +506,13 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
                     volume.unit = u;
                 }
             }
-            log_volume(n, volume);
-            ++mounted;
+            if (volume.mounted) {
+                log_volume(n, volume);
+                ++mounted;
+            } else if (blank_count < kMaxHardVolumes) {
+                copy_text(volume.device, part.part.name);
+                blanks[blank_count++] = BlankPartition{volume, source};
+            }
         }
 
         if (partitions.skipped != 0) {
@@ -503,6 +520,15 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
             serial::write_dec(partitions.skipped);
             serial::write(" partitions skipped\n");
         }
+    }
+    // The partitions without a volume take the places and names that are left.
+    for (u32 i = 0; i < blank_count && mounted < limit; ++i) {
+        HardVolume& volume = out[mounted];
+        volume = blanks[i].volume;
+        assign_device(out, mounted, blanks[i].volume.device, volume.device);
+        partition_sources[mounted] = blanks[i].source;
+        volume.volume.source.ctx = &partition_sources[mounted];
+        ++mounted;
     }
     return mounted;
 }

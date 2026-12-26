@@ -31,10 +31,12 @@
 
 namespace hombre {
 
-// A mounted hard disk partition: its volume, the dos device name it is
-// given, and the partition data dos needs to make a device node of it later.
+// A hard disk partition: its volume, the dos device name it is given, and the
+// partition data dos needs to make a device node of it later. One that holds
+// no volume yet, as a new one before Format, has only its place in volume.
 struct HardVolume {
     AdfVolume volume;
+    bool mounted;
     char device[32];
     i32 boot_pri;
     bool bootable;

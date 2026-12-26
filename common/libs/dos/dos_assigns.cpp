@@ -954,14 +954,13 @@ void DosOps::add_buffers(void* ctx, Machine& m) {
     }
 }
 
-// Writes an empty volume of the type on the disk of an inhibited floppy
-// drive: the boot blocks say DOS and the type, as Format without Install
+// Writes an empty volume of the type on the disk of an inhibited drive: the boot blocks say DOS and the type, as Format without Install
 // leaves them. Returns the IoErr code.
 u32 DosOps::format_drive(Dos& d, VolumeId drive, const char* name, u32 dos_type) {
     if (is_archive(d, drive)) {
         return ERROR_DISK_WRITE_PROTECTED;  // an archive is never written
     }
-    if (drive >= kFloppyDrives) {
+    if (!is_drive(drive)) {
         return ERROR_ACTION_NOT_KNOWN;
     }
     if (!d.drives_[drive].inhibited) {
@@ -981,11 +980,19 @@ u32 DosOps::format_drive(Dos& d, VolumeId drive, const char* name, u32 dos_type)
         }
     }
     BlockSource source{};
+    u32 first = 0;
     u32 blocks = 0;
-    if (!floppy_medium(d, drive, source, blocks)) {
+    u32 reserved = 2;
+    if (drive >= kFloppyDrives) {
+        const AdfVolume& partition = d.drives_[drive].held;
+        source = partition.source;
+        first = partition.first_block;
+        blocks = partition.block_count;
+        reserved = partition.reserved;
+    } else if (!floppy_medium(d, drive, source, blocks)) {
         return ERROR_NO_DISK;
     }
-    FsError result = adf_format(source, 0, blocks, 2, static_cast<u8>(dos_type), name,
+    FsError result = adf_format(source, first, blocks, reserved, static_cast<u8>(dos_type), name,
                                 amiga_now(d));
     if (result == FsError::Ok && source.flush != nullptr && !source.flush(source.ctx)) {
         result = FsError::Io;
@@ -1140,10 +1147,11 @@ bool DosOps::inhibit_drive(Dos& d, VolumeId drive, bool on) {
         if (drive >= kFloppyDrives && image_file_on(d, drive)) {
             return false;  // a floppy drive's image is saved to a file of it
         }
-        if (!held.has_disk && !has_medium) {
+        const bool blank = drive >= kFloppyDrives && held.not_dos;
+        if (!held.has_disk && !has_medium && !blank) {
             return true;
         }
-        const AdfVolume kept = held.volume;
+        const AdfVolume kept = blank ? held.held : held.volume;
         if (!d.swap_disk(drive, nullptr, false)) {
             return false;
         }
@@ -1172,7 +1180,9 @@ bool DosOps::inhibit_drive(Dos& d, VolumeId drive, bool on) {
     if (!d.swap_disk(drive, mounted ? &fresh : nullptr, present && !mounted)) {
         return false;
     }
-    held.held = AdfVolume{};
+    if (mounted || drive < kFloppyDrives) {
+        held.held = AdfVolume{};
+    }
     return true;
 }
 

@@ -4761,7 +4761,7 @@ void format_writes_an_empty_volume_on_a_floppy() {
     CHECK_EQ(r.call(dos_lvo::Format, df0, name_at(r, kData + 0x80, "A:B"), ffs), DOSFALSE);
     CHECK_EQ(r.io_err(), ERROR_INVALID_COMPONENT_NAME);
     CHECK_EQ(r.call(dos_lvo::Format, name_at(r, kData + 0x80, "DH0:"), name, ffs), DOSFALSE);
-    CHECK_EQ(r.io_err(), ERROR_ACTION_NOT_KNOWN);
+    CHECK_EQ(r.io_err(), ERROR_OBJECT_IN_USE);
     floppy.protect = true;
     CHECK_EQ(r.call(dos_lvo::Format, df0, name, ffs), DOSFALSE);
     CHECK_EQ(r.io_err(), ERROR_DISK_WRITE_PROTECTED);
@@ -4791,6 +4791,122 @@ void format_writes_an_empty_volume_on_a_floppy() {
     const u32 fresh = r.call(dos_lvo::Lock, name_at(r, kData + 0x80, "New:"), SHARED_LOCK);
     CHECK(fresh != 0);
     r.call(dos_lvo::UnLock, fresh);
+}
+
+// The state ACTION_DISK_INFO tells of a device.
+u32 disk_state(Rig& r, const char* device) {
+    const u32 id = kData + 0x400;
+    const u32 dp = r.call(dos_lvo::GetDeviceProc, name_at(r, kData + 0x380, device), 0);
+    CHECK(dp != 0);
+    CHECK_EQ(r.call(dos_lvo::DoPkt, r.get32(dp + dvp_Port), ACTION_DISK_INFO, id >> 2),
+             DOSTRUE);
+    r.call(dos_lvo::FreeDeviceProc, dp);
+    return r.get32(id + id_DiskState);
+}
+
+// Format asks whether a disk without a volume can be written before it makes
+// one there.
+void a_blank_disk_tells_whether_it_can_be_written() {
+    for (const bool protect : {false, true}) {
+        const u32 state = protect ? ID_WRITE_PROTECTED : ID_VALIDATED;
+        WritableFloppy floppy;
+        floppy.protect = protect;
+        DiskPartition disk;
+        if (protect) {
+            disk.volume.source.write = nullptr;
+        }
+        Drives drives = with_partitions(nullptr, {&disk});
+        drives.not_dos[0] = true;
+        drives.not_dos[kFloppyDrives] = true;
+        drives.floppy_medium = floppy.medium();
+        Rig r(drives);
+        for (const char* device : {"DF0:", "DH0:"}) {
+            CHECK_EQ(disk_state(r, device), state);
+            CHECK_EQ(r.call(dos_lvo::Inhibit, name_at(r, kData, device), DOSTRUE), DOSTRUE);
+            CHECK_EQ(disk_state(r, device), state);
+        }
+    }
+}
+
+// A partition HDToolBox has just made holds no volume, but it is a device all
+// the same, which Format makes a volume on; one that is in use is formatted
+// anew.
+void format_makes_a_volume_on_a_partition() {
+    Floppy df0(build_adf("HombreTest", false, standard_files()));
+    DiskPartition disk;
+    CHECK(disk.volume.source.write != nullptr);
+    Drives drives = with_partitions(&df0.volume, {&disk});
+    drives.not_dos[kFloppyDrives] = true;
+    Rig r(drives);
+    const u32 dh0 = name_at(r, kData, "DH0:");
+    const u32 ffs = ID_DOS_DISK | 1;
+    CHECK(g_dos.not_dos_disk(kFloppyDrives));
+    CHECK_EQ(r.call(dos_lvo::Lock, dh0, SHARED_LOCK), 0u);
+    CHECK_EQ(r.io_err(), ERROR_NOT_A_DOS_DISK);
+
+    // Held and released as it is, it stays what it was.
+    std::vector<u8> zeros(512);
+    CHECK(disk.source().write(disk.source().ctx, 0, zeros.data()));
+    CHECK_EQ(r.call(dos_lvo::Inhibit, dh0, DOSTRUE), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Inhibit, dh0, DOSFALSE), DOSTRUE);
+    CHECK(g_dos.not_dos_disk(kFloppyDrives));
+
+    for (const char* name : {"System", "Again"}) {
+        CHECK_EQ(r.call(dos_lvo::Inhibit, dh0, DOSTRUE), DOSTRUE);
+        CHECK_EQ(r.call(dos_lvo::Format, dh0, name_at(r, kData + 0x40, name), ffs), DOSTRUE);
+        CHECK_EQ(r.call(dos_lvo::Inhibit, dh0, DOSFALSE), DOSTRUE);
+        CHECK(!g_dos.not_dos_disk(kFloppyDrives));
+        const u32 lock = r.call(dos_lvo::Lock,
+                                name_at(r, kData + 0x80, (std::string(name) + ":").c_str()),
+                                SHARED_LOCK);
+        CHECK(lock != 0);
+        r.call(dos_lvo::UnLock, lock);
+        disk.mount();
+        CHECK(std::string(disk.volume.name) == name);
+        CHECK_SOUND(disk.volume);
+    }
+}
+
+// The boot list starts with the drive the system came from; the others follow
+// by priority, and a partition that is not bootable comes last.
+void the_boot_list_has_every_device() {
+    Floppy df0(build_adf("HombreTest", false, standard_files()));
+    DiskPartition low;
+    DiskPartition high;
+    DiskPartition data;
+    Drives drives = with_partitions(&df0.volume, {&low, &high, &data});
+    for (u32 i = 0; i < 3; ++i) {
+        drives.info[kFloppyDrives + i].device[2] = static_cast<char>('0' + i);
+    }
+    drives.info[kFloppyDrives].boot_pri = -5;
+    drives.info[kFloppyDrives].bootable = true;
+    drives.info[kFloppyDrives + 1].boot_pri = 2;
+    drives.info[kFloppyDrives + 1].bootable = true;
+    drives.info[kFloppyDrives + 2].boot_pri = 4;
+    drives.info[kFloppyDrives + 2].bootable = false;
+    const std::vector<std::pair<std::string, i32>> rest = {
+        {"DH1", 2}, {"DH0", -5}, {"DF1", -10}, {"DF2", -20}, {"DF3", -30}, {"DH2", -128}};
+    const auto listed = [](Rig& r) {
+        std::vector<std::pair<std::string, i32>> all;
+        u32 node = 0;
+        i32 priority = 0;
+        for (u32 i = 0; g_dos.boot_list_device(i, node, priority); ++i) {
+            all.emplace_back(r.read_bstr(r.get32(node + dol_Name)), priority);
+        }
+        return all;
+    };
+    {
+        Rig r(drives);
+        auto wanted = rest;
+        wanted.insert(wanted.begin(), {"DF0", 5});
+        CHECK(listed(r) == wanted);
+    }
+    drives.volume[0] = nullptr;
+    Rig r(drives);
+    CHECK_EQ(g_dos.boot_volume(), kFloppyDrives + 1);
+    auto wanted = rest;
+    wanted.insert(wanted.begin() + 1, {"DF0", 5});
+    CHECK(listed(r) == wanted);
 }
 
 // What dos writes on a floppy reaches the medium it was mounted from.
@@ -13019,6 +13135,9 @@ int main() {
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     inhibit_reads_a_formatted_floppy_in();
+    format_makes_a_volume_on_a_partition();
+    a_blank_disk_tells_whether_it_can_be_written();
+    the_boot_list_has_every_device();
     format_writes_an_empty_volume_on_a_floppy();
     writes_reach_a_writable_floppy();
     a_saved_image_file_is_out_of_use();

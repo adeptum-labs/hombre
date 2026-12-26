@@ -148,11 +148,12 @@ struct ImageFile {
 
 // The volume in each drive at boot; null for a drive without one. A slot
 // after the floppy drives is a hard disk partition and counts only with a
-// device name.
+// device name; one that is not_dos has where its blocks lie in volume all the
+// same, for Format.
 struct Drives {
     const AdfVolume* volume[kDriveSlots]{};
-    // A floppy drive without a volume that holds a disk all the same.
-    bool not_dos[kFloppyDrives]{};
+    // A drive without a volume that holds a disk all the same.
+    bool not_dos[kDriveSlots]{};
     DriveInfo info[kDriveSlots]{};
     // The units scsi.device offers, null for none.
     const DiskUnits* units = nullptr;
@@ -397,8 +398,12 @@ public:
     // The drive of the boot volume.
     u32 boot_volume() const { return boot_vol_; }  // helper: reads dos's state
 
-    // The device node of the boot volume's drive.
-    u32 boot_device_node() const { return device_node_[boot_vol_]; }  // helper: reads dos's state
+    // The nth device of the boot list: the boot drive, then the others by
+    // boot priority, the lowest drive first among equals. A partition that is
+    // not bootable has kNoBoot. False past the last.
+    static constexpr i32 kNoBoot = -128;
+    // helper: reads dos's state
+    bool boot_list_device(u32 n, u32& device_node, i32& priority) const;
 
     // The drives, the floppy drives first, then the hard disk partitions:
     // whether one holds a disk, the name of its volume ("" for an empty
@@ -1152,7 +1157,8 @@ private:
         bool has_disk = false;  // a disk with a volume
         bool not_dos = false;   // a disk without one
         bool inhibited = false;  // Inhibit holds its disk out of use
-        AdfVolume held{};       // the volume that disk had
+        // The volume that disk had; for a partition without one, its blocks.
+        AdfVolume held{};
         AdfVolume volume{};
         DriveInfo info{};
     };
