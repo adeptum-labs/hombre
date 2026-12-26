@@ -6157,14 +6157,23 @@ void read_args_templates_and_limits() {
     Rig r;
     // More items than dos takes.
     std::string tmpl = "A0";
-    for (u32 i = 1; i < 100; ++i) {
+    for (u32 i = 1; i < 101; ++i) {
         tmpl += ",A" + std::to_string(i);
     }
     Parsed p = read_args(r, tmpl, "x\n");
     CHECK_EQ(p.rdargs, 0u);
     CHECK_EQ(p.error, ERROR_BAD_TEMPLATE);
+    // As many as it takes, in a template of over 512 bytes.
+    tmpl = "KEYWORD0/K";
+    for (u32 i = 1; i < 100; ++i) {
+        tmpl += ",KEYWORD" + std::to_string(i) + "/K";
+    }
+    p = read_args(r, tmpl, "KEYWORD99=last KEYWORD0 first\n");
+    CHECK(p.rdargs != 0);
+    CHECK(arg(r, 0) == "first");
+    CHECK(arg(r, 99) == "last");
     // A template longer than dos reads.
-    p = read_args(r, std::string(2000, 'A'), "x\n");
+    p = read_args(r, std::string(3000, 'A'), "x\n");
     CHECK_EQ(p.error, ERROR_BAD_TEMPLATE);
     // Unknown modifiers are ignored, as AmigaDOS does.
     p = read_args(r, "X/Q", "a\n");

@@ -30,8 +30,8 @@ using namespace dos_detail;
 namespace {
 
 constexpr u32 kMaxLine = Dos::kMaxArgs + 1;  // a ReadArgs line, its newline included
-constexpr u32 kMaxTemplate = 512;
-constexpr u32 kMaxItems = 64;
+constexpr u32 kMaxTemplate = 2048;
+constexpr u32 kMaxItems = 100;  // MAX_TEMPLATE_ITEMS of dos/rdargs.h
 constexpr u32 kMaxMulti = kMaxLine / 2 + 2;  // items of one line: a byte and a separator each
 constexpr u32 kMaxPrompts = 4;
 
@@ -259,7 +259,7 @@ struct ArgResult {
 };
 
 // Parses the template into the item flags and modifier flags; 0, or
-// ERROR_BAD_TEMPLATE.
+// ERROR_BAD_TEMPLATE. The template may be the one in r already.
 u32 compile_template(const char* tmpl, ArgResult& r) {
     r.items = 1;
     u32 length = 0;
@@ -455,7 +455,7 @@ void DosOps::read_args(void* ctx, Machine& m) {
     const u32 array = m.cpu.d[2];
     u32 rdargs = m.cpu.d[3];
 
-    char tmpl[kMaxTemplate];
+    ArgResult r;
     u32 tl = 0;
     for (;; ++tl) {
         if (tl == kMaxTemplate) {
@@ -466,13 +466,12 @@ void DosOps::read_args(void* ctx, Machine& m) {
         if (!b.ok()) {
             return;
         }
-        tmpl[tl] = static_cast<char>(c);
+        r.tmpl[tl] = static_cast<char>(c);
         if (c == 0) {
             break;
         }
     }
-    ArgResult r;
-    const u32 template_error = compile_template(tmpl, r);
+    const u32 template_error = compile_template(r.tmpl, r);
     if (template_error != 0) {
         fail(d, b, template_error, 0);
         return;
