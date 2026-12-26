@@ -454,7 +454,15 @@ void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
     const usize above = e.jcc_rel32(Cc::AE);
     const usize first = emit_code_page_test(e, watch.pages, RSI);
     usize last = 0;
+    usize within = 0;
     if (n > 1) {
+        // The last byte lies on another page only in a store across the end
+        // of one.
+        constexpr i32 kPageBytes = static_cast<i32>(Jit::CodeMarks::kPageBytes);
+        e.mov_rr(RAX, RSI, 32);
+        e.alu_ri(Alu::And, RAX, kPageBytes - 1, 32);
+        e.alu_ri(Alu::Cmp, RAX, kPageBytes - static_cast<i32>(n), 32);
+        within = e.jcc_rel32(Cc::BE);
         e.mov_rr(RAX, RSI, 32);
         e.alu_ri(Alu::Add, RAX, static_cast<i32>(n - 1), 32);
         last = emit_code_page_test(e, watch.pages, RAX);
@@ -472,6 +480,9 @@ void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
     e.call_abs(watch.store);
     emit_helper_leave(e);
     e.patch(none);
+    if (within != 0) {
+        e.patch(within);
+    }
     e.patch(above);  // past the helper, as a page test that misses
     e.mov_rr(RCX, RSI, 32);
     e.pop(RDX);
