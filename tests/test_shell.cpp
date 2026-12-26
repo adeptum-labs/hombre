@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "libs/dos/command_failure.hpp"
 #include "shell/shell.hpp"
 
 #include <cstdio>
@@ -215,6 +216,34 @@ void empty_and_blank_lines_only_prompt() {
     CHECK(r.calls[r.calls.size() - 2] == "log:shell: line: " + std::string(3, ' '));
 }
 
+void a_line_that_ran_is_said_to_be_over() {
+    Recorder r;
+    ShellHost host = make_host(r);
+    host.done = [](void* ctx) { static_cast<Recorder*>(ctx)->calls.push_back("done"); };
+    run_command_line(host, "  ");
+    CHECK(calls_with(r, "done").empty());
+    run_command_line(host, "list");
+    CHECK_EQ(calls_with(r, "done").size(), 1u);
+    r.run_result = false;
+    run_command_line(host, "nosuch");
+    CHECK_EQ(calls_with(r, "done").size(), 2u);
+    CHECK(r.calls.back() == "done");
+}
+
+void failures_are_told_as_amigaos_does() {
+    CHECK(std::string(FailureText::cannot_run("nosuch a", false).text()) ==
+          "nosuch: Unknown command");
+    CHECK(std::string(FailureText::cannot_run("f", true).text()) == "f: file is not executable");
+    CHECK(std::string(FailureText::failed(" list nosuch", 20).text()) ==
+          "list failed returncode 20");
+    CHECK(std::string(FailureText::failed("\"My Tool\" a", 4294967295u).text()) ==
+          "My Tool failed returncode 4294967295");
+    FailureText cut = FailureText::failed(std::string(2000, 'x').c_str(), 10);
+    CHECK(std::string(cut.end_line().text()) ==
+          std::string(512, 'x') + " failed returncode 10\n");
+    CHECK_EQ(cut.length(), 534u);
+}
+
 void unknown_command_message_and_log_line() {
     Recorder r;
     r.run_result = false;
@@ -226,7 +255,7 @@ void unknown_command_message_and_log_line() {
     CHECK(r.paths[0] == "C:bogus");
     CHECK(r.args[0] == "1");
     CHECK_EQ(r.messages.size(), 1u);
-    CHECK(r.messages[0] == "Unknown command bogus");
+    CHECK(r.messages[0] == "bogus: Unknown command");
     const std::vector<std::string> logs = calls_with(r, "log:");
     CHECK_EQ(logs.size(), 2u);
     CHECK(logs[0] == "log:shell: line: bogus 1");
@@ -255,7 +284,7 @@ void a_directory_alone_is_entered() {
     run_command_line(host, "Other:");
     CHECK_EQ(calls_with(r, "enter:").size(), 2u);
     CHECK_EQ(r.messages.size(), 2u);
-    CHECK(r.messages[1] == "Unknown command Other:");
+    CHECK(r.messages[1] == "Other:: Unknown command");
     // A command that runs is not looked for as a directory.
     r.run_result = true;
     run_command_line(host, "My");
@@ -608,6 +637,8 @@ history_does_nothing_when_empty();
     enter_runs_c_dir_command_with_arguments();
     command_with_colon_or_slash_is_used_as_given();
     empty_and_blank_lines_only_prompt();
+    a_line_that_ran_is_said_to_be_over();
+    failures_are_told_as_amigaos_does();
     unknown_command_message_and_log_line();
     a_directory_alone_is_entered();
     a_quoted_command_may_have_blanks();

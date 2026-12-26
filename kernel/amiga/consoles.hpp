@@ -79,6 +79,8 @@ struct Console {
     // The system monitor ended a command of the script that runs: the
     // whole script stops.
     bool stop_script = false;
+    // Whether the failure of a script's or the one command is told already.
+    bool failure_told = false;
     // Where the next command's input and output go, from <, > and >>.
     char redirect_in[Shell::kMaxLine + 1]{};
     char redirect_out[Shell::kMaxLine + 1]{};

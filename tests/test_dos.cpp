@@ -8183,7 +8183,7 @@ void system_runs_avail() {
     g_console.clear();
     r.set_io_err(0);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail BOGUS"), 0), 20u);
-    CHECK(g_console == "wrong number of arguments\n");
+    CHECK(g_console == "wrong number of arguments\nAvail failed returncode 20\n");
     CHECK_EQ(r.io_err(), 118u);
     g_console.clear();
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Avail >RAM:a"), 0), 0u);
@@ -11982,7 +11982,7 @@ bool count_new_shell(void* ctx) {
 void system_opens_a_new_shell() {
     Rig r;
     const u32 line = r.str(kData, "NewShell \"CON:0/50//130/AmigaShell/CLOSE\" \"S:Shell-Startup\"");
-    CHECK_EQ(r.call(dos_lvo::SystemTagList, line, 0), 0xFFFFFFFFu);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, line, 0), 10u);
     u32 opened = 0;
     g_dos.set_new_shell(count_new_shell, &opened);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, line, 0), 0u);
@@ -12010,19 +12010,47 @@ void system_redirects_output_to_a_file() {
     CHECK(read_whole(r, "RAM:out") == "hi\n");
 }
 
+// System gives a program the return code of the shell that was to run the
+// command, which says what went wrong where the command would have written.
+void system_tells_of_commands_that_fail() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"S/CmdS", hello_command()});
+    files.push_back({"S/Text", {'a', '\n'}});
+    Rig r(files);
+    TestConsole one;
+    g_dos.set_console(1, test_console_write, test_console_read, nullptr, &one);
+    u32 shell = 0;
+    u32 shell_cli = 0;
+    CHECK(g_dos.create_shell_process(1, shell, shell_cli));
+    u32 err = 0;
+    CHECK(g_dos.change_dir("S", err, shell));
+    g_exec.set_this_task(shell);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "nosuch a b"), 0), 10u);
+    CHECK_EQ(g_dos.last_error(shell), ERROR_OBJECT_NOT_FOUND);
+    CHECK(one.written == "nosuch: Unknown command\nnosuch failed returncode 10\n");
+    one.written.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Text"), 0), 10u);
+    CHECK(one.written == "Text: file is not executable\nText failed returncode 10\n");
+    // A code under the level of a new CLI is no failure.
+    one.written.clear();
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "CmdS"), 0), 3u);
+    CHECK(one.written == "hi\n");
+    g_exec.set_this_task(r.proc());
+}
+
 // Resident keeps a command by its name, found before the path is searched,
 // until it is removed; a file that is not there cannot be made resident.
 void resident_commands_are_found_by_name() {
     std::vector<AdfFile> files = standard_files();
     files.push_back({"Tools/Prog", hello_command()});
     Rig r(files);
-    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Prog"), 0), 0xFFFFFFFFu);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Prog"), 0), 10u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident Tools/Prog PURE"), 0), 0u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "prog"), 0), 3u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident Other Tools/Prog"), 0), 0u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Other"), 0), 3u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident >NIL: REMOVE Prog"), 0), 0u);
-    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Prog"), 0), 0xFFFFFFFFu);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Prog"), 0), 10u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Other"), 0), 3u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident Foo:C/Bar PURE"), 0), 20u);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, r.str(kData, "Resident REMOVE Nosuch"), 0), 20u);
@@ -13353,6 +13381,7 @@ int main() {
     system_uses_the_shell_process_directory();
     system_opens_a_new_shell();
     system_redirects_output_to_a_file();
+    system_tells_of_commands_that_fail();
     resident_commands_are_found_by_name();
     resident_list_and_system_resident();
     commands_run_by_calls_are_preempted();

@@ -34,6 +34,7 @@
 #include "../usb_keyboard.hpp"
 
 #include "../../common/format.hpp"
+#include "../../common/libs/dos/command_failure.hpp"
 #include "../../common/libs/native.hpp"
 #include "../../common/printable.hpp"
 #include "../../common/serial.hpp"
@@ -655,7 +656,7 @@ bool typed_run(void* ctx, const char* path, const char* args) {
     }
     char cmd[Dos::kMaxPath];
     if (!dos.find_command(word, cmd, sizeof cmd, c.process)) {
-        dos.set_return_code(20);
+        dos.set_return_code(kCannotRunCode);
         return false;
     }
     u32 input = 0;
@@ -667,32 +668,33 @@ bool typed_run(void* ctx, const char* path, const char* args) {
     const bool loaded = execute(c, cmd, args, input, output);
     close_redirections(input, output, own_output);
     if (!loaded) {
-        dos.set_return_code(20);
+        shell_print(&c.typed, FailureText::cannot_run(word, true).end_line().text());
+        dos.set_return_code(kCannotRunCode);
     }
-    if (loaded && (machine.cpu.exit == ExitReason::None ||
-                   machine.cpu.exit == ExitReason::Returned)) {
-        const u32 rc = dos.last_return_code(c.process);
-        if (rc != 0 && rc >= dos.fail_level(c.process)) {
-            if (c.mid_line) {
-                console_write(&c, reinterpret_cast<const u8*>("\n"), 1);
-            }
-            char digits[16];
-            format_u64(digits, sizeof digits, rc, 10);
-            shell_print(&c.typed, word);
-            shell_print(&c.typed, " failed returncode ");
-            shell_print(&c.typed, digits);
+    return true;
+}
+
+// Runs a line that nobody typed at a prompt, from a script or Execute
+// Command, and says so when it fails; at a prompt the shell does not. The
+// line of a script that failed was told of already.
+u32 run_unattended(Console& c, const char* line) {
+    c.failure_told = false;
+    run_command_line(c.host, line);
+    const u32 rc = dos.last_return_code(c.process);
+    if (rc != 0 && rc >= dos.fail_level(c.process) && !c.failure_told) {
+        if (c.mid_line) {
             shell_print(&c.typed, "\n");
         }
+        shell_print(&c.typed, FailureText::failed(line, rc).end_line().text());
+        c.failure_told = true;
     }
-    return loaded;
+    return rc;
 }
 
 Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
 
 u32 script_run_line(void* ctx, const char* line) {
-    Console& c = script_console(ctx);
-    run_command_line(c.host, line);
-    return dos.last_return_code(c.process);
+    return run_unattended(script_console(ctx), line);
 }
 
 bool script_exists(void*, const char* path) {
@@ -855,7 +857,7 @@ bool open_shell(const char* command) {
 // window is closed, by its gadget or with Ctrl+Backslash.
 void one_command_loop(Console& c) {
     init_console_shell(c);
-    run_command_line(c.host, c.first_line);
+    run_unattended(c, c.first_line);
     c.line_mode = true;
     bool ended = false;
     while (!ended && c.shell.is_open() && !shell_closing(c)) {
@@ -1089,10 +1091,15 @@ u32 run_script_file(Console& c, const char* args, bool early_break) {
     u32 got = 0;
     u32 error = 0;
     if (!dos.read_file(name, text, kScriptBytes, got, error)) {
-        shell_print(&c.typed, "Execute: cannot read ");
+        shell_print(&c.typed, "EXECUTE: Can't open ");
         shell_print(&c.typed, name);
+        char why[80];
+        if (dos.fault(error, why, sizeof why) != 0) {
+            shell_print(&c.typed, "\n");
+            shell_print(&c.typed, why);
+        }
         shell_print(&c.typed, "\n");
-        return 20;
+        return 10;
     }
     if (script_depth == 0 && !early_break) {
         poll_keys();
@@ -1116,6 +1123,8 @@ bool typed_enter_dir(void* ctx, const char* name) {
     return typed_console(ctx).commands.enter_dir(name);
 }
 
+void typed_done(void* ctx) { typed_console(ctx).commands.keep_result(); }
+
 void init_console_shell(Console& c) {
     c.commands.init(dos, &shell_print, &c.typed);
     c.commands.set_process(c.process);
@@ -1124,7 +1133,7 @@ void init_console_shell(Console& c) {
     c.host = ShellHost{&typed_echo, &typed_erase, &typed_end_line, &typed_run,
                        &typed_message, &typed_prompt, &typed_log, &c.typed,
                        &typed_builtin, &typed_scroll_to_bottom, &typed_cursor_back,
-                       &typed_expand, &typed_redirect, &typed_enter_dir};
+                       &typed_expand, &typed_redirect, &typed_enter_dir, &typed_done};
     c.line_editor.init(c.host);
 }
 

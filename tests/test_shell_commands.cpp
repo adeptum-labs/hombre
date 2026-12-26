@@ -719,6 +719,28 @@ void local_variable_builtins() {
     CHECK(out == "gval\n");
 }
 
+void the_result_is_kept_in_variables() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("cd", "nosuch"));
+    cmds.keep_result();
+    out.clear();
+    CHECK(cmds.run("get", "RC"));
+    CHECK(cmds.run("get", "Result2"));
+    CHECK(out == "20\n205\n");
+    // Why still knows the error, and a command that works leaves 0.
+    CHECK(cmds.run("cd", "nosuch"));
+    cmds.keep_result();
+    out.clear();
+    CHECK(cmds.run("why", ""));
+    CHECK(out == "Last command failed because no such file or directory\n");
+    cmds.keep_result();
+    out.clear();
+    CHECK(cmds.run("get", "RC"));
+    CHECK(out == "0\n");
+}
+
 void run_starts_a_background_cli() {
     Rig rig;
     std::string out;
@@ -730,12 +752,12 @@ void run_starts_a_background_cli() {
 
     out.clear();
     CHECK(cmds.run("run", "nosuch"));
-    CHECK(out == "Unknown command nosuch\n");
-    CHECK_EQ(g_dos.last_return_code(), 10u);
+    CHECK(out == "nosuch: Unknown command\nnosuch failed returncode 10\n");
+    CHECK_EQ(g_dos.last_return_code(), 0u);
 
     out.clear();
     CHECK(cmds.run("run", "echo hi"));
-    CHECK(out == "Unknown command echo\n");
+    CHECK(out == "echo: Unknown command\n");
     CHECK_EQ(g_dos.last_return_code(), 10u);
 
     out.clear();
@@ -1072,6 +1094,7 @@ int main() {
     env_variable_builtins();
     env_variable_readable_via_dos_open();
     local_variable_builtins();
+    the_result_is_kept_in_variables();
     run_starts_a_background_cli();
     newshell_calls_the_hook();
     newshell_without_a_hook_fails();

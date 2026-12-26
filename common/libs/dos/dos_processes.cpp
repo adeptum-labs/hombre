@@ -689,11 +689,15 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
         return true;
     }
     char path[Dos::kMaxPath];
-    if (!d.find_command(word, path, sizeof path, d.cur().process)) {
-        return false;
-    }
-    const u32 seglist = d.load_seg(path);
+    const bool found = d.find_command(word, path, sizeof path, d.cur().process);
+    const u32 seglist = found ? d.load_seg(path) : 0;
     if (seglist == 0) {
+        tell_of_command(d, b, output, FailureText::cannot_run(word, found));
+        tell_of_command(d, b, output, FailureText::failed(word, kCannotRunCode));
+        d.set_last_error(found ? ERROR_FILE_NOT_OBJECT : ERROR_OBJECT_NOT_FOUND);
+        // The shell that was to run it is what gives the code: one in the
+        // background has it for itself.
+        rc = asynch ? 0 : kCannotRunCode;
         return false;
     }
     u32 opened_in = 0;
@@ -747,6 +751,16 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
     return true;
 }
 
+// Writes the line to the output of a command that System or Execute ran.
+void DosOps::tell_of_command(Dos& d, Bus& b, u32 output, const FailureText& text) {
+    const u32 to = output != 0 ? output : b.r32(d.cur().process + pr_COS);
+    FailureText line = text;
+    line.end_line();
+    if (to != 0) {
+        d.write_handle(to, reinterpret_cast<const u8*>(line.text()), line.length());
+    }
+}
+
 void DosOps::system_tag_list(void* ctx, Machine& m) {
     Dos& d = of(ctx);
     Bus b(m);
@@ -756,7 +770,15 @@ void DosOps::system_tag_list(void* ctx, Machine& m) {
         return;
     }
     u32 rc = 0xFFFFFFFF;
-    run_command_line(d, b, m.cpu.d[1], t.input, t.output, t.asynch, rc);
+    const u32 command = m.cpu.d[1];
+    const bool ran = run_command_line(d, b, command, t.input, t.output, t.asynch, rc);
+    char line[Dos::kMaxArgs + 1];
+    if (ran && !t.asynch && static_cast<i32>(rc) >= static_cast<i32>(kDefaultFailLevel) &&
+        b.string(command, line, sizeof line)) {
+        const u32 error = d.last_error(d.cur().process);
+        tell_of_command(d, b, t.output, FailureText::failed(line, rc));
+        d.set_last_error(error);
+    }
     native::set_result(m, rc);
 }
 

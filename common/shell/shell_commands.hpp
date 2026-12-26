@@ -54,6 +54,10 @@ public:
     // process.
     void set_process(u32 process) { process_ = process; }
 
+    // Leaves how the last command ended in the local variables RC and
+    // Result2, for a script or the next line to look at.
+    void keep_result();
+
     // Sets the NewShell hook: it opens a new shell and returns false when
     // none can be opened.
     void set_new_shell(bool (*open)(void* ctx), void* ctx) {

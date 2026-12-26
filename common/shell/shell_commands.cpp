@@ -25,6 +25,7 @@
 
 #include "../format.hpp"
 #include "../libs/dos/avail_command.hpp"
+#include "../libs/dos/command_failure.hpp"
 #include "../libs/dos/dos.hpp"
 
 namespace hombre {
@@ -291,6 +292,21 @@ bool ShellCommands::run(const char* word, const char* args) {
         return true;
     }
     return false;
+}
+
+void ShellCommands::keep_result() {
+    if (dos_ == nullptr) {
+        return;
+    }
+    const u32 error = dos_->last_error(process_);
+    const auto keep = [&](const char* name, u32 value) {
+        char digits[16];
+        format_u64(digits, sizeof digits, value, 10);
+        (void)dos_->set_var(name, digits, ndk::LV_VAR | ndk::GVF_LOCAL_ONLY);
+    };
+    keep("RC", dos_->last_return_code(process_));
+    keep("Result2", error);
+    dos_->set_last_error(error);
 }
 
 bool ShellCommands::enter_dir(const char* name) {
@@ -623,14 +639,12 @@ void ShellCommands::cmd_stack(const char* args) {
 }
 
 void ShellCommands::cmd_run(const char* args) {
-    auto unknown = [&](const char* word) {
-        char msg[kLineBuf];
-        u32 pos = append_str(msg, sizeof msg, 0, "Unknown command ");
-        pos = append_str(msg, sizeof msg, pos, word);
-        pos = append_char(msg, sizeof msg, pos, '\n');
-        msg[pos] = '\0';
-        emit(msg);
-        dos_->set_return_code(10);
+    // The new CLI says that it cannot run the command; Run itself did its
+    // part and returns 0.
+    auto cannot_run = [&](bool found) {
+        emit(FailureText::cannot_run(args, found).end_line().text());
+        emit(FailureText::failed(args, kCannotRunCode).end_line().text());
+        dos_->set_return_code(0);
     };
     const char* p = args;
     char word[Dos::kMaxPath];
@@ -648,12 +662,14 @@ void ShellCommands::cmd_run(const char* args) {
         return;
     }
     if (is_builtin_word(word)) {
-        unknown(word);
+        // TODO: run the shell's own commands in the background as well.
+        emit(FailureText::cannot_run(args, false).end_line().text());
+        dos_->set_return_code(kCannotRunCode);
         return;
     }
     char cmd[Dos::kMaxPath];
     if (!dos_->find_command(word, cmd, sizeof cmd, process_)) {
-        unknown(word);
+        cannot_run(false);
         return;
     }
     while (is_blank(*p)) {
@@ -661,7 +677,7 @@ void ShellCommands::cmd_run(const char* args) {
     }
     const u32 cli = dos_->start_background(cmd, p);
     if (cli == 0) {
-        unknown(word);
+        cannot_run(true);
         return;
     }
     char digits[16];

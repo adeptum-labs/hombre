@@ -27,6 +27,7 @@
 // helpers and values more than one of them uses, and the gated
 // functions' definitions.
 
+#include "command_failure.hpp"
 #include "dos.hpp"
 #include "hunk.hpp"
 
@@ -1410,6 +1411,7 @@ struct DosOps {
                                 bool& append);
     static bool run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output, bool asynch,
                                  u32& rc);
+    static void tell_of_command(Dos& d, Bus& b, u32 output, const FailureText& text);
     static void system_tag_list(void* ctx, Machine& m);
     static void execute_native(void* ctx, Machine& m);
     static void cleanup_command(Dos& d, u32 process, u32 saved_current_dir,

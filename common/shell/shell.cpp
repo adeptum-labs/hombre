@@ -23,12 +23,13 @@
 
 #include "shell.hpp"
 
+#include "../libs/dos/command_failure.hpp"
+
 namespace hombre {
 
 namespace {
 
 constexpr char kLinePrefix[] = "shell: line: ";
-constexpr char kUnknownMessage[] = "Unknown command ";
 constexpr char kUnknownLog[] = "shell: unknown command ";
 constexpr u32 kTabColumns = 8;
 
@@ -142,6 +143,9 @@ void run_command_line(const ShellHost& host, const char* text) {
         if (host.redirect != nullptr) {
             host.redirect(host.ctx, nullptr, nullptr, false);
         }
+        if (host.done != nullptr) {
+            host.done(host.ctx);
+        }
         return;
     }
 
@@ -167,15 +171,19 @@ void run_command_line(const ShellHost& host, const char* text) {
         host.redirect(host.ctx, nullptr, nullptr, false);
     }
     if (!ran) {
+        // In quotes, for a name with blanks.
+        char name[Shell::kMaxLine + 2];
+        usize n = append_text(name, sizeof name, 0, "\"");
+        name[append_text(name, sizeof name, n, word)] = '\0';
+        host.message(host.ctx, FailureText::cannot_run(name, false).text());
         char message[sizeof kUnknownLog + Shell::kMaxLine];
-        usize n = append_text(message, sizeof message, 0, kUnknownMessage);
-        n = append_text(message, sizeof message, n, word);
-        message[n] = '\0';
-        host.message(host.ctx, message);
         n = append_text(message, sizeof message, 0, kUnknownLog);
         n = append_text(message, sizeof message, n, word);
         message[n] = '\0';
         host.log_line(host.ctx, message);
+    }
+    if (host.done != nullptr) {
+        host.done(host.ctx);
     }
 }
 
