@@ -2192,6 +2192,7 @@ check-cpu040: image $(WARM_IMAGE) $(TEST_DISK)
 	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
 	        --hmp-after "shell: ready" "$(call PS2_TYPE,c p u 0 4 0 t e s t ret)" \
 	        --absent "panic:" --after "warm: restart" \
+	        "hardware: 68040, ECS, Turbo, On, carried over the restart" \
 	        "m68k: processor 68040, as chosen" "m68k: speed of an A4000" \
 	        "m68k: C:cpu040test returned 0" || exit 1; \
 	done

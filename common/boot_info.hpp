@@ -162,7 +162,6 @@ inline constexpr u32 kWarmChipsetShift = 18;
 inline constexpr u32 kWarmFloppyShift = 20;
 inline constexpr u32 kWarmJoystickShift = 21;
 inline constexpr u32 kWarmMaxSpeedShift = 22;
-inline constexpr u32 kWarmCpuCodes = 3;
 
 inline constexpr u32 warm_hardware_flags(u8 cpu, u8 chipset, u8 floppy, u8 joystick,
                                          u8 max_speed, bool unsaved) {
@@ -180,11 +179,10 @@ inline constexpr u32 warm_hardware_flags(u8 cpu, u8 chipset, u8 floppy, u8 joyst
 inline bool warm_hardware(u32 warm_flags, u8& cpu, u8& chipset, u8& floppy, u8& joystick,
                           u8& max_speed, bool& unsaved) {
     constexpr u32 kNeeded = kWarmFlagRestarted | kWarmFlagHardware;
-    const u32 given = warm_flags >> kWarmCpuShift & 3;
-    if ((warm_flags & kNeeded) != kNeeded || given >= kWarmCpuCodes) {
+    if ((warm_flags & kNeeded) != kNeeded) {
         return false;
     }
-    cpu = static_cast<u8>(given);
+    cpu = static_cast<u8>(warm_flags >> kWarmCpuShift & 3);
     chipset = static_cast<u8>(warm_flags >> kWarmChipsetShift & 3);
     floppy = static_cast<u8>(warm_flags >> kWarmFloppyShift & 1);
     joystick = (warm_flags & kWarmFlagHardwareJoystick) != 0

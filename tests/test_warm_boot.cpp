@@ -590,7 +590,7 @@ void a_restart_carries_the_hardware_choice() {
     CHECK_EQ(warm_hardware_flags(2, 3, 0, 0, 1, true), 0x4E00D8u);
     CHECK_EQ(warm_hardware_flags(1, 0, 1, 1, 0, false), 0x3100C8u);
     CHECK((warm_hardware_flags(0, 0, 0, 0, 0, false) & kWarmFlagHardwareJoystick) != 0);
-    for (u8 cpu = 0; cpu < 3; ++cpu) {
+    for (u8 cpu = 0; cpu < 4; ++cpu) {
         for (u8 chipset = 0; chipset < 4; ++chipset) {
             for (u8 floppy = 0; floppy < 2; ++floppy) {
                 for (u8 joystick = 0; joystick < 2; ++joystick) {
@@ -644,8 +644,6 @@ void a_hardware_choice_not_given_is_left_alone() {
     CHECK(!warm_hardware(kWarmFlagRestarted, cpu, chipset, floppy, joystick, max_speed, unsaved));
     CHECK(!warm_hardware(warm_hardware_flags(1, 0, 1, 0, 0, false), cpu, chipset, floppy,
                          joystick, max_speed, unsaved));
-    CHECK(!warm_hardware(kWarmFlagRestarted | kWarmFlagHardware | 3u << kWarmCpuShift, cpu,
-                         chipset, floppy, joystick, max_speed, unsaved));
     CHECK_EQ(cpu, 7u);
     CHECK_EQ(chipset, 7u);
     CHECK_EQ(floppy, 7u);
