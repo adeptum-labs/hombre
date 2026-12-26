@@ -601,7 +601,7 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
             delete_icons(window_id, selected);
             break;
         case IconsItem::FormatDisk:
-            LogLine().text("workbench: Format Disk is not available").send();
+            format_disks(selected);
             break;
         case IconsItem::EmptyTrash:
             empty_trash_icons(window_id, selected);

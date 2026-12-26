@@ -262,6 +262,9 @@ public:
         u32 process = 0;
         u32 seglist = 0;
         u32 locks[2]{};
+        // Which locks they are: a tool that takes a disk out of use, as Format
+        // does, ends its lock, and another may have its place since.
+        u32 lock_serials[2]{};
         u32 lock_count = 0;
         char name[32]{};
     };
@@ -315,7 +318,7 @@ public:
     // One argument of a WBStartup message: the drawer to lock and the file
     // name in it.
     struct StartupArg {
-        const char* drawer;
+        const char* drawer;  // null for a device, which no lock tells
         const char* name;
     };
 
@@ -1051,6 +1054,7 @@ private:
     u32 resolve_icon(u32 window_id, const IconTarget& target) const;
     void open_selected(u32 window_id);
     void copy_icons(u32 window_id, const std::vector<u32>& icons);
+    void format_disks(const std::vector<u32>& icons);
     void delete_icons(u32 window_id, const std::vector<u32>& icons);
     void rename_icons(u32 window_id, const std::vector<u32>& icons);
     void information_icons(u32 window_id, const std::vector<u32>& icons);

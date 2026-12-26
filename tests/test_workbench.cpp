@@ -6083,7 +6083,48 @@ void a_ghosted_icons_item_does_nothing() {
 
     click_icon(r, 0, r.find_icon_in(0, "HombreTest"));
     r.workbench.menu_pick(0, icons_pick(9));
-    CHECK(logged("workbench: Format Disk is not available"));
+    CHECK(logged("workbench: cannot find SYS:System/Format: Object not found"));
+}
+
+// Format is told of a disk by a lock on its root, or by its device's name when
+// it has no volume; a lock that ended meanwhile is not taken from its next
+// owner.
+void format_disk_starts_the_format_tool() {
+    std::vector<AdfFile> files = test_files();
+    for (const AdfFile& file : test_files()) {
+        if (file.path == "Tools/Tiny") {
+            files.push_back({"System/Format", file.data});
+        }
+    }
+    Rig r(files);
+    r.workbench.open_desktop();
+    const auto start = [&](const char* icon) {
+        click_icon(r, 0, r.find_icon_in(0, icon));
+        r.workbench.menu_pick(0, icons_pick(9));
+        const Workbench::RunningTool* started = r.find_tool("Format");
+        CHECK(started != nullptr);
+        CHECK_EQ(r.get32(started->message + sm_NumArgs), 2u);
+        return *started;
+    };
+    const Workbench::RunningTool whole = start("HombreTest");
+    const u32 disk = r.get32(whole.message + sm_ArgList) + 8;
+    const u32 lock = r.get32(disk + wa_Lock);
+    CHECK_EQ(whole.lock_count, 2u);
+    CHECK_EQ(lock, whole.locks[1]);
+    CHECK(lock != 0);
+    CHECK(r.read_str(r.get32(disk + wa_Name)).empty());
+    CHECK(g_dos.unlock_path(lock));
+    CHECK_EQ(g_dos.lock_path("RAM:"), lock);
+    CHECK(r.workbench.tool_reply(whole.message));
+    CHECK(g_dos.unlock_path(lock));
+
+    CHECK(g_dos.replace_disk(1, nullptr, true));
+    r.workbench.refresh_volumes();
+    const Workbench::RunningTool blank = start("DF1:NDOS");
+    const u32 device = r.get32(blank.message + sm_ArgList) + 8;
+    CHECK_EQ(r.get32(device + wa_Lock), 0u);
+    CHECK(r.read_str(r.get32(device + wa_Name)) == "DF1:");
+    CHECK(r.workbench.tool_reply(blank.message));
 }
 
 void icons_items_take_every_selected_icon() {
@@ -9511,6 +9552,7 @@ int main() {
     the_icons_menu_follows_the_selection();
     the_icons_menu_follows_the_kind_of_icon();
     a_ghosted_icons_item_does_nothing();
+    format_disk_starts_the_format_tool();
     icons_items_take_every_selected_icon();
     window_update_rescans_the_drawer();
     empty_trash_deletes_what_the_trashcan_holds();

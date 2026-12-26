@@ -550,6 +550,10 @@ u32 Dos::lock_path_body(const char* name) {
     return lock;
 }
 
+u32 Dos::lock_serial(u32 lock) const {
+    return DosOps::lock_serial(*this, lock);
+}
+
 // body of: UnLock unlock_path
 bool Dos::unlock_path_body(u32 lock) {
     if (m_ == nullptr) {

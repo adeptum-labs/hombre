@@ -78,12 +78,15 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
         exec_->free_mem(message, total);
     };
     for (u32 i = 0; i < nargs; ++i) {
-        const u32 lock = dos_->lock_path(args[i].drawer);
-        if (lock == 0) {
-            unlock_all();
-            return 0;
+        u32 lock = 0;
+        if (args[i].drawer != nullptr) {
+            lock = dos_->lock_path(args[i].drawer);
+            if (lock == 0) {
+                unlock_all();
+                return 0;
+            }
+            locks[locked++] = lock;
         }
-        locks[locked++] = lock;
         const u32 length = text_length(args[i].name);
         for (u32 k = 0; k <= length; ++k) {
             b.w8(name_at + k, static_cast<u8>(args[i].name[k]));
@@ -171,6 +174,7 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* home_di
     record.seglist = seglist;
     for (u32 i = 0; i < lock_count; ++i) {
         record.locks[i] = locks[i];
+        record.lock_serials[i] = dos_->lock_serial(locks[i]);
     }
     record.lock_count = lock_count;
     copy_text(record.name, sizeof record.name, name);
@@ -311,6 +315,36 @@ bool Workbench::start_project(const IconEntry& icon, const char* drawer) {
     return start_program(tool_name, seglist, tool_dir, args, 2, window_title, icon.stack_size);
 }
 
+// Starts the system's Format tool for each of the disks, which it is told of
+// as of a project: by a lock on the root of its volume, or by the name of its
+// device when it holds none.
+void Workbench::format_disks(const std::vector<u32>& icons) {
+    constexpr char kDrawer[] = "SYS:System";
+    constexpr char kTool[] = "Format";
+    constexpr u32 kStack = 4096;
+    for (const u32 id : icons) {
+        const IconEntry* icon = find_icon(id);
+        if (icon == nullptr || icon->drive == kNoVolume) {
+            continue;
+        }
+        char disk[Dos::kMaxPath];
+        copy_text(disk, sizeof disk, dos_->device_name(icon->drive));
+        const u32 length = text_length(disk);
+        copy_text(disk + length, sizeof disk - length, ":");
+        const bool holds_volume = dos_->has_disk(icon->drive);
+        const u32 seglist = dos_->load_seg("SYS:System/Format");
+        if (seglist == 0) {
+            show_error("cannot find", "SYS:System/Format", ERROR_OBJECT_NOT_FOUND);
+            return;
+        }
+        const StartupArg args[2] = {{kDrawer, kTool},
+                                    {holds_volume ? disk : nullptr, holds_volume ? "" : disk}};
+        if (!start_program(kTool, seglist, kDrawer, args, 2, "", kStack)) {
+            return;
+        }
+    }
+}
+
 bool Workbench::launch(const IconEntry& icon, const char* drawer) {
     if (icon.type == kProject) {
         return start_project(icon, drawer);
@@ -321,7 +355,9 @@ bool Workbench::launch(const IconEntry& icon, const char* drawer) {
 void Workbench::release_tool(RunningTool& tool) {
     dos_->unload_seg(tool.seglist);
     for (u32 i = 0; i < tool.lock_count; ++i) {
-        dos_->unlock_path(tool.locks[i]);
+        if (dos_->lock_serial(tool.locks[i]) == tool.lock_serials[i]) {
+            dos_->unlock_path(tool.locks[i]);
+        }
     }
     exec_->free_mem(tool.message, tool.message_bytes);
 }

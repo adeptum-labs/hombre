@@ -572,6 +572,8 @@ public:
     // false from unlock_path for a BPTR that is no lock of this library's.
     u32 lock_path(const char* name);     // gate: Lock
     bool unlock_path(u32 lock);          // gate: UnLock
+    // Tells a lock from a later one in the same place; 0 for no lock.
+    u32 lock_serial(u32 lock) const;     // helper: reads dos's state
 
     // The blocks of the volume the name resolves to and how many of them
     // are used, as Info reports them. False with IoErr set when the name is
