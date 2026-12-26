@@ -26,8 +26,8 @@
 #include "types.hpp"
 
 // The ATA protocol by programmed I/O on one IDE channel: what sits at its two
-// device positions, IDENTIFY DEVICE, the read or write of one logical sector
-// a command with 28-bit or 48-bit addresses, and the cache flush. Nothing
+// device positions, IDENTIFY DEVICE, the read of logical sectors in a row or
+// the write of one a command with 28-bit or 48-bit addresses, and the cache flush. Nothing
 // here touches hardware: the channel's registers come from a Bus, which has
 //
 //   u8 read(u8 reg), void write(u8 reg, u8 value)  the command block
@@ -106,6 +106,7 @@ struct AtaIdentify {
     u64 sectors;        // logical sectors
     u32 sector_bytes;   // logical sector size
     bool lba48;         // 48-bit addresses
+    bool dma;           // a DMA mode is set, by the firmware
     u8 flush_command;   // FLUSH CACHE, FLUSH CACHE EXT, or 0 without either
     char model[41];     // words 27 to 46, the padding trimmed
 };
@@ -157,6 +158,11 @@ constexpr AtaIdentifyError ata_parse_identify(const u16* words, AtaIdentify& inf
     info.flush_command = (features & (1u << 12)) != 0 ? kAtaCmdFlushCache
                          : info.lba48 && (features & (1u << 13)) != 0 ? kAtaCmdFlushCacheExt
                                                                        : 0;
+    // The mode selected is in the upper byte: Ultra DMA in word 88, which
+    // bit 2 of word 53 says is valid, and multiword DMA in word 63.
+    info.dma = (words[49] & (1u << 8)) != 0 &&
+               (((words[53] & (1u << 2)) != 0 && (words[88] & 0x7F00u) != 0) ||
+                (words[63] & 0x0700u) != 0);
     info.sector_bytes = kAtaSectorBytes;
     if (ata_detail::valid_word(words[106]) && (words[106] & (1u << 12)) != 0) {
         const u64 bytes = (u64{words[117]} | (u64{words[118]} << 16)) * 2;
@@ -209,7 +215,7 @@ struct AtaRegWrite {
     u8 value;
 };
 
-// The registers of a command on one logical sector: the Device register,
+// The registers of a command on `sectors` logical sectors, 1 to 255: the Device register,
 // written as the device is selected, then `count` writes in order, then the
 // command.
 struct AtaTaskFile {
@@ -219,14 +225,14 @@ struct AtaTaskFile {
     AtaRegWrite writes[8];
 };
 
-// LBA28 where the sector fits, else LBA48, whose registers keep the byte
+// LBA28 where the sectors fit, else LBA48, whose registers keep the byte
 // written before: the high bytes go first.
-constexpr AtaTaskFile ata_task_file(u8 device, u64 lba, bool write) {
+constexpr AtaTaskFile ata_task_file(u8 device, u64 lba, bool write, u8 sectors = 1) {
     AtaTaskFile file{};
     const auto put = [&file](u8 reg, u64 value) {
         file.writes[file.count++] = AtaRegWrite{reg, static_cast<u8>(value)};
     };
-    if (ata_lba28_fits(lba)) {
+    if (ata_lba28_fits(lba + sectors - 1)) {
         file.device = static_cast<u8>(ata_device_bits(device) | kAtaDeviceLba | ((lba >> 24) & 0x0Fu));
         file.command = write ? kAtaCmdWriteSectors : kAtaCmdReadSectors;
     } else {
@@ -237,7 +243,7 @@ constexpr AtaTaskFile ata_task_file(u8 device, u64 lba, bool write) {
         put(kAtaRegLbaMid, lba >> 32);
         put(kAtaRegLbaHigh, lba >> 40);
     }
-    put(kAtaRegSectorCount, 1);
+    put(kAtaRegSectorCount, sectors);
     put(kAtaRegLbaLow, lba);
     put(kAtaRegLbaMid, lba >> 8);
     put(kAtaRegLbaHigh, lba >> 16);
@@ -372,21 +378,9 @@ AtaResult end_command(Bus& bus) {
     return fail(bus);
 }
 
-// Issues a command on one logical sector and waits until the device asks
-// for its data block or offers it.
+// Waits until the device asks for a data block or offers one.
 template <typename Bus>
-AtaResult start_sector(Bus& bus, const AtaTarget& target, u64 lba, bool write) {
-    if (!ata_lba28_fits(lba) && !target.lba48) {
-        return AtaResult::Error;
-    }
-    const AtaTaskFile file = ata_task_file(target.device, lba, write);
-    if (!select(bus, file.device)) {
-        return AtaResult::Timeout;
-    }
-    for (u32 i = 0; i < file.count; ++i) {
-        bus.write(file.writes[i].reg, file.writes[i].value);
-    }
-    bus.write(kAtaRegCommand, file.command);
+AtaResult await_block(Bus& bus) {
     settle(bus);
     u8 status = 0;
     if (!wait_not_busy(bus, kAtaCommandMs, status)) {
@@ -396,6 +390,30 @@ AtaResult start_sector(Bus& bus, const AtaTarget& target, u64 lba, bool write) {
         return fail(bus);
     }
     return AtaResult::Ok;
+}
+
+// Selects the disk and issues a command.
+template <typename Bus>
+bool issue(Bus& bus, const AtaTaskFile& file) {
+    if (!select(bus, file.device)) {
+        return false;
+    }
+    for (u32 i = 0; i < file.count; ++i) {
+        bus.write(file.writes[i].reg, file.writes[i].value);
+    }
+    bus.write(kAtaRegCommand, file.command);
+    return true;
+}
+
+// Issues a command on logical sectors in a row and waits for the first data
+// block.
+template <typename Bus>
+AtaResult start_sectors(Bus& bus, const AtaTarget& target, u64 lba, bool write, u8 sectors) {
+    if (!ata_lba28_fits(lba + sectors - 1) && !target.lba48) {
+        return AtaResult::Error;
+    }
+    return issue(bus, ata_task_file(target.device, lba, write, sectors)) ? await_block(bus)
+                                                                         : AtaResult::Timeout;
 }
 
 // Whether the registers keep what is written to them, as they do where a
@@ -493,19 +511,30 @@ AtaFound ata_identify(Bus& bus, u8 device, u16* words) {
     return AtaFound::Failed;
 }
 
+// Reads `sectors` logical sectors, 1 to 255, with one command. The device
+// offers them one block at a time.
+template <typename Bus>
+AtaResult ata_read_sectors(Bus& bus, const AtaTarget& target, u64 lba, u8 sectors, void* to) {
+    u8* out = static_cast<u8*>(to);
+    AtaResult ready = ata_detail::start_sectors(bus, target, lba, false, sectors);
+    for (u32 left = sectors; ready == AtaResult::Ok; ready = ata_detail::await_block(bus)) {
+        bus.read_data(out, target.sector_words);
+        out += static_cast<usize>(target.sector_words) * 2;
+        if (--left == 0) {
+            return ata_detail::end_command(bus);
+        }
+    }
+    return ready;
+}
+
 template <typename Bus>
 AtaResult ata_read_sector(Bus& bus, const AtaTarget& target, u64 lba, void* to) {
-    const AtaResult started = ata_detail::start_sector(bus, target, lba, false);
-    if (started != AtaResult::Ok) {
-        return started;
-    }
-    bus.read_data(to, target.sector_words);
-    return ata_detail::end_command(bus);
+    return ata_read_sectors(bus, target, lba, 1, to);
 }
 
 template <typename Bus>
 AtaResult ata_write_sector(Bus& bus, const AtaTarget& target, u64 lba, const void* from) {
-    const AtaResult started = ata_detail::start_sector(bus, target, lba, true);
+    const AtaResult started = ata_detail::start_sectors(bus, target, lba, true, 1);
     if (started != AtaResult::Ok) {
         return started;
     }

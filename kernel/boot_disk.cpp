@@ -1832,7 +1832,7 @@ void boot_disk_run(const BootInfo& info, PhysAllocator& phys_pages, MmioMapper& 
                                            kMaxHardDisks - hard_disk_slots);
     }
     if (hard_disk_slots < kMaxHardDisks) {
-        hard_disk_slots += ide_open_disks(hard_disks + hard_disk_slots,
+        hard_disk_slots += ide_open_disks(phys_pages, hard_disks + hard_disk_slots,
                                           kMaxHardDisks - hard_disk_slots);
     }
     if (hard_disk_slots < kMaxHardDisks) {

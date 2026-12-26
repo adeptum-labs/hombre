@@ -24,9 +24,11 @@
 #pragma once
 
 #include "disk.hpp"
+#include "page_alloc.hpp"
 
 // IDE controllers and the ATA disks behind them, read and written by
-// programmed I/O (common/ata_pio.hpp). This header holds what is worked out
+// programmed I/O (common/ata_pio.hpp), and read by DMA where sectors in a row
+// are asked for (common/ata_dma.hpp). This header holds what is worked out
 // from a controller's PCI registers without touching it; the parts that talk
 // to the controllers are in ide.cpp and are kernel only.
 
@@ -97,13 +99,13 @@ constexpr u16 ide_bus_master_ports(u8 prog_if, u32 bar4, u32 channel) {
 
 // Finds every IDE controller and opens each ATA disk behind it as a Disk,
 // storing at most `max` in `out` and returning how many were stored. ATAPI
-// devices are passed over. Bus mastering and the controllers' interrupts
-// stay off. Normal context, once, at boot.
-u32 ide_open_disks(Disk* out, u32 max);
+// devices are passed over. The controllers' interrupts stay off. The memory
+// for DMA comes from `pages` and is kept. Normal context, once, at boot.
+u32 ide_open_disks(PhysAllocator& pages, Disk* out, u32 max);
 
 // Turns bus mastering off and stops the bus master engines of every
-// controller ide_open_disks took over, for a warm restart. Programmed I/O
-// moves no memory, so nothing else can be left running; a command cut short
+// controller ide_open_disks took over, for a warm restart, so none moves
+// memory any more; a command cut short
 // leaves its device holding DRQ, which the next kernel's probe resets.
 // Always true.
 bool ide_quiesce();

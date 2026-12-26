@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "ata_dma.hpp"
 #include "ata_pio.hpp"
 
 #include <cstring>
@@ -54,6 +55,9 @@ struct FakeDevice {
     u8 error = 0;
     bool signature = false;  // LBA mid and high show the device's signature
     std::vector<u8> block;   // the data block offered
+    u64 read_lba = 0;        // the sector the block holds
+    u32 blocks_left = 0;     // a read's blocks after this one
+    u64 bad_lba = ~u64{0};   // a read ends with ERR here, with no data
     bool receiving = false;  // DRQ asks for a write's data
     u64 receive_lba = 0;
     // For the next command only.
@@ -84,6 +88,14 @@ struct FakeChannel {
     u32 ignored_selects = 0;
     u32 resets = 0;
     u32 status_reads = 0;
+    // The bus master engine, which fills `memory` as the descriptor says.
+    DmaDescriptor descriptor{};
+    std::vector<u8> memory;
+    u8 dma_command = 0;
+    u8 dma_status = 0x60;    // the drives are DMA capable, as firmware notes it
+    u32 dma_table_at = 0;
+    bool dma_dead = false;   // the engine never moves anything
+    bool dma_fault = false;  // the engine reports an error
 
     u32 selected() const { return (device_reg >> 4) & 1u; }
     bool empty() const {
@@ -162,9 +174,14 @@ struct FakeChannel {
         case kAtaCmdReadSectors:
         case kAtaCmdReadSectorsExt:
             if (!address(d, ext, lba)) return;
-            d.block = sector(d, lba);
-            d.drq = true;
+            offer(d, lba);
             if (d.error_with_data) { d.error_with_data = false; d.err = true; d.error = 0x40; }
+            return;
+        case kAtaCmdReadDma:
+        case kAtaCmdReadDmaExt:
+            if (!address(d, value == kAtaCmdReadDmaExt, lba)) return;
+            d.read_lba = lba;
+            d.drq = true;  // until the engine has taken it all
             return;
         case kAtaCmdWriteSectors:
         case kAtaCmdWriteSectorsExt:
@@ -179,14 +196,26 @@ struct FakeChannel {
         }
     }
 
-    // The LBA the registers name; a count other than 1, no LBA bit, or an
-    // address past the disk is refused.
+    // Puts up a sector a read asked for, or the error it ends with.
+    void offer(FakeDevice& d, u64 lba) {
+        d.read_lba = lba;
+        if (lba == d.bad_lba || lba >= d.sectors) { d.err = true; d.error = 0x40; return; }
+        d.block = sector(d, lba);
+        d.drq = true;
+    }
+
+    // The LBA the registers name; a write of other than one sector, no LBA
+    // bit, or an address past the disk is refused.
     bool address(FakeDevice& d, bool ext, u64& lba) {
         const u32 count = ext ? (u32{previous[2]} << 8 | current[2]) : current[2];
         lba = u64{current[3]} | u64{current[4]} << 8 | u64{current[5]} << 16;
         lba |= ext ? (u64{previous[3]} << 24 | u64{previous[4]} << 32 | u64{previous[5]} << 40)
                    : u64{device_reg & 0x0Fu} << 24;
-        if (count != 1 || (device_reg & kAtaDeviceLba) == 0) ++violations;
+        d.blocks_left = count - 1;
+        const u8 cmd = d.commands.back();
+        const bool reads = cmd == kAtaCmdReadSectors || cmd == kAtaCmdReadSectorsExt ||
+                           cmd == kAtaCmdReadDma || cmd == kAtaCmdReadDmaExt;
+        if (count == 0 || (!reads && count != 1) || (device_reg & kAtaDeviceLba) == 0) ++violations;
         if (lba >= d.sectors) { d.err = true; d.error = 0x10; return false; }
         return true;
     }
@@ -207,6 +236,11 @@ struct FakeChannel {
         }
         std::memcpy(to, d.block.data(), d.block.size());
         d.drq = false;
+        if (d.commands.back() != kAtaCmdIdentify && d.blocks_left != 0) {
+            --d.blocks_left;
+            d.busy_until = now + command_us;
+            offer(d, d.read_lba + 1);
+        }
     }
 
     void write_data(const void* from, u32 words) {
@@ -220,6 +254,39 @@ struct FakeChannel {
         if (d.fail_after_data) { d.fail_after_data = false; d.err = true; d.error = 0x40; return; }
         const u8* bytes = static_cast<const u8*>(from);
         d.written[d.receive_lba].assign(bytes, bytes + d.sector_bytes);
+    }
+
+    u8 dma_read(u8 reg) { return reg == kDmaRegStatus ? dma_status : dma_command; }
+
+    void dma_table(u32 phys) {
+        if ((dma_command & kDmaStart) != 0) ++violations;
+        dma_table_at = phys;
+    }
+
+    void dma_write(u8 reg, u8 value) {
+        if (reg == kDmaRegStatus) {
+            dma_status = static_cast<u8>((dma_status & ~(value & 0x06u) & ~0x60u) | (value & 0x60u));
+            return;
+        }
+        const bool starts = (value & kDmaStart) != 0 && (dma_command & kDmaStart) == 0;
+        dma_command = value;
+        if ((value & kDmaStart) == 0) dma_status &= static_cast<u8>(~kDmaActive);
+        if (!starts) return;
+        dma_status |= kDmaActive;
+        FakeDevice& d = dev[selected()];
+        if (dma_dead || !d.drq || (value & kDmaToMemory) == 0) return;
+        const u32 room = descriptor.bytes == 0 ? 65536u : descriptor.bytes;
+        const u32 sectors = d.blocks_left + 1;
+        if (descriptor.flags != kDmaLast || room != sectors * d.sector_bytes) ++violations;
+        d.drq = false;
+        d.busy_until = now + command_us;
+        for (u32 i = 0; i < sectors; ++i) {
+            if (d.read_lba + i == d.bad_lba) { d.err = true; d.error = 0x40; return; }
+            const std::vector<u8> data = sector(d, d.read_lba + i);
+            memory.insert(memory.end(), data.begin(), data.end());
+        }
+        if (dma_fault) dma_status |= kDmaError;
+        dma_status &= static_cast<u8>(~kDmaActive);
     }
 
     void control(u8 value) {
@@ -719,6 +786,102 @@ void selection_waits() {
     CHECK_EQ(ch.violations, 0u);
 }
 
+void sectors_in_a_row() {
+    for (const u32 size : {512u, 4096u}) {
+        FakeChannel ch = with_disk(1, 0x20000000, size);
+        for (const u64 lba : {u64{5}, u64{0x0FFFFFF0}}) {
+            std::vector<u8> read(size * 40);
+            CHECK(ata_read_sectors(ch, target_of(ch, 1), lba, 40, read.data()) == AtaResult::Ok);
+            for (u32 i = 0; i < 40; ++i) {
+                CHECK(bytes_of(read.data() + i * size, size) == pattern_block(lba + i, size));
+            }
+        }
+        // The second reaches past what 28 bits address.
+        CHECK(ch.dev[1].commands ==
+              std::vector<u8>({kAtaCmdReadSectors, kAtaCmdReadSectorsExt}));
+        CHECK_EQ(ch.violations, 0u);
+    }
+    // A bad sector on the way ends the command, and the next one works.
+    FakeChannel ch = with_disk(0, 1000);
+    ch.dev[0].bad_lba = 14;
+    std::vector<u8> read(512 * 8);
+    CHECK(ata_read_sectors(ch, target_of(ch, 0), 10, 8, read.data()) == AtaResult::Error);
+    CHECK(ata_read_sectors(ch, target_of(ch, 0), 20, 8, read.data()) == AtaResult::Ok);
+    CHECK(bytes_of(read.data() + 512 * 7, 512) == pattern_block(27, 512));
+    CHECK_EQ(ch.violations, 0u);
+}
+
+AtaDmaResult read_dma(FakeChannel& ch, u8 device, u64 lba, u8 sectors) {
+    ch.memory.clear();
+    ch.descriptor = dma_descriptor(0x10000, sectors * ch.dev[device].sector_bytes);
+    return ata_read_dma(ch, target_of(ch, device), lba, sectors, 0x5000);
+}
+
+void reads_by_dma() {
+    for (const u32 size : {512u, 4096u}) {
+        const u8 most = static_cast<u8>(size == 512 ? 128 : 16);  // 64 KiB
+        FakeChannel ch = with_disk(1, 0x20000000, size);
+        for (const u64 lba : {u64{5}, u64{0x0FFFFFF8}}) {
+            CHECK(read_dma(ch, 1, lba, most) == AtaDmaResult::Ok);
+            CHECK_EQ(ch.memory.size(), usize{65536});
+            for (u32 i = 0; i < most; ++i) {
+                CHECK(bytes_of(ch.memory.data() + i * size, size) == pattern_block(lba + i, size));
+            }
+        }
+        CHECK(ch.dev[1].commands == std::vector<u8>({kAtaCmdReadDma, kAtaCmdReadDmaExt}));
+        CHECK_EQ(ch.dma_table_at, 0x5000u);
+        CHECK_EQ(ch.dma_command & kDmaStart, 0);
+        CHECK_EQ(ch.dma_status, 0x60);  // the firmware's bits are kept
+        CHECK_EQ(ch.violations, 0u);
+    }
+}
+
+void dma_that_goes_wrong() {
+    u8 buffer[512];
+    FakeChannel bad = with_disk(0, 1000);
+    bad.dev[0].bad_lba = 14;
+    CHECK(read_dma(bad, 0, 10, 8) == AtaDmaResult::DiskError);
+    CHECK_EQ(bad.dma_command & kDmaStart, 0);
+    CHECK(read_dma(bad, 0, 20, 8) == AtaDmaResult::Ok);
+
+    FakeChannel fault = with_disk(0, 1000);
+    fault.dma_fault = true;
+    CHECK(read_dma(fault, 0, 10, 8) == AtaDmaResult::Broken);
+
+    // An engine that moves nothing: the channel is reset and still takes
+    // programmed I/O.
+    FakeChannel dead = with_disk(0, 1000);
+    dead.dma_dead = true;
+    CHECK(read_dma(dead, 0, 10, 8) == AtaDmaResult::Broken);
+    CHECK_EQ(dead.resets, 1u);
+    CHECK(ata_read_sector(dead, target_of(dead, 0), 5, buffer) == AtaResult::Ok);
+
+    FakeChannel hung = with_disk(0, 1000);
+    hung.dev[0].hang_next = true;
+    CHECK(read_dma(hung, 0, 10, 8) == AtaDmaResult::Broken);
+    CHECK_EQ(hung.resets, 1u);
+
+    FakeChannel small = with_disk(0, 1000, 512, false);
+    CHECK(read_dma(small, 0, 0x10000000, 8) == AtaDmaResult::DiskError);
+    CHECK_EQ(bad.violations + fault.violations + dead.violations + small.violations, 0u);
+}
+
+void dma_modes_of_identify() {
+    u16 words[kAtaIdentifyWords];
+    fill_identify(words, 1000, 512, true, "FAKE DISK");
+    CHECK(!parse_ok(words).dma);
+    words[49] |= 1u << 8;
+    CHECK(!parse_ok(words).dma);
+    words[88] = 0x203F;  // Ultra DMA 5 selected, but not said to be valid
+    CHECK(!parse_ok(words).dma);
+    words[53] = 1u << 2;
+    CHECK(parse_ok(words).dma);
+    words[88] = 0x003F;  // supported, none selected
+    CHECK(!parse_ok(words).dma);
+    words[63] = 0x0407;
+    CHECK(parse_ok(words).dma);
+}
+
 }
 
 int main() {
@@ -738,5 +901,9 @@ int main() {
     flushing();
     selection_waits();
     empty_port_beside_a_disk();
+    sectors_in_a_row();
+    reads_by_dma();
+    dma_that_goes_wrong();
+    dma_modes_of_identify();
     return check::finish("test_ata_pio");
 }
