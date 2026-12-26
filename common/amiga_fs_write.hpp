@@ -204,6 +204,8 @@ struct Bitmap {
     u32 page = no_page;
     u32 page_block = 0;
     bool dirty = false;
+    u32 taken = 0;  // blocks taken and freed since the page was written
+    u32 freed = 0;
     u8 buf[block_bytes];
 };
 
@@ -213,7 +215,14 @@ inline FsError flush_bitmap(const AdfVolume& v, Bitmap& bm) {
     }
     seal(bm.buf, 0);
     bm.dirty = false;
-    return put_block(v, bm.page_block, bm.buf);
+    const FsError error = put_block(v, bm.page_block, bm.buf);
+    if (AdfUsage* const usage = v.source.usage; usage != nullptr) {
+        usage->used += bm.taken - bm.freed;
+        usage->known = usage->known && error == FsError::Ok;
+    }
+    bm.taken = 0;
+    bm.freed = 0;
+    return error;
 }
 
 // Page `index` is found through the root, then through the chain of
@@ -295,6 +304,7 @@ inline FsError allocate_block(const AdfVolume& v, Bitmap& bm, u32& out) {
         left -= skip + 1;
         if (number != v.root_block && number != bm.page_block) {
             bm.cursor = number + 1;
+            ++bm.taken;
             out = number;
             return flush_bitmap(v, bm);
         }
@@ -311,7 +321,11 @@ inline FsError free_block(const AdfVolume& v, Bitmap& bm, u32 number) {
     if (error != FsError::Ok) {
         return error;
     }
-    set_free(bm.buf, bit % bm_span, true);
+    const u32 in_page = bit % bm_span;
+    if ((long_at(bm.buf, 1 + in_page / 32) >> (in_page % 32) & 1) == 0) {
+        ++bm.freed;
+    }
+    set_free(bm.buf, in_page, true);
     bm.dirty = true;
     return FsError::Ok;
 }
@@ -769,6 +783,9 @@ inline FsError adf_format(const BlockSource& src, u32 first_block, u32 block_cou
     }
     if (reserved == 0 || block_count <= reserved) {
         return FsError::BadBlock;
+    }
+    if (src.usage != nullptr) {
+        src.usage->known = false;
     }
     const u32 bits = block_count - reserved;
     const u32 pages = (bits - 1) / bm_span + 1;

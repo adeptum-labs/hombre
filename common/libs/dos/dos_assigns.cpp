@@ -1171,6 +1171,10 @@ bool DosOps::inhibit_drive(Dos& d, VolumeId drive, bool on) {
         }
     } else {
         const AdfVolume was = held.held;
+        if (was.source.usage != nullptr) {
+            // A disk tool may have written to it meanwhile.
+            was.source.usage->known = false;
+        }
         result = was.image != nullptr
                      ? adf_mount(was.image, static_cast<usize>(was.block_count) * 512, fresh)
                      : adf_mount_partition(was.source, was.first_block, was.block_count,

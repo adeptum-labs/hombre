@@ -265,6 +265,41 @@ void format_every_type() {
     }
 }
 
+// Over 4 GiB, with a bitmap of thousands of pages: the free blocks are told,
+// and the count that is kept follows what is written and deleted.
+void used_blocks_of_a_large_volume() {
+    constexpr u32 kBlocks = 25165728;  // 12 GiB
+    Disk d(1, kBlocks);
+    const u32 pages = (kBlocks - kReserved - 1) / 4064 + 1;
+    const u32 extensions = (pages - 25 - 1) / 127 + 1;
+    CHECK_EQ(adf_used_blocks(d.v), 1 + pages + extensions);
+
+    AdfUsage usage;
+    AdfVolume kept = d.v;
+    kept.source.usage = &usage;
+    CHECK_EQ(adf_used_blocks(kept), 1 + pages + extensions);
+    CHECK(usage.known);
+    DirEntry dir{};
+    DirEntry file{};
+    CHECK_EQ(adf_create_dir(kept, kept.root_block, "drawer", kToday, dir), FsError::Ok);
+    CHECK_EQ(adf_create_file(kept, dir.header_block, "file", kToday, file), FsError::Ok);
+    const std::vector<u8> data(100 * kBlock, 7);
+    u32 written = 0;
+    CHECK_EQ(adf_write(kept, file.header_block, 0, data.data(), static_cast<u32>(data.size()),
+                       kToday, written),
+             FsError::Ok);
+    CHECK(usage.known);
+    CHECK_EQ(usage.used, 1 + pages + extensions + 1 + 1 + 100 + 1);  // one extension block
+    CHECK_EQ(usage.used, adf_used_blocks(d.v));
+    CHECK_EQ(adf_set_size(kept, file.header_block, 10 * kBlock, kToday), FsError::Ok);
+    CHECK_EQ(usage.used, adf_used_blocks(d.v));
+
+    // A format starts the count anew.
+    CHECK_EQ(adf_format(kept.source, kFirst, kBlocks, kReserved, 1, "Work", kFormatDay),
+             FsError::Ok);
+    CHECK_EQ(adf_used_blocks(kept), 1 + pages + extensions);
+}
+
 void format_refusals() {
     MemoryDevice device;
     device.blocks = 2000;
@@ -1216,6 +1251,7 @@ void a_stamp_by_block_survives_renames() {
 int main() {
     format_every_type();
     format_refusals();
+    used_blocks_of_a_large_volume();
     format_large_volume_with_bitmap_extensions();
     floppy_image_mounts_after_format();
     read_only_volumes();

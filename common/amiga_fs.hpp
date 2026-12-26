@@ -98,6 +98,12 @@ inline const char* fs_error_name(FsError error) {
     return "unknown";
 }
 
+// The used blocks of a volume, once they are counted.
+struct AdfUsage {
+    bool known = false;
+    u32 used = 0;
+};
+
 // A device the volume can be read from: a whole image held in memory leaves
 // `source` unused, a partition is read through it.
 struct BlockSource {
@@ -108,6 +114,9 @@ struct BlockSource {
     bool (*write)(void* ctx, u32 block, const u8* data) = nullptr;
     // Puts every block written so far on the medium; null when writes need no flush.
     bool (*flush)(void* ctx) = nullptr;
+    // Where the count of used blocks is kept, shared by every mount of the
+    // volume; null when it is counted each time.
+    AdfUsage* usage = nullptr;
 };
 
 struct AdfVolume {
@@ -175,9 +184,6 @@ inline constexpr u32 bm_span = bm_longs * 32;
 // A bitmap extension block holds 127 more page pointers and the next
 // extension block in its last long.
 inline constexpr u32 bm_ext_pages = block_longs - 1;
-// The bitmap pages this reader counts; 2048 pages cover a volume of over
-// 4 GiB, the most FFS takes, and a larger volume reports every block used.
-inline constexpr u32 bm_pages_limit = 2048;
 
 inline constexpr u32 t_header = 2;
 inline constexpr u32 t_data = 8;
@@ -431,59 +437,57 @@ inline FsError adf_mount_floppy(const BlockSource& source, u32 blocks, AdfVolume
     return mount_root(volume, boot);
 }
 
-// How many of the volume's blocks are in use, counted from the bitmap its
-// root block names: every block from `reserved` to block_count - 1 has a bit,
-// set while the block is free, and the root block and the bitmap blocks
-// themselves always count as used. Each bitmap page is read once, and the
-// extension chain is followed to the last page. A volume whose bitmap is not
-// marked valid, with bitmap pages that are not blocks of the volume, or with
-// more pages than this reader counts, reports every block used.
-inline u32 adf_used_blocks(const AdfVolume& volume) {
-    using namespace amiga_fs_detail;
-    if (volume.block_count <= volume.reserved) {
-        return 0;
+namespace amiga_fs_detail {
+
+// Calls page(index, block number) for each page of the bitmap in turn, from
+// the root and then the chain of extension blocks. False when the chain ends
+// early or page says so.
+template <typename Page>
+bool for_each_bitmap_page(const AdfVolume& volume, u32 pages, Page page) {
+    u8 buf[block_bytes];
+    const u8* list = block_at(volume, volume.root_block, buf);
+    if (list == nullptr) {
+        return false;
     }
+    const u32 first_extension = long_at(list, l_bm_ext);
+    for (u32 i = 0; i < pages && i < bm_pages_max; ++i) {
+        if (!page(i, long_at(list, l_bm_pages + i))) {
+            return false;
+        }
+    }
+    u32 extension = first_extension;
+    for (u32 done = bm_pages_max; done < pages;) {
+        list = extension == 0 ? nullptr : block_at(volume, extension, buf);
+        if (list == nullptr) {
+            return false;
+        }
+        for (u32 i = 0; i < bm_ext_pages && done < pages; ++i, ++done) {
+            if (!page(done, long_at(list, i))) {
+                return false;
+            }
+        }
+        extension = long_at(list, block_longs - 1);
+    }
+    return true;
+}
+
+// The used blocks by the bitmap on the disk; false when it cannot be counted.
+inline bool count_used_blocks(const AdfVolume& volume, u32& used) {
     const u32 blocks = volume.block_count - volume.reserved;
-    u8 root_buf[block_bytes];
-    const u8* root = block_at(volume, volume.root_block, root_buf);
+    const u32 pages = (blocks - 1) / bm_span + 1;
+    u8 buf[block_bytes];
+    const u8* root = block_at(volume, volume.root_block, buf);
     if (root == nullptr || long_at(root, l_bm_flag) != bm_valid) {
-        return blocks;
+        return false;
     }
-    const u32 pages_needed = (blocks - 1) / bm_span + 1;
-    if (pages_needed > bm_pages_limit) {
-        return blocks;
-    }
-    u32 pages[bm_pages_limit]{};
-    for (u32 i = 0; i < pages_needed && i < bm_pages_max; ++i) {
-        pages[i] = long_at(root, l_bm_pages + i);
-    }
-    u32 next_extension = pages_needed > bm_pages_max ? long_at(root, l_bm_ext) : 0;
-    u8 extension_buf[block_bytes];
-    for (u32 filled = bm_pages_max; filled < pages_needed;) {
-        const u8* extension = block_at(volume, next_extension, extension_buf);
-        if (extension == nullptr) {
-            return blocks;
-        }
-        for (u32 i = 0; i < bm_ext_pages && filled < pages_needed; ++i, ++filled) {
-            pages[filled] = long_at(extension, i);
-        }
-        next_extension = long_at(extension, block_longs - 1);
-        if (filled < pages_needed && next_extension == 0) {
-            return blocks;
-        }
-    }
-    const auto bit_is_set = [](const u8* page, u32 index) {
-        return (long_at(page, 1 + index / 32) & (1u << (index % 32))) != 0;
-    };
-    u32 used = 0;
-    u8 page_buf[block_bytes];
-    for (u32 i = 0; i < pages_needed; ++i) {
-        const u32 covered = blocks - i * bm_span;
-        const u32 count = covered < bm_span ? covered : bm_span;
-        const u8* page = block_at(volume, pages[i], page_buf);
+    used = 0;
+    const bool counted = for_each_bitmap_page(volume, pages, [&](u32 index, u32 number) {
+        const u8* page = block_at(volume, number, buf);
         if (page == nullptr) {
-            return blocks;
+            return false;
         }
+        const u32 covered = blocks - index * bm_span;
+        const u32 count = covered < bm_span ? covered : bm_span;
         u32 free_bits = 0;
         for (u32 l = 0; l * 32 < count; ++l) {
             u32 word = long_at(page, 1 + l);
@@ -497,20 +501,73 @@ inline u32 adf_used_blocks(const AdfVolume& volume) {
             }
         }
         used += count - free_bits;
-        // The root and the bitmap blocks are in use even when their own bits
-        // say otherwise.
-        const u32 start = volume.reserved + i * bm_span;
-        const u32 end = start + count;
-        if (volume.root_block >= start && volume.root_block < end &&
-            bit_is_set(page, volume.root_block - start)) {
-            ++used;
+        return true;
+    });
+    if (!counted) {
+        return false;
+    }
+    // The root and the bitmap pages are in use even when their own bits say
+    // otherwise. Pages mostly follow each other, so the page that has the bits
+    // of one has those of the next.
+    u32 held = ~0u;
+    const auto count_if_free = [&](u32 number) {
+        if (number < volume.reserved || number >= volume.block_count) {
+            return true;
         }
-        for (u32 j = 0; j < pages_needed; ++j) {
-            if (pages[j] != volume.root_block && pages[j] >= start && pages[j] < end &&
-                bit_is_set(page, pages[j] - start)) {
-                ++used;
+        const u32 bit = number - volume.reserved;
+        if (bit / bm_span != held) {
+            held = ~0u;
+            bool read = false;
+            (void)for_each_bitmap_page(volume, pages, [&](u32 index, u32 at) {
+                if (index != bit / bm_span) {
+                    return true;
+                }
+                const u8* page = block_at(volume, at, buf);
+                if (page != nullptr && page != buf) {
+                    __builtin_memcpy(buf, page, block_bytes);
+                }
+                read = page != nullptr;
+                return false;
+            });
+            if (!read) {
+                return false;
             }
+            held = bit / bm_span;
         }
+        const u32 in_page = bit % bm_span;
+        used += (long_at(buf, 1 + in_page / 32) >> (in_page % 32)) & 1;
+        return true;
+    };
+    return count_if_free(volume.root_block) &&
+           for_each_bitmap_page(volume, pages, [&](u32, u32 number) {
+               return number == volume.root_block || count_if_free(number);
+           });
+}
+
+}
+
+// How many of the volume's blocks are in use, by the bitmap its root block
+// names: every block from `reserved` to block_count - 1 has a bit, set while
+// the block is free, and the root block and the bitmap pages themselves
+// always count as used. A volume whose bitmap is not marked valid, or has
+// pages that are not blocks of the volume, reports every block used.
+//
+// A large disk has tens of thousands of pages, so a source with a place for
+// the count is read through once, and the writes keep the count right.
+inline u32 adf_used_blocks(const AdfVolume& volume) {
+    if (volume.block_count <= volume.reserved) {
+        return 0;
+    }
+    AdfUsage* const usage = volume.image == nullptr ? volume.source.usage : nullptr;
+    if (usage != nullptr && usage->known) {
+        return usage->used;
+    }
+    u32 used = 0;
+    if (!amiga_fs_detail::count_used_blocks(volume, used)) {
+        return volume.block_count - volume.reserved;
+    }
+    if (usage != nullptr) {
+        *usage = AdfUsage{true, used};
     }
     return used;
 }

@@ -60,6 +60,7 @@ struct PartitionWindow {
 };
 
 constinit PartitionWindow partition_sources[kMaxHardVolumes]{};
+constinit AdfUsage partition_usage[kMaxHardVolumes]{};
 
 // A scsi.device unit: a stretch of one disk, through the disk's cache.
 struct UnitWindow {
@@ -476,9 +477,11 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
             source.base = part.disk_first_sector;
             source.count = part.part.block_count;
             source.writable = writable;
+            partition_usage[mounted] = AdfUsage{};
             const BlockSource block_source{&source, read_partition,
                                            writable ? write_partition : nullptr,
-                                           writable ? flush_partition : nullptr};
+                                           writable ? flush_partition : nullptr,
+                                           &partition_usage[mounted]};
 
             const FsError error = adf_mount_partition(block_source, 0, part.part.block_count,
                                                       part.part.reserved, volume.volume);
@@ -528,6 +531,8 @@ u32 hard_disks_mount(const Disk* disks, u32 disk_count, PhysAllocator& pages, Ha
         assign_device(out, mounted, blanks[i].volume.device, volume.device);
         partition_sources[mounted] = blanks[i].source;
         volume.volume.source.ctx = &partition_sources[mounted];
+        partition_usage[mounted] = AdfUsage{};
+        volume.volume.source.usage = &partition_usage[mounted];
         ++mounted;
     }
     return mounted;
