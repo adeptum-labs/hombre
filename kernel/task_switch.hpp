@@ -55,8 +55,9 @@ extern "C" void task_entry_trampoline();
 // each stack inside kTaskStackBase..kTaskStackEnd. A stack belongs to a
 // context: a task's, numbered as its slot, or a processor's own, from
 // kCoreContext on. The records grow with the contexts, as far as the heap
-// allows. One caller at a time changes them; saved_rsp() and bottom_holding()
-// may be called meanwhile from any processor.
+// allows, up to the 65,536 of each kind that a SlotTable can name. One caller
+// at a time changes them; saved_rsp() and bottom_holding() may be called
+// meanwhile from any processor.
 class TaskStacks {
 public:
     using FreePageFn = void (*)(void* ctx, u64 phys);
@@ -80,9 +81,7 @@ public:
         flush_range_ = flush_range;
         free_ctx_ = free_ctx;
         tasks_.clear();
-        for (Context& c : cores_) {
-            c = Context{};
-        }
+        cores_.clear();
         vslots_.clear();
         free_from_ = 0;
         initialised_ = true;
@@ -98,7 +97,7 @@ public:
     bool reserve(u32 id) {
         const u32 vslot = next_free_vslot();
         return (id < kCoreContext ? tasks_.reserve(id)
-                                  : id - kCoreContext < Scheduler::kMaxCores) &&
+                                  : cores_.reserve(id - kCoreContext)) &&
                vslot != kNoSlot && vslots_.reserve(vslot);
     }
 
@@ -281,7 +280,7 @@ private:
         if (id < kCoreContext) {
             return tasks_.get(id);
         }
-        return id - kCoreContext < Scheduler::kMaxCores ? &cores_[id - kCoreContext] : nullptr;
+        return cores_.get(id - kCoreContext);
     }
     Context* context_of(u32 id) {
         return const_cast<Context*>(static_cast<const TaskStacks*>(this)->context_of(id));
@@ -399,7 +398,7 @@ private:
     FlushRangeFn flush_range_ = nullptr;
     void* free_ctx_ = nullptr;
     SlotTable<Context> tasks_;
-    Context cores_[Scheduler::kMaxCores]{};
+    SlotTable<Context> cores_;
     SlotTable<Vslot> vslots_;
     // No vslot below is free.
     u32 free_from_ = 0;

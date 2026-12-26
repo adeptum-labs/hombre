@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include "../core_set.hpp"
+#include "../per_core.hpp"
 #include "../sched.hpp"
 #include "../types.hpp"
 #include "cpu.hpp"
@@ -281,9 +283,6 @@ public:
 
     using PreemptHook = void (*)(void* ctx);
 
-    static constexpr u32 kMaxCores = Scheduler::kMaxCores;
-    static_assert(kMaxCores <= 32, "a processor is a bit of a u32");
-
     // How long pause_world waits before it reports the processors that stay,
     // and the most of it that one reading of the clock after another adds.
     static constexpr u64 kPauseLimitUs = 5000000;
@@ -304,7 +303,7 @@ public:
     // without the lock if may_release allows it, and takes it again as the
     // chain ends. Without a host the one processor chains the same way.
     struct CoreHost {
-        // The calling processor, below kMaxCores.
+        // The calling processor, below cores.
         u32 (*core)(void* ctx) = nullptr;
         // Whether the running task's code may go on without the lock. Asked
         // with the lock held before each chain of an open run; any other run
@@ -346,9 +345,11 @@ public:
         // without it or without no_answer, leaves that wait without a limit.
         u64 (*now_us)(void* ctx) = nullptr;
         // Called with the lock held once pause_world has waited five seconds,
-        // with a bit set for each processor still in translated code. It is
-        // meant to end the machine; should it return, the wait starts over.
-        void (*no_answer)(void* ctx, u32 cores) = nullptr;
+        // with the processors still in translated code. It is meant to end
+        // the machine; should it return, the wait starts over.
+        void (*no_answer)(void* ctx, const CoreSet& cores) = nullptr;
+        // How many processors there are, numbered from 0.
+        u32 cores = 1;
     };
 
     // What a processor needs of its host to halt in a loop that only waits.
@@ -565,8 +566,9 @@ public:
     // before a second processor calls the Jit. A change of window drops every
     // block. Attention raised and not yet taken is then every processor's.
     // False, leaving host and window as they were, if a function is missing,
-    // the window does not lie in guest memory above address 2, or the code
-    // region has no room for the routines that reach it.
+    // there is no memory for the host's processors, the window does not lie in
+    // guest memory above address 2, or the code region has no room for the
+    // routines that reach it.
     bool set_core_host(const CoreHost& host);
 
     // Makes the processor end its chain of blocks and call the preempt hook:
@@ -652,12 +654,12 @@ public:
     // native library time is not counted. They may be read from any
     // processor without a lock.
     u64 cycles_run(u32 core) const {
-        return core < kMaxCores ? __atomic_load_n(&cores_[core].ran_cycles, __ATOMIC_RELAXED) : 0;
+        const Core* const c = cores_.get(core);
+        return c != nullptr ? __atomic_load_n(&c->ran_cycles, __ATOMIC_RELAXED) : 0;
     }
     u64 cycles_run_paced(u32 core) const {
-        return core < kMaxCores
-                   ? __atomic_load_n(&cores_[core].ran_paced_cycles, __ATOMIC_RELAXED)
-                   : 0;
+        const Core* const c = cores_.get(core);
+        return c != nullptr ? __atomic_load_n(&c->ran_paced_cycles, __ATOMIC_RELAXED) : 0;
     }
 
     // The cycles charged to the running task's clock, as its last chain left
@@ -834,9 +836,10 @@ private:
     };
 
     bool shared() const { return host_.core != nullptr; }
-    // A bit for each processor but own that is in translated code without the
-    // lock.
-    u32 others_in_translated_code(u32 own) const;
+    // How many processors take part.
+    u32 core_count() const { return shared() ? cores_.size() : 1; }
+    // Whether a processor but own is in translated code without the lock.
+    bool others_in_translated_code(u32 own) const;
     void wait_for_cores_to_leave(u32 own);
     Core& own_core() { return cores_[shared() ? host_.core(host_.ctx) : 0]; }
     static bool take_event(Core& core, u32 event);
@@ -1014,7 +1017,9 @@ private:
     CoreHost host_{};
     // Counts the blocks added. Any of them may lie where other code was.
     u64 published_ = 0;
-    Core cores_[kMaxCores]{};
+    PerCore<Core> cores_;
+    // Those no_answer is told of; room for it is made with the processors'.
+    CoreSet silent_;
     // The loops that only wait among the blocks: for each slot, 0 or one
     // more than the loop's index. A loop's entry is written before its slot
     // names it and stays as it is while that slot's block is there. A game

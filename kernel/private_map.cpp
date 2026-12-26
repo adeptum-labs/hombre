@@ -23,8 +23,10 @@
 
 #include "private_map.hpp"
 
+#include "../common/core_set.hpp"
 #include "../common/high_pool.hpp"
 #include "../common/paging.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "../common/table_memory.hpp"
 #include "guest_map.hpp"
@@ -50,10 +52,11 @@ constexpr u32 kNoCore = ~u32{0};
 
 // A space's two PDs, and the processors that show it. Each lives in a
 // block of its own from create to destroy, so a view that names it always
-// names live tables.
+// names live tables. The library lock is held wherever the processors are
+// changed or looked at.
 struct SpaceTables {
     u64 pd[kTables]{};
-    u64 cpus = 0;
+    CoreSet cpus;
 };
 
 // A processor's own tables, and the tables of the space it shows.
@@ -63,11 +66,9 @@ struct View {
     SpaceTables* shown = nullptr;
 };
 
-static_assert(kMaxCpus <= 64, "a space's processors are a 64-bit mask");
-
 constinit PhysAllocator* allocator = nullptr;
 constinit HighPool* pool = nullptr;
-constinit View views[kMaxCpus]{};
+constinit PerCore<View> views;
 constinit bool ready = false;
 
 u64* table(u64 phys) {
@@ -135,6 +136,11 @@ u32 blocks_left(void*) {
     return pool->free_blocks();
 }
 
+void give_tables(SpaceTables* s) {
+    s->~SpaceTables();
+    TableMemory::give(s);
+}
+
 // The PDs come only from above the kernel's floor: programs may make as
 // many spaces as they like, and the floor is for allocations that cannot
 // fail.
@@ -144,13 +150,17 @@ void* create(void*) {
         return nullptr;
     }
     SpaceTables* s = ::new (memory) SpaceTables{};
+    if (!s->cpus.reserve(smp_cpu_count())) {
+        give_tables(s);
+        return nullptr;
+    }
     for (u32 i = 0; i < kTables; ++i) {
         s->pd[i] = allocator->alloc_pages_above_floor(1, kKernelFloorPages);
         if (s->pd[i] == 0) {
             for (u32 j = 0; j < i; ++j) {
                 allocator->free_pages(s->pd[j], 1);
             }
-            TableMemory::give(memory);
+            give_tables(s);
             return nullptr;
         }
     }
@@ -167,23 +177,21 @@ void unmap(void*, void* tables, u32 first, u32 count) {
     for (u32 unit = first; unit < first + count; ++unit) {
         unit_entry(s, unit) = 0;
     }
-    if (s.cpus != 0) {
+    if (s.cpus.any()) {
         tlb_shootdown_cpus(s.cpus, window_virt(first), u64{count} * kPagesPerUnit);
     }
 }
 
-// Every view that shows the tables has its bit in cpus, so none names
-// them afterwards.
+// Every view that shows the tables is one of cpus, so none names them
+// afterwards.
 void destroy(void*, void* tables) {
     SpaceTables& s = tables_of(tables);
-    for (u32 cpu = 0; cpu < kMaxCpus; ++cpu) {
-        if ((s.cpus >> cpu & 1) != 0) {
-            views[cpu].guest[kFirstEntry] = 0;
-            views[cpu].guest[kFirstEntry + 1] = 0;
-            views[cpu].shown = nullptr;
-        }
-    }
-    if (s.cpus != 0) {
+    s.cpus.for_each([](u32 cpu) {
+        views[cpu].guest[kFirstEntry] = 0;
+        views[cpu].guest[kFirstEntry + 1] = 0;
+        views[cpu].shown = nullptr;
+    });
+    if (s.cpus.any()) {
         tlb_shootdown_cpus(s.cpus, window_virt(0), u64{kPrivateUnits} * kPagesPerUnit);
     }
     for (u64 pd : s.pd) {
@@ -191,7 +199,7 @@ void destroy(void*, void* tables) {
             allocator->free_pages(pd, 1);
         }
     }
-    TableMemory::give(&s);
+    give_tables(&s);
 }
 
 // Shows the space here. A processor keeps showing the last space until
@@ -203,14 +211,13 @@ void install(void*, void* tables) {
     if (v.guest == nullptr || v.shown == s) {
         return;
     }
-    const u64 bit = u64{1} << cpu;
     if (v.shown != nullptr) {
-        v.shown->cpus &= ~bit;
+        v.shown->cpus.put(cpu, false);
     }
     v.guest[kFirstEntry] = s->pd[0] | kTableFlags;
     v.guest[kFirstEntry + 1] = s->pd[1] | kTableFlags;
     v.shown = s;
-    s->cpus |= bit;
+    s->cpus.put(cpu, true);
     // Drops what this processor cached of the space it showed before.
     load_root(v.root);
 }
@@ -239,8 +246,12 @@ bool private_map_init(PhysAllocator& pages, HighPool& high) {
             return false;
         }
     }
+    if (!views.reserve(smp_cpu_count())) {
+        serial::write("memory: no private window, no memory for its tables\n");
+        return false;
+    }
     u32 count = 0;
-    for (u32 cpu = 0; cpu < kMaxCpus; ++cpu) {
+    for (u32 cpu = 0; cpu < smp_cpu_count(); ++cpu) {
         if (!runs_tasks(cpu)) {
             continue;
         }

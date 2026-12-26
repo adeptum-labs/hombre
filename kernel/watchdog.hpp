@@ -38,6 +38,10 @@
 
 namespace hombre {
 
+// Makes room for the watches of the processors below count. False when there
+// is no memory. Before any other processor is online.
+bool watchdog_reserve(u32 count);
+
 // Starts the watch, once every processor's timer runs.
 void watchdog_arm();
 

@@ -25,6 +25,7 @@
 #include "monitor/monitor_snapshot.hpp"
 #include "monitor/monitor_ui.hpp"
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <string>
@@ -124,8 +125,13 @@ u32 kinds(const MonitorView& view, MonitorPartKind kind) {
     return found;
 }
 
+bool overlap(const Rect& a, const Rect& b) {
+    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+}
+
 MonitorSnapshot sample_snapshot() {
     MonitorSnapshot snapshot;
+    CHECK(snapshot.cpus.reserve(32));
     snapshot.uptime_us = 761000000;
     snapshot.cpu_count = 4;
     snapshot.cpus[0] = MonitorCpu{0, true, 684};
@@ -206,20 +212,63 @@ void main_window_shows_cpu_memory_lists_and_drives() {
     CHECK_EQ(parts_with_text(view, "monitor ready"), 1u);
 }
 
-void many_cores_are_summarised() {
-    MonitorSnapshot snapshot = sample_snapshot();
-    snapshot.cpu_count = MonitorSnapshot::kMaxCpus;
-    for (u32 i = 0; i < snapshot.cpu_count; ++i) {
-        snapshot.cpus[i] = MonitorCpu{i, true, 500};
-    }
-    MonitorView view;
-    MonitorUi ui;
-    ui.reset();
-    ui.layout(snapshot, view);
+// Past 32 processors a gauge stands for each, or for as many neighbours as it
+// takes to show them all in four rows; the numbers in front say where a row
+// starts.
+void more_than_32_cores_share_the_gauges() {
+    struct Case {
+        u32 cores, gauges, off, rows, second_row;
+    };
+    for (const Case& c : {Case{33, 32, 1, 3, 16}, Case{64, 63, 1, 4, 16}, Case{65, 33, 0, 3, 32},
+                          Case{100, 50, 0, 4, 32}, Case{300, 60, 0, 4, 80},
+                          Case{65536, 64, 0, 4, 16384}}) {
+        MonitorSnapshot snapshot = sample_snapshot();
+        CHECK(snapshot.cpus.reserve(c.cores));
+        snapshot.cpu_count = c.cores;
+        snapshot.task_cores = c.cores;
+        for (u32 i = 0; i < c.cores; ++i) {
+            // One is off, and one is all there is to do.
+            snapshot.cpus[i] = MonitorCpu{i, i != 20, i == c.cores - 1 ? 1000u : 0u};
+        }
+        snapshot.task_count = MonitorSnapshot::kMaxRows;
+        MonitorView view;
+        MonitorUi ui;
+        ui.reset();
+        ui.layout(snapshot, view);
 
-    CHECK_EQ(parts_with_text(view, "+33"), 1u);
-    CHECK_EQ(kinds(view, MonitorPartKind::Gauge), 31u);
+        CHECK(view.count < MonitorView::kMaxParts);
+        CHECK_EQ(kinds(view, MonitorPartKind::Gauge), c.gauges);
+        CHECK_EQ(parts_with_text(view, "off"), c.off);
+        CHECK_EQ(parts_with_text(view, "    0"), 1u);
+        std::string second = std::to_string(c.second_row);
+        second.insert(0, 5 - second.size(), ' ');
+        CHECK_EQ(parts_with_text(view, second.c_str()), 1u);
+        const MonitorPart* group = find_kind(view, MonitorPartKind::Group);
+        CHECK(group != nullptr);
+        u32 busy = 0;
+        i32 lowest = 0;
+        for (u32 i = 0; i < view.count; ++i) {
+            const MonitorPart& a = view.parts[i];
+            if (a.kind != MonitorPartKind::Gauge) {
+                continue;
+            }
+            busy += a.permille != 0;
+            lowest = std::max(lowest, a.box.y0);
+            CHECK(a.box.x0 >= group->box.x0 + 4 && a.box.x1 <= group->box.x1 - 4);
+            CHECK(a.box.y0 > group->box.y0 && a.box.y1 < group->box.y1);
+            for (u32 j = 0; j < view.count; ++j) {
+                const MonitorPart& b = view.parts[j];
+                const Rect near{a.box.x0 - 1, a.box.y0, a.box.x1 + 1, a.box.y1};
+                CHECK(i == j || b.kind == MonitorPartKind::Window ||
+                      b.kind == MonitorPartKind::Group || !overlap(near, b.box));
+            }
+        }
+        CHECK_EQ(busy, c.cores == 65536 ? 0u : 1u);
+        CHECK_EQ(lowest, group->box.y0 + 16 + static_cast<i32>(c.rows - 1) * 12);
+        CHECK(view.find(MonitorAction::SelectTask, 11) != nullptr);
+    }
 }
+
 
 // The core column holds the processor that runs the task, in brackets the one
 // it last ran on, and a dash for a task that never ran, each ending where the
@@ -227,7 +276,7 @@ void many_cores_are_summarised() {
 void core_column_says_where_each_task_runs_or_last_ran() {
     MonitorSnapshot snapshot = sample_snapshot();
     snapshot.task_count = 5;
-    const auto task = [&](u32 slot, TaskState state, i8 core, i8 last_core, u32 permille) {
+    const auto task = [&](u32 slot, TaskState state, i32 core, i32 last_core, u32 permille) {
         snapshot.tasks[slot] = MonitorTask{slot, 0x1000 * (slot + 1), "t", state, false, 0,
                                            permille, false, false, core, last_core};
     };
@@ -256,10 +305,9 @@ void core_column_says_where_each_task_runs_or_last_ran() {
     CHECK(std::string(text) == "(31)");
     monitor_core_text(snapshot.tasks[2], text);
     CHECK(std::string(text) == "-");
-}
-
-bool overlap(const Rect& a, const Rect& b) {
-    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+    task(1, TaskState::Waiting, -1, 65535, 3);
+    monitor_core_text(snapshot.tasks[1], text);
+    CHECK(std::string(text) == "(65535)");
 }
 
 // From 1 to 32 processors each has a cell of its own: its number, a gauge and
@@ -958,7 +1006,7 @@ void a_stopped_machine_shows_what_failed() {
 int main() {
     further_tasks_are_counted_above_the_list();
     main_window_shows_cpu_memory_lists_and_drives();
-    many_cores_are_summarised();
+    more_than_32_cores_share_the_gauges();
     cores_are_numbered_and_apart();
     core_column_says_where_each_task_runs_or_last_ran();
     every_core_count_up_to_32_shows_each_core();

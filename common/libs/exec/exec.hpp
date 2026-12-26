@@ -23,10 +23,12 @@
 
 #pragma once
 
+#include "../../core_set.hpp"
 #include "../../high_figures.hpp"
 #include "../../library_lock.hpp"
 #include "../../m68k/cpu.hpp"
 #include "../../m68k/jit.hpp"
+#include "../../per_core.hpp"
 #include "../../private_spaces.hpp"
 #include "../../sched.hpp"
 #include "../../addr_index.hpp"
@@ -343,8 +345,8 @@ struct TaskHost {
     LibraryLock<>* lock = nullptr;
     // The calling processor, below core_count.
     u32 (*core)(void* ctx) = nullptr;
-    // How many processors run tasks, numbered from 0, Scheduler::kMaxCores
-    // at most.
+    // How many processors run tasks, numbered from 0. It does not grow once
+    // init has been called.
     u32 (*core_count)(void* ctx) = nullptr;
     // Interrupts another processor, which ends its halt.
     void (*kick)(void* ctx, u32 core) = nullptr;
@@ -369,11 +371,10 @@ struct TaskHost {
     // in between. Where interrupts are off as it is called, it does not halt.
     // Optional: without it a processor that waits for the lock looks on.
     void (*park)(void* ctx, u32 core) = nullptr;
-    // Reports processors, a bit set for each, that did not leave translated
-    // code in time while the caller waited for them by now_us. It is meant to
-    // end the machine. Optional: without it, or without now_us, the wait has
-    // no limit.
-    void (*no_answer)(void* ctx, u32 cores) = nullptr;
+    // Reports the processors that did not leave translated code in time while
+    // the caller waited for them by now_us. It is meant to end the machine.
+    // Optional: without it, or without now_us, the wait has no limit.
+    void (*no_answer)(void* ctx, const CoreSet& cores) = nullptr;
     // Makes room for what the host keeps of task id, before the task is made:
     // false when there is no memory for it. Optional.
     bool (*reserve)(void* ctx, u32 id) = nullptr;
@@ -476,8 +477,8 @@ struct TaskInfo {
     bool disable = false;
     bool suspended = false;
     // The processor that runs it and the one it last ran on, -1 for none.
-    i8 core = -1;
-    i8 last_core = -1;
+    i32 core = -1;
+    i32 last_core = -1;
 };
 
 // What ended a wait_native.
@@ -1826,6 +1827,9 @@ private:
     // Takes a task shown so off TaskReady again; any other is left alone.
     void hide_task(u32 slot);
     bool shown(u32 slot) const;
+    // Makes room for what is kept of each of the host's processors. False
+    // when there is no memory.
+    bool reserve_cores();
     void reap_removed();
     // Makes room for one more task: its slot, its context and what the host
     // keeps of it. False when there is no memory; what was made stays for
@@ -2249,25 +2253,27 @@ private:
     // What each processor's own stack is loaded with, and the 68000 stack it
     // has there for what a poll runs.
     static constexpr u32 kOwnStackBytes = 4096;
-    TaskContext own_contexts_[Scheduler::kMaxCores]{};
-    // The slots of the tasks that list_tasks_elsewhere put on TaskReady,
-    // each plus one, 0 for a free place: no processor runs more than one.
-    u32 shown_[Scheduler::kMaxCores]{};
+    PerCore<TaskContext> own_contexts_;
+    // The slots of the tasks that list_tasks_elsewhere put on TaskReady, the
+    // first shown_count_ of them: no processor runs more than one.
+    PerCore<u32> shown_;
+    u32 shown_count_ = 0;
+    // Where it puts the slots in order.
+    PerCore<u32> running_;
     SlotList<SemWaitQueue> sem_queues_;
     // The sleeper due first, -1 for none.
     i32 sleep_head_ = -1;
     // A switch that is due, one for each processor.
-    bool pending_switch_[Scheduler::kMaxCores]{};
+    PerCore<bool> pending_switch_;
     // Set by init for a host of several processors.
     bool multi_ = false;
     // Counts the kicks of each processor, which its halt looks at.
-    u32 kicks_[Scheduler::kMaxCores]{};
-    // The processors that wait for the lock, a bit for each, and what the
-    // waits came to; only its holder adds to the figures.
-    u32 waiting_ = 0;
-    // The processors whose Forbid waits for a list's writer, a bit for each;
-    // under the lock.
-    u32 gate_waiters_ = 0;
+    PerCore<u32> kicks_;
+    // The processors that wait for the lock, and what the waits came to; only
+    // its holder adds to the figures.
+    CoreSet waiting_;
+    // The processors whose Forbid waits for a list's writer; under the lock.
+    CoreSet gate_waiters_;
     LockStats lock_stats_{};
     void (*rescue_source_)(void* ctx) = nullptr;
     void* rescue_source_ctx_ = nullptr;
@@ -2277,10 +2283,11 @@ private:
     // for it, and how long it waits before it has a turn.
     static constexpr u64 kLookUs = 50;
     static constexpr u64 kTurnAfterUs = 1000;
-    // The processors that halt in idle_core and were not kicked since.
-    u32 idle_cores_ = 0;
-    // Those whose latest halt there was to keep their task.
-    u32 keeping_cores_ = 0;
+    // The processors that halt in idle_core and were not kicked since; under
+    // the lock.
+    CoreSet idle_cores_;
+    // Those whose latest halt there was to keep their task; under the lock.
+    CoreSet keeping_cores_;
     bool softint_logged_ = false;
     bool user_state_logged_ = false;
     // Whether a node may wait on a SoftInts list; whether a handler runs from

@@ -415,7 +415,7 @@ struct ExecOps {
         const TaskHost& host = of(ctx).task_host_;
         return host.now_us(host.ctx);
     }
-    static void no_answer_hook(void* ctx, u32 cores) {
+    static void no_answer_hook(void* ctx, const CoreSet& cores) {
         const TaskHost& host = of(ctx).task_host_;
         host.no_answer(host.ctx, cores);
     }

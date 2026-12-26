@@ -141,6 +141,11 @@ void monitor_core_tick();
 // their normal rate again.
 void monitor_core_slowed(bool slow);
 
+// Makes room for the figures of the processors below count, before
+// monitor_reserve_task and before any but the first runs. False when there is
+// no memory.
+bool monitor_reserve_cpus(u32 count);
+
 // Makes room for the CPU counts of the task in the scheduler slot, before the
 // task is made: no interrupt allocates. False when there is no memory.
 bool monitor_reserve_task(u32 slot);

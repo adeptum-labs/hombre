@@ -672,7 +672,7 @@ void ExecOps::set_task_pri_lvo(void* ctx, Machine& m) {
 u32 ExecOps::find_running(Exec& e, Bus& b, u32 name) {
     // The one in the lowest slot, where several have the name.
     i32 found = -1;
-    for (u32 core = 0; core < Scheduler::kMaxCores && b.ok(); ++core) {
+    for (u32 core = 0; core < e.sched_.core_count() && b.ok(); ++core) {
         const i32 id = e.sched_.running_on(core);
         if (id < 0 || (found >= 0 && id > found) || e.tasks_[id].task_addr == 0) {
             continue;
@@ -1277,7 +1277,7 @@ bool Exec::task_info(u32 slot, TaskInfo& out) const {
     out.priority = s.priority;
     out.suspended = s.suspended;
     // A task that waits where its processor halts is no longer run by it.
-    out.core = s.state == TaskState::Running ? s.core : static_cast<i8>(-1);
+    out.core = s.state == TaskState::Running ? s.core : -1;
     out.last_core = s.last_core;
 
     // The monitor reads from the interrupt: a fault must not reach the CPU

@@ -59,7 +59,10 @@ void panic_begin();
 // True once a CPU reports a fatal error.
 bool panic_underway();
 
-// The CPU that reports, kMaxCpus while none does.
+// The number of no CPU.
+inline constexpr u32 kNoCpu = ~u32{0};
+
+// The CPU that reports, kNoCpu while none does.
 u32 panic_reporter();
 
 // Makes the calling CPU the one that reports, for the boot CPU that took the

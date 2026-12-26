@@ -24,7 +24,9 @@
 #include "watchdog.hpp"
 
 #include "../common/format.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
+#include "../common/watch_round.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
 #include "failsafe.hpp"
@@ -60,12 +62,14 @@ struct Watch {
     u64 stop_sent_us;
     // A stall with interrupts on was told of.
     bool stall_told;
+    // Which processors its own ticks look at.
+    WatchRound round;
 };
 
 constinit bool armed = false;
 // One processor alone has none to watch it but its cycle counter.
 constinit bool cycle_watch = false;
-constinit Watch watches[kMaxCpus]{};
+constinit PerCore<Watch> watches;
 
 bool advance(Watch& watch, u32 from, u32 to) {
     return __atomic_compare_exchange_n(&watch.stage, &from, to, false, __ATOMIC_ACQ_REL,
@@ -213,17 +217,24 @@ void note_beat(Watch& own, u64 now) {
 
 }
 
+bool watchdog_reserve(u32 count) {
+    return watches.reserve(count);
+}
+
 void watchdog_arm() {
     const u64 now = clock_us();
-    for (Watch& watch : watches) {
+    for (u32 cpu = 0; cpu < watches.size(); ++cpu) {
+        Watch& watch = watches[cpu];
         // Only the processors whose timers beat are watched.
         if (__atomic_load_n(&watch.beat_us, __ATOMIC_ACQUIRE) != 0) {
             __atomic_store_n(&watch.beat_us, now, __ATOMIC_RELEASE);
         }
         __atomic_store_n(&watch.stage, static_cast<u32>(kQuiet), __ATOMIC_RELEASE);
+        // No tick goes round before the watch is armed below.
+        watch.round.start(cpu);
     }
     __atomic_store_n(&armed, true, __ATOMIC_RELEASE);
-    if (smp_online_mask() == 1) {
+    if (smp_online_cpus().next_after(0) == 0) {
         cycle_watch = apic_cycle_nmi_start();
         serial::write(cycle_watch ? "smp: the cycle counter watches cpu 0 for hangs\n"
                                   : "smp: nothing watches cpu 0 for hangs\n");
@@ -240,16 +251,12 @@ void watchdog_alive() {
 void watchdog_tick(const TrapFrame&) {
     const u32 self = this_cpu().cpu_id;
     const u64 now = clock_us();
-    note_beat(watches[self], now);
+    Watch& own = watches[self];
+    note_beat(own, now);
     if (!__atomic_load_n(&armed, __ATOMIC_ACQUIRE) || panic_underway()) {
         return;
     }
-    const u64 online = smp_online_mask();
-    for (u32 cpu = 0; cpu < kMaxCpus; ++cpu) {
-        if (cpu != self && (online >> cpu & 1) != 0) {
-            look_at(cpu, now);
-        }
-    }
+    own.round.tick(self, smp_cpu_count(), [now](u32 cpu) { look_at(cpu, now); });
 }
 
 bool watchdog_nmi(const TrapFrame& frame) {

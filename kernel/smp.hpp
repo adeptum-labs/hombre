@@ -24,12 +24,10 @@
 #pragma once
 
 #include "../common/boot_info.hpp"
+#include "../common/core_set.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
-
-// The most CPUs the kernel starts, the boot core included.
-inline constexpr u32 kMaxCpus = 32;
 
 struct PerCpu;
 
@@ -40,13 +38,20 @@ void smp_register_boot_cpu(PerCpu& cpu);
 // Starts every enabled application processor the MADT lists and leaves each
 // in an interrupt-enabled halt loop with its timer running. Also brings their
 // time stamp counters in line with the boot core's, and keeps the clock from
-// going back if they still differ. Call once, after the boot core's APIC is up
-// and interrupts are on, and before the boot disk work.
+// going back if they still differ. What the kernel keeps for each CPU gets its
+// memory here, before the first of them runs: no interrupt, panic or failsafe
+// allocates it. Without the memory the boot core stays alone. Call once, after
+// the boot core's APIC is up and interrupts are on, and before the boot disk
+// work.
 void smp_start_aps(const BootInfo& info);
 
-// The online CPUs: bit n names cpu n. The boot core, cpu 0, is one until it
-// halts for good.
-u64 smp_online_mask();
+// How many CPUs this machine may have, online or not, numbered from 0: every
+// CPU's number is below it. 1 until smp_start_aps has made room for the
+// others.
+u32 smp_cpu_count();
+
+// The online CPUs. The boot core, cpu 0, is one until it halts for good.
+const CoreSet& smp_online_cpus();
 
 // The PerCpu of an online CPU, nullptr for any other number.
 PerCpu* smp_cpu(u32 cpu_id);

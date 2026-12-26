@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "libs/chrome_palette.hpp"
 #include "monitor/bitmap_surface.hpp"
 #include "monitor/monitor_paint.hpp"
@@ -73,6 +74,7 @@ void set_text(char (&destination)[N], const char* text) {
 MonitorSnapshot sample_snapshot() {
     MonitorSnapshot snapshot;
     snapshot.uptime_us = 761000000;
+    CHECK(snapshot.cpus.reserve(4));
     snapshot.cpu_count = 4;
     snapshot.cpus[0] = MonitorCpu{0, true, 684};
     snapshot.cpus[1] = MonitorCpu{1, false, 0};
@@ -906,8 +908,11 @@ void odd_input_stays_in_bounds() {
             task.name[31] = '\0';
             task.suspended = i % 2 == 0;
         }
-        rig.snapshot.cpu_count = MonitorSnapshot::kMaxCpus;
-        for (u32 i = 0; i < MonitorSnapshot::kMaxCpus; ++i) {
+        constexpr u32 kCpus = 64;
+        CHECK(rig.snapshot.cpus.reserve(kCpus));
+        // More than there is room for.
+        rig.snapshot.cpu_count = kCpus + 36;
+        for (u32 i = 0; i < kCpus; ++i) {
             rig.snapshot.cpus[i] = MonitorCpu{i, i % 3 != 0, i * 20};
         }
         rig.layout();
@@ -1006,6 +1011,30 @@ void paint_marks_selected_row_and_dialog() {
              chrome::kFrameLight);
 }
 
+void a_cleared_snapshot_keeps_the_room_for_processors() {
+    static MonitorSnapshot snapshot;
+    CHECK(snapshot.cpus.reserve(72));
+    const MonitorCpu* const last = &snapshot.cpus[71];
+    snapshot.cpus[0].busy_permille = 5;
+    snapshot.cpus[71].busy_permille = 7;
+    snapshot.cpu_count = 72;
+    snapshot.task_count = 3;
+    snapshot.failure_lines = 2;
+    // A stopped machine clears it before every look, with no memory to be had.
+    const FailingMemory none(0);
+    for (u32 i = 0; i < 2; ++i) {
+        clear_snapshot(snapshot);
+        CHECK_EQ(snapshot.cpus.size(), 72u);
+        CHECK(&snapshot.cpus[71] == last);
+        CHECK_EQ(snapshot.cpus[0].busy_permille, 0u);
+        CHECK_EQ(snapshot.cpus[71].busy_permille, 0u);
+        CHECK_EQ(snapshot.cpu_count, 0u);
+        CHECK_EQ(snapshot.task_count, 0u);
+        CHECK_EQ(snapshot.failure_lines, 0u);
+        CHECK_EQ(snapshot.volume, 100u);
+    }
+}
+
 }
 
 int main() {
@@ -1039,5 +1068,6 @@ int main() {
     odd_input_stays_in_bounds();
     placement_scales_and_centres();
     paint_marks_selected_row_and_dialog();
+    a_cleared_snapshot_keeps_the_room_for_processors();
     return check::finish("test_monitor_view");
 }

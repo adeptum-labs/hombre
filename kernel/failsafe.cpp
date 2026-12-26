@@ -27,6 +27,7 @@
 #include "../common/irq_ring.hpp"
 #include "../common/monitor/machine_choice.hpp"
 #include "../common/monitor/monitor_snapshot.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "boot_framebuffer.hpp"
@@ -107,14 +108,14 @@ constinit bool task_looked_up = false;
 constinit bool cycle_watch = false;
 // How often each CPU has entered the report of a failure: an entry past the
 // first comes from a fault in the report itself.
-constinit u32 report_depth[kMaxCpus]{};
+constinit PerCore<u32> report_depth;
 // The report goes on without what may have faulted in it: the screen's log
 // and the sound.
 constinit bool minimal = false;
 // The CPU that writes the account of the failure (failure and lines).
 constinit u32 account_by = kNobody;
 // What each CPU first reported, for a report that faults on the way.
-constinit Failure first_failure[kMaxCpus]{};
+constinit PerCore<Failure> first_failure;
 // Nothing is left but the PS/2 keyboard's reset, on this CPU.
 constinit bool keys_only_mode = false;
 constinit u32 keys_only_cpu = kNobody;
@@ -338,7 +339,7 @@ u32 polls() {
 }
 
 void snapshot(MonitorSnapshot& out) {
-    new (&out) MonitorSnapshot{};
+    clear_snapshot(out);
     out.task_cores = 1;
     out.one_core = true;
     for (u32 i = 0; i < line_count; ++i) {
@@ -635,6 +636,10 @@ void failsafe_note_reason() {
         enter_rounds();
     }
     report_and_run(&what, self);
+}
+
+bool failsafe_reserve(u32 count) {
+    return report_depth.reserve(count) && first_failure.reserve(count);
 }
 
 u32 failsafe_report_entered(const Failure& what) {

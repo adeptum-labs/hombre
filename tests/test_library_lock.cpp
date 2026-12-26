@@ -83,11 +83,17 @@ void one_processor_holds_it_at_a_time() {
     CHECK(lock.held_by(0));
     CHECK(!lock.held_by(3));
     lock.unlock();
-    // The last processor the system can have.
-    lock.lock(31);
-    CHECK(lock.held_by(31));
-    CHECK(!lock.held_by(15));
-    lock.unlock();
+    // Any number is a processor's.
+    for (const u32 core : {31u, 63u, 64u, 65535u, 100000u}) {
+        lock.lock(core);
+        CHECK(lock.held_by(core));
+        CHECK(!lock.held_by(core & 15));
+        CHECK(lock.claim(core));
+        CHECK_EQ(lock.owner(), core);
+        CHECK(lock.owned_elsewhere(core - 1));
+        CHECK(lock.disclaim(core));
+        lock.unlock();
+    }
 }
 
 void only_the_holder_becomes_the_owner() {
@@ -276,7 +282,7 @@ void a_release_names_a_noted_processor_once() {
 }
 
 // The noted processors are woken going round from the one that lets go, also
-// past the last the system can have.
+// past the last there is.
 void releases_wake_the_noted_processors_going_round() {
     Lock lock;
     lock.lock(2);
@@ -288,6 +294,52 @@ void releases_wake_the_noted_processors_going_round() {
     CHECK_EQ(lock.unlock(), 0u);
     lock.lock(0);
     CHECK_EQ(lock.unlock(), 1u);
+}
+
+// The same with processors past the first 64, in the same word of the set and
+// in others.
+void the_order_goes_on_past_64_processors() {
+    Lock lock;
+    CHECK(lock.reserve(200));
+    lock.lock(63);
+    for (const u32 core : {5u, 62u, 64u, 127u, 128u, 199u}) {
+        CHECK(lock.note_waiter(core));
+        CHECK(lock.noted(core));
+    }
+    CHECK(!lock.noted(63));
+    u32 holder = 63;
+    for (const u32 next : {64u, 127u, 128u, 199u, 5u, 62u}) {
+        CHECK_EQ(lock.unlock(), next);
+        CHECK(!lock.noted(next));
+        lock.lock(next);
+        holder = next;
+    }
+    CHECK_EQ(holder, 62u);
+    CHECK_EQ(lock.unlock(), Lock::kNobody);
+
+    lock.lock(0);
+    for (const u32 core : {130u, 64u, 63u, 1u}) {
+        CHECK(lock.note_waiter(core));
+        lock.give_turn(core);
+    }
+    CHECK_EQ(lock.unlock(), 1u);
+    CHECK(!lock.try_lock(130));
+    CHECK(!lock.try_lock(63));
+    for (const u32 next : {1u, 63u, 64u, 130u}) {
+        CHECK(!lock.try_lock(2));
+        CHECK(lock.try_lock(next));
+        (void)lock.unlock();
+    }
+    CHECK(lock.try_lock(2));
+    (void)lock.unlock();
+
+    lock.lock(199);
+    CHECK(lock.note_waiter(70));
+    lock.give_waiter_turn();
+    CHECK_EQ(lock.unlock(), 70u);
+    CHECK(!lock.try_lock(199));
+    CHECK(lock.try_lock(70));
+    (void)lock.unlock();
 }
 
 void a_processor_that_takes_the_lock_is_noted_no_more() {
@@ -430,14 +482,16 @@ void the_holder_gives_a_noted_processor_its_turn() {
 
 // Processors that halt until a release names them, with no tick to wake them
 // otherwise: a wake that is lost, or a turn nobody takes, leaves the test
-// stuck.
-void halting_waiters_lose_no_wake() {
+// stuck. Thread n is the processor numbered n times apart, so that they lie in
+// one word of a set or in several.
+void halting_waiters_lose_no_wake(u32 apart) {
     constexpr u32 kRounds = 4000;
     struct Halt {
         std::mutex mutex;
         std::condition_variable woken;
     };
     Lock lock;
+    CHECK(lock.reserve(kThreads * apart));
     Halt halts[kThreads];
     u64 counter = 0;
     u32 last = Lock::kNobody;
@@ -446,19 +500,20 @@ void halting_waiters_lose_no_wake() {
     const auto release = [&] {
         const u32 next = lock.unlock();
         if (next != Lock::kNobody) {
-            { const std::lock_guard held(halts[next].mutex); }
-            halts[next].woken.notify_all();
+            { const std::lock_guard held(halts[next / apart].mutex); }
+            halts[next / apart].woken.notify_all();
         }
     };
     const auto acquire = [&](u32 i) {
-        for (u32 failed = 1; !lock.try_lock(i); ++failed) {
+        const u32 core = i * apart;
+        for (u32 failed = 1; !lock.try_lock(core); ++failed) {
             if (failed % 3 == 0) {
-                lock.give_turn(i);
+                lock.give_turn(core);
             }
-            if (lock.note_waiter(i)) {
+            if (lock.note_waiter(core)) {
                 ++halted;
                 std::unique_lock held(halts[i].mutex);
-                halts[i].woken.wait(held, [&] { return !lock.noted(i); });
+                halts[i].woken.wait(held, [&] { return !lock.noted(core); });
             }
         }
     };
@@ -470,13 +525,13 @@ void halting_waiters_lose_no_wake() {
                 acquire(i);
                 ++counter;
                 if (n % 5 == i) {
-                    CHECK_FROM_THREAD(lock.claim(i));
+                    CHECK_FROM_THREAD(lock.claim(i * apart));
                     last = i;
                     release();
                     std::this_thread::yield();
                     acquire(i);
                     intruded += last != i;
-                    CHECK_FROM_THREAD(lock.disclaim(i));
+                    CHECK_FROM_THREAD(lock.disclaim(i * apart));
                 } else if (n % 7 == i) {
                     lock.give_waiter_turn();
                 }
@@ -491,8 +546,8 @@ void halting_waiters_lose_no_wake() {
     CHECK_EQ(intruded.load(), 0u);
     CHECK(halted.load() > 0);
     for (u32 i = 0; i < kThreads; ++i) {
-        CHECK(!lock.noted(i));
-        CHECK(lock.try_lock(i));  // no turn is left over
+        CHECK(!lock.noted(i * apart));
+        CHECK(lock.try_lock(i * apart));  // no turn is left over
         lock.unlock();
     }
 }
@@ -513,6 +568,7 @@ int main() {
     an_owned_lock_refuses_every_other_processor();
     a_release_names_a_noted_processor_once();
     releases_wake_the_noted_processors_going_round();
+    the_order_goes_on_past_64_processors();
     a_processor_that_takes_the_lock_is_noted_no_more();
     only_the_owner_is_woken_while_there_is_one();
     a_processor_with_a_turn_goes_next();
@@ -523,6 +579,8 @@ int main() {
     threads_count_under_contention();
     waiters_stay_out_between_the_owners_holds();
     ownership_passes_between_contending_threads();
-    halting_waiters_lose_no_wake();
+    halting_waiters_lose_no_wake(1);
+    halting_waiters_lose_no_wake(40);
+    halting_waiters_lose_no_wake(64);
     return check::finish("test_library_lock");
 }

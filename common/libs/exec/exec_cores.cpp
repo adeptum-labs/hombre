@@ -141,7 +141,7 @@ void Exec::lock_core() {
 // long has a turn.
 void Exec::wait_for_lock(u32 core, u64 from) {
     LibraryLock<>& lock = *task_host_.lock;
-    __atomic_fetch_or(&waiting_, 1u << core, __ATOMIC_RELAXED);
+    waiting_.add(core);
     u64 looking_from = from;
     do {
         const u64 now = now_us();
@@ -158,7 +158,7 @@ void Exec::wait_for_lock(u32 core, u64 from) {
             }
         }
     } while (!lock.try_lock(core));
-    __atomic_fetch_and(&waiting_, ~(1u << core), __ATOMIC_RELAXED);
+    (void)waiting_.remove(core);
 }
 
 void Exec::unlock_core() {
@@ -169,7 +169,7 @@ void Exec::unlock_core() {
 }
 
 bool Exec::waits_for_lock(u32 core) const {
-    return (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) >> core & 1u) != 0;
+    return waiting_.has(core);
 }
 
 Exec::LockStats Exec::lock_stats() const {
@@ -180,7 +180,7 @@ Exec::LockStats Exec::lock_stats() const {
 }
 
 void Exec::let_others_in() {
-    if (!multi_ || __atomic_load_n(&waiting_, __ATOMIC_RELAXED) == 0) {
+    if (!multi_ || !waiting_.any()) {
         return;
     }
     // One that halts for the lock takes a while to wake: it has a turn, so
@@ -189,9 +189,7 @@ void Exec::let_others_in() {
     release_core();
     // The lock has no queue: taken back at once, it would be gone again before
     // a processor that looks for it saw it free.
-    for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() &&
-                       __atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0;
-         ++turn) {
+    for (u32 turn = 0; turn < kLetInTurns && !task_host_.lock->held() && waiting_.any(); ++turn) {
         task_host_.relax(task_host_.ctx);
     }
     (void)acquire_core();
@@ -460,20 +458,20 @@ bool Exec::pass_forbid_gates(GateAt at) {
         // As in let_others_in: one that halts for the lock, as the writer
         // on its way to let go, has a turn, and the lock stays free until a
         // waiting processor took it.
-        if (__atomic_load_n(&waiting_, __ATOMIC_RELAXED) != 0) {
+        if (waiting_.any()) {
             task_host_.lock->give_waiter_turn();
         }
         // Read under the lock: the release of the list that kicks this
         // processor comes after it.
         const u32 seen = kicks_[me];
-        gate_waiters_ |= 1u << me;
+        gate_waiters_.put(me, true);
         const u64 freed = now_us();
         release_core();
         (void)task_host_.halt(task_host_.ctx, &kicks_[me], seen);
         const u64 now = now_us();
         waited += now > freed ? now - freed : 0;
         if (!acquire_core()) {
-            gate_waiters_ &= ~(1u << me);
+            gate_waiters_.put(me, false);
             tasks_[cur].forbid_gated = false;
             if (at == GateAt::Call) {
                 Bus b(*m_);
@@ -483,7 +481,7 @@ bool Exec::pass_forbid_gates(GateAt at) {
             }
             return false;
         }
-        gate_waiters_ &= ~(1u << me);
+        gate_waiters_.put(me, false);
         writer = gated_writer(&list);
     }
     tasks_[cur].forbid_gated = false;
@@ -541,7 +539,7 @@ void Exec::forget_given_up() {
 
 void Exec::kick_core(u32 core) {
     __atomic_add_fetch(&kicks_[core], 1, __ATOMIC_RELEASE);
-    idle_cores_ &= ~(1u << core);
+    idle_cores_.put(core, false);
     task_host_.kick(task_host_.ctx, core);
 }
 
@@ -556,7 +554,6 @@ void Exec::kick_cores() {
     }
     const u32 me = this_core();
     const u32 count = cores();
-    const auto idle = [&](u32 core) { return (idle_cores_ >> core & 1u) != 0; };
     // A Ready task only one processor may take wakes that one; for each of
     // the others an idle processor wakes, one that would take it.
     const i32 top = sched_.top_priority();
@@ -568,22 +565,25 @@ void Exec::kick_cores() {
         const i32 claim = s.stack_core >= 0 ? s.stack_core : s.start_core;
         if (claim < 0) {
             ++open;
-        } else if (static_cast<u32>(claim) != me && idle(static_cast<u32>(claim))) {
+        } else if (static_cast<u32>(claim) != me && idle_cores_.has(static_cast<u32>(claim))) {
             kick_core(static_cast<u32>(claim));
         }
     });
     for (u32 core = 0; core < count && open != 0; ++core) {
-        if (core != me && idle(core) && (keeping_cores_ >> core & 1u) == 0 &&
+        if (core != me && idle_cores_.has(core) && !keeping_cores_.has(core) &&
             sched_.allows(core)) {
             kick_core(core);
             --open;
         }
     }
     // A processor whose task has to give way does so at once.
+    if (!sched_.may_have_to_switch()) {
+        return;
+    }
     for (u32 core = 0; core < count; ++core) {
         sched_.bind(core);
         const i32 cur = sched_.current();
-        if (cur >= 0 && sched_.slot(static_cast<u32>(cur)).core == static_cast<i8>(core) &&
+        if (cur >= 0 && sched_.slot(static_cast<u32>(cur)).core == static_cast<i32>(core) &&
             sched_.should_switch_now()) {
             pending_switch_[core] = true;
             if (core != me) {
@@ -595,14 +595,14 @@ void Exec::kick_cores() {
 }
 
 u32 Exec::cores() const {
-    return multi_ ? std::min(task_host_.core_count(task_host_.ctx), Scheduler::kMaxCores) : 1;
+    return multi_ ? std::min(task_host_.core_count(task_host_.ctx), sched_.core_count()) : 1;
 }
 
 void Exec::use_one_core(bool one) {
     if (!multi_ || one == one_core()) {
         return;
     }
-    sched_.limit_cores(one ? 1 : Scheduler::kMaxCores);
+    sched_.limit_cores(one ? 1 : sched_.core_count());
     LogLine().text(one ? "exec: tasks run on core 0 only" : "exec: tasks run on all cores").send();
     // Each of the others looks again, at its next block or out of its halt.
     for (u32 core = 1; one && core < cores(); ++core) {
@@ -653,8 +653,8 @@ bool Exec::idle_core(bool may_switch) {
     kick_cores();
     // Read under the lock: a later kick finds this processor halting.
     const u32 seen = kicks_[me];
-    idle_cores_ |= 1u << me;
-    keeping_cores_ = (keeping_cores_ & ~(1u << me)) | (may_switch ? 0u : 1u << me);
+    idle_cores_.put(me, true);
+    keeping_cores_.put(me, !may_switch);
     // The first processor polls the devices and looks after the timers, and
     // whatever wakes a task for another kicks it. An owner keeps the others
     // out, so only it can carry out what is asked of it meanwhile. One that
@@ -663,11 +663,10 @@ bool Exec::idle_core(bool may_switch) {
     // The first processor's tick keeps the devices and the display going;
     // it comes slow only while every processor waits and none of that is
     // needed before the slow tick.
-    const u32 all = cores() >= 32 ? ~0u : (1u << cores()) - 1;
-    const bool all_idle = ((idle_cores_ | (1u << me)) & all) == all;
     const bool slowed = task_host_.slow_tick != nullptr &&
         (stays || (me == 0 && task_host_.may_slow_first != nullptr &&
-                   task_host_.may_slow_first(task_host_.ctx, all_idle)));
+                   task_host_.may_slow_first(task_host_.ctx,
+                                              idle_cores_.has_all_below(cores()))));
     release_core();
     if (slowed) {
         task_host_.slow_tick(task_host_.ctx, true);
@@ -682,7 +681,7 @@ bool Exec::idle_core(bool may_switch) {
         task_host_.slow_tick(task_host_.ctx, false);
     }
     (void)acquire_core();
-    idle_cores_ &= ~(1u << me);
+    idle_cores_.put(me, false);
     return input;
 }
 

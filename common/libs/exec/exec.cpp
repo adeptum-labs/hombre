@@ -719,6 +719,17 @@ constexpr ExecFunction kExecFunctions[] = {
 
 }
 
+bool Exec::reserve_cores() {
+    const TaskHost& host = task_host_;
+    const u32 count =
+        host.lock != nullptr && host.core_count != nullptr ? host.core_count(host.ctx) : 1;
+    return sched_.reserve_cores(count) && own_contexts_.reserve(count) && shown_.reserve(count) &&
+           running_.reserve(count) && pending_switch_.reserve(count) && kicks_.reserve(count) &&
+           waiting_.reserve(count) && gate_waiters_.reserve(count) &&
+           idle_cores_.reserve(count) && keeping_cores_.reserve(count) &&
+           (host.lock == nullptr || host.lock->reserve(count));
+}
+
 bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     // The task, the segment loader, the idle hook and the task host may be
     // set before init; reset the remaining state in place so the kernel
@@ -780,30 +791,26 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     servers_off_first_told_ = 0;
     server_tasks_told_[0] = 0;
     server_tasks_told_[1] = 0;
-    if (!sched_.init(0) || !tasks_.reserve(0)) {
+    if (!reserve_cores() || !sched_.init(0) || !tasks_.reserve(0)) {
         LogLine().text("exec: no memory for the task table").send();
         m_ = nullptr;
         return false;
     }
     tasks_.clear();
     sleep_head_ = -1;
-    for (TaskContext& tc : own_contexts_) {
+    own_contexts_.for_each([](TaskContext& tc) {
         tc = TaskContext{};
         tc.run_state = m68k::Jit::RunState{~0ull, 0};
-    }
-    for (u32& slot : shown_) {
-        slot = 0;
-    }
+    });
+    shown_count_ = 0;
     sem_queues_.clear();
     multi_ = false;
-    for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
-        pending_switch_[core] = false;
-        kicks_[core] = 0;
-    }
-    idle_cores_ = 0;
-    keeping_cores_ = 0;
-    waiting_ = 0;
-    gate_waiters_ = 0;
+    pending_switch_.clear();
+    kicks_.clear();
+    idle_cores_.clear();
+    keeping_cores_.clear();
+    waiting_.clear();
+    gate_waiters_.clear();
     lock_stats_ = LockStats{};
     forbid_scopes_ = 0;
     mem_handler_runs_ = 0;
@@ -903,10 +910,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
 
     // Behind it, with several processors, a 68000 stack for each one's own.
-    const u32 own_stacks =
-        task_host_.lock == nullptr
-            ? 0
-            : std::clamp(task_host_.core_count(task_host_.ctx), 1u, Scheduler::kMaxCores);
+    const u32 own_stacks = task_host_.lock == nullptr ? 0 : sched_.core_count();
     const u32 exec_bytes = round8(kExecBlock + kResidentsBytes);
     const u32 block = raw_alloc(exec_bytes + own_stacks * kOwnStackBytes,
                                 MEMF_PUBLIC | MEMF_CLEAR);
@@ -1072,6 +1076,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
                                  ExecOps::release_hook,   ExecOps::acquire_hook,
                                  ExecOps::serialize_hook, ExecOps::relax_hook,
                                  this};
+        host.cores = own_stacks;
         host.window = base_ + ThisTask;
         host.window_written = ExecOps::window_written_hook;
         if (task_host_.now_us != nullptr) {

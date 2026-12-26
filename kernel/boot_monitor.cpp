@@ -128,10 +128,9 @@ u32 polls() {
     return poll_count;
 }
 
-// Only the drives have anything to say yet. Clearing in place keeps a
-// snapshot of this size off the interrupt stack.
+// Only the drives have anything to say yet.
 void snapshot(MonitorSnapshot& out) {
-    new (&out) MonitorSnapshot{};
+    clear_snapshot(out);
     out.task_cores = 1;
     for (u32 i = 0; i < MonitorSnapshot::kDriveCount; ++i) {
         out.drives[i].inserted = boot_disk_has_image(i);

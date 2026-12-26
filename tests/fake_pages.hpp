@@ -30,7 +30,7 @@
 
 namespace fake_pages {
 
-inline constexpr hombre::usize kArenaPages = 128;
+inline constexpr hombre::usize kArenaPages = 256;
 
 // Hands out 4 KiB-aligned pages from a static arena. Host pointers stand in
 // for physical addresses, so phys_to_ptr is a plain cast.

@@ -24,6 +24,7 @@
 #include "tlb.hpp"
 
 #include "../common/paging.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
@@ -43,13 +44,13 @@ constexpr u64 kFullFlushPages = 32;
 // Long enough for a processor that the machine's host holds up for a while.
 constexpr u64 kAnswerWaitUs = 1000000;
 
-constinit TlbShootdown<kMaxCpus> shootdown;
+constinit TlbShootdown shootdown;
 
 class LocalCpu {
 public:
     u64 irq_save() { return hombre::irq_save(); }
     void irq_restore(u64 saved) { hombre::irq_restore(saved); }
-    u64 online() { return smp_online_mask(); }
+    const CoreSet& online() { return smp_online_cpus(); }
 
     void flush(u64 virt, u64 pages) {
         if (pages > kFullFlushPages) {
@@ -81,6 +82,25 @@ private:
     LocalDeadline end_{};
 };
 
+// On the CPUs in cpus, or on all of them with nullptr.
+void shoot_down(const CoreSet* cpus, u64 virt, u64 pages) {
+    if (pages == 0) {
+        return;
+    }
+    LocalCpu cpu;
+    const u32 self = this_cpu().cpu_id;
+    if (!shootdown.run_on(cpu, self, cpus, virt, pages)) {
+        panic_begin();
+        serial::write("tlb: no answer from cpu");
+        shootdown.waiting(self).for_each([](u32 silent) {
+            serial::write(" ");
+            serial::write_dec(silent);
+        });
+        serial::write("\n");
+        panic();
+    }
+}
+
 // The self-test maps one 2 MiB page at a window of its own, PML4 index 387,
 // first to one run of memory and then to another.
 constexpr u64 kTestWindow = 0xFFFFC18000000000ull;
@@ -88,10 +108,13 @@ constexpr u64 kTestPages = paging_detail::large_page_size / kPageBytes;
 constexpr u64 kFirstMark = 0x1111111111111111ull;
 constexpr u64 kSecondMark = 0x2222222222222222ull;
 constexpr u32 kStressRounds = 200;
+// With more CPUs than this fewer rounds do: every one of them interrupts all
+// the others in each.
+constexpr u32 kStressCpus = 32;
 constexpr u64 kCallWaitUs = 1000000;
 
 // What each CPU read through the window.
-constinit u64 seen[kMaxCpus]{};
+constinit PerCore<u64> seen;
 
 void read_window(void*) {
     seen[this_cpu().cpu_id] = *reinterpret_cast<const volatile u64*>(kTestWindow);
@@ -100,7 +123,10 @@ void read_window(void*) {
 // Sends shootdowns with interrupts off, so that CPUs doing this together get
 // on only by answering each other while they wait.
 void send_many(void*) {
-    for (u32 i = 0; i < kStressRounds; ++i) {
+    const u32 cpus = smp_cpu_count();
+    const u32 rounds =
+        cpus > kStressCpus ? kStressRounds * kStressCpus / cpus + 1 : kStressRounds;
+    for (u32 i = 0; i < rounds; ++i) {
         const u64 saved = irq_save();
         tlb_shootdown(kTestWindow, 1);
         irq_restore(saved);
@@ -109,7 +135,7 @@ void send_many(void*) {
 
 // Runs fn on every online CPU, the calling boot CPU last, and waits for all.
 bool run_everywhere(void (*fn)(void*)) {
-    for (u32 cpu_id = 1; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 1; cpu_id < smp_cpu_count(); ++cpu_id) {
         if (smp_cpu(cpu_id) != nullptr && !smp_start_call(cpu_id, fn, nullptr)) {
             return false;
         }
@@ -119,11 +145,11 @@ bool run_everywhere(void (*fn)(void*)) {
 }
 
 bool every_cpu_reads(u64 mark) {
-    __builtin_memset(seen, 0, sizeof seen);
+    seen.clear();
     if (!run_everywhere(&read_window)) {
         return false;
     }
-    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
         if (smp_cpu(cpu_id) != nullptr && seen[cpu_id] != mark) {
             serial::write("smp: tlb test: cpu ");
             serial::write_dec(cpu_id);
@@ -179,23 +205,16 @@ bool remap_and_check(PhysAllocator& pages, u64 first, u64 second) {
 
 }
 
-void tlb_shootdown_cpus(u64 cpus, u64 virt, u64 pages) {
-    if (pages == 0) {
-        return;
-    }
-    LocalCpu cpu;
-    const u32 self = this_cpu().cpu_id;
-    if (!shootdown.run_on(cpu, self, cpus, virt, pages)) {
-        panic_begin();
-        serial::write("tlb: no answer from cpu mask 0x");
-        serial::write_hex(shootdown.waiting(self));
-        serial::write("\n");
-        panic();
-    }
+bool tlb_reserve(u32 count) {
+    return shootdown.reserve(count) && seen.reserve(count);
+}
+
+void tlb_shootdown_cpus(const CoreSet& cpus, u64 virt, u64 pages) {
+    shoot_down(&cpus, virt, pages);
 }
 
 void tlb_shootdown(u64 virt, u64 pages) {
-    tlb_shootdown_cpus(~0ull, virt, pages);
+    shoot_down(nullptr, virt, pages);
 }
 
 void tlb_answer() {

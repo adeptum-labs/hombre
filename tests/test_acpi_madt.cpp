@@ -21,8 +21,9 @@
  * Contact: info@adeptum.se
  */
 
-#include "acpi_madt.hpp"
+#include "acpi_processors.hpp"
 #include "check.hpp"
+#include "failing_memory.hpp"
 
 using namespace hombre;
 
@@ -35,7 +36,7 @@ constexpr u32 kXsdt = 0x200;
 constexpr u32 kMadt = 0x300;
 
 // The whole physical memory the synthetic tables live in.
-u8 memory[0x800]{};
+u8 memory[0x14000]{};
 
 const u8* read_memory(u64 phys, u32 bytes) {
     if (bytes == 0 || phys > sizeof memory || bytes > sizeof memory - phys) {
@@ -157,7 +158,7 @@ void xsdt_lists_both_entry_kinds() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 3u);
+    CHECK_EQ(list.count(), 3u);
     CHECK_EQ(list.processors[0].apic_id, 0u);
     CHECK_EQ(list.processors[1].apic_id, 4u);
     CHECK_EQ(list.processors[2].apic_id, 2u);
@@ -173,7 +174,7 @@ void rsdt_lists_processors() {
     put_rsdp(1, false, kRsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.count(), 2u);
     CHECK_EQ(list.processors[0].apic_id, 0u);
     CHECK_EQ(list.processors[1].apic_id, 9u);
 }
@@ -204,7 +205,7 @@ void revision_0_reads_the_rsdt() {
     put_tables_for_fallback();
     put_rsdp(0, false, kRsdt);
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 1u);
+    CHECK_EQ(list.count(), 1u);
     CHECK_EQ(list.processors[0].apic_id, 5u);
 }
 
@@ -212,30 +213,30 @@ void rsdt_stands_in_for_a_missing_or_broken_xsdt() {
     // No XSDT address.
     put_tables_for_fallback();
     put_rsdp_both(kRsdt, 0);
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 1u);
 
     // The extended part of the RSDP fails its checksum.
     put_tables_for_fallback();
     put_rsdp_both(kRsdt, kXsdt);
     memory[kRsdp + 32] = static_cast<u8>(memory[kRsdp + 32] ^ 1);
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 1u);
 
     // The XSDT fails its checksum.
     put_tables_for_fallback();
     put_rsdp_both(kRsdt, kXsdt);
     memory[kXsdt + 9] = static_cast<u8>(memory[kXsdt + 9] ^ 1);
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 1u);
 
     // The XSDT points at something other than a MADT.
     put_tables_for_fallback();
     put_root(kXsdt, "XSDT", true, kRsdt);
     put_rsdp_both(kRsdt, kXsdt);
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 1u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 1u);
 
     // Neither root is valid.
     put_tables_for_fallback();
     put_rsdp_both(0, 0);
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 0u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 0u);
 }
 
 void bad_checksum_gives_empty_list() {
@@ -247,7 +248,7 @@ void bad_checksum_gives_empty_list() {
     put_root(kXsdt, "XSDT", true, kMadt);
     put_rsdp(2, true, kXsdt);
 
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 0u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 0u);
 }
 
 void truncated_entry_ends_the_walk() {
@@ -261,7 +262,7 @@ void truncated_entry_ends_the_walk() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 1u);
+    CHECK_EQ(list.count(), 1u);
     CHECK_EQ(list.processors[0].apic_id, 7u);
 }
 
@@ -272,7 +273,7 @@ void no_madt_gives_empty_list() {
     put_root(kXsdt, "XSDT", true, kMadt);
     put_rsdp(2, true, kXsdt);
 
-    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count, 0u);
+    CHECK_EQ(acpi_read_processors(kRsdp, &read_memory).count(), 0u);
 }
 
 void entries_keep_flags_and_uid() {
@@ -285,9 +286,9 @@ void entries_keep_flags_and_uid() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 2u);
-    CHECK_EQ(list.total, 2u);
-    CHECK_EQ(list.enabled, 1u);
+    CHECK_EQ(list.count(), 2u);
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).total, 2u);
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).enabled, 1u);
     CHECK_EQ(list.processors[0].apic_id, 0x31u);
     CHECK_EQ(list.processors[0].flags, 1u);
     CHECK_EQ(list.processors[0].uid, 0x21u);
@@ -309,9 +310,9 @@ void totals_count_disabled_processors() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 2u);
-    CHECK_EQ(list.total, 3u);
-    CHECK_EQ(list.enabled, 1u);
+    CHECK_EQ(list.count(), 2u);
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).total, 3u);
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).enabled, 1u);
 }
 
 void duplicate_apic_ids_keep_the_first() {
@@ -326,7 +327,7 @@ void duplicate_apic_ids_keep_the_first() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 2u);
+    CHECK_EQ(list.count(), 2u);
     CHECK_EQ(list.processors[0].apic_id, 7u);
     CHECK_EQ(list.processors[0].uid, 1u);
     CHECK_EQ(list.processors[0].flags, 1u);
@@ -344,7 +345,50 @@ void absent_apic_ids_are_skipped() {
     put_rsdp(2, true, kXsdt);
 
     const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
-    CHECK_EQ(list.count, 1u);
+    CHECK_EQ(list.count(), 1u);
+    CHECK_EQ(list.processors[0].apic_id, 0u);
+}
+
+// A processor past the 254th has no 8-bit APIC id, and a machine of thousands
+// has a MADT longer than 64 KiB. The list holds them all.
+void every_processor_of_a_large_machine_is_listed() {
+    constexpr u32 kSmall = 254;
+    constexpr u32 kProcessors = 5000;
+    clear_memory();
+    u32 at = open_madt();
+    for (u32 i = 0; i < kProcessors; ++i) {
+        at += i < kSmall ? put_local_apic(at, i & 0xFF, i, 1) : put_x2_apic(at, 2 * i, 1, i);
+    }
+    close_madt(at);
+    CHECK(at - kMadt > 0x10000);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK_EQ(list.count(), kProcessors);
+    CHECK_EQ(list.lost, 0u);
+    CHECK_EQ(list.processors[kSmall - 1].apic_id, kSmall - 1);
+    CHECK_EQ(list.processors[kSmall].apic_id, 2 * kSmall);
+    CHECK_EQ(list.processors[kProcessors - 1].apic_id, 2 * (kProcessors - 1));
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).total, kProcessors);
+    CHECK_EQ(acpi_count_processors(kRsdp, &read_memory).enabled, kProcessors);
+}
+
+// Those there is no memory to list are counted; the others stand.
+void processors_without_memory_are_counted() {
+    clear_memory();
+    u32 at = open_madt();
+    for (u32 i = 0; i < 20; ++i) {
+        at += put_local_apic(at, i, i, 1);
+    }
+    close_madt(at);
+    put_root(kXsdt, "XSDT", true, kMadt);
+    put_rsdp(2, true, kXsdt);
+
+    const FailingMemory one_block(1);
+    const AcpiProcessorList list = acpi_read_processors(kRsdp, &read_memory);
+    CHECK(list.count() != 0);
+    CHECK_EQ(list.count() + list.lost, 20u);
     CHECK_EQ(list.processors[0].apic_id, 0u);
 }
 
@@ -362,5 +406,7 @@ int main() {
     totals_count_disabled_processors();
     duplicate_apic_ids_keep_the_first();
     absent_apic_ids_are_skipped();
+    every_processor_of_a_large_machine_is_listed();
+    processors_without_memory_are_counted();
     return check::finish("test_acpi_madt");
 }

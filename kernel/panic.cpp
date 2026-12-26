@@ -36,7 +36,6 @@ namespace hombre {
 
 namespace {
 
-constexpr u32 kNoCpu = ~u32{0};
 constexpr u64 kStopWaitUs = 10000;
 
 constinit u32 reporter = kNoCpu;
@@ -57,7 +56,7 @@ u32 stopped_count() {
 // Returns how many CPUs were sent the NMI.
 u32 stop_others(u32 self) {
     u32 sent = 0;
-    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
         const PerCpu* cpu = cpu_id == self ? nullptr : smp_cpu(cpu_id);
         if (cpu != nullptr) {
             apic_send_nmi(cpu->apic_id);
@@ -151,8 +150,7 @@ bool panic_underway() {
 }
 
 u32 panic_reporter() {
-    const u32 cpu = __atomic_load_n(&reporter, __ATOMIC_ACQUIRE);
-    return cpu == kNoCpu ? kMaxCpus : cpu;
+    return __atomic_load_n(&reporter, __ATOMIC_ACQUIRE);
 }
 
 void panic_adopt() {

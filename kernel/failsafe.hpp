@@ -79,6 +79,10 @@ void failsafe_init(const BootInfo& info);
 // the report to be written, then takes the machine over. Never returns.
 [[noreturn]] void failsafe_take_over();
 
+// Makes room for the reports of the CPUs below count. False when there is no
+// memory. Before any other CPU is online: a report allocates nothing.
+bool failsafe_reserve(u32 count);
+
 // Counts an entry of the calling CPU into the report of a failure and
 // returns how many there were: 1 for the first, which keeps `failure` as
 // what is reported. One past the first comes from a fault in the report.

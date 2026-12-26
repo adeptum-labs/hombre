@@ -24,17 +24,24 @@
 #include "smp.hpp"
 
 #include "../common/ap_trampoline.hpp"
+#include "../common/nothrow_array.hpp"
 #include "../common/paging.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "../common/tsc_sync.hpp"
 #include "acpi.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
+#include "failsafe.hpp"
+#include "fault_test.hpp"
 #include "gdt.hpp"
 #include "idt.hpp"
+#include "monitor.hpp"
 #include "nx.hpp"
 #include "panic.hpp"
 #include "percpu.hpp"
+#include "tlb.hpp"
+#include "watchdog.hpp"
 
 #include <new>
 
@@ -220,7 +227,8 @@ static_assert(__builtin_offsetof(ApTrampolineParams, alive) ==
 namespace {
 
 constexpr u32 kIdleStackBytes = 64 * 1024;
-constexpr u32 kMaxAps = kMaxCpus - 1;
+// An interrupt command of the xAPIC has 8 bits for the id it goes to, and 255
+// is every processor. Only an APIC in x2APIC mode reaches the ones above.
 constexpr u32 kXApicMaxId = 254;
 constexpr u64 kInitWaitUs = 10000;
 constexpr u64 kStartupWaitUs = 200;
@@ -244,25 +252,27 @@ constexpr u64 kTicksSeen = 2;
 // What an idle application processor has been asked to run; fn is null when
 // it has nothing left to do.
 struct Call {
-    void (*fn)(void*);
-    void* arg;
+    void (*fn)(void*) = nullptr;
+    void* arg = nullptr;
 };
 
 struct Ap {
-    u32 cpu_id;
-    u32 apic_id;
-    PerCpu* per_cpu;
-    u8* stack;
-    GdtCpu* gdt;
+    u32 cpu_id = 0;
+    u32 apic_id = 0;
+    PerCpu* per_cpu = nullptr;
+    u8* stack = nullptr;
+    GdtCpu* gdt = nullptr;
 };
 
-constinit Ap aps[kMaxAps]{};
-constinit u32 ap_count = 0;
-// Bit n names the CPU that is online; the boot core is cpu 0.
-constinit u64 online_mask = 1;
-// The PerCpu of each online CPU, written before its bit is set.
-constinit PerCpu* cpu_table[kMaxCpus]{};
-constinit Call calls[kMaxCpus]{};
+// The application processors, cpu n at n - 1.
+constinit NothrowArray<Ap> aps;
+// The boot core is cpu 0.
+constinit CoreSet online{1};
+// The PerCpu of each online CPU, written before it is among those.
+constinit PerCore<PerCpu*> cpu_table;
+constinit PerCore<Call> calls;
+// The ticks of each CPU's timer when smp_check_timers first looked.
+constinit PerCore<u64> ticks_before;
 constinit bool boot_has_tsc_adjust = false;
 constinit u64 boot_tsc_adjust = 0;
 // The round of the counter comparison: odd while the boot core waits for the
@@ -430,23 +440,75 @@ bool install_trampoline(const BootInfo& info) {
     return true;
 }
 
+// Whether the MADT's processor is one to start: enabled, not the boot core,
+// and within reach of this core's interrupts.
+bool to_start(const AcpiProcessor& processor, u32 boot_apic_id) {
+    return processor.apic_id != boot_apic_id && acpi_processor_enabled(processor) &&
+           (apic_x2apic() || processor.apic_id <= kXApicMaxId);
+}
+
+// What every part of the kernel keeps for each of so many CPUs.
+bool reserve_cpus(u32 count) {
+#if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
+    if (!fault_test_reserve(count)) {
+        return false;
+    }
+#endif
+    return online.reserve(count) && cpu_table.reserve(count) && calls.reserve(count) &&
+           ticks_before.reserve(count) && tlb_reserve(count) && watchdog_reserve(count) &&
+           failsafe_reserve(count);
+}
+
+bool add_ap(u32 apic_id) {
+    Ap ap;
+    ap.cpu_id = aps.size() + 1;
+    ap.apic_id = apic_id;
+    ap.per_cpu = new (std::align_val_t{64}, std::nothrow) PerCpu{};
+    ap.stack = new (std::nothrow) u8[kIdleStackBytes];
+    ap.gdt = new (std::nothrow) GdtCpu{};
+    if (ap.per_cpu == nullptr || ap.stack == nullptr || ap.gdt == nullptr || !aps.push_back(ap)) {
+        delete ap.gdt;
+        delete[] ap.stack;
+        ::operator delete(ap.per_cpu, std::align_val_t{64});
+        return false;
+    }
+    ap.per_cpu->cpu_id = ap.cpu_id;
+    return true;
+}
+
+// Makes room for the processors to start, and lists them. Where memory ends
+// first the rest stay off.
 void collect_aps(u32 boot_apic_id) {
     const AcpiProcessorList& processors = acpi_processors();
-    u32 cpu_id = 1;
-    for (u32 i = 0; i < processors.count && cpu_id < kMaxCpus; ++i) {
+    u32 count = 0;
+    u32 out_of_reach = 0;
+    for (u32 i = 0; i < processors.count(); ++i) {
         const AcpiProcessor& processor = processors.processors[i];
-        if (processor.apic_id == boot_apic_id || !acpi_processor_enabled(processor)) {
-            continue;
+        count += to_start(processor, boot_apic_id) ? 1 : 0;
+        out_of_reach += !apic_x2apic() && processor.apic_id > kXApicMaxId &&
+                                acpi_processor_enabled(processor)
+                            ? 1
+                            : 0;
+    }
+    if (out_of_reach != 0) {
+        serial::write("smp: ");
+        serial::write_dec(out_of_reach);
+        serial::write(" cpus need an x2APIC to be started\n");
+    }
+    if (!reserve_cpus(count + 1) || !aps.reserve(count)) {
+        serial::write("smp: no memory for ");
+        serial::write_dec(count + 1);
+        serial::write(" cpus\n");
+        return;
+    }
+    for (u32 i = 0; i < processors.count(); ++i) {
+        const AcpiProcessor& processor = processors.processors[i];
+        if (to_start(processor, boot_apic_id) && !add_ap(processor.apic_id)) {
+            serial::write("smp: memory for ");
+            serial::write_dec(aps.size() + 1);
+            serial::write(" cpus only\n");
+            return;
         }
-        if (!apic_x2apic() && processor.apic_id > kXApicMaxId) {
-            continue;
-        }
-        PerCpu* per_cpu = new (std::align_val_t{64}) PerCpu{};
-        u8* stack = new u8[kIdleStackBytes];
-        GdtCpu* gdt = new GdtCpu{};
-        per_cpu->cpu_id = cpu_id;
-        aps[ap_count++] = Ap{cpu_id, processor.apic_id, per_cpu, stack, gdt};
-        ++cpu_id;
     }
 }
 
@@ -462,9 +524,8 @@ bool wait_for_alive() {
 }
 
 bool wait_for_online(u32 cpu_id) {
-    const u64 bit = 1ull << cpu_id;
     const LocalDeadline end = local_deadline_in_us(kOnlineWaitUs);
-    while ((__atomic_load_n(&online_mask, __ATOMIC_ACQUIRE) & bit) == 0) {
+    while (!online.has(cpu_id)) {
         if (__atomic_load_n(&ap_mismatch, __ATOMIC_ACQUIRE) != 0 || expired(end)) {
             return false;
         }
@@ -479,7 +540,7 @@ bool wait_for_online(u32 cpu_id) {
 void give_up_on(const Ap& ap) {
     apic_send_init(ap.apic_id);
     delay_us(kInitWaitUs);
-    __atomic_fetch_and(&online_mask, ~(1ull << ap.cpu_id), __ATOMIC_SEQ_CST);
+    (void)online.remove(ap.cpu_id);
     cpu_table[ap.cpu_id] = nullptr;
 }
 
@@ -529,21 +590,12 @@ void log_online_count(u32 started) {
     serial::write(" cpus online\n");
 }
 
-GdtCpu* gdt_for(u32 cpu_id) {
-    for (u32 i = 0; i < ap_count; ++i) {
-        if (aps[i].cpu_id == cpu_id) {
-            return aps[i].gdt;
-        }
-    }
-    return nullptr;
-}
-
 // Enters the calling processor in the registry. From then on others interrupt
 // it, and every shootdown includes it. One that did not count it yet may have
 // changed the tables since it loaded them, so it drops what it has cached.
 void go_online(PerCpu& cpu) {
     cpu_table[cpu.cpu_id] = &cpu;
-    __atomic_fetch_or(&online_mask, 1ull << cpu.cpu_id, __ATOMIC_SEQ_CST);
+    online.add(cpu.cpu_id);
     asm volatile("mov %0, %%cr3" : : "r"(kernel_cr3) : "memory");
 }
 
@@ -595,11 +647,7 @@ extern "C" [[noreturn]] void ap_main(PerCpu& cpu) {
     }
 
     const u32 cpu_id = cpu.cpu_id;
-    GdtCpu* gdt = gdt_for(cpu_id);
-    if (gdt == nullptr) {
-        halt_cpu();
-    }
-    gdt_init_cpu(*gdt);
+    gdt_init_cpu(*aps[cpu_id - 1].gdt);
     // Before the first exception can be taken: what reports one asks which
     // CPU it is on.
     percpu_init(cpu, cpu_id);
@@ -620,6 +668,13 @@ void smp_register_boot_cpu(PerCpu& cpu) {
 }
 
 void smp_start_aps(const BootInfo& info) {
+    acpi_list_processors(info);
+    // The monitor shows the processors that are not started too.
+    if (!monitor_reserve_cpus(acpi_processors().count() + 1)) {
+        serial::write("smp: no memory to show the cpus\n");
+        log_online_count(0);
+        return;
+    }
     if (!ap_trampoline_usable(info.ap_trampoline_phys)) {
         serial::write(info.ap_trampoline_phys == 0
                           ? "smp: no trampoline page\n"
@@ -635,15 +690,15 @@ void smp_start_aps(const BootInfo& info) {
     }
 
     collect_aps(this_cpu().apic_id);
-    for (u32 i = 0; i < ap_count; ++i) {
-        apic_send_init(aps[i].apic_id);
+    for (const Ap& ap : aps) {
+        apic_send_init(ap.apic_id);
     }
     delay_us(kInitWaitUs);
 
     u32 started = 0;
     TscSkew skew;
-    for (u32 i = 0; i < ap_count; ++i) {
-        if (start_ap(aps[i], skew)) {
+    for (const Ap& ap : aps) {
+        if (start_ap(ap, skew)) {
             ++started;
         }
     }
@@ -657,25 +712,26 @@ void smp_start_aps(const BootInfo& info) {
     log_online_count(started);
 }
 
-u64 smp_online_mask() {
-    return __atomic_load_n(&online_mask, __ATOMIC_ACQUIRE);
+u32 smp_cpu_count() {
+    return aps.size() + 1;
+}
+
+const CoreSet& smp_online_cpus() {
+    return online;
 }
 
 PerCpu* smp_cpu(u32 cpu_id) {
-    if (cpu_id >= kMaxCpus || (smp_online_mask() >> cpu_id & 1) == 0) {
-        return nullptr;
-    }
-    return cpu_table[cpu_id];
+    return online.has(cpu_id) ? cpu_table[cpu_id] : nullptr;
 }
 
 // The CPU is known by its APIC id, which CPUID gives also where a CPU has no
 // PerCpu yet.
 void smp_take_offline() {
     const u32 apic_id = apic_cpu_id();
-    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
         const PerCpu* cpu = smp_cpu(cpu_id);
         if (cpu != nullptr && cpu->apic_id == apic_id) {
-            __atomic_fetch_and(&online_mask, ~(1ull << cpu_id), __ATOMIC_SEQ_CST);
+            (void)online.remove(cpu_id);
         }
     }
 }
@@ -700,8 +756,8 @@ bool smp_start_call(u32 cpu_id, void (*fn)(void*), void* arg) {
 
 bool smp_wait_calls(u64 timeout_us) {
     const LocalDeadline end = local_deadline_in_us(timeout_us);
-    for (const Call& call : calls) {
-        while (__atomic_load_n(&call.fn, __ATOMIC_ACQUIRE) != nullptr) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
+        while (__atomic_load_n(&calls[cpu_id].fn, __ATOMIC_ACQUIRE) != nullptr) {
             if (expired(end)) {
                 return false;
             }
@@ -713,32 +769,35 @@ bool smp_wait_calls(u64 timeout_us) {
 
 void smp_reset_aps() {
     const u32 self = this_cpu().apic_id;
-    for (u32 i = 0; i < ap_count; ++i) {
-        if (aps[i].apic_id != self) {
-            apic_send_init(aps[i].apic_id);
+    for (const Ap& ap : aps) {
+        if (ap.apic_id != self) {
+            apic_send_init(ap.apic_id);
         }
     }
-    if (ap_count != 0) {
+    if (aps.size() != 0) {
         delay_us(kInitWaitUs);
     }
-    __atomic_store_n(&online_mask, 1ull << this_cpu().cpu_id, __ATOMIC_SEQ_CST);
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
+        if (cpu_id != this_cpu().cpu_id) {
+            (void)online.remove(cpu_id);
+        }
+    }
 }
 
 void smp_check_timers() {
-    u64 before[kMaxCpus]{};
-    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
         if (const PerCpu* cpu = smp_cpu(cpu_id); cpu != nullptr) {
-            before[cpu_id] = __atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED);
+            ticks_before[cpu_id] = __atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED);
         }
     }
     const LocalDeadline end = local_deadline_in_us(kTickWaitUs);
     u32 ticking = 0;
-    for (u32 cpu_id = 0; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 0; cpu_id < smp_cpu_count(); ++cpu_id) {
         const PerCpu* cpu = smp_cpu(cpu_id);
         if (cpu == nullptr) {
             continue;
         }
-        while (__atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED) - before[cpu_id] < kTicksSeen) {
+        while (__atomic_load_n(&cpu->ticks, __ATOMIC_RELAXED) - ticks_before[cpu_id] < kTicksSeen) {
             if (expired(end)) {
                 serial::write("smp: cpu ");
                 serial::write_dec(cpu_id);

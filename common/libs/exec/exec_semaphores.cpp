@@ -410,11 +410,7 @@ void ExecOps::release_semaphore(Exec& e, Bus& b, u32 sem_raw) {
     e.drop_hold(sem, native::guest_address(*e.m_, e.task_));
     pass_semaphore_on(e, b, sem);
     // A Forbid waits for this list's writer to let go.
-    for (u32 core = 0, waiters = e.gate_waiters_; waiters != 0; ++core, waiters >>= 1) {
-        if ((waiters & 1) != 0) {
-            e.kick_core(core);
-        }
-    }
+    e.gate_waiters_.for_each([&](u32 core) { e.kick_core(core); });
 }
 
 // Gives the waiter the semaphore, whose owner and count say so already:

@@ -32,6 +32,7 @@
 #include "libs/dos/dos.hpp"
 #include "libs/exec/exec.hpp"
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "exec_rig.hpp"
 #include "ofs_writer.hpp"
 
@@ -85,8 +86,10 @@ namespace {
 
 // A context for each task's slot, more than any test here makes, and one for
 // each processor's own stack.
-constexpr u32 kTaskContexts = 64;
-constexpr u32 kContexts = kTaskContexts + Scheduler::kMaxCores;
+constexpr u32 kTaskContexts = 160;
+// The most processors a test here has, more than a word of a set has bits.
+constexpr u32 kMaxProcessors = 140;
+constexpr u32 kContexts = kTaskContexts + kMaxProcessors;
 constexpr usize kHostStackBytes = 256 * 1024;
 constexpr u32 kNoContext = ~u32{0};
 // The turns of a wait after which the processors are taken to be stuck.
@@ -158,8 +161,9 @@ void run_core_context(u32) { g_exec.enter_core(); }
 class Processors {
 public:
     explicit Processors(u32 processors) : count(processors) {
+        HOST_CHECK(processors <= kMaxProcessors);
         t_core = 0;
-        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+        for (u32 core = 0; core < kMaxProcessors; ++core) {
             current_[core] = kNoContext;
             resumer_[core] = 0;
         }
@@ -229,18 +233,18 @@ public:
     const u32 count;
     std::vector<u32> kicks;      // the processors kicked, in order
     std::vector<u32> destroyed;  // the slots whose stacks were freed
-    u32 polls[Scheduler::kMaxCores]{};
-    u32 halts[Scheduler::kMaxCores]{};
+    u32 polls[kMaxProcessors]{};
+    u32 halts[kMaxProcessors]{};
     // Whether each processor's tick is slowed, how often it was, and how many
     // of its halts began so.
-    bool slow[Scheduler::kMaxCores]{};
-    u32 slowings[Scheduler::kMaxCores]{};
-    u32 slow_halts[Scheduler::kMaxCores]{};
-    bool halted[Scheduler::kMaxCores]{};
+    bool slow[kMaxProcessors]{};
+    u32 slowings[kMaxProcessors]{};
+    u32 slow_halts[kMaxProcessors]{};
+    bool halted[kMaxProcessors]{};
     // How often each processor halted for the lock, and whether it does now.
-    u32 parks[Scheduler::kMaxCores]{};
-    bool parked[Scheduler::kMaxCores]{};
-    bool slice_ended[Scheduler::kMaxCores]{};
+    u32 parks[kMaxProcessors]{};
+    bool parked[kMaxProcessors]{};
+    bool slice_ended[kMaxProcessors]{};
     bool input = false;  // whether input can come, as a halt answers
     // What the first processor's halt is told when it asks whether its tick
     // may come slow, and how often it was asked and what it heard.
@@ -264,7 +268,7 @@ public:
     // While not 0, a halt ends at once but moves the clock on by this much,
     // as an interrupt there would.
     u64 halt_us = 0;
-    // The processors named as not answering, once for each report.
+    // The processors named as not answering.
     std::vector<u32> unanswered;
     // The next halt ends at once, as by an interrupt.
     bool interrupted = false;
@@ -335,12 +339,12 @@ protected:
 
     // The host context of a task's slot or of a processor's own stack.
     Context& context(u32 id) {
-        HOST_CHECK(id < kTaskContexts || id - TaskHost::kCoreContext < Scheduler::kMaxCores);
+        HOST_CHECK(id < kTaskContexts || id - TaskHost::kCoreContext < kMaxProcessors);
         return contexts_[id < kTaskContexts ? id : kTaskContexts + id - TaskHost::kCoreContext];
     }
 
     Context contexts_[kContexts];
-    u32 current_[Scheduler::kMaxCores];
+    u32 current_[kMaxProcessors];
 
 private:
     static Processors& of(void* ctx) { return *static_cast<Processors*>(ctx); }
@@ -358,7 +362,7 @@ private:
         HOST_CHECK(p.current_[me] == from);
         HOST_CHECK(!p.slow[me]);
         // Never onto a stack another processor runs or stands on.
-        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+        for (u32 core = 0; core < kMaxProcessors; ++core) {
             HOST_CHECK(core == me || p.current_[core] != to);
         }
         HOST_CHECK(to >= TaskHost::kCoreContext || !p.context(to).stack.empty() || to == 0);
@@ -370,7 +374,7 @@ private:
     static void destroy(void* ctx, u32 id) {
         Processors& p = of(ctx);
         HOST_CHECK(id != 0 && id < kTaskContexts);
-        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+        for (u32 core = 0; core < kMaxProcessors; ++core) {
             HOST_CHECK(p.current_[core] != id);
         }
         p.context(id).stack = std::vector<u8>();
@@ -397,8 +401,8 @@ private:
     static void serialize(void* ctx) { of(ctx).entering_new_code(); }
     static void relax(void* ctx) { of(ctx).wait_turn(); }
     // The report lets the processors go on.
-    static void no_answer(void* ctx, u32 cores) {
-        of(ctx).unanswered.push_back(cores);
+    static void no_answer(void* ctx, const CoreSet& cores) {
+        cores.for_each([&](u32 core) { of(ctx).unanswered.push_back(core); });
         of(ctx).turn_us = 0;
     }
     static void park(void* ctx, u32 core) {
@@ -431,7 +435,7 @@ private:
         return resumer_[core] != core ? resumer_[core] : core == 0 ? 1 : 0;
     }
 
-    u32 resumer_[Scheduler::kMaxCores];
+    u32 resumer_[kMaxProcessors];
     u32 spins_ = 0;
 };
 
@@ -573,10 +577,10 @@ private:
     }
 
     static inline std::function<void()>* scenario_ = nullptr;
-    Context native_[Scheduler::kMaxCores];
-    std::mutex mutex_[Scheduler::kMaxCores];
-    std::condition_variable woken_[Scheduler::kMaxCores];
-    std::atomic<bool> slice_[Scheduler::kMaxCores]{};
+    Context native_[kMaxProcessors];
+    std::mutex mutex_[kMaxProcessors];
+    std::condition_variable woken_[kMaxProcessors];
+    std::atomic<bool> slice_[kMaxProcessors]{};
     std::atomic<bool> done_{false};
     std::atomic<u32> lock_halts_{0};
     u32 last_core_[kTaskContexts];
@@ -2952,7 +2956,7 @@ void a_processor_that_stays_in_translated_code_is_reported() {
     g_exec.request_rescue(Rescue::Suspend, static_cast<u32>(slot_of(p_task)), p_task);
     g_exec.run_rescue();
     CHECK_EQ(m.cores.unanswered.size(), 1u);
-    CHECK(!m.cores.unanswered.empty() && m.cores.unanswered[0] == 1u);
+    CHECK(!m.cores.unanswered.empty() && m.cores.unanswered[0] == 0u);
     CHECK(slot(slot_of(p_task)).suspended);
 }
 
@@ -4819,8 +4823,8 @@ void victim_code(Rig& r, u32 at, u32 counter) {
 // Disable stop all others, semaphores and signals work across processors, a
 // library's Open is guarded, and tasks suspended, removed or ended from
 // another processor run no further. A lost wake leaves it stuck.
-void tasks_run_on_processors_in_parallel() {
-    RigOn<ThreadProcessors> m(4);
+void tasks_run_on_processors_in_parallel(u32 processors) {
+    RigOn<ThreadProcessors> m(processors);
     Rig& r = m.r;
     constexpr u32 kForbidders = 3;
     constexpr u32 kRounds = 400;
@@ -5542,6 +5546,89 @@ void a_wait_for_a_load_ends_with_the_waiters_run(Opened what, Comes comes) {
     g_exec.set_segment_loader(SegmentLoader{});
 }
 
+// More processors than a word of a set has bits each run a task of their own.
+// A Forbid lists them all, one still at work keeps the first processor's tick
+// normal, and a wake kicks a single one of them.
+void a_task_runs_on_each_of_many_processors() {
+    CoresRig m(kMaxProcessors);
+    Rig& r = m.r;
+    m.cores.input = true;
+    m.cores.now_us = 1;
+    m.cores.may_slow = [](bool all_idle) { return all_idle; };
+    std::vector<u32> tasks(kMaxProcessors);
+    std::vector<u32> ran_on(kMaxProcessors, ~0u);
+    std::vector<u32> ended(kMaxProcessors);
+    std::vector<Body> bodies(kMaxProcessors);
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        bodies[i] = [&, i] {
+            NativeWait wait;
+            CHECK(g_exec.wait_native(0x10000, ~u64(0), wait));
+            ran_on[i] = t_core;
+            CHECK(m.cores.go(0));
+            CHECK(g_exec.wait_native(0x20000, ~u64(0), wait));
+            ended[i] = 1;
+        };
+        tasks[i] = start_native(r, i == kMaxProcessors - 1 ? "last" : "each", bodies[i]);
+    }
+    CHECK(g_exec.yield_in_native());  // each starts here, and waits
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        CHECK_EQ(slot(slot_of(tasks[i])).state, TaskState::Waiting);
+        g_exec.signal_task(tasks[i], 0x10000);
+        CHECK(m.cores.go(i));
+        CHECK_EQ(ran_on[i], i);
+    }
+    TaskInfo info;
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        CHECK_EQ(g_exec.scheduler().running_on(i), slot_of(tasks[i]));
+        CHECK(g_exec.task_info(static_cast<u32>(slot_of(tasks[i])), info));
+        CHECK_EQ(info.core, static_cast<i32>(i));
+    }
+    CHECK_EQ(find_named(r, "last"), tasks[kMaxProcessors - 1]);
+    for (const bool listed : {true, false, true, false}) {
+        from_cpp(listed ? exec_lvo::Forbid : exec_lvo::Permit);
+        for (u32 i = 1; i < kMaxProcessors; ++i) {
+            CHECK_EQ(times_listed(r, TaskReady, tasks[i]), listed ? 1u : 0u);
+        }
+    }
+
+    // One after another they halt.
+    const auto all_idle = [&] {
+        m.cores.before_halt = [&] { m.cores.interrupted = true; };
+        CHECK(g_exec.idle_unlocked());
+        return m.cores.last_all_idle;
+    };
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        CHECK(!all_idle());
+        CHECK(m.cores.go(i));
+        CHECK(m.cores.halted[i]);
+    }
+    CHECK(all_idle());
+    m.cores.kicks.clear();
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        g_exec.signal_task(tasks[i], 0x20000);
+        CHECK_EQ(m.cores.kicks.size(), i);
+        CHECK_EQ(m.cores.kicks_of(i), 1u);
+    }
+    for (u32 i = 1; i < kMaxProcessors; ++i) {
+        CHECK(m.cores.go(i));
+    }
+    CHECK_EQ(std::count(ended.begin(), ended.end(), 1u), kMaxProcessors - 1);
+    CHECK_EQ(g_exec.scheduler().active_count(), 1u);
+}
+
+void processors_without_memory_are_no_host() {
+    CoresRig m;
+    TaskHost many = m.cores.host();
+    many.core_count = [](void*) { return 100000u; };
+    g_exec.set_task_host(many);
+    {
+        const FailingMemory none(0);
+        CHECK(!g_exec.init(m.r.m, kFreeStart, kTestChipEnd, kTestGuestBytes));
+    }
+    CHECK(logged("exec: no memory for the task table"));
+}
+
+
 }  // namespace
 
 int main() {
@@ -5701,7 +5788,10 @@ int main() {
         a_wait_leaves_a_processor_past_the_limit(suspended);
     }
     task_info_names_the_processor_of_a_task();
-    tasks_run_on_processors_in_parallel();
+    a_task_runs_on_each_of_many_processors();
+    processors_without_memory_are_no_host();
+    tasks_run_on_processors_in_parallel(4);
+    tasks_run_on_processors_in_parallel(70);
     processors_come_and_go_while_tasks_run();
     tasks_wake_each_other_across_processors();
     return check::finish("test_exec_cores");

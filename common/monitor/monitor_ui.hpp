@@ -256,15 +256,28 @@ private:
     };
     static constexpr CpuGrid kWideCpus{6, 2, 98, 20, 24, 30, 28, 12, 62};
     static constexpr CpuGrid kCloseCpus{8, 4, 73, 12, 16, 18, 14, 10, 34};
+    // Gauges alone, each row behind the number of its first processor.
+    static constexpr CpuGrid kManyCpus{16, 4, 33, 12, 40, 48, 29, 10, 0};
 
-    // Up to 12 processors have room between them; more stand closer.
+    // Up to 12 processors have room between them; more stand closer, and past
+    // 32 only their gauges do.
     static constexpr const CpuGrid& cpu_grid(u32 cores) {
-        return cores <= kWideCpus.columns * kWideCpus.rows ? kWideCpus : kCloseCpus;
+        return cores <= kWideCpus.columns * kWideCpus.rows     ? kWideCpus
+               : cores <= kCloseCpus.columns * kCloseCpus.rows ? kCloseCpus
+                                                               : kManyCpus;
+    }
+    // How many neighbouring processors share a cell, so that all of them are
+    // shown however many there are.
+    static constexpr u32 cores_per_cell(u32 cores) {
+        const CpuGrid& grid = cpu_grid(cores);
+        const u32 cells = grid.columns * grid.rows;
+        return cores > cells ? (cores - 1) / cells + 1 : 1;
     }
     static u32 cpu_count(const MonitorSnapshot& snapshot);
     static i32 cpu_group_height(u32 cores);
     static void add_cpu_cell(MonitorView& view, const CpuGrid& grid, i32 x, i32 y,
                              const MonitorCpu& cpu);
+    static void add_many_cpus(MonitorView& view, i32 x, i32 y, const MonitorSnapshot& snapshot);
     void add_cpu_group(MonitorView& view, const Rect& box, const MonitorSnapshot& snapshot);
     static MonitorRequest cores_request(const MonitorSnapshot& snapshot);
 
@@ -783,14 +796,15 @@ inline MonitorRequest MonitorUi::path_request(MonitorOp op, u32 drive, const cha
 }
 
 inline u32 MonitorUi::cpu_count(const MonitorSnapshot& snapshot) {
-    return snapshot.cpu_count < MonitorSnapshot::kMaxCpus ? snapshot.cpu_count
-                                                          : MonitorSnapshot::kMaxCpus;
+    const u32 room = snapshot.cpus.size();
+    return snapshot.cpu_count < room ? snapshot.cpu_count : room;
 }
 
 inline i32 MonitorUi::cpu_group_height(u32 cores) {
     const CpuGrid& grid = cpu_grid(cores);
-    const u32 filled = (cores + grid.columns - 1) / grid.columns;
-    const u32 rows = filled < grid.rows ? filled : grid.rows;
+    const u32 per_cell = cores_per_cell(cores);
+    const u32 cells = (cores + per_cell - 1) / per_cell;
+    const u32 rows = (cells + grid.columns - 1) / grid.columns;
     const i32 needed = kCpuCellTop + static_cast<i32>(rows - 1) * grid.row_pitch +
                        grid.gauge_height + 5;
     return rows != 0 && needed > kCpuGroupHeight ? needed : kCpuGroupHeight;
@@ -2117,26 +2131,51 @@ inline void MonitorUi::add_cpu_group(MonitorView& view, const Rect& box,
                           lines[i], false);
         }
     }
-    const u32 cells = grid.columns * grid.rows;
-    const u32 shown = cores > cells ? cells - 1 : cores;
-    const auto cell_left = [&](u32 i) {
-        return box.x0 + kCpuCellLeft + static_cast<i32>(i % grid.columns) * grid.cell_width;
-    };
-    const auto cell_top = [&](u32 i) {
-        return box.y0 + kCpuCellTop + static_cast<i32>(i / grid.columns) * grid.row_pitch;
-    };
-    for (u32 i = 0; i < shown; ++i) {
-        add_cpu_cell(view, grid, cell_left(i), cell_top(i), snapshot.cpus[i]);
+    const i32 left = box.x0 + kCpuCellLeft;
+    const i32 top = box.y0 + kCpuCellTop;
+    if (&grid == &kManyCpus) {
+        add_many_cpus(view, left, top, snapshot);
+        return;
     }
-    if (cores > cells) {
-        Text<16> more;
-        more.add('+');
-        more.add_padded(cores - shown, 1, ' ');
-        add_text_part(view,
-                      Rect{cell_left(shown), cell_top(shown),
-                           cell_left(shown) + grid.label_offset + kCpuLabelWidth - 1,
-                           cell_top(shown) + grid.gauge_height - 1},
-                      more.text, false);
+    for (u32 i = 0; i < cores; ++i) {
+        add_cpu_cell(view, grid, left + static_cast<i32>(i % grid.columns) * grid.cell_width,
+                     top + static_cast<i32>(i / grid.columns) * grid.row_pitch, snapshot.cpus[i]);
+    }
+}
+
+// A cell shows the mean load of its processors that run, "off" where none
+// does.
+inline void MonitorUi::add_many_cpus(MonitorView& view, i32 x, i32 y,
+                                     const MonitorSnapshot& snapshot) {
+    const CpuGrid& grid = kManyCpus;
+    const u32 cores = cpu_count(snapshot);
+    const u32 per_cell = cores_per_cell(cores);
+    for (u32 first = 0, cell = 0; first < cores; first += per_cell, ++cell) {
+        const i32 y0 = y + static_cast<i32>(cell / grid.columns) * grid.row_pitch;
+        const i32 y1 = y0 + grid.gauge_height - 1;
+        if (cell % grid.columns == 0) {
+            Text<16> number;
+            number.add_padded(snapshot.cpus[first].number,
+                              static_cast<u32>(grid.id_width / chrome::Metrics{}.font_width), ' ');
+            add_text_part(view, Rect{x, y0, x + grid.id_width - 1, y1}, number.text, false, true);
+        }
+        u32 started = 0;
+        u64 busy = 0;
+        for (u32 i = first; i < cores && i - first < per_cell; ++i) {
+            const MonitorCpu& cpu = snapshot.cpus[i];
+            if (cpu.started) {
+                ++started;
+                busy += cpu.busy_permille > 1000 ? 1000 : cpu.busy_permille;
+            }
+        }
+        const i32 left =
+            x + grid.gauge_offset + static_cast<i32>(cell % grid.columns) * grid.cell_width;
+        const Rect box{left, y0, left + grid.gauge_width - 1, y1};
+        if (started == 0) {
+            add_text_part(view, box, "off", false);
+        } else if (MonitorPart* gauge = add_part(view, MonitorPartKind::Gauge, box)) {
+            gauge->permille = static_cast<u32>(busy / started);
+        }
     }
 }
 

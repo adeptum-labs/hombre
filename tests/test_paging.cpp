@@ -699,15 +699,17 @@ void task_stacks_serve_tasks_and_processors() {
                       StackLog::flush_range, nullptr));
     // More tasks than one chunk of records holds, then the processors.
     constexpr u32 kTasks = 72;
-    constexpr u32 kLast = kCoreContext + Scheduler::kMaxCores - 1;
-    for (u32 i = 0; i < kTasks + Scheduler::kMaxCores; ++i) {
+    constexpr u32 kCores = 130;
+    constexpr u32 kLast = kCoreContext + kCores - 1;
+    for (u32 i = 0; i < kTasks + kCores; ++i) {
         const u32 id = i < kTasks ? i : kCoreContext + (i - kTasks);
         CHECK(stacks.create_with_trampoline(id, dummy_task_entry, nullptr, 0xCAFEBABEull,
                                             4096));
         CHECK_EQ(stacks.stack_bottom(id),
                  kTaskStackBase + i * kTaskStackStride + kTaskGuardBytes);
     }
-    CHECK(!stacks.create_with_trampoline(kLast + 1, dummy_task_entry, nullptr, 0xCAFEBABEull));
+    CHECK(!stacks.create_with_trampoline(kCoreContext + SlotTable<u8>::kMaxIds, dummy_task_entry,
+                                         nullptr, 0xCAFEBABEull));
     CHECK(!stacks.create_with_trampoline(SlotTable<u8>::kMaxIds, dummy_task_entry, nullptr,
                                          0xCAFEBABEull));
     CHECK_EQ(stacks.saved_rsp(kLast + 1), 0u);

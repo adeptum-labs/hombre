@@ -23,17 +23,22 @@
 
 #pragma once
 
-#include "../common/acpi_madt.hpp"
+#include "../common/acpi_processors.hpp"
 #include "../common/acpi_timers.hpp"
 #include "../common/boot_info.hpp"
 
 namespace hombre {
 
-// Reads the ACPI tables once, at boot and outside interrupt context, into the
-// list that the timer interrupt and the monitor read, and logs what it found.
+// Reads the ACPI tables once, at boot, before there is a heap, and logs what
+// it found.
 void acpi_init(const BootInfo& info);
 
-// The processors the boot found; empty when there is no ACPI.
+// Lists the processors, as many as the tables name, for the timer interrupt
+// and the monitor to read. Call once, after acpi_init and with a heap, outside
+// interrupt context.
+void acpi_list_processors(const BootInfo& info);
+
+// The processors listed; empty before that, and when there is no ACPI.
 const AcpiProcessorList& acpi_processors();
 
 // Reads physical memory for a walk of the tables. After acpi_init.

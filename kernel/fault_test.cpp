@@ -25,6 +25,7 @@
 
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
 
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
@@ -39,8 +40,8 @@ namespace {
 
 enum class TickFault : u32 { None, PageFault, Spin, NmiSpin, Stall };
 
-constinit TickFault armed[kMaxCpus]{};
-constinit bool nmi_armed[kMaxCpus]{};
+constinit PerCore<TickFault> armed;
+constinit PerCore<bool> nmi_armed;
 
 // The spot armed, whether it hangs rather than faults, and how many more
 // times it fails.
@@ -110,7 +111,7 @@ bool parse_cpu(const char* word, u32& cpu) {
         }
         cpu = cpu * 10 + static_cast<u32>(*word - '0');
     }
-    return cpu < kMaxCpus;
+    return cpu < smp_cpu_count();
 }
 
 void announce(const char* kind, u32 cpu) {
@@ -121,6 +122,10 @@ void announce(const char* kind, u32 cpu) {
     serial::write("\n");
 }
 
+}
+
+bool fault_test_reserve(u32 count) {
+    return armed.reserve(count) && nmi_armed.reserve(count);
 }
 
 bool fault_test_command(const char* args, u64 stack_bottom) {

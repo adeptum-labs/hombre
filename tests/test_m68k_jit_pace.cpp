@@ -1454,8 +1454,8 @@ void an_unpaced_run_counts_cycles_but_none_paced() {
     CHECK_EQ(g_jit020.pace_cycles(), 0u);
     CHECK_EQ(g_jit020.cycles_run(0) - ran, kTurns * 10u + 10u);
     CHECK_EQ(g_jit020.cycles_run_paced(0), paced);
-    CHECK_EQ(g_jit020.cycles_run(Jit::kMaxCores), 0u);
-    CHECK_EQ(g_jit020.cycles_run_paced(Jit::kMaxCores), 0u);
+    CHECK_EQ(g_jit020.cycles_run(1), 0u);
+    CHECK_EQ(g_jit020.cycles_run_paced(1), 0u);
 }
 
 // A paced chain counts each block's cycles in both counters.

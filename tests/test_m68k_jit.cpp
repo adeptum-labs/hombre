@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "hardware/amiga_hardware.hpp"
 #include "library_lock.hpp"
 #include "log.hpp"
@@ -127,6 +128,9 @@ bool own_offset(u32 offset) {
            offset == kTdNest;
 }
 
+// The processors of the hosts here, more than a word of a set has bits.
+constexpr u32 kCores = 200;
+
 // A task of a translator several processors use: the processor it is on, and
 // what its host keeps of it while it does not hold the lock.
 struct SharedTask {
@@ -159,6 +163,7 @@ struct SharedTask {
 class SharedHost {
 public:
     explicit SharedHost(Machine& m, u32 window = 0) : m_(m), window_(window) {
+        CHECK(lock.reserve(kCores));
         CHECK(g_jit.set_core_host(host()));
     }
 
@@ -168,6 +173,7 @@ public:
         h.window_written = window_written;
         h.now_us = clock;
         h.no_answer = no_answer;
+        h.cores = kCores;
         return h;
     }
 
@@ -175,7 +181,7 @@ public:
     u8& shared(u32 at) { return m_.mem.base[(window_ & g_jit.address_mask()) + at]; }
 
     LibraryLock<YieldPause> lock;
-    std::atomic<u32> serialized[Jit::kMaxCores]{};
+    std::atomic<u32> serialized[kCores]{};
     std::atomic<u32> wrong{0};
     // Runs in relax.
     std::function<void()> on_relax;
@@ -183,7 +189,7 @@ public:
     std::function<u64()> on_clock;
     // Runs when the host is told of processors that stay in translated code;
     // without it that counts as wrong.
-    std::function<void(u32)> on_no_answer;
+    std::function<void(const CoreSet&)> on_no_answer;
 
     // The task the calling thread runs.
     static inline thread_local SharedTask* running = nullptr;
@@ -249,7 +255,7 @@ private:
 
     static u64 clock(void* ctx) { return of(ctx).on_clock ? of(ctx).on_clock() : 0; }
 
-    static void no_answer(void* ctx, u32 cores) {
+    static void no_answer(void* ctx, const CoreSet& cores) {
         if (of(ctx).on_no_answer) {
             of(ctx).on_no_answer(cores);
         } else {
@@ -2825,7 +2831,7 @@ constexpr u16 kCountForEver[] = {0x5280, 0x60FC};
 constexpr u16 kCountInMemoryForEver[] = {0x5290, 0x60FC};
 
 struct HookCalls {
-    std::atomic<u32> of_core[Jit::kMaxCores]{};
+    std::atomic<u32> of_core[kCores]{};
 };
 
 void count_hook(void* ctx) {
@@ -3033,7 +3039,7 @@ void a_chain_shows_its_registers() {
     CHECK(!other);
     CHECK_EQ(seen.d[2], 0x12345678u);
     CHECK(!g_jit.chain_registers(5, seen));
-    CHECK(!g_jit.chain_registers(Jit::kMaxCores, seen));
+    CHECK(!g_jit.chain_registers(kCores, seen));
 }
 
 // A chain that keeps the lock works on a copy of the registers too: its own
@@ -3133,9 +3139,9 @@ void events_reach_the_processor_they_are_for() {
     CHECK_EQ(h.run(task, kCode, 10), ExitReason::Budget);
     CHECK_EQ(attended.of_core[31].load(), 1u);
     // A processor there cannot be is ignored.
-    g_jit.request_resched(Jit::kMaxCores);
-    g_jit.raise_attention(Jit::kMaxCores);
-    CHECK(!g_jit.in_translated_code(Jit::kMaxCores));
+    g_jit.request_resched(kCores);
+    g_jit.raise_attention(kCores);
+    CHECK(!g_jit.in_translated_code(kCores));
     CHECK_EQ(h.wrong.load(), 0u);
 }
 
@@ -3295,7 +3301,7 @@ void attention_raised_before_the_host_reaches_the_processors() {
         SharedTask task(0);
         task.cpu.a[7] = kStack;
         r.program(kCode, {0x7001});
-        for (const u32 core : {0u, 3u, Jit::kMaxCores - 1}) {
+        for (const u32 core : {0u, 3u, 31u, 32u, 63u, 64u, kCores - 1}) {
             task.core = core;
             CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
             CHECK_EQ(h.run(task, kCode), ExitReason::Halt);
@@ -3518,13 +3524,16 @@ void a_pause_holds_every_processor_out_of_translated_code() {
     CHECK_EQ(h.wrong.load(), 0u);
 }
 
-// Processors 1 and 2, held in translated code, on their way into their first
+// Two processors, 1 and 2 as a rule, held in translated code, on their way into their first
 // block, until they are let go.
 struct HeldRunners {
-    explicit HeldRunners(SharedHost& host)
-        : one(host, 1, kCode, 0x4000, [this] { hold(); }),
-          two(host, 2, kCode, 0x4100, [this] { hold(); }) {
-        wait_until([] { return g_jit.in_translated_code(1) && g_jit.in_translated_code(2); });
+    explicit HeldRunners(SharedHost& host, u32 first = 1, u32 second = 2)
+        : cores{first, second},
+          one(host, first, kCode, 0x4000, [this] { hold(); }),
+          two(host, second, kCode, 0x4100, [this] { hold(); }) {
+        wait_until([this] {
+            return g_jit.in_translated_code(cores[0]) && g_jit.in_translated_code(cores[1]);
+        });
     }
 
     void hold() {
@@ -3534,9 +3543,12 @@ struct HeldRunners {
     // Returns once both have left translated code. Any thread may call it.
     void let_go() {
         free = true;
-        wait_until([] { return !g_jit.in_translated_code(1) && !g_jit.in_translated_code(2); });
+        wait_until([this] {
+            return !g_jit.in_translated_code(cores[0]) && !g_jit.in_translated_code(cores[1]);
+        });
     }
 
+    u32 cores[2];
     std::atomic<bool> free{false};
     Runner one;
     Runner two;
@@ -3549,13 +3561,17 @@ void a_pause_names_the_processors_that_do_not_leave() {
     struct Clock {
         u64 step;
         u32 readings;  // the one the wait starts at, and one for each turn
+        u32 one = 1;
+        u32 two = 2;
     };
-    for (const Clock clock : {Clock{400, 12501}, Clock{1000, 5001}, Clock{3600000000, 5001}}) {
+    for (const Clock clock : {Clock{400, 12501}, Clock{1000, 5001}, Clock{3600000000, 5001},
+                              Clock{1000, 5001, 31, 32}, Clock{1000, 5001, 63, 64},
+                              Clock{1000, 5001, 100, kCores - 1}}) {
         Rig r;
         SharedHost h(r.m);
         SharedTask main_task(0);
         r.code(kCode, {kCountInMemoryForEver[0], kCountInMemoryForEver[1]});
-        HeldRunners held(h);
+        HeldRunners held(h, clock.one, clock.two);
         u64 now = 123;
         u32 readings = 0;
         h.on_clock = [&] {
@@ -3563,17 +3579,19 @@ void a_pause_names_the_processors_that_do_not_leave() {
             return now += clock.step;
         };
         std::vector<u32> named;
-        h.on_no_answer = [&](u32 cores) {
-            named.push_back(cores);
+        u32 reports = 0;
+        h.on_no_answer = [&](const CoreSet& cores) {
+            ++reports;
+            cores.for_each([&](u32 core) { named.push_back(core); });
             held.let_go();
         };
         h.enter(main_task);
         g_jit.pause_world();
-        CHECK_EQ(named.size(), 1u);
-        CHECK(!named.empty() && named[0] == (1u << 1 | 1u << 2));
+        CHECK_EQ(reports, 1u);
+        CHECK((named == std::vector<u32>{clock.one, clock.two}));
         CHECK_EQ(readings, clock.readings);
-        CHECK(!g_jit.in_translated_code(1));
-        CHECK(!g_jit.in_translated_code(2));
+        CHECK(!g_jit.in_translated_code(clock.one));
+        CHECK(!g_jit.in_translated_code(clock.two));
         h.on_clock = nullptr;
         h.leave(main_task);
         stop_runner(h, main_task, held.one);
@@ -4728,6 +4746,13 @@ void a_window_must_be_reachable_and_reported() {
         silent.window = kWindow;
         silent.window_written = nullptr;
         CHECK(!g_jit.set_core_host(silent));
+        {
+            // More processors than there is memory for.
+            Jit::CoreHost many = plain;
+            many.cores = 100000;
+            const FailingMemory none(0);
+            CHECK(!g_jit.set_core_host(many));
+        }
         CHECK(!with(2));
         CHECK(!with(kTestGuestBytes - 19));
         CHECK(!with(kTestGuestBytes));
@@ -5445,7 +5470,7 @@ void memory_written_above_the_code_limit_does_nothing() {
 struct IdleHost {
     std::atomic<u64> clock{0};
     std::atomic<u32> halts{0};
-    std::atomic<u32> wakes[Jit::kMaxCores]{};
+    std::atomic<u32> wakes[kCores]{};
     const u32* events = nullptr;
     u32 wanted = 0;
     u64 until = 0;
@@ -5473,7 +5498,7 @@ struct IdleHost {
     }
 
     static void wake(void* ctx, u32 core) {
-        if (core < Jit::kMaxCores) {
+        if (core < kCores) {
             ++of(ctx).wakes[core];
         }
     }
@@ -6485,6 +6510,8 @@ struct BlockingIdle {
     std::atomic<bool> halted{false};
     std::atomic<bool> gave_up{false};
     bool woken = false;
+    // A halt that ended waits for this to be more than 0, where there is one.
+    const std::atomic<u32>* goes_on = nullptr;
     std::atomic<u64> clock{0};
 
     Jit::IdleHooks hooks() { return {&halt, &wake, &now_us, this}; }
@@ -6504,6 +6531,9 @@ struct BlockingIdle {
         if (!ok) {
             // Nobody woke it: the test fails rather than hangs.
             h.gave_up = true;
+        }
+        if (h.goes_on != nullptr) {
+            wait_until([&] { return h.goes_on->load() != 0; });
         }
         return true;
     }
@@ -6539,6 +6569,9 @@ void a_cache_clear_wakes_another_processor_halted_in_a_changed_wait_loop() {
     waiter.cpu.a[7] = kStack + 0x100;
     std::atomic<bool> done{false};
     ExitReason why = ExitReason::None;
+    std::atomic<u32> relaxes{0};
+    h.on_relax = [&] { ++relaxes; };
+    idle.goes_on = &relaxes;
     std::thread thread([&] {
         why = h.run(waiter, kCode, ~0ull);
         done = true;
@@ -6546,8 +6579,6 @@ void a_cache_clear_wakes_another_processor_halted_in_a_changed_wait_loop() {
     wait_until([&] { return idle.halted.load(); });
     const u64 flushes = g_jit.flush_count();
     const u64 dropped = g_jit.dropped_block_count();
-    u32 relaxes = 0;
-    h.on_relax = [&] { ++relaxes; };
     h.enter(main_task);
     r.put16(kCode + 8, 0x4E71);  // NOP over the BMI
     g_jit.cache_cleared();
@@ -6557,7 +6588,7 @@ void a_cache_clear_wakes_another_processor_halted_in_a_changed_wait_loop() {
     CHECK_EQ(g_jit.flush_count(), flushes);
     CHECK_EQ(g_jit.dropped_block_count(), dropped + 1);
     // The pause waited for the halted processor to leave translated code.
-    CHECK(relaxes > 0u);
+    CHECK(relaxes.load() > 0u);
     CHECK(!g_jit.in_translated_code(1));
     h.leave(main_task);
     wait_until([&] { return done.load(); });

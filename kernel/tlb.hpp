@@ -36,6 +36,8 @@
 
 #pragma once
 
+#include "../common/core_set.hpp"
+#include "../common/per_core.hpp"
 #include "../common/types.hpp"
 
 namespace hombre {
@@ -46,18 +48,40 @@ class PhysAllocator;
 // place of its own, so senders take no lock and cannot hold each other up: one
 // that waits for its answers carries out the others' requests meanwhile.
 //
+// The CPUs asked, and those online, may take several words to hold, which are
+// read and written one after another. That is as good as one look at them
+// all, since each CPU is a matter of its own bit:
+// - A CPU that comes online sets its bit and then drops its translations. The
+//   sender changed the tables before it reads the first of the words, so
+//   where it does not see the bit, the CPU started from the new tables.
+// - A CPU asked finds its bit only once the request is written, since each
+//   word is stored with release after it.
+// - While a request waits its bits are only cleared, and an online CPU's bit
+//   is cleared once, when it halts for good. A word that has none left to
+//   wait for therefore stays so while the next is read.
+//
 // Ops is the calling CPU's side of it:
 //   u64 irq_save(); void irq_restore(u64);  its interrupt flag
-//   u64 online();                           the online CPUs as of now, a bit
-//                                           each
+//   const CoreSet& online();                the online CPUs
 //   void flush(u64 virt, u64 pages);        drops its own translations
 //   void interrupt(u32 cpu);                makes cpu call answer
 //   void start_wait(); bool timed_out();    bounds the wait for the answers
 //   void pause();                           one turn of that wait
-template <u32 Cpus>
 class TlbShootdown {
 public:
-    static_assert(Cpus <= 64, "a CPU is a bit of a u64");
+    // Makes room for the CPUs below count; without it there is CPU 0 alone.
+    // False when there is no memory. Before any other CPU is online.
+    bool reserve(u32 count) {
+        if (!requests_.reserve(count)) {
+            return false;
+        }
+        for (u32 cpu = 0; cpu < requests_.size(); ++cpu) {
+            if (!requests_[cpu].pending.reserve(count)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     // Flushes the pages from virt on CPU self and on every other online CPU,
     // and returns true once all of them have, but for one that goes offline
@@ -66,37 +90,44 @@ public:
     // time. False when the wait timed out; waiting(self) names the silent.
     //
     // Only the CPUs in targets flush, self among them only when it is a
-    // target: for tables that only those CPUs use.
+    // target: for tables that only those CPUs use. nullptr stands for all.
     template <typename Ops>
-    bool run_on(Ops& ops, u32 self, u64 targets, u64 virt, u64 pages) {
-        // The change to the tables is visible to all before the mask of online
+    bool run_on(Ops& ops, u32 self, const CoreSet* targets, u64 virt, u64 pages) {
+        // The change to the tables is visible to all before the set of online
         // CPUs is read, which a processor could otherwise do first: a CPU that
         // comes online unseen by this call therefore starts from the new
         // tables.
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        const u64 online = ops.online();
-        const u64 own = u64{1} << self;
-        if ((targets & own) != 0) {
+        const CoreSet& online = ops.online();
+        if (targets == nullptr || targets->has(self)) {
             ops.flush(virt, pages);
         }
-        const u64 others = online & targets & ~own;
-        if (others == 0) {
+        Request& request = requests_[self];
+        bool asked = false;
+        for (u32 w = 0; w < request.pending.words(); ++w) {
+            u64 others = online.word(w) & (targets != nullptr ? targets->word(w) : ~u64{0});
+            if (w == self / CoreSet::kWordBits) {
+                others &= ~(u64{1} << self % CoreSet::kWordBits);
+            }
+            if (others == 0) {
+                continue;
+            }
+            if (!asked) {
+                asked = true;
+                request.virt = virt;
+                request.pages = pages;
+            }
+            request.pending.set_word(w, others);
+            CoreSet::for_each_in(w, others, [&](u32 cpu) { ops.interrupt(cpu); });
+        }
+        if (!asked) {
             return true;
         }
-        Request& request = requests_[self];
-        request.virt = virt;
-        request.pages = pages;
-        __atomic_store_n(&request.pending, others, __ATOMIC_RELEASE);
-        for (u32 cpu = 0; cpu < Cpus; ++cpu) {
-            if ((others >> cpu & 1) != 0) {
-                ops.interrupt(cpu);
-            }
-        }
         ops.start_wait();
-        while ((waiting(self) & ops.online()) != 0) {
+        while (unanswered(ops, self)) {
             answer(ops, self);
             if (ops.timed_out()) {
-                return (waiting(self) & ops.online()) == 0;
+                return !unanswered(ops, self);
             }
             ops.pause();
         }
@@ -106,7 +137,7 @@ public:
     // Every online CPU flushes.
     template <typename Ops>
     bool run(Ops& ops, u32 self, u64 virt, u64 pages) {
-        return run_on(ops, self, ~u64{0}, virt, pages);
+        return run_on(ops, self, nullptr, virt, pages);
     }
 
     // Carries out every request that waits for CPU self. For the shootdown
@@ -116,30 +147,44 @@ public:
         // An interrupt in the middle would answer a request and leave this
         // call to acknowledge the sender's next one without flushing it.
         const u64 saved = ops.irq_save();
-        const u64 bit = u64{1} << self;
-        for (Request& request : requests_) {
-            if ((__atomic_load_n(&request.pending, __ATOMIC_ACQUIRE) & bit) != 0) {
+        for (u32 sender = 0; sender < requests_.size(); ++sender) {
+            Request& request = requests_[sender];
+            if (request.pending.has(self)) {
                 ops.flush(request.virt, request.pages);
-                __atomic_fetch_and(&request.pending, ~bit, __ATOMIC_RELEASE);
+                (void)request.pending.remove(self);
             }
         }
         ops.irq_restore(saved);
     }
 
     // The CPUs that have yet to answer sender's request.
-    u64 waiting(u32 sender) const {
-        return __atomic_load_n(&requests_[sender].pending, __ATOMIC_ACQUIRE);
-    }
+    const CoreSet& waiting(u32 sender) const { return requests_[sender].pending; }
 
 private:
     struct alignas(64) Request {
         u64 virt = 0;
         u64 pages = 0;
-        u64 pending = 0;
+        CoreSet pending;
     };
 
-    Request requests_[Cpus]{};
+    // Whether a CPU that is still online has yet to answer sender's request.
+    template <typename Ops>
+    bool unanswered(Ops& ops, u32 sender) const {
+        const CoreSet& pending = requests_[sender].pending;
+        for (u32 w = 0; w < pending.words(); ++w) {
+            if (const u64 bits = pending.word(w); bits != 0 && (bits & ops.online().word(w)) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    PerCore<Request> requests_;
 };
+
+// Makes room for the requests of the CPUs below count. False when there is no
+// memory. Before any other CPU is online.
+bool tlb_reserve(u32 count);
 
 // Drops the translations of the pages from virt on, on every online CPU, and
 // returns when all have: the rule above says when. Hold no spin lock, and do
@@ -150,7 +195,7 @@ void tlb_shootdown(u64 virt, u64 pages);
 // As tlb_shootdown, for the CPUs in cpus only: for tables no other CPU
 // uses, such as a program's private window. The library lock may be held:
 // a CPU waiting for it answers through relax.
-void tlb_shootdown_cpus(u64 cpus, u64 virt, u64 pages);
+void tlb_shootdown_cpus(const CoreSet& cpus, u64 virt, u64 pages);
 
 // What the shootdown interrupt does.
 void tlb_answer();

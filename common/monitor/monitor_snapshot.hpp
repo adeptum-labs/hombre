@@ -28,8 +28,12 @@
 #include "../format.hpp"
 #include "../net/net_types.hpp"
 #include "../net/wifi_types.hpp"
+#include "../per_core.hpp"
 #include "../sched.hpp"
 #include "../types.hpp"
+
+#include <new>
+#include <utility>
 
 namespace hombre {
 
@@ -55,8 +59,8 @@ struct MonitorTask {
     bool forbid = false;
     bool disable = false;
     // The processor that runs it and the one it last ran on, -1 for none.
-    i8 core = -1;
-    i8 last_core = -1;
+    i32 core = -1;
+    i32 last_core = -1;
     // A program that took the machine over: its own interrupts and display.
     // It holds Forbid as such programs do, and is not a task to warn of.
     bool owns_machine = false;
@@ -67,7 +71,7 @@ constexpr u32 kMonitorCoreText = 8;
 // The core column of the task list: the processor that runs the task, in
 // brackets the one it last ran on, a dash for a task that never ran.
 inline void monitor_core_text(const MonitorTask& task, char (&out)[kMonitorCoreText]) {
-    const i8 core = task.core >= 0 ? task.core : task.last_core;
+    const i32 core = task.core >= 0 ? task.core : task.last_core;
     u32 length = 0;
     if (core < 0) {
         out[length++] = '-';
@@ -156,13 +160,14 @@ struct MonitorNetwork {
 };
 
 struct MonitorSnapshot {
-    static constexpr u32 kMaxCpus = 64;
     // The tasks the view can list; tasks_total counts them all.
     static constexpr u32 kMaxRows = 512;
     static constexpr u32 kDriveCount = 4;
     static constexpr u32 kMaxEntries = 256;
 
-    MonitorCpu cpus[kMaxCpus]{};
+    // The machine's processors, cpu_count of them. Whoever fills it in makes
+    // room for them first; clear_snapshot keeps it.
+    PerCore<MonitorCpu> cpus;
     u32 cpu_count = 0;
     // How many processors may run tasks, and whether only the first one does.
     u32 task_cores = 1;
@@ -238,5 +243,16 @@ struct MonitorSnapshot {
     // The largest of the processors' speeds, 0 when none is busy.
     u32 running_speed_tenths = 0;
 };
+
+// Makes the snapshot as new, but keeps the room its processors have: it is
+// made once, as they start, and a stopped machine can make none. In place, as
+// a snapshot of this size does not fit an interrupt's stack.
+inline void clear_snapshot(MonitorSnapshot& out) {
+    PerCore<MonitorCpu> cpus = std::move(out.cpus);
+    cpus.clear();
+    out.~MonitorSnapshot();
+    new (&out) MonitorSnapshot{};
+    out.cpus = std::move(cpus);
+}
 
 }

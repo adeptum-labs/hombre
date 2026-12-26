@@ -30,9 +30,11 @@ using namespace hombre;
 
 namespace {
 
-// A meter with room for the slots the tests sample.
+constexpr u32 kCores = 8;
+
+// A meter with room for the processors and the slots the tests sample.
 struct Meter : CpuMeter {
-    Meter() { CHECK(reserve(63)); }
+    explicit Meter(u32 cores = kCores) { CHECK(reserve_cores(cores) && reserve(63)); }
 };
 
 // Samples of processor 0, whose ticks close the window.
@@ -139,7 +141,7 @@ void each_processor_has_its_own_load() {
     CHECK_EQ(meter.busy_permille(2), 500u);
     CHECK_EQ(meter.busy_permille(3), 500u);
     CHECK_EQ(meter.busy_permille(4), 0u);
-    CHECK_EQ(meter.busy_permille(CpuMeter::kMaxCores), 0u);
+    CHECK_EQ(meter.busy_permille(kCores), 0u);
 }
 
 // A task's figure is its share of one processor, so tasks side by side each
@@ -272,8 +274,8 @@ void a_processor_stays_slowed_from_window_to_window() {
 
 void a_processor_out_of_range_counts_nowhere() {
     Meter meter;
-    meter.sample(CpuMeter::kMaxCores, 0, 0x1000, false);
-    meter.slowed(CpuMeter::kMaxCores, true);
+    meter.sample(kCores, 0, 0x1000, false);
+    meter.slowed(kCores, true);
     CHECK_EQ(meter.busy_permille(0), 0u);
     CHECK_EQ(meter.task_permille(0, 0x1000), 0u);
 }
@@ -293,6 +295,57 @@ void slots_are_counted_once_there_is_room() {
     CHECK_EQ(meter.task_permille(200, 0x1000), 333u);
     take_samples(meter, 250, 200, 0x1000, false);
     CHECK_EQ(meter.task_permille(200, 0x1000), 500u);
+}
+
+// Processors in several words of a set and past them, each with its own load,
+// and a task that ran on the first and the last of them.
+void processors_are_as_many_as_there_was_room_for() {
+    constexpr u32 kMany = 200;
+    Meter meter(kMany);
+    for (u32 i = 0; i < CpuMeter::kWindowSamples; ++i) {
+        for (const u32 core : {31u, 32u, 63u, 64u, 128u, kMany - 1}) {
+            meter.sample(core, static_cast<i32>(core % 60) + 1, 0x1000 * core,
+                         i % 100 >= core / 2);
+        }
+        meter.sample(kMany - 1, 0, 0x9000000, i >= 250);
+        meter.sample(0, 0, 0x9000000, i < 750);
+    }
+    CHECK_EQ(meter.busy_permille(0), 250u);
+    CHECK_EQ(meter.busy_permille(31), 150u);
+    CHECK_EQ(meter.busy_permille(32), 160u);
+    CHECK_EQ(meter.busy_permille(63), 310u);
+    CHECK_EQ(meter.busy_permille(64), 320u);
+    CHECK_EQ(meter.busy_permille(128), 640u);
+    CHECK_EQ(meter.busy_permille(65), 0u);
+    CHECK_EQ(meter.busy_permille(kMany - 1), 620u);
+    CHECK_EQ(meter.busy_permille(kMany), 0u);
+    CHECK_EQ(meter.task_permille(64 % 60 + 1, 0x1000 * 64), 320u);
+    CHECK_EQ(meter.task_permille(0, 0x9000000), 375u);
+}
+
+// Without memory for the processors there is the first alone, and a task
+// whose counts there is no memory for is left out.
+void processors_without_memory_are_not_measured() {
+    CpuMeter meter;
+    {
+        const FailingMemory none(0);
+        CHECK(!meter.reserve_cores(100));
+    }
+    CHECK(meter.reserve(0));
+    meter.sample(1, 0, 0x1000, false);
+    CHECK_EQ(meter.busy_permille(1), 0u);
+    CpuMeter second;
+    CHECK(second.reserve_cores(100));
+    {
+        const FailingMemory slots_only(1);
+        CHECK(!second.reserve(0));
+    }
+    second.sample(70, 0, 0x1000, false);
+    CHECK_EQ(second.busy_permille(70), 1000u);
+    CHECK_EQ(second.task_permille(0, 0x1000), 0u);
+    CHECK(second.reserve(0));
+    second.sample(70, 0, 0x1000, false);
+    CHECK_EQ(second.task_permille(0, 0x1000), 500u);
 }
 
 }  // namespace
@@ -315,5 +368,7 @@ int main() {
     a_processor_slowed_between_its_busy_samples_is_not_all_busy();
     a_processor_stays_slowed_from_window_to_window();
     a_processor_out_of_range_counts_nowhere();
+    processors_are_as_many_as_there_was_room_for();
+    processors_without_memory_are_not_measured();
     return check::finish("test_cpu_meter");
 }

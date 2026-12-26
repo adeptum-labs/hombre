@@ -136,7 +136,7 @@ bool Exec::let_run(u32 task) {
     // No processor takes a task below one that another runs.
     if (multi_) {
         const i8 pri = sched_.slot(static_cast<u32>(id)).priority;
-        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+        for (u32 core = 0; core < sched_.core_count(); ++core) {
             const i32 other = sched_.running_on(core);
             if (other < 0 || core == this_core()) {
                 continue;

@@ -34,8 +34,24 @@ using namespace hombre;
 
 namespace {
 
+constexpr u32 kCores = 32;
+
+// A scheduler with room for the cores the tests name.
+struct Cores : Scheduler {
+    explicit Cores(u32 count = kCores) { CHECK(reserve_cores(count)); }
+};
+
+// The cores, a bit for each, that run a task of lower priority than pri.
+u32 cores_below(const Scheduler& s, i8 pri) {
+    u32 mask = 0;
+    for (u32 core = 0; core < s.core_count(); ++core) {
+        mask |= s.runs_below(core, pri) ? 1u << core : 0;
+    }
+    return mask;
+}
+
 void boot_task_and_empty_ready() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     CHECK_EQ(s.current(), 0);
     CHECK_EQ(s.slot(0).task_addr, 0x1000u);
@@ -48,7 +64,7 @@ void boot_task_and_empty_ready() {
 }
 
 void ordering_by_priority_and_fifo() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
 
     const i32 low = s.add(0x2000, -5);
@@ -96,7 +112,7 @@ void ordering_by_priority_and_fifo() {
 }
 
 void wait_and_wake_order() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = s.add(0x2000, 0);
     const i32 b = s.add(0x3000, 0);
@@ -134,7 +150,7 @@ void wait_and_wake_order() {
 }
 
 void remove_ready_waiting_and_running() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 rdy = s.add(0x2000, 1);
     const i32 wtg = s.add(0x3000, 2);
@@ -174,7 +190,7 @@ void remove_ready_waiting_and_running() {
 }
 
 void the_table_grows_and_the_lowest_free_slot_is_taken() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     for (u32 i = 1; i < 200; ++i) {
         CHECK_EQ(s.add(0x10000 + i * 0x100, 0), static_cast<i32>(i));
@@ -196,7 +212,7 @@ void the_table_grows_and_the_lowest_free_slot_is_taken() {
 }
 
 void no_memory_for_a_task_leaves_the_table_as_it_was() {
-    Scheduler s;
+    Cores s;
     {
         const FailingMemory none(0);
         CHECK(!s.init(0x1000));
@@ -234,7 +250,7 @@ void no_memory_for_a_task_leaves_the_table_as_it_was() {
 // table grows.
 void slots_are_read_while_the_table_grows() {
     constexpr u32 kTasks = 20000;
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 first = s.add(0x2000, 0);
     const Scheduler::Slot& held = s.slot(static_cast<u32>(first));
@@ -270,7 +286,7 @@ void slots_are_read_while_the_table_grows() {
 }
 
 void set_priority_requeues() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = s.add(0x2000, 4);
     const i32 b = s.add(0x3000, 4);
@@ -297,7 +313,7 @@ void set_priority_requeues() {
 }
 
 void find_across_states() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 t1 = s.add(0x2000, 0);
     const i32 t2 = s.add(0x3000, 0);
@@ -320,7 +336,7 @@ void find_across_states() {
 }
 
 void switch_to_returns_bool_and_rejects_invalid_targets() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 rdy = s.add(0x2000, 0);
     const i32 wtg = s.add(0x3000, 0);
@@ -346,7 +362,7 @@ void switch_to_returns_bool_and_rejects_invalid_targets() {
 }
 
 void a_suspended_task_is_not_run_until_resumed() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 high = s.add(0x2000, 5);
     const i32 equal = s.add(0x3000, 0);
@@ -400,7 +416,7 @@ bool nowhere(const Scheduler::Slot& slot) {
 }
 
 void the_boot_task_runs_on_core_0() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     CHECK_EQ(s.slot(0).core, 0);
     CHECK_EQ(s.slot(0).last_core, 0);
@@ -428,7 +444,7 @@ void the_boot_task_runs_on_core_0() {
     CHECK(!s.should_switch_now());
     CHECK(s.slot(a).state == TaskState::Ready);
 
-    s.bind(Scheduler::kMaxCores);
+    s.bind(kCores);
     CHECK_EQ(s.current(), -1);
     CHECK(!s.switch_to(a));
 
@@ -449,7 +465,7 @@ void the_boot_task_runs_on_core_0() {
 }
 
 void a_new_task_first_runs_on_its_creators_core() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = s.add(0x2000, 0);
     CHECK_EQ(s.slot(a).start_core, 0);
@@ -488,7 +504,7 @@ void a_new_task_first_runs_on_its_creators_core() {
 }
 
 void only_the_highest_priority_runs_beside_other_cores() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 low = add_open(s, 0x2000, -5);
     const i32 equal = add_open(s, 0x3000, 0);
@@ -544,7 +560,7 @@ void only_the_highest_priority_runs_beside_other_cores() {
 }
 
 void slice_end_takes_turns_with_tasks_a_core_may_take() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     run_on(s, 1, 0x2000, 0);
     CHECK(!s.should_preempt());
@@ -580,51 +596,51 @@ void slice_end_takes_turns_with_tasks_a_core_may_take() {
 }
 
 void the_highest_running_priority_and_the_cores_below_one() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
-    CHECK_EQ(s.cores_below(0), 0u);
-    CHECK_EQ(s.cores_below(1), 1u);
+    CHECK_EQ(cores_below(s, 0), 0u);
+    CHECK_EQ(cores_below(s, 1), 1u);
 
     const i32 low = run_on(s, 2, 0x2000, -3);
     const i32 high = run_on(s, 1, 0x3000, 5);
     CHECK_EQ(s.top_priority(), 5);
-    CHECK_EQ(s.cores_below(5), 0b0101u);
-    CHECK_EQ(s.cores_below(6), 0b0111u);
-    CHECK_EQ(s.cores_below(-3), 0u);
-    CHECK_EQ(s.cores_below(0), 0b0100u);
+    CHECK_EQ(cores_below(s, 5), 0b0101u);
+    CHECK_EQ(cores_below(s, 6), 0b0111u);
+    CHECK_EQ(cores_below(s, -3), 0u);
+    CHECK_EQ(cores_below(s, 0), 0b0100u);
 
     // The answers do not depend on which core looks.
     s.unbind();
     CHECK_EQ(s.top_priority(), 5);
-    CHECK_EQ(s.cores_below(6), 0b0111u);
+    CHECK_EQ(cores_below(s, 6), 0b0111u);
     CHECK(s.running_elsewhere());
 
     s.suspend(high);
     CHECK_EQ(s.top_priority(), 0);
-    CHECK_EQ(s.cores_below(6), 0b0101u);
+    CHECK_EQ(cores_below(s, 6), 0b0101u);
     s.resume(high);
     s.remove(high);
     CHECK_EQ(s.top_priority(), 0);
-    CHECK_EQ(s.cores_below(6), 0b0101u);
+    CHECK_EQ(cores_below(s, 6), 0b0101u);
 
     s.bind(2);
     s.park();
-    CHECK_EQ(s.cores_below(6), 0b0001u);
+    CHECK_EQ(cores_below(s, 6), 0b0001u);
     s.bind(0);
     s.wait(0);
     CHECK_EQ(s.top_priority(), Scheduler::kNoPriority);
-    CHECK_EQ(s.cores_below(127), 0u);
+    CHECK_EQ(cores_below(s, 127), 0u);
     CHECK(Scheduler::kNoPriority < -128);
 
-    const i32 last = run_on(s, Scheduler::kMaxCores - 1, 0x4000, -128);
+    const i32 last = run_on(s, kCores - 1, 0x4000, -128);
     CHECK_EQ(s.slot(last).core, 31);
     CHECK_EQ(s.top_priority(), -128);
-    CHECK_EQ(s.cores_below(127), 0x80000000u);
+    CHECK_EQ(cores_below(s, 127), 0x80000000u);
     CHECK(s.slot(low).state == TaskState::Ready);
 }
 
 void a_parked_task_runs_again_only_on_its_core() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
 
@@ -679,7 +695,7 @@ void a_parked_task_runs_again_only_on_its_core() {
 }
 
 void leaving_a_parked_task_opens_it_to_every_core() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
     s.park();
@@ -698,7 +714,7 @@ void leaving_a_parked_task_opens_it_to_every_core() {
 }
 
 void a_core_leaves_its_task_for_none() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
     s.remove(a);
@@ -734,7 +750,7 @@ void a_core_leaves_its_task_for_none() {
 }
 
 void switch_to_refuses_another_cores_task() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 running = run_on(s, 1, 0x2000, 0);
     const i32 parked = run_on(s, 2, 0x3000, 0);
@@ -768,7 +784,7 @@ void switch_to_refuses_another_cores_task() {
 }
 
 void tasks_count_as_running_elsewhere() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     CHECK(!s.running_elsewhere());
     const i32 a = run_on(s, 1, 0x2000, 0);
@@ -797,7 +813,7 @@ void tasks_count_as_running_elsewhere() {
 }
 
 void removing_a_task_running_elsewhere() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 5);
 
@@ -834,7 +850,7 @@ void removing_a_task_running_elsewhere() {
 }
 
 void a_removed_slot_is_not_reused_while_a_core_stands_on_it() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 waiting = run_on(s, 1, 0x2000, 0);
     s.wait(waiting);
@@ -871,7 +887,7 @@ void a_removed_slot_is_not_reused_while_a_core_stands_on_it() {
 }
 
 void suspending_a_task_running_elsewhere() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 5);
     s.bind(0);
@@ -915,7 +931,7 @@ void suspending_a_task_running_elsewhere() {
 }
 
 void priority_changes_on_a_task_running_elsewhere() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
     const u64 seq = s.slot(a).seq;
@@ -924,7 +940,7 @@ void priority_changes_on_a_task_running_elsewhere() {
     CHECK_EQ(s.slot(a).seq, seq);
     CHECK_EQ(s.slot(a).core, 1);
     CHECK(s.should_switch_now());
-    CHECK_EQ(s.cores_below(3), 0b01u);
+    CHECK_EQ(cores_below(s, 3), 0b01u);
     s.set_priority(a, -1);
     CHECK(!s.should_switch_now());
     s.bind(1);
@@ -932,7 +948,7 @@ void priority_changes_on_a_task_running_elsewhere() {
 }
 
 void init_forgets_the_other_cores() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 3, 0x2000, 0);
     s.init(0x5000);
@@ -946,18 +962,18 @@ void init_forgets_the_other_cores() {
 // Cores past the limit pick nothing, and what one of them runs has to give
 // way, also with nothing to take its place. Cores below it answer as before.
 void cores_past_the_limit_take_nothing() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
     const i32 b = add_open(s, 0x3000, 0);
     s.bind(2);
-    CHECK_EQ(s.core_limit(), Scheduler::kMaxCores);
+    CHECK_EQ(s.core_limit(), kCores);
     CHECK_EQ(s.pick_next(), b);
     s.limit_cores(1);
     CHECK_EQ(s.core_limit(), 1u);
     CHECK(s.allows(0));
     CHECK(!s.allows(1));
-    CHECK(!s.allows(Scheduler::kMaxCores));
+    CHECK(!s.allows(kCores));
     CHECK_EQ(s.pick_next(), -1);
     CHECK(!s.may_take_now(b));
     CHECK_EQ(s.eligible_ready_count(2), 0u);
@@ -977,7 +993,7 @@ void cores_past_the_limit_take_nothing() {
     CHECK_EQ(s.eligible_ready_count(0), 2u);
     CHECK(s.switch_to(a));
     // Lifted, the others take tasks again.
-    s.limit_cores(Scheduler::kMaxCores);
+    s.limit_cores(kCores);
     s.bind(2);
     CHECK_EQ(s.pick_next(), b);
 }
@@ -985,7 +1001,7 @@ void cores_past_the_limit_take_nothing() {
 // A task waiting for a core past the limit to start it is core 0's instead,
 // whether it was added before or after.
 void a_core_past_the_limit_starts_no_task() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     run_on(s, 2, 0x2000, 0);
     const i32 before = s.add(0x3000, 0);
@@ -1004,7 +1020,7 @@ void a_core_past_the_limit_starts_no_task() {
 // A stack stays the core's that stands on it, limit or not, until that core
 // leaves it.
 void a_stack_stays_held_until_its_core_leaves_it() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = run_on(s, 1, 0x2000, 0);
     s.park();
@@ -1022,7 +1038,7 @@ void a_stack_stays_held_until_its_core_leaves_it() {
 // A task kept off core 0 goes on on another core: core 0 leaves it as a
 // core past the limit leaves its task, and still runs the others.
 void a_task_kept_off_core_0_runs_on_another() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     s.keep_off_first(0);
     CHECK_EQ(s.kept_off_first(), 0);
@@ -1048,7 +1064,7 @@ void a_task_kept_off_core_0_runs_on_another() {
     // With tasks on core 0 alone, or the task let go, core 0 runs it.
     s.limit_cores(1);
     CHECK(s.allows_task(0, 0));
-    s.limit_cores(Scheduler::kMaxCores);
+    s.limit_cores(kCores);
     CHECK(!s.allows_task(0, 0));
     s.keep_off_first(-1);
     CHECK(s.allows_task(0, 0));
@@ -1057,7 +1073,7 @@ void a_task_kept_off_core_0_runs_on_another() {
 // Core 0 still starts a task kept off it that it created, and goes on with
 // one on its stack, and then has to leave it: no task waits for good.
 void core_0_keeps_its_claims_on_a_task_kept_off_it() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     s.bind(0);
     const i32 a = s.add(0x2000, 1);
@@ -1081,7 +1097,7 @@ void core_0_keeps_its_claims_on_a_task_kept_off_it() {
 // interrupt tasks are while a program's handlers poll the beam, go on on
 // another core too, until they are let go or their slots released.
 void tasks_kept_off_core_0_besides_it_run_on_another() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = add_open(s, 0x2000, 0);
     const i32 b = add_open(s, 0x3000, 0);
@@ -1104,7 +1120,7 @@ void tasks_kept_off_core_0_besides_it_run_on_another() {
     // With tasks on core 0 alone it runs them.
     s.limit_cores(1);
     CHECK(s.allows_task(a, 0));
-    s.limit_cores(Scheduler::kMaxCores);
+    s.limit_cores(kCores);
     s.remove(a);
     s.release(a);
     CHECK_EQ(add_open(s, 0x4000, 0), a);
@@ -1117,7 +1133,7 @@ void tasks_kept_off_core_0_besides_it_run_on_another() {
 
 // The slot of a task kept off core 0 is free of the rule once released.
 void a_released_task_is_kept_off_no_more() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = add_open(s, 0x2000, 0);
     s.keep_off_first(a);
@@ -1128,12 +1144,75 @@ void a_released_task_is_kept_off_no_more() {
     CHECK(s.allows_task(a, 0));
 }
 
-void init_lifts_the_limit() {
+// Core numbers go as far as there was room for, past what a byte or a word of
+// bits holds.
+void tasks_run_on_cores_of_any_number() {
+    constexpr u32 kMany = 300;
+    Cores s(kMany);
+    s.init(0x1000);
+    CHECK_EQ(s.core_count(), kMany);
+    CHECK_EQ(s.core_limit(), kMany);
+    i32 ids[kMany]{};
+    for (u32 core = 1; core < kMany; ++core) {
+        ids[core] = run_on(s, core, 0x2000 + core * 0x100, 0);
+    }
+    for (const u32 core : {31u, 32u, 63u, 64u, 127u, 128u, 255u, 256u, kMany - 1}) {
+        CHECK_EQ(s.current_of(core), ids[core]);
+        CHECK_EQ(s.running_on(core), ids[core]);
+        CHECK_EQ(s.slot(static_cast<u32>(ids[core])).core, static_cast<i32>(core));
+        CHECK(s.runs_below(core, 1));
+        // It alone goes on with the task on its stack, and starts the one it
+        // made.
+        s.bind(core);
+        s.park();
+        const i32 made = s.add(0x100000 + core * 0x100, 1);
+        s.bind(core - 1);
+        CHECK(!s.may_take_now(ids[core]));
+        CHECK(!s.may_take_now(made));
+        s.bind(core);
+        CHECK(s.switch_to(made));
+        CHECK_EQ(s.slot(static_cast<u32>(made)).last_core, static_cast<i32>(core));
+        s.remove(made);
+        CHECK(s.switch_to(ids[core]));
+        s.release(made);
+    }
+    s.bind(kMany);
+    CHECK_EQ(s.current(), -1);
+    CHECK_EQ(s.pick_next(), -1);
+    CHECK_EQ(s.current_of(kMany), -1);
+    s.limit_cores(100);
+    CHECK(s.allows(99));
+    CHECK(!s.allows(100));
+    s.bind(200);
+    CHECK(s.should_switch_now());
+    s.limit_cores(~0u);
+    CHECK_EQ(s.core_limit(), kMany);
+    CHECK(!s.should_switch_now());
+}
+
+// Without room for more there is core 0, and no memory for them changes
+// nothing.
+void cores_without_memory_leave_the_first() {
     Scheduler s;
+    CHECK(s.init(0x1000));
+    CHECK_EQ(s.core_count(), 1u);
+    {
+        const FailingMemory none(0);
+        CHECK(!s.reserve_cores(100));
+    }
+    CHECK_EQ(s.core_limit(), 1u);
+    s.bind(1);
+    CHECK_EQ(s.current(), -1);
+    s.bind(0);
+    CHECK_EQ(s.current(), 0);
+}
+
+void init_lifts_the_limit() {
+    Cores s;
     s.init(0x1000);
     s.limit_cores(1);
     s.init(0x1000);
-    CHECK_EQ(s.core_limit(), Scheduler::kMaxCores);
+    CHECK_EQ(s.core_limit(), kCores);
 }
 
 // A repeatable source of numbers.
@@ -1147,7 +1226,7 @@ struct Random {
     }
 };
 
-bool at_most_on(i8 bound, u32 core) { return bound < 0 || bound == static_cast<i8>(core); }
+bool at_most_on(i32 bound, u32 core) { return bound < 0 || bound == static_cast<i32>(core); }
 
 // Whether the task is kept off the core, past the claims core 0 keeps.
 bool kept_off(const Scheduler& s, u32 id, u32 core) {
@@ -1161,14 +1240,14 @@ bool may_take(const Scheduler& s, u32 id, u32 core) {
         !at_most_on(slot.stack_core, core) || !at_most_on(slot.start_core, core)) {
         return false;
     }
-    if (kept_off(s, id, core) && slot.stack_core != static_cast<i8>(core) &&
-        slot.start_core != static_cast<i8>(core)) {
+    if (kept_off(s, id, core) && slot.stack_core != static_cast<i32>(core) &&
+        slot.start_core != static_cast<i32>(core)) {
         return false;
     }
     for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& other = s.slot(i);
         if (other.state == TaskState::Running && !other.suspended &&
-            other.core != static_cast<i8>(core) && other.priority > slot.priority) {
+            other.core != static_cast<i32>(core) && other.priority > slot.priority) {
             return false;
         }
     }
@@ -1177,7 +1256,7 @@ bool may_take(const Scheduler& s, u32 id, u32 core) {
 
 void check_answers(Scheduler& s, u32 cores, i8 probe) {
     i32 top = Scheduler::kNoPriority;
-    u32 below = 0;
+    std::vector<bool> below(cores);
     for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& slot = s.slot(i);
         CHECK(slot.core < 0 || slot.stack_core < 0);
@@ -1188,7 +1267,7 @@ void check_answers(Scheduler& s, u32 cores, i8 probe) {
             if (!slot.suspended) {
                 top = slot.priority > top ? slot.priority : top;
                 if (slot.priority < probe) {
-                    below |= 1u << slot.core;
+                    below[static_cast<u32>(slot.core)] = true;
                 }
             }
         }
@@ -1206,14 +1285,14 @@ void check_answers(Scheduler& s, u32 cores, i8 probe) {
         CHECK(s.in_use(static_cast<i32>(i)) == (on >= 0));
     }
     CHECK_EQ(s.top_priority(), top);
-    CHECK_EQ(s.cores_below(probe), below);
 
     for (u32 c = 0; c < cores; ++c) {
+        CHECK(s.runs_below(c, probe) == below[c]);
         s.bind(c);
         const i32 cur = s.current();
         if (cur >= 0) {
             const Scheduler::Slot& slot = s.slot(static_cast<u32>(cur));
-            CHECK(slot.core == static_cast<i8>(c) || slot.stack_core == static_cast<i8>(c));
+            CHECK(slot.core == static_cast<i32>(c) || slot.stack_core == static_cast<i32>(c));
         }
         bool elsewhere = false;
         u32 count = 0;
@@ -1221,7 +1300,7 @@ void check_answers(Scheduler& s, u32 cores, i8 probe) {
         for (u32 i = 0; i < s.size(); ++i) {
             const Scheduler::Slot& slot = s.slot(i);
             elsewhere = elsewhere || (slot.state == TaskState::Running &&
-                                      slot.core != static_cast<i8>(c));
+                                      slot.core != static_cast<i32>(c));
             if (!may_take(s, i, c)) {
                 continue;
             }
@@ -1232,6 +1311,10 @@ void check_answers(Scheduler& s, u32 cores, i8 probe) {
                 best = static_cast<i32>(i);
             }
         }
+        // Where one has to switch, the look at them all at once says so.
+        CHECK(s.may_have_to_switch() || cur < 0 ||
+              s.slot(static_cast<u32>(cur)).core != static_cast<i32>(c) ||
+              !s.should_switch_now());
         CHECK(s.running_elsewhere() == elsewhere);
         CHECK_EQ(s.eligible_ready_count(c), count);
         CHECK_EQ(s.pick_next(), best);
@@ -1257,7 +1340,7 @@ bool step_core(Scheduler& s, u32 core) {
     }
     const Scheduler::Slot& slot = s.slot(static_cast<u32>(cur));
     const bool runs = slot.state == TaskState::Running && !slot.suspended;
-    if (!runs && slot.stack_core != static_cast<i8>(core)) {
+    if (!runs && slot.stack_core != static_cast<i32>(core)) {
         s.park();
         return true;
     }
@@ -1308,8 +1391,9 @@ void random_schedules_keep_the_rules() {
     u32 held_after_removal = 0;
     for (u32 round = 0; round < 100; ++round) {
         Random random{0x9E3779B97F4A7C15ull * (round + 1)};
-        const u32 cores = 2 + round % 3;
-        Scheduler s;
+        // Few cores as a rule, and more than a word of bits in some of the rounds.
+        const u32 cores = 2 + round % 3 + (round % 25 == 24 ? 66 : 0);
+        Cores s(cores);
         s.init(0x1000);
         for (u32 step = 0; step < 300; ++step) {
             const u32 core = random.below(cores);
@@ -1399,7 +1483,7 @@ i32 top_besides(const Scheduler& s, i32 core) {
     for (u32 i = 0; i < s.size(); ++i) {
         const Scheduler::Slot& slot = s.slot(i);
         if (slot.state == TaskState::Running && !slot.suspended &&
-            slot.core != static_cast<i8>(core) && slot.priority > top) {
+            slot.core != static_cast<i32>(core) && slot.priority > top) {
             top = slot.priority;
         }
     }
@@ -1507,7 +1591,7 @@ void lists_and_queries_agree_with_a_full_scan() {
         auto address = [&] {
             return addresses[random.below(static_cast<u32>(addresses.size()))];
         };
-        Scheduler s;
+        Cores s;
         CHECK(s.init(0x1000));
         // The larger tables start past one block of slots.
         for (u32 i = 1; slots > 8 && i < 70; ++i) {
@@ -1587,7 +1671,7 @@ void lists_and_queries_agree_with_a_full_scan() {
 }
 
 void each_cores_task_is_read_without_binding_it() {
-    Scheduler s;
+    Cores s;
     s.init(0x1000);
     const i32 a = s.add(0x2000, 0);
     s.bind(2);
@@ -1599,7 +1683,7 @@ void each_cores_task_is_read_without_binding_it() {
     CHECK_EQ(s.current_of(0), 0);
     CHECK_EQ(s.current_of(1), -1);
     CHECK_EQ(s.current_of(2), b);
-    CHECK_EQ(s.current_of(Scheduler::kMaxCores), -1);
+    CHECK_EQ(s.current_of(kCores), -1);
     // What no core may take, and what the looking one may.
     CHECK(!s.may_take_now(a));
     s.bind(0);
@@ -1651,6 +1735,8 @@ int main() {
     a_released_task_is_kept_off_no_more();
     tasks_kept_off_core_0_besides_it_run_on_another();
     init_lifts_the_limit();
+    tasks_run_on_cores_of_any_number();
+    cores_without_memory_leave_the_first();
     random_schedules_keep_the_rules();
     lists_and_queries_agree_with_a_full_scan();
     return check::finish("test_sched");

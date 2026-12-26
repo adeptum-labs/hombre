@@ -934,8 +934,15 @@ check-shell: image $(TEST_DISK)
 	    --mouse "$(WAIT_4S);$(WAIT_4S);sendkey shift-up;$(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);mouse_move 0 0 1;$(MONITOR_STEP);sendkey x" \
 	    "shell: view 1" "shell: view 60" "shell: view 63" "shell: view 0"
 
-# The system monitor on running, waiting and crashed programs.
+# The system monitor on running, waiting and crashed programs. One opened at
+# the sad disk first still shows every processor once a disk has started.
 check-monitor: image $(TEST_DISK)
+	$(BOOT_CHECK) --no-disk --swappable --smp 4 \
+	    --hmp-after "disk: DF0: waiting for another disk" "sendkey f12" \
+	    --hmp-after "monitor: open" "sendkey f12" \
+	    --mouse-after "monitor: closed by F12" --mouse "swap 0 $(TEST_DISK)" \
+	    --hmp-after "shell: ready" "sendkey f12" \
+	    --after "shell: ready" "monitor: open" "monitor: cpus 4" "monitor: core load "
 	$(BOOT_CHECK) --disk $(TEST_DISK) --smp 4 --keys "f12 x f12 v e r s i o n ret" \
 	    "monitor: open" "monitor: closed" "monitor: cpus 4" "monitor: memory chip " \
 	    "monitor: task " "acpi: 4 cpus, 4 enabled" "shell: line: version" \
@@ -1192,7 +1199,8 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	done
 	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc p f ret" \
 	    $(FAILSAFE_REBOOT) "failsafe: the system stopped: Page fault (#PF) on cpu" \
-	    "address 0000000000001000" "ran task Hombre Shell" "monitor: open"
+	    "address 0000000000001000" "ran task Hombre Shell" "monitor: open" \
+	    "monitor: cpus $(CORES)"
 	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc s p i n spc 2 ret" \
 	    $(FAILSAFE_REBOOT) "watchdog: cpu 2 has had interrupts off for" \
 	    "watchdog: cpu 2 hung with interrupts off for" "failsafe: cpu 0 takes over from cpu 2" \
@@ -1809,8 +1817,8 @@ check-smp: image image-fault5
 # first one does, or may have gone on on another while it waited, as the second,
 # and the shell goes on. A program starts 48 commands that all run at once, on
 # four processors and on one, and the shell runs another command after them.
-# The stress program runs again on 16 processors and on 32, the most the
-# kernel takes, and check-idle follows.
+# The stress program runs again on 16 processors, on 32 and on 72, more than
+# one word has bits for, and check-idle follows.
 MP_STRESS_ABSENT := --absent "panic:" --absent "watchdog:" --absent "total wrong" \
                     --absent "signals wrong" --absent "removed task wrong"
 MP_STRESS_MARKERS := "mpstress: forbid total ok" "mpstress: disable total ok" \
@@ -1886,8 +1894,8 @@ check-mp: image $(TEST_DISK)
 	        "dos: CLI 2 ended, returned 0" "dos: CLI 49 ended, returned 0" \
 	        "m68k: C:version returned 0" || exit 1; \
 	done
-	for cores in 16 32; do \
-	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	for cores in 16 32 72; do \
+	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) --timeout 180 \
 	        --keys "m p s t r e s s ret" $(MP_STRESS_ABSENT) \
 	        "smp: $$cores cpus run tasks" $(MP_STRESS_MARKERS) || exit 1; \
 	done

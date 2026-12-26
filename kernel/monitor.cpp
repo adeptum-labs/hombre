@@ -24,6 +24,7 @@
 #include "monitor.hpp"
 
 #include "../common/chipset_stats.hpp"
+#include "../common/core_set.hpp"
 #include "../common/format.hpp"
 #include "../common/hid_mouse.hpp"
 #include "../common/irq_ring.hpp"
@@ -36,6 +37,7 @@
 #include "../common/monitor/monitor_prefs.hpp"
 #include "../common/monitor/monitor_ui.hpp"
 #include "../common/monitor/monitor_visit.hpp"
+#include "../common/per_core.hpp"
 #include "../common/port_io.hpp"
 #include "../common/serial.hpp"
 #include "../common/speed_meter.hpp"
@@ -113,7 +115,9 @@ struct LogLine {
 constinit MonitorHost monitor_host{};
 constinit CpuMeter cpu_meter{};
 // The processors' speeds over the last seconds, one meter each.
-constinit SpeedMeter speed_meters[MonitorSnapshot::kMaxCpus]{};
+constinit PerCore<SpeedMeter> speed_meters;
+// Those that ran a task as log_cores looked.
+constinit CoreSet running_cores;
 constinit MonitorHotkey hotkey{};
 // F11, and whether it last asked for the chip set's figures on the screen.
 constinit SystemKey figures_key{kUsageF11};
@@ -312,13 +316,13 @@ void log_cores(const MonitorSnapshot& out) {
     }
     const u32 tasks =
         out.task_count < MonitorSnapshot::kMaxRows ? out.task_count : MonitorSnapshot::kMaxRows;
-    u64 running = 0;
+    running_cores.clear();
     u32 runners = 0;
     u32 named = 0;
     for (u32 i = 0; i < tasks; ++i) {
         const MonitorTask& task = out.tasks[i];
-        if (task.core >= 0 && (running >> task.core & 1) == 0) {
-            running |= u64{1} << task.core;
+        if (task.core >= 0 && !running_cores.has(static_cast<u32>(task.core))) {
+            running_cores.put(static_cast<u32>(task.core), true);
             ++runners;
         }
         if (named == kLogTasks) {
@@ -345,12 +349,10 @@ void log_cores(const MonitorSnapshot& out) {
     line.add(" of ");
     line.add_dec(out.task_cores);
     line.add(" cores run tasks:");
-    for (u32 core = 0; core < out.task_cores; ++core) {
-        if ((running >> core & 1) != 0) {
-            line.add(' ');
-            line.add_dec(core);
-        }
-    }
+    running_cores.for_each([&](u32 core) {
+        line.add(' ');
+        line.add_dec(core);
+    });
     log_lines.push(line);
 }
 
@@ -690,9 +692,7 @@ void dispatch_request(const MonitorRequest& request) {
             log_lines.push(line);
             // A window across the mode change would mix both; the restart
             // runs in the monitor's interrupt, as the snapshot's fill does.
-            for (SpeedMeter& meter : speed_meters) {
-                meter.restart();
-            }
+            speed_meters.for_each([](SpeedMeter& meter) { meter.restart(); });
         }
         // Shown, and stepped from, before the next snapshot is taken.
         snapshot.cpu_choice = request.cpu;
@@ -822,7 +822,7 @@ constexpr UsbFilter kInputFilter{&take_key_report, &mouse_report_passes};
 void fill_cpus(MonitorSnapshot& out) {
     u32 count = 0;
     u32 fastest = 0;
-    while (count < task_cores_count() && count < MonitorSnapshot::kMaxCpus) {
+    while (count < task_cores_count() && count < out.cpus.size()) {
         MonitorCpu cpu{count, true, cpu_meter.busy_permille(count)};
         if (monitor_host.cycles != nullptr) {
             u64 run = 0;
@@ -839,7 +839,8 @@ void fill_cpus(MonitorSnapshot& out) {
     }
     out.running_speed_tenths = fastest;
     const AcpiProcessorList& cpus = acpi_processors();
-    for (u32 i = 0; i < cpus.count && count < MonitorSnapshot::kMaxCpus; ++i) {
+    // As a rule they are all shown by now, without a search for each.
+    for (u32 i = 0; count < cpus.count() && i < cpus.count() && count < out.cpus.size(); ++i) {
         if (!task_cores_include(cpus.processors[i].apic_id)) {
             out.cpus[count] = MonitorCpu{count, false, 0};
             ++count;
@@ -1170,6 +1171,11 @@ bool monitor_window_open() {
 
 void machine_reset_now() {
     reset_machine();
+}
+
+bool monitor_reserve_cpus(u32 count) {
+    return cpu_meter.reserve_cores(count) && speed_meters.reserve(count) &&
+           running_cores.reserve(count) && snapshot.cpus.reserve(count);
 }
 
 bool monitor_reserve_task(u32 slot) {

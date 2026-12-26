@@ -307,6 +307,7 @@ u32 parts_saying(const MonitorSnapshot& snapshot, const char* text) {
 
 void the_monitor_says_it_only_while_a_program_has_the_display() {
     static MonitorSnapshot snapshot;
+    CHECK(snapshot.cpus.reserve(8));
     CHECK_EQ(parts_saying(snapshot, "chip set"), 0u);
     snapshot.chipset_shown = true;
     snapshot.chipset = large();

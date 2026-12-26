@@ -46,12 +46,12 @@ const u8* read_phys(u64 phys, u32 bytes) {
 
 void acpi_init(const BootInfo& info) {
     direct_map_base = info.direct_map_base;
-    processors = acpi_read_processors(info.rsdp_phys, &read_phys);
+    const AcpiProcessorCounts cpus = acpi_count_processors(info.rsdp_phys, &read_phys);
     timers = acpi_read_timers(info.rsdp_phys, &read_phys);
     serial::write("acpi: ");
-    serial::write_dec(processors.total);
+    serial::write_dec(cpus.total);
     serial::write(" cpus, ");
-    serial::write_dec(processors.enabled);
+    serial::write_dec(cpus.enabled);
     serial::write(" enabled\n");
     if (timers.hpet_base != 0) {
         serial::write("acpi: hpet at 0x");
@@ -66,6 +66,15 @@ void acpi_init(const BootInfo& info) {
         serial::write(timers.pm_timer_32bit ? ", 32-bit\n" : ", 24-bit\n");
     } else {
         serial::write("acpi: no pm timer\n");
+    }
+}
+
+void acpi_list_processors(const BootInfo& info) {
+    processors = acpi_read_processors(info.rsdp_phys, &read_phys);
+    if (processors.lost != 0) {
+        serial::write("acpi: no memory to list ");
+        serial::write_dec(processors.lost);
+        serial::write(" cpus\n");
     }
 }
 

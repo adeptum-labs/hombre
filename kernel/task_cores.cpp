@@ -24,6 +24,7 @@
 #include "task_cores.hpp"
 
 #include "../common/idle_pace.hpp"
+#include "../common/per_core.hpp"
 #include "../common/serial.hpp"
 #include "apic.hpp"
 #include "clock.hpp"
@@ -40,16 +41,14 @@ namespace hombre {
 
 namespace {
 
-static_assert(kMaxCpus <= Scheduler::kMaxCores);
-
 // The number of an online processor that runs no tasks.
 constexpr u32 kNoCore = ~u32{0};
 
 constinit LibraryLock<> library_lock;
 constinit u32 core_count = 1;
 // The CPU each processor is, and its APIC id.
-constinit u32 cpu_of[kMaxCpus]{};
-constinit u32 apic_of[kMaxCpus]{};
+constinit PerCore<u32> cpu_of;
+constinit PerCore<u32> apic_of;
 constinit TaskStacks* core_stacks = nullptr;
 // Set once the processors are numbered.
 constinit bool numbered = false;
@@ -63,8 +62,8 @@ struct alignas(64) TickRecord {
     CoreSample sample{};
 };
 
-constinit TickRecord ticks[kMaxCpus]{};
-constinit u64 halted_us[kMaxCpus]{};
+constinit PerCore<TickRecord> ticks;
+constinit PerCore<u64> halted_us;
 
 u32 core_number(void*) {
     return this_cpu().core;
@@ -138,16 +137,13 @@ void serialize(void*) {
     asm volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx) : : "memory");
 }
 
-void no_answer(void*, u32 cores) {
-    u64 cpus = 0;
-    for (u32 core = 0; core < core_count; ++core) {
-        if ((cores >> core & 1) != 0) {
-            cpus |= u64{1} << cpu_of[core];
-        }
-    }
+void no_answer(void*, const CoreSet& cores) {
     panic_begin();
-    serial::write("m68k: no answer from cpu mask 0x");
-    serial::write_hex(cpus);
+    serial::write("m68k: no answer from cpu");
+    cores.for_each([](u32 core) {
+        serial::write(" ");
+        serial::write_dec(cpu_of[core]);
+    });
     serial::write("\n");
     panic();
 }
@@ -281,11 +277,21 @@ void leave_for_own_stack(void*) {
 u32 task_cores_prepare(TaskStacks& stacks, void (*enter)(void*)) {
     core_stacks = &stacks;
     core_count = 1;
+    const u32 cpus = smp_cpu_count();
+    const bool room = cpu_of.reserve(cpus) && apic_of.reserve(cpus) && ticks.reserve(cpus) &&
+                      halted_us.reserve(cpus);
+    if (!room) {
+        serial::write("smp: no memory to run tasks on more than one cpu\n");
+    }
     cpu_of[0] = 0;
     apic_of[0] = this_cpu().apic_id;
-    for (u32 cpu_id = 1; cpu_id < kMaxCpus; ++cpu_id) {
+    for (u32 cpu_id = 1; cpu_id < cpus; ++cpu_id) {
         PerCpu* cpu = smp_cpu(cpu_id);
         if (cpu == nullptr) {
+            continue;
+        }
+        if (!room) {
+            cpu->core = kNoCore;
             continue;
         }
         if (!stacks.create(kCoreContext + core_count, enter, nullptr)) {
@@ -357,10 +363,8 @@ u32 task_cores_parks_with_irqs_off() {
 }
 
 u64 task_cores_halted_us(u32 core) {
-    if (core >= kMaxCpus) {
-        return 0;
-    }
-    return __atomic_load_n(&halted_us[core], __ATOMIC_RELAXED);
+    const u64* const us = halted_us.get(core);
+    return us != nullptr ? __atomic_load_n(us, __ATOMIC_RELAXED) : 0;
 }
 
 // Until the processors are numbered, and where only one runs tasks, that one is

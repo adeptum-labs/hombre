@@ -46,6 +46,7 @@ u32 look_for(SchedWatchdog& dog, const Scheduler& s, u64 from, u32 looks,
 // leaves waiting.
 Scheduler with_a_bound_task(i32& task) {
     Scheduler s;
+    CHECK(s.reserve_cores(2));
     s.init(0x1000);
     s.bind(1);
     task = s.add(0x2000, 0);

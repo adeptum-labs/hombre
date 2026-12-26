@@ -2739,9 +2739,7 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     pace_hook_ = nullptr;
     pace_ctx_ = nullptr;
     host_ = CoreHost{};
-    for (Core& core : cores_) {
-        core = Core{};
-    }
+    cores_.clear();
     preempt_hook_ = nullptr;
     preempt_ctx_ = nullptr;
     exception_hook_ = nullptr;
@@ -2795,8 +2793,7 @@ void Jit::hardware_changed() {
 
 void Jit::pacing_changed() {
     __atomic_fetch_add(&pace_gen_, 1, __ATOMIC_SEQ_CST);
-    const u32 count = shared() ? kMaxCores : 1;
-    for (u32 core = 0; core < count; ++core) {
+    for (u32 core = 0; core < core_count(); ++core) {
         post_event(core, kLeave);
     }
 }
@@ -2837,8 +2834,7 @@ void Jit::wake_idlers() {
     if (idle_.wake == nullptr) {
         return;
     }
-    const u32 count = shared() ? kMaxCores : 1;
-    for (u32 core = 0; core < count; ++core) {
+    for (u32 core = 0; core < core_count(); ++core) {
         if (__atomic_load_n(&cores_[core].idling, __ATOMIC_SEQ_CST) != 0) {
             // Stored before the wake: an interrupt taken before the halt
             // looks at the events leaves this for that look.
@@ -2893,7 +2889,7 @@ void Jit::finish_drop(u32 low, u32 high) {
     wake_idlers();
     // A processor still in translated code may be inside a block dropped just
     // now, and must go on seeing stores to its words.
-    if (shared() && others_in_translated_code(host_.core(host_.ctx)) != 0) {
+    if (shared() && others_in_translated_code(host_.core(host_.ctx))) {
         return;
     }
     // The words of a dropped block stop being code, not only those stored
@@ -3266,6 +3262,9 @@ bool Jit::set_core_host(const CoreHost& host) {
     if (host.window != 0 && window == 0) {
         return false;
     }
+    if (!cores_.reserve(host.cores) || !silent_.reserve(host.cores)) {
+        return false;
+    }
     // No other processor calls the Jit yet, so none has to leave a block.
     if (window != window_) {
         const u32 old = window_;
@@ -3294,9 +3293,9 @@ bool Jit::take_event(Core& core, u32 event) {
 // processor that halts says so before its last look at its events: one of
 // the two sees the other.
 void Jit::post_event(u32 core, u32 event) {
-    if (core < kMaxCores) {
-        __atomic_fetch_or(&cores_[core].events, event, __ATOMIC_SEQ_CST);
-        if (idle_.wake != nullptr && __atomic_load_n(&cores_[core].idling, __ATOMIC_SEQ_CST) != 0) {
+    if (Core* const c = cores_.get(core); c != nullptr) {
+        __atomic_fetch_or(&c->events, event, __ATOMIC_SEQ_CST);
+        if (idle_.wake != nullptr && __atomic_load_n(&c->idling, __ATOMIC_SEQ_CST) != 0) {
             idle_.wake(idle_.ctx, core);
         }
     }
@@ -3313,8 +3312,7 @@ void Jit::end_chain_at_permit(u32 nest_counts) {
 }
 
 void Jit::raise_attention() {
-    const u32 count = shared() ? kMaxCores : 1;
-    for (u32 core = 0; core < count; ++core) {
+    for (u32 core = 0; core < core_count(); ++core) {
         post_event(core, kAttention);
     }
 }
@@ -3328,12 +3326,13 @@ void Jit::raise_interrupt(u32 core) {
 }
 
 bool Jit::in_translated_code(u32 core) const {
-    return core < kMaxCores && __atomic_load_n(&cores_[core].in_code, __ATOMIC_ACQUIRE) != 0;
+    const Core* const c = cores_.get(core);
+    return c != nullptr && __atomic_load_n(&c->in_code, __ATOMIC_ACQUIRE) != 0;
 }
 
 bool Jit::chain_registers(u32 core, CpuState& out) const {
-    const bool own = core < kMaxCores &&
-                     __atomic_load_n(&cores_[core].chaining, __ATOMIC_ACQUIRE) != 0 &&
+    const Core* const c = cores_.get(core);
+    const bool own = c != nullptr && __atomic_load_n(&c->chaining, __ATOMIC_ACQUIRE) != 0 &&
                      (shared() ? host_.core(host_.ctx) : 0) == core;
     if (!own && !in_translated_code(core)) {
         return false;
@@ -3349,7 +3348,7 @@ void Jit::pause_world() {
         return;
     }
     const u32 own = host_.core(host_.ctx);
-    for (u32 core = 0; core < kMaxCores; ++core) {
+    for (u32 core = 0; core < core_count(); ++core) {
         if (core != own && in_translated_code(core)) {
             post_event(core, kLeave);
         }
@@ -3357,27 +3356,28 @@ void Jit::pause_world() {
     wait_for_cores_to_leave(own);
 }
 
-u32 Jit::others_in_translated_code(u32 own) const {
-    u32 cores = 0;
-    for (u32 core = 0; core < kMaxCores; ++core) {
+// The processors are looked at one after another. One found outside stays out,
+// as the caller holds the lock, so the answer holds for them all.
+bool Jit::others_in_translated_code(u32 own) const {
+    for (u32 core = 0; core < core_count(); ++core) {
         if (core != own && in_translated_code(core)) {
-            cores |= u32{1} << core;
+            return true;
         }
     }
-    return cores;
+    return false;
 }
 
 // The wait is counted in what the clock moved between two turns of it, and no
 // more than kPauseStepUs of that: time that passed while this processor did
 // not run, as in a stopped virtual machine, does not end it.
 void Jit::wait_for_cores_to_leave(u32 own) {
-    if (others_in_translated_code(own) == 0) {
+    if (!others_in_translated_code(own)) {
         return;
     }
     const bool limited = host_.now_us != nullptr && host_.no_answer != nullptr;
     u64 last = limited ? host_.now_us(host_.ctx) : 0;
     u64 waited = 0;
-    while (others_in_translated_code(own) != 0) {
+    while (others_in_translated_code(own)) {
         host_.relax(host_.ctx);
         if (!limited) {
             continue;
@@ -3387,9 +3387,11 @@ void Jit::wait_for_cores_to_leave(u32 own) {
         waited += step < kPauseStepUs ? step : kPauseStepUs;
         last = now;
         if (waited >= kPauseLimitUs) {
-            const u32 cores = others_in_translated_code(own);
-            if (cores != 0) {
-                host_.no_answer(host_.ctx, cores);
+            for (u32 core = 0; core < core_count(); ++core) {
+                silent_.put(core, core != own && in_translated_code(core));
+            }
+            if (silent_.any()) {
+                host_.no_answer(host_.ctx, silent_);
                 waited = 0;
             }
         }

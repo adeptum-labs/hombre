@@ -39,33 +39,6 @@ struct AcpiProcessor {
     u32 uid = 0;
 };
 
-struct AcpiProcessorList {
-    static constexpr u32 kMax = 64;
-
-    // The processors enabled or online capable, each APIC id once.
-    AcpiProcessor processors[kMax]{};
-    u32 count = 0;
-    // Every processor entry with an APIC id, and how many of those the
-    // firmware reports enabled.
-    u32 total = 0;
-    u32 enabled = 0;
-
-    void add(const AcpiProcessor& processor) {
-        if (count < kMax && !contains(processor.apic_id)) {
-            processors[count++] = processor;
-        }
-    }
-
-    bool contains(u32 apic_id) const {
-        for (u32 i = 0; i < count; ++i) {
-            if (processors[i].apic_id == apic_id) {
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
 namespace acpi_detail {
 
 // Every table starts with the same 36 byte header: signature, length,
@@ -77,8 +50,10 @@ inline constexpr u32 kRsdpExtendedBytes = 36;
 // its entries.
 inline constexpr u32 kMadtEntries = kSdtHeaderBytes + 8;
 // Far above any real table of interest, so a malformed length cannot make a
-// walk read its way far past the table.
+// walk read its way far past the table. The MADT grows with the processors:
+// one that long lists 65,000.
 inline constexpr u32 kMaxTableBytes = 64 * 1024;
+inline constexpr u32 kMaxMadtBytes = 1024 * 1024;
 
 inline constexpr u32 kEntryHeaderBytes = 2;
 inline constexpr u32 kLocalApicType = 0;
@@ -121,15 +96,16 @@ inline bool checksum_holds(const u8* bytes, u32 length) {
     return sum == 0;
 }
 
-// The table at `phys` when its header names it `signature` and its length
-// and checksum hold, or nullptr.
-inline const u8* find_table(u64 phys, AcpiRead read, const char* signature) {
+// The table at `phys` when its header names it `signature` and its length,
+// up to `max_bytes`, and checksum hold, or nullptr.
+inline const u8* find_table(u64 phys, AcpiRead read, const char* signature,
+                            u32 max_bytes = kMaxTableBytes) {
     const u8* header = read(phys, kSdtHeaderBytes);
     if (header == nullptr || !signature_is(header, signature, 4)) {
         return nullptr;
     }
     const u32 length = load_u32(header + 4);
-    if (length < kSdtHeaderBytes || length > kMaxTableBytes) {
+    if (length < kSdtHeaderBytes || length > max_bytes) {
         return nullptr;
     }
     const u8* table = read(phys, length);
@@ -166,7 +142,8 @@ inline bool read_root(u64 rsdp_phys, AcpiRead read, Root& root) {
 }
 
 // The table with `signature` that the root table at `phys` lists, or nullptr.
-inline const u8* find_listed(u64 phys, bool extended, AcpiRead read, const char* signature) {
+inline const u8* find_listed(u64 phys, bool extended, AcpiRead read, const char* signature,
+                             u32 max_bytes = kMaxTableBytes) {
     const u32 entry_bytes = extended ? 8 : 4;
     const u8* table = find_table(phys, read, extended ? "XSDT" : "RSDT");
     if (table == nullptr) {
@@ -175,7 +152,7 @@ inline const u8* find_listed(u64 phys, bool extended, AcpiRead read, const char*
     const u32 length = load_u32(table + 4);
     for (u32 offset = kSdtHeaderBytes; offset + entry_bytes <= length; offset += entry_bytes) {
         const u64 entry = extended ? load_u64(table + offset) : load_u32(table + offset);
-        const u8* found = entry != 0 ? find_table(entry, read, signature) : nullptr;
+        const u8* found = entry != 0 ? find_table(entry, read, signature, max_bytes) : nullptr;
         if (found != nullptr) {
             return found;
         }
@@ -185,22 +162,13 @@ inline const u8* find_listed(u64 phys, bool extended, AcpiRead read, const char*
 
 // The MADT the root table at `phys` lists, or nullptr.
 inline const u8* find_madt(u64 phys, bool extended, AcpiRead read) {
-    return find_listed(phys, extended, read, "APIC");
-}
-
-inline void note_processor(const AcpiProcessor& processor, AcpiProcessorList& list) {
-    ++list.total;
-    if ((processor.flags & kEnabled) != 0) {
-        ++list.enabled;
-    }
-    if ((processor.flags & (kEnabled | kOnlineCapable)) != 0) {
-        list.add(processor);
-    }
+    return find_listed(phys, extended, read, "APIC", kMaxMadtBytes);
 }
 
 // The entries end where the table's length does, and at the first entry that
 // cannot be read whole: what was listed before it stands.
-inline void add_processors(const u8* madt, AcpiProcessorList& list) {
+template <typename Fn>
+void for_each_entry(const u8* madt, Fn&& fn) {
     const u32 length = load_u32(madt + 4);
     for (u32 offset = kMadtEntries; offset + kEntryHeaderBytes <= length;) {
         const u32 type = madt[offset];
@@ -211,15 +179,14 @@ inline void add_processors(const u8* madt, AcpiProcessorList& list) {
         if (type == kLocalApicType && entry_bytes >= kLocalApicBytes) {
             const u32 apic_id = madt[offset + 3];
             if (apic_id != kLocalApicAbsent) {
-                note_processor(
-                    AcpiProcessor{apic_id, load_u32(madt + offset + 4), madt[offset + 2]}, list);
+                fn(AcpiProcessor{apic_id, load_u32(madt + offset + 4), madt[offset + 2]});
             }
         } else if (type == kX2ApicType && entry_bytes >= kX2ApicBytes) {
             const u32 apic_id = load_u32(madt + offset + 4);
             if (apic_id != kX2ApicAbsent) {
                 const u32 uid =
                     entry_bytes >= kX2ApicUidBytes ? load_u32(madt + offset + 12) : 0;
-                note_processor(AcpiProcessor{apic_id, load_u32(madt + offset + 8), uid}, list);
+                fn(AcpiProcessor{apic_id, load_u32(madt + offset + 8), uid});
             }
         }
         offset += entry_bytes;
@@ -234,16 +201,15 @@ inline bool acpi_processor_enabled(const AcpiProcessor& processor) {
     return (processor.flags & acpi_detail::kEnabled) != 0;
 }
 
-// The processors the firmware's MADT lists as enabled or online capable, in
-// table order and each APIC id once, read through the XSDT or, without a
-// usable one, the RSDT. Empty when there is no RSDP, or the tables fail
-// their lengths or checksums. The list also counts every processor
-// entry with an APIC id, and the enabled ones among them.
-inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
-    AcpiProcessorList list{};
+// Calls fn with every processor entry with an APIC id in the firmware's MADT,
+// in table order, read through the XSDT or, without a usable one, the RSDT.
+// There is none when there is no RSDP, or the tables fail their lengths or
+// checksums.
+template <typename Fn>
+void acpi_for_each_processor(u64 rsdp_phys, AcpiRead read, Fn&& fn) {
     acpi_detail::Root root{};
     if (rsdp_phys == 0 || read == nullptr || !acpi_detail::read_root(rsdp_phys, read, root)) {
-        return list;
+        return;
     }
     // The XSDT first; the RSDT when there is none, or it or its MADT is
     // broken, as on boards that only half fill in ACPI 2.0.
@@ -252,9 +218,27 @@ inline AcpiProcessorList acpi_read_processors(u64 rsdp_phys, AcpiRead read) {
         madt = acpi_detail::find_madt(root.rsdt, false, read);
     }
     if (madt != nullptr) {
-        acpi_detail::add_processors(madt, list);
+        acpi_detail::for_each_entry(madt, fn);
     }
-    return list;
+}
+
+struct AcpiProcessorCounts {
+    // Every processor entry with an APIC id, and how many of those the
+    // firmware reports enabled.
+    u32 total = 0;
+    u32 enabled = 0;
+};
+
+// Counts the processors, which takes no memory.
+inline AcpiProcessorCounts acpi_count_processors(u64 rsdp_phys, AcpiRead read) {
+    AcpiProcessorCounts counts{};
+    acpi_for_each_processor(rsdp_phys, read, [&](const AcpiProcessor& processor) {
+        ++counts.total;
+        if (acpi_processor_enabled(processor)) {
+            ++counts.enabled;
+        }
+    });
+    return counts;
 }
 
 // The table of that signature that the RSDP leads to, null if there is none.

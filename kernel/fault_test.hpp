@@ -33,6 +33,9 @@ namespace hombre {
 
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
 
+// Makes room for the CPUs below count. False when there is no memory.
+bool fault_test_reserve(u32 count);
+
 // The shell's fault command, "fault <kind> [cpu]", run by the task that typed
 // it, whose stack ends at stack_bottom. In the task: pf, gp and ud fault,
 // panic panics, stack overflows the task's stack onto its guard page, and

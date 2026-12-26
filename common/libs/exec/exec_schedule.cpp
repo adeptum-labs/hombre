@@ -724,17 +724,14 @@ void Exec::show_task(u32 slot) {
     Bus b(*m_);
     b.w8(addr + TC_STATE, TS_READY);
     enqueue(b, base_ + TaskReady, addr);
-    for (u32& place : shown_) {
-        if (place == 0 || place == slot + 1) {
-            place = slot + 1;
-            break;
-        }
+    if (!shown(slot) && shown_count_ < shown_.size()) {
+        shown_[shown_count_++] = slot;
     }
 }
 
 bool Exec::shown(u32 slot) const {
-    for (const u32 place : shown_) {
-        if (place == slot + 1) {
+    for (u32 i = 0; i < shown_count_; ++i) {
+        if (shown_[i] == slot) {
             return true;
         }
     }
@@ -742,14 +739,14 @@ bool Exec::shown(u32 slot) const {
 }
 
 void Exec::hide_task(u32 slot) {
-    if (!shown(slot)) {
+    u32 at = 0;
+    while (at < shown_count_ && shown_[at] != slot) {
+        ++at;
+    }
+    if (at == shown_count_) {
         return;
     }
-    for (u32& place : shown_) {
-        if (place == slot + 1) {
-            place = 0;
-        }
-    }
+    shown_[at] = shown_[--shown_count_];
     const u32 addr = tasks_[slot].task_addr;
     unlink_task(addr);
     Bus b(*m_);
@@ -764,28 +761,25 @@ void Exec::list_tasks_elsewhere(bool listed) {
     const u32 fault_addr = cpu.fault_addr;
     if (listed) {
         // In the order of their slots.
-        u32 running[Scheduler::kMaxCores];
         u32 count = 0;
-        for (u32 core = 0; core < Scheduler::kMaxCores; ++core) {
+        for (u32 core = 0; core < sched_.core_count(); ++core) {
             const i32 id = sched_.running_on(core);
             if (id < 0 || core == this_core()) {
                 continue;
             }
             u32 at = count++;
-            while (at > 0 && running[at - 1] > static_cast<u32>(id)) {
-                running[at] = running[at - 1];
+            while (at > 0 && running_[at - 1] > static_cast<u32>(id)) {
+                running_[at] = running_[at - 1];
                 --at;
             }
-            running[at] = static_cast<u32>(id);
+            running_[at] = static_cast<u32>(id);
         }
         for (u32 i = 0; i < count; ++i) {
-            show_task(running[i]);
+            show_task(running_[i]);
         }
     } else {
-        for (const u32 place : shown_) {
-            if (place != 0) {
-                hide_task(place - 1);
-            }
+        while (shown_count_ != 0) {
+            hide_task(shown_[shown_count_ - 1]);
         }
     }
     if (cpu.exit != exit) {
