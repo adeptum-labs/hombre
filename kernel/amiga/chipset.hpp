@@ -155,8 +155,8 @@ void give_back_audio_of(u32 task);
 // program's writes damaged it.
 void give_back_copper_of(u32 task);
 
-// A 68000 runs at twice the colour clock of the video standard and a 68020
-// at four times it.
+// A 68000 runs at twice the colour clock of the video standard, a 68020 at
+// four times it, and a 68040 at a clock of its own.
 u32 cpu_clock_for(VideoStandard standard);
 
 // Whether the copper has a program's list to run, its DMA on or off.

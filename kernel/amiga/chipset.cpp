@@ -1831,6 +1831,9 @@ void give_back_copper_of(u32 task) {
 }
 
 u32 cpu_clock_for(VideoStandard standard) {
+    if (const u32 own = m68k::own_clock(jit.cpu_model()); own != 0) {
+        return own;
+    }
     return timing_of(standard).colour_clock_hz *
            (jit.cpu_model() == m68k::CpuModel::M68000 ? 2u : 4u);
 }

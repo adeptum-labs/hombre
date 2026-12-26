@@ -274,6 +274,51 @@ void the_68020_effective_addresses() {
 }
 
 // The fallback for instructions without a table row.
+void the_68040_table() {
+    const auto time = [](std::initializer_list<u16> words, u32 cycles) {
+        check_time(words, CpuModel::M68040, cycles);
+    };
+    time({0x2001}, 1);                          // move.l d1,d0
+    time({0x2010}, 1);                          // move.l (a0),d0
+    time({0x2290}, 2);                          // move.l (a0),(a1)
+    time({0x2030, 0x1000}, 3);                  // move.l (a0,d1.w),d0
+    time({0x203A, 0x0010}, 3);                  // move.l (16,pc),d0
+    time({0xD090}, 1);                          // add.l (a0),d0
+    time({0xC0C1}, 14);                         // mulu.w d1,d0
+    time({0x4C01, 0x0800}, 20);                 // muls.l d1,d0
+    time({0x80C1}, 27);                         // divu.w d1,d0
+    time({0xE388}, 2);                          // lsl.l #1,d0
+    time({0xE3A8}, 3);                          // lsl.l d1,d0
+    time({0x4E75}, 5);                          // rts
+    time({0x4E73}, 13);                         // rte
+    time({0x4ED0}, 3);                          // jmp (a0)
+    time({0x4EE8, 0x0010}, 4);                  // jmp (16,a0)
+    time({0x48E7, 0xC0C0}, 6);                  // movem.l d0-d1/a0-a1,-(a7)
+    time({0x48E7, 0x00C0}, 5);                  // movem.l a0-a1,-(a7)
+    time({0xF620, 0x9000}, 8);                  // move16 (a0)+,(a1)+
+    check_time({0x66FE}, CpuModel::M68040, 2, 3);          // bne.s
+    check_time({0x51C8, 0xFFFE}, CpuModel::M68040, 3, 4);  // dbf d0,back
+
+    time({0xF200, 0x0022}, 3);                  // fadd.x fp0,fp0
+    time({0xF200, 0x0066}, 3);                  // fdadd.x fp0,fp0
+    time({0xF200, 0x0023}, 5);                  // fmul.x fp0,fp0
+    time({0xF200, 0x0020}, 38);                 // fdiv.x fp0,fp0
+    time({0xF200, 0x0041}, 103);                // fssqrt.x fp0,fp0
+    time({0xF210, 0x4822}, 4);                  // fadd.x (a0),fp0
+    time({0xF210, 0x4022}, 11);                 // fadd.l (a0),fp0
+    time({0xF210, 0x5400}, 3);                  // fmove.d (a0),fp0
+    time({0xF210, 0x7400}, 3);                  // fmove.d fp0,(a0)
+    time({0xF227, 0xE03F}, 32);                 // fmovem.x fp0-fp5,-(a7)
+    check_time({0xF294, 0xFFFE}, CpuModel::M68040, 7, 6);  // fblt.w
+
+    check_accesses({0x2290}, CpuModel::M68040, 2);
+    check_accesses({0xF210, 0x5400}, CpuModel::M68040, 2);  // a double
+    check_accesses({0xF210, 0x7800}, CpuModel::M68040, 1);  // a byte
+    check_accesses({0xF227, 0xE03F}, CpuModel::M68040, 18);
+    check_accesses({0xF620, 0x9000}, CpuModel::M68040, 8);
+    check_accesses({0xF200, 0x0022}, CpuModel::M68040, 0);
+}
+
 void fallback_times() {
     check_time({0xF000}, CpuModel::M68000, 8);
     check_time({0xF000}, CpuModel::M68020, 4);
@@ -335,6 +380,7 @@ int main() {
     miscellaneous_instructions();
     the_68020_table();
     the_68020_effective_addresses();
+    the_68040_table();
     fallback_times();
     chip_bus_accesses();
     return check::finish("test_m68k_timing");

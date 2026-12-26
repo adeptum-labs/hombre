@@ -87,6 +87,15 @@ void lanes_of_68020_instructions() {
     CHECK_EQ(raw & kLanePlain, u64{timing::cycles(move_l, CpuModel::M68020) - 3});
 }
 
+void lanes_of_68040_instructions() {
+    const Insn move_l = decoded({0x2290}, CpuModel::M68040);  // move.l (a0),(a1)
+    CHECK_EQ(insn_lanes(move_l, CpuModel::M68040, true, kMask68020), lanes(0, 0, 2));
+    CHECK_EQ(insn_lanes(move_l, CpuModel::M68040, false, kMask68020), lanes(2, 0, 0));
+    CHECK_EQ(fold_cycles(lanes(0, 0, 2), CpuModel::M68040, kBusFreeOne), u64{28});
+    CHECK_EQ(own_clock(CpuModel::M68040), 25000000u);
+    CHECK_EQ(own_clock(CpuModel::M68020), 0u);
+}
+
 void lanes_add_saturates_each_lane() {
     CHECK_EQ(lanes_add(lanes(0xFFFFFF, 0, 0), lanes(1, 0, 0)), u64{0xFFFFFF});
     CHECK_EQ(lanes_add(lanes(0, 0, 0xFFFF), lanes(0, 0, 1)),
@@ -98,6 +107,7 @@ void lanes_add_saturates_each_lane() {
 int main() {
     lanes_of_68000_instructions();
     lanes_of_68020_instructions();
+    lanes_of_68040_instructions();
     lanes_add_saturates_each_lane();
     return check::finish("test_m68k_lanes");
 }

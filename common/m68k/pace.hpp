@@ -139,9 +139,20 @@ inline constexpr u32 kBusFreeOne = 1024;   // the processor's whole share, in 1/
 inline constexpr u32 kBusFreeLeast = 16;   // the least share a fold uses (1/64)
 inline constexpr u32 kBusLookChip = 256;   // a chain looks after this many chip accesses
 
-// Clock cycles of one free chip slot (2 colour clocks): 4 on the 68000, 8 on the 68020.
+// Clock cycles of one free chip slot (2 colour clocks): 4 on the 68000, 8 on the 68020 and,
+// at the 68040's clock of its own, 14.
 constexpr u32 bus_cycles(CpuModel model) {
-    return model == CpuModel::M68000 ? 4 : 8;
+    switch (model) {
+    case CpuModel::M68000: return 4;
+    case CpuModel::M68040: return 14;
+    default: return 8;
+    }
+}
+
+// The clock of a processor on a board that times itself, or 0 for one that runs at a
+// multiple of the colour clock.
+constexpr u32 own_clock(CpuModel model) {
+    return model == CpuModel::M68040 ? 25000000 : 0;
 }
 
 namespace detail {

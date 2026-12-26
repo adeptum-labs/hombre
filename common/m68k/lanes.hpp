@@ -78,7 +78,9 @@ inline u64 insn_lanes(const Insn& in, CpuModel model, bool code_chip, u32 addres
         return lanes(plain, stretch, n);
     }
     const u32 n = u32{a.src} + a.dst + a.stack - off;
-    return lanes(t > 3 * n ? t - 3 * n : 0, 0, n);
+    // What the tables give an access that hits the cache, which the bus time replaces.
+    const u32 cached = (model == CpuModel::M68040 ? 1 : 3) * n;
+    return lanes(t > cached ? t - cached : 0, 0, n);
 }
 
 }
