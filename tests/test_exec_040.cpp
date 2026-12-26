@@ -105,6 +105,27 @@ void a_floating_point_exception_reaches_its_vector() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
+// With no handler in the table it goes to the task's tc_TrapCode, below its
+// number, and the instruction it was taken before runs after it.
+void a_floating_point_exception_reaches_tc_trapcode() {
+    Rig r(kFreeStart, CpuModel::M68040);
+    const u32 task = make_test_task(r);
+    r.put32(task + TC_TRAPCODE, kSub);
+    // fmove.l #$400,fpcr ; fmove.w #7,fp0 ; fdiv.w #0,fp0 ; fmove.l fp0,d4
+    // moveq #1,d2 ; jmp $400.w
+    r.code(kCode, {0xF23C, 0x9000, 0x0000, 0x0400, 0xF23C, 0x5000, 0x0007, 0xF23C, 0x5020,
+                   0x0000, 0xF204, 0x6000, 0x7401, 0x4EF8, 0x0400});
+    // move.l (sp)+,d1 ; move.w 6(sp),d3 ; fsave -(sp) ; lea 52(sp),sp ; rte
+    r.code(kSub, {0x221F, 0x362F, 0x0006, 0xF327, 0x4FEF, 0x0034, 0x4E73});
+    r.cpu().sr = 0;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 50u);
+    CHECK_EQ(r.cpu().d[3], 0x00C8u);
+    CHECK_EQ(r.cpu().d[4], 7u);
+    CHECK_EQ(r.cpu().d[2], 1u);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 void cache_control_sets_the_enables_of_a_68040() {
     Rig r(kFreeStart, CpuModel::M68040);
     r.cpu().d[0] = 0x0101;  // both caches on
@@ -126,6 +147,7 @@ int main() {
     supervisor_reads_the_registers_of_a_68040();
     the_vector_table_is_at_the_vbr();
     a_floating_point_exception_reaches_its_vector();
+    a_floating_point_exception_reaches_tc_trapcode();
     cache_control_sets_the_enables_of_a_68040();
     return check::finish("test_exec_040");
 }

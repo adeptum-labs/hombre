@@ -542,7 +542,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     // interrupts on; a boot block gets the machine as it powers on, with an
     // empty vector table and INTENA clear.
     if (!boot_block) {
-        if (!install_system_vectors(machine.mem)) {
+        if (!install_system_vectors(machine.mem, jit.cpu_model())) {
             fail("system vectors failed");
             return false;
         }

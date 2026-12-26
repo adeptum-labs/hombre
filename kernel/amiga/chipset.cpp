@@ -1784,7 +1784,7 @@ void give_back_interrupts_of(u32 task) {
     // Not while another program holds the interrupts: the autovectors in
     // the table are its own.
     if (interrupt_owner == 0 && exec.task_ends_program(task)) {
-        (void)install_system_vectors(machine.mem);
+        (void)install_system_vectors(machine.mem, jit.cpu_model());
     }
     follow_chip_input();
 }

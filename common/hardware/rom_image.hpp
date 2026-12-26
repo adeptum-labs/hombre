@@ -51,10 +51,12 @@ bool install_rom_image(m68k::GuestMemory& mem, u32 exec_base, u16 version, u16 r
 
 // Writes the system's exception vectors and their handlers into the ROM
 // range: the vectors 0x08 to 0xBC that are no autovectors point at
-// kSystemHandler, and the autovectors 0x64 to 0x7C at stubs that clear their
+// kSystemHandler, as do those of a 68040's floating-point unit, 0xC0 to 0xD8,
+// for that model, and the autovectors 0x64 to 0x7C at stubs that clear their
 // level's INTREQ bits and return with RTE, reading the CIA's ICR for levels 2
 // and 6. Installing them again puts back what a program changed. False when
 // guest memory does not reach the ranges.
-bool install_system_vectors(m68k::GuestMemory& mem);
+bool install_system_vectors(m68k::GuestMemory& mem,
+                            m68k::CpuModel model = m68k::CpuModel::M68000);
 
 }

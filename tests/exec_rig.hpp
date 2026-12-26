@@ -134,7 +134,7 @@ private:
     void setup(u32 first_free, CpuModel model) {
         g_jit.set_cpu_model(model);
         CHECK(g_exec.init(m, first_free, kTestChipEnd, kTestGuestBytes));
-        CHECK(install_system_vectors(m.mem));
+        CHECK(install_system_vectors(m.mem, model));
         m.cpu.a[7] = kStack;
     }
 };

@@ -44,6 +44,7 @@ constexpr u32 kIntreq = 0x00DFF09C;
 constexpr u32 kAutovectors = 0x60;
 constexpr u32 kFirstVector = 0x08;
 constexpr u32 kLastVector = 0xBC;
+constexpr u32 kLastFloatVector = 0xD8;
 
 // The CIA ICR whose read takes a level's request back, after its stub
 // acknowledges the INTREQ bits; 0 for the levels without one.
@@ -53,9 +54,10 @@ constexpr u32 kAutovectorIcrs[] = {
 
 }
 
-bool install_system_vectors(m68k::GuestMemory& mem) {
+bool install_system_vectors(m68k::GuestMemory& mem, m68k::CpuModel model) {
+    const u32 last = model == m68k::CpuModel::M68040 ? kLastFloatVector : kLastVector;
     if (!mem.range_ok(kRomStart, kRomImageBytes) ||
-        !mem.range_ok(kFirstVector, kLastVector + 4 - kFirstVector)) {
+        !mem.range_ok(kFirstVector, last + 4 - kFirstVector)) {
         return false;
     }
     bool ok = mem.write16(kSystemHandler, kRte);
@@ -79,7 +81,7 @@ bool install_system_vectors(m68k::GuestMemory& mem) {
         at += 2;
         ok = mem.write32(kAutovectors + level * 4, stub) && ok;
     }
-    for (u32 vector = kFirstVector; vector <= kLastVector; vector += 4) {
+    for (u32 vector = kFirstVector; vector <= last; vector += 4) {
         if (vector >= kAutovectors + 4 && vector <= kAutovectors + 7 * 4) {
             continue;
         }

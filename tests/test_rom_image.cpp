@@ -81,6 +81,16 @@ void the_vectors_a_program_leaves_point_at_the_system_handler() {
             CHECK_EQ(handler, kSystemHandler);
         }
     }
+    // Only a 68040 has the vectors of a floating-point unit.
+    CHECK(mem.read32(0xC0, word));
+    CHECK_EQ(word, 0u);
+    CHECK(install_system_vectors(mem, m68k::CpuModel::M68040));
+    for (u32 vector = 0xBC; vector <= 0xD8; vector += 4) {
+        CHECK(mem.read32(vector, word));
+        CHECK_EQ(word, kSystemHandler);
+    }
+    CHECK(mem.read32(0xDC, word));
+    CHECK_EQ(word, 0u);
     // The header goes in after the handlers and leaves them alone.
     CHECK(install_rom_image(mem, 0x20000, 60, 0));
     CHECK(mem.read16(kSystemHandler, word));
