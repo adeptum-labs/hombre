@@ -3693,6 +3693,17 @@ void alloc_signal_picks_bit_16_first_and_free_signal_releases_it() {
     CHECK_EQ(r.cpu().d[0], 16u);
 }
 
+void signal_numbers_are_bytes() {
+    Rig r;
+    const u32 task = make_test_task(r);
+    r.cpu().d[0] = 0x04636AFF;
+    CHECK_EQ(r.exec(exec_lvo::AllocSignal), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 16u);
+    r.cpu().d[0] = 0x04636A10;
+    CHECK_EQ(r.exec(exec_lvo::FreeSignal), ExitReason::Halt);
+    CHECK_EQ(r.get32(task + TC_SIGALLOC), 0x0000FFFFu);
+}
+
 void alloc_signal_specific_bit_and_taken_bit_fails() {
     Rig r;
     const u32 task = make_test_task(r);
@@ -11858,6 +11869,7 @@ int main() {
     delete_port_frees_the_signal_of_the_task_it_signals();
     alloc_signal_picks_bit_16_first_and_free_signal_releases_it();
     alloc_signal_specific_bit_and_taken_bit_fails();
+    signal_numbers_are_bytes();
     alloc_trap_gives_a_trap_of_the_tasks_own();
     alloc_trap_keeps_the_pool_of_each_task_and_what_it_holds();
     a_patched_alloc_trap_is_called();

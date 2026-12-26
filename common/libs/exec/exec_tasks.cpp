@@ -758,9 +758,11 @@ u32 ExecOps::alloc_signal(Exec& e, Bus& b, u32 signal_num) {
     return b.ok() ? chosen : 0xFFFFFFFF;
 }
 
+// A signal's number is a byte to both calls: compilers that know them so
+// leave whatever was in the rest of D0.
 void ExecOps::alloc_signal_lvo(void* ctx, Machine& m) {
     Bus b(m);
-    native::set_result(m, alloc_signal(of(ctx), b, m.cpu.d[0]));
+    native::set_result(m, alloc_signal(of(ctx), b, sign_extend_byte(m.cpu.d[0])));
 }
 
 void ExecOps::alloc_trap(void* ctx, Machine& m) {
@@ -769,7 +771,7 @@ void ExecOps::alloc_trap(void* ctx, Machine& m) {
 
 void ExecOps::free_signal_lvo(void* ctx, Machine& m) {
     Bus b(m);
-    free_signal(of(ctx), b, m.cpu.d[0]);
+    free_signal(of(ctx), b, sign_extend_byte(m.cpu.d[0]));
 }
 
 // Waits for any bit in wanted. While none is pending, polls idle or
