@@ -10,8 +10,8 @@ software, on modern hardware and in virtual machines.
 
 ## Features
 
-- Runs unmodified Amiga 68000 and 68020 programs through a built-in 68k to x86-64
-  translator.
+- Runs unmodified Amiga 68000, 68020 and 68040 programs, floating point
+  included, through a built-in 68k to x86-64 translator.
 - Native AmigaOS libraries and devices written in C++. No Kickstart ROM
   needed.
 - A Workbench desktop with file operations and the 3.1 Preferences editors.

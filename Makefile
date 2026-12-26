@@ -344,7 +344,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
         check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
-        check-smc check-cpu020 check-ssp check-bcpl check-bcpl-disk \
+        check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
         check-hardware check-sysinfo check-bsdsocket check-vram check-workbench \
@@ -2180,6 +2180,22 @@ check-cpu020: image $(TEST_DISK)
 	        "m68k: processor 68020" "m68k: C:cpu020test returned 0" || exit 1; \
 	done
 
+# Picks a 68040 on the Hardware tab, restarts and runs cpu040test from the
+# shell, on one and four processors: the program checks that the machine
+# behaves as one, its floating-point unit and what a second task and an
+# exception leave of the registers included.
+check-cpu040: image $(WARM_IMAGE) $(TEST_DISK)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --image $(notdir $(WARM_IMAGE)) \
+	        --smp $$cores --disk $(TEST_DISK) \
+	        --keys "f12 4 right right right 1 r y" --timeout 120 \
+	        --hmp-after "warm: started by a restart" "$(MONITOR_STEP)" \
+	        --hmp-after "shell: ready" "$(call PS2_TYPE,c p u 0 4 0 t e s t ret)" \
+	        --absent "panic:" --after "warm: restart" \
+	        "m68k: processor 68040, as chosen" "m68k: speed of an A4000" \
+	        "m68k: C:cpu040test returned 0" || exit 1; \
+	done
+
 # Runs ssptest from the shell on one and four processors and on a 68000:
 # a program that points its supervisor stack at its own memory in a TRAP
 # handler and its user stack at a table it reads with (SP)+ takes every
@@ -3983,7 +3999,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest
+                 speedtest joytest viewtest clocktest cpu040test
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
@@ -3997,6 +4013,7 @@ $(BUILD)/m68k/%.o: tools/m68k/%.s
 	$(M68K_AS) $(or $(M68K_CPU),-m68000) $< -o $@
 
 $(BUILD)/m68k/cpu020test.o $(BUILD)/m68k/sockettest.o: M68K_CPU := -m68020
+$(BUILD)/m68k/cpu040test.o: M68K_CPU := -m68040
 
 $(BUILD)/m68k/%.elf: $(BUILD)/m68k/%.o tools/m68k/hunk.ld
 	$(call require_tool,$(M68K_LD))

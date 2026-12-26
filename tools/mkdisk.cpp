@@ -33,7 +33,7 @@
 //          <tracktest.hunk> <alerttest.hunk> <fasttest.hunk> <hightest.hunk>
 //          <privtest.hunk> <wbtask.hunk> <directdraw.hunk> <ssptest.hunk>
 //          <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>
-//          <joytest.hunk> <viewtest.hunk> <clocktest.hunk>
+//          <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>
 //
 // The disk is an OFS volume named HombreTest, packed as a DMS archive with
 // SIMPLE tracks. It holds S/Startup-Sequence, S/EndTest (a script that
@@ -45,8 +45,8 @@
 // C/chiptest, C/blittest, C/beamtest, C/splittest, C/audiotest,
 // C/bcpltest, C/tracktest, C/alerttest, C/fasttest, C/hightest,
 // C/privtest, C/wbtask, C/directdraw, C/ssptest, C/vblwait, C/pacetest,
-// C/copperirq, C/speedtest, C/joytest, C/viewtest and C/clocktest, and
-// wbtest with its icon in WBStartup, which SYS: names.
+// C/copperirq, C/speedtest, C/joytest, C/viewtest, C/clocktest and
+// C/cpu040test, and wbtest with its icon in WBStartup, which SYS: names.
 // The output depends on nothing but this source and the hunk files, so
 // two runs give identical files.
 
@@ -175,7 +175,8 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& speedtest,
                                 const std::vector<u8>& joytest,
                                 const std::vector<u8>& viewtest,
-                                const std::vector<u8>& clocktest) {
+                                const std::vector<u8>& clocktest,
+                                const std::vector<u8>& cpu040test) {
     std::vector<u8> echo(kEchoBytes);
     for (usize i = 0; i < echo.size(); ++i) {
         // A repeating run A..Z that shows where a block boundary was crossed.
@@ -228,6 +229,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/joytest", joytest},
         {"C/viewtest", viewtest},
         {"C/clocktest", clocktest},
+        {"C/cpu040test", cpu040test},
         {"WBStartup/wbtest", wbtest},
         {"WBStartup/wbtest.info", wbtest_info()},
     };
@@ -314,7 +316,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--no-track-zero") {
         return write_no_track_zero_disk(argv[2]);
     }
-    if (argc != 45) {
+    if (argc != 46) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
                      "       mkdisk --no-track-zero <out.dms>\n"
@@ -329,7 +331,7 @@ int main(int argc, char** argv) {
                      " <alerttest.hunk> <fasttest.hunk> <hightest.hunk>"
                      " <privtest.hunk> <wbtask.hunk> <directdraw.hunk> <ssptest.hunk>"
                      " <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>"
-                     " <joytest.hunk> <viewtest.hunk> <clocktest.hunk>\n");
+                     " <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -375,6 +377,7 @@ int main(int argc, char** argv) {
     std::vector<u8> joytest;
     std::vector<u8> viewtest;
     std::vector<u8> clocktest;
+    std::vector<u8> cpu040test;
     if (!read_file(argv[2], version) || !read_file(argv[3], library) ||
         !read_file(argv[4], mousetest) || !read_file(argv[5], tasktest) ||
         !read_file(argv[6], timertest) || !read_file(argv[7], loadwb) ||
@@ -396,7 +399,7 @@ int main(int argc, char** argv) {
         !read_file(argv[38], vblwait) || !read_file(argv[39], pacetest) ||
         !read_file(argv[40], copperirq) || !read_file(argv[41], speedtest) ||
         !read_file(argv[42], joytest) || !read_file(argv[43], viewtest) ||
-        !read_file(argv[44], clocktest)) {
+        !read_file(argv[44], clocktest) || !read_file(argv[45], cpu040test)) {
         return 1;
     }
     try {
@@ -410,7 +413,7 @@ int main(int argc, char** argv) {
                                  splittest, audiotest, bcpltest, tracktest, alerttest,
                                  fasttest, hightest, privtest, wbtask, directdraw,
                                  ssptest, vblwait, pacetest, copperirq, speedtest,
-                                 joytest, viewtest, clocktest));
+                                 joytest, viewtest, clocktest, cpu040test));
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(argv[1], dms) ? 0 : 1;
     } catch (const std::exception& e) {
