@@ -270,6 +270,7 @@ struct Prelude {
     usize address_error;
     usize helper_exit;
     usize next;
+    usize next_end;
     usize read[3];   // byte, word, long
     usize write[3];
     usize update_byte;
@@ -586,6 +587,13 @@ public:
     // keep the run's frame in RBP. 0 for any other rip, the routines that
     // enter and leave a run and that end it with a fault among them.
     u64 fault_exit_for(u64 rip) const;
+
+    // Whether a processor at rip is on its way from one block to the next,
+    // where R15 still tells of the last one.
+    bool between_blocks(u64 rip) const {
+        return rip - reinterpret_cast<u64>(region_.exec) - prelude_.next <
+               prelude_.next_end - prelude_.next;
+    }
 
     // Lets several processors use the Jit. Call it after init, which goes
     // back to one processor, after set_address_mask and set_block_limit, and

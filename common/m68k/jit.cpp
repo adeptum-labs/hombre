@@ -807,6 +807,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     e.jmp_to(p.leave);
 
     p.next = emit_next(e, next);
+    p.next_end = e.size();
 
     usize window_read[3]{};
     usize window_write[3]{};

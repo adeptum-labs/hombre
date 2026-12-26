@@ -316,7 +316,7 @@ void monitor_inspect(u32 slot, u32 task_addr, const TrapFrame& frame, MonitorIns
         out.rip = at.rip;
         out.rsp = at.rsp;
         out.rflags = at.rflags;
-        if (at.rip - kCodeExecBase < jit.code_total()) {
+        if (at.rip - kCodeExecBase < jit.code_total() && !jit.between_blocks(at.rip)) {
             out.pc = static_cast<u32>(at.r15);
             out.pc_exact = true;
         }
