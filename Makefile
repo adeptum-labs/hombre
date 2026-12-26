@@ -820,7 +820,7 @@ check-boot: image image-nokernel $(TEST_DISK) $(ZERO_DISK) $(CORRUPT_DISK) \
 	    "ps2: no controller" \
 	    "m68k: video standard PAL" \
 	    "intuition: screen opened 640x512" \
-	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
+	    "startup: running S:Startup-Sequence" "intuition: window opened HombreShell" \
 	    "m68k: running C:Version" "Hombre test version 1" "m68k: C:Version returned 0" \
 	    "startup: ended, returned 0" \
 	    "boot: the boot shell ended" "boot: the system runs on, F12 opens the monitor"
@@ -2640,12 +2640,13 @@ check-bcpl-disk: image
 # count. The markers are those of the Workbench disk and are pinned to it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-workbench: image
-	$(BOOT_CHECK) --no-ps2 --disk "$$DISK" "Hombre kernel booted" "pci: " \
+	$(BOOT_CHECK) --no-ps2 --disk "$$DISK" \
+	    --absent "panic:" --absent "intuition: window opened HombreShell" "Hombre kernel booted" "pci: " \
 	    "virtio-blk: read ok" "disk: DMS HEAVY2, 80 tracks" \
 	    "volume: Workbench3.1 (FFS)" "  S/" "  C/" "S:Startup-Sequence:" \
 	    "; Startup-Sequence for low-density floppies" "usb: no controller" \
 	    "intuition: screen opened 640x512" \
-	    "intuition: window opened HombreShell" "startup: running S:Startup-Sequence" \
+	    "startup: running S:Startup-Sequence" \
 	    "m68k: running C:Version" "m68k: C:Version returned 0" \
 	    "m68k: Workbench3.1:C/Assign returned 0" \
 	    "m68k: C:AddDataTypes returned 0" "m68k: C:IPrefs returned 0" "workbench: started" \

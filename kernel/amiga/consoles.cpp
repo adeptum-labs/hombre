@@ -197,14 +197,6 @@ constexpr bool is_console_printable(u8 c) {
     return (c >= 0x20 && c <= 0x7e) || c >= 0xa0;
 }
 
-// Opens the window of a console that runs one command, at the first it prints
-// or reads, where the Workbench of AmigaOS has it.
-void need_window(Console& c) {
-    if (c.one_command && c.shell.idle()) {
-        c.shell.open(machine, exec, graphics, intuition, 0, 25, 640, 150, "Output Window");
-    }
-}
-
 u32 console_read(void* ctx, u8* buf, u32 size) {
     Console& c = *static_cast<Console*>(ctx);
     if (buf == nullptr || size == 0) {
@@ -1058,6 +1050,7 @@ bool execute(Console& c, const char* path, const char* args, u32 input, u32 outp
 }
 
 void write_shell_prompt(Console& c) {
+    need_window(c);
     char buf[260];
     format_prompt(dos, c.cli, buf, sizeof buf, c.process);
     c.shell.write_prompt_text(buf);
@@ -1157,6 +1150,32 @@ bool run_with_output_window(void* ctx, const char* command) {
     return open_shell(command);
 }
 
+bool open_boot_window(Console& boot) {
+    if (!boot.shell.open(machine, exec, graphics, intuition)) {
+        log_line("shell: the boot shell's window could not be opened");
+        return false;
+    }
+    boot.shell.set_view_listener(&on_shell_view, nullptr);
+    log_line("intuition: window opened HombreShell");
+    return true;
+}
+
+// Opens the window of a console that has waited for something to show, at the
+// first it prints or reads: the boot shell's, and that of a console that runs
+// one command, where the Workbench of AmigaOS has it.
+void need_window(Console& c) {
+    if (c.window_waits) {
+        c.window_waits = false;
+        if (open_boot_window(c)) {
+            make_room_for_workbench(c);
+        }
+        return;
+    }
+    if (c.one_command && c.shell.idle()) {
+        c.shell.open(machine, exec, graphics, intuition, 0, 25, 640, 150, "Output Window");
+    }
+}
+
 bool reopen_boot_shell(Console& boot) {
     // A window the shell still names but Intuition no longer has.
     if (amiga_screen == 0 || boot.shell.is_open() || boot.shell.window() == 0) {
@@ -1172,6 +1191,7 @@ bool reopen_boot_shell(Console& boot) {
 }
 
 void end_boot_shell(Console& boot) {
+    boot.window_waits = false;
     boot.shell.close();
     boot.open = false;
     log_line("shell: boot shell ended");

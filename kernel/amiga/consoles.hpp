@@ -71,6 +71,9 @@ struct Console {
     // The one command line of a console that is no shell, as Execute Command
     // runs it: with no prompt, and a window only once something is printed.
     bool one_command = false;
+    // The boot shell while its Startup-Sequence has printed nothing: its
+    // window opens at the first it prints or reads, or at its prompt.
+    bool window_waits = false;
     char first_line[Workbench::kMaxCommand]{};
     ShellCommands commands;
     TypedShell typed{};
@@ -182,6 +185,12 @@ bool open_new_shell(void* ctx);
 
 // Runs Execute Command's line, with an output window if it prints.
 bool run_with_output_window(void* ctx, const char* command);
+
+// Opens the window of a console that has waited for something to show.
+void need_window(Console& c);
+
+// Opens the boot shell's window. False when it could not be opened.
+bool open_boot_window(Console& boot);
 
 // A program may close the boot shell's window under it, as games that take
 // the machine over do with the window they were started from. The shell

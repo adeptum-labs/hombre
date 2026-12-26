@@ -1004,10 +1004,11 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     }
     system_started = true;
     Console& boot = consoles[0];
+    const bool has_script = dos.examine(kStartupSequence).kind == Dos::TargetKind::File;
     if (amiga_screen != 0) {
-        if (boot.shell.open(machine, exec, graphics, intuition)) {
-            boot.shell.set_view_listener(&on_shell_view, nullptr);
-            serial::write("intuition: window opened HombreShell\n");
+        // As on an Amiga, a script that prints nothing shows no window.
+        boot.window_waits = has_script;
+        if (has_script || open_boot_window(boot)) {
             show_amiga_screen(info);
         } else {
             // The kernel's text console stays as the display.
@@ -1017,7 +1018,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
         }
     }
     init_console_shell(boot);
-    if (dos.examine(kStartupSequence).kind == Dos::TargetKind::File) {
+    if (has_script) {
         // As an Amiga boots: the disk's script, in the boot shell. Ctrl+D
         // stops it there.
         // Time to type Ctrl+D before the script starts: the boot gets from
@@ -1065,6 +1066,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
     }
     key_queue_clear(boot);
     (void)reopen_boot_shell(boot);
+    need_window(boot);
     if (boot.shell.is_open()) {
         write_shell_prompt(boot);
         if (usb_keyboard_possible()) {
