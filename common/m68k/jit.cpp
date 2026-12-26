@@ -619,16 +619,17 @@ void emit_ccr_merge(Emitter& e, u32 mask, bool sticky_z) {
 // and X from CF when asked. Clobbers RAX, RCX and RDX.
 usize emit_ccr_from_flags(Emitter& e, bool set_x, bool sticky_z) {
     const usize at = e.size();
-    e.pushfq();
-    e.pop(RAX);
-    e.mov_rr(RCX, RAX, 32);
-    e.alu_ri(Alu::And, RCX, 1, 32);  // CF, bit 0, is C
-    e.mov_rr(RDX, RAX, 32);
-    e.shift_i(Shift::Shr, RDX, 4, 32);
-    e.alu_ri(Alu::And, RDX, 0x0C, 32);  // SF, bit 7, is N; ZF, bit 6, is Z
-    e.alu_rr(Alu::Or, RCX, RDX, 32);
-    e.shift_i(Shift::Shr, RAX, 10, 32);
-    e.alu_ri(Alu::And, RAX, 2, 32);  // OF, bit 11, is V
+    // SETcc and MOVZX leave the flags as they are, so CF is there for the ADC.
+    e.setcc(Cc::S, RAX);
+    e.setcc(Cc::E, RDX);
+    e.setcc(Cc::O, RCX);
+    e.movzx(RAX, RAX, 8);
+    e.movzx(RDX, RDX, 8);
+    e.movzx(RCX, RCX, 8);
+    e.alu_rr(Alu::Adc, RCX, RCX, 32);  // V in bit 1, C in bit 0
+    e.alu_rr(Alu::Add, RAX, RAX, 32);
+    e.alu_rr(Alu::Or, RAX, RDX, 32);
+    e.shift_i(Shift::Shl, RAX, 2, 32);  // N in bit 3, Z in bit 2
     e.alu_rr(Alu::Or, RCX, RAX, 32);
     if (set_x) {
         e.mov_rr(RAX, RCX, 32);
