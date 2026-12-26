@@ -265,6 +265,11 @@ private:
     u32 slot_line_ = ~0u;
     u32 slot_start_ = 0;
     PlaneFetch slot_fetch_{};
+    // Whether that line has output a plane pixel yet, as far as a colour
+    // written on it has asked, and the high resolution position up to which
+    // it has none.
+    bool pixel_shown_ = false;
+    u32 blank_to_ = 0;
     BlitShadow* shadow_ = nullptr;
     bool skip_ = false;
     bool stopped_ = false;

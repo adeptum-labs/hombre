@@ -1890,6 +1890,22 @@ void a_colour_written_after_a_plane_pixel_keeps_the_line_palette() {
     CHECK_EQ(r.frame->bitplanes[0x3F].palette[7], rgb12(kRed));
 }
 
+// Colours written again and again along a line: the last one before the first
+// plane pixel is the line's, and the next line starts over.
+void colours_written_along_a_line_count_up_to_its_first_plane_pixel() {
+    Rig r;
+    put_colour_write_list(r, 0x40);
+    r.put(kList, {0x4041, 0xFFFE, kColor07, kBlue, kColor07, kGreen, 0x4081, 0xFFFE, kColor07,
+                  kRed, kColor07, kBlue, 0x4141, 0xFFFE, kColor07, kGreen, kColor07, kRed, 0xFFFF,
+                  0xFFFE});
+    // Line 0x40's first set bit lies between its two groups of MOVEs, line
+    // 0x41 has none.
+    r.put(colour_line_word(r, 0, 6), {0x8000});
+    r.run(kPalTiming);
+    CHECK_EQ(r.frame->bitplanes[0x40].palette[7], rgb12(kGreen));
+    CHECK_EQ(r.frame->bitplanes[0x41].palette[7], rgb12(kRed));
+}
+
 // Each frame looks at every row once, from where the frame before stopped.
 void the_row_sweep_goes_on_where_it_stopped() {
     RowSweep sweep;
@@ -3140,6 +3156,7 @@ int main() {
     a_beam_list_turns_hires_planes_lores_on_line_0x90();
     a_colour_written_before_the_first_plane_pixel_takes_the_line();
     a_colour_written_after_a_plane_pixel_keeps_the_line_palette();
+    colours_written_along_a_line_count_up_to_its_first_plane_pixel();
     the_row_sweep_goes_on_where_it_stopped();
     the_row_sweep_counts_the_rows_looked_at();
     rows_come_due_through_the_frame();

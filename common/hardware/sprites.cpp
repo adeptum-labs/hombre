@@ -32,6 +32,7 @@ namespace {
 constexpr u32 kLineClocks = kBeamLineClocks;
 constexpr u32 kSpriteSlot = 0x15;
 constexpr u32 kSpriteSlotStep = 4;
+constexpr u32 kLastSpriteSlot = kSpriteSlot + (CustomChips::kSprites - 1) * kSpriteSlotStep;
 constexpr u32 kSecondSlot = 2;
 // Past every lores position a line reaches.
 constexpr u16 kNoWindowStop = 0x200;
@@ -112,10 +113,11 @@ void SpriteChannels::run_to(u64 pos) {
         if (from == 0) {
             start_line(line);
         }
-        // With the DMA off and no sprite armed nothing can happen until a
-        // write changes that.
+        // With no sprite armed and no DMA slot on the way nothing can happen
+        // until a write changes that.
         const bool dma = chips_->sprite_dma_on();
-        if (dma || chips_->sprites_armed() != 0) {
+        const bool slots = dma && from <= kLastSpriteSlot && to > kSpriteSlot;
+        if (slots || chips_->sprites_armed() != 0) {
             for (u32 sprite = 0; sprite < CustomChips::kSprites; ++sprite) {
                 const u32 slot = kSpriteSlot + sprite * kSpriteSlotStep;
                 if (dma && from <= slot && slot < to) {

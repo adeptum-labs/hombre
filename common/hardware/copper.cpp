@@ -712,6 +712,8 @@ void CopperBeam::apply_pending_modulo() {
 // are. The line takes its border as its fetch starts, as it takes its
 // window.
 void CopperBeam::fetch_line(u32 line, bool started) {
+    pixel_shown_ = false;
+    blank_to_ = 0;
     start_lines_to(line);
     take_border(*chips_, line, out_->line[line]);
     if (shadow_ != nullptr) {
@@ -771,17 +773,24 @@ void CopperBeam::retake_line_palette() {
     const u32 data_from = 2u * planes.first;
     const u32 from = data_from > window_from ? data_from : window_from;
     const u32 to = 4u * static_cast<u32>(pos_ % kLineClocks);
-    for (u32 at = from; at < to;) {
+    if (pixel_shown_) {
+        return;
+    }
+    // Lists that change colours all along the line come here for each: the
+    // pixels already looked at are not looked at again.
+    for (u32 at = blank_to_ > from ? blank_to_ : from; at < to;) {
         const u32 left = to - at;
         const u32 count = left < kPaletteScan ? left : kPaletteScan;
         u8 buf[kPaletteScan];
         plane_pixels(planes, at, count, buf);
         for (u32 i = 0; i < count; ++i) {
             if (buf[i] != 0) {
+                pixel_shown_ = true;
                 return;
             }
         }
         at += count;
+        blank_to_ = at;
     }
     take_line_palette(*chips_, planes);
 }

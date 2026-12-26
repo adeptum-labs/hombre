@@ -233,7 +233,8 @@ u32 plane_of_slot(const PlaneFetch& fetch, u32 start, u32 hpos) {
     const u32 res = fetch.shres ? 2 : fetch.hires ? 1 : 0;
     const u32 cycle = (kBlockClocks >> res) << fetch.factor;
     const u32 block = cycle < kBlockClocks ? cycle : kBlockClocks;
-    const u32 at = (hpos - start) % cycle;
+    // The copper asks for every instruction; a cycle is a power of two.
+    const u32 at = (hpos - start) & (cycle - 1);
     if (at >= block) {
         return 0;
     }
