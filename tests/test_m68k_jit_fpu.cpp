@@ -27,8 +27,10 @@
 
 #include "check.hpp"
 #include "jit020_rig.hpp"
+#include "m68k/frame.hpp"
 
 #include <initializer_list>
+#include <vector>
 
 using namespace hombre;
 using namespace hombre::m68k;
@@ -438,6 +440,69 @@ void a_register_list_in_a_register_faults_at_its_instruction() {
     }
 }
 
+// Delivers each exception through the vector table and notes its vector.
+struct VectorLog {
+    Rig020* r = nullptr;
+    std::vector<u32> vectors;
+
+    static bool deliver(void* ctx) {
+        VectorLog& log = *static_cast<VectorLog*>(ctx);
+        CpuState& cpu = log.r->cpu();
+        log.vectors.push_back(cpu.trap_number);
+        const ExceptionFrame frame =
+            exception_frame(k040, cpu.sr, cpu.pc, cpu.trap_number, cpu.insn_pc, cpu.fault_addr);
+        cpu.a[7] -= frame.bytes;
+        for (u32 i = 0; i < frame.bytes; ++i) {
+            log.r->put8(cpu.a[7] + i, frame.data[i]);
+        }
+        cpu.sr = static_cast<u16>((cpu.sr | 0x2000) & ~0xC000u);
+        cpu.pc = log.r->get32(cpu.trap_number * 4);
+        return true;
+    }
+};
+
+// Tracing every instruction, the exception of the floating-point unit alone
+// is taken: one before its instruction, which has not run then, and one
+// after a store, whose handler looks at the trace bits itself.
+void a_floating_point_exception_is_not_traced() {
+    struct Case {
+        std::initializer_list<u16> words;
+        std::vector<u32> vectors;
+    };
+    const Case cases[] = {
+        // fmove.l #$400,fpcr; fmove.w #7,fp0; fdiv.w #0,fp0; fnop
+        {{0xF23C, 0x9000, 0x0000, 0x0400, 0xF23C, 0x5000, 0x0007, 0xF23C, 0x5020, 0x0000,
+          0xF280, 0x0000},
+         {9, 9, 9, 50}},
+        // fmove.l #$8000,fpcr; ftst.x fp0; fbgt to the next
+        {{0xF23C, 0x9000, 0x0000, 0x8000, 0xF200, 0x003A, 0xF292, 0x0002}, {9, 9, 48}},
+        // fmove.l #$2000,fpcr; fmove.l #100000,fp0; fmove.w fp0,(a0)
+        {{0xF23C, 0x9000, 0x0000, 0x2000, 0xF23C, 0x4000, 0x0001, 0x86A0, 0xF210, 0x7000},
+         {9, 9, 52}},
+    };
+    for (const Case& c : cases) {
+        Rig020 r(k040);
+        VectorLog log;
+        log.r = &r;
+        r.code(0x20000, {0x4E73});  // rte
+        r.program(0x20100, {});     // to the end
+        r.put32(9 * 4, 0x20000);
+        for (u32 vector = 48; vector <= 54; ++vector) {
+            r.put32(vector * 4, 0x20100);
+        }
+        g_jit020.set_exception_hook(VectorLog::deliver, &log);
+        r.program(kCode, c.words);
+        r.cpu().a[0] = kData;
+        r.cpu().sr = 0xA700;
+        CHECK_EQ(r.go(), ExitReason::Halt);
+        g_jit020.set_exception_hook(nullptr, nullptr);
+        CHECK_EQ(log.vectors.size(), c.vectors.size());
+        CHECK(log.vectors == c.vectors);
+        // The frame keeps the trace bit for the return.
+        CHECK_EQ(r.get16(r.cpu().a[7]) & 0x8000u, 0x8000u);
+    }
+}
+
 void what_the_unit_does_not_have() {
     // An operation with no number, a 68851's instruction and FMOVEM to the
     // wrong way of an address register.
@@ -465,6 +530,7 @@ int main() {
     frames_of_the_unit();
     a_signalling_nan_through_a_store();
     a_register_list_in_a_register_faults_at_its_instruction();
+    a_floating_point_exception_is_not_traced();
     what_the_unit_does_not_have();
     return check::finish("test_m68k_jit_fpu");
 }

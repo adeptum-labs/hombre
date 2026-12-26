@@ -5599,14 +5599,19 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
         }
         run_chain(code, slot, count, max_blocks, single);
         const ExitReason instr_exit = cpu.exit;
+        // An exception of the floating-point unit stands alone: most are taken
+        // before their instruction, which is traced once it has run, and the
+        // handler of one after a store looks at the trace bits itself.
+        const bool float_trap =
+            instr_exit == ExitReason::Trap && cpu.trap_number >= 48 && cpu.trap_number <= 54;
         bool delivered = false;
         if (exception_hook_ != nullptr && guest_exception(cpu.exit) &&
             exception_hook_(exception_ctx_)) {
             cpu.exit = ExitReason::None;
             cpu.stopped = 0;
-            delivered = single && (instr_exit == ExitReason::Trap ||
-                                   instr_exit == ExitReason::Chk ||
-                                   instr_exit == ExitReason::DivideByZero);
+            delivered = single && !float_trap &&
+                        (instr_exit == ExitReason::Trap || instr_exit == ExitReason::Chk ||
+                         instr_exit == ExitReason::DivideByZero);
         }
         bool traced = single && (instr_exit == ExitReason::None || delivered);
         if (traced && !delivered && from_68020(model_) && (sr_before & 0x8000) == 0) {
