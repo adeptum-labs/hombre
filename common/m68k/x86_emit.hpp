@@ -116,6 +116,20 @@ public:
         immediate(static_cast<u32>(imm), bits == 8 || fits_imm8 ? 1 : (bits == 16 ? 2 : 4));
     }
 
+    // d = d op [base + disp].
+    void alu_rm(Alu op, Reg d, Reg base, i32 disp, unsigned bits) {
+        prefix_mem(bits, d, base, 0);
+        byte(static_cast<u8>((static_cast<unsigned>(op) << 3) | (bits == 8 ? 2 : 3)));
+        modrm_mem(d, base, disp, false, 0);
+    }
+
+    // [base + disp] = [base + disp] op s; Cmp only sets the flags.
+    void alu_mr(Alu op, Reg base, i32 disp, Reg s, unsigned bits) {
+        prefix_mem(bits, s, base, 0);
+        byte(static_cast<u8>((static_cast<unsigned>(op) << 3) | (bits == 8 ? 0 : 1)));
+        modrm_mem(s, base, disp, false, 0);
+    }
+
     void shift_cl(Shift op, Reg d, unsigned bits) {
         prefix_digit(bits, d);
         byte(bits == 8 ? 0xD2 : 0xD3);
@@ -219,6 +233,14 @@ public:
         }
         byte(0xFF);
         modrm_reg(2, r);
+    }
+
+    void jmp_r(Reg r) {
+        if (r >= 8) {
+            byte(0x41);
+        }
+        byte(0xFF);
+        modrm_reg(4, r);
     }
 
     void imul_rr(Reg d, Reg s, unsigned bits) {

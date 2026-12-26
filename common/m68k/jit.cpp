@@ -480,6 +480,112 @@ void emit_code_store_check(Emitter& e, u32 n, const CodeWatch& watch) {
     e.pop(RAX);
 }
 
+// --- from block to block --------------------------------------------------
+//
+// A block that ends at an address calls the routine here and jumps to what it
+// returns: the next block, or a return to run_chain. The routine only goes on
+// where run_chain would do nothing but enter the next block, after the same
+// checks. All else it leaves to run_chain, which makes them again: an event, a
+// block that is dropped, not translated or not at its first place in the
+// table, one that starts a loop that only waits, a trace, a store to the
+// window or to code, blocks added, a look at the chip bus's clock.
+
+constexpr u32 kSlotHash = 0x9E3779B1u;
+
+// Takes the guest address in EAX and returns the host address in RAX.
+// Clobbers everything the blocks do.
+usize emit_next(Emitter& e, const detail::NextBlock& next) {
+    using detail::ChainState;
+    constexpr i32 kLeft = __builtin_offsetof(ChainState, next_left);
+    const usize leave = e.size();
+    e.alu_rr(Alu::Xor, RAX, RAX, 32);
+    e.ret();
+
+    usize ends[12]{};
+    u32 end_count = 0;
+    const auto end_if = [&](Cc cc) { ends[end_count++] = e.jcc_rel32(cc); };
+
+    const usize at = e.size();
+    e.mov_store(RBX, kOffPc, RAX, 32);
+    e.mov_load(RSI, RBX, kLeft, 64);
+    e.alu_ri(Alu::Sub, RSI, 1, 64);
+    end_if(Cc::B);
+    // An odd address is the fault of run_chain's caller, and never a slot's
+    // that was dropped, which reads as one.
+    e.mov_rr(RCX, RAX, 32);
+    e.alu_ri(Alu::And, RCX, 1, 32);
+    end_if(Cc::NE);
+    e.mov_load(RCX, RBX, kOffExit, 32);
+    e.alu_rm(Alu::Or, RCX, RBX, __builtin_offsetof(ChainState, written), 32);
+    e.alu_rm(Alu::Or, RCX, RBX, __builtin_offsetof(ChainState, code_written), 8);
+    e.alu_rr(Alu::Or, RCX, RCX, 32);
+    end_if(Cc::NE);
+    e.mov_load(RCX, RBX, kOffSr, 16);
+    e.alu_ri(Alu::And, RCX, 0xC000, 32);
+    end_if(Cc::NE);
+    e.mov_load(RCX, RBX, next.raw, 64);
+    e.shift_i(Shift::Shr, RCX, 48, 64);
+    e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(kBusLookChip), 32);
+    end_if(Cc::AE);
+    e.mov_load(RCX, RBX, next.events, 32);
+    e.alu_rm(Alu::And, RCX, RBX, __builtin_offsetof(ChainState, next_events), 32);
+    end_if(Cc::NE);
+    e.mov_ri(RCX, next.stale, 64);
+    e.mov_load(RCX, RCX, 0, 8);
+    e.alu_rr(Alu::Or, RCX, RCX, 8);
+    end_if(Cc::NE);
+
+    // The slot in ECX, eight times it in EDI, the entry in RDX.
+    e.mov_rr(RCX, RAX, 32);
+    e.shift_i(Shift::Shr, RCX, 1, 32);
+    e.mov_ri(RDX, kSlotHash, 32);
+    e.imul_rr(RCX, RDX, 32);
+    e.shift_i(Shift::Shr, RCX, static_cast<u8>(32 - next.slot_bits), 32);
+    e.mov_rr(RDI, RCX, 32);
+    e.shift_i(Shift::Shl, RDI, 3, 32);
+    e.mov_ri(R8, next.cache, 64);
+    e.mov_load_idx(RDX, R8, RDI, 64);
+    e.mov_rr(R9, RDX, 64);
+    e.shift_i(Shift::Shr, R9, 32, 64);
+    e.alu_rr(Alu::Cmp, R9, RAX, 32);
+    end_if(Cc::NE);
+    e.alu_rr(Alu::Or, RDX, RDX, 32);  // an empty slot has no offset
+    end_if(Cc::E);
+    // Looked at after the entry, as it is counted up before the entry is
+    // written.
+    e.mov_ri(R8, next.published, 64);
+    e.mov_load(R8, R8, 0, 64);
+    e.alu_rm(Alu::Cmp, R8, RBX, __builtin_offsetof(ChainState, next_published), 64);
+    end_if(Cc::NE);
+    e.mov_ri(R8, next.idle, 64);
+    e.mov_load_idx(R8, R8, RCX, 8);
+    e.alu_rr(Alu::Or, R8, R8, 8);
+    end_if(Cc::NE);
+
+    e.mov_store(RBX, kLeft, RSI, 64);
+    e.mov_ri(RSI, 1, 32);
+    e.alu_mr(Alu::Add, RBX, next.entered, RSI, 64);
+    e.alu_rr(Alu::Add, RCX, RCX, 32);
+    e.mov_ri(R8, next.costs, 64);
+    e.mov_load_idx(RCX, R8, RCX, 16);
+    e.movzx(RCX, RCX, 16);
+    e.alu_mr(Alu::Add, RBX, next.ran_cycles, RCX, 64);
+    e.mov_ri(R8, next.lanes, 64);
+    e.mov_load_idx(RCX, R8, RDI, 64);
+    e.alu_rm(Alu::And, RCX, RBX, __builtin_offsetof(ChainState, next_lanes), 64);
+    e.alu_mr(Alu::Add, RBX, next.raw, RCX, 64);
+    e.mov_ri(RAX, next.exec, 64);
+    e.alu_rr(Alu::Add, RAX, RDX, 64);
+    e.ret();
+
+    for (u32 i = 0; i < end_count; ++i) {
+        e.patch(ends[i]);
+    }
+    e.mov_ri(RAX, next.exec + leave, 64);
+    e.ret();
+    return at;
+}
+
 // --- the shared routines ------------------------------------------------
 
 // Merges the CCR bits in ECX into sr under mask. With sticky_z, Z can only
@@ -659,7 +765,8 @@ usize emit_cas(Emitter& e, const detail::Prelude& p, u32 n, u32 mask, u32 window
 // a byte, so it must stay where it is. unaligned lets words and longs lie at
 // odd addresses.
 void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
-                  const HardwareHooks& hardware, const CodeWatch& watch, bool unaligned) {
+                  const HardwareHooks& hardware, const CodeWatch& watch, const detail::NextBlock& next,
+                  bool unaligned) {
     p.enter = e.size();
     e.push(RBX);
     e.push(RBP);
@@ -689,6 +796,8 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     e.mov_rr(RSP, RBP, 64);
     e.alu_rr(Alu::Xor, RAX, RAX, 32);
     e.jmp_to(p.leave);
+
+    p.next = emit_next(e, next);
 
     usize window_read[3]{};
     usize window_write[3]{};
@@ -1150,16 +1259,22 @@ public:
     // Leaves the block for the guest address target.
     void end_at(u32 target) {
         e_.mov_ri(RAX, target, 32);
-        e_.mov_store(RBX, kOffPc, RAX, 32);
-        e_.alu_rr(Alu::Xor, RAX, RAX, 32);
-        e_.ret();
+        go_on();
     }
 
 private:
     void end_reg(Reg target) {
-        e_.mov_store(RBX, kOffPc, target, 32);
-        e_.alu_rr(Alu::Xor, RAX, RAX, 32);
-        e_.ret();
+        if (target != RAX) {
+            e_.mov_rr(RAX, target, 32);
+        }
+        go_on();
+    }
+
+    // Leaves the block for the guest address in EAX. Each block has a jump of
+    // its own, which the processor learns the target of.
+    void go_on() {
+        e_.call_to(p_.next);
+        e_.jmp_r(RAX);
     }
 
     // Ends the run with pc at the given address and the vector of the
@@ -2639,7 +2754,7 @@ bool may_store_a_nest_count(const Insn& in) {
 using Enter = u32 (*)(CpuState* cpu, u8* base, u64 size, const u8* block);
 
 u32 slot_of(u32 pc, u32 bits) {
-    return ((pc >> 1) * 0x9E3779B1u) >> (32 - bits);
+    return ((pc >> 1) * kSlotHash) >> (32 - bits);
 }
 
 // The exit for an instruction that cannot be fetched: an odd pc, or the
@@ -2691,6 +2806,26 @@ constexpr u32 trace_bits(CpuModel model) {
 
 }
 
+detail::NextBlock Jit::next_block(const CodeRegion& region) const {
+    const auto from_chain = [](usize member) {
+        return static_cast<i32>(member) - static_cast<i32>(__builtin_offsetof(Core, chain));
+    };
+    detail::NextBlock next{};
+    next.cache = reinterpret_cast<u64>(cache_);
+    next.costs = reinterpret_cast<u64>(pace_cost_);
+    next.lanes = reinterpret_cast<u64>(pace_lanes_);
+    next.idle = reinterpret_cast<u64>(idle_of_);
+    next.stale = reinterpret_cast<u64>(&stale_);
+    next.published = reinterpret_cast<u64>(&published_);
+    next.exec = reinterpret_cast<u64>(region.exec);
+    next.slot_bits = kSlotBits;
+    next.events = from_chain(__builtin_offsetof(Core, events));
+    next.entered = from_chain(__builtin_offsetof(Core, entered));
+    next.ran_cycles = from_chain(__builtin_offsetof(Core, ran_cycles));
+    next.raw = from_chain(__builtin_offsetof(Core, raw));
+    return next;
+}
+
 bool Jit::init(const CodeRegion& region, Machine& machine) {
     if (region.write == nullptr || region.exec == nullptr || region.bytes > kMaxRegionBytes) {
         return false;
@@ -2701,7 +2836,8 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     }
     Emitter e(region.write, region.bytes);
     detail::Prelude prelude{};
-    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{}, CodeWatch{}, false);
+    emit_prelude(e, prelude, kNoAddressMask, 0, HardwareHooks{}, CodeWatch{}, next_block(region),
+                 false);
     if (!e.ok() || region.bytes < prelude.end + kMinBlockBytes) {
         return false;
     }
@@ -3205,7 +3341,8 @@ void Jit::write_prelude(u32 mask, u32 window) {
         watch.limit = code_limit_;
     }
     Emitter e(region_.write, region_.bytes);
-    emit_prelude(e, prelude_, mask, window, hardware_, watch, model_ == CpuModel::M68020);
+    emit_prelude(e, prelude_, mask, window, hardware_, watch, next_block(region_),
+                 model_ == CpuModel::M68020);
     address_mask_ = mask;
     window_ = window;
     drop_blocks();
@@ -3935,7 +4072,8 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     const u8* const permit = core.permit;
     core.permit = nullptr;
     detail::ChainState& chain = core.chain;
-    chain = detail::ChainState{cpu, window, window_, 0, false, 0xFFFFFFFF, 0};
+    chain = detail::ChainState{cpu, window, window_, 0, false, 0xFFFFFFFF, 0,
+                               wanted, 0, meter ? lane_mask : 0, 0};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
     if (__atomic_load_n(&pace_gen_, __ATOMIC_SEQ_CST) != pace_gen) {
@@ -3975,8 +4113,20 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
                 core.weight += cost;
             }
         }
+        // The blocks after this one that are entered from it, without coming
+        // back here: none in a loop that only waits, or where each block is
+        // looked at.
+        const bool chains = !watched && !stopping && !single && !paced && permit == nullptr &&
+                            idle_in == 0 &&
+                            __atomic_load_n(&idle_of_[slot], __ATOMIC_ACQUIRE) == 0;
+        const u64 more = !chains ? 0 : max_blocks - count < left ? max_blocks - count : left;
+        chain.next_left = more;
+        chain.next_published = shared() ? core.published
+                                        : __atomic_load_n(&published_, __ATOMIC_RELAXED);
         aline = enter(&chain.cpu, base, core.limit != 0 ? core.limit : size, code);
-        if (may_idle) {
+        count += more - chain.next_left;
+        left -= more - chain.next_left;
+        if (may_idle && !chains) {
             if (aline != 0 || chain.cpu.exit != ExitReason::None) {
                 idle_in = 0;
             } else {

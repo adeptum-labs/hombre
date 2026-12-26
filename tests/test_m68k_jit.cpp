@@ -798,6 +798,54 @@ void blocks_entered_counts_each_block() {
     CHECK_EQ(g_jit.blocks_entered() - before, 107u);
 }
 
+// Blocks that follow each other in a run leave what they leave when each is
+// run alone: registers, memory, and the counts of blocks and cycles.
+void a_run_of_blocks_matches_them_one_by_one() {
+    CpuState cpu[2];
+    u64 blocks[2]{};
+    u64 cycles[2]{};
+    u32 stored[2]{};
+    for (u32 alone = 0; alone < 2; ++alone) {
+        Rig r;
+        r.cpu().a[7] = kStack;
+        r.code(0x3000, {0xD480,    // ADD.L D0,D2
+                        0x6402,    // BCC.S +2
+                        0x5283,    // ADDQ.L #1,D3
+                        0x4E75});  // RTS
+        r.program(kCode, {0x303C, 0x012B,          // MOVE.W #299,D0
+                          0x243C, 0xFFFF, 0xF000,  // MOVE.L #$FFFFF000,D2
+                          0x4EB8, 0x3000,          // JSR $3000.w
+                          0x21C2, 0x5000,          // MOVE.L D2,$5000.w
+                          0x51C8, 0xFFF6});        // DBF D0,the JSR
+        const u64 blocks_before = g_jit.blocks_entered();
+        const u64 cycles_before = g_jit.cycles_run(0);
+        if (alone == 0) {
+            CHECK_EQ(r.go(), ExitReason::Halt);
+        } else {
+            ExitReason why = r.go(kCode, 1);
+            for (u32 i = 0; i < 100000 && why == ExitReason::Budget; ++i) {
+                why = r.go(r.cpu().pc, 1);
+            }
+            CHECK_EQ(why, ExitReason::Halt);
+        }
+        cpu[alone] = r.cpu();
+        blocks[alone] = g_jit.blocks_entered() - blocks_before;
+        cycles[alone] = g_jit.cycles_run(0) - cycles_before;
+        stored[alone] = r.get32(0x5000);
+    }
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK_EQ(cpu[0].d[i], cpu[1].d[i]);
+        CHECK_EQ(cpu[0].a[i], cpu[1].a[i]);
+    }
+    CHECK_EQ(cpu[0].d[3], 1u);
+    CHECK_EQ(cpu[0].sr, cpu[1].sr);
+    CHECK_EQ(stored[0], cpu[0].d[2]);
+    CHECK_EQ(stored[0], stored[1]);
+    CHECK(blocks[0] > 900u);
+    CHECK_EQ(blocks[0], blocks[1]);
+    CHECK_EQ(cycles[0], cycles[1]);
+}
+
 int g_native_calls = 0;
 
 void native_seven(void* ctx, Machine& m) {
@@ -7303,6 +7351,7 @@ void translator_tests() {
     bus_and_address_errors();
     endless_loop_runs_out_of_budget();
     blocks_entered_counts_each_block();
+    a_run_of_blocks_matches_them_one_by_one();
     natives_are_called_by_their_aline_opcode();
     a_native_can_go_on_elsewhere();
     flush_drops_translations();

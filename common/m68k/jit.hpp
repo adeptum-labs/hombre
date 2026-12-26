@@ -235,6 +235,30 @@ struct ChainState {
     // Where it did: the bytes [code_low, code_high) hold every such store.
     u32 code_low;
     u32 code_high;
+    // For the routine that goes from block to block (Prelude::next): how many
+    // more blocks it may enter, 0 for none; the events that end the chain; the
+    // lanes it charges; and the count of blocks the processor serialized for.
+    u32 next_events;
+    u64 next_left;
+    u64 next_lanes;
+    u64 next_published;
+};
+
+// Where the routine that goes from block to block finds what it looks at.
+struct NextBlock {
+    u64 cache = 0;
+    u64 costs = 0;
+    u64 lanes = 0;
+    u64 idle = 0;
+    u64 stale = 0;
+    u64 published = 0;
+    u64 exec = 0;
+    u32 slot_bits = 0;
+    // From the chain's state to what its processor keeps beside it.
+    __INT32_TYPE__ events = 0;
+    __INT32_TYPE__ entered = 0;
+    __INT32_TYPE__ ran_cycles = 0;
+    __INT32_TYPE__ raw = 0;
 };
 
 // Offsets of the shared routines at the start of the code region.
@@ -244,6 +268,7 @@ struct Prelude {
     usize bus_error;
     usize address_error;
     usize helper_exit;
+    usize next;
     usize read[3];   // byte, word, long
     usize write[3];
     usize update_byte;
@@ -846,6 +871,7 @@ private:
     void post_event(u32 core, u32 event);
     // Serializes if blocks were added since the processor last did.
     void serialize_for_new_code(Core& core);
+    detail::NextBlock next_block(const CodeRegion& region) const;
     // Runs blocks from code on; single ends the chain after its one block.
     void run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool single);
     // Folds the chain's lanes since its last fold into its clock.
