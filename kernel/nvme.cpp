@@ -320,7 +320,7 @@ u32 count_namespaces(const u8* list) {
     return count;
 }
 
-bool run_io(NvmeDisk& disk, bool write, u64 logical) {
+bool run_io(NvmeDisk& disk, bool write, u64 logical, u32 blocks = 1) {
     NvmeQueue& queue = *disk.queue;
     if (disk.failed || queue.broken) {
         return false;
@@ -328,7 +328,7 @@ bool run_io(NvmeDisk& disk, bool write, u64 logical) {
     u32 status = 0;
     const NvmeResult result =
         run_command(queue, nvme_build_rw(write ? kNvmeCmdWrite : kNvmeCmdRead, disk.nsid,
-                                         next_cid(queue), logical, 1, disk.bounce_phys),
+                                         next_cid(queue), logical, blocks, disk.bounce_phys),
                     status);
     if (result == NvmeResult::Ok) {
         return true;
@@ -351,6 +351,25 @@ bool read_sector(void* ctx, u64 sector, u8* out) {
     }
     __builtin_memcpy(out, disk.bounce + place.offset, kNvmeSectorBytes);
     return true;
+}
+
+// As many as the bounce page takes.
+constexpr u32 kRunSectors = 4096 / kNvmeSectorBytes;
+
+const u8* read_run(void* ctx, u64 sector, u32 count) {
+    NvmeDisk& disk = *static_cast<NvmeDisk*>(ctx);
+    if (count == 0 || count > kRunSectors || sector >= disk.sectors ||
+        count > disk.sectors - sector) {
+        return nullptr;
+    }
+    const NvmeSectorPlace place = nvme_sector_place(sector, disk.sector_bytes);
+    const u32 blocks =
+        (place.offset + count * kNvmeSectorBytes + disk.sector_bytes - 1) / disk.sector_bytes;
+    if (blocks * disk.sector_bytes > kRunSectors * kNvmeSectorBytes ||
+        !run_io(disk, false, place.logical, blocks)) {
+        return nullptr;
+    }
+    return disk.bounce + place.offset;
 }
 
 bool write_sector(void* ctx, u64 sector, const u8* data) {
@@ -611,7 +630,8 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
         disk.nsid = candidates[i].nsid;
         disk.flush = flush;
         log_namespace(disk.nsid, candidates[i].info, flush);
-        out[opened].dev = SectorDevice{&disk, read_sector, write_sector, flush_disk};
+        out[opened].dev = SectorDevice{&disk, read_sector, write_sector, flush_disk,
+                                        read_run, kRunSectors};
         out[opened].sectors = disk.sectors;
         out[opened].lba_bytes = disk.sector_bytes;
         out[opened].read_only = false;

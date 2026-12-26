@@ -269,6 +269,11 @@ struct AhciPortMemory {
     u64 bounce_phys;
 };
 
+// The sectors read with one command, and the pages of the bounce buffer that
+// takes them.
+constexpr u32 kRunSectors = 128;
+constexpr u32 kBouncePages = 16;
+
 struct AhciDisk {
     volatile u8* regs;
     AhciPortMemory memory;
@@ -434,6 +439,24 @@ bool read_sector(void* ctx, u64 sector, u8* out) {
     }
     __builtin_memcpy(out, disk.memory.bounce + place.offset, kAhciSectorBytes);
     return true;
+}
+
+const u8* read_run(void* ctx, u64 sector, u32 count) {
+    AhciDisk& disk = *static_cast<AhciDisk*>(ctx);
+    if (count == 0 || count > kRunSectors || sector >= disk.sectors ||
+        count > disk.sectors - sector) {
+        return nullptr;
+    }
+    const AhciSectorPlace place = ahci_sector_place(sector, disk.sector_bytes);
+    const u32 logical =
+        (place.offset + count * kAhciSectorBytes + disk.sector_bytes - 1) / disk.sector_bytes;
+    const u32 bytes = logical * disk.sector_bytes;
+    if (bytes > kRunSectors * kAhciSectorBytes ||
+        !run_command(disk, kAhciCmdReadDmaExt, false, place.logical, static_cast<u16>(logical),
+                     bytes)) {
+        return nullptr;
+    }
+    return disk.memory.bounce + place.offset;
 }
 
 bool write_sector(void* ctx, u64 sector, const u8* data) {
@@ -604,7 +627,7 @@ bool find_ata_ports(PciAddress address, volatile u8* regs, u32 implemented, bool
 }
 
 // Allocates one page for the command list, FIS area and command table, and
-// one bounce page, for each of `count` ports. Returns false, with every page
+// one bounce buffer, for each of `count` ports. Returns false, with every page
 // it took given back, when a page cannot be had or a 32-bit controller gets
 // one above 4 GiB.
 bool alloc_port_memory(PhysAllocator& pages, bool wide, u32 count, AhciPortMemory* out,
@@ -613,7 +636,7 @@ bool alloc_port_memory(PhysAllocator& pages, bool wide, u32 count, AhciPortMemor
     error = "no memory";
     for (u32 i = 0; i < count; ++i) {
         const u64 page_phys = pages.alloc_pages(1);
-        const u64 bounce_phys = page_phys != 0 ? pages.alloc_pages(1) : 0;
+        const u64 bounce_phys = page_phys != 0 ? pages.alloc_pages(kBouncePages) : 0;
         if (page_phys == 0 || bounce_phys == 0) {
             if (page_phys != 0) {
                 pages.free_pages(page_phys, 1);
@@ -622,7 +645,7 @@ bool alloc_port_memory(PhysAllocator& pages, bool wide, u32 count, AhciPortMemor
         }
         if (!wide && (page_phys >= kFourGiB || bounce_phys >= kFourGiB)) {
             pages.free_pages(page_phys, 1);
-            pages.free_pages(bounce_phys, 1);
+            pages.free_pages(bounce_phys, kBouncePages);
             error = "needs memory below 4 GiB";
             break;
         }
@@ -630,7 +653,7 @@ bool alloc_port_memory(PhysAllocator& pages, bool wide, u32 count, AhciPortMemor
         u8* bounce = pages.to_ptr(bounce_phys);
         if (page == nullptr || bounce == nullptr) {
             pages.free_pages(page_phys, 1);
-            pages.free_pages(bounce_phys, 1);
+            pages.free_pages(bounce_phys, kBouncePages);
             break;
         }
         out[i] = AhciPortMemory{page, page_phys, bounce, bounce_phys};
@@ -641,7 +664,7 @@ bool alloc_port_memory(PhysAllocator& pages, bool wide, u32 count, AhciPortMemor
     }
     for (u32 i = 0; i < allocated; ++i) {
         pages.free_pages(out[i].page_phys, 1);
-        pages.free_pages(out[i].bounce_phys, 1);
+        pages.free_pages(out[i].bounce_phys, kBouncePages);
     }
     return false;
 }
@@ -764,7 +787,8 @@ u32 open_controller(PciAddress address, MmioMapper& mmio, PhysAllocator& pages, 
         log_disk(p, info);
         disk_contexts[disk_context_count] = disk;
         out[opened].dev =
-            SectorDevice{&disk_contexts[disk_context_count], read_sector, write_sector, flush_disk};
+            SectorDevice{&disk_contexts[disk_context_count], read_sector, write_sector, flush_disk,
+                         read_run, kRunSectors};
         out[opened].sectors = disk.sectors;
         out[opened].lba_bytes = disk.sector_bytes;
         out[opened].read_only = false;

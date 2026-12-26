@@ -37,6 +37,8 @@ struct Disk {
     u32 reads = 0;
     u32 writes = 0;
     u32 flushes = 0;
+    u32 runs = 0;
+    u64 bad_sector = ~u64{0};
     bool fail_reads = false;
     bool fail_writes = false;
 
@@ -72,6 +74,19 @@ bool disk_flush(void* ctx) {
     return true;
 }
 
+constexpr u32 kRun = 32;
+
+const u8* disk_read_run(void* ctx, u64 sector, u32 count) {
+    Disk& d = *static_cast<Disk*>(ctx);
+    ++d.runs;
+    CHECK(count >= 2 && count <= kRun);
+    if (d.fail_reads || (sector + count) * 512 > d.data.size() ||
+        (d.bad_sector >= sector && d.bad_sector < sector + count)) {
+        return nullptr;
+    }
+    return d.data.data() + sector * 512;
+}
+
 struct Rig {
     Disk disk;
     std::vector<BlockCache::Entry> entries;
@@ -79,10 +94,11 @@ struct Rig {
     std::vector<u8> data;
     BlockCache cache;
 
-    Rig(u32 sectors, u32 count, bool writable = true)
+    Rig(u32 sectors, u32 count, bool writable = true, bool runs = false)
         : disk(sectors), entries(count), buckets(BlockCache::buckets_for(count)),
           data(static_cast<usize>(count) * 512) {
-        SectorDevice dev{&disk, disk_read, writable ? disk_write : nullptr, disk_flush};
+        SectorDevice dev{&disk, disk_read, writable ? disk_write : nullptr, disk_flush,
+                         runs ? disk_read_run : nullptr, runs ? kRun : 1};
         cache.init(dev, entries.data(), buckets.data(), data.data(), count);
     }
 
@@ -135,6 +151,54 @@ void writes_go_through_and_are_cached() {
     CHECK(r.cache.read(9, back));
     CHECK_EQ(back[0], 0x33);
     CHECK_EQ(r.disk.reads, 0u);
+}
+
+void sectors_in_a_row_are_read_ahead() {
+    Rig r(4096, 1024, true, true);
+    for (u64 s = 100; s < 1100; ++s) {
+        CHECK(r.matches(s));
+    }
+    // One alone, then 8, 16 and from there on 32 at a time.
+    CHECK_EQ(r.disk.reads, 1u);
+    CHECK_EQ(r.disk.runs, 2u + (1000 - 1 - 24 + 31) / 32);
+    // Sectors here and there are read alone.
+    const u32 runs = r.disk.runs;
+    for (u64 s = 3000; s < 4000; s += 7) {
+        CHECK(r.matches(s));
+    }
+    CHECK_EQ(r.disk.runs, runs);
+}
+
+void reading_ahead_keeps_what_was_written() {
+    Rig r(256, 128, true, true);
+    u8 buf[512];
+    std::memset(buf, 0x5A, sizeof buf);
+    CHECK(r.matches(10));
+    CHECK(r.cache.write(14, buf));
+    for (u64 s = 11; s < 60; ++s) {
+        CHECK(r.matches(s));
+    }
+    CHECK(r.cache.read(14, buf));
+    CHECK_EQ(buf[0], 0x5A);
+    std::memset(buf, 0x33, sizeof buf);
+    CHECK(r.cache.write(15, buf));
+    CHECK(r.matches(15));
+}
+
+void reading_ahead_stops_at_the_end_and_at_bad_sectors() {
+    Rig r(100, 128, true, true);
+    r.disk.bad_sector = 50;
+    u8 buf[512];
+    for (u64 s = 0; s < 100; ++s) {
+        CHECK(r.matches(s));
+    }
+    CHECK(!r.cache.read(100, buf));
+    // A cache too small to hold a run does without.
+    Rig small(64, 4, true, true);
+    for (u64 s = 0; s < 64; ++s) {
+        CHECK(small.matches(s));
+    }
+    CHECK_EQ(small.disk.runs, 0u);
 }
 
 void a_failed_write_leaves_the_cache_alone() {
@@ -250,6 +314,9 @@ int main() {
     a_second_read_is_a_hit();
     the_least_recently_used_sector_goes();
     writes_go_through_and_are_cached();
+    sectors_in_a_row_are_read_ahead();
+    reading_ahead_keeps_what_was_written();
+    reading_ahead_stops_at_the_end_and_at_bad_sectors();
     a_failed_write_leaves_the_cache_alone();
     a_failed_read_caches_nothing();
     a_read_only_disk_refuses_writes();

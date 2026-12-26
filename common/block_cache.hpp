@@ -36,11 +36,20 @@ struct SectorDevice {
     bool (*write)(void* ctx, u64 sector, const u8* data) = nullptr;
     // Puts every write on the medium; null when writes need no flush.
     bool (*flush)(void* ctx) = nullptr;
+    // Reads count sectors, at most run_sectors, with one command. What it
+    // gives lasts until the device is used next; null when it cannot. A
+    // device that only takes a sector at a time has none.
+    const u8* (*read_run)(void* ctx, u64 sector, u32 count) = nullptr;
+    u32 run_sectors = 1;
 };
 
 // Keeps the sectors of a disk read last, so a file system that reads the
 // same root, directory and bitmap blocks over and over goes to the disk
 // once. The least recently used sector makes room for a new one.
+//
+// Sectors that are asked for one after the other are read ahead, more of them
+// the longer it goes on: a command takes a disk about as long for many
+// sectors as for one.
 //
 // Writes go through to the disk at once, and only a sector the disk took is
 // cached, so the cache never holds anything the disk does not: losing it
@@ -115,6 +124,8 @@ public:
         tail_ = count - 1;
         hits_ = 0;
         misses_ = 0;
+        next_miss_ = kNoSector;
+        ahead_ = kFirstRun;
     }
 
     bool writable() const { return device_.write != nullptr; }
@@ -125,6 +136,10 @@ public:
             ++hits_;
         } else {
             ++misses_;
+            if (read_ahead(sector, out)) {
+                return true;
+            }
+            next_miss_ = sector + 1;
             at = tail_;
             if (!device_.read(device_.ctx, sector, data_of(tail_))) {
                 // The entry may have held another sector, now overwritten.
@@ -173,6 +188,43 @@ public:
 
 private:
     static constexpr u32 kNone = 0xFFFFFFFFu;
+    static constexpr u64 kNoSector = ~u64{0};
+    static constexpr u32 kFirstRun = 8;
+
+    // Reads the sector and the ones after it at once when it goes on from
+    // the last one read. False when it does not, or the disk cannot.
+    bool read_ahead(u64 sector, u8* out) {
+        if (sector != next_miss_) {
+            ahead_ = kFirstRun;
+            return false;
+        }
+        // Never so many that they push each other or much else out.
+        u32 run = ahead_ < device_.run_sectors ? ahead_ : device_.run_sectors;
+        run = run < count_ / 4 ? run : count_ / 4;
+        if (device_.read_run == nullptr || run < 2) {
+            return false;
+        }
+        const u8* const data = device_.read_run(device_.ctx, sector, run);
+        if (data == nullptr) {
+            // The end of the disk, or a sector in there that is bad.
+            ahead_ = kFirstRun;
+            return false;
+        }
+        random::add_event(random::Source::Disk, sector);
+        copy(out, data);
+        // The first is stored last, as the one used last.
+        for (u32 i = run; i-- > 0;) {
+            if (find(sector + i) == kNone) {
+                const u32 at = tail_;
+                take(at, sector + i);
+                touch(at);
+                copy(data_of(at), data + static_cast<usize>(i) * kSectorBytes);
+            }
+        }
+        next_miss_ = sector + run;
+        ahead_ = run * 2;
+        return true;
+    }
 
     u8* data_of(u32 at) { return data_ + static_cast<usize>(at) * kSectorBytes; }
 
@@ -263,6 +315,8 @@ private:
     }
 
     SectorDevice device_{};
+    u64 next_miss_ = kNoSector;  // the sector that goes on from the last read
+    u32 ahead_ = kFirstRun;
     Entry* entries_ = nullptr;
     u32* buckets_ = nullptr;
     u8* data_ = nullptr;

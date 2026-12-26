@@ -31,6 +31,11 @@ namespace {
 // Disk's device carries a pointer to one.
 constexpr u32 kMaxVirtioDisks = 4;
 
+// The sectors read with one request, and the pages of the bounce buffer that
+// takes them.
+constexpr u32 kRunSectors = 128;
+constexpr u32 kBouncePages = 16;
+
 struct VirtioDisk {
     VirtioBlk* blk;
     u8* bounce;
@@ -47,6 +52,14 @@ bool read_sector(void* ctx, u64 sector, u8* out) {
     }
     __builtin_memcpy(out, disk.bounce, kVirtioBlkSectorSize);
     return true;
+}
+
+const u8* read_run(void* ctx, u64 sector, u32 count) {
+    const VirtioDisk& disk = *static_cast<VirtioDisk*>(ctx);
+    if (count > kRunSectors || !disk.blk->read(sector, count, disk.bounce_phys)) {
+        return nullptr;
+    }
+    return disk.bounce;
 }
 
 bool write_sector(void* ctx, u64 sector, const u8* data) {
@@ -66,7 +79,7 @@ bool virtio_disk_open(VirtioBlk& blk, PciAddress address, MmioMapper& mmio,
     if (context_count >= kMaxVirtioDisks || !blk.init(address, mmio, pages)) {
         return false;
     }
-    const u64 bounce_phys = pages.alloc_pages(1);
+    const u64 bounce_phys = pages.alloc_pages(kBouncePages);
     if (bounce_phys == 0) {
         return false;
     }
@@ -82,7 +95,8 @@ bool virtio_disk_open(VirtioBlk& blk, PciAddress address, MmioMapper& mmio,
     disk.bounce_phys = bounce_phys;
 
     const bool read_only = blk.read_only();
-    out.dev = SectorDevice{&disk, read_sector, read_only ? nullptr : write_sector, flush_disk};
+    out.dev = SectorDevice{&disk, read_sector, read_only ? nullptr : write_sector, flush_disk,
+                           read_run, kRunSectors};
     out.sectors = blk.sector_count();
     out.lba_bytes = 512;
     out.read_only = read_only;
