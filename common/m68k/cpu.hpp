@@ -90,6 +90,32 @@ constexpr const char* exit_reason_name(ExitReason why) {
     return "?";
 }
 
+// A floating-point data register as FMOVEM.X has it in memory: the sign and
+// exponent in the high half of word[0], whose low half is 0, then the mantissa.
+struct FpuRegister {
+    u32 word[3];
+};
+
+// The floating-point unit of a 68040, for the task whose CpuState it is in.
+// All zero is the null state, the unit after a reset and of a new task: used
+// becomes nonzero, and the registers NaNs, with the first instruction that
+// needs them.
+//
+// An exception that an instruction leaves behind is taken before the next
+// one: pending is its vector, and command, source and destination are the
+// instruction's command word and operands, which FSAVE puts in its frame.
+struct FpuState {
+    FpuRegister r[8];
+    u32 fpcr;
+    u32 fpsr;
+    u32 fpiar;
+    u32 used;
+    u32 pending;
+    u32 command;
+    FpuRegister source;
+    FpuRegister destination;
+};
+
 // SR is plain data: S (bit 13) only decides whether the privileged
 // instructions run, and A7 is one register whatever S says. usp is the
 // user stack pointer that MOVE USP reads and writes, kept apart from A7.
@@ -118,6 +144,7 @@ struct CpuState {
     // Nonzero while the processor waits at a STOP; it travels with the
     // task's other state.
     u32 stopped;
+    FpuState fpu;  // last, as only a 68040 has it
 };
 
 // Where an exception taken now stacks its frame: below A7, or with banked
