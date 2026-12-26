@@ -54,7 +54,7 @@ ExitReason ExecOps::exit_of_vector(u32 vector) {
 
 // An exception whose vector table entry a program took goes through the
 // vector table with the frame RTE expects of the model: 6 bytes on a
-// 68000, and on a 68020 the 8 or 12 of its format. The frame lies on
+// 68000, and from the 68020 on the 8 or 12 of its format. The frame lies on
 // the task's current stack, or, taken in user mode, on the supervisor
 // stack exec gives the task the first time. A vector that is missing or
 // odd ends the run as the exception would have.
@@ -73,7 +73,7 @@ bool ExecOps::machine_exception(Exec& e, Machine& m) {
         (void)e.bank_stacks(cpu);
     }
     const m68k::ExceptionFrame frame = m68k::exception_frame(
-        exception_model(m), cpu.sr, cpu.pc, vector, cpu.insn_pc);
+        exception_model(m), cpu.sr, cpu.pc, vector, cpu.insn_pc, cpu.fault_addr);
     const u32 top = m68k::exception_stack(cpu);
     const u32 sp = top - frame.bytes;
     if (e.overflows_supervisor_stack(top, frame.bytes)) {
@@ -109,7 +109,7 @@ bool ExecOps::machine_exception(Exec& e, Machine& m) {
 // vector holds a handler a program put there, or to the running task's
 // tc_TrapCode, which finds what exec gives it: supervisor mode, and on
 // A7 the vector number, then the frame of the model (6 bytes on a
-// 68000, 8 or 12 on a 68020). The handler takes the number off and
+// 68000, 8 or 12 from the 68020 on). The handler takes the number off and
 // returns with RTE. Taken in user mode, the frame lies on the task's
 // supervisor stack, which exec gives it the first time, and USP holds
 // A7 as it was in user mode; taken in supervisor mode, on A7. A task
@@ -145,7 +145,7 @@ bool ExecOps::exception_hook(void* ctx) {
         (void)e.bank_stacks(cpu);
     }
     const m68k::ExceptionFrame frame = m68k::exception_frame(
-        exception_model(m), cpu.sr, cpu.pc, cpu.trap_number, cpu.insn_pc);
+        exception_model(m), cpu.sr, cpu.pc, cpu.trap_number, cpu.insn_pc, cpu.fault_addr);
     const u32 top = m68k::exception_stack(cpu);
     const u32 sp = top - 4 - frame.bytes;
     const u32 lower = b.r32(e.task_ + TC_SPLOWER);
@@ -601,7 +601,7 @@ void ExecOps::rem_task_lvo(void* ctx, Machine& m) {
 // The trap handler exec gives a task: a program's handler passes it the
 // exceptions it does not want. The run ends as the exception would have
 // ended it. The frame after the vector number is 6 bytes on a 68000;
-// on a 68020 the word at sp + 10 says how much the format takes.
+// from the 68020 on the word at sp + 10 says how much the format takes.
 void ExecOps::default_trap(void* ctx, Machine& m) {
     Bus b(m);
     const u32 sp = m.cpu.a[7];
@@ -609,8 +609,10 @@ void ExecOps::default_trap(void* ctx, Machine& m) {
     const u16 sr = b.r16(sp + 4);
     const u32 pc = b.r32(sp + 6);
     u32 frame = 6;
-    if (exception_model(m) == CpuModel::M68020) {
-        const u32 bytes = m68k::frame_bytes_for_format(static_cast<u16>(b.r16(sp + 10)));
+    const CpuModel model = exception_model(m);
+    if (m68k::from_68020(model)) {
+        const u32 bytes =
+            m68k::frame_bytes_for_format(static_cast<u16>(b.r16(sp + 10)), model);
         frame = bytes != 0 ? bytes : 8;
     }
     if (!b.ok()) {

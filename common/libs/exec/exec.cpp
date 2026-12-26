@@ -58,6 +58,16 @@ void insert(Bus& b, u32 list, u32 node, u32 pred) {
     b.w32(pred + LN_SUCC, node);
 }
 
+// What AttnFlags says of the processor: each one's flag comes with those of
+// the ones before it.
+constexpr u16 attn_flags(CpuModel model) {
+    switch (model) {
+    case CpuModel::M68020: return AFF_68010 | AFF_68020;
+    case CpuModel::M68040: return AFF_68010 | AFF_68020 | AFF_68030 | AFF_68040;
+    default: return 0;
+    }
+}
+
 // struct Interrupt: its Node, then is_Data and is_Code.
 constexpr u32 kIsData = 14;
 constexpr u32 kIsCode = 18;
@@ -1014,8 +1024,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     b.w16(base_ + SoftVer, kExecRevision);  // SoftVer is the revision
     b.w8(base_ + IDNestCnt, 0xFF);
     b.w8(base_ + TDNestCnt, 0xFF);
-    b.w16(base_ + AttnFlags,
-          jit.cpu_model() == CpuModel::M68020 ? AFF_68010 | AFF_68020 : 0);
+    b.w16(base_ + AttnFlags, attn_flags(jit.cpu_model()));
     b.w32(base_ + TaskTrapCode, trap_stub_);
     publish_video_standard();
     new_list(b, base_ + MemList, NT_MEMORY);

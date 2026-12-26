@@ -382,9 +382,9 @@ struct ExecOps {
         return m.jit != nullptr ? m.jit->cpu_model() : CpuModel::M68000;
     }
 
-    // Where the vector table lies: at vbr under a 68020, at 0 on a 68000.
+    // Where the vector table lies: at vbr from the 68020 on, at 0 on a 68000.
     static u32 vector_table(const Machine& m) {
-        return exception_model(m) == CpuModel::M68020 ? m.jit->control().vbr : 0;
+        return m68k::from_68020(exception_model(m)) ? m.jit->control().vbr : 0;
     }
 
     // Writes the frame at the address.

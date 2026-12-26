@@ -48,7 +48,9 @@ constexpr u32 kMaxPooledBlocks = 1u << 24;
 constexpr u32 kMemoryTypes = MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST;
 constexpr u8 kChipPriority = static_cast<u8>(-10);
 // CacheControl's instruction-cache clear bit.
+constexpr u32 CACRF_EnableI = 1u << 0;
 constexpr u32 CACRF_ClearI = 1u << 3;
+constexpr u32 CACRF_EnableD = 1u << 8;
 // struct Interrupt: its Node, then is_Data and is_Code.
 constexpr u32 kIsData = 14;
 constexpr u32 kIsCode = 18;
@@ -407,14 +409,18 @@ void ExecOps::copy_mem(void*, Machine& m) {
 
 // CacheControl(bits D0, mask D1): the translations are the only cache,
 // so the bits are kept and the old ones come back. A 68020's CACR keeps
-// the enable and freeze bits, and ClearI has the translator check which
-// blocks' source bytes changed.
+// the enable and freeze bits, a 68040's has the two enables at bits of its
+// own, and ClearI has the translator check which blocks' source bytes
+// changed.
 void ExecOps::cache_control(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 old = e.cache_bits_;
     const u32 bits = m.cpu.d[0] & m.cpu.d[1];
     e.cache_bits_ = (old & ~m.cpu.d[1]) | bits;
-    if (m.jit != nullptr && m.jit->cpu_model() == CpuModel::M68020) {
+    if (m.jit != nullptr && m.jit->cpu_model() == CpuModel::M68040) {
+        m.jit->control().cacr = ((e.cache_bits_ & CACRF_EnableI) != 0 ? 0x00008000u : 0) |
+                                ((e.cache_bits_ & CACRF_EnableD) != 0 ? 0x80000000u : 0);
+    } else if (m.jit != nullptr && m.jit->cpu_model() == CpuModel::M68020) {
         m.jit->control().cacr = e.cache_bits_ & 0x3;
     }
     if (m.jit != nullptr && (bits & CACRF_ClearI) != 0) {
