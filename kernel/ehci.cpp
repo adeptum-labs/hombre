@@ -115,7 +115,7 @@ constexpr u16 kTryFirstRead[kEnumerateTries] = {64, 64, 8};
 constexpr u32 kStepTries = 3;
 constexpr u64 kStepRetryUs = 10000;
 
-// UHCI companions, stopped when the firmware keeps the EHCI controller: the
+// UHCI companions, stopped before the EHCI controller is started: the
 // legacy support register in PCI configuration space, whose write-one-to-
 // clear bits 15 and 11:8 are cleared and every trap, SMI and interrupt
 // enable turned off, as Linux does, and the I/O registers at BAR4.
@@ -410,8 +410,8 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
     // The firmware's legacy support lives in PCI configuration space; it
     // lets go before the controller is touched. Firmware that does not may
     // still run USB code from SMIs, which could reset the ports or take the
-    // device behind this driver's back, so its other ways in are shut too:
-    // Intel's own SMI enables and the companions' legacy emulation.
+    // device behind this driver's back, so Intel's own SMI enables are shut
+    // too.
     const Handoff handoff = take_from_firmware(address, hccparams);
     if (handoff.kept) {
         firmware_kept_ = true;
@@ -421,8 +421,10 @@ bool Ehci::init(PciAddress address, u32 number, MmioMapper& mmio, PhysAllocator&
             intel_smi_ = pci_read32(address, kIntelUsb2Smi);
             pci_write32(address, kIntelUsb2Smi, 0);
         }
-        companions_stopped_ = stop_companions(address);
     }
+    // Firmware that lets go of this controller may go on with the companions,
+    // whose legacy emulation takes what is sent to the PS/2 controller.
+    companions_stopped_ = stop_companions(address);
     operational_ = registers + caplength;
 
     write32(operational_, kUsbIntr, 0);

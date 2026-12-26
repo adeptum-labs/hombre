@@ -60,8 +60,8 @@ u32 ehci_find(PciAddress* out, u32 capacity);
 //
 // Firmware that does not let go of a controller when asked is made to: its
 // ownership bit is cleared and its SMIs turned off, the standard ones and
-// Intel's own, and the UHCI companions on the same PCI device are stopped,
-// legacy emulation and all, as Linux does before its drivers start.
+// Intel's own. The UHCI companions on the same PCI device are always
+// stopped, legacy emulation and all, as Linux does before its drivers start.
 //
 // A device that fails while it is brought up is reset and tried again, up
 // to three times with longer delays, and each failed try logs one line with
