@@ -564,6 +564,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     // one that is paced waits for its clock.
     jit.set_idle_hooks(task_cores_idle_hooks());
     jit.set_pace_hook(&pace_running_task, nullptr);
+    jit.set_chip_data_hook(&chip_data_of_running_task, nullptr);
     jit.set_bus_model(true);
     exec.set_task_host(host);
     exec.set_rescue_source(&take_rescue_request, nullptr);

@@ -110,6 +110,11 @@ Exec::ChipLines chip_lines();
 // maximum speed.
 bool pace_running_task(void*);
 
+// Whether the running task's code in fast memory waits for the chip bus where
+// it reaches chip memory, at maximum speed: that of a program that has taken
+// the display over.
+bool chip_data_of_running_task(void*);
+
 // Tells the program that owns INTENA at once that the hardware asks for an
 // interrupt, instead of at the next tick.
 void post_program_interrupt();

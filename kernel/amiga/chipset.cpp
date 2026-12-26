@@ -680,17 +680,21 @@ void note_copper_list() {
     }
 }
 
+// Whether owner, as running_list_owner names it, has taken the display over:
+// its copper list is in place, or the machine is its own.
+bool has_the_display(u64 owner) {
+    return machine_owns_display ||
+           (owner != 0 && owner == __atomic_load_n(&copper_list_owner, __ATOMIC_RELAXED) &&
+            program_list_in_place());
+}
+
 // A write to an address without memory. On an Amiga nothing answers it and
 // it is lost, and a demo may make one without its author having noticed. A
 // program that has taken the display over goes on after it; any other is
 // ended with a bus error, which shows the fault.
 bool hardware_write_lost(void*, u32 address, u32) {
     const u64 owner = running_list_owner();
-    const bool has_the_display =
-        machine_owns_display ||
-        (owner != 0 && owner == __atomic_load_n(&copper_list_owner, __ATOMIC_RELAXED) &&
-         program_list_in_place());
-    if (!has_the_display) {
+    if (!has_the_display(owner)) {
         return false;
     }
     if (__atomic_exchange_n(&last_losing_program, owner, __ATOMIC_RELAXED) != owner) {
@@ -1620,6 +1624,15 @@ bool pace_running_task(void*) {
         note_paced(program != 0 ? program : task, task);
     }
     return paced;
+}
+
+// At maximum speed: whether the running task's code in fast memory waits for
+// the chip bus where it reaches chip memory. A demo may measure how long its
+// drawing takes and divide the work between the processor and the blitter by
+// it, and counts on chip memory being slow on every Amiga. Only for programs
+// that have taken the display over: any other gets the speed of the PC.
+bool chip_data_of_running_task(void*) {
+    return has_the_display(running_list_owner());
 }
 
 // Tells the program that owns INTENA that the hardware asks for an

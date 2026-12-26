@@ -248,6 +248,9 @@ struct ChainState {
     u64 next_left;
     u64 next_lanes;
     u64 next_published;
+    // Where the memory ends whose accesses the counted routines charge to the
+    // chip lane as they are made, 0 while the chain is not charged for them.
+    u32 chip_data_end;
 };
 
 // Where the routine that goes from block to block finds what it looks at.
@@ -281,6 +284,12 @@ struct Prelude {
     usize write[3];
     usize update_byte;
     usize cas[3];  // byte, word, long
+    // The same for blocks whose lanes leave out their chip data accesses:
+    // each counts its access before it goes on as the one above.
+    usize read_counted[3];
+    usize write_counted[3];
+    usize update_byte_counted;
+    usize cas_counted[3];
     usize ccr_nzvc;
     usize ccr_nzvcx;
     usize ccr_extend;
@@ -457,6 +466,14 @@ public:
     void set_pace_hook(PaceHook fn, void* ctx) {
         pace_hook_ = fn;
         pace_ctx_ = ctx;
+    }
+
+    // Asked as the pace hook is, of a chain the pace hook does not pace:
+    // whether the running task's code outside chip memory waits for the chip
+    // bus where it reads and writes chip memory. Null: none does.
+    void set_chip_data_hook(PaceHook fn, void* ctx) {
+        chip_data_hook_ = fn;
+        chip_data_ctx_ = ctx;
     }
 
     // Ids 0 (Halt) and 1 (Returned) are reserved; user ids start at 2, at
@@ -1031,6 +1048,8 @@ private:
     void* preempt_ctx_ = nullptr;
     PaceHook pace_hook_ = nullptr;
     void* pace_ctx_ = nullptr;
+    PaceHook chip_data_hook_ = nullptr;
+    void* chip_data_ctx_ = nullptr;
     ExceptionHook exception_hook_ = nullptr;
     void* exception_ctx_ = nullptr;
     BlockWatch block_watch_ = nullptr;

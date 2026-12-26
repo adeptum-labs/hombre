@@ -1438,6 +1438,136 @@ void a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit() {
     }
 }
 
+// The clock cycles a loop of 100 turns is charged for the chip bus at maximum
+// speed, where charged is the answer of the chip data hook: the words at at,
+// closed by DBF D1,*, with A0 at data at the start.
+u64 chip_data_cycles(CpuModel model, u32 at, std::initializer_list<u16> words, u32 data,
+                     bool charged) {
+    Rig020 r(model);
+    FakeClock clock;
+    PaceFlag pace;
+    PaceFlag chip_data;
+    pace.paced = false;
+    chip_data.paced = charged;
+    start_paced(clock, pace);
+    g_jit020.set_chip_data_hook(&PaceFlag::hook, &chip_data);
+    BusMeter bus(kBusFreeOne);
+    u32 end = at;
+    for (const u16 word : words) {
+        r.put16(end, word);
+        end += 2;
+    }
+    r.code(end, {0x51C9, static_cast<u16>(at - end - 2), 0x4EF8, 0x0400});
+    r.cpu().a[0] = data;
+    r.cpu().d[1] = 99;
+    CHECK_EQ(r.go(at, ~0ull), ExitReason::Halt);
+    CHECK(chip_data.calls >= 1u);
+    g_jit020.set_chip_data_hook(nullptr, nullptr);
+    return g_jit020.pace_cycles();
+}
+
+// Code in fast memory waits for the chip bus where it reaches chip memory,
+// if the hook says so: 4 cycles a word on a 68000, 8 an access on a 68020.
+void chip_data_from_fast_memory_waits_for_the_bus_where_asked() {
+    constexpr CpuModel k68000 = CpuModel::M68000;
+    constexpr CpuModel k68020 = CpuModel::M68020;
+    // MOVE.L D0,(A0)+
+    CHECK_EQ(chip_data_cycles(k68000, kFast, {0x20C0}, kData, true), 100u * 2 * 4);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x20C0}, kData, true), 100u * 8);
+    // MOVE.W (A0),D0
+    CHECK_EQ(chip_data_cycles(k68000, kFast, {0x3010}, kData, true), 100u * 4);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x3010}, kData, true), 100u * 8);
+    // BSET D0,(A0)
+    CHECK_EQ(chip_data_cycles(k68000, kFast, {0x01D0}, kData, true), 100u * 2 * 4);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x01D0}, kData, true), 100u * 2 * 8);
+    // CAS.W D0,D2,(A0)
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x0CD0, 0x0080}, kData, true), 100u * 2 * 8);
+
+    // BFEXTU (A0){4:32},D0 and BFINS D0,(A0){4:32}, five bytes each
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0xE9D0, 0x0100}, kData, true), 100u * 8);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0xEFD0, 0x0100}, kData, true), 100u * 2 * 8);
+
+    // ExecBase and the vectors are not charged, as in code in chip memory.
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x3010}, 4, true), 0u);
+
+    // The custom chips' registers are on the bus and the CIAs' are not.
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x3010}, 0xDFF000, true), 100u * 8);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x3010}, 0xBFE000, true), 0u);
+
+    // Not asked for, or in fast memory, or made by code in chip memory, whose
+    // blocks are charged for it already.
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x20C0}, kData, false), 0u);
+    CHECK_EQ(chip_data_cycles(k68020, kFast, {0x20C0}, kFast + 0x400, true), 0u);
+    CHECK_EQ(chip_data_cycles(k68020, kCode, {0x20C0}, kData, true),
+             chip_data_cycles(k68020, kCode, {0x20C0}, kData, false));
+}
+
+// A chain that stores to chip memory from fast memory halts each time it is
+// more than the limit ahead, which its looks 256 accesses apart find twice,
+// and a paced one is charged its table cycles alone and the hook not asked.
+void chip_data_from_fast_memory_halts_only_at_maximum_speed() {
+    constexpr u32 kTurns = 2100;
+    for (const bool paced : {false, true}) {
+        Rig020 r(CpuModel::M68020);
+        FakeClock clock;
+        PaceFlag pace;
+        PaceFlag chip_data;
+        pace.paced = paced;
+        start_paced(clock, pace, kPal68020);
+        g_jit020.set_chip_data_hook(&PaceFlag::hook, &chip_data);
+        BusMeter bus(kBusFreeOne);
+        put_store_loop(r, kFast, kTurns);
+        CHECK_EQ(r.go(kFast, ~0ull), ExitReason::Halt);
+        if (paced) {
+            CHECK_EQ(chip_data.calls, 0u);
+        } else {
+            CHECK_EQ(clock.pace_calls, 2u);
+            CHECK_EQ(g_jit020.pace_cycles(), kTurns * 8u);
+        }
+        g_jit020.set_chip_data_hook(nullptr, nullptr);
+    }
+}
+
+// When a wait in fast memory ends that counts D0 down from 100000 while it
+// looks at a word, after stores turns that each store a long to chip memory.
+u64 counted_wait_end_us(u32 stores) {
+    Rig020 r(CpuModel::M68020);
+    FakeClock clock;
+    PaceFlag pace;
+    PaceFlag chip_data;
+    pace.paced = false;
+    start_paced(clock, pace);
+    g_jit020.set_chip_data_hook(&PaceFlag::hook, &chip_data);
+    BusMeter bus(kBusFreeOne);
+    clock.step = 1;
+    clock.on_halt = [&] {
+        clock.now = clock.halt_until;
+        return true;
+    };
+    // MOVE.L D0,(A0)+ ; DBF D1,* ; wait: TST.W (A2) ; BNE.S out ;
+    // SUBQ.L #1,D0 ; BNE.S wait ; out: JMP $400.w
+    r.code(kFast, {0x20C0, 0x51C9, 0xFFFC, 0x4A52, 0x6604, 0x5380, 0x66F8, 0x4EF8, 0x0400});
+    r.cpu().a[0] = kData;
+    r.cpu().a[2] = kFast + 0x800;
+    r.put16(kFast + 0x800, 0);
+    r.cpu().d[0] = 100000;
+    r.cpu().d[1] = stores - 1;
+    const u64 start = clock.now;
+    CHECK_EQ(r.go(kFast, ~0ull), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], 0u);
+    CHECK(clock.halt_calls >= 1u);
+    g_jit020.set_chip_data_hook(nullptr, nullptr);
+    return clock.now - start;
+}
+
+// The time chip memory took before a counted wait is waited out as well: it
+// does not pass for turns of the wait. The turns the loop goes round before
+// its halt take some of it, less than half.
+void a_counted_wait_after_chip_stores_takes_its_whole_time() {
+    const u64 stores_us = pace_us(400u * 8, kPal68000);
+    CHECK(counted_wait_end_us(400) >= counted_wait_end_us(1) + stores_us / 2);
+}
+
 // An unpaced chain still counts the cycles of its blocks, none of them paced.
 void an_unpaced_run_counts_cycles_but_none_paced() {
     Rig020 r(CpuModel::M68000);
@@ -1810,6 +1940,9 @@ int main() {
     a_paced_68000_in_fast_memory_does_not_wait_for_the_bus();
     a_68020_pays_chip_bus_time_only_when_paced();
     a_chip_bound_chain_halts_at_maximum_speed_past_the_lead_limit();
+    chip_data_from_fast_memory_waits_for_the_bus_where_asked();
+    chip_data_from_fast_memory_halts_only_at_maximum_speed();
+    a_counted_wait_after_chip_stores_takes_its_whole_time();
     an_unpaced_run_counts_cycles_but_none_paced();
     a_paced_run_counts_the_same_cycles_in_both_counters();
     a_switch_to_unpaced_ends_the_chain_and_drops_the_lead();

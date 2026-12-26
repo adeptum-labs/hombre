@@ -705,6 +705,44 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
     e.alu_ri(Alu::Sub, RCX, static_cast<i32>(n), 64);
 }
 
+// The start of a counted access routine, for an access at R8D that takes the
+// chip bus accesses times: if it reaches what on_chip_bus says and the chain is
+// charged for that, they are added to its chip lane, raw bytes from its state.
+// The routine that makes the access must be emitted next. Clobbers RCX.
+usize emit_chip_count(Emitter& e, u32 accesses, u32 mask, i32 raw) {
+    const auto compare = [&e](u32 with) {
+        e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(with), 32);
+    };
+    const usize charge = e.size();
+    compare(kJitStubEnd);
+    const usize stubs = e.jcc_rel32(Cc::B);
+    compare(kHardwareStart);
+    const usize below = e.jcc_rel32(Cc::B);
+    compare(kHardwareEnd);
+    const usize above = e.jcc_rel32(Cc::AE);
+    compare(kCustomStart);
+    const usize before_custom = e.jcc_rel32(Cc::B);
+    compare(kCustomEnd);
+    const usize after_custom = e.jcc_rel32(Cc::AE);
+    e.patch(below);
+    e.patch(above);
+    e.mov_ri(RCX, lanes(0, 0, accesses), 64);
+    e.alu_mr(Alu::Add, RBX, raw, RCX, 64);
+    const usize counted = e.jmp_rel32();
+    const usize at = e.size();
+    e.mov_rr(RCX, R8, 32);
+    if (mask != kNoAddressMask) {
+        e.alu_ri(Alu::And, RCX, static_cast<i32>(mask), 32);
+    }
+    e.alu_rm(Alu::Cmp, RCX, RBX, __builtin_offsetof(detail::ChainState, chip_data_end), 32);
+    e.jcc_to(Cc::B, charge);
+    e.patch(counted);
+    e.patch(stubs);
+    e.patch(before_custom);
+    e.patch(after_custom);
+    return at;
+}
+
 // For a write of n bytes at R8D that reaches past memory: returns from the
 // access routine with nothing stored if the hook lets it be lost, or ends the
 // run with a bus error.
@@ -855,10 +893,17 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
         hardware_update = emit_hardware_update(e, hardware);
     }
 
+    // The 68000's chip bus is a word wide, the 68020's a long.
+    const u32 long_accesses = unaligned ? 1 : 2;
+    const auto count_chip = [&](u32 accesses) {
+        return emit_chip_count(e, accesses, mask, next.raw);
+    };
+
     // Reads return the value zero-extended in EAX; writes store EAX. Both
     // take the address in R8D and clobber RCX, and a write EAX.
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
+        p.read_counted[i] = count_chip(n == 4 ? long_accesses : 1);
         p.read[i] = e.size();
         emit_access_check(e, p, n, mask, hardware, hardware_read[i], unaligned);
         if (window != 0) {
@@ -880,6 +925,7 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
         const usize outside = hardware.present() && hardware.write_lost != nullptr
                                   ? emit_write_outside(e, p, hardware, n)
                                   : 0;
+        p.write_counted[i] = count_chip(n == 4 ? long_accesses : 1);
         p.write[i] = e.size();
         emit_access_check(e, p, n, mask, hardware, hardware_write[i], unaligned, outside);
         if (watch.pages != nullptr) {
@@ -894,9 +940,12 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
         e.mov_store_idx(R12, RCX, RAX, 8 * n);
         e.ret();
     }
+    // A change of memory reads it and writes it.
+    p.update_byte_counted = count_chip(2);
     p.update_byte = emit_update_byte(e, p, mask, window, window_update, hardware,
                                      hardware_update, watch);
     for (u32 i = 0; i < 3; ++i) {
+        p.cas_counted[i] = count_chip(2);
         p.cas[i] = emit_cas(e, p, 1u << i, mask, window, window_cas[i], hardware,
                             hardware_cas[i], watch);
     }
@@ -1250,8 +1299,10 @@ u32 helper_movec(CpuState* cpu, Jit* jit, u32 spec_dir) {
 // and R11D temporaries, RAX, RCX and RDX scratch for the shared routines.
 class Translator {
 public:
-    Translator(Emitter& e, const detail::Prelude& p, CpuModel model, Jit* jit)
-        : e_(e), p_(p), model_(model), jit_(jit),
+    // counts_chip: the block's lanes leave out its accesses to chip memory, so
+    // it counts them as it makes them.
+    Translator(Emitter& e, const detail::Prelude& p, CpuModel model, Jit* jit, bool counts_chip)
+        : e_(e), p_(p), model_(model), jit_(jit), counts_chip_(counts_chip),
           sr_bits_(model == CpuModel::M68020 ? kSrBits020 : kSrBits) {}
 
     // Returns true if the instruction ends the block.
@@ -1340,15 +1391,16 @@ private:
         }
     }
 
-    void read_mem(Size s) {
+    // counted is false for a byte that comes over the bus with the one before.
+    void read_mem(Size s, bool counted = true) {
         fault_pc();
-        e_.call_to(p_.read[size_index(s)]);
+        e_.call_to((counts_chip_ && counted ? p_.read_counted : p_.read)[size_index(s)]);
     }
 
-    void write_mem(Size s) {
+    void write_mem(Size s, bool counted = true) {
         fault_pc();
         stored_ = true;
-        e_.call_to(p_.write[size_index(s)]);
+        e_.call_to((counts_chip_ && counted ? p_.write_counted : p_.write)[size_index(s)]);
     }
 
     void add_r8(u32 value) {
@@ -1517,7 +1569,7 @@ private:
     void update_byte() {
         fault_pc();
         stored_ = true;
-        e_.call_to(p_.update_byte);
+        e_.call_to(counts_chip_ ? p_.update_byte_counted : p_.update_byte);
     }
 
     void logic_flags(Reg r, Size s) {
@@ -1780,7 +1832,7 @@ private:
         e_.mov_load(R10, RBX, dreg(s.compare), 32);
         e_.mov_load(R11, RBX, dreg(s.update), 32);
         stored_ = true;
-        e_.call_to(p_.cas[size_index(in.size)]);
+        e_.call_to((counts_chip_ ? p_.cas_counted : p_.cas)[size_index(in.size)]);
         e_.mov_rr(RDI, RAX, 32);
         e_.alu_rr(Alu::Cmp, RDI, R10, bits_of(in.size));
         e_.call_to(p_.ccr_nzvc);
@@ -2198,7 +2250,10 @@ private:
             field_bytes(s);
         }
 
-        // Runs access for each byte of the field, with its address in R8D.
+        // Runs access for each byte of the field, with its address in R8D. The
+        // processor takes the field in one bus access, so the first byte alone
+        // counts as one.
+        constexpr u32 kFirstShift = 32;
         auto each_byte = [&](auto access) {
             for (u32 i = 0; i < (fixed ? count : 5u); ++i) {
                 usize past = 0;
@@ -2206,7 +2261,7 @@ private:
                     e_.alu_ri(Alu::Cmp, R11, i, 32);
                     past = e_.jcc_rel32(Cc::BE);
                 }
-                access(32 - 8 * i);
+                access(kFirstShift - 8 * i);
                 if (past != 0) {
                     e_.patch(past);
                 }
@@ -2216,7 +2271,7 @@ private:
 
         e_.alu_rr(Alu::Xor, R10, R10, 32);
         each_byte([&](u32 shift) {
-            read_mem(Size::Byte);
+            read_mem(Size::Byte, shift == kFirstShift);
             if (shift != 0) {
                 e_.shift_i(Shift::Shl, RAX, static_cast<u8>(shift), 64);
             }
@@ -2242,7 +2297,7 @@ private:
             if (shift != 0) {
                 e_.shift_i(Shift::Shr, RAX, static_cast<u8>(shift), 64);
             }
-            write_mem(Size::Byte);
+            write_mem(Size::Byte, shift == kFirstShift);
         });
     }
 
@@ -2316,6 +2371,7 @@ private:
     const detail::Prelude& p_;
     const CpuModel model_;
     [[maybe_unused]] Jit* const jit_;  // for the instructions that call into it
+    const bool counts_chip_;
     const u32 sr_bits_;                // the bits of SR the processor has
     u32 pc_ = 0;
     u32 next_ = 0;
@@ -2908,6 +2964,8 @@ bool Jit::init(const CodeRegion& region, Machine& machine) {
     pace_paced_ = false;
     pace_hook_ = nullptr;
     pace_ctx_ = nullptr;
+    chip_data_hook_ = nullptr;
+    chip_data_ctx_ = nullptr;
     host_ = CoreHost{};
     cores_.clear();
     preempt_hook_ = nullptr;
@@ -3601,7 +3659,6 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
     for (u32 attempt = 0; attempt < 2;) {
         const usize begin = used_;
         Emitter e(region_.write, region_.bytes - kTailBytes, begin);
-        Translator t(e, prelude_, model_, this);
         u32 at = pc;
         u32 count = 0;
         u32 cost = 0;
@@ -3610,6 +3667,8 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         bool ended = false;
         const u32 code_start = pc & address_mask_;
         const bool code_chip = bus_model_ && on_chip_bus(code_start);
+        const bool counts_chip = bus_model_ && !code_chip;
+        Translator t(e, prelude_, model_, this, counts_chip);
         u32 code_end = code_start;
         // The first two instructions, which may make a loop that only waits.
         Insn first{};
@@ -3686,7 +3745,7 @@ const u8* Jit::translate(u32 pc, u32& slot, bool single) {
         usize end = good;
         if (!ended) {
             Emitter tail(region_.write, region_.bytes, good);
-            Translator(tail, prelude_, model_, this).end_at(at);
+            Translator(tail, prelude_, model_, this, counts_chip).end_at(at);
             end = tail.size();
         }
         used_ = end;
@@ -4085,6 +4144,8 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     // The task's clock is charged paced or not from here on, so a chain of
     // the other kind starts it fresh rather than keeping the other's lead.
     pace_paced_ = paced;
+    const bool charges_chip_data = metered && !paced && chip_data_hook_ != nullptr &&
+                                   chip_data_hook_(chip_data_ctx_);
     // Fixed for the chain: whether it meters, and the lanes it charges.
     const bool meter = core.pace.hz != 0;
     const u64 lane_mask = core.lane_mask;
@@ -4107,7 +4168,8 @@ void Jit::run_chain(const u8* code, u32 slot, u64& count, u64 max_blocks, bool s
     core.permit = nullptr;
     detail::ChainState& chain = core.chain;
     chain = detail::ChainState{cpu, window, window_, 0, false, 0xFFFFFFFF, 0,
-                               wanted, 0, meter ? lane_mask : 0, 0};
+                               wanted, 0, meter ? lane_mask : 0, 0,
+                               meter && charges_chip_data ? kChipBytes : 0};
     __atomic_store_n(&core.chaining, 1u, __ATOMIC_RELEASE);
     (void)take_event(core, kLeave);  // asked for by a pause that is over
     if (__atomic_load_n(&pace_gen_, __ATOMIC_SEQ_CST) != pace_gen) {
@@ -4483,10 +4545,10 @@ bool Jit::idle_wait_longer(Core& core, u32 slot, const u8* code, const IdleEntry
         return true;
     }
     // The cycles charged ahead of the clock are turns of the loop that ran
-    // before the halt: the halt's own time counts as turns only from where
-    // those end.
+    // before the halt, or work before the loop: the halt's own time counts as
+    // turns only from where those end.
     u64 start = now;
-    if (timed) {
+    if (core.pace.hz != 0 && now != 0) {
         const i64 lead = pace_lead_us(core.pace, now);
         if (lead > 0) {
             start += static_cast<u64>(lead);
