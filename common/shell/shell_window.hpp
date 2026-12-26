@@ -44,7 +44,7 @@ class ShellWindow {
 public:
     static constexpr u32 kMaxPrompt = 64;
 
-    // Opens the "HombreShell" window on intuition's default screen, at left,
+    // Opens a window named title on intuition's default screen, at left,
     // top and the given size; a top of -1 places it below the screen's title
     // bar and a zero width or height fills the room there is. The window
     // stays open through a Workbench reset: it does not keep CloseWorkBench
@@ -52,7 +52,8 @@ public:
     // its text laid out again. False if there is no default screen, the
     // window cannot be opened or another open of this shell is under way.
     bool open(m68k::Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition,
-              i32 left = 0, i32 top = -1, u32 width = 0, u32 height = 0);
+              i32 left = 0, i32 top = -1, u32 width = 0, u32 height = 0,
+              const char* title = "HombreShell");
 
     void write(const u8* data, u32 bytes);
     void write_prompt(u32 cli_number, const char* volume);

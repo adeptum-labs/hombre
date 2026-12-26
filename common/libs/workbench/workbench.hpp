@@ -386,8 +386,8 @@ public:
         answer_ctx_ = ctx;
     }
 
-    // Starts a command line in a shell of its own, as Execute Command does;
-    // false when no shell can be opened.
+    // Starts a command line in a process of its own, as Execute Command
+    // does; false when it cannot be started.
     using RunCommand = bool (*)(void* ctx, const char* command);
     // helper: sets Hombre up
     void set_run_command(RunCommand run, void* ctx) {
@@ -396,7 +396,7 @@ public:
     }
 
     // Workbench > Execute Command: runs the command line. False, shown, when
-    // no shell can run it, and for an empty line.
+    // it cannot be started, and for an empty line.
     // helper: runs the Workbench's own program
     bool execute_command(const char* command);
 

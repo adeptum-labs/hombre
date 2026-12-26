@@ -746,7 +746,7 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("workbench init failed");
         return false;
     }
-    workbench.set_run_command(&run_in_new_shell, nullptr);
+    workbench.set_run_command(&run_with_output_window, nullptr);
     dos.set_new_shell(&open_new_shell, nullptr);
     intuition.set_screen_redraw(&redraw_system_windows, nullptr);
     consoles[0].index = 0;

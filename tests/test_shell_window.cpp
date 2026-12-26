@@ -238,6 +238,21 @@ void open_gives_a_window_on_the_front_screen() {
     CHECK_EQ(r.intuition.active_window(), window);
 }
 
+// Execute Command shows what its line prints in a window of another name.
+void opens_under_the_name_given() {
+    GfxRig r;
+    const u32 screen = open_screen(r);
+    ShellWindow shell;
+    CHECK(shell.open(r.machine, r.exec, r.graphics, r.intuition, 0, 25, 640, 150,
+                     "Output Window"));
+    const u32 window = shell_window(r, screen);
+    CHECK_EQ(shell.window(), window);
+    CHECK(r.read_str(r.get32(window + wd_Title)) == "Output Window");
+    CHECK_EQ(r.get16(window + wd_TopEdge), 25u);
+    CHECK_EQ(r.get16(window + wd_Width), 640u);
+    CHECK_EQ(r.get16(window + wd_Height), 150u);
+}
+
 void open_without_a_screen_returns_false() {
     GfxRig r;
     ShellWindow shell;
@@ -1525,6 +1540,7 @@ int main() {
     cursor_back_crosses_a_wrapped_row();
     open_gives_a_window_on_the_front_screen();
     open_without_a_screen_returns_false();
+    opens_under_the_name_given();
     hasklig_13_default_font_lays_out_its_cells();
     shell_opens_on_the_default_screen_not_the_front_one();
     text_lands_in_cell_0_0_of_the_inner_area();

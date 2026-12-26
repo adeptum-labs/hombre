@@ -68,7 +68,9 @@ struct Console {
     u32 process = 0;
     u32 cli = 0;
     Shell line_editor;
-    // A command line the shell runs as it starts, as if typed.
+    // The one command line of a console that is no shell, as Execute Command
+    // runs it: with no prompt, and a window only once something is printed.
+    bool one_command = false;
     char first_line[Workbench::kMaxCommand]{};
     ShellCommands commands;
     TypedShell typed{};
@@ -176,8 +178,8 @@ bool end_shell_of(void*, u32 task);
 // The shell a NewShell run by System opens.
 bool open_new_shell(void* ctx);
 
-// Execute Command's shell, with command as its first line.
-bool run_in_new_shell(void* ctx, const char* command);
+// Runs Execute Command's line, with an output window if it prints.
+bool run_with_output_window(void* ctx, const char* command);
 
 // A program may close the boot shell's window under it, as games that take
 // the machine over do with the window they were started from. The shell

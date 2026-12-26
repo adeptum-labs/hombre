@@ -36,7 +36,6 @@ using i16 = __INT16_TYPE__;
 
 namespace {
 
-constexpr char kTitle[] = "HombreShell";
 constexpr u32 kMaxWrite = 65536;
 constexpr u32 kFallbackCellWidth = 8;
 constexpr u32 kFallbackCellHeight = 8;
@@ -123,7 +122,7 @@ private:
 };
 
 bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition, i32 left,
-                       i32 top, u32 window_width, u32 window_height) {
+                       i32 top, u32 window_width, u32 window_height, const char* name) {
     // An open may wait for the screen's locks, and another task come by.
     if (opening_) {
         return false;
@@ -139,19 +138,23 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
         return false;
     }
     const u32 nw = exec.alloc_mem(ndk::NewWindow_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 title = exec.alloc_mem(sizeof kTitle, ndk::MEMF_PUBLIC);
+    u32 name_bytes = 1;
+    while (name[name_bytes - 1] != '\0') {
+        ++name_bytes;
+    }
+    const u32 title = exec.alloc_mem(name_bytes, ndk::MEMF_PUBLIC);
     if (nw == 0 || title == 0) {
         if (nw != 0) {
             exec.free_mem(nw, ndk::NewWindow_SIZEOF);
         }
         if (title != 0) {
-            exec.free_mem(title, sizeof kTitle);
+            exec.free_mem(title, name_bytes);
         }
         return false;
     }
     Bus b(m);
-    for (u32 i = 0; i < sizeof kTitle; ++i) {
-        b.w8(title + i, static_cast<u8>(kTitle[i]));
+    for (u32 i = 0; i < name_bytes; ++i) {
+        b.w8(title + i, static_cast<u8>(name[i]));
     }
     b.w16(nw + ndk::nw_LeftEdge, static_cast<u16>(static_cast<i16>(left)));
     // Below the screen's title bar and the line under it when no top is given.
@@ -175,13 +178,13 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     b.w16(nw + ndk::nw_Type, ndk::CUSTOMSCREEN);
     if (!b.ok()) {
         exec.free_mem(nw, ndk::NewWindow_SIZEOF);
-        exec.free_mem(title, sizeof kTitle);
+        exec.free_mem(title, name_bytes);
         return false;
     }
 
     const u32 window = intuition.open_window(nw, 0);
     exec.free_mem(nw, ndk::NewWindow_SIZEOF);
-    exec.free_mem(title, sizeof kTitle);
+    exec.free_mem(title, name_bytes);
     if (window == 0) {
         return false;
     }

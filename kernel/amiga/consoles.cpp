@@ -196,11 +196,20 @@ constexpr bool is_console_printable(u8 c) {
     return (c >= 0x20 && c <= 0x7e) || c >= 0xa0;
 }
 
+// Opens the window of a console that runs one command, at the first it prints
+// or reads, where the Workbench of AmigaOS has it.
+void need_window(Console& c) {
+    if (c.one_command && c.shell.idle()) {
+        c.shell.open(machine, exec, graphics, intuition, 0, 25, 640, 150, "Output Window");
+    }
+}
+
 u32 console_read(void* ctx, u8* buf, u32 size) {
     Console& c = *static_cast<Console*>(ctx);
     if (buf == nullptr || size == 0) {
         return 0;
     }
+    need_window(c);
     c.shell.begin_input();
     u32 len = 0;
     for (;;) {
@@ -310,6 +319,7 @@ void tell_of_failure(Console& c, const char* path, const char* what) {
     if (c.index == 0) {
         (void)reopen_boot_shell(c);
     }
+    need_window(c);
     if (!c.shell.is_open()) {
         return;
     }
@@ -558,7 +568,11 @@ void typed_cursor_back(void* ctx, u32 back) {
 
 void typed_end_line(void* ctx) { typed_console(ctx).shell.end_line(); }
 
-void typed_message(void* ctx, const char* text) { typed_console(ctx).shell.print_line(text); }
+void typed_message(void* ctx, const char* text) {
+    Console& c = typed_console(ctx);
+    need_window(c);
+    c.shell.print_line(text);
+}
 
 void typed_prompt(void* ctx) { write_shell_prompt(typed_console(ctx)); }
 
@@ -756,8 +770,23 @@ void log_new_shell(u32 cli) {
 
 void shell_task(void* arg);
 
-// Opens the console's window and starts its shell as a native task, which
-// runs command first when there is one.
+// Closes the console's window and lets another shell have the console.
+void end_console(Console& c) {
+    c.shell.close();
+    c.open = false;
+    c.command_running = false;
+    c.line_mode = false;
+    c.input_wait = false;
+    c.process = 0;
+    c.cli = 0;
+    c.filter.reset();
+    key_queue_clear(c);
+}
+
+// Opens the console's window and starts its shell as a native task. With a
+// command the task runs that alone, and the window waits for its output. The
+// Workbench runs its commands in RAM:, and a shell starts in the directory of
+// the one it was opened from.
 bool open_shell(const char* command) {
     u32 index = Dos::kMaxConsoles;
     for (u32 i = 1; i < Dos::kMaxConsoles; ++i) {
@@ -788,8 +817,10 @@ bool open_shell(const char* command) {
         c.first_line[length] = command[length];
     }
     c.first_line[length] = '\0';
+    c.one_command = command != nullptr;
     const i32 offset = static_cast<i32>(index - 1) * 20;
-    if (!c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
+    if (!c.one_command &&
+        !c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
                       new_shell_width, new_shell_height)) {
         return false;
     }
@@ -799,6 +830,11 @@ bool open_shell(const char* command) {
     if (!dos.create_shell_process(static_cast<u8>(index), process, cli)) {
         c.shell.close();
         return false;
+    }
+    char directory[Dos::kMaxPath];
+    if (c.one_command || dos.current_dir_name(directory, sizeof directory, exec.this_task())) {
+        u32 error = 0;
+        (void)dos.change_dir(c.one_command ? "RAM:" : directory, error, process);
     }
     c.process = process;
     c.cli = cli;
@@ -815,7 +851,34 @@ bool open_shell(const char* command) {
     return true;
 }
 
-void shell_task(void* arg) { shell_loop(*static_cast<Console*>(arg)); }
+// Runs the console's one command. What it printed stays in view until the
+// window is closed, by its gadget or with Ctrl+Backslash.
+void one_command_loop(Console& c) {
+    init_console_shell(c);
+    run_command_line(c.host, c.first_line);
+    c.line_mode = true;
+    bool ended = false;
+    while (!ended && c.shell.is_open() && !shell_closing(c)) {
+        task_host_poll(nullptr);
+        u8 key = 0;
+        while (key_queue_pop(c, key)) {
+            ended = ended || key == ctrl_backslash;
+        }
+        if (!ended) {
+            wait_for_work(c, true);
+        }
+    }
+    end_console(c);
+}
+
+void shell_task(void* arg) {
+    Console& c = *static_cast<Console*>(arg);
+    if (c.one_command) {
+        one_command_loop(c);
+    } else {
+        shell_loop(c);
+    }
+}
 
 }
 
@@ -867,6 +930,9 @@ void console_write(void* ctx, const u8* data, u32 bytes) {
         serial::write_char(ch == '\n' || ch == '\t' ? static_cast<char>(ch) : printable_char(ch));
         serial_at_line_start = ch == '\n';
         c.mid_line = ch != '\n';
+    }
+    if (bytes != 0) {
+        need_window(c);
     }
     if (c.shell.is_open()) {
         c.shell.write(data, bytes);
@@ -1077,7 +1143,7 @@ bool open_new_shell(void* ctx) {
     return open_shell(nullptr);
 }
 
-bool run_in_new_shell(void* ctx, const char* command) {
+bool run_with_output_window(void* ctx, const char* command) {
     (void)ctx;
     return open_shell(command);
 }
@@ -1115,15 +1181,6 @@ void shell_loop(Console& c) {
         write_shell_prompt(c);
     }
     c.line_mode = true;
-    if (c.first_line[0] != '\0') {
-        for (const char* ch = c.first_line; *ch != '\0'; ++ch) {
-            c.line_editor.key(static_cast<u8>(*ch));
-        }
-        c.first_line[0] = '\0';
-        c.line_mode = false;
-        c.line_editor.key('\n');
-        c.line_mode = true;
-    }
     while (usb_keyboard_possible() &&
            (c.index == 0 || c.shell.is_open()) && !shell_closing(c)) {
         if (c.index == 0 && reopen_boot_shell(c)) {
@@ -1160,14 +1217,7 @@ void shell_loop(Console& c) {
         c.shell.print_line(usb_keyboard_result().message);
         rest_boot_task("shell: the boot shell has no keyboard");
     }
-    c.shell.close();
-    c.open = false;
-    c.command_running = false;
-    c.input_wait = false;
-    c.process = 0;
-    c.cli = 0;
-    c.filter.reset();
-    key_queue_clear(c);
+    end_console(c);
 }
 
 void make_ram_defaults() {
