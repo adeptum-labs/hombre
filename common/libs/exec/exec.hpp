@@ -1419,6 +1419,9 @@ public:
 
     // The program the task at task runs, 0 for none.
     u32 program_of(u32 task) const;  // helper: reads exec's state
+    // The program of the task a core runs, 0 for none, for that core to ask
+    // about itself without the lock, which program_of() needs.
+    u32 program_on(u32 core) const;  // helper: reads exec's state
 
     // Notes that the running task's program showed a View of its own, which
     // counts until it ends. True the first time; false without a program.

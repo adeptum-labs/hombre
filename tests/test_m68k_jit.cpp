@@ -729,6 +729,79 @@ void hardware_takes_the_accesses_of_its_range() {
     CHECK(!g_jit.set_hardware(h.hooks(0x1000, 0x1000)));
 }
 
+// A write where there is no memory is lost and the program goes on if the
+// hook says so; a read, and a change of a byte, still end the run.
+void a_write_outside_memory_may_be_lost() {
+    struct Losing : FakeHardware {
+        bool loses = true;
+        std::vector<Access> lost;
+        static bool lose(void* ctx, u32 address, u32 bytes) {
+            Losing& h = *static_cast<Losing*>(static_cast<FakeHardware*>(ctx));
+            h.lost.push_back({true, address, bytes, 0});
+            return h.loses;
+        }
+    };
+    Losing h;
+    Rig r;
+    HardwareHooks hooks = h.hooks(0xA00000, 0x1000000);
+    hooks.write_lost = &Losing::lose;
+    CHECK(g_jit.set_hardware(hooks));
+
+    // MOVE.B D0,(A0) ; MOVE.W D0,(A0) ; MOVE.L D0,(A0) ; MOVEM.L D1-D2,(A0) ;
+    // MOVEQ #7,D3
+    const u32 stores = r.place({0x1080, 0x3080, 0x2080, 0x48D0, 0x0006, 0x7607});
+    const auto registers = [&r] {
+        for (u32 n = 0; n < 8; ++n) {
+            r.cpu().d[n] = 0x11111111 * (n + 1);
+            r.cpu().a[n < 7 ? n : 0] = 0x01010100 * (n + 1);
+        }
+        r.cpu().a[0] = 0xF0000000;
+    };
+    registers();
+    CHECK_EQ(r.go(stores), ExitReason::Halt);
+    CHECK_EQ(h.lost.size(), 5u);
+    const FakeHardware::Access want[] = {{true, 0xF0000000, 1, 0}, {true, 0xF0000000, 2, 0},
+                           {true, 0xF0000000, 4, 0}, {true, 0xF0000000, 4, 0},
+                           {true, 0xF0000004, 4, 0}};
+    for (usize i = 0; i < 5 && i < h.lost.size(); ++i) {
+        CHECK_EQ(h.lost[i].address, want[i].address);
+        CHECK_EQ(h.lost[i].bytes, want[i].bytes);
+    }
+    CHECK_EQ(r.cpu().d[3], 7u);
+    CHECK_EQ(r.cpu().a[0], 0xF0000000u);
+    for (u32 n = 0; n < 8; ++n) {
+        if (n != 3) {
+            CHECK_EQ(r.cpu().d[n], 0x11111111 * (n + 1));
+        }
+    }
+
+    // Over the end of memory nothing of it is stored.
+    r.put16(kTestGuestBytes - 2, 0x1234);
+    r.cpu().a[0] = kTestGuestBytes - 2;
+    CHECK_EQ(r.go(r.place({0x2080})), ExitReason::Halt);
+    CHECK_EQ(r.get16(kTestGuestBytes - 2), 0x1234u);
+
+    // MOVE.L (A0),D0 ; BSET #1,(A0)
+    h.lost.clear();
+    r.cpu().a[0] = 0xF0000000;
+    CHECK_EQ(r.go(r.place({0x2010})), ExitReason::BusError);
+    CHECK_EQ(r.go(r.place({0x08D0, 0x0001})), ExitReason::BusError);
+    CHECK_EQ(h.lost.size(), 0u);
+
+    // An odd word address is an address error first.
+    r.cpu().a[0] = 0xF0000001;
+    CHECK_EQ(r.go(r.place({0x3080})), ExitReason::AddressError);
+    CHECK_EQ(h.lost.size(), 0u);
+
+    // Refused, it is the bus error it was, at the instruction.
+    h.loses = false;
+    registers();
+    CHECK_EQ(r.go(stores), ExitReason::BusError);
+    CHECK_EQ(r.cpu().fault_addr, 0xF0000000u);
+    CHECK_EQ(r.cpu().pc, stores);
+    CHECK_EQ(h.lost.size(), 1u);
+}
+
 void bus_and_address_errors() {
     Rig r;
     r.program(kCode, {0x2010});  // MOVE.L (A0),D0
@@ -7348,6 +7421,7 @@ void translator_tests() {
     jsr_and_rts();
     movem_round_trip();
     hardware_takes_the_accesses_of_its_range();
+    a_write_outside_memory_may_be_lost();
     bus_and_address_errors();
     endless_loop_runs_out_of_budget();
     blocks_entered_counts_each_block();

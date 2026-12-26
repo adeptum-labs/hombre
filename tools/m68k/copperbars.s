@@ -30,7 +30,9 @@
 | the ECS and AGA chips NTSC; the system sets the register again when it
 | has the display back. One starting with O or o turns the copper's DMA off
 | for a while once the bars have moved, with the list left in COP1LC, as a
-| demo does between two parts.
+| demo does between two parts. One starting with W or w writes to an address
+| without memory at every frame, and once more after the display is given
+| back: the first are lost, the last ends the program with a bus error.
 |
 | Seven bars, each a gradient of 15 lines, move up and down the display
 | along a sine. Every line of the display has a WAIT and a MOVE to COLOR00
@@ -98,6 +100,8 @@
 | With O: the frame the copper stops after and how many it stays off.
         .set    OFF_AFTER, 25
         .set    OFF_FRAMES, 15
+| With W: where it writes.
+        .set    NO_MEMORY, 0xF0000000
 
 | The list: four MOVEs, a WAIT and a MOVE for each line, the MOVE to black
 | after the last line and the end.
@@ -122,6 +126,7 @@ _start:
         moveq   #0,%d7
         sf      ntsc_wanted
         sf      off_wanted
+        sf      wild_wanted
         moveq   #RETURN_FAIL,%d6
         suba.l  %a1,%a1
         jsr     FindTask(%a6)
@@ -149,7 +154,11 @@ shell_argument:
         bne.s   2f
         st      off_wanted
         bra.s   open_graphics
-2:      cmpi.b  #'P',%d1
+2:      cmpi.b  #'W',%d1
+        bne.s   3f
+        st      wild_wanted
+        bra.s   open_graphics
+3:      cmpi.b  #'P',%d1
         bne.s   open_graphics
         move.w  #DIWSTOP_PAL,%d3
 
@@ -196,7 +205,10 @@ frame:
         bsr     wait_vertical_blank
         addq.w  #1,%d4
         bsr     draw_bars
-        tst.b   off_wanted
+        tst.b   wild_wanted
+        beq.s   3f
+        move.l  %d4,NO_MEMORY
+3:      tst.b   off_wanted
         beq.s   2f
         cmpi.w  #OFF_AFTER,%d4
         bne.s   2f
@@ -227,8 +239,11 @@ frame:
         jsr     Permit(%a6)
         movea.l %a5,%a6
         jsr     WaitTOF(%a6)
+        tst.b   wild_wanted
+        beq.s   1f
+        move.l  %d4,NO_MEMORY
 
-        movea.l 4.w,%a6
+1:      movea.l 4.w,%a6
         movea.l %a4,%a1
         move.l  #LIST_BYTES,%d0
         jsr     FreeMem(%a6)
@@ -365,4 +380,6 @@ line_colours:
 ntsc_wanted:
         .space  2
 off_wanted:
+        .space  2
+wild_wanted:
         .space  2

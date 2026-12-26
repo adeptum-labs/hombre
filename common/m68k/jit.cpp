@@ -682,10 +682,11 @@ usize emit_fault(Emitter& e, const detail::Prelude& p, ExitReason why, u32 vecto
 
 // Alignment, hardware, then bounds, of an access of n bytes at R8D. Leaves
 // the masked address, the offset into guest memory, in RCX. An access of the
-// hardware goes to its routine. unaligned, a 68020's, skips the alignment.
+// hardware goes to its routine. unaligned, a 68020's, skips the alignment. One
+// that reaches past memory goes to outside, or without it is a bus error.
 void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
                        const HardwareHooks& hardware, usize hardware_routine,
-                       bool unaligned = false) {
+                       bool unaligned = false, usize outside = 0) {
     if (n > 1 && !unaligned) {
         e.mov_rr(RCX, R8, 32);
         e.alu_ri(Alu::And, RCX, 1, 32);
@@ -700,8 +701,27 @@ void emit_access_check(Emitter& e, const detail::Prelude& p, u32 n, u32 mask,
     }
     e.alu_ri(Alu::Add, RCX, static_cast<i32>(n), 64);
     e.alu_rr(Alu::Cmp, RCX, R13, 64);
-    e.jcc_to(Cc::A, p.bus_error);
+    e.jcc_to(Cc::A, outside != 0 ? outside : p.bus_error);
     e.alu_ri(Alu::Sub, RCX, static_cast<i32>(n), 64);
+}
+
+// For a write of n bytes at R8D that reaches past memory: returns from the
+// access routine with nothing stored if the hook lets it be lost, or ends the
+// run with a bus error.
+usize emit_write_outside(Emitter& e, const detail::Prelude& p, const HardwareHooks& hardware,
+                         u32 n) {
+    const usize at = e.size();
+    emit_helper_enter(e);
+    e.mov_rr(RSI, R8, 32);
+    e.mov_ri(RDI, reinterpret_cast<u64>(hardware.ctx), 64);
+    e.mov_ri(RDX, n, 32);
+    e.call_abs(helper_address(hardware.write_lost));
+    e.movzx(RAX, RAX, 8);
+    emit_helper_leave(e);
+    e.alu_rr(Alu::Or, RAX, RAX, 32);
+    e.jcc_to(Cc::E, p.bus_error);
+    e.ret();
+    return at;
 }
 
 // For TAS, BCHG, BCLR and BSET: the byte at the address in R8D becomes
@@ -857,8 +877,11 @@ void emit_prelude(Emitter& e, detail::Prelude& p, u32 mask, u32 window,
     }
     for (u32 i = 0; i < 3; ++i) {
         const u32 n = 1u << i;
+        const usize outside = hardware.present() && hardware.write_lost != nullptr
+                                  ? emit_write_outside(e, p, hardware, n)
+                                  : 0;
         p.write[i] = e.size();
-        emit_access_check(e, p, n, mask, hardware, hardware_write[i], unaligned);
+        emit_access_check(e, p, n, mask, hardware, hardware_write[i], unaligned, outside);
         if (watch.pages != nullptr) {
             emit_code_store_check(e, n, watch);
         }

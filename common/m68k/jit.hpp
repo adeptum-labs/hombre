@@ -48,7 +48,7 @@
 // (AddressError); a 68020 reaches data at odd addresses, and the hardware
 // gets such an access as the bytes and words it is made of. On both, every
 // access is checked, after the address mask, for addr + size <= mem.size
-// (BusError). Either fault ends the run with fault_addr set and pc at the
+// (BusError, but for a write the hardware's hooks let be lost). Either fault ends the run with fault_addr set and pc at the
 // instruction, and an odd pc is an address error on both. An
 // instruction fetched at or above the code limit (set_code_limit) is a bus
 // error as well, though data accesses may go on past it. The condition
@@ -217,6 +217,12 @@ struct HardwareHooks {
     // clock, at which an interrupt of its own may come due by time alone; ~0
     // for none, or for a task that takes none; 0 when one is due now.
     u64 (*interrupt_due)(void* ctx) = nullptr;
+    // For a write of 1, 2 or 4 bytes at address that reaches past the end of
+    // guest memory: true when it is lost and the program goes on, as on an
+    // Amiga where nothing answers there; false for a bus error. Optional;
+    // without it every such write is a bus error, as every read is and every
+    // change of a byte with one locked exchange.
+    bool (*write_lost)(void* ctx, u32 address, u32 bytes) = nullptr;
 
     // Whether there is any: a range that ends at 0 is none.
     bool present() const { return end != 0; }

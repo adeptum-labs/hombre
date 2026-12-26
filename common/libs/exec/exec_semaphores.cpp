@@ -887,6 +887,12 @@ u32 Exec::program_of(u32 task) const {
     return id >= 0 ? tasks_[id].program : 0;
 }
 
+u32 Exec::program_on(u32 core) const {
+    const i32 id = sched_.current_of(core);
+    const TaskContext* const task = id >= 0 ? tasks_.get(static_cast<u32>(id)) : nullptr;
+    return task != nullptr ? __atomic_load_n(&task->program, __ATOMIC_RELAXED) : 0;
+}
+
 bool Exec::task_ends_program(u32 task) const {
     const i32 id = m_ != nullptr ? slot_of(native::guest_address(*m_, task)) : -1;
     if (id < 0 || !tasks_[id].program_root) {

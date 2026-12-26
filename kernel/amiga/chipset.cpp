@@ -653,6 +653,52 @@ void note_paced(u32 id, u32 task) {
     }
 }
 
+// The program whose lost write was logged, so that only its first is.
+constinit u64 last_losing_program = 0;
+
+// Who last pointed the copper at a list: a program's number in the high half,
+// or for a task of no program its address in the low one; 0 for nobody.
+// Unlike copper_owner it leaves out who only writes DMACON, as a player of
+// music does.
+constinit u64 copper_list_owner = 0;
+
+// What copper_list_owner says of the task this processor runs. Safe with no
+// lock held, as translated code asks.
+u64 running_list_owner() {
+    u32 core = 0;
+    const u32 program = task_cores_self(core) ? exec.program_on(core) : 0;
+    return program != 0 ? u64{program} << 32 : running_task();
+}
+
+// The running task points the copper at a list. A task of no program, such as
+// the one that calls a program's interrupt server, does not take the display
+// from the program that has it.
+void note_copper_list() {
+    const u64 owner = running_list_owner();
+    if ((owner >> 32) != 0 || (__atomic_load_n(&copper_list_owner, __ATOMIC_RELAXED) >> 32) == 0) {
+        __atomic_store_n(&copper_list_owner, owner, __ATOMIC_RELAXED);
+    }
+}
+
+// A write to an address without memory. On an Amiga nothing answers it and
+// it is lost, and a demo may make one without its author having noticed. A
+// program that has taken the display over goes on after it; any other is
+// ended with a bus error, which shows the fault.
+bool hardware_write_lost(void*, u32 address, u32) {
+    const u64 owner = running_list_owner();
+    const bool has_the_display =
+        machine_owns_display ||
+        (owner != 0 && owner == __atomic_load_n(&copper_list_owner, __ATOMIC_RELAXED) &&
+         program_list_in_place());
+    if (!has_the_display) {
+        return false;
+    }
+    if (__atomic_exchange_n(&last_losing_program, owner, __ATOMIC_RELAXED) != owner) {
+        LogLine().text("m68k: write to ").hex(address).text(" lost, no memory there").send();
+    }
+    return true;
+}
+
 constexpr u32 kCustomBase = 0xDFF000;
 
 // What the chips say of a wait loop's read; see AmigaHardware::steady_while.
@@ -944,6 +990,9 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
     if (takes_the_copper(address)) {
         copper_owner = running_task();
+        if (reg >= CustomChips::COP1LCH && reg <= CustomChips::COP2LCL) {
+            note_copper_list();
+        }
         give_back_standard_soon();
         follow_chip_input();
     }
@@ -1607,6 +1656,7 @@ m68k::HardwareHooks hardware_hooks() {
     hooks.is_interrupt_enables = &hardware_is_interrupt_enables;
     hooks.quiet_until = &hardware_quiet_until;
     hooks.interrupt_due = &hardware_interrupt_due;
+    hooks.write_lost = &hardware_write_lost;
     return hooks;
 }
 
@@ -1739,6 +1789,8 @@ void give_back_copper_of(u32 task) {
     }
     if (task == copper_owner) {
         copper_owner = 0;
+        __atomic_store_n(&copper_list_owner, 0ull, __ATOMIC_RELAXED);
+        __atomic_store_n(&last_losing_program, 0ull, __ATOMIC_RELAXED);
     }
     if (task == view_owner) {
         view_owner = 0;
