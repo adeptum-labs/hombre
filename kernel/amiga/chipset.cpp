@@ -844,7 +844,7 @@ bool program_takes_vertical_blank(u64 now_us) {
                      handler != system_level3_vector &&
                      (handler < kSystemHandler || handler >= kSystemHandlersEnd);
     return program_serves_vertical_blank(interrupt_owner != 0, amiga_hardware.custom().intena(),
-                                         own, exec.interrupts_held_off(now_us));
+                                         own, exec.own_interrupts_held_off(now_us));
 }
 
 // The INTREQ lines, the vertical blank aside, whose handlers the program
@@ -852,7 +852,7 @@ bool program_takes_vertical_blank(u64 now_us) {
 // held off, and the line's level autovector holds a handler of the
 // program's own, not the system's saved vector nor one of its handlers.
 u16 program_handled_lines(u64 now_us) {
-    if (interrupt_owner == 0 || exec.interrupts_held_off(now_us)) {
+    if (interrupt_owner == 0 || exec.own_interrupts_held_off(now_us)) {
         return 0;
     }
     const u16 intena = amiga_hardware.custom().intena();
@@ -1002,6 +1002,9 @@ void hardware_write(void* ctx, u32 address, u32 bytes, u32 value) {
     }
     if (reg == CustomChips::INTENA) {
         interrupt_owner = running_task();
+        if (CustomChips::sets_master_enable(reg, bytes, value)) {
+            exec.note_master_set();
+        }
     }
     if ((reg >= Paula::AUD0LCH && reg <= Paula::kLastRegister) ||
         (reg == CustomChips::DMACON && (value & Paula::kAudioDma) != 0)) {

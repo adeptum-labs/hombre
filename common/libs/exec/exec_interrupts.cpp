@@ -79,8 +79,8 @@ bool Exec::enter_interrupt(u32 level) {
         return false;
     }
     // Disable turns INTENA's master bit off, which holds off every level
-    // but the non-maskable one.
-    if (level != 7 && nest_count(IDNestCnt) >= 0) {
+    // but the non-maskable one until the program sets the bit again.
+    if (level != 7 && nest_count(IDNestCnt) >= 0 && !master_set_under_disable()) {
         return false;
     }
     Bus b(*m_);
@@ -380,6 +380,24 @@ u16 Exec::servable_lines() {
         lines = static_cast<u16>(lines | bit);
     }
     return lines;
+}
+
+void Exec::note_master_set() {
+    const i32 nest = nest_count(IDNestCnt);
+    const u64 set = base_ == 0 || task_ == 0 || nest < 0
+                        ? 0
+                        : u64{task_} << 8 | (static_cast<u32>(nest) & 0xFF);
+    __atomic_store_n(&master_set_, set, __ATOMIC_RELAXED);
+}
+
+bool Exec::master_set_under_disable() const {
+    const u64 set = __atomic_load_n(&master_set_, __ATOMIC_RELAXED);
+    return set != 0 && set >> 8 == task_ &&
+           (set & 0xFF) == (static_cast<u32>(nest_count(IDNestCnt)) & 0xFF);
+}
+
+bool Exec::own_interrupts_held_off(u64 now_us) {
+    return interrupts_held_off(now_us) && !master_set_under_disable();
 }
 
 bool Exec::interrupts_held_off(u64 now_us) {

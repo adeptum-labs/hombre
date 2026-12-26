@@ -465,7 +465,10 @@ struct ExecOps {
     static void forbid(void* ctx, Machine& m);
     static void permit(void* ctx, Machine& m);
 
-    static void disable(void* ctx, Machine& m) { nest(of(ctx), m, IDNestCnt, 1); }
+    static void disable(void* ctx, Machine& m) {
+        __atomic_store_n(&of(ctx).master_set_, 0, __ATOMIC_RELAXED);
+        nest(of(ctx), m, IDNestCnt, 1);
+    }
 
     static void enable(void* ctx, Machine& m);
 

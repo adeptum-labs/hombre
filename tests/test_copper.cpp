@@ -1361,6 +1361,13 @@ void a_strobe_with_copper_dma_off_takes_hold_when_it_is_on() {
     CHECK_EQ(r.at(0x31, kVisible), kGreen);
 }
 
+static_assert(CustomChips::sets_master_enable(CustomChips::INTENA, 2, 0xC020));
+static_assert(CustomChips::sets_master_enable(CustomChips::INTENA, 4, 0xC0200000));
+static_assert(CustomChips::sets_master_enable(CustomChips::INTENA, 1, 0xC0));
+static_assert(!CustomChips::sets_master_enable(CustomChips::INTENA, 2, 0x8020));
+static_assert(!CustomChips::sets_master_enable(CustomChips::INTENA, 2, 0x4000));
+static_assert(!CustomChips::sets_master_enable(CustomChips::INTENA, 4, 0x4000C000));
+static_assert(!CustomChips::sets_master_enable(CustomChips::INTREQ, 2, 0xC020));
 static_assert(CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x0080));
 static_assert(CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x0200));
 static_assert(!CustomChips::stops_the_copper(CustomChips::DMACON, 2, 0x8080));

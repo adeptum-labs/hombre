@@ -6654,6 +6654,58 @@ void an_interrupt_enters_the_handler_at_its_autovector() {
     CHECK_EQ(r.cpu().sr, 0x2000u);
 }
 
+// A program that sets INTENA's master bit under its own Disable has its
+// handlers entered again, as Disable only clears that bit, until its next
+// Disable. exec's own handlers stay held off.
+void a_master_bit_set_under_disable_lets_interrupts_in() {
+    Rig r;
+    make_test_task(r);
+    r.put32(0x78, kSub);
+    // JSR of the function, -120(A6) or -126(A6) ; JMP $400.w
+    constexpr u32 kDisable = kCode + 0x40;
+    constexpr u32 kEnable = kCode + 0x80;
+    r.code(kDisable, {0x4EAE, 0xFF88, 0x4EF8, 0x0400});
+    r.code(kEnable, {0x4EAE, 0xFF82, 0x4EF8, 0x0400});
+    const auto call = [&r](u32 code) {
+        r.cpu().sr = 0;
+        r.cpu().a[6] = r.base();
+        CHECK_EQ(r.go(code), ExitReason::Halt);
+    };
+    // Whether an interrupt enters now; the program then stands as before.
+    const auto enters = [&r] {
+        r.cpu().sr = 0;
+        r.cpu().pc = kCode;
+        const auto before = r.cpu();
+        const bool entered = g_exec.enter_interrupt(6);
+        r.cpu() = before;
+        return entered;
+    };
+    call(kDisable);
+    CHECK(!enters());
+    CHECK(!g_exec.own_interrupts_held_off(1000));
+    CHECK(g_exec.own_interrupts_held_off(1000 + Exec::kHeldOffUs + 1));
+    g_exec.note_master_set();
+    CHECK(enters());
+    CHECK(!g_exec.own_interrupts_held_off(1000 + Exec::kHeldOffUs + 1));
+    CHECK(g_exec.interrupts_held_off(1000 + Exec::kHeldOffUs + 1));
+    // The mask still counts.
+    r.cpu().sr = 0x2600;
+    CHECK(!g_exec.enter_interrupt(6));
+    r.cpu().sr = 0;
+    // The next Disable clears the bit again; the Enable that ends it sets
+    // nothing while the first Disable is in force.
+    call(kDisable);
+    CHECK(!enters());
+    call(kEnable);
+    CHECK(!enters());
+    call(kEnable);
+    CHECK(enters());
+    // Set with no Disable in force it says nothing about the next one.
+    g_exec.note_master_set();
+    call(kDisable);
+    CHECK(!enters());
+}
+
 // With banked stacks, as a program that owns the machine runs, interrupts
 // and exceptions taken in user mode stack their frames on the supervisor
 // stack and write nothing below the user stack pointer, which the program
@@ -11997,6 +12049,7 @@ int main() {
     an_unimplemented_stub_names_its_vector();
     an_exception_goes_to_the_tasks_trap_code();
     an_interrupt_enters_the_handler_at_its_autovector();
+    a_master_bit_set_under_disable_lets_interrupts_in();
     a_banked_program_takes_exceptions_on_its_supervisor_stack();
     the_supervisor_stack_is_the_tasks_stack_up_to_sixty_four_kilobytes();
     end_banked_stacks_puts_a_supervisor_mode_task_back_on_its_user_stack();

@@ -1020,10 +1020,16 @@ public:
     // in supervisor mode on A7, below which there must be room on its
     // stack, and the handler runs in supervisor mode with the mask at the
     // level. False, changing nothing, while the mask holds the level off,
-    // while Disable does (below level 7), or when the vector names no code
-    // or still the system's handler, which the processor never runs. The
-    // program's handler returns with RTE.
+    // while Disable does (below level 7) and the program has not set
+    // INTENA's master bit since (note_master_set), or when the vector names
+    // no code or still the system's handler, which the processor never runs.
+    // The program's handler returns with RTE.
     bool enter_interrupt(u32 level);  // helper: hardware for 68000 code
+    // The running task's code set INTENA's master bit itself. Under Disable
+    // that lets the interrupts in again, as Disable clears no more than that
+    // bit, until the task's next Disable. Only the program's own handlers
+    // come in: exec's servers and handlers wait for Enable. Without the lock.
+    void note_master_set();  // helper: hardware for 68000 code
 
     // The supervisor stack a task gets at its first entry into supervisor
     // mode is as large as its stack, between this and
@@ -1235,6 +1241,9 @@ public:
     // first look that found it so, after one that did not. Without the
     // lock.
     bool interrupts_held_off(u64 now_us);  // helper: reads exec's state
+    // The same for a program's own handlers at the autovectors, which its
+    // write of INTENA's master bit under Disable lets in (note_master_set).
+    bool own_interrupts_held_off(u64 now_us);  // helper: reads exec's state
     // The lines of vector_lines whose level's autovector is the system's:
     // those whose handlers the interrupt task calls once they ask, as soon
     // as the code that runs lets it. None while a task has held the
@@ -1755,6 +1764,9 @@ private:
     // Answers a change of the nest counts that translated code made.
     void nest_changed();
     // ExecBase's TDNestCnt or IDNestCnt, -1 while nothing holds it.
+    // Whether the running task's code set INTENA's master bit since the
+    // Disable in force (note_master_set).
+    bool master_set_under_disable() const;
     i8 nest_count(u32 field) const {
         u32 count = 0xFF;
         m_->mem.read8(base_ + field, count);
@@ -2300,6 +2312,9 @@ private:
     bool softint_running_ = false;
     bool servers_running_ = false;
     u64 held_off_since_us_ = 0;  // see interrupts_held_off; 0 for not
+    // The task that set INTENA's master bit under its Disable, above the low
+    // byte, which has the IDNestCnt it did so at; 0 for none.
+    u64 master_set_ = 0;
     u32 unknown_signal_addr_ = 0;  // the last logged unknown Signal target
     bool every_task_waits_logged_ = false;
     bool abort_to_boot_task_ = false;

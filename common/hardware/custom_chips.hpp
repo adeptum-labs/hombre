@@ -417,6 +417,12 @@ public:
         }
         return 0;
     }
+    // Whether a write of value, bytes wide, at INTENA turns the master bit on.
+    static constexpr bool sets_master_enable(u32 reg, u32 bytes, u32 value) {
+        constexpr u32 kSet = (kSetClear | kMasterEnable) >> 8;
+        const u32 high = bytes == 4 ? value >> 24 : bytes == 2 ? value >> 8 : value;
+        return reg == INTENA && (high & kSet) == kSet;
+    }
     // Whether a write of value, bytes wide, at offset reg turns copper DMA
     // off: up to it the copper ran with the beam, which it then leaves.
     static constexpr bool stops_the_copper(u32 reg, u32 bytes, u32 value) {
