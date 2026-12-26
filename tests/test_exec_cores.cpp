@@ -594,7 +594,8 @@ struct HostInstalled {
 // exec on several processors with the boot task, at kData, on processor 0.
 template <typename Cores>
 struct RigOn {
-    explicit RigOn(u32 count = 2) : cores(count), installed(cores) {
+    explicit RigOn(u32 count = 2, CpuModel model = CpuModel::M68000)
+        : cores(count), installed(cores), r(kFreeStart, model) {
         for (u32 i = 0; i < TC_SIZE; ++i) {
             r.put8(kData + i, 0);
         }
@@ -5206,6 +5207,79 @@ void tasks_wake_each_other_across_processors() {
     CHECK(!logged_containing("every task waits"));
 }
 
+// Tasks that work in the floating-point registers of a 68040, each with a
+// rounding mode of its own, while they are preempted and move between
+// processors: each comes to what its work gives with nothing else running.
+void each_task_keeps_its_floating_point_unit() {
+    RigOn<ThreadProcessors> m(3, CpuModel::M68040);
+    Rig& r = m.r;
+    constexpr u32 kTasks = 6;
+    constexpr u32 kBytes = 128;
+    constexpr u32 kResult = 32;
+    const u32 code = g_exec.raw_alloc((2 * kTasks + 1) * kBytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 results = g_exec.raw_alloc(2 * kTasks * kResult + 4, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(code != 0 && results != 0);
+    const u32 finished = results + 2 * kTasks * kResult;
+    const u32 spin = code + 2 * kTasks * kBytes;
+    r.code(spin, {0x343C, 500, 0x51CA, 0xFFFE, 0x4EF8, 0x0400});  // MOVE.W #500,D2 ; DBRA
+    // The work of a task, for it and for the boot task, which returns to the
+    // test instead of ending.
+    const auto work = [&](u32 i, bool alone) {
+        const u32 n = alone ? kTasks + i : i;
+        const u32 result = results + n * kResult;
+        const u32 end = r.code(code + n * kBytes, {
+                    // fmove.l #mode,fpcr ; fmove.w #i+2,fp7 ; fmove.w #1,fp2
+                    // fmove.w #0,fp3 ; move.w #4000,d1
+                    // 1: fadd.x fp7,fp2 ; fsqrt.x fp2 ; fmul.x fp7,fp2
+                    // fdiv.w #3,fp2 ; fadd.x fp2,fp3 ; dbra d1,1b
+                    // move.l #result,a0 ; fmovem.x fp2-fp3,(a0)
+                    // fmove.l fpcr,24(a0)
+                    0xF23C, 0x9000, 0, static_cast<u16>((i & 3) << 4), 0xF23C, 0x5380,
+                    static_cast<u16>(i + 2), 0xF23C, 0x5100, 0x0001, 0xF23C, 0x5180, 0x0000,
+                    0x323C, 0x0FA0, 0xF200, 0x1D22, 0xF200, 0x0904, 0xF200, 0x1D23, 0xF23C,
+                    0x5120, 0x0003, 0xF200, 0x09A2, 0x51C9, 0xFFE8, 0x207C,
+                    static_cast<u16>(result >> 16), static_cast<u16>(result), 0xF210, 0xF030,
+                    0xF228, 0xB000, 0x0018});
+        if (alone) {
+            r.code(end, {0x4EF8, 0x0400});
+        } else {
+            // ADDQ.L #1,finished ; RTS
+            r.code(end, {0x52B9, static_cast<u16>(finished >> 16), static_cast<u16>(finished),
+                         0x4E75});
+        }
+    };
+    for (u32 i = 0; i < kTasks; ++i) {
+        work(i, false);
+        work(i, true);
+    }
+    g_jit.flush();
+    std::function<void()> scenario = [&] {
+        for (u32 i = 0; i < kTasks; ++i) {
+            CHECK_EQ(r.go(code + (kTasks + i) * kBytes), ExitReason::Halt);
+        }
+        for (u32 i = 0; i < kTasks; ++i) {
+            start_code(r, "float", code + i * kBytes);
+        }
+        while (r.get32(finished) < kTasks || g_exec.scheduler().active_count() != 1) {
+            CHECK_EQ(r.go(spin), ExitReason::Halt);
+        }
+        m.cores.finish();
+    };
+    std::signal(SIGALRM, stuck);
+    alarm(120);
+    m.cores.run_threads(scenario);
+    alarm(0);
+    for (u32 i = 0; i < kTasks; ++i) {
+        const u32 result = results + i * kResult;
+        for (u32 at = 0; at < 28; at += 4) {
+            CHECK_EQ(r.get32(result + at), r.get32(result + kTasks * kResult + at));
+        }
+        CHECK_EQ(r.get32(result + 24), (i & 3) << 4);
+        CHECK(i == 0 || r.get32(result + 16) != r.get32(results + 16));
+    }
+    CHECK(m.cores.moves() > 0);
+}
+
 // A yield from C++ that works on holding the lock lets a processor that waits
 // for it have it, also with nothing to switch to, unless this one keeps the
 // others out. What waiting came to is counted.
@@ -5910,5 +5984,6 @@ int main() {
     tasks_run_on_processors_in_parallel(70);
     processors_come_and_go_while_tasks_run();
     tasks_wake_each_other_across_processors();
+    each_task_keeps_its_floating_point_unit();
     return check::finish("test_exec_cores");
 }

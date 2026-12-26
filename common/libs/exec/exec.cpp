@@ -59,11 +59,13 @@ void insert(Bus& b, u32 list, u32 node, u32 pred) {
 }
 
 // What AttnFlags says of the processor: each one's flag comes with those of
-// the ones before it.
+// the ones before it. A 68040 has a floating-point unit of its own, which with
+// what its support software adds does all a 68882 does.
 constexpr u16 attn_flags(CpuModel model) {
     switch (model) {
     case CpuModel::M68020: return AFF_68010 | AFF_68020;
-    case CpuModel::M68040: return AFF_68010 | AFF_68020 | AFF_68030 | AFF_68040;
+    case CpuModel::M68040:
+        return AFF_68010 | AFF_68020 | AFF_68030 | AFF_68040 | AFF_68881 | AFF_68882 | AFF_FPU40;
     default: return 0;
     }
 }

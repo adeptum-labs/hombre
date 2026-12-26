@@ -45,7 +45,7 @@ u32 make_test_task(Rig& r, u32 at = kData) {
 
 void attn_flags_report_a_68040() {
     Rig r(kFreeStart, CpuModel::M68040);
-    CHECK_EQ(r.get16(r.base() + AttnFlags), 0x000Fu);
+    CHECK_EQ(r.get16(r.base() + AttnFlags), 0x007Fu);
 }
 
 void supervisor_reads_the_registers_of_a_68040() {
@@ -79,6 +79,32 @@ void the_vector_table_is_at_the_vbr() {
     CHECK_EQ(r.cpu().a[7], kStack);
 }
 
+// FMOVE of a number a word does not hold, with the exception for that on:
+// the handler finds the operand's address in a frame of format 3, and the
+// unit free once FSAVE has taken the exception out.
+void a_floating_point_exception_reaches_its_vector() {
+    Rig r(kFreeStart, CpuModel::M68040);
+    make_test_task(r);
+    // fmove.l #$2000,fpcr ; fmove.l #100000,fp0 ; fmove.w fp0,(a0) ; fmove.x fp0,fp1
+    // moveq #1,d2 ; jmp $400.w
+    r.code(kCode, {0xF23C, 0x9000, 0x0000, 0x2000, 0xF23C, 0x4000, 0x0001, 0x86A0, 0xF210,
+                   0x7000, 0xF200, 0x0080, 0x7401, 0x4EF8, 0x0400});
+    // move.w 6(sp),d1 ; move.l 8(sp),d3 ; fsave -(sp) ; move.l (sp),d4
+    // lea 52(sp),sp ; rte
+    r.code(kSub, {0x322F, 0x0006, 0x262F, 0x0008, 0xF327, 0x2817, 0x4FEF, 0x0034, 0x4E73});
+    g_jit.control().vbr = 0x9800;
+    r.put32(0x9800 + 52 * 4, kSub);
+    r.cpu().sr = 0;
+    r.cpu().a[0] = kSub + 0x100;
+    CHECK_EQ(r.go(kCode), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[1], 0x30D0u);
+    CHECK_EQ(r.cpu().d[3], kSub + 0x100);
+    CHECK_EQ(r.cpu().d[4], 0x41300000u);
+    CHECK_EQ(r.cpu().d[2], 1u);
+    CHECK_EQ(r.get16(kSub + 0x100), 0x7FFFu);
+    CHECK_EQ(r.cpu().a[7], kStack);
+}
+
 void cache_control_sets_the_enables_of_a_68040() {
     Rig r(kFreeStart, CpuModel::M68040);
     r.cpu().d[0] = 0x0101;  // both caches on
@@ -99,6 +125,7 @@ int main() {
     attn_flags_report_a_68040();
     supervisor_reads_the_registers_of_a_68040();
     the_vector_table_is_at_the_vbr();
+    a_floating_point_exception_reaches_its_vector();
     cache_control_sets_the_enables_of_a_68040();
     return check::finish("test_exec_040");
 }
