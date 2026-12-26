@@ -421,6 +421,23 @@ void a_signalling_nan_through_a_store() {
     CHECK_EQ(r.cpu().d[1], 0x7FC00000u);
 }
 
+// With a list in a data register the first registers may be left out: the
+// one whose access faults still tells the address of its instruction.
+void a_register_list_in_a_register_faults_at_its_instruction() {
+    // fmovem.x d0,(a0); fmovem.x (a0),d0; fmovem.x d0,-(a0)
+    constexpr u16 kMoves[][2] = {{0xF210, 0xF800}, {0xF210, 0xD800}, {0xF220, 0xE800}};
+    for (const auto& words : kMoves) {
+        Rig020 r(k040);
+        // move.l (a1),d1
+        r.program(kCode, {0x2211, words[0], words[1]});
+        r.cpu().a[0] = words[0] == 0xF220 ? kTestGuestBytes + 16 : kTestGuestBytes - 4;
+        r.cpu().a[1] = kData;
+        r.cpu().d[0] = 0x08;
+        CHECK_EQ(r.go(), ExitReason::BusError);
+        CHECK_EQ(r.cpu().pc, kCode + 2);
+    }
+}
+
 void what_the_unit_does_not_have() {
     // An operation with no number, a 68851's instruction and FMOVEM to the
     // wrong way of an address register.
@@ -447,6 +464,7 @@ int main() {
     a_store_has_its_exception_at_once();
     frames_of_the_unit();
     a_signalling_nan_through_a_store();
+    a_register_list_in_a_register_faults_at_its_instruction();
     what_the_unit_does_not_have();
     return check::finish("test_m68k_jit_fpu");
 }

@@ -2675,6 +2675,7 @@ private:
         } else {
             address(ea, Size::Long, store ? dst_pc_ : src_pc_);
         }
+        fault_pc();  // ahead of the accesses, some of which may be skipped
         // FP0 has the lowest address, and downwards the highest bit is FP7's.
         for (u32 bit = 8; bit-- > 0;) {
             const u32 reg = down ? bit : 7 - bit;
