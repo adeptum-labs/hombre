@@ -231,6 +231,41 @@ void aga_colour_writes_go_by_bank_and_loct() {
     }
 }
 
+// With RDRAM in BPLCON2 set Lisa gives the colour a COLORxx register names,
+// the 4 bits of each level LOCT picks. Without it, and before AGA, the
+// registers are write-only.
+void aga_colours_read_back() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::BPLCON3, 0xE000);
+        chips.write_word(CustomChips::COLOR00 + 6, 0x0123);
+        chips.write_word(CustomChips::BPLCON3, 0xE200);
+        chips.write_word(CustomChips::COLOR00 + 6, 0x0456);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 6, {}), 0u);
+        chips.write_word(CustomChips::BPLCON2, 0x0100);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 6, {}), 0x0456u);
+        chips.write_word(CustomChips::BPLCON3, 0xE000);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 6, {}), 0x0123u);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 4, {}), 0u);
+        chips.write_word(CustomChips::BPLCON3, 0x0000);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 6, {}), 0u);
+        chips.write_word(CustomChips::COLOR00 + 62, 0x0FED);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 62, {}), 0x0FEDu);
+        chips.write_word(CustomChips::BPLCON2, 0x0000);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00 + 62, {}), 0u);
+    }
+    for (const Chipset chipset : {Chipset::Ocs, Chipset::Ecs}) {
+        CustomChips chips{};
+        chips.set_chipset(chipset);
+        chips.reset();
+        chips.write_word(CustomChips::COLOR00, 0x0FFF);
+        chips.write_word(CustomChips::BPLCON2, 0x0100);
+        CHECK_EQ(chips.read_word(CustomChips::COLOR00, {}), 0u);
+    }
+}
+
 void ecs_ignores_the_bank() {
     CustomChips chips{};
     chips.set_chipset(Chipset::Ecs);
@@ -388,7 +423,7 @@ void aga_keeps_every_scroll_bit_and_killehb() {
         chips.write_word(CustomChips::BPLCON1, 0xFFFF);
         chips.write_word(CustomChips::BPLCON2, 0xFFFF);
         CHECK_EQ(word(chips.bplcon1()), 0xFFFFu);
-        CHECK_EQ(word(chips.bplcon2()), 0x7EFFu);
+        CHECK_EQ(word(chips.bplcon2()), 0x7FFFu);
     }
     CustomChips chips{};
     chips.set_chipset(Chipset::Ecs);
@@ -509,6 +544,7 @@ int main() {
     ocs_and_ecs_have_no_aga_registers();
     colour_writes_set_both_nibbles();
     aga_colour_writes_go_by_bank_and_loct();
+    aga_colours_read_back();
     ecs_ignores_the_bank();
     pulled_up_inputs_read_high();
     dmacon_sets_clears_and_masks();

@@ -43,10 +43,11 @@
 // clears, with the collisions the display finds; the sprite data registers
 // hold 64 bits for AGA's wide sprites. Under AGA there are eight plane
 // pointers and the COLORxx registers reach Lisa's 256 colours by BPLCON3's
-// bank and LOCT; BPLCON3, BPLCON4 and FMODE are kept, and CLXCON2, which a
-// CLXCON write clears. Of the DMA bits the copper's, the audio channels' and
-// the sprites' are acted on; of the interrupt bits the vertical blank request
-// follows the frames and the audio requests the blocks Paula plays.
+// bank and LOCT, and can be read while BPLCON2's RDRAM is set; BPLCON3,
+// BPLCON4 and FMODE are kept, and CLXCON2, which a CLXCON write clears. Of
+// the DMA bits the copper's, the audio channels' and the sprites' are acted
+// on; of the interrupt bits the vertical blank request follows the frames and
+// the audio requests the blocks Paula plays.
 
 namespace hombre {
 
@@ -172,7 +173,7 @@ public:
     static constexpr u16 kPointerMask = 0xFFFE;
     static constexpr u16 kBplcon1Mask = 0x00FF;
     static constexpr u16 kBplcon2Mask = 0x7CFF;
-    static constexpr u16 kAgaBplcon2Mask = 0x7EFF;
+    static constexpr u16 kAgaBplcon2Mask = 0x7FFF;
     static constexpr u16 kModuloMask = 0xFFFE;
     static constexpr u16 kFetchMask = 0x00FC;
     static constexpr u16 kBeamconMask = 0x1FFF;
@@ -180,6 +181,7 @@ public:
     static constexpr u16 kSuperHires = 0x0040;     // BPLCON0 SHRES
     static constexpr u16 kEcsEnable = 0x0001;      // BPLCON0 ECSENA
     static constexpr u16 kKillEhb = 0x0200;        // BPLCON2 KILLEHB
+    static constexpr u16 kReadColours = 0x0100;    // BPLCON2 RDRAM
     static constexpr u16 kBscan2 = 0x4000;         // FMODE BSCAN2
     static constexpr u16 kSscan2 = 0x8000;         // FMODE SSCAN2
     static constexpr u16 kBorderSprites = 0x0002;  // BPLCON3 BRDSPRT
@@ -578,6 +580,7 @@ private:
     void start_disk_dma(u16 value, const VideoNow& video);
     void write_sprite(u32 reg, u16 value);
     void write_colour(u32 n, u16 value);
+    u16 read_colour(u32 n);
     void changed() {
         if (change_ != nullptr) {
             change_(change_ctx_);

@@ -273,6 +273,9 @@ u16 CustomChips::read_word(u32 reg, const VideoNow& video) {
         case DENISEID:
             return denise_id_of(chipset());
         default:
+            if (reg >= COLOR00 && reg < COLOR00 + kColours * 2) {
+                return read_colour((reg - COLOR00) / 2);
+            }
             return 0;
     }
 }
@@ -482,6 +485,15 @@ void CustomChips::write_colour(u32 n, u16 value) {
     u32 held = entry.load();
     while (!entry.compare_exchange(held, (held & 0xF0F0F0) | low)) {
     }
+}
+
+u16 CustomChips::read_colour(u32 n) {
+    if (!has_aga() || (bplcon2_.load() & kReadColours) == 0) {
+        return 0;
+    }
+    const u16 con3 = bplcon3_.load();
+    const u32 rgb = palette_[(con3 >> kBankShift) * kColours + n].load();
+    return rgb12_of((con3 & kLoct) != 0 ? rgb << 4 : rgb);
 }
 
 void CustomChips::write_dsklen(u16 value, const VideoNow& video) {
