@@ -967,6 +967,42 @@ std::vector<u8> nest_command() {
     return hunk_file(a.build());
 }
 
+// Returns FPCR and 7, which it makes with the floating-point unit.
+std::vector<u8> float_command() {
+    Asm a;
+    // fmove.l fpcr,d1 ; fmove.w #7,fp0 ; fmove.l fp0,d0 ; add.l d1,d0 ; rts
+    a.op({0xF201, 0xB000, 0xF23C, 0x5000, 0x0007, 0xF200, 0x6000, 0xD081, 0x4E75});
+    return hunk_file(a.build());
+}
+
+// Stores FPCR and FP2, as a single, as it found them, and leaves behind
+// another FPCR and the exception of a division by zero.
+std::vector<u8> float_trap_command() {
+    static_assert(kOut == 0xC800);
+    Asm a;
+    // fmove.l fpcr,kOut+8 ; fmove.s fp2,kOut+12 ; fmove.l #$400,fpcr
+    // fmove.w #7,fp2 ; fdiv.w #0,fp2 ; moveq #0,d0 ; rts
+    a.op({0xF239, 0xB000, 0x0000, 0xC808, 0xF239, 0x6500, 0x0000, 0xC80C, 0xF23C, 0x9000,
+          0x0000, 0x0400, 0xF23C, 0x5100, 0x0007, 0xF23C, 0x5120, 0x0000, 0x7000, 0x4E75});
+    return hunk_file(a.build());
+}
+
+// Runs C:FloatTrap through RunCommand with an FPCR and FP2 of its own, and
+// stores both as they are after it.
+std::vector<u8> float_caller_command() {
+    static_assert(kOut == 0xC800);
+    Asm a;
+    a.open_dos();
+    // fmove.l #$10,fpcr ; fmove.w #100,fp2
+    a.op({0xF23C, 0x9000, 0x0000, 0x0010, 0xF23C, 0x5100, 0x0064});
+    a.address(1, "trap").dos(dos_lvo::LoadSeg).from_d0(1);
+    a.address(2, "args").moveq(0, 3).dos(dos_lvo::RunCommand);
+    // fmove.l fpcr,kOut ; fmove.l fp2,kOut+4
+    a.op({0xF239, 0xB000, 0x0000, 0xC800, 0xF239, 0x6100, 0x0000, 0xC804});
+    a.moveq(0, 0).rts().string("trap", "C:FloatTrap").string("args", "");
+    return hunk_file(a.build());
+}
+
 // Opens a console handle and starts a child on it with the close flag set,
 // so the handle belongs to the child from then on.
 std::vector<u8> spawn_with_own_handle_command() {
@@ -2563,6 +2599,51 @@ void a_command_that_banked_its_stacks_ends_on_one() {
         const u32 sp = r.get32(kOut + 12);
         CHECK_EQ(r.get32(r.proc() + TC_SPUPPER), sp + 8);
     }
+}
+
+// A command starts with the floating-point unit of a new task, whatever the
+// one before it left there: the exception of its last instruction waits for
+// the next, which is not another command's.
+void a_command_starts_with_a_clear_floating_point_unit() {
+    std::vector<AdfFile> files = standard_files();
+    files.push_back({"C/Float", float_command()});
+    files.push_back({"C/FloatTrap", float_trap_command()});
+    files.push_back({"C/FloatCaller", float_caller_command()});
+    Rig r(files);
+    g_jit.set_cpu_model(m68k::CpuModel::M68040);
+    for (const char* before : {"C:FloatTrap", "C:Hello", "C:FloatTrap", "C:FloatCaller"}) {
+        u32 result = 1;
+        CHECK(g_dos.run_command(before, "", result, kBlocks));
+        // What cleans up after it starts without its exception too.
+        CHECK_EQ(r.cpu().fpu.pending, 0u);
+        CHECK_EQ(r.cpu().fpu.used, 0u);
+        CHECK(g_dos.run_command("C:Float", "", result, kBlocks));
+        CHECK_EQ(result, 7u);
+    }
+    // The one that ran a command found its own registers after it, and the
+    // command a clear unit.
+    CHECK_EQ(r.get32(kOut), 0x10u);
+    CHECK_EQ(r.get32(kOut + 4), 100u);
+    CHECK_EQ(r.get32(kOut + 8), 0u);
+    CHECK_EQ(r.get32(kOut + 12), 0x7FFFFFFFu);
+
+    // An exception the caller has waiting stays its own, however it runs
+    // the command.
+    const u32 command = r.str(kData, "C:Float");
+    const u32 seglist = r.call(dos_lvo::LoadSeg, command);
+    CHECK(seglist != 0);
+    const u32 args = r.str(kData + 0x100, "");
+    r.cpu().fpu.used = 1;
+    r.cpu().fpu.fpcr = 0x410;
+    r.cpu().fpu.pending = 50;
+    CHECK_EQ(r.call(dos_lvo::RunCommand, seglist, 4096, args, 0), 7u);
+    CHECK_EQ(r.call(dos_lvo::SystemTagList, command, 0), 7u);
+    CHECK_EQ(r.call(dos_lvo::Execute, command, 0, 0), DOSTRUE);
+    CHECK_EQ(r.cpu().fpu.used, 1u);
+    CHECK_EQ(r.cpu().fpu.fpcr, 0x410u);
+    CHECK_EQ(r.cpu().fpu.pending, 50u);
+    r.cpu().fpu = {};
+    g_jit.set_cpu_model(m68k::CpuModel::M68000);
 }
 
 void exit_ends_the_command() {
@@ -13227,6 +13308,7 @@ int main() {
     a_command_s_interrupt_goes_before_its_code();
     command_entry_state();
     a_command_that_banked_its_stacks_ends_on_one();
+    a_command_starts_with_a_clear_floating_point_unit();
     exit_ends_the_command();
     unknown_vector_ends_the_run();
     commands_that_cannot_run();

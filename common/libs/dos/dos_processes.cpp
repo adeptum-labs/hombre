@@ -373,6 +373,9 @@ u32 DosOps::run_seg(Dos& d, Bus& b, u32 seglist, const char* args, u32 length, u
         cpu.d[i] = 0;
         cpu.a[i] = 0;
     }
+    // The command starts with the floating-point unit of a new task; the
+    // caller has its own back, a waiting exception included, with saved_cpu.
+    cpu.fpu = {};
     cpu.d[0] = n;
     // RunCommand's stack size is still in D2, where the startup code of some
     // compilers takes it from.
@@ -1786,6 +1789,7 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
         cpu.d[i] = 0;
         cpu.a[i] = 0;
     }
+    cpu.fpu = {};
     cpu.d[0] = length;
     cpu.d[2] = stack_bytes;  // as RunCommand leaves it
     cpu.a[0] = p.args;
@@ -1812,6 +1816,9 @@ bool Dos::run_command_in(u32 process, const char* path, const char* args, u32& r
     // A command that entered supervisor mode leaves it with its stacks: the
     // next one starts on one A7 in user mode, as a fresh task does.
     exec_->end_banked_stacks();
+    // Nor is an exception its last floating-point instruction left taken in
+    // the code that cleans up after it.
+    m_->cpu.fpu = {};
     // The process is back on its own stack: what runs in it from here on
     // does not touch the command's, which goes at the end.
     if (own_stack != 0) {
