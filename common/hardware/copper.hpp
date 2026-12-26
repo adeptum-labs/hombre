@@ -226,6 +226,7 @@ private:
     void fetch_lines_before(u64 pos);
     void fetch_line(u32 line, bool started);
     void apply_pending_modulo();
+    void note_pointer_write(u32 reg);
     void collide_lines_to(u32 last);
     void change_colour(u32 colour);
     void retake_line_palette();
@@ -247,10 +248,13 @@ private:
     // How far the beam has gone looking for the fetches' starts.
     u64 checked_ = 0;
     // How many planes the last line's fetch has still to add the modulos to,
-    // the clock its fetch ends at and the line it fetched: a BPLxPT the
-    // copper writes between the two gets the written value plus the modulo
-    // here, where the chips would also add the words yet to fetch.
+    // the clock its fetch ends at and the line it fetched; and of the planes
+    // whose pointer the copper wrote since, a bit each, with the bytes the
+    // fetch had yet to read of each then. A plane it had read all of has its
+    // modulo already, and keeps the written pointer.
     u32 pending_planes_ = 0;
+    u32 pending_written_ = 0;
+    u32 pending_left_[CustomChips::kBitplanes]{};
     u32 pending_line_ = 0;
     u64 pending_end_ = 0;
     // The colour clocks the last line's fetch took.

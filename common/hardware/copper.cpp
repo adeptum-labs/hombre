@@ -307,6 +307,7 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     done_lines_ = 0;
     checked_ = 0;
     pending_planes_ = 0;
+    pending_written_ = 0;
     pending_line_ = 0;
     pending_end_ = 0;
     busy_ = 0;
@@ -593,6 +594,7 @@ CopperBeam::Step CopperBeam::move(u32 reg, u16 value) {
         return Step::Next;
     }
     chips_->write_word(reg, value, frame_);
+    note_pointer_write(reg);
     if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0) {
         const u16 intena = chips_->intena();
         const u16 raised = static_cast<u16>(value & hold_lines_ & intena);
@@ -673,16 +675,35 @@ void CopperBeam::fetch_lines_before(u64 pos) {
     }
 }
 
+// The copper wrote reg while the last line's fetch has yet to end. The words
+// it reads after a pointer's low half is written move that pointer on.
+void CopperBeam::note_pointer_write(u32 reg) {
+    if (pending_planes_ == 0 || reg < CustomChips::BPL1PTH || reg > CustomChips::BPL8PTL ||
+        (reg & 2) == 0) {
+        return;
+    }
+    const u32 plane = (reg - CustomChips::BPL1PTH) / 4;
+    const u32 hpos = static_cast<u32>(pos_ - u64{pending_line_} * kLineClocks);
+    pending_written_ |= 1u << plane;
+    pending_left_[plane] = plane_bytes_left(slot_fetch_, slot_start_, plane, hpos);
+}
+
 // Adds the modulos the registers hold now to the pointers the last fetch left:
 // the chips add them as its last fetch of the line ends.
 void CopperBeam::apply_pending_modulo() {
     const bool bscan2 = chips_->has_aga() && (chips_->fmode() & CustomChips::kBscan2) != 0;
     for (u32 plane = 0; plane < pending_planes_; ++plane) {
+        const bool written = (pending_written_ >> plane & 1) != 0;
+        if (written && pending_left_[plane] == 0) {
+            continue;
+        }
         const u32 step = static_cast<u32>(
             static_cast<i16>(plane_modulo(*chips_, plane, pending_line_, bscan2)));
-        chips_->set_bplpt(plane, chips_->bplpt(plane) + step);
+        chips_->set_bplpt(plane, chips_->bplpt(plane) + step +
+                                     (written ? pending_left_[plane] : 0));
     }
     pending_planes_ = 0;
+    pending_written_ = 0;
 }
 
 // A processor's blits run on to where the line's fetch starts, through the

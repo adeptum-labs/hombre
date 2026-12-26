@@ -616,6 +616,42 @@ void the_modulo_applies_when_the_fetch_ends() {
     }
 }
 
+// Pointers the copper moves at the end of a line, while the line's last words
+// are still to be fetched: that fetch and the modulo move the written pointer
+// on, and one written after its plane's last slot stays as it is.
+void pointers_moved_before_the_last_fetch_move_on_with_it() {
+    constexpr u32 kLine = 0x50;
+    constexpr u32 kRow = 0x800;
+    Rig r(0x40000);
+    r.chips.set_chipset(Chipset::Aga);
+    enable_bitplanes(r);
+    // Eight high resolution planes in 64-bit words: eleven fetches a line,
+    // the last at colour clocks 0xD8 to 0xDF with plane 1 at its end, and
+    // modulos that take back the word fetched past the 80 bytes shown.
+    std::vector<u16> list{0x01FC, 3, 0x0100, 0x8210, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                          0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0xFFF8, 0x010A, 0xFFF8,
+                          (kLine << 8) | 0xC9, 0xFFFE};
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes + kRow;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+        r.put(at, {static_cast<u16>(0x1100 + plane)});
+        r.put(at + 80, {static_cast<u16>(0x2200 + plane)});
+    }
+    list.insert(list.end(), {0xFFFF, 0xFFFE});
+    u32 at = kList;
+    for (u16 word : list) {
+        r.put(at, {word});
+        at += 2;
+    }
+    r.run(kPalTiming);
+    for (u32 plane = 0; plane < CustomChips::kBitplanes; ++plane) {
+        CHECK_EQ(r.frame->bitplanes[kLine + 1].data[plane][0], 0x1100u + plane);
+        CHECK_EQ(r.frame->bitplanes[kLine + 2].data[plane][0], 0x2200u + plane);
+    }
+}
+
 // A WAIT past the fetch end, with no instruction after the fetch start before
 // it, leaves the line its old modulos.
 void a_modulo_moved_after_a_wait_past_the_fetch_waits_a_line() {
@@ -3055,6 +3091,7 @@ int main() {
     modulos_step_odd_and_even_planes();
     the_modulo_applies_when_the_fetch_ends();
     a_modulo_moved_after_a_wait_past_the_fetch_waits_a_line();
+    pointers_moved_before_the_last_fetch_move_on_with_it();
     the_window_and_the_fetch_place_the_pixels();
     copper_changes_colours_down_the_frame();
     plane_fetches_outside_chip_memory_read_zero();
