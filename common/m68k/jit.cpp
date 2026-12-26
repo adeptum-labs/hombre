@@ -512,39 +512,41 @@ usize emit_next(Emitter& e, const detail::NextBlock& next) {
     e.alu_rr(Alu::Xor, RAX, RAX, 32);
     e.ret();
 
-    usize ends[12]{};
+    usize ends[8]{};
     u32 end_count = 0;
     const auto end_if = [&](Cc cc) { ends[end_count++] = e.jcc_rel32(cc); };
+    const auto in_jit = [&](u64 at) { return static_cast<i32>(at - next.jit); };
 
     const usize at = e.size();
     e.mov_store(RBX, kOffPc, RAX, 32);
     e.mov_load(RSI, RBX, kLeft, 64);
     e.alu_ri(Alu::Sub, RSI, 1, 64);
     end_if(Cc::B);
-    // An odd address is the fault of run_chain's caller, and never a slot's
-    // that was dropped, which reads as one.
-    e.mov_rr(RCX, RAX, 32);
-    e.alu_ri(Alu::And, RCX, 1, 32);
-    end_if(Cc::NE);
+    e.mov_ri(R8, next.jit, 64);
+    // Whatever is set of all this ends the chain. An odd address is the fault
+    // of run_chain's caller, and never a slot's that was dropped, which reads
+    // as one.
     e.mov_load(RCX, RBX, kOffExit, 32);
     e.alu_rm(Alu::Or, RCX, RBX, __builtin_offsetof(ChainState, written), 32);
-    e.alu_rm(Alu::Or, RCX, RBX, __builtin_offsetof(ChainState, code_written), 8);
-    e.alu_rr(Alu::Or, RCX, RCX, 32);
+    e.movzx_load(RDX, RBX, __builtin_offsetof(ChainState, code_written), 8);
+    e.alu_rr(Alu::Or, RCX, RDX, 32);
+    e.movzx_load(RDX, R8, in_jit(next.stale), 8);
+    e.alu_rr(Alu::Or, RCX, RDX, 32);
+    e.mov_load(RDX, RBX, next.events, 32);
+    e.alu_rm(Alu::And, RDX, RBX, __builtin_offsetof(ChainState, next_events), 32);
+    e.alu_rr(Alu::Or, RCX, RDX, 32);
+    e.movzx_load(RDX, RBX, kOffSr, 16);
+    e.alu_ri(Alu::And, RDX, 0xC000, 32);
+    e.alu_rr(Alu::Or, RCX, RDX, 32);
+    e.mov_rr(RDX, RAX, 32);
+    e.alu_ri(Alu::And, RDX, 1, 32);
+    e.alu_rr(Alu::Or, RCX, RDX, 32);
     end_if(Cc::NE);
-    e.mov_load(RCX, RBX, kOffSr, 16);
-    e.alu_ri(Alu::And, RCX, 0xC000, 32);
-    end_if(Cc::NE);
-    e.mov_load(RCX, RBX, next.raw, 64);
+    e.mov_load(R10, RBX, next.raw, 64);
+    e.mov_rr(RCX, R10, 64);
     e.shift_i(Shift::Shr, RCX, 48, 64);
     e.alu_ri(Alu::Cmp, RCX, static_cast<i32>(kBusLookChip), 32);
     end_if(Cc::AE);
-    e.mov_load(RCX, RBX, next.events, 32);
-    e.alu_rm(Alu::And, RCX, RBX, __builtin_offsetof(ChainState, next_events), 32);
-    end_if(Cc::NE);
-    e.mov_ri(RCX, next.stale, 64);
-    e.mov_load(RCX, RCX, 0, 8);
-    e.alu_rr(Alu::Or, RCX, RCX, 8);
-    end_if(Cc::NE);
 
     // The slot in ECX, eight times it in EDI, the entry in RDX.
     e.mov_rr(RCX, RAX, 32);
@@ -554,8 +556,7 @@ usize emit_next(Emitter& e, const detail::NextBlock& next) {
     e.shift_i(Shift::Shr, RCX, static_cast<u8>(32 - next.slot_bits), 32);
     e.mov_rr(RDI, RCX, 32);
     e.shift_i(Shift::Shl, RDI, 3, 32);
-    e.mov_ri(R8, next.cache, 64);
-    e.mov_load_idx(RDX, R8, RDI, 64);
+    e.mov_load_idx(RDX, R8, RDI, 64, in_jit(next.cache));
     e.mov_rr(R9, RDX, 64);
     e.shift_i(Shift::Shr, R9, 32, 64);
     e.alu_rr(Alu::Cmp, R9, RAX, 32);
@@ -564,27 +565,24 @@ usize emit_next(Emitter& e, const detail::NextBlock& next) {
     end_if(Cc::E);
     // Looked at after the entry, as it is counted up before the entry is
     // written.
-    e.mov_ri(R8, next.published, 64);
-    e.mov_load(R8, R8, 0, 64);
-    e.alu_rm(Alu::Cmp, R8, RBX, __builtin_offsetof(ChainState, next_published), 64);
+    e.mov_load(R9, R8, in_jit(next.published), 64);
+    e.alu_rm(Alu::Cmp, R9, RBX, __builtin_offsetof(ChainState, next_published), 64);
     end_if(Cc::NE);
-    e.mov_ri(R8, next.idle, 64);
-    e.mov_load_idx(R8, R8, RCX, 8);
-    e.alu_rr(Alu::Or, R8, R8, 8);
+    e.mov_load_idx(R9, R8, RCX, 8, in_jit(next.idle));
+    e.alu_rr(Alu::Or, R9, R9, 8);
     end_if(Cc::NE);
 
     e.mov_store(RBX, kLeft, RSI, 64);
     e.mov_ri(RSI, 1, 32);
     e.alu_mr(Alu::Add, RBX, next.entered, RSI, 64);
     e.alu_rr(Alu::Add, RCX, RCX, 32);
-    e.mov_ri(R8, next.costs, 64);
-    e.mov_load_idx(RCX, R8, RCX, 16);
+    e.mov_load_idx(RCX, R8, RCX, 16, in_jit(next.costs));
     e.movzx(RCX, RCX, 16);
     e.alu_mr(Alu::Add, RBX, next.ran_cycles, RCX, 64);
-    e.mov_ri(R8, next.lanes, 64);
-    e.mov_load_idx(RCX, R8, RDI, 64);
+    e.mov_load_idx(RCX, R8, RDI, 64, in_jit(next.lanes));
     e.alu_rm(Alu::And, RCX, RBX, __builtin_offsetof(ChainState, next_lanes), 64);
-    e.alu_mr(Alu::Add, RBX, next.raw, RCX, 64);
+    e.alu_rr(Alu::Add, R10, RCX, 64);
+    e.mov_store(RBX, next.raw, R10, 64);
     e.mov_ri(RAX, next.exec, 64);
     e.alu_rr(Alu::Add, RAX, RDX, 64);
     e.ret();
@@ -602,8 +600,7 @@ usize emit_next(Emitter& e, const detail::NextBlock& next) {
 // Merges the CCR bits in ECX into sr under mask. With sticky_z, Z can only
 // be cleared: it stays set only if it was set before and ECX has it set.
 void emit_ccr_merge(Emitter& e, u32 mask, bool sticky_z) {
-    e.mov_load(RDX, RBX, kOffSr, 16);
-    e.movzx(RDX, RDX, 16);
+    e.movzx_load(RDX, RBX, kOffSr, 16);
     if (sticky_z) {
         e.mov_rr(RAX, RDX, 32);
         e.alu_ri(Alu::Or, RAX, static_cast<i32>(~kCcrZ), 32);
@@ -1512,7 +1509,7 @@ private:
 
     // EAX = 1 if the condition holds, else 0, with ZF set when it does not.
     void condition(u32 cond) {
-        e_.mov_load(RCX, RBX, kOffSr, 16);
+        e_.movzx_load(RCX, RBX, kOffSr, 16);
         e_.alu_ri(Alu::And, RCX, 15, 32);
         e_.mov_ri(RAX, kCondTable[cond & 15], 32);
         e_.shift_cl(Shift::Shr, RAX, 32);
@@ -2823,6 +2820,7 @@ detail::NextBlock Jit::next_block(const CodeRegion& region) const {
         return static_cast<i32>(member) - static_cast<i32>(__builtin_offsetof(Core, chain));
     };
     detail::NextBlock next{};
+    next.jit = reinterpret_cast<u64>(this);
     next.cache = reinterpret_cast<u64>(cache_);
     next.costs = reinterpret_cast<u64>(pace_cost_);
     next.lanes = reinterpret_cast<u64>(pace_lanes_);

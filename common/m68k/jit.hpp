@@ -246,6 +246,7 @@ struct ChainState {
 
 // Where the routine that goes from block to block finds what it looks at.
 struct NextBlock {
+    u64 jit = 0;
     u64 cache = 0;
     u64 costs = 0;
     u64 lanes = 0;

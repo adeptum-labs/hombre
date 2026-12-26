@@ -79,10 +79,10 @@ public:
         modrm_mem(s, base, disp, false, 0);
     }
 
-    void mov_load_idx(Reg d, Reg base, Reg index, unsigned bits) {
+    void mov_load_idx(Reg d, Reg base, Reg index, unsigned bits, i32 disp = 0) {
         prefix_mem(bits, d, base, index);
         byte(bits == 8 ? 0x8A : 0x8B);
-        modrm_mem(d, base, 0, true, index);
+        modrm_mem(d, base, disp, true, index);
     }
 
     void mov_store_idx(Reg base, Reg index, Reg s, unsigned bits) {
@@ -160,6 +160,14 @@ public:
         byte(0x0F);
         byte(from_bits == 8 ? 0xB6 : 0xB7);
         modrm_reg(d, s);
+    }
+
+    // d = [base + disp], 8 or 16 bits of it, with zeros above.
+    void movzx_load(Reg d, Reg base, i32 disp, unsigned from_bits) {
+        prefix_mem(32, d, base, 0);
+        byte(0x0F);
+        byte(from_bits == 8 ? 0xB6 : 0xB7);
+        modrm_mem(d, base, disp, false, 0);
     }
 
     void movsx(Reg d, Reg s, unsigned from_bits) {
