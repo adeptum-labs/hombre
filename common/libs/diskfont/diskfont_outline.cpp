@@ -532,8 +532,10 @@ void DiskFont::close_outline(u32 font, u32 list) {
 // --- a bitmap font of an outline -------------------------------------------
 
 // The family's outline drawn in the height, dots and styles asked for, as a
-// font in memory, opened. 0 when the engine cannot do it.
-u32 DiskFont::draw_outline(const Family& family, const Request& request) {
+// font in memory, opened. missing are the styles a bitmap of the height lacks,
+// 0 without such a bitmap. 0 when the engine cannot do it, or has none of them
+// to add.
+u32 DiskFont::draw_outline(const Family& family, const Request& request, u32 missing) {
     if (request.y_size > raster::kMaxFontRows) {
         return 0;  // more than Text draws
     }
@@ -607,6 +609,9 @@ u32 DiskFont::draw_outline(const Family& family, const Request& request) {
         (ask(kObtainInfo, {{kUnderLined, kBroken}}) ||
          ask(kObtainInfo, {{kUnderLined, kSolid}}))) {
         style |= ndk::FSF_UNDERLINED;
+    }
+    if (missing != 0 && (style & missing) == 0) {
+        return 0;
     }
     // Made before with the styles it can have, since the request asked for
     // one the engine cannot give.

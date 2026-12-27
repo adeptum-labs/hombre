@@ -581,7 +581,9 @@ u32 DiskFont::open_font(u32 attr) {
         }
     }
 
-    bool drawn = false;
+    // Whether the engines were asked for the height, and for more styles.
+    bool tried_height = false;
+    bool tried_styles = false;
     while (!ended()) {
         Family* from = nullptr;
         Size* best = nullptr;
@@ -607,11 +609,12 @@ u32 DiskFont::open_font(u32 attr) {
                                : font != 0
                                    ? Bus(*machine_).r8(font + ndk::tf_Style)
                                    : 0;
-        const bool styled = (request.style & kDrawnStyles & ~best_style) == 0;
-        if ((!best_fits || !styled) && !request.designed() && !drawn) {
-            drawn = true;
+        const u32 missing = best_fits ? request.style & kDrawnStyles & ~best_style : 0;
+        bool& tried = best_fits ? tried_styles : tried_height;
+        if ((!best_fits || missing != 0) && !request.designed() && !tried) {
+            tried = true;
             for (const Family& family : families) {
-                const u32 made = family.outline ? draw_outline(family, request) : 0;
+                const u32 made = family.outline ? draw_outline(family, request, missing) : 0;
                 if (made != 0) {
                     graphics_->close_font(font);
                     return made;

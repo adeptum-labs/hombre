@@ -168,7 +168,7 @@ private:
     void close_outline(u32 outline, u32 list);
     u32 engine_library(const char* name, u32 list);
     void release_engine_library(u32 library, u32 list);
-    u32 draw_outline(const Family& family, const Request& request);
+    u32 draw_outline(const Family& family, const Request& request, u32 missing);
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;

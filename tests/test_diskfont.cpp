@@ -1162,6 +1162,31 @@ void a_font_is_kept_while_it_is_weighed() {
     CHECK_EQ(r.get16(other + tf_Accessors), 0u);
 }
 
+// The outline takes the place of a bitmap of the height asked for only with a
+// style the bitmap does not have.
+void a_style_the_engine_refuses_keeps_the_bitmap() {
+    Rig r;
+    write("RAM:Fonts/test/24", font_file({.rows = 24}));
+    write("RAM:Fonts/test.font", contents_file({{"test/24", 24}}, 0x0F03));
+    write("RAM:Fonts/test.otag", otag_file({10}));
+    const u32 bitmap = r.open("test.font", 24);
+    CHECK_EQ(r.get8(bitmap + tf_Flags), kDesigned);
+    g_engine.refuse_embolden = true;
+    CHECK_EQ(r.open("test.font", 24, FSF_BOLD), bitmap);
+    CHECK_EQ(r.open("test.font", 24), bitmap);
+    const u32 slanted = r.open("test.font", 24, FSF_BOLD | FSF_ITALIC);
+    CHECK_EQ(r.get8(slanted + tf_Style) & 0x0F, FSF_ITALIC);
+    g_engine.refuse_embolden = false;
+    const u32 bold = r.open("test.font", 24, FSF_BOLD);
+    CHECK_EQ(r.get8(bold + tf_Style) & 0x0F, FSF_BOLD);
+
+    drawer("RAM:Fonts/plain");
+    write("RAM:Fonts/plain/24", font_file({.rows = 24}));
+    write("RAM:Fonts/plain.font", contents_file({{"plain/24", 24}}, 0x0F03));
+    write("RAM:Fonts/plain.otag", otag_file({10}, {{0x80002019, FSF_BOLD}}));
+    CHECK_EQ(r.get8(r.open("plain.font", 24, FSF_BOLD) + tf_Flags), kDesigned);
+}
+
 // A font made for dots of another shape does not serve who names none.
 void a_stretched_font_is_not_given_to_others() {
     Rig r;
@@ -1209,6 +1234,7 @@ int main() {
     latin_1_is_the_character_set();
     sizes_out_of_reason_take_no_memory();
     a_font_is_kept_while_it_is_weighed();
+    a_style_the_engine_refuses_keeps_the_bitmap();
     a_stretched_font_is_not_given_to_others();
     return check::finish("test_diskfont");
 }
