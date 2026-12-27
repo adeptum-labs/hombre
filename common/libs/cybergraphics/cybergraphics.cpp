@@ -46,9 +46,9 @@ using namespace cyber;
 
 constexpr u32 kAllOnes = 0xFFFFFFFF;
 
-// Pixels have no alpha but in RECTFMT_RAW, a single one is written on deep
-// bitmaps only and always read as a colour.
-constexpr rtg::Rules kRules{};
+// Pixels have no alpha but in RECTFMT_RAW, and a single one is always read as
+// a colour.
+constexpr rtg::Rules kRules{.large_bitmaps = true, .writes_planar_pixel = true};
 
 static_assert(rtg::from_rectfmt(RECTFMT_RGB) == rtg::ArrayFormat::R8G8B8);
 static_assert(rtg::from_rectfmt(RECTFMT_RGBA) == rtg::ArrayFormat::R8G8B8A8);

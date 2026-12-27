@@ -568,7 +568,9 @@ void read_write_rgb_pixel() {
     r.cpu().a[1] = kRp2;
     r.cpu().d[0] = 0;
     r.cpu().d[1] = 0;
-    CHECK_EQ(result_cyber(r, c, lvo::ReadRGBPixel), 0x00FFFFFFu);
+    CHECK_EQ(result_cyber(r, c, lvo::ReadRGBPixel), 0x00000000u);
+    CHECK_EQ(read_pen(r, kRp2, 0, 0), 1u);
+    CHECK_EQ(read_pen(r, kRp2, 1, 0), 0u);
 }
 
 void move_pixel_array_overlap() {
@@ -799,17 +801,106 @@ void arrays_on_pens() {
     }
 }
 
-// Places are unsigned words, so none lies before the RastPort, and a bitmap
-// of more than 4096 rows is not drawn on.
-void places_are_unsigned_and_bitmaps_limited() {
+u32 read_rgb(GfxRig& r, CyberGraphics& c, u32 rp, u32 x, u32 y) {
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = x;
+    r.cpu().d[1] = y;
+    return result_cyber(r, c, lvo::ReadRGBPixel);
+}
+
+void write_rgb(GfxRig& r, CyberGraphics& c, u32 rp, u32 x, u32 y, u32 colour) {
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = x;
+    r.cpu().d[1] = y;
+    r.cpu().d[2] = colour;
+    CHECK_EQ(result_cyber(r, c, lvo::WriteRGBPixel), 0u);
+}
+
+// Places are unsigned words, so none lies before the RastPort.
+void places_are_unsigned() {
     GfxRig r;
     CyberGraphics c;
     CHECK(c.init(r.machine, r.exec, r.graphics));
     make_rastport(r, kRp, deep_bitmap(r, 8, 4, PixFmt::Argb32));
     CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 0xFFFF, 0, 4, 1), 0u);
-    make_rastport(r, kRp, deep_bitmap(r, 2, 6000, PixFmt::Argb32));
-    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 0, 0, 1, 1), 0u);
-    CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_ARGB, kRp, 0, 0, 1, 1), 0u);
+}
+
+// A bitmap may be higher than what other drawing works on.
+void deep_bitmaps_reach_past_4096_rows() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 bm = deep_bitmap(r, 2, 6000, PixFmt::Argb32);
+    make_rastport(r, kRp, bm);
+    r.put32(kArray, 0x00123456);
+    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 1, 5999, 1, 1), 1u);
+    CHECK_EQ(value_at(r, bm, 1, 5999), 0xFF123456u);
+    r.put32(kArray, 0);
+    CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_ARGB, kRp, 1, 5999, 1, 1), 1u);
+    CHECK_EQ(r.get32(kArray), 0x00123456u);
+    // The row past the last one is still outside.
+    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 1, 6000, 1, 1), 0u);
+}
+
+// The same on planes, higher than 4096 rows or with more than 512 bytes in a
+// row. graphics.library's ReadPixel does not reach there, so the plane is read.
+void planar_bitmaps_reach_past_4096_rows_and_pixels() {
+    struct Size {
+        u32 width;
+        u32 height;
+    };
+    for (const Size size : {Size{16, 6000}, Size{4112, 2}}) {
+        GfxRig r;
+        CyberGraphics c;
+        CHECK(c.init(r.machine, r.exec, r.graphics));
+        const u32 bm = alloc_bitmap(r, size.width, size.height, 3);
+        make_rastport(r, kRp, bm);
+        const u32 x = size.width - 1;
+        const u32 y = size.height - 1;
+        const u32 at = y * r.get16(bm + ndk::bm_BytesPerRow) + (x >> 3);
+        const u32 plane0 = r.get32(bm + ndk::bm_Planes);
+        const u32 plane1 = r.get32(bm + ndk::bm_Planes + 4);
+        // White is pen 2 of the default palette, black pen 1.
+        write_rgb(r, c, kRp, x, y, 0x00FFFFFF);
+        CHECK_EQ(r.get8(plane0 + at), 0u);
+        CHECK_EQ(r.get8(plane1 + at), 1u);
+        CHECK_EQ(read_rgb(r, c, kRp, x, y), 0x00FFFFFFu);
+        r.cpu().a[1] = kRp;
+        r.cpu().d[0] = x;
+        r.cpu().d[1] = y;
+        r.cpu().d[2] = 1;
+        r.cpu().d[3] = 1;
+        r.cpu().d[4] = 0x00000000;
+        CHECK_EQ(result_cyber(r, c, lvo::FillPixelArray), 1u);
+        CHECK_EQ(r.get8(plane0 + at), 1u);
+        CHECK_EQ(r.get8(plane1 + at), 0u);
+    }
+}
+
+// Past 16384 rows or 2048 bytes in a row of a plane nothing is drawn, and
+// planes that do not fit in guest memory are a bus error, not a crash.
+void larger_bitmaps_than_a_blit_takes_are_left_alone() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 bm = alloc_bitmap(r, 16, 8, 1);
+    make_rastport(r, kRp, bm);
+    const u32 plane = r.get32(bm + ndk::bm_Planes);
+    const auto refused = [&](u32 bytes_per_row, u32 rows) {
+        r.put16(bm + ndk::bm_BytesPerRow, bytes_per_row);
+        r.put16(bm + ndk::bm_Rows, rows);
+        write_rgb(r, c, kRp, 0, 0, 0x00000000);
+        CHECK_EQ(r.get8(plane), 0u);
+        CHECK_EQ(read_rgb(r, c, kRp, 0, 0), 0xFFFFFFFFu);
+    };
+    refused(2, 16385);
+    refused(2050, 8);
+    r.put16(bm + ndk::bm_BytesPerRow, 2048);
+    r.put16(bm + ndk::bm_Rows, 10000);
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    CHECK_EQ(call_cyber(r, c, lvo::ReadRGBPixel), ExitReason::BusError);
 }
 
 // A layer over the whole bitmap whose region is [1, 2] and [5, 5] of rows 0
@@ -934,7 +1025,10 @@ int main() {
     extract_color();
     arrays_have_no_alpha_but_raw();
     arrays_on_pens();
-    places_are_unsigned_and_bitmaps_limited();
+    places_are_unsigned();
+    deep_bitmaps_reach_past_4096_rows();
+    planar_bitmaps_reach_past_4096_rows_and_pixels();
+    larger_bitmaps_than_a_blit_takes_are_left_alone();
     a_region_clips_every_operation();
     best_cmode_is_the_smallest_or_the_largest();
     return check::finish("test_cybergraphics");
