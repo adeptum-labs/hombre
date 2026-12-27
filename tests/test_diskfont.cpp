@@ -1284,6 +1284,24 @@ void control_tags_of_a_contents_file_are_not_passed_on() {
     }
 }
 
+void a_font_in_two_directories_is_listed_once() {
+    Rig r;
+    two_sizes();
+    drawer("RAM:More");
+    const TagList tags = {{kDeviceDpi, 72u << 16 | 72}};
+    write("RAM:More/TEST.font", contents_file({{"test/8", 8},
+                                               {"test/8b", 8, FSF_BOLD},
+                                               {"test/8t", 8, 0, kDesigned, tags},
+                                               {"test/9", 9}},
+                                              0x0F02));
+    r.assign("RAM:More", dos_lvo::AssignAdd);
+    const std::vector<Listed> fonts = avail(r, 0x10002);
+    CHECK_EQ(fonts.size(), 5u);
+    CHECK(fonts[0].name == "test.font" && fonts[0].rows == 8);
+    CHECK(fonts[1].name == "test.font" && fonts[1].rows == 16);
+    CHECK(fonts[2].name == "TEST.font" && (fonts[2].style & FSF_BOLD) != 0);
+}
+
 }
 
 int main() {
@@ -1317,5 +1335,6 @@ int main() {
     a_font_opens_when_closed_ones_hold_the_memory();
     a_stretched_font_is_not_given_to_others();
     control_tags_of_a_contents_file_are_not_passed_on();
+    a_font_in_two_directories_is_listed_once();
     return check::finish("test_diskfont");
 }

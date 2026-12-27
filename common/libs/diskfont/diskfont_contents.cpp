@@ -26,6 +26,7 @@
 #include "../dos/dos_lvo.hpp"
 
 #include <algorithm>
+#include <utility>
 
 // The directories of FONTS:, their font contents files, and AvailFonts, which
 // lists them.
@@ -69,6 +70,43 @@ void collect(void* ctx, const char* name, bool is_dir) {
     if (!is_dir) {
         static_cast<std::vector<Text>*>(ctx)->push_back(Text(name));
     }
+}
+
+// Leaves out each font after the first of the same name, height, style and
+// tags, as another directory of FONTS: may have it too.
+void drop_repeated(std::vector<Found>& fonts) {
+    const auto order = [&fonts](u32 i, u32 j) {
+        const Found& x = fonts[i];
+        const Found& y = fonts[j];
+        i64 way = compare(x.name.c_str(), y.name.c_str());
+        way = way != 0 ? way : i64{x.y_size} - y.y_size;
+        way = way != 0 ? way : i64{x.style} - y.style;
+        way = way != 0 ? way : static_cast<i64>(x.tags.size()) - static_cast<i64>(y.tags.size());
+        for (usize t = 0; way == 0 && t < x.tags.size(); ++t) {
+            way = i64{x.tags[t].tag} - y.tags[t].tag;
+            way = way != 0 ? way : i64{x.tags[t].data} - y.tags[t].data;
+        }
+        return way;
+    };
+    std::vector<u32> sorted;
+    for (u32 i = 0; i < fonts.size(); ++i) {
+        sorted.push_back(i);
+    }
+    std::sort(sorted.begin(), sorted.end(), [&order](u32 i, u32 j) {
+        const i64 way = order(i, j);
+        return way != 0 ? way < 0 : i < j;
+    });
+    std::vector<u8> repeated(fonts.size());
+    for (usize i = 1; i < sorted.size(); ++i) {
+        repeated[sorted[i]] = order(sorted[i - 1], sorted[i]) == 0 ? 1 : 0;
+    }
+    std::vector<Found> kept;
+    for (usize i = 0; i < fonts.size(); ++i) {
+        if (repeated[i] == 0) {
+            kept.push_back(std::move(fonts[i]));
+        }
+    }
+    fonts = std::move(kept);
 }
 
 bool contains(const std::vector<Text>& names, const Text& wanted) {
@@ -289,6 +327,7 @@ u32 DiskFont::avail_fonts(u32 buffer, u32 room, u32 flags) {
         }
     }
     if ((flags & kDisk) != 0) {
+        std::vector<Found> on_disk;
         std::vector<Family> families;
         disk_families(families);
         const bool types = (flags & kTypes) != 0;
@@ -310,7 +349,7 @@ u32 DiskFont::avail_fonts(u32 buffer, u32 room, u32 flags) {
                 f.style = size.style;
                 f.flags = size.flags;
                 f.tags = size.tags;
-                found.push_back(f);
+                on_disk.push_back(f);
             }
             const bool any_height =
                 types || (flags & (kOutlines | kScaled)) == (kOutlines | kScaled);
@@ -319,9 +358,11 @@ u32 DiskFont::avail_fonts(u32 buffer, u32 room, u32 flags) {
                 f.type = types ? kDisk | kOutlines | kScaled : kDisk;
                 f.name = family.name;
                 f.flags = ndk::FPF_DISKFONT;
-                found.push_back(f);
+                on_disk.push_back(f);
             }
         }
+        drop_repeated(on_disk);
+        found.insert(found.end(), on_disk.begin(), on_disk.end());
     }
     if (!b.ok() || ended()) {
         return 0;
