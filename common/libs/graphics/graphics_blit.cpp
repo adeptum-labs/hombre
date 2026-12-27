@@ -166,6 +166,105 @@ void GraphicsNatives::blt_clear(void*, Machine& m) {
     }
 }
 
+namespace {
+
+// struct BitScaleArgs (graphics/scale.h).
+constexpr u32 bsa_SrcX = 0;
+constexpr u32 bsa_SrcY = 2;
+constexpr u32 bsa_SrcWidth = 4;
+constexpr u32 bsa_SrcHeight = 6;
+constexpr u32 bsa_XSrcFactor = 8;
+constexpr u32 bsa_YSrcFactor = 10;
+constexpr u32 bsa_DestX = 12;
+constexpr u32 bsa_DestY = 14;
+constexpr u32 bsa_DestWidth = 16;
+constexpr u32 bsa_DestHeight = 18;
+constexpr u32 bsa_XDestFactor = 20;
+constexpr u32 bsa_YDestFactor = 22;
+constexpr u32 bsa_SrcBitMap = 24;
+constexpr u32 bsa_DestBitMap = 28;
+
+u32 scaled(u32 size, u32 numerator, u32 denominator) {
+    return denominator != 0 ? (size * numerator / denominator) & 0xFFFF : 0;
+}
+
+void copy_pixel(Bus& b, const raster::Bitmap& src, u32 sx, u32 sy, const raster::Bitmap& dst,
+                u32 dx, u32 dy) {
+    if (src.deep && dst.deep) {
+        const u32 value = raster::chunky::read_value(b, src, sx, sy);
+        raster::chunky::write_value(b, dst, dx, dy,
+                            src.fmt == dst.fmt
+                                ? value
+                                : raster::chunky::rgb_value(dst, raster::chunky::value_rgb(src, value)));
+        return;
+    }
+    raster::write_pixel(b, dst, static_cast<i32>(dx), static_cast<i32>(dy),
+                        raster::read_pixel(b, src, static_cast<i32>(sx), static_cast<i32>(sy)));
+}
+
+// The pixel of a source side the pixel at at of a scaled one shows: the one
+// under its middle.
+u32 scale_source(u32 at, u32 source, u32 dest) {
+    return static_cast<u32>((u64{at} * 2 + 1) * source / (u64{dest} * 2));
+}
+
+}
+
+// ScalerDiv(factor D0, numerator D1, denominator D2).
+void GraphicsNatives::scaler_div(void*, Machine& m) {
+    native::set_result(m, scaled(m.cpu.d[0] & 0xFFFF, m.cpu.d[1] & 0xFFFF, m.cpu.d[2] & 0xFFFF));
+}
+
+// BitMapScale(args A0): a rectangle of one bitmap at another size in
+// another. A pixel keeps its pen, or its colour between deep bitmaps.
+void GraphicsNatives::bitmap_scale(void* ctx, Machine& m) {
+    const raster::AccelGuard accel;
+    Graphics& g = of(ctx);
+    Bus b(m);
+    const u32 args = m.cpu.a[0];
+    const auto word = [&](u32 at) { return b.r16(args + at); };
+    const u32 src_w = word(bsa_SrcWidth);
+    const u32 src_h = word(bsa_SrcHeight);
+    const u32 width = scaled(src_w, word(bsa_XDestFactor), word(bsa_XSrcFactor));
+    const u32 height = scaled(src_h, word(bsa_YDestFactor), word(bsa_YSrcFactor));
+    b.w16(args + bsa_DestWidth, width);
+    b.w16(args + bsa_DestHeight, height);
+    const u32 dst_addr = b.r32(args + bsa_DestBitMap);
+    const DrawLock lock(g, 0, dst_addr);
+    raster::Bitmap src{};
+    View v{};
+    v.bitmap_addr = dst_addr;
+    if (!lock || !b.ok() ||
+        !raster::load_bitmap(b, b.r32(args + bsa_SrcBitMap), src, raster::kMaxBlitBytesPerRow,
+                             raster::kMaxBlitRows) ||
+        !raster::load_bitmap(b, dst_addr, v.bitmap, raster::kMaxBlitBytesPerRow,
+                             raster::kMaxBlitRows)) {
+        return;
+    }
+    const u32 sx = word(bsa_SrcX);
+    const u32 sy = word(bsa_SrcY);
+    const u32 dx = word(bsa_DestX);
+    const u32 dy = word(bsa_DestY);
+    const raster::Bitmap& dst = v.bitmap;
+    const u32 dst_w = static_cast<u32>(raster::pixel_width(dst));
+    const u32 columns = dx < dst_w ? std::min(width, dst_w - dx) : 0;
+    const u32 rows = dy < dst.rows ? std::min(height, static_cast<u32>(dst.rows) - dy) : 0;
+    for (u32 row = 0; row < rows && b.ok(); ++row) {
+        const u32 from_y = sy + scale_source(row, src_h, height);
+        for (u32 column = 0; column < columns; ++column) {
+            const u32 from_x = sx + scale_source(column, src_w, width);
+            if (from_x < raster::pixel_width(src) && from_y < src.rows) {
+                copy_pixel(b, src, from_x, from_y, dst, dx + column, dy + row);
+            }
+        }
+    }
+    if (b.ok() && columns != 0 && rows != 0) {
+        report(g.display_, m, v,
+               Rect{static_cast<i32>(dx), static_cast<i32>(dy),
+                    static_cast<i32>(dx + columns - 1), static_cast<i32>(dy + rows - 1)});
+    }
+}
+
 // BltTemplate(source A0, bit x D0, modulo D1, rp A1, x D2, y D3, width
 // D4, height D5): a one-bit template drawn with the rastport's pens and
 // draw mode, as text is: set bits in the foreground pen, clear ones in

@@ -393,6 +393,9 @@ struct GraphicsNatives {
 
     static void blt_clear(void*, Machine& m);
 
+    static void bitmap_scale(void* ctx, Machine& m);
+    static void scaler_div(void*, Machine& m);
+
     static void init_tmp_ras(void*, Machine& m);
 
     static void rect_fill(void* ctx, Machine& m);

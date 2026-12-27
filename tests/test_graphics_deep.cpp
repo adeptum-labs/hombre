@@ -24,6 +24,8 @@
 
 #include "gfx_rig.hpp"
 
+#include <vector>
+
 using namespace gfx_test;
 using hombre::PixFmt;
 namespace ndk = hombre::ndk;
@@ -186,6 +188,83 @@ void blt_bitmap_between_deep_and_planar() {
     rect_fill(r, kSrcRp, 0, 0, 3, 3);
     blt(planar, 0, dst, 0, 0xC0);
     CHECK_EQ(value_at(r, dst, 1, 1), 0xFFFFFFFFu);
+}
+
+// BitMapScale: the pixel under the middle of each new one, between bitmaps
+// of any kind, and never past either; ScalerDiv tells the size it makes.
+void bitmaps_scale() {
+    GfxRig r;
+    const u32 src = r.graphics.alloc_deep_bitmap(8, 4, PixFmt::Argb32);
+    const u32 dst = r.graphics.alloc_deep_bitmap(16, 8, PixFmt::Argb32);
+    rastport(r, kRp, src);
+    set_pen(r, kRp, 2);
+    rect_fill(r, kRp, 0, 0, 3, 1);
+    const auto scale = [&](u32 from, u32 to, const std::vector<u32>& words) {
+        for (u32 i = 0; i < words.size(); ++i) {
+            r.put16(kArray + i * 2, words[i]);
+        }
+        r.put32(kArray + 24, from);
+        r.put32(kArray + 28, to);
+        r.put32(kArray + 32, 0);
+        r.cpu().a[0] = kArray;
+        CHECK_EQ(r.call(Base::Graphics, lvo::BitMapScale), ExitReason::Halt);
+    };
+    // Twice as large: x, y, width, height, factors, x, y, size, factors.
+    scale(src, dst, {0, 0, 8, 4, 4, 1, 0, 0, 0, 0, 8, 2});
+    CHECK_EQ(r.get16(kArray + 16), 16u);
+    CHECK_EQ(r.get16(kArray + 18), 8u);
+    CHECK_EQ(value_at(r, dst, 7, 3), 0xFFFFFFFFu);
+    CHECK_EQ(value_at(r, dst, 8, 3), 0u);
+    CHECK_EQ(value_at(r, dst, 7, 4), 0u);
+    // Half as large, from a corner, to a place that cuts it off.
+    scale(src, dst, {2, 0, 4, 4, 2, 2, 15, 0, 0, 0, 1, 1});
+    CHECK_EQ(r.get16(kArray + 16), 2u);
+    CHECK_EQ(value_at(r, dst, 15, 0), 0xFFFFFFFFu);
+    CHECK_EQ(value_at(r, dst, 15, 1), 0u);
+    // A source past its bitmap, or a factor of 0, leaves the rest.
+    scale(src, dst, {4, 0, 8, 4, 1, 1, 0, 0, 0, 0, 1, 1});
+    CHECK_EQ(value_at(r, dst, 0, 0), 0u);
+    CHECK_EQ(value_at(r, dst, 4, 0), 0xFFFFFFFFu);
+    scale(src, dst, {0, 0, 8, 4, 0, 1, 0, 0, 0, 0, 1, 1});
+    CHECK_EQ(r.get16(kArray + 16), 0u);
+    CHECK_EQ(value_at(r, dst, 0, 0), 0u);
+
+    // Planar to planar keeps the pen.
+    const auto planar = [&] {
+        r.cpu().d[0] = 32;
+        r.cpu().d[1] = 16;
+        r.cpu().d[2] = 2;
+        r.cpu().d[3] = ndk::BMF_CLEAR;
+        r.cpu().a[0] = 0;
+        return r.result(Base::Graphics, lvo::AllocBitMap);
+    };
+    const u32 small = planar();
+    const u32 large = planar();
+    rastport(r, kSrcRp, small);
+    set_pen(r, kSrcRp, 3);
+    rect_fill(r, kSrcRp, 1, 0, 1, 0);
+    scale(small, large, {0, 0, 4, 2, 1, 1, 3, 1, 0, 0, 3, 3});
+    rastport(r, kRp, large);
+    const auto pen = [&r](u32 x, u32 y) {
+        r.cpu().a[1] = kRp;
+        r.cpu().d[0] = x;
+        r.cpu().d[1] = y;
+        return r.result(Base::Graphics, lvo::ReadPixel);
+    };
+    CHECK_EQ(pen(5, 1), 0u);
+    CHECK_EQ(pen(6, 1), 3u);
+    CHECK_EQ(pen(8, 3), 3u);
+    CHECK_EQ(pen(9, 3), 0u);
+    CHECK_EQ(pen(8, 4), 0u);
+
+    r.cpu().d[0] = 100;
+    r.cpu().d[1] = 2;
+    r.cpu().d[2] = 3;
+    CHECK_EQ(r.result(Base::Graphics, lvo::ScalerDiv), 66u);
+    r.cpu().d[0] = 100;
+    r.cpu().d[1] = 2;
+    r.cpu().d[2] = 0;
+    CHECK_EQ(r.result(Base::Graphics, lvo::ScalerDiv), 0u);
 }
 
 void write_chunky_pixels_maps_pens() {
@@ -711,6 +790,7 @@ int main() {
     rect_fill_and_read_pixel_on_deep_rastports();
     draw_and_text_on_deep_rastport();
     blt_bitmap_between_deep_and_planar();
+    bitmaps_scale();
     write_chunky_pixels_maps_pens();
     pixel_array8_round_trip();
     setrgb32_does_not_recolour_drawn_pixels();

@@ -242,6 +242,8 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
      "BltBitMapRastPort"},
     {graphics_lvo::BltMaskBitMapRastPort, GraphicsNatives::blt_mask_bitmap_rastport,
      "BltMaskBitMapRastPort"},
+    {graphics_lvo::BitMapScale, GraphicsNatives::bitmap_scale, "BitMapScale"},
+    {graphics_lvo::ScalerDiv, GraphicsNatives::scaler_div, "ScalerDiv"},
     {graphics_lvo::BltClear, GraphicsNatives::blt_clear, "BltClear"},
     {graphics_lvo::NewRegion, GraphicsNatives::new_region, "NewRegion"},
     {graphics_lvo::DisposeRegion, GraphicsNatives::dispose_region, "DisposeRegion"},
