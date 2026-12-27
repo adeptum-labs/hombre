@@ -23,11 +23,8 @@
 
 #pragma once
 
-#include "../../m68k/cpu.hpp"
-#include "../../types.hpp"
-#include "../exec/exec.hpp"
-#include "../gfx.hpp"
-#include "../native.hpp"
+#include "../../gfx.hpp"
+#include "class_library.hpp"
 #include "clicktab_lvo.hpp"
 
 #include <vector>
@@ -41,16 +38,12 @@
 
 namespace hombre {
 
-class Graphics;
-class Intuition;
-
-class ClickTab {
+class ClickTab : public reaction::ClassLibrary {
 public:
     static constexpr const char* kLeaf = "clicktab.gadget";
     static constexpr const char* kDir = "gadgets/";
 
-    // Registers the library with exec's providers. False if exec has no
-    // provider left.
+    // Registers the library with exec's providers.
     // helper: makes the class library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics);
 
@@ -116,16 +109,13 @@ private:
         Rect page{0, 0, -1, -1};
     };
 
-    static u32 make_library(void* ctx);
     static u32 dispatch(void* ctx, u32 cl, u32 object, u32 msg);
-    static void open(void* ctx, m68k::Machine& m);
     static void get_class_vector(void* ctx, m68k::Machine& m);
     static void alloc_node_vector(void* ctx, m68k::Machine& m);
     static void free_node_vector(void* ctx, m68k::Machine& m);
     static void set_node_attrs_vector(void* ctx, m68k::Machine& m);
     static void get_node_attrs_vector(void* ctx, m68k::Machine& m);
 
-    bool ensure_class(m68k::Machine& m);
     u32 get_class_body() const;
     u32 alloc_node_body(u32 tags);
     void free_node_body(u32 node);
@@ -144,7 +134,6 @@ private:
     void layout_tabs(native::Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
                      Layout& out) const;
     i32 page_height(native::Bus& b, u32 page) const;
-    Rect gadget_box(native::Bus& b, u32 object, const Rect& domain) const;
     bool hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const;
     void render_layout(native::Bus& b, u32 object, u32 info, Layout& out) const;
     void render(native::Bus& b, u32 object, u32 info, u32 into = 0);
@@ -152,14 +141,6 @@ private:
                    i32 origin_x, i32 origin_y);
     bool drawing(u32 task, u32 object) const;
 
-    m68k::Machine* machine_ = nullptr;
-    Exec* exec_ = nullptr;
-    Intuition* intuition_ = nullptr;
-    Graphics* graphics_ = nullptr;
-    NativeVector vectors_[9]{};
-    FunctionSlot slots_[9]{};
-    u32 base_ = 0;
-    u32 class_ = 0;
     // The gadgets each task is rendering now, so that a page group that
     // leads back to one of them is not drawn inside it.
     struct Drawing {

@@ -197,9 +197,9 @@ def counted(root, texts, findings):
             n = len(re.findall(r"\b%s\b" % symbol, plain))
             if n:
                 counts[(symbol, name)] = n
-        # A library's header is in libs/ or in its own directory below it.
-        if path.suffix != ".hpp" or "libs" not in (path.parent.name,
-                                                    path.parent.parent.name):
+        # A library's header is in libs/ or in its own directory below it,
+        # which may have parts.
+        if path.suffix != ".hpp" or "libs" not in [p.name for p in list(path.parents)[:3]]:
             continue
         for line, method, tag, cls in library_methods(text):
             if tag is None:

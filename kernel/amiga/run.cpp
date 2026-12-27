@@ -54,7 +54,7 @@
 #include "../../common/dos_date.hpp"
 #include "../../common/hardware/rom_image.hpp"
 #include "../../common/libs/battclock_resource/battclock_resource.hpp"
-#include "../../common/libs/clicktab/clicktab.hpp"
+#include "../../common/libs/sombrero/reaction/clicktab.hpp"
 #include "../../common/libs/console_device/console_device.hpp"
 #include "../../common/libs/cybergraphics/cybergraphics.hpp"
 #include "../../common/libs/diskfont/diskfont.hpp"

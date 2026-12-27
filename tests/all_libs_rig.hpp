@@ -29,7 +29,7 @@
 #include "libs/battclock_resource/battclock_resource.hpp"
 #include "libs/bsdsocket/bsdsocket.hpp"
 #include "libs/cia_resource/cia_resource.hpp"
-#include "libs/clicktab/clicktab.hpp"
+#include "libs/sombrero/reaction/clicktab.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/diskfont/diskfont.hpp"

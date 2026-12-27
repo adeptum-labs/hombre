@@ -23,16 +23,14 @@
 
 #include "clicktab.hpp"
 
-#include "../boopsi/boopsi.hpp"
-#include "../chrome/chrome.hpp"
-#include "../chrome/chrome_amiga.hpp"
-#include "../chrome/chrome_skins.hpp"
-#include "../chrome/sysimage.hpp"
-#include "../graphics/graphics.hpp"
-#include "../input_device/input_device.hpp"
-#include "../intuition/intuition.hpp"
-#include "../tags.hpp"
-#include "../version.hpp"
+#include "../../boopsi/boopsi.hpp"
+#include "../../chrome/chrome.hpp"
+#include "../../chrome/chrome_amiga.hpp"
+#include "../../chrome/chrome_skins.hpp"
+#include "../../chrome/sysimage.hpp"
+#include "../../graphics/graphics.hpp"
+#include "../../input_device/input_device.hpp"
+#include "../../intuition/intuition.hpp"
 
 #include <iterator>
 
@@ -44,8 +42,6 @@ using native::Bus;
 namespace lvo = clicktab_lvo;
 
 namespace {
-
-constexpr u32 kVectorCount = 9;
 
 constexpr u32 kTagUser = 0x80000000;
 
@@ -115,50 +111,11 @@ constexpr i32 kTabGap = 2;
 constexpr i32 kMinTabWidth = 6;
 constexpr u32 kMaxNodeWalk = ClickTab::kMaxTabs;
 
-constexpr u32 slot_of(u32 lvo) { return lvo / LIB_VECTSIZE - 1; }
-
 u32 mask_pen(u32 pen, u32 depth) {
     return depth >= 8 ? pen : pen & ((1u << depth) - 1);
 }
 
 i32 word(Bus& b, u32 at) { return static_cast<i16>(b.r16(at)); }
-
-// The RastPort's pens, draw mode, position and area pattern, put back when
-// a render returns.
-class RpState {
-public:
-    explicit RpState(Bus& b, u32 rp)
-        : b_(b),
-          rp_(rp),
-          fg_(b.r8(rp + rp_FgPen)),
-          bg_(b.r8(rp + rp_BgPen)),
-          mode_(b.r8(rp + rp_DrawMode)),
-          x_(b.r16(rp + rp_cp_x)),
-          y_(b.r16(rp + rp_cp_y)),
-          pattern_(b.r32(rp + rp_AreaPtrn)) {
-        b.w32(rp + rp_AreaPtrn, 0);
-    }
-    ~RpState() {
-        b_.w8(rp_ + rp_FgPen, fg_);
-        b_.w8(rp_ + rp_BgPen, bg_);
-        b_.w8(rp_ + rp_DrawMode, mode_);
-        b_.w16(rp_ + rp_cp_x, x_);
-        b_.w16(rp_ + rp_cp_y, y_);
-        b_.w32(rp_ + rp_AreaPtrn, pattern_);
-    }
-    RpState(const RpState&) = delete;
-    RpState& operator=(const RpState&) = delete;
-
-private:
-    Bus& b_;
-    u32 rp_;
-    u32 fg_;
-    u32 bg_;
-    u32 mode_;
-    u32 x_;
-    u32 y_;
-    u32 pattern_;
-};
 
 void fill(const chrome::Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen) {
     if (x0 <= x1 && y0 <= y1) {
@@ -169,136 +126,53 @@ void fill(const chrome::Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen
 }
 
 bool ClickTab::init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics) {
-    machine_ = &m;
-    exec_ = &exec;
-    intuition_ = &intuition;
-    graphics_ = &graphics;
-    base_ = 0;
-    class_ = 0;
-    for (u32 i = 0; i < kVectorCount; ++i) {
-        slots_[i] = FunctionSlot{};
-    }
-    for (NativeVector& v : vectors_) {
-        v = NativeVector{};
-    }
-    vectors_[0] = NativeVector{open, "Open"};
-    vectors_[1] = NativeVector{nullptr, "Close"};
-    vectors_[2] = NativeVector{nullptr, "Expunge"};
-    vectors_[3] = NativeVector{nullptr, "Reserved"};
-    vectors_[4] = NativeVector{get_class_vector, "CLICKTAB_GetClass"};
-    vectors_[5] = NativeVector{alloc_node_vector, "AllocClickTabNodeA"};
-    vectors_[6] = NativeVector{free_node_vector, "FreeClickTabNode"};
-    vectors_[7] = NativeVector{set_node_attrs_vector, "SetClickTabNodeAttrsA"};
-    vectors_[8] = NativeVector{get_node_attrs_vector, "GetClickTabNodeAttrsA"};
-    return exec.add_library_provider(
-        LibraryProvider{kLeaf, kHombreLibVersion, make_library, this, kDir});
-}
-
-u32 ClickTab::make_library(void* ctx) {
-    ClickTab& self = *static_cast<ClickTab*>(ctx);
-    self.base_ = self.exec_->make_native_library(kLeaf, kHombreLibVersion, self.vectors_,
-                                                 kVectorCount, ctx, LIB_SIZE, self.slots_);
-    if (self.base_ == 0) {
-        return 0;
-    }
-    constexpr char kIdString[] = "clicktab.gadget 60.0 (Hombre)";
-    const u32 id = self.exec_->alloc_mem(sizeof kIdString, MEMF_PUBLIC);
-    if (id != 0) {
-        Bus b(*self.machine_);
-        for (u32 i = 0; i < sizeof kIdString; ++i) {
-            b.w8(id + i, static_cast<u8>(kIdString[i]));
-        }
-        b.w16(self.base_ + LIB_REVISION, kHombreLibRevision);
-        b.w32(self.base_ + LIB_IDSTRING, id);
-    }
-    return self.base_;
-}
-
-bool ClickTab::ensure_class(m68k::Machine& m) {
-    if (class_ != 0) {
-        return true;
-    }
-    if (intuition_ == nullptr || machine_ == nullptr) {
-        return false;
-    }
-    Boopsi& boopsi = intuition_->boopsi();
-    const u32 super = boopsi.find_class_named("gadgetclass");
-    if (super == 0) {
-        LogLine().text("clicktab.gadget: no gadgetclass").send();
-        return false;
-    }
-    class_ = boopsi.make_native_class(kLeaf, super, kInstBytes, dispatch, this);
-    if (class_ == 0) {
-        return false;
-    }
-    Bus b(m);
-    b.w32(class_ + cl_UserData, base_);
-    return b.ok();
-}
-
-void ClickTab::open(void* ctx, m68k::Machine& m) {
-    ClickTab& self = *static_cast<ClickTab*>(ctx);
-    native::set_result(m, 0);
-    if (!self.ensure_class(m)) {
-        return;
-    }
-    Bus b(m);
-    const u32 base = m.cpu.a[6];
-    b.w16(base + LIB_OPENCNT, b.r16(base + LIB_OPENCNT) + 1);
-    b.w8(base + LIB_FLAGS, b.r8(base + LIB_FLAGS) & ~LIBF_DELEXP);
-    if (b.ok()) {
-        native::set_result(m, base);
-    }
+    static constexpr ClassDef kClasses[] = {{kLeaf, "gadgetclass", kInstBytes, dispatch}};
+    static constexpr NativeVector kFunctions[] = {
+        {get_class_vector, "CLICKTAB_GetClass"},
+        {alloc_node_vector, "AllocClickTabNodeA"},
+        {free_node_vector, "FreeClickTabNode"},
+        {set_node_attrs_vector, "SetClickTabNodeAttrsA"},
+        {get_node_attrs_vector, "GetClickTabNodeAttrsA"},
+    };
+    drawing_.clear();
+    return offer(reaction::Host{m, exec, intuition, graphics}, kLeaf, kDir, kClasses,
+                 std::size(kClasses), kFunctions, std::size(kFunctions));
 }
 
 void ClickTab::get_class_vector(void* ctx, m68k::Machine& m) {
-    native::set_result(m, static_cast<ClickTab*>(ctx)->get_class_body());
+    native::set_result(m, owner<ClickTab>(ctx).get_class_body());
 }
 
 void ClickTab::alloc_node_vector(void* ctx, m68k::Machine& m) {
-    native::set_result(m, static_cast<ClickTab*>(ctx)->alloc_node_body(m.cpu.a[0]));
+    native::set_result(m, owner<ClickTab>(ctx).alloc_node_body(m.cpu.a[0]));
 }
 
 void ClickTab::free_node_vector(void* ctx, m68k::Machine& m) {
-    static_cast<ClickTab*>(ctx)->free_node_body(m.cpu.a[0]);
+    owner<ClickTab>(ctx).free_node_body(m.cpu.a[0]);
 }
 
 void ClickTab::set_node_attrs_vector(void* ctx, m68k::Machine& m) {
-    static_cast<ClickTab*>(ctx)->set_node_attrs_body(m.cpu.a[0], m.cpu.a[1]);
+    owner<ClickTab>(ctx).set_node_attrs_body(m.cpu.a[0], m.cpu.a[1]);
 }
 
 void ClickTab::get_node_attrs_vector(void* ctx, m68k::Machine& m) {
-    static_cast<ClickTab*>(ctx)->get_node_attrs_body(m.cpu.a[0], m.cpu.a[1]);
+    owner<ClickTab>(ctx).get_node_attrs_body(m.cpu.a[0], m.cpu.a[1]);
 }
 
 u32 ClickTab::CLICKTAB_GetClass() {
-    const FunctionSlot& s = slots_[slot_of(lvo::CLICKTAB_GetClass)];
-    if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{lvo::CLICKTAB_GetClass, "CLICKTAB_GetClass",
-                                          get_class_vector, 0, {}, false, 0, true};
-        const CallResult c = exec_->call_patched(s, kDef, base_, LibraryCall{});
-        if (c.state != CallState::Refused) {
-            return c.d0;
-        }
-    }
-    return get_class_body();
+    static constexpr FunctionDef kDef{lvo::CLICKTAB_GetClass, "CLICKTAB_GetClass", get_class_vector, 0,
+                                      {}, false, 0, true};
+    u32 result = 0;
+    return patched(kDef, {}, result) ? result : get_class_body();
 }
 
-u32 ClickTab::get_class_body() const { return class_; }
+u32 ClickTab::get_class_body() const { return class_ptr(); }
 
 u32 ClickTab::AllocClickTabNodeA(u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(lvo::AllocClickTabNodeA)];
-    if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{lvo::AllocClickTabNodeA, "AllocClickTabNodeA",
-                                          alloc_node_vector, 1, {Reg::A0}, false, 0, true};
-        LibraryCall call;
-        call.a[0] = tags;
-        const CallResult c = exec_->call_patched(s, kDef, base_, call);
-        if (c.state != CallState::Refused) {
-            return c.d0;
-        }
-    }
-    return alloc_node_body(tags);
+    static constexpr FunctionDef kDef{lvo::AllocClickTabNodeA, "AllocClickTabNodeA", alloc_node_vector, 1,
+                                      {Reg::A0}, false, 0, true};
+    u32 result = 0;
+    return patched(kDef, {tags}, result) ? result : alloc_node_body(tags);
 }
 
 u32 ClickTab::alloc_node_body(u32 tags) {
@@ -321,17 +195,12 @@ u32 ClickTab::alloc_node_body(u32 tags) {
 }
 
 void ClickTab::FreeClickTabNode(u32 node) {
-    const FunctionSlot& s = slots_[slot_of(lvo::FreeClickTabNode)];
-    if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{lvo::FreeClickTabNode, "FreeClickTabNode",
-                                          free_node_vector, 1, {Reg::A0}, false, 0, true};
-        LibraryCall call;
-        call.a[0] = node;
-        if (exec_->call_patched(s, kDef, base_, call).state != CallState::Refused) {
-            return;
-        }
+    static constexpr FunctionDef kDef{lvo::FreeClickTabNode, "FreeClickTabNode", free_node_vector, 1,
+                                      {Reg::A0}, false, 0, true};
+    u32 result = 0;
+    if (!patched(kDef, {node}, result)) {
+        free_node_body(node);
     }
-    free_node_body(node);
 }
 
 void ClickTab::free_node_body(u32 node) {
@@ -349,19 +218,12 @@ void ClickTab::free_node_body(u32 node) {
 }
 
 void ClickTab::SetClickTabNodeAttrsA(u32 node, u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(lvo::SetClickTabNodeAttrsA)];
-    if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{lvo::SetClickTabNodeAttrsA, "SetClickTabNodeAttrsA",
-                                          set_node_attrs_vector, 2, {Reg::A0, Reg::A1}, false,
-                                          0, true};
-        LibraryCall call;
-        call.a[0] = node;
-        call.a[1] = tags;
-        if (exec_->call_patched(s, kDef, base_, call).state != CallState::Refused) {
-            return;
-        }
+    static constexpr FunctionDef kDef{lvo::SetClickTabNodeAttrsA, "SetClickTabNodeAttrsA", set_node_attrs_vector, 2,
+                                      {Reg::A0, Reg::A1}, false, 0, true};
+    u32 result = 0;
+    if (!patched(kDef, {node, tags}, result)) {
+        set_node_attrs_body(node, tags);
     }
-    set_node_attrs_body(node, tags);
 }
 
 void ClickTab::set_node_attrs_body(u32 node, u32 tags) {
@@ -410,19 +272,12 @@ void ClickTab::set_node_attrs_body(u32 node, u32 tags) {
 }
 
 void ClickTab::GetClickTabNodeAttrsA(u32 node, u32 tags) {
-    const FunctionSlot& s = slots_[slot_of(lvo::GetClickTabNodeAttrsA)];
-    if (exec_ != nullptr && exec_->patched(s)) {
-        static constexpr FunctionDef kDef{lvo::GetClickTabNodeAttrsA, "GetClickTabNodeAttrsA",
-                                          get_node_attrs_vector, 2, {Reg::A0, Reg::A1}, false,
-                                          0, true};
-        LibraryCall call;
-        call.a[0] = node;
-        call.a[1] = tags;
-        if (exec_->call_patched(s, kDef, base_, call).state != CallState::Refused) {
-            return;
-        }
+    static constexpr FunctionDef kDef{lvo::GetClickTabNodeAttrsA, "GetClickTabNodeAttrsA", get_node_attrs_vector, 2,
+                                      {Reg::A0, Reg::A1}, false, 0, true};
+    u32 result = 0;
+    if (!patched(kDef, {node, tags}, result)) {
+        get_node_attrs_body(node, tags);
     }
-    get_node_attrs_body(node, tags);
 }
 
 void ClickTab::get_node_attrs_body(u32 node, u32 tags) {
@@ -756,7 +611,7 @@ u32 ClickTab::set_object_attrs(Bus& b, u32 object, u32 attrs, u32 ginfo) {
 }
 
 u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
-    ClickTab& self = *static_cast<ClickTab*>(ctx);
+    ClickTab& self = owner<ClickTab>(ctx);
     Bus b(*self.machine_);
     const u32 method = b.r32(msg);
     if (!b.ok()) {
@@ -1186,27 +1041,6 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
     }
 }
 
-Rect ClickTab::gadget_box(Bus& b, u32 object, const Rect& domain) const {
-    i32 x = word(b, object + gg_LeftEdge);
-    i32 y = word(b, object + gg_TopEdge);
-    i32 width = word(b, object + gg_Width);
-    i32 height = word(b, object + gg_Height);
-    const u32 flags = b.r16(object + gg_Flags);
-    if ((flags & GFLG_RELRIGHT) != 0) {
-        x += domain.x1 - 1;
-    }
-    if ((flags & GFLG_RELBOTTOM) != 0) {
-        y += domain.y1 - 1;
-    }
-    if ((flags & GFLG_RELWIDTH) != 0) {
-        width += domain.x1;
-    }
-    if ((flags & GFLG_RELHEIGHT) != 0) {
-        height += domain.y1;
-    }
-    return Rect{x, y, x + width - 1, y + height - 1};
-}
-
 bool ClickTab::hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const {
     if (y < 0 || y > out.s0 + kTabStrip - 1) {
         return false;
@@ -1231,10 +1065,7 @@ void ClickTab::render_layout(Bus& b, u32 object, u32 info, Layout& out) const {
     const u32 data = data_of(object);
     const u32 labels = b.r32(data + kCtLabels);
     const u32 ga_text = b.r32(data + kCtGaText);
-    const u32 domain_width = info != 0 ? b.r16(info + gi_Domain + 4) : 0;
-    const u32 domain_height = info != 0 ? b.r16(info + gi_Domain + 6) : 0;
-    const Rect box = gadget_box(b, object, Rect{0, 0, static_cast<i32>(domain_width),
-                                               static_cast<i32>(domain_height)});
+    const Rect box = reaction::gadget_box(b, object, info);
     const i32 width = box.x1 - box.x0 + 1;
     const i32 height = box.y1 - box.y0 + 1;
     layout_tabs(b, labels, ga_text, static_cast<u32>(font_of(b, object, info)),
@@ -1340,10 +1171,7 @@ void ClickTab::render(Bus& b, u32 object, u32 info, u32 into) {
     if (!b.ok()) {
         return;
     }
-    const u32 domain_width = info != 0 ? b.r16(info + gi_Domain + 4) : 0;
-    const u32 domain_height = info != 0 ? b.r16(info + gi_Domain + 6) : 0;
-    const Rect box = gadget_box(b, object, Rect{0, 0, static_cast<i32>(domain_width),
-                                               static_cast<i32>(domain_height)});
+    const Rect box = reaction::gadget_box(b, object, info);
     const i32 width = box.x1 - box.x0 + 1;
     const i32 height = box.y1 - box.y0 + 1;
     if (width <= 0 || height <= 0) {
@@ -1381,7 +1209,7 @@ void ClickTab::render(Bus& b, u32 object, u32 info, u32 into) {
         skin = chrome::Skin::Classic;
     }
     const chrome::Look look{depth};
-    const RpState saved(b, rp);
+    const reaction::RpState saved(b, rp);
     chrome::AmigaSurface state{*graphics_, rp};
     const chrome::Surface surface = chrome::amiga_surface(state, depth);
     const u32 page = b.r32(data + kCtPageGroup);
