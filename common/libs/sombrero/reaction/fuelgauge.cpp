@@ -99,8 +99,11 @@ u32 FuelGauge::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case OM_SET:
     case OM_UPDATE: {
         const u32 info = b.r32(msg + 8);
-        const u32 count =
-            boopsi.call_super(cl, object, msg) + self.set(b, object, b.r32(msg + 4));
+        u32 count = boopsi.call_super(cl, object, msg);
+        if (self.records_.find(object) == nullptr) {
+            return count;
+        }
+        count += self.set(b, object, b.r32(msg + 4));
         if (count != 0 && self.records_.find(object) != nullptr) {
             self.redraw(b, object, info);
         }
@@ -212,7 +215,11 @@ u32 FuelGauge::set(Bus& b, u32 object, u32 list) {
 }
 
 bool FuelGauge::get(Bus& b, u32 object, u32 attr, u32& value) {
-    const Record& r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return false;
+    }
+    const Record& r = *found;
     switch (attr) {
     case GA_Text:
         value = b.r32(object + gg_GadgetText);
@@ -266,7 +273,11 @@ void FuelGauge::domain(Bus& b, u32 cl, u32 object, u32 msg) {
 }
 
 void FuelGauge::render(Bus& b, u32 object, u32 msg) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    const Record r = *found;
     const u32 info = b.r32(msg + gpi_GInfo);
     const u32 rp = b.r32(msg + gpr_RPort);
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;

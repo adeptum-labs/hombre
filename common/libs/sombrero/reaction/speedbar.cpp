@@ -862,7 +862,11 @@ void SpeedBar::render(Bus& b, u32 object, u32 msg) {
 
 void SpeedBar::render_button(Bus& b, u32 object, u32 rp, u32 draw_info, u32 node,
                              const Rect& place, const Rect& room) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    const Record r = *found;
     const u32 flags = b.r16(node + kFlagsAt);
     const u32 highlight = b.r16(node + kHighlightAt);
     const bool down = pressed(b, r, node);

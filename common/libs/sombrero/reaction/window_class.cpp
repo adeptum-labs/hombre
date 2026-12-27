@@ -615,7 +615,11 @@ void Window::apply(const Ref& ref, u32 changes) {
 }
 
 bool Window::get(Bus& b, u32 object, u32 attr, u32& value) {
-    const Record& r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return false;
+    }
+    const Record& r = *found;
     const u32 window =
         r.shown.window != 0 && intuition_->window_open(r.shown.window) ? r.shown.window : 0;
     const auto size = [&](i32 kept, u32 field, u32 before, u32 after) {

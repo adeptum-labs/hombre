@@ -329,7 +329,8 @@ void ARexx::set(u32 object, u32 list) {
 }
 
 void ARexx::dispose(u32 object) {
-    const u32 port = records_.find(object)->port;
+    const Record* const found = records_.find(object);
+    const u32 port = found != nullptr ? found->port : 0;
     if (port != 0) {
         exec_call(*exec_, exec_lvo::RemPort, {.a = {0, port}});
         flush(object);
@@ -604,8 +605,9 @@ void ARexx::execute(u32 object, u32 msg) {
     Chars own;
     Outcome out;
     u32 result = 0;
-    if (!read_text(b, b.r32(msg + ape_CommandString), line) || !read_text(b, port_name, to) ||
-        !read_text(b, records_.find(object)->name, own)) {
+    const Record* const found = records_.find(object);
+    if (found == nullptr || !read_text(b, b.r32(msg + ape_CommandString), line) ||
+        !read_text(b, port_name, to) || !read_text(b, found->name, own)) {
         out.rc = RC_ERROR;
         out.rc2 = ERR10_003;
         close_io(io);

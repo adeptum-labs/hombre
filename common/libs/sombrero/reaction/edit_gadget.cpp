@@ -137,8 +137,11 @@ u32 EditGadget::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case OM_SET:
     case OM_UPDATE: {
         const u32 info = b.r32(msg + 8);
-        const u32 count = boopsi.call_super(cl, object, msg) +
-                          self.set(b, object, b.r32(msg + 4), false);
+        u32 count = boopsi.call_super(cl, object, msg);
+        if (self.records_.find(object) == nullptr) {
+            return count;
+        }
+        count += self.set(b, object, b.r32(msg + 4), false);
         if (count != 0 && self.records_.find(object) != nullptr) {
             self.redraw(b, object, info);
         }
@@ -310,13 +313,17 @@ void EditGadget::set_number(Record& r, i32 number) {
 
 u32 EditGadget::set(Bus& b, u32 object, u32 list, bool fresh) {
     u32 count = 0;
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return 0;
+    }
     bool numbered = fresh && number_;
-    i32 number = numbered ? 0 : number_in(*records_.find(object));
+    i32 number = numbered ? 0 : number_in(*found);
     bool placed = false;
     u32 position = 0;
     bool marks = false;
     u32 mark = 0;
-    const u32 info = records_.find(object)->info;
+    const u32 info = found->info;
     const u32 extend = info + StringInfo_SIZEOF;
     const auto mode = [&](u32 bit, bool on) {
         const u32 modes = b.r32(extend + sex_InitialModes);
@@ -476,7 +483,11 @@ u32 EditGadget::set(Bus& b, u32 object, u32 list, bool fresh) {
 }
 
 bool EditGadget::get(Bus& b, u32 object, u32 attr, u32& value) {
-    const Record& r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return false;
+    }
+    const Record& r = *found;
     const u32 extend = r.info + StringInfo_SIZEOF;
     const u32 modes = b.r32(extend + sex_InitialModes);
     switch (attr) {
@@ -634,13 +645,17 @@ void EditGadget::take_buffer(Bus& b, u32 object) {
 // --- its picture --------------------------------------------------------------
 
 EditGadget::Look EditGadget::look_of(Bus& b, u32 object, u32 info) {
-    const Record& r = *records_.find(object);
+    Look look;
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return look;
+    }
+    const Record& r = *found;
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
     const u32 given = b.r32(r.info + StringInfo_SIZEOF + sex_Font);
     const u32 justify = b.r16(object + gg_Activation) & kJustify;
     const bool arrows = r.arrows;
     const u32 font = given != 0 ? given : r.common.font;
-    Look look;
     look.field = gadget_box(b, object, info);
     look.align = justify == GACT_STRINGCENTER  ? Align::Centre
                  : justify == GACT_STRINGRIGHT ? Align::End
@@ -691,7 +706,7 @@ void EditGadget::domain(Bus& b, u32 cl, u32 object, u32 msg) {
 }
 
 void EditGadget::render(Bus& b, u32 object, u32 msg) {
-    if (!records_.find(object)->active) {
+    if (const Record* r = records_.find(object); r != nullptr && !r->active) {
         take_buffer(b, object);
     }
     const u32 info = b.r32(msg + gpi_GInfo);
@@ -917,6 +932,9 @@ EditGadget::Ending EditGadget::press(Bus& b, u32 object, u32 msg) {
     if (look.less.x0 <= look.less.x1 && box.x0 + x >= look.less.x0) {
         const bool up = box.x0 + x >= look.more.x0;
         Record* r = records_.find(object);
+        if (r == nullptr) {
+            return {GMR_NOREUSE, 0};
+        }
         r->held = up ? Record::Held::More : Record::Held::Less;
         r->lit = true;
         r->ticks = 0;
@@ -985,6 +1003,9 @@ EditGadget::Ending EditGadget::pointer(Bus& b, u32 object, u32 msg) {
         const Rect box = gadget_box(b, object, info);
         const Look look = look_of(b, object, info);
         r = records_.find(object);
+        if (r == nullptr) {
+            return {GMR_NOREUSE, 0};
+        }
         const Rect& on = r->held == Held::Less ? look.less : look.more;
         const i32 x = box.x0 + word(b, msg + gpi_MouseX);
         const i32 y = box.y0 + word(b, msg + gpi_MouseY);

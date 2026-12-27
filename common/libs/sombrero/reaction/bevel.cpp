@@ -214,8 +214,11 @@ u32 Bevel::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return made;
     }
     case OM_SET:
-    case OM_UPDATE:
-        return boopsi.call_super(cl, object, msg) + self.set(object, b.r32(msg + 4));
+    case OM_UPDATE: {
+        const u32 count = boopsi.call_super(cl, object, msg);
+        return self.records_.find(object) != nullptr ? count + self.set(object, b.r32(msg + 4))
+                                                     : count;
+    }
     case OM_GET: {
         u32 value = 0;
         if (!self.get(b, object, b.r32(msg + 4), value)) {

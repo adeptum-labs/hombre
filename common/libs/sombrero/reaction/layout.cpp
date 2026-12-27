@@ -1322,8 +1322,11 @@ u32 Layout::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         const u32 info = b.r32(msg + 8);
         const Record* r = self.records_.find(object);
         const u32 was = r->current;
-        u32 count = boopsi.call_super(cl, object, msg) +
-                    self.set(object, b.r32(msg + 4), info);
+        u32 count = boopsi.call_super(cl, object, msg);
+        if (self.records_.find(object) == nullptr) {
+            return count;
+        }
+        count += self.set(object, b.r32(msg + 4), info);
         r = self.records_.find(object);
         if (r != nullptr && r->page && r->current != was && method == OM_UPDATE && info != 0) {
             const u32 window = b.r32(info + gi_Window);

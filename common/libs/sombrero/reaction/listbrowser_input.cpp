@@ -125,7 +125,11 @@ u32 ListBrowser::go_active(Bus& b, u32 object, u32 msg) {
 
 u32 ListBrowser::press(Bus& b, u32 object, u32 msg) {
     const Input in(b, msg);
-    Record& r = *records_.find(object);
+    Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return GMR_NOREUSE;
+    }
+    Record& r = *found;
     const Rect box = gadget_box(b, object, in.info);
     const Bars bars = lay(b, r, object, in.info);
     const i32 x = box.x0 + in.x;
@@ -254,7 +258,11 @@ void ListBrowser::choose_row(Bus& b, u32 object, u32 info, u32 row, bool extend)
 }
 
 void ListBrowser::drag_rows(Bus& b, u32 object, u32 info, i32 x, i32 y) {
-    Record& r = *records_.find(object);
+    Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    Record& r = *found;
     View& view = r.view;
     const Rect all = view.rows_box();
     const u32 from = view.current();
@@ -296,7 +304,11 @@ void ListBrowser::drag_rows(Bus& b, u32 object, u32 info, i32 x, i32 y) {
 }
 
 void ListBrowser::turn(Bus& b, u32 object, u32 info, u32 row, bool check) {
-    Record& r = *records_.find(object);
+    Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    Record& r = *found;
     const lb::Node n = store_.node(r.rows[row].node);
     r.view.set_current(row);
     if (check) {

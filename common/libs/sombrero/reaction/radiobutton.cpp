@@ -163,8 +163,11 @@ u32 RadioButton::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case OM_SET:
     case OM_UPDATE: {
         const u32 info = b.r32(msg + 8);
-        const u32 count =
-            boopsi.call_super(cl, object, msg) + self.set(b, object, b.r32(msg + 4));
+        u32 count = boopsi.call_super(cl, object, msg);
+        if (self.records_.find(object) == nullptr) {
+            return count;
+        }
+        count += self.set(b, object, b.r32(msg + 4));
         if (count != 0 && self.records_.find(object) != nullptr) {
             self.redraw(b, object, info);
         }
@@ -327,7 +330,11 @@ void RadioButton::domain(Bus& b, u32 cl, u32 object, u32 msg) {
 }
 
 void RadioButton::render(Bus& b, u32 object, u32 msg) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    const Record r = *found;
     const u32 info = b.r32(msg + gpi_GInfo);
     const u32 rp = b.r32(msg + gpr_RPort);
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
@@ -376,7 +383,11 @@ void RadioButton::render(Bus& b, u32 object, u32 msg) {
 // --- input -------------------------------------------------------------------------
 
 u32 RadioButton::row_under(Bus& b, u32 object, u32 msg) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return kNoRow;
+    }
+    const Record r = *found;
     const u32 info = b.r32(msg + gpi_GInfo);
     const Rect box = gadget_box(b, object, info);
     const i32 x = word(b, msg + gpi_MouseX);

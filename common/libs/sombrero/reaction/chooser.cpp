@@ -250,8 +250,11 @@ u32 Chooser::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case OM_SET:
     case OM_UPDATE: {
         const u32 info = b.r32(msg + 8);
-        const u32 count =
-            boopsi.call_super(cl, object, msg) + self.set(b, object, b.r32(msg + 4));
+        u32 count = boopsi.call_super(cl, object, msg);
+        if (self.records_.find(object) == nullptr) {
+            return count;
+        }
+        count += self.set(b, object, b.r32(msg + 4));
         if (count != 0 && self.records_.find(object) != nullptr) {
             self.redraw(b, object, info);
         }
@@ -406,7 +409,11 @@ u32 Chooser::set(Bus& b, u32 object, u32 list) {
 }
 
 bool Chooser::get(Bus& b, u32 object, u32 attr, u32& value) {
-    const Record& r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return false;
+    }
+    const Record& r = *found;
     switch (attr) {
     case GA_ReadOnly:
         value = r.common.read_only ? 1 : 0;
@@ -528,7 +535,11 @@ void Chooser::domain(Bus& b, u32 cl, u32 object, u32 msg) {
 }
 
 void Chooser::render(Bus& b, u32 object, u32 msg) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    const Record r = *found;
     if (r.hidden) {
         return;
     }
@@ -618,7 +629,11 @@ sombrero::ListSource Chooser::source_of(Menu& menu) {
 }
 
 void Chooser::open_list(Bus& b, u32 object, u32 info) {
-    const Record r = *records_.find(object);
+    const Record* const found = records_.find(object);
+    if (found == nullptr) {
+        return;
+    }
+    const Record r = *found;
     const u32 window = info != 0 ? b.r32(info + gi_Window) : 0;
     if (r.menu || r.labels.count() == 0 || window == 0 || !b.ok()) {
         return;
