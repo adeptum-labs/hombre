@@ -1638,6 +1638,7 @@ private:
     // its window's titles are in.
     u32 string_font(native::Bus& b, u32 window, u32 gadget) const;
     static u32 string_extend(native::Bus& b, u32 gadget);
+    void stamp_event(native::Bus& b, u32 event) const;
     bool hit_custom_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     bool wheel_custom_gadget(u32 window, i32 steps);
     // Makes the BOOPSI gadget the active one, as ActivateGadget does: its

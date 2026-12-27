@@ -71,6 +71,7 @@ inline void free_display_pixels(Exec& exec, Graphics& graphics, u32 address, u32
 inline constexpr u32 ie_Class = 4;
 inline constexpr u32 ie_Code = 6;
 inline constexpr u32 ie_Qualifier = 8;
+inline constexpr u32 ie_TimeStamp = 14;
 inline constexpr u32 IECLASS_RAWKEY = 1;
 inline constexpr u32 IECLASS_RAWMOUSE = 2;
 inline constexpr u32 IECLASS_TIMER = 6;

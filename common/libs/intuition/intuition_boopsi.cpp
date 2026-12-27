@@ -80,6 +80,14 @@ void Intuition::draw_custom_gadget(Bus& b, u32 window, u32 gadget) {
 
 // A press on a BOOPSI gadget whose GM_HITTEST says it is hit: GM_GOACTIVE,
 // and the gadget keeps the input while it answers GMR_MEACTIVE.
+// The time of an event made for a gadget, which counts double clicks by it.
+void Intuition::stamp_event(Bus& b, u32 event) const {
+    constexpr u32 kMicrosPerSecond = 1000000;
+    const u64 us = clock_ != nullptr ? clock_() : 0;
+    b.w32(event + ie_TimeStamp, static_cast<u32>(us / kMicrosPerSecond));
+    b.w32(event + ie_TimeStamp + 4, static_cast<u32>(us % kMicrosPerSecond));
+}
+
 bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const WindowView w = load_window(b, window);
     if (!w.ok || exec_ == nullptr) {
@@ -128,6 +136,7 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
         b.w8(event + ie_Class, IECLASS_RAWMOUSE);
         b.w16(event + ie_Code, IECODE_LBUTTON);
         b.w16(event + ie_Qualifier, qualifier_ | IEQUALIFIER_LEFTBUTTON);
+        stamp_event(b, event);
         if ((b.r16(gadget + ndk::gg_Activation) & ndk::GACT_IMMEDIATE) != 0) {
             post_intuimessage(window, ndk::IDCMP_GADGETDOWN, 0, gadget);
         }
@@ -208,6 +217,7 @@ u32 Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 e
     // The mouse's events tell of the keys that are held too.
     b.w16(c.event + ie_Qualifier,
           event_class == IECLASS_RAWMOUSE ? qualifier | qualifier_ : qualifier);
+    stamp_event(b, c.event);
     const u32 msg[] = {ndk::GM_HANDLEINPUT, c.info, c.event, c.event + kTermination,
                        pack_point(x - w.left - box.x0, y - w.top - box.y0)};
     const u32 result = send_custom(c, msg, 5);
