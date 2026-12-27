@@ -37,6 +37,7 @@ public:
     struct Options {
         i32 row_height = 0;  // 0 for the font's and a little
         i32 least_width = 0; // the anchor's width is taken too
+        i32 most_width = 0;  // the widest row may ask for, 0 for no limit
         u32 most_rows = 0;   // shown at once, 0 for as many as fit
         // The row the popup opens over: it comes to lie on the anchor.
         // kNoRow opens the popup below the anchor.
@@ -53,6 +54,11 @@ public:
         lit_ = kNoRow;
     }
     bool is_open() const { return box_.x1 >= box_.x0; }
+    // Counts from another place from now on, as from the corner of the
+    // window the owner opened for it.
+    void move_by(i32 x, i32 y) {
+        box_ = Rect{box_.x0 + x, box_.y0 + y, box_.x1 + x, box_.y1 + y};
+    }
 
     // The whole popup with its frame, and the room for its rows.
     const Rect& box() const { return box_; }

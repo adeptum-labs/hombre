@@ -54,7 +54,9 @@ bool Popup::open(const Canvas& canvas, const Font& font, const ListSource& sourc
     const Rect at = anchor;
     const u32 most_rows = options.most_rows;
     const u32 over = options.over;
-    i32 width = std::max(width_of(at), options.least_width);
+    const i32 most_width = options.most_width;
+    const i32 least_width = std::max(width_of(at), options.least_width);
+    i32 width = least_width;
     for (u32 row = 0; asked.cell != nullptr && row < asked.rows(asked.ctx); ++row) {
         Cell cell;
         if (!asked.cell(asked.ctx, row, 0, cell)) {
@@ -71,6 +73,9 @@ bool Popup::open(const Canvas& canvas, const Font& font, const ListSource& sourc
         }
     }
     const u32 count = rows();
+    if (most_width != 0) {
+        width = std::max(least_width, std::min(width, most_width));
+    }
     width = std::min(width, width_of(screen));
     const i32 edges = kFrame.top + kFrame.bottom;
     const bool on_row = over < count;
