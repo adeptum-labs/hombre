@@ -24,11 +24,10 @@
 #include "cybergraphics.hpp"
 
 #include "../display_modes.hpp"
-#include "../graphics/deep_lock.hpp"
 #include "../graphics/graphics.hpp"
-#include "../graphics/lock_set.hpp"
-#include "../pixel_access.hpp"
-#include "../raster.hpp"
+#include "../rtg/bitmaps.hpp"
+#include "../rtg/modes.hpp"
+#include "../rtg/pixel_ops.hpp"
 #include "../tags.hpp"
 
 namespace hombre {
@@ -41,116 +40,51 @@ namespace {
 // The low word of a register: CyberGraphX takes coordinates, sizes, row
 // bytes and formats as UWORDs, and a caller may leave the upper word set.
 u32 word(u32 value) { return value & 0xFFFF; }
+i32 place(u32 value) { return static_cast<i32>(word(value)); }
 
 using namespace cyber;
-using namespace ndk;
-using namespace pixels;
-
-namespace chunky = raster::chunky;
 
 constexpr u32 kAllOnes = 0xFFFFFFFF;
 
-u32 pixfmt_value(PixFmt fmt) {
-    switch (fmt) {
-    case PixFmt::Lut8:
-        return PIXFMT_LUT8;
-    case PixFmt::Rgb16:
-        return PIXFMT_RGB16;
-    case PixFmt::Argb32:
-        return PIXFMT_ARGB32;
-    }
-    return PIXFMT_LUT8;
-}
+// Pixels have no alpha but in RECTFMT_RAW, a single one is written on deep
+// bitmaps only and always read as a colour.
+constexpr rtg::Rules kRules{};
 
-u32 depth_of(PixFmt fmt) {
-    return fmt == PixFmt::Lut8 ? 8 : fmt == PixFmt::Rgb16 ? 16 : 24;
-}
+static_assert(rtg::from_rectfmt(RECTFMT_RGB) == rtg::ArrayFormat::R8G8B8);
+static_assert(rtg::from_rectfmt(RECTFMT_RGBA) == rtg::ArrayFormat::R8G8B8A8);
+static_assert(rtg::from_rectfmt(RECTFMT_ARGB) == rtg::ArrayFormat::A8R8G8B8);
+static_assert(rtg::from_rectfmt(RECTFMT_LUT8) == rtg::ArrayFormat::Clut);
+static_assert(rtg::from_rectfmt(RECTFMT_GREY8) == rtg::ArrayFormat::Grey8);
+static_assert(rtg::from_rectfmt(RECTFMT_RAW) == rtg::ArrayFormat::OfBitmap);
+static_assert(rtg::pixfmt_number(PixFmt::Lut8) == PIXFMT_LUT8);
+static_assert(rtg::pixfmt_number(PixFmt::Rgb16) == PIXFMT_RGB16);
+static_assert(rtg::pixfmt_number(PixFmt::Argb32) == PIXFMT_ARGB32);
 
 // CyberGraphX asks for 8, 15 or 16 and 24 or 32 bits; Hombre's deep modes
 // have 8, 16 and 24.
-u32 wanted_depth(u32 depth) {
-    return depth >= 24 ? 24 : depth >= 15 ? 16 : 8;
+PixFmt wanted_format(u32 depth) {
+    return depth >= 24 ? PixFmt::Argb32 : depth >= 15 ? PixFmt::Rgb16 : PixFmt::Lut8;
 }
 
-u32 mode_area(const display_modes::Mode& mode) {
-    return static_cast<u32>(mode.width) * mode.height;
+const display_modes::Mode* cyber_mode(u32 id) {
+    return display_modes::is_hombre(id) ? display_modes::find(id) : nullptr;
 }
 
-u8 grey_of(u8 r, u8 g, u8 b) {
-    return static_cast<u8>((u32{r} + g + b) / 3);
+// The registers of the functions between an array and a RastPort: the array A0
+// with its place D0 and D1 and row bytes D2, the RastPort A1, the place there
+// D3 and D4, the size D5 and D6, and the format D7.
+rtg::PixelArray array_of(const Machine& m) {
+    return {m.cpu.a[0], word(m.cpu.d[2]), word(m.cpu.d[0]), word(m.cpu.d[1]),
+            rtg::from_rectfmt(word(m.cpu.d[7]))};
 }
 
-u32 array_bytes(u32 format, const raster::Bitmap& bitmap) {
-    switch (format) {
-    case RECTFMT_RGB:
-        return 3;
-    case RECTFMT_RGBA:
-    case RECTFMT_ARGB:
-        return 4;
-    case RECTFMT_LUT8:
-    case RECTFMT_GREY8:
-        return 1;
-    case RECTFMT_RAW:
-        return bitmap.deep ? bytes_per_pixel(bitmap.fmt) : 0;
-    }
-    return 0;
+rtg::Target target_of(const Machine& m) {
+    return {m.cpu.a[1], place(m.cpu.d[3]), place(m.cpu.d[4]), word(m.cpu.d[5]), word(m.cpu.d[6])};
 }
 
-void write_array_pixel(Bus& b, const raster::Bitmap& bitmap, i32 x, i32 y, const u8* at,
-                       u32 format) {
-    switch (format) {
-    case RECTFMT_RGB:
-    case RECTFMT_RGBA:
-        put_xrgb(b, bitmap, x, y, (u32{at[0]} << 16) | (u32{at[1]} << 8) | at[2]);
-        break;
-    case RECTFMT_ARGB:
-        put_xrgb(b, bitmap, x, y, (u32{at[1]} << 16) | (u32{at[2]} << 8) | at[3]);
-        break;
-    case RECTFMT_LUT8:
-        raster::write_pixel(b, bitmap, x, y, at[0]);
-        break;
-    case RECTFMT_GREY8:
-        put_xrgb(b, bitmap, x, y, u32{at[0]} * 0x010101u);
-        break;
-    case RECTFMT_RAW:
-        chunky::write_value(b, bitmap, static_cast<u32>(x), static_cast<u32>(y),
-                            load_pixel(bitmap.fmt, at));
-        break;
-    }
-}
-
-void store_array_pixel(u8* at, u32 format, const Pixel& pixel, const raster::Bitmap& bitmap) {
-    const u8 r = static_cast<u8>(pixel.xrgb >> 16);
-    const u8 g = static_cast<u8>(pixel.xrgb >> 8);
-    const u8 b = static_cast<u8>(pixel.xrgb);
-    switch (format) {
-    case RECTFMT_RGB:
-        at[0] = r;
-        at[1] = g;
-        at[2] = b;
-        break;
-    case RECTFMT_RGBA:
-        at[0] = r;
-        at[1] = g;
-        at[2] = b;
-        at[3] = 0;
-        break;
-    case RECTFMT_ARGB:
-        at[0] = 0;
-        at[1] = r;
-        at[2] = g;
-        at[3] = b;
-        break;
-    case RECTFMT_LUT8:
-        at[0] = static_cast<u8>(pixel.pen);
-        break;
-    case RECTFMT_GREY8:
-        at[0] = grey_of(r, g, b);
-        break;
-    case RECTFMT_RAW:
-        store_pixel(bitmap.fmt, at, pixel.value);
-        break;
-    }
+// A RastPort A1, a place D0 and D1 in it and a size D2 and D3.
+rtg::Target rectangle_of(const Machine& m) {
+    return {m.cpu.a[1], place(m.cpu.d[0]), place(m.cpu.d[1]), word(m.cpu.d[2]), word(m.cpu.d[3])};
 }
 
 }
@@ -159,35 +93,18 @@ struct CyberGraphicsNatives {
     static CyberGraphics& of(void* ctx) { return *static_cast<CyberGraphics*>(ctx); }
 
     static void is_cyber_mode_id(void*, Machine& m) {
-        const u32 id = m.cpu.d[0];
-        const bool known = display_modes::is_hombre(id) && display_modes::find(id) != nullptr;
-        native::set_result(m, known ? 1 : 0);
+        native::set_result(m, cyber_mode(m.cpu.d[0]) != nullptr ? 1 : 0);
     }
 
     static void best_c_mode_id_tag_list(void*, Machine& m) {
         Bus b(m);
         const u32 list = m.cpu.a[0];
-        const u32 depth = tags::data(b, CYBRBIDTG_Depth, list, 8);
-        const u32 nominal_width = tags::data(b, CYBRBIDTG_NominalWidth, list, 640);
-        const u32 nominal_height = tags::data(b, CYBRBIDTG_NominalHeight, list, 480);
-        const u32 wanted = wanted_depth(depth);
-        const display_modes::Mode* smallest = nullptr;
-        const display_modes::Mode* largest = nullptr;
-        for (u32 i = 0; i < display_modes::count(); ++i) {
-            const display_modes::Mode& mode = display_modes::at(i);
-            if (!mode.deep || mode.any_depth || static_cast<u32>(mode.max_depth) != wanted) {
-                continue;
-            }
-            if (largest == nullptr || mode_area(mode) > mode_area(*largest)) {
-                largest = &mode;
-            }
-            if (static_cast<u32>(mode.width) >= nominal_width &&
-                static_cast<u32>(mode.height) >= nominal_height &&
-                (smallest == nullptr || mode_area(mode) < mode_area(*smallest))) {
-                smallest = &mode;
-            }
-        }
-        const display_modes::Mode* best = smallest != nullptr ? smallest : largest;
+        rtg::WantedMode wanted;
+        wanted.formats = rtg::format_bit(wanted_format(tags::data(b, CYBRBIDTG_Depth, list, 8)));
+        wanted.width = tags::data(b, CYBRBIDTG_NominalWidth, list, 640);
+        wanted.height = tags::data(b, CYBRBIDTG_NominalHeight, list, 480);
+        wanted.fit = rtg::ModeFit::Area;
+        const display_modes::Mode* best = rtg::choose_mode(wanted);
         native::set_result(m, best != nullptr ? best->id : INVALID_ID);
     }
 
@@ -198,68 +115,51 @@ struct CyberGraphicsNatives {
     static void free_c_mode_list(void*, Machine& m) { native::set_result(m, 0); }
 
     static void get_cyber_map_attr(void* ctx, Machine& m) {
-        const DeepBitmap* deep = of(ctx).graphics_->deep(m.cpu.a[0]);
         Bus b(m);
-        const u32 attr = m.cpu.d[0];
+        const rtg::BitmapInfo info =
+            rtg::describe_bitmap(*of(ctx).graphics_, b, m.cpu.a[0]);
+        const DeepBitmap* deep = info.deep;
         u32 value = 0;
-        if (deep != nullptr) {
-            switch (attr) {
-            case CYBRMATTR_XMOD:
-                value = deep->bytes_per_row;
-                break;
-            case CYBRMATTR_BPPIX:
-                value = bytes_per_pixel(deep->fmt);
-                break;
-            case CYBRMATTR_PIXFMT:
-                value = pixfmt_value(deep->fmt);
-                break;
-            case CYBRMATTR_WIDTH:
-                value = deep->width;
-                break;
-            case CYBRMATTR_HEIGHT:
-                value = deep->height;
-                break;
-            case CYBRMATTR_DEPTH:
-                value = depth_of(deep->fmt);
-                break;
-            case CYBRMATTR_ISCYBERGFX:
-            case CYBRMATTR_ISLINEARMEM:
-                value = kAllOnes;
-                break;
-            case CYBRMATTR_COLORMAP:
-                value = deep->colormap;
-                break;
-            default:
-                break;
-            }
-        } else if (m.cpu.a[0] != 0) {
-            switch (attr) {
-            case CYBRMATTR_DEPTH:
-                value = b.r8(m.cpu.a[0] + bm_Depth);
-                break;
-            case CYBRMATTR_WIDTH:
-                value = b.r16(m.cpu.a[0] + bm_BytesPerRow) * 8;
-                break;
-            case CYBRMATTR_HEIGHT:
-                value = b.r16(m.cpu.a[0] + bm_Rows);
-                break;
-            default:
-                break;
-            }
+        switch (m.cpu.d[0]) {
+        case CYBRMATTR_WIDTH:
+            value = info.width;
+            break;
+        case CYBRMATTR_HEIGHT:
+            value = info.height;
+            break;
+        case CYBRMATTR_DEPTH:
+            value = deep != nullptr ? colour_bits(deep->fmt) : info.planes;
+            break;
+        case CYBRMATTR_XMOD:
+            value = deep != nullptr ? info.bytes_per_row : 0;
+            break;
+        case CYBRMATTR_BPPIX:
+            value = deep != nullptr ? bytes_per_pixel(deep->fmt) : 0;
+            break;
+        case CYBRMATTR_PIXFMT:
+            value = deep != nullptr ? rtg::pixfmt_number(deep->fmt) : 0;
+            break;
+        case CYBRMATTR_ISCYBERGFX:
+        case CYBRMATTR_ISLINEARMEM:
+            value = deep != nullptr ? kAllOnes : 0;
+            break;
+        case CYBRMATTR_COLORMAP:
+            value = deep != nullptr ? deep->colormap : 0;
+            break;
+        default:
+            break;
         }
         native::set_result(m, value);
     }
 
     static void get_cyber_id_attr(void*, Machine& m) {
         const u32 attr = m.cpu.d[0];
-        const u32 id = m.cpu.d[1];
-        const display_modes::Mode* mode =
-            display_modes::is_hombre(id) ? display_modes::find(id) : nullptr;
+        const display_modes::Mode* mode = cyber_mode(m.cpu.d[1]);
         u32 value = 0;
         if (mode != nullptr) {
             switch (attr) {
             case CYBRIDATTR_PIXFMT:
-                value = pixfmt_value(mode->pixfmt);
+                value = rtg::pixfmt_number(mode->pixfmt);
                 break;
             case CYBRIDATTR_WIDTH:
                 value = mode->width;
@@ -282,377 +182,64 @@ struct CyberGraphicsNatives {
 
     static void read_rgb_pixel(void*, Machine& m) {
         Bus b(m);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
-        const i32 x = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
-        const i32 y = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
-        if (!v.ok || !inside(b, v.bitmap, v.clip, x, y)) {
-            native::set_result(m, kAllOnes);
-            return;
-        }
-        native::set_result(m, read_pixel(b, v.bitmap, x, y, false).xrgb & 0xFFFFFF);
+        native::set_result(m, rtg::read_pixel(b, kRules, m.cpu.a[1], place(m.cpu.d[0]),
+                                              place(m.cpu.d[1])));
     }
 
     static void write_rgb_pixel(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const i32 x = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
-        const i32 y = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
-        if (v.ok && v.bitmap.deep && inside(b, v.bitmap, v.clip, x, y)) {
-            chunky::write_value(b, v.bitmap, static_cast<u32>(x), static_cast<u32>(y),
-                                chunky::rgb_value(v.bitmap, m.cpu.d[2]));
-            if (b.ok()) {
-                c.graphics_->report_bitmap(v.bitmap_addr, Rect{x, y, x, y});
-            }
-        }
+        rtg::write_pixel(*of(ctx).graphics_, b, kRules, m.cpu.a[1], place(m.cpu.d[0]),
+                         place(m.cpu.d[1]), m.cpu.d[2]);
         native::set_result(m, 0);
     }
 
     static void write_pixel_array(void* ctx, Machine& m) {
-        const raster::AccelGuard accel;
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const u32 source = m.cpu.a[0];
-        const u32 source_x = word(m.cpu.d[0]);
-        const u32 source_y = word(m.cpu.d[1]);
-        const u32 modulo = word(m.cpu.d[2]);
-        const u32 size_x = word(m.cpu.d[5]);
-        const u32 size_y = word(m.cpu.d[6]);
-        const u32 format = word(m.cpu.d[7]);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const u32 bpp = array_bytes(format, v.bitmap);
-        const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
-        const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
-        if (source == 0 || !v.ok || bpp == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, dest_x, dest_y, size_x, size_y);
-        // A source already in the bitmap's format is one the accelerator can
-        // upload whole; a region's holes have no rectangle of their own.
-        const bool same_format = format == RECTFMT_RAW ||
-                                 (format == RECTFMT_LUT8 && v.bitmap.fmt == PixFmt::Lut8);
-        if (same_format && v.clip.region == 0 && area.x0 <= area.x1 && area.y0 <= area.y1) {
-            const u8* first = nullptr;
-            bool rows_ok = true;
-            for (i32 y = area.y0; y <= area.y1 && rows_ok; ++y) {
-                const u8* row = array_row(
-                    b, source, modulo, static_cast<u64>(source_y) + offset_of(y, dest_y),
-                    (static_cast<u64>(source_x) + offset_of(area.x0, dest_x)) * bpp,
-                    static_cast<u64>(area.x1 - area.x0 + 1) * bpp);
-                if (row == nullptr) {
-                    rows_ok = false;
-                } else if (first == nullptr) {
-                    first = row;
-                }
-            }
-            const u32 width = static_cast<u32>(area.x1 - area.x0 + 1);
-            const u32 height = static_cast<u32>(area.y1 - area.y0 + 1);
-            if (rows_ok &&
-                raster::accel_upload(v.bitmap, static_cast<u32>(area.x0),
-                                     static_cast<u32>(area.y0), width, height, first, modulo)) {
-                const u32 done = width * height;
-                if (b.ok()) {
-                    c.graphics_->report_bitmap(v.bitmap_addr,
-                                               Rect{area.x0, area.y0, area.x1, area.y1});
-                }
-                native::set_result(m, done);
-                return;
-            }
-        }
-        u32 done = 0;
-        for (i32 y = area.y0; y <= area.y1 && b.ok(); ++y) {
-            const u8* row = array_row(
-                b, source, modulo, static_cast<u64>(source_y) + offset_of(y, dest_y),
-                (static_cast<u64>(source_x) + offset_of(area.x0, dest_x)) * bpp,
-                static_cast<u64>(area.x1 - area.x0 + 1) * bpp);
-            if (row == nullptr) {
-                break;
-            }
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                write_array_pixel(b, v.bitmap, x, y,
-                                  row + static_cast<u64>(x - area.x0) * bpp, format);
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        native::set_result(m, rtg::write_array(*of(ctx).graphics_, b, kRules, array_of(m),
+                                              target_of(m)));
     }
 
     static void read_pixel_array(void*, Machine& m) {
         Bus b(m);
-        const u32 dest = m.cpu.a[0];
-        const u32 dest_x = word(m.cpu.d[0]);
-        const u32 dest_y = word(m.cpu.d[1]);
-        const u32 modulo = word(m.cpu.d[2]);
-        const u32 size_x = word(m.cpu.d[5]);
-        const u32 size_y = word(m.cpu.d[6]);
-        const u32 format = word(m.cpu.d[7]);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[1]);
-        const u32 bpp = array_bytes(format, v.bitmap);
-        const i32 source_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
-        const i32 source_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
-        if (dest == 0 || !v.ok || bpp == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, source_x, source_y, size_x, size_y);
-        const bool want_pen = format == RECTFMT_LUT8;
-        u32 done = 0;
-        for (i32 y = area.y0; y <= area.y1 && b.ok(); ++y) {
-            u8* row = array_row(
-                b, dest, modulo, static_cast<u64>(dest_y) + offset_of(y, source_y),
-                (static_cast<u64>(dest_x) + offset_of(area.x0, source_x)) * bpp,
-                static_cast<u64>(area.x1 - area.x0 + 1) * bpp);
-            if (row == nullptr) {
-                break;
-            }
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                store_array_pixel(row + static_cast<u64>(x - area.x0) * bpp, format,
-                                  read_pixel(b, v.bitmap, x, y, want_pen), v.bitmap);
-                ++done;
-            }
-        }
-        native::set_result(m, done);
+        native::set_result(m, rtg::read_array(b, kRules, array_of(m), target_of(m)));
     }
 
+    // The table is A2, its format D7.
     static void write_lut_pixel_array(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const u32 source = m.cpu.a[0];
-        const u32 source_x = word(m.cpu.d[0]);
-        const u32 source_y = word(m.cpu.d[1]);
-        const u32 modulo = word(m.cpu.d[2]);
-        const u32 table = m.cpu.a[2];
-        const u32 size_x = word(m.cpu.d[5]);
-        const u32 size_y = word(m.cpu.d[6]);
-        const u32 format = word(m.cpu.d[7]);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
-        const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
-        if (source == 0 || table == 0 || format != CTABFMT_XRGB8 || !v.ok) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, dest_x, dest_y, size_x, size_y);
-        u32 done = 0;
-        for (i32 y = area.y0; y <= area.y1 && b.ok(); ++y) {
-            const u8* row = array_row(b, source, modulo,
-                                      static_cast<u64>(source_y) + offset_of(y, dest_y),
-                                      static_cast<u64>(source_x) + offset_of(area.x0, dest_x),
-                                      static_cast<u64>(area.x1 - area.x0 + 1));
-            if (row == nullptr) {
-                break;
-            }
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                const u32 index = row[static_cast<u32>(x - area.x0)];
-                put_xrgb(b, v.bitmap, x, y, b.r32(table + index * 4));
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        const bool known = word(m.cpu.d[7]) == CTABFMT_XRGB8;
+        native::set_result(m, known ? rtg::write_indexed(*of(ctx).graphics_, b, kRules,
+                                                         array_of(m), m.cpu.a[2], target_of(m))
+                                    : 0);
     }
 
+    // D0 and D1 are the size of the array, which starts at its first pixel.
     static void scale_pixel_array(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const u32 source = m.cpu.a[0];
-        const u32 source_w = word(m.cpu.d[0]);
-        const u32 source_h = word(m.cpu.d[1]);
-        const u32 modulo = word(m.cpu.d[2]);
-        const u32 dest_w = word(m.cpu.d[5]);
-        const u32 dest_h = word(m.cpu.d[6]);
-        const u32 format = word(m.cpu.d[7]);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const u32 bpp = array_bytes(format, v.bitmap);
-        const i32 dest_x = static_cast<i32>(word(m.cpu.d[3])) + v.origin_x;
-        const i32 dest_y = static_cast<i32>(word(m.cpu.d[4])) + v.origin_y;
-        if (source == 0 || !v.ok || bpp == 0 || source_w == 0 || source_h == 0 ||
-            dest_w == 0 || dest_h == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, dest_x, dest_y, dest_w, dest_h);
-        u32 done = 0;
-        bool stopped = false;
-        for (i32 y = area.y0; y <= area.y1 && !stopped; ++y) {
-            const u64 source_row = offset_of(y, dest_y) * source_h / dest_h;
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                const u64 source_column = offset_of(x, dest_x) * source_w / dest_w;
-                const u8* at = array_row(b, source, modulo, source_row,
-                                         source_column * bpp, bpp);
-                if (at == nullptr) {
-                    stopped = true;
-                    break;
-                }
-                write_array_pixel(b, v.bitmap, x, y, at, format);
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        rtg::PixelArray from = array_of(m);
+        from.x = 0;
+        from.y = 0;
+        native::set_result(m, rtg::scale_array(*of(ctx).graphics_, b, kRules, from,
+                                               word(m.cpu.d[0]), word(m.cpu.d[1]), target_of(m)));
     }
 
     static void move_pixel_array(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const u32 size_x = word(m.cpu.d[4]);
-        const u32 size_y = word(m.cpu.d[5]);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const i32 source_x = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
-        const i32 source_y = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
-        const i32 dest_x = static_cast<i32>(word(m.cpu.d[2])) + v.origin_x;
-        const i32 dest_y = static_cast<i32>(word(m.cpu.d[3])) + v.origin_y;
-        if (!v.ok) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, dest_x, dest_y, size_x, size_y);
-        const i64 dx = static_cast<i64>(dest_x) - source_x;
-        const i64 dy = static_cast<i64>(dest_y) - source_y;
-        const bool downward = dy > 0;
-        const bool rightward = dy == 0 && dx > 0;
-        u32 done = 0;
-        for (i32 row = 0; row <= area.y1 - area.y0 && b.ok(); ++row) {
-            const i32 y = downward ? area.y1 - row : area.y0 + row;
-            const i64 source_row = static_cast<i64>(y) - dy;
-            if (source_row < 0 || source_row >= static_cast<i64>(v.bitmap.rows)) {
-                continue;
-            }
-            for (i32 column = 0; column <= area.x1 - area.x0; ++column) {
-                const i32 x = rightward ? area.x1 - column : area.x0 + column;
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                const i64 column_in = static_cast<i64>(x) - dx;
-                if (column_in < 0 || column_in >= raster::pixel_width(v.bitmap)) {
-                    continue;
-                }
-                copy_pixel(b, v.bitmap, static_cast<i32>(column_in),
-                           static_cast<i32>(source_row), x, y);
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        const rtg::Target to{m.cpu.a[1], place(m.cpu.d[2]), place(m.cpu.d[3]),
+                             word(m.cpu.d[4]), word(m.cpu.d[5])};
+        native::set_result(m, rtg::move(*of(ctx).graphics_, b, kRules, place(m.cpu.d[0]),
+                                        place(m.cpu.d[1]), to));
     }
 
     static void invert_pixel_array(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const i32 x0 = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
-        const i32 y0 = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
-        const u32 width = word(m.cpu.d[2]);
-        const u32 height = word(m.cpu.d[3]);
-        if (!v.ok) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, x0, y0, width, height);
-        const u32 flip = v.bitmap.deep
-                             ? v.bitmap.fmt == PixFmt::Lut8    ? 0xFFu
-                               : v.bitmap.fmt == PixFmt::Rgb16 ? 0xFFFFu
-                                                               : 0xFFFFFFu
-                             : 0xFFu;
-        u32 done = 0;
-        for (i32 y = area.y0; y <= area.y1; ++y) {
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                if (v.bitmap.deep) {
-                    chunky::write_value(b, v.bitmap, static_cast<u32>(x),
-                                        static_cast<u32>(y),
-                                        chunky::read_value(b, v.bitmap, static_cast<u32>(x),
-                                                           static_cast<u32>(y)) ^ flip);
-                } else {
-                    raster::write_pixel(b, v.bitmap, x, y,
-                                        raster::read_pixel(b, v.bitmap, x, y) ^ 0xFF);
-                }
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        native::set_result(m, rtg::invert(*of(ctx).graphics_, b, kRules, rectangle_of(m)));
     }
 
     static void fill_pixel_array(void* ctx, Machine& m) {
-        CyberGraphics& c = of(ctx);
         Bus b(m);
-        const DrawLock lock(*c.graphics_, m.cpu.a[1]);
-        const raster::RastPortView v = raster::load_rastport(b, lock ? m.cpu.a[1] : 0);
-        const i32 x0 = static_cast<i32>(word(m.cpu.d[0])) + v.origin_x;
-        const i32 y0 = static_cast<i32>(word(m.cpu.d[1])) + v.origin_y;
-        const u32 width = word(m.cpu.d[2]);
-        const u32 height = word(m.cpu.d[3]);
-        const u32 argb = m.cpu.d[4];
-        if (!v.ok) {
-            native::set_result(m, 0);
-            return;
-        }
-        const Area area = visible_area(v, x0, y0, width, height);
-        const u32 value = v.bitmap.deep ? chunky::rgb_value(v.bitmap, argb) : 0;
-        const u32 pen = v.bitmap.deep
-                            ? 0
-                            : chunky::nearest_pen(chunky::default_palette(),
-                                                  static_cast<u8>(argb >> 16),
-                                                  static_cast<u8>(argb >> 8),
-                                                  static_cast<u8>(argb));
-        u32 done = 0;
-        for (i32 y = area.y0; y <= area.y1; ++y) {
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (!raster::in_clip(b, v.clip, x, y)) {
-                    continue;
-                }
-                if (v.bitmap.deep) {
-                    chunky::write_value(b, v.bitmap, static_cast<u32>(x),
-                                        static_cast<u32>(y), value);
-                } else {
-                    raster::write_pixel(b, v.bitmap, x, y, pen);
-                }
-                ++done;
-            }
-        }
-        if (done != 0 && b.ok()) {
-            c.graphics_->report_bitmap(v.bitmap_addr,
-                                       Rect{area.x0, area.y0, area.x1, area.y1});
-        }
-        native::set_result(m, done);
+        native::set_result(m, rtg::fill(*of(ctx).graphics_, b, kRules, rectangle_of(m),
+                                        m.cpu.d[4]));
     }
 
     static void do_c_draw_method_tag_list(void*, Machine& m) { native::set_result(m, 0); }
@@ -664,14 +251,12 @@ struct CyberGraphicsNatives {
     static void lock_bit_map_tag_list(void* ctx, Machine& m) {
         Bus b(m);
         const u32 bitmap = m.cpu.a[0];
-        Graphics& graphics = *of(ctx).graphics_;
-        const DeepBitmap* deep =
-            lock_deep_bitmap(graphics, bitmap) ? graphics.deep(bitmap) : nullptr;
+        LockedPixels locked;
+        const DeepBitmap* deep = rtg::lock_bitmap(*of(ctx).graphics_, b, bitmap, locked);
         if (deep == nullptr) {
             native::set_result(m, 0);
             return;
         }
-        const LockedPixels locked = locked_pixels(b, *deep);
         u32 item = m.cpu.a[1];
         u32 budget = tags::kMaxTagItems;
         while (const u32 at = tags::next(b, item, budget)) {
@@ -685,10 +270,10 @@ struct CyberGraphicsNatives {
                 value = locked.height;
                 break;
             case LBMI_DEPTH:
-                value = depth_of(deep->fmt);
+                value = colour_bits(deep->fmt);
                 break;
             case LBMI_PIXFMT:
-                value = pixfmt_value(deep->fmt);
+                value = rtg::pixfmt_number(deep->fmt);
                 break;
             case LBMI_BYTESPERPIX:
                 value = bytes_per_pixel(deep->fmt);
@@ -729,50 +314,14 @@ struct CyberGraphicsNatives {
         native::set_result(m, 0);
     }
 
+    // ExtractColor(rp A0, mask A1, colour D0, x D1, y D2, width D3, height D4):
+    // the places and sizes are longs.
     static void extract_color(void* ctx, Machine& m) {
         Bus b(m);
-        const raster::RastPortView v = raster::load_rastport(b, m.cpu.a[0]);
-        const u32 mask = m.cpu.a[1];
-        const DrawLock lock(*of(ctx).graphics_, 0, mask);
-        if (!lock) {
-            native::set_result(m, 1);
-            return;
-        }
-        const u32 colour = m.cpu.d[0] & 0xFFFFFF;
-        const i32 x0 = static_cast<i32>(m.cpu.d[1]) + v.origin_x;
-        const i32 y0 = static_cast<i32>(m.cpu.d[2]) + v.origin_y;
-        const u32 width = m.cpu.d[3];
-        const u32 height = m.cpu.d[4];
-        if (!v.ok || mask == 0) {
-            native::set_result(m, 1);
-            return;
-        }
-        const u32 bytes_per_row = b.r16(mask + bm_BytesPerRow);
-        const u32 rows = b.r16(mask + bm_Rows);
-        const u32 plane = b.r32(mask + bm_Planes);
-        if (!b.ok() || plane == 0 || bytes_per_row == 0) {
-            native::set_result(m, 1);
-            return;
-        }
-        const Area area = visible_area(v, x0, y0, width, height);
-        const i64 mask_width = static_cast<i64>(bytes_per_row) * 8;
-        for (i32 y = area.y0; y <= area.y1 && b.ok(); ++y) {
-            if (static_cast<u32>(y) >= rows) {
-                continue;
-            }
-            for (i32 x = area.x0; x <= area.x1; ++x) {
-                if (x >= mask_width) {
-                    continue;
-                }
-                const bool match = raster::in_clip(b, v.clip, x, y) &&
-                                   read_pixel(b, v.bitmap, x, y, false).xrgb == colour;
-                const u32 at = plane + static_cast<u32>(y) * bytes_per_row +
-                               (static_cast<u32>(x) >> 3);
-                const u32 bit = 0x80u >> (static_cast<u32>(x) & 7);
-                const u32 byte = b.r8(at);
-                b.w8(at, match ? (byte | bit) : (byte & ~bit));
-            }
-        }
+        const rtg::Target from{m.cpu.a[0], static_cast<i32>(m.cpu.d[1]),
+                               static_cast<i32>(m.cpu.d[2]), m.cpu.d[3], m.cpu.d[4]};
+        rtg::extract_colour(*of(ctx).graphics_, b, kRules, m.cpu.d[0] & 0xFFFFFF, m.cpu.a[1],
+                            from);
         native::set_result(m, 1);
     }
 };
