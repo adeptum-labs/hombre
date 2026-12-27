@@ -11079,6 +11079,37 @@ u32 window_message(GfxRig& r, u32 window) {
     return get_msg(r, r.get32(window + wd_UserPort));
 }
 
+// SA_LikeWorkbench takes mode, size and depth from the default screen,
+// before the tags beside it, and as many planes as another mode shows.
+void a_screen_opens_like_the_workbench() {
+    GfxRig r;
+    const u32 workbench = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, display_modes::kHiresLace},
+                                                            {SA_Depth, 3},
+                                                            {TAG_DONE, 0}}));
+    CHECK(workbench != 0);
+    r.intuition.set_default_screen(workbench);
+    const auto shape = [&r](u32 screen) {
+        return std::vector<u32>{r.intuition.screen_mode_id(screen), r.get16(screen + sc_Width),
+                                r.get16(screen + sc_Height),
+                                r.get8(screen + sc_BitMap + bm_Depth)};
+    };
+    put_new_screen(r, kNewScreen, 320, 200, 1, 0, 1, 0);
+    CHECK(shape(open_tags(r, kNewScreen, r.tags(kTagList, {{SA_LikeWorkbench, 1},
+                                                           {TAG_DONE, 0}}))) == shape(workbench));
+    const u32 low = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, display_modes::kLores},
+                                                      {SA_LikeWorkbench, 1},
+                                                      {TAG_DONE, 0}}));
+    CHECK(low != 0);
+    CHECK_EQ(r.get16(low + sc_Width), 320u);
+    CHECK_EQ(r.get8(low + sc_BitMap + bm_Depth), 3u);
+    const u32 flat = open_tags(r, 0, r.tags(kTagList, {{SA_Depth, 2}, {SA_LikeWorkbench, 1},
+                                                       {TAG_DONE, 0}}));
+    CHECK_EQ(r.get8(flat + sc_BitMap + bm_Depth), 2u);
+    CHECK_EQ(shape(open_tags(r, kNewScreen, r.tags(kTagList, {{SA_LikeWorkbench, 0},
+                                                              {TAG_DONE, 0}})))[1],
+             320u);
+}
+
 // A screen opened in a font of its own is laid out by it: the bar is
 // WBorTop and the font high, sc_Font, the RastPort and the DrawInfo name
 // the font, and a window on it gets a title bar of WBorTop + YSize + 1
@@ -16795,6 +16826,7 @@ int main() {
     set_iprefs_type8_pens_8_to_10_are_the_pointer_colours();
     set_iprefs_type9_and_apply_pen_prefs_rewrite_the_draw_info();
     set_iprefs_type2_sets_the_system_and_screen_fonts();
+    a_screen_opens_like_the_workbench();
     screen_with_sa_font_sizes_its_bars_by_the_font();
     screen_takes_the_font_of_its_newscreen();
     sa_sysfont_picks_the_screen_font_or_the_default_font();

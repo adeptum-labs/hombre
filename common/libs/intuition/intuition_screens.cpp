@@ -70,6 +70,7 @@ struct OpenArgs {
     bool quiet = false;  // SCREENQUIET or SA_Quiet
     bool draggable = true;  // SA_Draggable
     bool show_title = true;  // SA_ShowTitle
+    bool like_workbench = false;  // SA_LikeWorkbench
     u32 colors = 0;  // SA_Colors: ColorSpecs
     u32 colors32 = 0;  // SA_Colors32: a table as LoadRGB32 takes it
 };
@@ -160,6 +161,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_ShowTitle:
         a.show_title = data != 0;
+        break;
+    case ndk::SA_LikeWorkbench:
+        a.like_workbench = data != 0;
         break;
     case ndk::SA_Colors:
         a.colors = data;
@@ -567,7 +571,27 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (!b.ok()) {
         return 0;
     }
-    const bool workbench = wants_workbench_mode(a);
+    // SA_LikeWorkbench goes before the other tags and after the NewScreen. The
+    // screen has the size of another mode a tag names, and no more planes
+    // than that shows.
+    const ScreenRecord* like = a.like_workbench ? find_screen_record(default_screen_) : nullptr;
+    const bool as_workbench = like != nullptr;
+    bool workbench = wants_workbench_mode(a);
+    bool own_depth = true;
+    if (as_workbench) {
+        OpenArgs given;
+        read_tags(b, tags, given);
+        const bool own_mode = given.display_id != kInvalidModeId;
+        own_depth = given.depth != 0;
+        a.display_id = like->mode_id;
+        a.width = own_mode ? 0 : like->width;
+        a.height = own_mode ? 0 : like->height;
+        a.depth = like->depth;
+        a.sys_font_given = given.font == 0;
+        a.sys_font = 1;
+        read_tags(b, tags, a);
+        workbench = a.display_id == like->mode_id;
+    }
     const display_modes::Mode* mode = display_modes::find(requested_mode_id(a, workbench));
     auto reject = [&](u32 error) -> u32 {
         if (a.error_code != 0) {
@@ -593,6 +617,9 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         return reject(ndk::OSERR_NOCHIPS);
     }
     const u32 deepest = workbench ? mode->max_depth : display_modes::depth_limit(*mode);
+    if (!own_depth) {
+        a.depth = std::min(a.depth, deepest);
+    }
     if (a.depth > deepest) {
         return reject(ndk::OSERR_TOODEEP);
     }
@@ -735,10 +762,12 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
     b.w32(map + ndk::cm_vp, vp);
     // The first screen is the one that becomes the default, so it takes the
-    // palette IPrefs sent before it opened; other screens keep the default.
+    // palette IPrefs sent before it opened, as one like it does; other
+    // screens keep the default.
     const bool becomes_default = default_screen_ == 0;
     write_default_palette(b, a.depth, buffers.colors, buffers.low_colors,
-                          becomes_default ? palette_prefs_set_ : nullptr, palette_prefs_);
+                          becomes_default || as_workbench ? palette_prefs_set_ : nullptr,
+                          palette_prefs_);
     if (surface.deep) {
         graphics_->palettes_changed();
     }

@@ -748,6 +748,7 @@ constexpr u32 SA_Overscan = 0x80000034;
 constexpr u32 SA_ShowTitle = 0x80000036;
 constexpr u32 SA_Quiet = 0x80000038;
 constexpr u32 SA_Draggable = 0x8000003E;
+constexpr u32 SA_LikeWorkbench = 0x80000047;
 constexpr u32 SA_Colors32 = 0x80000043;
 
 // ScreenPosition's and ScreenDepth's flags.
