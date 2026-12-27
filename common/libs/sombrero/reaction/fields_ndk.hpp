@@ -146,6 +146,7 @@ inline constexpr u32 CHOOSER_Hidden = CHOOSER_Dummy + 11;
 inline constexpr u32 CHOOSER_LabelArray = CHOOSER_Dummy + 12;
 inline constexpr u32 CHOOSER_Justification = CHOOSER_Dummy + 13;
 inline constexpr u32 CHOOSER_SelectedNode = CHOOSER_Dummy + 15;
+inline constexpr u32 CHOOSER_DeactivateOnMostRawKeys = CHOOSER_Dummy + 16;
 inline constexpr u32 CHJ_LEFT = 0;
 inline constexpr u32 CHJ_CENTER = 1;
 inline constexpr u32 CHJ_RIGHT = 2;

@@ -26,6 +26,7 @@
 #include "bevel.hpp"
 #include "button.hpp"
 #include "checkbox.hpp"
+#include "chooser.hpp"
 #include "clicktab.hpp"
 #include "clip.hpp"
 #include "fuelgauge.hpp"
@@ -52,7 +53,8 @@ public:
         const bool ok[] = {layout.init(host), bevel.init(host),  label.init(host),
                            space.init(host),  button.init(host), tabs.init(host),
                            window.init(host), string.init(host), integer.init(host),
-                           checkbox.init(host), radio.init(host), fuelgauge.init(host)};
+                           checkbox.init(host), radio.init(host), fuelgauge.init(host),
+                           chooser.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -74,6 +76,7 @@ public:
     CheckBox checkbox;
     RadioButton radio;
     FuelGauge fuelgauge;
+    Chooser chooser;
 };
 
 }
