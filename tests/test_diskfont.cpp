@@ -34,10 +34,12 @@
 #include "libs/graphics/graphics_lvo.hpp"
 #include "libs/intuition/intuition.hpp"
 #include "libs/intuition/intuition_lvo.hpp"
+#include "table_memory.hpp"
 #include "check.hpp"
 #include "guest_rig.hpp"
 #include "ofs_writer.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -249,6 +251,12 @@ struct Engine {
     std::string path;
     bool refuse_embolden = false;
     u32 strange_tag = 0;
+    // A character map to give in place of the solid block, for the character
+    // odd_code or, with odd_code 0, for all.
+    bool odd = false;
+    u32 odd_code = 0;
+    u32 odd_width = 0;
+    u32 odd_rows = 0;
 };
 Engine g_engine;
 
@@ -298,6 +306,23 @@ void engine_obtain(void*, Machine& m) {
     const u32 at = m.cpu.a[1];
     if (b.r32(at) != 0x80008020 || g_engine.code == 0xA5) {
         m.cpu.d[0] = 12;
+        return;
+    }
+    if (g_engine.odd && (g_engine.odd_code == 0 || g_engine.odd_code == g_engine.code)) {
+        const u32 map = g_engine.map;
+        b.w16(map, (g_engine.odd_width + 15) / 16 * 2);
+        b.w16(map + 2, g_engine.odd_rows);
+        b.w16(map + 4, 0);
+        b.w16(map + 6, 0);
+        b.w16(map + 8, g_engine.odd_width);
+        b.w16(map + 10, g_engine.odd_rows);
+        b.w16(map + 20, 0x8000);
+        b.w16(map + 22, 0);
+        b.w16(map + 24, 0x7FFF);
+        b.w32(map + 32, map + 64);
+        b.w32(b.r32(at + 4), map);
+        ++g_engine.maps_out;
+        m.cpu.d[0] = 0;
         return;
     }
     // Twice as many dots across to the inch make the block twice as wide.
@@ -853,7 +878,7 @@ void contents_are_made_of_the_files_there_are() {
     const u32 free = r.avail_mem();
     const u32 made = r.font_call(diskfont_lvo::NewFontContents, lock, r.str(kData, "test.font"));
     CHECK(made != 0);
-    CHECK_EQ(r.get32(made - 4), 4u + 4 + 2 * 260);  // FixFonts writes as many
+    CHECK_EQ(r.get32(made - 4), 4u + 4 + 2 * 260);  // FixFonts reads it
     CHECK_EQ(r.get32(made), 0x0F020002u);
     CHECK(r.read_str(made + 4) == "test/8");
     CHECK_EQ(r.get16(made + 4 + 254), 2u);
@@ -1038,6 +1063,72 @@ void latin_1_is_the_character_set() {
     CHECK_EQ(info(kNumber, 111, kNumber + 4), 0u);
 }
 
+extern "C" int __sanitizer_install_malloc_and_free_hooks(
+    void (*taken)(const volatile void*, size_t), void (*given)(const volatile void*));
+
+// The largest block of the host's memory taken since it was set to 0.
+usize g_largest = 0;
+
+void note_block(const volatile void*, size_t bytes) {
+    g_largest = std::max<usize>(g_largest, bytes);
+}
+
+void forget_block(const volatile void*) {}
+
+// Sizes from a font engine, or a name without an end, do not make the library
+// take memory by the megabyte.
+void sizes_out_of_reason_take_no_memory() {
+    static const int hooked = __sanitizer_install_malloc_and_free_hooks(note_block, forget_block);
+    CHECK(hooked != 0);
+    Rig r;
+    write("RAM:Fonts/line.font", contents_file({}, 0x0F03));
+    write("RAM:Fonts/line.otag", otag_file({10}));
+    g_engine.map = g_exec.raw_alloc(0xC0000, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(g_engine.map != 0);
+
+    // One character a pixel wide and as high as can be, among sound ones.
+    g_engine.odd = true;
+    g_engine.odd_code = 'H';
+    g_engine.odd_width = 1;
+    g_engine.odd_rows = 0xFFFF;
+    g_largest = 0;
+    const u32 font = r.open("line.font", 24);
+    CHECK(font != 0);
+    CHECK(g_largest < 0x40000);
+    CHECK_EQ(r.get16(font + tf_YSize), 24u);
+    CHECK_EQ(r.width(font, 'x'), 12u);
+
+    // The same for all of them, and all too wide for one font.
+    g_engine.odd_code = 0;
+    CHECK(r.open("line.font", 25) != 0);
+    CHECK(g_largest < 0x40000);
+    g_engine.odd_width = 30000;
+    g_engine.odd_rows = 200;
+    g_largest = 0;
+    CHECK_EQ(r.open("line.font", 26), 0u);
+    CHECK(g_largest < 0x40000);
+
+    // No memory at all for the characters.
+    g_engine.odd = false;
+    TableMemory::take = [](usize) -> void* { return nullptr; };
+    const u32 none = r.open("line.font", 27);
+    TableMemory::take = &TableMemory::from_heap;
+    CHECK_EQ(none, 0u);
+    CHECK_EQ(g_engine.maps_out, 0u);
+    CHECK(r.open("line.font", 27) != 0);
+
+    const u32 name = g_exec.raw_alloc(0x100000, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(name != 0);
+    for (u32 i = 0; i < 0xFFFFF; ++i) {
+        r.put8(name + i, 'A');
+    }
+    r.attr("", 8);
+    r.put32(kAttr, name);
+    g_largest = 0;
+    CHECK_EQ(r.font_call(diskfont_lvo::OpenDiskFont, kAttr), 0u);
+    CHECK(g_largest < 0x10000);
+}
+
 }
 
 int main() {
@@ -1063,5 +1154,6 @@ int main() {
     outline_files_are_checked();
     outline_fonts_share_the_engine_library_on_a_list();
     latin_1_is_the_character_set();
+    sizes_out_of_reason_take_no_memory();
     return check::finish("test_diskfont");
 }

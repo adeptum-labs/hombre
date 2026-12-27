@@ -132,7 +132,7 @@ u32 DiskFont::check_font(u32 seglist, u32& header) const {
 }
 
 // The tags a tagged font file has for its font. Items outside the file end
-// the list.
+// the list, and so does the longest a tag list is read for.
 std::vector<Tag> DiskFont::file_tags(u32 seglist, u32 header, u32 font) const {
     Bus b(*machine_);
     std::vector<Tag> out;
@@ -142,7 +142,8 @@ std::vector<Tag> DiskFont::file_tags(u32 seglist, u32 header, u32 font) const {
     const Segments segments(b, seglist);
     u32 at = b.r32(header + dfh_Segment);
     ListLoop loop;
-    while (segments.has_words(at, tags::kItemBytes) && !loop.met(at)) {
+    while (segments.has_words(at, tags::kItemBytes) && !loop.met(at) &&
+           out.size() < tags::kMaxTagItems) {
         const u32 tag = b.r32(at);
         const u32 data = b.r32(at + 4);
         if (tag == tags::kTagDone) {

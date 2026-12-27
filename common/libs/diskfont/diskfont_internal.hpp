@@ -312,22 +312,19 @@ inline Text joined(const char* dir, const char* name) {
     return out;
 }
 
-// The guest's string, however long it is. False when it runs out of memory.
+// The guest's string. False when it lies outside the guest's memory or is
+// longer than any path dos takes.
 inline bool read_text(Bus& b, u32 address, Text& out) {
     out = Text();
     if (address == 0) {
         return false;
     }
-    for (u32 i = 0;; ++i) {
-        const u32 c = b.r8(address + i);
-        if (!b.ok()) {
-            return false;
-        }
-        if (c == 0) {
-            return true;
-        }
-        out.add(static_cast<char>(c));
+    char text[Dos::kMaxPath];
+    if (!b.string(address, text, sizeof text)) {
+        return false;
     }
+    out.add(text);
+    return true;
 }
 
 inline bool write_text(Bus& b, u32 address, const char* text) {

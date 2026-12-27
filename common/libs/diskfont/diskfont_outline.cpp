@@ -23,10 +23,12 @@
 
 #include "diskfont_internal.hpp"
 
+#include "../../table_memory.hpp"
 #include "../exec/exec_lvo.hpp"
 #include "../raster_text.hpp"
 
 #include <algorithm>
+#include <utility>
 
 // Outline fonts: .otag files, the font engine libraries that draw them, and
 // making a bitmap font of one.
@@ -133,6 +135,35 @@ u32 own_style(Bus& b, u32 list) {
     return style;
 }
 
+// Bytes for the pixels of a character. Their number comes from the font
+// engine, so that there may be no memory for them is an answer.
+class Pixels {
+public:
+    Pixels() = default;
+    Pixels(Pixels&& o) noexcept : bytes_(std::exchange(o.bytes_, nullptr)) {}
+    Pixels& operator=(Pixels&& o) noexcept {
+        std::swap(bytes_, o.bytes_);
+        return *this;
+    }
+    ~Pixels() { TableMemory::give(bytes_); }
+
+    // Takes that many bytes, all clear.
+    bool allocate(usize count) {
+        TableMemory::give(bytes_);
+        bytes_ = static_cast<u8*>(TableMemory::take(count));
+        for (usize i = 0; bytes_ != nullptr && i < count; ++i) {
+            bytes_[i] = 0;
+        }
+        return bytes_ != nullptr;
+    }
+
+    u8& operator[](usize i) { return bytes_[i]; }
+    u8 operator[](usize i) const { return bytes_[i]; }
+
+private:
+    u8* bytes_ = nullptr;
+};
+
 // One character as the engine drew it, without the blank rows and columns
 // around it.
 struct Drawn {
@@ -142,15 +173,20 @@ struct Drawn {
     i32 left = 0;     // from the pen to the first column
     i32 top = 0;      // from the baseline to the first row, negative above it
     i32 advance = 0;
-    std::vector<u8> bits;  // rows of whole bytes
+    // The rows there are pixels of, in whole bytes: those the font can show.
+    u32 first = 0;
+    u32 kept = 0;
+    Pixels bits;
 };
 
 i32 half(Bus& b, u32 at) {
     return static_cast<i16>(b.r16(at));
 }
 
-Drawn read_glyph(Bus& b, u32 map) {
-    Drawn out;
+// Reads the character of a GlyphMap for a font of y_size rows whose data has
+// room for that many pixels more across. A map that contradicts itself is
+// none. False when it is too wide or there is no memory for it.
+bool read_glyph(Bus& b, u32 map, u32 y_size, u32 room, Drawn& out) {
     const u32 modulo = b.r16(map + glm_BMModulo);
     const u32 rows = b.r16(map + glm_BMRows);
     const u32 left = b.r16(map + glm_BlackLeft);
@@ -161,22 +197,38 @@ Drawn read_glyph(Bus& b, u32 map) {
     out.top = static_cast<i32>(top) - half(b, map + glm_Y0);
     out.advance = half(b, map + glm_X1) - half(b, map + glm_X0);
     if (!b.ok() || left + out.width > modulo * 8 || top + out.rows > rows) {
-        return Drawn{};
+        return true;
     }
-    out.there = true;
     if (out.width == 0 || out.rows == 0) {
         out.width = 0;
         out.rows = 0;
-        return out;
+        out.there = true;
+        return true;
+    }
+    if (out.width > room) {
+        return false;
     }
     const u8* bits = b.bytes_at(b.r32(map + glm_BitMap), modulo * rows);
     if (bits == nullptr) {
-        return Drawn{};
+        return true;
     }
+    out.there = true;
+    // The baseline is one of the font's rows: what is further from it than the
+    // font is high is never seen.
+    const i32 high = static_cast<i32>(y_size);
+    const i32 begin = std::max(0, -high - out.top);
+    const i32 end = std::min(static_cast<i32>(out.rows), high - out.top);
+    if (begin >= end) {
+        return true;
+    }
+    out.first = static_cast<u32>(begin);
+    out.kept = static_cast<u32>(end - begin);
     const u32 row_bytes = (out.width + 7) / 8;
-    out.bits.resize(usize{row_bytes} * out.rows);
-    for (u32 y = 0; y < out.rows; ++y) {
-        const u8* from = bits + usize{top + y} * modulo;
+    if (!out.bits.allocate(usize{row_bytes} * out.kept)) {
+        return false;
+    }
+    for (u32 y = 0; y < out.kept; ++y) {
+        const u8* from = bits + usize{top + out.first + y} * modulo;
         for (u32 x = 0; x < out.width; ++x) {
             const u32 at = left + x;
             if ((from[at / 8] >> (7 - at % 8) & 1) != 0) {
@@ -185,7 +237,7 @@ Drawn read_glyph(Bus& b, u32 map) {
             }
         }
     }
-    return out;
+    return true;
 }
 
 }
@@ -588,18 +640,16 @@ u32 DiskFont::draw_outline(const Family& family, const Request& request) {
         if (map == 0) {
             continue;
         }
-        Drawn glyph = read_glyph(b, map);
+        Drawn glyph;
+        const bool usable = read_glyph(b, map, request.y_size, kMaxStrikeBits - bits, glyph);
         ask(kReleaseInfo, {{kGlyphMap, map}});
-        if (!b.ok() || ended()) {
+        if (!usable || !b.ok() || ended()) {
             return 0;
         }
         if (!glyph.there) {
             continue;
         }
         bits += glyph.width;
-        if (bits > kMaxStrikeBits) {
-            return 0;
-        }
         above = std::max(above, -glyph.top);
         below = std::max(below, glyph.top + static_cast<i32>(glyph.rows));
         advances += glyph.advance;
@@ -641,12 +691,16 @@ u32 DiskFont::draw_outline(const Family& family, const Request& request) {
     const Drawn& capital = drawn['H' - kLoChar];
     Drawn box;
     box.width = static_cast<u32>(std::max(3, average * 3 / 4));
-    box.rows = capital.there && capital.rows > 2 ? capital.rows
+    box.rows = capital.there && capital.rows > 2 ? std::min(capital.rows, request.y_size)
                                                  : static_cast<u32>(std::max(1, base * 3 / 4));
+    box.kept = box.rows;
     box.top = -static_cast<i32>(box.rows);
     box.advance = static_cast<i32>(box.width) + 1;
     const u32 box_bytes = (box.width + 7) / 8;
-    box.bits.resize(usize{box_bytes} * box.rows);
+    if (bits + box.width > kMaxStrikeBits ||
+        !box.bits.allocate(usize{box_bytes} * box.rows)) {
+        return 0;
+    }
     for (u32 y = 0; y < box.rows; ++y) {
         for (u32 x = 0; x < box.width; ++x) {
             if (y == 0 || y + 1 == box.rows || x == 0 || x + 1 == box.width) {
@@ -679,9 +733,6 @@ u32 DiskFont::draw_outline(const Family& family, const Request& request) {
         }
     }
     add(box);
-    if (offset > kMaxStrikeBits) {
-        return 0;
-    }
     for (u32 c = kLoChar; c <= kHiChar; ++c) {
         if (!drawn[c - kLoChar].there) {
             shape.glyphs[c - kLoChar] = shape.glyphs.back();
@@ -697,8 +748,8 @@ u32 DiskFont::draw_outline(const Family& family, const Request& request) {
     }
     const auto paint = [&](const Drawn& d, const Glyph& g) {
         const u32 row_bytes = (d.width + 7) / 8;
-        for (u32 y = 0; y < d.rows; ++y) {
-            const i32 row = base + d.top + static_cast<i32>(y);
+        for (u32 y = 0; y < d.kept; ++y) {
+            const i32 row = base + d.top + static_cast<i32>(d.first + y);
             if (row < 0 || row >= rows) {
                 continue;
             }
