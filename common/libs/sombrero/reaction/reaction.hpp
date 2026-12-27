@@ -34,6 +34,7 @@
 #include "integer.hpp"
 #include "label.hpp"
 #include "layout.hpp"
+#include "listbrowser.hpp"
 #include "radiobutton.hpp"
 #include "scroller.hpp"
 #include "space.hpp"
@@ -58,7 +59,7 @@ public:
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
                            chooser.init(host), scroller.init(host), bitmap.init(host),
-                           speedbar.init(host)};
+                           speedbar.init(host), listbrowser.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -84,6 +85,7 @@ public:
     Scroller scroller;
     Bitmap bitmap;
     SpeedBar speedbar;
+    ListBrowser listbrowser;
 };
 
 }
