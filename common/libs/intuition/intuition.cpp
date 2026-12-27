@@ -153,6 +153,9 @@ constexpr FunctionDef kEraseImage{intuition_lvo::EraseImage, "EraseImage",
 constexpr FunctionDef kReportMouse{intuition_lvo::ReportMouse, "ReportMouse",
                                    IntuitionNatives::report_mouse, 2, {Reg::D0, Reg::A0},
                                    false, 0, false};
+constexpr FunctionDef kHelpControl{intuition_lvo::HelpControl, "HelpControl",
+                                   IntuitionNatives::help_control, 2, {Reg::A0, Reg::D0},
+                                   false, 0, true};
 constexpr FunctionDef kSetMenuStrip{intuition_lvo::SetMenuStrip, "SetMenuStrip",
                                     IntuitionNatives::set_menu_strip, 2, {Reg::A0, Reg::A1},
                                     false, 0, true};
@@ -222,6 +225,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::OnMenu, IntuitionNatives::on_menu, "OnMenu"},
     {intuition_lvo::OffMenu, IntuitionNatives::off_menu, "OffMenu"},
     {intuition_lvo::ReportMouse, IntuitionNatives::report_mouse, "ReportMouse"},
+    {intuition_lvo::HelpControl, IntuitionNatives::help_control, "HelpControl"},
     {intuition_lvo::GetDefPrefs, IntuitionNatives::get_def_prefs, "GetDefPrefs"},
     {intuition_lvo::GetPrefs, IntuitionNatives::get_prefs, "GetPrefs"},
     {intuition_lvo::SetPrefs, IntuitionNatives::set_prefs, "SetPrefs"},
@@ -1480,6 +1484,16 @@ void Intuition::report_mouse(u32 window, bool on) {
         return;
     }
     report_mouse_body(window, on);
+}
+
+void Intuition::help_control(u32 window, u32 flags) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::HelpControl)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kHelpControl, base_, args_of<kHelpControl>(window, flags))
+                .state != CallState::Refused) {
+        return;
+    }
+    help_control_body(window, flags);
 }
 
 void Intuition::erase_image(u32 rp, u32 image, i32 left, i32 top) {

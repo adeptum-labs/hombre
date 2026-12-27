@@ -932,6 +932,11 @@ void IntuitionNatives::report_mouse(void* ctx, Machine& m) {
     of(ctx).report_mouse_body(m.cpu.a[0], (m.cpu.d[0] & 0xFFFF) != 0);
 }
 
+// HelpControl(window A0, flags D0).
+void IntuitionNatives::help_control(void* ctx, Machine& m) {
+    of(ctx).help_control_body(m.cpu.a[0], m.cpu.d[0]);
+}
+
 // A colour field of struct Preferences.
 void IntuitionNatives::put_pref_colour(u8* prefs, u32 at, u32 rgb) {
     const u32 value = rgb4_of(rgb);

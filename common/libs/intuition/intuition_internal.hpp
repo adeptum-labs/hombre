@@ -332,6 +332,7 @@ struct WindowArgs {
     bool has_zoom = false;  // WA_Zoom gave the window its other box
     Intuition::WindowBox zoom_box{};
     u32 repeat_queue = Intuition::kRepeatQueue;
+    u32 help_group = 0;
 };
 
 inline void read_new_window(Bus& b, u32 nw, WindowArgs& a) {
@@ -458,6 +459,9 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
         break;
     case ndk::WA_RptQueue:
         a.repeat_queue = data;
+        break;
+    case ndk::WA_HelpGroup:
+        a.help_group = data;
         break;
     case ndk::WA_Zoom:
         a.has_zoom = data != 0;
@@ -1044,6 +1048,7 @@ struct IntuitionNatives {
     static void off_menu(void*, Machine& m) { set_menu_enabled(m, false); }
 
     static void report_mouse(void* ctx, Machine& m);
+    static void help_control(void* ctx, Machine& m);
     static void put_pref_colour(u8* prefs, u32 at, u32 rgb);
 
     // The colours of struct Preferences: color17..color19 of the pointer and

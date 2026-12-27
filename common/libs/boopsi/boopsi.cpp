@@ -1080,6 +1080,12 @@ u32 Boopsi::set_gadget_attrs(u32 gadget, u32 tags, bool initial) {
         case GA_TabCycle:
             bit(flags, GFLG_TABCYCLE, data);
             break;
+        case GA_GadgetHelp: {
+            u32 more = b.r32(gadget + gg_MoreFlags);
+            bit(more, GMORE_GADGETHELP, data);
+            b.w32(gadget + gg_MoreFlags, more);
+            break;
+        }
         case GA_Previous:
             // The new gadget follows the one given.
             if (initial && data != 0) {

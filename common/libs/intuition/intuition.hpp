@@ -77,6 +77,13 @@ constexpr u32 IDCMP_INTUITICKS = 0x00400000;
 constexpr u32 WA_Zoom = 0x8000007D;
 // WA_RptQueue: how many repeated key messages may wait for their reply.
 constexpr u32 WA_RptQueue = 0x80000080;
+// WA_HelpGroup: the windows of one group get and lose gadget help together.
+constexpr u32 WA_HelpGroup = 0x8000009B;
+// IDCMP_GADGETHELP: what the pointer has come over in a window with gadget
+// help. IAddress is the gadget, the window itself where there is none, or 0
+// when the pointer has left the window; Code is what GM_HELPTEST gave.
+constexpr u32 IDCMP_GADGETHELP = 0x04000000;
+constexpr u32 HC_GADGETHELP = 1;
 
 }
 
@@ -459,6 +466,16 @@ public:
     // moves.
     void report_mouse(u32 window, bool on);  // gate: ReportMouse
 
+    // Turns gadget help on or off in the window and the others of its help
+    // group. While one of them is the active window, the one the pointer is
+    // over hears of the gadget there, about when the pointer rests.
+    void help_control(u32 window, u32 flags);  // gate: HelpControl
+
+    // The character the key press types; false for a release, no character
+    // or more than one. It counts as typed for a dead key before it.
+    // helper: for a window that takes the keys raw and wants characters too
+    bool typed_character(u16 code, u16 qualifier, u8& character);
+
     // An Image an application drags over its screen, with its top-left
     // corner at x, y.
     struct DragIcon {
@@ -772,6 +789,16 @@ private:
     void set_menu_strip_body(u32 window, u32 menu);
     void clear_menu_strip_body(u32 window);
     void report_mouse_body(u32 window, bool on);
+    void help_control_body(u32 window, u32 flags);
+    // What the pointer is over for gadget help, and telling of a change.
+    struct Help {
+        u32 window = 0;
+        u32 address = 0;
+        u16 code = 0;
+        bool operator==(const Help&) const = default;
+    };
+    Help help_under_pointer();
+    void report_help();
     void move_window_to_body(u32 window, i32 left, i32 top);
     void size_window_to_body(u32 window, i32 width, i32 height);
     void change_window_box_body(u32 window, i32 left, i32 top, i32 width, i32 height);
@@ -1016,6 +1043,8 @@ private:
         WindowBox zoom_box{};
         // How many repeated key messages may wait for their reply.
         u32 repeat_queue = kRepeatQueue;
+        u32 help_group = 0;
+        bool gadget_help = false;
         // Closed, but still in the screen's lists until their locks are free.
         bool closing = false;
     };
@@ -1927,6 +1956,11 @@ private:
     u32 removing_ = 0;
     std::vector<Visit> visits_;
     std::vector<Refresh> refreshes_;
+    Help help_{};  // told last
+    // Where the pointer was at the last look, and the active window.
+    i32 help_x_ = -1;
+    i32 help_y_ = -1;
+    u32 help_active_ = 0;
     u64 last_tick_us_ = 0;  // when intui_ticks last sent one
     // The open screens, the front one first.
     std::vector<u32> screens_;

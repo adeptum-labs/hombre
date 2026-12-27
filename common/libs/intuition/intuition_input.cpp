@@ -1014,12 +1014,99 @@ void Intuition::do_tick() {
             end_batch();
         }
     }
+    report_help();
     const u32 window = active_window_;
     if (window == 0 || (window_idcmp(window) & ndk::IDCMP_INTUITICKS) == 0 ||
         tick_outstanding(window)) {
         return;
     }
     post_intuimessage(window, ndk::IDCMP_INTUITICKS, 0);
+}
+
+// body of: HelpControl help_control
+void Intuition::help_control_body(u32 window, u32 flags) {
+    WindowRecord* const rec = window_open(window) ? find_window_record(window) : nullptr;
+    if (rec == nullptr) {
+        return;
+    }
+    const u32 group = rec->help_group;
+    const bool on = (flags & ndk::HC_GADGETHELP) != 0;
+    rec->gadget_help = on;
+    for (WindowRecord& other : window_records_) {
+        if (other.addr != 0 && group != 0 && other.help_group == group) {
+            other.gadget_help = on;
+        }
+    }
+    // Whatever the pointer is over is news.
+    help_ = Help{};
+    help_x_ = -1;
+}
+
+Intuition::Help Intuition::help_under_pointer() {
+    const u32 over = input_screen_ != 0 ? window_at(mouse_x_, mouse_y_) : 0;
+    const WindowRecord* rec = window_open(over) ? find_window_record(over) : nullptr;
+    const WindowRecord* active =
+        window_open(active_window_) ? find_window_record(active_window_) : nullptr;
+    if (rec == nullptr || active == nullptr || !rec->gadget_help || !active->gadget_help ||
+        (rec != active && (rec->help_group == 0 || rec->help_group != active->help_group))) {
+        return {};
+    }
+    Help out{over, over, 0};
+    Bus b(*machine_);
+    const WindowView w = load_window(b, over);
+    u32 gadget = w.ok && !blocked(over) ? w.first_gadget : 0;
+    for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
+        const u32 next = b.r32(gadget + ndk::gg_NextGadget);
+        const bool helps = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_EXTENDED) != 0 &&
+                           (b.r32(gadget + ndk::gg_MoreFlags) & ndk::GMORE_GADGETHELP) != 0;
+        const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
+        const Rect box = resolve_gadget_box(b, w, gadget);
+        const i32 x = mouse_x_ - w.left;
+        const i32 y = mouse_y_ - w.top;
+        if (!b.ok()) {
+            break;
+        }
+        if (helps && in_rect(box, x, y)) {
+            u32 result = ndk::GMR_HELPHIT;
+            const u32 cl =
+                type == ndk::GTYP_CUSTOMGADGET ? boopsi_.custom_dispatcher(gadget) : 0;
+            if (const u32 info = cl != 0 ? make_gadget_info(over) : 0; info != 0) {
+                const u32 test[] = {ndk::GM_HELPTEST, info, pack_point(x - box.x0, y - box.y0)};
+                result = boopsi_.send(cl, gadget, test, 3);
+                free_gadget_info(info);
+                if (!window_open(over)) {
+                    return {};
+                }
+            }
+            if (result != 0) {
+                return Help{over, gadget, static_cast<u16>(result)};
+            }
+        }
+        gadget = next;
+    }
+    return out;
+}
+
+void Intuition::report_help() {
+    if (menu_.active || drag_ != Drag::None || custom_.gadget != 0 ||
+        (help_x_ == mouse_x_ && help_y_ == mouse_y_ && help_active_ == active_window_)) {
+        return;
+    }
+    help_x_ = mouse_x_;
+    help_y_ = mouse_y_;
+    help_active_ = active_window_;
+    const Help now = help_under_pointer();
+    if (now == help_) {
+        return;
+    }
+    const Help before = help_;
+    help_ = now;
+    if (before.window != 0 && before.window != now.window) {
+        post_intuimessage(before.window, ndk::IDCMP_GADGETHELP, 0);
+    }
+    if (now.window != 0) {
+        post_intuimessage(now.window, ndk::IDCMP_GADGETHELP, now.code, now.address);
+    }
 }
 
 bool Intuition::tick_outstanding(u32 window) const {
@@ -1127,6 +1214,11 @@ bool Intuition::console_has_keys(u32 window) const {
            (window_idcmp(window) & kKeyClasses) == 0;
 }
 
+bool Intuition::typed_character(u16 code, u16 qualifier, u8& character) {
+    return (code & IECODE_UP_PREFIX) == 0 && keymaps_ != nullptr &&
+           keymaps_->map_vanilla(code, qualifier, &character, 1) == 1;
+}
+
 void Intuition::raw_key_now(u16 code, u16 qualifier) {
     // An active BOOPSI gadget takes every key but those that change the
     // screen in front, as a string gadget edits with them.
@@ -1154,10 +1246,8 @@ void Intuition::raw_key_now(u16 code, u16 qualifier) {
         post_intuimessage(active_window_, ndk::IDCMP_RAWKEY, code, 0, 0, qualifier);
         return;
     }
-    const bool key_down = (code & IECODE_UP_PREFIX) == 0;
     u8 character = 0;
-    if ((idcmp & ndk::IDCMP_VANILLAKEY) != 0 && key_down && keymaps_ != nullptr &&
-        keymaps_->map_vanilla(code, qualifier, &character, 1) == 1) {
+    if ((idcmp & ndk::IDCMP_VANILLAKEY) != 0 && typed_character(code, qualifier, character)) {
         post_intuimessage(active_window_, ndk::IDCMP_VANILLAKEY, character, 0, 0, qualifier);
     }
 }

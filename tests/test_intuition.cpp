@@ -1872,9 +1872,10 @@ void open_screen_depth8_sets_default_and_chrome_palettes() {
 
 void unimplemented_vector_ends_run() {
     GfxRig r;
-    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::Last), ExitReason::Unimplemented);
-    CHECK(logged("intuition: unimplemented LVO -828"));
-    CHECK_EQ(r.cpu().pc, r.intuition.intuition_base() - intuition_lvo::Last);
+    constexpr u32 kSpare = 762;  // one of the vectors 3.2 keeps in reserve
+    CHECK_EQ(r.call(Base::Intuition, kSpare), ExitReason::Unimplemented);
+    CHECK(logged("intuition: unimplemented LVO -762"));
+    CHECK_EQ(r.cpu().pc, r.intuition.intuition_base() - kSpare);
 }
 
 void open_window_builds_struct_rastport_and_layer() {
@@ -14817,6 +14818,105 @@ void intuiticks_reach_the_active_window_one_at_a_time() {
     reply_msg(r, second);
 }
 
+// Gadget help: a window with it hears what the pointer has come over, once
+// for each place, and that the pointer has left it.
+void gadget_help_tells_what_the_pointer_is_over() {
+    GfxRig r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 10000000ULL;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    Boopsi& boopsi = r.intuition.boopsi();
+    const u32 tags = kData + 0x2700;
+    const u32 items[] = {GA_Left,       20, GA_Top,    20, GA_Width, 40,
+                         GA_Height,     20, GA_GadgetHelp, 1,  0,        0};
+    for (u32 i = 0; i < std::size(items); ++i) {
+        r.put32(tags + i * 4, items[i]);
+    }
+    // Its answer to GM_HELPTEST is the code.
+    static u32 answer;
+    static u32 asked;
+    answer = 0x10000 | 42;
+    asked = 0;
+    const u32 cl = boopsi.make_native_class(
+        "helped", boopsi.find_class_named("gadgetclass"), 0,
+        [](void* ctx, u32 of, u32 object, u32 msg) {
+            GfxRig& rig = *static_cast<GfxRig*>(ctx);
+            if (rig.get32(msg) != GM_HELPTEST) {
+                return rig.intuition.boopsi().call_super(of, object, msg);
+            }
+            asked = rig.get32(msg + 8);
+            return answer;
+        },
+        &r);
+    const u32 gadget = boopsi.new_object(cl, 0, tags);
+    CHECK(gadget != 0);
+    CHECK_EQ(r.get32(gadget + gg_MoreFlags) & GMORE_GADGETHELP, GMORE_GADGETHELP);
+
+    put_new_window(r, kNewWindow, 50, 60, 200, 100, 0, 0, 0, 0);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_GADGETHELP);
+    r.put32(kNewWindow + nw_FirstGadget, gadget);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 port = r.get32(window + wd_UserPort);
+    r.intuition.pointer_event(80, 150, kMouseLeft, kMouseLeft, 0, false);
+    r.intuition.pointer_event(80, 150, 0, kMouseLeft, 0, false);
+    CHECK_EQ(r.intuition.active_window(), window);
+
+    struct Told {
+        u32 address;
+        u32 code;
+        bool operator==(const Told&) const = default;
+    };
+    const Told nothing{0xFFFFFFFF, 0};
+    const auto rest_at = [&](i32 x, i32 y) {
+        r.intuition.pointer_event(x, y, 0, 0, 0, false);
+        g_fake_time_us += 200000;
+        r.intuition.intui_ticks();
+        const u32 msg = get_msg(r, port);
+        if (msg == 0) {
+            return nothing;
+        }
+        CHECK_EQ(r.get32(msg + im_Class), IDCMP_GADGETHELP);
+        const Told told{r.get32(msg + im_IAddress), r.get16(msg + im_Code)};
+        reply_msg(r, msg);
+        CHECK_EQ(get_msg(r, port), 0u);
+        return told;
+    };
+    const auto control = [&](u32 of, u32 flags) {
+        r.cpu().a[0] = of;
+        r.cpu().d[0] = flags;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::HelpControl), ExitReason::Halt);
+    };
+    CHECK(rest_at(80, 90) == nothing);  // not asked for
+    control(window, HC_GADGETHELP);
+    CHECK(rest_at(81, 90) == (Told{gadget, 42}));
+    CHECK_EQ(asked, 11u << 16 | 10u);  // from the gadget's own corner
+    CHECK(rest_at(82, 91) == nothing);  // the same news
+    CHECK(rest_at(150, 140) == (Told{window, 0}));
+    answer = 0xFFFFFFFF;
+    CHECK(rest_at(80, 90) == (Told{gadget, 0xFFFF}));
+    CHECK(rest_at(400, 300) == (Told{0, 0}));
+    CHECK(rest_at(401, 300) == nothing);
+    answer = 0;  // it has nothing to say there
+    CHECK(rest_at(80, 90) == (Told{window, 0}));
+    control(window, 0);
+    CHECK(rest_at(150, 140) == nothing);
+
+    // A looping gadget list ends, and a window that has closed is no matter.
+    control(window, HC_GADGETHELP);
+    r.put32(gadget + gg_NextGadget, gadget);
+    CHECK(rest_at(80, 90) == (Told{window, 0}));
+    r.put32(gadget + gg_NextGadget, 0);
+    r.cpu().a[0] = window;
+    r.call(Base::Intuition, intuition_lvo::CloseWindow);
+    r.intuition.pointer_event(82, 92, 0, 0, 0, false);
+    g_fake_time_us += 200000;
+    r.intuition.intui_ticks();
+    control(window, HC_GADGETHELP);
+    control(1, HC_GADGETHELP);
+}
+
 // The four WORDs a WA_Zoom tag points to.
 constexpr u32 kZoomBox = kData + 0x2600;
 
@@ -16204,6 +16304,7 @@ void a_moved_shared_window_keeps_its_writes() {
 
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
+    gadget_help_tells_what_the_pointer_is_over();
     a_string_gadget_measures_its_own_font();
     a_string_gadget_is_edited_from_the_keyboard();
     a_long_int_gadget_takes_only_numbers_and_keeps_the_value();

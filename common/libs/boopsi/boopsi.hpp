@@ -100,6 +100,7 @@ constexpr u32 IM_ERASEFRAME = 0x209;
 
 // Results of GM_HITTEST and of the active gadget's methods.
 constexpr u32 GMR_GADGETHIT = 4;
+constexpr u32 GMR_HELPHIT = 0xFFFFFFFF;
 constexpr u32 GMR_MEACTIVE = 0;
 constexpr u32 GMR_NOREUSE = 2;
 constexpr u32 GMR_REUSE = 4;
@@ -124,6 +125,7 @@ constexpr u32 CUSTOMIMAGEDEPTH = 0xFFFF;
 
 // struct ExtGadget, the instance data of gadgetclass.
 constexpr u32 gg_MoreFlags = 44;
+constexpr u32 GMORE_GADGETHELP = 2;
 constexpr u32 ExtGadget_SIZEOF = 56;
 
 // struct GadgetInfo (intuition/cghooks.h).
