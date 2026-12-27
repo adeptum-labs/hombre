@@ -57,7 +57,6 @@ constexpr u32 kTfeOrigReplyPort = 8;
 constexpr u32 kTfeTags = 12;
 constexpr u32 kTfeSize = 24;
 constexpr u32 kTeMatchWord = 0xF100;
-constexpr u32 kFsfTagged = 0x40;
 constexpr u32 kMaxFontTags = 64;
 constexpr u32 kMaxFontTagSteps = 4 * kMaxFontTags;  // items a walk visits at most
 constexpr u32 kSoftStyles = 0x07;  // FSF_UNDERLINED, FSF_BOLD and FSF_ITALIC
@@ -65,7 +64,7 @@ constexpr u32 kSoftStyles = 0x07;  // FSF_UNDERLINED, FSF_BOLD and FSF_ITALIC
 // The font's extension, 0 when it has none: FSF_TAGGED set and an
 // extension that points back at the font.
 u32 font_extension(Bus& b, u32 font) {
-    if ((b.r8(font + ndk::tf_Style) & kFsfTagged) == 0) {
+    if ((b.r8(font + ndk::tf_Style) & ndk::FSF_TAGGED) == 0) {
         return 0;
     }
     const u32 tfe = b.r32(font + ndk::mn_ReplyPort);
@@ -392,7 +391,7 @@ bool GraphicsNatives::extend(Graphics& g, Bus& b, u32 font, u32 tags) {
     b.w32(tfe + kTfeOrigReplyPort, b.r32(font + ndk::mn_ReplyPort));
     b.w32(tfe + kTfeTags, copy_tags(g, b, tags));
     b.w32(font + ndk::mn_ReplyPort, tfe);
-    b.w8(font + ndk::tf_Style, b.r8(font + ndk::tf_Style) | kFsfTagged);
+    b.w8(font + ndk::tf_Style, b.r8(font + ndk::tf_Style) | ndk::FSF_TAGGED);
     return b.ok();
 }
 
@@ -407,7 +406,7 @@ void GraphicsNatives::strip_font(void* ctx, Machine& m) {
         return;
     }
     b.w32(font + ndk::mn_ReplyPort, b.r32(tfe + kTfeOrigReplyPort));
-    b.w8(font + ndk::tf_Style, b.r8(font + ndk::tf_Style) & ~kFsfTagged & 0xFF);
+    b.w8(font + ndk::tf_Style, b.r8(font + ndk::tf_Style) & ~ndk::FSF_TAGGED & 0xFF);
     free_tags(g, b, b.r32(tfe + kTfeTags));
     g.exec_->free_mem(tfe, kTfeSize);
 }

@@ -584,7 +584,6 @@ void open_font_finds_the_nearest_font_of_the_name() {
 // tells what a RastPort's font is, and RemFont takes it out again.
 void add_font_and_rem_font_keep_the_fonts_in_memory() {
     constexpr u32 kFpfRemoved = FPF_REMOVED;
-    constexpr u32 kFsfTagged = 0x40;
     GfxRig r;
     const u32 small = r.exec.raw_alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     const u32 large = r.exec.raw_alloc(TextFont_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
@@ -614,7 +613,7 @@ void add_font_and_rem_font_keep_the_fonts_in_memory() {
     CHECK_EQ(r.get8(small + tf_Flags), 0x02u);
     CHECK_EQ(r.get8(small + LN_TYPE), 12u);  // NT_FONT
     // Extended: FSF_TAGGED, and an extension that points back at the font.
-    CHECK_EQ(r.get8(small + tf_Style) & kFsfTagged, kFsfTagged);
+    CHECK_EQ(r.get8(small + tf_Style) & FSF_TAGGED, FSF_TAGGED);
     const u32 extension = r.get32(small + mn_ReplyPort);
     CHECK(extension != 0);
     CHECK_EQ(r.get16(extension), 0xF100u);
@@ -1488,7 +1487,7 @@ void extend_font_and_strip_font() {
     CHECK_EQ(r.get32(copy), 0x80001234u);
     CHECK_EQ(r.get32(copy + 4), 7u);
     CHECK_EQ(r.get32(copy + 8), 0u);
-    CHECK_EQ(r.get8(font + tf_Style), 0x42u);
+    CHECK_EQ(r.get8(font + tf_Style), 0x82u);
     // A second ExtendFont keeps the one extension.
     r.cpu().a[0] = font;
     r.cpu().a[1] = 0;
@@ -1498,6 +1497,22 @@ void extend_font_and_strip_font() {
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::StripFont), ExitReason::Halt);
     CHECK_EQ(r.get32(font + 14), 0x1234u);
     CHECK_EQ(r.get8(font + tf_Style), 0x02u);
+}
+
+// A colour font has the style bit next to FSF_TAGGED: AddFont extends it as
+// any other font, and StripFont leaves it a colour font.
+void a_colour_font_is_not_taken_for_an_extended_one() {
+    GfxRig r;
+    const u32 font = r.exec.raw_alloc(96, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(font != 0);
+    r.put8(font + tf_Style, FSF_COLORFONT);
+    r.cpu().a[0] = font;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ExtendFont), 1u);
+    CHECK_EQ(r.get8(font + tf_Style), FSF_COLORFONT | FSF_TAGGED);
+    r.cpu().a[0] = font;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::StripFont), ExitReason::Halt);
+    CHECK_EQ(r.get8(font + tf_Style), FSF_COLORFONT);
 }
 
 // The copy ExtendFont makes of the tags, 0 for none.
@@ -4579,6 +4594,7 @@ int main() {
     text_blends_on_an_eight_plane_palette();
     text_blends_on_a_five_to_seven_plane_palette();
     extend_font_and_strip_font();
+    a_colour_font_is_not_taken_for_an_extended_one();
     extend_font_walks_its_tags_to_their_end();
     weigh_ta_match_rates_by_size_style_and_flags();
     text_fit_pens_and_bitmaps_of_v39();
