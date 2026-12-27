@@ -24,7 +24,6 @@
 #include "layout.hpp"
 
 #include <algorithm>
-#include <vector>
 
 namespace hombre::sombrero {
 
@@ -41,60 +40,77 @@ Span tidy(Span s) {
     return s;
 }
 
-// The items' spans along the axis, with the room for the labels added.
-std::vector<Span> spans(const Group& g, const Item* items, usize count, Axis axis) {
-    const i32 column = axis == Axis::X ? label_column(g, items, count) : 0;
-    std::vector<Span> out;
-    out.reserve(count);
-    i32 largest = 0;
-    for (usize i = 0; i < count; ++i) {
-        Span s = tidy(axis == Axis::X ? items[i].width : items[i].height);
-        if (axis == Axis::X && items[i].label_use == LabelUse::Column && column != 0) {
-            const i32 extra = column + g.label_gap;
+// The items' spans along an axis, with the room for the labels added.
+class Spans {
+public:
+    Spans(const Group& g, const Item* items, usize count, Axis axis)
+        : g_(g), items_(items), axis_(axis),
+          column_(axis == Axis::X ? label_column(g, items, count) : 0) {
+        for (usize i = 0; g.even && i < count; ++i) {
+            largest_ = std::max(largest_, own(i).least);
+        }
+    }
+
+    Span operator[](usize i) const {
+        Span s = own(i);
+        if (g_.even) {
+            s.least = largest_;
+            s.wanted = std::max(s.wanted, largest_);
+            s.most = std::max(s.most, largest_);
+        }
+        return s;
+    }
+
+private:
+    Span own(usize i) const {
+        const Item& item = items_[i];
+        Span s = tidy(axis_ == Axis::X ? item.width : item.height);
+        if (axis_ == Axis::X && item.label_use == LabelUse::Column && column_ != 0) {
+            const i32 extra = column_ + g_.label_gap;
             s.least = bounded(i64{s.least} + extra);
             s.wanted = bounded(i64{s.wanted} + extra);
             s.most = bounded(i64{s.most} + extra);
-        } else if (axis == Axis::Y && items[i].label_use == LabelUse::Column) {
-            s.least = std::max(s.least, bounded(items[i].label_height));
+        } else if (axis_ == Axis::Y && item.label_use == LabelUse::Column) {
+            s.least = std::max(s.least, bounded(item.label_height));
             s.wanted = std::max(s.wanted, s.least);
             s.most = std::max(s.most, s.least);
         }
-        largest = std::max(largest, s.least);
-        out.push_back(s);
+        return s;
     }
-    if (g.even) {
-        for (Span& s : out) {
-            s.least = largest;
-            s.wanted = std::max(s.wanted, largest);
-            s.most = std::max(s.most, largest);
-        }
-    }
-    return out;
-}
+
+    const Group& g_;
+    const Item* items_;
+    Axis axis_;
+    i32 column_;
+    i32 largest_ = 0;
+};
 
 i32 gaps(const Group& g, usize count) {
     return count > 1 ? bounded(i64{g.spacing} * static_cast<i64>(count - 1)) : 0;
 }
 
-Span total(const Group& g, const std::vector<Span>& s, Axis axis) {
+Span total(const Group& g, const Item* items, usize count, Axis axis) {
+    const Spans s(g, items, count, axis);
     const i32 round = axis == Axis::X ? g.left + g.right : g.top + g.bottom;
     i64 least = 0;
     i64 wanted = 0;
     i64 most = 0;
     if (axis == g.axis) {
-        for (const Span& one : s) {
+        for (usize i = 0; i < count; ++i) {
+            const Span one = s[i];
             least += one.least;
             wanted += one.wanted;
             most += one.most;
         }
-        const i32 between = gaps(g, s.size());
+        const i32 between = gaps(g, count);
         least += between;
         wanted += between;
         // Without shrinking, room beyond the largest sizes goes between the
         // items.
         most = g.shrink ? most + between : kNoLimit;
     } else {
-        for (const Span& one : s) {
+        for (usize i = 0; i < count; ++i) {
+            const Span one = s[i];
             least = std::max<i64>(least, one.least);
             wanted = std::max<i64>(wanted, one.wanted);
         }
@@ -108,62 +124,105 @@ Span total(const Group& g, const std::vector<Span>& s, Axis axis) {
     return out;
 }
 
+// The sizes in room by one common share a weight, found by halving: for the
+// items that are left when settling them one after the other takes too long.
+void share_evenly(Item* items, usize count, Span Item::Work::* along, i64 room) {
+    constexpr u32 kShift = 16;
+    const auto size_at = [along](const Item& item, i64 each) {
+        const Span& s = item.work.*along;
+        return static_cast<i32>(
+            std::clamp<i64>(each * static_cast<i64>(s.weight) >> kShift, s.least, s.most));
+    };
+    i64 low = 0;
+    i64 high = i64{kNoLimit + 1} << kShift;
+    while (low + 1 < high) {
+        const i64 middle = (low + high) / 2;
+        i64 sum = 0;
+        for (usize i = 0; i < count; ++i) {
+            sum += items[i].work.settled ? 0 : size_at(items[i], middle);
+        }
+        (sum <= room ? low : high) = middle;
+    }
+    i64 left = room;
+    for (usize i = 0; i < count; ++i) {
+        if (!items[i].work.settled) {
+            items[i].work.size = size_at(items[i], low);
+            left -= items[i].work.size;
+        }
+    }
+    // Rounding leaves less than a pixel for each.
+    for (usize i = 0; i < count && left > 0; ++i) {
+        if (!items[i].work.settled && size_at(items[i], high) > items[i].work.size) {
+            ++items[i].work.size;
+            --left;
+        }
+    }
+}
+
 // The sizes of the spans in room. The weighted ones share what the others
 // leave; one that would come below its least or above its most size is given
 // that, and the rest share again.
-std::vector<i32> share(const std::vector<Span>& s, i32 room) {
-    std::vector<i32> size(s.size(), 0);
+void share(Item* items, usize count, Span Item::Work::* along, i32 room) {
+    constexpr u32 kMostRounds = 64;
     i64 least = 0;
-    for (const Span& one : s) {
-        least += one.least;
+    for (usize i = 0; i < count; ++i) {
+        items[i].work.size = 0;
+        items[i].work.settled = false;
+        least += (items[i].work.*along).least;
     }
     if (least >= room) {
         i64 taken = 0;
         i64 asked = 0;
-        for (usize i = 0; i < s.size(); ++i) {
-            asked += s[i].least;
+        for (usize i = 0; i < count; ++i) {
+            asked += (items[i].work.*along).least;
             const i64 end = least == 0 ? 0 : asked * room / least;
-            size[i] = static_cast<i32>(end - taken);
+            items[i].work.size = static_cast<i32>(end - taken);
             taken = end;
         }
-        return size;
+        return;
     }
-    std::vector<bool> settled(s.size(), false);
     i64 free = room;
     u64 weights = 0;
-    for (usize i = 0; i < s.size(); ++i) {
-        if (s[i].weight == 0) {
-            size[i] = s[i].least;
-            settled[i] = true;
-            free -= size[i];
+    for (usize i = 0; i < count; ++i) {
+        const Span& s = items[i].work.*along;
+        if (s.weight == 0) {
+            items[i].work.size = s.least;
+            items[i].work.settled = true;
+            free -= s.least;
         } else {
-            weights += s[i].weight;
+            weights += s.weight;
         }
     }
-    while (weights != 0) {
+    for (u32 round = 0; weights != 0; ++round) {
+        if (round == kMostRounds) {
+            share_evenly(items, count, along, free);
+            return;
+        }
         i64 off = 0;
-        for (usize i = 0; i < s.size(); ++i) {
-            if (!settled[i]) {
-                const i64 part = free * static_cast<i64>(s[i].weight) / static_cast<i64>(weights);
-                off += std::clamp<i64>(part, s[i].least, s[i].most) - part;
+        for (usize i = 0; i < count; ++i) {
+            if (!items[i].work.settled) {
+                const Span& s = items[i].work.*along;
+                const i64 part = free * static_cast<i64>(s.weight) / static_cast<i64>(weights);
+                off += std::clamp<i64>(part, s.least, s.most) - part;
             }
         }
         bool clamped = false;
         i64 next_free = free;
         u64 next_weights = weights;
-        for (usize i = 0; i < s.size(); ++i) {
-            if (settled[i]) {
+        for (usize i = 0; i < count; ++i) {
+            if (items[i].work.settled) {
                 continue;
             }
-            const i64 part = free * static_cast<i64>(s[i].weight) / static_cast<i64>(weights);
-            const bool low = part < s[i].least && off >= 0;
-            const bool high = part > s[i].most && off <= 0;
+            const Span& s = items[i].work.*along;
+            const i64 part = free * static_cast<i64>(s.weight) / static_cast<i64>(weights);
+            const bool low = part < s.least && off >= 0;
+            const bool high = part > s.most && off <= 0;
             if (low || high) {
-                size[i] = low ? s[i].least : s[i].most;
-                settled[i] = true;
+                items[i].work.size = low ? s.least : s.most;
+                items[i].work.settled = true;
                 clamped = true;
-                next_free -= size[i];
-                next_weights -= s[i].weight;
+                next_free -= items[i].work.size;
+                next_weights -= s.weight;
             }
         }
         free = next_free;
@@ -175,17 +234,18 @@ std::vector<i32> share(const std::vector<Span>& s, i32 room) {
         // sizes, so that no pixel is lost.
         i64 taken = 0;
         u64 passed = 0;
-        for (usize i = 0; i < s.size(); ++i) {
-            if (!settled[i]) {
-                passed += s[i].weight;
+        for (usize i = 0; i < count; ++i) {
+            if (!items[i].work.settled) {
+                const Span& s = items[i].work.*along;
+                passed += s.weight;
                 const i64 end = free * static_cast<i64>(passed) / static_cast<i64>(weights);
-                size[i] = std::clamp(static_cast<i32>(end - taken), s[i].least, s[i].most);
-                taken = end;
+                items[i].work.size = std::clamp(static_cast<i32>(end - taken), s.least, s.most);
+                // What a full one cannot take goes to the next.
+                taken += items[i].work.size;
             }
         }
         break;
     }
-    return size;
 }
 
 i32 aligned(Align align, i32 start, i32 room, i32 size) {
@@ -212,33 +272,35 @@ i32 label_column(const Group& g, const Item* items, usize count) {
 }
 
 Extent measure(const Group& g, const Item* items, usize count) {
-    return Extent{total(g, spans(g, items, count, Axis::X), Axis::X),
-                  total(g, spans(g, items, count, Axis::Y), Axis::Y)};
+    return Extent{total(g, items, count, Axis::X), total(g, items, count, Axis::Y)};
 }
 
 void arrange(const Group& g, Item* items, usize count, const Rect& box) {
     if (count == 0) {
         return;
     }
-    const std::vector<Span> across = spans(g, items, count, Axis::X);
-    const std::vector<Span> down = spans(g, items, count, Axis::Y);
+    const Spans across(g, items, count, Axis::X);
+    const Spans down(g, items, count, Axis::Y);
+    for (usize i = 0; i < count; ++i) {
+        items[i].work.across = across[i];
+        items[i].work.down = down[i];
+    }
     const i32 column = label_column(g, items, count);
     i32 room_x = std::max(0, width_of(box) - g.left - g.right);
     i32 room_y = std::max(0, height_of(box) - g.top - g.bottom);
     if (g.least_width) {
-        room_x = std::min(room_x, std::max(0, total(g, across, Axis::X).least - g.left - g.right));
+        room_x = std::min(room_x, std::max(0, total(g, items, count, Axis::X).least - g.left - g.right));
     }
     if (g.least_height) {
-        room_y = std::min(room_y, std::max(0, total(g, down, Axis::Y).least - g.top - g.bottom));
+        room_y = std::min(room_y, std::max(0, total(g, items, count, Axis::Y).least - g.top - g.bottom));
     }
     const bool along_x = g.axis == Axis::X;
-    const std::vector<Span>& along = along_x ? across : down;
     const i32 room = along_x ? room_x : room_y;
     const i32 between = std::min(gaps(g, count), room);
-    const std::vector<i32> sizes = share(along, room - between);
+    share(items, count, along_x ? &Item::Work::across : &Item::Work::down, room - between);
     i32 left_over = room - between;
-    for (const i32 size : sizes) {
-        left_over -= size;
+    for (usize i = 0; i < count; ++i) {
+        left_over -= items[i].work.size;
     }
     left_over = std::max(0, left_over);
     const bool spread = !g.shrink && count > 1;
@@ -250,18 +312,19 @@ void arrange(const Group& g, Item* items, usize count, const Rect& box) {
         // What is left over goes between the items, evenly to the pixel.
         const i32 slots = static_cast<i32>(count) - 1;
         const i32 index = static_cast<i32>(i);
-        const i32 gap_before = slots == 0 ? 0 : between * index / slots;
-        const i32 spread_before = spread ? left_over * index / slots : 0;
+        const i32 gap_before = slots == 0 ? 0 : static_cast<i32>(i64{between} * index / slots);
+        const i32 spread_before = spread ? static_cast<i32>(i64{left_over} * index / slots) : 0;
         const i32 start = at + gap_before + spread_before;
-        at += sizes[i];
-        const Span& other = along_x ? down[i] : across[i];
+        const i32 size = items[i].work.size;
+        at += size;
+        const Span& other = along_x ? items[i].work.down : items[i].work.across;
         const i32 cross_room = along_x ? room_y : room_x;
         const i32 cross =
             std::min(cross_room, other.weight == 0 ? other.least
                                                    : std::clamp(cross_room, other.least, other.most));
         const i32 cross_at = aligned(along_x ? g.align_y : g.align_x, 0, cross_room, cross);
-        Rect whole = along_x ? box_at(origin_x + start, origin_y + cross_at, sizes[i], cross)
-                             : box_at(origin_x + cross_at, origin_y + start, cross, sizes[i]);
+        Rect whole = along_x ? box_at(origin_x + start, origin_y + cross_at, size, cross)
+                             : box_at(origin_x + cross_at, origin_y + start, cross, size);
         items[i].label_place = Rect{0, 0, -1, -1};
         if (items[i].label_use == LabelUse::Column && column != 0) {
             const i32 taken = std::min(width_of(whole), column + g.label_gap);

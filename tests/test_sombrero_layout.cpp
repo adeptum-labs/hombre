@@ -23,6 +23,7 @@
 
 #include "libs/sombrero/core/layout.hpp"
 #include "check.hpp"
+#include "failing_memory.hpp"
 
 #include <vector>
 
@@ -214,6 +215,33 @@ void test_too_little_room() {
     CHECK_EQ(measure(g, items, 2).width.least, 51);
 }
 
+// Items whose limits are met one after the other, more of them than there are
+// patient rounds, and no memory for any of it.
+void test_many_limits() {
+    static Item items[400];
+    i64 room = 0;
+    for (u32 i = 0; i < 400; ++i) {
+        items[i] = item(0, 5, 1 + i % 7);
+        items[i].width.most = 2 + static_cast<i32>(i) * 3;
+        items[i].width.wanted = 0;
+        room += items[i].width.most;
+    }
+    const FailingMemory none(0);
+    for (const i32 width : {500, 5000, 100000, 200000}) {
+        arrange(Group{}, items, 400, box(width, 10));
+        i32 last = -1;
+        for (const Item& it : items) {
+            CHECK_EQ(it.place.x0, last + 1);
+            last = it.place.x1;
+            CHECK(it.place.x1 - it.place.x0 + 1 <= it.width.most);
+        }
+        CHECK(last < width);
+        CHECK_EQ(last, width - 1);
+    }
+    CHECK(room > 200000);
+    CHECK_EQ(FailingMemory::refused(), 0u);
+}
+
 }
 
 int main() {
@@ -226,5 +254,6 @@ int main() {
     test_labels();
     test_nested();
     test_too_little_room();
+    test_many_limits();
     return check::finish("test_sombrero_layout");
 }

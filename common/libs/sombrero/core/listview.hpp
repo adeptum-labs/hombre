@@ -23,9 +23,8 @@
 
 #pragma once
 
+#include "../../../nothrow_array.hpp"
 #include "paint.hpp"
-
-#include <vector>
 
 // A list of rows in columns, with a selection and a place it is scrolled to.
 // The rows belong to a source, asked through callbacks each time they are
@@ -101,7 +100,9 @@ public:
     void set_font(const Font&);
     // The height of rows whose source gives none, 0 for the font's.
     void set_row_height(i32 height);
-    void set_columns(const std::vector<Column>&);  // none is one column
+    // Copies the columns; none is one column. False when there is no memory
+    // for them, with the columns as they were.
+    bool set_columns(const Column* columns, u32 count);
     void set_titles(bool shown);
     void set_striped(bool striped) { striped_ = striped; }
     void set_choosing(Choosing choosing) { choosing_ = choosing; }
@@ -110,7 +111,8 @@ public:
     // Rows were added, taken or changed: keeps the place inside the list.
     void rows_changed();
 
-    const std::vector<Column>& columns() const { return columns_; }
+    u32 column_count() const { return columns_.empty() ? 1 : columns_.size(); }
+    const Column& column(u32 i) const { return columns_.empty() ? only_ : columns_[i]; }
     const Rect& box() const { return box_; }
     Rect title_box() const;
     Rect rows_box() const;
@@ -188,7 +190,12 @@ private:
 
     ListSource source_{};
     Font font_{};
-    std::vector<Column> columns_{Column{}};
+    Column& column_at(u32 i) { return columns_.empty() ? only_ : columns_[i]; }
+
+    // One column needs no memory.
+    Column only_{};
+    NothrowArray<Column> columns_;
+    NothrowArray<Item> items_;  // for placing them
     Rect box_{0, 0, -1, -1};
     i32 row_height_ = 0;
     u32 top_ = 0;

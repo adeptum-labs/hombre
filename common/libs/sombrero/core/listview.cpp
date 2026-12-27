@@ -24,6 +24,7 @@
 #include "listview.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace hombre::sombrero {
 
@@ -49,12 +50,18 @@ void ListView::set_font(const Font& font) { font_ = font; }
 
 void ListView::set_row_height(i32 height) { row_height_ = height; }
 
-void ListView::set_columns(const std::vector<Column>& columns) {
-    columns_ = columns;
-    if (columns_.empty()) {
-        columns_.push_back(Column{});
+bool ListView::set_columns(const Column* columns, u32 count) {
+    NothrowArray<Column> fresh;
+    if (count > 1 && (!items_.resize(count, Item{}) || !fresh.reserve(count))) {
+        return false;
     }
+    only_ = count == 1 ? columns[0] : Column{};
+    for (u32 i = 0; count > 1 && i < count; ++i) {
+        (void)fresh.push_back(columns[i]);
+    }
+    columns_ = std::move(fresh);
     place_columns();
+    return true;
 }
 
 void ListView::set_titles(bool shown) {
@@ -69,19 +76,21 @@ void ListView::set_box(const Rect& box) {
 }
 
 void ListView::place_columns() {
-    std::vector<Item> items(columns_.size());
-    for (usize i = 0; i < columns_.size(); ++i) {
-        const Column& c = columns_[i];
+    Item single;
+    const u32 count = column_count();
+    Item* const items = columns_.empty() ? &single : items_.begin();
+    for (u32 i = 0; i < count; ++i) {
+        const Column& c = column(i);
         const i32 least = std::max(c.weight == 0 ? c.width : c.least, 1);
         items[i].width = Span{least, least, kNoLimit, c.weight};
     }
     // Columns that need more than the box go on past its right side.
-    const i32 least = measure(Group{}, items.data(), items.size()).width.least;
-    arrange(Group{}, items.data(), items.size(),
+    const i32 least = measure(Group{}, items, count).width.least;
+    arrange(Group{}, items, count,
             Rect{0, 0, std::max(width_of(box_), least) - 1, 0});
-    for (usize i = 0; i < columns_.size(); ++i) {
-        columns_[i].x0 = items[i].place.x0;
-        columns_[i].x1 = items[i].place.x1;
+    for (u32 i = 0; i < count; ++i) {
+        column_at(i).x0 = items[i].place.x0;
+        column_at(i).x1 = items[i].place.x1;
     }
     set_left(left_);
 }
@@ -105,7 +114,7 @@ Rect ListView::rows_box() const {
     return Rect{box_.x0, box_.y0 + title_height(), box_.x1, box_.y1};
 }
 
-i32 ListView::content_width() const { return columns_.back().x1 + 1; }
+i32 ListView::content_width() const { return column(column_count() - 1).x1 + 1; }
 
 // The rows that fit wholly from the top on, one at least where there is one.
 u32 ListView::shown() const {
@@ -203,10 +212,10 @@ Rect ListView::row_box(u32 row) const {
 
 Rect ListView::cell_box(u32 row, u32 column) const {
     const Rect all = row_box(row);
-    if (empty(all) || column >= columns_.size()) {
+    if (empty(all) || column >= column_count()) {
         return Rect{0, 0, -1, -1};
     }
-    const Column& c = columns_[column];
+    const Column& c = this->column(column);
     return cut(all, Rect{all.x0 + c.x0 - left_, all.y0, all.x0 + c.x1 - left_, all.y1});
 }
 
@@ -216,18 +225,16 @@ ListView::Hit ListView::hit(i32 x, i32 y) const {
         return out;
     }
     const i32 across = x - box_.x0 + left_;
-    u32 column = 0;
-    while (column + 1 < columns_.size() && across > columns_[column].x1) {
-        ++column;
+    while (out.column + 1 < column_count() && across > column(out.column).x1) {
+        ++out.column;
     }
-    out.column = column;
-    out.x = across - columns_[column].x0;
+    out.x = across - column(out.column).x0;
     if (y < rows_box().y0) {
         out.part = Part::Title;
         out.y = y - box_.y0;
-        for (u32 i = 0; i < columns_.size(); ++i) {
-            const i32 off = across - columns_[i].x1;
-            if (columns_[i].draggable && off >= -kLineReach && off <= kLineReach) {
+        for (u32 i = 0; i < column_count(); ++i) {
+            const i32 off = across - column(i).x1;
+            if (column(i).draggable && off >= -kLineReach && off <= kLineReach) {
                 out.part = Part::Line;
                 out.column = i;
                 break;
@@ -262,7 +269,8 @@ bool ListView::paint_titles(const Canvas& canvas) const {
         return true;
     }
     paint_fill(canvas, all, pen_of(canvas, Role::Ground));
-    for (const Column& c : columns_) {
+    for (u32 i = 0; i < column_count(); ++i) {
+        const Column& c = column(i);
         const Rect whole{all.x0 + c.x0 - left_, all.y0, all.x0 + c.x1 - left_, all.y1};
         const Rect part = cut(all, whole);
         if (empty(part)) {
@@ -285,8 +293,8 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
     const bool chosen = (flags & kRowChosen) != 0;
     const bool disabled = (flags & kRowDisabled) != 0;
     paint_row(canvas, box, chosen, striped_ && (row & 1) != 0);
-    for (u32 i = 0; i < columns_.size(); ++i) {
-        const Column column = columns_[i];
+    for (u32 i = 0; i < column_count(); ++i) {
+        const Column column = this->column(i);
         const Rect whole{box.x0 + column.x0 - left_, box.y0, box.x0 + column.x1 - left_, box.y1};
         Rect part = cut(box, whole);
         if (empty(part)) {
@@ -527,18 +535,19 @@ ListView::Change ListView::key(Key key, bool range) {
 }
 
 bool ListView::drag_column(u32 column, i32 x) {
-    if (column >= columns_.size()) {
+    if (column >= column_count()) {
         return false;
     }
-    Column& c = columns_[column];
+    Column& c = column_at(column);
     const i32 width = std::max(std::max(c.least, 1), x - box_.x0 + left_ - c.x0 + 1);
     if (width == c.x1 - c.x0 + 1) {
         return false;
     }
     // The columns before it stay as they are.
     for (u32 i = 0; i <= column; ++i) {
-        columns_[i].width = columns_[i].x1 - columns_[i].x0 + 1;
-        columns_[i].weight = 0;
+        Column& before = column_at(i);
+        before.width = before.x1 - before.x0 + 1;
+        before.weight = 0;
     }
     c.width = width;
     place_columns();

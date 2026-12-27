@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "failing_memory.hpp"
 #include "libs/sombrero/core/listview.hpp"
 #include "libs/sombrero/core/popup.hpp"
 #include "sombrero_picture.hpp"
@@ -150,10 +151,11 @@ void test_columns_and_hits() {
     first.draggable = true;
     first.title = chars("Name");
     first.title_length = 4;
-    view.set_columns({first, Column{}, Column{}});
+    const Column three[] = {first, Column{}, Column{}};
+    CHECK(view.set_columns(three, 3));
     view.set_titles(true);
-    CHECK_EQ(view.columns()[1].x0, 40);
-    CHECK_EQ(view.columns()[2].x1, 99);
+    CHECK_EQ(view.column(1).x0, 40);
+    CHECK_EQ(view.column(2).x1, 99);
     CHECK_EQ(view.title_height(), 12);
     CHECK(view.hit(20, 12).part == ListView::Part::Title);
     CHECK(view.hit(50, 12).part == ListView::Part::Line);
@@ -168,13 +170,22 @@ void test_columns_and_hits() {
     CHECK_EQ(view.cell_box(0, 1).x0, 50);
     // Wider than the box, it can be scrolled sideways.
     CHECK(view.drag_column(0, 99));
-    CHECK_EQ(view.columns()[0].x1, 89);
+    CHECK_EQ(view.column(0).x1, 89);
     CHECK_EQ(view.content_width(), 106);
     CHECK(view.set_left(50));
     CHECK_EQ(view.left(), 6);
     CHECK(view.drag_column(0, -500));
-    CHECK_EQ(view.columns()[0].x1, 7);
+    CHECK_EQ(view.column(0).x1, 7);
     CHECK_EQ(view.left(), 0);
+    // Without memory the columns stay, but one needs none.
+    const FailingMemory none(0);
+    const Column many[20]{};
+    CHECK(!view.set_columns(many, 20));
+    CHECK_EQ(view.column_count(), 3u);
+    CHECK_EQ(view.column(0).x1, 7);
+    CHECK(view.set_columns(many, 1));
+    CHECK_EQ(view.column_count(), 1u);
+    CHECK_EQ(view.column(0).x1, 99);
 }
 
 void test_painting() {
@@ -189,7 +200,8 @@ void test_painting() {
         first.line = true;
         first.title = chars("Name");
         first.title_length = 4;
-        view.set_columns({first, Column{}});
+        const Column two[] = {first, Column{}};
+        CHECK(view.set_columns(two, 2));
         Picture p(120, 60, 8, skin);
         const Canvas c = p.canvas();
         CHECK(view.paint(c));
@@ -379,7 +391,8 @@ void test_list_callbacks_that_end_it() {
         view.set_source(source);
         view.set_row_height(10);
         view.set_choosing(Choosing::Many);
-        view.set_columns({Column{}, Column{}});
+        const Column two[2]{};
+        CHECK(view.set_columns(two, 2));
         view.set_box(Rect{0, 0, 99, 39});
         view.press(1);
     };

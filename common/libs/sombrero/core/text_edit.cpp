@@ -40,12 +40,15 @@ constexpr i32 kCursorWidth = 2;
 
 }
 
-void TextEdit::set_text(const u8* chars, u32 length) {
+bool TextEdit::set_text(const u8* chars, u32 length) {
     const u32 kept = most_ != 0 ? std::min(length, most_) : length;
-    text_ = kept == 0 ? std::vector<u8>{} : std::vector<u8>(chars, chars + kept);
+    if (!text_.copy(chars, kept)) {
+        return false;
+    }
     cursor_ = anchor_ = std::min(cursor_, kept);
     shown_ = 0;
     begin();
+    return true;
 }
 
 void TextEdit::set_most(u32 characters) {
@@ -57,10 +60,32 @@ void TextEdit::set_most(u32 characters) {
     keep_to_most(begun_);
 }
 
-void TextEdit::keep_to_most(std::vector<u8>& text) const {
+void TextEdit::keep_to_most(Chars& text) const {
     if (most_ != 0 && text.size() > most_) {
-        text.resize(most_);
+        text.cut(most_);
     }
+}
+
+bool TextEdit::save(SlotList<Saved>& list, const Chars& text, u32 cursor) {
+    Saved* const saved = list.add();
+    if (saved == nullptr) {
+        return false;
+    }
+    *saved = Saved{text, cursor};
+    usize characters = 0;
+    for (usize i = list.size(); i-- > 0;) {
+        characters += list[i].text.size();
+        if (characters > kMostSaved && i + 1 < list.size()) {
+            const Saved* const oldest_kept = &list[i + 1];
+            bool before = true;
+            list.remove_if([&](const Saved& s) {
+                before = before && &s != oldest_kept;
+                return before;
+            });
+            break;
+        }
+    }
+    return true;
 }
 
 void TextEdit::set_accept(Accept accept, void* ctx) {
@@ -146,19 +171,25 @@ bool TextEdit::replace(u32 first, u32 last, const u8* chars, u32 length, bool ty
             return false;
         }
     }
-    std::vector<u8> next;
-    next.reserve(text_.size() - (last - first) + length);
-    next.insert(next.end(), text_.begin(), text_.begin() + first);
-    if (length != 0) {
-        next.insert(next.end(), chars, chars + length);
-    }
-    next.insert(next.end(), text_.begin() + last, text_.end());
-    if (accept_ != nullptr &&
-        !accept_(accept_ctx_, next.data(), static_cast<u32>(next.size()))) {
+    Chars next;
+    u8* to = nullptr;
+    if (!next.start(this->length() - (last - first) + length, to)) {
         return false;
     }
-    if (!typed || !typing_ || typed_at_ != cursor_) {
-        undo_.push_back(Saved{std::move(text_), cursor_});
+    for (u32 i = 0; i < first; ++i) {
+        *to++ = text_[i];
+    }
+    for (u32 i = 0; i < length; ++i) {
+        *to++ = chars[i];
+    }
+    for (u32 i = last; i < this->length(); ++i) {
+        *to++ = text_[i];
+    }
+    if (accept_ != nullptr && !accept_(accept_ctx_, next.data(), next.size())) {
+        return false;
+    }
+    if ((!typed || !typing_ || typed_at_ != cursor_) && !save(undo_, text_, cursor_)) {
+        return false;
     }
     redo_.clear();
     text_ = std::move(next);
@@ -214,9 +245,12 @@ bool TextEdit::undo() {
     if (undo_.empty()) {
         return false;
     }
-    Saved saved = std::move(undo_.back());
-    undo_.pop_back();
-    redo_.push_back(Saved{std::move(text_), cursor_});
+    if (!save(redo_, text_, cursor_)) {
+        return false;
+    }
+    Saved* const last = &undo_[undo_.size() - 1];
+    Saved saved = std::move(*last);
+    undo_.remove(last);
     take(std::move(saved));
     return true;
 }
@@ -225,9 +259,12 @@ bool TextEdit::redo() {
     if (redo_.empty()) {
         return false;
     }
-    Saved saved = std::move(redo_.back());
-    redo_.pop_back();
-    undo_.push_back(Saved{std::move(text_), cursor_});
+    if (!save(undo_, text_, cursor_)) {
+        return false;
+    }
+    Saved* const last = &redo_[redo_.size() - 1];
+    Saved saved = std::move(*last);
+    redo_.remove(last);
     take(std::move(saved));
     return true;
 }
@@ -243,7 +280,9 @@ bool TextEdit::restore() {
     if (text_ == begun_) {
         return false;
     }
-    undo_.push_back(Saved{std::move(text_), cursor_});
+    if (!save(undo_, text_, cursor_)) {
+        return false;
+    }
     redo_.clear();
     text_ = begun_;
     set_cursor(length());
@@ -251,18 +290,22 @@ bool TextEdit::restore() {
 }
 
 u32 TextEdit::first_shown(const Canvas& c, const Font& font, i32 room) {
-    const auto width = [&](u32 from, u32 to) {
-        return text_width(c, font, Text{text_.data() + from, to - from, -1});
+    // The first character from which on those up to to fit.
+    const auto fitting = [&](u32 to) {
+        i32 left = std::max(0, room - kCursorWidth);
+        u32 from = to;
+        while (from > 0) {
+            left -= text_width(c, font, Text{text_.data() + from - 1, 1, -1});
+            if (left < 0) {
+                break;
+            }
+            --from;
+        }
+        return from;
     };
-    const i32 most = std::max(0, room - kCursorWidth);
-    shown_ = std::min(shown_, cursor_);
-    while (shown_ < cursor_ && width(shown_, cursor_) > most) {
-        ++shown_;
-    }
+    shown_ = std::max(std::min(shown_, cursor_), fitting(cursor_));
     // Room that fell free on the right is filled from the left again.
-    while (shown_ > 0 && width(shown_ - 1, length()) <= most) {
-        --shown_;
-    }
+    shown_ = std::min(shown_, fitting(length()));
     return shown_;
 }
 

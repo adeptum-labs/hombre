@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "failing_memory.hpp"
 #include "libs/sombrero/core/text_edit.hpp"
 #include "sombrero_picture.hpp"
 
@@ -203,6 +204,47 @@ void test_showing() {
     }
 }
 
+void test_without_memory() {
+    TextEdit e;
+    set(e, "abc");
+    e.move(Move::End);
+    e.insert('d');
+    {
+        const FailingMemory none(0);
+        CHECK(!e.set_text(chars("other"), 5));
+        CHECK(!e.insert('e'));
+        CHECK(!e.erase_left());
+        CHECK(!e.clear());
+        CHECK(text(e) == "abcd");
+        // A shorter text needs none.
+        e.set_most(2);
+        CHECK(text(e) == "ab");
+    }
+    e.set_most(0);
+    CHECK(e.insert('e'));
+    CHECK(text(e) == "abe");
+}
+
+void test_undo_of_a_long_text_ends() {
+    TextEdit e;
+    set(e, std::string(60000, 'x'));
+    for (u32 i = 0; i < 40; ++i) {
+        e.move(i % 2 == 0 ? Move::Start : Move::End);
+        CHECK(e.insert('y'));
+    }
+    u32 undone = 0;
+    while (e.undo()) {
+        ++undone;
+    }
+    CHECK(undone >= 2 && undone < 10);
+    CHECK_EQ(e.length(), 60040u - undone);
+    while (e.redo()) {
+        --undone;
+    }
+    CHECK_EQ(undone, 0u);
+    CHECK_EQ(e.length(), 60040u);
+}
+
 }
 
 int main() {
@@ -211,5 +253,7 @@ int main() {
     test_undo();
     test_limits();
     test_showing();
+    test_without_memory();
+    test_undo_of_a_long_text_ends();
     return check::finish("test_sombrero_text_edit");
 }

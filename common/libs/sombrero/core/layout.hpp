@@ -64,6 +64,15 @@ struct Item {
     // empty when it has none.
     Rect place{0, 0, -1, -1};
     Rect label_place{0, 0, -1, -1};
+
+    // arrange's own, so that it needs no memory: the spans with the label's
+    // room, and the size found along the group's axis.
+    struct Work {
+        Span across{};
+        Span down{};
+        i32 size = 0;
+        bool settled = false;
+    } work{};
 };
 
 struct Group {

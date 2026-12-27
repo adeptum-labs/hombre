@@ -23,9 +23,9 @@
 
 #pragma once
 
+#include "../../../slot_list.hpp"
 #include "paint.hpp"
-
-#include <vector>
+#include "shared.hpp"
 
 // The editing of one line of text, for a string or a number: the characters,
 // the cursor, what is marked and what can be undone. It knows no keys and no
@@ -40,15 +40,16 @@ public:
     using Accept = bool (*)(void* ctx, const u8* chars, u32 length);
 
     // Replaces the text, as the program does: it is not asked for, and
-    // cannot be undone.
-    void set_text(const u8* chars, u32 length);
+    // cannot be undone. False when there is no memory for it, with the text
+    // as it was.
+    bool set_text(const u8* chars, u32 length);
     // The most characters there may be, 0 for no limit.
     void set_most(u32 characters);
     void set_accept(Accept accept, void* ctx);
     void set_replacing(bool on) { replacing_ = on; }  // typing over what is there
 
     const u8* text() const { return text_.data(); }
-    u32 length() const { return static_cast<u32>(text_.size()); }
+    u32 length() const { return text_.size(); }
     u32 cursor() const { return cursor_; }
     bool replacing() const { return replacing_; }
 
@@ -66,7 +67,8 @@ public:
     // Marks the word at a place, as a double click does.
     void mark_word(u32 at);
 
-    // Each returns whether the text changed. The marked part goes first.
+    // Each returns whether the text changed, which it does not either where
+    // memory is short. The marked part goes first.
     bool insert(const u8* chars, u32 length);
     bool insert(u8 character) { return insert(&character, 1); }
     bool erase_left();   // the character before the cursor
@@ -93,16 +95,21 @@ public:
 
 private:
     struct Saved {
-        std::vector<u8> text;
-        u32 cursor;
+        Chars text;
+        u32 cursor = 0;
     };
 
     u32 target(Move) const;
     bool replace(u32 first, u32 last, const u8* chars, u32 length, bool typed);
     void take(Saved&&);
-    void keep_to_most(std::vector<u8>&) const;
+    void keep_to_most(Chars&) const;
+    static bool save(SlotList<Saved>&, const Chars& text, u32 cursor);
 
-    std::vector<u8> text_;
+    // What can be undone goes back so many characters, but one change at
+    // least: every change keeps the whole text.
+    static constexpr u32 kMostSaved = 1u << 18;
+
+    Chars text_;
     u32 cursor_ = 0;
     u32 anchor_ = 0;
     u32 shown_ = 0;
@@ -112,9 +119,9 @@ private:
     u32 typed_at_ = 0;
     Accept accept_ = nullptr;
     void* accept_ctx_ = nullptr;
-    std::vector<Saved> undo_;
-    std::vector<Saved> redo_;
-    std::vector<u8> begun_;
+    SlotList<Saved> undo_;
+    SlotList<Saved> redo_;
+    Chars begun_;
 };
 
 }
