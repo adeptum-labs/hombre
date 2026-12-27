@@ -23,6 +23,8 @@
 
 #include "diskfont_internal.hpp"
 
+#include "../raster_text.hpp"
+
 // Fonts made in memory: laying one out as the segment of a font file, and
 // scaling a font to another height.
 
@@ -265,12 +267,13 @@ bool DiskFont::build(const Shape& shape, const char* name, const std::vector<Tag
 
 // The font drawn y_size rows high, each pixel from the nearest one of the
 // font. from_dpi and to_dpi, 0 for unknown, tell the shapes of the dots: the
-// width follows them so that the letters keep their proportions.
+// width follows them so that the letters keep their proportions. False for a
+// height Text does not draw.
 bool DiskFont::scale(u32 font, u32 y_size, u32 from_dpi, u32 to_dpi, const char* name,
                      Built& out) {
     Shape shape;
     const u8* from[kMaxPlanes]{};
-    if (y_size == 0 || !read_shape(font, shape, from)) {
+    if (y_size == 0 || y_size > raster::kMaxFontRows || !read_shape(font, shape, from)) {
         return false;
     }
     const auto aspect = [](u32 dpi) {

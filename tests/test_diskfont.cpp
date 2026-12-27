@@ -1187,6 +1187,16 @@ void a_style_the_engine_refuses_keeps_the_bitmap() {
     CHECK_EQ(r.get8(r.open("plain.font", 24, FSF_BOLD) + tf_Flags), kDesigned);
 }
 
+void no_font_is_made_higher_than_text_draws() {
+    Rig r;
+    two_sizes();
+    CHECK_EQ(r.get16(r.open("test.font", 1024) + tf_YSize), 1024u);
+    const u32 font = r.open("test.font", 1025);  // a designed one instead
+    CHECK_EQ(r.get8(font + tf_Flags), kDesigned);
+    CHECK(r.font_call(diskfont_lvo::NewScaledDiskFont, font, r.attr("mine.font", 1024)) != 0);
+    CHECK_EQ(r.font_call(diskfont_lvo::NewScaledDiskFont, font, r.attr("mine.font", 1025)), 0u);
+}
+
 // A font made for dots of another shape does not serve who names none.
 void a_stretched_font_is_not_given_to_others() {
     Rig r;
@@ -1235,6 +1245,7 @@ int main() {
     sizes_out_of_reason_take_no_memory();
     a_font_is_kept_while_it_is_weighed();
     a_style_the_engine_refuses_keeps_the_bitmap();
+    no_font_is_made_higher_than_text_draws();
     a_stretched_font_is_not_given_to_others();
     return check::finish("test_diskfont");
 }
