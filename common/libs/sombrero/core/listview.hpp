@@ -57,6 +57,8 @@ struct Cell {
     i32 indent = 0;       // before the text or the picture
     i32 pen = -1;         // of the text, -1 for the skin's
     i32 ground = -1;      // under an unchosen cell, -1 for the row's
+    i32 chosen_pen = -1;  // the same of a chosen cell
+    i32 chosen_ground = -1;
     bool picture = false; // paint_cell draws it, after the ground is laid
 };
 
@@ -75,6 +77,9 @@ struct ListSource {
     bool (*choose)(void* ctx, u32 row, bool on) = nullptr;
 };
 
+// Which way the rows are sorted by a column, for the arrow in its title.
+enum class Sorted : u8 { No, Down, Up };
+
 struct Column {
     // Of the width the fixed columns leave; with 0 the column is `width`
     // wide.
@@ -86,6 +91,7 @@ struct Column {
     Align title_align = Align::Start;
     bool line = false;       // a line on its right
     bool draggable = false;  // which the user may move
+    Sorted sorted = Sorted::No;
     // Where it is, set by the view: from the left of the rows, before they
     // are scrolled sideways.
     i32 x0 = 0;
@@ -105,7 +111,13 @@ public:
     bool set_columns(const Column* columns, u32 count);
     void set_titles(bool shown);
     void set_striped(bool striped) { striped_ = striped; }
+    void set_lines(bool lines) { lines_ = lines; }  // under each row
     void set_choosing(Choosing choosing) { choosing_ = choosing; }
+    // Rows wider than the box, which can then be scrolled sideways; 0 for
+    // the box's own width.
+    void set_width(i32 pixels) { width_ = pixels; }
+    // The title that is held down, kNoRow for none.
+    void set_held_title(u32 column) { held_title_ = column; }
     // The room for titles and rows.
     void set_box(const Rect&);
     // Rows were added, taken or changed: keeps the place inside the list.
@@ -137,6 +149,8 @@ public:
     // Where a row is in the box; empty when it is not shown.
     Rect row_box(u32 row) const;
     Rect cell_box(u32 row, u32 column) const;
+    // Where a column begins, be it left of the box.
+    i32 column_left(u32 i) const { return box_.x0 + column(i).x0 - left_; }
 
     enum class Part : u8 { None, Title, Line, Row, Below };
     struct Hit {
@@ -198,6 +212,8 @@ private:
     NothrowArray<Item> items_;  // for placing them
     Rect box_{0, 0, -1, -1};
     i32 row_height_ = 0;
+    i32 width_ = 0;
+    u32 held_title_ = kNoRow;
     u32 top_ = 0;
     i32 left_ = 0;
     u32 current_ = kNoRow;
@@ -205,6 +221,7 @@ private:
     Choosing choosing_ = Choosing::One;
     bool titles_ = false;
     bool striped_ = false;
+    bool lines_ = false;
 };
 
 }

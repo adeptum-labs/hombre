@@ -31,6 +31,7 @@ namespace hombre::sombrero {
 namespace {
 
 constexpr i32 kCellPad = 2;
+constexpr i32 kSortMark = 11;  // the width of a title's arrow
 constexpr i32 kLineReach = 2;  // how near a column's line a press takes it
 
 Rect cut(const Rect& a, const Rect& b) {
@@ -87,7 +88,7 @@ void ListView::place_columns() {
     // Columns that need more than the box go on past its right side.
     const i32 least = measure(Group{}, items, count).width.least;
     arrange(Group{}, items, count,
-            Rect{0, 0, std::max(width_of(box_), least) - 1, 0});
+            Rect{0, 0, std::max({width_of(box_), least, width_}) - 1, 0});
     for (u32 i = 0; i < count; ++i) {
         column_at(i).x0 = items[i].place.x0;
         column_at(i).x1 = items[i].place.x1;
@@ -276,10 +277,18 @@ bool ListView::paint_titles(const Canvas& canvas) const {
         if (empty(part)) {
             continue;
         }
-        paint_frame(canvas, Frame::Thin, part, State{}, false);
+        paint_frame(canvas, Frame::Thin, part, State{i == held_title_, false, false}, false);
         const Text text{c.title, c.title == nullptr ? 0 : c.title_length, -1};
-        paint_text(canvas, font_, inside(part, Edges{4, 1, 4, 1}), text, c.title_align,
-                   pen_of(canvas, Role::Text));
+        Rect room = inside(part, Edges{4, 1, 4, 1});
+        if (c.sorted != Sorted::No && part.x1 == whole.x1 && width_of(room) > kSortMark) {
+            Rect mark = room;
+            mark.x0 = mark.x1 - kSortMark + 1;
+            room.x1 = mark.x0 - 1;
+            paint_arrow(canvas, mark,
+                        c.sorted == Sorted::Down ? chrome::Arrow::Down : chrome::Arrow::Up,
+                        pen_of(canvas, Role::Text));
+        }
+        paint_text(canvas, font_, room, text, c.title_align, pen_of(canvas, Role::Text));
     }
     return true;
 }
@@ -293,10 +302,16 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
     const bool chosen = (flags & kRowChosen) != 0;
     const bool disabled = (flags & kRowDisabled) != 0;
     paint_row(canvas, box, chosen, striped_ && (row & 1) != 0);
+    Rect inner = box;
+    if (lines_ && height_of(box) > 1) {
+        paint_fill(canvas, Rect{box.x0, box.y1, box.x1, box.y1}, pen_of(canvas, Role::Line));
+        --inner.y1;
+    }
     for (u32 i = 0; i < column_count(); ++i) {
         const Column column = this->column(i);
-        const Rect whole{box.x0 + column.x0 - left_, box.y0, box.x0 + column.x1 - left_, box.y1};
-        Rect part = cut(box, whole);
+        const Rect whole{box.x0 + column.x0 - left_, inner.y0, box.x0 + column.x1 - left_,
+                         inner.y1};
+        Rect part = cut(inner, whole);
         if (empty(part)) {
             continue;
         }
@@ -313,8 +328,8 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
         if (source_.cell != nullptr && !source_.cell(source_.ctx, row, i, cell)) {
             return false;
         }
-        if (cell.ground >= 0 && !chosen) {
-            paint_fill(canvas, part, static_cast<u8>(cell.ground));
+        if (const i32 ground = chosen ? cell.chosen_ground : cell.ground; ground >= 0) {
+            paint_fill(canvas, part, static_cast<u8>(ground));
         }
         Rect room = part;
         room.x0 = std::max(room.x0, whole.x0 + kCellPad + cell.indent);
@@ -336,10 +351,10 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
                 --text.length;
             }
             room.x0 -= hidden;
+            const i32 pen = chosen ? cell.chosen_pen : cell.pen;
             paint_text(canvas, font_, room, text, cell.align,
-                       cell.pen >= 0 && !chosen && !disabled
-                           ? static_cast<u8>(cell.pen)
-                           : row_text_pen(canvas, chosen, disabled));
+                       pen >= 0 && !disabled ? static_cast<u8>(pen)
+                                             : row_text_pen(canvas, chosen, disabled));
         }
         if (disabled && !themed(canvas)) {
             paint_ghost(canvas, part);
@@ -357,10 +372,14 @@ bool ListView::paint_rows(const Canvas& canvas, u32 first, u32 last) const {
         }
         const i32 height = row_height(row);
         if (row >= first) {
-            const Rect box{all.x0, y, all.x1, y + height - 1};
+            Rect box{all.x0, y, all.x1, y + height - 1};
             if (box.y1 > all.y1) {
-                // A row that is not wholly inside is left out.
-                break;
+                // A row that is not wholly inside is left out, but for the
+                // first, which may be higher than all the room there is.
+                if (row != top_) {
+                    break;
+                }
+                box.y1 = all.y1;
             }
             if (!paint_row_at(canvas, row, box)) {
                 return false;
@@ -384,6 +403,7 @@ bool ListView::paint(const Canvas& canvas) const {
     for (u32 row = top_; row < count; ++row) {
         const i32 height = row_height(row);
         if (y + height - 1 > all.y1) {
+            y = row == top_ ? all.y1 + 1 : y;
             break;
         }
         y += height;

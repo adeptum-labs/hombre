@@ -226,6 +226,46 @@ void test_painting() {
     }
 }
 
+void test_more_than_the_box() {
+    for (const chrome::Skin skin : kSkins) {
+        Rows rows = make_rows(3);
+        rows.rows[0].height = 90;
+        rows.rows[1].height = 20;
+        const Rect box{4, 4, 103, 48};
+        ListView view;
+        ListSource source = rows.source();
+        source.height = [](void* ctx, u32 row) { return std::max(10, Rows::of(ctx).rows[row].height); };
+        view.set_source(source);
+        view.set_box(box);
+        // A row higher than the box is cut off there, and is shown alone.
+        Picture high(120, 60, 8, skin);
+        CHECK(view.paint(high.canvas()));
+        CHECK(high.only_in(box));
+        CHECK_EQ(high.count(box, kUntouched), 0u);
+        CHECK(high.find("r0") != nullptr);
+        CHECK(high.find("r1") == nullptr);
+        // Lines under the rows.
+        view.set_top(1);
+        view.set_lines(true);
+        Picture lines(120, 60, 8, skin);
+        const Canvas c = lines.canvas();
+        CHECK(view.paint(c));
+        CHECK_EQ(lines.at(50, 23), pen_of(c, Role::Line));
+        CHECK_EQ(lines.at(50, 33), pen_of(c, Role::Line));
+        CHECK(lines.only_in(box));
+        // Wider rows than the box.
+        view.set_width(300);
+        view.set_box(box);
+        CHECK_EQ(view.content_width(), 300);
+        CHECK(view.set_left(500));
+        CHECK_EQ(view.left(), 200);
+        CHECK_EQ(view.column_left(0), 4 - 200);
+        view.set_width(0);
+        view.set_box(box);
+        CHECK_EQ(view.left(), 0);
+    }
+}
+
 void test_choosing_one() {
     Rows rows = make_rows(6);
     rows.rows[3].flags = kRowDisabled;
@@ -525,6 +565,7 @@ int main() {
     test_rows_of_different_heights();
     test_columns_and_hits();
     test_painting();
+    test_more_than_the_box();
     test_choosing_one();
     test_choosing_many();
     test_no_choosing();
