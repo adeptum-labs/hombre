@@ -83,6 +83,12 @@ bool video_contains(void* ctx, u32 address) {
            address - window.ram_bytes < window.heap.capacity();
 }
 
+gfx::VideoMemoryUsage video_usage(void* ctx) {
+    const VideoWindow& window = *static_cast<VideoWindow*>(ctx);
+    return {window.ram_bytes, window.heap.capacity(), window.heap.bytes_free(),
+            window.heap.largest_free()};
+}
+
 bool window_forced() {
     char value[sizeof kForce]{};
     u32 bytes = 0;
@@ -209,7 +215,7 @@ gfx::VideoMemory vram_video_memory() {
     if (!video_window.open) {
         return {};
     }
-    return {&video_window, video_alloc, video_free, video_contains};
+    return {&video_window, video_alloc, video_free, video_contains, video_usage};
 }
 
 }

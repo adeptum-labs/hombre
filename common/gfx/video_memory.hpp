@@ -29,18 +29,28 @@
 // What graphics.library knows of the guest's window onto the adapter's
 // video memory. alloc gives the guest address of bytes in it, aligned to
 // kVideoAlignment, or 0; free gives one of its own back; contains tells an
-// address of the window from exec's memory. With no functions, every pixel
-// stays in RAM.
+// address of the window from exec's memory; usage tells how full it is. With
+// no functions, every pixel stays in RAM.
 
 namespace hombre::gfx {
 
 inline constexpr u32 kVideoAlignment = 64;
+
+// The guest address of the window, its bytes, those that are free and the
+// most of them in one piece.
+struct VideoMemoryUsage {
+    u32 base = 0;
+    u32 total = 0;
+    u32 free = 0;
+    u32 largest = 0;
+};
 
 struct VideoMemory {
     void* ctx = nullptr;
     u32 (*alloc)(void* ctx, u32 bytes, VramHeap::Kind kind) = nullptr;
     void (*free)(void* ctx, u32 address) = nullptr;
     bool (*contains)(void* ctx, u32 address) = nullptr;
+    VideoMemoryUsage (*usage)(void* ctx) = nullptr;
 };
 
 }

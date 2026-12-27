@@ -36,7 +36,11 @@ void reserve_and_alignment() {
     CHECK_EQ(heap.capacity(), 984u);
     const u32 a = heap.alloc(100, 64, Kind::Screen);
     CHECK_EQ(a, 64u);
+    // 48 bytes before the block and 836 after it.
+    CHECK_EQ(heap.bytes_free(), 884u);
+    CHECK_EQ(heap.largest_free(), 836u);
     heap.free(a);
+    CHECK_EQ(heap.largest_free(), 984u);
     CHECK_EQ(heap.alloc(10, 0, Kind::Screen), 16u);
 
     VramHeap odd(3, 1000);

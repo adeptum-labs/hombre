@@ -381,6 +381,15 @@ public:
     // from exec's memory, as before.
     // helper: sets Hombre up
     void set_video_memory(const gfx::VideoMemory& memory) { video_memory_ = memory; }
+    // The guest's window onto video memory; false without one.
+    // helper: video memory
+    bool video_memory_usage(gfx::VideoMemoryUsage& usage) const {
+        if (video_memory_.usage == nullptr) {
+            return false;
+        }
+        usage = video_memory_.usage(video_memory_.ctx);
+        return true;
+    }
     // The chips GfxBase's ChipRevBits0 says the machine has, GFXF_ bits:
     // 0 for OCS, 3 for ECS, 0xF for AGA. Set before init or after it.
     // helper: sets Hombre up

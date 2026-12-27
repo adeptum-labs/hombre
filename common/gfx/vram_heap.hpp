@@ -54,6 +54,25 @@ public:
 
     u32 capacity() const { return total_ > reserve_ ? total_ - reserve_ : 0; }
 
+    // The free bytes, and the most of them in one block.
+    u32 bytes_free() const {
+        u32 bytes = 0;
+        for (u32 i = 0; i < count_; ++i) {
+            bytes += blocks_[i].used ? 0 : blocks_[i].size;
+        }
+        return bytes;
+    }
+
+    u32 largest_free() const {
+        u32 largest = 0;
+        for (u32 i = 0; i < count_; ++i) {
+            if (!blocks_[i].used && blocks_[i].size > largest) {
+                largest = blocks_[i].size;
+            }
+        }
+        return largest;
+    }
+
     // An offset aligned to align (0 means any) holding size bytes, or
     // kFailed. Bitmaps also fail once they would hold more than 75% of the
     // heap.
