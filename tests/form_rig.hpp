@@ -51,7 +51,9 @@ public:
 
     explicit FormRig(u32 depth = 8) : ReactionRig(depth) {
         for (const char* name :
-             {"gadgets/string.gadget", "gadgets/integer.gadget"}) {
+             {"gadgets/string.gadget", "gadgets/integer.gadget", "gadgets/checkbox.gadget",
+              "gadgets/radiobutton.gadget", "gadgets/chooser.gadget",
+              "gadgets/fuelgauge.gadget"}) {
             CHECK(r.exec.open_library(name, 0) != 0);
         }
         CHECK(keymap.init(r.machine, r.exec));

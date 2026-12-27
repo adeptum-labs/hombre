@@ -577,18 +577,18 @@ void subclasses_work() {
 }
 
 void a_field_goes_while_it_is_used() {
-    for (const u32 method : {GM_RENDER, GM_LAYOUT, GM_DOMAIN, GM_HITTEST, GM_GOACTIVE,
-                             GM_HANDLEINPUT, GM_GOINACTIVE, OM_SET, OM_NOTIFY}) {
-        for (const bool numeric : {false, true}) {
+    for (const bool numeric : {false, true}) {
+        FormRig s(1);
+        Killer mine(s, numeric ? s.classes.integer.INTEGER_GetClass()
+                               : s.classes.string.STRING_GetClass(), "mine");
+        const TagList tags{{GA_ID, 3}, {GA_RelVerify, 1}, {GA_TabCycle, 1},
+                           {STRINGA_InterimUpdates, 1}, {ICA_TARGET, ICTARGET_IDCMP}};
+        for (const u32 method : {GM_RENDER, GM_LAYOUT, GM_DOMAIN, GM_HITTEST, GM_GOACTIVE,
+                                 GM_HANDLEINPUT, GM_GOINACTIVE, OM_SET, OM_NOTIFY}) {
             for (const bool other : {false, true}) {
-                FormRig s;
-                Killer mine(s, numeric ? s.classes.integer.INTEGER_GetClass()
-                                       : s.classes.string.STRING_GetClass(), "mine");
-                const TagList tags{{GA_ID, 3}, {GA_RelVerify, 1}, {GA_TabCycle, 1},
-                                   {STRINGA_InterimUpdates, 1}, {ICA_TARGET, ICTARGET_IDCMP}};
                 const u32 f = s.make(mine.cl, tags);
                 const u32 g = s.make(mine.cl, tags);
-                const u32 root = s.show({f, g});
+                const u32 root = s.show({f, g}, 200, 80);
                 mine.method = method;
                 mine.kill = other ? g : f;
                 s.press_in(f, s.width(f) - 5, s.height(f) / 2);
@@ -603,6 +603,7 @@ void a_field_goes_while_it_is_used() {
                 CHECK_EQ(mine.kill, 0u);
                 CHECK(s.r.intuition.remove_glist(s.window, root, 1) != 0xFFFFFFFF);
                 s.boopsi().dispose_object(root);
+                s.r.intuition.close_window(s.window);
             }
         }
     }
