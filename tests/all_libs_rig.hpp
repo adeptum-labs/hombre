@@ -32,6 +32,7 @@
 #include "libs/clicktab/clicktab.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
+#include "libs/diskfont/diskfont.hpp"
 #include "libs/dos/con_handler.hpp"
 #include "libs/dos/dos.hpp"
 #include "libs/expansion_library/expansion_library.hpp"
@@ -79,6 +80,7 @@ Dos g_dos;
 Icon g_icon;
 DisplayState g_display;
 Graphics g_graphics;
+DiskFont g_diskfont;
 Intuition g_intuition;
 GadTools g_gadtools;
 ClickTab g_clicktab;
@@ -183,6 +185,7 @@ void make_every_library(Rig& r) {
     CHECK(g_dos.init(r.m, g_exec, volume, nullptr, nullptr));
     CHECK(g_icon.init(r.m, g_exec, g_dos));
     CHECK(g_graphics.init(r.m, g_exec, g_display));
+    CHECK(g_diskfont.init(r.m, g_exec, g_dos, g_graphics));
     CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
     g_icon.set_drawing(&g_graphics, &g_intuition);
     g_console.set_display(g_graphics, g_intuition);

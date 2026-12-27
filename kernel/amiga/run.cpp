@@ -57,6 +57,7 @@
 #include "../../common/libs/clicktab/clicktab.hpp"
 #include "../../common/libs/console_device/console_device.hpp"
 #include "../../common/libs/cybergraphics/cybergraphics.hpp"
+#include "../../common/libs/diskfont/diskfont.hpp"
 #include "../../common/libs/display_modes.hpp"
 #include "../../common/libs/dos/datatype_descriptors.hpp"
 #include "../../common/libs/expansion_library/expansion_library.hpp"
@@ -128,6 +129,7 @@ constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit Icon icon{};
+constinit DiskFont diskfont{};
 
 // The machine is set up and the floppy model holds the drive images.
 constinit bool floppy_model_live = false;
@@ -157,6 +159,9 @@ void open_amiga_screen(const BootInfo& info) {
         !cybergraphics.init(machine, exec, graphics)) {
         fail("graphics init failed");
         return;
+    }
+    if (!diskfont.init(machine, exec, dos, graphics)) {
+        fail("diskfont init failed");
     }
     theme_system_ready = true;
     graphics.set_video_memory(vram_video_memory());
