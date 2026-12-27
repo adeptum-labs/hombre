@@ -33,8 +33,12 @@ namespace hombre::reaction {
 
 // The DrawInfo a GM_DOMAIN message leads to, 0 for none.
 u32 domain_draw_info(native::Bus& b, u32 msg);
-// Answers GM_DOMAIN with the least size, or no limit for the largest.
-void put_domain(native::Bus& b, u32 msg, i64 width, i64 height);
+// Which ways a gadget has use for more room than it needs.
+enum class Grows : u8 { Both, Across, Neither };
+
+// Answers GM_DOMAIN with the size needed; the largest has no limit in the
+// ways the gadget grows.
+void put_domain(native::Bus& b, u32 msg, i64 width, i64 height, Grows = Grows::Both);
 
 // The format filled in from the longs and words at args as RawDoFmt does it;
 // the format itself without arguments or memory.

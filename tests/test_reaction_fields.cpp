@@ -593,6 +593,49 @@ void fields_ask_for_room() {
     CHECK(s.r.get16(domain + gpd_Domain + 4) >= 160);
 }
 
+// A field takes no more of a layout's height than its line needs, while what
+// is made of several rows, or has marks to show, grows.
+void one_line_stays_one_line() {
+    FormRig s;
+    const u32 rows = s.guest(8);
+    s.r.put32(rows, s.str("Row"));
+    const auto size = [&](u32 object, u32 which) {
+        const u32 msg = s.guest(28);
+        s.r.put32(msg, GM_DOMAIN);
+        s.r.put32(msg + gpd_Which, which);
+        CHECK(s.boopsi().coerce_method(s.boopsi().class_of(object), object, msg) != 0);
+        return std::pair{s.r.get16(msg + gpd_Domain + 4), s.r.get16(msg + gpd_Domain + 6)};
+    };
+    auto& c = s.classes;
+    const auto check_of = [&] { return s.make(c.checkbox.CHECKBOX_GetClass(), {}); };
+    const auto chooser = [&](u32 hidden) {
+        return s.make(c.chooser.CHOOSER_GetClass(), {{CHOOSER_PopUp, 1},
+                                                     {CHOOSER_LabelArray, rows},
+                                                     {CHOOSER_Hidden, hidden}});
+    };
+    for (const u32 object : {line(s, {}), number(s, {}), check_of(), chooser(0)}) {
+        const auto most = size(object, GDOMAIN_MAXIMUM);
+        CHECK_EQ(most.first, 0x7FFFu);
+        CHECK_EQ(most.second, size(object, GDOMAIN_NOMINAL).second);
+        CHECK_EQ(most.second, size(object, GDOMAIN_MINIMUM).second);
+        s.boopsi().dispose_object(object);
+    }
+    const u32 hidden = chooser(1);
+    CHECK(size(hidden, GDOMAIN_MAXIMUM) == (std::pair{0u, 0u}));
+    s.boopsi().dispose_object(hidden);
+    const u32 gauge = s.make(c.fuelgauge.FUELGAUGE_GetClass(), {});
+    CHECK_EQ(size(gauge, GDOMAIN_MAXIMUM).second, 0x7FFFu);
+    s.boopsi().dispose_object(gauge);
+
+    // Below a page that wants all there is.
+    s.open_window(300, 160, kIdcmp);
+    const u32 page = s.space({});
+    const u32 status = line(s, {{STRINGA_TextVal, s.str("Ready")}});
+    s.attach(s.column({{LAYOUT_AddChild, page}, {LAYOUT_AddChild, status}}));
+    CHECK(s.height(status) < 24);
+    CHECK(s.height(page) > 100);
+}
+
 void subclasses_work() {
     FormRig s;
     Killer mine(s, s.classes.string.STRING_GetClass(), "mystring");
@@ -778,6 +821,7 @@ int main() {
     a_number_stays_in_its_range();
     arrows_step_the_number();
     fields_ask_for_room();
+    one_line_stays_one_line();
     subclasses_work();
     a_field_goes_while_it_is_used();
     a_window_closes_while_it_is_edited();

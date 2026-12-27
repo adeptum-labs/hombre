@@ -507,7 +507,7 @@ void Chooser::domain(Bus& b, u32 cl, u32 object, u32 msg) {
         }
     }
     if (r.hidden) {
-        put_domain(b, msg, 0, 0);
+        put_domain(b, msg, 0, 0, Grows::Neither);
         return;
     }
     const sombrero::Font font =
@@ -531,7 +531,7 @@ void Chooser::domain(Bus& b, u32 cl, u32 object, u32 msg) {
     const i32 room = edges.left + edges.right;
     put_domain(b, msg,
                r.pop_up || widest != 0 ? std::max(kLeastWidth, widest + room) : room,
-               std::max(kLeastHeight, height + edges.top + edges.bottom));
+               std::max(kLeastHeight, height + edges.top + edges.bottom), Grows::Across);
 }
 
 void Chooser::render(Bus& b, u32 object, u32 msg) {

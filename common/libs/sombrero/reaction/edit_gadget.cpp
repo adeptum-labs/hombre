@@ -702,7 +702,7 @@ void EditGadget::domain(Bus& b, u32 cl, u32 object, u32 msg) {
     put_domain(b, msg,
                characters * one + kCursorRoom + edges.left + edges.right + 2 * kPadX +
                    (arrows ? 2 * kArrowWidth : 0),
-               font.height + edges.top + edges.bottom + 2 * kPadY);
+               font.height + edges.top + edges.bottom + 2 * kPadY, Grows::Across);
 }
 
 void EditGadget::render(Bus& b, u32 object, u32 msg) {

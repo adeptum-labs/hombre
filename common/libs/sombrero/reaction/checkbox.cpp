@@ -269,7 +269,7 @@ void CheckBox::domain(Bus& b, u32 cl, u32 object, u32 msg) {
     const KeyText label = key_text(r.text, r.common.underscore);
     const i32 text = width_in(*graphics_, font, label);
     put_domain(b, msg, i64{mark.width} + (label.chars.empty() ? 0 : sombrero::kMarkGap + text),
-               std::max(mark.height, font.height + 2));
+               std::max(mark.height, font.height + 2), Grows::Across);
 }
 
 void CheckBox::render(Bus& b, u32 object, u32 msg) {

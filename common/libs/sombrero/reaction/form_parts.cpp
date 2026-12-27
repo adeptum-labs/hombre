@@ -96,9 +96,10 @@ u32 domain_draw_info(Bus& b, u32 msg) {
     return draw_info != 0 ? draw_info : tags::data(b, GA_DrawInfo, b.r32(msg + gpd_Attrs), 0);
 }
 
-void put_domain(Bus& b, u32 msg, i64 width, i64 height) {
+void put_domain(Bus& b, u32 msg, i64 width, i64 height, Grows grows) {
     if (b.r32(msg + gpd_Which) == GDOMAIN_MAXIMUM) {
-        width = height = sombrero::kNoLimit;
+        width = grows == Grows::Neither ? width : sombrero::kNoLimit;
+        height = grows == Grows::Both ? sombrero::kNoLimit : height;
     }
     b.w32(msg + gpd_Domain, 0);
     b.w16(msg + gpd_Domain + 4, static_cast<u32>(std::min<i64>(width, sombrero::kNoLimit)));
