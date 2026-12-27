@@ -435,7 +435,7 @@ u32 EditGadget::set(Bus& b, u32 object, u32 list, bool fresh) {
                   (b.r16(object + gg_Activation) & ~kJustify) | (t.data & kJustify));
             break;
         default:
-            if (!r->common.set(t.tag, t.data, font)) {
+            if (!r->common.set(b, t, font)) {
                 --count;
             }
             break;

@@ -398,6 +398,8 @@ struct GadgetCommon {
     // Takes the attribute if it is one of these. font is what open_font_for
     // gave for it; the font to close in turn comes back in it.
     bool set(u32 tag, u32 data, u32& font);
+    // The same for the item, whose GA_ActivateKey names the key in a string.
+    bool set(native::Bus& b, const Tags&, u32& font);
 };
 
 // The character typed, without its case.

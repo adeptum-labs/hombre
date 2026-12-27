@@ -372,6 +372,11 @@ bool GadgetCommon::set(u32 tag, u32 data, u32& new_font) {
     }
 }
 
+bool GadgetCommon::set(Bus& b, const Tags& t, u32& new_font) {
+    const bool string = t.tag == GA_ActivateKey && t.data > 0xFF;
+    return set(t.tag, string ? b.r8(t.data) : t.data, new_font);
+}
+
 KeyText key_text(const Chars& chars, u8 underscore) {
     KeyText out{chars, -1};
     u32 mark = 0;

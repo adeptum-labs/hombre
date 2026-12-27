@@ -496,7 +496,7 @@ u32 Button::set(u32 object, u32 list) {
             break;
         default:
             --count;
-            if (r->common.set(t.tag, t.data, font)) {
+            if (r->common.set(b, t, font)) {
                 ++count;
             }
             break;
