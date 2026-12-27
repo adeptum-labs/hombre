@@ -826,6 +826,8 @@ void Intuition::zip_window_now(u32 window) {
     const WindowBox here{rec->left, rec->top, rec->width, rec->height};
     const WindowBox there = rec->zoom_box;
     rec->zoom_box = here;
+    Bus b(*machine_);
+    b.w32(window + ndk::wd_Flags, b.r32(window + ndk::wd_Flags) ^ ndk::WFLG_ZOOMED);
     const bool keeps_place = there.left == -1 && there.top == -1;
     change_window_box(window, keeps_place ? here.left : there.left,
                       keeps_place ? here.top : there.top, there.width, there.height);
