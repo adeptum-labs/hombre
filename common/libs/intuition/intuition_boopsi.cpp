@@ -27,6 +27,7 @@
 #include "../chrome/chrome_amiga.hpp"
 #include "../chrome/chrome_paint.hpp"
 #include "../chrome/chrome_skins.hpp"
+#include "../graphics/lock_set.hpp"
 #include "../tags.hpp"
 
 namespace hombre {
@@ -39,6 +40,8 @@ namespace {
 // gadget gets.
 constexpr u32 kEventBytes = 24;  // the InputEvent, then the termination long
 constexpr u32 kTermination = 24;
+constexpr u32 kNewMouseClass = 0x16;  // IECLASS_NEWMOUSE
+constexpr u32 kHandleScroll = 14;     // GM_HANDLESCROLL
 
 // The instance data of frameiclass: its IA_FrameType and its flags.
 constexpr u32 frame_Type = 0;
@@ -134,6 +137,60 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
         return true;
     }
     return false;
+}
+
+// GM_HANDLESCROLL to the BOOPSI gadget under the pointer, once for each
+// notch of the wheel. One that does not answer GMR_NOREUSE has no use for
+// it, and the window's program gets the wheel as it does over no gadget.
+bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
+    if (exec_ == nullptr || window_at(mouse_x_, mouse_y_) != window) {
+        return false;
+    }
+    LockSet locks(*exec_);
+    if (!take_window(locks, window) || active_window_ != window) {
+        return false;
+    }
+    Bus b(*machine_);
+    const WindowView w = load_window(b, window);
+    u32 gadget = w.ok ? w.first_gadget : 0;
+    Rect box{0, 0, -1, -1};
+    for (ListLoop loop; gadget != 0; gadget = b.r32(gadget + ndk::gg_NextGadget)) {
+        if (!b.ok() || loop.met(gadget)) {
+            return false;
+        }
+        const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
+        if (type != ndk::GTYP_CUSTOMGADGET || boopsi_.custom_dispatcher(gadget) == 0 ||
+            (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0) {
+            continue;
+        }
+        box = resolve_gadget_box(b, w, gadget);
+        if (in_rect(box, mouse_x_ - w.left, mouse_y_ - w.top)) {
+            break;
+        }
+    }
+    const u32 info = gadget != 0 && b.ok() ? make_gadget_info(window) : 0;
+    const u32 event =
+        info != 0 ? exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR) : 0;
+    bool taken = false;
+    if (event != 0) {
+        b.w8(event + ie_Class, kNewMouseClass);
+        b.w16(event + ie_Code, steps > 0 ? ndk::NM_WHEEL_UP : ndk::NM_WHEEL_DOWN);
+        const u32 msg[] = {kHandleScroll, info, event, event + kTermination,
+                           pack_point(mouse_x_ - w.left - box.x0, mouse_y_ - w.top - box.y0)};
+        begin_batch();
+        for (i32 left = steps > 0 ? steps : -steps; left > 0; --left) {
+            const u32 dispatcher = window_open(window) ? boopsi_.custom_dispatcher(gadget) : 0;
+            if (dispatcher == 0 ||
+                (boopsi_.send(dispatcher, gadget, msg, 5) & ndk::GMR_NOREUSE) == 0) {
+                break;
+            }
+            taken = true;
+        }
+        end_batch();
+        exec_->free_mem(event, kEventBytes + 4);
+    }
+    free_gadget_info(info);
+    return taken;
 }
 
 // GM_HANDLEINPUT for the active BOOPSI gadget, with the pointer relative

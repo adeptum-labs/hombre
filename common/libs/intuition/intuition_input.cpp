@@ -1177,6 +1177,9 @@ void Intuition::wheel_now(i32 steps) {
             gadget = next;
         }
     }
+    if (wheel_custom_gadget(active_window_, steps)) {
+        return;
+    }
     const u16 code = steps > 0 ? static_cast<u16>(ndk::NM_WHEEL_UP)
                                : static_cast<u16>(ndk::NM_WHEEL_DOWN);
     const i64 abs_steps = steps > 0 ? static_cast<i64>(steps) : -static_cast<i64>(steps);

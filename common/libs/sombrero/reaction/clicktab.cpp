@@ -1068,7 +1068,7 @@ u32 ClickTab::to_page(Bus& b, u32 object, u32 msg, u32 method) {
     const bool input = method == GM_GOACTIVE || method == GM_HANDLEINPUT ||
                        method == reaction::GM_HANDLESCROLL;
     if (page == 0) {
-        return input ? GMR_NOREUSE : 0;
+        return method == reaction::GM_HANDLESCROLL ? GMR_REUSE : input ? GMR_NOREUSE : 0;
     }
     const u32 cl = boopsi().class_of(page);
     const u32 info = b.r32(msg + 4);
