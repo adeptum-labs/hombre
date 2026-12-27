@@ -196,6 +196,7 @@ struct Request {
     u32 style = 0;
     u32 flags = 0;
     u32 dpi = 0;    // TA_DeviceDPI, 0 for none
+    bool no_memory = false;  // it could not be read for want of memory
     GuestBlock attrs;  // the TextAttr asked for, then room for the one weighed
 
     bool designed() const { return (flags & ndk::FPF_DESIGNED) != 0; }

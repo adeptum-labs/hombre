@@ -124,6 +124,8 @@ private:
     u32 charset_info(u32 known_tag, u32 known, u32 wanted);
     bool read_request(u32 attr, Request& out);
     u32 open_font(u32 attr);
+    // Its work. absent tells that no directory has a font of the name.
+    u32 find_font(const Request& request, bool& absent);
     u32 weigh(const Request& request, u32 y_size, u32 style, u32 flags);
     // Whether the dots of a font in memory suit the request.
     bool dots_suit(u32 font, u32 wanted_dpi) const;

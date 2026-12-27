@@ -1223,6 +1223,25 @@ void a_long_list_of_fonts_is_gone_through_once() {
     CHECK_EQ(avail(r, 0x02).size(), 20u);
 }
 
+// The fonts nobody has open make room for the one asked for.
+void a_font_opens_when_closed_ones_hold_the_memory() {
+    Rig r;
+    two_sizes();
+    r.close(r.open("test.font", 1000));
+    r.close(r.open("test.font", 16));
+    for (u32 bytes = 0x1000000; bytes >= 16; bytes /= 2) {
+        while (g_exec.raw_alloc(bytes, MEMF_PUBLIC) != 0) {
+        }
+    }
+    const u32 font = r.open("test.font", 8);
+    CHECK(font != 0);
+    CHECK_EQ(r.get16(font + tf_YSize), 8u);
+    // A name no font has costs none of them.
+    r.close(font);
+    CHECK_EQ(r.open("none.font", 8), 0u);
+    CHECK_EQ(r.open("test.font", 8), font);
+}
+
 // A font made for dots of another shape does not serve who names none.
 void a_stretched_font_is_not_given_to_others() {
     Rig r;
@@ -1273,6 +1292,7 @@ int main() {
     a_style_the_engine_refuses_keeps_the_bitmap();
     no_font_is_made_higher_than_text_draws();
     a_long_list_of_fonts_is_gone_through_once();
+    a_font_opens_when_closed_ones_hold_the_memory();
     a_stretched_font_is_not_given_to_others();
     return check::finish("test_diskfont");
 }

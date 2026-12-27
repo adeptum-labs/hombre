@@ -26,6 +26,7 @@
 #include "../dos/dos_lvo.hpp"
 #include "../exec/exec_lvo.hpp"
 #include "../graphics/graphics_lvo.hpp"
+#include "../raster_text.hpp"
 #include "../version.hpp"
 
 #include <algorithm>
@@ -445,7 +446,11 @@ bool DiskFont::read_request(u32 attr, Request& out) {
     out.style = b.r8(attr + ndk::ta_Style);
     out.flags = b.r8(attr + ndk::ta_Flags);
     Text given;
-    if (!read_text(b, name, given) || out.y_size == 0 || !out.attrs.allocate(kRequestBytes)) {
+    if (!read_text(b, name, given) || out.y_size == 0) {
+        return false;
+    }
+    if (!out.attrs.allocate(kRequestBytes)) {
+        out.no_memory = true;
         return false;
     }
     u32 list = 0;
@@ -550,13 +555,24 @@ u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
     return best;
 }
 
+// When a font that is there does not open, memory may be short: the fonts
+// nobody has open go and it is tried once more.
 u32 DiskFont::open_font(u32 attr) {
     const InternalCall own(*exec_);
-    Request request(*exec_);
     read_settings();
-    if (!read_request(attr, request)) {
-        return 0;
+    for (bool again = false;; again = true) {
+        Request request(*exec_);
+        bool absent = false;
+        const bool asked = read_request(attr, request);
+        const u32 font = asked ? find_font(request, absent) : 0;
+        if (font != 0 || absent || again || (!asked && !request.no_memory) || ended() ||
+            free_unused() == 0) {
+            return font;
+        }
     }
+}
+
+u32 DiskFont::find_font(const Request& request, bool& absent) {
     bool fits = false;
     u32 weight = 0;
     u32 font = font_in_memory(request, fits, weight);
@@ -571,6 +587,7 @@ u32 DiskFont::open_font(u32 attr) {
         dirs.push_back(request.dir);
     }
     std::vector<Family> families;
+    absent = !dirs.empty();
     for (const Text& dir : dirs) {
         const Text outline =
             joined(dir.c_str(), with_suffix(request.name, kOutlineSuffix).c_str());
@@ -580,6 +597,8 @@ u32 DiskFont::open_font(u32 attr) {
         if (read_family(dir.c_str(), request.name.c_str(), has_outline, family)) {
             families.push_back(family);
         }
+        absent = absent && dos_->examine(joined(dir.c_str(), request.name.c_str()).c_str())
+                                   .kind != Dos::TargetKind::File;
     }
 
     // The bitmap fonts on disk, each weighed once, the best first; only those
@@ -658,7 +677,11 @@ u32 DiskFont::open_font(u32 attr) {
     Bus b(*machine_);
     const u32 from_dpi = device_dpi(read_tags(b, graphics_->font_tags(font)));
     Built built;
-    if (!scale(font, request.y_size, from_dpi, request.dpi, request.name.c_str(), built)) {
+    const auto scaled_to_fit = [&] {
+        return scale(font, request.y_size, from_dpi, request.dpi, request.name.c_str(), built);
+    };
+    if (!scaled_to_fit() && (request.y_size > raster::kMaxFontRows || free_unused() == 0 ||
+                             !scaled_to_fit())) {
         return font;
     }
     std::vector<Tag> tags;
