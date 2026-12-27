@@ -186,6 +186,7 @@ constexpr u32 LAYERS_NOBACKFILL = 1;
 constexpr u32 ly_LayerInfo = 68;
 constexpr u32 ly_Lock = 72;
 constexpr u32 ly_ClipRegion = 126;
+constexpr u32 ly_DamageList = 156;
 constexpr u32 Layer_SIZEOF = 160;
 static_assert(Layer_SIZEOF == 160);
 

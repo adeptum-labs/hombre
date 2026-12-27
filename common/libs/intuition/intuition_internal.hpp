@@ -953,6 +953,11 @@ struct IntuitionNatives {
     static void begin_refresh(void* ctx, Machine& m) { of(ctx).begin_refresh(m.cpu.a[0]); }
 
     static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
+// A window's Layer, and after it the Region of its damage list with the one
+// RegionRectangle that has.
+inline constexpr u32 kWindowLayerBytes =
+    ndk::Layer_SIZEOF + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
+
 
     static void get_default_pub_screen(void*, Machine& m);
 

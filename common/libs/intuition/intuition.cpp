@@ -1116,6 +1116,21 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
     removing_ -= removal;
 }
 
+// The damage of a window's layer: all of it while the window is refreshed,
+// as nothing keeps track of less, and nothing otherwise.
+void Intuition::damage_layer(u32 layer, bool all) {
+    Bus b(*machine_);
+    const u32 region = layer + ndk::Layer_SIZEOF;
+    const u32 only = region + ndk::Region_SIZEOF;
+    const u32 right = b.r16(layer + ndk::ly_MaxX) - b.r16(layer + ndk::ly_MinX);
+    const u32 bottom = b.r16(layer + ndk::ly_MaxY) - b.r16(layer + ndk::ly_MinY);
+    b.w32(region + ndk::rg_bounds + 4, all ? right << 16 | (bottom & 0xFFFF) : 0);
+    b.w32(only + ndk::rr_Prev, region + ndk::rg_RegionRectangle);
+    b.w32(only + ndk::rr_bounds + 4, b.r32(region + ndk::rg_bounds + 4));
+    b.w32(region + ndk::rg_RegionRectangle, all ? only : 0);
+    b.w32(layer + ndk::ly_DamageList, region);
+}
+
 // As layers.library's rules have it, the layers are taken only together with
 // the Layer_Info, all of them or none, and it goes again once they are had.
 void Intuition::begin_refresh(u32 window) {
@@ -1138,6 +1153,9 @@ void Intuition::begin_refresh(u32 window) {
     }
     locks.keep();
     exec_->release_semaphore(info);
+    for (const u32 lock : held.locks) {
+        damage_layer(lock - ndk::ly_Lock, true);
+    }
     refreshes_.push_back(std::move(held));
 }
 
@@ -1153,6 +1171,9 @@ void Intuition::end_refresh(u32 window) {
     const std::vector<u32> locks = held->locks;
     refreshes_.erase(std::next(held).base());
     for (const u32 lock : locks) {
+        if (window_open(window)) {
+            damage_layer(lock - ndk::ly_Lock, false);
+        }
         exec_->release_semaphore(lock);
     }
 }

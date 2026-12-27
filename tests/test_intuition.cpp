@@ -9697,6 +9697,45 @@ void a_window_shows_its_own_pointer_while_it_is_active() {
     CHECK(r.display.pointer == nullptr);
 }
 
+// A window's layer has a damage list as long as it lives: a program looks
+// there for what it has to draw between BeginRefresh and EndRefresh.
+void a_refreshed_window_has_its_damage_list() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    const u32 free = r.exec.free_bytes();
+    for (const u32 flags : {0u, static_cast<u32>(WFLG_GIMMEZEROZERO)}) {
+        put_new_window(r, kNewWindow, 10, 20, 100, 60, flags, 0, 0, 0);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        const u32 layer = r.get32(r.get32(window + wd_RPort) + rp_Layer);
+        const u32 region = r.get32(layer + ly_DamageList);
+        CHECK(region != 0);
+        CHECK_EQ(r.get32(region + rg_RegionRectangle), 0u);
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::BeginRefresh), ExitReason::Halt);
+        const u32 right = r.get16(layer + ly_MaxX) - r.get16(layer + ly_MinX);
+        const u32 bottom = r.get16(layer + ly_MaxY) - r.get16(layer + ly_MinY);
+        CHECK(right > 50 && bottom > 30);
+        const u32 rect = r.get32(region + rg_RegionRectangle);
+        CHECK(rect != 0);
+        for (const u32 bounds : {region + rg_bounds, rect + rr_bounds}) {
+            CHECK_EQ(r.get32(bounds), 0u);
+            CHECK_EQ(r.get16(bounds + 4), right);
+            CHECK_EQ(r.get16(bounds + 6), bottom);
+        }
+        CHECK_EQ(r.get32(rect + rr_Next), 0u);
+        r.cpu().a[0] = window;
+        r.cpu().d[0] = 1;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::EndRefresh), ExitReason::Halt);
+        CHECK_EQ(r.get32(region + rg_RegionRectangle), 0u);
+        CHECK_EQ(r.get32(region + rg_bounds + 4), 0u);
+        r.cpu().a[0] = window;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+        CHECK_EQ(r.exec.free_bytes(), free);
+    }
+}
+
 // SetWindowPointerA gives a window the image of a pointerclass object, the
 // busy pointer or, without a tag, the one every window has.
 void a_window_takes_a_pointer_object_and_the_busy_pointer() {
@@ -16699,6 +16738,7 @@ int main() {
     set_iprefs_type7_takes_the_pointer_image_and_hands_back_the_previous_bitmap();
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
+    a_refreshed_window_has_its_damage_list();
     a_window_takes_a_pointer_object_and_the_busy_pointer();
     a_screen_opens_with_its_programs_colours();
     a_screens_view_port_extra_has_its_display_clip();

@@ -762,13 +762,13 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
             exec_->free_mem(bitmap, ndk::BitMap_SIZEOF);
         }
         if (inner_layer != 0) {
-            exec_->free_mem(inner_layer, ndk::Layer_SIZEOF);
+            exec_->free_mem(inner_layer, kWindowLayerBytes);
         }
         if (inner_rp != 0) {
             exec_->free_mem(inner_rp, ndk::RastPort_SIZEOF);
         }
         if (layer != 0) {
-            exec_->free_mem(layer, ndk::Layer_SIZEOF);
+            exec_->free_mem(layer, kWindowLayerBytes);
         }
         if (rp != 0) {
             exec_->free_mem(rp, ndk::RastPort_SIZEOF);
@@ -788,10 +788,11 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     if (rp == 0) {
         return fail();
     }
-    layer = exec_->alloc_mem(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    layer = exec_->alloc_mem(kWindowLayerBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (layer == 0) {
         return fail();
     }
+    b.w32(layer + ndk::ly_DamageList, layer + ndk::Layer_SIZEOF);
     exec_->watch_semaphore(layer + ndk::ly_Lock);
     // A GimmeZeroZero window draws through a layer of its own inside the
     // borders, which keep the outer one.
@@ -800,10 +801,11 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         if (inner_rp == 0) {
             return fail();
         }
-        inner_layer = exec_->alloc_mem(ndk::Layer_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        inner_layer = exec_->alloc_mem(kWindowLayerBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (inner_layer == 0) {
             return fail();
         }
+        b.w32(inner_layer + ndk::ly_DamageList, inner_layer + ndk::Layer_SIZEOF);
         exec_->watch_semaphore(inner_layer + ndk::ly_Lock);
     }
     bitmap = exec_->alloc_mem(ndk::BitMap_SIZEOF, ndk::MEMF_CHIP | ndk::MEMF_CLEAR);
@@ -962,7 +964,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->rp = rp;
     rec->rp_bytes = ndk::RastPort_SIZEOF;
     rec->layer = layer;
-    rec->layer_bytes = ndk::Layer_SIZEOF;
+    rec->layer_bytes = kWindowLayerBytes;
     rec->inner_rp = inner_rp;
     rec->inner_layer = inner_layer;
     rec->bitmap = bitmap;
@@ -1241,7 +1243,7 @@ void Intuition::destroy_window(u32 window) {
         exec_->free_mem(rec->bitmap, rec->bitmap_bytes);
     }
     if (rec->inner_layer != 0) {
-        exec_->free_mem(rec->inner_layer, ndk::Layer_SIZEOF);
+        exec_->free_mem(rec->inner_layer, kWindowLayerBytes);
     }
     if (rec->inner_rp != 0) {
         exec_->free_mem(rec->inner_rp, ndk::RastPort_SIZEOF);

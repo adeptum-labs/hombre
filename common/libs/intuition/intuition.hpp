@@ -1360,6 +1360,7 @@ private:
     void unlink_parent(u32 window);
     // CloseWindow in two parts: what the program can still reach through the
     // window, and the window's place on its screen with its memory.
+    void damage_layer(u32 layer, bool all);
     void detach_window(u32 window);
     void destroy_window(u32 window);
     // BeginRefresh's hold of the window's layers and EndRefresh's end of it.
