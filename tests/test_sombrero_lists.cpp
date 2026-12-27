@@ -253,6 +253,14 @@ void test_more_than_the_box() {
         CHECK_EQ(lines.at(50, 23), pen_of(c, Role::Line));
         CHECK_EQ(lines.at(50, 33), pen_of(c, Role::Line));
         CHECK(lines.only_in(box));
+        // Every other row has another ground, where there is a colour for it.
+        view.set_striped(true);
+        Picture stripes(120, 60, 8, skin);
+        CHECK(view.paint(stripes.canvas()));
+        CHECK_EQ(stripes.at(50, 10), pen_of(c, Role::Stripe));
+        CHECK_EQ(stripes.at(50, 28), pen_of(c, Role::Ground));
+        CHECK_EQ(pen_of(c, Role::Stripe) == pen_of(c, Role::Ground),
+                 skin == chrome::Skin::Classic);
         // Wider rows than the box.
         view.set_width(300);
         view.set_box(box);

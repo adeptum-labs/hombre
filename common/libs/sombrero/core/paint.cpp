@@ -178,7 +178,9 @@ u8 pen_of(const Canvas& c, Role role) {
     case Role::Selected:
         return pictures ? c.look(chrome::kActiveBar4) : c.pens[sysimage::FillPen];
     case Role::Stripe:
-        return pictures ? c.look(chrome::kInactiveBar2) : c.pens[sysimage::BackgroundPen];
+        return pictures                 ? c.look(chrome::kInactiveBar2)
+               : c.skin == Skin::Hombre ? c.look(chrome::kKnob1)
+                                        : c.pens[sysimage::BackgroundPen];
     case Role::Line:
         return pictures ? c.look(chrome::kInactiveBar5) : c.pens[sysimage::ShadowPen];
     case Role::Light:
