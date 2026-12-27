@@ -776,12 +776,12 @@ void ExecOps::set_function(void* ctx, Machine& m) {
 
 // The stub of the native vector at vec, made on the first call. A vector
 // with no native of its own is A-line words without the RTS; its stub
-// gets one. 0 without memory or room for another.
+// gets one. 0 without memory.
 u32 ExecOps::stand_in(Exec& e, Bus& b, u32 vec) {
     Exec::VectorStub* known = e.stub_of(vec);
     if (known == nullptr) {
-        if (e.stub_count_ == Exec::kMaxVectorStubs) {
-            LogLine().text("exec: SetFunction refused: patch list full").send();
+        if (!e.stubs_.reserve(e.stub_count_)) {
+            LogLine().text("exec: SetFunction refused: no memory").send();
             return 0;
         }
         const u32 stub = e.raw_alloc(4, MEMF_PUBLIC);

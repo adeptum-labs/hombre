@@ -2234,7 +2234,6 @@ private:
         u32 original = 0;
         u16 tail = 0;
     };
-    static constexpr u32 kMaxVectorStubs = PatchRegistry::kMaxPatches;
     VectorStub* stub_of(u32 vec);
     // The vector the stub at at stands for; at itself when it is no stub.
     u32 vector_of_stub(u32 at) const;
@@ -2262,7 +2261,7 @@ private:
     // The native in every x86-64 patch's stub.
     void run_native_patch(m68k::Machine& m);
     void bind_patch_api();
-    VectorStub stubs_[kMaxVectorStubs]{};
+    SlotTable<VectorStub> stubs_;  // the first stub_count_ are in use
     u32 stub_count_ = 0;
     void (*cold_reboot_)() = nullptr;
     u32 cache_bits_ = 0;  // what CacheControl was last given
