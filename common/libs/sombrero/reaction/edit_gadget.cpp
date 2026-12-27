@@ -28,6 +28,7 @@
 #include "../../intuition/intuition.hpp"
 #include "clip.hpp"
 #include "form_parts.hpp"
+#include "library_use.hpp"
 #include "reaction_ndk.hpp"
 
 #include <algorithm>
@@ -592,10 +593,7 @@ void EditGadget::write_info(Bus& b, u32 object) {
     }
     const u32 buffer = b.r32(r->info + si_Buffer);
     const u32 length = std::min(r->edit.length(), r->most - 1);
-    for (u32 i = 0; i < length; ++i) {
-        b.w8(buffer + i, r->edit.text()[i]);
-    }
-    b.w8(buffer + length, 0);
+    write_text(b, buffer, r->edit.text(), length);
     b.w16(r->info + si_NumChars, length);
     b.w16(r->info + si_BufferPos, r->edit.cursor());
     b.w16(r->info + si_DispPos, std::min(r->edit.line().shown, length));
@@ -813,10 +811,7 @@ u32 EditGadget::go_active(Bus& b, u32 object, u32 msg) {
     r->paste = 0;
     r->edit.begin();
     const u32 undo = b.r32(r->info + si_UndoBuffer);
-    for (u32 i = 0; i < r->edit.length(); ++i) {
-        b.w8(undo + i, r->edit.text()[i]);
-    }
-    b.w8(undo + r->edit.length(), 0);
+    write_text(b, undo, r->edit.text(), std::min(r->edit.length(), r->most - 1));
     b.w16(object + gg_Activation, b.r16(object + gg_Activation) | kActiveGadget);
     if (b.r32(msg + gpi_IEvent) == 0) {
         redraw(b, object, b.r32(msg + gpi_GInfo));
@@ -1270,10 +1265,7 @@ EditGadget::Ending EditGadget::change(Bus& b, u32 object, u32 msg, u32 command, 
     const u32 work = b.r32(extend + sex_WorkBuffer);
     const u32 most = r->most;
     const u32 string_info = r->info;
-    for (u32 i = 0; i < trial.length(); ++i) {
-        b.w8(work + i, trial.text()[i]);
-    }
-    b.w8(work + trial.length(), 0);
+    write_text(b, work, trial.text(), std::min(trial.length(), most - 1));
     const u32 sgw = exec_->alloc_mem(SGWork_SIZEOF + 4, MEMF_PUBLIC | MEMF_CLEAR);
     if (sgw == 0 || !b.ok()) {
         return {};

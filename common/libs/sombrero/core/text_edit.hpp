@@ -78,7 +78,8 @@ public:
     // cannot be undone. False when there is no memory for it, with the text
     // as it was.
     bool set_text(const u8* chars, u32 length);
-    // The most characters there may be, 0 for no limit.
+    // The most characters there may be: any number with kNoMost.
+    static constexpr u32 kNoMost = ~u32{0};
     void set_most(u32 characters);
     void set_accept(Accept accept, void* ctx);
     void set_replacing(bool on) { replacing_ = on; }  // typing over what is there
@@ -154,7 +155,7 @@ private:
     u32 cursor_ = 0;
     u32 anchor_ = 0;
     u32 shown_ = 0;
-    u32 most_ = 0;
+    u32 most_ = kNoMost;
     bool replacing_ = false;
     u8 veil_ = 0;
     bool typing_ = false;  // the last change was typing, which is undone as one

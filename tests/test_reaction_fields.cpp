@@ -104,6 +104,39 @@ void a_buffer_of_the_program_is_used() {
     CHECK(s.text(f) == "others");
 }
 
+// Buffers for no more than the closing NUL, among memory of the program's.
+void a_field_of_no_characters_keeps_to_its_buffers() {
+    FormRig s;
+    constexpr u32 kRoom = 64;
+    const u32 room = s.guest(3 * kRoom);
+    TestHook hook(s, "nohook", [](u32, u32) { return 0u; });
+    for (const u32 asks : {0u, hook.at}) {
+        for (u32 i = 0; i < 3 * kRoom; ++i) {
+            s.r.put8(room + i, i % kRoom == 0 ? 0 : 0x55);
+        }
+        const u32 text = line(s, {{STRINGA_MaxChars, 1}, {STRINGA_EditHook, asks},
+                                  {STRINGA_Buffer, room}, {STRINGA_UndoBuffer, room + kRoom},
+                                  {STRINGA_WorkBuffer, room + 2 * kRoom},
+                                  {STRINGA_TextVal, s.str("too long")}});
+        const u32 digits = number(s, {{INTEGER_MaxChars, 0}, {INTEGER_Number, 1234},
+                                      {STRINGA_EditHook, asks},
+                                      {STRINGA_Buffer, room}, {STRINGA_UndoBuffer, room + kRoom},
+                                      {STRINGA_WorkBuffer, room + 2 * kRoom}});
+        const u32 root = s.show({text, digits});
+        for (const u32 field : {text, digits}) {
+            activate(s, root, field);
+            s.type("12");
+            s.tap(kKeyReturn);
+        }
+        CHECK(s.text(text).empty());
+        for (u32 i = 0; i < 3 * kRoom; ++i) {
+            CHECK_EQ(s.r.get8(room + i), i % kRoom == 0 ? 0u : 0x55u);
+        }
+        s.r.intuition.close_window(s.window);
+    }
+    CHECK(hook.calls != 0);
+}
+
 void keys_edit_the_text() {
     FormRig s;
     const u32 f = line(s);
@@ -729,6 +762,7 @@ void every_theme_draws_the_fields() {
 int main() {
     a_text_is_set_and_told();
     a_buffer_of_the_program_is_used();
+    a_field_of_no_characters_keeps_to_its_buffers();
     keys_edit_the_text();
     what_is_marked_is_copied();
     a_clip_is_an_iff_text();

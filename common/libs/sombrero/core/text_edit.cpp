@@ -41,7 +41,7 @@ constexpr i32 kCursorWidth = 2;
 }
 
 bool TextEdit::set_text(const u8* chars, u32 length) {
-    const u32 kept = most_ != 0 ? std::min(length, most_) : length;
+    const u32 kept = std::min(length, most_);
     if (!text_.copy(chars, kept)) {
         return false;
     }
@@ -53,7 +53,7 @@ bool TextEdit::set_text(const u8* chars, u32 length) {
 
 void TextEdit::set_most(u32 characters) {
     most_ = characters;
-    if (most_ != 0 && text_.size() > most_) {
+    if (text_.size() > most_) {
         keep_to_most(text_);
         set_cursor(cursor_);
     }
@@ -61,7 +61,7 @@ void TextEdit::set_most(u32 characters) {
 }
 
 void TextEdit::keep_to_most(Chars& text) const {
-    if (most_ != 0 && text.size() > most_) {
+    if (text.size() > most_) {
         text.cut(most_);
     }
 }
@@ -164,16 +164,14 @@ bool TextEdit::replace(u32 first, u32 last, const u8* chars, u32 length, bool ty
     if (first == last && length == 0) {
         return false;
     }
-    if (most_ != 0) {
-        const u32 kept = this->length() - (last - first);
-        length = std::min(length, most_ > kept ? most_ - kept : 0);
-        if (length == 0 && first == last) {
-            return false;
-        }
+    const u32 kept = this->length() - (last - first);
+    length = std::min(length, most_ > kept ? most_ - kept : 0);
+    if (length == 0 && first == last) {
+        return false;
     }
     Chars next;
     u8* to = nullptr;
-    if (!next.start(this->length() - (last - first) + length, to)) {
+    if (!next.start(kept + length, to)) {
         return false;
     }
     for (u32 i = 0; i < first; ++i) {

@@ -141,7 +141,7 @@ void test_limits() {
             return true;
         },
         nullptr);
-    e.set_most(0);
+    e.set_most(TextEdit::kNoMost);
     CHECK(!e.insert('x'));
     CHECK(e.insert('3'));
     CHECK(text(e) == "123");
@@ -282,7 +282,7 @@ void test_without_memory() {
         e.set_most(2);
         CHECK(text(e) == "ab");
     }
-    e.set_most(0);
+    e.set_most(TextEdit::kNoMost);
     CHECK(e.insert('e'));
     CHECK(text(e) == "abe");
 }
