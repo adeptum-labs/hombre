@@ -246,7 +246,10 @@ u32 ListBrowser::SetLBColumnInfoAttrsA(u32 columns, u32 tags) {
     static constexpr FunctionDef kDef{102, "SetLBColumnInfoAttrsA", set_columns_vector, 2,
                                       {Reg::A1, Reg::A0}, false, 0, true};
     u32 result = 0;
-    return patched(kDef, {columns, tags}, result) ? result : (store_.set_columns(columns, tags) ? 1 : 0);
+    if (patched(kDef, {columns, tags}, result)) {
+        return result;
+    }
+    return store_.set_columns(columns, tags) ? 1 : 0;
 }
 
 void ListBrowser::get_columns_vector(void* ctx, m68k::Machine& m) {

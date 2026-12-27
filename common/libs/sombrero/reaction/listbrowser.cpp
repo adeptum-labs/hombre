@@ -438,10 +438,10 @@ void ListBrowser::fit_columns(Record& r) {
     for (u32 i = 0; i < count; ++i) {
         sombrero::Column& c = r.columns[i];
         c.weight = 0;
-        c.width = r.show_titles
-                      ? static_cast<i32>(graphics_->text_width(r.font.id, c.title, c.title_length)) +
-                            kTitleExtra + (r.more[i].arrow ? kSortExtra : 0)
-                      : 1;
+        const u32 title = graphics_->text_width(r.font.id, c.title, c.title_length);
+        c.width = r.show_titles ? static_cast<i32>(title) + kTitleExtra +
+                                      (r.more[i].arrow ? kSortExtra : 0)
+                                : 1;
     }
     store_.each(r.list, [&](const lb::Node& n) {
         for (u32 i = 0; i < std::min(count, n.columns); ++i) {
@@ -775,7 +775,8 @@ void ListBrowser::domain(Bus& b, u32 cl, u32 object, u32 msg) {
     if (draw_info == 0) {
         draw_info = tags::data(b, GA_DrawInfo, b.r32(msg + gpd_Attrs), 0);
     }
-    const sombrero::Font font = font_of(b, *graphics_, r != nullptr ? r->common.font : 0, draw_info);
+    const sombrero::Font font =
+        font_of(b, *graphics_, r != nullptr ? r->common.font : 0, draw_info);
     const u32 which = b.r32(msg + gpd_Which);
     const bool most = which == GDOMAIN_MAXIMUM;
     const bool nominal = which == GDOMAIN_NOMINAL;

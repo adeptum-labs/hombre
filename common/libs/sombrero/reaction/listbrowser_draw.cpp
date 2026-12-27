@@ -87,9 +87,10 @@ public:
             ListLoop loop;
             for (u32 at = b.r32(old_ + rg_RegionRectangle); at != 0 && b.ok() && !loop.met(at);
                  at = b.r32(at + rr_Next)) {
-                const Rect part = cut(to, Rect{x + word(b, at + rr_bounds), y + word(b, at + rr_bounds + 2),
-                                               x + word(b, at + rr_bounds + 4),
-                                               y + word(b, at + rr_bounds + 6)});
+                const u32 bounds = at + rr_bounds;
+                const Rect part = cut(to, Rect{x + word(b, bounds), y + word(b, bounds + 2),
+                                               x + word(b, bounds + 4),
+                                               y + word(b, bounds + 6)});
                 if (!empty(part) && !parts.push_back(part)) {
                     return;
                 }
@@ -406,7 +407,8 @@ void ListBrowser::paint_text(const Record& r, u32 rp, const Canvas& canvas, cons
     const bool wraps = cell.wraps && r.wraps && cell.text != 0;
     i32 lines = wraps ? 0 : 1;
     if (wraps) {
-        each_line(r, chars, std::max(1, width_of(content)), [&](u32, u32) { return ++lines < 0x7FFF; });
+        each_line(r, chars, std::max(1, width_of(content)),
+                  [&](u32, u32) { return ++lines < 0x7FFF; });
     }
     i32 y = placed(content.y0, content.y1, lines * font.height, cell.vertical == LRJ_CENTER,
                    cell.vertical == LRJ_BOTTOM);
