@@ -485,12 +485,9 @@ bool ExecOps::same_name_nocase(const char* a, const char* b) {
 }
 
 Exec::ProviderSlot* ExecOps::find_provider(Exec& e, const char* leaf) {
-    for (u32 i = 0; i < e.provider_count_; ++i) {
-        if (same_name_nocase(e.providers_[i].provider.leaf, leaf)) {
-            return &e.providers_[i];
-        }
-    }
-    return nullptr;
+    return e.providers_.find_if([leaf](const Exec::ProviderSlot& slot) {
+        return same_name_nocase(slot.provider.leaf, leaf);
+    });
 }
 
 // Where a provider's disk copy is: LIBS:<dir><leaf>.
@@ -1020,11 +1017,14 @@ u32 Exec::make_native_resource(const char* name, u16 version, const NativeVector
 }
 
 bool Exec::add_library_provider(const LibraryProvider& provider) {
-    if (provider.leaf == nullptr || provider.make == nullptr ||
-        provider_count_ == kMaxLibraryProviders) {
+    if (provider.leaf == nullptr || provider.make == nullptr) {
         return false;
     }
-    providers_[provider_count_++] = ProviderSlot{provider, false, 0, false};
+    ProviderSlot* const slot = providers_.add();
+    if (slot == nullptr) {
+        return false;
+    }
+    *slot = ProviderSlot{provider, false, 0, false};
     return true;
 }
 

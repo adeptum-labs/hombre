@@ -341,7 +341,6 @@ public:
     // registered with: the class, the object and the message, as a Hook
     // gets them in A0, A2 and A1.
     using NativeDispatcher = u32 (*)(void* ctx, u32 cl, u32 object, u32 msg);
-    static constexpr u32 kMaxNativeClasses = 32;
 
     // Makes the system classes and lists them. exec must be initialised.
     // False if exec runs out of memory or native ids.
@@ -357,7 +356,7 @@ public:
 
     // A public class over super whose dispatcher is C++, registered so that
     // the methods C++ sends it run without a 68000 call: 0 when exec runs
-    // out of memory or native ids, or the registry is full.
+    // out of memory or native ids.
     // helper: sets Hombre up
     u32 make_native_class(const char* name, u32 super, u32 inst_size, NativeDispatcher dispatcher,
                           void* ctx);
@@ -554,8 +553,7 @@ private:
     u32 ic_ = 0;
     u32 model_ = 0;
     u32 pointer_ = 0;
-    NativeClass natives_[kMaxNativeClasses]{};
-    u32 native_count_ = 0;
+    SlotList<NativeClass> natives_;
     SysImageRenderer sys_image_renderer_ = nullptr;
     void* sys_image_renderer_ctx_ = nullptr;
     OwnPensTest own_pens_test_ = nullptr;  // called with the renderer's context

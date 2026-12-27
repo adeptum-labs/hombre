@@ -591,8 +591,8 @@ public:
     void set_segment_loader(const SegmentLoader& loader) { loader_ = loader; }
 
     // Registers a built-in library offered whenever OpenLibrary is asked for
-    // its leaf and the library is not yet in the list. Up to
-    // kMaxLibraryProviders are kept; reset on init.
+    // its leaf and the library is not yet in the list. They are forgotten
+    // on init. False where there is no memory.
     bool add_library_provider(const LibraryProvider& provider);  // helper: sets Hombre up
 
     // Puts the resident tag of a ROM module at tag on the ResModules array
@@ -1495,7 +1495,6 @@ private:
     static constexpr u32 kResidentsBytes =
         (kResidentEntries + 1) * 4 + kMaxLibraries * kResidentStride;
     static constexpr u32 kMaxLoaded = 1024;
-    static constexpr u32 kMaxLibraryProviders = 8;
     static constexpr u32 kMaxDeviceLoads = 8;
     static constexpr u32 kMaxDeviceName = 256;
 
@@ -2364,8 +2363,7 @@ private:
         u32 loader = 0;
         bool built_in_only = false;
     };
-    ProviderSlot providers_[kMaxLibraryProviders]{};
-    u32 provider_count_ = 0;
+    SlotList<ProviderSlot> providers_;
     // A device being loaded from DEVS:, by the leaf of its name, and the
     // task loading it.
     struct DeviceLoad {

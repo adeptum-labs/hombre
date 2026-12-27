@@ -877,10 +877,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         r = RomResident{};
     }
     rom_resident_count_ = 0;
-    for (ProviderSlot& provider : providers_) {
-        provider = ProviderSlot{};
-    }
-    provider_count_ = 0;
+    providers_.clear();
     for (DeviceLoad& load : device_loads_) {
         load = DeviceLoad{};
     }

@@ -273,7 +273,7 @@ bool Boopsi::init(Machine& m, Exec& exec) {
     notify_depths_.clear();
     loop_holds_.clear();
     exec.set_task_end_hook(Natives::task_ended, this);
-    native_count_ = 0;
+    natives_.clear();
     root_ = make_native_class("rootclass", 0, 0, Natives::root, this);
     gadget_ = root_ != 0
                   ? make_native_class("gadgetclass", root_, ExtGadget_SIZEOF, Natives::gadget, this)
@@ -335,14 +335,16 @@ CallResult Boopsi::gate_call(Gate gate, const u32* values) const {
 // by that stub.
 u32 Boopsi::make_native_class(const char* name, u32 super, u32 inst_size,
                               NativeDispatcher dispatcher, void* ctx) {
-    if (native_count_ >= kMaxNativeClasses) {
-        LogLine().text("intuition: native class registry full for ").text(name).send();
+    NativeClass* const added = natives_.add();
+    if (added == nullptr) {
         return 0;
     }
-    NativeClass& native = natives_[native_count_];
+    NativeClass& native = *added;
+    // The Jit keeps the record's place, so one that was given an id stays.
     const u16 id = machine_->jit->add_native(Natives::entry, &native, name);
     if (id == 0) {
         LogLine().text("intuition: no native ids left for ").text(name).send();
+        natives_.remove(&native);
         return 0;
     }
     const u32 stub = exec_->alloc_mem(4, MEMF_PUBLIC);
@@ -379,7 +381,6 @@ u32 Boopsi::make_native_class(const char* name, u32 super, u32 inst_size,
     if (!b.ok()) {
         return 0;
     }
-    ++native_count_;
     add_class(cl);
     return cl;
 }
@@ -511,10 +512,8 @@ bool Boopsi::free_class_body(u32 cl) {
     }
     Bus b(*machine_);
     const u32 entry = b.r32(cl + h_Entry);
-    for (u32 i = 0; i < native_count_; ++i) {
-        if (natives_[i].entry == entry) {
-            return false;
-        }
+    if (native_at(entry) != nullptr) {
+        return false;
     }
     if (b.r32(cl + cl_ObjectCount) != 0 || b.r32(cl + cl_SubclassCount) != 0 || !b.ok()) {
         return false;
@@ -678,12 +677,7 @@ u32 Boopsi::call_super(u32 cl, u32 object, u32 msg) {
 }
 
 const Boopsi::NativeClass* Boopsi::native_at(u32 entry) const {
-    for (u32 i = 0; i < native_count_; ++i) {
-        if (natives_[i].entry == entry) {
-            return &natives_[i];
-        }
-    }
-    return nullptr;
+    return natives_.find_if([entry](const NativeClass& n) { return n.entry == entry; });
 }
 
 // Only the method h_Entry brought, still unanswered, can go on to the
