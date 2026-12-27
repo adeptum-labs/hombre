@@ -106,6 +106,7 @@ u32 ListBrowser::go_active(Bus& b, u32 object, u32 msg) {
         return GMR_NOREUSE;
     }
     fresh(*r);
+    r->edits = false;
     if (in.event != 0) {
         r->focus = r->stays;
         const u32 result = press(b, object, msg);
@@ -114,6 +115,17 @@ u32 ListBrowser::go_active(Bus& b, u32 object, u32 msg) {
             r->focus = false;
         }
         return result;
+    }
+    if (const i32 node = std::exchange(r->edit_node, -1); node >= 0) {
+        const u32 row = row_of_index(*r, static_cast<u32>(node));
+        r->focus = r->stays;
+        if (r->editable && row != kNoRow && r->edit_column >= 0 &&
+            open_editor(b, object, msg, row, static_cast<u32>(r->edit_column))) {
+            return GMR_MEACTIVE;
+        }
+        if (r = records_.find(object); r == nullptr || r->list == 0) {
+            return GMR_NOREUSE;
+        }
     }
     r->focus = true;
     if (r->view.current() >= r->rows.size() && !r->rows.empty()) {
@@ -204,21 +216,36 @@ u32 ListBrowser::press_row(Bus& b, u32 object, u32 msg, const View::Hit& hit) {
     }
     const u64 now = u64{b.r32(in.event + ie_TimeStamp)} * kMicros +
                     b.r32(in.event + ie_TimeStamp + 4);
-    const bool twice = r->clicked == n.at && double_click(r->clicked_at, now);
+    const bool again = r->clicked == n.at;
+    const bool twice = again && double_click(r->clicked_at, now);
     if (r = records_.find(object); r == nullptr || r->list == 0 || row >= r->rows.size()) {
         return GMR_NOREUSE;
     }
     // A third click begins anew.
     r->clicked = twice ? 0 : n.at;
     r->clicked_at = now;
+    const bool same = again && r->clicked_column == hit.column;
+    r->clicked_column = hit.column;
     r->held = Held::Rows;
     r->event = twice ? LBRE_DOUBLECLICK : LBRE_NORMAL;
     r->extends = r->multi && (r->persistent || (in.qualifier & kShiftKeys) != 0);
     r->on = !r->extends || !n.selected;
+    const bool edits = same && r->editable && r->show_selected &&
+                       (r->edit_trigger == LBET_DELAYEDSECOND
+                            ? !twice && n.selected && !r->extends
+                            : twice);
     if (!twice || !n.selected) {
         choose_row(b, object, in.info, row, r->extends);
     } else {
         move_cursor(b, object, in.info, row);
+    }
+    r = records_.find(object);
+    if (edits && r != nullptr &&
+        !open_editor(b, object, msg, row_of_node(*r, n.at), hit.column)) {
+        if (r = records_.find(object); r != nullptr) {
+            r->held = Held::Rows;
+            r->edits = false;
+        }
     }
     return records_.find(object) != nullptr ? GMR_MEACTIVE : GMR_NOREUSE;
 }
@@ -443,6 +470,16 @@ u32 ListBrowser::input(Bus& b, u32 object, u32 msg) {
         return GMR_NOREUSE;
     }
     fresh(*r);
+    const bool wheels =
+        in.kind == IECLASS_RAWKEY && (in.wheel_down() != 0 || in.wheel_right() != 0);
+    if (r->editor.object != 0 && !wheels) {
+        return edit_input(b, object, msg);
+    }
+    if (std::exchange(r->edits, false) && !r->focus) {
+        // The field it was active for was taken away.
+        clean_up(b, object, in.info);
+        return in.pointer() && in.code == IECODE_LBUTTON ? GMR_REUSE : GMR_NOREUSE;
+    }
     if (in.kind == IECLASS_RAWKEY) {
         if (in.wheel_down() != 0 || in.wheel_right() != 0) {
             wheel(b, object, msg);

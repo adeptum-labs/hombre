@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "library_use.hpp"
 #include "listbrowser_nodes.hpp"
 
 #include <algorithm>
@@ -474,12 +475,48 @@ NodeCell Store::cell(const Node& n, u32 column) const {
     out.vertical = b.r16(at + kVerticalAt);
     out.style = b.r16(at + kStyleAt);
     out.wraps = (flags & kWraps) != 0;
+    out.most = b.r16(at + kMostCharsAt);
+    out.editable = (flags & kEditable) != 0 && out.text != 0 && out.most != 0 &&
+                   out.text == b.r32(at + kCopyAt);
+    out.edit_tags = b.r32(at + kEditTagsAt);
     if ((n.flags & LBFLG_CUSTOMPENS) != 0) {
         out.text_pen = pen_value(b.r16(at + kTextPenAt));
         out.ground_pen = pen_value(b.r16(at + kGroundPenAt));
         out.fill_pen = pen_value(b.r16(at + kFillPenAt));
     }
     return b.ok() ? out : NodeCell{};
+}
+
+bool Store::change_text(u32 at, u32 column, const sombrero::Chars& text) {
+    const NodeCell now = cell(node(at), column);
+    if (!now.editable) {
+        return false;
+    }
+    Bus b(*machine_);
+    const Node n = node(at);
+    const u32 cell = cell_of(at, n.columns, column);
+    const u32 pool = b.r32(at - kNodeHead + kPoolAt);
+    const u32 length = std::min(text.size(), now.most);
+    if (b.r32(cell + kCopyBytesAt) <= length) {
+        // It was copied before the cell was given room for more.
+        const u32 bytes = now.most + 1;
+        const u32 copy = take(pool, bytes);
+        // A patch of exec's function may have changed the cell meanwhile.
+        const NodeCell then = this->cell(node(at), column);
+        if (copy == 0 || !then.editable || then.text != now.text) {
+            give(pool, copy, bytes);
+            return false;
+        }
+        const u32 old_bytes = b.r32(cell + kCopyBytesAt);
+        b.w32(cell + kTextAt, copy);
+        b.w32(cell + kCopyAt, copy);
+        b.w32(cell + kCopyBytesAt, bytes);
+        write_text(b, copy, text.data(), length);
+        give(pool, now.text, old_bytes);
+        return b.ok();
+    }
+    write_text(b, now.text, text.data(), length);
+    return b.ok();
 }
 
 i32 Store::number(const NodeCell& cell) const {

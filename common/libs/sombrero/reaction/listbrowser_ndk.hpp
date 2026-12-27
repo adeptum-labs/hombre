@@ -190,6 +190,10 @@ inline constexpr u32 LBRE_UNCHECKED = 64;
 inline constexpr u32 LBRE_TITLECLICK = 128;
 inline constexpr u32 LBRE_COLUMNADJUST = 256;
 
+// LISTBROWSER_EditTrigger
+inline constexpr u32 LBET_DOUBLECLICK = 0;
+inline constexpr u32 LBET_DELAYEDSECOND = 1;
+
 inline constexpr u32 LBS_NONE = 0;
 inline constexpr u32 LBS_ROWS = 1;
 inline constexpr u32 LBMSORT_FORWARD = 0;

@@ -41,10 +41,17 @@
 // read when LISTBROWSER_ColumnInfo is set. The widths the user dragged and
 // the direction of an automatic sort are written back to it.
 //
-// Editing in place is not there: LISTBROWSER_Editable, EditTags, EditColumn,
-// EditTrigger and a cell's Editable, MaxChars and EditTags are kept, and
-// EditNode chooses its node, but no text field opens and LBRE_EDIT is never
-// reported. LBM_EDITNODE, which sets a node's attributes, works.
+// A text the user may change is edited where it stands, in a string.gadget
+// that the browser has for as long as that takes. The cell must have
+// LBNCA_Editable, LBNCA_MaxChars and a text given after LBNCA_CopyText, the
+// browser LISTBROWSER_Editable and, for the mouse, ShowSelected. It begins
+// with the second click on the text, soon after the first or later as
+// EditTrigger says, or when the gadget is made active by a program that set
+// EditNode, which holds once, and EditColumn. The field gets the browser's
+// EditTags and then the cell's. Return and a click elsewhere put the text into
+// the cell and report LBRE_EDIT, with the column in RelColumn, though a click
+// elsewhere does not when nothing was changed. Escape, another gadget made
+// active, and a new list or the removal of the node leave the text as it was.
 //
 // Taken and ignored besides: ScrollRaster, FastRender, MinNodeSize, MemPool,
 // AutoVirtualWidth, HintInfoHook, AllowNoSelection, LBCIA_SoftStyle and the
@@ -93,6 +100,15 @@ private:
     };
     enum class Held : u8 { None, Bar, Title, Line, Rows };
     enum class Bar : u8 { Upright, Level };
+    // The field a cell is edited in.
+    struct Editor {
+        u32 object = 0;  // 0 for none
+        u32 library = 0;
+        u32 node = 0;
+        u32 row = 0;  // where the node was last
+        u32 column = 0;
+        sombrero::Chars text;  // as it was
+    };
     struct Record {
         ListBrowser* owner = nullptr;
         GadgetCommon common;
@@ -164,6 +180,12 @@ private:
         bool extends = false;
         u32 clicked = 0;  // the node clicked last, and when
         u64 clicked_at = 0;
+        u32 clicked_column = 0;
+        u32 edit_trigger = LBET_DOUBLECLICK;
+        i32 edit_node = -1;  // to be edited when the gadget is made active
+        i32 edit_column = -1;
+        Editor editor;
+        bool edits = false;  // the input was the editor's
         // The rows whose picture alone changed, kNone for more than that.
         u32 first = kNone;
         u32 last = kNone;
@@ -278,6 +300,21 @@ private:
     // Calls with(first, length) for each line of the text in so many pixels.
     template <typename F>
     void each_line(const Record&, const sombrero::Chars&, i32 width, F with) const;
+
+    // listbrowser_edit.cpp
+    // Opens a field in a cell and makes it active with the message, a
+    // GM_GOACTIVE or the press of a button. False when none is open after it.
+    bool open_editor(native::Bus& b, u32 object, u32 msg, u32 row, u32 column);
+    Rect editor_box(Record&) const;
+    // Puts the field where its cell is now.
+    void place_editor(native::Bus& b, Record&) const;
+    void draw_editor(native::Bus& b, u32 object, u32 info, u32 rp);
+    // Takes the field away with what is in it.
+    void drop_editor(u32 object);
+    void put_away(const Editor&);
+    void stop_editor(native::Bus& b, u32 object, u32 info);
+    void clean_up(native::Bus& b, u32 object, u32 info);
+    u32 edit_input(native::Bus& b, u32 object, u32 msg);
 
     // listbrowser_input.cpp
     u32 go_active(native::Bus& b, u32 object, u32 msg);

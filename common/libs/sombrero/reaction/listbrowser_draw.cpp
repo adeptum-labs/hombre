@@ -645,6 +645,7 @@ void ListBrowser::render(Bus& b, u32 object, u32 msg) {
         }
     }
     paint_pictures(b, object, rp, draw_info, drawing.pictures);
+    draw_editor(b, object, info, rp);
 }
 
 void ListBrowser::update(Bus& b, u32 object, u32 info, u32 how) {

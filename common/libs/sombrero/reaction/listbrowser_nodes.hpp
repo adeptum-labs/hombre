@@ -68,6 +68,11 @@ struct NodeCell {
     u32 vertical = LRJ_CENTER;
     u32 style = 0;
     bool wraps = false;
+    // A text the library has copied that the user may change, to so many
+    // characters, and the tags for the field it is edited in.
+    bool editable = false;
+    u32 most = 0;
+    u32 edit_tags = 0;
     i32 text_pen = -1;
     i32 ground_pen = -1;
     i32 fill_pen = -1;
@@ -90,6 +95,9 @@ public:
     NodeCell cell(const Node&, u32 column) const;
     void set_selected(u32 node, bool on) const;
     void set_checked(u32 node, bool on) const;
+    // Makes the text the copy that an editable cell has, as much of it as the
+    // cell may hold. False when it stays as it was.
+    bool change_text(u32 node, u32 column, const sombrero::Chars& text);
     // The number a cell shows as text, read now.
     i32 number(const NodeCell&) const;
 

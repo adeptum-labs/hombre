@@ -168,7 +168,11 @@ u32 ListBrowser::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case GM_HANDLEINPUT:
         return self.input(b, object, msg);
     case GM_GOINACTIVE:
+        if (Record* r = self.records_.find(object); r != nullptr && r->editor.object != 0) {
+            self.stop_editor(b, object, b.r32(msg + gpi_GInfo));
+        }
         if (Record* r = self.records_.find(object); r != nullptr) {
+            r->edits = false;
             const bool redraws = r->focus || r->held == Held::Bar || r->held == Held::Title;
             r->held = Held::None;
             r->focus = false;
@@ -222,10 +226,12 @@ u32 ListBrowser::make(Bus& b, u32 cl, u32 object, u32 msg) {
 }
 
 void ListBrowser::dispose(u32 object) {
-    const Record* r = records_.find(object);
+    Record* const r = records_.find(object);
     const u32 font = r != nullptr ? r->common.font : 0;
+    const Editor editor = r != nullptr ? std::exchange(r->editor, {}) : Editor{};
     records_.remove(object);
     gone(object);
+    put_away(editor);
     if (font != 0) {
         graphics_->close_font(font);
     }
@@ -504,8 +510,16 @@ u32 ListBrowser::set(Bus& b, u32 object, u32 list, u32 info, Changed& changed) {
             describes = true;
             change(Changed::All);
             break;
-        case LISTBROWSER_Selected:
+        case LISTBROWSER_EditColumn:
+            r->edit_column = count_word(t.data);
+            break;
+        case LISTBROWSER_EditTrigger:
+            r->edit_trigger = t.data;
+            break;
         case LISTBROWSER_EditNode:
+            r->edit_node = number;
+            [[fallthrough]];
+        case LISTBROWSER_Selected:
             choose = number;
             choose_node = 0;
             chooses = true;
@@ -589,6 +603,10 @@ u32 ListBrowser::set(Bus& b, u32 object, u32 list, u32 info, Changed& changed) {
         }
     }
     if (attaches) {
+        drop_editor(object);
+        if (r = records_.find(object); r == nullptr) {
+            return count;
+        }
         attach(*r, labels);
         // A list that is taken off for a while stays on display.
         change(r->list != 0 ? Changed::Rows : Changed::Nothing);
@@ -739,6 +757,9 @@ bool ListBrowser::get(Bus&, u32 object, u32 attr, u32& value) {
     case LISTBROWSER_RelColumn:
         value = static_cast<u32>(r.event_column);
         return true;
+    case LISTBROWSER_EditTrigger:
+        value = r.edit_trigger;
+        return true;
     case LISTBROWSER_MouseX:
         value = static_cast<u32>(r.mouse_x);
         return true;
@@ -850,6 +871,10 @@ u32 ListBrowser::remove_node(Bus& b, u32 object, u32 msg) {
     Record* r = records_.find(object);
     const u32 info = b.r32(msg + lbm_GInfo);
     const u32 node = b.r32(msg + lbm_Node);
+    if (r != nullptr && r->editor.object != 0 && r->editor.node == node) {
+        drop_editor(object);
+        r = records_.find(object);
+    }
     if (r != nullptr) {
         fresh(*r);
     }
