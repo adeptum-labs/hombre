@@ -825,6 +825,98 @@ void stubs_fail_as_described() {
     CHECK_EQ(r.with_tags(lvo::p96PIP_GetTagList, {{0, 0}}), 0u);
 }
 
+// A layer over the whole bitmap whose region is [1, 2] and [5, 5] of rows 0
+// and 1.
+void clip_to_region(P96Rig& r, u32 rp, u32 width, u32 height) {
+    constexpr u32 kLayer = kData + 0x3000;
+    constexpr u32 kRect = kData + 0x3200;
+    for (u32 i = 0; i < 0x100; i += 4) {
+        r.put32(kLayer + i, 0);
+    }
+    const u32 region = r.result(Base::Graphics, gfx_lvo::NewRegion);
+    CHECK(region != 0);
+    for (const u32 span : {0x00010002u, 0x00050005u}) {
+        r.put16(kRect, span >> 16);
+        r.put16(kRect + 2, 0);
+        r.put16(kRect + 4, span & 0xFFFF);
+        r.put16(kRect + 6, 1);
+        r.cpu().a[0] = region;
+        r.cpu().a[1] = kRect;
+        CHECK(r.result(Base::Graphics, gfx_lvo::OrRectRegion) != 0);
+    }
+    r.put16(kLayer + ndk::ly_MaxX, width - 1);
+    r.put16(kLayer + ndk::ly_MaxY, height - 1);
+    r.put32(kLayer + ndk::ly_ClipRegion, region);
+    r.put32(rp + ndk::rp_Layer, kLayer);
+}
+
+void a_region_clips_every_operation() {
+    P96Rig r;
+    const u32 bitmap = r.alloc(8, 3, 16, 0, 0, RGBFB_R5G6B5);
+    const u32 rp = r.rastport(bitmap);
+    clip_to_region(r, rp, 8, 3);
+    const auto row = [&](u32 y) {
+        u32 set = 0;
+        for (u32 x = 0; x < 8; ++x) {
+            set = set << 1 | (r.value(bitmap, x, y) != 0 ? 1 : 0);
+        }
+        return set;
+    };
+    r.rect_fill(rp, 0, 0, 7, 2, 0xFFFFFFFF);
+    CHECK_EQ(row(0), 0x64u);
+    CHECK_EQ(row(1), 0x64u);
+    CHECK_EQ(row(2), 0u);
+    CHECK_EQ(r.read_pixel(rp, 5, 0), kAllOnes);
+    CHECK_EQ(r.read_pixel(rp, 3, 0), kAllOnes);  // no pixel to read
+    for (u32 i = 0; i < 48; i += 2) {
+        r.put16(kArray + i, 0x1000 + i);
+    }
+    r.render_info(kArray, 16, RGBFB_R5G6B5);
+    r.pixels(lvo::p96WritePixelArray, 0, 0, rp, 0, 0, 8, 3);
+    CHECK_EQ(row(0), 0x64u);
+    CHECK_EQ(r.value(bitmap, 5, 1), 0x1000u + 16 + 10);
+    for (u32 i = 0; i < 48; i += 2) {
+        r.put16(kArray + i, 0xEEEE);
+    }
+    r.pixels(lvo::p96ReadPixelArray, 0, 0, rp, 0, 0, 8, 3);
+    CHECK_EQ(r.get16(kArray), 0xEEEEu);
+    CHECK_EQ(r.get16(kArray + 2), 0x1002u);
+    CHECK_EQ(r.get16(kArray + 6), 0xEEEEu);
+    CHECK_EQ(r.get16(kArray + 10), 0x100Au);
+}
+
+// Planar bitmaps in memory, and their pens as opaque colours.
+void planar_bitmaps() {
+    P96Rig r;
+    const u32 planar = r.planar(32, 8, 3);
+    CHECK_EQ(r.bitmap_attr(planar, P96BMA_BYTESPERROW), r.get16(planar + ndk::bm_BytesPerRow));
+    CHECK_EQ(r.bitmap_attr(planar, P96BMA_MEMORY), r.get32(planar + ndk::bm_Planes));
+    CHECK_EQ(r.bitmap_attr(planar, P96BMA_BITSPERPIXEL), 3u);
+    CHECK_EQ(r.bitmap_attr(planar, P96BMA_BYTESPERPIXEL), 0u);
+    const u32 rp = r.rastport(planar);
+    CHECK_EQ(r.write_pixel(rp, 1, 0, 0x006688BB), 0u);
+    CHECK_EQ(r.read_pixel(rp, 1, 0), 3u);
+    r.render_info(kArray, 4, RGBFB_A8R8G8B8);
+    r.pixels(lvo::p96ReadPixelArray, 0, 0, rp, 1, 0, 1, 1);
+    CHECK_EQ(r.get32(kArray), 0xFF6688BBu);
+}
+
+// The mode nearest to a size none holds.
+void best_mode_is_the_nearest() {
+    P96Rig r;
+    CHECK_EQ(r.with_tags(lvo::p96BestModeIDTagList, {{P96BIDTAG_NominalWidth, 900},
+                                                     {P96BIDTAG_NominalHeight, 3000},
+                                                     {P96BIDTAG_Depth, 24},
+                                                     {0, 0}}),
+             modes::hombre_id(1, 2));
+    CHECK_EQ(r.mode_attr(k1280x800any, P96IDA_ISP96), 1u);
+    CHECK_EQ(r.mode_attr(k1280x800any, P96IDA_DEPTH), 32u);
+    CHECK_EQ(r.mode_attr(modes::kHires, P96IDA_DEPTH), 8u);
+    CHECK_EQ(r.mode_attr(modes::kHires, P96IDA_BITSPERPIXEL), 8u);
+    CHECK_EQ(r.mode_attr(modes::kHires, P96IDA_STDBYTESPERROW), 80u);
+    CHECK_EQ(r.mode_attr(modes::kHires, P96IDA_BOARDNUMBER), kAllOnes);
+}
+
 constexpr void (*kTests[])() = {
     it_is_made_when_opened_and_looked_for_on_disk_first,
     alloc_bitmap_takes_the_format_asked_for,
@@ -847,6 +939,9 @@ constexpr void (*kTests[])() = {
     true_color_data,
     transparent_blit_leaves_a_pen_out,
     encode_color_in_every_format,
+    a_region_clips_every_operation,
+    planar_bitmaps,
+    best_mode_is_the_nearest,
     there_is_one_board,
     stubs_fail_as_described,
 };

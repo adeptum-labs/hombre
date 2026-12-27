@@ -693,6 +693,227 @@ void extract_color() {
     CHECK_EQ(r.get8(mask_plane + 3 * mask_mod), 0xFFu);
 }
 
+// Pixels between an array and a RastPort, for the functions whose registers
+// ReadPixelArray and WritePixelArray share.
+u32 array_call(GfxRig& r, CyberGraphics& c, u32 offset, u32 format, u32 rp, u32 x, u32 y,
+               u32 width, u32 height, u32 modulo = 16) {
+    r.cpu().a[0] = kArray;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = modulo;
+    r.cpu().a[1] = rp;
+    r.cpu().d[3] = x;
+    r.cpu().d[4] = y;
+    r.cpu().d[5] = width;
+    r.cpu().d[6] = height;
+    r.cpu().d[7] = format;
+    return result_cyber(r, c, offset);
+}
+
+// Only RECTFMT_RAW carries alpha: every other format writes opaque pixels and
+// reads zeroes where it has an alpha byte.
+void arrays_have_no_alpha_but_raw() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 bm = deep_bitmap(r, 8, 4, PixFmt::Argb32);
+    make_rastport(r, kRp, bm);
+    const auto write = [&](u32 format) {
+        r.put32(kArray, 0x40102030);
+        CHECK_EQ(array_call(r, c, lvo::WritePixelArray, format, kRp, 1, 1, 1, 1), 1u);
+        return value_at(r, bm, 1, 1);
+    };
+    CHECK_EQ(write(cyber::RECTFMT_ARGB), 0xFF102030u);
+    CHECK_EQ(write(cyber::RECTFMT_RGBA), 0xFF401020u);
+    CHECK_EQ(write(cyber::RECTFMT_RGB), 0xFF401020u);
+    CHECK_EQ(write(cyber::RECTFMT_GREY8), 0xFF404040u);
+    CHECK_EQ(write(cyber::RECTFMT_LUT8), 0xFF404040u);  // a grey of the default palette
+    CHECK_EQ(write(cyber::RECTFMT_RAW), 0x40102030u);
+    const auto read = [&](u32 format) {
+        r.put32(kArray, 0xEEEEEEEE);
+        CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, format, kRp, 1, 1, 1, 1), 1u);
+        return r.get32(kArray);
+    };
+    CHECK_EQ(read(cyber::RECTFMT_RAW), 0x40102030u);
+    CHECK_EQ(read(cyber::RECTFMT_ARGB), 0x00102030u);
+    CHECK_EQ(read(cyber::RECTFMT_RGBA), 0x10203000u);
+    CHECK_EQ(read(cyber::RECTFMT_RGB), 0x102030EEu);
+    CHECK_EQ(read(cyber::RECTFMT_GREY8), 0x20EEEEEEu);  // the mean
+    CHECK_EQ(read(cyber::RECTFMT_LUT8), 0x20EEEEEEu);   // the nearest pen
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 1;
+    r.cpu().d[1] = 1;
+    CHECK_EQ(result_cyber(r, c, lvo::ReadRGBPixel), 0x00102030u);
+    // Colours written opaque, whatever their top byte.
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 1;
+    r.cpu().d[3] = 1;
+    r.cpu().d[4] = 0x40112233;
+    CHECK_EQ(result_cyber(r, c, lvo::FillPixelArray), 1u);
+    CHECK_EQ(value_at(r, bm, 0, 0), 0xFF112233u);
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 0x40332211;
+    CHECK_EQ(result_cyber(r, c, lvo::WriteRGBPixel), 0u);
+    CHECK_EQ(value_at(r, bm, 0, 0), 0xFF332211u);
+    // Moved pixels keep what they have.
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 1;
+    r.cpu().d[1] = 1;
+    r.cpu().d[2] = 3;
+    r.cpu().d[3] = 2;
+    r.cpu().d[4] = 1;
+    r.cpu().d[5] = 1;
+    CHECK_EQ(result_cyber(r, c, lvo::MovePixelArray), 1u);
+    CHECK_EQ(value_at(r, bm, 3, 2), 0x40102030u);
+}
+
+// Colours become pens and pens colours on bitmaps with pens; a planar one has
+// no format of its own.
+void arrays_on_pens() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 lut = deep_bitmap(r, 8, 2, PixFmt::Lut8);
+    const u32 planar = alloc_bitmap(r, 16, 2, 8);
+    for (const u32 bitmap : {lut, planar}) {
+        make_rastport(r, kRp, bitmap);
+        r.put32(kArray, 0x00FFFFFF);
+        CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 1, 0, 1, 1), 1u);
+        CHECK_EQ(read_pen(r, kRp, 1, 0), 2u);
+        r.put32(kArray, 0x03000000);
+        CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_LUT8, kRp, 2, 0, 1, 1), 1u);
+        CHECK_EQ(read_pen(r, kRp, 2, 0), 3u);
+        CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_ARGB, kRp, 1, 0, 2, 1), 2u);
+        CHECK_EQ(r.get32(kArray), 0x00FFFFFFu);
+        CHECK_EQ(r.get32(kArray + 4), 0x006688BBu);
+        CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_LUT8, kRp, 1, 0, 2, 1), 2u);
+        CHECK_EQ(r.get16(kArray), 0x0203u);
+        const u32 raw = bitmap == lut ? 2 : 0;
+        CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_RAW, kRp, 1, 0, 2, 1), raw);
+        CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_RAW, kRp, 1, 0, 2, 1), raw);
+        CHECK_EQ(array_call(r, c, lvo::WritePixelArray, 6, kRp, 1, 0, 2, 1), 0u);
+    }
+}
+
+// Places are unsigned words, so none lies before the RastPort, and a bitmap
+// of more than 4096 rows is not drawn on.
+void places_are_unsigned_and_bitmaps_limited() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    make_rastport(r, kRp, deep_bitmap(r, 8, 4, PixFmt::Argb32));
+    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 0xFFFF, 0, 4, 1), 0u);
+    make_rastport(r, kRp, deep_bitmap(r, 2, 6000, PixFmt::Argb32));
+    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_ARGB, kRp, 0, 0, 1, 1), 0u);
+    CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_ARGB, kRp, 0, 0, 1, 1), 0u);
+}
+
+// A layer over the whole bitmap whose region is [1, 2] and [5, 5] of rows 0
+// and 1.
+void clip_to_region(GfxRig& r, u32 rp, u32 width, u32 height) {
+    constexpr u32 kLayer = kData + 0x3000;
+    constexpr u32 kRect = kData + 0x3200;
+    for (u32 i = 0; i < 0x100; i += 4) {
+        r.put32(kLayer + i, 0);
+    }
+    const u32 region = r.result(Base::Graphics, gfx_lvo::NewRegion);
+    CHECK(region != 0);
+    for (const u32 span : {0x00010002u, 0x00050005u}) {
+        r.put16(kRect, span >> 16);
+        r.put16(kRect + 2, 0);
+        r.put16(kRect + 4, span & 0xFFFF);
+        r.put16(kRect + 6, 1);
+        r.cpu().a[0] = region;
+        r.cpu().a[1] = kRect;
+        CHECK(r.result(Base::Graphics, gfx_lvo::OrRectRegion) != 0);
+    }
+    r.put16(kLayer + ndk::ly_MaxX, width - 1);
+    r.put16(kLayer + ndk::ly_MaxY, height - 1);
+    r.put32(kLayer + ndk::ly_ClipRegion, region);
+    r.put32(rp + ndk::rp_Layer, kLayer);
+}
+
+void a_region_clips_every_operation() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    const u32 bm = deep_bitmap(r, 8, 3, PixFmt::Rgb16);
+    make_rastport(r, kRp, bm);
+    clip_to_region(r, kRp, 8, 3);
+    const auto row = [&](u32 y) {
+        u32 set = 0;
+        for (u32 x = 0; x < 8; ++x) {
+            set = set << 1 | (value_at(r, bm, x, y) != 0 ? 1 : 0);
+        }
+        return set;
+    };
+    const auto rectangle = [&](u32 offset, u32 colour) {
+        r.cpu().a[1] = kRp;
+        r.cpu().d[0] = 0;
+        r.cpu().d[1] = 0;
+        r.cpu().d[2] = 8;
+        r.cpu().d[3] = 3;
+        r.cpu().d[4] = colour;
+        return result_cyber(r, c, offset);
+    };
+    CHECK_EQ(rectangle(lvo::FillPixelArray, 0xFFFFFF), 6u);
+    CHECK_EQ(row(0), 0x64u);
+    CHECK_EQ(row(1), 0x64u);
+    CHECK_EQ(row(2), 0u);
+    CHECK_EQ(rectangle(lvo::InvertPixelArray, 0), 6u);
+    CHECK_EQ(row(0), 0u);
+    for (u32 i = 0; i < 48; i += 2) {
+        r.put16(kArray + i, 0x1000 + i);
+    }
+    CHECK_EQ(array_call(r, c, lvo::WritePixelArray, cyber::RECTFMT_RAW, kRp, 0, 0, 8, 3), 6u);
+    CHECK_EQ(row(0), 0x64u);
+    CHECK_EQ(value_at(r, bm, 5, 1), 0x1000u + 16 + 10);
+    for (u32 i = 0; i < 48; i += 2) {
+        r.put16(kArray + i, 0xEEEE);
+    }
+    CHECK_EQ(array_call(r, c, lvo::ReadPixelArray, cyber::RECTFMT_RAW, kRp, 0, 0, 8, 3), 6u);
+    CHECK_EQ(r.get16(kArray), 0xEEEEu);
+    CHECK_EQ(r.get16(kArray + 2), 0x1002u);
+    CHECK_EQ(r.get16(kArray + 6), 0xEEEEu);
+    CHECK_EQ(r.get16(kArray + 10), 0x100Au);
+    // Only the target is clipped, not what is moved to it.
+    r.cpu().a[1] = kRp;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 1;
+    r.cpu().d[3] = 0;
+    r.cpu().d[4] = 7;
+    r.cpu().d[5] = 1;
+    CHECK_EQ(result_cyber(r, c, lvo::MovePixelArray), 3u);
+    CHECK_EQ(value_at(r, bm, 1, 0), 0u);
+    CHECK_EQ(value_at(r, bm, 2, 0), 0x1002u);
+    CHECK_EQ(value_at(r, bm, 5, 0), 0u);
+}
+
+// Of the modes of the depth that hold the size the smallest, else the
+// largest, whatever is nearest.
+void best_cmode_is_the_smallest_or_the_largest() {
+    GfxRig r;
+    CyberGraphics c;
+    CHECK(c.init(r.machine, r.exec, r.graphics));
+    hombre::display_modes::configure_hombre(1920, 1080, 512ull << 20);
+    r.tags(kTagsAt, {{cyber::CYBRBIDTG_Depth, 24},
+                     {cyber::CYBRBIDTG_NominalWidth, 900},
+                     {cyber::CYBRBIDTG_NominalHeight, 3000},
+                     {0, 0}});
+    CHECK_EQ(best_mode(r, c, kTagsAt), hombre::display_modes::hombre_id(14, 2));
+    const u32 any = hombre::display_modes::hombre_id(0, hombre::display_modes::kAnyDepth);
+    CHECK_EQ(is_cyber(r, c, any), 1u);
+    CHECK_EQ(id_attr(r, c, cyber::CYBRIDATTR_WIDTH, any), 800u);
+    CHECK_EQ(id_attr(r, c, cyber::CYBRIDATTR_DEPTH, any), 24u);
+    CHECK_EQ(id_attr(r, c, cyber::CYBRIDATTR_PIXFMT, any), cyber::PIXFMT_ARGB32);
+    hombre::display_modes::configure_hombre(0, 0, 0);
+}
+
 }
 
 int main() {
@@ -711,5 +932,10 @@ int main() {
     move_pixel_array_overlap();
     scale_pixel_array_doubles();
     extract_color();
+    arrays_have_no_alpha_but_raw();
+    arrays_on_pens();
+    places_are_unsigned_and_bitmaps_limited();
+    a_region_clips_every_operation();
+    best_cmode_is_the_smallest_or_the_largest();
     return check::finish("test_cybergraphics");
 }
