@@ -232,6 +232,9 @@ public:
     // TextAttr would count it.
     // helper: keeps a font
     void hold_font(u32 font);
+    // Gives back what hold_font took. No CloseFont, as that was no OpenFont.
+    // helper: keeps a font
+    void let_go_font(u32 font);
     // Draws the characters in font, 0 for the built-in one, in the
     // RastPort's pens, draw mode, spacing and styles, with the
     // antialiasing Text has, and moves its pen past them. How far the pen

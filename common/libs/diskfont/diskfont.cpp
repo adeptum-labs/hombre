@@ -487,6 +487,8 @@ u32 DiskFont::weigh(const Request& request, u32 y_size, u32 style, u32 flags) {
 // designed font to be scaled from. 0 for none.
 u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
     Bus b(*machine_);
+    // The fonts of the name, held: a patch on WeighTAMatch may run others,
+    // who take fonts off the list when memory is short.
     std::vector<u32> fonts;
     ListLoop loop;
     u32 font = b.r32(graphics_->graphics_base() + gb_TextFonts + ndk::LH_HEAD);
@@ -495,7 +497,12 @@ u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
         if (next == 0) {
             break;
         }
-        fonts.push_back(font);
+        Text name;
+        if (read_text(b, b.r32(font + ndk::LN_NAME), name) &&
+            compare(name.c_str(), request.name.c_str()) == 0) {
+            graphics_->hold_font(font);
+            fonts.push_back(font);
+        }
         font = next;
     }
     u32 best = 0;
@@ -504,10 +511,7 @@ u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
     for (const u32 candidate : fonts) {
         const u32 flags = b.r8(candidate + ndk::tf_Flags);
         const bool designed = (flags & ndk::FPF_DESIGNED) != 0;
-        Text name;
-        if ((flags & ndk::FPF_REMOVED) != 0 || (request.designed() && !designed) ||
-            !read_text(b, b.r32(candidate + ndk::LN_NAME), name) ||
-            compare(name.c_str(), request.name.c_str()) != 0) {
+        if ((flags & ndk::FPF_REMOVED) != 0 || (request.designed() && !designed)) {
             continue;
         }
         const u32 y_size = b.r16(candidate + ndk::tf_YSize);
@@ -523,10 +527,12 @@ u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
             weight = rated;
         }
     }
-    if (!b.ok() || ended()) {
-        return 0;
+    best = b.ok() && !ended() ? best : 0;
+    for (const u32 candidate : fonts) {
+        if (candidate != best) {
+            graphics_->let_go_font(candidate);
+        }
     }
-    graphics_->hold_font(best);
     return best;
 }
 

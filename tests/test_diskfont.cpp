@@ -476,6 +476,16 @@ public:
         result(g_graphics.graphics_base(), graphics_lvo::CloseFont);
     }
 
+    // Puts the code on the vector of graphics.library in place of what it had,
+    // which is returned.
+    u32 patch(u32 lvo, u32 at, std::initializer_list<u16> words) {
+        code(at, words);
+        m.cpu.a[1] = g_graphics.graphics_base();
+        m.cpu.a[0] = 0u - lvo;
+        m.cpu.d[0] = at;
+        return result(g_exec.exec_base(), exec_lvo::SetFunction);
+    }
+
     u32 avail_mem() {
         m.cpu.d[1] = 0;
         return result(g_exec.exec_base(), exec_lvo::AvailMem);
@@ -1129,6 +1139,29 @@ void sizes_out_of_reason_take_no_memory() {
     CHECK(g_largest < 0x10000);
 }
 
+// A patch on WeighTAMatch that runs exec out of memory does not lose the font
+// that is being weighed.
+void a_font_is_kept_while_it_is_weighed() {
+    Rig r;
+    two_sizes();
+    const u32 other = r.open("test.font", 16);
+    const u32 font = r.open("test.font", 8);
+    r.close(font);
+    r.close(other);
+    const u32 exec = g_exec.exec_base();
+    // MOVEM.L D2/A6,-(SP) ; MOVEA.L #exec,A6 ; MOVE.L #$70000000,D0
+    // MOVEQ #1,D1 ; JSR AllocMem(A6) ; MOVEM.L (SP)+,D2/A6
+    // MOVE.L #32767,D0 ; RTS
+    r.patch(graphics_lvo::WeighTAMatch, 0x7000,
+            {0x48E7, 0x2002, 0x2C7C, static_cast<u16>(exec >> 16), static_cast<u16>(exec), 0x203C,
+             0x7000, 0x0000, 0x7201, 0x4EAE, disp(exec_lvo::AllocMem), 0x4CDF, 0x4004, 0x203C,
+             0x0000, 0x7FFF, 0x4E75});
+    CHECK_EQ(r.open("test.font", 8), font);
+    CHECK_EQ(r.get16(font + tf_Accessors), 1u);
+    CHECK_EQ(r.get8(font + tf_Flags) & FPF_REMOVED, 0u);
+    CHECK_EQ(r.get16(other + tf_Accessors), 0u);
+}
+
 }
 
 int main() {
@@ -1155,5 +1188,6 @@ int main() {
     outline_fonts_share_the_engine_library_on_a_list();
     latin_1_is_the_character_set();
     sizes_out_of_reason_take_no_memory();
+    a_font_is_kept_while_it_is_weighed();
     return check::finish("test_diskfont");
 }

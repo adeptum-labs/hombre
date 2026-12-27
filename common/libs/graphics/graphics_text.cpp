@@ -948,6 +948,14 @@ void Graphics::hold_font(u32 font) {
     acquire_font(b, font);
 }
 
+void Graphics::let_go_font(u32 font) {
+    if (machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    release_font(b, font);
+}
+
 Graphics::FontMetrics Graphics::font_metrics(u32 font) {
     raster::Font loaded;
     if (machine_ != nullptr) {
