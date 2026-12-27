@@ -24,6 +24,7 @@
 #include "graphics_internal.hpp"
 
 #include "../chrome_palette.hpp"
+#include "../tags.hpp"
 
 namespace hombre {
 
@@ -350,39 +351,54 @@ u32 GraphicsNatives::pen_holders(const Graphics& g, u32 pen, u32 colors) {
     return g.pen_users_[pen] + (system ? 1u : 0u);
 }
 
-// The highest pen of a colour map of this many colours that nobody
-// holds, -1 when there is none.
-i32 GraphicsNatives::free_pen(const Graphics& g, u32 colors) {
+// The highest pen of a colour map of this many colours that nobody holds
+// and no program has had, -1 when there is none.
+i32 GraphicsNatives::untouched_pen(const Graphics& g, u32 colors) {
     for (u32 pen = colors < Graphics::kPens ? colors : Graphics::kPens;
          pen-- > Graphics::kSystemPens;) {
-        if (pen_holders(g, pen, colors) == 0) {
+        if (!g.pen_had_[pen] && pen_holders(g, pen, colors) == 0) {
             return static_cast<i32>(pen);
         }
     }
     return -1;
 }
 
+// The pen nobody holds to set to r, g, b, -1 when there is none: one no
+// program has had, or the released one whose colour that changes least, as
+// what was drawn with it may still be shown.
+i32 GraphicsNatives::free_pen(Graphics& g, u32 map, u32 colors, u32 r, u32 gr, u32 bl) {
+    const i32 pen = untouched_pen(g, colors);
+    return pen >= 0 ? pen : nearest_pen(g, map, colors, colors, r, gr, bl, PenSet::Released);
+}
+
+// How far the pen's colour is from r, g, b (32-bit components): the sum of
+// the squares of the differences in eight bits, 0xFFFFFFFF for no pen.
+u32 GraphicsNatives::pen_distance(Graphics& g, u32 map, u32 pen, u32 r, u32 gr, u32 bl) {
+    u8 pr = 0;
+    u8 pg = 0;
+    u8 pb = 0;
+    if (!g.color_of(map, pen, pr, pg, pb)) {
+        return 0xFFFFFFFF;
+    }
+    const i32 dr = static_cast<i32>(pr) - static_cast<i32>(r >> 24);
+    const i32 dg = static_cast<i32>(pg) - static_cast<i32>(gr >> 24);
+    const i32 db = static_cast<i32>(pb) - static_cast<i32>(bl >> 24);
+    return static_cast<u32>(dr * dr + dg * dg + db * db);
+}
+
 // The pen of the colour map closest to r, g, b (32-bit components),
-// among the first limit pens of its colors and those that may be shared
-// when shared_only.
+// among those of the first limit pens of its colors that are in set.
 i32 GraphicsNatives::nearest_pen(Graphics& g, u32 map, u32 colors, u32 limit, u32 r, u32 gr, u32 bl,
-                                 bool shared_only) {
+                                 PenSet set) {
     i32 best = -1;
     u32 best_distance = 0xFFFFFFFF;
     for (u32 pen = 0; pen < limit && pen < Graphics::kPens; ++pen) {
-        if (shared_only && (g.pen_exclusive_[pen] || pen_holders(g, pen, colors) == 0)) {
+        const bool held = set != PenSet::All && pen_holders(g, pen, colors) != 0;
+        if ((set == PenSet::Shared && (!held || g.pen_exclusive_[pen])) ||
+            (set == PenSet::Released && (held || !g.pen_had_[pen]))) {
             continue;
         }
-        u8 pr = 0;
-        u8 pg = 0;
-        u8 pb = 0;
-        if (!g.color_of(map, pen, pr, pg, pb)) {
-            continue;
-        }
-        const i32 dr = static_cast<i32>(pr) - static_cast<i32>(r >> 24);
-        const i32 dg = static_cast<i32>(pg) - static_cast<i32>(gr >> 24);
-        const i32 db = static_cast<i32>(pb) - static_cast<i32>(bl >> 24);
-        const u32 distance = static_cast<u32>(dr * dr + dg * dg + db * db);
+        const u32 distance = pen_distance(g, map, pen, r, gr, bl);
         if (distance < best_distance) {
             best_distance = distance;
             best = static_cast<i32>(pen);
@@ -407,7 +423,7 @@ void GraphicsNatives::obtain_pen(void* ctx, Machine& m) {
     i32 pen = -1;
     const u32 wanted = m.cpu.d[0];
     if (wanted == 0xFFFFFFFF) {
-        pen = free_pen(g, count);
+        pen = free_pen(g, map, count, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]);
     } else if (wanted < count && !g.pen_exclusive_[wanted] &&
                (pen_holders(g, wanted, count) == 0 || !exclusive)) {
         pen = static_cast<i32>(wanted);
@@ -419,6 +435,7 @@ void GraphicsNatives::obtain_pen(void* ctx, Machine& m) {
     const bool fresh = pen_holders(g, static_cast<u32>(pen), count) == 0;
     ++g.pen_users_[pen];
     g.pen_exclusive_[pen] = exclusive;
+    g.pen_had_[pen] = true;
     if (fresh && (flags & kNoSetColor) == 0 &&
         write_rgb32_entry(b, t, static_cast<u32>(pen), m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
         g.palettes_changed();
@@ -438,25 +455,46 @@ void GraphicsNatives::release_pen(void* ctx, Machine& m) {
     }
 }
 
-// ObtainBestPenA(cm A0, r D1, g D2, b D3, tags A1): the shared pen
-// closest to the colour, or a free one set to it when none is close.
+// ObtainBestPenA(cm A0, r D1, g D2, b D3, tags A1): a pen with the colour,
+// shared or released, or a free one set to it. Once every free pen has been
+// a program's, one near enough for OBP_Precision will do as it is, so that
+// what other pens were used for keeps its colours. With no pen free it is
+// the shared one closest to the colour.
 void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
     Graphics& g = of(ctx);
     Bus b(m);
+    constexpr u32 kObpPrecision = 0x84000000;
+    constexpr u32 kPrecisionExact = 0xFFFFFFFF;
+    constexpr u32 kPrecisionImage = 0;
+    // The least difference a component may have, and the most: a precision is
+    // about the difference it stands for.
+    constexpr u32 kLeastNear = 16;
+    constexpr u32 kMostNear = 255;
     const u32 map = m.cpu.a[0];
     const ColorMapTables t = colormap_tables(b, map);
     const u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
     const u32 r = m.cpu.d[1];
     const u32 gr = m.cpu.d[2];
     const u32 bl = m.cpu.d[3];
-    i32 pen = nearest_pen(g, map, count, count, r, gr, bl, true);
-    u8 pr = 0;
-    u8 pg = 0;
-    u8 pb = 0;
-    const bool exact = pen >= 0 && g.color_of(map, static_cast<u32>(pen), pr, pg, pb) &&
-                       pr == (r >> 24) && pg == (gr >> 24) && pb == (bl >> 24);
-    if (!exact) {
-        const i32 spare = free_pen(g, count);
+    const u32 precision = tags::data(b, kObpPrecision, m.cpu.a[1], kPrecisionImage);
+    u32 near = 0;
+    if (precision != kPrecisionExact && untouched_pen(g, count) < 0) {
+        const u32 component = std::clamp(precision, kLeastNear, kMostNear);
+        near = 3 * component * component;
+    }
+    i32 pen = nearest_pen(g, map, count, count, r, gr, bl, PenSet::Shared);
+    u32 distance =
+        pen >= 0 ? pen_distance(g, map, static_cast<u32>(pen), r, gr, bl) : 0xFFFFFFFF;
+    const i32 released = nearest_pen(g, map, count, count, r, gr, bl, PenSet::Released);
+    if (released >= 0) {
+        const u32 other = pen_distance(g, map, static_cast<u32>(released), r, gr, bl);
+        if (other < distance && other <= near) {
+            pen = released;
+            distance = other;
+        }
+    }
+    if (distance > near) {
+        const i32 spare = free_pen(g, map, count, r, gr, bl);
         if (spare >= 0 && write_rgb32_entry(b, t, static_cast<u32>(spare), r, gr, bl)) {
             g.palettes_changed();
             mark_colormap_dirty(g.display_, m, map);
@@ -468,6 +506,7 @@ void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
         return;
     }
     ++g.pen_users_[pen];
+    g.pen_had_[pen] = true;
     native::set_result(m, static_cast<u32>(pen));
 }
 
@@ -484,7 +523,7 @@ void GraphicsNatives::find_color(void* ctx, Machine& m) {
         count = max_pen + 1;
     }
     const i32 pen =
-        nearest_pen(g, map, t.limit, count, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], false);
+        nearest_pen(g, map, t.limit, count, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], PenSet::All);
     native::set_result(m, pen < 0 ? 0 : static_cast<u32>(pen));
 }
 

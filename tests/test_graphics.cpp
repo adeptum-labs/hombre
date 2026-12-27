@@ -2653,6 +2653,94 @@ void obtain_pen_keeps_the_chrome_pens_of_shallow_screens() {
     }
 }
 
+// A program may draw a picture and release its pens with the picture still
+// shown, as NetSurf does through guigfx.library. Pens obtained afterwards leave
+// the picture's colours as they are where they can.
+void released_pens_keep_their_colours() {
+    GfxRig r;
+    const u32 color_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    const u32 low_table = r.exec.raw_alloc(256 * 2, MEMF_CHIP | MEMF_CLEAR);
+    r.put8(kColorMap + cm_Type, COLORMAP_TYPE_V39);
+    r.put16(kColorMap + cm_Count, 256);
+    r.put32(kColorMap + cm_ColorTable, color_table);
+    r.put32(kColorMap + cm_LowColorBits, low_table);
+    const u32 tags = r.exec.raw_alloc(16, MEMF_CHIP | MEMF_CLEAR);
+    const auto best = [&](u32 rgb, u32 list = 0) {
+        r.cpu().a[0] = kColorMap;
+        r.cpu().d[1] = (rgb >> 16 & 0xFF) * 0x01010101u;
+        r.cpu().d[2] = (rgb >> 8 & 0xFF) * 0x01010101u;
+        r.cpu().d[3] = (rgb & 0xFF) * 0x01010101u;
+        r.cpu().a[1] = list;
+        return r.result(Base::Graphics, graphics_lvo::ObtainBestPenA);
+    };
+    const auto release = [&](u32 pen) {
+        r.cpu().a[0] = kColorMap;
+        r.cpu().d[0] = pen;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ReleasePen), ExitReason::Halt);
+    };
+    const auto colour = [&](u32 pen) {
+        const u32 hi = r.get16(color_table + pen * 2);
+        const u32 lo = r.get16(low_table + pen * 2);
+        return (hi & 0xF00) << 12 | (lo & 0xF00) << 8 | (hi & 0xF0) << 8 | (lo & 0xF0) << 4 |
+               (hi & 0xF) << 4 | (lo & 0xF);
+    };
+    // Colours of a cube with six steps a side, bright ones first.
+    constexpr u32 kFree = chrome::kScreenBar0 - 8;
+    const auto cube = [](u32 i) {
+        const u32 n = 215 - i;
+        return (n / 36 * 0x33) << 16 | (n / 6 % 6 * 0x33) << 8 | n % 6 * 0x33;
+    };
+    u32 pens[kFree];
+    const auto draw = [&](u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            pens[i] = best(cube(i));
+            CHECK_EQ(colour(pens[i]), cube(i));
+        }
+        for (u32 i = 0; i < count; ++i) {
+            release(pens[i]);
+        }
+    };
+
+    // While there are pens nobody has had, a new colour takes one of them.
+    draw(100);
+    const u32 page = best(0x123456);
+    CHECK_EQ(colour(page), 0x123456u);
+    for (u32 i = 0; i < 100; ++i) {
+        CHECK(pens[i] != page);
+        CHECK_EQ(colour(pens[i]), cube(i));
+    }
+    // The same colours again are the same pens.
+    CHECK_EQ(best(cube(50)), pens[50]);
+    release(pens[50]);
+    release(page);
+
+    // With none of those left, a pen of nearly the colour is taken as it is,
+    // and only a colour no pen is near to is set, in the pen it changes least.
+    draw(kFree);
+    const auto pen_of = [&](u32 rgb) {
+        u32 i = 0;
+        while (i < kFree && cube(i) != rgb) {
+            ++i;
+        }
+        CHECK(i < kFree);
+        return pens[i];
+    };
+    const u32 near = best(0x666CFF);
+    CHECK_EQ(near, pen_of(0x6666FF));
+    CHECK_EQ(colour(near), 0x6666FFu);
+    const u32 grey = best(0xB0B0B0);
+    CHECK_EQ(grey, pen_of(0x999999));
+    CHECK_EQ(colour(grey), 0xB0B0B0u);
+    release(near);
+
+    // PRECISION_EXACT takes no other colour than its own.
+    r.put32(tags, 0x84000000);
+    r.put32(tags + 4, 0xFFFFFFFF);
+    const u32 exact = best(0x666CFF, tags);
+    CHECK_EQ(exact, near);
+    CHECK_EQ(colour(exact), 0x666CFFu);
+}
+
 void area_outline_uses_the_outline_pen() {
     GfxRig r;
     const Surface s = make_surface(r, kBitmap, kRastPort);
@@ -4704,6 +4792,7 @@ int main() {
     area_ellipses_fill_together_as_a_ring();
     obtain_pen_shares_and_reserves_pens();
     obtain_pen_keeps_the_chrome_pens_of_shallow_screens();
+    released_pens_keep_their_colours();
     area_outline_uses_the_outline_pen();
     draw_ellipse_outline_has_no_gaps_and_leaves_the_inside_clear();
     init_tmp_ras_records_the_buffer_and_wait_blit_is_a_no_op();

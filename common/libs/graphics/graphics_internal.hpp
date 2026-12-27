@@ -509,10 +509,18 @@ struct GraphicsNatives {
 
     static u32 pen_holders(const Graphics& g, u32 pen, u32 colors);
 
-    static i32 free_pen(const Graphics& g, u32 colors);
+    // Which pens nearest_pen looks among: all, those somebody holds and
+    // shares, or those nobody holds that a program has had.
+    enum class PenSet { All, Shared, Released };
+
+    static i32 untouched_pen(const Graphics& g, u32 colors);
+
+    static i32 free_pen(Graphics& g, u32 map, u32 colors, u32 r, u32 gr, u32 bl);
+
+    static u32 pen_distance(Graphics& g, u32 map, u32 pen, u32 r, u32 gr, u32 bl);
 
     static i32 nearest_pen(Graphics& g, u32 map, u32 colors, u32 limit, u32 r, u32 gr, u32 bl,
-                           bool shared_only);
+                           PenSet set);
 
     static void obtain_pen(void* ctx, Machine& m);
 

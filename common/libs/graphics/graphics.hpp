@@ -506,6 +506,9 @@ private:
     static constexpr u32 kSystemPens = 8;
     u16 pen_users_[kPens]{};
     bool pen_exclusive_[kPens]{};
+    // The pens a program has had: a picture drawn with one may still be shown
+    // once it is released, so its colour is changed only when it has to be.
+    bool pen_had_[kPens]{};
     // The palettes text has blended through lately: four ColorMaps by
     // their guest address, each with the palette_gen its cache holds, the
     // least recently used one reused first.
