@@ -43,7 +43,7 @@ constexpr u32 kNewObject = 48;      // NewDTObjectA
 constexpr u32 kDisposeObject = 54;  // DisposeDTObject
 
 constexpr u32 DTA_Dummy = 0x80001000;
-constexpr u32 DTA_GroupID = DTA_Dummy + 102;
+constexpr u32 DTA_GroupID = DTA_Dummy + 31;
 constexpr u32 PDTA_BitMapHeader = DTA_Dummy + 201;
 constexpr u32 PDTA_BitMap = DTA_Dummy + 202;
 constexpr u32 PDTA_Remap = DTA_Dummy + 211;

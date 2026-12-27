@@ -40,6 +40,9 @@ constexpr u32 kPictureAlpha = 0x80001000 + 256;
 constexpr u32 kPictureMask = 0x80001000 + 258;
 constexpr u32 kPictureScreen = 0x80001000 + 212;
 constexpr u32 kPrecision = 0x84000000;
+constexpr u32 kGroup = 0x80001000 + 31;
+constexpr u32 kHandle = 0x80001000 + 102;
+constexpr u32 kPictures = 0x70696374;  // "pict"
 constexpr u32 kLayoutPicture = 0x602;
 
 struct Picture {
@@ -100,6 +103,9 @@ struct BitmapRig : ReactionRig {
         native::Bus b(m);
         s.screen_given = tags::data(b, kPictureScreen, m.cpu.a[0], 0);
         s.precision_given = tags::data(b, kPrecision, m.cpu.a[0], 0);
+        // Pictures alone are wanted, and of a file, not of an open one.
+        CHECK_EQ(tags::data(b, kGroup, m.cpu.a[0], 0), kPictures);
+        CHECK_EQ(tags::data(b, kHandle, m.cpu.a[0], 0), 0u);
         if (s.on_load) {
             s.on_load();
         }
