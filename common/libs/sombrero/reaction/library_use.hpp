@@ -65,16 +65,21 @@ private:
     u32 base_;
 };
 
-// The characters and a NUL behind them in guest memory, for the caller to
-// free with free_vec. 0 when there is no memory.
-inline u32 put_text(Exec& exec, const u8* chars, u32 length) {
-    const u32 at = exec.alloc_vec(length + 1, ndk::MEMF_PUBLIC);
-    native::Bus b(*exec.machine());
-    for (u32 i = 0; at != 0 && i < length; ++i) {
+// The characters and a NUL behind them.
+inline void write_text(native::Bus& b, u32 at, const u8* chars, u32 length) {
+    for (u32 i = 0; i < length; ++i) {
         b.w8(at + i, chars[i]);
     }
+    b.w8(at + length, 0);
+}
+
+// Them in guest memory, for the caller to free with free_vec. 0 when there
+// is no memory.
+inline u32 put_text(Exec& exec, const u8* chars, u32 length) {
+    const u32 at = exec.alloc_vec(length + 1, ndk::MEMF_PUBLIC);
     if (at != 0) {
-        b.w8(at + length, 0);
+        native::Bus b(*exec.machine());
+        write_text(b, at, chars, length);
     }
     return at;
 }

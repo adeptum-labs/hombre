@@ -25,6 +25,7 @@
 
 #include "libs/dos/dos.hpp"
 #include "libs/dos/dos_lvo.hpp"
+#include "libs/keymap_library/keymap_library.hpp"
 #include "ofs_writer.hpp"
 #include "reaction_rig.hpp"
 
@@ -66,12 +67,18 @@ private:
 class DosReactionRig : public ReactionRig {
 public:
     static inline Dos dos;
+    KeymapLibrary keymap;
 
     explicit DosReactionRig(u32 depth = 8, const std::vector<AdfFile>& files = {})
         : ReactionRig(depth), image_(build_adf("TestDisk", false, files)) {
         CHECK(adf_mount(image_.data(), image_.size(), volume_) == FsError::Ok);
         CHECK(dos.init(r.machine, r.exec, volume_, nullptr, nullptr));
-        CHECK(r.exec.open_library("arexx.class", 0) != 0);
+        for (const char* name : {"arexx.class", "gadgets/getfile.gadget", "gadgets/getfont.gadget",
+                                 "gadgets/getscreenmode.gadget"}) {
+            CHECK(r.exec.open_library(name, 0) != 0);
+        }
+        CHECK(keymap.init(r.machine, r.exec));
+        r.intuition.set_keymap_library(&keymap);
         r.exec.set_idle_hook(IdleHook{[](void* ctx) {
                                           const auto& idle =
                                               static_cast<DosReactionRig*>(ctx)->on_idle;

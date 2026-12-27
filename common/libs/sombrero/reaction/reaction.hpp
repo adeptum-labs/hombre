@@ -32,6 +32,9 @@
 #include "clicktab.hpp"
 #include "clip.hpp"
 #include "fuelgauge.hpp"
+#include "getfile.hpp"
+#include "getfont.hpp"
+#include "getscreenmode.hpp"
 #include "integer.hpp"
 #include "label.hpp"
 #include "layout.hpp"
@@ -60,7 +63,8 @@ public:
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
                            chooser.init(host), scroller.init(host), bitmap.init(host),
-                           speedbar.init(host), listbrowser.init(host), arexx.init(host)};
+                           speedbar.init(host), listbrowser.init(host), arexx.init(host),
+                           files.init(host), fonts.init(host), modes.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -88,6 +92,9 @@ public:
     SpeedBar speedbar;
     ListBrowser listbrowser;
     ARexx arexx;
+    GetFile files;
+    GetFont fonts;
+    GetScreenMode modes;
 };
 
 }
