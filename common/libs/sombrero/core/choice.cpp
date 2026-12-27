@@ -27,6 +27,13 @@
 
 namespace hombre::sombrero {
 
+namespace {
+
+constexpr i32 kPickerMark = 16;
+constexpr i32 kPickerPad = 4;
+
+}
+
 Size check_size(const Font& font) {
     const i32 height = std::max(11, font.height + 1);
     return {height * 2 + 4, height};
@@ -68,6 +75,47 @@ u32 Rows::row_at(const Rect& box, i32 y) const {
     }
     const i32 step = std::max(1, row_height + spacing);
     return y <= box.y0 ? 0 : std::min(count - 1, static_cast<u32>((y - box.y0) / step));
+}
+
+Edges picker_edges() {
+    const Edges frame = frame_edges(Frame::Button);
+    return {frame.left + kPickerPad, frame.top + 1, frame.right + kPickerMark + kPickerPad,
+            frame.bottom + 1};
+}
+
+Picker place_picker(const Rect& box) {
+    const Rect room = inside(box, Frame::Button);
+    // A narrow one shows its mark alone.
+    const Rect mark{std::max(room.x0, room.x1 - kPickerMark + 1), room.y0, room.x1, room.y1};
+    return {Rect{room.x0 + kPickerPad, room.y0, mark.x0 - kPickerPad, room.y1}, mark};
+}
+
+void paint_picker(const Canvas& c, const Rect& box, bool drop, State state, bool focus) {
+    using chrome::Arrow;
+    paint_frame(c, Frame::Button, box, state);
+    const Picker at = place_picker(box);
+    if (at.mark.x0 > at.mark.x1 || at.mark.y0 > at.mark.y1) {
+        return;
+    }
+    const u8 pen = text_pen(c, state);
+    if (at.text.x0 <= at.text.x1 && height_of(at.mark) > 4) {
+        paint_frame(c, Frame::LineDown,
+                    Rect{at.mark.x0 - 1, at.mark.y0 + 2, at.mark.x0, at.mark.y1 - 2}, {}, false);
+    }
+    Rect mark = at.mark;
+    mark.x0 = std::min(mark.x0 + 1, mark.x1);
+    if (drop) {
+        paint_arrow(c, mark, Arrow::Down, pen);
+    } else {
+        const i32 middle = (mark.y0 + mark.y1 + 1) / 2;
+        paint_arrow(c, Rect{mark.x0, mark.y0, mark.x1, middle - 1}, Arrow::Up, pen);
+        paint_arrow(c, Rect{mark.x0, middle, mark.x1, mark.y1}, Arrow::Down, pen);
+    }
+    if (focus) {
+        const Rect round = at.text.x0 <= at.text.x1 ? at.text : at.mark;
+        paint_frame(c, Frame::Focus, Rect{round.x0 - 2, round.y0 + 1, round.x1, round.y1 - 1}, {},
+                    false);
+    }
 }
 
 }

@@ -203,6 +203,10 @@ Popup::Change Popup::key(ListView::Key key) {
             break;
         }
     }
+    return {show(row)};
+}
+
+bool Popup::show(u32 row) {
     bool changed = row != lit_;
     lit_ = row;
     if (row < top_) {
@@ -210,7 +214,7 @@ Popup::Change Popup::key(ListView::Key key) {
     } else if (row >= top_ + shown_) {
         changed |= scroll_by(static_cast<i32>(row - top_ - shown_ + 1));
     }
-    return {changed};
+    return changed;
 }
 
 bool Popup::paint(const Canvas& canvas) const {

@@ -87,6 +87,8 @@ public:
     Change scroll_on(i32 x, i32 y);
     bool scroll_by(i32 rows);
     Change key(ListView::Key);
+    // Lights the row and scrolls to it. Whether the picture changed.
+    bool show(u32 row);
 
     // False when the source went away on the way.
     bool paint(const Canvas&) const;

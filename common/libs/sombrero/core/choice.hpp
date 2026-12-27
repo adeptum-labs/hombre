@@ -27,7 +27,8 @@
 #include "paint.hpp"
 
 // Marks with a text beside them, one alone or several below each other of
-// which one is chosen, and going through choices with the keys.
+// which one is chosen, the button a list pops up from, and going through
+// choices with the keys.
 
 namespace hombre::sombrero {
 
@@ -61,6 +62,17 @@ struct Rows {
     // two belonging to the upper; kNoRow without rows.
     u32 row_at(const Rect& box, i32 y) const;
 };
+
+// The button of a popup list: what it says, and at its right a mark, an
+// arrow down for a list of things to do or one each way for a choice.
+struct Picker {
+    Rect text;
+    Rect mark;
+};
+// What it takes round its text, and the parts of its box.
+Edges picker_edges();
+Picker place_picker(const Rect& box);
+void paint_picker(const Canvas&, const Rect& box, bool drop, State, bool focus);
 
 // The next choice after from, or before it, for which can says yes, going
 // round at the end; from itself where there is no other, kNoRow where it is
