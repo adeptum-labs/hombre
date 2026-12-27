@@ -2121,6 +2121,25 @@ check-screens: image $(TEST_DISK)
 	    done; \
 	done
 
+# Runs reactiontest: the pointer turns the page, uses the button of the
+# second one, pulls the window larger and ends the program with Quit.
+REACTION_SHOTS := $(BUILD)/reactiontest
+REACTION_MOUSE := mouse_move -92 -17;mouse_button 1;mouse_button 0;$(MONITOR_STEP);\
+    mouse_move 70 -20;mouse_button 1;mouse_button 0;$(MONITOR_STEP);\
+    mouse_move 162 26;mouse_button 1;mouse_move 60 30;mouse_button 0
+
+check-reaction: image $(TEST_DISK)
+	rm -f $(REACTION_SHOTS)-1.ppm $(REACTION_SHOTS)-2.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "r e a c t i o n t e s t ret" \
+	    --hmp-after "reactiontest: ready" "screendump $(REACTION_SHOTS)-1.ppm" \
+	    --mouse-after "reactiontest: ready" --mouse "$(REACTION_MOUSE)" \
+	    --hmp-after "reactiontest: new size" "$(MONITOR_STEP);screendump $(REACTION_SHOTS)-2.ppm;mouse_move -100 -6;mouse_button 1;mouse_button 0" \
+	    --absent "panic:" --absent "reactiontest: failed" \
+	    "reactiontest: button 5" "reactiontest: page 1" "reactiontest: button 4" \
+	    "reactiontest: new size" "reactiontest: button 6" "reactiontest: closed" \
+	    "m68k: C:reactiontest returned 0"
+
 # Runs directdraw from the shell: a borderless backdrop window on its own
 # screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
 # the red pen 1 it filled with the processor.
@@ -4000,7 +4019,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test
+                 speedtest joytest viewtest clocktest cpu040test reactiontest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
