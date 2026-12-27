@@ -39,7 +39,9 @@
 // it.
 //
 // Not there: the attributes only AmigaOS 4 has, STRINGA_RelVerifySpecial,
-// _MarkActive, _DisablePopup, _MinVal and _MaxVal.
+// _ASLTags, _MarkActive, _DisablePopup, _MinVal and _MaxVal. The NDK gives
+// _ASLTags the number of STRINGA_InterimUpdates, 0x85055013, which it is
+// taken for here, as on AmigaOS 3.2: a tag list turns the updates on.
 
 namespace hombre::reaction {
 
