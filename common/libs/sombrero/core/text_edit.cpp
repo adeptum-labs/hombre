@@ -40,6 +40,27 @@ constexpr i32 kCursorWidth = 2;
 
 }
 
+TextEdit& TextEdit::operator=(TextEdit&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    text_ = std::move(other.text_);
+    begun_ = std::move(other.begun_);
+    undo_ = std::move(other.undo_);
+    redo_ = std::move(other.redo_);
+    cursor_ = std::exchange(other.cursor_, 0);
+    anchor_ = std::exchange(other.anchor_, 0);
+    shown_ = std::exchange(other.shown_, 0);
+    typing_ = std::exchange(other.typing_, false);
+    typed_at_ = other.typed_at_;
+    most_ = other.most_;
+    replacing_ = other.replacing_;
+    veil_ = other.veil_;
+    accept_ = other.accept_;
+    accept_ctx_ = other.accept_ctx_;
+    return *this;
+}
+
 bool TextEdit::set_text(const u8* chars, u32 length) {
     const u32 kept = std::min(length, most_);
     if (!text_.copy(chars, kept)) {
@@ -161,6 +182,8 @@ void TextEdit::mark_word(u32 at) {
 }
 
 bool TextEdit::replace(u32 first, u32 last, const u8* chars, u32 length, bool typed) {
+    last = std::min(last, this->length());
+    first = std::min(first, last);
     if (first == last && length == 0) {
         return false;
     }

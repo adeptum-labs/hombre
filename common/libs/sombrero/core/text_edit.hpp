@@ -74,6 +74,11 @@ public:
     // user; null allows all. A number's field allows digits and a sign.
     using Accept = bool (*)(void* ctx, const u8* chars, u32 length);
 
+    TextEdit() = default;
+    // The editor moved from is left without text, and as it was set up.
+    TextEdit(TextEdit&& other) noexcept { *this = std::move(other); }
+    TextEdit& operator=(TextEdit&&) noexcept;
+
     // Replaces the text, as the program does: it is not asked for, and
     // cannot be undone. False when there is no memory for it, with the text
     // as it was.

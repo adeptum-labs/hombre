@@ -771,6 +771,40 @@ void the_object_goes_while_its_requester_is_open() {
     CHECK_EQ(s.send(object, {GFILE_REQUEST, s.window}), 1u);
 }
 
+// A program's own Text() types into the field it draws for.
+void a_font_function_changes_the_text() {
+    AslRig s;
+    const u32 object = s.file({{GETFILE_File, s.str("abc")}, {GETFILE_FilePartOnly, 1}});
+    s.show(object);
+    i32 x = 0;
+    i32 y = 0;
+    s.middle(object, x, y);
+    s.press(s.left(object) + s.width(object) / 2, y);
+    s.release(s.left(object) + s.width(object) / 2, y);
+    s.press_key(0x4E, 1);
+    bool typed = false;
+    GuestFunction text(s, "text", [&](u32, u32, u32) {
+        if (!std::exchange(typed, true)) {
+            s.type_text("x");
+            s.press_key(0x41);
+            s.press_key(0x41);
+            s.type_text("m");
+        }
+        return 0u;
+    });
+    const u32 graphics = s.r.graphics.graphics_base();
+    u32 before = 0;
+    CHECK(s.r.exec.call_library(s.r.exec.exec_base(), exec_lvo::SetFunction,
+                                {.d = {text.code()}, .a = {0u - graphics_lvo::Text, graphics}},
+                                before));
+    const u32 info = s.r.intuition.make_gadget_info(s.window);
+    s.set(object, {{GA_ReadOnly, 0}}, info);
+    s.r.intuition.free_gadget_info(info);
+    CHECK(typed);
+    s.press_key(0x44);
+    CHECK(s.string(object, GETFILE_File) == "abm");
+}
+
 void a_target_disposes_of_what_told_it() {
     AslRig s;
     s.offer(s.asl);
@@ -935,6 +969,7 @@ int main() {
     changes_show_in_the_window();
     the_domain_is_one_line();
     the_object_goes_while_its_requester_is_open();
+    a_font_function_changes_the_text();
     a_target_disposes_of_what_told_it();
     bad_pointers_are_harmless();
     they_do_without_memory();

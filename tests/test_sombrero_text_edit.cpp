@@ -165,6 +165,14 @@ void test_limits() {
     none.set_text(nullptr, 0);
     CHECK(!none.undo());
     CHECK(!none.erase_marked());
+    // None at all is a limit too.
+    set(none, "some");
+    none.set_most(0);
+    CHECK_EQ(none.length(), 0u);
+    CHECK(!none.insert('x'));
+    CHECK(!none.become(chars("xy"), 2, 2));
+    CHECK(none.set_text(chars("more"), 4));
+    CHECK_EQ(none.length(), 0u);
 }
 
 void test_showing() {
@@ -266,6 +274,31 @@ void test_becoming() {
     CHECK_EQ(e.cursor(), 2u);
 }
 
+// What is left where an editor was moved from can be edited.
+void test_moving() {
+    TextEdit e;
+    set(e, "first word");
+    e.move(Move::End);
+    e.insert('!');
+    e.move(Move::Start, true);
+    TextEdit other = std::move(e);
+    CHECK(text(other) == "first word!");
+    CHECK(other.marked());
+    CHECK_EQ(e.length(), 0u);
+    CHECK_EQ(e.cursor(), 0u);
+    CHECK(!e.marked());
+    CHECK(!e.undo());
+    CHECK(!e.erase_left());
+    CHECK(e.insert('x'));
+    CHECK(text(e) == "x");
+    e = std::move(other);
+    CHECK(text(e) == "first word!");
+    CHECK_EQ(e.mark_last(), 11u);
+    CHECK(e.erase_marked());
+    CHECK(other.insert('y'));
+    CHECK(text(other) == "y");
+}
+
 void test_without_memory() {
     TextEdit e;
     set(e, "abc");
@@ -319,6 +352,7 @@ int main() {
     test_a_veiled_line();
     test_a_line_outlives_the_text();
     test_becoming();
+    test_moving();
     test_without_memory();
     test_undo_of_a_long_text_ends();
     return check::finish("test_sombrero_text_edit");

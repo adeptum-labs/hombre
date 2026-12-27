@@ -462,18 +462,19 @@ void RequesterGadget::render(Bus& b, u32 object, u32 msg) {
     const u32 sign = mark(*r);
     const Mode mode = r->mode;
     const sombrero::State state{r->pressed, disabled, false};
-    // Fonts are drawn by functions that a program may replace.
-    TextEdit field = std::move(r->field);
+    // Fonts are drawn by functions that a program may replace, and which may
+    // change the text or do away with the object.
+    sombrero::TextLine line = r->field.line();
     const Frame frame = edits ? Frame::Field : Frame::Display;
     if (p.field.x0 <= p.field.x1) {
         const Rect room = inside(p.field, frame);
         paint_frame(canvas, frame, p.field, {false, disabled, false});
         if (edits) {
-            field.paint(canvas, font, inside(room, Edges{kPadX, 0, kPadX, 0}),
-                        sombrero::Align::Start, mode >= Mode::Edit, disabled);
+            line.paint(canvas, font, inside(room, Edges{kPadX, 0, kPadX, 0}),
+                       sombrero::Align::Start, mode >= Mode::Edit, disabled);
         } else {
             paint_text(canvas, font, inside(room, Edges{kPadX, 0, kPadX, 0}),
-                       {field.text(), field.length(), -1}, sombrero::Align::Start,
+                       {line.text.data(), line.length(), -1}, sombrero::Align::Start,
                        pen_of(canvas, disabled ? sombrero::Role::GhostText
                                                : sombrero::Role::Text));
             if (disabled && !themed(canvas)) {
@@ -490,8 +491,8 @@ void RequesterGadget::render(Bus& b, u32 object, u32 msg) {
     if (mode == Mode::Keys) {
         paint_frame(canvas, Frame::Focus, inside(room, Edges{1, 1, 1, 1}), {}, false);
     }
-    if (r = records_.find(object); r != nullptr && r->field.length() == 0) {
-        r->field = std::move(field);
+    if (r = records_.find(object); r != nullptr) {
+        r->field.set_shown(line.shown);
     }
 }
 
