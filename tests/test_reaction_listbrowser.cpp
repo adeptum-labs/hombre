@@ -952,6 +952,16 @@ void the_keys_move_a_cursor() {
     s.key(0x4D);
     CHECK_EQ(s.get(s.browser, LISTBROWSER_CursorSelect), 4u);
     s.drawn_well();
+    // Among many the frame leaves a row whose choice stays.
+    ListRig many;
+    many.texts(8);
+    many.show({{LISTBROWSER_MultiSelect, 1}, {LISTBROWSER_PersistSelect, 1}});
+    CHECK(many.classes.layout.ActivateLayoutGadget(many.root, many.window, 0, many.browser));
+    for (const u32 place : {5u, 2u, 6u}) {
+        many.click_row(place);
+        many.drawn_well();
+    }
+    CHECK(many.choice() == "..X..XX.");
     // One that stays active keeps them after a click.
     ListRig stays;
     stays.texts(5);
@@ -1053,6 +1063,7 @@ void numbers_sort_as_numbers() {
 struct Meddler {
     ListRig* rig = nullptr;
     std::function<void()> act;
+    u32 drawn = 0;  // times it was drawn and did nothing else
 };
 
 u32 meddler_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
@@ -1061,8 +1072,10 @@ u32 meddler_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         const std::function<void()> act = std::move(m.act);
         m.act = nullptr;
         act();
+        m.drawn = 0;
         return 0;
     }
+    m.drawn += m.rig->r.get32(msg) == IM_DRAW;
     return m.rig->boopsi().call_super(cl, object, msg);
 }
 
@@ -1090,6 +1103,8 @@ void an_image_takes_the_browser_away() {
         };
         s.r.intuition.refresh_glist(s.root, s.window, 1);
         CHECK(!m.act);
+        // The rows gathered before are not those of the list any more.
+        CHECK_EQ(m.drawn, 0u);
         s.r.intuition.refresh_glist(s.root, s.window, 1);
     }
 }
@@ -1108,16 +1123,19 @@ void a_hook_changes_the_list_while_it_sorts() {
     CHECK_EQ(s.r.get32(s.nodes), tail);
     s.with_info({{LISTBROWSER_Labels, s.nodes}});
     CHECK_EQ(s.get(s.browser, LISTBROWSER_TotalNodes), 0u);
-    // One that does away with the browser: move.l a6,-(sp);
+    // One that does away with the browser: addq.l #1,calls; move.l a6,-(sp);
     // movea.l #intuition,a6; movea.l #browser,a0; jsr DisposeObject(a6);
     // movea.l (sp)+,a6; moveq #0,d0; rts
     ListRig t;
     t.texts(6);
     t.show({});
     const u32 base = t.r.intuition.intuition_base();
-    const u32 kill = make_hook(t, {0x2F0E, 0x2C7C, high(base), low(base), 0x207C, high(t.browser),
-                                   low(t.browser), 0x4EAE, 0xFD7E, 0x2C5F, 0x7000, 0x4E75});
+    const u32 calls = t.guest(4);
+    const u32 kill = make_hook(
+        t, {0x52B9, high(calls), low(calls), 0x2F0E, 0x2C7C, high(base), low(base), 0x207C,
+            high(t.browser), low(t.browser), 0x4EAE, 0xFD7E, 0x2C5F, 0x7000, 0x4E75});
     CHECK_EQ(t.method({LBM_SORT, 0, 0, 0, kill}), 0u);
+    CHECK_EQ(t.r.get32(calls), 1u);
     CHECK(t.order() == "Row 0 Row 1 Row 2 Row 3 Row 4 Row 5 ");
 }
 
