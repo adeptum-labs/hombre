@@ -899,7 +899,7 @@ void gfx_base_lists_the_memory_fonts() {
         u32 style = 0;
         u32 flags = 0;
     };
-    // topaz 9 is FSF_EXTENDED and FPF_WIDEDOT, as on AmigaOS 3.1.
+    // topaz 9 is FSF_EXTENDED and FPF_TALLDOT, as on AmigaOS 3.1.
     const Expected expected[] = {
         {"topaz.font", 8, 8}, {"topaz.font", 9, 10, 0x08, 0x08}, {"hasklig.font", 8, 6},
         {"hasklig.font", 11, 6}, {"hasklig.font", 13, 7}};

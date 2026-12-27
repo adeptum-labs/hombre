@@ -101,7 +101,7 @@ RomFont topaz_9() {
     font.modulo = kTopaz9Modulo;
     font.data = kTopaz9Plane.data;
     font.style = ndk::FSF_EXTENDED;
-    font.flags = ndk::FPF_WIDEDOT;
+    font.flags = ndk::FPF_TALLDOT;
     return font;
 }
 
