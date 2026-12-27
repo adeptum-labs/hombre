@@ -9736,6 +9736,54 @@ void a_refreshed_window_has_its_damage_list() {
     }
 }
 
+// A window opens on the public screen its tags name, whatever screen is in
+// front, and takes the flags other tags set.
+void a_window_opens_on_the_public_screen_its_tags_name() {
+    constexpr u32 kTags = kData + 0x2800;
+    constexpr u32 kName = kData + 0x2880;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 shared = open_new(r, kNewScreen);
+    const u32 front = open_new(r, kNewScreen);
+    CHECK(shared != 0 && front != 0);
+    r.intuition.set_default_screen(shared);
+    put_new_window(r, kNewWindow, 10, 20, 100, 60, 0, 0, 0, 0);
+    const auto screen_of = [&](std::initializer_list<std::pair<u32, u32>> tags) {
+        const u32 window = open_win_tags(r, kNewWindow, r.tags(kTags, tags));
+        if (window == 0) {
+            return 0u;
+        }
+        const u32 screen = r.get32(window + wd_WScreen);
+        r.intuition.close_window(window);
+        return screen;
+    };
+    CHECK_EQ(screen_of({{TAG_DONE, 0}}), front);
+    CHECK_EQ(screen_of({{WA_PubScreen, 0}, {TAG_DONE, 0}}), shared);
+    CHECK_EQ(screen_of({{WA_PubScreen, front}, {TAG_DONE, 0}}), front);
+    r.str(kName, "workbench");
+    CHECK_EQ(screen_of({{WA_PubScreenName, kName}, {TAG_DONE, 0}}), shared);
+    CHECK_EQ(screen_of({{WA_PubScreenName, 0}, {TAG_DONE, 0}}), shared);
+    r.str(kName, "Nowhere");
+    CHECK_EQ(screen_of({{WA_PubScreenName, kName}, {TAG_DONE, 0}}), 0u);
+    CHECK_EQ(screen_of({{WA_PubScreenName, kName}, {WA_PubScreenFallBack, 1}, {TAG_DONE, 0}}),
+             shared);
+    const auto flags_of = [&](std::initializer_list<std::pair<u32, u32>> tags) {
+        const u32 window = open_win_tags(r, kNewWindow, r.tags(kTags, tags));
+        CHECK(window != 0);
+        const u32 flags = r.get32(window + wd_Flags);
+        r.intuition.close_window(window);
+        return flags & (WFLG_REFRESHBITS | WFLG_RMBTRAP | WFLG_NOCAREREFRESH | WFLG_NEWLOOKMENUS);
+    };
+    CHECK_EQ(flags_of({{WA_SimpleRefresh, 1}, {WA_RMBTrap, 1}, {TAG_DONE, 0}}),
+             WFLG_SIMPLE_REFRESH | WFLG_RMBTRAP);
+    CHECK_EQ(flags_of({{WA_Flags, WFLG_SIMPLE_REFRESH}, {WA_SimpleRefresh, 0},
+                       {WA_NoCareRefresh, 1}, {TAG_DONE, 0}}),
+             WFLG_SIMPLE_REFRESH | WFLG_NOCAREREFRESH);
+    CHECK_EQ(flags_of({{WA_Flags, WFLG_SIMPLE_REFRESH}, {WA_SmartRefresh, 1},
+                       {WA_NewLookMenus, 1}, {TAG_DONE, 0}}),
+             WFLG_NEWLOOKMENUS);
+}
+
 // SetWindowPointerA gives a window the image of a pointerclass object, the
 // busy pointer or, without a tag, the one every window has.
 void a_window_takes_a_pointer_object_and_the_busy_pointer() {
@@ -16739,6 +16787,7 @@ int main() {
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
     a_refreshed_window_has_its_damage_list();
+    a_window_opens_on_the_public_screen_its_tags_name();
     a_window_takes_a_pointer_object_and_the_busy_pointer();
     a_screen_opens_with_its_programs_colours();
     a_screens_view_port_extra_has_its_display_clip();

@@ -303,17 +303,17 @@ inline constexpr u32 HintInfo_SIZEOF = 12;
 
 // The window tags and messages intuition.library's own headers here do not
 // name.
-inline constexpr u32 WA_PubScreenName = 0x80000078;
-inline constexpr u32 WA_PubScreen = 0x80000079;
-inline constexpr u32 WA_PubScreenFallBack = 0x8000007A;
-inline constexpr u32 WA_NoCareRefresh = 0x80000087;
-inline constexpr u32 WA_RMBTrap = 0x8000008A;
-inline constexpr u32 WA_SimpleRefresh = 0x8000008C;
-inline constexpr u32 WA_SmartRefresh = 0x8000008D;
-inline constexpr u32 WA_Pointer = 0x80000097;
-inline constexpr u32 WA_BusyPointer = 0x80000098;
+using ndk::WA_PubScreenName;
+using ndk::WA_PubScreen;
+using ndk::WA_PubScreenFallBack;
+using ndk::WA_NoCareRefresh;
+using ndk::WA_RMBTrap;
+using ndk::WA_SimpleRefresh;
+using ndk::WA_SmartRefresh;
+using ndk::WA_Pointer;
+using ndk::WA_BusyPointer;
 inline constexpr u32 WA_WindowBox = 0x8000009E;
-inline constexpr u32 WFLG_NOCAREREFRESH = 0x20000;
+using ndk::WFLG_NOCAREREFRESH;
 inline constexpr u32 IDCMP_MENUPICK = 0x100;
 inline constexpr u32 IDCMP_MENUHELP = 0x01000000;
 

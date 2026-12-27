@@ -105,7 +105,7 @@ void IntuitionNatives::unlock_i_base(void* ctx, Machine&) {
 
 // The one public screen is the default screen, under the name
 // "Workbench"; a null name asks for the default public screen.
-bool IntuitionNatives::is_default_pub_name(Bus& b, u32 name) {
+bool intuition_detail::is_default_pub_name(Bus& b, u32 name) {
     if (name == 0) {
         return true;
     }

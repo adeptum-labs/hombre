@@ -783,7 +783,7 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
         read_window_tags(b, tags, a);
         LockSet locks(*exec_);
         lock_for_patch(locks, [&](LockSet& set) {
-            opening_locks(set, asked_screen(a, front_), a.flags);
+            opening_locks(set, asked_screen(b, a, front_, public_screen()), a.flags);
         });
         const CallResult c = exec_->call_patched(
             s, kOpenWindowTagList, base_, args_of<kOpenWindowTagList>(new_window, tags));

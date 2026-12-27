@@ -77,11 +77,6 @@ constexpr u32 IDCMP_INTUITICKS = 0x00400000;
 constexpr u32 WA_Zoom = 0x8000007D;
 // WA_RptQueue: how many repeated key messages may wait for their reply.
 constexpr u32 WA_RptQueue = 0x80000080;
-// The pointer of a window: an object of pointerclass, or the busy pointer,
-// shown at once or, when WA_PointerDelay is TRUE, after a moment.
-constexpr u32 WA_Pointer = 0x80000097;
-constexpr u32 WA_BusyPointer = 0x80000098;
-constexpr u32 WA_PointerDelay = 0x80000099;
 // WA_HelpGroup: the windows of one group get and lose gadget help together.
 constexpr u32 WA_HelpGroup = 0x8000009B;
 // IDCMP_GADGETHELP: what the pointer has come over in a window with gadget
@@ -1360,12 +1355,12 @@ private:
     void unlink_parent(u32 window);
     // CloseWindow in two parts: what the program can still reach through the
     // window, and the window's place on its screen with its memory.
-    void damage_layer(u32 layer, bool all);
     void detach_window(u32 window);
     void destroy_window(u32 window);
     // BeginRefresh's hold of the window's layers and EndRefresh's end of it.
     void begin_refresh(u32 window);
     void end_refresh(u32 window);
+    void damage_layer(u32 layer, bool all);
     // The screen LockPubScreen hands out, 0 without one.
     u32 public_screen() const;
     u32 visitors(u32 screen) const;

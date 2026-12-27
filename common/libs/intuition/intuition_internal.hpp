@@ -307,6 +307,9 @@ inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 widt
     display.sink.refresh(display.sink.ctx, m, screen, full);
 }
 
+// Whether name is that of the one public screen.
+bool is_default_pub_name(Bus& b, u32 name);
+
 // The fields of a NewWindow as the WA_ tags can override them.
 struct WindowArgs {
     i32 left = 0;
@@ -330,6 +333,9 @@ struct WindowArgs {
     u32 super_bitmap = 0;  // the BitMap of a WFLG_SUPER_BITMAP window
     bool super_tag = false;  // WA_SuperBitMap gave one, whatever the flags say
     bool custom_screen = false;
+    u32 pub_tag = 0;  // WA_PubScreen or WA_PubScreenName, and what it gave
+    u32 pub_screen = 0;
+    bool pub_fall_back = false;
     bool has_zoom = false;  // WA_Zoom gave the window its other box
     Intuition::WindowBox zoom_box{};
     u32 repeat_queue = Intuition::kRepeatQueue;
@@ -459,6 +465,31 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
     case ndk::WA_SizeBBottom:
         set_window_flag(a.flags, ndk::WFLG_SIZEBBOTTOM, data);
         break;
+    case ndk::WA_NoCareRefresh:
+        set_window_flag(a.flags, ndk::WFLG_NOCAREREFRESH, data);
+        break;
+    case ndk::WA_RMBTrap:
+        set_window_flag(a.flags, ndk::WFLG_RMBTRAP, data);
+        break;
+    case ndk::WA_NewLookMenus:
+        set_window_flag(a.flags, ndk::WFLG_NEWLOOKMENUS, data);
+        break;
+    // These two say something only when they are true.
+    case ndk::WA_SimpleRefresh:
+    case ndk::WA_SmartRefresh:
+        if (data != 0) {
+            a.flags &= ~ndk::WFLG_REFRESHBITS;
+            set_window_flag(a.flags, ndk::WFLG_SIMPLE_REFRESH, tag == ndk::WA_SimpleRefresh);
+        }
+        break;
+    case ndk::WA_PubScreen:
+    case ndk::WA_PubScreenName:
+        a.pub_tag = tag;
+        a.pub_screen = data;
+        break;
+    case ndk::WA_PubScreenFallBack:
+        a.pub_fall_back = data != 0;
+        break;
     case ndk::WA_RptQueue:
         a.repeat_queue = data;
         break;
@@ -497,8 +528,14 @@ inline void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
 }
 
 // The screen the window asks to open on, the usual front one unless it
-// names its own.
-inline u32 asked_screen(const WindowArgs& a, u32 front) {
+// names its own; 0 for a public screen there is not.
+inline u32 asked_screen(Bus& b, const WindowArgs& a, u32 front, u32 public_screen) {
+    if (a.pub_tag == ndk::WA_PubScreen) {
+        return a.pub_screen != 0 ? a.pub_screen : public_screen;
+    }
+    if (a.pub_tag == ndk::WA_PubScreenName) {
+        return a.pub_fall_back || is_default_pub_name(b, a.pub_screen) ? public_screen : 0;
+    }
     return (a.custom_screen || a.type == ndk::CUSTOMSCREEN) && a.screen != 0 ? a.screen
                                                                              : front;
 }
@@ -916,6 +953,11 @@ inline u32 released_flags(u32 flags, u32 activation, bool inside) {
     return stays ? flags : flags ^ ndk::GFLG_SELECTED;
 }
 
+// A window's Layer, and after it the Region of its damage list with the one
+// RegionRectangle that has.
+inline constexpr u32 kWindowLayerBytes =
+    ndk::Layer_SIZEOF + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
+
 // LockPubScreenList's List and its one PubScreenNode.
 inline constexpr u32 kPubListBytes = 14;
 inline constexpr u32 PSNF_PRIVATE = 1;
@@ -934,7 +976,6 @@ struct IntuitionNatives {
     static void screen_to_front(void* ctx, Machine& m);
     static void lock_i_base(void* ctx, Machine& m);
     static void unlock_i_base(void* ctx, Machine&);
-    static bool is_default_pub_name(Bus& b, u32 name);
     static void lock_pub_screen(void* ctx, Machine& m);
     static void unlock_pub_screen(void* ctx, Machine& m);
     static void lock_pub_screen_list(void* ctx, Machine& m);
@@ -953,11 +994,6 @@ struct IntuitionNatives {
     static void begin_refresh(void* ctx, Machine& m) { of(ctx).begin_refresh(m.cpu.a[0]); }
 
     static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
-// A window's Layer, and after it the Region of its damage list with the one
-// RegionRectangle that has.
-inline constexpr u32 kWindowLayerBytes =
-    ndk::Layer_SIZEOF + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
-
 
     static void get_default_pub_screen(void*, Machine& m);
 
