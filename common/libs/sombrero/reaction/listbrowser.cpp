@@ -813,7 +813,8 @@ u32 ListBrowser::add_node(Bus& b, u32 object, u32 msg) {
     }
     const u32 node = store_.make_node(std::max(1u, r->columns.size()), attrs);
     r = records_.find(object);
-    if (node == 0 || r == nullptr || r->list == 0) {
+    // A patch of exec's functions may have taken either away meanwhile.
+    if (node == 0 || r == nullptr || r->list == 0 || (before != 0 && !store_.node(before))) {
         store_.free_node(node);
         return 0;
     }

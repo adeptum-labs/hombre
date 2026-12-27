@@ -287,6 +287,7 @@ private:
     u32 press(native::Bus& b, u32 object, u32 msg);
     u32 press_row(native::Bus& b, u32 object, u32 msg, const View::Hit&);
     void choose_row(native::Bus& b, u32 object, u32 info, u32 row, bool extend);
+    void move_cursor(native::Bus& b, u32 object, u32 info, u32 row);
     void drag_rows(native::Bus& b, u32 object, u32 info, i32 x, i32 y);
     // Shows or hides the children of a row, or turns its check box about.
     void turn(native::Bus& b, u32 object, u32 info, u32 row, bool check);

@@ -940,9 +940,17 @@ void the_keys_move_a_cursor() {
     s.key(0x4D);
     CHECK_EQ(s.get(s.browser, LISTBROWSER_CursorSelect), 5u);
     CHECK_EQ(s.gadget_up().cls, 0u);
+    s.drawn_well();
+    // Its frame goes where the pointer clicks, though the choice stays.
+    s.click_row(4);
+    s.drawn_well();
+    s.key(0x4D);
+    g_now += 5000000;
+    s.click_row(4);
+    s.drawn_well();
     s.key(0x45);
     s.key(0x4D);
-    CHECK_EQ(s.get(s.browser, LISTBROWSER_CursorSelect), 5u);
+    CHECK_EQ(s.get(s.browser, LISTBROWSER_CursorSelect), 4u);
     s.drawn_well();
     // One that stays active keeps them after a click.
     ListRig stays;

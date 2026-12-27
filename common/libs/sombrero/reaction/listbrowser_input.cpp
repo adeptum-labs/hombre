@@ -213,8 +213,21 @@ u32 ListBrowser::press_row(Bus& b, u32 object, u32 msg, const View::Hit& hit) {
     r->on = !r->extends || !n.selected;
     if (!twice || !n.selected) {
         choose_row(b, object, in.info, row, r->extends);
+    } else {
+        move_cursor(b, object, in.info, row);
     }
     return records_.find(object) != nullptr ? GMR_MEACTIVE : GMR_NOREUSE;
+}
+
+void ListBrowser::move_cursor(Bus& b, u32 object, u32 info, u32 row) {
+    Record* r = records_.find(object);
+    const u32 from = r->view.current();
+    r->view.set_current(row);
+    if (r->focus && from != row) {
+        r->first = std::min(from, row);
+        r->last = std::max(from < r->rows.size() ? from : 0, row);
+        update(b, object, info, GREDRAW_UPDATE);
+    }
 }
 
 void ListBrowser::choose_row(Bus& b, u32 object, u32 info, u32 row, bool extend) {
@@ -226,9 +239,10 @@ void ListBrowser::choose_row(Bus& b, u32 object, u32 info, u32 row, bool extend)
     }
     const u32 cursor = r->view.current();
     View::Change change = r->view.press(row, extend);
-    if (r->focus && change.first != kNoRow && cursor < r->rows.size()) {
-        change.first = std::min(change.first, cursor);
-        change.last = std::max(change.last, cursor);
+    if (r->focus && cursor != row && cursor < r->rows.size()) {
+        // The frame round the cursor moves too.
+        change.last = std::max({change.first != kNoRow ? change.last : 0, cursor, row});
+        change.first = std::min({change.first, cursor, row});
     }
     r->selected = static_cast<i32>(r->rows[row].index);
     r->selected_node = r->rows[row].node;
@@ -590,14 +604,12 @@ u32 ListBrowser::input_key(Bus& b, u32 object, u32 msg) {
     if (to == view.current()) {
         return GMR_MEACTIVE;
     }
-    view.set_current(to);
     r->event = 0;
     if (view.show_row(to)) {
+        view.set_current(to);
         scrolled(b, object, in.info, false);
     } else {
-        r->first = std::min(at, to);
-        r->last = std::max(at, to);
-        update(b, object, in.info, GREDRAW_UPDATE);
+        move_cursor(b, object, in.info, to);
     }
     tell_choice(b, object, in.info);
     return records_.find(object) != nullptr ? GMR_MEACTIVE : GMR_NOREUSE;
