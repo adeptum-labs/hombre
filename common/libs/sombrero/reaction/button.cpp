@@ -26,6 +26,7 @@
 #include "../../graphics/graphics.hpp"
 #include "../../input_device/input_device.hpp"
 #include "../../intuition/intuition.hpp"
+#include "form_parts.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -525,30 +526,7 @@ Chars Button::label(Bus& b, const Record& r) {
         (void)said.copy(digits + at, sizeof digits - at);
         return said;
     }
-    if (r.args == 0 || r.text.empty()) {
-        return r.text;
-    }
-    const u32 bytes = r.text.size() + 1;
-    const u32 format = exec_->alloc_mem(bytes, MEMF_PUBLIC);
-    if (format == 0) {
-        return r.text;
-    }
-    for (u32 i = 0; i < r.text.size(); ++i) {
-        b.w8(format + i, r.text[i]);
-    }
-    b.w8(format + bytes - 1, 0);
-    NothrowArray<u8> out;
-    u32 args = r.args;
-    struct Take {
-        NothrowArray<u8>& out;
-        bool put(u32 c) {
-            return out.push_back(static_cast<u8>(c)) && out.size() < kMostText;
-        }
-    } take{out};
-    exec_->format_text(b, format, args, FormatSink(take));
-    exec_->free_mem(format, bytes);
-    (void)said.copy(out.begin(), out.size());
-    return said;
+    return formatted(b, *exec_, r.text, r.args);
 }
 
 u32 Button::image_of(Bus& b, u32 object, const Record& r, bool selected) {

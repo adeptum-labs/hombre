@@ -27,6 +27,7 @@
 #include "../../input_device/input_device.hpp"
 #include "../../intuition/intuition.hpp"
 #include "clip.hpp"
+#include "form_parts.hpp"
 #include "reaction_ndk.hpp"
 
 #include <algorithm>
@@ -673,12 +674,7 @@ void EditGadget::domain(Bus& b, u32 cl, u32 object, u32 msg) {
             arrows = number_ && t.tag == INTEGER_Arrows ? t.data != 0 : arrows;
         }
     }
-    const u32 info = b.r32(msg + gpi_GInfo);
-    u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
-    if (draw_info == 0) {
-        draw_info = tags::data(b, GA_DrawInfo, b.r32(msg + gpd_Attrs), 0);
-    }
-    const sombrero::Font font = font_of(b, *graphics_, font_at, draw_info);
+    const sombrero::Font font = font_of(b, *graphics_, font_at, domain_draw_info(b, msg));
     i32 one = 1;
     if (number_) {
         for (u8 digit = '0'; digit <= '9'; ++digit) {
@@ -687,19 +683,13 @@ void EditGadget::domain(Bus& b, u32 cl, u32 object, u32 msg) {
     } else {
         one = std::max(one, graphics_->font_metrics(font.id).x_size);
     }
-    const u32 which = b.r32(msg + gpd_Which);
     const i64 characters = i64{visible != 0 ? visible : kLeastDigits} *
-                           (which == GDOMAIN_NOMINAL ? 2 : 1);
+                           (b.r32(msg + gpd_Which) == GDOMAIN_NOMINAL ? 2 : 1);
     const Edges edges = frame_edges(Frame::Field);
-    i64 width = characters * one + kCursorRoom + edges.left + edges.right + 2 * kPadX +
-                (arrows ? 2 * kArrowWidth : 0);
-    i32 height = font.height + edges.top + edges.bottom + 2 * kPadY;
-    if (which == GDOMAIN_MAXIMUM) {
-        width = height = sombrero::kNoLimit;
-    }
-    b.w32(msg + gpd_Domain, 0);
-    b.w16(msg + gpd_Domain + 4, static_cast<u32>(std::min<i64>(width, sombrero::kNoLimit)));
-    b.w16(msg + gpd_Domain + 6, static_cast<u32>(std::min(height, sombrero::kNoLimit)));
+    put_domain(b, msg,
+               characters * one + kCursorRoom + edges.left + edges.right + 2 * kPadX +
+                   (arrows ? 2 * kArrowWidth : 0),
+               font.height + edges.top + edges.bottom + 2 * kPadY);
 }
 
 void EditGadget::render(Bus& b, u32 object, u32 msg) {
