@@ -43,8 +43,6 @@ namespace {
 // The room round what a button shows, inside its frame.
 constexpr i32 kPadX = 4;
 constexpr i32 kPadY = 2;
-constexpr i32 kMarkWidth = 14;
-constexpr i32 kMarkHeight = 9;
 
 // struct BitMap
 constexpr u32 bm_BytesPerRow = 0;
@@ -68,7 +66,8 @@ void outline(const Canvas& c, const Rect& at, i32 x0, i32 y0, i32 x1, i32 y1, u8
     block(c, at, x1, y0, x1, y1, pen);
 }
 
-// The marks that tell what a button pops up, kMarkWidth by kMarkHeight.
+}
+
 void paint_mark(const Canvas& c, const Rect& box, u32 mark, u8 pen) {
     const i32 x = box.x0 + (width_of(box) - kMarkWidth) / 2;
     const i32 y = box.y0 + (height_of(box) - kMarkHeight) / 2;
@@ -135,8 +134,6 @@ void paint_mark(const Canvas& c, const Rect& box, u32 mark, u8 pen) {
         block(c, at, 2, 8, 11, 8, pen);
         break;
     }
-}
-
 }
 
 bool Button::init(const Host& host) {

@@ -34,6 +34,12 @@
 
 namespace hombre::reaction {
 
+// The marks that tell what a button pops up, in the middle of a box, for
+// the gadgets that have such a button too.
+inline constexpr i32 kMarkWidth = 14;
+inline constexpr i32 kMarkHeight = 9;
+void paint_mark(const sombrero::Canvas&, const Rect& box, u32 mark, u8 pen);
+
 class Button : public ClassLibrary {
 public:
     static constexpr const char* kLeaf = "button.gadget";
