@@ -217,6 +217,9 @@ public:
     };
     // helper: reads a font
     FontMetrics font_metrics(u32 font);
+    // The tag list ExtendFont gave the font, 0 for none.
+    // helper: reads a font
+    u32 font_tags(u32 font);
     // TextLength in font, 0 for the built-in font: how far Text would move
     // the pen for the characters.
     // helper: measures text

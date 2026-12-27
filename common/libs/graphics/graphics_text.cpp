@@ -626,6 +626,15 @@ void Graphics::set_default_font(u32 font) {
     b.w32(base_ + gb_DefaultFont, font);
 }
 
+u32 Graphics::font_tags(u32 font) {
+    if (machine_ == nullptr || font == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    const u32 tfe = font_extension(b, font);
+    return tfe != 0 ? b.r32(tfe + kTfeTags) : 0;
+}
+
 u32 Graphics::open_font(u32 text_attr) {
     const FunctionSlot& s = slots_[slot_of(graphics_lvo::OpenFont)];
     if (exec_ != nullptr && exec_->patched(s)) {
