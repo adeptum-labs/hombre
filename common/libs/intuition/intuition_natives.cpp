@@ -32,6 +32,30 @@ using namespace intuition_detail;
 
 namespace {
 
+// The link index places after first in a list whose links come first, or 0.
+u32 nth_linked(Bus& b, u32 first, u32 index) {
+    for (; first != 0 && index != 0 && b.ok(); --index) {
+        first = b.r32(first);
+    }
+    return first;
+}
+
+// The MenuItem a menu number names: menu in bits 0-4, item in bits
+// 5-10 and subitem in bits 11-15, 31 for none; 0 for MENUNULL or a
+// number past the strip. A subitem says nothing of an item that has none:
+// programs leave 0 there.
+u32 menu_item(Bus& b, u32 strip, u32 number) {
+    const u32 menu = number != 0xFFFF ? nth_linked(b, strip, number & 0x1F) : 0;
+    const u32 item_number = (number >> 5) & 0x3F;
+    if (menu == 0 || item_number == 0x3F) {
+        return 0;
+    }
+    const u32 item = nth_linked(b, b.r32(menu + kMuFirstItem), item_number);
+    const u32 sub_number = (number >> 11) & 0x1F;
+    const u32 sub = item != 0 && sub_number != 0x1F ? b.r32(item + kMiSubItem) : 0;
+    return sub != 0 ? nth_linked(b, sub, sub_number) : item;
+}
+
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kWBENCHSCREEN = 1;
 
@@ -233,34 +257,9 @@ void IntuitionNatives::clear_menu_strip(void* ctx, Machine& m) {
     of(ctx).clear_menu_strip_body(m.cpu.a[0]);
 }
 
-// The MenuItem a menu number names: menu in bits 0-4, item in bits
-// 5-10 and subitem in bits 11-15, 31 for none; 0 for MENUNULL or a
-// number past the strip.
 void IntuitionNatives::item_address(void*, Machine& m) {
     Bus b(m);
-    const u32 number = m.cpu.d[0] & 0xFFFF;
-    if (number == 0xFFFF || m.cpu.a[0] == 0) {
-        native::set_result(m, 0);
-        return;
-    }
-    auto nth = [&](u32 first, u32 next_at, u32 index) {
-        u32 at = first;
-        for (u32 i = 0; at != 0 && i < index && b.ok(); ++i) {
-            at = b.r32(at + next_at);
-        }
-        return at;
-    };
-    const u32 menu = nth(m.cpu.a[0], 0, number & 0x1F);
-    const u32 item_number = (number >> 5) & 0x3F;
-    if (menu == 0 || item_number == 0x3F) {
-        native::set_result(m, 0);
-        return;
-    }
-    u32 item = nth(b.r32(menu + kMuFirstItem), 0, item_number);
-    const u32 sub_number = (number >> 11) & 0x1F;
-    if (item != 0 && sub_number != 0x1F) {
-        item = nth(b.r32(item + kMiSubItem), 0, sub_number);
-    }
+    const u32 item = menu_item(b, m.cpu.a[0], m.cpu.d[0] & 0xFFFF);
     native::set_result(m, b.ok() ? item : 0);
 }
 
@@ -902,31 +901,19 @@ void IntuitionNatives::set_menu_enabled(Machine& m, bool on) {
     if (window == 0 || (number & 0x1F) == 0x1F) {
         return;
     }
-    auto nth = [&](u32 first, u32 next_at, u32 index) {
-        u32 at = first;
-        for (u32 i = 0; at != 0 && i < index && b.ok(); ++i) {
-            at = b.r32(at + next_at);
-        }
-        return at;
-    };
     auto set = [&](u32 at, u16 bit) {
         const u32 flags = b.r16(at);
         b.w16(at, on ? flags | bit : flags & ~u32{bit});
     };
-    const u32 menu = nth(b.r32(window + kWdMenuStrip), 0, number & 0x1F);
-    const u32 item_number = (number >> 5) & 0x3F;
-    if (menu == 0 || !b.ok()) {
+    const u32 strip = b.r32(window + kWdMenuStrip);
+    if (((number >> 5) & 0x3F) == 0x3F) {
+        const u32 menu = nth_linked(b, strip, number & 0x1F);
+        if (menu != 0 && b.ok()) {
+            set(menu + kMuFlags, kMenuEnabled);
+        }
         return;
     }
-    if (item_number == 0x3F) {
-        set(menu + kMuFlags, kMenuEnabled);
-        return;
-    }
-    u32 item = nth(b.r32(menu + kMuFirstItem), 0, item_number);
-    const u32 sub_number = (number >> 11) & 0x1F;
-    if (item != 0 && sub_number != 0x1F) {
-        item = nth(b.r32(item + kMiSubItem), 0, sub_number);
-    }
+    const u32 item = menu_item(b, strip, number);
     if (item != 0 && b.ok()) {
         set(item + kMiFlags, kItemEnabled);
     }

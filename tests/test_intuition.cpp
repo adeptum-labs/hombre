@@ -10931,6 +10931,8 @@ void item_address_follows_the_menu_numbers() {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ItemAddress), kSub0);
     r.cpu().d[0] = 0x0800;  // menu 0, item 0, subitem 1
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ItemAddress), kSub1);
+    r.cpu().d[0] = 0x0020;  // subitem 0 of item 1, which has none
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ItemAddress), kItem1);
     r.cpu().d[0] = 0xF802;  // menu 2 does not exist
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ItemAddress), 0u);
     r.cpu().d[0] = 0xF8A0;  // item 5 does not exist
@@ -10976,6 +10978,9 @@ void on_menu_and_off_menu_follow_the_menu_numbers() {
     CHECK_EQ(r.get16(kMenu + mu_Flags), 0u);
     call(intuition_lvo::OnMenu, 0xFFE0);
     CHECK_EQ(r.get16(kMenu + mu_Flags), static_cast<u32>(MENUENABLED));
+    r.put32(kItem0 + mi_SubItem, 0);
+    call(intuition_lvo::OffMenu, 0x0000);  // subitem 0 of an item without one
+    CHECK_EQ(r.get16(kItem0 + mi_Flags), static_cast<u32>(ITEMTEXT));
     call(intuition_lvo::OffMenu, 0xFFFF);  // names nothing
     CHECK_EQ(r.get16(kMenu + mu_Flags), static_cast<u32>(MENUENABLED));
 }
