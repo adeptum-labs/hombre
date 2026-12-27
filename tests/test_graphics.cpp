@@ -3474,7 +3474,7 @@ void rom_fonts_carry_their_coverage_plane() {
         CHECK_EQ(r.get16(font + tf_YSize), rom.y_size);
         const u32 tfe = r.get32(font + mn_ReplyPort);
         CHECK(tfe != 0 && (tfe & 1) == 0);
-        CHECK((r.get8(font + tf_Style) & 0x40) != 0);
+        CHECK((r.get8(font + tf_Style) & FSF_TAGGED) != 0);
         const u32 tags = r.get32(tfe + 12);
         CHECK_EQ(r.get32(tags), kTagCoverage);
         const u32 plane = r.get32(tags + 4);
@@ -3495,7 +3495,7 @@ void rom_fonts_carry_their_coverage_plane() {
     CHECK_EQ(checked, 3u);
     const u32 topaz = r.graphics.topaz_font();
     CHECK_EQ(r.get32(topaz + mn_ReplyPort), 0u);
-    CHECK_EQ(r.get8(topaz + tf_Style) & 0x40, 0u);
+    CHECK_EQ(r.get8(topaz + tf_Style) & FSF_TAGGED, 0u);
 }
 
 // Text in a font with coverage on an eight-plane bitmap draws through the
