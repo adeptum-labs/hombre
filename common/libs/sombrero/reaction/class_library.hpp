@@ -46,18 +46,32 @@
 
 namespace hombre {
 
+class ClickTab;
 class Graphics;
 class Intuition;
 
 namespace reaction {
 
-// What the class libraries are given when the system is put together.
+class Bevel;
+class Layout;
+class Tags;
+
+// What the class libraries are given when the system is put together. The
+// classes a program has not opened are there all the same.
 struct Host {
     m68k::Machine& machine;
     Exec& exec;
     Intuition& intuition;
     Graphics& graphics;
+    Bevel* bevel = nullptr;
+    Layout* layout = nullptr;
+    ClickTab* tabs = nullptr;
 };
+
+inline constexpr u32 kGetClassLvo = 30;
+
+using sombrero::height_of;
+using sombrero::width_of;
 
 class ClassLibrary {
 public:
@@ -70,6 +84,10 @@ public:
 
     // helper: gives the base, 0 before the library is made
     u32 base() const { return base_; }
+    // Whether the object is of one of the library's classes, or of a class
+    // of a program's made from it, and paints all of its box.
+    // helper: for the group round it
+    bool paints_whole(u32 object);
     // helper: gives a class, 0 before the first open
     u32 class_ptr(u32 which = 0) const {
         return which < classes_.size() ? classes_[which] : 0;
@@ -93,11 +111,30 @@ protected:
     bool patched(const FunctionDef&, std::initializer_list<u32> args, u32& result);
 
     Boopsi& boopsi() const;
+    // Whether the gadget is to be seen in its window: not when it is on a
+    // page that is not the current one.
+    bool shown(u32 gadget) const;
+    // GM_RENDER to the gadget from its own class or one below, for a change
+    // that comes with a GadgetInfo. It may run a program's code.
+    void redraw(native::Bus& b, u32 gadget, u32 info);
+    // An object of the class is disposed of: no group is to keep it. To be
+    // called on OM_DISPOSE, after its record is gone.
+    void gone(u32 object);
+    // OM_GET through the object's class.
+    u32 attr_of(u32 object, u32 attr, u32 otherwise = 0);
+    // The font of a GA_TextAttr or IA_Font item, 0 for other tags.
+    u32 open_font_for(const Tags&);
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
     Intuition* intuition_ = nullptr;
     Graphics* graphics_ = nullptr;
+    Bevel* bevel_ = nullptr;
+    Layout* layout_ = nullptr;
+    ClickTab* tabs_ = nullptr;
+    // Tells of an object of the class whether it paints all of its box;
+    // null when each does. A group clears the box of one that does not.
+    bool (*covers_)(void* ctx, u32 object) = nullptr;
 
 private:
     static u32 make_library(void* ctx);
@@ -241,6 +278,17 @@ private:
     RpState saved_;
 };
 
+// A signed word of guest memory.
+inline i32 word(native::Bus& b, u32 at) {
+    return static_cast<i32>(static_cast<__INT16_TYPE__>(b.r16(at)));
+}
+
+// A pen attribute's value, -1 for the ~0 that stands for the usual pen in a
+// long or a word.
+constexpr i32 pen_value(u32 data) {
+    return data == 0xFFFFFFFF || data == 0xFFFF ? -1 : static_cast<i32>(data & 0xFF);
+}
+
 // A gadget's box in its window, the parts relative to the domain of the
 // GadgetInfo resolved. 0 for no GadgetInfo.
 Rect gadget_box(native::Bus& b, u32 gadget, u32 info);
@@ -255,6 +303,36 @@ bool read_text(native::Bus& b, u32 at, std::vector<u8>& out);
 
 // Whether the object's class is cl or one made from it.
 bool is_of_class(native::Bus& b, const Boopsi&, u32 object, u32 cl);
+
+// What the gadget classes have in common besides gadgetclass's attributes.
+struct GadgetCommon {
+    u32 text_attr = 0;
+    u32 font = 0;  // opened for the TextAttr
+    bool read_only = false;
+    u8 underscore = '_';
+    u8 key = 0;    // GA_ActivateKey
+
+    // Takes the attribute if it is one of these. font is what open_font_for
+    // gave for it; the font to close in turn comes back in it.
+    bool set(u32 tag, u32 data, u32& font);
+};
+
+// The character typed, without its case.
+constexpr u8 key_fold(u32 c) {
+    return static_cast<u8>((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7)
+                               ? c + 0x20
+                               : c);
+}
+
+// The characters of a label without the mark of its key, and where that is.
+struct KeyText {
+    std::vector<u8> chars;
+    i32 key = -1;
+    sombrero::Text text() const { return {chars.data(), static_cast<u32>(chars.size()), key}; }
+    // The key's character as key_fold gives it, 0 without one.
+    u8 letter() const { return key >= 0 ? key_fold(chars[static_cast<u32>(key)]) : u8{0}; }
+};
+KeyText key_text(const std::vector<u8>& chars, u8 underscore);
 
 // A hook of a program's, with the object in A2 and the message in A1.
 u32 call_hook(Boopsi&, u32 hook, u32 object, u32 message);

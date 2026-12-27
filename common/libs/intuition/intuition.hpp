@@ -343,6 +343,9 @@ public:
     // An active BOOPSI gadget takes the keyboard too, as raw key events.
     // helper: reads state
     bool gadget_has_keys() const { return custom_.gadget != 0; }
+    // Whether the BOOPSI gadget is the active one.
+    // helper: reads state
+    bool gadget_active(u32 gadget) const { return gadget != 0 && custom_.gadget == gadget; }
     // helper: feeds input
     void string_key(u8 byte);
     // Makes the string gadget of the window the one being edited.

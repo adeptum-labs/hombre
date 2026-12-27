@@ -26,6 +26,8 @@
 #include "../../graphics/graphics.hpp"
 #include "../../intuition/intuition.hpp"
 #include "../../version.hpp"
+#include "layout.hpp"
+#include "reaction_ndk.hpp"
 
 namespace hombre::reaction {
 
@@ -46,6 +48,12 @@ bool ClassLibrary::offer(const Host& host, const char* leaf, const char* dir,
     exec_ = &host.exec;
     intuition_ = &host.intuition;
     graphics_ = &host.graphics;
+    bevel_ = host.bevel;
+    layout_ = host.layout;
+    tabs_ = host.tabs;
+    if (layout_ != nullptr) {
+        layout_->join(*this);
+    }
     leaf_ = leaf;
     defs_ = classes;
     def_count_ = class_count;
@@ -61,6 +69,51 @@ bool ClassLibrary::offer(const Host& host, const char* leaf, const char* dir,
 }
 
 Boopsi& ClassLibrary::boopsi() const { return intuition_->boopsi(); }
+
+bool ClassLibrary::shown(u32 gadget) const { return layout_ == nullptr || layout_->shown(gadget); }
+
+bool ClassLibrary::paints_whole(u32 object) {
+    Bus b(*machine_);
+    for (const u32 cl : classes_) {
+        if (is_of_class(b, boopsi(), object, cl)) {
+            return covers_ == nullptr || covers_(this, object);
+        }
+    }
+    return false;
+}
+
+void ClassLibrary::gone(u32 object) {
+    if (layout_ != nullptr) {
+        layout_->forget(object);
+    }
+}
+
+void ClassLibrary::redraw(Bus& b, u32 gadget, u32 info) {
+    const u32 rp = info != 0 ? b.r32(info + ndk::gi_RastPort) : 0;
+    if (!b.ok() || rp == 0 || !shown(gadget)) {
+        return;
+    }
+    const u32 msg[] = {ndk::GM_RENDER, info, rp, ndk::GREDRAW_REDRAW};
+    boopsi().send(boopsi().class_of(gadget), gadget, msg, 4);
+}
+
+u32 ClassLibrary::attr_of(u32 object, u32 attr, u32 otherwise) {
+    const u32 storage = exec_->alloc_mem(4, ndk::MEMF_PUBLIC);
+    if (storage == 0) {
+        return otherwise;
+    }
+    Bus b(*machine_);
+    b.w32(storage, otherwise);
+    const u32 value = boopsi().get_attr(attr, object, storage) != 0 ? b.r32(storage) : otherwise;
+    exec_->free_mem(storage, 4);
+    return b.ok() ? value : otherwise;
+}
+
+u32 ClassLibrary::open_font_for(const Tags& t) {
+    return (t.tag == ndk::GA_TextAttr || t.tag == IA_Font) && t.data != 0
+               ? graphics_->open_font(t.data)
+               : 0;
+}
 
 u32 ClassLibrary::make_library(void* ctx) {
     ClassLibrary& self = *static_cast<ClassLibrary*>(ctx);
@@ -247,14 +300,13 @@ Painter::Painter(Bus& b, Intuition& intuition, Graphics& graphics, u32 rp, u32 d
 }
 
 Rect gadget_box(Bus& b, u32 gadget, u32 info) {
-    const auto word = [&b](u32 at) { return static_cast<i32>(static_cast<__INT16_TYPE__>(b.r16(at))); };
-    const i32 domain_width = info != 0 ? word(info + ndk::gi_Domain + 4) : 0;
-    const i32 domain_height = info != 0 ? word(info + ndk::gi_Domain + 6) : 0;
+    const i32 domain_width = info != 0 ? word(b, info + ndk::gi_Domain + 4) : 0;
+    const i32 domain_height = info != 0 ? word(b, info + ndk::gi_Domain + 6) : 0;
     const u32 flags = b.r16(gadget + ndk::gg_Flags);
-    i32 x = word(gadget + ndk::gg_LeftEdge);
-    i32 y = word(gadget + ndk::gg_TopEdge);
-    i32 width = word(gadget + ndk::gg_Width);
-    i32 height = word(gadget + ndk::gg_Height);
+    i32 x = word(b, gadget + ndk::gg_LeftEdge);
+    i32 y = word(b, gadget + ndk::gg_TopEdge);
+    i32 width = word(b, gadget + ndk::gg_Width);
+    i32 height = word(b, gadget + ndk::gg_Height);
     x += (flags & ndk::GFLG_RELRIGHT) != 0 ? domain_width - 1 : 0;
     y += (flags & ndk::GFLG_RELBOTTOM) != 0 ? domain_height - 1 : 0;
     width += (flags & ndk::GFLG_RELWIDTH) != 0 ? domain_width : 0;
@@ -299,6 +351,35 @@ bool is_of_class(Bus& b, const Boopsi& boopsi, u32 object, u32 cl) {
         }
     }
     return false;
+}
+
+bool GadgetCommon::set(u32 tag, u32 data, u32& new_font) {
+    switch (tag) {
+    case ndk::GA_TextAttr:
+        text_attr = data;
+        std::swap(font, new_font);
+        return true;
+    case GA_ReadOnly:
+        read_only = data != 0;
+        return true;
+    case GA_Underscore:
+        underscore = static_cast<u8>(data);
+        return true;
+    case GA_ActivateKey: {
+        key = key_fold(data & 0xFF);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+KeyText key_text(const std::vector<u8>& chars, u8 underscore) {
+    KeyText out;
+    out.chars.resize(chars.size());
+    out.chars.resize(sombrero::strip_key(chars.data(), static_cast<u32>(chars.size()), underscore,
+                                         out.chars.data(), out.key));
+    return out;
 }
 
 u32 call_hook(Boopsi& boopsi, u32 hook, u32 object, u32 message) {

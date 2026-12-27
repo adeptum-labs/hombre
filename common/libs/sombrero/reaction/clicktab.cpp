@@ -32,12 +32,16 @@
 #include "../../input_device/input_device.hpp"
 #include "../../intuition/intuition.hpp"
 
+#include "layout.hpp"
+
+#include <algorithm>
 #include <iterator>
 
 namespace hombre {
 
 using namespace ndk;
 using native::Bus;
+using reaction::word;
 
 namespace lvo = clicktab_lvo;
 
@@ -89,6 +93,7 @@ constexpr u32 kCtFont = 28;
 constexpr u32 kCtFontOwned = 32;
 constexpr u32 kCtPressed = 36;
 constexpr u32 kCtKeyTab = 40;
+constexpr u32 kCtPageActive = 44;
 
 // The private node, after struct Node.
 constexpr u32 kCtnText = 16;
@@ -109,13 +114,13 @@ constexpr i32 kTabPad = 8;
 constexpr i32 kTabIndent = 4;
 constexpr i32 kTabGap = 2;
 constexpr i32 kMinTabWidth = 6;
+// Between a page's border and the page.
+constexpr i32 kPageEdge = 4;
 constexpr u32 kMaxNodeWalk = ClickTab::kMaxTabs;
 
 u32 mask_pen(u32 pen, u32 depth) {
     return depth >= 8 ? pen : pen & ((1u << depth) - 1);
 }
-
-i32 word(Bus& b, u32 at) { return static_cast<i16>(b.r16(at)); }
 
 void fill(const chrome::Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen) {
     if (x0 <= x1 && y0 <= y1) {
@@ -126,6 +131,10 @@ void fill(const chrome::Surface& surface, i32 x0, i32 y0, i32 x1, i32 y1, u8 pen
 }
 
 bool ClickTab::init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics) {
+    return init(reaction::Host{m, exec, intuition, graphics});
+}
+
+bool ClickTab::init(const reaction::Host& host) {
     static constexpr ClassDef kClasses[] = {{kLeaf, "gadgetclass", kInstBytes, dispatch}};
     static constexpr NativeVector kFunctions[] = {
         {get_class_vector, "CLICKTAB_GetClass"},
@@ -135,7 +144,7 @@ bool ClickTab::init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics
         {get_node_attrs_vector, "GetClickTabNodeAttrsA"},
     };
     drawing_.clear();
-    return offer(reaction::Host{m, exec, intuition, graphics}, kLeaf, kDir, kClasses,
+    return offer(host, kLeaf, kDir, kClasses,
                  std::size(kClasses), kFunctions, std::size(kFunctions));
 }
 
@@ -589,6 +598,10 @@ u32 ClickTab::set_object_attrs(Bus& b, u32 object, u32 attrs, u32 ginfo) {
         }
         case kClickTabPageGroup:
             b.w32(data + kCtPageGroup, value == 0xFFFFFFFFu ? 0u : value);
+            b.w32(data + kCtPageActive, 0);
+            if (layout_ != nullptr) {
+                layout_->set_parent(value, object);
+            }
             tell_page(b, data, ginfo);
             ++visual;
             break;
@@ -645,7 +658,13 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return made;
     }
     case OM_DISPOSE:
+        // A page gadget goes with the tabs, as a group's children do.
+        if (const u32 page = has_object ? self.own_page(b, object) : 0; page != 0) {
+            b.w32(data + kCtPageGroup, 0);
+            boopsi.dispose_object(page);
+        }
         self.dispose_data(b, object);
+        self.gone(object);
         return boopsi.call_super(cl, object, msg);
     case OM_SET:
     case OM_UPDATE: {
@@ -741,6 +760,18 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         // size is the nominal one; the most is as wide as a window may be,
         // and as high with a page under the tabs.
         i32 width = out.nominal_width;
+        if (const u32 own = has_object ? self.own_page(b, object) : 0; own != 0) {
+            u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
+            if (draw_info == 0) {
+                draw_info = tags::data(b, GA_DrawInfo, attrs, 0);
+            }
+            const sombrero::Extent e =
+                self.layout_->extent(own, info, b.r32(msg + 8), draw_info);
+            const bool wanted = b.r32(msg + 12) == 1;
+            const i32 edge = b.r32(data + kCtPageBorder) != 0 ? 2 * kPageEdge : 0;
+            width = std::max(width, (wanted ? e.width.wanted : e.width.least) + edge);
+            height = out.nominal_height + (wanted ? e.height.wanted : e.height.least) + edge;
+        }
         if (b.r32(msg + 12) == kGDomainMaximum) {
             width = kDomainMost;
             if (page != 0) {
@@ -754,7 +785,14 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return b.ok() ? 1 : 0;
     }
     case GM_LAYOUT:
+        if (const u32 page = has_object ? self.own_page(b, object) : 0; page != 0) {
+            const u32 info = b.r32(msg + 4);
+            self.place_page(b, page, self.page_box(b, object, info), info, b.r32(msg + 8));
+        }
         return 0;
+    case reaction::GM_HANDLESCROLL:
+    case GM_HELPTEST:
+        return has_object ? self.to_page(b, object, msg, method) : 0;
     case GM_RENDER:
         if (has_object) {
             self.render(b, object, b.r32(msg + 4), b.r32(msg + 8));
@@ -773,11 +811,22 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         Layout out;
         self.render_layout(b, object, b.r32(msg + 4), out);
         i32 tab = -1;
-        return self.hit_tab(out, x, y, tab) ? GMR_GADGETHIT : 0;
+        b.w32(data + kCtPageActive, 0);
+        if (self.hit_tab(out, x, y, tab)) {
+            return GMR_GADGETHIT;
+        }
+        if (self.to_page(b, object, msg, method) != GMR_GADGETHIT) {
+            return 0;
+        }
+        b.w32(data + kCtPageActive, 1);
+        return GMR_GADGETHIT;
     }
     case GM_GOACTIVE: {
         if (!has_object) {
             return GMR_NOREUSE;
+        }
+        if (self.page_active(object)) {
+            return self.to_page(b, object, msg, method);
         }
         const u32 info = b.r32(msg + 4);
         if (b.r32(msg + 8) == 0 || (b.r16(object + gg_Flags) & GFLG_DISABLED) != 0) {
@@ -800,6 +849,9 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case GM_HANDLEINPUT: {
         if (!has_object) {
             return GMR_NOREUSE;
+        }
+        if (self.page_active(object)) {
+            return self.to_page(b, object, msg, method);
         }
         const u32 info = b.r32(msg + 4);
         const u32 event = b.r32(msg + 8);
@@ -851,7 +903,10 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return GMR_MEACTIVE;
     }
     case GM_GOINACTIVE:
-        if (has_object) {
+        if (has_object && self.page_active(object)) {
+            self.to_page(b, object, msg, method);
+            self.set_page_active(object, false);
+        } else if (has_object) {
             b.w32(data + kCtPressed, 0xFFFFFFFFu);
             self.render(b, object, b.r32(msg + 4));
         }
@@ -879,14 +934,24 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             const u32 wanted = key >= 'A' && key <= 'Z' ? key - 'A' + 'a' : key;
             if (c == wanted) {
                 b.w32(data + kCtKeyTab, i);
+                b.w32(data + kCtPageActive, 0);
                 return GMR_GADGETHIT;
             }
+        }
+        if (const u32 page = self.own_page(b, object); page != 0) {
+            const u32 hit = boopsi.coerce_method(boopsi.class_of(page), page, msg);
+            self.set_page_active(object, hit == GMR_GADGETHIT);
+            return hit;
         }
         return 0;
     }
     case kGmKeyGoActive: {
         if (!has_object) {
             return 0;
+        }
+        if (const u32 page = self.page_active(object) ? self.own_page(b, object) : 0;
+            page != 0) {
+            return boopsi.coerce_method(boopsi.class_of(page), page, msg);
         }
         Layout out;
         self.render_layout(b, object, b.r32(msg + 4), out);
@@ -907,7 +972,12 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return kGmrKeyActive | kGmrKeyVerify;
     }
     case kGmKeyGoInactive:
-        if (has_object) {
+        if (const u32 page =
+                has_object && self.page_active(object) ? self.own_page(b, object) : 0;
+            page != 0) {
+            boopsi.coerce_method(boopsi.class_of(page), page, msg);
+            self.set_page_active(object, false);
+        } else if (has_object) {
             b.w32(data + kCtPressed, 0xFFFFFFFFu);
             self.render(b, object, b.r32(msg + 4));
         }
@@ -915,6 +985,101 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     default:
         return boopsi.call_super(cl, object, msg);
     }
+}
+
+u32 ClickTab::page_of(u32 object) const {
+    if (object == 0 || class_ptr() == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    if (!reaction::is_of_class(b, boopsi(), object, class_ptr())) {
+        return 0;
+    }
+    const u32 page = b.r32(data_of(object) + kCtPageGroup);
+    return b.ok() && page != object ? page : 0;
+}
+
+bool ClickTab::page_active(u32 object) const {
+    if (page_of(object) == 0) {
+        return false;
+    }
+    Bus b(*machine_);
+    return b.r32(data_of(object) + kCtPageActive) != 0 && own_page(b, object) != 0;
+}
+
+void ClickTab::set_page_active(u32 object, bool on) {
+    if (page_of(object) != 0) {
+        Bus b(*machine_);
+        b.w32(data_of(object) + kCtPageActive, on ? 1 : 0);
+    }
+}
+
+u32 ClickTab::own_page(Bus& b, u32 object) const {
+    const u32 page = b.r32(data_of(object) + kCtPageGroup);
+    return b.ok() && page != 0 && page != object && layout_ != nullptr && layout_->is_group(page)
+               ? page
+               : 0;
+}
+
+Rect ClickTab::page_box(Bus& b, u32 object, u32 info) const {
+    Layout out;
+    render_layout(b, object, info, out);
+    const Rect box = reaction::gadget_box(b, object, info);
+    const i32 edge =
+        own_page(b, object) != 0 && b.r32(data_of(object) + kCtPageBorder) != 0 ? kPageEdge : 0;
+    return Rect{box.x0 + out.page.x0 + edge, box.y0 + out.page.y0 + edge,
+                box.x0 + out.page.x1 - edge, box.y0 + out.page.y1 - edge};
+}
+
+void ClickTab::place_page(Bus& b, u32 page, const Rect& box, u32 info, u32 initial) {
+    if (box.x0 > box.x1 || box.y0 > box.y1 || !b.ok()) {
+        return;
+    }
+    {
+        const reaction::GuestTags place(*machine_, *exec_,
+                                        {{GA_Left, static_cast<u32>(box.x0)},
+                                         {GA_Top, static_cast<u32>(box.y0)},
+                                         {GA_Width, static_cast<u32>(box.x1 - box.x0 + 1)},
+                                         {GA_Height, static_cast<u32>(box.y1 - box.y0 + 1)}});
+        if (place.list() == 0) {
+            return;
+        }
+        boopsi().set_attrs(page, place.list(), info);
+    }
+    const u32 layout[] = {GM_LAYOUT, info, initial};
+    boopsi().send(boopsi().class_of(page), page, layout, 3);
+}
+
+// The pointer's or the active gadget's message to the page, with the point
+// in the page's box.
+u32 ClickTab::to_page(Bus& b, u32 object, u32 msg, u32 method) {
+    const u32 page = own_page(b, object);
+    const bool input = method == GM_GOACTIVE || method == GM_HANDLEINPUT ||
+                       method == reaction::GM_HANDLESCROLL;
+    if (page == 0) {
+        return input ? GMR_NOREUSE : 0;
+    }
+    const u32 cl = boopsi().class_of(page);
+    const u32 info = b.r32(msg + 4);
+    if (method == GM_GOINACTIVE) {
+        const u32 stop[] = {method, info, b.r32(msg + 8)};
+        return boopsi().send(cl, page, stop, 3);
+    }
+    const Rect box = reaction::gadget_box(b, object, info);
+    const Rect place = page_box(b, object, info);
+    const u32 at = msg + (input ? 16 : 8);
+    const i32 x = box.x0 + word(b, at) - place.x0;
+    const i32 y = box.y0 + word(b, at + 2) - place.y0;
+    const u32 point = static_cast<u32>(x) << 16 | (static_cast<u32>(y) & 0xFFFF);
+    if (input) {
+        const u32 longs[] = {method, info, b.r32(msg + 8), b.r32(msg + 12), point, 0};
+        return boopsi().send(cl, page, longs, 6);
+    }
+    if (x < 0 || y < 0 || place.x0 + x > place.x1 || place.y0 + y > place.y1) {
+        return 0;
+    }
+    const u32 longs[] = {method, info, point};
+    return boopsi().send(cl, page, longs, 3);
 }
 
 i32 ClickTab::font_of(Bus& b, u32 object, u32 info) const {
@@ -1101,32 +1266,27 @@ void ClickTab::draw_page(Bus& b, u32 object, u32 info, i32 rp, const Layout& out
     if (cl == 0) {
         return;
     }
-    const i32 left = origin_x + out.page.x0;
-    const i32 top = origin_y + out.page.y0;
-    const i32 width = out.page.x1 - out.page.x0 + 1;
-    const i32 height = out.page.y1 - out.page.y0 + 1;
-    if (width <= 0 || height <= 0) {
+    const bool own = own_page(b, object) != 0;
+    const Rect all{origin_x + out.page.x0, origin_y + out.page.y0, origin_x + out.page.x1,
+                   origin_y + out.page.y1};
+    const Rect place = own ? page_box(b, object, info) : all;
+    if (place.x0 > place.x1 || place.y0 > place.y1) {
         return;
     }
-    const u32 attrs = exec_->alloc_mem(5 * tags::kItemBytes, MEMF_PUBLIC | MEMF_CLEAR);
-    if (attrs == 0) {
-        return;
+    place_page(b, page, place, info, 1);
+    if (own) {
+        // The room between the border and the page.
+        reaction::Painter painter(b, *intuition_, *graphics_, static_cast<u32>(rp),
+                                  info != 0 ? b.r32(info + gi_DrInfo) : 0);
+        if (painter.ok()) {
+            const sombrero::Canvas& c = painter.canvas();
+            const u8 ground = pen_of(c, sombrero::Role::Ground);
+            paint_fill(c, Rect{all.x0, all.y0, all.x1, place.y0 - 1}, ground);
+            paint_fill(c, Rect{all.x0, place.y1 + 1, all.x1, all.y1}, ground);
+            paint_fill(c, Rect{all.x0, place.y0, place.x0 - 1, place.y1}, ground);
+            paint_fill(c, Rect{place.x1 + 1, place.y0, all.x1, place.y1}, ground);
+        }
     }
-    b.w32(attrs, GA_Left);
-    b.w32(attrs + 4, static_cast<u32>(left));
-    b.w32(attrs + 8, GA_Top);
-    b.w32(attrs + 12, static_cast<u32>(top));
-    b.w32(attrs + 16, GA_Width);
-    b.w32(attrs + 20, static_cast<u32>(width));
-    b.w32(attrs + 24, GA_Height);
-    b.w32(attrs + 28, static_cast<u32>(height));
-    b.w32(attrs + 32, tags::kTagDone);
-    if (b.ok()) {
-        boopsi.set_attrs(page, attrs, info);
-    }
-    exec_->free_mem(attrs, 5 * tags::kItemBytes);
-    const u32 layout[] = {GM_LAYOUT, info, 1};
-    boopsi.send(cl, page, layout, 3);
     const u32 render[] = {GM_RENDER, info, static_cast<u32>(rp), GREDRAW_REDRAW};
     boopsi.send(cl, page, render, 4);
 }

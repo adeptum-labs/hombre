@@ -46,6 +46,8 @@ public:
     // Registers the library with exec's providers.
     // helper: makes the class library itself, no library function
     bool init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics);
+    // helper: sets Hombre up
+    bool init(const reaction::Host&);
 
     // gate: CLICKTAB_GetClass
     u32 CLICKTAB_GetClass();
@@ -57,6 +59,16 @@ public:
     void SetClickTabNodeAttrsA(u32 node, u32 tags);
     // gate: GetClickTabNodeAttrsA
     void GetClickTabNodeAttrsA(u32 node, u32 tags);
+
+    // The page gadget the tab gadget shows under its tabs, 0 for none or
+    // for an object that is no tab gadget.
+    // helper: for the group round it
+    u32 page_of(u32 object) const;
+    // Whether the input is the page's and not the tabs'.
+    // helper: for the group round it
+    bool page_active(u32 object) const;
+    // helper: for the group round it
+    void set_page_active(u32 object, bool on);
 
     // As many tabs as a label list may have nodes.
     static constexpr u32 kMaxTabs = 1024;
@@ -79,7 +91,6 @@ public:
     static constexpr u32 kTnaTextPen = 0x80000000u + 0x010000u + 9;
 
 private:
-
     struct TabEntry {
         Rect box;
         u32 node = 0;
@@ -134,6 +145,12 @@ private:
     void layout_tabs(native::Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
                      Layout& out) const;
     i32 page_height(native::Bus& b, u32 page) const;
+    // A page gadget of the toolkit, 0 for other gadgets, which get the
+    // place under the tabs and nothing else.
+    u32 own_page(native::Bus& b, u32 object) const;
+    Rect page_box(native::Bus& b, u32 object, u32 info) const;
+    void place_page(native::Bus& b, u32 page, const Rect& box, u32 info, u32 initial);
+    u32 to_page(native::Bus& b, u32 object, u32 msg, u32 method);
     bool hit_tab(const Layout& out, i32 x, i32 y, i32& tab) const;
     void render_layout(native::Bus& b, u32 object, u32 info, Layout& out) const;
     void render(native::Bus& b, u32 object, u32 info, u32 into = 0);
