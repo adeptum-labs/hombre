@@ -3043,6 +3043,61 @@ bool in_two_boxes(i32 x, i32 y) {
     return in_box(x, y, 10, 10, 19, 19) || in_box(x, y, 30, 10, 39, 19);
 }
 
+// EraseRect leaves the filling to the layer's backfill hook, a call for each
+// rectangle its clip shows, and does nothing with LAYERS_NOBACKFILL.
+void erase_rect_calls_the_backfill_hook() {
+    constexpr u32 kHook = kStrings;
+    constexpr u32 kCursor = kStrings + 0x20;
+    constexpr u32 kCode = kStrings + 0x30;
+    constexpr u32 kLog = kExtent;
+    GfxRig r;
+    const Surface s = make_surface(r, kBitmap, kRastPort);
+    const u32 region = install_two_boxes(r, s);
+    r.graphics.set_pens(s.rp, 2, 0, JAM2);
+    rect_fill(r, s.rp, 0, 0, 79, 49);
+    // Copies the message, and the layer and bitmap of the RastPort, to where
+    // h_Data points.
+    const u16 code[] = {0x2668, 0x0010, 0x2853, 0x28D9, 0x28D9, 0x28D9, 0x28D9,
+                        0x28D9, 0x28D2, 0x28EA, 0x0004, 0x268C, 0x4E75};
+    for (u32 i = 0; i < std::size(code); ++i) {
+        r.put16(kCode + i * 2, code[i]);
+    }
+    r.put32(kHook + 8, kCode);
+    r.put32(kHook + 16, kCursor);
+    r.put32(kCursor, kLog);
+    r.put32(kLayer + ly_BackFill, kHook);
+    const u32 free = r.exec.free_bytes();
+    r.cpu().a[4] = 0x1234;
+    erase_rect(r, s.rp, 15, 5, 34, 12);
+    CHECK_EQ(r.cpu().a[4], 0x1234u);
+    CHECK_EQ(r.exec.free_bytes(), free);
+    CHECK_EQ(r.get32(kCursor), kLog + 2 * 28);
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 at = kLog + i * 28;
+        const u32 left = r.get16(at + 4);
+        CHECK(left == 115 || left == 130);
+        CHECK_EQ(r.get32(at), kLayer);
+        CHECK_EQ(r.get16(at + 6), 60u);
+        CHECK_EQ(r.get16(at + 8), left + 4);
+        CHECK_EQ(r.get16(at + 10), 62u);
+        CHECK_EQ(r.get32(at + 12), left - 100);
+        CHECK_EQ(r.get32(at + 16), 10u);
+        CHECK_EQ(r.get32(at + 20), 0u);
+        CHECK_EQ(r.get32(at + 24), s.bitmap);
+    }
+    CHECK(r.get16(kLog + 4) != r.get16(kLog + 28 + 4));
+    CHECK_EQ(read_pixel(r, s.rp, 15, 10), 2u);
+
+    r.put32(kLayer + ly_BackFill, LAYERS_NOBACKFILL);
+    erase_rect(r, s.rp, 0, 0, 79, 49);
+    CHECK_EQ(read_pixel(r, s.rp, 15, 10), 2u);
+    r.put32(kLayer + ly_BackFill, 0);
+    erase_rect(r, s.rp, 0, 0, 79, 49);
+    CHECK_EQ(read_pixel(r, s.rp, 15, 10), 0u);
+    r.put32(kLayer + ly_ClipRegion, 0);
+    dispose_region(r, region);
+}
+
 void clip_region_keeps_fills_inside_its_rectangles() {
     GfxRig r;
     const Surface s = make_surface(r, kBitmap, kRastPort);
@@ -4662,6 +4717,7 @@ int main() {
     region_region_operations_change_only_the_destination();
     clear_region_empties_the_region_and_frees_its_rectangles();
     region_calls_without_a_region_or_rectangle_fail();
+    erase_rect_calls_the_backfill_hook();
     clip_region_keeps_fills_inside_its_rectangles();
     clip_region_keeps_lines_text_and_pixels_inside();
     an_empty_clip_region_lets_nothing_through();

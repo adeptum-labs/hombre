@@ -76,9 +76,6 @@ void which_layer(void*, Machine& m) {
     }
 }
 
-// struct Layer's BackFill: the hook that fills what drawing uncovers.
-constexpr u32 ly_BackFill = 118;
-
 // InstallLayerInfoHook: the screen's backfill hook; there is none to give
 // back, the default.
 void install_layer_info_hook(void*, Machine& m) { native::set_result(m, 0); }
@@ -259,7 +256,9 @@ struct LayersNatives {
     // InstallLayerHook: the layer at A0 takes the backfill hook at A1 and the
     // one it had comes back. The display fills uncovered parts with pen 0,
     // whatever the hook.
-    static void install_layer_hook(void* ctx, Machine& m) { swap_field(ctx, m, ly_BackFill); }
+    static void install_layer_hook(void* ctx, Machine& m) {
+        swap_field(ctx, m, ndk::ly_BackFill);
+    }
 
     // Puts A1 into the field of the layer at A0 under the layer's lock and
     // returns what it held.

@@ -228,11 +228,101 @@ void GraphicsNatives::rect_fill(void* ctx, Machine& m) {
                            static_cast<i16>(m.cpu.d[3]));
 }
 
-// EraseRect(rp A1, xmin D0, ymin D1, xmax D2, ymax D3): clears the
-// rectangle through the RastPort's layer, as EraseRect does where no
-// backfill hook draws.
+namespace {
+
+// The call of a layer's backfill hook: the hook in A0, a RastPort of the same
+// bitmap without a layer in A2 and in A1 the layer, the rectangle to fill in
+// the bitmap, and where that lies in the layer.
+constexpr u32 bfm_Layer = 0;
+constexpr u32 bfm_Bounds = 4;
+constexpr u32 bfm_OffsetX = 12;
+constexpr u32 bfm_OffsetY = 16;
+constexpr u32 BackFillMessage_SIZEOF = 20;
+constexpr u32 h_Entry = 8;
+constexpr u64 kBackFillBlocks = 1ull << 24;
+
+// False once the program's run has ended.
+bool call_backfill(Exec& exec, Machine& m, u32 hook, u32 rp, u32 message) {
+    Bus b(m);
+    const u32 entry = b.r32(hook + h_Entry);
+    if (!b.ok() || m.cpu.exit != m68k::ExitReason::None || !exec.enter_nested_run()) {
+        return false;
+    }
+    u32 d[8];
+    u32 a[8];
+    std::copy_n(m.cpu.d, 8, d);
+    std::copy_n(m.cpu.a, 8, a);
+    m.cpu.a[0] = hook;
+    m.cpu.a[1] = message;
+    m.cpu.a[2] = rp;
+    m68k::ExitReason why = m68k::ExitReason::None;
+    {
+        const GuestRun guest(exec);
+        why = m.jit->call_guest(entry, kBackFillBlocks);
+    }
+    exec.leave_nested_run();
+    if (why != m68k::ExitReason::Returned) {
+        return false;
+    }
+    std::copy_n(d, 8, m.cpu.d);
+    std::copy_n(a, 8, m.cpu.a);
+    return true;
+}
+
+// The parts of area the RastPort's clip shows, one call of the hook each. The
+// hook may do away with the layer or take itself out of it.
+void backfill(Exec& exec, Machine& m, const DisplayState* display, u32 rp, const View& v,
+              u32 hook, const Rect& area) {
+    Bus b(m);
+    Rect parts[raster::kMaxClipRects];
+    u32 count = 0;
+    raster::walk_clip(b, v.clip, [&](const raster::Clip& clip) {
+        const Rect part{std::max({area.x0, clip.x0, 0}), std::max({area.y0, clip.y0, 0}),
+                        std::min(area.x1, clip.x1), std::min(area.y1, clip.y1)};
+        if (part.x0 <= part.x1 && part.y0 <= part.y1) {
+            parts[count++] = part;
+        }
+        return count < raster::kMaxClipRects;
+    });
+    const u32 layer = b.r32(rp + ndk::rp_Layer);
+    const i32 from_x = v.origin_x - static_cast<i16>(b.r16(layer + ndk::ly_Scroll_X));
+    const i32 from_y = v.origin_y - static_cast<i16>(b.r16(layer + ndk::ly_Scroll_Y));
+    constexpr u32 kBytes = ndk::RastPort_SIZEOF + BackFillMessage_SIZEOF;
+    const u32 bare = b.ok() ? exec.alloc_mem(kBytes, ndk::MEMF_PUBLIC) : 0;
+    if (bare == 0) {
+        return;
+    }
+    const u32 message = bare + ndk::RastPort_SIZEOF;
+    for (u32 i = 0; i < count; ++i) {
+        const Rect& part = parts[i];
+        if (b.r32(rp + ndk::rp_Layer) != layer || b.r32(layer + ndk::ly_BackFill) != hook) {
+            break;
+        }
+        for (u32 at = 0; at < ndk::RastPort_SIZEOF; at += 4) {
+            b.w32(bare + at, b.r32(rp + at));
+        }
+        b.w32(bare + ndk::rp_Layer, 0);
+        b.w32(message + bfm_Layer, layer);
+        b.w16(message + bfm_Bounds, static_cast<u32>(part.x0));
+        b.w16(message + bfm_Bounds + 2, static_cast<u32>(part.y0));
+        b.w16(message + bfm_Bounds + 4, static_cast<u32>(part.x1));
+        b.w16(message + bfm_Bounds + 6, static_cast<u32>(part.y1));
+        b.w32(message + bfm_OffsetX, static_cast<u32>(part.x0 - from_x));
+        b.w32(message + bfm_OffsetY, static_cast<u32>(part.y0 - from_y));
+        if (!b.ok() || !call_backfill(exec, m, hook, bare, message)) {
+            break;
+        }
+        report(display, m, v, part);
+    }
+    exec.free_mem(bare, kBytes);
+}
+
+}
+
+// EraseRect(rp A1, xmin D0, ymin D1, xmax D2, ymax D3): fills the rectangle
+// through the RastPort's layer with its backfill hook, or clears it where
+// there is none.
 void GraphicsNatives::erase_rect(void* ctx, Machine& m) {
-    const raster::AccelGuard accel;
     Graphics& g = of(ctx);
     const u32 rp = m.cpu.a[1];
     if (rp == 0) {
@@ -252,6 +342,16 @@ void GraphicsNatives::erase_rect(void* ctx, Machine& m) {
     const i32 x1 = static_cast<i16>(m.cpu.d[2]);
     const i32 y1 = static_cast<i16>(m.cpu.d[3]);
     const Rect area{x0 + v.origin_x, y0 + v.origin_y, x1 + v.origin_x, y1 + v.origin_y};
+    const u32 layer = b.r32(rp + ndk::rp_Layer);
+    const u32 hook = layer != 0 ? b.r32(layer + ndk::ly_BackFill) : 0;
+    if (hook == ndk::LAYERS_NOBACKFILL) {
+        return;
+    }
+    if (hook != 0) {
+        backfill(*g.exec_, m, g.display_, rp, v, hook, area);
+        return;
+    }
+    const raster::AccelGuard accel;
     const Rect dirty = raster::fill_rect(b, v.bitmap, v.clip, area, 0);
     if (b.ok()) {
         report(g.display_, m, v, dirty);

@@ -180,6 +180,9 @@ constexpr u32 ly_SuperBitMap = 32;
 constexpr u32 ly_Window = 40;
 constexpr u32 ly_Scroll_X = 44;
 constexpr u32 ly_Scroll_Y = 46;
+constexpr u32 ly_BackFill = 118;
+// A ly_BackFill that is no hook: nothing fills the layer.
+constexpr u32 LAYERS_NOBACKFILL = 1;
 constexpr u32 ly_LayerInfo = 68;
 constexpr u32 ly_Lock = 72;
 constexpr u32 ly_ClipRegion = 126;
