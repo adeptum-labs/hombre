@@ -29,6 +29,7 @@
 
 #include "dos_reaction_rig.hpp"
 #include "failing_memory.hpp"
+#include "libs/sombrero/reaction/listbrowser_ndk.hpp"
 
 #include <map>
 #include <memory>
@@ -340,11 +341,8 @@ void many_files_make_a_list() {
     ask();
     CHECK(s.r.exec.free_bytes() < free_before);
 
-    // The nodes of listbrowser.gadget; without it there is no list.
     const u32 rows = s.file({{GETFILE_DoMultiSelect, 1}, {GETFILE_LBNodeStruct, 1}});
     s.send(rows, {GFILE_REQUEST, 0});
-    CHECK(s.get(rows, GETFILE_Filelist) == 0 ||
-          s.r.get32(s.r.get32(s.get(rows, GETFILE_Filelist))) == 0);
     s.set(rows, {{GETFILE_ReadOnly, 1}});  // is of OM_NEW alone
     s.boopsi().dispose_object(rows);
     s.send(object, {GFILE_REQUEST, 0});
@@ -354,38 +352,30 @@ void many_files_make_a_list() {
 void rows_of_the_list_browser() {
     AslRig s;
     s.offer(s.asl);
-    u32 nodes = 0;
-    std::vector<std::string> texts;
-    AslRig::Library browser{
-        "listbrowser.gadget",
-        60,
-        {{36, [&](m68k::Machine& m) {
-              CHECK_EQ(m.cpu.d[0], 1u);
-              native::Bus b(s.r.machine);
-              CHECK_EQ(tags::data(b, 0x8500350F, m.cpu.a[0], 0), 1u);
-              texts.push_back(s.text(tags::data(b, 0x85003505, m.cpu.a[0], 0)));
-              ++nodes;
-              native::set_result(m, s.r.exec.alloc_vec(32, MEMF_CLEAR));
-          }},
-         {42, [&](m68k::Machine& m) {
-              --nodes;
-              s.r.exec.free_vec(m.cpu.a[0]);
-          }}}};
-    s.offer(browser);
-    s.user = [&](u32 requester) {
-        s.r.put32(requester + 4, s.str("a"));
-        s.r.put32(requester + 8, s.str("Nowhere:"));
+    CHECK(s.r.exec.open_library("gadgets/listbrowser.gadget", 0) != 0);
+    s.user = [file = s.str("a"), drawer = s.str("Nowhere:"), &s](u32 requester) {
+        s.r.put32(requester + 4, file);
+        s.r.put32(requester + 8, drawer);
         return true;
     };
-    const u32 object = s.file({{GETFILE_LBNodeStruct, 1}});
-    s.send(object, {GFILE_REQUEST, 0});
-    CHECK_EQ(nodes, 1u);
-    CHECK(texts == (std::vector<std::string>{"Nowhere:a"}));
-    const u32 list = s.get(object, GETFILE_Filelist);
-    CHECK(s.r.get32(s.r.get32(list)) == list + 4);
-    s.boopsi().dispose_object(object);
-    CHECK_EQ(nodes, 0u);
-    CHECK_EQ(browser.opens(), 0u);
+    // What the first request leaves behind for good is there already.
+    const u32 tags = s.list({{GETFILE_LBNodeStruct, 1}});
+    const u32 storage = s.guest(4);
+    const u32 text_tags = s.list({{LBNA_Column, 0}, {LBNCA_Text, storage}});
+    u32 before = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        const u32 object = s.boopsi().new_object(s.classes.files.GETFILE_GetClass(), 0, tags);
+        const u32 request[] = {GFILE_REQUEST, 0};
+        CHECK_EQ(s.boopsi().send(s.boopsi().class_of(object), object, request, 2), 1u);
+        const u32 list = s.get(object, GETFILE_Filelist);
+        const u32 node = s.r.get32(list);
+        CHECK(s.r.get32(node) == list + 4);
+        s.classes.listbrowser.GetListBrowserNodeAttrsA(node, text_tags);
+        CHECK(s.text(s.r.get32(storage)) == "Nowhere:a");
+        s.boopsi().dispose_object(object);
+        CHECK(i < 2 || s.r.exec.free_bytes() == before);
+        before = s.r.exec.free_bytes();
+    }
 }
 
 u32 attr(AslRig& s, const char* name, u32 size, u32 style = 0, u32 flags = 0) {
