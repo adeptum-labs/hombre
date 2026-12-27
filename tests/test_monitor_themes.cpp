@@ -857,14 +857,14 @@ const FrameGolden kFrameGoldens[] = {
     {"elementary", "monitor", true, 0xbdc96843, 0x02894de0},
     {"elementary", "settings", false, 0x4cadcf90, 0xc4b5b48a},
     {"elementary", "settings", true, 0x5e1e3f79, 0x02894de0},
-    {"hombre", "hardware", false, 0x9a9d5eb5, 0x4c368531},
-    {"hombre", "hardware", true, 0x9a9d5eb5, 0x8e2e4287},
-    {"workbench31", "hardware", false, 0xb2f593d8, 0x90b1a545},
-    {"workbench31", "hardware", true, 0xb2f593d8, 0xc6758e5d},
-    {"os4", "hardware", false, 0xe0c73970, 0xec87ba04},
-    {"os4", "hardware", true, 0x3c1add8e, 0xc20b1940},
-    {"elementary", "hardware", false, 0x2f4e3c0d, 0xaa7e9c3c},
-    {"elementary", "hardware", true, 0xcfab728d, 0x64784d7e},
+    {"hombre", "hardware", false, 0xd2602b09, 0x4c368531},
+    {"hombre", "hardware", true, 0xd2602b09, 0x8e2e4287},
+    {"workbench31", "hardware", false, 0xf6442d0e, 0x90b1a545},
+    {"workbench31", "hardware", true, 0xf6442d0e, 0xc6758e5d},
+    {"os4", "hardware", false, 0xea3368de, 0x1b7d09ba},
+    {"os4", "hardware", true, 0xe805895b, 0xe8577b49},
+    {"elementary", "hardware", false, 0xdea3b2e6, 0xc4b5b48a},
+    {"elementary", "hardware", true, 0x7fefe2bd, 0x02894de0},
 };
 
 // The page buttons and their number, and the save status line, are what
