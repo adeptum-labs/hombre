@@ -1262,6 +1262,28 @@ void a_stretched_font_is_not_given_to_others() {
     CHECK_EQ(r.open("wide.font", 12), scaled);
 }
 
+// The tags of a contents file reach the caller of AvailFonts, so none of them
+// may lead anywhere else.
+void control_tags_of_a_contents_file_are_not_passed_on() {
+    Rig r;
+    write("RAM:Fonts/more.font",
+          contents_file({{"more/9", 9, 0, kDesigned, {{2, 0x00F00001}}}}, 0x0F02));
+    write("RAM:Fonts/skip.font",
+          contents_file({{"skip/9", 9, 0, kDesigned,
+                          {{1, 7}, {0x80001234, 5}, {3, 100}, {0x80001235, 6}}}},
+                        0x0F02));
+    const std::vector<Listed> fonts = avail(r, 0x10002);
+    CHECK_EQ(fonts.size(), 2u);
+    for (const Listed& f : fonts) {
+        CHECK_EQ(f.tags != 0, f.name == "skip.font");
+        if (f.tags != 0) {
+            CHECK_EQ(r.get32(f.tags), 0x80001234u);
+            CHECK_EQ(r.get32(f.tags + 4), 5u);
+            CHECK_EQ(r.get32(f.tags + 8), 0u);
+        }
+    }
+}
+
 }
 
 int main() {
@@ -1294,5 +1316,6 @@ int main() {
     a_long_list_of_fonts_is_gone_through_once();
     a_font_opens_when_closed_ones_hold_the_memory();
     a_stretched_font_is_not_given_to_others();
+    control_tags_of_a_contents_file_are_not_passed_on();
     return check::finish("test_diskfont");
 }

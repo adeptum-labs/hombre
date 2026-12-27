@@ -192,8 +192,12 @@ bool DiskFont::read_family(const char* dir, const char* name, bool has_outline, 
             for (u32 t = 0; t + 1 < count; ++t) {
                 const u32 item = list + t * tags::kItemBytes;
                 const u32 tag = half(item) << 16 | half(item + 2);
-                if (tag == tags::kTagDone) {
+                // Whoever gets the list must not follow it out of the file.
+                if (tag == tags::kTagDone || tag == tags::kTagMore || tag == tags::kTagSkip) {
                     break;
+                }
+                if (tag == tags::kTagIgnore) {
+                    continue;
                 }
                 size.tags.push_back(Tag{tag, half(item + 4) << 16 | half(item + 6)});
             }
