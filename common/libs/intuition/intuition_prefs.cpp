@@ -90,13 +90,51 @@ AxisFit fit_axis(i32 at, i32 size, i32 min, i32 lim, i32 old_room, i32 room) {
 
 }
 
+// The first two planes of the BitMap, words wide at most, into the pixels and
+// size of shape.
+bool Intuition::read_pointer_bitmap(Bus& b, u32 bitmap, u32 words, PointerShape& shape) {
+    constexpr u32 kMaxPlanes = 2;
+    if (bitmap == 0 || words == 0) {
+        return false;
+    }
+    const u32 rows = b.r16(bitmap + ndk::bm_Rows);
+    const u32 bytes_per_row = b.r16(bitmap + ndk::bm_BytesPerRow);
+    const u32 depth = b.r8(bitmap + ndk::bm_Depth);
+    const u32 planes = std::min(depth, kMaxPlanes);
+    const u32 width = std::min({words, kMaxPointerWidth / 16, bytes_per_row / 2}) * 16;
+    const u32 height = std::min(rows, kMaxPointerHeight);
+    if (!b.ok() || planes == 0 || width == 0 || height == 0) {
+        return false;
+    }
+    const u8* plane_data[kMaxPlanes]{};
+    for (u32 plane = 0; plane < planes; ++plane) {
+        plane_data[plane] = b.bytes_at(b.r32(bitmap + ndk::bm_Planes + plane * 4),
+                                       (height - 1) * bytes_per_row + width / 8);
+    }
+    if (!b.ok()) {
+        return false;
+    }
+    shape.width = static_cast<u16>(width);
+    shape.height = static_cast<u16>(height);
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            u32 pixel = 0;
+            for (u32 plane = 0; plane < planes; ++plane) {
+                const u32 bits = plane_data[plane][y * bytes_per_row + (x >> 3)];
+                pixel |= ((bits >> (7 - (x & 7))) & 1u) << plane;
+            }
+            shape.pixels[y][x] = static_cast<u8>(pixel);
+        }
+    }
+    return true;
+}
+
 // Type 7: the BitMap of the image, the hot spot, the width in words, the
 // pointer size, the height, which pointer (0 normal, 1 busy) and a long of 0.
 // The BitMap is kept, not copied: IPrefs frees the one that comes back.
 u32 Intuition::store_pointer_prefs(u32 prefs, u32 size) {
     constexpr u32 kRecordBytes = 16;
     constexpr u32 kNoPreviousBitmap = 0xFFFFFFFF;
-    constexpr u32 kMaxPlanes = 2;
     if (prefs == 0 || machine_ == nullptr || size < kRecordBytes) {
         return 0;
     }
@@ -112,50 +150,16 @@ u32 Intuition::store_pointer_prefs(u32 prefs, u32 size) {
     if (!b.ok() || bitmap == 0 || words == 0 || which > 1) {
         return 0;
     }
-    const u32 rows = b.r16(bitmap + ndk::bm_Rows);
-    if (!b.ok() || rows == 0) {
-        return 0;
-    }
-    const u32 bytes_per_row = b.r16(bitmap + ndk::bm_BytesPerRow);
-    const u32 depth = b.r8(bitmap + ndk::bm_Depth);
-    const u32 planes = depth < kMaxPlanes ? depth : kMaxPlanes;
-    u32 width = words * 16;
-    width = width < kMaxPointerWidth ? width : kMaxPointerWidth;
-    width = width < bytes_per_row * 8 ? width : bytes_per_row * 8;
-    const u32 height = rows < kMaxPointerHeight ? rows : kMaxPointerHeight;
-    if (!b.ok() || planes == 0 || width == 0) {
-        return 0;
-    }
-    const u32 width_bytes = (width + 7) / 8;
-    const u8* plane_data[kMaxPlanes]{};
-    for (u32 plane = 0; plane < planes; ++plane) {
-        plane_data[plane] =
-            b.bytes_at(b.r32(bitmap + ndk::bm_Planes + plane * 4),
-                       (height - 1) * bytes_per_row + width_bytes);
-    }
-    if (!b.ok()) {
-        return 0;
-    }
-    PointerShape& shape = pointer_shapes_[which];
-    shape.width = static_cast<u16>(width);
-    shape.height = static_cast<u16>(height);
+    PointerShape shape = pointer_shapes_[which];
     shape.hot_x = static_cast<i16>(hot_x);
     shape.hot_y = static_cast<i16>(hot_y);
-    for (u32 y = 0; y < height; ++y) {
-        for (u32 x = 0; x < width; ++x) {
-            u32 pixel = 0;
-            for (u32 plane = 0; plane < planes; ++plane) {
-                const u32 bits = plane_data[plane][y * bytes_per_row + (x >> 3)];
-                pixel |= ((bits >> (7 - (x & 7))) & 1u) << plane;
-            }
-            shape.pixels[y][x] = static_cast<u8>(pixel);
-        }
+    if (!read_pointer_bitmap(b, bitmap, words, shape)) {
+        return 0;
     }
+    pointer_shapes_[which] = shape;
     const u32 previous = pointer_bitmaps_[which];
     pointer_bitmaps_[which] = bitmap;
-    // TODO: the busy pointer (which 1) shows with WA_BusyPointer; until
-    // then it is only kept.
-    if (which == 0) {
+    if (which == 0 || display_->pointer == &pointer_shapes_[which]) {
         // The active window's own pointer stays in front of it.
         display_->pointer = nullptr;
         show_pointer();

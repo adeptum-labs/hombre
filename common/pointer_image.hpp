@@ -49,13 +49,31 @@ inline constexpr const char* kPointerRows[] = {
 
 inline constexpr u32 kPointerRowCount = sizeof kPointerRows / sizeof kPointerRows[0];
 
-// The colour of the default pointer at x, y: 0 transparent, 1 red, 2 black,
-// 3 cream.
-constexpr u32 pointer_pixel(u32 x, u32 y) {
-    if (x >= kPointerWidth || y >= kPointerRowCount) {
-        return 0;
-    }
-    const char* row = kPointerRows[y];
+// The busy pointer in the same colours: a sombrero someone sleeps under.
+inline constexpr const char* kBusyPointerRows[] = {
+    "......kkkk......",
+    ".....krrrrk.....",
+    ".....krrrrk.....",
+    "....krrrrrrk....",
+    "....kcccccck....",
+    "kk..krrrrrrk..kk",
+    "krkkrrrrrrrrkkrk",
+    "kcrrccrrrrccrrck",
+    ".kkcrrccccrrckk.",
+    "...kkkkkkkkkk...",
+    "...kcccccccck...",
+    "...kckkcckkck...",
+    "...kcccccccck...",
+    "....kcckkcck....",
+    ".....kcccck.....",
+    "......kkkk......",
+};
+
+inline constexpr u32 kBusyPointerRowCount = sizeof kBusyPointerRows / sizeof kBusyPointerRows[0];
+
+// The colour at x of a row of the images above, which may end before it: 0
+// transparent, 1 red, 2 black, 3 cream.
+constexpr u32 pointer_row_pixel(const char* row, u32 x) {
     for (u32 i = 0; i < x; ++i) {
         if (row[i] == '\0') {
             return 0;
@@ -71,6 +89,11 @@ constexpr u32 pointer_pixel(u32 x, u32 y) {
     default:
         return 0;
     }
+}
+
+// The colour of the default pointer at x, y.
+constexpr u32 pointer_pixel(u32 x, u32 y) {
+    return x < kPointerWidth && y < kPointerRowCount ? pointer_row_pixel(kPointerRows[y], x) : 0;
 }
 
 inline constexpr u32 kMaxPointerWidth = 64;
@@ -105,6 +128,22 @@ constexpr PointerShape default_pointer_shape() {
 }
 
 inline constexpr PointerShape kDefaultPointerShape = default_pointer_shape();
+
+// The busy pointer, its hot spot in the middle.
+constexpr PointerShape busy_pointer_shape() {
+    PointerShape shape = default_pointer_shape();
+    shape.height = kBusyPointerRowCount;
+    shape.hot_x = kPointerWidth / 2;
+    shape.hot_y = kBusyPointerRowCount / 2;
+    for (u32 y = 0; y < kBusyPointerRowCount; ++y) {
+        for (u32 x = 0; x < kPointerWidth; ++x) {
+            shape.pixels[y][x] = static_cast<u8>(pointer_row_pixel(kBusyPointerRows[y], x));
+        }
+    }
+    return shape;
+}
+
+inline constexpr PointerShape kBusyPointerShape = busy_pointer_shape();
 
 // A copy safe to draw: the default shape when from is null or a side is
 // 0, sides cut to 64.

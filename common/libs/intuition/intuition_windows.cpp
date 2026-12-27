@@ -253,6 +253,15 @@ static void read_sprite(Bus& b, u32 sprite, PointerShape& shape) {
     }
 }
 
+static void write_window_sprite(Bus& b, u32 window, u32 sprite, i32 height, i32 width,
+                                i32 x_offset, i32 y_offset) {
+    b.w32(window + ndk::wd_Pointer, sprite);
+    b.w8(window + ndk::wd_PtrHeight, static_cast<u32>(height) & 0xFF);
+    b.w8(window + ndk::wd_PtrWidth, static_cast<u32>(width) & 0xFF);
+    b.w8(window + ndk::wd_XOffset, static_cast<u32>(x_offset) & 0xFF);
+    b.w8(window + ndk::wd_YOffset, static_cast<u32>(y_offset) & 0xFF);
+}
+
 // The offsets place the sprite's top left corner from the hot spot.
 void Intuition::set_window_pointer(u32 window, u32 sprite, i32 height, i32 width,
                                    i32 x_offset, i32 y_offset) {
@@ -267,7 +276,8 @@ void Intuition::set_window_pointer(u32 window, u32 sprite, i32 height, i32 width
     const u32 rows = static_cast<u32>(height) < kMaxPointerHeight ? static_cast<u32>(height)
                                                                   : kMaxPointerHeight;
     const u32 columns = width < 16 ? static_cast<u32>(width) : 16;
-    PointerShape shape{};
+    WindowPointer own{window, WindowPointer::Kind::Own};
+    PointerShape& shape = own.shape;
     shape.width = static_cast<u16>(columns);
     shape.height = static_cast<u16>(rows);
     shape.hot_x = static_cast<i16>(-x_offset);
@@ -276,24 +286,8 @@ void Intuition::set_window_pointer(u32 window, u32 sprite, i32 height, i32 width
     if (!b.ok()) {
         return;
     }
-    b.w32(window + ndk::wd_Pointer, sprite);
-    b.w8(window + ndk::wd_PtrHeight, static_cast<u32>(height) & 0xFF);
-    b.w8(window + ndk::wd_PtrWidth, static_cast<u32>(width) & 0xFF);
-    b.w8(window + ndk::wd_XOffset, static_cast<u32>(x_offset) & 0xFF);
-    b.w8(window + ndk::wd_YOffset, static_cast<u32>(y_offset) & 0xFF);
-    bool found = false;
-    for (WindowPointer& own : window_pointers_) {
-        if (own.window == window) {
-            own.shape = shape;
-            found = true;
-        }
-    }
-    if (!found) {
-        window_pointers_.push_back(WindowPointer{window, shape});
-    }
-    if (window == active_window_) {
-        show_pointer();
-    }
+    write_window_sprite(b, window, sprite, height, width, x_offset, y_offset);
+    give_window_pointer(own);
 }
 
 void Intuition::clear_window_pointer(u32 window) {
@@ -301,15 +295,75 @@ void Intuition::clear_window_pointer(u32 window) {
         return;
     }
     Bus b(*machine_);
-    b.w32(window + ndk::wd_Pointer, 0);
-    b.w8(window + ndk::wd_PtrHeight, 0);
-    b.w8(window + ndk::wd_PtrWidth, 0);
-    b.w8(window + ndk::wd_XOffset, 0);
-    b.w8(window + ndk::wd_YOffset, 0);
-    const usize before = window_pointers_.size();
-    std::erase_if(window_pointers_, [&](const WindowPointer& own) { return own.window == window; });
-    if (window_pointers_.size() != before && window == active_window_) {
+    write_window_sprite(b, window, 0, 0, 0, 0, 0);
+    give_window_pointer(WindowPointer{window});
+}
+
+void Intuition::set_window_pointer_tags(u32 window, u32 tags) {
+    if (machine_ == nullptr || !window_open(window)) {
+        return;
+    }
+    Bus b(*machine_);
+    WindowPointer pointer{window};
+    const u32 object = tags::data(b, ndk::WA_Pointer, tags, 0);
+    if (tags::data(b, ndk::WA_PointerDelay, tags, 0) != 0) {
+        pointer.wait = kPointerDelay;
+    }
+    if (tags::data(b, ndk::WA_BusyPointer, tags, 0) != 0) {
+        pointer.kind = WindowPointer::Kind::Busy;
+    } else if (object != 0 && boopsi_.is_object(object)) {
+        const u32 storage = exec_->alloc_mem(4, ndk::MEMF_PUBLIC);
+        // GetAttr may be patched, and the class one of a program's own.
+        const auto attr = [&](u32 id) {
+            return storage != 0 && boopsi_.is_object(object) &&
+                           boopsi_.get_attr(id, object, storage) != 0
+                       ? b.r32(storage)
+                       : 0;
+        };
+        const u32 words = attr(ndk::POINTERA_WordWidth);
+        pointer.shape.hot_x = static_cast<i16>(-static_cast<i32>(attr(ndk::POINTERA_XOffset)));
+        pointer.shape.hot_y = static_cast<i16>(-static_cast<i32>(attr(ndk::POINTERA_YOffset)));
+        if (read_pointer_bitmap(b, attr(ndk::POINTERA_BitMap), words, pointer.shape)) {
+            pointer.kind = WindowPointer::Kind::Own;
+        }
+        if (storage != 0) {
+            exec_->free_mem(storage, 4);
+        }
+    }
+    if (!window_open(window)) {
+        return;
+    }
+    Bus fields(*machine_);
+    write_window_sprite(fields, window, 0, 0, 0, 0, 0);
+    give_window_pointer(pointer);
+}
+
+void Intuition::give_window_pointer(const WindowPointer& pointer) {
+    const auto of_window = [&](const WindowPointer& own) { return own.window == pointer.window; };
+    std::erase_if(pending_pointers_, of_window);
+    if (pointer.wait != 0) {
+        pending_pointers_.push_back(pointer);
+        return;
+    }
+    const bool had = std::erase_if(window_pointers_, of_window) != 0;
+    if (pointer.kind != WindowPointer::Kind::Shared) {
+        window_pointers_.push_back(pointer);
+    } else if (!had) {
+        return;
+    }
+    if (pointer.window == active_window_) {
         show_pointer();
+    }
+}
+
+void Intuition::show_waited_pointers() {
+    for (usize i = 0; i < pending_pointers_.size();) {
+        if (--pending_pointers_[i].wait != 0) {
+            ++i;
+            continue;
+        }
+        const WindowPointer due = pending_pointers_[i];  // giving it takes it off the list
+        give_window_pointer(due);
     }
 }
 
@@ -319,7 +373,10 @@ void Intuition::show_pointer() {
     }
     const PointerShape* shown = pointer_bitmaps_[0] != 0 ? &pointer_shapes_[0] : nullptr;
     for (const WindowPointer& own : window_pointers_) {
-        if (active_window_ != 0 && own.window == active_window_) {
+        if (active_window_ != 0 && own.window == active_window_ &&
+            own.kind == WindowPointer::Kind::Busy) {
+            shown = &pointer_shapes_[1];
+        } else if (active_window_ != 0 && own.window == active_window_) {
             shown_window_pointer_ = own.shape;
             for (u32 colour = 1; colour < 4; ++colour) {
                 shown_window_pointer_.rgb[colour] = pointer_shapes_[0].rgb[colour];
@@ -972,6 +1029,9 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         layout_gadgets(b, window, a.gadgets, kAllGadgets, true);
         draw_gadget_list(b, window, a.gadgets, kAllGadgets);
     }
+    if (a.pointer_tags) {
+        set_window_pointer_tags(window, tags);
+    }
     // A gadget's method may have closed the window and its screen.
     const ScreenRecord* now = find_screen_record(screen);
     if (now != nullptr && window_open(window)) {
@@ -1085,6 +1145,7 @@ void Intuition::detach_window(u32 window) {
         leave_menu_mode();
     }
     std::erase_if(window_pointers_, [&](const WindowPointer& own) { return own.window == window; });
+    std::erase_if(pending_pointers_, [&](const WindowPointer& own) { return own.window == window; });
     unlink_parent(window);
     if (active_window_ == window) {
         active_window_ = 0;

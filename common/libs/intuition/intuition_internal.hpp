@@ -334,6 +334,7 @@ struct WindowArgs {
     Intuition::WindowBox zoom_box{};
     u32 repeat_queue = Intuition::kRepeatQueue;
     u32 help_group = 0;
+    bool pointer_tags = false;  // one of the tags SetWindowPointerA takes
 };
 
 inline void read_new_window(Bus& b, u32 nw, WindowArgs& a) {
@@ -460,6 +461,11 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
         break;
     case ndk::WA_RptQueue:
         a.repeat_queue = data;
+        break;
+    case ndk::WA_Pointer:
+    case ndk::WA_BusyPointer:
+    case ndk::WA_PointerDelay:
+        a.pointer_tags = true;
         break;
     case ndk::WA_HelpGroup:
         a.help_group = data;
@@ -1051,10 +1057,7 @@ struct IntuitionNatives {
     static void request(void* ctx, Machine& m);
     static void end_request(void* ctx, Machine& m);
 
-    // SetWindowPointerA: a pointer of a BitMap, a busy one included, is
-    // not shown; the screen's stays.
-    static void keep_pointer(void*, Machine&) {}
-
+    static void set_window_pointer(void* ctx, Machine& m);
     static void set_pointer(void* ctx, Machine& m);
     static void clear_pointer(void* ctx, Machine& m);
     static void activate_gadget(void* ctx, Machine& m);

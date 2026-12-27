@@ -1002,6 +1002,7 @@ void Intuition::intui_ticks() {
 }
 
 void Intuition::do_tick() {
+    show_waited_pointers();
     repeat_arrow();
     if (custom_.gadget != 0) {
         if (!window_open(custom_.window)) {

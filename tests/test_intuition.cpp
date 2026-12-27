@@ -9697,6 +9697,107 @@ void a_window_shows_its_own_pointer_while_it_is_active() {
     CHECK(r.display.pointer == nullptr);
 }
 
+// SetWindowPointerA gives a window the image of a pointerclass object, the
+// busy pointer or, without a tag, the one every window has.
+void a_window_takes_a_pointer_object_and_the_busy_pointer() {
+    constexpr u32 kTags = kData + 0x2800;
+    constexpr u32 kName = kData + 0x2880;
+    GfxRig r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 10000000ULL;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 10, 20, 100, 60, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    put_pointer_bitmap(r, kPointerBitmapA, kPointerPlanes);
+    Boopsi& boopsi = r.intuition.boopsi();
+    r.str(kName, "pointerclass");
+    const u32 object =
+        boopsi.new_object(0, kName, r.tags(kTags, {{POINTERA_BitMap, kPointerBitmapA},
+                                                   {POINTERA_WordWidth, 1},
+                                                   {POINTERA_XOffset, static_cast<u32>(-4)},
+                                                   {POINTERA_YOffset, static_cast<u32>(-9)},
+                                                   {TAG_DONE, 0}}));
+    CHECK(object != 0);
+    const u32 free = r.exec.free_bytes();
+    const auto set = [&](std::initializer_list<std::pair<u32, u32>> tags) {
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = r.tags(kTags, tags);
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SetWindowPointerA), ExitReason::Halt);
+    };
+    const auto tick = [&r](u32 times) {
+        for (u32 i = 0; i < times; ++i) {
+            g_fake_time_us += 100000;
+            r.intuition.intui_ticks();
+        }
+    };
+    const auto busy = [&r] {
+        return r.display.pointer != nullptr &&
+               r.display.pointer->hot_x == kBusyPointerShape.hot_x &&
+               std::memcmp(r.display.pointer->pixels, kBusyPointerShape.pixels,
+                           sizeof kBusyPointerShape.pixels) == 0;
+    };
+
+    r.refreshes.clear();
+    set({{WA_Pointer, object}, {TAG_DONE, 0}});
+    CHECK(!r.refreshes.empty());
+    CHECK(r.display.pointer != nullptr);
+    CHECK_EQ(r.display.pointer->width, 16);
+    CHECK_EQ(r.display.pointer->height, 16);
+    CHECK_EQ(r.display.pointer->hot_x, 4);
+    CHECK_EQ(r.display.pointer->hot_y, 9);
+    CHECK_EQ(r.display.pointer->pixels[0][4], 3u);
+    CHECK_EQ(r.exec.free_bytes(), free);
+
+    set({{WA_BusyPointer, 1}, {WA_Pointer, object}, {TAG_DONE, 0}});
+    CHECK(busy());
+    // IPrefs' busy pointer takes the place of the built-in one at once.
+    CHECK_EQ(set_pointer_prefs(r, kPointerBitmapA, 2, 1, 1), 0xFFFFFFFFu);
+    CHECK_EQ(r.display.pointer->hot_x, 2);
+    set({{TAG_DONE, 0}});
+    CHECK(r.display.pointer == nullptr);
+
+    // With a delay the pointer comes after a moment, unless another change
+    // comes before.
+    set({{WA_BusyPointer, 1}, {WA_PointerDelay, 1}, {TAG_DONE, 0}});
+    CHECK(r.display.pointer == nullptr);
+    tick(4);
+    CHECK(r.display.pointer == nullptr);
+    tick(1);
+    CHECK(r.display.pointer != nullptr);
+    set({{TAG_DONE, 0}});
+    set({{WA_BusyPointer, 1}, {WA_PointerDelay, 1}, {TAG_DONE, 0}});
+    tick(3);
+    set({{TAG_DONE, 0}});
+    tick(6);
+    CHECK(r.display.pointer == nullptr);
+
+    // What is no object of the class, or has no image, gives the shared one.
+    set({{WA_Pointer, object}, {TAG_DONE, 0}});
+    set({{WA_Pointer, kPointerBitmapA}, {TAG_DONE, 0}});
+    CHECK(r.display.pointer == nullptr);
+    r.put16(kPointerBitmapA + bm_Rows, 0);
+    set({{WA_Pointer, object}, {TAG_DONE, 0}});
+    CHECK(r.display.pointer == nullptr);
+    put_pointer_bitmap(r, kPointerBitmapA, kPointerPlanes);
+
+    // The image is a copy, and a window may open with its pointer.
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = r.tags(kTags, {{WA_Width, 80},
+                                  {WA_Height, 40},
+                                  {WA_Activate, 1},
+                                  {WA_Pointer, object},
+                                  {TAG_DONE, 0}});
+    const u32 second = r.result(Base::Intuition, intuition_lvo::OpenWindowTagList);
+    CHECK(second != 0);
+    boopsi.dispose_object(object);
+    CHECK(r.display.pointer != nullptr);
+    CHECK_EQ(r.display.pointer->hot_y, 9);
+    r.intuition.close_window(second);
+    CHECK(r.display.pointer == nullptr);
+}
+
 // A program may take the pointer's sprite, as MouseBlanker does with a blank
 // image while keys are typed; RethinkDisplay brings the pointer back.
 void the_pointers_sprite_takes_a_programs_image() {
@@ -16598,6 +16699,7 @@ int main() {
     set_iprefs_type7_takes_the_pointer_image_and_hands_back_the_previous_bitmap();
     set_iprefs_type7_refuses_a_record_without_an_image();
     a_window_shows_its_own_pointer_while_it_is_active();
+    a_window_takes_a_pointer_object_and_the_busy_pointer();
     a_screen_opens_with_its_programs_colours();
     a_screens_view_port_extra_has_its_display_clip();
     the_pointers_sprite_takes_a_programs_image();

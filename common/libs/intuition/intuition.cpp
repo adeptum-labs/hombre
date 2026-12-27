@@ -236,7 +236,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::ActivateGadget, IntuitionNatives::activate_gadget, "ActivateGadget"},
     {intuition_lvo::ClearPointer, IntuitionNatives::clear_pointer, "ClearPointer"},
     {intuition_lvo::SetPointer, IntuitionNatives::set_pointer, "SetPointer"},
-    {intuition_lvo::SetWindowPointerA, IntuitionNatives::keep_pointer, "SetWindowPointerA"},
+    {intuition_lvo::SetWindowPointerA, IntuitionNatives::set_window_pointer, "SetWindowPointerA"},
     {intuition_lvo::Request, IntuitionNatives::request, "Request"},
     {intuition_lvo::EndRequest, IntuitionNatives::end_request, "EndRequest"},
     {intuition_lvo::DrawBorder, IntuitionNatives::draw_border, "DrawBorder"},
@@ -491,13 +491,13 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     }
     wb_mode_ = ScreenModePrefs{};
     wb_mode_sent_ = false;
-    for (PointerShape& shape : pointer_shapes_) {
-        shape = kDefaultPointerShape;
-    }
+    pointer_shapes_[0] = kDefaultPointerShape;
+    pointer_shapes_[1] = kBusyPointerShape;
     for (u32& bitmap : pointer_bitmaps_) {
         bitmap = 0;
     }
     window_pointers_.clear();
+    pending_pointers_.clear();
     display.pointer = nullptr;
     for (bool& seen : unhandled_gadget_types_) {
         seen = false;

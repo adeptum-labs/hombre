@@ -839,6 +839,11 @@ void IntuitionNatives::clear_pointer(void* ctx, Machine& m) {
     of(ctx).clear_window_pointer(m.cpu.a[0]);
 }
 
+// SetWindowPointerA(window A0, tags A1).
+void IntuitionNatives::set_window_pointer(void* ctx, Machine& m) {
+    of(ctx).set_window_pointer_tags(m.cpu.a[0], m.cpu.a[1]);
+}
+
 // ActivateGadget: a string gadget becomes the one being edited.
 void IntuitionNatives::activate_gadget(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).activate_string_body(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);

@@ -77,6 +77,11 @@ constexpr u32 IDCMP_INTUITICKS = 0x00400000;
 constexpr u32 WA_Zoom = 0x8000007D;
 // WA_RptQueue: how many repeated key messages may wait for their reply.
 constexpr u32 WA_RptQueue = 0x80000080;
+// The pointer of a window: an object of pointerclass, or the busy pointer,
+// shown at once or, when WA_PointerDelay is TRUE, after a moment.
+constexpr u32 WA_Pointer = 0x80000097;
+constexpr u32 WA_BusyPointer = 0x80000098;
+constexpr u32 WA_PointerDelay = 0x80000099;
 // WA_HelpGroup: the windows of one group get and lose gadget help together.
 constexpr u32 WA_HelpGroup = 0x8000009B;
 // IDCMP_GADGETHELP: what the pointer has come over in a window with gadget
@@ -1524,6 +1529,12 @@ private:
     void set_window_pointer(u32 window, u32 sprite, i32 height, i32 width, i32 x_offset,
                             i32 y_offset);
     void clear_window_pointer(u32 window);
+    // SetWindowPointerA and the pointer tags of OpenWindowTagList: the image
+    // of a pointerclass object, the busy pointer or, without either, the one
+    // every window has. The image is copied, so the object may go. With
+    // WA_PointerDelay it waits kPointerDelay ticks, and any other change
+    // before then takes its place.
+    void set_window_pointer_tags(u32 window, u32 tags);
     // Points the display at the pointer to show now: the active window's
     // own, else the one IPrefs gave, else the built-in one.
     void show_pointer();
@@ -1840,18 +1851,26 @@ private:
     bool wb_mode_sent_ = false;  // whether IPrefs has sent a screen mode
     // The pointer images IPrefs sent, the normal one then the busy one, and
     // the BitMaps they came from, which IPrefs gets back to free when
-    // a new one replaces them. Only the normal one is shown, through
-    // DisplayState::pointer.
+    // a new one replaces them. Without one the built-in images serve.
     PointerShape pointer_shapes_[2]{};
     u32 pointer_bitmaps_[2]{};
-    // The pointers windows were given with SetPointer, until ClearPointer
-    // or until they close. The display shows the active window's, through a
-    // copy in the pointer colours, in place of the one every window has.
+    // The pointers windows were given with SetPointer or SetWindowPointerA,
+    // until they get another or close. The display shows the active window's,
+    // an image through a copy in the pointer colours, in place of the one
+    // every window has. A pending one waits so many ticks before it counts.
+    static constexpr u32 kPointerDelay = 5;
     struct WindowPointer {
-        u32 window;
-        PointerShape shape;
+        enum class Kind : u8 { Shared, Own, Busy };
+        u32 window = 0;
+        Kind kind = Kind::Shared;
+        u32 wait = 0;
+        PointerShape shape{};
     };
     std::vector<WindowPointer> window_pointers_;
+    std::vector<WindowPointer> pending_pointers_;
+    void give_window_pointer(const WindowPointer& pointer);
+    void show_waited_pointers();
+    static bool read_pointer_bitmap(native::Bus& b, u32 bitmap, u32 words, PointerShape& shape);
     PointerShape shown_window_pointer_{};
     // The image a program gave the pointer's sprite.
     PointerShape sprite_pointer_{};
