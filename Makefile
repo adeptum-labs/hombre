@@ -2140,6 +2140,56 @@ check-reaction: image $(TEST_DISK)
 	    "reactiontest: new size" "reactiontest: button 6" "reactiontest: closed" \
 	    "m68k: C:reactiontest returned 0"
 
+# Runs formtest: a text is typed, copied and pasted into the second string,
+# the level, the box and both choosers are changed with the keys, and with
+# the pointer a row of the first chooser is dragged to, a radio button is
+# clicked and Quit ends the program.
+FORM_SHOTS := $(BUILD)/formtest
+FORM_KEYS := sendkey n;sendkey a;sendkey b;sendkey c;sendkey ret;$(MONITOR_STEP);\
+    sendkey n;sendkey meta_r-a;sendkey meta_r-c;sendkey tab;sendkey meta_r-v;\
+    $(MONITOR_STEP);$(MONITOR_STEP);sendkey ret;$(MONITOR_STEP);\
+    sendkey l;sendkey meta_r-a;sendkey 7;sendkey 5;sendkey ret;$(MONITOR_STEP);\
+    sendkey t;$(MONITOR_STEP);sendkey m;$(MONITOR_STEP);\
+    sendkey a;$(MONITOR_STEP);sendkey down;screendump $(FORM_SHOTS)-1.ppm;sendkey ret;\
+    $(MONITOR_STEP)
+FORM_MOUSE := mouse_move -40 -74;mouse_button 1;$(MONITOR_STEP);mouse_move 0 17;\
+    $(MONITOR_STEP);screendump $(FORM_SHOTS)-2.ppm;mouse_button 0;$(MONITOR_STEP);\
+    mouse_move -18 -28;mouse_button 1;mouse_button 0;$(MONITOR_STEP);\
+    mouse_move 38 39;mouse_button 1;mouse_button 0
+
+check-form: image $(TEST_DISK)
+	rm -f $(FORM_SHOTS)-1.ppm $(FORM_SHOTS)-2.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "f o r m t e s t ret" \
+	    --mouse-after "formtest: ready" --mouse "$(FORM_KEYS);$(FORM_MOUSE)" \
+	    --absent "panic:" --absent "formtest: failed" \
+	    "formtest: text abc" "formtest: gadget 2 code 0" "formtest: gadget 3 code 75" \
+	    "formtest: gadget 4 code 1" "formtest: gadget 6 code 1" "formtest: gadget 7 code 1" \
+	    "formtest: gadget 6 code 3" "formtest: gadget 5 code 1" \
+	    "formtest: gadget 8 code" "formtest: closed" "m68k: C:formtest returned 0"
+
+# Runs formtest from the test disk beside a Workbench 3.1 disk, whose
+# clipboard.device holds the clip: the text the program wrote there is
+# pasted with Amiga-V, and the program reads the text Amiga-C put there.
+FORM_CLIP_KEYS := sendkey n;sendkey meta_r-v;$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);\
+    sendkey ret;$(MONITOR_STEP);sendkey n;sendkey meta_r-a;sendkey a;sendkey b;sendkey c;\
+    sendkey meta_r-a;sendkey meta_r-c;$(MONITOR_STEP);$(MONITOR_STEP);$(MONITOR_STEP);\
+    sendkey ret;$(MONITOR_STEP);sendkey q
+
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-form-clip: image $(TEST_DISK)
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(TEST_DISK) \
+	    --keys "a s s i g n spc c l i p s shift-dot spc r a m shift-dot c l i p b o a r d s ret h o m b r e t e s t shift-dot c shift-7 f o r m t e s t ret" \
+	    --mouse-after "formtest: ready" --mouse "$(FORM_CLIP_KEYS)" \
+	    --absent "panic:" --absent "formtest: failed" --absent "exec: no device" \
+	    --absent "exec: FreeMem of" \
+	    "formtest: clip written" "formtest: text Clipped" "formtest: text abc" \
+	    "formtest: clip abc" "formtest returned 0"
+else
+check-form-clip:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
 # Runs directdraw from the shell: a borderless backdrop window on its own
 # screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
 # the red pen 1 it filled with the processor.
@@ -4019,7 +4069,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest
+                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
