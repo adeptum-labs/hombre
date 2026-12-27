@@ -351,6 +351,11 @@ void draw_modern_frame(const Surface& surface, const Look& look, const WindowChr
 
 // The depth button: two overlapping sheets, the light one in front of the
 // shaded one.
+void paint_modern_bar_button(const Surface& surface, const Look& look, const Rect& box,
+                             bool pressed) {
+    draw_bar_button_body(surface, look, box, pressed);
+}
+
 void draw_depth_button(const Surface& surface, const Look& look, i32 width,
                        const Metrics& metrics, bool active, bool pressed) {
     const Rect box = depth_button_box(width, metrics);

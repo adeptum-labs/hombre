@@ -51,7 +51,7 @@ void do_nothing(HombreCall*, HombreRegs*, void*) {}
 void make_class_libraries() {
     for (const char* name : {"gadgets/clicktab.gadget", "gadgets/layout.gadget",
                              "gadgets/button.gadget", "gadgets/space.gadget",
-                             "images/bevel.image", "images/label.image",
+                             "images/bevel.image", "images/label.image", "window.class",
                              "datatypes/picture.datatype",
                              "datatypes/png.datatype", "datatypes/jpeg.datatype",
                              "datatypes/ilbm24.datatype"}) {

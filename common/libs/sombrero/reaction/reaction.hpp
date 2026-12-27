@@ -29,6 +29,7 @@
 #include "label.hpp"
 #include "layout.hpp"
 #include "space.hpp"
+#include "window_class.hpp"
 
 // ReAction's classes, put together. init offers them all to exec.
 
@@ -41,7 +42,8 @@ public:
         // The layout group first: the others tell it of themselves.
         const Host host{m, exec, intuition, graphics, &bevel, &layout, &tabs};
         const bool ok[] = {layout.init(host), bevel.init(host),  label.init(host),
-                           space.init(host),  button.init(host), tabs.init(host)};
+                           space.init(host),  button.init(host), tabs.init(host),
+                           window.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -56,6 +58,7 @@ public:
     Space space;
     Button button;
     ClickTab tabs;
+    Window window;
 };
 
 }

@@ -213,6 +213,109 @@ inline constexpr u32 BAG_POPUP = 12;
 inline constexpr u32 BAG_POPDATE = 13;
 inline constexpr u32 BAG_POPCOLOR = 14;
 
+inline constexpr u32 WINDOW_Dummy = REACTION_Dummy + 0x25000;
+inline constexpr u32 WINDOW_Window = WINDOW_Dummy + 1;
+inline constexpr u32 WINDOW_SigMask = WINDOW_Dummy + 2;
+inline constexpr u32 WINDOW_MenuStrip = WINDOW_Dummy + 4;
+inline constexpr u32 WINDOW_Layout = WINDOW_Dummy + 5;
+inline constexpr u32 WINDOW_UserData = WINDOW_Dummy + 6;
+inline constexpr u32 WINDOW_SharedPort = WINDOW_Dummy + 7;
+inline constexpr u32 WINDOW_Zoom = WINDOW_Dummy + 8;
+inline constexpr u32 WINDOW_FrontBack = WINDOW_Dummy + 9;
+inline constexpr u32 WINDOW_Activate = WINDOW_Dummy + 10;
+inline constexpr u32 WINDOW_LockWidth = WINDOW_Dummy + 11;
+inline constexpr u32 WINDOW_LockHeight = WINDOW_Dummy + 12;
+inline constexpr u32 WINDOW_AppPort = WINDOW_Dummy + 13;
+inline constexpr u32 WINDOW_Position = WINDOW_Dummy + 14;
+inline constexpr u32 WINDOW_IDCMPHook = WINDOW_Dummy + 15;
+inline constexpr u32 WINDOW_IDCMPHookBits = WINDOW_Dummy + 16;
+inline constexpr u32 WINDOW_GadgetUserData = WINDOW_Dummy + 17;
+inline constexpr u32 WINDOW_IconTitle = WINDOW_Dummy + 18;
+inline constexpr u32 WINDOW_AppMsgHook = WINDOW_Dummy + 19;
+inline constexpr u32 WINDOW_Icon = WINDOW_Dummy + 20;
+inline constexpr u32 WINDOW_AppWindow = WINDOW_Dummy + 21;
+inline constexpr u32 WINDOW_GadgetHelp = WINDOW_Dummy + 22;
+inline constexpr u32 WINDOW_IconifyGadget = WINDOW_Dummy + 23;
+inline constexpr u32 WINDOW_MenuUserData = WINDOW_Dummy + 25;
+inline constexpr u32 WINDOW_VertProp = WINDOW_Dummy + 27;
+inline constexpr u32 WINDOW_VertObject = WINDOW_Dummy + 28;
+inline constexpr u32 WINDOW_HorizProp = WINDOW_Dummy + 29;
+inline constexpr u32 WINDOW_HorizObject = WINDOW_Dummy + 30;
+inline constexpr u32 WINDOW_RefWindow = WINDOW_Dummy + 41;
+inline constexpr u32 WINDOW_InputEvent = WINDOW_Dummy + 42;
+inline constexpr u32 WINDOW_HintInfo = WINDOW_Dummy + 43;
+inline constexpr u32 WINDOW_PreRefreshHook = WINDOW_Dummy + 48;
+inline constexpr u32 WINDOW_PostRefreshHook = WINDOW_Dummy + 49;
+inline constexpr u32 WINDOW_AppWindowPtr = WINDOW_Dummy + 50;
+inline constexpr u32 WINDOW_IconNoDispose = WINDOW_Dummy + 51;
+inline constexpr u32 WINDOW_NewMenu = WINDOW_Dummy + 52;
+inline constexpr u32 WINDOW_Qualifier = WINDOW_Dummy + 53;
+inline constexpr u32 WGUD_HOOK = 0;
+inline constexpr u32 WGUD_FUNC = 1;
+inline constexpr u32 WGUD_IGNORE = 2;
+
+inline constexpr u32 WPOS_CENTERSCREEN = 1;
+inline constexpr u32 WPOS_CENTERMOUSE = 2;
+inline constexpr u32 WPOS_TOPLEFT = 3;
+inline constexpr u32 WPOS_CENTERWINDOW = 4;
+inline constexpr u32 WPOS_FULLSCREEN = 5;
+inline constexpr u32 WPOS_ENTIRESCREEN = 6;
+
+inline constexpr u32 WM_HANDLEINPUT = 0x570001;
+inline constexpr u32 WM_OPEN = 0x570002;
+inline constexpr u32 WM_CLOSE = 0x570003;
+inline constexpr u32 WM_NEWPREFS = 0x570004;
+inline constexpr u32 WM_ICONIFY = 0x570005;
+inline constexpr u32 WM_RETHINK = 0x570006;
+inline constexpr u32 WM_ACTIVATEGADGET = 0x570007;
+
+// What WM_HANDLEINPUT returns, the class of the event in the upper word.
+inline constexpr u32 WMHI_LASTMSG = 0;
+inline constexpr u32 WMHI_IGNORE = 0xFFFFFFFF;
+inline constexpr u32 WMHI_CLASSMASK = 0xFFFF0000;
+inline constexpr u32 WMHI_GADGETMASK = 0xFFFF;
+inline constexpr u32 WMHI_CLOSEWINDOW = 1 << 16;
+inline constexpr u32 WMHI_GADGETUP = 2 << 16;
+inline constexpr u32 WMHI_INACTIVE = 3 << 16;
+inline constexpr u32 WMHI_ACTIVE = 4 << 16;
+inline constexpr u32 WMHI_NEWSIZE = 5 << 16;
+inline constexpr u32 WMHI_MENUPICK = 6 << 16;
+inline constexpr u32 WMHI_MENUHELP = 7 << 16;
+inline constexpr u32 WMHI_GADGETHELP = 8 << 16;
+inline constexpr u32 WMHI_ICONIFY = 9 << 16;
+inline constexpr u32 WMHI_UNICONIFY = 10 << 16;
+inline constexpr u32 WMHI_RAWKEY = 11 << 16;
+inline constexpr u32 WMHI_VANILLAKEY = 12 << 16;
+inline constexpr u32 WMHI_CHANGEWINDOW = 13 << 16;
+inline constexpr u32 WMHI_INTUITICK = 14 << 16;
+inline constexpr u32 WMHI_MOUSEMOVE = 15 << 16;
+inline constexpr u32 WMHI_MOUSEBUTTONS = 16 << 16;
+inline constexpr u32 WMHI_GADGETDOWN = 20 << 16;
+inline constexpr u32 WMF_ZOOMED = 1;
+inline constexpr u32 WMF_ZIPWINDOW = 2;
+
+// struct HintInfo
+inline constexpr u32 hi_GadgetID = 0;
+inline constexpr u32 hi_Code = 2;
+inline constexpr u32 hi_Text = 4;
+inline constexpr u32 HintInfo_SIZEOF = 12;
+
+// The window tags and messages intuition.library's own headers here do not
+// name.
+inline constexpr u32 WA_PubScreenName = 0x80000078;
+inline constexpr u32 WA_PubScreen = 0x80000079;
+inline constexpr u32 WA_PubScreenFallBack = 0x8000007A;
+inline constexpr u32 WA_NoCareRefresh = 0x80000087;
+inline constexpr u32 WA_RMBTrap = 0x8000008A;
+inline constexpr u32 WA_SimpleRefresh = 0x8000008C;
+inline constexpr u32 WA_SmartRefresh = 0x8000008D;
+inline constexpr u32 WA_Pointer = 0x80000097;
+inline constexpr u32 WA_BusyPointer = 0x80000098;
+inline constexpr u32 WA_WindowBox = 0x8000009E;
+inline constexpr u32 WFLG_NOCAREREFRESH = 0x20000;
+inline constexpr u32 IDCMP_MENUPICK = 0x100;
+inline constexpr u32 IDCMP_MENUHELP = 0x01000000;
+
 inline constexpr u32 LAYOUT_Dummy = REACTION_Dummy + 0x7000;
 inline constexpr u32 LAYOUT_DisposeLabels = LAYOUT_Dummy;
 inline constexpr u32 LAYOUT_Orientation = LAYOUT_Dummy + 1;

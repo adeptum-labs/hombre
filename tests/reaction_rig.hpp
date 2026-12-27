@@ -83,7 +83,8 @@ public:
         CHECK(classes.init(r.machine, r.exec, r.intuition, r.graphics));
         for (const char* name :
              {"images/bevel.image", "images/label.image", "gadgets/space.gadget",
-              "gadgets/button.gadget", "gadgets/layout.gadget", "gadgets/clicktab.gadget"}) {
+              "gadgets/button.gadget", "gadgets/layout.gadget", "gadgets/clicktab.gadget",
+              "window.class"}) {
             CHECK(r.exec.open_library(name, 0) != 0);
         }
         r.put16(kData + ns_Width, 640);

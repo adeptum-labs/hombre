@@ -77,6 +77,8 @@ void paint_el_bar(const Surface&, const WindowChrome&, const Title&);
 // the shading of a held knob.
 void draw_depth_button(const Surface&, const Look&, i32 width, const Metrics&, bool active,
                        bool pressed);
+// The body of such a button, for one of a program's own in the bar.
+void paint_modern_bar_button(const Surface&, const Look&, const Rect& box, bool pressed);
 // The modern track and knob of a prop gadget.
 void paint_modern_prop(const Surface&, const PropChrome&);
 // The characters of the title that fit from x to x1, on the title baseline.
