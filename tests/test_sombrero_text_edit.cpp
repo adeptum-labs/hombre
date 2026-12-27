@@ -144,6 +144,22 @@ void test_limits() {
     CHECK(!e.insert('x'));
     CHECK(e.insert('3'));
     CHECK(text(e) == "123");
+    // What undo, redo and restore bring back keeps to a limit set since.
+    TextEdit cut;
+    set(cut, "begun long");
+    cut.clear();
+    cut.insert(chars("another"), 7);
+    cut.set_most(3);
+    CHECK(cut.undo());
+    CHECK(cut.undo());
+    CHECK(text(cut) == "beg");
+    CHECK(cut.cursor() <= 3u);
+    CHECK(cut.redo());
+    CHECK(cut.redo());
+    CHECK(text(cut) == "ano");
+    CHECK(cut.restore());
+    CHECK(text(cut) == "beg");
+    CHECK(!cut.restore());
     TextEdit none;
     none.set_text(nullptr, 0);
     CHECK(!none.undo());

@@ -37,54 +37,67 @@ constexpr i32 kRowAir = 2;
 
 Rect Popup::rows_box() const { return is_open() ? inside(box_, kFrame) : box_; }
 
-void Popup::open(const Canvas& canvas, const Font& font, const ListSource& source,
+bool Popup::open(const Canvas& canvas, const Font& font, const ListSource& source,
                  const Rect& anchor, const Options& options) {
+    close();
     source_ = source;
     font_ = font;
     row_height_ = options.row_height > 0 ? options.row_height : font.height + kRowAir;
     top_ = 0;
+    shown_ = 0;
     lit_ = kNoRow;
-    const u32 count = rows();
-    const Rect& screen = options.screen;
-    i32 width = std::max(width_of(anchor), options.least_width);
-    for (u32 row = 0; row < count && source_.cell != nullptr; ++row) {
+    // What a callback of the source may do away with is not touched while
+    // the rows are asked.
+    const ListSource asked = source;
+    const i32 row_height = row_height_;
+    const Rect screen = options.screen;
+    const Rect at = anchor;
+    const u32 most_rows = options.most_rows;
+    const u32 over = options.over;
+    i32 width = std::max(width_of(at), options.least_width);
+    for (u32 row = 0; asked.cell != nullptr && row < asked.rows(asked.ctx); ++row) {
         Cell cell;
-        if (!source_.cell(source_.ctx, row, 0, cell)) {
-            close();
-            return;
+        if (!asked.cell(asked.ctx, row, 0, cell)) {
+            return false;
         }
         width = std::max(width, text_width(canvas, font, Text{cell.chars, cell.length, -1}) +
                                     cell.indent + 2 * kPad + kFrame.left + kFrame.right);
     }
+    Asked light = Asked::No;
+    if (over != kNoRow) {
+        light = can_light(over);
+        if (light == Asked::Gone) {
+            return false;
+        }
+    }
+    const u32 count = rows();
     width = std::min(width, width_of(screen));
     const i32 edges = kFrame.top + kFrame.bottom;
-    const i32 over_row = options.over != kNoRow && options.over < count
-                             ? static_cast<i32>(std::min<u32>(options.over, kNoLimit))
-                             : -1;
-    const i32 below = screen.y1 - anchor.y1;
-    const i32 above = anchor.y0 - screen.y0;
-    const i32 room = (over_row >= 0 ? height_of(screen) : std::max(below, above)) - edges;
-    shown_ = static_cast<u32>(std::max(1, room / row_height_));
-    if (options.most_rows != 0) {
-        shown_ = std::min(shown_, options.most_rows);
+    const bool on_row = over < count;
+    const i32 below = screen.y1 - at.y1;
+    const i32 above = at.y0 - screen.y0;
+    const i32 room = (on_row ? height_of(screen) : std::max(below, above)) - edges;
+    u32 shown = static_cast<u32>(std::max(1, room / row_height));
+    if (most_rows != 0) {
+        shown = std::min(shown, most_rows);
     }
-    shown_ = std::max<u32>(1, std::min(shown_, count));
-    const i32 height = static_cast<i32>(shown_) * row_height_ + edges;
-    i32 y = anchor.y1 + 1;
-    if (over_row >= 0) {
+    shown = std::max<u32>(1, std::min(shown, count));
+    const i32 height = static_cast<i32>(shown) * row_height + edges;
+    i32 y = at.y1 + 1;
+    if (on_row) {
         // The row lies on the anchor where the popup can stay on the screen.
-        const u32 most_top = count - shown_;
-        const u32 row = static_cast<u32>(over_row);
-        top_ = std::min(most_top, row < shown_ ? 0 : row - shown_ / 2);
-        const i32 middle = (anchor.y0 + anchor.y1 + 1 - row_height_) / 2;
-        y = middle - kFrame.top - static_cast<i32>(row - top_) * row_height_;
-        lit_ = can_light(row) ? row : kNoRow;
+        top_ = std::min(count - shown, over < shown ? 0 : over - shown / 2);
+        const i32 middle = (at.y0 + at.y1 + 1 - row_height) / 2;
+        y = middle - kFrame.top - static_cast<i32>(over - top_) * row_height;
+        lit_ = light == Asked::Yes ? over : kNoRow;
     } else if (below < height && above > below) {
-        y = anchor.y0 - height;
+        y = at.y0 - height;
     }
-    const i32 x = std::max(screen.x0, std::min(anchor.x0, screen.x1 - width + 1));
+    const i32 x = std::max(screen.x0, std::min(at.x0, screen.x1 - width + 1));
     y = std::max(screen.y0, std::min(y, screen.y1 - height + 1));
+    shown_ = shown;
     box_ = Rect{x, y, x + width - 1, y + height - 1};
+    return true;
 }
 
 Rect Popup::row_box(u32 row) const {
@@ -102,21 +115,32 @@ u32 Popup::row_at(i32 x, i32 y) const {
     return row < top_ + shown_ && row < rows() ? row : kNoRow;
 }
 
-bool Popup::can_light(u32 row) const {
+Popup::Asked Popup::can_light(u32 row) const {
+    if (row >= rows()) {
+        return Asked::No;
+    }
+    if (source_.flags == nullptr) {
+        return Asked::Yes;
+    }
     u32 flags = 0;
-    return row < rows() &&
-           (source_.flags == nullptr || (source_.flags(source_.ctx, row, flags) &&
-                                         (flags & (kRowDisabled | kRowFixed)) == 0));
+    if (!source_.flags(source_.ctx, row, flags)) {
+        return Asked::Gone;
+    }
+    return row < rows() && (flags & (kRowDisabled | kRowFixed)) == 0 ? Asked::Yes : Asked::No;
 }
 
-bool Popup::light(u32 row) {
-    const u32 next = row != kNoRow && can_light(row) ? row : kNoRow;
+Popup::Change Popup::light(u32 row) {
+    const Asked asked = row == kNoRow ? Asked::No : can_light(row);
+    if (asked == Asked::Gone) {
+        return {false, false};
+    }
+    const u32 next = asked == Asked::Yes ? row : kNoRow;
     const bool changed = next != lit_;
     lit_ = next;
-    return changed;
+    return {changed};
 }
 
-bool Popup::track(i32 x, i32 y) { return light(row_at(x, y)); }
+Popup::Change Popup::track(i32 x, i32 y) { return light(row_at(x, y)); }
 
 bool Popup::scroll_by(i32 by) {
     const u32 count = rows();
@@ -127,23 +151,25 @@ bool Popup::scroll_by(i32 by) {
     return changed;
 }
 
-bool Popup::scroll_on(i32 x, i32 y) {
+Popup::Change Popup::scroll_on(i32 x, i32 y) {
     const Rect all = rows_box();
     if (!is_open() || (y >= all.y0 && y <= all.y1)) {
-        return false;
+        return {};
     }
     const bool up = y < all.y0;
     const bool moved = scroll_by(up ? -1 : 1);
     // The row at the end the pointer is beyond stays lit under it.
-    const bool lit = x >= all.x0 && x <= all.x1 && moved && light(up ? top_ : top_ + shown_ - 1);
-    return moved || lit;
+    if (!moved || x < all.x0 || x > all.x1) {
+        return {moved};
+    }
+    return {true, light(up ? top_ : top_ + shown_ - 1).alive};
 }
 
-bool Popup::key(ListView::Key key) {
+Popup::Change Popup::key(ListView::Key key) {
     using Key = ListView::Key;
     const u32 count = rows();
     if (count == 0) {
-        return false;
+        return {};
     }
     const bool up = key == Key::Up || key == Key::PageUp || key == Key::End;
     const u32 by = key == Key::PageUp || key == Key::PageDown ? shown_ : 1;
@@ -155,23 +181,31 @@ bool Popup::key(ListView::Key key) {
     } else if (lit_ == kNoRow) {
         row = up ? count - 1 : 0;
     } else if (up ? lit_ == 0 : lit_ + 1 >= count) {
-        return false;
+        return {};
     } else {
         row = up ? lit_ - std::min(lit_, by) : std::min(lit_ + by, count - 1);
     }
-    while (!can_light(row)) {
-        row = up ? row - 1 : row + 1;
-        if (row >= count) {
-            return false;
+    // Past either end of the rows, as they are by then, there is none.
+    for (;; row = up ? row - 1 : row + 1) {
+        if (row >= rows()) {
+            return {};
+        }
+        const Asked asked = can_light(row);
+        if (asked == Asked::Gone) {
+            return {false, false};
+        }
+        if (asked == Asked::Yes) {
+            break;
         }
     }
-    bool changed = light(row);
+    bool changed = row != lit_;
+    lit_ = row;
     if (row < top_) {
         changed |= scroll_by(-static_cast<i32>(top_ - row));
     } else if (row >= top_ + shown_) {
         changed |= scroll_by(static_cast<i32>(row - top_ - shown_ + 1));
     }
-    return changed;
+    return {changed};
 }
 
 bool Popup::paint(const Canvas& canvas) const {
@@ -183,8 +217,13 @@ bool Popup::paint(const Canvas& canvas) const {
     for (u32 row = top_; row < top_ + shown_ && row < rows(); ++row) {
         u32 flags = 0;
         Cell cell;
-        if ((source_.flags != nullptr && !source_.flags(source_.ctx, row, flags)) ||
-            source_.cell == nullptr || !source_.cell(source_.ctx, row, 0, cell)) {
+        if (source_.flags != nullptr && !source_.flags(source_.ctx, row, flags)) {
+            return false;
+        }
+        if (source_.cell == nullptr || row >= rows()) {
+            break;
+        }
+        if (!source_.cell(source_.ctx, row, 0, cell)) {
             return false;
         }
         const bool lit = row == lit_;
@@ -197,7 +236,7 @@ bool Popup::paint(const Canvas& canvas) const {
         }
         const Rect room{box.x0 + kPad + cell.indent, box.y0, box.x1 - kPad, box.y1};
         if (cell.picture) {
-            if (source_.paint_cell != nullptr &&
+            if (source_.paint_cell != nullptr && row < rows() &&
                 !source_.paint_cell(source_.ctx, canvas, room, row, 0, lit)) {
                 return false;
             }

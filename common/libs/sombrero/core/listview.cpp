@@ -298,6 +298,10 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
             --part.x1;
         }
         Cell cell;
+        // A callback may take rows away; a row that went is not asked for.
+        if (row >= rows()) {
+            return true;
+        }
         if (source_.cell != nullptr && !source_.cell(source_.ctx, row, i, cell)) {
             return false;
         }
@@ -308,7 +312,7 @@ bool ListView::paint_row_at(const Canvas& canvas, u32 row, const Rect& box) cons
         room.x0 = std::max(room.x0, whole.x0 + kCellPad + cell.indent);
         room.x1 -= kCellPad;
         if (cell.picture) {
-            if (source_.paint_cell != nullptr && !empty(room) &&
+            if (source_.paint_cell != nullptr && !empty(room) && row < rows() &&
                 !source_.paint_cell(source_.ctx, canvas, room, row, i, chosen)) {
                 return false;
             }
@@ -392,7 +396,7 @@ bool ListView::choose(u32 row, bool on, Change& change) {
         return false;
     }
     const bool is = (flags & kRowChosen) != 0;
-    if (is == on || (on && (flags & (kRowDisabled | kRowFixed)) != 0)) {
+    if (row >= rows() || is == on || (on && (flags & (kRowDisabled | kRowFixed)) != 0)) {
         return true;
     }
     if (source_.choose != nullptr && !source_.choose(source_.ctx, row, on)) {
@@ -428,7 +432,7 @@ ListView::Change ListView::press(u32 row, bool extend, bool range) {
         gone.alive = false;
         return gone;
     }
-    if ((flags & (kRowDisabled | kRowFixed)) != 0) {
+    if (row >= rows() || (flags & (kRowDisabled | kRowFixed)) != 0) {
         return {};
     }
     current_ = row;
@@ -503,7 +507,7 @@ ListView::Change ListView::key(Key key, bool range) {
     const bool down_first = !up && key != Key::End;
     for (u32 pass = 0; pass < 2; ++pass) {
         const bool down = down_first == (pass == 0);
-        for (u32 at = row; at < count; at = down ? at + 1 : at - 1) {
+        for (u32 at = row; at < rows(); at = down ? at + 1 : at - 1) {
             u32 flags = 0;
             if (!flags_of(at, flags)) {
                 Change gone;

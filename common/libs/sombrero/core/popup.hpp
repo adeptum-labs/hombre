@@ -46,8 +46,12 @@ public:
 
     // Places the popup at the anchor, kept to the screen: below it, or above
     // where there is more room. The widest row gives the width.
-    void open(const Canvas&, const Font&, const ListSource&, const Rect& anchor, const Options&);
-    void close() { box_ = Rect{0, 0, -1, -1}; }
+    // It is closed until all rows were asked. False when the source went away on the way.
+    bool open(const Canvas&, const Font&, const ListSource&, const Rect& anchor, const Options&);
+    void close() {
+        box_ = Rect{0, 0, -1, -1};
+        lit_ = kNoRow;
+    }
     bool is_open() const { return box_.x1 >= box_.x0; }
 
     // The whole popup with its frame, and the room for its rows.
@@ -61,16 +65,22 @@ public:
     // The row that is lit, which a release would take. One that is disabled
     // is never lit.
     u32 lit() const { return lit_; }
-    bool light(u32 row);
+    // Whether the picture changed. Without alive the source went away in its
+    // callback, and maybe the popup with it: nothing of either is touched
+    // after that.
+    struct Change {
+        bool changed = false;
+        bool alive = true;
+    };
+    Change light(u32 row);
 
-    // The pointer moved: lights the row under it. Returns whether the
-    // picture changed.
-    bool track(i32 x, i32 y);
+    // The pointer moved: lights the row under it.
+    Change track(i32 x, i32 y);
     // To be called for as long as the pointer stays above or below the rows,
     // at the pace of the timer: scrolls them by one.
-    bool scroll_on(i32 x, i32 y);
+    Change scroll_on(i32 x, i32 y);
     bool scroll_by(i32 rows);
-    bool key(ListView::Key);
+    Change key(ListView::Key);
 
     // False when the source went away on the way.
     bool paint(const Canvas&) const;
@@ -78,7 +88,8 @@ public:
 private:
     Rect row_box(u32 row) const;
     u32 rows() const { return source_.rows != nullptr ? source_.rows(source_.ctx) : 0; }
-    bool can_light(u32 row) const;
+    enum class Asked : u8 { Yes, No, Gone };
+    Asked can_light(u32 row) const;
 
     ListSource source_{};
     Font font_{};

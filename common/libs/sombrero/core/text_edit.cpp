@@ -51,8 +51,15 @@ void TextEdit::set_text(const u8* chars, u32 length) {
 void TextEdit::set_most(u32 characters) {
     most_ = characters;
     if (most_ != 0 && text_.size() > most_) {
-        text_.resize(most_);
+        keep_to_most(text_);
         set_cursor(cursor_);
+    }
+    keep_to_most(begun_);
+}
+
+void TextEdit::keep_to_most(std::vector<u8>& text) const {
+    if (most_ != 0 && text.size() > most_) {
+        text.resize(most_);
     }
 }
 
@@ -198,6 +205,8 @@ bool TextEdit::clear() { return replace(0, length(), nullptr, 0, false); }
 
 void TextEdit::take(Saved&& saved) {
     text_ = std::move(saved.text);
+    // It may be from before the limit.
+    keep_to_most(text_);
     set_cursor(saved.cursor);
 }
 

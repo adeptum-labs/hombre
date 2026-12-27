@@ -35,7 +35,9 @@
 //
 // Where a callback ends in code that may do away with the view, as a guest's
 // hook may, it returns false. The view then touches neither itself nor the
-// canvas again and its call returns false as well.
+// canvas again and its call returns false as well. A callback may take rows
+// away and still return true: the count is asked for again before each row.
+// rows and height themselves must run no such code.
 
 namespace hombre::sombrero {
 

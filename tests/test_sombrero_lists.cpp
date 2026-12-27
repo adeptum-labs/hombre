@@ -25,6 +25,8 @@
 #include "libs/sombrero/core/popup.hpp"
 #include "sombrero_picture.hpp"
 
+#include <memory>
+
 using namespace sombrero_test;
 
 namespace {
@@ -294,9 +296,144 @@ void test_a_source_that_goes_away() {
         CHECK(!view.key(ListView::Key::Down).alive);
         rows.calls_left = calls;
         Popup popup;
-        popup.open(p.canvas(), Font{}, rows.source(), Rect{0, 0, 50, 10}, Popup::Options{});
-        CHECK(!popup.is_open() || calls >= 8);
+        const bool open =
+            popup.open(p.canvas(), Font{}, rows.source(), Rect{0, 0, 50, 10}, Popup::Options{});
+        CHECK_EQ(open, calls >= 8);
+        CHECK_EQ(popup.is_open(), open);
     }
+}
+
+// A source whose callback, after so many calls, does away with the view that
+// called it, or takes the last rows of the list.
+template <typename View>
+struct Rough {
+    std::unique_ptr<View> view = std::make_unique<View>();
+    u32 count = 8;
+    u32 fewer = 0;  // the rows left after the last call, 0 to end the view
+    i32 calls_left = 0;
+    u32 beyond = 0;  // calls for rows there are not
+    std::vector<bool> chosen = std::vector<bool>(8);
+
+    static Rough& of(void* ctx) { return *static_cast<Rough*>(ctx); }
+
+    bool called(u32 row) {
+        beyond += row >= count ? 1 : 0;
+        if (calls_left-- > 0) {
+            return true;
+        }
+        if (fewer == 0) {
+            view.reset();
+            return false;
+        }
+        count = fewer;
+        return true;
+    }
+
+    ListSource source() {
+        ListSource s;
+        s.ctx = this;
+        s.rows = [](void* ctx) { return of(ctx).count; };
+        s.flags = [](void* ctx, u32 row, u32& flags) {
+            flags = row < 8 && of(ctx).chosen[row] ? u32{kRowChosen} : 0;
+            return of(ctx).called(row);
+        };
+        s.cell = [](void* ctx, u32 row, u32, Cell& cell) {
+            cell.chars = chars("row");
+            cell.length = 3;
+            cell.picture = true;
+            return of(ctx).called(row);
+        };
+        s.paint_cell = [](void* ctx, const Canvas&, const Rect&, u32 row, u32, bool) {
+            return of(ctx).called(row);
+        };
+        s.choose = [](void* ctx, u32 row, bool on) {
+            of(ctx).chosen[row < 8 ? row : 0] = on;
+            return of(ctx).called(row);
+        };
+        return s;
+    }
+};
+
+// Each use of a view, with the callback that ends it or shortens the list at
+// every place it can.
+template <typename View, typename Prepare, typename Use>
+void roughly(Prepare prepare, Use use) {
+    for (u32 fewer = 0; fewer < 3; ++fewer) {
+        for (i32 calls = 0; calls < 30; ++calls) {
+            Rough<View> rough;
+            rough.calls_left = 1000;
+            prepare(*rough.view, rough.source());
+            rough.calls_left = calls;
+            rough.fewer = fewer;
+            const bool alive = use(*rough.view);
+            CHECK_EQ(alive, rough.view != nullptr);
+            CHECK_EQ(rough.beyond, 0u);
+        }
+    }
+}
+
+void test_list_callbacks_that_end_it() {
+    Picture p(100, 80);
+    const Canvas c = p.canvas();
+    const auto prepare = [](ListView& view, const ListSource& source) {
+        view.set_source(source);
+        view.set_row_height(10);
+        view.set_choosing(Choosing::Many);
+        view.set_columns({Column{}, Column{}});
+        view.set_box(Rect{0, 0, 99, 39});
+        view.press(1);
+    };
+    using Key = ListView::Key;
+    roughly<ListView>(prepare, [&](ListView& v) { return v.paint(c); });
+    roughly<ListView>(prepare, [&](ListView& v) { return v.press(5).alive; });
+    roughly<ListView>(prepare, [&](ListView& v) { return v.press(6, true).alive; });
+    roughly<ListView>(prepare, [&](ListView& v) { return v.press(6, false, true).alive; });
+    roughly<ListView>(prepare, [&](ListView& v) { return v.drag(5, 90).alive; });
+    roughly<ListView>(prepare, [&](ListView& v) { return v.choose_all(true).alive; });
+    for (const Key key : {Key::Up, Key::Down, Key::PageDown, Key::End, Key::Home}) {
+        roughly<ListView>(prepare, [&](ListView& v) { return v.key(key).alive; });
+    }
+}
+
+void test_popup_callbacks_that_end_it() {
+    Picture p(200, 200);
+    const Canvas c = p.canvas();
+    Popup::Options options;
+    options.screen = Rect{0, 0, 199, 199};
+    options.most_rows = 4;
+    const Rect anchor{20, 20, 119, 33};
+    const auto prepare = [&](Popup& popup, const ListSource& source) {
+        CHECK(popup.open(c, Font{}, source, anchor, options));
+    };
+    using Key = ListView::Key;
+    ListSource source;
+    const auto keep = [&](Popup&, const ListSource& s) { source = s; };
+    options.over = 6;
+    roughly<Popup>(keep, [&](Popup& popup) {
+        return popup.open(c, Font{}, source, anchor, options);
+    });
+    roughly<Popup>(prepare, [&](Popup& popup) { return popup.track(30, 50).alive; });
+    roughly<Popup>(prepare, [&](Popup& popup) { return popup.light(3).alive; });
+    roughly<Popup>(prepare, [&](Popup& popup) { return popup.scroll_on(30, 0).alive; });
+    roughly<Popup>(prepare, [&](Popup& popup) { return popup.paint(c); });
+    for (const Key key : {Key::Up, Key::Down, Key::PageUp, Key::End, Key::Home}) {
+        roughly<Popup>(prepare, [&](Popup& popup) { return popup.key(key).alive; });
+    }
+}
+
+// Rows that go while the popup is measured are not in its size.
+void test_popup_of_a_list_that_shrinks() {
+    Rough<Popup> rough;
+    rough.fewer = 2;
+    rough.calls_left = 0;
+    Picture p(8, 8);
+    Popup::Options options;
+    options.screen = Rect{0, 0, 199, 199};
+    options.over = 6;
+    CHECK(rough.view->open(p.canvas(), Font{}, rough.source(), Rect{20, 80, 119, 93}, options));
+    CHECK_EQ(rough.view->shown(), 2u);
+    CHECK_EQ(rough.view->top(), 0u);
+    CHECK_EQ(rough.view->lit(), kNoRow);
 }
 
 void test_popup_places() {
@@ -344,28 +481,28 @@ void test_popup_input() {
     options.screen = Rect{0, 0, 199, 199};
     options.most_rows = 4;
     popup.open(c, Font{}, rows.source(), Rect{20, 20, 119, 33}, options);
-    CHECK(popup.track(30, 40));
+    CHECK(popup.track(30, 40).changed);
     CHECK_EQ(popup.lit(), 0u);
-    CHECK(!popup.track(31, 41));
-    CHECK(popup.track(30, 50));
+    CHECK(!popup.track(31, 41).changed);
+    CHECK(popup.track(30, 50).changed);
     CHECK_EQ(popup.lit(), kNoRow);
-    CHECK(popup.scroll_on(30, 150));
+    CHECK(popup.scroll_on(30, 150).changed);
     CHECK_EQ(popup.top(), 1u);
     CHECK_EQ(popup.lit(), 4u);
-    CHECK(popup.key(ListView::Key::Down));
+    CHECK(popup.key(ListView::Key::Down).changed);
     CHECK_EQ(popup.lit(), 5u);
     CHECK_EQ(popup.top(), 2u);
-    CHECK(popup.key(ListView::Key::Home));
-    CHECK(popup.key(ListView::Key::Down));
+    CHECK(popup.key(ListView::Key::Home).changed);
+    CHECK(popup.key(ListView::Key::Down).changed);
     CHECK_EQ(popup.lit(), 2u);
-    CHECK(popup.key(ListView::Key::End));
+    CHECK(popup.key(ListView::Key::End).changed);
     CHECK_EQ(popup.top(), 6u);
-    CHECK(!popup.key(ListView::Key::Down));
+    CHECK(!popup.key(ListView::Key::Down).changed);
     CHECK(popup.paint(c));
     CHECK(p.only_in(popup.box()));
     CHECK_EQ(p.find("r9")->pen, pen_of(c, Role::SelectedText));
     popup.close();
-    CHECK(!popup.track(30, 40) || popup.lit() == kNoRow);
+    CHECK(!popup.track(30, 40).changed);
 }
 
 }
@@ -379,6 +516,9 @@ int main() {
     test_choosing_many();
     test_no_choosing();
     test_a_source_that_goes_away();
+    test_list_callbacks_that_end_it();
+    test_popup_callbacks_that_end_it();
+    test_popup_of_a_list_that_shrinks();
     test_popup_places();
     test_popup_input();
     return check::finish("test_sombrero_lists");

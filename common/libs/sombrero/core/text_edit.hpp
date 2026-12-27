@@ -100,6 +100,7 @@ private:
     u32 target(Move) const;
     bool replace(u32 first, u32 last, const u8* chars, u32 length, bool typed);
     void take(Saved&&);
+    void keep_to_most(std::vector<u8>&) const;
 
     std::vector<u8> text_;
     u32 cursor_ = 0;
