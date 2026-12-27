@@ -49,7 +49,10 @@ void do_nothing(HombreCall*, HombreRegs*, void*) {}
 // The class libraries, which exec makes when they are first opened. The open
 // of a datatype fails without datatypes.library, but leaves the library made.
 void make_class_libraries() {
-    for (const char* name : {"gadgets/clicktab.gadget", "datatypes/picture.datatype",
+    for (const char* name : {"gadgets/clicktab.gadget", "gadgets/layout.gadget",
+                             "gadgets/button.gadget", "gadgets/space.gadget",
+                             "images/bevel.image", "images/label.image",
+                             "datatypes/picture.datatype",
                              "datatypes/png.datatype", "datatypes/jpeg.datatype",
                              "datatypes/ilbm24.datatype"}) {
         (void)g_exec.open_library(name, 0);
@@ -117,8 +120,8 @@ void every_native_function_takes_a_patch() {
     checked += check_list(r, r.base() + DeviceList, libraries);
     checked += check_list(r, r.base() + ResourceList, libraries);
     std::printf("%u functions in %u libraries, devices and resources\n", checked, libraries);
-    CHECK(libraries >= 29);
-    CHECK(checked >= 925);
+    CHECK(libraries >= 34);
+    CHECK(checked >= 960);
     // The SetFunction vector's restore is the one record left.
     CHECK_EQ(g_exec.patch_records(), 1u);
 }

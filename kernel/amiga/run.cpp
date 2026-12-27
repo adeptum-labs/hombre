@@ -54,7 +54,7 @@
 #include "../../common/dos_date.hpp"
 #include "../../common/hardware/rom_image.hpp"
 #include "../../common/libs/battclock_resource/battclock_resource.hpp"
-#include "../../common/libs/sombrero/reaction/clicktab.hpp"
+#include "../../common/libs/sombrero/reaction/reaction.hpp"
 #include "../../common/libs/console_device/console_device.hpp"
 #include "../../common/libs/cybergraphics/cybergraphics.hpp"
 #include "../../common/libs/diskfont/diskfont.hpp"
@@ -118,7 +118,7 @@ constinit ScsiDevice trackdisk_device{};
 constinit CyberGraphics cybergraphics{};
 constinit Utility utility{};
 constinit GadTools gadtools{};
-constinit ClickTab clicktab{};
+constinit reaction::Reaction reaction_classes{};
 constinit PictureDataType picture_datatype{};
 constinit ImageDataType image_datatype{};
 constinit Layers layers{};
@@ -192,8 +192,8 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
     intuition.set_pen_watch(&monitor_pen_watch, nullptr);
     gadtools.set_intuition(&intuition);
-    if (!clicktab.init(machine, exec, intuition, graphics)) {
-        fail("clicktab.gadget init failed");
+    if (!reaction_classes.init(machine, exec, intuition, graphics)) {
+        fail("ReAction class libraries init failed");
         return;
     }
     constexpr char title[] = "Hombre Workbench";

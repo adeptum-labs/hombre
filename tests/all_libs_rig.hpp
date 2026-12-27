@@ -29,7 +29,7 @@
 #include "libs/battclock_resource/battclock_resource.hpp"
 #include "libs/bsdsocket/bsdsocket.hpp"
 #include "libs/cia_resource/cia_resource.hpp"
-#include "libs/sombrero/reaction/clicktab.hpp"
+#include "libs/sombrero/reaction/reaction.hpp"
 #include "libs/console_device/console_device.hpp"
 #include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/diskfont/diskfont.hpp"
@@ -83,7 +83,7 @@ Graphics g_graphics;
 DiskFont g_diskfont;
 Intuition g_intuition;
 GadTools g_gadtools;
-ClickTab g_clicktab;
+reaction::Reaction g_reaction;
 CyberGraphics g_cybergraphics;
 PictureDataType g_picture;
 ImageDataType g_images;
@@ -193,7 +193,7 @@ void make_every_library(Rig& r) {
     g_con.init(r.m, g_exec, g_intuition, g_console, g_keymap);
     g_dos.set_con_handler(&g_con);
     CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
-    CHECK(g_clicktab.init(r.m, g_exec, g_intuition, g_graphics));
+    CHECK(g_reaction.init(r.m, g_exec, g_intuition, g_graphics));
     CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
     CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));
     CHECK(g_images.init(r.m, g_exec, g_intuition, g_dos));
