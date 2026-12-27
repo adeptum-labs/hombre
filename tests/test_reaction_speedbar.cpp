@@ -86,8 +86,7 @@ struct BarRig : ReactionRig {
     void change(u32 node, const TagList& tags) {
         classes.speedbar.SetSpeedButtonNodeAttrsA(node, list(tags));
     }
-    // An image of one pen.
-    u32 image(u32 pen, i32 width, i32 height) {
+    u32 bitmap(u32 pen, i32 width, i32 height) {
         const u32 bitmap = r.graphics.alloc_bitmap(static_cast<u32>(width),
                                                    static_cast<u32>(height), 8, BMF_CLEAR, 0);
         const u32 rp = guest(100);
@@ -95,12 +94,22 @@ struct BarRig : ReactionRig {
         r.put32(rp + rp_BitMap, bitmap);
         r.graphics.set_pens(rp, pen, 0, 0);
         r.graphics.rect_fill(rp, 0, 0, width - 1, height - 1);
+        return bitmap;
+    }
+    // An image of one pen, and of another where it is disabled.
+    u32 image(u32 pen, i32 width, i32 height, u32 disabled = 0) {
         if (r.exec.open_library("images/bitmap.image", 0) == 0) {
             CHECK(false);
         }
-        return make(classes.bitmap.BITMAP_GetClass(), {{BITMAP_BitMap, bitmap},
-                                                       {BITMAP_Width, static_cast<u32>(width)},
-                                                       {BITMAP_Height, static_cast<u32>(height)}});
+        const u32 w = static_cast<u32>(width);
+        const u32 h = static_cast<u32>(height);
+        return make(classes.bitmap.BITMAP_GetClass(),
+                    {{BITMAP_BitMap, bitmap(pen, width, height)},
+                     {BITMAP_Width, w},
+                     {BITMAP_Height, h},
+                     {BITMAP_DisabledBitMap, disabled != 0 ? bitmap(disabled, width, height) : 0},
+                     {BITMAP_DisabledWidth, w},
+                     {BITMAP_DisabledHeight, h}});
     }
     u32 speedbar(TagList tags) {
         tags.insert(tags.begin(), {{GA_ID, 7},
@@ -254,6 +263,20 @@ void a_button_is_pressed() {
     CHECK_EQ(s.pixel(x, y), 3u);
     s.release(x, y);
     CHECK_EQ(s.update().cls, 0u);
+}
+
+void a_disabled_picture_is_not_dotted_over() {
+    for (const u32 depth : {2u, 8u}) {
+        BarRig s(depth);
+        const u32 node = s.node(1, {{SBNA_Image, s.image(1, 16, 16, 2)}, {SBNA_Disabled, 1}});
+        s.show({});
+        i32 x = 0;
+        i32 y = 0;
+        s.place(node, x, y);
+        for (i32 i = 0; i < 16; ++i) {
+            CHECK_EQ(s.pixel(x - 4 + i % 4, y - 4 + i / 4), 2u);
+        }
+    }
 }
 
 void toggles_and_groups_keep_their_state() {
@@ -490,6 +513,7 @@ void it_goes_away_while_it_is_used() {
 struct Meddler {
     BarRig* rig = nullptr;
     std::function<void()> act;
+    u32 drawn = 0;  // times it was drawn and did nothing else
 };
 
 u32 meddler_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
@@ -498,8 +522,10 @@ u32 meddler_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         const std::function<void()> act = std::move(m.act);
         m.act = nullptr;
         act();
+        m.drawn = 0;
         return 0;
     }
+    m.drawn += m.rig->r.get32(msg) == IM_DRAW;
     return m.rig->boopsi().call_super(cl, object, msg);
 }
 
@@ -523,9 +549,29 @@ void an_image_takes_the_buttons_away() {
                 s.set(s.bar, {{SPEEDBAR_Buttons, kDetached}});
             }
         };
+        const std::function<void()> act = m.act;
         s.r.intuition.refresh_glist(s.root, s.window, 1);
         CHECK(!m.act);
+        CHECK_EQ(m.drawn, 0u);
         s.r.intuition.refresh_glist(s.root, s.window, 1);
+        if (what != 2) {
+            continue;
+        }
+        // Gone as the button is drawn pressed again, it is not chosen.
+        s.with_info({{SPEEDBAR_Buttons, s.nodes}});
+        i32 x = 0;
+        i32 y = 0;
+        s.place(s.made[0], x, y);
+        m.drawn = 0;
+        s.press(x, y);
+        CHECK_EQ(m.drawn, 1u);  // the other buttons are let be
+        s.pointer(x, 150, true, false, false);
+        s.drain();
+        m.act = act;
+        // In one event, with no move before it.
+        s.r.intuition.pointer_event(20 + x, 20 + y, 0, 0, 1, false);
+        CHECK(!m.act);
+        CHECK_EQ(s.next().cls, 0u);
     }
 }
 
@@ -621,6 +667,7 @@ int main() {
     nodes_keep_their_attributes();
     a_program_calls_the_functions();
     a_button_is_pressed();
+    a_disabled_picture_is_not_dotted_over();
     toggles_and_groups_keep_their_state();
     too_many_buttons_scroll();
     the_list_is_changed_while_it_is_off();
