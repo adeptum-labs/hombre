@@ -2236,6 +2236,30 @@ check-listtest-picture:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
+# Runs requesttest from a hard disk: its ARexx host takes a command of its
+# own, the pointer opens the requester of each of the three gadgets, a file is
+# typed after the one that was chosen, and the close gadget ends the program.
+REQUEST_HDF   := $(BUILD)/requesttest.hdf
+REQUEST_SHOT  := $(BUILD)/requesttest.ppm
+REQUEST_CLICK := mouse_button 1;mouse_button 0
+
+$(REQUEST_HDF): $(MKHDF) $(BUILD)/m68k/requesttest.hunk
+	$(MKHDF) --empty FFS Work --add DH0:requesttest=$(BUILD)/m68k/requesttest.hunk $@
+
+check-requesters: image $(TEST_DISK) $(REQUEST_HDF)
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --disk $(TEST_DISK) --hdf $(REQUEST_HDF) \
+	    --keys "$$(tools/keys_of.sh 'dh0:requesttest')" \
+	    --hmp-after "requesttest: ready" "mouse_move 116 -116;$(REQUEST_CLICK)" \
+	    --hmp-after "requesttest: file RAM:picked" "mouse_move 0 22;$(REQUEST_CLICK)" \
+	    --hmp-after "requesttest: font topaz.font" "mouse_move 0 22;$(REQUEST_CLICK)" \
+	    --hmp-after "requesttest: mode 29000" "screendump $(REQUEST_SHOT);mouse_move -86 -44;$(REQUEST_CLICK);$(MONITOR_STEP);sendkey x;$(MONITOR_STEP);sendkey ret" \
+	    --hmp-after "requesttest: file RAM:pickedx" "mouse_move -191 -15;$(REQUEST_CLICK)" \
+	    --absent "panic:" --absent "requesttest: failed" \
+	    "requesttest: name taken, error 3" "requesttest: command with 42" \
+	    "requesttest: command says done" "requesttest: file RAM:picked" \
+	    "requesttest: font topaz.font" "requesttest: mode 29000" \
+	    "requesttest: file RAM:pickedx" "m68k: dh0:requesttest returned 0"
+
 # Runs directdraw from the shell: a borderless backdrop window on its own
 # screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
 # the red pen 1 it filled with the processor.
