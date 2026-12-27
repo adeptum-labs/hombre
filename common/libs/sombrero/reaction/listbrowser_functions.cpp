@@ -70,7 +70,7 @@ bool ListBrowser::init(const Host& host) {
     };
     records_.clear();
     drawings_ = nullptr;
-    store_.init(host.machine, host.exec);
+    store_.use(host.machine, host.exec);
     return offer(host, kLeaf, "gadgets/", kClasses, std::size(kClasses), kFunctions,
                  std::size(kFunctions));
 }

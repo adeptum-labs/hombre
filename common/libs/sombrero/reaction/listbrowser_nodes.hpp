@@ -75,7 +75,7 @@ struct NodeCell {
 
 class Store {
 public:
-    void init(m68k::Machine& m, Exec& exec) {
+    void use(m68k::Machine& m, Exec& exec) {
         machine_ = &m;
         exec_ = &exec;
     }
