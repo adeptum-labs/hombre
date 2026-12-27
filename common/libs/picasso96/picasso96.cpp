@@ -24,9 +24,10 @@
 #include "picasso96_internal.hpp"
 
 #include "../display_modes.hpp"
-#include "../graphics/deep_lock.hpp"
 #include "../graphics/graphics.hpp"
 #include "../intuition/intuition.hpp"
+#include "../rtg/bitmaps.hpp"
+#include "../rtg/modes.hpp"
 #include "../tags.hpp"
 
 namespace hombre {
@@ -49,85 +50,29 @@ constexpr u32 kAllOnes = 0xFFFFFFFF;
 // CyberGraphX numbers them.
 constexpr u32 kSpecialFormat = 1u << 7;
 
-u32 format_flags(u32 format) {
-    const u32 number = format == RGBFB_CLUT ? 0 : format == RGBFB_R5G6B5 ? 5 : 11;
-    return kSpecialFormat | number << 24;
+u32 format_flags(PixFmt fmt) { return kSpecialFormat | rtg::pixfmt_number(fmt) << 24; }
+
+// The pixel formats of modes a program allows, whose masks have a bit for each
+// of Picasso96's.
+u32 formats_of(u32 allowed, u32 forbidden) {
+    u32 formats = 0;
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        if (((allowed & ~forbidden) >> rgb_format(fmt) & 1) != 0) {
+            formats |= rtg::format_bit(fmt);
+        }
+    }
+    return formats;
 }
-
-// The bits a pixel of the format takes in memory, and those of its colour.
-u32 pixel_bits(PixFmt fmt) { return bytes_per_pixel(fmt) * 8; }
-u32 colour_bits(PixFmt fmt) { return fmt == PixFmt::Argb32 ? 24 : pixel_bits(fmt); }
-
-// A mode as Picasso96 counts them: a size in one format.
-bool is_board_mode(const display_modes::Mode& mode) { return mode.deep && !mode.any_depth; }
 
 // The number of boards: the display, when it has modes of its own.
 u32 board_count() {
-    for (u32 i = 0; i < display_modes::count(); ++i) {
-        if (is_board_mode(display_modes::at(i))) {
-            return 1;
-        }
-    }
-    return 0;
+    rtg::ModeLimits any;
+    any.formats = formats_of(kAllOnes, 0);
+    return rtg::for_each_mode(any, [](const display_modes::Mode&) { return false; }) ? 0 : 1;
 }
 
-// The bytes of a row of a screen as wide as its mode.
-u32 row_bytes(const display_modes::Mode& mode) {
-    u32 row = 0;
-    u32 bytes = 0;
-    return mode.deep && deep_size(mode.width, mode.height, mode.pixfmt, row, bytes) ? row : 0;
-}
-
-// What a program asks of a mode.
-struct Wanted {
-    u32 width = 0;
-    u32 height = 0;
-    u32 bits = 0;
-    u32 allowed = kAllOnes;
-    u32 forbidden = 0;
-};
-
-bool takes_format(const Wanted& wanted, PixFmt fmt) {
-    return ((wanted.allowed & ~wanted.forbidden) >> rgb_format(fmt) & 1) != 0;
-}
-
-u32 apart(u32 a, u32 b) { return a > b ? a - b : b - a; }
-
-// Whether mode suits better than best: enough bits first, then a size that
-// holds the one asked for, then the nearest size and the nearest depth.
-bool suits_better(const Wanted& wanted, const display_modes::Mode& mode,
-                  const display_modes::Mode& best) {
-    const u32 bits = pixel_bits(mode.pixfmt);
-    const u32 best_bits = pixel_bits(best.pixfmt);
-    const bool deep = bits >= wanted.bits;
-    const bool best_deep = best_bits >= wanted.bits;
-    if (deep != best_deep) {
-        return deep;
-    }
-    const auto holds = [&](const display_modes::Mode& m) {
-        return m.width >= wanted.width && m.height >= wanted.height;
-    };
-    if (holds(mode) != holds(best)) {
-        return holds(mode);
-    }
-    const auto distance = [&](const display_modes::Mode& m) {
-        return u64{apart(m.width, wanted.width)} + apart(m.height, wanted.height);
-    };
-    if (distance(mode) != distance(best)) {
-        return distance(mode) < distance(best);
-    }
-    return apart(bits, wanted.bits) < apart(best_bits, wanted.bits);
-}
-
-u32 best_mode(const Wanted& wanted) {
-    const display_modes::Mode* best = nullptr;
-    for (u32 i = 0; i < display_modes::count(); ++i) {
-        const display_modes::Mode& mode = display_modes::at(i);
-        if (is_board_mode(mode) && takes_format(wanted, mode.pixfmt) &&
-            (best == nullptr || suits_better(wanted, mode, *best))) {
-            best = &mode;
-        }
-    }
+u32 best_mode(const rtg::WantedMode& wanted) {
+    const display_modes::Mode* best = rtg::choose_mode(wanted);
     return best != nullptr ? best->id : INVALID_ID;
 }
 
@@ -189,13 +134,12 @@ u32 screen_mode(Bus& b, u32 tags) {
     const u32 depth = tags::data(b, P96SA_Depth, tags, 8);
     const u32 id = tags::data(b, P96SA_DisplayID, tags, INVALID_ID);
     if (id == INVALID_ID) {
-        Wanted wanted;
+        rtg::WantedMode wanted;
         wanted.width = tags::data(b, P96SA_Width, tags, 640);
         wanted.height = tags::data(b, P96SA_Height, tags, 480);
         wanted.bits = depth;
-        if (format_item != 0) {
-            wanted.allowed = format < 32 ? 1u << format : 0;
-        }
+        const u32 allowed = format_item == 0 ? kAllOnes : format < 32 ? 1u << format : 0;
+        wanted.formats = formats_of(allowed, 0);
         return best_mode(wanted);
     }
     const display_modes::Mode* mode = display_modes::find(id);
@@ -209,9 +153,13 @@ u32 screen_mode(Bus& b, u32 tags) {
         return format == RGBFB_NONE ? id : INVALID_ID;
     }
     // A mode of any depth has one of the same size in the format, if any.
-    const u32 bits = format == RGBFB_CLUT ? 8 : format == RGBFB_R5G6B5 ? 16 : 24;
-    const display_modes::Mode* own = display_modes::find(display_modes::resolve(id, bits));
-    return own != nullptr && rgb_format(own->pixfmt) == format ? own->id : INVALID_ID;
+    PixFmt fmt{};
+    if (!rtg::bitmap_format(rtg::from_rgbfb(format), fmt)) {
+        return INVALID_ID;
+    }
+    const u32 own_id = display_modes::resolve(id, colour_bits(fmt));
+    const display_modes::Mode* own = display_modes::find(own_id);
+    return own != nullptr && own->pixfmt == fmt ? own->id : INVALID_ID;
 }
 
 // The tag of OpenScreenTagList a P96SA_ tag stands for, 0 for one of
@@ -253,11 +201,12 @@ void Picasso96Natives::alloc_bitmap(void* ctx, Machine& m) {
         return;
     }
     if (!deep_friend) {
-        if (!has_bitmaps(format)) {
+        PixFmt fmt{};
+        if (!rtg::bitmap_format(rtg::from_rgbfb(format), fmt)) {
             native::set_result(m, 0);
             return;
         }
-        flags |= format_flags(format);
+        flags |= format_flags(fmt);
     }
     native::set_result(m, graphics.alloc_bitmap(width, height, 8, flags, beside));
 }
@@ -275,70 +224,47 @@ void Picasso96Natives::free_bitmap(void* ctx, Machine& m) {
 void Picasso96Natives::get_bitmap_attr(void* ctx, Machine& m) {
     Bus b(m);
     const Graphics& graphics = *of(ctx).graphics_;
-    const u32 bitmap = m.cpu.a[0];
-    const u32 attribute = m.cpu.d[0];
-    const DeepBitmap* deep = graphics.deep(bitmap);
+    const rtg::BitmapInfo info = rtg::describe_bitmap(graphics, b, m.cpu.a[0]);
+    const DeepBitmap* deep = info.deep;
+    gfx::VideoMemoryUsage board;
     u32 value = 0;
-    if (deep != nullptr) {
-        gfx::VideoMemoryUsage board;
-        switch (attribute) {
-        case P96BMA_WIDTH:
-            value = deep->width;
-            break;
-        case P96BMA_HEIGHT:
-            value = deep->height;
-            break;
-        case P96BMA_DEPTH:
-            value = pixel_bits(deep->fmt);
-            break;
-        case P96BMA_MEMORY:
-            value = locked_pixels(b, *deep).base;
-            break;
-        case P96BMA_BYTESPERROW:
-            value = deep->bytes_per_row;
-            break;
-        case P96BMA_BYTESPERPIXEL:
-            value = bytes_per_pixel(deep->fmt);
-            break;
-        case P96BMA_BITSPERPIXEL:
-            value = colour_bits(deep->fmt);
-            break;
-        case P96BMA_RGBFORMAT:
-            value = rgb_format(deep->fmt);
-            break;
-        case P96BMA_ISP96:
-            value = 1;
-            break;
-        case P96BMA_ISONBOARD:
-            value = deep->vram ? 1 : 0;
-            break;
-        case P96BMA_BOARDMEMBASE:
-            value = deep->vram && graphics.video_memory_usage(board) ? board.base : 0;
-            break;
-        default:
-            break;
-        }
-    } else if (bitmap != 0) {
-        switch (attribute) {
-        case P96BMA_WIDTH:
-            value = b.r16(bitmap + bm_BytesPerRow) * 8;
-            break;
-        case P96BMA_HEIGHT:
-            value = b.r16(bitmap + bm_Rows);
-            break;
-        case P96BMA_DEPTH:
-        case P96BMA_BITSPERPIXEL:
-            value = b.r8(bitmap + bm_Depth);
-            break;
-        case P96BMA_MEMORY:
-            value = b.r32(bitmap + bm_Planes);
-            break;
-        case P96BMA_BYTESPERROW:
-            value = b.r16(bitmap + bm_BytesPerRow);
-            break;
-        default:
-            break;
-        }
+    switch (m.cpu.d[0]) {
+    case P96BMA_WIDTH:
+        value = info.width;
+        break;
+    case P96BMA_HEIGHT:
+        value = info.height;
+        break;
+    case P96BMA_DEPTH:
+        value = deep != nullptr ? pixel_bits(deep->fmt) : info.planes;
+        break;
+    case P96BMA_MEMORY:
+        value = deep != nullptr ? locked_pixels(b, *deep).base : info.first_plane;
+        break;
+    case P96BMA_BYTESPERROW:
+        value = info.bytes_per_row;
+        break;
+    case P96BMA_BYTESPERPIXEL:
+        value = deep != nullptr ? bytes_per_pixel(deep->fmt) : 0;
+        break;
+    case P96BMA_BITSPERPIXEL:
+        value = deep != nullptr ? colour_bits(deep->fmt) : info.planes;
+        break;
+    case P96BMA_RGBFORMAT:
+        value = deep != nullptr ? rgb_format(deep->fmt) : RGBFB_NONE;
+        break;
+    case P96BMA_ISP96:
+        value = deep != nullptr ? 1 : 0;
+        break;
+    case P96BMA_ISONBOARD:
+        value = deep != nullptr && deep->vram ? 1 : 0;
+        break;
+    case P96BMA_BOARDMEMBASE:
+        value = deep != nullptr && deep->vram && graphics.video_memory_usage(board) ? board.base
+                                                                                    : 0;
+        break;
+    default:
+        break;
     }
     native::set_result(m, value);
 }
@@ -348,17 +274,16 @@ void Picasso96Natives::get_bitmap_attr(void* ctx, Machine& m) {
 // address serves as the lock.
 void Picasso96Natives::lock_bitmap(void* ctx, Machine& m) {
     Bus b(m);
-    Graphics& graphics = *of(ctx).graphics_;
     const u32 bitmap = m.cpu.a[0];
     const u32 buffer = m.cpu.a[1];
     const bool fits = buffer == 0 || m.cpu.d[0] >= RenderInfo_SIZEOF;
+    LockedPixels locked;
     const DeepBitmap* deep =
-        fits && lock_deep_bitmap(graphics, bitmap) ? graphics.deep(bitmap) : nullptr;
+        fits ? rtg::lock_bitmap(*of(ctx).graphics_, b, bitmap, locked) : nullptr;
     if (deep == nullptr) {
         native::set_result(m, 0);
         return;
     }
-    const LockedPixels locked = locked_pixels(b, *deep);
     if (buffer != 0) {
         b.w32(buffer + gri_Memory, locked.base);
         b.w16(buffer + gri_BytesPerRow, deep->bytes_per_row);
@@ -380,12 +305,12 @@ void Picasso96Natives::unlock_bitmap(void* ctx, Machine& m) {
 void Picasso96Natives::best_mode_id(void*, Machine& m) {
     Bus b(m);
     const u32 list = m.cpu.a[0];
-    Wanted wanted;
+    rtg::WantedMode wanted;
     wanted.width = tags::data(b, P96BIDTAG_NominalWidth, list, 320);
     wanted.height = tags::data(b, P96BIDTAG_NominalHeight, list, 200);
     wanted.bits = tags::data(b, P96BIDTAG_Depth, list, 0);
-    wanted.allowed = tags::data(b, P96BIDTAG_FormatsAllowed, list, kAllOnes);
-    wanted.forbidden = tags::data(b, P96BIDTAG_FormatsForbidden, list, 0);
+    wanted.formats = formats_of(tags::data(b, P96BIDTAG_FormatsAllowed, list, kAllOnes),
+                                tags::data(b, P96BIDTAG_FormatsForbidden, list, 0));
     const bool module = tags::data(b, P96BIDTAG_PabloIVCompatible, list, 0) != 0 ||
                         tags::data(b, P96BIDTAG_PalomaIVCompatible, list, 0) != 0;
     native::set_result(m, module ? INVALID_ID : best_mode(wanted));
@@ -398,18 +323,18 @@ void Picasso96Natives::alloc_mode_list(void* ctx, Machine& m) {
     Bus b(m);
     Exec& exec = *of(ctx).exec_;
     const u32 tags = m.cpu.a[0];
-    const u32 min_width = tags::data(b, P96MA_MinWidth, tags, 160);
-    const u32 min_height = tags::data(b, P96MA_MinHeight, tags, 100);
-    const u32 min_depth = tags::data(b, P96MA_MinDepth, tags, 8);
-    const u32 max_width = tags::data(b, P96MA_MaxWidth, tags, 1600);
-    const u32 max_height = tags::data(b, P96MA_MaxHeight, tags, 1200);
-    const u32 max_depth = tags::data(b, P96MA_MaxDepth, tags, 32);
-    Wanted wanted;
-    wanted.allowed = tags::data(b, P96MA_FormatsAllowed, tags, kAllOnes);
-    wanted.forbidden = tags::data(b, P96MA_FormatsForbidden, tags, 0);
+    rtg::ModeLimits limits;
+    limits.min_width = tags::data(b, P96MA_MinWidth, tags, 160);
+    limits.min_height = tags::data(b, P96MA_MinHeight, tags, 100);
+    limits.min_bits = tags::data(b, P96MA_MinDepth, tags, 8);
+    limits.max_width = tags::data(b, P96MA_MaxWidth, tags, 1600);
+    limits.max_height = tags::data(b, P96MA_MaxHeight, tags, 1200);
+    limits.max_bits = tags::data(b, P96MA_MaxDepth, tags, 32);
+    limits.formats = formats_of(tags::data(b, P96MA_FormatsAllowed, tags, kAllOnes),
+                                tags::data(b, P96MA_FormatsForbidden, tags, 0));
     if (tags::data(b, P96MA_PabloIVCompatible, tags, 0) != 0 ||
         tags::data(b, P96MA_PalomaIVCompatible, tags, 0) != 0) {
-        wanted.allowed = 0;
+        limits.formats = 0;
     }
     const u32 list = b.ok() ? exec.alloc_mem(LH_SIZE, MEMF_PUBLIC | MEMF_CLEAR) : 0;
     if (list == 0) {
@@ -418,19 +343,12 @@ void Picasso96Natives::alloc_mode_list(void* ctx, Machine& m) {
     }
     b.w32(list + LH_HEAD, list + LH_TAIL);
     b.w32(list + LH_TAILPRED, list + LH_HEAD);
-    for (u32 i = 0; i < display_modes::count(); ++i) {
-        const display_modes::Mode& mode = display_modes::at(i);
-        const u32 bits = pixel_bits(mode.pixfmt);
-        if (!is_board_mode(mode) || !takes_format(wanted, mode.pixfmt) ||
-            mode.width < min_width || mode.width > max_width || mode.height < min_height ||
-            mode.height > max_height || bits < min_depth || bits > max_depth) {
-            continue;
-        }
-        if (!add_mode(exec, b, list, mode)) {
-            free_nodes(exec, b, list);
-            native::set_result(m, 0);
-            return;
-        }
+    if (!rtg::for_each_mode(limits, [&](const display_modes::Mode& mode) {
+            return add_mode(exec, b, list, mode);
+        })) {
+        free_nodes(exec, b, list);
+        native::set_result(m, 0);
+        return;
     }
     native::set_result(m, list);
 }
@@ -481,7 +399,7 @@ void Picasso96Natives::get_mode_id_attr(void* ctx, Machine& m) {
         value = deep ? 0 : kAllOnes;
         break;
     case P96IDA_STDBYTESPERROW:
-        value = deep ? row_bytes(*mode) : (mode->width + 15u) / 16 * 2;
+        value = deep ? rtg::row_bytes(*mode) : (mode->width + 15u) / 16 * 2;
         break;
     case P96IDA_BOARDNAME:
         value = deep ? of(ctx).board_name_ : 0;
@@ -663,7 +581,7 @@ void Picasso96Natives::get_board_data(void* ctx, Machine& m) {
 
 // p96EncodeColor(format D0, colour D1).
 void Picasso96Natives::encode_color(void*, Machine& m) {
-    native::set_result(m, encode(m.cpu.d[0], m.cpu.d[1]));
+    native::set_result(m, rtg::encode(rtg::info_of(rtg::from_rgbfb(m.cpu.d[0])), m.cpu.d[1]));
 }
 
 namespace {

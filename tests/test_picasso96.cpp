@@ -183,7 +183,7 @@ struct P96Rig : GfxRig {
         const DeepBitmap* deep = graphics.deep(bitmap);
         CHECK(deep != nullptr);
         const u32 bytes = hombre::bytes_per_pixel(deep->fmt);
-        return load(host(deep->pixels + y * deep->bytes_per_row + x * bytes), bytes);
+        return hombre::rtg::load(host(deep->pixels + y * deep->bytes_per_row + x * bytes), bytes);
     }
 
     u32 pen(u32 rp, u32 x, u32 y) {
@@ -899,6 +899,20 @@ void planar_bitmaps() {
     r.render_info(kArray, 4, RGBFB_A8R8G8B8);
     r.pixels(lvo::p96ReadPixelArray, 0, 0, rp, 1, 0, 1, 1);
     CHECK_EQ(r.get32(kArray), 0xFF6688BBu);
+    // Its pens go through the bitmap's palette, all but the one left out.
+    const u32 argb = r.alloc(4, 1, 32, 0, 0, RGBFB_A8R8G8B8);
+    const u32 to = r.rastport(argb);
+    r.cpu().a[0] = planar;
+    r.cpu().a[1] = to;
+    for (u32 i = 0; i < 4; ++i) {
+        r.cpu().d[i] = 0;
+    }
+    r.cpu().d[4] = 4;
+    r.cpu().d[5] = 1;
+    r.cpu().d[6] = 0;
+    CHECK_EQ(r.p96_call(lvo::p96BltBitMapTransparentRastPort), 1u);
+    CHECK_EQ(r.value(argb, 0, 0), 0u);
+    CHECK_EQ(r.value(argb, 1, 0), 0xFF6688BBu);
 }
 
 // The mode nearest to a size none holds.

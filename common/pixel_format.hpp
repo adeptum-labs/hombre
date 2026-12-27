@@ -42,6 +42,12 @@ constexpr u32 bytes_per_pixel(PixFmt fmt) {
     return fmt == PixFmt::Lut8 ? 1u : fmt == PixFmt::Rgb16 ? 2u : 4u;
 }
 
+// The bits of a pixel in memory, and those of its colour or pen.
+constexpr u32 pixel_bits(PixFmt fmt) { return bytes_per_pixel(fmt) * 8; }
+constexpr u32 colour_bits(PixFmt fmt) {
+    return fmt == PixFmt::Argb32 ? 24u : pixel_bits(fmt);
+}
+
 // The stored value of a colour; 0 for Lut8, whose pixels are pens.
 constexpr u32 encode_rgb(PixFmt fmt, u8 r, u8 g, u8 b) {
     switch (fmt) {
