@@ -407,6 +407,9 @@ void Graphics::blt_mask_bitmap_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i3
     blt_mask_bitmap_rastport_body(src_addr, sx, sy, rp, dx, dy, width, height, minterm, mask);
 }
 
+// The mask that stands for the source's own alpha.
+static constexpr u32 kSourceAlphaMask = 1;
+
 // body of: BltMaskBitMapRastPort blt_mask_bitmap_rastport
 void Graphics::blt_mask_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx,
                                              i32 dy, i32 width, i32 height, u32 minterm,
@@ -424,6 +427,13 @@ void Graphics::blt_mask_bitmap_rastport_body(u32 src_addr, i32 sx, i32 sy, u32 r
     if (!v.ok || src_addr == 0 ||
         !raster::load_bitmap(b, src_addr, src, raster::kMaxBlitBytesPerRow,
                              raster::kMaxBlitRows)) {
+        return;
+    }
+    if (mask == kSourceAlphaMask) {
+        const bool blended = src.deep && src.fmt == PixFmt::Argb32 && v.bitmap.deep;
+        blit(b, src_addr, sx, sy, v, &v.clip, dx + v.origin_x, dy + v.origin_y, width, height,
+             0xC0, b.r8(rp + ndk::rp_Mask), 0, 0,
+             blended ? SourceAlpha::Premultiplied : SourceAlpha::Ignored);
         return;
     }
     blit(b, src_addr, sx, sy, v, &v.clip, dx + v.origin_x, dy + v.origin_y, width, height,
@@ -446,7 +456,7 @@ void Graphics::blt_alpha_rastport(u32 src_addr, i32 sx, i32 sy, u32 rp, i32 dx, 
         return;
     }
     blit(b, src_addr, sx, sy, v, &v.clip, dx + v.origin_x, dy + v.origin_y, width, height,
-         0xC0, b.r8(rp + ndk::rp_Mask), 0, 0, true);
+         0xC0, b.r8(rp + ndk::rp_Mask), 0, 0, SourceAlpha::Straight);
 }
 
 // The part of a super bitmap a layer shows starts at the layer's scroll
@@ -527,13 +537,14 @@ void Graphics::sync_super_bitmap_body(u32 layer) {
 
 u32 Graphics::blit(Bus& b, u32 src_addr, i32 sx, i32 sy, const View& v, const raster::Clip* clip,
                    i32 dx, i32 dy, i32 width, i32 height, u32 minterm, u32 mask, u32 mask_addr,
-                   u32 mask_stride, bool alpha) {
+                   u32 mask_stride, SourceAlpha alpha) {
     raster::Bitmap src{};
     if (src_addr == 0 || !raster::load_bitmap(b, src_addr, src, raster::kMaxBlitBytesPerRow,
                                               raster::kMaxBlitRows)) {
         return 0;
     }
-    if (alpha && (!src.deep || src.fmt != PixFmt::Argb32 || !v.bitmap.deep)) {
+    if (alpha != SourceAlpha::Ignored &&
+        (!src.deep || src.fmt != PixFmt::Argb32 || !v.bitmap.deep)) {
         return 0;
     }
     const raster::Bitmap& dst = v.bitmap;
@@ -636,6 +647,22 @@ u32 Graphics::blit(Bus& b, u32 src_addr, i32 sx, i32 sy, const View& v, const ra
     return written;
 }
 
+// A colour part a premultiplied pixel puts over old.
+static u32 blend_scaled(u32 part, u32 old, u32 alpha) {
+    const u32 sum = part + image::remap::blend(0, static_cast<u8>(old), alpha);
+    return sum > 255 ? 255 : sum;
+}
+
+// The colour of a pixel before its alpha scaled it.
+static u32 unscaled(u32 rgb, u32 alpha) {
+    u32 out = 0;
+    for (u32 shift = 0; shift < 24 && alpha != 0; shift += 8) {
+        const u32 part = ((rgb >> shift & 0xFF) * 255 + alpha / 2) / alpha;
+        out |= (part > 255 ? 255 : part) << shift;
+    }
+    return out;
+}
+
 // The minterm's result for source B and destination C, bit by bit, as the
 // blitter computes it with A set.
 static u32 apply_minterm(u32 minterm, u32 src, u32 dst) {
@@ -658,7 +685,8 @@ static u32 apply_minterm(u32 minterm, u32 src, u32 dst) {
 void Graphics::blit_deep(Bus& b, const raster::Bitmap& src, i32 sx, i32 sy,
                          const raster::Bitmap& dst, const raster::Clip* clip, i32 dx, i32 dy,
                          i32 width, i32 height, u32 minterm, u32 mask, u32 mask_addr,
-                         u32 mask_stride, bool alpha) {
+                         u32 mask_stride, SourceAlpha source_alpha) {
+    const bool alpha = source_alpha != SourceAlpha::Ignored;
     const bool pens = !dst.deep || dst.fmt == PixFmt::Lut8;
     const bool stencil = mask_addr != 0;
     if (!stencil && !alpha && (minterm & 0xF0) == 0xC0 && clip == nullptr &&
@@ -715,9 +743,11 @@ void Graphics::blit_deep(Bus& b, const raster::Bitmap& src, i32 sx, i32 sy,
             const u32 source = sources[i];
             if (alpha) {
                 const u32 a = source >> 24;
-                const u32 srgb = source & 0x00FFFFFFu;
+                const bool scaled_by_alpha = source_alpha == SourceAlpha::Premultiplied;
                 if (dst.fmt == PixFmt::Lut8) {
                     if (a >= 128u) {
+                        const u32 rgb = source & 0x00FFFFFFu;
+                        const u32 srgb = scaled_by_alpha ? unscaled(rgb, a) : rgb;
                         raster::chunky::write_value(b, dst, ux, uy,
                                                     raster::chunky::rgb_value(dst, srgb));
                     }
@@ -727,9 +757,13 @@ void Graphics::blit_deep(Bus& b, const raster::Bitmap& src, i32 sx, i32 sy,
                 decode_rgb(src.fmt, source, sr, sg, sb);
                 const u32 old = raster::chunky::read_value(b, dst, ux, uy);
                 decode_rgb(dst.fmt, old, dr, dg, db);
-                const u32 red = image::remap::blend(sr, dr, a);
-                const u32 green = image::remap::blend(sg, dg, a);
-                const u32 blue = image::remap::blend(sb, db, a);
+                const auto over = [&](u8 part, u8 under) -> u32 {
+                    return scaled_by_alpha ? blend_scaled(part, under, a)
+                                           : image::remap::blend(part, under, a);
+                };
+                const u32 red = over(sr, dr);
+                const u32 green = over(sg, dg);
+                const u32 blue = over(sb, db);
                 const u32 result = dst.fmt == PixFmt::Argb32
                                        ? 0xFF000000u | (red << 16) | (green << 8) | blue
                                        : (red >> 3 << 11) | (green >> 2 << 5) | (blue >> 3);

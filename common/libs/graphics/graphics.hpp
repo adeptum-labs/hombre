@@ -288,7 +288,10 @@ public:
     // BltMaskBitMapRastPort: the same, but only where a bit of the one-plane
     // mask, as large as the source and indexed in its coordinates, is set.
     // Minterm 0x20 writes the inverted source, anything else the source.
-    // Nothing is drawn for a null mask.
+    // Nothing is drawn for a null mask. A mask of 1, no address of a plane,
+    // comes from programs that pass a truth value there to have the source's
+    // own alpha used: an ARGB32 source, whose colours are scaled by its
+    // alpha, is then blended, and any other source copied.
     // gate: BltMaskBitMapRastPort
     void blt_mask_bitmap_rastport(u32 src, i32 sx, i32 sy, u32 rp, i32 dx, i32 dy, i32 width,
                                   i32 height, u32 minterm, u32 mask);
@@ -612,13 +615,17 @@ private:
     // the colours of its 2^depth pens, or nullptr when it has too few planes
     // for text to be blended or Intuition knows no ColorMap for it.
     text_blend::Cache* blend_for(u32 bitmap_addr, u32 depth);
+    // What a blit does with a source's alpha: nothing, or blend by it, with
+    // colours that are whole or that it already scales.
+    enum class SourceAlpha : u8 { Ignored, Straight, Premultiplied };
     void blit_deep(native::Bus& b, const raster::Bitmap& src, i32 sx, i32 sy,
                    const raster::Bitmap& dst, const raster::Clip* clip, i32 dx, i32 dy,
                    i32 width, i32 height, u32 minterm, u32 mask, u32 mask_addr,
-                   u32 mask_stride, bool alpha);
+                   u32 mask_stride, SourceAlpha alpha);
     u32 blit(native::Bus& b, u32 src, i32 sx, i32 sy, const raster::RastPortView& v,
              const raster::Clip* clip, i32 dx, i32 dy, i32 width, i32 height, u32 minterm,
-             u32 mask, u32 mask_addr = 0, u32 mask_stride = 0, bool alpha = false);
+             u32 mask, u32 mask_addr = 0, u32 mask_stride = 0,
+             SourceAlpha alpha = SourceAlpha::Ignored);
     // A blit works on a row kBlitRun pixels at a time: blit_row_ holds them
     // from a source plane, a byte a pixel, blit_values_ from a deep source
     // or for a deep destination.

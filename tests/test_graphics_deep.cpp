@@ -570,6 +570,61 @@ void alpha_blit_blends_and_copies() {
     }
 }
 
+// A mask of 1, which is no address, stands for the source's own alpha, whose
+// colours it already scales.
+void mask_of_one_blends_by_alpha() {
+    GfxRig r;
+    const auto blt = [&](u32 source) {
+        r.cpu().a[0] = source;
+        r.cpu().a[1] = kRp;
+        r.cpu().a[2] = 1;
+        for (u32 i = 0; i < 4; ++i) {
+            r.cpu().d[i] = 0;
+        }
+        r.cpu().d[4] = 4;
+        r.cpu().d[5] = 1;
+        r.cpu().d[6] = 0xC0;
+        CHECK_EQ(r.call(Base::Graphics, lvo::BltMaskBitMapRastPort), ExitReason::Halt);
+    };
+    const u32 src = r.graphics.alloc_deep_bitmap(4, 1, PixFmt::Argb32);
+    const u32 pixels = r.graphics.deep(src)->pixels;
+    r.put32(pixels, 0x80800000u);
+    r.put32(pixels + 4, 0x00000000u);
+    r.put32(pixels + 8, 0xFF00FF00u);
+    r.put32(pixels + 12, 0x40FFFFFFu);  // brighter than its alpha allows
+
+    const u32 argb = r.graphics.alloc_deep_bitmap(4, 1, PixFmt::Argb32);
+    for (u32 x = 0; x < 4; ++x) {
+        r.put32(r.graphics.deep(argb)->pixels + x * 4, 0xFF0000FFu);
+    }
+    rastport(r, kRp, argb);
+    blt(src);
+    CHECK_EQ(value_at(r, argb, 0, 0), 0xFF80007Fu);
+    CHECK_EQ(value_at(r, argb, 1, 0), 0xFF0000FFu);
+    CHECK_EQ(value_at(r, argb, 2, 0), 0xFF00FF00u);
+    CHECK_EQ(value_at(r, argb, 3, 0), 0xFFFFFFFFu);
+
+    // Pens take the colour as it was before it was scaled.
+    u32 palette[256] = {};
+    palette[1] = 0xFF0000;
+    palette[2] = 0x800000;
+    const u32 lut = r.graphics.alloc_deep_bitmap(4, 1, PixFmt::Lut8);
+    r.graphics.deep(lut)->palette = palette;
+    r.put8(r.graphics.deep(lut)->pixels + 1, 5);
+    rastport(r, kRp, lut);
+    blt(src);
+    CHECK_EQ(value_at(r, lut, 0, 0), 1u);
+    CHECK_EQ(value_at(r, lut, 1, 0), 5u);
+
+    // A source without alpha is copied.
+    const u32 rgb16 = r.graphics.alloc_deep_bitmap(4, 1, PixFmt::Rgb16);
+    r.put16(r.graphics.deep(rgb16)->pixels + 2, 0xF800);
+    rastport(r, kRp, argb);
+    blt(rgb16);
+    CHECK_EQ(value_at(r, argb, 0, 0) & 0xFFFFFF, 0u);
+    CHECK_EQ(value_at(r, argb, 1, 0) & 0xFFFFFF, 0xFF0000u);
+}
+
 // The pen of pixel (x, y) in the large bitmaps below.
 u32 big_pen(u32 x, u32 y) { return (x * 3 + y) % 4; }
 
@@ -798,6 +853,7 @@ int main() {
     blt_bitmap_rastport_overlapping_to_the_right();
     blt_mask_bitmap_rastport_on_deep();
     alpha_blit_blends_and_copies();
+    mask_of_one_blends_by_alpha();
     blits_read_bitmaps_past_4096_pixels();
     wide_copies_across_themselves();
     return check::finish("test_graphics_deep");
