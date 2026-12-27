@@ -1002,6 +1002,10 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
 
 // body of: CloseWindow close_window
 void Intuition::close_window_body(u32 window) {
+    // Its active gadget ends first, and closes what it has open.
+    if (custom_.gadget != 0 && custom_.window == window) {
+        abort_custom_gadget();
+    }
     const WindowRecord* rec = window_open(window) ? find_window_record(window) : nullptr;
     if (rec == nullptr) {
         std::erase(windows_, window);
