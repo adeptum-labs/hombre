@@ -232,6 +232,25 @@ bool TextEdit::erase_to(Move move) {
     return replace(std::min(to, cursor_), std::max(to, cursor_), nullptr, 0, false);
 }
 
+bool TextEdit::become(const u8* chars, u32 length, u32 cursor) {
+    Chars next;
+    if (!next.copy(chars, length)) {
+        return false;
+    }
+    keep_to_most(next);
+    if (next == text_) {
+        set_cursor(cursor);
+        return false;
+    }
+    if (!save(undo_, text_, cursor_)) {
+        return false;
+    }
+    redo_.clear();
+    text_ = std::move(next);
+    set_cursor(cursor);
+    return true;
+}
+
 bool TextEdit::clear() { return replace(0, length(), nullptr, 0, false); }
 
 void TextEdit::take(Saved&& saved) {
@@ -289,13 +308,45 @@ bool TextEdit::restore() {
     return true;
 }
 
+TextLine TextEdit::line() const {
+    TextLine line{text_, cursor_, anchor_, shown_, replacing_};
+    if (veil_ != 0 && !text_.empty()) {
+        Chars veiled;
+        u8* to = nullptr;
+        // Without the memory for it nothing is shown.
+        if (veiled.start(text_.size(), to)) {
+            std::fill_n(to, text_.size(), veil_);
+        } else {
+            line.cursor = line.anchor = line.shown = 0;
+        }
+        line.text = std::move(veiled);
+    }
+    return line;
+}
+
 u32 TextEdit::first_shown(const Canvas& c, const Font& font, i32 room) {
+    shown_ = line().first_shown(c, font, room);
+    return shown_;
+}
+
+u32 TextEdit::place_at(const Canvas& c, const Font& font, i32 x) const {
+    return line().place_at(c, font, Rect{0, 0, -1, -1}, Align::Start, false, x);
+}
+
+void TextEdit::paint(const Canvas& c, const Font& font, const Rect& box, Align align, bool active,
+                     bool disabled) {
+    TextLine now = line();
+    now.paint(c, font, box, align, active, disabled);
+    shown_ = now.shown;
+}
+
+u32 TextLine::first_shown(const Canvas& c, const Font& font, i32 room) {
     // The first character from which on those up to to fit.
     const auto fitting = [&](u32 to) {
         i32 left = std::max(0, room - kCursorWidth);
         u32 from = to;
         while (from > 0) {
-            left -= text_width(c, font, Text{text_.data() + from - 1, 1, -1});
+            left -= text_width(c, font, Text{text.data() + from - 1, 1, -1});
             if (left < 0) {
                 break;
             }
@@ -303,16 +354,37 @@ u32 TextEdit::first_shown(const Canvas& c, const Font& font, i32 room) {
         }
         return from;
     };
-    shown_ = std::max(std::min(shown_, cursor_), fitting(cursor_));
+    shown = std::max(std::min(shown, cursor), fitting(cursor));
     // Room that fell free on the right is filled from the left again.
-    shown_ = std::min(shown_, fitting(length()));
-    return shown_;
+    shown = std::min(shown, fitting(length()));
+    return shown;
 }
 
-u32 TextEdit::place_at(const Canvas& c, const Font& font, i32 x) const {
-    u32 at = std::min(shown_, length());
+TextLine::Fit TextLine::fit(const Canvas& c, const Font& font, const Rect& box, Align align,
+                            bool active) const {
+    const i32 room = width_of(box);
+    if (shown >= length() || room <= 0) {
+        const i32 rest = std::max(0, room - (active ? kCursorWidth : 0));
+        return {length(), box.x0 + (align == Align::Start ? 0
+                                    : align == Align::End ? rest
+                                                          : rest / 2)};
+    }
+    const u8* const from = text.data() + shown;
+    const u32 count = c.surface.text_fit(c.surface.ctx, font.id, from, length() - shown, room);
+    const i32 rest = std::max(0, room - text_width(c, font, Text{from, count, -1}) -
+                                     (active ? kCursorWidth : 0));
+    return {shown + count, box.x0 + (shown != 0 || align == Align::Start ? 0
+                                     : align == Align::End              ? rest
+                                                                        : rest / 2)};
+}
+
+u32 TextLine::place_at(const Canvas& c, const Font& font, const Rect& box, Align align,
+                       bool active, i32 x) {
+    shown = std::min(shown, length());
+    x -= align == Align::Start ? box.x0 : fit(c, font, box, align, active).left;
+    u32 at = shown;
     while (at < length()) {
-        const i32 wide = text_width(c, font, Text{text_.data() + at, 1, -1});
+        const i32 wide = text_width(c, font, Text{text.data() + at, 1, -1});
         if (x < (wide + 1) / 2) {
             break;
         }
@@ -322,52 +394,49 @@ u32 TextEdit::place_at(const Canvas& c, const Font& font, i32 x) const {
     return at;
 }
 
-void TextEdit::paint(const Canvas& c, const Font& font, const Rect& box, Align align, bool active,
+void TextLine::paint(const Canvas& c, const Font& font, const Rect& box, Align align, bool active,
                      bool disabled) {
-    paint_fill(c, box, pen_of(c, Role::Ground));
+    paint_fill(c, box, ground >= 0 ? static_cast<u8>(ground) : pen_of(c, Role::Ground));
     const i32 room = width_of(box);
     if (room <= 0 || height_of(box) < font.height) {
         return;
     }
     const u32 from = first_shown(c, font, room);
+    const Fit fitted = fit(c, font, box, align, active);
+    const u32 fits = fitted.end;
+    const i32 left = fitted.left;
     const auto width = [&](u32 to) {
-        return text_width(c, font, Text{text_.data() + from, to - from, -1});
+        return text_width(c, font, Text{text.data() + from, to - from, -1});
     };
-    const u32 fits =
-        from + (length() == from ? 0
-                                 : c.surface.text_fit(c.surface.ctx, font.id, text_.data() + from,
-                                                      length() - from, room));
-    const i32 rest = std::max(0, room - width(fits) - (active ? kCursorWidth : 0));
-    const i32 left = box.x0 + (from != 0 || align == Align::Start ? 0
-                               : align == Align::End              ? rest
-                                                                  : rest / 2);
     const i32 top = box.y0 + (height_of(box) - font.height) / 2;
     const auto part = [&](u32 first, u32 last, u8 pen) {
         if (first < last) {
             c.surface.text(c.surface.ctx, font.id, left + width(first), top + font.baseline, pen,
-                           text_.data() + first, last - first);
+                           text.data() + first, last - first);
         }
     };
-    const u8 ink = disabled ? pen_of(c, Role::GhostText) : pen_of(c, Role::Text);
+    const u8 pen = disabled   ? pen_of(c, Role::GhostText)
+                   : ink >= 0 ? static_cast<u8>(ink)
+                              : pen_of(c, Role::Text);
     const u32 first = std::clamp(mark_first(), from, fits);
     const u32 last = std::clamp(mark_last(), first, fits);
     if (active && first < last) {
         const Rect lit{left + width(first), top, left + width(last) - 1, top + font.height - 1};
         paint_fill(c, lit, pen_of(c, Role::Selected));
-        part(from, first, ink);
+        part(from, first, pen);
         part(first, last, pen_of(c, Role::SelectedText));
-        part(last, fits, ink);
+        part(last, fits, pen);
     } else {
-        part(from, fits, ink);
+        part(from, fits, pen);
     }
-    if (active && !marked() && cursor_ >= from && cursor_ <= fits) {
+    if (active && cursor == anchor && cursor >= from && cursor <= fits) {
         // A bar before the character or, typing over it, a block under it.
-        const i32 x = std::min(left + width(cursor_), box.x1);
-        const bool block = replacing_ && cursor_ < fits;
-        const i32 x1 = block ? left + width(cursor_ + 1) - 1 : std::min(x + kCursorWidth - 1, box.x1);
+        const i32 x = std::min(left + width(cursor), box.x1);
+        const bool block = replacing && cursor < fits;
+        const i32 x1 = block ? left + width(cursor + 1) - 1 : std::min(x + kCursorWidth - 1, box.x1);
         paint_fill(c, Rect{x, top, x1, top + font.height - 1}, pen_of(c, Role::Selected));
         if (block) {
-            part(cursor_, cursor_ + 1, pen_of(c, Role::SelectedText));
+            part(cursor, cursor + 1, pen_of(c, Role::SelectedText));
         }
     }
     if (disabled && !themed(c)) {

@@ -33,6 +33,41 @@
 
 namespace hombre::sombrero {
 
+// The line as it is drawn. A copy shares the characters, so that its owner
+// can draw it while the text it was taken from changes or goes away.
+struct TextLine {
+    Chars text;
+    u32 cursor = 0;
+    u32 anchor = 0;
+    u32 shown = 0;  // the first character shown
+    bool replacing = false;
+    // The pens to use instead of the skin's, -1 for those.
+    i32 ink = -1;
+    i32 ground = -1;
+
+    u32 length() const { return text.size(); }
+    u32 mark_first() const { return cursor < anchor ? cursor : anchor; }
+    u32 mark_last() const { return cursor < anchor ? anchor : cursor; }
+
+    // The first character shown in room pixels: scrolled only as far as
+    // the cursor needs.
+    u32 first_shown(const Canvas&, const Font&, i32 room);
+    // The character place nearest to x, in a line painted in the box.
+    u32 place_at(const Canvas&, const Font&, const Rect& box, Align, bool active, i32 x);
+    // The text inside the box, with what is marked and, with active, the
+    // cursor. The box is cleared.
+    void paint(const Canvas&, const Font&, const Rect&, Align, bool active, bool disabled);
+
+private:
+    // How far the characters from the first one shown fit, and where they
+    // start.
+    struct Fit {
+        u32 end = 0;
+        i32 left = 0;
+    };
+    Fit fit(const Canvas&, const Font&, const Rect&, Align, bool active) const;
+};
+
 class TextEdit {
 public:
     // Whether the text may become this, asked before every change by the
@@ -47,6 +82,9 @@ public:
     void set_most(u32 characters);
     void set_accept(Accept accept, void* ctx);
     void set_replacing(bool on) { replacing_ = on; }  // typing over what is there
+    // A character shown in place of each of the text's, 0 for none: for a
+    // password.
+    void set_veil(u8 character) { veil_ = character; }
 
     const u8* text() const { return text_.data(); }
     u32 length() const { return text_.size(); }
@@ -76,6 +114,9 @@ public:
     bool erase_to(Move); // from the cursor to where a move would take it
     bool erase_marked();
     bool clear();
+    // The text becomes this one, as one change by the user that is not
+    // asked for: what an owner's own editing made of it.
+    bool become(const u8* chars, u32 length, u32 cursor);
 
     bool undo();
     bool redo();
@@ -84,13 +125,12 @@ public:
     // The text as it was at begin.
     bool restore();
 
-    // The first character shown in room pixels: scrolled only as far as
-    // the cursor needs.
+    // The line to draw, and the place it was scrolled to by that.
+    TextLine line() const;
+    void set_shown(u32 first) { shown_ = first; }
     u32 first_shown(const Canvas&, const Font&, i32 room);
     // The character place nearest to x pixels from the first one shown.
     u32 place_at(const Canvas&, const Font&, i32 x) const;
-    // The text inside the box, with what is marked and, with active, the
-    // cursor. The box is cleared.
     void paint(const Canvas&, const Font&, const Rect&, Align, bool active, bool disabled);
 
 private:
@@ -115,6 +155,7 @@ private:
     u32 shown_ = 0;
     u32 most_ = 0;
     bool replacing_ = false;
+    u8 veil_ = 0;
     bool typing_ = false;  // the last change was typing, which is undone as one
     u32 typed_at_ = 0;
     Accept accept_ = nullptr;

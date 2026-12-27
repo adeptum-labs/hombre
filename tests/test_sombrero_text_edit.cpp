@@ -204,6 +204,68 @@ void test_showing() {
     }
 }
 
+void test_places_in_an_aligned_line() {
+    Picture p(80, 20);
+    const Canvas c = p.canvas();
+    const Rect box{5, 3, 70, 16};
+    TextEdit e;
+    set(e, "abc");
+    // Three characters of eight pixels in 66, with room for the cursor.
+    CHECK_EQ(e.line().place_at(c, Font{}, box, Align::Start, true, 5 + 9), 1u);
+    CHECK_EQ(e.line().place_at(c, Font{}, box, Align::End, true, 45), 0u);
+    CHECK_EQ(e.line().place_at(c, Font{}, box, Align::End, true, 45 + 17), 2u);
+    CHECK_EQ(e.line().place_at(c, Font{}, box, Align::Centre, true, 25 + 9), 1u);
+    CHECK_EQ(e.line().place_at(c, Font{}, box, Align::Centre, true, 79), 3u);
+}
+
+void test_a_veiled_line() {
+    Picture p(80, 20);
+    TextEdit e;
+    set(e, "word");
+    e.set_veil('*');
+    e.paint(p.canvas(), Font{}, Rect{5, 3, 70, 16}, Align::Start, false, false);
+    CHECK_EQ(p.drawn.size(), 1u);
+    CHECK(p.drawn[0].text == "****");
+    CHECK(text(e) == "word");
+    p.drawn.clear();
+    {
+        const FailingMemory none(0);
+        e.paint(p.canvas(), Font{}, Rect{5, 3, 70, 16}, Align::Start, true, false);
+    }
+    CHECK(p.drawn.empty());
+}
+
+void test_a_line_outlives_the_text() {
+    Picture p(80, 20);
+    TextEdit e;
+    set(e, "word");
+    TextLine line = e.line();
+    line.ink = 7;
+    line.ground = 9;
+    e = TextEdit{};
+    line.paint(p.canvas(), Font{}, Rect{5, 3, 70, 16}, Align::Start, false, false);
+    CHECK(p.drawn[0].text == "word");
+    CHECK_EQ(p.drawn[0].pen, 7);
+    CHECK_EQ(p.at(70, 16), 9);
+}
+
+void test_becoming() {
+    TextEdit e;
+    set(e, "one");
+    CHECK(e.become(chars("two!"), 4, 3));
+    CHECK(text(e) == "two!");
+    CHECK_EQ(e.cursor(), 3u);
+    CHECK(!e.become(chars("two!"), 4, 1));
+    CHECK_EQ(e.cursor(), 1u);
+    CHECK(e.undo());
+    CHECK(text(e) == "one");
+    CHECK(!e.undo());
+    e.set_most(2);
+    CHECK(e.become(chars("three"), 5, 5));
+    CHECK(text(e) == "th");
+    CHECK_EQ(e.cursor(), 2u);
+}
+
 void test_without_memory() {
     TextEdit e;
     set(e, "abc");
@@ -253,6 +315,10 @@ int main() {
     test_undo();
     test_limits();
     test_showing();
+    test_places_in_an_aligned_line();
+    test_a_veiled_line();
+    test_a_line_outlives_the_text();
+    test_becoming();
     test_without_memory();
     test_undo_of_a_long_text_ends();
     return check::finish("test_sombrero_text_edit");
