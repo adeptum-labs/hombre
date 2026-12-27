@@ -48,6 +48,11 @@ BACKDROPS_HDF := $(BUILD)/backdrops.hdf
 PNGICONS_DIR := $(BUILD)/pngicons
 PNGICONS_HDF := $(BUILD)/pngicons.hdf
 PNGICONS_PPM := $(abspath $(BUILD))/pngicons.ppm
+# The hard disks of the listtest boot checks, with the test disk's files and
+# with a Workbench disk's.
+LISTTEST_HDF      := $(BUILD)/listtest.hdf
+LISTTEST_PICS_HDF := $(BUILD)/listtest-pics.hdf
+LISTTEST_SHOTS    := $(abspath $(BUILD))/listtest
 # The icons and the hard disk of the list view boot check.
 LISTVIEW_DIR := $(BUILD)/listview
 LISTVIEW_HDF := $(BUILD)/listview.hdf
@@ -2190,6 +2195,47 @@ check-form-clip:
 	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
 endif
 
+# Runs listtest: the pointer uses the bar, sorts the rows the other way by a
+# click on their title, clicks a row twice, holds the scroller's arrow and
+# ends the program with the bar's Quit. With a Workbench 3.1 disk in DISK,
+# check-listtest-picture runs it where that disk's datatypes.library reads
+# the picture of the bar and the rows; its colours must be on the screen.
+LISTTEST_ABSENT := --absent "panic:" --absent "listtest: failed" --absent "unimplemented LVO" \
+                   --absent "exec: FreeMem of"
+LISTTEST_CLICK  := mouse_button 1;mouse_button 0
+LISTTEST_MOUSE  := mouse_move -103 -116;$(LISTTEST_CLICK);$(MONITOR_STEP);\
+    mouse_move -17 16;$(LISTTEST_CLICK);$(MONITOR_STEP);\
+    mouse_move 0 26;$(LISTTEST_CLICK);$(LISTTEST_CLICK);$(MONITOR_STEP);\
+    mouse_move 121 55;mouse_move 121 56;mouse_button 1;$(MONITOR_STEP);mouse_button 0;\
+    $(MONITOR_STEP);screendump $(LISTTEST_SHOTS)-1.ppm;\
+    mouse_move -92 -76;mouse_move -92 -77;$(LISTTEST_CLICK)
+
+check-listtest: image $(LISTTEST_HDF)
+	rm -f $(LISTTEST_SHOTS)-1.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --no-disk --hdf $(LISTTEST_HDF) \
+	    --keys "l i s t t e s t ret" \
+	    --mouse-after "listtest: ready" --mouse "$(LISTTEST_MOUSE)" \
+	    $(LISTTEST_ABSENT) \
+	    "listtest: picture 0 wide" "listtest: button 2" "listtest: row 65535" \
+	    "listtest: event 128" "listtest: row 3" "listtest: event 1" "listtest: event 16" \
+	    "listtest: scroller at 4" "listtest: closed" "m68k: C:listtest returned 0"
+
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-listtest-picture: image $(LISTTEST_PICS_HDF)
+	rm -f $(LISTTEST_SHOTS)-2.ppm
+	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --no-disk --hdf $(LISTTEST_PICS_HDF) \
+	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret l i s t t e s t ret" \
+	    --mouse-after "listtest: ready" \
+	    --mouse "$(MONITOR_STEP);screendump $(LISTTEST_SHOTS)-2.ppm;mouse_move -62 -110;$(LISTTEST_CLICK)" \
+	    $(LISTTEST_ABSENT) \
+	    "png.datatype: 16x16 loaded" "listtest: picture 16 wide" "listtest: closed" \
+	    "m68k: C:listtest returned 0"
+	python3 -I tools/ppm_colours.py $(LISTTEST_SHOTS)-2.ppm 3FFFBF BF007F
+else
+check-listtest-picture:
+	@echo "set DISK=<path to a Workbench 3.1 .dms or .adf>" >&2; exit 1
+endif
+
 # Runs directdraw from the shell: a borderless backdrop window on its own
 # screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
 # the red pen 1 it filled with the processor.
@@ -4011,6 +4057,15 @@ $(PNGICONS_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK) $(BUILD)/m68k/wbtest.hunk
 	         --add DH0:WBStartup/wbpng=$(BUILD)/m68k/wbtest.hunk \
 	         --add DH0:WBStartup/wbpng.info=$(PNGICONS_DIR)/wbpng.info \
 	         $@ $(TEST_DISK)
+
+$(LISTTEST_HDF): $(MKHDF) $(TEST_DISK) $(BUILD)/m68k/listtest.hunk
+	$(MKHDF) --add DH0:C/listtest=$(BUILD)/m68k/listtest.hunk $@ $(TEST_DISK)
+
+$(LISTTEST_PICS_HDF): $(MKHDF) $(MKPICDISK) $(BUILD)/m68k/listtest.hunk
+	@mkdir -p $(BACKDROP_DIR)
+	$(MKPICDISK) --backdrops $(BACKDROP_DIR)
+	$(MKHDF) --add DH0:C/listtest=$(BUILD)/m68k/listtest.hunk \
+	         --add DH0:Pics/Tile.png=$(BACKDROP_DIR)/Tile.png $@ "$(DISK)"
 
 # The list view boot check's hard disk: the test disk's own files and a
 # Disk.info that opens the volume's window as a list of names.
