@@ -675,7 +675,7 @@ void Button::render(Bus& b, u32 object, u32 msg) {
         intuition_->draw_image_state(rp, image, x - word(b, image + ig_LeftEdge),
                                      y - word(b, image + ig_TopEdge), look, draw_info);
     }
-    if (state.disabled && records_.find(object) != nullptr) {
+    if (state.disabled && !ghosts_itself(image) && records_.find(object) != nullptr) {
         Painter painter(b, *intuition_, *graphics_, rp, draw_info);
         if (painter.ok() && (!themed(painter.canvas()) || image != 0 || r.bitmap != 0)) {
             paint_ghost(painter.canvas(), room);

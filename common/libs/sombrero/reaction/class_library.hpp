@@ -126,6 +126,9 @@ protected:
     void gone(u32 object);
     // OM_GET through the object's class.
     u32 attr_of(u32 object, u32 attr, u32 otherwise = 0);
+    // Whether the image is an object that has a look of its own when it is
+    // disabled, and needs no dots over it.
+    bool ghosts_itself(u32 image);
     // The font of a GA_TextAttr or IA_Font item, 0 for other tags.
     u32 open_font_for(const Tags&);
 

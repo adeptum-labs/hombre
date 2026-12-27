@@ -109,6 +109,10 @@ u32 ClassLibrary::attr_of(u32 object, u32 attr, u32 otherwise) {
     return b.ok() ? value : otherwise;
 }
 
+bool ClassLibrary::ghosts_itself(u32 image) {
+    return image != 0 && boopsi().is_object(image) && attr_of(image, IA_SupportsDisable) != 0;
+}
+
 u32 ClassLibrary::open_font_for(const Tags& t) {
     return (t.tag == ndk::GA_TextAttr || t.tag == IA_Font) && t.data != 0
                ? graphics_->open_font(t.data)
