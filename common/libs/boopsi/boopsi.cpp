@@ -859,6 +859,9 @@ u32 Boopsi::root_dispatch(u32 cl, u32 object, u32 msg) {
         if (true_class == 0) {
             return 0;
         }
+        if (dispose_hook_ != nullptr) {
+            dispose_hook_(dispose_hook_ctx_, object);
+        }
         const u32 count = b.r32(true_class + cl_ObjectCount);
         b.w32(true_class + cl_ObjectCount, count != 0 ? count - 1 : 0);
         exec_->free_mem(object - Object_SIZEOF, object_bytes(true_class));

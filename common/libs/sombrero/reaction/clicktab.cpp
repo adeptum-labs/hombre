@@ -657,7 +657,7 @@ u32 ClickTab::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         // A page gadget goes with the tabs, as a group's children do.
         if (const u32 page = has_object ? self.own_page(b, object) : 0; page != 0) {
             b.w32(data + kCtPageGroup, 0);
-            boopsi.dispose_object(page);
+            self.layout_->release(page, object, true);
         }
         self.dispose_data(b, object);
         self.gone(object);
@@ -1012,7 +1012,7 @@ void ClickTab::set_page_active(u32 object, bool on) {
 void ClickTab::set_page(Bus& b, u32 object, u32 page) {
     const u32 data = data_of(object);
     if (const u32 old = own_page(b, object); old != 0 && old != page) {
-        layout_->leave(old);
+        layout_->release(old, object, false);
     }
     // A page gadget that the tabs are themselves in would go round.
     if (layout_ != nullptr && layout_->is_group(page) && !layout_->enter(page, object)) {

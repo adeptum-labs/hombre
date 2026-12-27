@@ -91,21 +91,33 @@ public:
     // An object of the toolkit is disposed of: no group keeps it.
     // helper: for the other classes
     void forget(u32 object);
-    // What the object is in: its group, or the tab gadget a page gadget
-    // belongs to. 0 for none. An object is in one container only, and none
-    // is in itself, however far up, so every way up ends.
+    // Who disposes of the object: the group it is a child or a label of, the
+    // tab gadget a page gadget belongs to, or the window object a layout is
+    // in. 0 for none. An object has one owner at a time and never owns
+    // itself, however far up, so every way up ends. Only release disposes
+    // of what is owned, and only for the owner.
+    // helper: reads state
+    u32 holder(u32 object) const {
+        const Place* up = up_.find(object);
+        return up != nullptr ? up->owner : 0;
+    }
+    // The owner if it is a gadget, which passes on layouts, drawings and
+    // input: 0 for the outermost group.
     // helper: reads state
     u32 container(u32 object) const {
-        const u32* up = up_.find(object);
-        return up != nullptr ? *up : 0;
+        const Place* up = up_.find(object);
+        return up != nullptr && !up->in_window ? up->owner : 0;
     }
-    // Puts the object into the container, out of the group it was in. False,
-    // with nothing changed, when the container is in the object or there is
-    // no memory.
+    // Gives the object to the owner; the one before knows of it no more.
+    // False, with nothing changed, when the object owns the owner or there
+    // is no memory.
     // helper: for the other classes
-    bool enter(u32 object, u32 container);
+    bool enter(u32 object, u32 owner, bool in_window = false);
+    // The owner lets go of the object, which is disposed of if asked. An
+    // object that has gone or has another owner by now is left alone. As it
+    // may run a program's code, so may this.
     // helper: for the other classes
-    void leave(u32 object) { up_.remove(object); }
+    void release(u32 object, u32 owner, bool dispose);
     // The child, at any depth, that ended the last input with GMR_VERIFY.
     // helper: for the classes a group is in
     u32 verified(u32 group);
@@ -229,7 +241,11 @@ private:
     // the id at when that is not 0.
     u32 add(u32 group, u32 object, bool image, u32 at = 0);
     void remove(u32 group, u32 object);
-    void drop(const Child&);
+    // Takes the object out of its owner's children and labels.
+    void detach(u32 object);
+    static void erase(Record&, u32 at);
+    // The label and the object of a child that left the group.
+    void drop(u32 group, const Child&);
 
     bool domain_of(u32 object, u32 which, const Ask&, i32& width, i32& height);
     sombrero::Group group_of(native::Bus& b, u32 group, const Settings&, u32 draw_info);
@@ -268,7 +284,11 @@ private:
     static constexpr u32 kMostNested = 1024;
 
     Records<Record> records_;
-    Records<u32> up_;  // of each child, label and page gadget
+    struct Place {
+        u32 owner = 0;
+        bool in_window = false;
+    };
+    Records<Place> up_;  // of each object that has an owner
     std::vector<ClassLibrary*> family_;
 };
 

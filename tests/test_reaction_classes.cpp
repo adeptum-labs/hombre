@@ -509,7 +509,7 @@ void bad_lists_and_pointers_do_no_harm() {
     }
 }
 
-// --- groups in circles, groups without end ----------------------------------
+// --- one owner for each object ----------------------------------------------
 
 u32 tabs_with(ReactionRig& s, u32 page) {
     const u32 labels = s.guest(16);
@@ -518,6 +518,98 @@ u32 tabs_with(ReactionRig& s, u32 page) {
     return s.make(s.classes.tabs.CLICKTAB_GetClass(),
                   {{ClickTab::kLabels, labels}, {ClickTab::kPageGroup, page}});
 }
+
+struct Watched {
+    u32 label;
+    u32 page;
+    u32 plain;
+};
+
+Watched watched_classes(ReactionRig& s) {
+    return {s.watched(s.classes.label.LABEL_GetClass(), "watchedlabel"),
+            s.watched(s.classes.layout.PAGE_GetClass(), "watchedpage"),
+            s.watched(s.boopsi().find_class_named("buttongclass"), "watchedplain")};
+}
+
+void a_label_that_moves_has_one_owner() {
+    ReactionRig s;
+    const Watched w = watched_classes(s);
+    const u32 label = s.make(w.label, {{LABEL_Text, s.str("Label")}});
+    const u32 page = s.make(w.page, {});
+    const u32 first = s.column({{LAYOUT_AddChild, s.button("One", 1)},
+                                {CHILD_Label, label},
+                                {LAYOUT_AddChild, s.button("Two", 2)},
+                                {CHILD_Label, page}});
+    const u32 second = s.column({{LAYOUT_AddImage, label}});
+    const u32 tabs = tabs_with(s, page);
+    s.set(second, {{LAYOUT_AddChild, tabs}});
+    s.boopsi().dispose_object(first);
+    CHECK(!s.is_gone(label));
+    CHECK(!s.is_gone(page));
+    s.boopsi().dispose_object(second);
+    CHECK(s.is_gone(label));
+    CHECK(s.is_gone(page));
+}
+
+void a_page_that_moves_has_one_owner() {
+    ReactionRig s;
+    const Watched w = watched_classes(s);
+    const u32 page = s.make(w.page, {});
+    const u32 tabs = tabs_with(s, page);
+    const u32 group = s.column({{LAYOUT_AddChild, page}});
+    s.boopsi().dispose_object(tabs);
+    CHECK(!s.is_gone(page));
+    s.boopsi().dispose_object(group);
+    CHECK(s.is_gone(page));
+}
+
+// While a group is disposed of, what it holds may go elsewhere, or away.
+void children_leave_a_group_that_is_disposed_of() {
+    for (const bool plain : {false, true}) {
+        for (const bool move : {false, true}) {
+            for (const bool whole : {false, true}) {
+                ReactionRig s;
+                const Watched w = watched_classes(s);
+                const u32 label = s.make(w.label, {{LABEL_Text, s.str("Label")}});
+                const u32 own = s.button("Own", 1);
+                const u32 other = plain ? s.make(w.plain, {}) : s.button("Other", 2);
+                const u32 haven = s.column({});
+                const u32 group = s.column({{LAYOUT_AddChild, own},
+                                            {CHILD_Label, label},
+                                            {LAYOUT_AddChild, other}});
+                s.on_dispose = [&](u32 object) {
+                    if (object != label) {
+                        return;
+                    }
+                    for (const u32 one : {own, other}) {
+                        if (move) {
+                            s.set(haven, {{LAYOUT_AddChild, one}});
+                        } else {
+                            s.boopsi().dispose_object(one);
+                        }
+                    }
+                };
+                if (whole) {
+                    s.boopsi().dispose_object(group);
+                } else {
+                    s.set(group, {{LAYOUT_RemoveChild, own}});
+                }
+                CHECK(s.is_gone(label));
+                CHECK_EQ(s.is_gone(own), !move);
+                CHECK_EQ(s.is_gone(other), !move);
+                if (!whole) {
+                    s.boopsi().dispose_object(group);
+                }
+                CHECK_EQ(s.is_gone(other), !move);
+                s.boopsi().dispose_object(haven);
+                CHECK(s.is_gone(own));
+                CHECK(s.is_gone(other));
+            }
+        }
+    }
+}
+
+// --- groups in circles, groups without end ----------------------------------
 
 // All that walks up or down the groups, on what root holds.
 void use(ReactionRig& s, u32 root, u32 leaf) {
@@ -760,6 +852,9 @@ int main() {
     classes_made_from_these_work_in_a_group();
     an_object_goes_while_its_group_works();
     bad_lists_and_pointers_do_no_harm();
+    a_label_that_moves_has_one_owner();
+    a_page_that_moves_has_one_owner();
+    children_leave_a_group_that_is_disposed_of();
     tabs_are_not_in_their_own_page();
     a_group_is_not_in_itself_however_far_down();
     a_page_written_into_the_tabs_is_not_followed();

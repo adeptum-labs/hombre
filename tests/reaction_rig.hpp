@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -63,12 +64,17 @@ public:
     u32 window = 0;
     u32 button_class = 0;
     std::vector<u32> gone;
+    // Run when a watched object is disposed of, before its class does it.
+    std::function<void(u32)> on_dispose;
 
     static u32 watch(void* ctx, u32 cl, u32 object, u32 msg) {
         ReactionRig& rig = *static_cast<ReactionRig*>(ctx);
         if (rig.r.get32(msg) == OM_DISPOSE) {
             CHECK(!rig.is_gone(object));
             rig.gone.push_back(object);
+            if (rig.on_dispose) {
+                rig.on_dispose(object);
+            }
         }
         return rig.boopsi().call_super(cl, object, msg);
     }
@@ -125,16 +131,19 @@ public:
     u32 button(const char* text, u32 id, TagList tags = {}) {
         tags.insert(tags.begin(), {{GA_Text, str(text)}, {GA_ID, id}, {GA_RelVerify, 1}});
         if (button_class == 0) {
-            button_class = boopsi().make_native_class(
-                "watchedbutton", classes.button.BUTTON_GetClass(), 0, watch, this);
+            button_class = watched(classes.button.BUTTON_GetClass(), "watchedbutton");
         }
         const u32 object = make(button_class, tags);
         std::erase(gone, object);
         return object;
     }
-    // Whether the button was disposed of.
-    bool is_gone(u32 button) const {
-        return std::find(gone.begin(), gone.end(), button) != gone.end();
+    // A class made from super whose objects is_gone tells of.
+    u32 watched(u32 super, const char* name) {
+        return boopsi().make_native_class(name, super, 0, watch, this);
+    }
+    // Whether the object of a watched class was disposed of.
+    bool is_gone(u32 object) const {
+        return std::find(gone.begin(), gone.end(), object) != gone.end();
     }
     u32 label(const char* text, TagList tags = {}) {
         tags.push_back({LABEL_Text, str(text)});

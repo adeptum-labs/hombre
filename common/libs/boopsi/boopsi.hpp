@@ -459,6 +459,15 @@ public:
         idcmp_update_hook_ctx_ = ctx;
     }
 
+    // Called by rootclass with every object that is disposed of, before its
+    // memory is freed. It must run no code of a program's.
+    using DisposeHook = void (*)(void* ctx, u32 object);
+    // helper: sets Hombre up
+    void set_dispose_hook(DisposeHook hook, void* ctx) {
+        dispose_hook_ = hook;
+        dispose_hook_ctx_ = ctx;
+    }
+
 private:
     struct Natives;
     friend struct IntuitionNatives;
@@ -559,6 +568,8 @@ private:
     OwnPensTest own_pens_test_ = nullptr;  // called with the renderer's context
     IdcmpUpdateHook idcmp_update_hook_ = nullptr;
     void* idcmp_update_hook_ctx_ = nullptr;
+    DisposeHook dispose_hook_ = nullptr;
+    void* dispose_hook_ctx_ = nullptr;
     SlotList<IcaEntry> ica_{kMaxIcaEntries};
     // How deep each task is in notifications, and the icclass loop
     // counters raised while a notification goes on: both given back when a

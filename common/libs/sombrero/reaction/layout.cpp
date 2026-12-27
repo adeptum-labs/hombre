@@ -144,6 +144,9 @@ bool Layout::init(const Host& host) {
                                std::size(kFunctions));
     layout_ = this;
     join(*this);
+    // Objects of any class may be in a group.
+    boopsi().set_dispose_hook(
+        [](void* ctx, u32 object) { static_cast<Layout*>(ctx)->forget(object); }, this);
     return offered;
 }
 
@@ -391,31 +394,53 @@ bool Layout::covers(u32 object) {
 
 u32 Layout::inner_page(u32 object) { return tabs_ != nullptr ? tabs_->page_of(object) : 0; }
 
-bool Layout::enter(u32 object, u32 container) {
+bool Layout::enter(u32 object, u32 owner, bool in_window) {
     if (object == 0) {
         return false;
     }
     u32 steps = 0;
-    for (u32 at = container; at != 0; at = this->container(at)) {
+    for (u32 at = owner; at != 0; at = holder(at)) {
         if (at == object || ++steps > kMostNested) {
             return false;
         }
     }
-    if (const u32 old = this->container(object); old != 0) {
-        if (Record* r = records_.find(old); r != nullptr) {
-            for (u32 i = r->children.size(); i-- > 0;) {
-                if (r->children[i].object == object) {
-                    r->children.erase(i);
-                }
-            }
-        }
-    }
-    u32* const up = up_.add(object);
-    if (up == nullptr) {
+    Place* place = up_.find(object);
+    if (place != nullptr) {
+        detach(object);
+    } else if (place = up_.add(object); place == nullptr) {
         return false;
     }
-    *up = container;
+    *place = Place{owner, in_window};
     return true;
+}
+
+void Layout::release(u32 object, u32 owner, bool dispose) {
+    if (object == 0 || owner == 0 || holder(object) != owner) {
+        return;
+    }
+    detach(object);
+    up_.remove(object);
+    if (dispose && boopsi().is_object(object)) {
+        boopsi().dispose_object(object);
+    }
+}
+
+void Layout::erase(Record& r, u32 at) {
+    r.children.erase(at);
+    if (r.current >= r.children.size() && r.current != 0) {
+        r.current = r.children.size() - 1;
+    }
+}
+
+void Layout::detach(u32 object) {
+    Record* const r = records_.find(holder(object));
+    for (u32 i = r != nullptr ? r->children.size() : 0; i-- > 0;) {
+        if (r->children[i].object == object) {
+            erase(*r, i);
+        } else if (r->children[i].label == object) {
+            r->children[i].label = 0;
+        }
+    }
 }
 
 bool Layout::shown(u32 object) {
@@ -430,15 +455,8 @@ bool Layout::shown(u32 object) {
 }
 
 void Layout::forget(u32 object) {
-    Record* const r = records_.find(container(object));
+    detach(object);
     up_.remove(object);
-    for (u32 i = r != nullptr ? r->children.size() : 0; i-- > 0;) {
-        if (r->children[i].object == object) {
-            r->children.erase(i);
-        } else if (r->children[i].label == object) {
-            r->children[i].label = 0;
-        }
-    }
 }
 
 u32 Layout::verified(u32 group) {
@@ -502,35 +520,22 @@ u32 Layout::add(u32 group, u32 object, bool image, u32 at) {
 }
 
 // The objects of a child that left its group go, but for those to be kept.
-void Layout::drop(const Child& child) {
-    const bool label = child.label != 0 && child.label != LCLABEL_NOLABEL;
-    if (child.object != 0) {
-        up_.remove(child.object);
+void Layout::drop(u32 group, const Child& child) {
+    if (child.label != LCLABEL_NOLABEL) {
+        release(child.label, group, true);
     }
-    if (label) {
-        up_.remove(child.label);
-        if (boopsi().is_object(child.label)) {
-            boopsi().dispose_object(child.label);
-        }
-    }
-    if (!child.keep && child.object != 0 && boopsi().is_object(child.object)) {
-        boopsi().dispose_object(child.object);
-    }
+    release(child.object, group, !child.keep);
 }
 
 void Layout::remove(u32 group, u32 object) {
     Record* r = records_.find(group);
-    const Child* child =
-        r != nullptr && container(object) == group ? child_of(*r, object) : nullptr;
+    const Child* child = r != nullptr ? child_of(*r, object) : nullptr;
     if (child == nullptr) {
         return;
     }
     const Child gone = *child;
-    r->children.erase(static_cast<u32>(child - r->children.begin()));
-    if (r->current >= r->children.size() && r->current != 0) {
-        r->current = r->children.size() - 1;
-    }
-    drop(gone);
+    erase(*r, static_cast<u32>(child - r->children.begin()));
+    drop(group, gone);
 }
 
 // --- sizes ------------------------------------------------------------------
@@ -1482,7 +1487,8 @@ void Layout::dispose(u32 object) {
     records_.remove(object);
     forget(object);
     for (const Child& child : children) {
-        drop(child);
+        // The group stays their owner until each is let go of.
+        drop(object, child);
     }
     if (font != 0) {
         graphics_->close_font(font);
@@ -1546,7 +1552,7 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
                 const Child old = *child;
                 const u32 now = add(object, data, t.tag == CHILD_ReplaceImage, id);
                 if (now != 0) {
-                    drop(old);
+                    drop(object, old);
                     id = now;
                 }
             }
@@ -1709,14 +1715,13 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
                 }
                 // One image cannot be the label of two, nor a child as well.
                 const bool image = data != 0 && data != LCLABEL_NOLABEL;
-                if (image && (!boopsi().is_object(data) || container(data) != 0 ||
+                if (image && (!boopsi().is_object(data) || holder(data) != 0 ||
                               !enter(data, object))) {
                     break;
                 }
                 child->label = data;
-                if (old != 0 && old != LCLABEL_NOLABEL) {
-                    up_.remove(old);
-                    boopsi().dispose_object(old);
+                if (old != LCLABEL_NOLABEL) {
+                    release(old, object, true);
                 }
                 break;
             }
