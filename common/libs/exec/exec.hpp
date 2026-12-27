@@ -620,8 +620,11 @@ public:
     // when the running task's 68000 code has already ended, when the run
     // ends inside the function, when a 68000 function nests too deep (which
     // ends the run), or, with the run going on, when a native one would.
+    // 68000 code that runs without end ends the run too, except with endless:
+    // for what the user takes as long over as he likes, in his program's task.
     // helper: the patch machinery
-    bool call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0);
+    bool call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0,
+                      bool endless = false);
 
     // Wait and WaitPort call this while no wanted signal is pending. It may
     // be set before init and is kept across it.

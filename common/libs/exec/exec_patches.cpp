@@ -262,7 +262,7 @@ void Exec::write_vector(u32 lib, u32 vec, u32 function) {
 
 // --- library calls through the patches -----------------------------------
 
-bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
+bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0, bool endless) {
     if (m_ == nullptr || base == 0 || leave_if_removed()) {
         return false;
     }
@@ -275,7 +275,8 @@ bool Exec::call_library(u32 base, u32 lvo, const LibraryCall& args, u32& d0) {
         LogLine().text("exec: library call refused: ").text(bypass_reason(why)).send();
         return false;
     }
-    return ExecOps::call_vector(*this, b, base, lvo, args, d0, "library", true);
+    return ExecOps::call_vector(*this, b, base, lvo, args, d0, "library", true, nullptr,
+                                endless ? ~0ull : kGuestCallBlocks);
 }
 
 bool Exec::refused(u32 vec, Bypass& why) const {

@@ -3584,6 +3584,22 @@ void calls_from_natives_share_the_block_budget() {
     CHECK(g_lines.empty());
 }
 
+// A function that runs very long ends the run, except where the caller lets
+// it take its time, as for one that waits for the user.
+void a_long_function_runs_to_its_end_when_let() {
+    Rig r;
+    // MOVE.L #$1100000,D1 ; SUBQ.L #1,D1 ; BNE.S *-2 ; MOVEQ #7,D0 ; RTS
+    r.code(kSub, {0x223C, 0x0110, 0x0000, 0x5381, 0x66FC, 0x7007, 0x4E75});
+    g_jit.flush();
+    r.cpu().a[7] = kStack;
+    u32 d0 = 0;
+    const u32 base = kSub + LIB_VECTSIZE;
+    CHECK(g_exec.call_library(base, LIB_VECTSIZE, {}, d0, true));
+    CHECK_EQ(d0, 7u);
+    CHECK(!g_exec.call_library(base, LIB_VECTSIZE, {}, d0));
+    CHECK_EQ(r.cpu().exit, ExitReason::Budget);
+}
+
 // A format's output is capped: twelve %99999d would give 1199988
 // characters, and the buffer gets the first MiB of them and no NUL.
 void raw_do_fmt_output_is_capped() {
@@ -11913,6 +11929,7 @@ int main() {
     raw_do_fmt_through_a_character_routine();
     raw_do_fmt_on_bad_input();
     calls_from_natives_share_the_block_budget();
+    a_long_function_runs_to_its_end_when_let();
     raw_do_fmt_output_is_capped();
     text_formatted_for_cpp_runs_the_patch();
     create_and_delete_port_balance_memory_and_signals();

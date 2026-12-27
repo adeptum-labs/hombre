@@ -198,7 +198,7 @@ public:
     // False if the run ended in the called code or could not start; the
     // native must then return at once. The data and address registers are
     // put back either way; the exit, pc and fault stay as the run left them.
-    bool run(u32 entry) {
+    bool run(u32 entry, u64 blocks = kGuestCallBlocks) {
         // A run that has ended stays ended: no call starts it again.
         if (!bus_.ok() || native::run_ended(bus_.machine())) {
             bus_.stop();
@@ -211,7 +211,7 @@ public:
             return false;
         }
         ++depth_;
-        const ExitReason why = bus_.machine().jit->call_guest(entry, kGuestCallBlocks);
+        const ExitReason why = bus_.machine().jit->call_guest(entry, blocks);
         --depth_;
         d0_ = cpu_.d[0];
         d1_ = cpu_.d[1];
@@ -621,7 +621,8 @@ struct ExecOps {
 
     static bool call_vector(Exec& e, Bus& b, u32 base, u32 lvo, const LibraryCall& args,
                             u32& d0_out, const char* what, bool soft,
-                            u32* d1_out = nullptr);
+                            u32* d1_out = nullptr,
+                            u64 blocks = exec_detail::kGuestCallBlocks);
     static bool native_line(const Exec& e, u32 vec, u32& target, u16& line);
     static bool call_aline(Exec& e, u32 target, u16 id);
     static bool call_device_vector(Exec& e, Bus& b, u32 dev, u32 lvo, u32 d0, u32 d1, u32 a1,

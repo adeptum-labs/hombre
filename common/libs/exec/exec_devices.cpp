@@ -37,7 +37,7 @@ using namespace exec_detail;
 // caller in C++ can give up the work it was doing.
 bool ExecOps::call_vector(Exec& e, Bus& b, u32 base, u32 lvo, const LibraryCall& args,
                           u32& d0_out, const char* what, bool soft,
-                          u32* d1_out) {
+                          u32* d1_out, u64 blocks) {
     CpuState& cpu = e.m_->cpu;
     if (native::run_ended(*e.m_)) {
         b.stop();
@@ -113,7 +113,7 @@ bool ExecOps::call_vector(Exec& e, Bus& b, u32 base, u32 lvo, const LibraryCall&
     }
     GuestCall call(e.call_depth_, b);
     load();
-    if (!call.run(vec)) {
+    if (!call.run(vec, blocks)) {
         return false;
     }
     d0_out = call.d0();
