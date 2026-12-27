@@ -24,8 +24,10 @@
 #include "cybergraphics.hpp"
 
 #include "../display_modes.hpp"
+#include "../graphics/deep_lock.hpp"
 #include "../graphics/graphics.hpp"
 #include "../graphics/lock_set.hpp"
+#include "../pixel_access.hpp"
 #include "../raster.hpp"
 #include "../tags.hpp"
 
@@ -42,6 +44,7 @@ u32 word(u32 value) { return value & 0xFFFF; }
 
 using namespace cyber;
 using namespace ndk;
+using namespace pixels;
 
 namespace chunky = raster::chunky;
 
@@ -73,107 +76,6 @@ u32 mode_area(const display_modes::Mode& mode) {
     return static_cast<u32>(mode.width) * mode.height;
 }
 
-struct Area {
-    i32 x0 = 0;
-    i32 y0 = 0;
-    i32 x1 = -1;
-    i32 y1 = -1;
-};
-
-// value - origin, well defined even when the two lie at opposite ends of
-// the signed range.
-u64 offset_of(i32 value, i32 origin) {
-    return static_cast<u64>(static_cast<i64>(value) - origin);
-}
-
-// The part of [x, x + width) x [y, y + height) inside the RastPort's clip and
-// its bitmap, in bitmap coordinates.
-Area visible_area(const raster::RastPortView& v, i32 x, i32 y, u32 width, u32 height) {
-    if (width == 0 || height == 0) {
-        return Area{};
-    }
-    const i64 bitmap_width = raster::pixel_width(v.bitmap);
-    const i64 bitmap_height = v.bitmap.rows;
-    i64 left = x > v.clip.x0 ? x : v.clip.x0;
-    i64 top = y > v.clip.y0 ? y : v.clip.y0;
-    i64 right = static_cast<i64>(x) + width - 1;
-    i64 bottom = static_cast<i64>(y) + height - 1;
-    if (right > v.clip.x1) {
-        right = v.clip.x1;
-    }
-    if (bottom > v.clip.y1) {
-        bottom = v.clip.y1;
-    }
-    if (left < 0) {
-        left = 0;
-    }
-    if (top < 0) {
-        top = 0;
-    }
-    if (right >= bitmap_width) {
-        right = bitmap_width - 1;
-    }
-    if (bottom >= bitmap_height) {
-        bottom = bitmap_height - 1;
-    }
-    if (left > right || top > bottom) {
-        return Area{};
-    }
-    return Area{static_cast<i32>(left), static_cast<i32>(top), static_cast<i32>(right),
-                static_cast<i32>(bottom)};
-}
-
-bool inside(Bus& b, const raster::Bitmap& bitmap, const raster::Clip& clip, i32 x, i32 y) {
-    return x >= 0 && y >= 0 && x < raster::pixel_width(bitmap) &&
-           static_cast<u32>(y) < bitmap.rows && raster::in_clip(b, clip, x, y);
-}
-
-void put_xrgb(Bus& b, const raster::Bitmap& bitmap, i32 x, i32 y, u32 xrgb) {
-    if (bitmap.deep) {
-        chunky::write_value(b, bitmap, static_cast<u32>(x), static_cast<u32>(y),
-                            chunky::rgb_value(bitmap, xrgb));
-        return;
-    }
-    raster::write_pixel(b, bitmap, x, y,
-                        chunky::nearest_pen(chunky::default_palette(),
-                                            static_cast<u8>(xrgb >> 16),
-                                            static_cast<u8>(xrgb >> 8),
-                                            static_cast<u8>(xrgb)));
-}
-
-void copy_pixel(Bus& b, const raster::Bitmap& bitmap, i32 source_x, i32 source_y, i32 dest_x,
-                i32 dest_y) {
-    if (bitmap.deep) {
-        chunky::write_value(b, bitmap, static_cast<u32>(dest_x), static_cast<u32>(dest_y),
-                            chunky::read_value(b, bitmap, static_cast<u32>(source_x),
-                                               static_cast<u32>(source_y)));
-        return;
-    }
-    raster::write_pixel(b, bitmap, dest_x, dest_y,
-                        raster::read_pixel(b, bitmap, source_x, source_y));
-}
-
-struct Pixel {
-    u32 value = 0;
-    u32 pen = 0;
-    u32 xrgb = 0;
-};
-
-Pixel read_pixel(Bus& b, const raster::Bitmap& bitmap, i32 x, i32 y, bool want_pen) {
-    Pixel pixel;
-    if (!bitmap.deep) {
-        pixel.pen = raster::read_pixel(b, bitmap, x, y);
-        pixel.xrgb = chunky::default_palette()[pixel.pen & 0xFF] & 0xFFFFFF;
-        return pixel;
-    }
-    pixel.value = chunky::read_value(b, bitmap, static_cast<u32>(x), static_cast<u32>(y));
-    pixel.xrgb = chunky::value_rgb(bitmap, pixel.value);
-    if (want_pen) {
-        pixel.pen = chunky::read_pen(b, bitmap, static_cast<u32>(x), static_cast<u32>(y));
-    }
-    return pixel;
-}
-
 u8 grey_of(u8 r, u8 g, u8 b) {
     return static_cast<u8>((u32{r} + g + b) / 3);
 }
@@ -192,21 +94,6 @@ u32 array_bytes(u32 format, const raster::Bitmap& bitmap) {
         return bitmap.deep ? bytes_per_pixel(bitmap.fmt) : 0;
     }
     return 0;
-}
-
-u8* array_row(Bus& b, u32 base, u32 modulo, u64 y, u64 x_bytes, u64 bytes) {
-    if (y > 0xFFFFFFFFu || x_bytes > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu) {
-        return nullptr;
-    }
-    const u64 offset = y * modulo;
-    if (offset > 0xFFFFFFFFu) {
-        return nullptr;
-    }
-    const u64 at = u64{base} + offset + x_bytes;
-    if (at > 0xFFFFFFFFu) {
-        return nullptr;
-    }
-    return b.bytes_at(static_cast<u32>(at), static_cast<u32>(bytes));
 }
 
 void write_array_pixel(Bus& b, const raster::Bitmap& bitmap, i32 x, i32 y, const u8* at,
@@ -772,38 +659,6 @@ struct CyberGraphicsNatives {
 
     static void c_video_ctrl_tag_list(void*, Machine& m) { native::set_result(m, 0); }
 
-    // Locks the bitmap for the caller as ObtainSemaphore would: its own lock
-    // and, for a window's, that of the window's layer. False when it is not
-    // deep or went while the caller waited.
-    static bool lock_bitmap(Graphics& graphics, u32 bitmap) {
-        Exec& exec = graphics.exec();
-        for (;;) {
-            const DeepBitmap* deep = graphics.deep(bitmap);
-            if (deep == nullptr) {
-                return false;
-            }
-            const u32 layer = deep->layer;
-            const u32 own = graphics.make_bitmap_lock(bitmap);
-            if (own == 0) {
-                return false;
-            }
-            LockSet locks(exec);
-            locks.add(own);
-            if (layer != 0 && exec.lockable(layer + ly_Lock)) {
-                locks.add(layer + ly_Lock);
-            }
-            if (!locks.obtain()) {
-                return false;
-            }
-            deep = graphics.deep(bitmap);
-            if (deep != nullptr && deep->layer == layer &&
-                graphics.bitmap_lock(bitmap) == own) {
-                locks.keep();
-                return true;
-            }
-        }
-    }
-
     // LockBitMapTagList(bitmap A0, tags A1): the deep bitmap's layout, for
     // the caller to write into until it unlocks the bitmap; 0 for others.
     static void lock_bit_map_tag_list(void* ctx, Machine& m) {
@@ -811,34 +666,12 @@ struct CyberGraphicsNatives {
         const u32 bitmap = m.cpu.a[0];
         Graphics& graphics = *of(ctx).graphics_;
         const DeepBitmap* deep =
-            lock_bitmap(graphics, bitmap) ? graphics.deep(bitmap) : nullptr;
+            lock_deep_bitmap(graphics, bitmap) ? graphics.deep(bitmap) : nullptr;
         if (deep == nullptr) {
             native::set_result(m, 0);
             return;
         }
-        // The program reads and writes the pixels itself from here on: work
-        // the accelerator still has queued, from a native that did not wait
-        // for it, must land first.
-        raster::wait_accel();
-        // A window's bitmap holds the window only, but a program locks it as
-        // the screen's, as on a graphics card, and writes at the window's
-        // place on the screen. The base moves back by that place, so those
-        // writes land in the window's own pixels, and the size reaches to
-        // the window's far edges.
-        u32 base = deep->pixels;
-        u32 width = deep->width;
-        u32 height = deep->height;
-        if (deep->layer != 0) {
-            using i16 = __INT16_TYPE__;
-            const i32 min_x = static_cast<i16>(b.r16(deep->layer + ndk::ly_MinX));
-            const i32 min_y = static_cast<i16>(b.r16(deep->layer + ndk::ly_MinY));
-            if (b.ok() && min_x >= 0 && min_y >= 0) {
-                base -= static_cast<u32>(min_y) * deep->bytes_per_row +
-                        static_cast<u32>(min_x) * bytes_per_pixel(deep->fmt);
-                width += static_cast<u32>(min_x);
-                height += static_cast<u32>(min_y);
-            }
-        }
+        const LockedPixels locked = locked_pixels(b, *deep);
         u32 item = m.cpu.a[1];
         u32 budget = tags::kMaxTagItems;
         while (const u32 at = tags::next(b, item, budget)) {
@@ -846,10 +679,10 @@ struct CyberGraphicsNatives {
             u32 value = 0;
             switch (tag) {
             case LBMI_WIDTH:
-                value = width;
+                value = locked.width;
                 break;
             case LBMI_HEIGHT:
-                value = height;
+                value = locked.height;
                 break;
             case LBMI_DEPTH:
                 value = depth_of(deep->fmt);
@@ -864,7 +697,7 @@ struct CyberGraphicsNatives {
                 value = deep->bytes_per_row;
                 break;
             case LBMI_BASEADDRESS:
-                value = base;
+                value = locked.base;
                 break;
             default:
                 continue;
@@ -874,33 +707,9 @@ struct CyberGraphicsNatives {
         native::set_result(m, bitmap);
     }
 
-    // Gives the locks back if asked to and shows what the program wrote.
-    static void finish_bitmap(CyberGraphics& c, u32 handle, bool unlock) {
-        Graphics& graphics = *c.graphics_;
-        const DeepBitmap* deep = graphics.deep(handle);
-        if (deep == nullptr) {
-            return;
-        }
-        const u32 layer = deep->layer;
-        const Rect all{0, 0, static_cast<i32>(deep->width) - 1,
-                       static_cast<i32>(deep->height) - 1};
-        Exec& exec = graphics.exec();
-        const u32 own = graphics.bitmap_lock(handle);
-        // The layer's lock goes only with the bitmap's, which it came with.
-        if (unlock && own != 0 && exec.holds_semaphore(own)) {
-            exec.release_semaphore(own);
-            if (layer != 0) {
-                exec.release_semaphore(layer + ly_Lock);
-            }
-        }
-        if (all.x1 >= 0 && all.y1 >= 0) {
-            graphics.report_bitmap(handle, all);
-        }
-    }
-
     // UnLockBitMap(handle A0).
     static void unlock_bit_map(void* ctx, Machine& m) {
-        finish_bitmap(of(ctx), m.cpu.a[0], true);
+        finish_deep_bitmap(*of(ctx).graphics_, m.cpu.a[0], true);
         native::set_result(m, 0);
     }
 
@@ -916,7 +725,7 @@ struct CyberGraphicsNatives {
                 unlock = b.r32(at + 4) != 0;
             }
         }
-        finish_bitmap(of(ctx), m.cpu.a[0], unlock);
+        finish_deep_bitmap(*of(ctx).graphics_, m.cpu.a[0], unlock);
         native::set_result(m, 0);
     }
 
