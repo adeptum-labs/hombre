@@ -378,6 +378,7 @@ struct DiskFont::Loaded {
     u32 name = 0;  // a block of its own for a name the header has no room for
     u32 name_bytes = 0;
     diskfont_detail::Text path;  // of the file it came from
+    bool any_dots = false;       // made for a request that named no shape of dots
 };
 
 struct DiskFont::Listing {

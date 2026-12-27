@@ -1162,6 +1162,26 @@ void a_font_is_kept_while_it_is_weighed() {
     CHECK_EQ(r.get16(other + tf_Accessors), 0u);
 }
 
+// A font made for dots of another shape does not serve who names none.
+void a_stretched_font_is_not_given_to_others() {
+    Rig r;
+    two_sizes();
+    const TagList wide = {{kDeviceDpi, 144u << 16 | 72}};
+    const u32 stretched = r.open("test.font", 8, 0, 0, wide);
+    const u32 plain = r.open("test.font", 8);
+    CHECK(plain != stretched);
+    CHECK_EQ(r.get16(plain + tf_XSize), 4u);
+    CHECK_EQ(r.open("test.font", 8), plain);
+    CHECK_EQ(r.open("test.font", 8, 0, 0, wide), stretched);
+    // One scaled for such a request from a font for wide dots serves again.
+    write("RAM:Fonts/test/8", font_file({.tags = wide}));
+    write("RAM:Fonts/wide.font",
+          contents_file({{"test/8", 8, FSF_TAGGED, kDesigned, wide}}, 0x0F02));
+    const u32 scaled = r.open("wide.font", 12);
+    CHECK_EQ(r.get16(scaled + tf_YSize), 12u);
+    CHECK_EQ(r.open("wide.font", 12), scaled);
+}
+
 }
 
 int main() {
@@ -1189,5 +1209,6 @@ int main() {
     latin_1_is_the_character_set();
     sizes_out_of_reason_take_no_memory();
     a_font_is_kept_while_it_is_weighed();
+    a_stretched_font_is_not_given_to_others();
     return check::finish("test_diskfont");
 }

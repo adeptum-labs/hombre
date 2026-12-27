@@ -482,6 +482,20 @@ u32 DiskFont::weigh(const Request& request, u32 y_size, u32 style, u32 flags) {
     return call(graphics_->graphics_base(), graphics_lvo::WeighTAMatch, args) & 0xFFFF;
 }
 
+// A request that names no shape of dots takes a designed font of any, but one
+// made for others only when its dots are square, or when it was made for such
+// a request.
+bool DiskFont::dots_suit(u32 font, u32 wanted_dpi) const {
+    Bus b(*machine_);
+    const u32 has = device_dpi(read_tags(b, graphics_->font_tags(font)));
+    if (wanted_dpi != 0 || (b.r8(font + ndk::tf_Flags) & ndk::FPF_DESIGNED) != 0) {
+        return same_aspect(wanted_dpi, has);
+    }
+    return same_aspect(kSquareDpi, has) ||
+           std::any_of(state_->loaded.begin(), state_->loaded.end(),
+                       [font](const Loaded& l) { return l.font == font && l.any_dots; });
+}
+
 // The font in memory that answers the request best, opened: one that fits its
 // height and the shape of its dots before one that does not, which must be a
 // designed font to be scaled from. 0 for none.
@@ -515,8 +529,7 @@ u32 DiskFont::font_in_memory(const Request& request, bool& fits, u32& weight) {
             continue;
         }
         const u32 y_size = b.r16(candidate + ndk::tf_YSize);
-        const u32 dpi = device_dpi(read_tags(b, graphics_->font_tags(candidate)));
-        const bool fitting = y_size == request.y_size && same_aspect(request.dpi, dpi);
+        const bool fitting = y_size == request.y_size && dots_suit(candidate, request.dpi);
         if (!designed && !fitting) {
             continue;
         }
@@ -636,7 +649,8 @@ u32 DiskFont::open_font(u32 attr) {
         tags.push_back(Tag{kDeviceDpi, request.dpi != 0 ? request.dpi : from_dpi});
     }
     const u32 scaled =
-        adopt(built.seglist, built.header, built.font, request.name.c_str(), "", tags);
+        adopt(built.seglist, built.header, built.font, request.name.c_str(), "", tags,
+              request.dpi == 0);
     if (scaled == 0) {
         return font;
     }

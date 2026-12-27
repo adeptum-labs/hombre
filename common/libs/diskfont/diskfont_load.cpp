@@ -192,9 +192,10 @@ u32 DiskFont::load_font(const char* path, const char* name) {
 // Puts the font of a seglist among the fonts in memory, opened once, and
 // remembers it. A seglist that cannot be used is freed.
 u32 DiskFont::adopt(u32 seglist, u32 header, u32 font, const char* name, const char* path,
-                    const std::vector<Tag>& tags) {
+                    const std::vector<Tag>& tags, bool any_dots) {
     Bus b(*machine_);
     Loaded entry;
+    entry.any_dots = any_dots;
     entry.font = font;
     entry.seglist = seglist;
     entry.path = Text(path);

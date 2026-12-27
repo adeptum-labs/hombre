@@ -125,6 +125,8 @@ private:
     bool read_request(u32 attr, Request& out);
     u32 open_font(u32 attr);
     u32 weigh(const Request& request, u32 y_size, u32 style, u32 flags);
+    // Whether the dots of a font in memory suit the request.
+    bool dots_suit(u32 font, u32 wanted_dpi) const;
     u32 font_in_memory(const Request& request, bool& fits, u32& weight);
     // Lets go of fonts nobody has open; how many went.
     u32 free_unused();
@@ -133,8 +135,9 @@ private:
     // Every font file function below gives a font with one accessor more.
     u32 load_font(const char* path, const char* name);
     u32 check_font(u32 seglist, u32& header) const;
+    // any_dots: made for a request that named no TA_DeviceDPI.
     u32 adopt(u32 seglist, u32 header, u32 font, const char* name, const char* path,
-              const std::vector<Tag>& tags);
+              const std::vector<Tag>& tags, bool any_dots = false);
     std::vector<Tag> file_tags(u32 seglist, u32 header, u32 font) const;
     bool write_font(u32 font, const char* path, u32 tags);
 
