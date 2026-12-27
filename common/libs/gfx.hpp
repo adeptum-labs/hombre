@@ -741,15 +741,25 @@ constexpr u32 SA_Colors = 0x80000029;
 constexpr u32 SA_ErrorCode = 0x8000002A;
 constexpr u32 SA_Font = 0x8000002B;
 constexpr u32 SA_SysFont = 0x8000002C;
+constexpr u32 SA_Type = 0x8000002D;
 constexpr u32 SA_BitMap = 0x8000002E;
+constexpr u32 SA_PubName = 0x8000002F;
+constexpr u32 SA_PubSig = 0x80000030;
+constexpr u32 SA_PubTask = 0x80000031;
 constexpr u32 SA_DisplayID = 0x80000032;
 constexpr u32 SA_DClip = 0x80000033;
 constexpr u32 SA_Overscan = 0x80000034;
 constexpr u32 SA_ShowTitle = 0x80000036;
+constexpr u32 SA_Behind = 0x80000037;
 constexpr u32 SA_Quiet = 0x80000038;
+constexpr u32 SA_AutoScroll = 0x80000039;
+constexpr u32 SA_Pens = 0x8000003A;
 constexpr u32 SA_Draggable = 0x8000003E;
+constexpr u32 SA_SharePens = 0x80000040;
+constexpr u32 SA_BackFill = 0x80000041;
 constexpr u32 SA_LikeWorkbench = 0x80000047;
 constexpr u32 SA_Colors32 = 0x80000043;
+constexpr u32 SA_VideoControl = 0x80000044;
 
 // ScreenPosition's and ScreenDepth's flags.
 constexpr u32 SPOS_RELATIVE = 0;

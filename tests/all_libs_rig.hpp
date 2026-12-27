@@ -45,6 +45,7 @@
 #include "libs/keymap_library/keymap_library.hpp"
 #include "libs/layers/layers.hpp"
 #include "libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
+#include "libs/picasso96/picasso96.hpp"
 #include "libs/picture_dt/picture_dt.hpp"
 #include "libs/scsi_device/scsi_device.hpp"
 #include "libs/timer_device/timer_device.hpp"
@@ -85,6 +86,7 @@ Intuition g_intuition;
 GadTools g_gadtools;
 reaction::Reaction g_reaction;
 CyberGraphics g_cybergraphics;
+Picasso96 g_picasso96;
 PictureDataType g_picture;
 ImageDataType g_images;
 Workbench g_workbench;
@@ -195,6 +197,7 @@ void make_every_library(Rig& r) {
     CHECK(g_gadtools.init(r.m, g_exec, g_graphics));
     CHECK(g_reaction.init(r.m, g_exec, g_intuition, g_graphics));
     CHECK(g_cybergraphics.init(r.m, g_exec, g_graphics));
+    CHECK(g_picasso96.init(r.m, g_exec, g_graphics, g_intuition));
     CHECK(g_picture.init(r.m, g_exec, g_graphics, g_intuition));
     CHECK(g_images.init(r.m, g_exec, g_intuition, g_dos));
     CHECK(g_workbench.init(r.m, g_exec, g_dos, g_graphics, g_intuition, g_gadtools, g_icon));

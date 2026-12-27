@@ -1619,6 +1619,40 @@ void a_locked_bitmap_keeps_others_out() {
     CHECK(locked && drawn && blitted);
 }
 
+void a_bitmap_locked_by_picasso96_keeps_others_out() {
+    Scene s;
+    const u32 p96 = g_exec.open_library("Picasso96API.library", 0);
+    CHECK(p96 != 0);
+    const u32 bitmap = deep_rastport(s).first;
+    const u32 info = kData + 0x700;
+    const auto lock = [&](u32 size) {
+        return call(p96, picasso96_lvo::p96LockBitMap,
+                    {{Reg::A0, bitmap}, {Reg::A1, info}, {Reg::D0, size}});
+    };
+    const auto unlock = [&](u32 held) {
+        call(p96, picasso96_lvo::p96UnlockBitMap, {{Reg::A0, bitmap}, {Reg::D0, held}});
+    };
+    // Too small a buffer leaves the bitmap free.
+    CHECK_EQ(lock(p96::RenderInfo_SIZEOF - 1), 0u);
+    const u32 held = lock(p96::RenderInfo_SIZEOF);
+    CHECK(held != 0);
+    bool locked = false;
+    const u32 locker = s.tasks.spawn([&] {
+        CHECK(lock_bitmap(bitmap) != 0);
+        locked = true;
+        unlock_bitmap(bitmap);
+    });
+    CHECK(s.run(locker));
+    CHECK(!locked);
+    // A lock that was not had frees nothing.
+    unlock(0);
+    (void)s.run(locker);
+    CHECK(!locked);
+    unlock(held);
+    (void)s.run(locker);
+    CHECK(locked);
+}
+
 struct DeepScene : Scene {
     u32 window = 0;
     u32 deep_screen = 0;
@@ -2264,6 +2298,7 @@ constexpr Test kTests[] = {
     TEST(a_poll_leaves_the_disk_the_interrupted_task_has_locked),
     TEST(a_late_assign_is_followed_unbound_while_the_list_is_held),
     TEST(a_locked_bitmap_keeps_others_out),
+    TEST(a_bitmap_locked_by_picasso96_keeps_others_out),
     TEST(a_locked_window_bitmap_holds_the_window),
     TEST(a_locked_screen_bitmap_holds_back_composition),
     TEST(a_poll_leaves_the_screen_the_interrupted_task_has_locked),

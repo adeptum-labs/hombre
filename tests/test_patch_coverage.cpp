@@ -46,8 +46,9 @@ u32 set_function(Rig& r, u32 lib, u32 offset, u32 function) {
 
 void do_nothing(HombreCall*, HombreRegs*, void*) {}
 
-// The class libraries, which exec makes when they are first opened. The open
-// of a datatype fails without datatypes.library, but leaves the library made.
+// The libraries, most of them of classes, which exec makes when they are
+// first opened. The open of a datatype fails without datatypes.library, but
+// leaves the library made.
 void make_class_libraries() {
     for (const char* name : {"gadgets/clicktab.gadget", "gadgets/layout.gadget",
                              "gadgets/button.gadget", "gadgets/space.gadget",
@@ -56,7 +57,7 @@ void make_class_libraries() {
                              "gadgets/getfont.gadget", "gadgets/getscreenmode.gadget",
                              "datatypes/picture.datatype",
                              "datatypes/png.datatype", "datatypes/jpeg.datatype",
-                             "datatypes/ilbm24.datatype"}) {
+                             "datatypes/ilbm24.datatype", "Picasso96API.library"}) {
         (void)g_exec.open_library(name, 0);
     }
 }
@@ -122,8 +123,8 @@ void every_native_function_takes_a_patch() {
     checked += check_list(r, r.base() + DeviceList, libraries);
     checked += check_list(r, r.base() + ResourceList, libraries);
     std::printf("%u functions in %u libraries, devices and resources\n", checked, libraries);
-    CHECK(libraries >= 34);
-    CHECK(checked >= 960);
+    CHECK(libraries >= 41);
+    CHECK(checked >= 1040);
     // The SetFunction vector's restore is the one record left.
     CHECK_EQ(g_exec.patch_records(), 1u);
 }

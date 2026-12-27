@@ -68,6 +68,7 @@
 #include "../../common/libs/layers/layers.hpp"
 #include "../../common/libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "../../common/libs/native.hpp"
+#include "../../common/libs/picasso96/picasso96.hpp"
 #include "../../common/libs/picture_dt/picture_dt.hpp"
 #include "../../common/libs/scsi_device/scsi_device.hpp"
 #include "../../common/libs/timer_device/timer_device.hpp"
@@ -116,6 +117,7 @@ constinit TimerDevice timer_device{};
 constinit ScsiDevice scsi_device{};
 constinit ScsiDevice trackdisk_device{};
 constinit CyberGraphics cybergraphics{};
+constinit Picasso96 picasso96{};
 constinit Utility utility{};
 constinit GadTools gadtools{};
 constinit reaction::Reaction reaction_classes{};
@@ -159,6 +161,10 @@ void open_amiga_screen(const BootInfo& info) {
         !cybergraphics.init(machine, exec, graphics)) {
         fail("graphics init failed");
         return;
+    }
+    // Picasso96API.library, unless the disk has a newer one.
+    if (!picasso96.init(machine, exec, graphics, intuition)) {
+        fail("Picasso96API.library failed");
     }
     if (!diskfont.init(machine, exec, dos, graphics)) {
         fail("diskfont init failed");
