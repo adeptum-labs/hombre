@@ -46,8 +46,8 @@ public:
 private:
     struct Record {
         GadgetCommon common;
-        std::vector<u8> text;         // as given, with the key's mark
-        std::vector<u8> domain_text;
+        Chars text;                   // as given, with the key's mark
+        Chars domain_text;
         u32 args = 0;
         bool has_integer = false;
         i32 integer = 0;
@@ -80,7 +80,7 @@ private:
     void select(native::Bus& b, u32 object, u32 info, bool on);
     u32 finish(native::Bus& b, u32 object, u32 msg);
     u32 input(native::Bus& b, u32 object, u32 msg);
-    std::vector<u8> label(native::Bus& b, const Record&);
+    Chars label(native::Bus& b, const Record&);
     u32 image_of(native::Bus& b, u32 object, const Record&, bool selected);
 
     Records<Record> records_;

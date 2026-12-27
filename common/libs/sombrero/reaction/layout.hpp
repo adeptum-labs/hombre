@@ -91,9 +91,21 @@ public:
     // An object of the toolkit is disposed of: no group keeps it.
     // helper: for the other classes
     void forget(u32 object);
-    // The gadget a tab gadget shows its pages in is as good as a child.
+    // What the object is in: its group, or the tab gadget a page gadget
+    // belongs to. 0 for none. An object is in one container only, and none
+    // is in itself, however far up, so every way up ends.
+    // helper: reads state
+    u32 container(u32 object) const {
+        const u32* up = up_.find(object);
+        return up != nullptr ? *up : 0;
+    }
+    // Puts the object into the container, out of the group it was in. False,
+    // with nothing changed, when the container is in the object or there is
+    // no memory.
     // helper: for the other classes
-    void set_parent(u32 group, u32 parent);
+    bool enter(u32 object, u32 container);
+    // helper: for the other classes
+    void leave(u32 object) { up_.remove(object); }
     // The child, at any depth, that ended the last input with GMR_VERIFY.
     // helper: for the classes a group is in
     u32 verified(u32 group);
@@ -140,7 +152,8 @@ private:
         Rect place{0, 0, -1, -1};
         Rect label_place{0, 0, -1, -1};
     };
-    struct Record {
+    // What a group is made with, to be copied for a drawing.
+    struct Settings {
         bool page = false;
         sombrero::Group group;
         bool space_inner = true;
@@ -158,8 +171,9 @@ private:
         bool defer = false;
         bool keep_all = false;   // PAGE_NoDispose
         u32 current = 0;
-        u32 parent = 0;
-        std::vector<Child> children;
+    };
+    struct Record : Settings {
+        NothrowArray<Child> children;
         u32 next_id = 1;
         u32 active = 0;          // ids of children
         u32 key_child = 0;
@@ -202,11 +216,15 @@ private:
     u32 set(u32 object, u32 list, u32 info);
     bool get(u32 object, u32 attr, u32& value);
 
-    Child* child_at(u32 group, u32 id);
-    static const Child* child_of(const Record&, u32 object);
-    // The children to be seen: all of a group, the current one of a page.
-    static std::vector<Child> seen(const Record&);
-    bool holds(u32 group, u32 object);
+    // Looked for at the place near first, then at both ends.
+    Child* child_at(u32 group, u32 id, u32 near = 0);
+    static Child* child_of(Record&, u32 object);
+    // The group's children one by one, to be asked for by number as a call
+    // into a program may take some away. Null past the last.
+    Child* nth(u32 group, u32 i);
+    // Whether the child is to be seen: all of a group are, and the current
+    // one of a page gadget.
+    static bool seen(const Settings& s, u32 i) { return !s.page || i == s.current; }
     // Returns the new child's id, or 0. Takes the place of the child with
     // the id at when that is not 0.
     u32 add(u32 group, u32 object, bool image, u32 at = 0);
@@ -214,11 +232,13 @@ private:
     void drop(const Child&);
 
     bool domain_of(u32 object, u32 which, const Ask&, i32& width, i32& height);
-    sombrero::Group group_of(native::Bus& b, const Record&, u32 draw_info);
-    std::vector<sombrero::Item> items_of(native::Bus& b, const Record&, const std::vector<Child>&,
-                                         const Ask&);
+    sombrero::Group group_of(native::Bus& b, u32 group, const Settings&, u32 draw_info);
+    // Those of all children. False where memory is short.
+    bool items_of(native::Bus& b, u32 group, const Ask&, NothrowArray<u32>& ids,
+                  NothrowArray<sombrero::Item>& items);
+    sombrero::Item item_of(native::Bus& b, u32 group, const Child&, const Ask&);
     sombrero::Extent extent_of(u32 group, const Ask&);
-    i32 label_width_of(native::Bus& b, const Record&);
+    i32 label_width_of(native::Bus& b, u32 group);
 
     void answer_domain(native::Bus& b, u32 object, u32 msg);
     void lay(native::Bus& b, u32 object, u32 msg);
@@ -231,7 +251,9 @@ private:
     u32 answered(native::Bus& b, u32 object, u32 msg, u32 result);
     u32 cycle(native::Bus& b, u32 object, u32 msg, u32 result);
     u32 drag(native::Bus& b, u32 object, u32 msg, u32 method);
-    void collect(u32 group, std::vector<u32>& leaves);
+    // The gadgets that take part in the tab cycle. False where memory is
+    // short.
+    bool collect(u32 group, NothrowArray<u32>& leaves);
     // Sets the way the input takes from the group to the object.
     bool lead_to(u32 group, u32 object);
     u32 inner_page(u32 object);
@@ -239,7 +261,14 @@ private:
 
     bool covers(u32 object);
 
+    // More children than a gadget has pixels cannot be placed.
+    static constexpr u32 kMostChildren = 0x7FFF;
+    // Groups in one another deeper than this are past what the stack of any
+    // task can draw.
+    static constexpr u32 kMostNested = 1024;
+
     Records<Record> records_;
+    Records<u32> up_;  // of each child, label and page gadget
     std::vector<ClassLibrary*> family_;
 };
 

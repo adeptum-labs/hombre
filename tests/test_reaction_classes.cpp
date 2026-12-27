@@ -26,7 +26,10 @@
 // it, and what stays safe when objects go away, lists loop or pointers lead
 // nowhere.
 
+#include "failing_memory.hpp"
 #include "reaction_rig.hpp"
+
+#include <pthread.h>
 
 using namespace reaction_test;
 
@@ -506,6 +509,198 @@ void bad_lists_and_pointers_do_no_harm() {
     }
 }
 
+// --- groups in circles, groups without end ----------------------------------
+
+u32 tabs_with(ReactionRig& s, u32 page) {
+    const u32 labels = s.guest(16);
+    s.r.put32(labels, labels + 4);
+    s.r.put32(labels + 8, labels);
+    return s.make(s.classes.tabs.CLICKTAB_GetClass(),
+                  {{ClickTab::kLabels, labels}, {ClickTab::kPageGroup, page}});
+}
+
+// All that walks up or down the groups, on what root holds.
+void use(ReactionRig& s, u32 root, u32 leaf) {
+    s.open_window(300, 160, kIdcmp);
+    s.attach(root);
+    CHECK(s.classes.layout.RethinkLayout(root, s.window, 0, 1));
+    (void)s.classes.layout.ActivateLayoutGadget(root, s.window, 0, leaf);
+    (void)s.classes.layout.shown(leaf);
+    s.key(kTab);
+    s.click(root);
+    CHECK(s.r.intuition.remove_glist(s.window, root, 1) != 0xFFFFFFFF);
+    s.boopsi().dispose_object(root);
+}
+
+void tabs_are_not_in_their_own_page() {
+    for (const bool page_first : {true, false}) {
+        for (const bool between : {true, false}) {
+            ReactionRig s;
+            const u32 leaf = s.button("Leaf", 1, {{GA_TabCycle, 1}});
+            const u32 page = s.pages({{PAGE_Add, leaf}});
+            const u32 tabs = tabs_with(s, page_first ? page : 0);
+            const u32 held = between ? s.column({{LAYOUT_AddChild, tabs}}) : tabs;
+            s.set(page, {{PAGE_Add, held}});
+            if (!page_first) {
+                s.set(tabs, {{ClickTab::kPageGroup, page}});
+                CHECK_EQ(s.get(tabs, ClickTab::kPageGroup), 0u);
+                use(s, page, tabs);
+                CHECK(s.is_gone(leaf));
+            } else {
+                CHECK_EQ(s.get(tabs, ClickTab::kPageGroup), page);
+                use(s, s.row({{LAYOUT_AddChild, held}}), leaf);
+                CHECK(s.is_gone(leaf));
+            }
+        }
+    }
+}
+
+void a_group_is_not_in_itself_however_far_down() {
+    ReactionRig s;
+    const u32 inner = s.row({{LAYOUT_AddChild, s.button("Leaf", 1)}});
+    const u32 middle = s.column({{LAYOUT_AddChild, inner}});
+    const u32 outer = s.column({{LAYOUT_AddChild, middle}});
+    s.set(inner, {{LAYOUT_AddChild, outer}});
+    s.set(inner, {{LAYOUT_AddChild, middle}});
+    s.set(middle, {{LAYOUT_AddChild, middle}});
+    CHECK_EQ(s.classes.layout.container(outer), 0u);
+    CHECK_EQ(s.classes.layout.container(middle), outer);
+    CHECK_EQ(s.classes.layout.container(inner), middle);
+    use(s, outer, inner);
+}
+
+// The program may write what it likes into its own objects.
+void a_page_written_into_the_tabs_is_not_followed() {
+    ReactionRig s;
+    const u32 leaf = s.button("Leaf", 1, {{GA_TabCycle, 1}});
+    const u32 page = s.pages({{PAGE_Add, leaf}});
+    const u32 tabs = tabs_with(s, page);
+    const u32 root = s.column({{LAYOUT_AddChild, tabs}});
+    for (u32 at = tabs; at < tabs + 300; at += 2) {
+        if (s.r.get32(at) == page) {
+            s.r.put32(at, root);
+        }
+    }
+    use(s, root, leaf);
+}
+
+// The stack a task of the kernel's has, seen from where the test starts.
+const char* g_stack_start = nullptr;
+u64 task_stack_left(void*) {
+    constexpr u64 kStack = 256 * 1024;
+    const char here = 0;
+    const u64 used = static_cast<u64>(g_stack_start - &here);
+    return used < kStack ? kStack - used : 0;
+}
+
+void groups_nested_without_end_are_safe() {
+    const char here = 0;
+    g_stack_start = &here;
+    ReactionRig s;
+    s.r.jit.set_stack_probe(task_stack_left, nullptr);
+    const u32 leaf = s.button("Leaf", 1, {{GA_TabCycle, 1}});
+    u32 root = leaf;
+    for (u32 i = 0; i < 5000; ++i) {
+        root = s.row({{LAYOUT_AddChild, root}});
+    }
+    use(s, root, leaf);
+    s.r.jit.set_stack_probe(nullptr, nullptr);
+}
+
+// Runs work on a small stack, to see that it does not take more and more.
+template <typename Work>
+void on_small_stack(Work work) {
+    pthread_attr_t attributes;
+    pthread_t thread;
+    CHECK_EQ(pthread_attr_init(&attributes), 0);
+    CHECK_EQ(pthread_attr_setstacksize(&attributes, 128 * 1024), 0);
+    const auto run = [](void* ctx) -> void* {
+        (*static_cast<Work*>(ctx))();
+        return nullptr;
+    };
+    CHECK_EQ(pthread_create(&thread, &attributes, run, &work), 0);
+    CHECK_EQ(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attributes);
+}
+
+void many_children_take_no_more_stack() {
+    ReactionRig s;
+    s.open_window(600, 300, kIdcmp);
+    TagList tags{{LAYOUT_NoLayout, 1}, {LAYOUT_FillPen, 6}};
+    for (u32 i = 0; i < 560; ++i) {
+        const u32 button = s.button("", i);
+        s.set(button, {{GA_Left, 10 + i}, {GA_Top, 20}, {GA_Width, 1}, {GA_Height, 200}});
+        tags.push_back({LAYOUT_AddChild, button});
+    }
+    const u32 root = s.column(tags);
+    s.attach(root);
+    on_small_stack([&] { CHECK(s.classes.layout.RethinkLayout(root, s.window, 0, 1)); });
+    CHECK_EQ(s.pixel(300, 250), 6u);
+}
+
+void children_over_one_another_leave_no_gap() {
+    ReactionRig s;
+    s.open_window(300, 200, kIdcmp);
+    TagList tags{{LAYOUT_NoLayout, 1}, {LAYOUT_FillPen, 6}};
+    // Each reaches over the corners of many others.
+    for (u32 i = 0; i < 1000; ++i) {
+        tags.push_back({LAYOUT_AddChild, s.button("", i, {{GA_Left, 20 + i * 11 % 211},
+                                                          {GA_Top, 30 + i * 7 % 101},
+                                                          {GA_Width, 9 + i * 13 % 17},
+                                                          {GA_Height, 9 + i * 11 % 13}})});
+    }
+    const u32 root = s.column(tags);
+    s.attach(root);
+    CHECK_EQ(s.pixel(s.left(root) + 2, s.top(root) + 2), 6u);
+    CHECK_EQ(s.pixel(280, 180), 6u);
+    CHECK_EQ(s.pixel(19, 60), 6u);
+    CHECK(s.pixel(90, 65) != 6u);
+}
+
+// --- more than there is room for --------------------------------------------
+
+u32 try_label(ReactionRig& s, const TagList& tags) {
+    return s.boopsi().new_object(s.classes.label.LABEL_GetClass(), 0, s.list(tags));
+}
+
+void a_label_takes_so_much_and_no_more() {
+    ReactionRig s;
+    const u32 text = s.str(std::string(3000, 'x').c_str());
+    CHECK(try_label(s, {{LABEL_Text, text}, {LABEL_Text, text}}) != 0);
+    CHECK_EQ(try_label(s, TagList(30, Tag{LABEL_Text, text})), 0u);
+    // Lines without a character count as well.
+    const u32 lines = s.str(std::string(30000, '\n').c_str());
+    const u32 tall = try_label(s, {{LABEL_Text, lines}});
+    CHECK(tall != 0);
+    CHECK_EQ(s.r.get16(tall + ig_Height), 0x7FFFu);
+    CHECK_EQ(try_label(s, TagList(3, Tag{LABEL_Text, lines})), 0u);
+}
+
+void objects_do_without_memory() {
+    ReactionRig s;
+    s.open_window(300, 120, kIdcmp);
+    const Form f = make_form(s);
+    s.attach(f.root);
+    const TagList more{{LABEL_Text, s.str("One\nTwo")}};
+    const u32 text = s.str("Other");
+    const u32 loose = s.button("Loose", 9);
+    const u32 tabs = tabs_with(s, 0);
+    {
+        const FailingMemory none(0);
+        CHECK_EQ(try_label(s, more), 0u);
+        s.set(f.first, {{GA_Text, text}});
+        s.set(f.root, {{LAYOUT_AddChild, loose}});
+        CHECK_EQ(s.classes.layout.container(loose), 0u);
+        (void)s.classes.layout.RethinkLayout(f.root, s.window, 0, 1);
+        (void)s.classes.layout.ActivateLayoutGadget(f.root, s.window, 0, f.third);
+        s.set(tabs, {{GA_Text, text}});
+        s.key(kTab);
+    }
+    CHECK(s.classes.layout.RethinkLayout(f.root, s.window, 0, 1));
+    CHECK(s.width(f.first) > 20);
+    CHECK(try_label(s, more) != 0);
+}
+
 // --- what it looks like -----------------------------------------------------
 
 void every_theme_draws_the_form() {
@@ -565,6 +760,14 @@ int main() {
     classes_made_from_these_work_in_a_group();
     an_object_goes_while_its_group_works();
     bad_lists_and_pointers_do_no_harm();
+    tabs_are_not_in_their_own_page();
+    a_group_is_not_in_itself_however_far_down();
+    a_page_written_into_the_tabs_is_not_followed();
+    groups_nested_without_end_are_safe();
+    many_children_take_no_more_stack();
+    children_over_one_another_leave_no_gap();
+    a_label_takes_so_much_and_no_more();
+    objects_do_without_memory();
     every_theme_draws_the_form();
     return check::finish("test_reaction_classes");
 }

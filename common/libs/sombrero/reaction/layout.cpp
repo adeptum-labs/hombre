@@ -51,6 +51,8 @@ constexpr i32 kSpacing = 4;
 constexpr i32 kBarSize = 6;
 // What a gadget that tells no size gets at least.
 constexpr i32 kLeast = 2;
+// What the frame leaves beside a title.
+constexpr i32 kTitleRoom = 32;
 constexpr u32 kMaxScale = 10000;
 
 bool holds_point(const Rect& r, i32 x, i32 y) {
@@ -59,26 +61,53 @@ bool holds_point(const Rect& r, i32 x, i32 y) {
 
 bool empty(const Rect& r) { return r.x0 > r.x1 || r.y0 > r.y1; }
 
-// The parts of box outside every one of the rectangles from the given one
-// on, each handed to paint.
+// The parts of box outside every one of the rectangles, each handed to
+// paint: in bands from one edge of a rectangle to the next, along which what
+// is free stays the same. Past so many rectangles, or without memory, box
+// itself is, which costs a flicker.
+constexpr u32 kMostHoles = 1024;
+
 template <typename Paint>
-void outside(const Rect& box, const std::vector<Rect>& taken, usize from, const Paint& paint) {
+void outside(const Rect& box, const NothrowArray<Rect>& taken, const Paint& paint) {
+    struct Run {
+        i32 x0;
+        i32 x1;
+    };
     if (empty(box)) {
         return;
     }
-    for (usize i = from; i < taken.size(); ++i) {
-        const Rect hole{std::max(box.x0, taken[i].x0), std::max(box.y0, taken[i].y0),
-                        std::min(box.x1, taken[i].x1), std::min(box.y1, taken[i].y1)};
-        if (empty(hole)) {
-            continue;
-        }
-        outside(Rect{box.x0, box.y0, box.x1, hole.y0 - 1}, taken, i + 1, paint);
-        outside(Rect{box.x0, hole.y0, hole.x0 - 1, hole.y1}, taken, i + 1, paint);
-        outside(Rect{hole.x1 + 1, hole.y0, box.x1, hole.y1}, taken, i + 1, paint);
-        outside(Rect{box.x0, hole.y1 + 1, box.x1, box.y1}, taken, i + 1, paint);
+    NothrowArray<Run> runs;
+    if (taken.size() > kMostHoles || !runs.reserve(taken.size())) {
+        paint(box);
         return;
     }
-    paint(box);
+    for (i32 y = box.y0; y <= box.y1;) {
+        i32 last = box.y1;
+        runs.clear();
+        for (const Rect& r : taken) {
+            if (empty(r) || r.y1 < y || r.x1 < box.x0 || r.x0 > box.x1) {
+                continue;
+            }
+            if (r.y0 > y) {
+                last = std::min(last, r.y0 - 1);
+            } else {
+                last = std::min(last, r.y1);
+                (void)runs.push_back(Run{r.x0, r.x1});
+            }
+        }
+        std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.x0 < b.x0; });
+        i32 x = box.x0;
+        for (const Run& run : runs) {
+            if (run.x0 > x) {
+                paint(Rect{x, y, std::min(run.x0 - 1, box.x1), last});
+            }
+            x = std::max(x, run.x1 + 1);
+        }
+        if (x <= box.x1) {
+            paint(Rect{x, y, box.x1, last});
+        }
+        y = last + 1;
+    }
 }
 
 Align align_of(u32 value) {
@@ -108,7 +137,8 @@ bool Layout::init(const Host& host) {
         {set_page_attrs_vector, "SetPageGadgetAttrsA"},
         {refresh_page_vector, "RefreshPageGadget"},
     };
-    records_ = {};
+    records_.clear();
+    up_.clear();
     family_.clear();
     const bool offered = offer(host, kLeaf, "gadgets/", kClasses, std::size(kClasses), kFunctions,
                                std::size(kFunctions));
@@ -321,20 +351,27 @@ void Layout::refresh_page_body(u32 gadget, u32 window) {
 
 // --- the family -------------------------------------------------------------
 
-Layout::Child* Layout::child_at(u32 group, u32 id) {
+Layout::Child* Layout::child_at(u32 group, u32 id, u32 near) {
     Record* r = records_.find(group);
-    if (r != nullptr && id != 0) {
-        for (Child& child : r->children) {
-            if (child.id == id) {
-                return &child;
-            }
+    if (r == nullptr || id == 0 || r->children.empty()) {
+        return nullptr;
+    }
+    const u32 count = r->children.size();
+    for (const u32 at : {near, count - 1, 0u}) {
+        if (at < count && r->children[at].id == id) {
+            return &r->children[at];
+        }
+    }
+    for (Child& child : r->children) {
+        if (child.id == id) {
+            return &child;
         }
     }
     return nullptr;
 }
 
-const Layout::Child* Layout::child_of(const Record& r, u32 object) {
-    for (const Child& child : r.children) {
+Layout::Child* Layout::child_of(Record& r, u32 object) {
+    for (Child& child : r.children) {
         if (object != 0 && child.object == object) {
             return &child;
         }
@@ -342,15 +379,9 @@ const Layout::Child* Layout::child_of(const Record& r, u32 object) {
     return nullptr;
 }
 
-std::vector<Layout::Child> Layout::seen(const Record& r) {
-    if (!r.page) {
-        return r.children;
-    }
-    std::vector<Child> one;
-    if (r.current < r.children.size()) {
-        one.push_back(r.children[r.current]);
-    }
-    return one;
+Layout::Child* Layout::nth(u32 group, u32 i) {
+    Record* r = records_.find(group);
+    return r != nullptr && i < r->children.size() ? &r->children[i] : nullptr;
 }
 
 bool Layout::covers(u32 object) {
@@ -358,77 +389,55 @@ bool Layout::covers(u32 object) {
                        [object](ClassLibrary* library) { return library->paints_whole(object); });
 }
 
-u32 Layout::inner_page(u32 object) {
-    const u32 page = tabs_ != nullptr ? tabs_->page_of(object) : 0;
-    return is_group(page) ? page : 0;
-}
+u32 Layout::inner_page(u32 object) { return tabs_ != nullptr ? tabs_->page_of(object) : 0; }
 
-bool Layout::holds(u32 group, u32 object) {
-    const Record* r = records_.find(group);
-    if (r == nullptr || object == 0) {
+bool Layout::enter(u32 object, u32 container) {
+    if (object == 0) {
         return false;
     }
-    if (group == object) {
-        return true;
-    }
-    for (const Child& child : r->children) {
-        if (child.object != 0 && (child.object == object || holds(child.object, object) ||
-                                  holds(inner_page(child.object), object))) {
-            return true;
+    u32 steps = 0;
+    for (u32 at = container; at != 0; at = this->container(at)) {
+        if (at == object || ++steps > kMostNested) {
+            return false;
         }
     }
-    return false;
+    if (const u32 old = this->container(object); old != 0) {
+        if (Record* r = records_.find(old); r != nullptr) {
+            for (u32 i = r->children.size(); i-- > 0;) {
+                if (r->children[i].object == object) {
+                    r->children.erase(i);
+                }
+            }
+        }
+    }
+    u32* const up = up_.add(object);
+    if (up == nullptr) {
+        return false;
+    }
+    *up = container;
+    return true;
 }
 
 bool Layout::shown(u32 object) {
-    ListLoop loop;
-    while (object != 0 && !loop.met(object)) {
-        const u32 up = records_.find_object(
-            [object](const Record& r) { return child_of(r, object) != nullptr; });
-        if (up != 0) {
-            const Record* r = records_.find(up);
-            if (r->page && (r->current >= r->children.size() ||
-                            r->children[r->current].object != object)) {
-                return false;
-            }
-            object = up;
-            continue;
+    for (u32 up = container(object); up != 0; object = up, up = container(object)) {
+        const Record* r = records_.find(up);
+        if (r != nullptr && r->page &&
+            (r->current >= r->children.size() || r->children[r->current].object != object)) {
+            return false;
         }
-        const Record* r = records_.find(object);
-        object = r != nullptr ? r->parent : 0;
     }
     return true;
 }
 
 void Layout::forget(u32 object) {
-    for (;;) {
-        const u32 group = records_.find_object([object](const Record& r) {
-            return child_of(r, object) != nullptr ||
-                   std::any_of(r.children.begin(), r.children.end(),
-                               [object](const Child& c) { return c.label == object; });
-        });
-        if (group == 0) {
-            break;
+    Record* const r = records_.find(container(object));
+    up_.remove(object);
+    for (u32 i = r != nullptr ? r->children.size() : 0; i-- > 0;) {
+        if (r->children[i].object == object) {
+            r->children.erase(i);
+        } else if (r->children[i].label == object) {
+            r->children[i].label = 0;
         }
-        Record* r = records_.find(group);
-        std::erase_if(r->children, [object](const Child& c) { return c.object == object; });
-        for (Child& child : r->children) {
-            child.label = child.label == object ? 0 : child.label;
-        }
-    }
-    for (;;) {
-        const u32 page =
-            records_.find_object([object](const Record& r) { return r.parent == object; });
-        if (page == 0) {
-            break;
-        }
-        records_.find(page)->parent = 0;
-    }
-}
-
-void Layout::set_parent(u32 group, u32 parent) {
-    if (Record* r = records_.find(group); r != nullptr && !holds(group, parent)) {
-        r->parent = parent;
     }
 }
 
@@ -438,32 +447,26 @@ u32 Layout::verified(u32 group) {
 }
 
 u32 Layout::key_target(u32 group) {
-    ListLoop loop;
-    while (!loop.met(group)) {
-        const Record* r = records_.find(group);
-        const Child* child = r != nullptr ? child_at(group, r->key_child) : nullptr;
+    while (const Record* r = records_.find(group)) {
+        const Child* child = child_at(group, r->key_child);
         if (child == nullptr) {
             return 0;
         }
-        if (!is_group(child->object)) {
-            const u32 page = tabs_ != nullptr && tabs_->page_active(child->object)
-                                 ? inner_page(child->object)
-                                 : 0;
-            if (page == 0) {
-                return child->object;
-            }
-            group = page;
-        } else {
-            group = child->object;
+        const u32 object = child->object;
+        const u32 page =
+            tabs_ != nullptr && tabs_->page_active(object) ? inner_page(object) : 0;
+        if (page == 0 && !is_group(object)) {
+            return object;
         }
+        group = page != 0 ? page : object;
     }
     return 0;
 }
 
 u32 Layout::add(u32 group, u32 object, bool image, u32 at) {
     Record* r = records_.find(group);
-    if (r == nullptr || object == 0 || !boopsi().is_object(object) || object == group ||
-        holds(object, group) || child_of(*r, object) != nullptr) {
+    if (r == nullptr || object == 0 || !boopsi().is_object(object) ||
+        container(object) == group || r->children.size() >= kMostChildren) {
         return 0;
     }
     Bus b(*machine_);
@@ -474,16 +477,13 @@ u32 Layout::add(u32 group, u32 object, bool image, u32 at) {
     child.keep = r->keep_all;
     child.own_width = word(b, object + (image ? ig_Width : gg_Width));
     child.own_height = word(b, object + (image ? ig_Height : gg_Height));
-    if (!b.ok()) {
+    if (!b.ok() || !r->children.reserve(r->children.size() + 1) || !enter(object, group)) {
         return 0;
     }
-    Child* const old = child_at(group, at);
-    if (old != nullptr) {
+    if (Child* const old = child_at(group, at); old != nullptr) {
         *old = child;
-    } else if (r->inverted) {
-        r->children.insert(r->children.begin(), child);
     } else {
-        r->children.push_back(child);
+        (void)r->children.insert(r->inverted ? 0 : r->children.size(), child);
     }
     const bool disabled = (b.r16(group + gg_Flags) & GFLG_DISABLED) != 0;
     if (!image) {
@@ -491,8 +491,7 @@ u32 Layout::add(u32 group, u32 object, bool image, u32 at) {
         if (tags.list() != 0) {
             boopsi().set_attrs(object, tags.list(), 0);
         }
-        set_parent(object, group);
-        if (disabled) {
+        if (disabled && container(object) == group) {
             const GuestTags off(*machine_, *exec_, {{GA_Disabled, 1}});
             if (off.list() != 0) {
                 boopsi().set_attrs(object, off.list(), 0);
@@ -504,27 +503,32 @@ u32 Layout::add(u32 group, u32 object, bool image, u32 at) {
 
 // The objects of a child that left its group go, but for those to be kept.
 void Layout::drop(const Child& child) {
-    if (child.label != 0 && child.label != LCLABEL_NOLABEL &&
-        boopsi().is_object(child.label)) {
-        boopsi().dispose_object(child.label);
+    const bool label = child.label != 0 && child.label != LCLABEL_NOLABEL;
+    if (child.object != 0) {
+        up_.remove(child.object);
     }
-    if (child.keep) {
-        set_parent(child.object, 0);
-    } else if (child.object != 0 && boopsi().is_object(child.object)) {
+    if (label) {
+        up_.remove(child.label);
+        if (boopsi().is_object(child.label)) {
+            boopsi().dispose_object(child.label);
+        }
+    }
+    if (!child.keep && child.object != 0 && boopsi().is_object(child.object)) {
         boopsi().dispose_object(child.object);
     }
 }
 
 void Layout::remove(u32 group, u32 object) {
     Record* r = records_.find(group);
-    const Child* child = r != nullptr ? child_of(*r, object) : nullptr;
+    const Child* child =
+        r != nullptr && container(object) == group ? child_of(*r, object) : nullptr;
     if (child == nullptr) {
         return;
     }
     const Child gone = *child;
-    std::erase_if(r->children, [&gone](const Child& c) { return c.id == gone.id; });
+    r->children.erase(static_cast<u32>(child - r->children.begin()));
     if (r->current >= r->children.size() && r->current != 0) {
-        r->current = static_cast<u32>(r->children.size()) - 1;
+        r->current = r->children.size() - 1;
     }
     drop(gone);
 }
@@ -549,9 +553,13 @@ bool Layout::domain_of(u32 object, u32 which, const Ask& ask, i32& width, i32& h
     return told && b.ok();
 }
 
-i32 Layout::label_width_of(Bus& b, const Record& r) {
-    i32 widest = r.group.label_column;
-    for (const Child& child : r.children) {
+i32 Layout::label_width_of(Bus& b, u32 group) {
+    const Record* r = records_.find(group);
+    if (r == nullptr) {
+        return 0;
+    }
+    i32 widest = r->group.label_column;
+    for (const Child& child : r->children) {
         if (child.label != 0 && child.label != LCLABEL_NOLABEL) {
             widest = std::max(widest, word(b, child.label + ig_Width));
         }
@@ -560,98 +568,100 @@ i32 Layout::label_width_of(Bus& b, const Record& r) {
 }
 
 // The group with its frame, title and spacing round the children.
-sombrero::Group Layout::group_of(Bus& b, const Record& r, u32 draw_info) {
-    sombrero::Group g = r.group;
+sombrero::Group Layout::group_of(Bus& b, u32 group, const Settings& s, u32 draw_info) {
+    sombrero::Group g = s.group;
     const Edges edges =
-        bevel_edges(r.look, font_of(b, *graphics_, r.common.font, draw_info).height);
-    g.spacing = r.space_inner ? r.inner : 0;
-    g.left = edges.left + r.spacing_left;
-    g.top = edges.top + r.spacing_top;
-    g.right = edges.right + r.spacing_right;
-    g.bottom = edges.bottom + r.spacing_bottom;
+        bevel_edges(s.look, font_of(b, *graphics_, s.common.font, draw_info).height);
+    g.spacing = s.space_inner ? s.inner : 0;
+    g.left = edges.left + s.spacing_left;
+    g.top = edges.top + s.spacing_top;
+    g.right = edges.right + s.spacing_right;
+    g.bottom = edges.bottom + s.spacing_bottom;
     // The groups whose labels are to line up may name one another in a ring.
     ListLoop loop;
-    for (u32 other = r.align_with; other != 0 && !loop.met(other);) {
+    for (u32 other = s.align_with; other != 0 && other != group && !loop.met(other);) {
         const Record* o = records_.find(other);
         if (o == nullptr) {
             break;
         }
-        g.label_column = std::max(g.label_column, label_width_of(b, *o));
+        g.label_column = std::max(g.label_column, label_width_of(b, other));
         other = o->align_with;
     }
     return g;
 }
 
-std::vector<Item> Layout::items_of(Bus& b, const Record& r, const std::vector<Child>& children,
-                                   const Ask& ask) {
-    std::vector<Item> items;
-    items.reserve(children.size());
-    for (const Child& child : children) {
-        Item item;
-        if (child.bar) {
-            const Span along{kBarSize, kBarSize, kBarSize, 0};
-            const Span across{kBarSize, kBarSize, sombrero::kNoLimit, 100};
-            const bool row = r.group.axis == Axis::X;
-            item.width = row ? along : across;
-            item.height = row ? across : along;
-            items.push_back(item);
-            continue;
-        }
-        Span& w = item.width;
-        Span& h = item.height;
+Item Layout::item_of(Bus& b, u32 group, const Child& child, const Ask& ask) {
+    Item item;
+    if (child.bar) {
+        const Record* r = records_.find(group);
+        const Span along{kBarSize, kBarSize, kBarSize, 0};
+        const Span across{kBarSize, kBarSize, sombrero::kNoLimit, 100};
+        const bool row = r != nullptr && r->group.axis == Axis::X;
+        item.width = row ? along : across;
+        item.height = row ? across : along;
+        return item;
+    }
+    Span& w = item.width;
+    Span& h = item.height;
+    if (child.image) {
         bool wide = false;
         bool high = false;
-        if (child.image) {
-            const bool stretches =
-                bevel_ != nullptr && bevel_->extent(child.object, w.least, h.least, wide, high);
-            if (!stretches) {
-                w.least = std::max(0, child.own_width);
-                h.least = std::max(0, child.own_height);
-            }
+        if (bevel_ == nullptr || !bevel_->extent(child.object, w.least, h.least, wide, high)) {
+            w.least = std::max(0, child.own_width);
+            h.least = std::max(0, child.own_height);
+        }
+        w.wanted = w.least;
+        h.wanted = h.least;
+        w.most = wide ? sombrero::kNoLimit : w.least;
+        h.most = high ? sombrero::kNoLimit : h.least;
+    } else if (is_group(child.object) &&
+               (boopsi().class_of(child.object) == class_ptr(0) ||
+                boopsi().class_of(child.object) == class_ptr(1))) {
+        const Extent e = extent_of(child.object, ask);
+        w = e.width;
+        h = e.height;
+    } else {
+        if (!domain_of(child.object, GDOMAIN_MINIMUM, ask, w.least, h.least)) {
+            w.least = child.own_width > 0 ? child.own_width : kLeast;
+            h.least = child.own_height > 0 ? child.own_height : kLeast;
+        }
+        if (!domain_of(child.object, GDOMAIN_NOMINAL, ask, w.wanted, h.wanted)) {
             w.wanted = w.least;
             h.wanted = h.least;
-            w.most = wide ? sombrero::kNoLimit : w.least;
-            h.most = high ? sombrero::kNoLimit : h.least;
-        } else if (is_group(child.object) &&
-                   (boopsi().class_of(child.object) == class_ptr(0) ||
-                    boopsi().class_of(child.object) == class_ptr(1))) {
-            const Extent e = extent_of(child.object, ask);
-            w = e.width;
-            h = e.height;
-        } else {
-            if (!domain_of(child.object, GDOMAIN_MINIMUM, ask, w.least, h.least)) {
-                w.least = child.own_width > 0 ? child.own_width : kLeast;
-                h.least = child.own_height > 0 ? child.own_height : kLeast;
-            }
-            if (!domain_of(child.object, GDOMAIN_NOMINAL, ask, w.wanted, h.wanted)) {
-                w.wanted = w.least;
-                h.wanted = h.least;
-            }
-            if (!domain_of(child.object, GDOMAIN_MAXIMUM, ask, w.most, h.most)) {
-                w.most = sombrero::kNoLimit;
-                h.most = sombrero::kNoLimit;
-            }
         }
-        const auto settle = [&child](Span& s, i32 least, i32 most, u32 scale, u32 weight) {
-            s.least = child.nominal ? s.wanted : s.least;
-            s.least = scaled(least >= 0 ? least : std::max(0, s.least), scale);
-            s.most = std::max(most >= 0 ? most : s.most, s.least);
-            s.wanted = std::min(std::max(s.wanted, s.least), s.most);
-            s.weight = child.weigh_least ? static_cast<u32>(s.least) : weight;
-        };
-        settle(w, child.least_width, child.most_width, child.scale_width, child.weight_width);
-        settle(h, child.least_height, child.most_height, child.scale_height,
-               child.weight_height);
-        if (child.label != 0) {
-            item.label_use = LabelUse::Column;
-            if (child.label != LCLABEL_NOLABEL) {
-                item.label_width = std::max(0, word(b, child.label + ig_Width));
-                item.label_height = std::max(0, word(b, child.label + ig_Height));
-            }
+        if (!domain_of(child.object, GDOMAIN_MAXIMUM, ask, w.most, h.most)) {
+            w.most = sombrero::kNoLimit;
+            h.most = sombrero::kNoLimit;
         }
-        items.push_back(item);
     }
-    return items;
+    const auto settle = [&child](Span& s, i32 least, i32 most, u32 scale, u32 weight) {
+        s.least = child.nominal ? s.wanted : s.least;
+        s.least = scaled(least >= 0 ? least : std::max(0, s.least), scale);
+        s.most = std::max(most >= 0 ? most : s.most, s.least);
+        s.wanted = std::min(std::max(s.wanted, s.least), s.most);
+        s.weight = child.weigh_least ? static_cast<u32>(s.least) : weight;
+    };
+    settle(w, child.least_width, child.most_width, child.scale_width, child.weight_width);
+    settle(h, child.least_height, child.most_height, child.scale_height, child.weight_height);
+    if (child.label != 0) {
+        item.label_use = LabelUse::Column;
+        if (child.label != LCLABEL_NOLABEL) {
+            item.label_width = std::max(0, word(b, child.label + ig_Width));
+            item.label_height = std::max(0, word(b, child.label + ig_Height));
+        }
+    }
+    return item;
+}
+
+bool Layout::items_of(Bus& b, u32 group, const Ask& ask, NothrowArray<u32>& ids,
+                      NothrowArray<Item>& items) {
+    for (u32 i = 0; const Child* at = nth(group, i); ++i) {
+        const Child child = *at;
+        if (!ids.push_back(child.id) || !items.push_back(item_of(b, group, child, ask))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 Extent Layout::extent_of(u32 group, const Ask& ask) {
@@ -659,20 +669,22 @@ Extent Layout::extent_of(u32 group, const Ask& ask) {
     if (found == nullptr || (machine_->jit != nullptr && machine_->jit->host_stack_short())) {
         return {};
     }
-    const Record r = *found;
+    const Settings s = *found;
     Bus b(*machine_);
-    const sombrero::Group g = group_of(b, r, ask.draw_info);
-    if (!r.page) {
-        std::vector<Item> items = items_of(b, r, r.children, ask);
-        Extent e = measure(g, items.data(), items.size());
-        if (!r.look.label.empty() && r.look.style != BVS_NONE) {
+    const sombrero::Group g = group_of(b, group, s, ask.draw_info);
+    NothrowArray<u32> ids;
+    NothrowArray<Item> items;
+    if (!items_of(b, group, ask, ids, items)) {
+        return {};
+    }
+    if (!s.page) {
+        Extent e = measure(g, items.begin(), items.size());
+        if (!s.look.label.empty() && s.look.style != BVS_NONE) {
             // The title is to be seen whole.
-            const sombrero::Font font =
-                font_of(b, *graphics_, r.common.font, ask.draw_info);
-            const i32 title =
-                static_cast<i32>(graphics_->text_width(font.id, r.look.label.data(),
-                                                       static_cast<u32>(r.look.label.size()))) +
-                32;
+            const sombrero::Font font = font_of(b, *graphics_, s.common.font, ask.draw_info);
+            const i32 title = static_cast<i32>(graphics_->text_width(
+                                  font.id, s.look.label.data(), s.look.label.size())) +
+                              kTitleRoom;
             e.width.least = std::max(e.width.least, title);
             e.width.wanted = std::max(e.width.wanted, title);
             e.width.most = std::max(e.width.most, title);
@@ -681,9 +693,8 @@ Extent Layout::extent_of(u32 group, const Ask& ask) {
     }
     // A page gadget has room for the largest of its pages.
     Extent e;
-    for (const Child& child : r.children) {
-        std::vector<Item> one = items_of(b, r, {child}, ask);
-        const Extent own = measure(g, one.data(), one.size());
+    for (const Item& item : items) {
+        const Extent own = measure(g, &item, 1);
         e.width.least = std::max(e.width.least, own.width.least);
         e.width.wanted = std::max(e.width.wanted, own.width.wanted);
         e.height.least = std::max(e.height.least, own.height.least);
@@ -733,7 +744,7 @@ void Layout::set_task(u32 group, u32 task, u32 signal) {
 // program's task.
 bool Layout::deferred(Bus& b, u32 object, u32 info, bool layout) {
     Record* r = records_.find(object);
-    if (r == nullptr || !r->defer || r->parent != 0) {
+    if (r == nullptr || !r->defer || container(object) != 0) {
         return false;
     }
     const u32 me = exec_->this_task();
@@ -793,51 +804,54 @@ void Layout::lay(Bus& b, u32 object, u32 msg) {
     if (found == nullptr || !b.ok()) {
         return;
     }
-    const Record r = *found;
+    const Settings s = *found;
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
     const GuestTags attrs(*machine_, *exec_, {{GA_DrawInfo, draw_info}});
     const Ask ask{info, info != 0 ? b.r32(info + gi_RastPort) : 0, draw_info, attrs.list()};
     const Rect box = gadget_box(b, object, info);
-    std::vector<Item> items(r.children.size());
-    if (!r.no_layout) {
-        const sombrero::Group g = group_of(b, r, draw_info);
-        items = items_of(b, r, r.children, ask);
-        if (r.page) {
-            // Every page has the box to itself.
-            for (Item& item : items) {
+    NothrowArray<u32> ids;
+    NothrowArray<Item> items;
+    if (!s.no_layout) {
+        const sombrero::Group g = group_of(b, object, s, draw_info);
+        if (!items_of(b, object, ask, ids, items)) {
+            return;
+        }
+        for (Item& item : items) {
+            if (s.page) {
+                // Every page has the box to itself.
                 item.width.most = std::max(item.width.most, width_of(box));
                 item.height.most = std::max(item.height.most, height_of(box));
                 item.width.weight = 100;
                 item.height.weight = 100;
                 arrange(g, &item, 1, box);
             }
-        } else {
-            arrange(g, items.data(), items.size(), box);
+        }
+        if (!s.page) {
+            arrange(g, items.begin(), items.size(), box);
+        }
+        for (u32 i = 0; i < ids.size(); ++i) {
+            if (Child* child = child_at(object, ids[i], i); child != nullptr) {
+                child->place = items[i].place;
+                child->label_place = items[i].label_place;
+            }
         }
     }
-    for (usize i = 0; i < r.children.size(); ++i) {
-        Child* child = child_at(object, r.children[i].id);
-        if (child == nullptr) {
-            continue;
-        }
+    for (u32 i = 0; Child* child = nth(object, i); ++i) {
+        const u32 id = child->id;
         const u32 of = child->object;
         const bool image = child->image;
-        if (!r.no_layout) {
-            child->place = items[i].place;
-            child->label_place = items[i].label_place;
-        } else if (of != 0) {
-            const Rect own = gadget_box(b, of, info);
+        if (s.no_layout && of != 0) {
             const i32 x = word(b, of + ig_LeftEdge);
             const i32 y = word(b, of + ig_TopEdge);
             child->place = image ? Rect{x, y, x + word(b, of + ig_Width) - 1,
                                         y + word(b, of + ig_Height) - 1}
-                                 : own;
+                                 : gadget_box(b, of, info);
         }
         const Rect place = child->place;
         if (of == 0) {
             continue;
         }
-        if (!r.no_layout) {
+        if (!s.no_layout) {
             const u32 width = static_cast<u32>(std::max(0, width_of(place)));
             const u32 height = static_cast<u32>(std::max(0, height_of(place)));
             if (image) {
@@ -865,7 +879,7 @@ void Layout::lay(Bus& b, u32 object, u32 msg) {
             }
             boopsi().set_attrs(of, tags.list(), 0);
         }
-        if (!image && child_at(object, r.children[i].id) != nullptr) {
+        if (!image && child_at(object, id, i) != nullptr) {
             const u32 go[] = {GM_LAYOUT, info, initial};
             boopsi().send(boopsi().class_of(of), of, go, 3);
         }
@@ -883,15 +897,15 @@ void Layout::render(Bus& b, u32 object, u32 msg) {
     if (found == nullptr || !b.ok()) {
         return;
     }
-    const Record r = *found;
-    const std::vector<Child> children = seen(r);
+    const Settings s = *found;
     const u32 draw_info = info != 0 ? b.r32(info + gi_DrInfo) : 0;
     const Rect box = gadget_box(b, object, info);
     const bool disabled = (b.r16(object + gg_Flags) & GFLG_DISABLED) != 0;
-    std::vector<Rect> taken;
-    for (const Child& child : children) {
-        if (!child.image && !child.bar && covers(child.object)) {
-            taken.push_back(child.place);
+    NothrowArray<Rect> taken;
+    bool noted = true;
+    for (u32 i = 0; const Child* child = nth(object, i); ++i) {
+        if (seen(s, i) && !child->image && !child->bar && covers(child->object)) {
+            noted = noted && taken.push_back(child->place);
         }
     }
     {
@@ -900,23 +914,29 @@ void Layout::render(Bus& b, u32 object, u32 msg) {
             return;
         }
         const sombrero::Canvas& canvas = painter.canvas();
-        const u8 ground = r.look.fill_pen >= 0 ? static_cast<u8>(r.look.fill_pen)
+        const u8 ground = s.look.fill_pen >= 0 ? static_cast<u8>(s.look.fill_pen)
                                                : pen_of(canvas, sombrero::Role::Ground);
-        outside(box, taken, 0, [&](const Rect& part) { paint_fill(canvas, part, ground); });
-        paint_bevel(canvas, font_of(b, *graphics_, r.common.font, draw_info), r.look, box,
-                    sombrero::State{r.bevel_state == IDS_SELECTED,
-                                    disabled || r.bevel_state == IDS_DISABLED, false});
-        for (const Child& child : children) {
-            if (child.bar && !empty(child.place)) {
+        if (!noted) {
+            taken.clear();
+        }
+        outside(box, taken,
+                [&](const Rect& part) { paint_fill(canvas, part, ground); });
+        paint_bevel(canvas, font_of(b, *graphics_, s.common.font, draw_info), s.look, box,
+                    sombrero::State{s.bevel_state == IDS_SELECTED,
+                                    disabled || s.bevel_state == IDS_DISABLED, false});
+        for (u32 i = 0; const Child* child = nth(object, i); ++i) {
+            const Rect place = child->place;
+            if (child->bar && seen(s, i) && !empty(place)) {
                 paint_frame(canvas,
-                            r.group.axis == Axis::X ? sombrero::Frame::LineDown
+                            s.group.axis == Axis::X ? sombrero::Frame::LineDown
                                                     : sombrero::Frame::LineAcross,
-                            child.place, {}, false);
+                            place, {}, false);
             }
         }
     }
-    for (const Child& child : children) {
-        if (child.bar || child_at(object, child.id) == nullptr) {
+    for (u32 i = 0; const Child* at = nth(object, i); ++i) {
+        const Child child = *at;
+        if (child.bar || !seen(s, i)) {
             continue;
         }
         const u32 state = disabled ? IDS_DISABLED : IDS_NORMAL;
@@ -924,7 +944,7 @@ void Layout::render(Bus& b, u32 object, u32 msg) {
             intuition_->draw_image_state(
                 rp, child.label, child.label_place.x0 - word(b, child.label + ig_LeftEdge),
                 child.label_place.y0 - word(b, child.label + ig_TopEdge), state, draw_info);
-            if (child_at(object, child.id) == nullptr) {
+            if (child_at(object, child.id, i) == nullptr) {
                 continue;
             }
         }
@@ -950,8 +970,10 @@ u32 Layout::child_under(Bus& b, u32 object, u32 info, i32 x, i32 y) {
         return 0;
     }
     const Rect box = gadget_box(b, object, info);
-    for (const Child& child : seen(*r)) {
-        if (!child.image && holds_point(child.place, box.x0 + x, box.y0 + y)) {
+    for (u32 i = 0; i < r->children.size(); ++i) {
+        const Child& child = r->children[i];
+        if (seen(*r, i) && !child.image &&
+            holds_point(child.place, box.x0 + x, box.y0 + y)) {
             return child.id;
         }
     }
@@ -1061,7 +1083,7 @@ u32 Layout::answered(Bus& b, u32 object, u32 msg, u32 result) {
         } else {
             const u32 id = b.r16(leaf + gg_GadgetID);
             r->verified = leaf;
-            const bool outermost = r->parent == 0;
+            const bool outermost = container(object) == 0;
             if (outermost) {
                 b.w16(object + gg_GadgetID, id);
             }
@@ -1078,70 +1100,97 @@ u32 Layout::answered(Bus& b, u32 object, u32 msg, u32 result) {
             }
         }
     }
-    return cycles && r->parent == 0 ? cycle(b, object, msg, result) : result;
+    return cycles && container(object) == 0 ? cycle(b, object, msg, result) : result;
 }
 
-void Layout::collect(u32 group, std::vector<u32>& leaves) {
-    const Record* r = records_.find(group);
-    if (r == nullptr || r->common.read_only) {
-        return;
+bool Layout::collect(u32 group, NothrowArray<u32>& leaves) {
+    struct Level {
+        u32 group;
+        u32 next;
+    };
+    NothrowArray<Level> levels;
+    if (!levels.push_back(Level{group, 0})) {
+        return false;
     }
     Bus b(*machine_);
-    for (const Child& child : seen(*r)) {
-        if (child.image || child.object == 0) {
+    while (!levels.empty()) {
+        Level& level = levels.back();
+        const Record* r = records_.find(level.group);
+        if (r == nullptr || r->common.read_only || level.next >= r->children.size()) {
+            levels.pop_back();
             continue;
         }
+        const u32 i = level.next++;
+        const Child& child = r->children[i];
+        if (child.image || child.object == 0 || !seen(*r, i)) {
+            continue;
+        }
+        const bool group_child = is_group(child.object);
         const u32 flags = b.r16(child.object + gg_Flags);
-        if (is_group(child.object)) {
-            collect(child.object, leaves);
-            continue;
+        if (!group_child && (flags & GFLG_TABCYCLE) != 0 && (flags & GFLG_DISABLED) == 0 &&
+            b.ok() && !leaves.push_back(child.object)) {
+            return false;
         }
-        if ((flags & GFLG_TABCYCLE) != 0 && (flags & GFLG_DISABLED) == 0 && b.ok()) {
-            leaves.push_back(child.object);
+        const u32 inner = group_child ? child.object : inner_page(child.object);
+        if (inner != 0 && !levels.push_back(Level{inner, 0})) {
+            return false;
         }
-        collect(inner_page(child.object), leaves);
     }
+    return true;
 }
 
 u32 Layout::leaf_of(u32 group) {
-    ListLoop loop;
-    for (;;) {
-        const Record* r = loop.met(group) ? nullptr : records_.find(group);
-        const Child* child = r != nullptr ? child_at(group, r->active) : nullptr;
+    while (const Record* r = records_.find(group)) {
+        const Child* child = child_at(group, r->active);
         if (child == nullptr) {
             return 0;
         }
-        if (is_group(child->object)) {
-            group = child->object;
-        } else if (tabs_ != nullptr && tabs_->page_active(child->object)) {
-            group = inner_page(child->object);
+        const u32 object = child->object;
+        if (is_group(object)) {
+            group = object;
+        } else if (tabs_ != nullptr && tabs_->page_active(object)) {
+            group = inner_page(object);
         } else {
-            return child->object;
+            return object;
         }
     }
+    return 0;
 }
 
 bool Layout::lead_to(u32 group, u32 object) {
-    Record* r = records_.find(group);
-    if (r == nullptr || object == 0 || r->common.read_only) {
+    // Up from the object: first whether the way is open, then set it.
+    if (object == 0 || object == group || !is_group(group)) {
         return false;
     }
-    for (const Child& child : seen(*r)) {
-        if (child.object == 0 || child.image) {
-            continue;
+    for (const bool set : {false, true}) {
+        u32 at = object;
+        if (set && tabs_ != nullptr) {
+            tabs_->set_page_active(object, false);
         }
-        const u32 page = inner_page(child.object);
-        const bool own = child.object == object;
-        const bool in_page = !own && lead_to(page, object);
-        if (own || in_page || lead_to(child.object, object)) {
-            r->active = child.id;
-            if (page != 0) {
-                tabs_->set_page_active(child.object, in_page);
+        while (at != group) {
+            const u32 up = container(at);
+            Record* r = records_.find(up);
+            if (r == nullptr) {
+                if (up == 0) {
+                    return false;
+                }
+                if (set) {
+                    tabs_->set_page_active(up, true);
+                }
+            } else {
+                const Child* child = child_of(*r, at);
+                if (child == nullptr || child->image || r->common.read_only ||
+                    !seen(*r, static_cast<u32>(child - r->children.begin()))) {
+                    return false;
+                }
+                if (set) {
+                    r->active = child->id;
+                }
             }
-            return true;
+            at = up;
         }
     }
-    return false;
+    return true;
 }
 
 // The Tab key passed the input on: to the next gadget of the window that
@@ -1150,18 +1199,17 @@ bool Layout::lead_to(u32 group, u32 object) {
 u32 Layout::cycle(Bus& b, u32 object, u32 msg, u32 result) {
     const u32 info = b.r32(msg + gpi_GInfo);
     const u32 plain = result & ~(GMR_NEXTACTIVE | GMR_PREVACTIVE);
-    std::vector<u32> leaves;
-    collect(object, leaves);
-    u32 from = leaf_of(object);
-    for (usize tried = 0; tried < leaves.size(); ++tried) {
+    NothrowArray<u32> leaves;
+    if (!collect(object, leaves)) {
+        leaves.clear();
+    }
+    const u32 count = leaves.size();
+    const u32 now = leaf_of(object);
+    u32 at = static_cast<u32>(std::find(leaves.begin(), leaves.end(), now) - leaves.begin());
+    for (u32 tried = 0; tried < count; ++tried) {
         const bool back = (result & GMR_PREVACTIVE) != 0;
-        const auto place = std::find(leaves.begin(), leaves.end(), from);
-        const usize count = leaves.size();
-        const usize at = static_cast<usize>(place - leaves.begin());
-        const usize to = place == leaves.end() ? (back ? count - 1 : 0)
-                         : back                ? (at + count - 1) % count
-                                               : (at + 1) % count;
-        from = leaves[to];
+        at = at >= count ? (back ? count - 1 : 0) : back ? (at + count - 1) % count : (at + 1) % count;
+        const u32 from = leaves[at];
         const u32 stop[] = {GM_GOINACTIVE, info, 0};
         boopsi().send(boopsi().class_of(object), object, stop, 3);
         if (!is_group(object) || !boopsi().is_object(from) || !lead_to(object, from)) {
@@ -1207,7 +1255,7 @@ u32 Layout::drag(Bus& b, u32 object, u32 msg, u32 method) {
         return GMR_MEACTIVE;
     }
     const u32 code = b.r16(event + ie_Code);
-    usize bar = 0;
+    u32 bar = 0;
     while (bar < r->children.size() && r->children[bar].id != r->active) {
         ++bar;
     }
@@ -1333,9 +1381,9 @@ u32 Layout::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
         if (b.r32(msg + gpi_IEvent) == 0 && self.leaf_of(object) == 0) {
             // Activated as a whole: the first gadget that takes the keys.
-            std::vector<u32> leaves;
-            self.collect(object, leaves);
-            if (leaves.empty() || !self.lead_to(object, leaves.front())) {
+            NothrowArray<u32> leaves;
+            if (!self.collect(object, leaves) || leaves.empty() ||
+                !self.lead_to(object, leaves[0])) {
                 return GMR_NOREUSE;
             }
         }
@@ -1345,21 +1393,22 @@ u32 Layout::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     case GM_GOINACTIVE:
         return self.forward(b, object, msg, method);
     case GM_CLIPRECT:
-        for (const Child& child : seen(*self.records_.find(object))) {
-            if (!child.image && child.object != 0 && self.child_at(object, child.id) != nullptr) {
-                boopsi.coerce_method(boopsi.class_of(child.object), child.object, msg);
+        for (u32 i = 0; const Child* child = self.nth(object, i); ++i) {
+            const u32 of = child->object;
+            if (!child->image && of != 0 && seen(*self.records_.find(object), i)) {
+                boopsi.coerce_method(boopsi.class_of(of), of, msg);
             }
         }
         return 0;
     case GM_KEYTEST: {
-        const Record r = *self.records_.find(object);
+        const Settings s = *self.records_.find(object);
         const u8 typed = key_fold(b.r32(msg + gpkt_VanillaKey) & 0xFF);
-        if (r.common.read_only || typed == 0) {
+        if (s.common.read_only || typed == 0) {
             return 0;
         }
-        for (const Child& child : seen(r)) {
-            if (child.object == 0 || child.image ||
-                self.child_at(object, child.id) == nullptr) {
+        for (u32 i = 0; const Child* at = self.nth(object, i); ++i) {
+            const Child child = *at;
+            if (child.object == 0 || child.image || !seen(s, i)) {
                 continue;
             }
             const bool labelled =
@@ -1372,7 +1421,7 @@ u32 Layout::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             if (now == nullptr) {
                 return 0;
             }
-            if (hit && self.child_at(object, child.id) != nullptr) {
+            if (hit && self.child_at(object, child.id, i) != nullptr) {
                 now->key_child = child.id;
                 return GMR_GADGETHIT;
             }
@@ -1428,14 +1477,15 @@ void Layout::dispose(u32 object) {
     if (found == nullptr) {
         return;
     }
-    const Record r = std::move(*found);
+    const NothrowArray<Child> children = std::move(found->children);
+    const u32 font = found->common.font;
     records_.remove(object);
     forget(object);
-    for (const Child& child : r.children) {
+    for (const Child& child : children) {
         drop(child);
     }
-    if (r.common.font != 0) {
-        graphics_->close_font(r.common.font);
+    if (font != 0) {
+        graphics_->close_font(font);
     }
 }
 
@@ -1445,7 +1495,7 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
     u32 id = 0;  // the child the CHILD_ attributes are for
     for (Tags t(b, list); t.next(); ++count) {
         u32 font = open_font_for(t);
-        std::vector<u8> label;
+        Chars label;
         if (t.tag == LAYOUT_Label && !read_text(b, t.data, label)) {
             break;
         }
@@ -1465,15 +1515,11 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
             id = add(object, data, true);
             break;
         case LAYOUT_WeightBar:
-            if (data != 0) {
+            if (data != 0 && r->children.size() < kMostChildren) {
                 Child bar;
                 bar.id = r->next_id++;
                 bar.bar = true;
-                if (r->inverted) {
-                    r->children.insert(r->children.begin(), bar);
-                } else {
-                    r->children.push_back(bar);
-                }
+                (void)r->children.insert(r->inverted ? 0 : r->children.size(), bar);
                 id = 0;
             }
             break;
@@ -1487,9 +1533,8 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
             id = 0;
             break;
         case PAGE_Remove: {
-            const Child* of = child_of(*r, data);
-            if (of != nullptr) {
-                child_at(object, of->id)->keep = true;
+            if (Child* of = child_of(*r, data); of != nullptr) {
+                of->keep = true;
                 remove(object, data);
             }
             id = 0;
@@ -1516,7 +1561,7 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
             }
             break;
         case LAYOUT_Parent:
-            set_parent(object, data);
+            // The group this one was put into tells where it is.
             break;
         case LAYOUT_Orientation:
             r->group.axis = data == LORIENT_VERT ? Axis::Y : Axis::X;
@@ -1604,14 +1649,14 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
             r->defer = data != 0;
             break;
         case GA_Disabled: {
-            const std::vector<Child> children = r->children;
-            for (const Child& each : children) {
-                if (each.image || each.object == 0 || child_at(object, each.id) == nullptr) {
+            for (u32 i = 0; const Child* each = nth(object, i); ++i) {
+                if (each->image || each->object == 0) {
                     continue;
                 }
+                const u32 of = each->object;
                 const GuestTags tags(*machine_, *exec_, {{GA_Disabled, data}});
                 if (tags.list() != 0) {
-                    boopsi().set_attrs(each.object, tags.list(), info);
+                    boopsi().set_attrs(of, tags.list(), info);
                 }
             }
             break;
@@ -1659,9 +1704,18 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
                 break;
             case CHILD_Label: {
                 const u32 old = child->label;
-                child->label =
-                    data == LCLABEL_NOLABEL || (data != 0 && boopsi().is_object(data)) ? data : 0;
-                if (old != data && old != 0 && old != LCLABEL_NOLABEL) {
+                if (old == data) {
+                    break;
+                }
+                // One image cannot be the label of two, nor a child as well.
+                const bool image = data != 0 && data != LCLABEL_NOLABEL;
+                if (image && (!boopsi().is_object(data) || container(data) != 0 ||
+                              !enter(data, object))) {
+                    break;
+                }
+                child->label = data;
+                if (old != 0 && old != LCLABEL_NOLABEL) {
+                    up_.remove(old);
                     boopsi().dispose_object(old);
                 }
                 break;
@@ -1716,11 +1770,11 @@ bool Layout::get(u32 object, u32 attr, u32& value) {
         return true;
     case LAYOUT_LabelWidth: {
         Bus b(*machine_);
-        value = static_cast<u32>(label_width_of(b, *r));
+        value = static_cast<u32>(label_width_of(b, object));
         return true;
     }
     case LAYOUT_Parent:
-        value = r->parent;
+        value = container(object);
         return true;
     case LAYOUT_NoLayout:
         value = r->no_layout ? 1 : 0;

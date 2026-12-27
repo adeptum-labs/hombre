@@ -41,8 +41,8 @@ namespace {
 constexpr i32 kTitleIndent = 8;
 constexpr i32 kTitlePad = 4;
 
-sombrero::Text text_of(const std::vector<u8>& chars) {
-    return {chars.data(), static_cast<u32>(chars.size()), -1};
+sombrero::Text text_of(const Chars& chars) {
+    return {chars.data(), chars.size(), -1};
 }
 
 bool on_top(u32 place) { return place <= BVJ_TOP_RIGHT; }
@@ -160,7 +160,7 @@ void paint_bevel(const sombrero::Canvas& canvas, const sombrero::Font& font, con
 bool Bevel::init(const Host& host) {
     static constexpr ClassDef kClasses[] = {{kLeaf, "imageclass", 0, dispatch}};
     static constexpr NativeVector kFunctions[] = {{get_class_vector, "BEVEL_GetClass"}};
-    records_ = {};
+    records_.clear();
     return offer(host, kLeaf, "images/", kClasses, std::size(kClasses), kFunctions,
                  std::size(kFunctions));
 }
@@ -284,7 +284,7 @@ u32 Bevel::set(u32 object, u32 list) {
     for (Tags t(b, list); t.next(); ++count) {
         // The font and the label are taken before the record is looked up.
         u32 font = 0;
-        std::vector<u8> label;
+        Chars label;
         if (t.tag == IA_Font) {
             font = t.data != 0 ? graphics_->open_font(t.data) : 0;
         } else if (t.tag == BEVEL_Label && !read_text(b, t.data, label)) {

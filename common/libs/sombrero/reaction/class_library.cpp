@@ -322,21 +322,19 @@ sombrero::Font font_of(Bus& b, Graphics& graphics, u32 font, u32 draw_info) {
     return sombrero::Font{font, m.y_size > 0 ? m.y_size : 8, m.baseline};
 }
 
-bool read_text(Bus& b, u32 at, std::vector<u8>& out) {
-    if (at == 0) {
-        return true;
+bool read_text(Bus& b, u32 at, Chars& out) {
+    u32 length = 0;
+    while (at != 0 && length < kMostText && b.r8(at + length) != 0 && b.ok()) {
+        ++length;
     }
-    for (u32 i = 0; i < kMostText; ++i) {
-        const u32 c = b.r8(at + i);
-        if (!b.ok()) {
-            return false;
-        }
-        if (c == 0) {
-            break;
-        }
-        out.push_back(static_cast<u8>(c));
+    u8* to = nullptr;
+    if (!b.ok() || !out.start(length, to)) {
+        return false;
     }
-    return true;
+    for (u32 i = 0; i < length; ++i) {
+        to[i] = static_cast<u8>(b.r8(at + i));
+    }
+    return b.ok();
 }
 
 bool is_of_class(Bus& b, const Boopsi& boopsi, u32 object, u32 cl) {
@@ -374,11 +372,18 @@ bool GadgetCommon::set(u32 tag, u32 data, u32& new_font) {
     }
 }
 
-KeyText key_text(const std::vector<u8>& chars, u8 underscore) {
-    KeyText out;
-    out.chars.resize(chars.size());
-    out.chars.resize(sombrero::strip_key(chars.data(), static_cast<u32>(chars.size()), underscore,
-                                         out.chars.data(), out.key));
+KeyText key_text(const Chars& chars, u8 underscore) {
+    KeyText out{chars, -1};
+    u32 mark = 0;
+    while (mark + 1 < chars.size() && chars[mark] != underscore) {
+        ++mark;
+    }
+    Chars fresh;
+    u8* to = nullptr;
+    if (underscore != 0 && mark + 1 < chars.size() && fresh.start(chars.size() - 1, to)) {
+        (void)sombrero::strip_key(chars.data(), chars.size(), underscore, to, out.key);
+        out.chars = std::move(fresh);
+    }
     return out;
 }
 

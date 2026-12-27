@@ -46,7 +46,7 @@ constexpr u32 kAreaBytes = 8;
 bool Space::init(const Host& host) {
     static constexpr ClassDef kClasses[] = {{kLeaf, "gadgetclass", kAreaBytes, dispatch}};
     static constexpr NativeVector kFunctions[] = {{get_class_vector, "SPACE_GetClass"}};
-    records_ = {};
+    records_.clear();
     covers_ = [](void* ctx, u32 object) {
         const Record* r = owner<Space>(ctx).records_.find(object);
         return r != nullptr && !r->transparent;

@@ -37,7 +37,7 @@ using native::Bus;
 bool Label::init(const Host& host) {
     static constexpr ClassDef kClasses[] = {{kLeaf, "imageclass", 0, dispatch}};
     static constexpr NativeVector kFunctions[] = {{get_class_vector, "LABEL_GetClass"}};
-    records_ = {};
+    records_.clear();
     return offer(host, kLeaf, "images/", kClasses, std::size(kClasses), kFunctions,
                  std::size(kFunctions));
 }
@@ -67,31 +67,29 @@ u32 Label::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         if (made == 0) {
             return 0;
         }
-        Record record;
-        const bool built = self.build(b.r32(msg + 4), record);
-        self.place(b, made, record);
-        Record* kept = self.records_.add(made);
-        if (kept != nullptr) {
-            *kept = std::move(record);
-        }
-        if (kept == nullptr || !built || !b.ok()) {
+        const Record record = Record::make();
+        const bool built = record && self.build(b.r32(msg + 4), *record);
+        Record* const kept = built ? self.records_.add(made) : nullptr;
+        if (kept == nullptr || !b.ok()) {
+            if (record) {
+                self.close(*record);
+            }
+            self.records_.remove(made);
             boopsi.dispose_object(made);
             return 0;
         }
+        self.place(b, made, *record);
+        *kept = record;
         return made;
     }
     case OM_SET:
     case OM_UPDATE: {
         u32 count = boopsi.call_super(cl, object, msg);
         for (Tags t(b, b.r32(msg + 4)); t.next();) {
-            Record* r = self.records_.find(object);
+            const Record* r = self.records_.find(object);
             if (r != nullptr && t.tag == LABEL_Justification) {
-                r->justification = t.data;
-                Record changed = *r;
-                self.place(b, object, changed);
-                if (r = self.records_.find(object); r != nullptr) {
-                    *r = std::move(changed);
-                }
+                (*r)->justification = t.data;
+                self.place(b, object, **r);
                 ++count;
             }
         }
@@ -106,13 +104,13 @@ u32 Label::dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
         switch (attr) {
         case LABEL_DrawInfo:
-            value = r->draw_info;
+            value = (*r)->draw_info;
             break;
         case LABEL_Justification:
-            value = r->justification;
+            value = (*r)->justification;
             break;
         case LABEL_Key:
-            value = r->key;
+            value = (*r)->key;
             break;
         case IA_SupportsDisable:
             value = 1;
@@ -140,9 +138,13 @@ void Label::dispose(u32 object) {
     if (found == nullptr) {
         return;
     }
-    const Record r = std::move(*found);
+    const Record r = *found;
     records_.remove(object);
     gone(object);
+    close(*r);
+}
+
+void Label::close(const Content& r) {
     for (const Piece& piece : r.pieces) {
         if (piece.dispose) {
             boopsi().dispose_object(piece.image);
@@ -153,7 +155,25 @@ void Label::dispose(u32 object) {
     }
 }
 
-bool Label::build(u32 list, Record& r) {
+bool Label::add_line(Content& r, Piece piece, const u8* chars, u32 length, u8 underscore) {
+    piece.from = r.text.size();
+    if (r.pieces.size() >= kMostText || length > kMostText - piece.from ||
+        !r.text.resize(piece.from + length, 0)) {
+        return false;
+    }
+    if (length != 0) {
+        u8* const to = r.text.begin() + piece.from;
+        piece.length = sombrero::strip_key(chars, length, r.key == 0 ? underscore : u8{0}, to,
+                                           piece.key);
+        if (piece.key >= 0) {
+            r.key = key_fold(to[piece.key]);
+        }
+        (void)r.text.resize(piece.from + piece.length, 0);
+    }
+    return r.pieces.push_back(piece);
+}
+
+bool Label::build(u32 list, Content& r) {
     Bus b(*machine_);
     u32 font = 0;
     i32 pen = -1;
@@ -162,12 +182,14 @@ bool Label::build(u32 list, Record& r) {
     bool dispose = false;
     bool ok = true;
     bool starts_line = true;
-    for (Tags t(b, list); t.next();) {
+    for (Tags t(b, list); ok && t.next();) {
         switch (t.tag) {
         case IA_Font:
             font = open_font_for(t);
-            if (font != 0) {
-                r.fonts.push_back(font);
+            if (font != 0 && !r.fonts.push_back(font)) {
+                graphics_->close_font(font);
+                font = 0;
+                ok = false;
             }
             break;
         case IA_FGPen:
@@ -189,30 +211,26 @@ bool Label::build(u32 list, Record& r) {
             dispose = t.data != 0;
             break;
         case LABEL_Text: {
-            std::vector<u8> chars;
+            Chars chars;
             if (!read_text(b, t.data, chars)) {
                 ok = false;
                 break;
             }
             // Every line of the text is a piece; an empty one still takes
             // the height of a line.
-            for (usize from = 0; from <= chars.size();) {
-                const u8* const text = chars.data();
-                const usize end = static_cast<usize>(
-                    std::find(text + from, text + chars.size(), '\n') - text);
+            for (u32 from = 0; ok && from <= chars.size();) {
+                u32 end = from;
+                while (end < chars.size() && chars[end] != '\n') {
+                    ++end;
+                }
                 Piece piece;
                 piece.starts_line = starts_line;
                 piece.font = font;
                 piece.pen = pen;
                 piece.gap = gap;
-                piece.text = key_text(std::vector<u8>(text + from, text + end),
-                                      r.key == 0 ? underscore : u8{0});
-                if (r.key == 0) {
-                    r.key = piece.text.letter();
-                }
                 starts_line = end < chars.size();
-                if (!piece.text.chars.empty() || starts_line) {
-                    r.pieces.push_back(std::move(piece));
+                if (end != from || starts_line) {
+                    ok = add_line(r, piece, chars.data() + from, end - from, underscore);
                 }
                 from = end + 1;
             }
@@ -225,7 +243,7 @@ bool Label::build(u32 list, Record& r) {
                 piece.image = t.data;
                 piece.dispose = dispose;
                 piece.gap = gap;
-                r.pieces.push_back(std::move(piece));
+                ok = r.pieces.size() < kMostText && r.pieces.push_back(piece);
                 starts_line = false;
             }
             dispose = false;
@@ -239,20 +257,25 @@ bool Label::build(u32 list, Record& r) {
 
 // Places the pieces line by line and sets the image's size to theirs. The
 // text of a line stands on one baseline, an image in the line's middle.
-void Label::place(Bus& b, u32 object, Record& r) {
+void Label::place(Bus& b, u32 object, Content& r) {
+    // Far outside of any image, and far from where sums overflow.
+    constexpr i32 kFar = 1 << 24;
+    const u32 count = r.pieces.size();
+    const auto line_end = [&](u32 at) {
+        do {
+            ++at;
+        } while (at < count && !r.pieces[at].starts_line);
+        return at;
+    };
     i32 y = 0;
     i32 widest = 0;
-    std::vector<std::pair<usize, usize>> lines;
-    for (usize at = 0; at < r.pieces.size();) {
-        usize end = at + 1;
-        while (end < r.pieces.size() && !r.pieces[end].starts_line) {
-            ++end;
-        }
+    for (u32 at = 0; at < count;) {
+        const u32 end = line_end(at);
         i32 above = 0;
         i32 below = 0;
         i32 height = 0;
         i32 x = 0;
-        for (usize i = at; i < end; ++i) {
+        for (u32 i = at; i < end; ++i) {
             Piece& piece = r.pieces[i];
             i32 width = 0;
             if (piece.image != 0) {
@@ -261,17 +284,17 @@ void Label::place(Bus& b, u32 object, Record& r) {
             } else {
                 const sombrero::Font font = font_of(b, *graphics_, piece.font, r.draw_info);
                 width = static_cast<i32>(graphics_->text_width(
-                    font.id, piece.text.chars.data(), static_cast<u32>(piece.text.chars.size())));
+                    font.id, r.text.begin() + piece.from, piece.length));
                 above = std::max(above, font.baseline);
                 below = std::max(below, font.height - font.baseline);
             }
             piece.place.x0 = x;
             piece.place.x1 = x + width - 1;
-            x += width;
+            x = std::min(x + width, kFar);
         }
         height = std::max(height, above + below);
         y += at == 0 ? 0 : r.pieces[at].gap;
-        for (usize i = at; i < end; ++i) {
+        for (u32 i = at; i < end; ++i) {
             Piece& piece = r.pieces[i];
             if (piece.image != 0) {
                 const i32 own = std::max(0, word(b, piece.image + ig_Height));
@@ -284,18 +307,18 @@ void Label::place(Bus& b, u32 object, Record& r) {
             }
         }
         widest = std::max(widest, x);
-        lines.emplace_back(at, end);
-        y += height;
+        y = std::min(y + height, kFar);
         at = end;
     }
-    for (const auto& [at, end] : lines) {
+    for (u32 at = 0; at < count;) {
+        const u32 end = line_end(at);
         const i32 left = widest - r.pieces[end - 1].place.x1 - 1;
         const i32 shift = r.justification == LJ_RIGHT    ? left
                           : r.justification == LJ_CENTRE ? left / 2
                                                          : 0;
-        for (usize i = at; i < end; ++i) {
-            r.pieces[i].place.x0 += shift;
-            r.pieces[i].place.x1 += shift;
+        for (; at < end; ++at) {
+            r.pieces[at].place.x0 += shift;
+            r.pieces[at].place.x1 += shift;
         }
     }
     b.w16(object + ig_Width, static_cast<u32>(std::min(widest, 0x7FFF)));
@@ -307,7 +330,8 @@ void Label::draw(Bus& b, u32 object, u32 msg) {
     if (found == nullptr) {
         return;
     }
-    const Record r = *found;
+    const Record held = *found;
+    const Content& r = *held;
     const i32 x = word(b, msg + imp_OffsetX) + word(b, object + ig_LeftEdge);
     const i32 y = word(b, msg + imp_OffsetY) + word(b, object + ig_TopEdge);
     const i32 width = word(b, object + ig_Width);
@@ -329,7 +353,7 @@ void Label::draw(Bus& b, u32 object, u32 msg) {
         const sombrero::Canvas& canvas = painter.canvas();
         for (const Piece& piece : r.pieces) {
             images = images || piece.image != 0;
-            if (piece.image != 0 || piece.text.chars.empty()) {
+            if (piece.image != 0 || piece.length == 0) {
                 continue;
             }
             const sombrero::Role role = disabled && themed(canvas) ? sombrero::Role::GhostText
@@ -341,7 +365,8 @@ void Label::draw(Bus& b, u32 object, u32 msg) {
             const Rect box{x + piece.place.x0, y + piece.place.y0, x + piece.place.x1,
                            y + piece.place.y1};
             paint_text(canvas, font_of(b, *graphics_, piece.font, draw_info), box,
-                       piece.text.text(), sombrero::Align::Start, pen);
+                       sombrero::Text{r.text.begin() + piece.from, piece.length, piece.key},
+                       sombrero::Align::Start, pen);
         }
     }
     for (const Piece& piece : r.pieces) {

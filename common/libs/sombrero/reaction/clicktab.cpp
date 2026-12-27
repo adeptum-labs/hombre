@@ -597,11 +597,7 @@ u32 ClickTab::set_object_attrs(Bus& b, u32 object, u32 attrs, u32 ginfo) {
             break;
         }
         case kClickTabPageGroup:
-            b.w32(data + kCtPageGroup, value == 0xFFFFFFFFu ? 0u : value);
-            b.w32(data + kCtPageActive, 0);
-            if (layout_ != nullptr) {
-                layout_->set_parent(value, object);
-            }
+            set_page(b, object, value == 0xFFFFFFFFu ? 0u : value);
             tell_page(b, data, ginfo);
             ++visual;
             break;
@@ -995,8 +991,7 @@ u32 ClickTab::page_of(u32 object) const {
     if (!reaction::is_of_class(b, boopsi(), object, class_ptr())) {
         return 0;
     }
-    const u32 page = b.r32(data_of(object) + kCtPageGroup);
-    return b.ok() && page != object ? page : 0;
+    return own_page(b, object);
 }
 
 bool ClickTab::page_active(u32 object) const {
@@ -1014,9 +1009,25 @@ void ClickTab::set_page_active(u32 object, bool on) {
     }
 }
 
+void ClickTab::set_page(Bus& b, u32 object, u32 page) {
+    const u32 data = data_of(object);
+    if (const u32 old = own_page(b, object); old != 0 && old != page) {
+        layout_->leave(old);
+    }
+    // A page gadget that the tabs are themselves in would go round.
+    if (layout_ != nullptr && layout_->is_group(page) && !layout_->enter(page, object)) {
+        page = 0;
+    }
+    b.w32(data + kCtPageGroup, page);
+    b.w32(data + kCtPageActive, 0);
+}
+
+// The page is read from the object, which its program may write over: the
+// layout classes know where the page really is.
 u32 ClickTab::own_page(Bus& b, u32 object) const {
     const u32 page = b.r32(data_of(object) + kCtPageGroup);
-    return b.ok() && page != 0 && page != object && layout_ != nullptr && layout_->is_group(page)
+    return b.ok() && page != 0 && layout_ != nullptr && layout_->is_group(page) &&
+                   layout_->container(page) == object
                ? page
                : 0;
 }
@@ -1139,7 +1150,10 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
                 break;
             }
             const u32 next = b.r32(node);
-            TabEntry& tab = out.tabs.emplace_back();
+            if (!out.tabs.push_back(TabEntry{})) {
+                break;
+            }
+            TabEntry& tab = out.tabs.back();
             tab.node = node;
             if (node_ok(b, node)) {
                 const u32 text = b.r32(node + kCtnText);
@@ -1167,7 +1181,10 @@ void ClickTab::layout_tabs(Bus& b, u32 labels, u32 ga_text, u32 font, u32 width,
             if (text == 0) {
                 break;
             }
-            TabEntry& tab = out.tabs.emplace_back();
+            if (!out.tabs.push_back(TabEntry{})) {
+                break;
+            }
+            TabEntry& tab = out.tabs.back();
             read_label(b, text, tab.text, tab.length, tab.hot);
             tab.number = static_cast<i32>(i);
             tab.label_width = static_cast<i32>(
@@ -1301,25 +1318,29 @@ void ClickTab::render(Bus& b, u32 object, u32 info, u32 into) {
     }
     class Entered {
     public:
-        Entered(std::vector<Drawing>& list, Drawing entry) : list_(list), entry_(entry) {
-            list_.push_back(entry);
-        }
+        Entered(NothrowArray<Drawing>& list, Drawing entry)
+            : list_(list), entry_(entry), noted_(list.push_back(entry)) {}
         ~Entered() {
-            for (auto it = list_.rbegin(); it != list_.rend(); ++it) {
-                if (it->task == entry_.task && it->object == entry_.object) {
-                    list_.erase(std::next(it).base());
+            for (u32 i = noted_ ? list_.size() : 0; i-- > 0;) {
+                if (list_[i].task == entry_.task && list_[i].object == entry_.object) {
+                    list_.erase(i);
                     return;
                 }
             }
         }
+        bool noted() const { return noted_; }
         Entered(const Entered&) = delete;
         Entered& operator=(const Entered&) = delete;
 
     private:
-        std::vector<Drawing>& list_;
+        NothrowArray<Drawing>& list_;
         Drawing entry_;
+        bool noted_;
     };
     const Entered entered(drawing_, Drawing{task, object});
+    if (!entered.noted()) {
+        return;
+    }
     // GM_RENDER names its RastPort; the gadget's own input draws in the
     // GadgetInfo's.
     const u32 rp = into != 0 ? into : info != 0 ? b.r32(info + gi_RastPort) : 0;

@@ -39,7 +39,7 @@ namespace hombre::reaction {
 
 struct BevelLook {
     u32 style = BVS_BUTTON;
-    std::vector<u8> label;
+    Chars label;
     u32 label_place = BVJ_TOP_CENTER;
     i32 text_pen = -1;
     i32 fill_pen = -1;

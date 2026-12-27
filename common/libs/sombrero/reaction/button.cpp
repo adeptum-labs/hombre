@@ -141,7 +141,7 @@ void paint_mark(const Canvas& c, const Rect& box, u32 mark, u8 pen) {
 bool Button::init(const Host& host) {
     static constexpr ClassDef kClasses[] = {{kLeaf, "gadgetclass", 0, dispatch}};
     static constexpr NativeVector kFunctions[] = {{get_class_vector, "BUTTON_GetClass"}};
-    records_ = {};
+    records_.clear();
     covers_ = [](void* ctx, u32 object) {
         const Record* r = owner<Button>(ctx).records_.find(object);
         return r != nullptr && !r->transparent;
@@ -410,7 +410,7 @@ u32 Button::set(u32 object, u32 list) {
     u32 count = 0;
     for (Tags t(b, list); t.next(); ++count) {
         u32 font = open_font_for(t);
-        std::vector<u8> text;
+        Chars text;
         if ((t.tag == GA_Text || t.tag == BUTTON_DomainString) && !read_text(b, t.data, text)) {
             break;
         }
@@ -509,23 +509,26 @@ u32 Button::set(u32 object, u32 list) {
 }
 
 // What the button says, formatted with BUTTON_VarArgs.
-std::vector<u8> Button::label(Bus& b, const Record& r) {
+Chars Button::label(Bus& b, const Record& r) {
+    Chars said;
     if (r.has_integer) {
-        std::vector<u8> digits;
+        u8 digits[11];
+        u32 at = sizeof digits;
         u32 left = r.integer < 0 ? 0u - static_cast<u32>(r.integer) : static_cast<u32>(r.integer);
         do {
-            digits.insert(digits.begin(), static_cast<u8>('0' + left % 10));
+            digits[--at] = static_cast<u8>('0' + left % 10);
             left /= 10;
         } while (left != 0);
         if (r.integer < 0) {
-            digits.insert(digits.begin(), '-');
+            digits[--at] = '-';
         }
-        return digits;
+        (void)said.copy(digits + at, sizeof digits - at);
+        return said;
     }
     if (r.args == 0 || r.text.empty()) {
         return r.text;
     }
-    const u32 bytes = static_cast<u32>(r.text.size()) + 1;
+    const u32 bytes = r.text.size() + 1;
     const u32 format = exec_->alloc_mem(bytes, MEMF_PUBLIC);
     if (format == 0) {
         return r.text;
@@ -534,18 +537,18 @@ std::vector<u8> Button::label(Bus& b, const Record& r) {
         b.w8(format + i, r.text[i]);
     }
     b.w8(format + bytes - 1, 0);
-    std::vector<u8> out;
+    NothrowArray<u8> out;
     u32 args = r.args;
     struct Take {
-        std::vector<u8>& out;
+        NothrowArray<u8>& out;
         bool put(u32 c) {
-            out.push_back(static_cast<u8>(c));
-            return out.size() < kMostText;
+            return out.push_back(static_cast<u8>(c)) && out.size() < kMostText;
         }
     } take{out};
     exec_->format_text(b, format, args, FormatSink(take));
     exec_->free_mem(format, bytes);
-    return out;
+    (void)said.copy(out.begin(), out.size());
+    return said;
 }
 
 u32 Button::image_of(Bus& b, u32 object, const Record& r, bool selected) {
@@ -583,10 +586,10 @@ void Button::domain(Bus& b, u32 cl, u32 object, u32 msg) {
         draw_info = tags::data(b, GA_DrawInfo, b.r32(msg + gpd_Attrs), 0);
     }
     const sombrero::Font font = font_of(b, *graphics_, r.common.font, draw_info);
-    const auto measure = [&](const std::vector<u8>& chars) {
+    const auto measure = [&](const Chars& chars) {
         const KeyText shown = key_text(chars, r.common.underscore);
         return static_cast<i32>(graphics_->text_width(font.id, shown.chars.data(),
-                                                      static_cast<u32>(shown.chars.size())));
+                                                      shown.chars.size()));
     };
     const Edges edges = frame_edges(bevel_frame(r.bevel));
     i32 width = std::max(measure(label(b, r)), measure(r.domain_text));
@@ -634,7 +637,7 @@ void Button::render(Bus& b, u32 object, u32 msg) {
     const Rect box = gadget_box(b, object, info);
     const sombrero::State state{(flags & GFLG_SELECTED) != 0, (flags & GFLG_DISABLED) != 0, false};
     const u32 image = image_of(b, object, r, state.pressed);
-    const std::vector<u8> chars = label(b, r);
+    const Chars chars = label(b, r);
     const sombrero::Font font = font_of(b, *graphics_, r.common.font, draw_info);
     if (!b.ok() || box.x0 > box.x1 || box.y0 > box.y1) {
         return;

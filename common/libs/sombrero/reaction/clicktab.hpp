@@ -27,8 +27,6 @@
 #include "class_library.hpp"
 #include "clicktab_lvo.hpp"
 
-#include <vector>
-
 // clicktab.gadget, the file-folder tabs gadget of gadgetclass, written in
 // C++. exec offers it as gadgets/clicktab.gadget at Hombre's version; a
 // disk copy of a newer version still wins. The library's first open makes
@@ -60,8 +58,8 @@ public:
     // gate: GetClickTabNodeAttrsA
     void GetClickTabNodeAttrsA(u32 node, u32 tags);
 
-    // The page gadget the tab gadget shows under its tabs, 0 for none or
-    // for an object that is no tab gadget.
+    // The page gadget of the toolkit's the tab gadget shows under its tabs,
+    // 0 for none or for an object that is no tab gadget.
     // helper: for the group round it
     u32 page_of(u32 object) const;
     // Whether the input is the page's and not the tabs'.
@@ -107,7 +105,7 @@ private:
     };
 
     struct Layout {
-        std::vector<TabEntry> tabs;
+        NothrowArray<TabEntry> tabs;
         u32 count = 0;
         u32 font = 0;
         i32 font_height = 8;
@@ -148,6 +146,7 @@ private:
     // A page gadget of the toolkit, 0 for other gadgets, which get the
     // place under the tabs and nothing else.
     u32 own_page(native::Bus& b, u32 object) const;
+    void set_page(native::Bus& b, u32 object, u32 page);
     Rect page_box(native::Bus& b, u32 object, u32 info) const;
     void place_page(native::Bus& b, u32 page, const Rect& box, u32 info, u32 initial);
     u32 to_page(native::Bus& b, u32 object, u32 msg, u32 method);
@@ -164,7 +163,7 @@ private:
         u32 task;
         u32 object;
     };
-    std::vector<Drawing> drawing_;
+    NothrowArray<Drawing> drawing_;
 };
 
 }

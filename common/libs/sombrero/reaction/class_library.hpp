@@ -29,8 +29,10 @@
 #include "../../native.hpp"
 #include "../../tags.hpp"
 #include "../core/paint.hpp"
+#include "../core/shared.hpp"
 
 #include <initializer_list>
+#include <utility>
 #include <vector>
 
 // What the class libraries of ReAction's gadgets and images share. A class
@@ -159,48 +161,124 @@ private:
 
 // What a class keeps of its objects, by their address. A record's place in
 // memory stays good while others come and go, but the record is emptied when
-// its object is disposed of: find it again after a call into a program.
+// its object is disposed of: find it again after a call into a program. As
+// a program makes as many objects as it likes, they are found by a hash.
 template <typename T>
 class Records {
 public:
-    T* find(u32 object) {
-        Entry* entry = at(object);
-        return entry != nullptr ? &entry->value : nullptr;
+    constexpr Records() = default;
+    ~Records() { release(); }
+    Records(const Records&) = delete;
+    Records& operator=(const Records&) = delete;
+
+    void clear() {
+        release();
+        buckets_ = {};
+        spare_ = nullptr;
+        count_ = 0;
     }
+    T* find(u32 object) {
+        if (object == 0 || buckets_.empty()) {
+            return nullptr;
+        }
+        for (Entry* e = buckets_[bucket(object)]; e != nullptr; e = e->next) {
+            if (e->object == object) {
+                return &e->value;
+            }
+        }
+        return nullptr;
+    }
+    const T* find(u32 object) const { return const_cast<Records*>(this)->find(object); }
     // A fresh record, in the place of one left from an object that was
     // freed without OM_DISPOSE. Null where there is no memory.
     T* add(u32 object) {
-        Entry* entry = at(object);
-        if (entry == nullptr) {
-            entry = entries_.add();
+        if (T* left = find(object); left != nullptr) {
+            *left = T{};
+            return left;
         }
-        if (entry == nullptr) {
+        // Without memory for more buckets the ones there are must do.
+        if (count_ >= buckets_.size() && !grow() && buckets_.empty()) {
             return nullptr;
         }
-        *entry = Entry{object, T{}};
+        Entry* entry = spare_;
+        if (entry != nullptr) {
+            spare_ = entry->next;
+        } else if (void* room = TableMemory::take(sizeof(Entry)); room != nullptr) {
+            entry = ::new (room) Entry();
+        } else {
+            return nullptr;
+        }
+        Entry*& first = buckets_[bucket(object)];
+        entry->object = object;
+        entry->next = first;
+        first = entry;
+        ++count_;
         return &entry->value;
     }
     void remove(u32 object) {
-        entries_.remove_if([object](const Entry& e) { return e.object == object; });
-    }
-    template <typename Pred>
-    u32 find_object(Pred pred) const {
-        const Entry* entry = entries_.find_if([&](const Entry& e) { return pred(e.value); });
-        return entry != nullptr ? entry->object : 0;
+        if (buckets_.empty()) {
+            return;
+        }
+        for (Entry** at = &buckets_[bucket(object)]; *at != nullptr; at = &(*at)->next) {
+            Entry* const entry = *at;
+            if (entry->object == object) {
+                *at = entry->next;
+                --count_;
+                entry->object = 0;
+                entry->value = T{};
+                entry->next = spare_;
+                spare_ = entry;
+                return;
+            }
+        }
     }
 
 private:
     struct Entry {
+        Entry* next = nullptr;
         u32 object = 0;
         T value{};
     };
-    Entry* at(u32 object) {
-        return object == 0 ? nullptr
-                           : entries_.find_if([object](const Entry& e) {
-                                 return e.object == object;
-                             });
+
+    // Objects are longs in memory: their low bits say nothing.
+    u32 bucket(u32 object) const {
+        return (object >> 2) * 2654435761u >> 7 & (buckets_.size() - 1);
     }
-    SlotList<Entry> entries_;
+    bool grow() {
+        NothrowArray<Entry*> more;
+        if (!more.resize(buckets_.empty() ? 64 : buckets_.size() * 2, nullptr)) {
+            return false;
+        }
+        std::swap(buckets_, more);
+        for (Entry* e : more) {
+            while (e != nullptr) {
+                Entry* const next = e->next;
+                Entry*& first = buckets_[bucket(e->object)];
+                e->next = first;
+                first = e;
+                e = next;
+            }
+        }
+        return true;
+    }
+    static void give(Entry* e) {
+        while (e != nullptr) {
+            Entry* const next = e->next;
+            e->~Entry();
+            TableMemory::give(e);
+            e = next;
+        }
+    }
+    void release() {
+        for (Entry* e : buckets_) {
+            give(e);
+        }
+        give(spare_);
+    }
+
+    NothrowArray<Entry*> buckets_;  // a power of two of them
+    Entry* spare_ = nullptr;
+    u32 count_ = 0;
 };
 
 // The tags of a message's list, from the first to the last:
@@ -296,10 +374,13 @@ Rect gadget_box(native::Bus& b, u32 gadget, u32 info);
 // The font to draw in: the one given, else the DrawInfo's, else the built-in.
 sombrero::Font font_of(native::Bus& b, Graphics&, u32 font, u32 draw_info);
 
-// Appends the guest string to out, which gets no NUL. False when it cannot
-// be read. A string that runs on for kMostText characters ends there.
+using sombrero::Chars;
+
+// The guest string without its NUL. False when it cannot be read or there is
+// no memory for it. A string that runs on for kMostText characters ends
+// there.
 inline constexpr u32 kMostText = 1u << 16;
-bool read_text(native::Bus& b, u32 at, std::vector<u8>& out);
+bool read_text(native::Bus& b, u32 at, Chars& out);
 
 // Whether the object's class is cl or one made from it.
 bool is_of_class(native::Bus& b, const Boopsi&, u32 object, u32 cl);
@@ -326,13 +407,14 @@ constexpr u8 key_fold(u32 c) {
 
 // The characters of a label without the mark of its key, and where that is.
 struct KeyText {
-    std::vector<u8> chars;
+    Chars chars;
     i32 key = -1;
-    sombrero::Text text() const { return {chars.data(), static_cast<u32>(chars.size()), key}; }
+    sombrero::Text text() const { return {chars.data(), chars.size(), key}; }
     // The key's character as key_fold gives it, 0 without one.
     u8 letter() const { return key >= 0 ? key_fold(chars[static_cast<u32>(key)]) : u8{0}; }
 };
-KeyText key_text(const std::vector<u8>& chars, u8 underscore);
+// With no memory to take the mark out, the characters as they are.
+KeyText key_text(const Chars& chars, u8 underscore);
 
 // A hook of a program's, with the object in A2 and the message in A1.
 u32 call_hook(Boopsi&, u32 hook, u32 object, u32 message);
