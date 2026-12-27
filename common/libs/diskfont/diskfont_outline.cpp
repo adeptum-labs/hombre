@@ -95,6 +95,7 @@ constexpr u32 kIsFixed = 0x80002013;
 constexpr u32 kInhibitStyle = 0x80002019;
 constexpr u32 kBitmapSize = 0x80002021;
 constexpr u32 kIsUnderlined = 0x80002023;
+constexpr u32 kMaxAvailSizes = 20;  // OT_MAXAVAILSIZES
 constexpr u32 kBoldWeight = 176;  // from here on the typeface is bold itself
 
 // struct GlyphMap
@@ -295,7 +296,7 @@ void DiskFont::add_outline_sizes(const char* path, Family& family) {
     if (sizes == 0 || (sizes & 1) != 0 || end - sizes < 2) {
         return;
     }
-    const u32 count = std::min(b.r16(sizes), (end - sizes - 2) / 2);
+    const u32 count = std::min({b.r16(sizes), (end - sizes - 2) / 2, kMaxAvailSizes});
     const u32 style = own_style(b, list);
     const bool fixed = tags::data(b, kIsFixed, list, 0) != 0;
     for (u32 i = 0; i < count; ++i) {

@@ -28,6 +28,7 @@
 #include "../graphics/graphics_lvo.hpp"
 #include "../version.hpp"
 
+#include <algorithm>
 #include <new>
 
 // diskfont.library itself: its vectors, its settings, and how OpenDiskFont
@@ -581,31 +582,45 @@ u32 DiskFont::open_font(u32 attr) {
         }
     }
 
+    // The bitmap fonts on disk, each weighed once, the best first; only those
+    // better than the font in memory.
+    struct Choice {
+        const Family* family;
+        const Size* size;
+        bool fits;
+        u32 weight;
+
+        bool better_than(bool other_fits, u32 other_weight) const {
+            return fits != other_fits ? fits : weight > other_weight;
+        }
+    };
+    std::vector<Choice> choices;
+    const u32 kept_weight = font != 0 ? weight : 0;
+    for (const Family& family : families) {
+        for (const Size& size : family.sizes) {
+            if (size.outline || ended()) {
+                continue;
+            }
+            const bool fitting = size.y_size == request.y_size &&
+                                 same_aspect(request.dpi, device_dpi(size.tags));
+            const Choice choice{&family, &size, fitting,
+                                weigh(request, size.y_size, size.style, size.flags)};
+            if (choice.better_than(fits, kept_weight)) {
+                choices.push_back(choice);
+            }
+        }
+    }
+    std::stable_sort(choices.begin(), choices.end(), [](const Choice& x, const Choice& y) {
+        return x.better_than(y.fits, y.weight);
+    });
+
     // Whether the engines were asked for the height, and for more styles.
     bool tried_height = false;
     bool tried_styles = false;
-    while (!ended()) {
-        Family* from = nullptr;
-        Size* best = nullptr;
-        bool best_fits = fits;
-        u32 best_weight = font != 0 ? weight : 0;
-        for (Family& family : families) {
-            for (Size& size : family.sizes) {
-                if (size.outline || size.tried) {
-                    continue;
-                }
-                const bool fitting = size.y_size == request.y_size &&
-                                     same_aspect(request.dpi, device_dpi(size.tags));
-                const u32 rated = weigh(request, size.y_size, size.style, size.flags);
-                if ((fitting && !best_fits) || (fitting == best_fits && rated > best_weight)) {
-                    from = &family;
-                    best = &size;
-                    best_fits = fitting;
-                    best_weight = rated;
-                }
-            }
-        }
-        const u32 best_style = best != nullptr ? best->style
+    for (usize next = 0; !ended(); ++next) {
+        const Choice* best = next < choices.size() ? &choices[next] : nullptr;
+        const bool best_fits = best != nullptr ? best->fits : fits;
+        const u32 best_style = best != nullptr ? best->size->style
                                : font != 0
                                    ? Bus(*machine_).r8(font + ndk::tf_Style)
                                    : 0;
@@ -624,10 +639,9 @@ u32 DiskFont::open_font(u32 attr) {
         if (best == nullptr) {
             break;
         }
-        const Text path = joined(from->dir.c_str(), best->file.c_str());
+        const Text path = joined(best->family->dir.c_str(), best->size->file.c_str());
         const u32 loaded = load_font(path.c_str(), request.name.c_str());
         if (loaded == 0) {
-            best->tried = true;
             continue;
         }
         graphics_->close_font(font);

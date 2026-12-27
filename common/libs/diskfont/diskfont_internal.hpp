@@ -175,7 +175,6 @@ struct Size {
     u32 flags = 0;
     std::vector<Tag> tags;
     bool outline = false;
-    bool tried = false;
 };
 
 // A font contents file and what it lists.

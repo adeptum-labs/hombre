@@ -1197,6 +1197,32 @@ void no_font_is_made_higher_than_text_draws() {
     CHECK_EQ(r.font_call(diskfont_lvo::NewScaledDiskFont, font, r.attr("mine.font", 1025)), 0u);
 }
 
+// Each font on disk is weighed once, however many of them do not load, and an
+// .otag file has no more sizes than it may have.
+void a_long_list_of_fonts_is_gone_through_once() {
+    Rig r;
+    std::vector<Entry> entries;
+    for (u32 i = 0; i < 200; ++i) {
+        entries.push_back({"gone/" + std::to_string(i), i + 1});
+    }
+    write("RAM:Fonts/gone.font", contents_file(entries));
+    const u32 counter = kData + 0x900;
+    r.put32(counter, 0);
+    // ADDQ.L #1,counter ; MOVEQ #100,D0 ; RTS
+    r.patch(graphics_lvo::WeighTAMatch, 0x7000,
+            {0x52B9, static_cast<u16>(counter >> 16), static_cast<u16>(counter), 0x7064, 0x4E75});
+    CHECK_EQ(r.open("gone.font", 8), 0u);
+    CHECK_EQ(r.get32(counter), 200u);
+
+    std::vector<u32> sizes;
+    for (u32 i = 0; i < 1000; ++i) {
+        sizes.push_back(i + 1);
+    }
+    write("RAM:Fonts/gone.font", contents_file({}, 0x0F03));
+    write("RAM:Fonts/gone.otag", otag_file(sizes));
+    CHECK_EQ(avail(r, 0x02).size(), 20u);
+}
+
 // A font made for dots of another shape does not serve who names none.
 void a_stretched_font_is_not_given_to_others() {
     Rig r;
@@ -1246,6 +1272,7 @@ int main() {
     a_font_is_kept_while_it_is_weighed();
     a_style_the_engine_refuses_keeps_the_bitmap();
     no_font_is_made_higher_than_text_draws();
+    a_long_list_of_fonts_is_gone_through_once();
     a_stretched_font_is_not_given_to_others();
     return check::finish("test_diskfont");
 }
