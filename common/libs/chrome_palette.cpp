@@ -341,6 +341,14 @@ void shift(u32* out, u32 pen, i32 amount) {
     out[pen] = add(out[pen], amount, amount, amount);
 }
 
+// The ghost ink writes on the window's ground too, which is pen 0 and no
+// surface of the theme: one too near to it goes between it and the text.
+void keep_ghost_off_ground(u32* out, u32 ground) {
+    if (luma_distance(out[kMg], ground) < 56) {
+        out[kMg] = detail::lerp_rgb(ground, out[kFd], 60, 100);
+    }
+}
+
 void hombre_rules(const u32* table, const u32* pen_rgb, u32* out, bool safeguards) {
     for (u32 i = 0; i < kScreenBarSteps; ++i) {
         out[i] = follow(table[i], pen_rgb[kFill], kDefaultPenRgb[kFill]);
@@ -490,6 +498,7 @@ void os4_rules(const u32* table, const u32* pen_rgb, u32* out) {
     out[kMl] = legible(out[kMl], menu_grounds, 1, 96);
     const u32 bar_grounds[3] = {out[kMp], out[0], out[3]};
     out[kMl] = legible(out[kMl], bar_grounds, 3, 96);
+    keep_ghost_off_ground(out, pen_rgb[kBackground]);
     const u32 ghost_grounds[2] = {out[kIb0 + 3], out[kIb5]};
     out[kMg] = legible(out[kMg], ghost_grounds, 2, 40);
     // Ghosted menu items stand on the menu paper.
@@ -566,6 +575,7 @@ void elementary_rules(const u32* table, const u32* pen_rgb, u32* out) {
             }
         }
     }
+    keep_ghost_off_ground(out, pen_rgb[kBackground]);
     const u32 ghost_grounds[2] = {out[kMp], out[kIb0 + 2]};
     out[kMg] = legible(out[kMg], ghost_grounds, 2, 48);
     // 6: the warning ink.

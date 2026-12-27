@@ -111,7 +111,7 @@ void the_skins_round_their_corners_and_cast_shadows() {
 
 constexpr u32 kOs4Pens[chrome::kDerivedCount] = {
     0xF4F3F1, 0xE9E7E4, 0xDDDBD8, 0xCFCDCA,
-    0xF0EEEA, 0x000000, 0x000000, 0x8E8C89,
+    0xF0EEEA, 0x000000, 0x000000, 0x6A6865,
     0xC4D9F5, 0xABC7EE, 0x92B4E6, 0x79A0DB, 0x5E8ACB, 0x527EC0, 0x4671B4, 0x2D5193,
     0xF7F5F2, 0xF2F0EC, 0xECE9E5, 0xDAD9D7, 0xCFCFCF, 0xC4C4C5,
     0x1B2040, 0xFFFFFF, 0xE02828, 0xA02020,
@@ -120,7 +120,7 @@ constexpr u32 kOs4Pens[chrome::kDerivedCount] = {
 
 constexpr u32 kElementaryPens[chrome::kDerivedCount] = {
     0x3B3B3B, 0x353535, 0x2F2F2F, 0x292929,
-    0xFFFFFF, 0x333333, 0xFFFFFF, 0xABACAE,
+    0xFFFFFF, 0x333333, 0xFFFFFF, 0x68696B,
     0xF4F4F4, 0xECECEC, 0xE2E2E2, 0x64BAFF, 0x3689E6, 0x2A77D4, 0x0D52BF, 0x002E99,
     0xFFFFFF, 0xFAFAFA, 0xF5F5F5, 0xEAEAEA, 0xDEDEDE, 0xD4D4D4,
     0x333333, 0xFFFFFF, 0xC6262E, 0xA10705,
@@ -426,6 +426,25 @@ void the_sample_palettes_follow_the_rules() {
     }
 }
 
+// Disabled gadgets write with the ghost on the window's own ground as well,
+// and between it and the text.
+void the_ghost_is_read_on_the_window() {
+    const auto index = [](u8 pen) { return pen - chrome::kDerivedBase; };
+    for (const chrome::Theme theme : {chrome::Theme::OS4, chrome::Theme::Elementary}) {
+        const auto check_of = [&](const u32* pens) {
+            u32 out[chrome::kDerivedCount]{};
+            chrome::theme_palette(theme, pens, out);
+            CHECK(clear_of(out[index(chrome::kMenuGhostPen)], pens + 7, 1, 40));
+            CHECK(farthest(out[index(chrome::kMenuGhostPen)], out[index(chrome::kFrameDark)]) >=
+                  32);
+        };
+        check_of(chrome::kDefaultPenRgb);
+        for (const SamplePalette& sample : kSamples) {
+            check_of(sample.pen);
+        }
+    }
+}
+
 // Palettes that left an ink on one of its grounds: the menu ghost on the
 // menu paper and the outline on the border in OS4, the screen bar's text
 // on the bar in Elementary.
@@ -595,6 +614,7 @@ int main() {
     the_preview_slots_hold_each_themes_colours();
     the_sample_palettes_follow_the_rules();
     the_os4_bar_shades_thirteen_rows();
+    the_ghost_is_read_on_the_window();
     unusual_palettes_keep_their_inks_apart();
     every_theme_palette_follows_its_table();
     the_picture_set_of_a_theme_tells_what_it_draws();

@@ -27,6 +27,8 @@
 
 #include "form_rig.hpp"
 
+#include <cmath>
+
 using namespace reaction_test;
 
 namespace {
@@ -636,6 +638,69 @@ void one_line_stays_one_line() {
     CHECK(s.height(page) > 100);
 }
 
+// How much brighter the one is than the other, as the eye has it.
+double contrast(const std::array<u8, 3>& one, const std::array<u8, 3>& other) {
+    const auto light = [](const std::array<u8, 3>& rgb) {
+        constexpr double kShare[] = {0.2126, 0.7152, 0.0722};
+        double sum = 0.05;
+        for (u32 i = 0; i < 3; ++i) {
+            sum += kShare[i] * std::pow(rgb[i] / 255.0, 2.2);
+        }
+        return sum;
+    };
+    return std::max(light(one), light(other)) / std::min(light(one), light(other));
+}
+
+// A disabled text can be read in the colours of each theme, and stands out
+// less than one that is not disabled.
+void disabled_text_can_be_read() {
+    for (const auto& [theme, name] : kThemes) {
+        chrome::set_theme(theme);
+        FormRig s;
+        const u32 on = line(s, {{STRINGA_TextVal, s.str("Some text")}});
+        const u32 off = line(s, {{STRINGA_TextVal, s.str("Some text")}, {GA_Disabled, 1}});
+        const u32 tick_on = s.make(s.classes.checkbox.CHECKBOX_GetClass(),
+                                   {{GA_Text, s.str("Some text")}});
+        const u32 tick_off = s.make(s.classes.checkbox.CHECKBOX_GetClass(),
+                                    {{GA_Text, s.str("Some text")}, {GA_Disabled, 1}});
+        s.show({on, off, tick_on, tick_off});
+        const auto pixels = s.picture();
+        const auto rgb = s.colours();
+        const u32 wide = s.r.get16(s.window + wd_Width);
+        // The mean contrast of the pixels inked in both with their ground.
+        const auto measure = [&](u32 plain, u32 ghost, i32 from) {
+            double sums[2]{};
+            u32 inked = 0;
+            for (i32 y = 3; y < s.height(plain) - 3; ++y) {
+                for (i32 x = from; x < from + 60; ++x) {
+                    const auto at = [&](u32 object) {
+                        return pixels[static_cast<usize>((s.top(object) + y) *
+                                                             static_cast<i32>(wide) +
+                                                         s.left(object) + x)];
+                    };
+                    if (at(plain) == 0) {
+                        continue;
+                    }
+                    ++inked;
+                    sums[0] += contrast(rgb[at(plain)], rgb[0]);
+                    sums[1] += contrast(rgb[at(ghost)], rgb[0]);
+                }
+            }
+            CHECK(inked > 50);
+            return std::pair{sums[0] / inked, sums[1] / inked};
+        };
+        for (const auto& [plain, ghost] :
+             {measure(on, off, 6), measure(tick_on, tick_off, 30)}) {
+            CHECK(ghost >= 2.0);
+            CHECK(plain >= 4.5);
+            if (theme == chrome::Theme::OS4 || theme == chrome::Theme::Elementary) {
+                CHECK(ghost <= plain * 0.6);
+            }
+        }
+    }
+    chrome::set_theme(chrome::kDefaultTheme);
+}
+
 void subclasses_work() {
     FormRig s;
     Killer mine(s, s.classes.string.STRING_GetClass(), "mystring");
@@ -822,6 +887,7 @@ int main() {
     arrows_step_the_number();
     fields_ask_for_room();
     one_line_stays_one_line();
+    disabled_text_can_be_read();
     subclasses_work();
     a_field_goes_while_it_is_used();
     a_window_closes_while_it_is_edited();

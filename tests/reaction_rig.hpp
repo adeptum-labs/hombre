@@ -28,6 +28,7 @@
 #include "libs/sombrero/reaction/reaction.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -290,13 +291,8 @@ public:
         }
         return pixels;
     }
-    // The window as a picture file in the directory HOMBRE_PICTURES names,
-    // to be looked at; nothing without it.
-    void save(const char* name) {
-        const char* dir = std::getenv("HOMBRE_PICTURES");
-        if (dir == nullptr) {
-            return;
-        }
+    // The colours of the screen's pens, as three bytes each.
+    std::vector<std::array<u8, 3>> colours() {
         const u32 count = 1u << r.get8(r.get32(r.get32(window + wd_RPort) + rp_BitMap) + bm_Depth);
         const u32 table = guest(count * 12);
         r.cpu().a[0] = r.get32(screen + sc_ViewPort + vp_ColorMap);
@@ -304,6 +300,23 @@ public:
         r.cpu().d[0] = 0;
         r.cpu().d[1] = count;
         CHECK_EQ(r.call(Base::Graphics, graphics_lvo::GetRGB32), ExitReason::Halt);
+        std::vector<std::array<u8, 3>> rgb(count);
+        for (u32 pen = 0; pen < count; ++pen) {
+            for (u32 part = 0; part < 3; ++part) {
+                rgb[pen][part] = static_cast<u8>(r.get8(table + pen * 12 + part * 4));
+            }
+        }
+        r.exec.free_mem(table, count * 12);
+        return rgb;
+    }
+    // The window as a picture file in the directory HOMBRE_PICTURES names,
+    // to be looked at; nothing without it.
+    void save(const char* name) {
+        const char* dir = std::getenv("HOMBRE_PICTURES");
+        if (dir == nullptr) {
+            return;
+        }
+        const auto rgb = colours();
         const u32 w = r.get16(window + wd_Width);
         const u32 h = r.get16(window + wd_Height);
         std::FILE* f = std::fopen((std::string(dir) + "/" + name + ".ppm").c_str(), "wb");
@@ -312,10 +325,7 @@ public:
         }
         std::fprintf(f, "P6 %u %u 255\n", w, h);
         for (const u8 pen : picture()) {
-            const u32 at = table + u32{pen} * 12;
-            const u8 rgb[] = {static_cast<u8>(r.get8(at)), static_cast<u8>(r.get8(at + 4)),
-                              static_cast<u8>(r.get8(at + 8))};
-            std::fwrite(rgb, 1, 3, f);
+            std::fwrite(rgb[pen].data(), 1, 3, f);
         }
         std::fclose(f);
     }
