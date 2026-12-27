@@ -38,6 +38,7 @@ inline constexpr u32 GA_ReadOnly = ndk::GA_Dummy + 41;
 inline constexpr u32 GA_Underscore = ndk::GA_Dummy + 42;
 inline constexpr u32 GA_ActivateKey = ndk::GA_Dummy + 43;
 inline constexpr u32 GA_BackFill = ndk::GA_Dummy + 44;
+inline constexpr u32 GA_GadgetHelpText = ndk::GA_Dummy + 45;
 inline constexpr u32 GA_Hidden = ndk::GA_Dummy + 54;
 
 inline constexpr u32 IA_APattern = ndk::IA_Dummy + 0x10;

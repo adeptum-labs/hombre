@@ -1079,7 +1079,7 @@ Intuition::Help Intuition::help_under_pointer() {
                 }
             }
             if (result != 0) {
-                return Help{over, gadget, static_cast<u16>(result)};
+                return Help{over, gadget, static_cast<u16>(result), result};
             }
         }
         gadget = next;

@@ -37,6 +37,7 @@
 #include "radiobutton.hpp"
 #include "scroller.hpp"
 #include "space.hpp"
+#include "speedbar.hpp"
 #include "string.hpp"
 #include "window_class.hpp"
 
@@ -56,7 +57,8 @@ public:
                            space.init(host),  button.init(host), tabs.init(host),
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
-                           chooser.init(host), scroller.init(host), bitmap.init(host)};
+                           chooser.init(host), scroller.init(host), bitmap.init(host),
+                           speedbar.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -81,6 +83,7 @@ public:
     Chooser chooser;
     Scroller scroller;
     Bitmap bitmap;
+    SpeedBar speedbar;
 };
 
 }

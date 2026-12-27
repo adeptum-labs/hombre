@@ -1018,6 +1018,7 @@ u32 Layout::point_message(Bus& b, u32 object, u32 msg, u32 method) {
         if (child_at(object, id) == nullptr) {
             return 0;
         }
+        records_.find(object)->help_child = id;
         return result != 0 || is_group(of) ? result
                                            : GMR_HELPCODE | b.r16(of + gg_GadgetID);
     }
@@ -1784,6 +1785,12 @@ bool Layout::get(u32 object, u32 attr, u32& value) {
     case LAYOUT_NoLayout:
         value = r->no_layout ? 1 : 0;
         return true;
+    case GA_GadgetHelpText: {
+        // That of what the pointer was over last.
+        const Child* child = child_at(object, r->help_child);
+        value = child != nullptr && !child->bar ? attr_of(child->object, attr) : 0;
+        return true;
+    }
     case PAGE_Current:
         value = r->current;
         return true;

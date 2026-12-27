@@ -1774,9 +1774,12 @@ void Window::show_hint(const Ref& ref, u32 window, i32 id, i32 code) {
         const i32 of = word(b, at + hi_GadgetID);
         const i32 wants = word(b, at + hi_Code);
         if (!b.ok() || of == -1) {
-            return;
+            break;
         }
         text = of == id && (wants == -1 || wants == code) ? b.r32(at + hi_Text) : 0;
+    }
+    if (text == 0) {
+        text = attr_of(find(ref)->root, GA_GadgetHelpText);
     }
     Chars chars;
     if (text == 0 || !read_text(b, text, chars) || chars.empty()) {

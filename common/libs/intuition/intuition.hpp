@@ -795,6 +795,8 @@ private:
         u32 window = 0;
         u32 address = 0;
         u16 code = 0;
+        // The gadget's whole answer: another one is news.
+        u32 answer = 0;
         bool operator==(const Help&) const = default;
     };
     Help help_under_pointer();
