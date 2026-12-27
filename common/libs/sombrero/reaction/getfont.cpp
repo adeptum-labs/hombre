@@ -201,7 +201,7 @@ void GetFont::prepare(u32 object, u32, Request& to) {
     }
     const bool outlines = r->values[row_of(GETFONT_OTagOnly)].number != 0 ||
                           r->values[row_of(GETFONT_ScalableOnly)].number != 0;
-    const Value& font = r->values[row_of(GETFONT_TextAttr)];
+    const Value font = r->values[row_of(GETFONT_TextAttr)];
     if (!font.text.empty()) {
         const u32 number = font.number;
         const u32 at = put_text(*exec_, font.text);

@@ -537,6 +537,53 @@ void the_object_goes_in_a_command_or_the_hook() {
     }
 }
 
+// Below the class, so that the test knows the object while it is made.
+struct Finder {
+    RexxRig& s;
+    u32 cl;
+    u32 made = 0;
+    explicit Finder(RexxRig& rig) : s(rig) {
+        cl = s.boopsi().make_native_class(
+            "finder", s.boopsi().find_class_named("rootclass"), 0,
+            [](void* ctx, u32 own, u32 object, u32 msg) {
+                Finder& f = *static_cast<Finder*>(ctx);
+                const bool makes = f.s.r.get32(msg) == OM_NEW;
+                const u32 result = f.s.boopsi().call_super(own, object, msg);
+                f.made = makes ? result : f.made;
+                return result;
+            },
+            this);
+        CHECK(cl != 0);
+    }
+};
+
+void the_object_goes_while_memory_is_found() {
+    RexxRig s;
+    const std::string long_text(3000, 'x');
+    const u32 text = s.str(long_text.c_str());
+    const u32 name = s.str("HOST");
+    Finder finder(s);
+    const u32 cl = s.classes.arexx.AREXX_GetClass();
+    s.r.put32(cl + cl_Super, finder.cl);
+    const u32 error = s.guest(4);
+    for (const u32 tag : {AREXX_HostName, AREXX_DefExtension}) {
+        s.r.put32(error, 0);
+        const u32 list =
+            tag == AREXX_HostName
+                ? s.list({{AREXX_HostName, text}, {AREXX_ErrorCode, error}})
+                : s.list({{AREXX_HostName, name}, {AREXX_DefExtension, text},
+                          {AREXX_ErrorCode, error}});
+        PatchedAlloc alloc(s, 3000, [&] { s.boopsi().dispose_object(finder.made); });
+        CHECK_EQ(s.boopsi().new_object(cl, 0, list), 0u);
+        CHECK(alloc.ran);
+        CHECK_EQ(s.r.get32(error), RXERR_OUT_OF_MEMORY);
+    }
+    u32 port = 1;
+    CHECK(s.r.exec.call_library(s.r.exec.exec_base(), kFindPort, {.a = {0, s.str("HOST.1")}},
+                                port));
+    CHECK_EQ(port, 0u);
+}
+
 void a_class_made_from_it_works() {
     RexxRig s;
     const Commands c(s, {{"GO", nullptr, [](u32, u32) {}}});
@@ -640,6 +687,7 @@ int main() {
     flushing_answers_what_waits();
     disposal_waits_for_what_was_sent();
     the_object_goes_in_a_command_or_the_hook();
+    the_object_goes_while_memory_is_found();
     a_class_made_from_it_works();
     bad_pointers_do_no_harm();
     hosts_do_without_memory();

@@ -327,7 +327,7 @@ void RequesterGadget::collect(u32 object, u32 window, Request& to) {
         if (item.tag == 0 || r == nullptr) {
             continue;
         }
-        const Value& value = r->values[row];
+        const Value value = r->values[row];
         if ((item.flags & kText) != 0) {
             if (value.given || !value.text.empty()) {
                 const u32 at = put_text(*exec_, value.text);

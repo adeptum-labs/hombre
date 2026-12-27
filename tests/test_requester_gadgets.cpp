@@ -742,6 +742,22 @@ void the_domain_is_one_line() {
 
 // --- what goes wrong ---------------------------------------------------------
 
+void the_object_goes_while_memory_is_found() {
+    AslRig s;
+    s.offer(s.asl);
+    const std::string long_text(3000, 'x');
+    const u32 title = s.str(long_text.c_str());
+    const u32 named = attr(s, long_text.c_str(), 13);
+    for (const bool font : {false, true}) {
+        const u32 object =
+            font ? s.font({{GETFONT_TextAttr, named}}) : s.file({{GETFILE_TitleText, title}});
+        PatchedAlloc alloc(s, 3000, [&] { s.boopsi().dispose_object(object); });
+        s.send(object, {font ? GFONT_REQUEST : GFILE_REQUEST, 0});
+        CHECK(alloc.ran);
+        CHECK_EQ(s.requesters, 0u);
+    }
+}
+
 void the_object_goes_while_its_requester_is_open() {
     AslRig s;
     s.offer(s.asl);
@@ -968,6 +984,7 @@ int main() {
     the_keyboard_presses_the_button();
     changes_show_in_the_window();
     the_domain_is_one_line();
+    the_object_goes_while_memory_is_found();
     the_object_goes_while_its_requester_is_open();
     a_font_function_changes_the_text();
     a_target_disposes_of_what_told_it();

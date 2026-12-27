@@ -83,15 +83,19 @@ inline u32 put_text(Exec& exec, const u8* chars, u32 length) {
     }
     return at;
 }
-inline u32 put_text(Exec& exec, const sombrero::Chars& chars) {
+// By value: a program that replaced AllocMem may dispose of the object that
+// has the text.
+inline u32 put_text(Exec& exec, sombrero::Chars chars) {
     return put_text(exec, chars.data(), chars.size());
 }
 
 // Such characters for as long as this lives.
 class GuestText {
 public:
-    GuestText(Exec& exec, const sombrero::Chars& chars)
-        : exec_(exec), at_(put_text(exec, chars)) {}
+    GuestText(Exec& exec, sombrero::Chars chars)
+        : exec_(exec), at_(put_text(exec, std::move(chars))) {}
+    GuestText(Exec& exec, const u8* chars, u32 length)
+        : exec_(exec), at_(put_text(exec, chars, length)) {}
     GuestText(Exec& exec, const char* chars)
         : exec_(exec), at_(put_text(exec, reinterpret_cast<const u8*>(chars),
                                     static_cast<u32>(__builtin_strlen(chars)))) {}

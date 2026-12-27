@@ -64,6 +64,43 @@ private:
     u32 code_ = 0;
 };
 
+// AllocMem as a program has replaced it: the first block of so many bytes or
+// more runs the test's code before it is given.
+class PatchedAlloc {
+public:
+    PatchedAlloc(ReactionRig& s, u32 least, std::function<void()> run)
+        : s_(s), code_(s, "allocmem", [this, least, run = std::move(run)](u32, u32, u32) {
+              const u32 bytes = s_.r.cpu().d[0];
+              const u32 flags = s_.r.cpu().d[1];
+              set(before_);
+              if (bytes >= least && !std::exchange(ran, true)) {
+                  run();
+              }
+              const u32 at = s_.r.exec.alloc_mem(bytes, flags);
+              set(code_.code());
+              return at;
+          }) {
+        before_ = set(code_.code());
+    }
+    ~PatchedAlloc() { set(before_); }
+    PatchedAlloc(const PatchedAlloc&) = delete;
+    PatchedAlloc& operator=(const PatchedAlloc&) = delete;
+    bool ran = false;
+
+private:
+    u32 set(u32 code) {
+        Exec& exec = s_.r.exec;
+        u32 before = 0;
+        CHECK(exec.call_library(exec.exec_base(), exec_lvo::SetFunction,
+                                {.d = {code}, .a = {0u - exec_lvo::AllocMem, exec.exec_base()}},
+                                before));
+        return before;
+    }
+    ReactionRig& s_;
+    GuestFunction code_;
+    u32 before_ = 0;
+};
+
 class DosReactionRig : public ReactionRig {
 public:
     static inline Dos dos;

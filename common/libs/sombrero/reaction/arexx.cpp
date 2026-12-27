@@ -230,26 +230,34 @@ u32 ARexx::make(Bus& b, u32 cl, u32 object, u32 msg) {
                       make_upper(host);
     const u32 made = read ? boopsi().call_super(cl, object, msg) : 0;
     u32 error = RXERR_OUT_OF_MEMORY;
-    if (made != 0 && records_.add(made) != nullptr) {
+    const bool kept = made != 0 && records_.add(made) != nullptr;
+    if (kept) {
         error = host.empty() ? RXERR_NO_PORT_NAME : open(made, host, slot);
-        if (Record* r = records_.find(made); error == 0 && r != nullptr) {
-            r->extension = extension_at != 0
-                               ? put_text(*exec_, extension)
-                               : put_text(*exec_, reinterpret_cast<const u8*>(kExtension),
-                                          __builtin_strlen(kExtension));
-            error = r->extension != 0 ? 0 : RXERR_OUT_OF_MEMORY;
+        if (error == 0) {
+            const u32 text = extension_at != 0
+                                 ? put_text(*exec_, extension)
+                                 : put_text(*exec_, reinterpret_cast<const u8*>(kExtension),
+                                            __builtin_strlen(kExtension));
+            if (Record* r = records_.find(made); r != nullptr) {
+                r->extension = text;
+            } else {
+                exec_->free_vec(text);
+            }
+            error = text != 0 ? 0 : RXERR_OUT_OF_MEMORY;
         }
     }
-    if (error == 0) {
+    // A program that replaced AllocMem may have disposed of the object.
+    const bool gone = kept && records_.find(made) == nullptr;
+    if (error == 0 && !gone) {
         set(made, list);
         return made;
     }
-    if (made != 0) {
+    if (made != 0 && !gone) {
         const u32 dispose[] = {OM_DISPOSE};
         boopsi().send(cl, made, dispose, 1);
     }
     if (error_at != 0) {
-        b.w32(error_at, error);
+        b.w32(error_at, error != 0 ? error : RXERR_OUT_OF_MEMORY);
     }
     return 0;
 }
@@ -486,10 +494,9 @@ void ARexx::asked(u32 object, u32 message) {
     }
     if (out.rc != 0 && rexx.version() >= kVariableVersion) {
         u8 digits[10];
-        Chars number;
-        (void)number.copy(digits, digits_of(out.rc2, digits));
+        const u32 length = digits_of(out.rc2, digits);
         const GuestText name(*exec_, "RC2");
-        const GuestText value(*exec_, number);
+        const GuestText value(*exec_, digits, length);
         if (name.at() != 0 && value.at() != 0) {
             rexx.call(kSetRexxVarFromMsg, {.a = {name.at(), value.at(), message}});
         }
