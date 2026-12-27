@@ -24,6 +24,7 @@
 #pragma once
 
 #include "bevel.hpp"
+#include "bitmap.hpp"
 #include "button.hpp"
 #include "checkbox.hpp"
 #include "chooser.hpp"
@@ -55,7 +56,7 @@ public:
                            space.init(host),  button.init(host), tabs.init(host),
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
-                           chooser.init(host), scroller.init(host)};
+                           chooser.init(host), scroller.init(host), bitmap.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -79,6 +80,7 @@ public:
     FuelGauge fuelgauge;
     Chooser chooser;
     Scroller scroller;
+    Bitmap bitmap;
 };
 
 }
