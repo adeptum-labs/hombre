@@ -733,6 +733,32 @@ void avail_fonts_lists_memory_and_disk() {
     CHECK_EQ(avail(r, 0x05).size(), before + 2);
 }
 
+// A tag count that does not fit between the file name and the end of the
+// entry gives a font without tags.
+void a_tag_count_too_large_is_no_tag_list() {
+    for (const u32 count : {32u, 33u, 64u, 0xFFFFu}) {
+        Rig r;
+        const TagList tags = {{kDeviceDpi, 72u << 16 | 72}};
+        Bytes file = contents_file({{"alfa/9", 9, 0, kDesigned, tags},
+                                    {"alfa/12", 12, 0, kDesigned, tags}},
+                                   0x0F02);
+        for (const usize entry : {usize{4}, usize{4 + 260}}) {
+            file[entry + 254] = static_cast<u8>(count >> 8);
+            file[entry + 255] = static_cast<u8>(count);
+        }
+        write("RAM:Fonts/alfa.font", file);
+        u32 seen = 0;
+        for (const Listed& f : avail(r, 0x10002)) {
+            if (f.name == "alfa.font") {
+                ++seen;
+                CHECK_EQ(f.tags, 0u);
+                CHECK_EQ(f.style & FSF_TAGGED, 0u);
+            }
+        }
+        CHECK_EQ(seen, 2u);
+    }
+}
+
 void every_directory_of_fonts_counts() {
     Rig r;
     two_sizes();
@@ -995,6 +1021,7 @@ int main() {
     damaged_files_are_refused();
     a_damaged_size_gives_way_to_another();
     avail_fonts_lists_memory_and_disk();
+    a_tag_count_too_large_is_no_tag_list();
     every_directory_of_fonts_counts();
     the_settings_sort_and_cache_the_list();
     contents_are_made_of_the_files_there_are();
