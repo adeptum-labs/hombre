@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "arexx.hpp"
 #include "bevel.hpp"
 #include "bitmap.hpp"
 #include "button.hpp"
@@ -59,7 +60,7 @@ public:
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
                            chooser.init(host), scroller.init(host), bitmap.init(host),
-                           speedbar.init(host), listbrowser.init(host)};
+                           speedbar.init(host), listbrowser.init(host), arexx.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -86,6 +87,7 @@ public:
     Bitmap bitmap;
     SpeedBar speedbar;
     ListBrowser listbrowser;
+    ARexx arexx;
 };
 
 }
