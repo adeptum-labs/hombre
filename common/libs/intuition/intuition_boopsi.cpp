@@ -127,7 +127,7 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
         custom_ = ActiveCustom{window, gadget, info, event};
         b.w8(event + ie_Class, IECLASS_RAWMOUSE);
         b.w16(event + ie_Code, IECODE_LBUTTON);
-        b.w16(event + ie_Qualifier, IEQUALIFIER_LEFTBUTTON);
+        b.w16(event + ie_Qualifier, qualifier_ | IEQUALIFIER_LEFTBUTTON);
         if ((b.r16(gadget + ndk::gg_Activation) & ndk::GACT_IMMEDIATE) != 0) {
             post_intuimessage(window, ndk::IDCMP_GADGETDOWN, 0, gadget);
         }
@@ -205,7 +205,9 @@ u32 Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 e
     const Rect box = resolve_gadget_box(b, w, c.gadget);
     b.w8(c.event + ie_Class, event_class);
     b.w16(c.event + ie_Code, code);
-    b.w16(c.event + ie_Qualifier, qualifier);
+    // The mouse's events tell of the keys that are held too.
+    b.w16(c.event + ie_Qualifier,
+          event_class == IECLASS_RAWMOUSE ? qualifier | qualifier_ : qualifier);
     const u32 msg[] = {ndk::GM_HANDLEINPUT, c.info, c.event, c.event + kTermination,
                        pack_point(x - w.left - box.x0, y - w.top - box.y0)};
     const u32 result = send_custom(c, msg, 5);
