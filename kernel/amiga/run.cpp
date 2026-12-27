@@ -192,7 +192,7 @@ void open_amiga_screen(const BootInfo& info) {
     intuition.set_gadget_wheel(&GadTools::wheel_gadget);
     intuition.set_pen_watch(&monitor_pen_watch, nullptr);
     gadtools.set_intuition(&intuition);
-    if (!reaction_classes.init(machine, exec, intuition, graphics)) {
+    if (!reaction_classes.init(machine, exec, intuition, graphics, &dos)) {
         fail("ReAction class libraries init failed");
         return;
     }

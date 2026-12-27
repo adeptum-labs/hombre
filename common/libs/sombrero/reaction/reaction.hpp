@@ -26,9 +26,12 @@
 #include "bevel.hpp"
 #include "button.hpp"
 #include "clicktab.hpp"
+#include "clip.hpp"
+#include "integer.hpp"
 #include "label.hpp"
 #include "layout.hpp"
 #include "space.hpp"
+#include "string.hpp"
 #include "window_class.hpp"
 
 // ReAction's classes, put together. init offers them all to exec.
@@ -38,12 +41,14 @@ namespace hombre::reaction {
 class Reaction {
 public:
     // helper: sets Hombre up
-    bool init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics) {
+    bool init(m68k::Machine& m, Exec& exec, Intuition& intuition, Graphics& graphics,
+              Dos* dos = nullptr) {
         // The layout group first: the others tell it of themselves.
-        const Host host{m, exec, intuition, graphics, &bevel, &layout, &tabs};
+        const Host host{m, exec, intuition, graphics, &bevel, &layout, &tabs, &clip};
+        clip.init(m, exec, dos);
         const bool ok[] = {layout.init(host), bevel.init(host),  label.init(host),
                            space.init(host),  button.init(host), tabs.init(host),
-                           window.init(host)};
+                           window.init(host), string.init(host), integer.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -59,6 +64,9 @@ public:
     Button button;
     ClickTab tabs;
     Window window;
+    Clip clip;
+    String string;
+    Integer integer;
 };
 
 }

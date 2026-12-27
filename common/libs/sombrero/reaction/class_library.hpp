@@ -55,6 +55,7 @@ class Intuition;
 namespace reaction {
 
 class Bevel;
+class Clip;
 class Layout;
 class Tags;
 
@@ -68,6 +69,7 @@ struct Host {
     Bevel* bevel = nullptr;
     Layout* layout = nullptr;
     ClickTab* tabs = nullptr;
+    Clip* clip = nullptr;
 };
 
 inline constexpr u32 kGetClassLvo = 30;

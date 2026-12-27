@@ -87,6 +87,7 @@ public:
     void set_veil(u8 character) { veil_ = character; }
 
     const u8* text() const { return text_.data(); }
+    const Chars& characters() const { return text_; }
     u32 length() const { return text_.size(); }
     u32 cursor() const { return cursor_; }
     bool replacing() const { return replacing_; }
