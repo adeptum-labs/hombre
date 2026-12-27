@@ -1485,15 +1485,17 @@ private:
         i8 id = -1;
     };
 
-    static constexpr u32 kMaxLibraries = 32;
+    // The native libraries with a resident tag of their own: those Hombre
+    // starts with. The ones a program opens later are no modules of the ROM.
+    static constexpr u32 kModuleLibraries = 32;
     static constexpr u32 kMaxRomResidents = 4;
     // The ResModules array in exec's block: a long for exec and each native
     // library, room for kMaxRomResidents ROM residents, then a 0, then the
     // native libraries' resident tags, kResidentStride bytes apart.
     static constexpr u32 kResidentStride = 28;
-    static constexpr u32 kResidentEntries = kMaxLibraries + kMaxRomResidents;
+    static constexpr u32 kResidentEntries = kModuleLibraries + kMaxRomResidents;
     static constexpr u32 kResidentsBytes =
-        (kResidentEntries + 1) * 4 + kMaxLibraries * kResidentStride;
+        (kResidentEntries + 1) * 4 + kModuleLibraries * kResidentStride;
     static constexpr u32 kMaxLoaded = 1024;
     static constexpr u32 kMaxDeviceLoads = 8;
     static constexpr u32 kMaxDeviceName = 256;
@@ -2353,8 +2355,8 @@ private:
     TaskEndHook task_end_hooks_[kMaxTaskEndHooks]{};
     bool (*end_hook_)(void* ctx, u32 task) = nullptr;
     void* end_hook_ctx_ = nullptr;
-    LibraryInfo libraries_[kMaxLibraries]{};
-    u32 library_count_ = 0;
+    LibraryInfo own_info_{};
+    SlotList<LibraryInfo> libraries_;
     // A provider and what became of it: the task that is loading or making
     // its library, while one is, and whether its disk copy is given up.
     struct ProviderSlot {

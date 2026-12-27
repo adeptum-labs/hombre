@@ -867,10 +867,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     for (DropHook& h : timer_drop_hooks_) {
         h = DropHook{};
     }
-    for (LibraryInfo& info : libraries_) {
-        info = LibraryInfo{};
-    }
-    library_count_ = 0;
+    libraries_.clear();
     residents_ = 0;
     resident_count_ = 0;
     for (RomResident& r : rom_residents_) {
@@ -931,11 +928,10 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
         return false;
     }
     base_ = block + kExecNegSize;
-    libraries_[0] = LibraryInfo{this, base_, kExecName};
-    library_count_ = 1;
+    own_info_ = LibraryInfo{this, base_, kExecName};
 
     m68k::Jit& jit = *m.jit;
-    const u16 trap = jit.add_native(ExecOps::unimplemented, &libraries_[0], "exec unimplemented");
+    const u16 trap = jit.add_native(ExecOps::unimplemented, &own_info_, "exec unimplemented");
     open_id_ = jit.add_native(ExecOps::lib_open, this, "Open");
     close_id_ = jit.add_native(ExecOps::lib_close, this, "Close");
     expunge_id_ = jit.add_native(ExecOps::lib_null, this, "Expunge");

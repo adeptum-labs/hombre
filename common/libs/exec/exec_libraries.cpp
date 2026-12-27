@@ -862,7 +862,7 @@ void Exec::add_resource_body(u32 node) {
 
 void Exec::add_resident(Bus& b, u32 slot, u32 name, u32 id_string, u8 version, u8 type) {
     static_assert(kResidentStride >= RT_SIZE);
-    if (residents_ == 0 || slot >= kMaxLibraries || resident_count_ >= kResidentEntries) {
+    if (residents_ == 0 || slot >= kModuleLibraries || resident_count_ >= kResidentEntries) {
         return;
     }
     const u32 tag = residents_ + (kResidentEntries + 1) * 4 + slot * kResidentStride;
@@ -921,10 +921,6 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
         return 0;
     }
     const u32 pos = pos_size < LIB_SIZE ? LIB_SIZE : pos_size;
-    if (library_count_ == kMaxLibraries) {
-        LogLine().text("exec: native library table full, ").text(name).text(" not made").send();
-        return 0;
-    }
     if (count > kMaxVectors) {
         LogLine().text("exec: ").text(name).text(" has more than ").dec(kMaxVectors)
             .text(" vectors").send();
@@ -946,13 +942,19 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
         return 0;
     }
     const u32 lib = block + neg;
-    LibraryInfo& info = libraries_[library_count_];
-    info = LibraryInfo{this, lib, name};
+    LibraryInfo* const info = libraries_.add();
+    if (info == nullptr) {
+        LogLine().text("exec: no memory for ").text(name).send();
+        free_mem(block, neg + pos + name_bytes);
+        return 0;
+    }
+    *info = LibraryInfo{this, lib, name};
     m68k::Jit& jit = *m_->jit;
     Bus b(*m_);
-    const u16 trap = jit.add_native(ExecOps::unimplemented, &info, name);
+    const u16 trap = jit.add_native(ExecOps::unimplemented, info, name);
     if (trap == 0) {
         LogLine().text("exec: no native ids left for ").text(name).send();
+        libraries_.remove(info);
         free_mem(block, neg + pos + name_bytes);
         return 0;
     }
@@ -964,6 +966,7 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
             const u16 id = jit.add_native(v->fn, ctx, v->name != nullptr ? v->name : name);
             if (id == 0) {
                 LogLine().text("exec: no native ids left for ").text(name).send();
+                libraries_.remove(info);
                 free_mem(block, neg + pos + name_bytes);
                 return 0;
             }
@@ -995,8 +998,8 @@ u32 Exec::make_native_node(const char* name, u16 version, u8 node_type, u32 list
         slots[i] = FunctionSlot{vec, b.r32(vec), 0};
     }
     // Native libraries have no id string: the name stands for it.
-    add_resident(b, library_count_, lib + pos, lib + pos, static_cast<u8>(version), node_type);
-    ++library_count_;
+    add_resident(b, static_cast<u32>(libraries_.size()), lib + pos, lib + pos,
+                 static_cast<u8>(version), node_type);
     return lib;
 }
 

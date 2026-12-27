@@ -3034,7 +3034,7 @@ void init_resident_and_make_library_through_vectors() {
 
 char g_library_names[40][16];
 
-void native_library_table_fills() {
+void any_number_of_native_libraries() {
     Rig r;
     const NativeVector fns[] = {{nullptr, nullptr}};
     u32 made = 0;
@@ -3044,12 +3044,10 @@ void native_library_table_fills() {
             ++made;
         }
     }
-    CHECK_EQ(made, 31u);  // exec takes the first of the 32 entries
-    CHECK(logged("exec: native library table full, n31.library not made"));
-    CHECK(logged("exec: native library table full, n39.library not made"));
-    CHECK_EQ(r.walk(r.base() + LibList).size(), 32u);
-    // Each has its resident tag on ResModules after exec's; the 33rd long
-    // ends the array.
+    CHECK_EQ(made, 40u);
+    CHECK_EQ(r.walk(r.base() + LibList).size(), 41u);
+    // The first ones have their resident tag on ResModules after exec's; the
+    // 33rd long ends the array.
     const u32 modules = r.get32(r.base() + ResModules);
     for (u32 i = 0; i < 32; ++i) {
         CHECK(r.get32(modules + i * 4) != 0);
@@ -11899,7 +11897,7 @@ int main() {
     a_provided_library_opened_while_it_loads_is_not_loaded_twice();
     host_open_and_close_library();
     init_resident_and_make_library_through_vectors();
-    native_library_table_fills();
+    any_number_of_native_libraries();
     native_library_limits_are_logged();
     task_set_before_init_is_kept();
     raw_do_fmt_hex_case_and_null_strings();
