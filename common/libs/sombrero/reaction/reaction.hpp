@@ -34,6 +34,7 @@
 #include "label.hpp"
 #include "layout.hpp"
 #include "radiobutton.hpp"
+#include "scroller.hpp"
 #include "space.hpp"
 #include "string.hpp"
 #include "window_class.hpp"
@@ -54,7 +55,7 @@ public:
                            space.init(host),  button.init(host), tabs.init(host),
                            window.init(host), string.init(host), integer.init(host),
                            checkbox.init(host), radio.init(host), fuelgauge.init(host),
-                           chooser.init(host)};
+                           chooser.init(host), scroller.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -77,6 +78,7 @@ public:
     RadioButton radio;
     FuelGauge fuelgauge;
     Chooser chooser;
+    Scroller scroller;
 };
 
 }
