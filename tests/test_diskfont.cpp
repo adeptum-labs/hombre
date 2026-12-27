@@ -1302,6 +1302,19 @@ void a_font_in_two_directories_is_listed_once() {
     CHECK(fonts[2].name == "TEST.font" && (fonts[2].style & FSF_BOLD) != 0);
 }
 
+// A directory in the name is one below the current directory, for an outline
+// as for a bitmap, and its engine is told where it is.
+void an_outline_below_the_current_directory_is_drawn() {
+    Rig r;
+    drawer("RAM:Mine");
+    write("RAM:Mine/line.font", contents_file({}, 0x0F03));
+    write("RAM:Mine/line.otag", otag_file({10}));
+    r.m.cpu.d[1] = g_dos.lock_path("RAM:");
+    r.result(g_dos.dos_base(), dos_lvo::CurrentDir);
+    CHECK(r.open("Mine/line.font", 24) != 0);
+    CHECK(g_engine.path == "Ram Disk:Mine/line.otag");
+}
+
 }
 
 int main() {
@@ -1336,5 +1349,6 @@ int main() {
     a_stretched_font_is_not_given_to_others();
     control_tags_of_a_contents_file_are_not_passed_on();
     a_font_in_two_directories_is_listed_once();
+    an_outline_below_the_current_directory_is_drawn();
     return check::finish("test_diskfont");
 }

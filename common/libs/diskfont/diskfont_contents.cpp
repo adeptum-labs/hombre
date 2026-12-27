@@ -177,6 +177,23 @@ bool DiskFont::lock_name(u32 lock, Text& out) {
            read_text(b, scratch.address(), out) && !out.empty();
 }
 
+// The directory with the volume it is on. OpenOutlineFont looks in FONTS: for
+// a name without one, and the engine is told the name.
+Text DiskFont::full_directory(const Text& dir) {
+    for (const char* p = dir.c_str(); *p != '\0'; ++p) {
+        if (*p == ':') {
+            return dir;
+        }
+    }
+    const u32 lock = dos_->lock_path(dir.c_str());
+    Text full;
+    const bool named = lock != 0 && lock_name(lock, full);
+    if (lock != 0) {
+        dos_->unlock_path(lock);
+    }
+    return named ? full : dir;
+}
+
 // Reads the contents file name of dir, and the heights its .otag file lists
 // when it has one. False when there is no such font.
 bool DiskFont::read_family(const char* dir, const char* name, bool has_outline, Family& out) {

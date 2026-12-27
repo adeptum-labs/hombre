@@ -156,6 +156,7 @@ private:
     void disk_families(std::vector<Family>& out);
     u32 avail_fonts(u32 buffer, u32 bytes, u32 flags);
     bool lock_name(u32 lock, Text& out);
+    Text full_directory(const Text& dir);
     u32 new_contents(u32 lock, u32 name);
     void dispose_contents(u32 header);
     bool write_contents(u32 lock, u32 name, u32 header);

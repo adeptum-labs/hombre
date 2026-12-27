@@ -584,7 +584,7 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
     if (request.dir.empty()) {
         dirs = font_directories();
     } else {
-        dirs.push_back(request.dir);
+        dirs.push_back(full_directory(request.dir));
     }
     std::vector<Family> families;
     absent = !dirs.empty();
