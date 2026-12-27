@@ -575,9 +575,13 @@ u32 DiskFont::open_font(u32 attr) {
 u32 DiskFont::find_font(const Request& request, bool& absent) {
     bool fits = false;
     u32 weight = 0;
-    u32 font = font_in_memory(request, fits, weight);
-    if (ended() || (font != 0 && fits && weight == kExactMatch)) {
-        return font;
+    // Let go when the program ends in one of the calls below.
+    HeldFont font(*graphics_, font_in_memory(request, fits, weight));
+    if (ended()) {
+        return 0;
+    }
+    if (font.font() != 0 && fits && weight == kExactMatch) {
+        return font.keep();
     }
 
     std::vector<Text> dirs;
@@ -614,7 +618,7 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
         }
     };
     std::vector<Choice> choices;
-    const u32 kept_weight = font != 0 ? weight : 0;
+    const u32 kept_weight = font.font() != 0 ? weight : 0;
     for (const Family& family : families) {
         for (const Size& size : family.sizes) {
             if (size.outline || ended()) {
@@ -640,8 +644,8 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
         const Choice* best = next < choices.size() ? &choices[next] : nullptr;
         const bool best_fits = best != nullptr ? best->fits : fits;
         const u32 best_style = best != nullptr ? best->size->style
-                               : font != 0
-                                   ? Bus(*machine_).r8(font + ndk::tf_Style)
+                               : font.font() != 0
+                                   ? Bus(*machine_).r8(font.font() + ndk::tf_Style)
                                    : 0;
         const u32 missing = best_fits ? request.style & kDrawnStyles & ~best_style : 0;
         bool& tried = best_fits ? tried_styles : tried_height;
@@ -650,8 +654,8 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
             for (const Family& family : families) {
                 const u32 made = family.outline ? draw_outline(family, request, missing) : 0;
                 if (made != 0) {
-                    graphics_->close_font(font);
-                    return made;
+                    font.replace(made);
+                    return ended() ? 0 : font.keep();
                 }
             }
         }
@@ -663,26 +667,29 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
         if (loaded == 0) {
             continue;
         }
-        graphics_->close_font(font);
-        font = loaded;
+        font.replace(loaded);
         Bus b(*machine_);
-        fits = b.r16(font + ndk::tf_YSize) == request.y_size &&
-               same_aspect(request.dpi, device_dpi(read_tags(b, graphics_->font_tags(font))));
+        fits = b.r16(loaded + ndk::tf_YSize) == request.y_size &&
+               same_aspect(request.dpi, device_dpi(read_tags(b, graphics_->font_tags(loaded))));
         break;
     }
-    if (font == 0 || fits || request.designed() || ended()) {
-        return font;
+    if (ended()) {
+        return 0;
+    }
+    if (font.font() == 0 || fits || request.designed()) {
+        return font.keep();
     }
 
     Bus b(*machine_);
-    const u32 from_dpi = device_dpi(read_tags(b, graphics_->font_tags(font)));
+    const u32 from_dpi = device_dpi(read_tags(b, graphics_->font_tags(font.font())));
     Built built;
     const auto scaled_to_fit = [&] {
-        return scale(font, request.y_size, from_dpi, request.dpi, request.name.c_str(), built);
+        return scale(font.font(), request.y_size, from_dpi, request.dpi, request.name.c_str(),
+                     built);
     };
     if (!scaled_to_fit() && (request.y_size > raster::kMaxFontRows || free_unused() == 0 ||
                              !scaled_to_fit())) {
-        return font;
+        return ended() ? 0 : font.keep();
     }
     std::vector<Tag> tags;
     if (request.dpi != 0 || from_dpi != 0) {
@@ -691,11 +698,10 @@ u32 DiskFont::find_font(const Request& request, bool& absent) {
     const u32 scaled =
         adopt(built.seglist, built.header, built.font, request.name.c_str(), "", tags,
               request.dpi == 0);
-    if (scaled == 0) {
-        return font;
+    if (scaled != 0) {
+        font.replace(scaled);
     }
-    graphics_->close_font(font);
-    return scaled;
+    return ended() ? 0 : font.keep();
 }
 
 u32 DiskFont::free_unused() {

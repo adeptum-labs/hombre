@@ -257,6 +257,7 @@ struct Engine {
     u32 odd_code = 0;
     u32 odd_width = 0;
     u32 odd_rows = 0;
+    bool dies = false;  // the program ends while the engine draws
 };
 Engine g_engine;
 
@@ -306,6 +307,10 @@ void engine_obtain(void*, Machine& m) {
     const u32 at = m.cpu.a[1];
     if (b.r32(at) != 0x80008020 || g_engine.code == 0xA5) {
         m.cpu.d[0] = 12;
+        return;
+    }
+    if (g_engine.dies) {
+        m.cpu.exit = ExitReason::Break;
         return;
     }
     if (g_engine.odd && (g_engine.odd_code == 0 || g_engine.odd_code == g_engine.code)) {
@@ -1315,6 +1320,30 @@ void an_outline_below_the_current_directory_is_drawn() {
     CHECK(g_engine.path == "Ram Disk:Mine/line.otag");
 }
 
+// A program that ends inside its engine leaves no memory taken and no font
+// open.
+void a_program_that_ends_in_the_engine_leaves_nothing() {
+    Rig r;
+    write("RAM:Fonts/test/24", font_file({.rows = 24}));
+    write("RAM:Fonts/test.font", contents_file({{"test/24", 24}}, 0x0F03));
+    write("RAM:Fonts/test.otag", otag_file({10}));
+    const u32 bitmap = r.open("test.font", 24);
+    r.close(r.open("test.font", 30));
+    r.close(bitmap);
+    const u32 free = r.avail_mem();
+    g_engine.dies = true;
+    for (const u32 rows : {24u, 31u}) {
+        r.m.cpu.a[0] = r.attr("test.font", rows, FSF_BOLD);
+        r.m.cpu.a[7] = kStack;
+        CHECK_EQ(r.call_to_halt(kCall, g_diskfont.base(), diskfont_lvo::OpenDiskFont),
+                 ExitReason::Break);
+        CHECK_EQ(r.get16(bitmap + tf_Accessors), 0u);
+        CHECK_EQ(r.avail_mem(), free);
+    }
+    g_engine.dies = false;
+    CHECK_EQ(r.open("test.font", 24), bitmap);
+}
+
 }
 
 int main() {
@@ -1350,5 +1379,6 @@ int main() {
     control_tags_of_a_contents_file_are_not_passed_on();
     a_font_in_two_directories_is_listed_once();
     an_outline_below_the_current_directory_is_drawn();
+    a_program_that_ends_in_the_engine_leaves_nothing();
     return check::finish("test_diskfont");
 }

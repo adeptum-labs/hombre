@@ -167,6 +167,35 @@ private:
     u32 bytes_ = 0;
 };
 
+// A font held as if open, let go with the object unless it was kept.
+class HeldFont {
+public:
+    // font is held already.
+    HeldFont(Graphics& graphics, u32 font) : graphics_(&graphics), font_(font) {}
+    ~HeldFont() { graphics_->let_go_font(font_); }
+
+    HeldFont(const HeldFont&) = delete;
+    HeldFont& operator=(const HeldFont&) = delete;
+
+    // Another one, held already, in place of the font.
+    void replace(u32 font) {
+        graphics_->let_go_font(font_);
+        font_ = font;
+    }
+
+    u32 keep() {
+        const u32 kept = font_;
+        font_ = 0;
+        return kept;
+    }
+
+    u32 font() const { return font_; }
+
+private:
+    Graphics* graphics_;
+    u32 font_;
+};
+
 // One height of a font on disk.
 struct Size {
     Text file;  // from the directory of the contents file; none for an outline

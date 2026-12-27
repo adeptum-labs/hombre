@@ -238,9 +238,15 @@ u32 DiskFont::adopt(u32 seglist, u32 header, u32 font, const char* name, const c
         extend.a[1] = list.address();
         call(graphics_->graphics_base(), graphics_lvo::ExtendFont, extend);
     }
+    b.w32(font + ndk::LN_SUCC, 0);
     LibraryCall add;
     add.a[1] = font;
     call(graphics_->graphics_base(), graphics_lvo::AddFont, add);
+    if (b.r32(font + ndk::LN_SUCC) == 0) {
+        // The program ended before the font was on the list.
+        dos_->unload_seg(seglist);
+        return 0;
+    }
     graphics_->hold_font(font);
     entry.name = long_name.keep();
     state_->loaded.push_back(entry);

@@ -520,11 +520,13 @@ void DiskFont::close_outline(u32 font, u32 list) {
     Bus b(*machine_);
     const u32 library = b.r32(font + olf_EEngine + ege_BulletBase);
     close_engine(font + olf_EEngine);
-    if (!b.ok() || ended()) {
-        return;
-    }
-    if (library != 0) {
+    // The library cannot be told once the program has ended; the memory goes
+    // all the same.
+    if (library != 0 && !ended()) {
         release_engine_library(library, list);
+    }
+    if (!b.ok()) {
+        return;
     }
     exec_->free_mem(b.r32(font + olf_OTagList), b.r32(font + kOutlineListBytes));
     exec_->free_mem(font, b.r32(font + kOutlineBytes));
