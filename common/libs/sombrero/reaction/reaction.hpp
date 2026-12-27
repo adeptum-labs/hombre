@@ -25,6 +25,7 @@
 
 #include "bevel.hpp"
 #include "button.hpp"
+#include "checkbox.hpp"
 #include "clicktab.hpp"
 #include "clip.hpp"
 #include "integer.hpp"
@@ -48,7 +49,8 @@ public:
         clip.init(m, exec, dos);
         const bool ok[] = {layout.init(host), bevel.init(host),  label.init(host),
                            space.init(host),  button.init(host), tabs.init(host),
-                           window.init(host), string.init(host), integer.init(host)};
+                           window.init(host), string.init(host), integer.init(host),
+                           checkbox.init(host)};
         for (const bool one : ok) {
             if (!one) {
                 return false;
@@ -67,6 +69,7 @@ public:
     Clip clip;
     String string;
     Integer integer;
+    CheckBox checkbox;
 };
 
 }
