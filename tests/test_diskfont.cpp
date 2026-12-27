@@ -1344,6 +1344,38 @@ void a_program_that_ends_in_the_engine_leaves_nothing() {
     CHECK_EQ(r.open("test.font", 24), bitmap);
 }
 
+// What NewFontContents gives is the program's, and goes with it.
+void font_contents_belong_to_the_program() {
+    Rig r;
+    write("RAM:Fonts/test/8", font_file({}));
+    const u32 lock = g_dos.lock_path("RAM:Fonts");
+    const u32 task = g_exec.this_task();
+    const auto make = [&] {
+        return r.font_call(diskfont_lvo::NewFontContents, lock, r.str(kData, "test.font"));
+    };
+    r.font_call(diskfont_lvo::DisposeFontContents, 0, make());
+    const u32 free = r.avail_mem();
+    for (const bool disposed : {false, true}) {
+        r.put32(kCall - 8, 0x808);
+        r.put32(kCall - 4, 0);
+        CHECK(g_exec.begin_program(task, (kCall - 4) >> 2, true) != 0);
+        const u32 made = make();
+        CHECK(made != 0);
+        if (disposed) {
+            r.font_call(diskfont_lvo::DisposeFontContents, 0, made);
+        }
+        // The system monitor ends the program, which spins.
+        r.put16(kCall, 0x60FE);
+        g_jit.flush();
+        g_exec.request_rescue(Rescue::End, static_cast<u32>(g_exec.scheduler().current()), task);
+        r.m.cpu.pc = kCall;
+        r.m.cpu.a[7] = kStack;
+        CHECK_EQ(g_jit.run(100), ExitReason::Stopped);
+        g_exec.end_program(task);
+        CHECK_EQ(r.avail_mem(), free);
+    }
+}
+
 }
 
 int main() {
@@ -1380,5 +1412,6 @@ int main() {
     a_font_in_two_directories_is_listed_once();
     an_outline_below_the_current_directory_is_drawn();
     a_program_that_ends_in_the_engine_leaves_nothing();
+    font_contents_belong_to_the_program();
     return check::finish("test_diskfont");
 }

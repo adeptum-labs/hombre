@@ -53,7 +53,7 @@ constexpr u32 kTypeBytes = 2;
 constexpr u32 kLockNameBytes = 1024;
 constexpr u32 kMaxContentsBytes = kContentsHeadBytes + 0xFFFF * FontContents_SIZEOF;
 // The size of its block that NewFontContents keeps before its result. FixFonts
-// reads it there, to write that many bytes.
+// reads it there, to write what follows it.
 constexpr u32 kContentsPrefix = 4;
 
 // One element of AvailFonts' answer.
@@ -511,11 +511,12 @@ u32 DiskFont::new_contents(u32 lock, u32 name_at) {
                      [](const Size& x, const Size& y) { return x.y_size < y.y_size; });
     const u32 count = static_cast<u32>(sizes.size());
     const u32 bytes = kContentsPrefix + kContentsHeadBytes + count * FontContents_SIZEOF;
-    // Outside InternalCall: it belongs to the program that asked.
+    // It belongs to the program that asked, and goes with it.
     const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return 0;
     }
+    exec_->claim_for_program(block, bytes);
     const u32 header = block + kContentsPrefix;
     b.w32(block, bytes);
     b.w16(header, outline ? kOutlineContents : any_tags ? kTaggedContents : kContents);
