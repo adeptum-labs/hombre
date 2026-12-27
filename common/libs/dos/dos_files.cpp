@@ -995,6 +995,7 @@ bool DosOps::seek_setup(Dos& d, Bus& b, u32 fh, i32 offset, u32 mode, u32& old, 
             f.pos = static_cast<u32>(to);
             f.has_unget = false;
             f.has_last = false;
+            set_io_err(d, b, 0);
             return true;
         }
     }
@@ -1088,6 +1089,7 @@ void DosOps::set_file_size(void* ctx, Machine& m) {
         f.has_unget = false;
         f.has_last = false;
     }
+    set_io_err(d, b, 0);
     native::set_result(m, target);
 }
 

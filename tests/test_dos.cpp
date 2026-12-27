@@ -4616,6 +4616,28 @@ void a_file_is_overwritten_extended_and_resized_in_place() {
     }
 }
 
+// A good Seek or SetFileSize clears the error an earlier call left.
+void seek_and_set_file_size_clear_io_err() {
+    DiskPartition disk(0);
+    Rig r(with_partitions(nullptr, {&disk}));
+    g_dos.set_clock(disk_clock);
+    for (const char* name : {"DH0:Err", "RAM:Err"}) {
+        CHECK_EQ(write_file_in(r, name, "abc"), 3u);
+        r.str(kData + 0x600, name);
+        const u32 fh = r.call(dos_lvo::Open, kData + 0x600, MODE_READWRITE);
+        CHECK(fh != 0);
+        CHECK_EQ(as_signed(r.call(dos_lvo::Seek, fh, 100, OFFSET_BEGINNING)), -1);
+        CHECK_EQ(r.io_err(), ERROR_SEEK_ERROR);
+        CHECK_EQ(r.call(dos_lvo::Seek, fh, 1, OFFSET_BEGINNING), 0u);
+        CHECK_EQ(r.io_err(), 0u);
+        CHECK_EQ(as_signed(r.call(dos_lvo::Seek, fh, 100, OFFSET_BEGINNING)), -1);
+        CHECK_EQ(r.io_err(), ERROR_SEEK_ERROR);
+        CHECK_EQ(r.call(dos_lvo::SetFileSize, fh, 2, OFFSET_BEGINNING), 2u);
+        CHECK_EQ(r.io_err(), 0u);
+        CHECK_EQ(r.call(dos_lvo::Close, fh), DOSTRUE);
+    }
+}
+
 void a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros() {
     Floppy df0(build_adf("HombreTest", false, standard_files()));
     DiskPartition disk;
@@ -13250,6 +13272,7 @@ int main() {
     a_new_file_on_a_partition_is_written_and_flushed();
     a_file_is_overwritten_extended_and_resized_in_place();
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
+    seek_and_set_file_size_clear_io_err();
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     inhibit_reads_a_formatted_floppy_in();

@@ -1354,8 +1354,9 @@ void a_run_that_ends_during_a_yield_stops_the_load(bool ilbm) {
     t.exec.set_this_task(boot);
     // The object the superclass made is left behind, nothing else is.
     CHECK_EQ(t.exec.free_bytes(), held - cost);
-    // A run that ended is not told what the file was like.
-    CHECK_EQ(t.dos_.last_error(), 0x1234u);
+    // A run that ended is not told what the file was like: only the reader's
+    // own seek has cleared IoErr.
+    CHECK_EQ(t.dos_.last_error(), 0u);
     t.close(fh);
 }
 
@@ -1620,7 +1621,7 @@ void an_ilbm24_load_stops_when_the_run_ends_at_any_yield() {
         CHECK_EQ(object, 0u);
         const u32 free_now = t.exec.free_bytes();
         CHECK(free_now == held - cost || free_now == held - cost - pixel_bytes);
-        CHECK_EQ(t.dos_.last_error(), 0x1234u);
+        CHECK_EQ(t.dos_.last_error(), 0u);
         t.close(fh);
     }
     CHECK(stops > kBigWidth * kBigHeight / 262144 - 1);

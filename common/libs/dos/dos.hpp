@@ -299,7 +299,7 @@ public:
     // OFFSET_BEGINNING, OFFSET_CURRENT or OFFSET_END, offset is signed, and
     // old_position gets the position it replaced. False, with error and
     // IoErr set, for a bad handle, an unknown mode or a position outside
-    // the file.
+    // the file. Success clears IoErr.
     bool seek_handle(u32 fh, i32 offset, u32 mode, u32& old_position, u32& error);  // gate: Seek
 
     // The size of the file an open handle reads; 0 for NIL:. False, with
