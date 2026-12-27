@@ -480,7 +480,7 @@ void paint_label(const Surface& surface, const Rect& box, const u8* chars, u32 l
 void paint_bar_title(const Surface& surface, const WindowChrome& w, const Title& title,
                      u8 pen) {
     paint_title(surface, title, title_left(w.flags, w.metrics),
-                title_right(w.width, w.flags, w.metrics), pen, w.metrics);
+                min_i32(title_right(w.width, w.flags, w.metrics), w.title_end), pen, w.metrics);
 }
 
 void paint_window_clear(const Surface& surface, const WindowChrome& w, const Rect* keep,

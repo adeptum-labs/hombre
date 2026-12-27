@@ -303,7 +303,7 @@ void Intuition::refresh_window_frame_now(u32 window) {
         const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
         chrome::draw_window_chrome(
             *graphics_, b, rec->rp,
-            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+            to_chrome(b, w, active_window_ == window, held_bar_button(window), window_metrics(window),
                       screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
             &inside);
     }
@@ -742,7 +742,7 @@ void Intuition::resize_window(u32 window, i32 width, i32 height, bool layout) {
         const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
         chrome::draw_window_chrome(
             *graphics_, b, rec->rp,
-            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+            to_chrome(b, w, active_window_ == window, held_bar_button(window), window_metrics(window),
                       screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))),
             &keep);
     }

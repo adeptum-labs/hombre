@@ -70,7 +70,7 @@ void Intuition::redraw_window_bar(u32 window) {
         const FrameClip frame(b, rec->rp, [&] { return window_open(window); });
         chrome::draw_window_bar(
             *graphics_, b, rec->rp,
-            to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+            to_chrome(b, w, active_window_ == window, held_bar_button(window), window_metrics(window),
                       screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
     }
     if (chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic ||
@@ -226,7 +226,7 @@ bool Intuition::bar_behind_text(void* ctx, u32 rp, u32 bg, const Rect& box, Rect
         const i32 top = rec->top;
         if (!chrome::draw_window_bar_part(
                 *in.graphics_, b, rec->rp,
-                to_chrome(w, active, in.held_bar_button(window), in.window_metrics(window),
+                to_chrome(b, w, active, in.held_bar_button(window), in.window_metrics(window),
                           screen_pens(b, srec->draw_info, in.pen_prefs_for(srec->depth))),
                 part)) {
             return false;
@@ -963,7 +963,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     w.rp = rp;
     chrome::draw_window_chrome(
         *graphics_, b, rp,
-        to_chrome(w, active_window_ == window, held_bar_button(window), window_metrics(window),
+        to_chrome(b, w, active_window_ == window, held_bar_button(window), window_metrics(window),
                   screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth))));
     if (super != 0 && gzz) {
         graphics_->copy_super_bitmap(inner_layer);

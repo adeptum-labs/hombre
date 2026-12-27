@@ -160,6 +160,7 @@ struct WindowChrome {
     Metrics metrics{};
     DrawInfoPens pens{};
     u8 theme = kCurrentTheme;  // the theme whose pictures the window draws
+    i32 title_end = 0x7FFF;  // the title's last column, before a program's own buttons
 };
 
 struct PropChrome {

@@ -766,9 +766,26 @@ inline chrome::DrawInfoPens screen_pens(Bus& b, u32 draw_info, const u16* prefs)
     return pens;
 }
 
-inline chrome::WindowChrome to_chrome(const WindowView& w, bool active, chrome::BarButton pressed,
-                               const chrome::Metrics& metrics,
-                               const chrome::DrawInfoPens& pens) {
+// The last column before the buttons a program has at the right end of the
+// title bar: the title does not run on under them.
+inline i32 title_end(Bus& b, const WindowView& w, const chrome::Metrics& metrics) {
+    i32 end = w.width;
+    u32 gadget = w.first_gadget;
+    for (ListLoop loop; gadget != 0 && b.ok() && !loop.met(gadget);
+         gadget = b.r32(gadget + ndk::gg_NextGadget)) {
+        if ((b.r16(gadget + ndk::gg_Activation) & ndk::GACT_TOPBORDER) != 0 &&
+            (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_RELRIGHT) != 0) {
+            const Rect box = resolve_gadget_box(b, w, gadget);
+            end = box.x0 <= box.x1 && box.y0 < metrics.bar_height() ? std::min(end, box.x0)
+                                                                    : end;
+        }
+    }
+    return end - 1 - chrome::kTitleGapRight;
+}
+
+inline chrome::WindowChrome to_chrome(Bus& b, const WindowView& w, bool active,
+                                      chrome::BarButton pressed, const chrome::Metrics& metrics,
+                                      const chrome::DrawInfoPens& pens) {
     return chrome::WindowChrome{
         w.width,
         w.height,
@@ -782,6 +799,8 @@ inline chrome::WindowChrome to_chrome(const WindowView& w, bool active, chrome::
         pressed,
         metrics,
         pens,
+        chrome::kCurrentTheme,
+        title_end(b, w, metrics),
     };
 }
 

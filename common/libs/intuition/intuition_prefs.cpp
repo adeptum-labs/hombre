@@ -500,7 +500,7 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
         {
             const FrameClip frame(b, wrec.rp, [&] { return window_open(window); });
             chrome::draw_window_chrome(*graphics_, b, wrec.rp,
-                                       to_chrome(w, active_window_ == window,
+                                       to_chrome(b, w, active_window_ == window,
                                                  held_bar_button(window), window_metrics(window),
                                                  pens));
         }
