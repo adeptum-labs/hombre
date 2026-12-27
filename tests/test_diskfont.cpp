@@ -32,6 +32,8 @@
 #include "libs/gfx.hpp"
 #include "libs/graphics/graphics.hpp"
 #include "libs/graphics/graphics_lvo.hpp"
+#include "libs/intuition/intuition.hpp"
+#include "libs/intuition/intuition_lvo.hpp"
 #include "check.hpp"
 #include "guest_rig.hpp"
 #include "ofs_writer.hpp"
@@ -63,6 +65,7 @@ Exec g_exec;
 Dos g_dos;
 DisplayState g_display;
 Graphics g_graphics;
+Intuition g_intuition;
 DiskFont g_diskfont;
 
 using Bytes = std::vector<u8>;
@@ -515,6 +518,33 @@ void a_designed_font_is_loaded_once() {
     CHECK_EQ(r.result(g_graphics.graphics_base(), graphics_lvo::OpenFont), font);
     CHECK_EQ(r.open("none.font", 8), 0u);
     CHECK_EQ(r.open("test.font", 0), 0u);
+}
+
+// A font in memory has tags of its own, a struct TextAttr has no room for
+// them: what follows it must not be taken for their address.
+void the_attributes_of_an_open_font_open_it_again() {
+    Rig r;
+    two_sizes();
+    const u32 font = r.open("test.font", 16);
+    const u32 rp = kData + 0x700;
+    const u32 attr = kData + 0x780;
+    r.put32(rp + rp_Font, font);
+    r.put32(attr + 8, 0x746F7061);
+    r.m.cpu.a[1] = rp;
+    r.m.cpu.a[0] = attr;
+    r.result(g_graphics.graphics_base(), graphics_lvo::AskFont);
+    CHECK_EQ(r.font_call(diskfont_lvo::OpenDiskFont, attr), font);
+
+    CHECK(g_intuition.init(r.m, g_exec, g_graphics, g_display));
+    r.m.cpu.a[0] = 0;
+    r.m.cpu.a[1] = r.list({{SA_Width, 320},
+                           {SA_Height, 200},
+                           {SA_Depth, 2},
+                           {SA_Font, r.attr("test.font", 16)}});
+    const u32 screen = r.result(g_intuition.intuition_base(), intuition_lvo::OpenScreenTagList);
+    CHECK(screen != 0);
+    CHECK_EQ(r.get32(screen + sc_RastPort + rp_Font), font);
+    CHECK_EQ(r.font_call(diskfont_lvo::OpenDiskFont, r.get32(screen + sc_Font)), font);
 }
 
 void a_path_in_the_name_is_followed() {
@@ -1013,6 +1043,7 @@ void latin_1_is_the_character_set() {
 int main() {
     the_library_has_version_60_and_every_function();
     a_designed_font_is_loaded_once();
+    the_attributes_of_an_open_font_open_it_again();
     a_path_in_the_name_is_followed();
     a_designed_font_is_all_that_is_given_when_asked_for();
     another_height_is_scaled_and_kept();

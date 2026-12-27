@@ -644,7 +644,8 @@ void Intuition::set_screen_font(ScreenRecord& rec, u32 text_attr, bool windows_i
     b.w8(name + kScreenFontNameBytes - 1, 0);
     b.w32(rec.font_attr + ndk::ta_Name, name);
     b.w16(rec.font_attr + ndk::ta_YSize, b.r16(font + ndk::tf_YSize));
-    b.w8(rec.font_attr + ndk::ta_Style, b.r8(font + ndk::tf_Style));
+    b.w8(rec.font_attr + ndk::ta_Style,
+         b.r8(font + ndk::tf_Style) & ~ndk::FSF_TAGGED & 0xFF);
     b.w8(rec.font_attr + ndk::ta_Flags, b.r8(font + ndk::tf_Flags) & ~ndk::FPF_REMOVED);
     b.w32(rec.addr + ndk::sc_Font, rec.font_attr);
     b.w8(rec.addr + ndk::sc_BarHeight, static_cast<u32>(rec.metrics.bar_height()));
@@ -738,7 +739,7 @@ void Intuition::store_font_prefs(u32 prefs, u32 size) {
     }
     b.w32(attr + ndk::ta_Name, name);
     b.w16(attr + ndk::ta_YSize, (ifont[ndk::ta_YSize] << 8) | ifont[ndk::ta_YSize + 1]);
-    b.w8(attr + ndk::ta_Style, ifont[ndk::ta_Style]);
+    b.w8(attr + ndk::ta_Style, ifont[ndk::ta_Style] & ~ndk::FSF_TAGGED & 0xFF);
     b.w8(attr + ndk::ta_Flags, ifont[ndk::ta_Flags]);
     const u32 font = b.ok() ? graphics_->open_font(attr) : 0;
     if (font == 0) {

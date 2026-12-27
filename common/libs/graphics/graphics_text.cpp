@@ -319,7 +319,8 @@ void GraphicsNatives::ask_font(void* ctx, Machine& m) {
     }
     b.w32(attr + ndk::ta_Name, b.r32(font + ndk::LN_NAME));
     b.w16(attr + ndk::ta_YSize, b.r16(font + ndk::tf_YSize));
-    b.w8(attr + ndk::ta_Style, b.r8(font + ndk::tf_Style));
+    // Without FSF_TAGGED: a struct TextAttr ends where the tags would be named.
+    b.w8(attr + ndk::ta_Style, b.r8(font + ndk::tf_Style) & ~ndk::FSF_TAGGED & 0xFF);
     b.w8(attr + ndk::ta_Flags, b.r8(font + ndk::tf_Flags));
 }
 
