@@ -1376,6 +1376,22 @@ void font_contents_belong_to_the_program() {
     }
 }
 
+// A contents file written over the old one counts although neither the
+// directory's date nor its files' names change.
+void contents_written_here_replace_cached_ones() {
+    Rig r;
+    two_sizes();
+    r.font_call(diskfont_lvo::SetDiskFontCtrlA, r.list({{0x8B000005, 1}}));
+    CHECK_EQ(avail(r, 0x02).size(), 2u);
+    write("RAM:Fonts/test/24", font_file({.rows = 24}));
+    CHECK_EQ(avail(r, 0x02).size(), 2u);
+    const u32 lock = g_dos.lock_path("RAM:Fonts");
+    const u32 name = r.str(kData, "test.font");
+    const u32 made = r.font_call(diskfont_lvo::NewFontContents, lock, name);
+    CHECK_EQ(r.font_call(diskfont_lvo::WriteFontContents, lock, name, 0, 0, made), 1u);
+    CHECK_EQ(avail(r, 0x02).size(), 3u);
+}
+
 }
 
 int main() {
@@ -1413,5 +1429,6 @@ int main() {
     an_outline_below_the_current_directory_is_drawn();
     a_program_that_ends_in_the_engine_leaves_nothing();
     font_contents_belong_to_the_program();
+    contents_written_here_replace_cached_ones();
     return check::finish("test_diskfont");
 }

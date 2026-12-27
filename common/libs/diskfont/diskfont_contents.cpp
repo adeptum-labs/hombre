@@ -564,8 +564,13 @@ bool DiskFont::write_contents(u32 lock, u32 name_at, u32 header) {
     const u32 bytes = kContentsHeadBytes + b.r16(header + 2) * FontContents_SIZEOF;
     const u8* data = b.bytes_at(header, bytes);
     u32 error = 0;
-    return data != nullptr &&
-           dos_->replace_file(joined(dir.c_str(), name.c_str()).c_str(), data, bytes, error);
+    if (data == nullptr ||
+        !dos_->replace_file(joined(dir.c_str(), name.c_str()).c_str(), data, bytes, error)) {
+        return false;
+    }
+    // The directory shows no change when the file was there before.
+    state_->cache.clear();
+    return true;
 }
 
 }
