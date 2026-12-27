@@ -261,7 +261,7 @@ u32 RequesterGadget::set(u32 object, u32 list, bool fresh) {
             value.given = true;
             rows |= 1u << row;
             ++count;
-        } else if (r->common.set(t.tag, t.data, font)) {
+        } else if (r->common.set(b, t, font)) {
             ++count;
         }
         if (font != 0) {

@@ -355,8 +355,9 @@ bool is_of_class(Bus& b, const Boopsi& boopsi, u32 object, u32 cl) {
     return false;
 }
 
-bool GadgetCommon::set(u32 tag, u32 data, u32& new_font) {
-    switch (tag) {
+bool GadgetCommon::set(Bus& b, const Tags& t, u32& new_font) {
+    const u32 data = t.data;
+    switch (t.tag) {
     case ndk::GA_TextAttr:
         text_attr = data;
         std::swap(font, new_font);
@@ -367,18 +368,12 @@ bool GadgetCommon::set(u32 tag, u32 data, u32& new_font) {
     case GA_Underscore:
         underscore = static_cast<u8>(data);
         return true;
-    case GA_ActivateKey: {
-        key = key_fold(data & 0xFF);
+    case GA_ActivateKey:
+        key = data != 0 ? key_fold(b.r8(data)) : u8{0};
         return true;
-    }
     default:
         return false;
     }
-}
-
-bool GadgetCommon::set(Bus& b, const Tags& t, u32& new_font) {
-    const bool string = t.tag == GA_ActivateKey && t.data > 0xFF;
-    return set(t.tag, string ? b.r8(t.data) : t.data, new_font);
 }
 
 KeyText key_text(const Chars& chars, u8 underscore) {

@@ -721,6 +721,27 @@ void changes_show_in_the_window() {
     CHECK(s.picture() == after);
 }
 
+void a_string_names_the_key() {
+    AslRig s;
+    const u32 text = s.guest(0x103);
+    // Its address ends in another character.
+    const u32 at = (text & ~0xFFu) + 'K' + ('K' < (text & 0xFF) ? 0x100 : 0);
+    s.r.str(at, "Qx");
+    for (const u32 object : {s.file({{GA_ActivateKey, at}}), s.font({{GA_ActivateKey, at}}),
+                             s.mode({{GA_ActivateKey, at}})}) {
+        const auto hit = [&](char typed) {
+            return s.send(object, {GM_KEYTEST, 0, 0, static_cast<u32>(typed)}) == GMR_GADGETHIT;
+        };
+        CHECK(hit('q'));
+        CHECK(hit('Q'));
+        CHECK(!hit('k'));
+        CHECK(!hit('x'));
+        s.set(object, {{GA_ActivateKey, 0}});
+        CHECK(!hit('q'));
+        CHECK(!hit('\0'));
+    }
+}
+
 void the_domain_is_one_line() {
     AslRig s;
     for (const u32 object : {s.file(), s.font(), s.mode()}) {
@@ -983,6 +1004,7 @@ int main() {
     parts_of_the_name_are_typed();
     the_keyboard_presses_the_button();
     changes_show_in_the_window();
+    a_string_names_the_key();
     the_domain_is_one_line();
     the_object_goes_while_memory_is_found();
     the_object_goes_while_its_requester_is_open();

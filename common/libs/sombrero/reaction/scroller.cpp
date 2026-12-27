@@ -191,7 +191,7 @@ u32 Scroller::set(Bus& b, u32 object, u32 list) {
             break;
         default:
             --count;
-            r->common.set(t.tag, t.data, font);
+            r->common.set(b, t, font);
             break;
         }
         if (font != 0) {

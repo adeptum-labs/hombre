@@ -1673,7 +1673,7 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
         }
         default:
             if (child == nullptr) {
-                if (!r->common.set(t.tag, data, font)) {
+                if (!r->common.set(b, t, font)) {
                     --count;
                 }
                 break;
@@ -1730,7 +1730,7 @@ u32 Layout::set(u32 object, u32 list, u32 info) {
                 break;
             }
             default:
-                if (!r->common.set(t.tag, data, font)) {
+                if (!r->common.set(b, t, font)) {
                     --count;
                 }
                 break;

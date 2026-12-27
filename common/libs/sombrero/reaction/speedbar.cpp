@@ -536,7 +536,7 @@ u32 SpeedBar::set(Bus& b, u32 object, u32 list) {
         default:
             if (!take(*r, t.tag, t.data)) {
                 --count;
-                r->common.set(t.tag, t.data, font);
+                r->common.set(b, t, font);
             }
             break;
         }

@@ -204,7 +204,7 @@ u32 Space::set(u32 object, u32 list) {
             r->bevel = t.data;
             break;
         default:
-            r->common.set(t.tag, t.data, font);
+            r->common.set(b, t, font);
             --count;
             break;
         }

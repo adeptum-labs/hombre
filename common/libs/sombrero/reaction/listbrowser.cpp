@@ -567,7 +567,7 @@ u32 ListBrowser::set(Bus& b, u32 object, u32 list, u32 info, Changed& changed) {
             break;
         default:
             --count;
-            if (r->common.set(t.tag, t.data, font)) {
+            if (r->common.set(b, t, font)) {
                 change(Changed::All);
             }
             break;
