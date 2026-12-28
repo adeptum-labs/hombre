@@ -517,6 +517,34 @@ void Intuition::draw_image_mode(u32 rp, u32 image, i32 left, i32 top, u32 state,
                     complement ? Complement::Bitmap : Complement::None, true);
 }
 
+// PointInImage(point D0, image A0): whether the point lies in the box of
+// the image, or in what a BOOPSI image takes for itself. No image has them
+// all.
+void IntuitionNatives::point_in_image(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    const u32 at = m.cpu.a[0];
+    if (at == 0) {
+        native::set_result(m, 1);
+        return;
+    }
+    Bus b(m);
+    const i32 x =
+        static_cast<i16>(m.cpu.d[0] >> 16) - static_cast<i16>(b.r16(at + image::LeftEdge));
+    const i32 y = static_cast<i16>(m.cpu.d[0]) - static_cast<i16>(b.r16(at + image::TopEdge));
+    const i32 width = static_cast<i16>(b.r16(at + image::Width));
+    const i32 height = static_cast<i16>(b.r16(at + image::Height));
+    const bool custom = static_cast<u16>(b.r16(at + image::Depth)) == ndk::CUSTOMIMAGEDEPTH;
+    if (!b.ok()) {
+        return;
+    }
+    bool inside = x >= 0 && y >= 0 && x < width && y < height;
+    if (custom && in.boopsi_.is_object(at)) {
+        const u32 msg[] = {ndk::IM_HITTEST, pack_point(x, y)};
+        inside = in.boopsi_.send(in.boopsi_.class_of(at), at, msg, 2) != 0;
+    }
+    native::set_result(m, inside ? 1 : 0);
+}
+
 void Intuition::draw_image_view(Bus& b, const raster::RastPortView& view, u32 image, i32 left,
                                 i32 top, Complement complement, bool damage) {
     const raster::AccelGuard accel;

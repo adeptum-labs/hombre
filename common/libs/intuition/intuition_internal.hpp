@@ -1163,6 +1163,7 @@ struct IntuitionNatives {
     static void draw_image(void* ctx, Machine& m);
     static void erase_image(void* ctx, Machine& m);
     static void draw_image_state(void* ctx, Machine& m);
+    static void point_in_image(void* ctx, Machine& m);
     static void refresh_glist(void* ctx, Machine& m);
     static void add_glist(void* ctx, Machine& m);
     static void remove_glist(void* ctx, Machine& m);

@@ -110,6 +110,7 @@ constexpr u32 FreeScreenDrawInfo = 696;
 constexpr u32 ResetMenuStrip = 702;
 constexpr u32 OpenWindowTagList = 606;
 constexpr u32 OpenScreenTagList = 612;
+constexpr u32 PointInImage = 624;
 constexpr u32 EraseImage = 630;
 constexpr u32 DrawImageState = 618;
 constexpr u32 ObtainGIRPort = 558;

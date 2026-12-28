@@ -12753,6 +12753,47 @@ void erase_image_clears_the_image_box() {
     CHECK_EQ(screen_pixel(r, screen, 5, 7), 3u);
 }
 
+// PointInImage asks the box of the image alone: the images chained after it
+// are not looked at, and a BOOPSI image answers for itself.
+void point_in_image_tests_the_box_of_the_image() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 100, 50, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+
+    const u32 next = put_image(r, kData + 0x1400, 100, 100, 10, 10, 1, 0, 0, 0);
+    const u32 image = put_image(r, kData + 0x1000, 3, 2, 10, 5, 1, 0, 1, 0, next);
+
+    const auto hit = [&r](u32 at, i32 x, i32 y) {
+        r.cpu().a[0] = at;
+        r.cpu().d[0] = (static_cast<u32>(static_cast<i16>(x)) << 16) |
+                       static_cast<u32>(static_cast<i16>(y));
+        return r.result(Base::Intuition, intuition_lvo::PointInImage);
+    };
+
+    CHECK_EQ(hit(image, 3, 2), 1u);
+    CHECK_EQ(hit(image, 12, 6), 1u);
+    CHECK_EQ(hit(image, 13, 6), 0u);
+    CHECK_EQ(hit(image, 12, 7), 0u);
+    CHECK_EQ(hit(image, 2, 2), 0u);
+    // The chained image at 100,100 is not part of this one's box.
+    CHECK_EQ(hit(image, 105, 105), 0u);
+    CHECK_EQ(hit(0, 3, 2), 1u);
+
+    // A BOOPSI image is asked with IM_HITTEST, from its own top left corner.
+    r.str(kTitle, "imageclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kTitle;
+    r.cpu().a[2] = r.tags(kTagList, {{IA_Left, 3}, {IA_Top, 2}, {IA_Width, 10},
+                                     {IA_Height, 5}, {TAG_DONE, 0}});
+    const u32 custom = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(custom != 0);
+    CHECK_EQ(hit(custom, 3, 2), 1u);
+    CHECK_EQ(hit(custom, 12, 6), 1u);
+    CHECK_EQ(hit(custom, 13, 6), 0u);
+    CHECK_EQ(hit(custom, 2, 2), 0u);
+}
+
 void draw_image_takes_word_offsets_and_follows_the_chain() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 100, 50, 2, 0, 1, 0);
@@ -17458,6 +17499,7 @@ int main() {
     open_window_logs_the_title();
     draw_image_reads_plane_pick_and_plane_on_off();
     erase_image_clears_the_image_box();
+    point_in_image_tests_the_box_of_the_image();
     draw_image_takes_word_offsets_and_follows_the_chain();
     draw_image_leaves_out_what_it_cannot_draw();
     draw_image_complemented_inverts_the_pens_in_the_image_planes();

@@ -252,6 +252,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::GadgetMouse, IntuitionNatives::gadget_mouse, "GadgetMouse"},
     {intuition_lvo::AddGadget, IntuitionNatives::add_gadget, "AddGadget"},
     {intuition_lvo::DrawImage, IntuitionNatives::draw_image, "DrawImage"},
+    {intuition_lvo::PointInImage, IntuitionNatives::point_in_image, "PointInImage"},
     {intuition_lvo::EraseImage, IntuitionNatives::erase_image, "EraseImage"},
     {intuition_lvo::DrawImageState, IntuitionNatives::draw_image_state, "DrawImageState"},
     {intuition_lvo::CloseScreen, IntuitionNatives::close_screen, "CloseScreen"},
