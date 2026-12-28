@@ -1193,6 +1193,7 @@ private:
             Zip,
             WindowToFront,
             WindowToBack,
+            WindowInFrontOf,
             ScreenToFront,
             ScreenToBack,
             // A screen to row top, or by top rows.
@@ -1231,6 +1232,8 @@ private:
         u8 theme = 0;
         // Counts up in the order the changes were left.
         u32 serial = 0;
+        // The window a WindowInFrontOf goes in front of.
+        u32 behind = 0;
     };
     // A change made as it was asked for, and the task making it.
     struct Making {
@@ -1316,6 +1319,7 @@ private:
     void change_window_box_now(u32 window, i32 left, i32 top, i32 width, i32 height);
     void zip_window_now(u32 window);
     void window_to_front_now(u32 window);
+    void move_window_in_front_of_now(u32 window, u32 behind);
     void window_to_back_now(u32 window);
     void screen_to_front_now(u32 screen);
     void screen_to_back_now(u32 screen);

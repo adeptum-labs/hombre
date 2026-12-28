@@ -4245,6 +4245,73 @@ void depth_gadget_toggles_front_and_back() {
     CHECK_EQ(r.get32(w1 + wd_NextWindow), 0u);
 }
 
+// MoveWindowInFrontOf puts the window directly in front of another of its
+// screen, a backdrop like any other, and leaves two screens alone.
+void a_window_is_moved_in_front_of_another() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    u32 w[4] = {0, 0, 0, 0};
+    for (u32 i = 0; i < 3; ++i) {
+        put_new_window(r, kNewWindow, 20 + i * 10, 40, 120, 80, 0, 0, 0, 0);
+        w[i] = open_win(r, kNewWindow);
+        CHECK(w[i] != 0);
+    }
+    put_new_window(r, kNewWindow, 0, 0, 640, 400, WFLG_BACKDROP | WFLG_BORDERLESS, 0, 0, 0);
+    w[3] = open_win(r, kNewWindow);
+    CHECK(w[3] != 0);
+
+    const auto order = [&r, screen]() {
+        std::vector<u32> list;
+        for (u32 at = r.get32(screen + sc_FirstWindow); at != 0;) {
+            list.push_back(at);
+            at = r.get32(at + wd_NextWindow);
+        }
+        return list;
+    };
+    const auto move = [&r](u32 window, u32 behind) {
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = behind;
+        r.call(Base::Intuition, intuition_lvo::MoveWindowInFrontOf);
+    };
+    const auto check = [&order](std::initializer_list<u32> want) {
+        const std::vector<u32> expected(want);
+        CHECK(order() == expected);
+    };
+
+    // The backdrop opened last stays at the back.
+    check({w[2], w[1], w[0], w[3]});
+    move(w[0], w[1]);
+    check({w[2], w[0], w[1], w[3]});
+    move(w[0], w[2]);
+    check({w[0], w[2], w[1], w[3]});
+    move(w[2], w[0]);
+    check({w[2], w[0], w[1], w[3]});
+    move(w[0], w[3]);
+    check({w[2], w[1], w[0], w[3]});
+    move(w[3], w[2]);
+    check({w[3], w[2], w[1], w[0]});
+    move(w[2], w[3]);
+    check({w[2], w[3], w[1], w[0]});
+
+    // The same window twice leaves the order as it was.
+    move(w[1], w[1]);
+    check({w[2], w[3], w[1], w[0]});
+
+    // A window of another screen is not moved in front of one of this one.
+    put_new_screen(r, kNewScreen + 0x400, 320, 200, 2, 0, 1, 0);
+    const u32 other = open_new(r, kNewScreen + 0x400);
+    CHECK(other != 0);
+    put_new_window(r, kNewWindow + 0x200, 10, 10, 100, 60, 0, 0, 0, 0);
+    const u32 elsewhere = open_win(r, kNewWindow + 0x200);
+    CHECK(elsewhere != 0);
+    move(w[0], elsewhere);
+    check({w[2], w[3], w[1], w[0]});
+    move(elsewhere, w[0]);
+    check({w[2], w[3], w[1], w[0]});
+}
+
 void gadget_press_is_consumed_without_a_mousebuttons_message() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -17276,6 +17343,7 @@ int main() {
     close_gadget_release_elsewhere_does_nothing();
     close_gadget_without_idcmp_does_nothing();
     depth_gadget_toggles_front_and_back();
+    a_window_is_moved_in_front_of_another();
     gadget_press_is_consumed_without_a_mousebuttons_message();
     hit_rectangles_hold_the_drawn_glyphs();
     messages_carry_the_clock_time();

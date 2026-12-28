@@ -1065,6 +1065,7 @@ struct IntuitionNatives {
 
     static void window_to_back(void* ctx, Machine& m);
     static void window_to_front(void* ctx, Machine& m);
+    static void move_window_in_front_of(void* ctx, Machine& m);
     static void window_limits(void* ctx, Machine& m);
     static i32 signed_word(const Machine& m, u32 reg);
     static void move_screen(void* ctx, Machine& m);

@@ -448,6 +448,13 @@ void IntuitionNatives::window_to_front(void* ctx, Machine& m) {
     of(ctx).window_to_front_body(m.cpu.a[0]);
 }
 
+// MoveWindowInFrontOf(window A0, behindWindow A1)
+void IntuitionNatives::move_window_in_front_of(void* ctx, Machine& m) {
+    Intuition::Change change{Intuition::Change::Kind::WindowInFrontOf, m.cpu.a[0]};
+    change.behind = m.cpu.a[1];
+    of(ctx).ask_change(change);
+}
+
 void IntuitionNatives::window_limits(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).window_limits_body(
                               m.cpu.a[0], static_cast<i16>(m.cpu.d[0] & 0xFFFF),

@@ -79,6 +79,7 @@ constexpr u32 WindowToFront = 312;
 constexpr u32 WindowLimits = 318;
 constexpr u32 MoveWindow = 168;
 constexpr u32 SizeWindow = 288;
+constexpr u32 MoveWindowInFrontOf = 480;
 constexpr u32 ChangeWindowBox = 486;
 constexpr u32 ZipWindow = 504;
 constexpr u32 AutoRequest = 348;

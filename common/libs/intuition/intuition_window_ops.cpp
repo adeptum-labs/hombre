@@ -427,6 +427,48 @@ void Intuition::window_to_front_now(u32 window) {
                                             rec->height, rec->flags));
 }
 
+// MoveWindowInFrontOf: the window goes directly in front of another of its
+// screen, backdrop or not.
+void Intuition::move_window_in_front_of_now(u32 window, u32 behind) {
+    if (window == behind || !window_open(window) || !window_open(behind)) {
+        return;
+    }
+    WindowRecord* rec = find_window_record(window);
+    const WindowRecord* other = find_window_record(behind);
+    if (rec == nullptr || other == nullptr || rec->screen != other->screen) {
+        return;
+    }
+    ScreenRecord* srec = find_screen_record(rec->screen);
+    if (srec == nullptr) {
+        return;
+    }
+    // The window that will be in front of it, 0 for none.
+    u32 after = 0;
+    u32 at = srec->first_window;
+    for (u32 step = 0; step <= window_records_.size() && at != 0 && at != behind; ++step) {
+        const WindowRecord* r = find_window_record(at);
+        if (r == nullptr) {
+            return;
+        }
+        if (at != window) {
+            after = at;
+        }
+        at = r->next_window;
+    }
+    if (at != behind) {
+        return;
+    }
+    adopt_screen_writes(rec->screen,
+                        window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
+                                           rec->height, rec->flags));
+    if (!move_window_after(*srec, *rec, after)) {
+        return;
+    }
+    write_window_links(rec->screen);
+    compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
+                                            rec->height, rec->flags));
+}
+
 // body of: WindowToBack window_to_back
 void Intuition::window_to_back_body(u32 window) {
     ask_change(Change{Change::Kind::WindowToBack, window});

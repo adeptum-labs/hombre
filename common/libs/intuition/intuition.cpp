@@ -297,6 +297,8 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::WindowLimits, IntuitionNatives::window_limits, "WindowLimits"},
     {intuition_lvo::MoveWindow, IntuitionNatives::move_window, "MoveWindow"},
     {intuition_lvo::SizeWindow, IntuitionNatives::size_window, "SizeWindow"},
+    {intuition_lvo::MoveWindowInFrontOf, IntuitionNatives::move_window_in_front_of,
+     "MoveWindowInFrontOf"},
     {intuition_lvo::ChangeWindowBox, IntuitionNatives::change_window_box, "ChangeWindowBox"},
     {intuition_lvo::ZipWindow, IntuitionNatives::zip_window, "ZipWindow"},
     {intuition_lvo::LockIBase, IntuitionNatives::lock_i_base, "LockIBase"},

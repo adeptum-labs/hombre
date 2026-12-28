@@ -235,7 +235,8 @@ bool Intuition::must_follow(const Change& later, const Change& earlier) const {
         return screen_depth(earlier);
     }
     const auto window_depth = [](const Change& c) {
-        return c.kind == Change::Kind::WindowToFront || c.kind == Change::Kind::WindowToBack;
+        return c.kind == Change::Kind::WindowToFront || c.kind == Change::Kind::WindowToBack ||
+               c.kind == Change::Kind::WindowInFrontOf;
     };
     if (!window_depth(later) || !window_depth(earlier)) {
         return false;
@@ -368,7 +369,8 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
     case Change::Kind::Box:
     case Change::Kind::Zip:
     case Change::Kind::WindowToFront:
-    case Change::Kind::WindowToBack: {
+    case Change::Kind::WindowToBack:
+    case Change::Kind::WindowInFrontOf: {
         const WindowRecord* rec = window_open(target) ? find_window_record(target) : nullptr;
         if (rec == nullptr) {
             return true;
@@ -489,6 +491,7 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
     case Change::Kind::Zip:
     case Change::Kind::WindowToFront:
     case Change::Kind::WindowToBack:
+    case Change::Kind::WindowInFrontOf:
     case Change::Kind::CloseWindow: {
         const WindowRecord* rec = find_window_record(target);
         if (rec != nullptr) {
@@ -523,6 +526,9 @@ bool Intuition::make_change(const Change& change, LockWait wait) {
         break;
     case Change::Kind::WindowToBack:
         window_to_back_now(target);
+        break;
+    case Change::Kind::WindowInFrontOf:
+        move_window_in_front_of_now(target, change.behind);
         break;
     case Change::Kind::ScreenToFront:
         screen_to_front_now(target);
