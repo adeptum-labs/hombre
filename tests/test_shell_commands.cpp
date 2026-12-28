@@ -835,6 +835,68 @@ void resident_keeps_commands() {
     CHECK(out.empty());
 }
 
+void alias_makes_prints_and_lists() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    const auto run = [&](const char* word, const char* args) {
+        out.clear();
+        CHECK(cmds.run(word, args));
+        return g_dos.last_return_code();
+    };
+    CHECK_EQ(run("alias", ""), 0u);
+    CHECK(out.empty());
+    CHECK_EQ(run("Alias", "XCopy \"Copy CLONE \""), 0u);
+    CHECK_EQ(run("alias", "clear Echo \"*E[0;0H\""), 0u);
+    CHECK_EQ(run("alias", "Esc \"a*Eb\" c"), 0u);
+    CHECK_EQ(run("alias", "none \"\""), 0u);
+    CHECK_EQ(run("alias", "NAME=k STRING=Echo  z"), 0u);
+    CHECK_EQ(run("alias", "aNameOfTwentyLetters x"), 0u);
+    CHECK_EQ(run("set", "plain x"), 0u);
+    CHECK_EQ(run("alias", "xcopy"), 0u);
+    CHECK(out == "Copy CLONE \n");
+    CHECK_EQ(run("alias", "esc"), 0u);
+    CHECK(out == "a\x1B" "b c\n");
+    // By name, control characters as the byte $7F.
+    CHECK_EQ(run("alias", ""), 0u);
+    CHECK(out == "aNameOfTwentyLetters x\n"
+                 "clear             Echo \"*E[0;0H\"\n"
+                 "Esc               a\x7F" "b c\n"
+                 "k                 Echo  z\n"
+                 "none              \n"
+                 "XCopy             Copy CLONE \n");
+    // A second one with the name takes its place.
+    CHECK_EQ(run("alias", "K other"), 0u);
+    CHECK_EQ(run("alias", "k"), 0u);
+    CHECK(out == "other\n");
+    CHECK_EQ(run("alias", "nope"), 5u);
+    CHECK(out.empty());
+    CHECK_EQ(g_dos.last_error(), ERROR_OBJECT_NOT_FOUND);
+    // A variable is no alias.
+    CHECK_EQ(run("alias", "plain"), 5u);
+}
+
+void unalias_takes_one_out() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    CHECK(cmds.run("alias", "k Echo"));
+    CHECK(cmds.run("Unalias", "K"));
+    CHECK_EQ(g_dos.last_return_code(), 0u);
+    CHECK(cmds.run("alias", "k"));
+    CHECK_EQ(g_dos.last_return_code(), 5u);
+    for (const char* args : {"k", ""}) {
+        CHECK(cmds.run("unalias", args));
+        CHECK_EQ(g_dos.last_return_code(), 0u);
+        CHECK_EQ(g_dos.last_error(), 0u);
+    }
+    CHECK(out.empty());
+    CHECK(cmds.run("unalias", "a b"));
+    CHECK(out == "wrong number of arguments\n");
+    CHECK_EQ(g_dos.last_return_code(), 10u);
+    CHECK_EQ(g_dos.last_error(), ERROR_TOO_MANY_ARGS);
+}
+
 // Outside Execute .KEY, .BRA and .KET are commands that do nothing; the
 // other directives are no commands at all.
 void key_bra_and_ket_do_nothing() {
@@ -1118,6 +1180,8 @@ int main() {
     newshell_without_a_hook_fails();
     endcli_ends_the_boot_shell();
     resident_keeps_commands();
+    alias_makes_prints_and_lists();
+    unalias_takes_one_out();
     key_bra_and_ket_do_nothing();
     avail_prints_the_classic_table();
     avail_switches_and_errors();

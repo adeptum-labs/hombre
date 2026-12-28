@@ -28,6 +28,8 @@
 #include "../libs/dos/command_failure.hpp"
 #include "../libs/dos/dos.hpp"
 
+#include <vector>
+
 namespace hombre {
 
 namespace {
@@ -52,6 +54,16 @@ bool eq_nocase(const char* a, const char* b) {
         ++i;
     }
     return a[i] == '\0' && b[i] == '\0';
+}
+
+// Case-insensitive ordering of two strings: negative, zero or positive.
+i32 compare_nocase(const char* a, const char* b) {
+    while (*a != '\0' && ascii_upper(*a) == ascii_upper(*b)) {
+        ++a;
+        ++b;
+    }
+    return static_cast<i32>(static_cast<u8>(ascii_upper(*a))) -
+           static_cast<i32>(static_cast<u8>(ascii_upper(*b)));
 }
 
 bool slice_eq_nocase(const char* a, u32 len, const char* b) {
@@ -160,7 +172,7 @@ bool is_builtin_word(const char* word) {
                                       "ASK",    "FAILAT",   "STACK",  "SET",      "GET",
                                       "UNSET",  "SETENV",   "GETENV", "UNSETENV", "RUN",
                                       "NEWSHELL", "NEWCLI", "ENDCLI", "ENDSHELL",
-                                      "RESIDENT", "AMIGAPART"};
+                                      "RESIDENT", "AMIGAPART", "ALIAS", "UNALIAS"};
     for (const char* name : kNames) {
         if (eq_nocase(word, name)) {
             return true;
@@ -271,6 +283,14 @@ bool ShellCommands::run(const char* word, const char* args) {
     }
     if (eq_nocase(word, "STACK")) {
         cmd_stack(a);
+        return true;
+    }
+    if (eq_nocase(word, "ALIAS")) {
+        cmd_alias(a);
+        return true;
+    }
+    if (eq_nocase(word, "UNALIAS")) {
+        cmd_unalias(a);
         return true;
     }
     if (eq_nocase(word, "SETENV")) {
@@ -904,6 +924,132 @@ void ShellCommands::cmd_unset_var(const char* args, bool global) {
             return;
         }
     }
+    dos_->set_return_code(0);
+}
+
+struct ShellCommands::NamedText {
+    bool has_name = false;
+    bool has_text = false;
+    char name[Dos::kMaxPath];
+    char text[Dos::kMaxArgs + 1];
+};
+
+bool ShellCommands::parse_named_text(const char* tmpl, const char* args, NamedText& out) {
+    struct Call {
+        ShellCommands& self;
+        NamedText& out;
+    } call{*this, out};
+    const u32 error = Dos::parse_items(
+        tmpl, args,
+        [](void* ctx, u32 item, Dos::ArgKind, const char* text) {
+            NamedText& n = static_cast<Call*>(ctx)->out;
+            if (item == 0) {
+                n.has_name = true;
+                append_str(n.name, sizeof n.name, 0, text);
+            } else {
+                n.has_text = true;
+                append_str(n.text, sizeof n.text, 0, text);
+            }
+        },
+        [](void* ctx, const char* prompt, char* line, u32 size) {
+            ShellCommands& self = static_cast<Call*>(ctx)->self;
+            self.emit(prompt);
+            return self.dos_->read_console_line(line, size);
+        },
+        &call);
+    if (error == 0) {
+        return true;
+    }
+    char why[256];
+    dos_->fault(error, why, sizeof why);
+    emit_line(why);
+    dos_->set_last_error(error);
+    dos_->set_return_code(10);
+    return false;
+}
+
+// The aliases by name, each name in 17 columns and a blank. Control
+// characters show as the byte $7F.
+void ShellCommands::list_aliases() const {
+    using Name = std::vector<char>;
+    std::vector<Name> names;
+    dos_->list_local_vars(
+        ndk::LV_ALIAS,
+        [](void* ctx, const char* name, const char*) {
+            std::vector<Name>& all = *static_cast<std::vector<Name>*>(ctx);
+            Name entry;
+            for (const char* p = name; *p != '\0'; ++p) {
+                entry.push_back(*p);
+            }
+            entry.push_back('\0');
+            usize at = 0;
+            while (at < all.size() && compare_nocase(all[at].data(), name) <= 0) {
+                ++at;
+            }
+            all.insert(all.begin() + static_cast<i32>(at), entry);
+        },
+        &names, process_);
+    constexpr u32 kNameColumns = 17;
+    for (const Name& name : names) {
+        char value[Dos::kMaxArgs + 1];
+        if (dos_->get_var(name.data(), value, sizeof value,
+                          ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY | ndk::GVF_BINARY_VAR) < 0) {
+            continue;
+        }
+        std::vector<char> line(name.begin(), name.end() - 1);
+        while (line.size() < kNameColumns) {
+            line.push_back(' ');
+        }
+        line.push_back(' ');
+        for (const char* p = value; *p != '\0'; ++p) {
+            const bool control = static_cast<u8>(*p) < ' ' && *p != '\n';
+            line.push_back(control ? '\x7F' : *p);
+        }
+        line.push_back('\n');
+        line.push_back('\0');
+        emit(line.data());
+    }
+}
+
+// Alias NAME,STRING/F: lists the aliases, prints one, or makes one. An alias
+// is a local variable of the type LV_ALIAS.
+void ShellCommands::cmd_alias(const char* args) {
+    NamedText alias;
+    if (!parse_named_text("NAME,STRING/F", args, alias)) {
+        return;
+    }
+    if (!alias.has_name) {
+        list_aliases();
+        dos_->set_return_code(0);
+        return;
+    }
+    if (alias.has_text) {
+        const bool set =
+            dos_->set_var(alias.name, alias.text, ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY);
+        dos_->set_return_code(set ? 0 : 20);
+        return;
+    }
+    if (dos_->get_var(alias.name, alias.text, sizeof alias.text,
+                      ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY | ndk::GVF_BINARY_VAR) < 0) {
+        dos_->set_last_error(ndk::ERROR_OBJECT_NOT_FOUND);
+        dos_->set_return_code(5);
+        return;
+    }
+    emit(alias.text);
+    emit("\n");
+    dos_->set_return_code(0);
+}
+
+// Unalias NAME: an alias that is not there is no error.
+void ShellCommands::cmd_unalias(const char* args) {
+    NamedText alias;
+    if (!parse_named_text("NAME", args, alias)) {
+        return;
+    }
+    if (alias.has_name) {
+        (void)dos_->delete_var(alias.name, ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY);
+    }
+    dos_->set_last_error(0);
     dos_->set_return_code(0);
 }
 

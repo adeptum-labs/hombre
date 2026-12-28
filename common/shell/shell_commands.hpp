@@ -33,8 +33,9 @@ class Dos;
 using ShellPrint = void (*)(void* ctx, const char* text);
 
 // Internal AmigaDOS Shell commands (CD, ECHO, PATH, WHY, PROMPT, ASK, FAILAT,
-// STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, NEWCLI,
-// ENDCLI, ENDSHELL, RESIDENT, AVAIL, AMIGAPART, .KEY, .BRA, .KET)
+// STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, ALIAS, UNALIAS, RUN,
+// NEWSHELL, NEWCLI, ENDCLI, ENDSHELL, RESIDENT, AVAIL, AMIGAPART, .KEY, .BRA,
+// .KET)
 // backed by a Dos instance and a text output callback.
 class ShellCommands {
 public:
@@ -95,6 +96,14 @@ private:
     void cmd_set_var(const char* args, bool global);
     void cmd_get_var(const char* args, bool global);
     void cmd_unset_var(const char* args, bool global);
+    void cmd_alias(const char* args);
+    void cmd_unalias(const char* args);
+    void list_aliases() const;
+    // The items of a command whose template is NAME or NAME,STRING/F.
+    struct NamedText;
+    // Parses args; false, with the reason printed and the return code set,
+    // when they do not fit the template.
+    bool parse_named_text(const char* tmpl, const char* args, NamedText& out);
 
     Dos* dos_ = nullptr;
     ShellPrint print_ = nullptr;
