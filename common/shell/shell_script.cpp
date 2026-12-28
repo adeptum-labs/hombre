@@ -248,6 +248,10 @@ bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size) 
             p = end + 1;
             continue;
         }
+        if (*p == '$' && p[1] == '$') {
+            p += 2;
+            continue;
+        }
         if (*p == '$' && host.get_var != nullptr) {
             const char* start = p + 1;
             const bool braced = *start == '{';

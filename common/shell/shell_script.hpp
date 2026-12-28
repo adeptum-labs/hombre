@@ -45,7 +45,8 @@ struct ScriptHost {
 
 // Expands a command line into out: `command` becomes the command's output,
 // its newlines turned into spaces, and $name or ${name} the variable's
-// value; an unset variable stays as written. False when out is too small.
+// value; an unset variable stays as written, and $$ becomes nothing. False
+// when out is too small.
 bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size);
 
 // Runs an AmigaDOS script: one command per line, ';' starting a comment,

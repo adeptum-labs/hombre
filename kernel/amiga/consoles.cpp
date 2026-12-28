@@ -671,9 +671,9 @@ bool typed_run(void* ctx, const char* path, const char* args) {
 // Runs a line that nobody typed at a prompt, from a script or Execute
 // Command, and says so when it fails; at a prompt the shell does not. The
 // line of a script that failed was told of already.
-u32 run_unattended(Console& c, const char* line) {
+u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
     c.failure_told = false;
-    run_command_line(c.host, line);
+    run_command_line(host, line);
     const u32 rc = dos.last_return_code(c.process);
     if (rc != 0 && rc >= dos.fail_level(c.process) && !c.failure_told) {
         if (c.mid_line) {
@@ -687,8 +687,12 @@ u32 run_unattended(Console& c, const char* line) {
 
 Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
 
+// The script expanded the line's variables and backquotes already.
 u32 script_run_line(void* ctx, const char* line) {
-    return run_unattended(script_console(ctx), line);
+    Console& c = script_console(ctx);
+    ShellHost host = c.host;
+    host.expand = nullptr;
+    return run_unattended(c, host, line);
 }
 
 bool script_exists(void*, const char* path) {
@@ -849,7 +853,7 @@ bool open_shell(const char* command) {
 // window is closed, by its gadget or with Ctrl+Backslash.
 void one_command_loop(Console& c) {
     init_console_shell(c);
-    run_unattended(c, c.first_line);
+    run_unattended(c, c.host, c.first_line);
     c.line_mode = true;
     bool ended = false;
     while (!ended && c.shell.is_open() && !shell_closing(c)) {

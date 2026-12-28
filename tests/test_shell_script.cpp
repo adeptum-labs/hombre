@@ -180,6 +180,13 @@ void variables_and_backquotes_expand() {
     CHECK(f.lines == (Lines{"SetEnv Workbench 40.42", "echo 40.42x", "echo today $unset $"}));
 }
 
+void two_dollars_become_nothing() {
+    FakeHost f;
+    f.vars["RC"] = "5";
+    f.run("echo a$$b a$$$b $$RC $$$RC|$$$$|a$$ x$ $ y\n");
+    CHECK(f.lines == (Lines{"echo ab a$b RC 5||a x$ $ y"}));
+}
+
 // Execute took its directives out before: what is left are commands.
 void dot_lines_run_as_commands() {
     FakeHost f;
@@ -200,6 +207,7 @@ int main() {
     skip_jumps_to_its_label_and_quit_ends();
     ctrl_d_stops_the_script();
     variables_and_backquotes_expand();
+    two_dollars_become_nothing();
     dot_lines_run_as_commands();
     return check::finish("test_shell_script");
 }
