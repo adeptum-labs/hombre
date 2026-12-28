@@ -192,7 +192,7 @@ void Intuition::write_pub_list() {
         b.w32(node + ndk::LN_PRED, last);
         b.w32(node + psn_Screen, screen);
         b.w16(node + psn_Flags, rec->pub_private ? PSNF_PRIVATE : 0);
-        b.w16(node + psn_VisitorCount, visitors(screen));
+        b.w16(node + psn_VisitorCount, visitor_count(screen));
         last = node;
     }
     b.w32(last + ndk::LN_SUCC, pub_screen_list_ + ndk::LH_TAIL);
@@ -352,7 +352,7 @@ void IntuitionNatives::pub_screen_status(void* ctx, Machine& m) {
         return;
     }
     Intuition::ScreenRecord* rec = g.find_screen_record(screen);
-    if (rec == nullptr || rec->pub_node == 0 || (make_private && g.visitors(screen) != 0)) {
+    if (rec == nullptr || rec->pub_node == 0 || (make_private && g.visitor_count(screen) != 0)) {
         native::set_result(m, 0);
         return;
     }

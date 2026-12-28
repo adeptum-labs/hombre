@@ -1001,6 +1001,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     write_window_links(screen);
     write_mouse_position();
     windows_.push_back(window);
+    visits_changed(screen);
 
     begin_batch();
     if ((a.flags & ndk::WFLG_ACTIVATE) != 0) {
@@ -1263,6 +1264,7 @@ void Intuition::destroy_window(u32 window) {
     if (now != nullptr) {
         compose(screen, window_damage_rect(now->depth, left, top, width, height, flags));
     }
+    visits_changed(screen);
 }
 
 }

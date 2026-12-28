@@ -1374,7 +1374,9 @@ private:
     u32 public_screen() const;
     // The Workbench's screen, or the front one while there is none.
     u32 workbench_screen() const;
+    // The visits LockPubScreen counts, and those with the visitor windows.
     u32 visitors(u32 screen) const;
+    u32 visitor_count(u32 screen) const;
     bool has_windows(u32 screen) const;
     void add_visit(u32 screen);
     void drop_visit(u32 screen);

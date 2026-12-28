@@ -1201,6 +1201,14 @@ u32 Intuition::visitors(u32 screen) const {
     return count;
 }
 
+u32 Intuition::visitor_count(u32 screen) const {
+    u32 count = visitors(screen);
+    for (const WindowRecord& window : window_records_) {
+        count += window.screen == screen && (window.flags & ndk::WFLG_VISITOR) != 0 ? 1 : 0;
+    }
+    return count;
+}
+
 bool Intuition::has_windows(u32 screen) const {
     return window_records_.find_if(
                [screen](const WindowRecord& w) { return w.screen == screen; }) != nullptr;
@@ -1272,7 +1280,7 @@ void Intuition::visits_changed(u32 screen) {
     const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
         return c.kind == Change::Kind::CloseScreen && c.target == screen;
     });
-    if (rec->orphaned && visitors(screen) == 0 && !closing) {
+    if (rec->orphaned && visitors(screen) == 0 && !has_windows(screen) && !closing) {
         ask_later(Change{Change::Kind::CloseScreen, screen});
     }
 }

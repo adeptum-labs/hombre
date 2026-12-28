@@ -443,6 +443,36 @@ void a_window_not_on_a_custom_screen_is_a_visitor() {
     CHECK(!r.visits(r.open_window({{WA_Flags, WFLG_VISITOR}, {WA_CustomScreen, custom}})));
 }
 
+void visitor_windows_count_and_hold_the_screen() {
+    Rig r;
+    const u32 screen = r.open_public("Shared");
+    const u32 visitor = r.open_window({{WA_PubScreen, screen}});
+    CHECK_EQ(r.visitor_count(screen), 1u);
+    CHECK_EQ(r.lock("Shared"), screen);
+    CHECK_EQ(r.visitor_count(screen), 2u);
+    r.unlock("Shared");
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 0u);
+    CHECK_EQ(r.close_screen(screen), 0u);
+    r.close_window(visitor);
+    CHECK_EQ(r.visitor_count(screen), 0u);
+    // The program's own windows are no visitors, but hold the screen as well.
+    const u32 own = r.open_window({{WA_CustomScreen, screen}});
+    CHECK_EQ(r.visitor_count(screen), 0u);
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 1u);
+    CHECK_EQ(r.close_screen(screen), 0u);
+    r.close_window(own);
+    // A private screen a window found by its address cannot be made private
+    // once more.
+    const u32 inside = r.open_window({{WA_PubScreen, screen}});
+    CHECK_EQ(r.visitor_count(screen), 1u);
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 0u);
+    r.close_window(inside);
+    CHECK_EQ(r.close_screen(screen), 1u);
+    // The Workbench counts its visitors too.
+    CHECK(r.open_window({}) != 0);
+    CHECK_EQ(r.visitor_count(r.workbench), 1u);
+}
+
 }
 
 int main() {
@@ -458,5 +488,6 @@ int main() {
     set_pub_screen_modes_gives_the_modes_before();
     a_window_opens_on_the_screen_it_asks_for();
     a_window_not_on_a_custom_screen_is_a_visitor();
+    visitor_windows_count_and_hold_the_screen();
     return check::finish("test_public_screens");
 }

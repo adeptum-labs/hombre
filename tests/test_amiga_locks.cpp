@@ -2116,6 +2116,18 @@ void a_list_holder_that_wants_ibase_gets_it_while_the_screen_closes() {
     CHECK_EQ(g_intuition.front_screen(), s.screen);
 }
 
+void an_orphaned_screen_closes_with_the_last_window_on_it() {
+    Scene s(false);
+    const u32 orphan = orphaned_public_screen(s);
+    const u32 window = s.open_window(orphan, 10, 20);
+    unlock_pub(orphan);
+    g_intuition.run_input();
+    CHECK_EQ(g_intuition.front_screen(), orphan);
+    g_intuition.close_window(window);
+    g_intuition.run_input();
+    CHECK_EQ(g_intuition.front_screen(), s.screen);
+}
+
 void a_close_that_cannot_have_the_list_stays_queued() {
     Scene s(false);
     const u32 orphan = orphaned_public_screen(s);
@@ -2298,6 +2310,7 @@ constexpr Test kTests[] = {
     TEST(window_depth_changes_are_made_in_the_order_asked),
     TEST(screen_depth_changes_are_made_in_the_order_asked),
     TEST(a_list_holder_that_wants_ibase_gets_it_while_the_screen_closes),
+    TEST(an_orphaned_screen_closes_with_the_last_window_on_it),
     TEST(a_close_that_cannot_have_the_list_stays_queued),
     TEST(a_patched_open_waits_for_its_locks_before_the_patch),
     TEST(a_window_opened_beside_the_workbench_hook_is_its_openers),
