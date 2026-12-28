@@ -149,6 +149,7 @@ constexpr u32 DisplayAlert = 90;
 constexpr u32 ShowTitle = 282;
 constexpr u32 ViewAddress = 294;
 constexpr u32 ViewPortAddress = 300;
+constexpr u32 TimedDisplayAlert = 822;
 constexpr u32 HelpControl = 828;
 // The last vector of the 3.9 library; the table reaches down to it.
 constexpr u32 Last = 828;

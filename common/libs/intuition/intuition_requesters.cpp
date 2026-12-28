@@ -1199,17 +1199,23 @@ bool Intuition::read_alert_lines(Bus& b, u32 at, AlertLine* lines, u32& count) {
     return b.ok();
 }
 
-// body of: DisplayAlert display_alert
+// body of: DisplayAlert display_alert TimedDisplayAlert timed_display_alert
 // The result: 1 for TRUE, 0 for FALSE, -1 when reading the message faulted
-// and the run ends.
-i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
+// and the run ends. A time of kNoTimeout leaves the alert up until it is
+// answered; any other time brings it down by itself.
+i32 Intuition::display_alert_body(u32 number, u32 string, u32 height, u64 timeout_us) {
     Bus b(*machine_);
     AlertLine lines[kMaxAlertLines];
     u32 count = 0;
     if (!read_alert_lines(b, string, lines, count)) {
         return -1;
     }
+    if (timeout_us == 0) {
+        return 0;
+    }
     const bool dead_end = (number & ndk::DEADEND_ALERT) != 0;
+    // A dead end waits too when it has a time, for it comes down by itself.
+    const bool waits = !dead_end || timeout_us != kNoTimeout;
     const u32 task = exec_->this_task();
     // Alerts block each other out. A recovery alert waits for input, which
     // the input task takes once nobody holds IntuitionBase's lock.
@@ -1220,8 +1226,8 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
         return 0;
     }
     // Claimed before anything that can yield, so no second alert starts.
-    alert_ = Alert{0, dead_end ? 0 : task, false, false, true};
-    if (!dead_end) {
+    alert_ = Alert{0, waits ? task : 0, false, false, true};
+    if (!waits) {
         exec_->set_signal(0, kAlertSignal);
     }
     const u32 screen = open_alert_screen(height);
@@ -1238,7 +1244,7 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     }
     alert_.screen = screen;
     // A dead end stays when its program ends; a recovery alert goes with it.
-    if (dead_end) {
+    if (!waits) {
         rec->owner = 0;
     }
     rec->program = 0;
@@ -1247,12 +1253,19 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     LogLine()
         .text(dead_end ? "intuition: dead-end alert shown" : "intuition: recovery alert shown")
         .send();
-    if (dead_end) {
+    if (!waits) {
         return 0;
     }
+    const u64 deadline =
+        timeout_us == kNoTimeout ? kNoTimeout : exec_->now_us() + timeout_us;
     while (alert_.waiter == task && !alert_.answered) {
-        if (exec_->wait_for(kAlertSignal, ~u64(0)) == 0) {
-            // This task cannot wait, or is ending: nobody answers.
+        u64 left_us = kNoTimeout;
+        if (deadline != kNoTimeout) {
+            const u64 now = exec_->now_us();
+            left_us = now < deadline ? deadline - now : 0;
+        }
+        if (left_us == 0 || exec_->wait_for(kAlertSignal, left_us) == 0) {
+            // The time is up, or this task cannot wait or is ending.
             if (alert_.waiter == task) {
                 end_alert(false);
             }
@@ -1263,7 +1276,7 @@ i32 Intuition::display_alert_body(u32 number, u32 string, u32 height) {
     if (alert_.waiter == task) {
         alert_ = Alert{};
     }
-    return left ? 1 : 0;
+    return left && !dead_end ? 1 : 0;
 }
 
 // The alert's display: a quiet High Res screen of one plane in front of

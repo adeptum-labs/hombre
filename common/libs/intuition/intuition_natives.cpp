@@ -409,7 +409,21 @@ void IntuitionNatives::show_title(void* ctx, Machine& m) {
 // DisplayAlert(number D0, string A0, height D1): shows the alert and, for
 // one the system recovers from, waits for the answer. Height is a word.
 void IntuitionNatives::display_alert(void* ctx, Machine& m) {
-    const i32 answer = of(ctx).display_alert_body(m.cpu.d[0], m.cpu.a[0], m.cpu.d[1] & 0xFFFF);
+    const i32 answer =
+        of(ctx).display_alert_body(m.cpu.d[0], m.cpu.a[0], m.cpu.d[1] & 0xFFFF,
+                                   Intuition::kNoTimeout);
+    if (answer >= 0) {
+        native::set_result(m, static_cast<u32>(answer));
+    }
+}
+
+// TimedDisplayAlert(number D0, string A0, height D1, time A1): as
+// DisplayAlert, but the alert comes down when the time is up and the result
+// is FALSE. The time is in frames of a fiftieth of a second.
+void IntuitionNatives::timed_display_alert(void* ctx, Machine& m) {
+    const i32 answer = of(ctx).display_alert_body(
+        m.cpu.d[0], m.cpu.a[0], m.cpu.d[1] & 0xFFFF,
+        static_cast<u64>(m.cpu.a[1]) * 20000);
     if (answer >= 0) {
         native::set_result(m, static_cast<u32>(answer));
     }

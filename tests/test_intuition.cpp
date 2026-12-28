@@ -13803,6 +13803,92 @@ void a_dead_end_alert_returns_at_once_and_takes_the_input() {
           std::vector<u32>({IDCMP_MOUSEBUTTONS, IDCMP_MOUSEBUTTONS}));
 }
 
+u64 g_alert_now = 0;
+u64 alert_clock(void*) { return g_alert_now; }
+
+u32 timed_alert(GfxRig& r, u32 number, u32 frames) {
+    r.cpu().d[0] = number;
+    r.cpu().a[0] = kAlertText;
+    r.cpu().d[1] = 40;
+    r.cpu().a[1] = frames;
+    return r.result(Base::Intuition, intuition_lvo::TimedDisplayAlert);
+}
+
+// Notes the alert screen once and moves the clock on, so that a timed
+// alert runs out of time while nobody answers it.
+struct AlertWatch {
+    GfxRig* rig;
+    u32 seen = 0;
+};
+
+bool watch_the_alert(void* ctx) {
+    AlertWatch& w = *static_cast<AlertWatch*>(ctx);
+    if (w.seen == 0) {
+        w.seen = IntuitionTest::alert_screen(w.rig->intuition);
+    }
+    g_alert_now += 100000;
+    return true;
+}
+
+// A timed alert comes down by itself when its time is up and answers
+// FALSE, a dead end as much as a recovery one. With no time it shows
+// nothing, and answered before its time a recovery one answers TRUE.
+void a_timed_alert_comes_down_by_itself() {
+    GfxRig r;
+    const u32 before = open_requester_screen(r);
+    put_alert_text(r);
+    become_alert_task(r);
+    TaskHost host{};
+    host.now_us = alert_clock;
+    r.exec.set_task_host(host);
+
+    g_alert_now = 1000000;
+    AlertWatch watch{&r};
+    r.exec.set_idle_hook(IdleHook{watch_the_alert, &watch});
+    CHECK_EQ(timed_alert(r, 0, 100), 0u);
+    CHECK(watch.seen != 0 && watch.seen != before);
+    CHECK(g_alert_now >= 3000000 && g_alert_now < 3300000);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    // A dead end waits for its time as well, and still answers FALSE.
+    g_alert_now = 1000000;
+    AlertWatch dead{&r};
+    r.exec.set_idle_hook(IdleHook{watch_the_alert, &dead});
+    CHECK_EQ(timed_alert(r, DEADEND_ALERT, 100), 0u);
+    CHECK(dead.seen != 0 && dead.seen != before);
+    CHECK(g_alert_now >= 3000000 && g_alert_now < 3300000);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    // No time at all shows nothing and answers FALSE at once.
+    g_alert_now = 1000000;
+    AlertWatch none{&r};
+    r.exec.set_idle_hook(IdleHook{watch_the_alert, &none});
+    CHECK_EQ(timed_alert(r, 0, 0), 0u);
+    CHECK_EQ(none.seen, 0u);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    // Answered before its time, a recovery one answers TRUE.
+    g_alert_now = 1000000;
+    AlertAnswer left{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &left});
+    CHECK_EQ(timed_alert(r, 0, 1000), 1u);
+    CHECK(left.seen != 0);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+
+    // A dead end never answers TRUE, whatever its time.
+    g_alert_now = 1000000;
+    AlertAnswer dead_left{&r, kMouseLeft};
+    r.exec.set_idle_hook(IdleHook{answer_the_alert, &dead_left});
+    CHECK_EQ(timed_alert(r, DEADEND_ALERT, 1000), 0u);
+    CHECK(dead_left.seen != 0);
+    CHECK_EQ(IntuitionTest::alert_screen(r.intuition), 0u);
+    CHECK_EQ(r.intuition.front_screen(), before);
+}
+
 // On a PAL machine an alert's High Res screen is the PAL monitor's and as
 // tall as its 256 lines.
 void an_alert_on_a_pal_machine_has_the_pal_lines() {
@@ -17783,6 +17869,7 @@ int main() {
     easy_request_ends_on_the_classes_its_idcmp_pointer_holds();
     a_recovery_alert_answers_with_the_button_pressed();
     a_dead_end_alert_returns_at_once_and_takes_the_input();
+    a_timed_alert_comes_down_by_itself();
     an_alert_on_a_pal_machine_has_the_pal_lines();
     an_alert_is_refused_while_it_could_not_be_answered();
     an_alert_stays_in_front_until_it_is_answered();

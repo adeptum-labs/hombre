@@ -276,6 +276,8 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::ScreenToBack, IntuitionNatives::screen_to_back, "ScreenToBack"},
     {intuition_lvo::DisplayBeep, IntuitionNatives::display_beep, "DisplayBeep"},
     {intuition_lvo::DisplayAlert, IntuitionNatives::display_alert, "DisplayAlert"},
+    {intuition_lvo::TimedDisplayAlert, IntuitionNatives::timed_display_alert,
+     "TimedDisplayAlert"},
     {intuition_lvo::ShowTitle, IntuitionNatives::show_title, "ShowTitle"},
     {intuition_lvo::ViewAddress, IntuitionNatives::view_address, "ViewAddress"},
     {intuition_lvo::ViewPortAddress, IntuitionNatives::view_port_address, "ViewPortAddress"},
