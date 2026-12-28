@@ -6654,6 +6654,66 @@ void a_string_gadget_of_a_requester_is_edited() {
     q.hears_nothing();
 }
 
+// Return on a string gadget with GACT_ENDGADGET ends its requester, after
+// GADGETUP when it has GACT_RELVERIFY as well. A press elsewhere does not.
+void a_string_gadget_ends_its_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    for (const u32 verify : {u32(GACT_RELVERIFY), 0u}) {
+        r.put16(q.text[1] + gg_Activation, GACT_ENDGADGET | verify);
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        q.click(20, 34);
+        q.click(3, 3);
+        q.hears_nothing();
+        CHECK_EQ(r.get32(q.window + 36), q.req);
+        q.click(20, 34);
+        q.type("\n");
+        if (verify != 0) {
+            q.hears(IDCMP_GADGETUP, q.text[1], 0x0D);
+        }
+        q.hears(RequesterRig::kReqClear, 0);
+        q.hears_nothing();
+        CHECK_EQ(r.get32(q.window + 36), 0u);
+        CHECK_EQ(q.pixel(20, 34), 0u);
+        CHECK_EQ(q.pixel(5, 5), 0u);
+    }
+}
+
+// Request and EndRequest end the editing of a string gadget they take the
+// keys from, without GADGETUP, and leave no cursor behind.
+void a_request_ends_the_editing_of_a_string() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(12, 14);
+    CHECK_EQ(q.pixel(17, 11), 3u);
+    const u32 second = kBuffer + 0x180;
+    r.cpu().a[0] = second;
+    r.call(Base::Intuition, intuition_lvo::InitRequester);
+    r.put16(second + 4, 20);
+    r.put16(second + 6, 20);
+    r.put16(second + 8, 60);
+    r.put16(second + 10, 40);
+    r.put8(second + 30, 2);
+    q.request(second);
+    CHECK(!r.intuition.string_active());
+    q.hears(RequesterRig::kReqSet, 0);
+    q.end(second);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(q.pixel(17, 11), 0u);
+    CHECK(!r.intuition.string_active());
+
+    q.click(12, 14);
+    CHECK(r.intuition.string_active());
+    q.end(q.req);
+    CHECK(!r.intuition.string_active());
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK_EQ(q.pixel(17, 11), 0u);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -17062,6 +17122,8 @@ int main() {
     a_string_gadget_shows_its_border_and_text();
     a_click_intuition_takes_is_not_reported();
     a_string_gadget_of_a_requester_is_edited();
+    a_string_gadget_ends_its_requester();
+    a_request_ends_the_editing_of_a_string();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

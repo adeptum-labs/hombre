@@ -412,6 +412,7 @@ void Intuition::string_key_now(u8 byte) {
         return;
     case StringKey::Enter:
         end_string(true, 0x0D);
+        end_gadget_request(b, window, gadget);
         return;
     case StringKey::Tab:
         end_string(true, 0x09);

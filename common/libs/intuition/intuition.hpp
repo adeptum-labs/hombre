@@ -1894,6 +1894,8 @@ private:
     bool blocked(u32 window) const;
     bool begin_request(u32 requester, u32 window);
     void end_request(u32 requester, u32 window);
+    // Ends the requester that holds the gadget when it has GACT_ENDGADGET.
+    void end_gadget_request(native::Bus& b, u32 window, u32 gadget);
     void drop_requests(u32 window);
     void free_saved(const Block& block);
     // A Block goes by value to what draws it: a patch run on the way may end

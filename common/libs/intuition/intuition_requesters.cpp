@@ -715,6 +715,14 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     if (rec == nullptr || !window_open(window) || blocks_.size() >= kMaxBlocks) {
         return false;
     }
+    // The window's gadgets, and those of an older requester, get no more keys.
+    if (string_.gadget != 0 && string_.window == window) {
+        end_string(false, 0);
+        rec = find_window_record(window);
+        if (rec == nullptr || !window_open(window)) {
+            return false;
+        }
+    }
     Bus b(*machine_);
     const WindowView w = load_window(b, window);
     const i32 width = static_cast<i16>(b.r16(requester + rq_Width));
@@ -1014,6 +1022,11 @@ void Intuition::end_request(u32 requester, u32 window) {
         ask_later(Change{Change::Kind::EndRequest, window, 0, 0, 0, 0, requester});
         return;
     }
+    Bus b(*machine_);
+    if (string_.gadget != 0 && string_.window == window &&
+        gadget_request(b, window, string_.gadget).requester == requester) {
+        end_string(false, 0);
+    }
     const auto found = std::find_if(blocks_.begin(), blocks_.end(), [&](const Block& block) {
         return block.requester == requester && block.window == window;
     });
@@ -1027,7 +1040,6 @@ void Intuition::end_request(u32 requester, u32 window) {
         pressed_gadget_window_ = 0;
         pressed_bool_gadget_ = 0;
     }
-    Bus b(*machine_);
     const WindowRecord* rec = find_window_record(window);
     if (block.saved != 0) {
         if (rec != nullptr && rec->rp != 0) {
@@ -1055,6 +1067,17 @@ void Intuition::end_request(u32 requester, u32 window) {
     b.w16(window + wd_ReqCount, count != 0 ? count - 1 : 0);
     b.w16(requester + rq_Flags, b.r16(requester + rq_Flags) & ~kReqActive);
     post_intuimessage(window, kIdcmpReqClear, 0);
+}
+
+void Intuition::end_gadget_request(Bus& b, u32 window, u32 gadget) {
+    const bool ends = (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_ENDGADGET) != 0;
+    if (!b.ok() || !ends) {
+        return;
+    }
+    const Block block = gadget_request(b, window, gadget);
+    if (block.window != 0) {
+        end_request(block.requester, window);
+    }
 }
 
 void Intuition::free_saved(const Block& block) {
