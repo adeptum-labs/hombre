@@ -111,6 +111,40 @@ const Workbench::App* Workbench::app_of_icon(u32 icon) const {
         [&](const App& app) { return app.kind == AppKind::Icon && app.icon == icon; });
 }
 
+std::vector<Workbench::AppArg> Workbench::app_args(u32 window_id,
+                                                   const std::vector<u32>& icons) const {
+    std::vector<AppArg> args;
+    const DrawerWindow* window = find_window(window_id);
+    for (const u32 id : icons) {
+        const IconEntry* icon = find_icon(id);
+        if (window == nullptr || icon == nullptr || icon->owner != window_id) {
+            continue;
+        }
+        AppArg& arg = args.emplace_back();
+        if (icon->type == kAppIcon) {
+            copy_text(arg.name, sizeof arg.name, icon->name);
+        } else if (icon->not_dos) {
+            // A disk without a file system is told by its drive, "DF0:".
+            copy_text(arg.name, sizeof arg.name, icon->name);
+            for (u32 i = 0; arg.name[i] != '\0'; ++i) {
+                if (arg.name[i] == ':') {
+                    arg.name[i + 1] = '\0';
+                    break;
+                }
+            }
+        } else if (icon->type == kDisk || icon->type == kDrawer || icon->type == kGarbage) {
+            // The lock is the drawer's own, and there is no name in it.
+            if (!icon_target_path(*window, *icon, arg.drawer)) {
+                arg.drawer[0] = '\0';
+            }
+        } else {
+            copy_text(arg.drawer, sizeof arg.drawer, drawer_of(*window, *icon));
+            copy_text(arg.name, sizeof arg.name, icon->file);
+        }
+    }
+    return args;
+}
+
 void Workbench::send_app_message(const App& app, const std::vector<AppArg>& args, i32 x, i32 y,
                                  u64 when_us) {
     // A patch run on the way may take the registration back.
@@ -207,9 +241,12 @@ u32 Workbench::add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 ta
 
 // body of: AddAppWindowA add_app_window
 u32 Workbench::add_app_window_body(u32 id, u32 user, u32 window, u32 msg_port, u32 tags) {
-    (void)window;
     (void)tags;
-    return record_app(AppKind::Window, id, user, msg_port);
+    const u32 handle = record_app(AppKind::Window, id, user, msg_port);
+    if (App* app = find_app(handle, AppKind::Window); app != nullptr) {
+        app->window = window;
+    }
+    return handle;
 }
 
 bool Workbench::remove_app_window(u32 handle) {

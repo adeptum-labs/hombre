@@ -473,7 +473,7 @@ void Workbench::refill_window(DrawerWindow& drawer) {
 
 // Where the dragged icons land: their own window gives them their new
 // places; a drawer or disk icon, or another drawer's window, takes their
-// files.
+// files; an application's window is told of them and they stay.
 void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     const IconEntry* anchor = find_icon(drag.icon);
     const DrawerWindow* source = find_window(drag.window);
@@ -502,6 +502,19 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     const u32 under = intuition_->window_under(sx, sy);
     DrawerWindow* to =
         windows_.find_if([&](const DrawerWindow& w) { return w.window == under; });
+    const App* app = to == nullptr && under != 0 ? apps_.find_if([&](const App& candidate) {
+                                                     return candidate.kind == AppKind::Window &&
+                                                            candidate.window == under;
+                                                 })
+                                                 : nullptr;
+    if (app != nullptr) {
+        // The place counts from the window's corner, borders included.
+        Bus b(*machine_);
+        const i32 left = static_cast<i16>(b.r16(under + ndk::wd_LeftEdge));
+        const i32 top = static_cast<i16>(b.r16(under + ndk::wd_TopEdge));
+        send_app_message(*app, app_args(drag.window, ids), sx - left, sy - top, event_us_);
+        return;
+    }
     i32 origin_x = 0;
     i32 origin_y = 0;
     if (to == nullptr || !screen_origin(to->id, origin_x, origin_y)) {

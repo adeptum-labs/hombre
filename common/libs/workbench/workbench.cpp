@@ -772,6 +772,7 @@ void Workbench::handle_message(u32 message) {
     const i32 my = static_cast<i16>(b.r16(message + ndk::im_MouseY));
     const u64 when = static_cast<u64>(b.r32(message + ndk::im_Seconds)) * 1000000 +
                      b.r32(message + ndk::im_Micros);
+    event_us_ = when;
     const u32 window = b.r32(message + ndk::im_IDCMPWindow);
     const DrawerWindow* source =
         windows_.find_if([&](const DrawerWindow& w) { return w.window == window; });

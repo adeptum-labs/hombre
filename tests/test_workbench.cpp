@@ -5632,6 +5632,117 @@ void opening_an_app_icon_sends_its_application_a_message() {
     g_exec.delete_port(port);
 }
 
+// The path of the drawer an AppMessage's argument locks, "" for no lock.
+std::string arg_drawer(Rig& r, u32 message, u32 index) {
+    const u32 lock = r.get32(r.get32(message + am_ArgList) + index * 8 + wa_Lock);
+    if (lock == 0) {
+        return "";
+    }
+    const u32 buffer = kData + 0x600;
+    r.m.cpu.d[1] = lock;
+    r.m.cpu.d[2] = buffer;
+    r.m.cpu.d[3] = 256;
+    CHECK(r.result(g_dos.dos_base(), dos_lvo::NameFromLock) != 0);
+    return r.read_str(buffer);
+}
+
+std::string arg_name(Rig& r, u32 message, u32 index) {
+    const u32 name = r.get32(r.get32(message + am_ArgList) + index * 8 + wa_Name);
+    CHECK(name != 0);
+    return r.read_str(name);
+}
+
+// A program's window of 200 by 80 at left, top of the Workbench's screen.
+u32 open_app_window(Rig& r, i32 left, i32 top) {
+    const u32 tags = r.tags(kData + 0xC00, {{WA_Left, static_cast<u32>(left)},
+                                            {WA_Top, static_cast<u32>(top)},
+                                            {WA_Width, 200},
+                                            {WA_Height, 80},
+                                            {WA_CustomScreen, r.screen},
+                                            {TAG_DONE, 0}});
+    const u32 window = g_intuition.open_window(0, tags);
+    CHECK(window != 0);
+    return window;
+}
+
+void icons_dropped_on_an_app_window_are_told_to_its_application() {
+    Rig r;
+    const TwoWindows w = open_tools_and_ram(r);
+    make_tall(r, w);
+    const u32 port = g_exec.create_port();
+    const u32 window = open_app_window(r, 340, 40);
+    const u32 handle = r.workbench.add_app_window(7, 0x11, window, port, 0);
+    // A second registration of the window hears nothing.
+    const u32 again = r.workbench.add_app_window(8, 0x12, window, port, 0);
+    CHECK(handle != 0 && again != 0);
+
+    // A file and a drawer: the file by its drawer and name, the drawer by
+    // itself. They come in the order they were selected and stay in place.
+    const u32 proj = r.find_icon_in(w.tools, "Proj");
+    const u32 sub = r.find_icon_in(w.tools, "Sub");
+    const Workbench::IconEntry at = r.workbench.icon(proj);
+    click_icon(r, w.tools, sub);
+    shift_click_icon(r, w.tools, proj);
+    const u32 before = r.free_bytes();
+    g_intuition.set_clock([] { return u64{5000007}; });
+    r.drag(w.tools, at.left + 3, at.top + 3, 420, 70);
+    g_intuition.set_clock(nullptr);
+    u32 message = take_app_message(r, port, 7, 7, 0x11, 2);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    CHECK_EQ(r.get16(message + am_MouseX), 80u);
+    CHECK_EQ(r.get16(message + am_MouseY), 30u);
+    CHECK_EQ(r.get32(message + am_Seconds), 5u);
+    CHECK_EQ(r.get32(message + am_Micros), 7u);
+    CHECK(arg_drawer(r, message, 0) == "HombreTest:Tools/Sub");
+    CHECK(arg_name(r, message, 0) == "");
+    CHECK(arg_drawer(r, message, 1) == "HombreTest:Tools");
+    CHECK(arg_name(r, message, 1) == "Proj");
+    CHECK_EQ(r.workbench.icon(proj).left, at.left);
+    CHECK_EQ(r.workbench.icon(proj).top, at.top);
+    CHECK_EQ(r.workbench.window(w.tools).clicks.selected().size(), 2u);
+
+    // The reply gives the locks and the memory back.
+    const u32 lock = r.get32(r.get32(message + am_ArgList) + wa_Lock);
+    CHECK(g_exec.reply_message(message));
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(!g_dos.unlock_path(lock));
+    CHECK_EQ(r.free_bytes(), before);
+
+    // A disk is its root; the title bar takes a drop as well.
+    const Workbench::IconEntry disk = r.workbench.icon(r.find_icon_in(0, "HombreTest"));
+    r.drag(0, disk.left + 3, disk.top + 3, 390, 43);
+    message = take_app_message(r, port, 7, 7, 0x11, 1);
+    CHECK_EQ(r.get16(message + am_MouseX), 50u);
+    CHECK_EQ(r.get16(message + am_MouseY), 3u);
+    CHECK(arg_drawer(r, message, 0) == "HombreTest:");
+    CHECK(arg_name(r, message, 0) == "");
+    CHECK(g_exec.reply_message(message));
+
+    // An AppIcon has no lock, only its label.
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 app_icon = add_app_icon(r, "App", 0, object);
+    const Workbench::IconEntry app = r.workbench.icon(r.find_icon("App"));
+    r.drag(0, app.left + 3, app.top + 3, 420, 70);
+    message = take_app_message(r, port, 7, 7, 0x11, 1);
+    CHECK(arg_drawer(r, message, 0) == "");
+    CHECK(arg_name(r, message, 0) == "App");
+    CHECK(g_exec.reply_message(message));
+    CHECK(r.workbench.remove_app_icon(app_icon));
+    g_icon.free_object(object);
+
+    // Once both registrations are gone the window takes nothing.
+    CHECK(r.workbench.remove_app_window(handle));
+    CHECK(r.workbench.remove_app_window(again));
+    r.drag(w.tools, at.left + 3, at.top + 3, 420, 70);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    CHECK(logged("workbench: Proj dropped nowhere"));
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    g_intuition.close_window(window);
+    g_exec.delete_port(port);
+}
+
 void an_app_icon_without_a_port_sends_nothing() {
     Rig r;
     r.workbench.open_desktop();
@@ -9566,6 +9677,7 @@ int main() {
     app_registrations_add_and_remove();
     opening_an_app_icon_sends_its_application_a_message();
     an_app_icon_without_a_port_sends_nothing();
+    icons_dropped_on_an_app_window_are_told_to_its_application();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();

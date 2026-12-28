@@ -321,6 +321,7 @@ public:
         u32 user = 0;
         u32 port = 0;        // where its AppMessages go; 0 sends none
         u32 icon = kNoIcon;  // the backdrop icon an AppIcon drew
+        u32 window = 0;      // an AppWindow's Window
     };
 
     // An AppMessage until its reply comes back.
@@ -1185,6 +1186,8 @@ private:
     App* find_app(u32 handle, AppKind kind);
     void drop_app_icon(const App& app);
     const App* app_of_icon(u32 icon) const;
+    // What the icons of the window are in an AppMessage, in their order.
+    std::vector<AppArg> app_args(u32 window_id, const std::vector<u32>& icons) const;
     // Sends the application an AppMessage of its kind. x and y are where
     // icons were dropped in its window and when_us the time it says.
     void send_app_message(const App& app, const std::vector<AppArg>& args, i32 x, i32 y,
@@ -1270,6 +1273,7 @@ private:
     SlotList<RunningTool> tools_;
     SlotList<App> apps_{kMaxApps};
     SlotList<SentAppMessage> app_messages_;
+    u64 event_us_ = 0;  // when the window message in hand was sent
     IconDrag drag_{};
     BoxDrag box_{};
     // The icon a double click opens when its second press comes up, and
