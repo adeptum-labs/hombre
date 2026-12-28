@@ -331,6 +331,8 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::UnlockPubScreenList, IntuitionNatives::unlock_pub_screen_list,
      "UnlockPubScreenList"},
     {intuition_lvo::NextPubScreen, IntuitionNatives::next_pub_screen, "NextPubScreen"},
+    {intuition_lvo::SetPubScreenModes, IntuitionNatives::set_pub_screen_modes,
+     "SetPubScreenModes"},
     {intuition_lvo::GetDefaultPubScreen, IntuitionNatives::get_default_pub_screen,
      "GetDefaultPubScreen"},
     {intuition_lvo::SetDefaultPubScreen, IntuitionNatives::set_default_pub_screen,
@@ -409,6 +411,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     pub_screen_list_ = 0;
     pub_screens_.clear();
     pub_default_ = 0;
+    pub_modes_ = 0;
     reply_port_ = 0;
     active_window_ = 0;
     pressed_gadget_window_ = 0;

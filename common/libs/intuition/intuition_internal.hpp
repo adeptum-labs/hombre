@@ -1010,6 +1010,7 @@ struct IntuitionNatives {
 
     static void next_pub_screen(void* ctx, Machine& m);
     static void get_default_pub_screen(void* ctx, Machine& m);
+    static void set_pub_screen_modes(void* ctx, Machine& m);
     static void set_default_pub_screen(void* ctx, Machine& m);
 
     static void get_screen_data(void* ctx, Machine& m);

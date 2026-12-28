@@ -333,6 +333,14 @@ void IntuitionNatives::get_default_pub_screen(void* ctx, Machine& m) {
     native::set_result(m, g.pub_default_);
 }
 
+// SetPubScreenModes(modes D0): takes the new modes, all 16 bits of them, and
+// gives the ones before.
+void IntuitionNatives::set_pub_screen_modes(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    const u16 modes = static_cast<u16>(m.cpu.d[0]);
+    native::set_result(m, std::exchange(g.pub_modes_, modes));
+}
+
 // PubScreenStatus(screen A0, flags D0): makes the public screen private
 // or public again; bit 0 of D0 on success, clear for a screen that is not a
 // public one and for one that visitors keep from being private.

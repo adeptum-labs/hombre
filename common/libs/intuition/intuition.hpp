@@ -1817,6 +1817,7 @@ private:
     u32 pub_screen_list_ = 0;       // LockPubScreenList's List
     std::vector<u32> pub_screens_;  // the public screens in the order they opened
     u32 pub_default_ = 0;           // what SetDefaultPubScreen chose, 0 for nothing
+    u16 pub_modes_ = 0;             // what SetPubScreenModes set
     u32 reply_port_ = 0;
     u32 active_window_ = 0;
     u32 pressed_gadget_window_ = 0;

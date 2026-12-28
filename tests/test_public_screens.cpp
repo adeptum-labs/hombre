@@ -140,6 +140,11 @@ struct Rig : GfxRig {
         return lib(intuition_lvo::GetDefaultPubScreen);
     }
 
+    u32 set_modes(u32 modes) {
+        cpu().d[0] = modes;
+        return lib(intuition_lvo::SetPubScreenModes);
+    }
+
     // The psn_VisitorCount of the public screen.
     u32 visitor_count(u32 screen) {
         for (const u32 node : nodes()) {
@@ -349,6 +354,14 @@ void next_pub_screen_goes_round_the_list() {
     CHECK(r.read_str(kBuffer) == "untouched");
 }
 
+void set_pub_screen_modes_gives_the_modes_before() {
+    Rig r;
+    CHECK_EQ(r.set_modes(3), 0u);
+    CHECK_EQ(r.set_modes(0x1234FFFF), 3u);
+    CHECK_EQ(r.set_modes(1), 0xFFFFu);
+    CHECK_EQ(r.set_modes(0), 1u);
+}
+
 }
 
 int main() {
@@ -361,5 +374,6 @@ int main() {
     the_default_public_screen_can_be_another();
     a_default_public_screen_that_goes_leaves_the_workbench();
     next_pub_screen_goes_round_the_list();
+    set_pub_screen_modes_gives_the_modes_before();
     return check::finish("test_public_screens");
 }
