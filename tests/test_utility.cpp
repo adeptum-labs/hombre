@@ -691,6 +691,148 @@ void tag_lists_are_edited_cloned_and_freed() {
     CHECK_EQ(g_exec.free_bytes(), before);
 }
 
+void structures_are_packed_and_unpacked_by_tags() {
+    Rig r;
+    constexpr u32 kWord = 0x08000000;
+    constexpr u32 kLong = 0x10000000;
+    constexpr u32 kBit = 0x18000000;
+    constexpr u32 kSigned = 0x80000000;
+    constexpr u32 kPackOnly = 0x40000000;
+    constexpr u32 kUnpackOnly = 0x20000000;
+    constexpr u32 kExists = 0x04000000;
+    const auto entry = [](u32 flags, u32 tag, u32 bit, u32 offset) {
+        return flags | (tag << 16) | (bit << 13) | offset;
+    };
+    const u32 base = kTagUser + 100;
+    const u32 table = kData + 0x700;
+    const u32 pack = kData + 0x800;
+    const u32 list = kData + 0x900;
+    const u32 results = kData + 0xA00;
+
+    // Tags 1 to 9 of the first base and tags 1 to 3 of the second, over a
+    // structure of 28 bytes.
+    r.put32(table, base);
+    r.put32(table + 4, entry(kLong, 1, 0, 0));
+    r.put32(table + 8, entry(kWord, 2, 0, 4));
+    r.put32(table + 12, entry(0, 3, 0, 6));
+    r.put32(table + 16, entry(kWord | kSigned, 4, 0, 8));
+    r.put32(table + 20, entry(kSigned, 5, 0, 10));
+    r.put32(table + 24, entry(kBit, 6, 3, 11));
+    r.put32(table + 28, entry(kBit | kSigned, 7, 4, 11));
+    r.put32(table + 32, entry(kBit | kExists, 8, 0, 12));
+    r.put32(table + 36, entry(kBit | kExists | kSigned, 9, 1, 12));
+    r.put32(table + 40, 0xFFFFFFFF);
+    r.put32(table + 44, kTagUser + 500);
+    r.put32(table + 48, entry(kWord, 1, 0, 16));
+    r.put32(table + 52, entry(kWord, 1, 0, 18));
+    r.put32(table + 56, entry(kLong | kUnpackOnly, 2, 0, 20));
+    r.put32(table + 60, entry(kLong | kPackOnly, 3, 0, 24));
+    r.put32(table + 64, 0);
+
+    r.tags(list, {{base + 1, 0x11223344},
+                  {base + 2, 0xAAAABBBB},
+                  {base + 3, 0xCCCCCCDD},
+                  {base + 4, 0xFFFFFFFE},
+                  {base + 5, 0xFFFFFFFD},
+                  {base + 6, 5},
+                  {base + 7, 5},
+                  {base + 8, 0},
+                  {base + 9, 0},
+                  {kTagUser + 501, 0x7777},
+                  {kTagUser + 502, 0x1234},
+                  {kTagUser + 503, 0x4321},
+                  {base + 1, 0x55},  // the first of its tag is the one
+                  {TAG_DONE, 0}});
+    auto packed = [&](u32 tags_at) {
+        r.cpu().a[0] = pack;
+        r.cpu().a[1] = table;
+        r.cpu().a[2] = tags_at;
+        return r.result(utility_lvo::PackStructureTags);
+    };
+    auto filled = [&](u32 v) {
+        for (u32 i = 0; i < 28; ++i) {
+            r.put8(pack + i, v);
+        }
+    };
+
+    // A bit is set or cleared in what is there, and a tag with EXISTS counts
+    // as true whatever its data.
+    filled(0xFF);
+    CHECK_EQ(packed(list), 12u);
+    CHECK_EQ(r.get32(pack), 0x11223344u);
+    CHECK_EQ(r.get32(pack + 4), 0xBBBBDDFFu);
+    CHECK_EQ(r.get32(pack + 8), 0xFFFEFDEFu);
+    CHECK_EQ(r.get32(pack + 12), 0xFDFFFFFFu);
+    CHECK_EQ(r.get32(pack + 16), 0x77777777u);
+    CHECK_EQ(r.get32(pack + 20), 0xFFFFFFFFu);  // unpack only
+    CHECK_EQ(r.get32(pack + 24), 0x00004321u);  // pack only, of the second base
+
+    filled(0);
+    CHECK_EQ(packed(list), 12u);
+    CHECK_EQ(r.get32(pack), 0x11223344u);
+    CHECK_EQ(r.get32(pack + 4), 0xBBBBDD00u);
+    CHECK_EQ(r.get32(pack + 8), 0xFFFEFD08u);
+    CHECK_EQ(r.get32(pack + 12), 0x01000000u);
+    CHECK_EQ(r.get32(pack + 16), 0x77777777u);
+    CHECK_EQ(r.get32(pack + 20), 0u);
+    CHECK_EQ(r.get32(pack + 24), 0x00004321u);
+
+    // A tag the list lacks changes nothing and is not counted.
+    const u32 few = r.tags(kData + 0x980, {{base + 6, 0}, {base + 7, 0}, {TAG_DONE, 0}});
+    filled(0xFF);
+    CHECK_EQ(packed(few), 2u);
+    CHECK_EQ(r.get8(pack + 11), 0xF7u);
+    CHECK_EQ(r.get32(pack), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(pack + 24), 0xFFFFFFFFu);
+
+    // No list at all.
+    CHECK_EQ(packed(0), 0u);
+
+    // Unpack writes a long of its own at the address in ti_Data.
+    r.put32(pack, 0x89ABCDEF);
+    r.put32(pack + 4, 0x8001F0FF);
+    r.put32(pack + 8, 0x8002FE18);
+    r.put32(pack + 12, 0x03000000);
+    r.put32(pack + 16, 0x11112222);
+    r.put32(pack + 20, 0xDEADBEEF);
+    r.put32(pack + 24, 0xCAFEBABE);
+    for (u32 i = 0; i < 13; ++i) {
+        r.put32(results + i * 4, 0x5A5A5A5A);
+    }
+    r.tags(list, {{base + 1, results},
+                  {base + 2, results + 4},
+                  {base + 3, results + 8},
+                  {base + 4, results + 12},
+                  {base + 5, results + 16},
+                  {base + 6, results + 20},
+                  {base + 7, results + 24},
+                  {base + 8, results + 28},
+                  {base + 9, results + 32},
+                  {kTagUser + 501, results + 36},
+                  {kTagUser + 502, results + 40},
+                  {kTagUser + 503, results + 44},
+                  {base + 1, results + 48},  // the first of its tag is the one
+                  {TAG_DONE, 0}});
+    r.cpu().a[0] = pack;
+    r.cpu().a[1] = table;
+    r.cpu().a[2] = list;
+    CHECK_EQ(r.result(utility_lvo::UnpackStructureTags), 12u);
+    CHECK_EQ(r.get32(results), 0x89ABCDEFu);
+    CHECK_EQ(r.get32(results + 4), 0x00008001u);
+    CHECK_EQ(r.get32(results + 8), 0x000000F0u);
+    CHECK_EQ(r.get32(results + 12), 0xFFFF8002u);
+    CHECK_EQ(r.get32(results + 16), 0xFFFFFFFEu);
+    CHECK_EQ(r.get32(results + 20), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(results + 24), 0u);
+    CHECK_EQ(r.get32(results + 28), 0xFFFFFFFFu);
+    CHECK_EQ(r.get32(results + 32), 0u);
+    CHECK_EQ(r.get32(results + 36), 0x00002222u);  // the word at 18, the last of its tag
+    CHECK_EQ(r.get32(results + 40), 0xDEADBEEFu);  // unpack only
+    CHECK_EQ(r.get32(results + 44), 0x5A5A5A5Au);  // no entry has its tag
+    CHECK_EQ(r.get32(results + 48), 0x5A5A5A5Au);  // the second item of its tag
+    CHECK(g_lines.empty());
+}
+
 void tag_changes_are_filtered_and_applied() {
     Rig r;
     // FilterTagChanges: a change that gives a tag the data the original has
@@ -779,6 +921,7 @@ void tag_changes_are_filtered_and_applied() {
 
 int main() {
     tag_lists_are_edited_cloned_and_freed();
+    structures_are_packed_and_unpacked_by_tags();
     tag_changes_are_filtered_and_applied();
     named_objects_live_in_name_spaces();
     utility_base_is_built();

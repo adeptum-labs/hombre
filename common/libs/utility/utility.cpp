@@ -534,6 +534,121 @@ void apply_tag_changes(void*, Machine& m) {
     }
 }
 
+// The flags of an entry of a pack table.
+constexpr u32 kPackSigned = 0x80000000;
+constexpr u32 kPackOnly = 0x40000000;
+constexpr u32 kUnpackOnly = 0x20000000;
+constexpr u32 kPackExists = 0x04000000;
+enum : u32 { kPackByte, kPackWord, kPackLong, kPackBit };
+
+// Goes through a pack table and calls each(entry, data) for every entry
+// without a bit of skip whose tag the list has. The number of those.
+template <typename Each>
+u32 for_packed_tags(Bus& b, u32 table, u32 list, u32 skip, Each each) {
+    u32 base = b.r32(table);
+    u32 at = table + 4;
+    u32 count = 0;
+    for (u32 budget = tags::kMaxTagItems; budget != 0 && b.ok(); --budget) {
+        const u32 entry = b.r32(at);
+        at += 4;
+        if (!b.ok() || entry == 0) {
+            break;
+        }
+        if (entry == 0xFFFFFFFF) {
+            base = b.r32(at);
+            at += 4;
+            continue;
+        }
+        if ((entry & skip) != 0) {
+            continue;
+        }
+        const u32 item = find_tag(b, base + ((entry >> 16) & 0x3FF), list);
+        if (item == 0) {
+            continue;
+        }
+        each(entry, b.r32(item + ti_Data));
+        ++count;
+    }
+    return count;
+}
+
+// PackStructureTags(pack A0, table A1, tags A2): the low byte, word or long
+// of the data of every entry the list has, and a bit set when the data is
+// not 0. The number of entries carried out.
+void pack_structure_tags(void*, Machine& m) {
+    Bus b(m);
+    const u32 pack = m.cpu.a[0];
+    const u32 count = for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kUnpackOnly,
+                                      [&](u32 entry, u32 data) {
+                                          const u32 at = pack + (entry & 0x1FFF);
+                                          switch ((entry >> 27) & 3) {
+                                          case kPackByte:
+                                              b.w8(at, data & 0xFF);
+                                              break;
+                                          case kPackWord:
+                                              b.w16(at, data & 0xFFFF);
+                                              break;
+                                          case kPackLong:
+                                              b.w32(at, data);
+                                              break;
+                                          default: {
+                                              const u32 bit = 1u << ((entry >> 13) & 7);
+                                              const bool on =
+                                                  (data != 0 || (entry & kPackExists) != 0) !=
+                                                  ((entry & kPackSigned) != 0);
+                                              const u32 old = b.r8(at);
+                                              b.w8(at, on ? old | bit : old & ~bit & 0xFF);
+                                          }
+                                          }
+                                      });
+    if (b.ok()) {
+        native::set_result(m, count);
+    }
+}
+
+// UnpackStructureTags(pack A0, table A1, tags A2): a long at the address in
+// ti_Data of every entry the list has, the byte and word of the structure
+// widened and a bit giving 0xFFFFFFFF or 0. The number of those.
+void unpack_structure_tags(void*, Machine& m) {
+    Bus b(m);
+    const u32 pack = m.cpu.a[0];
+    const u32 count = for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kPackOnly,
+                                      [&](u32 entry, u32 to) {
+                                          const u32 at = pack + (entry & 0x1FFF);
+                                          const bool is_signed = (entry & kPackSigned) != 0;
+                                          u32 value = 0;
+                                          switch ((entry >> 27) & 3) {
+                                          case kPackByte:
+                                              value = b.r8(at);
+                                              if (is_signed) {
+                                                  value = static_cast<u32>(
+                                                      static_cast<i32>(static_cast<i8>(value)));
+                                              }
+                                              break;
+                                          case kPackWord:
+                                              value = b.r16(at);
+                                              if (is_signed) {
+                                                  value = static_cast<u32>(
+                                                      static_cast<i32>(static_cast<i16>(value)));
+                                              }
+                                              break;
+                                          case kPackLong:
+                                              value = b.r32(at);
+                                              break;
+                                          default:
+                                              value =
+                                                  (((b.r8(at) >> ((entry >> 13) & 7)) & 1) != 0) !=
+                                                          is_signed
+                                                      ? 0xFFFFFFFF
+                                                      : 0;
+                                          }
+                                          b.w32(to, value);
+                                      });
+    if (b.ok()) {
+        native::set_result(m, count);
+    }
+}
+
 // AllocateTagItems(count D0): a cleared list of so many items.
 void allocate_tag_items(void* ctx, Machine& m) {
     Bus b(m);
@@ -661,6 +776,8 @@ constexpr UtilityFunction kUtilityFunctions[] = {
     {utility_lvo::ToUpper, to_upper, "ToUpper"},
     {utility_lvo::ToLower, to_lower, "ToLower"},
     {utility_lvo::ApplyTagChanges, apply_tag_changes, "ApplyTagChanges"},
+    {utility_lvo::PackStructureTags, pack_structure_tags, "PackStructureTags"},
+    {utility_lvo::UnpackStructureTags, unpack_structure_tags, "UnpackStructureTags"},
     {utility_lvo::AddNamedObject, UtilityOps::add_named_object, "AddNamedObject"},
     {utility_lvo::AllocNamedObjectA, UtilityOps::alloc_named_object, "AllocNamedObjectA"},
     {utility_lvo::AttemptRemNamedObject, UtilityOps::attempt_rem_named_object,

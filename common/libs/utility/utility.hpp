@@ -37,10 +37,11 @@
 // ApplyTagChanges, TagInArray) and the tag list allocators (AllocateTagItems,
 // CloneTagItems, RefreshTagItemClones, FreeTagItems), the date conversions
 // (Amiga2Date, Date2Amiga, CheckDate), the case-blind string functions
-// (Stricmp, Strnicmp, ToUpper, ToLower), the named objects and their name
-// spaces, and GetUniqueID. Case follows ISO 8859-1, as the library does
-// without a locale. Every other vector logs "utility: unimplemented LVO
-// -<n>" and ends the run with Unimplemented.
+// (Stricmp, Strnicmp, ToUpper, ToLower), the structures PackStructureTags
+// and UnpackStructureTags pack and unpack by tag, the named objects and
+// their name spaces, and GetUniqueID. Case follows ISO 8859-1, as the
+// library does without a locale. Every other vector logs "utility:
+// unimplemented LVO -<n>" and ends the run with Unimplemented.
 //
 // A NamedObject's public part is no_Object, the user space it was made
 // with; the rest of its block is this library's: its name, its place in a
