@@ -491,6 +491,49 @@ void map_tags(void*, Machine& m) {
     }
 }
 
+// FilterTagChanges(changes A0, original A1, apply D0): a change that gives
+// a tag the data it has in the original becomes TAG_IGNORE. With apply the
+// other changes are written into the original.
+void filter_tag_changes(void*, Machine& m) {
+    Bus b(m);
+    u32 at = m.cpu.a[0];
+    u32 budget = tags::kMaxTagItems;
+    for (;;) {
+        const u32 item = next_tag(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        const u32 old = find_tag(b, b.r32(item + ti_Tag), m.cpu.a[1]);
+        if (old == 0) {
+            continue;
+        }
+        const u32 data = b.r32(item + ti_Data);
+        if (b.r32(old + ti_Data) == data) {
+            b.w32(item + ti_Tag, TAG_IGNORE);
+        } else if (m.cpu.d[0] != 0) {
+            b.w32(old + ti_Data, data);
+        }
+    }
+}
+
+// ApplyTagChanges(list A0, changes A1): each item of the list takes the
+// data of the first change with its tag.
+void apply_tag_changes(void*, Machine& m) {
+    Bus b(m);
+    u32 at = m.cpu.a[0];
+    u32 budget = tags::kMaxTagItems;
+    for (;;) {
+        const u32 item = next_tag(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        const u32 change = find_tag(b, b.r32(item + ti_Tag), m.cpu.a[1]);
+        if (change != 0) {
+            b.w32(item + ti_Data, b.r32(change + ti_Data));
+        }
+    }
+}
+
 // AllocateTagItems(count D0): a cleared list of so many items.
 void allocate_tag_items(void* ctx, Machine& m) {
     Bus b(m);
@@ -594,6 +637,7 @@ constexpr UtilityFunction kUtilityFunctions[] = {
     {utility_lvo::FindTagItem, find_tag_item, "FindTagItem"},
     {utility_lvo::GetTagData, get_tag_data, "GetTagData"},
     {utility_lvo::NextTagItem, next_tag_item, "NextTagItem"},
+    {utility_lvo::FilterTagChanges, filter_tag_changes, "FilterTagChanges"},
     {utility_lvo::PackBoolTags, pack_bool_tags, "PackBoolTags"},
     {utility_lvo::MapTags, map_tags, "MapTags"},
     {utility_lvo::AllocateTagItems, allocate_tag_items, "AllocateTagItems"},
@@ -616,6 +660,7 @@ constexpr UtilityFunction kUtilityFunctions[] = {
     {utility_lvo::Strnicmp, strnicmp, "Strnicmp"},
     {utility_lvo::ToUpper, to_upper, "ToUpper"},
     {utility_lvo::ToLower, to_lower, "ToLower"},
+    {utility_lvo::ApplyTagChanges, apply_tag_changes, "ApplyTagChanges"},
     {utility_lvo::AddNamedObject, UtilityOps::add_named_object, "AddNamedObject"},
     {utility_lvo::AllocNamedObjectA, UtilityOps::alloc_named_object, "AllocNamedObjectA"},
     {utility_lvo::AttemptRemNamedObject, UtilityOps::attempt_rem_named_object,

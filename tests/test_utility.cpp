@@ -135,12 +135,12 @@ void utility_base_is_built() {
 
 void unimplemented_vectors_are_logged() {
     Rig r;
-    CHECK_EQ(r.call(54), ExitReason::Unimplemented);  // FilterTagChanges
-    CHECK(logged("utility: unimplemented LVO -54"));
-    CHECK_EQ(r.cpu().pc, r.base() - 54);
+    CHECK_EQ(r.call(108), ExitReason::Unimplemented);  // private
+    CHECK(logged("utility: unimplemented LVO -108"));
+    CHECK_EQ(r.cpu().pc, r.base() - 108);
     g_lines.clear();
-    CHECK_EQ(r.call(186), ExitReason::Unimplemented);  // ApplyTagChanges
-    CHECK(logged("utility: unimplemented LVO -186"));
+    CHECK_EQ(r.call(114), ExitReason::Unimplemented);  // private
+    CHECK(logged("utility: unimplemented LVO -114"));
 }
 
 void get_tag_data_and_find_tag_item() {
@@ -691,8 +691,95 @@ void tag_lists_are_edited_cloned_and_freed() {
     CHECK_EQ(g_exec.free_bytes(), before);
 }
 
+void tag_changes_are_filtered_and_applied() {
+    Rig r;
+    // FilterTagChanges: a change that gives a tag the data the original has
+    // becomes TAG_IGNORE.
+    const u32 change = r.tags(kData, {{kTagUser + 1, 10},
+                                      {kTagUser + 2, 20},
+                                      {kTagUser + 3, 30},
+                                      {kTagUser + 1, 11},
+                                      {TAG_DONE, 0}});
+    const u32 original = r.tags(kData + 0x100, {{kTagUser + 1, 10},
+                                                 {kTagUser + 2, 99},
+                                                 {TAG_IGNORE, 5},
+                                                 {kTagUser + 4, 40},
+                                                 {TAG_DONE, 0}});
+    r.cpu().a[0] = change;
+    r.cpu().a[1] = original;
+    r.cpu().d[0] = 0;
+    CHECK_EQ(r.call(utility_lvo::FilterTagChanges), ExitReason::Halt);
+    CHECK_EQ(r.get32(change), TAG_IGNORE);
+    CHECK_EQ(r.get32(change + 8), kTagUser + 2);
+    CHECK_EQ(r.get32(change + 12), 20u);
+    CHECK_EQ(r.get32(change + 16), kTagUser + 3);
+    CHECK_EQ(r.get32(change + 24), kTagUser + 1);
+    CHECK_EQ(r.get32(change + 28), 11u);
+    CHECK_EQ(r.get32(change + 32), TAG_DONE);
+    // Without apply the original is left as it was.
+    CHECK_EQ(r.get32(original), kTagUser + 1);
+    CHECK_EQ(r.get32(original + 4), 10u);
+    CHECK_EQ(r.get32(original + 12), 99u);
+    CHECK_EQ(r.get32(original + 24), kTagUser + 4);
+    CHECK_EQ(r.get32(original + 28), 40u);
+
+    // With apply the changes the original does not have go into it.
+    r.tags(kData, {{kTagUser + 1, 10}, {kTagUser + 2, 20}, {kTagUser + 3, 30},
+                   {kTagUser + 1, 11}, {TAG_DONE, 0}});
+    r.tags(kData + 0x100, {{kTagUser + 1, 10}, {kTagUser + 2, 99}, {TAG_IGNORE, 5},
+                           {kTagUser + 4, 40}, {TAG_DONE, 0}});
+    r.cpu().a[0] = change;
+    r.cpu().a[1] = original;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(utility_lvo::FilterTagChanges), ExitReason::Halt);
+    CHECK_EQ(r.get32(change), TAG_IGNORE);
+    CHECK_EQ(r.get32(change + 28), 11u);
+    CHECK_EQ(r.get32(original), kTagUser + 1);
+    CHECK_EQ(r.get32(original + 4), 11u);
+    CHECK_EQ(r.get32(original + 12), 20u);
+    CHECK_EQ(r.get32(original + 28), 40u);
+
+    // A null list on either side changes nothing and does not fault.
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = original;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(utility_lvo::FilterTagChanges), ExitReason::Halt);
+    r.cpu().a[0] = change;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.call(utility_lvo::FilterTagChanges), ExitReason::Halt);
+    CHECK_EQ(r.get32(change), TAG_IGNORE);
+
+    // ApplyTagChanges: every item of the list takes the data of the first
+    // change with its tag.
+    const u32 list = r.tags(kData + 0x200, {{kTagUser + 1, 1},
+                                            {kTagUser + 2, 2},
+                                            {kTagUser + 1, 3},
+                                            {kTagUser + 9, 9},
+                                            {TAG_DONE, 0}});
+    const u32 changes = r.tags(kData + 0x300, {{kTagUser + 1, 10},
+                                               {kTagUser + 2, 20},
+                                               {kTagUser + 1, 33},
+                                               {TAG_DONE, 0}});
+    r.cpu().a[0] = list;
+    r.cpu().a[1] = changes;
+    CHECK_EQ(r.call(utility_lvo::ApplyTagChanges), ExitReason::Halt);
+    CHECK_EQ(r.get32(list), kTagUser + 1);
+    CHECK_EQ(r.get32(list + 4), 10u);
+    CHECK_EQ(r.get32(list + 12), 20u);
+    CHECK_EQ(r.get32(list + 20), 10u);
+    CHECK_EQ(r.get32(list + 28), 9u);
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.call(utility_lvo::ApplyTagChanges), ExitReason::Halt);
+    r.cpu().a[0] = list;
+    r.cpu().a[1] = 0;
+    CHECK_EQ(r.call(utility_lvo::ApplyTagChanges), ExitReason::Halt);
+    CHECK_EQ(r.get32(list + 4), 10u);
+    CHECK(g_lines.empty());
+}
+
 int main() {
     tag_lists_are_edited_cloned_and_freed();
+    tag_changes_are_filtered_and_applied();
     named_objects_live_in_name_spaces();
     utility_base_is_built();
     unimplemented_vectors_are_logged();
