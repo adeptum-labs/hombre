@@ -114,6 +114,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
             // left as it is.
         } else if (gtype == ndk::GTYP_PROPGADGET) {
             draw_prop_gadget(*graphics_, b, w, gadget, pens);
+            ghost_disabled(b, w, gadget, load_prop_geometry(b, w, gadget).box);
         } else if (gtype == ndk::GTYP_BOOLGADGET) {
             draw_bool_gadget(b, window, w.rp, gadget);
         } else if (gtype == ndk::GTYP_CUSTOMGADGET) {
@@ -123,6 +124,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
             }
         } else if (gtype == ndk::GTYP_STRGADGET) {
             draw_string_gadget(b, window, w.rp, gadget);
+            ghost_disabled(b, w, gadget, resolve_gadget_box(b, w, gadget));
         } else {
             log_unhandled_gadget_type(gtype);
         }
@@ -215,6 +217,16 @@ void Intuition::ghost_box(Bus& b, u32 window, u32 rp, const Rect& box) {
     graphics_->set_pens(rp, fg, bg, mode);
     b.w32(rp + ndk::rp_AreaPtrn, pattern);
     end_batch();
+}
+
+// A disabled string or proportional gadget is ghosted as a boolean one is.
+// gadtools shows its own as disabled itself.
+void Intuition::ghost_disabled(Bus& b, const WindowView& w, u32 gadget, const Rect& box) {
+    const u32 flags = b.r16(gadget + ndk::gg_Flags);
+    const u32 type = b.r16(gadget + ndk::gg_GadgetType);
+    if (b.ok() && (flags & ndk::GFLG_DISABLED) != 0 && (type & ndk::GTYP_GADTOOLS) == 0) {
+        ghost_box(b, w.window, w.rp, box);
+    }
 }
 
 // A gadtools gadget gadtools draws; true when it did. It places them in

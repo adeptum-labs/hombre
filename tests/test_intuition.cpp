@@ -6502,6 +6502,36 @@ void a_requester_draws_its_string_and_prop_gadgets() {
     CHECK_EQ(q.pixel(105, 41), 0u);
 }
 
+// OffGadget dots a disabled string or proportional gadget with the
+// window's detail pen as it does a boolean one, and OnGadget takes the dots
+// away.
+void a_disabled_string_or_prop_gadget_is_ghosted() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.put8(q.window + wd_DetailPen, 1);
+    q.request(q.req);
+    // The dots stand at x mod 4 = 1 in the window's even rows. The string's
+    // field is empty at 81,14 and the bar's track at 105,50 of the requester,
+    // which are 101,34 and 125,70 of the window.
+    const auto dotted = [&](u32 gadget, i32 x, i32 y) {
+        const u32 plain = q.pixel(x, y);
+        CHECK(plain != 1);
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = q.window;
+        r.cpu().a[2] = q.req;
+        r.call(Base::Intuition, intuition_lvo::OffGadget);
+        CHECK_EQ(q.pixel(x, y), 1u);
+        CHECK_EQ(q.pixel(x + 1, y), plain);
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = q.window;
+        r.cpu().a[2] = q.req;
+        r.call(Base::Intuition, intuition_lvo::OnGadget);
+        CHECK_EQ(q.pixel(x, y), plain);
+    };
+    dotted(q.text[0], 81, 14);
+    dotted(q.bar, 105, 50);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -16906,6 +16936,7 @@ int main() {
     a_toggle_gadget_keeps_its_state();
     a_toggle_gadget_of_a_requester_keeps_its_state();
     a_requester_draws_its_string_and_prop_gadgets();
+    a_disabled_string_or_prop_gadget_is_ghosted();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();
