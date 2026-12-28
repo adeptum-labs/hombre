@@ -6759,6 +6759,51 @@ void activate_gadget_reaches_the_newest_requester() {
     q.hears_nothing();
 }
 
+// The knob of a requester's proportional gadget follows the pointer, and a
+// press beside it moves it by its body. Both report as in a window.
+void a_prop_gadget_of_a_requester_is_dragged() {
+    RequesterRig q(IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE);
+    GfxRig& r = q.r;
+    r.put16(q.bar + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE | GACT_FOLLOWMOUSE);
+    r.put16(q.slide + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    q.request(q.req);
+    q.press(105, 20);
+    q.hears(IDCMP_GADGETDOWN, q.bar);
+    CHECK((r.get16(q.bar_info + pi_Flags) & KNOBHIT) != 0);
+    CHECK((r.get16(q.bar + gg_Flags) & GFLG_SELECTED) != 0);
+    // The held knob is in the fill pen. It has 30 rows to go.
+    CHECK_EQ(q.pixel(105, 20), 3u);
+    q.move(105, 35);
+    q.hears(IDCMP_MOUSEMOVE, q.bar);
+    CHECK_EQ(r.get16(q.bar_info + pi_VertPot), (MAXPOT + 1) / 2);
+    CHECK_EQ(q.pixel(105, 25), 0u);
+    CHECK_EQ(q.pixel(105, 26), 2u);
+    CHECK_EQ(q.pixel(105, 40), 3u);
+    // Far below it the knob stops at the end.
+    q.move(105, 100);
+    q.hears(IDCMP_MOUSEMOVE, q.bar);
+    CHECK_EQ(r.get16(q.bar_info + pi_VertPot), MAXPOT);
+    q.release(105, 100);
+    q.hears(IDCMP_GADGETUP, q.bar);
+    q.hears_nothing();
+    CHECK_EQ(r.get16(q.bar_info + pi_Flags) & KNOBHIT, 0u);
+    CHECK_EQ(r.get16(q.bar + gg_Flags) & GFLG_SELECTED, 0u);
+    CHECK_EQ(q.pixel(105, 60), 0u);
+
+    // Beside the lying one's knob: down and up at the press.
+    q.press(80, 56);
+    q.hears(IDCMP_GADGETDOWN, q.slide);
+    q.hears(IDCMP_GADGETUP, q.slide);
+    CHECK_EQ(r.get16(q.slide_info + pi_HorizPot), MAXBODY / 4);
+    q.release(80, 56);
+    q.hears_nothing();
+
+    r.put16(q.slide + gg_Flags, GFLG_GADGHNONE | GFLG_DISABLED);
+    q.click(80, 56);
+    q.hears_nothing();
+    CHECK_EQ(r.get16(q.slide_info + pi_HorizPot), MAXBODY / 4);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -17170,6 +17215,7 @@ int main() {
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();
     activate_gadget_reaches_the_newest_requester();
+    a_prop_gadget_of_a_requester_is_dragged();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

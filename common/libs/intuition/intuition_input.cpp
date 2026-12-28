@@ -830,7 +830,7 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
                     light_bar_button(true);
                     left_press_consumed = true;
                 } else if (!dragging && blocked(hit)) {
-                    if (hit_string_gadget(b, hit, x, y) ||
+                    if (hit_string_gadget(b, hit, x, y) || hit_prop_gadget(b, hit, x, y) ||
                         !hit_requester_gadget(b, hit, x, y)) {
                         pressed_gadget_window_ = hit;
                         pressed_gadget_ = GadgetKind::Taken;

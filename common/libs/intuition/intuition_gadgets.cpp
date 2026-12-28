@@ -717,7 +717,7 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
         return false;
     }
     const ScreenRecord* srec = find_screen_record(rec->screen);
-    const WindowView w = load_window(b, window);
+    const WindowView w = press_view(b, window);
     if (srec == nullptr || !w.ok) {
         return false;
     }
@@ -840,7 +840,7 @@ void Intuition::drag_prop(i32 x, i32 y) {
         return;
     }
     const ScreenRecord* srec = find_screen_record(rec->screen);
-    WindowView w = load_window(b, drag_window_);
+    WindowView w = gadget_view(b, drag_window_, drag_gadget_);
     if (srec == nullptr || !w.ok) {
         return;
     }
@@ -904,7 +904,7 @@ void Intuition::end_prop_drag() {
         const WindowRecord* rec = find_window_record(window);
         const ScreenRecord* srec = rec != nullptr ? find_screen_record(rec->screen) : nullptr;
         if (srec != nullptr) {
-            WindowView w = load_window(b, window);
+            WindowView w = gadget_view(b, window, gadget);
             if (w.ok) {
                 w.rp = rec->rp;
                 draw_prop_gadget(*graphics_, b, w, gadget,
