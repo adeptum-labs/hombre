@@ -37,7 +37,7 @@ constexpr FunctionDef kCurrentDir{dos_lvo::CurrentDir, "CurrentDir", DosOps::cur
 constexpr const char* kShellInternalCommands[] = {
     "Ask", "Avail", "CD", "Echo", "EndCLI", "EndShell", "Execute", "FailAt", "Get", "Getenv",
     "NewCLI", "NewShell", "Path", "Prompt", "Resident", "Run", "Set", "Setenv", "Stack",
-    "Unset", "Unsetenv", "Why"};
+    "Unset", "Unsetenv", "Why", ".ket", ".bra", ".key"};
 
 // Writes one line of the Resident list: name in 27 columns, or with one
 // blank after a longer name, then value and a newline.

@@ -180,10 +180,11 @@ void variables_and_backquotes_expand() {
     CHECK(f.lines == (Lines{"SetEnv Workbench 40.42", "echo 40.42x", "echo today $unset $"}));
 }
 
-void dot_lines_are_ignored() {
+// Execute took its directives out before: what is left are commands.
+void dot_lines_run_as_commands() {
     FakeHost f;
-    f.run(".KEY name\n.BRA {\necho hi\n");
-    CHECK(f.lines == (Lines{"echo hi"}));
+    f.run(".KEY name\n.def x ; y\necho hi\n");
+    CHECK(f.lines == (Lines{".KEY name", ".def x", "echo hi"}));
 }
 
 }
@@ -199,6 +200,6 @@ int main() {
     skip_jumps_to_its_label_and_quit_ends();
     ctrl_d_stops_the_script();
     variables_and_backquotes_expand();
-    dot_lines_are_ignored();
+    dot_lines_run_as_commands();
     return check::finish("test_shell_script");
 }

@@ -208,6 +208,12 @@ bool ShellCommands::run(const char* word, const char* args) {
         return false;
     }
     const char* a = args != nullptr ? args : "";
+    // Execute obeys these before a script runs. Anywhere else they are
+    // commands that do nothing.
+    if (eq_nocase(word, ".KEY") || eq_nocase(word, ".BRA") || eq_nocase(word, ".KET")) {
+        dos_->set_return_code(0);
+        return true;
+    }
     if (eq_nocase(word, "AVAIL") || eq_nocase(word, "C:AVAIL")) {
         if (dos_->has_resident("Avail")) {
             return false;

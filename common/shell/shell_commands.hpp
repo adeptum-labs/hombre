@@ -34,8 +34,7 @@ using ShellPrint = void (*)(void* ctx, const char* text);
 
 // Internal AmigaDOS Shell commands (CD, ECHO, PATH, WHY, PROMPT, ASK, FAILAT,
 // STACK, SET, GET, UNSET, SETENV, GETENV, UNSETENV, RUN, NEWSHELL, NEWCLI,
-// ENDCLI, ENDSHELL,
-// RESIDENT, AVAIL, AMIGAPART)
+// ENDCLI, ENDSHELL, RESIDENT, AVAIL, AMIGAPART, .KEY, .BRA, .KET)
 // backed by a Dos instance and a text output callback.
 class ShellCommands {
 public:

@@ -364,8 +364,7 @@ u32 ScriptRunner::run(const char* text, u32 length) {
     u32 at = 0;
     while (at < length) {
         take_line(text, length, at, line);
-        if (line[0] == '\0' || line[0] == '.') {
-            // TODO: handle .KEY and the other dot directives.
+        if (line[0] == '\0') {
             continue;
         }
         if (host_.break_requested != nullptr && host_.break_requested(host_.ctx)) {

@@ -835,6 +835,23 @@ void resident_keeps_commands() {
     CHECK(out.empty());
 }
 
+// Outside Execute .KEY, .BRA and .KET are commands that do nothing; the
+// other directives are no commands at all.
+void key_bra_and_ket_do_nothing() {
+    Rig rig;
+    std::string out;
+    ShellCommands cmds(g_dos, print_sink, &out);
+    for (const char* word : {".key", ".BRA", ".Ket"}) {
+        g_dos.set_return_code(5);
+        CHECK(cmds.run(word, "a/A b"));
+        CHECK_EQ(g_dos.last_return_code(), 0u);
+    }
+    for (const char* word : {".def", ".dot", ".dollar", ".k", "."}) {
+        CHECK(!cmds.run(word, "a"));
+    }
+    CHECK(out.empty());
+}
+
 void avail_prints_the_classic_table() {
     Rig rig;
     std::string out;
@@ -977,6 +994,7 @@ void resident_lists() {
     CHECK(out.starts_with("NAME                       USECOUNT\n"));
     CHECK(out.find("Avail                      INTERNAL\n") != std::string::npos);
     CHECK(out.find("CD                         INTERNAL\n") != std::string::npos);
+    CHECK(out.find(".key                       INTERNAL\n") != std::string::npos);
     out.clear();
     CHECK(cmds.run("Resident", "RunMe C:RunMe"));
     CHECK_EQ(g_dos.last_return_code(), 0u);
@@ -1100,6 +1118,7 @@ int main() {
     newshell_without_a_hook_fails();
     endcli_ends_the_boot_shell();
     resident_keeps_commands();
+    key_bra_and_ket_do_nothing();
     avail_prints_the_classic_table();
     avail_switches_and_errors();
     avail_shows_high_memory();
