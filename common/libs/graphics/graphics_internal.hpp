@@ -276,6 +276,8 @@ struct GraphicsNatives {
 
     static void text_extent(void* ctx, Machine& m);
 
+    static void font_extent(void* ctx, Machine& m);
+
     static void text_fit(void* ctx, Machine& m);
 
     static void text(void* ctx, Machine& m);

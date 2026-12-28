@@ -2434,6 +2434,85 @@ void text_extent_reports_five_characters_of_the_8x8_font() {
     CHECK_EQ(r.get16(kExtent + 10), 1u);
 }
 
+using Words = std::vector<i32>;
+
+// A font of the three characters 'A' to 'C' at font, nine rows tall and six
+// above the baseline, with the given kern and space words. An empty list
+// leaves that table out of the font. The glyphs are four, ten and three
+// pixels wide; the fourth entry is the glyph after the last character.
+u32 make_span_font(GfxRig& r, u32 font, const Words& kern, const Words& space, u8 flags) {
+    constexpr u32 kLoc = kData + 0xE40;
+    constexpr u32 kSpace = kData + 0xE60;
+    constexpr u32 kKern = kData + 0xE80;
+    for (u32 i = 0; i < TextFont_SIZEOF; ++i) {
+        r.put8(font + i, 0);
+    }
+    r.put16(font + tf_YSize, 9);
+    r.put16(font + tf_XSize, 8);
+    r.put16(font + tf_Baseline, 6);
+    r.put8(font + tf_Flags, flags);
+    r.put8(font + tf_LoChar, 'A');
+    r.put8(font + tf_HiChar, 'C');
+    r.put32(font + tf_CharLoc, kLoc);
+    const u32 widths[4] = {4, 10, 3, 2};
+    for (u32 i = 0; i < 4; ++i) {
+        r.put32(kLoc + i * 4, widths[i]);
+    }
+    for (u32 i = 0; i < space.size(); ++i) {
+        r.put16(kSpace + i * 2, static_cast<u16>(space[i]));
+    }
+    for (u32 i = 0; i < kern.size(); ++i) {
+        r.put16(kKern + i * 2, static_cast<u16>(kern[i]));
+    }
+    if (!space.empty()) {
+        r.put32(font + tf_CharSpace, kSpace);
+    }
+    if (!kern.empty()) {
+        r.put32(font + tf_CharKern, kKern);
+    }
+    return font;
+}
+
+void font_extent_spans_every_character_of_the_font() {
+    GfxRig r;
+    make_surface(r, kBitmap, kRastPort);
+    const u32 topaz = r.get32(kRastPort + rp_Font);
+
+    auto extent = [&](u32 font) {
+        r.cpu().a[0] = font;
+        r.cpu().a[1] = kExtent;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FontExtent), ExitReason::Halt);
+        Words words;
+        for (u32 n = 0; n < 6; ++n) {
+            words.push_back(static_cast<i16>(r.get16(kExtent + n * 2)));
+        }
+        return words;
+    };
+
+    auto check = [&](u32 font, const Words& want) {
+        const Words got = extent(font);
+        CHECK_EQ(got.size(), want.size());
+        for (u32 n = 0; n < want.size(); ++n) {
+            CHECK_EQ(got[n], want[n]);
+        }
+    };
+
+    // width, height, min x, min y, max x, max y
+    check(topaz, Words{8, 8, 0, -6, 7, 1});
+
+    constexpr u32 kFont = kData + 0xE00;
+    check(make_span_font(r, kFont, {-2, 1, 3, 0}, {5, 9, 4, 6}, 0),
+          Words{10, 9, -2, -6, 10, 2});
+    check(make_span_font(r, kFont, {2, 1, 3, 1}, {5, 1, 1, 1}, 0),
+          Words{7, 9, 1, -6, 10, 2});
+    check(make_span_font(r, kFont, {1, 1, 3, -5}, {5, 9, 4, 30}, 0),
+          Words{10, 9, 1, -6, 10, 2});
+    check(make_span_font(r, kFont, {}, {}, 0), Words{8, 9, 0, -6, 9, 2});
+    check(make_span_font(r, kFont, {}, {}, 0x04), Words{0, 9, 0, -6, 9, 2});
+    check(make_span_font(r, kFont, {}, {5, 9, 4, 6}, 0), Words{9, 9, 0, -6, 9, 2});
+    check(make_span_font(r, kFont, {-2, 1, 3, 0}, {}, 0), Words{11, 9, -2, -6, 10, 2});
+}
+
 void area_fills_square_and_triangle_and_empties_the_table() {
     GfxRig r;
     const Surface s = make_surface(r, kBitmap, kRastPort);
@@ -4785,6 +4864,7 @@ int main() {
     set_rgb32_cm_refreshes_front_map_only_at_flush();
     load_rgb32_caps_colormap_count_at_256();
     text_extent_reports_five_characters_of_the_8x8_font();
+    font_extent_spans_every_character_of_the_font();
     area_fills_square_and_triangle_and_empties_the_table();
     area_fill_of_a_shape_without_width_draws_its_whole_line();
     area_draw_past_max_count_returns_minus_one();

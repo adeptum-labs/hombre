@@ -188,6 +188,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::SetFont, GraphicsNatives::set_font, "SetFont"},
     {graphics_lvo::OpenFont, GraphicsNatives::open_font, "OpenFont"},
     {graphics_lvo::TextExtent, GraphicsNatives::text_extent, "TextExtent"},
+    {graphics_lvo::FontExtent, GraphicsNatives::font_extent, "FontExtent"},
     {graphics_lvo::DrawEllipse, GraphicsNatives::draw_ellipse, "DrawEllipse"},
     {graphics_lvo::AreaEllipse, GraphicsNatives::area_ellipse, "AreaEllipse"},
     {graphics_lvo::AreaMove, GraphicsNatives::area_move, "AreaMove"},

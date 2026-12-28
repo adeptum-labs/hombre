@@ -184,6 +184,48 @@ void GraphicsNatives::text_extent(void* ctx, Machine& m) {
     write_extent(b, extent, font, raster::measure_text(font, style, chars, count));
 }
 
+// FontExtent(font A0, fontExtent A1): what the characters of the font span
+// at most, drawn one at a time and in no style.
+void GraphicsNatives::font_extent(void*, Machine& m) {
+    const u32 font = m.cpu.a[0];
+    const u32 extent = m.cpu.a[1];
+    if (font == 0 || extent == 0) {
+        return;
+    }
+    constexpr u32 kRevPath = 0x04;  // FPF_REVPATH
+    Bus b(m);
+    const i32 y_size = static_cast<i16>(b.r16(font + ndk::tf_YSize));
+    const i32 x_size = static_cast<i16>(b.r16(font + ndk::tf_XSize));
+    const i32 baseline = static_cast<i16>(b.r16(font + ndk::tf_Baseline));
+    const bool reversed = (b.r8(font + ndk::tf_Flags) & kRevPath) != 0;
+    const u32 lo = b.r8(font + ndk::tf_LoChar);
+    const u32 hi = b.r8(font + ndk::tf_HiChar);
+    const u32 loc = b.r32(font + ndk::tf_CharLoc);
+    const u32 space = b.r32(font + ndk::tf_CharSpace);
+    const u32 kern = b.r32(font + ndk::tf_CharKern);
+    i32 width = 0;
+    i32 min_x = 0;
+    i32 max_x = 0;
+    for (u32 i = 0; lo + i <= hi && b.ok(); ++i) {
+        const i32 left = kern != 0 ? static_cast<i16>(b.r16(kern + i * 2)) : 0;
+        const i32 step = left + (space != 0 ? static_cast<i16>(b.r16(space + i * 2)) : x_size);
+        const i32 glyph = loc != 0 ? static_cast<i32>(b.r32(loc + i * 4) & 0xFFFF) : x_size;
+        const i32 right = left + glyph - 1;
+        width = std::max(width, reversed ? -step : step);
+        min_x = i == 0 ? left : std::min(min_x, left);
+        max_x = i == 0 ? right : std::max(max_x, right);
+    }
+    if (!b.ok()) {
+        return;
+    }
+    b.w16(extent + 0, static_cast<u32>(width));
+    b.w16(extent + 2, static_cast<u32>(y_size));
+    b.w16(extent + 4, static_cast<u32>(min_x));
+    b.w16(extent + 6, static_cast<u32>(-baseline));
+    b.w16(extent + 8, static_cast<u32>(max_x));
+    b.w16(extent + 10, static_cast<u32>(y_size - 1 - baseline));
+}
+
 // TextFit(rp A1, string A0, length D0, extent A2, limit A3, direction
 // D1, width D2, height D3): how many characters, from the start of the
 // string or with a negative direction from its end, fit in width by

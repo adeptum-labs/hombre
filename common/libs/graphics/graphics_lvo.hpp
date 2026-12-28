@@ -119,6 +119,7 @@ constexpr u32 NextDisplayInfo = 732;
 constexpr u32 AddDisplayInfoData = 744;
 constexpr u32 SetDisplayInfoData = 750;
 constexpr u32 GetDisplayInfoData = 756;
+constexpr u32 FontExtent = 762;
 constexpr u32 GetVPModeID = 792;
 constexpr u32 ModeNotAvailable = 798;
 constexpr u32 WeighTAMatch = 804;
