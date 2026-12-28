@@ -240,6 +240,9 @@ bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
     return false;
 }
 
+// What a byte typed into a string gadget asks for.
+enum class StringKey : u8 { Edited, Pending, Enter, Tab, BackTab, Escape };
+
 namespace {
 
 // A LONGINT string gadget's text becomes the number of its leading digits,
@@ -301,24 +304,28 @@ void normalize_long_int(Bus& b, u32 gadget) {
     b.w32(si + ndk::si_LongInt, static_cast<u32>(value));
 }
 
-// What a byte typed into a string gadget asks for.
-enum class StringKey : u8 { Edited, Pending, Enter, Tab, BackTab, Escape };
+// The text a byte is typed into: its buffer, how much of it there is room
+// for, whether it holds a number, and how much of it is there and where the
+// cursor stands in it.
+struct EditedText {
+    u32 buffer;
+    u32 max;
+    bool long_int;
+    u32 count;
+    u32 pos;
+};
 
-// Edits a string gadget's text with a typed byte: characters go in at the
-// cursor, Backspace and Del take one out, and the CSI sequences of the
-// cursor keys move it. csi keeps how far such a sequence has come. Return,
-// Tab and Esc leave the text as it is for the caller to end the editing;
-// Pending is a byte of a sequence that does nothing yet.
-StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
-    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
-    const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
-    const u32 max = b.r16(si + ndk::si_MaxChars);
-    const bool long_int = (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0;
-    u32 count = b.r16(si + ndk::si_NumChars);
-    u32 pos = b.r16(si + ndk::si_BufferPos);
-    if (!b.ok() || buffer == 0) {
-        return StringKey::Pending;
-    }
+// Edits a text with a typed byte: characters go in at the cursor, Backspace
+// and Del take one out, and the CSI sequences of the cursor keys move it.
+// csi keeps how far such a sequence has come. Return, Tab and Esc leave the
+// text as it is for the caller to end the editing; Pending is a byte of a
+// sequence that does nothing yet.
+StringKey edit_text(Bus& b, EditedText& t, u8& csi, u8 byte) {
+    const u32 buffer = t.buffer;
+    const u32 max = t.max;
+    const bool long_int = t.long_int;
+    u32 count = t.count;
+    u32 pos = t.pos;
     pos = pos > count ? count : pos;
     if (csi == 1) {
         csi = 0;
@@ -365,9 +372,28 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
         ++pos;
     }
     b.w8(buffer + count, 0);
-    b.w16(si + ndk::si_NumChars, count);
-    b.w16(si + ndk::si_BufferPos, pos);
+    t.count = count;
+    t.pos = pos;
     return StringKey::Edited;
+}
+
+// Edits a string gadget's text with a typed byte, as edit_text does on the
+// text of its StringInfo.
+StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
+    EditedText t{buffer, b.r16(si + ndk::si_MaxChars),
+                 (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0,
+                 b.r16(si + ndk::si_NumChars), b.r16(si + ndk::si_BufferPos)};
+    if (!b.ok() || buffer == 0) {
+        return StringKey::Pending;
+    }
+    const StringKey key = edit_text(b, t, csi, byte);
+    if (key == StringKey::Edited) {
+        b.w16(si + ndk::si_NumChars, t.count);
+        b.w16(si + ndk::si_BufferPos, t.pos);
+    }
+    return key;
 }
 
 }

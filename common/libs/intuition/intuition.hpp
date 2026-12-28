@@ -118,6 +118,8 @@ struct ArrowReport {
     bool verify = false;
 };
 
+enum class StringKey : u8;
+
 class Intuition {
 public:
     using WindowHook = void (*)(void* ctx, u32 window);
