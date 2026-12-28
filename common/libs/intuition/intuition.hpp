@@ -179,6 +179,8 @@ public:
 
     static constexpr u32 kMaxScreens = 16;
     static constexpr u32 kMaxTagItems = 256;
+    // The psn_SigBit of a public screen that asked for no signal.
+    static constexpr u32 kNoPubSignal = 0xFF;
     static constexpr u32 kInvalidModeId = 0xFFFFFFFF;
     static constexpr u32 kMaxMessages = 4096;
     static constexpr u32 kRepeatQueue = 3;
@@ -971,6 +973,10 @@ private:
         // bytes with the name behind it.
         u32 pub_node = 0;
         u32 pub_node_bytes = 0;
+        // The task told when the last visitor leaves, and its signal bit; no
+        // task or no bit for nobody.
+        u32 pub_sig_task = 0;
+        u32 pub_sig_bit = kNoPubSignal;
         // PubScreenStatus made it private: LockPubScreen refuses it.
         bool pub_private = false;
         // The task that opened it went while visitors held it open.
@@ -1384,6 +1390,7 @@ private:
     template <typename Match>
     void drop_visits(Match matches);
     void visits_changed(u32 screen);
+    void visitor_left(u32 screen);
     // The public screens and the list of their nodes.
     u32 make_pub_node(u32 length, u32& bytes);
     u32 copy_pub_node(u32 name, u32& bytes);

@@ -1264,7 +1264,11 @@ void Intuition::destroy_window(u32 window) {
     if (now != nullptr) {
         compose(screen, window_damage_rect(now->depth, left, top, width, height, flags));
     }
-    visits_changed(screen);
+    if ((flags & ndk::WFLG_VISITOR) != 0) {
+        visitor_left(screen);
+    } else {
+        visits_changed(screen);
+    }
 }
 
 }

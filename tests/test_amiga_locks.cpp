@@ -1360,6 +1360,89 @@ void a_removed_task_gives_up_its_visit() {
     CHECK_EQ(close_screen(s.screen), 1u);
 }
 
+// struct PubScreenNode (intuition/screens.h).
+constexpr u32 psn_Screen = 14;
+constexpr u32 psn_SigTask = 24;
+constexpr u32 psn_SigBit = 28;
+
+// A public screen "Shared" that is not private, opened with the tags as well,
+// and its PubScreenNode, the last of the list.
+struct SharedScreen {
+    u32 screen = 0;
+    u32 node = 0;
+
+    SharedScreen(Scene& s, u32 tag, u32 data, u32 second_tag = TAG_DONE, u32 second = 0) {
+        const u32 name = s.r.str(kText, "Shared");
+        screen = g_intuition.open_screen(
+            kNewScreen, s.r.tags(kTags, {{SA_PubName, name}, {tag, data},
+                                         {second_tag, second}, {TAG_DONE, 0}}));
+        CHECK(screen != 0);
+        call(intui(), intuition_lvo::PubScreenStatus, {{Reg::A0, screen}, {Reg::D0, 0}});
+        const u32 list = call(intui(), intuition_lvo::LockPubScreenList);
+        call(intui(), intuition_lvo::UnlockPubScreenList);
+        node = s.r.get32(list + LH_TAILPRED);
+        CHECK_EQ(s.r.get32(node + psn_Screen), screen);
+    }
+};
+
+// The signals the running task got since the last call.
+u32 take_signals() { return g_exec.set_signal(0, 0xFFFFFFFF); }
+
+u32 lock_named(Scene& s, const char* name) {
+    return call(intui(), intuition_lvo::LockPubScreen, {{Reg::A0, s.r.str(kText, name)}});
+}
+
+void the_last_visitor_to_leave_signals_the_owner() {
+    constexpr u32 kSignal = 20;
+    Scene s(false);
+    const SharedScreen shared(s, SA_PubSig, kSignal);
+    CHECK(g_exec.this_task() != 0);
+    CHECK_EQ(s.r.get32(shared.node + psn_SigTask), g_exec.this_task());
+    CHECK_EQ(s.r.get8(shared.node + psn_SigBit), kSignal);
+    const auto open_visitor = [&] {
+        s.r.put16(kNewWindow + nw_Width, 100);
+        s.r.put16(kNewWindow + nw_Height, 60);
+        const u32 window = g_intuition.open_window(
+            kNewWindow, s.r.tags(kTags, {{WA_PubScreen, shared.screen}, {TAG_DONE, 0}}));
+        CHECK(window != 0);
+        return window;
+    };
+
+    (void)take_signals();
+    const u32 visitor = open_visitor();
+    CHECK_EQ(lock_named(s, "Shared"), shared.screen);
+    g_intuition.close_window(visitor);
+    CHECK_EQ(take_signals(), 0u);  // the lock stays
+    unlock_pub(shared.screen);
+    CHECK_EQ(take_signals(), 1u << kSignal);
+    g_intuition.close_window(open_visitor());
+    CHECK_EQ(take_signals(), 1u << kSignal);
+    // The program's own window is no visitor.
+    g_intuition.close_window(s.open_window(shared.screen, 10, 20));
+    CHECK_EQ(take_signals(), 0u);
+}
+
+void a_public_task_without_a_signal_gets_none() {
+    Scene s(false);
+    const SharedScreen shared(s, SA_PubTask, g_exec.this_task());
+    CHECK_EQ(s.r.get32(shared.node + psn_SigTask), g_exec.this_task());
+    CHECK_EQ(s.r.get8(shared.node + psn_SigBit), 0xFFu);
+    (void)take_signals();
+    CHECK_EQ(lock_named(s, "Shared"), shared.screen);
+    unlock_pub(shared.screen);
+    CHECK_EQ(take_signals(), 0u);
+}
+
+void a_task_that_goes_is_not_told_of_visitors() {
+    Scene s(false);
+    const u32 other = s.tasks.spawn([] { wait_go(); });
+    CHECK(s.run(other));
+    const SharedScreen shared(s, SA_PubSig, 20, SA_PubTask, other);
+    CHECK_EQ(s.r.get32(shared.node + psn_SigTask), other);
+    call(execlib(), exec_lvo::RemTask, {{Reg::A1, other}});
+    CHECK_EQ(s.r.get32(shared.node + psn_SigTask), 0u);
+}
+
 // --- the DOS list ------------------------------------------------------------
 
 u32 lock_list(u32 flags) { return call(doslib(), dos_lvo::LockDosList, {{Reg::D1, flags}}); }
@@ -2286,6 +2369,9 @@ constexpr Test kTests[] = {
     TEST(close_workbench_refuses_with_visitors),
     TEST(the_public_screen_list_lock_keeps_others_out),
     TEST(a_removed_task_gives_up_its_visit),
+    TEST(the_last_visitor_to_leave_signals_the_owner),
+    TEST(a_public_task_without_a_signal_gets_none),
+    TEST(a_task_that_goes_is_not_told_of_visitors),
     TEST(readers_share_the_dos_list_and_a_writer_waits),
     TEST(attempt_lock_dos_list_fails_while_another_writes),
     TEST(changes_to_the_dos_list_wait_for_its_lock),

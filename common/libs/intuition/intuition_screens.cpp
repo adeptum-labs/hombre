@@ -74,6 +74,10 @@ struct OpenArgs {
     u32 colors = 0;  // SA_Colors: ColorSpecs
     u32 colors32 = 0;  // SA_Colors32: a table as LoadRGB32 takes it
     u32 pub_name = 0;  // SA_PubName: the screen is public under this name
+    // SA_PubSig and SA_PubTask: the signal bit, and the task it goes to
+    // instead of the one opening the screen.
+    u32 pub_sig = Intuition::kNoPubSignal;
+    u32 pub_task = 0;
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -174,6 +178,12 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_PubName:
         a.pub_name = data;
+        break;
+    case ndk::SA_PubSig:
+        a.pub_sig = data & 31;
+        break;
+    case ndk::SA_PubTask:
+        a.pub_task = data;
         break;
     default:
         break;
@@ -842,6 +852,9 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         rec->pub_node = pub_node;
         rec->pub_node_bytes = pub_node_bytes;
         rec->pub_private = true;
+        rec->pub_sig_bit = a.pub_sig;
+        rec->pub_sig_task =
+            a.pub_task == 0 && a.pub_sig != kNoPubSignal ? rec->owner : a.pub_task;
         pub_screens_.push_back(screen);
         write_pub_list();
     }

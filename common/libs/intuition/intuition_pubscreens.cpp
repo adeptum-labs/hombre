@@ -39,11 +39,9 @@ constexpr u32 psn_Screen = 14;
 constexpr u32 psn_Flags = 18;
 constexpr u32 psn_Size = 20;
 constexpr u32 psn_VisitorCount = 22;
+constexpr u32 psn_SigTask = 24;
 constexpr u32 psn_SigBit = 28;
 constexpr u32 PubScreenNode_SIZEOF = 30;
-
-// What psn_SigBit is when nobody asked for a signal.
-constexpr u32 kNoSignal = 0xFF;
 
 // The name of the Workbench's screen.
 constexpr char kWorkbench[] = "Workbench";
@@ -76,7 +74,6 @@ u32 Intuition::make_pub_node(u32 length, u32& bytes) {
     Bus b(*machine_);
     b.w32(node + ndk::LN_NAME, node + PubScreenNode_SIZEOF);
     b.w16(node + psn_Size, bytes);
-    b.w8(node + psn_SigBit, kNoSignal);
     return node;
 }
 
@@ -180,6 +177,17 @@ void Intuition::pub_list_changed(u32 screen) {
     write_pub_list();
 }
 
+// A visitor left the screen. The last one to go has the task told that
+// SA_PubSig and SA_PubTask named.
+void Intuition::visitor_left(u32 screen) {
+    visits_changed(screen);
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->pub_sig_task != 0 && rec->pub_sig_bit != kNoPubSignal &&
+        visitor_count(screen) == 0) {
+        exec_->signal_task(rec->pub_sig_task, 1u << rec->pub_sig_bit);
+    }
+}
+
 // Links the nodes in the order their screens opened and writes what may have
 // changed in them.
 void Intuition::write_pub_list() {
@@ -193,6 +201,8 @@ void Intuition::write_pub_list() {
         b.w32(node + psn_Screen, screen);
         b.w16(node + psn_Flags, rec->pub_private ? PSNF_PRIVATE : 0);
         b.w16(node + psn_VisitorCount, visitor_count(screen));
+        b.w32(node + psn_SigTask, rec->pub_sig_task);
+        b.w8(node + psn_SigBit, rec->pub_sig_bit);
         last = node;
     }
     b.w32(last + ndk::LN_SUCC, pub_screen_list_ + ndk::LH_TAIL);

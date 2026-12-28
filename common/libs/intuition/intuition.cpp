@@ -1251,7 +1251,7 @@ void Intuition::drop_visit(u32 screen) {
     if (--visit->count == 0) {
         visits_.erase(visit);
     }
-    visits_changed(screen);
+    visitor_left(screen);
 }
 
 template <typename Match>
@@ -1265,7 +1265,7 @@ void Intuition::drop_visits(Match matches) {
         return true;
     });
     for (const u32 screen : screens) {
-        visits_changed(screen);
+        visitor_left(screen);
     }
 }
 
@@ -1308,6 +1308,12 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
     std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });
     std::erase_if(in.refreshes_, [task](const Refresh& r) { return r.task == task; });
+    for (ScreenRecord& rec : in.screen_records_) {
+        if (rec.pub_sig_task == task && task != 0) {
+            rec.pub_sig_task = 0;
+            in.pub_list_changed(rec.addr);
+        }
+    }
     if (!self) {
         in.drop_visits([task](const Visit& v) { return v.task == task; });
     }
