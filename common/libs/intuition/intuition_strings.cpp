@@ -373,7 +373,7 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
 }
 
 // Ends the editing; Return or Tab on a GACT_RELVERIFY gadget reports
-// GADGETUP with the key that ended it.
+// GADGETUP, with code 0 for Return and 9 for Tab.
 void Intuition::end_string(bool verify, u16 code) {
     const ActiveString s = string_;
     string_ = ActiveString{};
@@ -415,7 +415,7 @@ void Intuition::string_key_now(u8 byte) {
     case StringKey::Pending:
         return;
     case StringKey::Enter:
-        end_string(true, 0x0D);
+        end_string(true, 0);
         end_gadget_request(b, window, gadget);
         return;
     case StringKey::Tab:

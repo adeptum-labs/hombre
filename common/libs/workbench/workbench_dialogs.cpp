@@ -487,7 +487,7 @@ bool Workbench::open_text_request(const char* title, const char* prompt, const c
 
 Workbench::Reply Workbench::text_request_input(const TextRequest& request, char* out, u32 size) {
     return dialog_input(request, [&](u32 id, u32 code) {
-        if (id != kRequestOk && (id != kRequestString || code != '\r')) {
+        if (id != kRequestOk && (id != kRequestString || code != 0)) {
             return Reply::Waiting;
         }
         Bus b(*machine_);
@@ -995,7 +995,7 @@ Workbench::Reply Workbench::info_input(InfoRequest& request) {
             add_tool_type(request);
         } else if (id == kInfoDel) {
             delete_tool_type(request);
-        } else if (id == kInfoTool && code == '\r') {
+        } else if (id == kInfoTool && code == 0) {
             edit_tool_type(request);
         }
         return Reply::Waiting;

@@ -6646,7 +6646,7 @@ void a_string_gadget_of_a_requester_is_edited() {
     q.click(20, 34);
     q.type("\n");
     CHECK(!r.intuition.string_active());
-    q.hears(IDCMP_GADGETUP, q.text[1], 0x0D);
+    q.hears(IDCMP_GADGETUP, q.text[1], 0);
 
     r.put16(q.text[1] + gg_Flags, GFLG_GADGHCOMP | GFLG_DISABLED);
     q.click(20, 34);
@@ -6670,7 +6670,7 @@ void a_string_gadget_ends_its_requester() {
         q.click(20, 34);
         q.type("\n");
         if (verify != 0) {
-            q.hears(IDCMP_GADGETUP, q.text[1], 0x0D);
+            q.hears(IDCMP_GADGETUP, q.text[1], 0);
         }
         q.hears(RequesterRig::kReqClear, 0);
         q.hears_nothing();
@@ -15322,12 +15322,13 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     CHECK(r.read_str(buffer) == "aXd");
     CHECK_EQ(r.get16(si + si_NumChars), 3u);
     CHECK_EQ(get_msg(r, port), 0u);
-    // Return ends it with GADGETUP.
+    // Return ends it with GADGETUP of code 0.
     r.intuition.string_key('\n');
     CHECK(!r.intuition.string_active());
     const u32 msg = get_msg(r, port);
     CHECK(msg != 0);
     CHECK_EQ(r.get32(msg + im_Class), IDCMP_GADGETUP);
+    CHECK_EQ(r.get16(msg + im_Code), 0u);
     CHECK_EQ(r.get32(msg + im_IAddress), gad);
     reply_msg(r, msg);
 
