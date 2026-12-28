@@ -1932,7 +1932,7 @@ void open_window_draws_chrome() {
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
     CHECK_EQ(r.get32(window + wd_Flags),
-             static_cast<u32>(WFLG_CLOSEGADGET | WFLG_DEPTHGADGET));
+             static_cast<u32>(WFLG_CLOSEGADGET | WFLG_DEPTHGADGET | WFLG_VISITOR));
 
     // The raised edge round the window: SHINEPEN (2) top and left, SHADOWPEN
     // (1) bottom and right, the right one owning the top right corner.
@@ -3184,7 +3184,7 @@ void open_window_reads_32_bit_flags() {
     const u32 window = open_win(r, kNewWindow);
     CHECK(window != 0);
     // WFLG_ACTIVATE made it the active window, which Intuition marks.
-    CHECK_EQ(r.get32(window + wd_Flags), flags | WFLG_WINDOWACTIVE);
+    CHECK_EQ(r.get32(window + wd_Flags), flags | WFLG_WINDOWACTIVE | WFLG_VISITOR);
     // The close gadget's groove and glyph, and the depth gadget's.
     CHECK_EQ(screen_pixel(r, screen, 66, 67), 2u);
     CHECK_EQ(screen_pixel(r, screen, 60, 67), 2u);
@@ -3194,14 +3194,14 @@ void open_window_reads_32_bit_flags() {
     put_new_window(r, kNewWindow, 300, 60, 100, 50, WFLG_BORDERLESS, 0, 0, 0);
     const u32 borderless = open_win(r, kNewWindow);
     CHECK(borderless != 0);
-    CHECK_EQ(r.get32(borderless + wd_Flags), static_cast<u32>(WFLG_BORDERLESS));
+    CHECK_EQ(r.get32(borderless + wd_Flags), WFLG_BORDERLESS | WFLG_VISITOR);
     CHECK_EQ(r.get8(borderless + wd_BorderTop), 1u);
 
     const u32 tags = r.tags(kTagList, {{WA_Left, 10}, {WA_Top, 20}, {WA_Width, 100},
                                        {WA_Height, 60}, {WA_Flags, flags}, {TAG_DONE, 0}});
     const u32 tagged = open_win_tags(r, 0, tags);
     CHECK(tagged != 0);
-    CHECK_EQ(r.get32(tagged + wd_Flags), flags | WFLG_WINDOWACTIVE);
+    CHECK_EQ(r.get32(tagged + wd_Flags), flags | WFLG_WINDOWACTIVE | WFLG_VISITOR);
     CHECK_EQ(screen_pixel(r, screen, 20, 27), 2u);
     CHECK_EQ(screen_pixel(r, screen, 11, 21), 3u);
 }
@@ -10306,7 +10306,7 @@ void a_window_opens_on_the_public_screen_its_tags_name() {
         r.intuition.close_window(window);
         return screen;
     };
-    CHECK_EQ(screen_of({{TAG_DONE, 0}}), front);
+    CHECK_EQ(screen_of({{TAG_DONE, 0}}), shared);
     CHECK_EQ(screen_of({{WA_PubScreen, 0}, {TAG_DONE, 0}}), shared);
     CHECK_EQ(screen_of({{WA_PubScreen, front}, {TAG_DONE, 0}}), front);
     r.str(kName, "workbench");

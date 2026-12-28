@@ -1370,8 +1370,10 @@ private:
     void begin_refresh(u32 window);
     void end_refresh(u32 window);
     void damage_layer(u32 layer, bool all);
-    // The screen LockPubScreen hands out, 0 without one.
+    // The screen visitors get that name none, 0 without one.
     u32 public_screen() const;
+    // The Workbench's screen, or the front one while there is none.
+    u32 workbench_screen() const;
     u32 visitors(u32 screen) const;
     bool has_windows(u32 screen) const;
     void add_visit(u32 screen);

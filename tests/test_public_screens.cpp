@@ -145,6 +145,40 @@ struct Rig : GfxRig {
         return lib(intuition_lvo::SetPubScreenModes);
     }
 
+    // A NewWindow of 100x50 of the type, with the tags. nw_Screen is screen.
+    u32 open_window(Tags items, u32 type = 0, u32 screen = 0) {
+        for (u32 at = 0; at < NewWindow_SIZEOF; at += 2) {
+            put16(kNewWindow + at, 0);
+        }
+        put16(kNewWindow + nw_Width, 100);
+        put16(kNewWindow + nw_Height, 50);
+        put32(kNewWindow + nw_Screen, screen);
+        put16(kNewWindow + nw_Type, type);
+        cpu().a[0] = kNewWindow;
+        cpu().a[1] = tag_list(items);
+        return lib(intuition_lvo::OpenWindowTagList);
+    }
+
+    void close_window(u32 window) {
+        cpu().a[0] = window;
+        CHECK_EQ(call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+    }
+
+    bool visits(u32 window) const {
+        return (get32(window + wd_Flags) & WFLG_VISITOR) != 0;
+    }
+
+    // The screen such a window opens on, 0 when it does not open.
+    u32 screen_of(Tags items, u32 type = 0, u32 screen = 0) {
+        const u32 window = open_window(items, type, screen);
+        if (window == 0) {
+            return 0;
+        }
+        const u32 on = get32(window + wd_WScreen);
+        close_window(window);
+        return on;
+    }
+
     // The psn_VisitorCount of the public screen.
     u32 visitor_count(u32 screen) {
         for (const u32 node : nodes()) {
@@ -362,6 +396,53 @@ void set_pub_screen_modes_gives_the_modes_before() {
     CHECK_EQ(r.set_modes(0), 1u);
 }
 
+void a_window_opens_on_the_screen_it_asks_for() {
+    Rig r;
+    const u32 shared = r.open_public("Shared");
+    const u32 chosen = r.open_public("Chosen");
+    const u32 hidden = r.open_named("Hidden");
+    const u32 custom = r.open_screen({});
+    r.set_default("Chosen");
+    const u32 name = r.str(kName, "SHARED");
+
+    // The type of the NewWindow.
+    CHECK_EQ(r.screen_of({}), r.workbench);
+    CHECK_EQ(r.screen_of({}, WBENCHSCREEN, custom), r.workbench);
+    CHECK_EQ(r.screen_of({}, PUBLICSCREEN), chosen);
+    CHECK_EQ(r.screen_of({}, PUBLICSCREEN, shared), shared);
+    CHECK_EQ(r.screen_of({}, CUSTOMSCREEN, custom), custom);
+
+    // WA_PubScreen takes any screen, and none for the default one.
+    CHECK_EQ(r.screen_of({{WA_PubScreen, 0}}), chosen);
+    CHECK_EQ(r.screen_of({{WA_PubScreen, hidden}}), hidden);
+    CHECK_EQ(r.screen_of({{WA_PubScreen, custom}}), custom);
+
+    // WA_PubScreenName goes before it, WA_CustomScreen before both.
+    CHECK_EQ(r.screen_of({{WA_PubScreenName, name}}), shared);
+    CHECK_EQ(r.screen_of({{WA_PubScreenName, 0}}), chosen);
+    CHECK_EQ(r.screen_of({{WA_PubScreenName, name}, {WA_PubScreen, 0}}), shared);
+    CHECK_EQ(r.screen_of({{WA_PubScreen, 0}, {WA_PubScreenName, name}}), shared);
+    CHECK_EQ(r.screen_of({{WA_CustomScreen, custom}, {WA_PubScreenName, name}}), custom);
+
+    // A screen that is not to be had fails the window or falls back.
+    for (const char* missing : {"Unknown", "Hidden"}) {
+        r.str(kName, missing);
+        CHECK_EQ(r.screen_of({{WA_PubScreenName, name}}), 0u);
+        CHECK_EQ(r.screen_of({{WA_PubScreenName, name}, {WA_PubScreenFallBack, 1}}), chosen);
+    }
+}
+
+void a_window_not_on_a_custom_screen_is_a_visitor() {
+    Rig r;
+    const u32 custom = r.open_screen({});
+    CHECK(r.visits(r.open_window({})));
+    CHECK(r.visits(r.open_window({{WA_PubScreen, custom}})));
+    CHECK(!r.visits(r.open_window({{WA_CustomScreen, custom}})));
+    CHECK(!r.visits(r.open_window({}, CUSTOMSCREEN, custom)));
+    // The program's own flag says nothing.
+    CHECK(!r.visits(r.open_window({{WA_Flags, WFLG_VISITOR}, {WA_CustomScreen, custom}})));
+}
+
 }
 
 int main() {
@@ -375,5 +456,7 @@ int main() {
     a_default_public_screen_that_goes_leaves_the_workbench();
     next_pub_screen_goes_round_the_list();
     set_pub_screen_modes_gives_the_modes_before();
+    a_window_opens_on_the_screen_it_asks_for();
+    a_window_not_on_a_custom_screen_is_a_visitor();
     return check::finish("test_public_screens");
 }

@@ -313,9 +313,6 @@ inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 widt
     display.sink.refresh(display.sink.ctx, m, screen, full);
 }
 
-// Whether name is that of the one public screen.
-bool is_default_pub_name(Bus& b, u32 name);
-
 // The fields of a NewWindow as the WA_ tags can override them.
 struct WindowArgs {
     i32 left = 0;
@@ -339,7 +336,9 @@ struct WindowArgs {
     u32 super_bitmap = 0;  // the BitMap of a WFLG_SUPER_BITMAP window
     bool super_tag = false;  // WA_SuperBitMap gave one, whatever the flags say
     bool custom_screen = false;
-    u32 pub_tag = 0;  // WA_PubScreen or WA_PubScreenName, and what it gave
+    bool has_pub_name = false;  // WA_PubScreenName, and what it gave
+    u32 pub_name = 0;
+    bool has_pub_screen = false;  // WA_PubScreen, and what it gave
     u32 pub_screen = 0;
     bool pub_fall_back = false;
     bool has_zoom = false;  // WA_Zoom gave the window its other box
@@ -347,6 +346,11 @@ struct WindowArgs {
     u32 repeat_queue = Intuition::kRepeatQueue;
     u32 help_group = 0;
     bool pointer_tags = false;  // one of the tags SetWindowPointerA takes
+
+    // Whether the window has a custom screen: it is no visitor there.
+    bool on_custom_screen() const {
+        return (custom_screen || type == ndk::CUSTOMSCREEN) && screen != 0;
+    }
 };
 
 inline void read_new_window(Bus& b, u32 nw, WindowArgs& a) {
@@ -489,9 +493,12 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
         }
         break;
     case ndk::WA_PubScreen:
-    case ndk::WA_PubScreenName:
-        a.pub_tag = tag;
+        a.has_pub_screen = true;
         a.pub_screen = data;
+        break;
+    case ndk::WA_PubScreenName:
+        a.has_pub_name = true;
+        a.pub_name = data;
         break;
     case ndk::WA_PubScreenFallBack:
         a.pub_fall_back = data != 0;
@@ -531,19 +538,6 @@ inline void read_window_tags(Bus& b, u32 tags, WindowArgs& a) {
         }
         apply_window_tag(b, a, tag, data);
     }
-}
-
-// The screen the window asks to open on, the usual front one unless it
-// names its own; 0 for a public screen there is not.
-inline u32 asked_screen(Bus& b, const WindowArgs& a, u32 front, u32 public_screen) {
-    if (a.pub_tag == ndk::WA_PubScreen) {
-        return a.pub_screen != 0 ? a.pub_screen : public_screen;
-    }
-    if (a.pub_tag == ndk::WA_PubScreenName) {
-        return a.pub_fall_back || is_default_pub_name(b, a.pub_screen) ? public_screen : 0;
-    }
-    return (a.custom_screen || a.type == ndk::CUSTOMSCREEN) && a.screen != 0 ? a.screen
-                                                                             : front;
 }
 
 inline void init_planar_bitmap(Bus& b, u32 bitmap, u32 bpr, u32 rows, u32 depth, u32 planes) {
@@ -979,6 +973,8 @@ inline constexpr u32 PSNF_PRIVATE = 1;
 
 struct IntuitionNatives {
     static Intuition& of(void* ctx) { return *static_cast<Intuition*>(ctx); }
+
+    static u32 asked_screen(const Intuition& g, const intuition_detail::WindowArgs& a);
 
     static void close_screen(void* ctx, Machine& m);
     static void alloc_screen_buffer(void* ctx, Machine& m);

@@ -560,7 +560,8 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         }
     }
 
-    const u32 screen = asked_screen(b, a, usual_front(), public_screen());
+    const u32 screen = IntuitionNatives::asked_screen(*this, a);
+    set_window_flag(a.flags, ndk::WFLG_VISITOR, a.on_custom_screen() ? 0 : 1);
     if (!has_screen(screen)) {
         LogLine().text("intuition: window without a screen").send();
         return 0;

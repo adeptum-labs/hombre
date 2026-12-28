@@ -790,7 +790,7 @@ u32 Intuition::open_window(u32 new_window, u32 tags, bool copy_title) {
         read_window_tags(b, tags, a);
         LockSet locks(*exec_);
         lock_for_patch(locks, [&](LockSet& set) {
-            opening_locks(set, asked_screen(b, a, front_, public_screen()), a.flags);
+            opening_locks(set, IntuitionNatives::asked_screen(*this, a), a.flags);
         });
         const CallResult c = exec_->call_patched(
             s, kOpenWindowTagList, base_, args_of<kOpenWindowTagList>(new_window, tags));
@@ -1186,10 +1186,11 @@ void Intuition::end_refresh(u32 window) {
 }
 
 u32 Intuition::public_screen() const {
-    if (pub_default_ != 0) {
-        return pub_default_;
-    }
-    return default_screen_ != 0 ? default_screen_ : front_;
+    return pub_default_ != 0 ? pub_default_ : workbench_screen();
+}
+
+u32 Intuition::workbench_screen() const {
+    return default_screen_ != 0 ? default_screen_ : usual_front();
 }
 
 u32 Intuition::visitors(u32 screen) const {

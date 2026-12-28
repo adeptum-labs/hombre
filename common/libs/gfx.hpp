@@ -560,6 +560,7 @@ constexpr u32 WFLG_RMBTRAP = 0x10000;
 constexpr u32 WFLG_NOCAREREFRESH = 0x20000;
 constexpr u32 WFLG_NEWLOOKMENUS = 0x200000;
 constexpr u32 WFLG_WBENCHWINDOW = 0x02000000;
+constexpr u32 WFLG_VISITOR = 0x08000000;  // not on a custom screen of its own
 constexpr u32 WFLG_ZOOMED = 0x10000000;  // in the other box of its zoom gadget
 
 // Gadget flags, activation, types and PropInfo constants

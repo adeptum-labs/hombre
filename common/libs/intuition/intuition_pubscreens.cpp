@@ -200,28 +200,26 @@ void Intuition::write_pub_list() {
     b.w32(pub_screen_list_ + ndk::LH_TAILPRED, last);
 }
 
-// The one public screen is the default screen, under the name
-// "Workbench"; a null name asks for the default public screen.
-bool intuition_detail::is_default_pub_name(Bus& b, u32 name) {
-    if (name == 0) {
-        return true;
+// The screen a window asks to open on, 0 for none: the custom screen it has,
+// the public screen it names or points to, or the Workbench's.
+u32 IntuitionNatives::asked_screen(const Intuition& g, const WindowArgs& a) {
+    if (a.on_custom_screen()) {
+        return a.screen;
     }
-    const char* want = "Workbench";
-    for (u32 i = 0;; ++i) {
-        const u32 c = b.r8(name + i);
-        if (!b.ok()) {
-            return false;
+    if (a.has_pub_name) {
+        if (a.pub_name == 0) {
+            return g.public_screen();
         }
-        const char w = want[i];
-        const u32 lc = (c >= 'A' && c <= 'Z') ? c + 32 : c;
-        const u32 lw = (w >= 'A' && w <= 'Z') ? static_cast<u32>(w) + 32 : static_cast<u32>(w);
-        if (lc != lw) {
-            return false;
-        }
-        if (c == 0) {
-            return true;
-        }
+        const u32 named = g.visitable(g.find_pub_screen(a.pub_name));
+        return named != 0 || !a.pub_fall_back ? named : g.public_screen();
     }
+    if (a.has_pub_screen) {
+        return a.pub_screen != 0 ? a.pub_screen : g.public_screen();
+    }
+    if (a.type == ndk::PUBLICSCREEN) {
+        return a.screen != 0 ? a.screen : g.public_screen();
+    }
+    return g.workbench_screen();
 }
 
 // LockPubScreen(name A0): the public screen of the name, or the default one
