@@ -24,11 +24,11 @@
 #pragma once
 
 #include "../../boopsi/boopsi.hpp"
+#include "../../intuition/sghooks_ndk.hpp"
 
 // The attributes, node functions and values of the string, integer,
-// checkbox, radiobutton, chooser and fuelgauge gadgets, and struct SGWork
-// of string editing hooks, by the names and numbers their public headers
-// give them.
+// checkbox, radiobutton, chooser and fuelgauge gadgets, by the names and
+// numbers their public headers give them.
 
 namespace hombre::reaction {
 
@@ -49,46 +49,6 @@ inline constexpr u32 SHK_HEXIDECIMAL = 4;
 inline constexpr u32 SHK_TELEPHONE = 5;
 inline constexpr u32 SHK_UPPERCASE = 8;
 inline constexpr u32 SHK_HOTKEY = 9;
-
-// struct SGWork (intuition/sghooks.h), what a hook is asked and answers
-inline constexpr u32 sgw_Gadget = 0;
-inline constexpr u32 sgw_StringInfo = 4;
-inline constexpr u32 sgw_WorkBuffer = 8;
-inline constexpr u32 sgw_PrevBuffer = 12;
-inline constexpr u32 sgw_Modes = 16;
-inline constexpr u32 sgw_IEvent = 20;
-inline constexpr u32 sgw_Code = 24;
-inline constexpr u32 sgw_BufferPos = 26;
-inline constexpr u32 sgw_NumChars = 28;
-inline constexpr u32 sgw_Actions = 30;
-inline constexpr u32 sgw_LongInt = 34;
-inline constexpr u32 sgw_GadgetInfo = 38;
-inline constexpr u32 sgw_EditOp = 42;
-inline constexpr u32 SGWork_SIZEOF = 44;
-inline constexpr u32 SGH_KEY = 1;
-inline constexpr u32 SGH_CLICK = 2;
-inline constexpr u32 SGA_USE = 1;
-inline constexpr u32 SGA_END = 2;
-inline constexpr u32 SGA_BEEP = 4;
-inline constexpr u32 SGA_REUSE = 8;
-inline constexpr u32 SGA_REDISPLAY = 0x10;
-inline constexpr u32 SGA_NEXTACTIVE = 0x20;
-inline constexpr u32 SGA_PREVACTIVE = 0x40;
-inline constexpr u32 SGM_LONGINT = 0x40;
-inline constexpr u32 SGM_EXITHELP = 0x80;
-inline constexpr u32 EO_NOOP = 1;
-inline constexpr u32 EO_DELBACKWARD = 2;
-inline constexpr u32 EO_DELFORWARD = 3;
-inline constexpr u32 EO_MOVECURSOR = 4;
-inline constexpr u32 EO_ENTER = 5;
-inline constexpr u32 EO_RESET = 6;
-inline constexpr u32 EO_REPLACECHAR = 7;
-inline constexpr u32 EO_INSERTCHAR = 8;
-inline constexpr u32 EO_BADFORMAT = 9;
-inline constexpr u32 EO_BIGCHANGE = 10;
-inline constexpr u32 EO_UNDO = 11;
-inline constexpr u32 EO_CLEAR = 12;
-inline constexpr u32 EO_SPECIAL = 13;
 
 inline constexpr u32 INTEGER_Dummy = kFieldTags + 0x2000;
 inline constexpr u32 INTEGER_Number = INTEGER_Dummy + 1;

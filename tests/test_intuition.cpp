@@ -6792,6 +6792,90 @@ void a_string_gadget_of_a_requester_is_edited() {
     q.hears_nothing();
 }
 
+// SetEditHook puts a hook over the editing of every string gadget. It is
+// asked with a struct SGWork of the text and says what follows in its
+// Actions; the hook it is given back does the usual editing, which one may
+// call to have the key edited as it always was. Without a hook of its own
+// Intuition's own does the editing.
+void a_global_hook_edits_string_gadgets() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(10 + 8 + 2, 14);
+    CHECK(r.intuition.string_active());
+    q.hears(IDCMP_GADGETDOWN, q.text[0]);
+    CHECK_EQ(r.get16(q.string[0] + si_BufferPos), 1u);
+
+    // The hook's code and the hook itself, where the requester keeps nothing.
+    constexpr u32 kCode = kData + 0x1D00;
+    constexpr u32 kHook = kData + 0x1E00;
+    const auto put_code = [&](const u16* code, u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            r.put16(kCode + i * 2, code[i]);
+        }
+        r.jit.flush();
+    };
+    const auto set_hook = [&](u32 hook) {
+        r.cpu().a[0] = hook;
+        return r.result(Base::Intuition, intuition_lvo::SetEditHook);
+    };
+
+    // A hook that answers without touching the SGWork leaves the text as it
+    // is. The hook it is given back is a real one of its own.
+    const u16 nothing[] = {0x7001, 0x4E75};  // moveq #1,d0; rts
+    put_code(nothing, 2);
+    r.put32(kHook + 8, kCode);
+    const u32 own = set_hook(kHook);
+    CHECK(own != 0);
+    CHECK(r.get32(own + 8) != 0);
+    q.type("x");
+    CHECK(r.read_str(q.buffer[0]) == "abc");
+
+    // What the hook leaves in the WorkBuffer is the text, when it says
+    // SGA_USE.
+    const u16 writes[] = {0x206A, 0x0008,                    // movea.l sgw_WorkBuffer(a2),a0
+                          0x10BC, 0x005A,                    // move.b #'Z',(a0)
+                          0x257C, 0x0000, 0x0001, 0x001E,    // move.l #SGA_USE,sgw_Actions(a2)
+                          0x7001, 0x4E75};                   // moveq #1,d0; rts
+    put_code(writes, 10);
+    q.type("x");
+    CHECK(r.read_str(q.buffer[0]) == "Zbc");
+
+    // A hook that gives the key to the one it was given back has it edited
+    // as usual, and the cursor goes on.
+    const u16 passes[] = {0x207C, static_cast<u16>(own >> 16), static_cast<u16>(own),
+                          0x2F28, 0x0008, 0x4E75};  // movea.l #own,a0; move.l h_Entry(a0),-(sp); rts
+    put_code(passes, 6);
+    q.type("x");
+    CHECK(r.read_str(q.buffer[0]) == "Zxbc");
+    const u32 at = r.get16(q.string[0] + si_BufferPos);
+    r.intuition.string_key(0x9B);
+    r.intuition.string_key('C');
+    CHECK_EQ(r.get16(q.string[0] + si_BufferPos), at + 1);
+
+    // Return ends the editing, as it does without a hook.
+    q.type("\n");
+    CHECK(!r.intuition.string_active());
+    q.hears(IDCMP_GADGETUP, q.text[0], 0);
+
+    // Without a hook of its own the editing is Intuition's own again, and
+    // what SetEditHook gives back is the hook it took.
+    CHECK_EQ(set_hook(0), kHook);
+    CHECK_EQ(set_hook(0), own);
+    q.click(10 + 8 + 2, 14);
+    CHECK(r.intuition.string_active());
+    q.type("y");
+    CHECK(r.read_str(q.buffer[0]) == "Zyxbc");
+
+    // A hooked key takes no memory of its own.
+    const u32 before = r.exec.free_bytes();
+    q.type("z");
+    CHECK_EQ(r.exec.free_bytes(), before);
+    q.end(q.req);
+}
+
 // SetDMRequest keeps a requester in the window and ClearDMRequest takes it
 // back; a double click of the menu button opens the one kept, and neither
 // call works while it is showing.
@@ -17795,6 +17879,7 @@ int main() {
     a_string_gadget_shows_its_border_and_text();
     a_click_intuition_takes_is_not_reported();
     a_string_gadget_of_a_requester_is_edited();
+    a_global_hook_edits_string_gadgets();
     a_double_click_of_the_menu_button_opens_the_dm_requester();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();

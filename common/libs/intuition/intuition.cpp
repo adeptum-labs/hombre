@@ -302,6 +302,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::MoveWindowInFrontOf, IntuitionNatives::move_window_in_front_of,
      "MoveWindowInFrontOf"},
     {intuition_lvo::ChangeWindowBox, IntuitionNatives::change_window_box, "ChangeWindowBox"},
+    {intuition_lvo::SetEditHook, IntuitionNatives::set_edit_hook, "SetEditHook"},
     {intuition_lvo::SetMouseQueue, IntuitionNatives::set_mouse_queue, "SetMouseQueue"},
     {intuition_lvo::ZipWindow, IntuitionNatives::zip_window, "ZipWindow"},
     {intuition_lvo::LockIBase, IntuitionNatives::lock_i_base, "LockIBase"},
@@ -572,9 +573,20 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         return false;
     }
     strg_class_ = boopsi_.find_class_named("strgclass");
+    // Intuition's own editing hook, which SetEditHook gives back and puts
+    // back. A hook is called as a class is, through its h_Entry, so the one
+    // Intuition keeps is a class of its own whose dispatcher does the
+    // editing; a program's hook is 68000 code behind the same h_Entry.
+    default_edit_hook_ =
+        boopsi_.make_native_class("intuition edit hook", 0, 0, default_edit_hook, this);
+    if (default_edit_hook_ == 0) {
+        return false;
+    }
+    edit_hook_ = default_edit_hook_;
     base_ = base;
     // The screens' View, at the place InitView gives one.
     Bus b(m);
+    b.w32(default_edit_hook_ + ndk::h_Data, base);
     b.w16(base + kViewLordAt + ndk::v_DyOffset, kViewLordDy);
     b.w16(base + kViewLordAt + ndk::v_DxOffset, kViewLordDx);
     graphics.set_system_view(base + kViewLordAt);

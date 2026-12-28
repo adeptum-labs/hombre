@@ -1084,6 +1084,7 @@ struct IntuitionNatives {
     static void move_window(void* ctx, Machine& m);
     static void size_window(void* ctx, Machine& m);
     static void change_window_box(void* ctx, Machine& m);
+    static void set_edit_hook(void* ctx, Machine& m);
     static void set_mouse_queue(void* ctx, Machine& m);
 
     static void zip_window(void* ctx, Machine& m) { of(ctx).zip_window_body(m.cpu.a[0]); }

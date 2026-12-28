@@ -1708,6 +1708,11 @@ private:
     bool hit_string_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void string_cursor_to(native::Bus& b, u32 gadget, u32 window, i32 x);
     void end_string(bool verify, u16 code);
+    // Edits a string gadget with a typed byte, through the hook of
+    // SetEditHook when a program has set one.
+    StringKey edit_key(native::Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte);
+    // What Intuition's own editing hook does with a key.
+    static u32 default_edit_hook(void* ctx, u32 hook, u32 work, u32 command);
     Rect string_text_box(native::Bus& b, u32 window, u32 gadget);
     // The font of a string gadget's text: its StringExtend's, else the one
     // its window's titles are in.
@@ -1904,6 +1909,13 @@ private:
         u8 csi = 0;
     };
     ActiveString string_;
+    // The hook that edits the text of every string gadget, Intuition's own
+    // until a program sets one with SetEditHook.
+    u32 edit_hook_ = 0;
+    u32 default_edit_hook_ = 0;
+    // The last byte of the cursor key a hook is being called for, 0 for a
+    // character.
+    u8 hook_cursor_ = 0;
     // The struct Preferences GetPrefs hands out and SetPrefs replaces.
     static constexpr u32 kPrefsBytes = 232;
     u8 prefs_[kPrefsBytes]{};

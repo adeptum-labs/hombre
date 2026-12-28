@@ -22,6 +22,7 @@
  */
 
 #include "intuition_internal.hpp"
+#include "sghooks_ndk.hpp"
 
 #include "../../hid_mouse.hpp"
 #include "../graphics/lock_set.hpp"
@@ -398,6 +399,136 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
 
 }
 
+// What Intuition's own hook does with a key: the usual editing, on the
+// buffer of the SGWork.
+u32 Intuition::default_edit_hook(void* ctx, u32, u32 work, u32 command) {
+    Intuition& in = *static_cast<Intuition*>(ctx);
+    Bus b(*in.machine_);
+    if (b.r32(command) != reaction::SGH_KEY) {
+        return 0;
+    }
+    const u32 gadget = b.r32(work + reaction::sgw_Gadget);
+    const u32 si = b.r32(work + reaction::sgw_StringInfo);
+    EditedText t{b.r32(work + reaction::sgw_WorkBuffer), b.r16(si + ndk::si_MaxChars),
+                 (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0,
+                 b.r16(work + reaction::sgw_NumChars), b.r16(work + reaction::sgw_BufferPos)};
+    if (!b.ok() || t.buffer == 0) {
+        return 0;
+    }
+    u8 csi = in.hook_cursor_ != 0 ? 1 : 0;
+    const u8 byte = in.hook_cursor_ != 0 ? in.hook_cursor_
+                                         : static_cast<u8>(b.r16(work + reaction::sgw_Code));
+    u32 actions = 0;
+    switch (edit_text(b, t, csi, byte)) {
+    case StringKey::Edited:
+        actions = reaction::SGA_USE;
+        b.w16(work + reaction::sgw_NumChars, t.count);
+        b.w16(work + reaction::sgw_BufferPos, t.pos);
+        break;
+    case StringKey::Enter:
+        actions = reaction::SGA_USE | reaction::SGA_END;
+        break;
+    case StringKey::Tab:
+        actions = reaction::SGA_USE | reaction::SGA_END | reaction::SGA_NEXTACTIVE;
+        break;
+    case StringKey::BackTab:
+        actions = reaction::SGA_USE | reaction::SGA_END | reaction::SGA_PREVACTIVE;
+        break;
+    case StringKey::Escape:
+        actions = reaction::SGA_END;
+        break;
+    case StringKey::Pending:
+        break;
+    }
+    b.w32(work + reaction::sgw_Actions, actions);
+    return 1;
+}
+
+// Edits a string gadget with a typed byte, through the hook of SetEditHook
+// when a program has set one.
+StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte) {
+    const bool ends_cursor_key = csi == 1 && byte >= 0x40 && byte <= 0x7E;
+    if (edit_hook_ == default_edit_hook_ || csi == 2 || (csi == 1 && !ends_cursor_key) ||
+        (csi == 0 && byte == 0x9B)) {
+        return edit_string(b, gadget, csi, byte);
+    }
+    csi = 0;
+    const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
+    const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
+    const u32 max = si != 0 ? b.r16(si + ndk::si_MaxChars) : 0;
+    if (!b.ok() || buffer == 0 || max == 0) {
+        return StringKey::Pending;
+    }
+    // The SGWork, the command, an InputEvent for a key that comes without
+    // one, and the work buffer, in one piece.
+    constexpr u32 kEventAt = reaction::SGWork_SIZEOF + 4;
+    constexpr u32 kTextAt = kEventAt + 24;
+    const u32 work = exec_->alloc_mem(kTextAt + max, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (work == 0) {
+        return StringKey::Pending;
+    }
+    const u32 text = work + kTextAt;
+    const u32 count = b.r16(si + ndk::si_NumChars);
+    for (u32 i = 0; i < count && i + 1 < max; ++i) {
+        b.w8(text + i, b.r8(buffer + i));
+    }
+    b.w32(work + reaction::sgw_Gadget, gadget);
+    b.w32(work + reaction::sgw_StringInfo, si);
+    b.w32(work + reaction::sgw_WorkBuffer, text);
+    b.w32(work + reaction::sgw_PrevBuffer, buffer);
+    b.w32(work + reaction::sgw_IEvent, event != 0 ? event : work + kEventAt);
+    b.w16(work + reaction::sgw_Code, ends_cursor_key ? 0 : byte);
+    b.w16(work + reaction::sgw_NumChars, count);
+    const u32 pos = b.r16(si + ndk::si_BufferPos);
+    b.w16(work + reaction::sgw_BufferPos, pos > count ? count : pos);
+    b.w32(work + reaction::sgw_LongInt, b.r32(si + ndk::si_LongInt));
+    b.w32(work + reaction::sgw_GadgetInfo, info);
+    b.w16(work + reaction::sgw_EditOp, reaction::EO_NOOP);
+    b.w32(work + reaction::SGWork_SIZEOF, reaction::SGH_KEY);
+    hook_cursor_ = ends_cursor_key ? byte : 0;
+    const u32 known = boopsi_.coerce_method(edit_hook_, work, work + reaction::SGWork_SIZEOF);
+    hook_cursor_ = 0;
+    const u32 actions = known != 0 ? b.r32(work + reaction::sgw_Actions) : 0;
+    // The hook may have ended the gadget: it is still the same StringInfo.
+    const bool stands = b.ok() && !native::run_ended(*machine_) &&
+                        b.r32(gadget + ndk::gg_SpecialInfo) == si;
+    if (stands && (actions & reaction::SGA_USE) != 0) {
+        const u32 made = b.r16(work + reaction::sgw_NumChars);
+        const u32 taken = made < max - 1 ? made : max - 1;
+        u32 at = b.r16(work + reaction::sgw_BufferPos);
+        at = at > taken ? taken : at;
+        for (u32 i = 0; i < taken; ++i) {
+            b.w8(buffer + i, b.r8(text + i));
+        }
+        b.w8(buffer + taken, 0);
+        b.w16(si + ndk::si_NumChars, taken);
+        b.w16(si + ndk::si_BufferPos, at);
+    }
+    exec_->free_mem(work, kTextAt + max);
+    if (!stands) {
+        return StringKey::Pending;
+    }
+    // SGA_BEEP asks for DisplayBeep, which here gives no flash or sound.
+    if ((actions & reaction::SGA_END) != 0) {
+        if ((actions & reaction::SGA_NEXTACTIVE) != 0) {
+            return StringKey::Tab;
+        }
+        if ((actions & reaction::SGA_PREVACTIVE) != 0) {
+            return StringKey::BackTab;
+        }
+        return (actions & reaction::SGA_USE) != 0 ? StringKey::Enter : StringKey::Escape;
+    }
+    return (actions & reaction::SGA_USE) != 0 ? StringKey::Edited : StringKey::Pending;
+}
+
+// SetEditHook(hook A0): the hook that edits every string gadget from now
+// on, Intuition's own again without one. The one before.
+void IntuitionNatives::set_edit_hook(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    const u32 hook = m.cpu.a[0] != 0 ? m.cpu.a[0] : in.default_edit_hook_;
+    native::set_result(m, std::exchange(in.edit_hook_, hook));
+}
+
 // Ends the editing; Return or Tab on a GACT_RELVERIFY gadget reports
 // GADGETUP, with code 0 for Return and 9 for Tab.
 void Intuition::end_string(bool verify, u16 code) {
@@ -439,7 +570,12 @@ void Intuition::string_key_now(u8 byte) {
         return;
     }
     Bus b(*machine_);
-    const StringKey key = edit_string(b, gadget, string_.csi, byte);
+    const StringKey key = edit_key(b, gadget, 0, 0, string_.csi, byte);
+    // The hook is a program's code: it may have ended the gadget or the
+    // window while it ran.
+    if (string_.gadget != gadget || !window_open(window)) {
+        return;
+    }
     switch (key) {
     case StringKey::Pending:
         return;
@@ -682,7 +818,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
     u8 csi = 0;
     bool edited = false;
     for (u32 i = 0; i < count; ++i) {
-        switch (edit_string(b, object, csi, typed[i])) {
+        switch (edit_key(b, object, info, event, csi, typed[i])) {
         case StringKey::Enter:
             return kept(0x0D, 0);
         case StringKey::Tab:

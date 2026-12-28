@@ -83,6 +83,7 @@ constexpr u32 MoveWindow = 168;
 constexpr u32 SizeWindow = 288;
 constexpr u32 MoveWindowInFrontOf = 480;
 constexpr u32 ChangeWindowBox = 486;
+constexpr u32 SetEditHook = 492;
 constexpr u32 SetMouseQueue = 498;
 constexpr u32 ZipWindow = 504;
 constexpr u32 AutoRequest = 348;
