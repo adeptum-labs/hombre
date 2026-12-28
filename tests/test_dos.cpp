@@ -1244,6 +1244,8 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::DoPkt, 240u);
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::AbortPkt, 264u);
+    CHECK_EQ(dos_lvo::LockRecord, 270u);
+    CHECK_EQ(dos_lvo::UnLockRecord, 282u);
     CHECK_EQ(dos_lvo::Relabel, 720u);
     CHECK_EQ(dos_lvo::Format, 714u);
     CHECK_EQ(dos_lvo::Inhibit, 726u);
@@ -2669,8 +2671,6 @@ void unknown_vector_ends_the_run() {
     g_lines.clear();
     CHECK_EQ(r.dos(936), ExitReason::Unimplemented);  // CliInitRun
     CHECK(logged("dos: unimplemented LVO -936"));
-    CHECK_EQ(r.dos(270), ExitReason::Unimplemented);  // LockRecord
-    CHECK(logged("dos: unimplemented LVO -270"));
     // The 3.2 vectors past the 3.1 table are there too: ScanStackToken,
     // the last, SelectError and a reserved one end the run as unknown.
     CHECK_EQ(r.dos(1158), ExitReason::Unimplemented);
@@ -4636,6 +4636,70 @@ void seek_and_set_file_size_clear_io_err() {
         CHECK_EQ(r.io_err(), 0u);
         CHECK_EQ(r.call(dos_lvo::Close, fh), DOSTRUE);
     }
+}
+
+// A handle locks a record of its file; another handle that overlaps it is
+// kept out until the first gives the record back.
+void records_of_a_file_are_locked() {
+    DiskPartition disk(0);
+    Rig r(with_partitions(nullptr, {&disk}));
+    g_dos.set_clock(disk_clock);
+    for (const char* name : {"DH0:Rec", "RAM:Rec"}) {
+        CHECK_EQ(write_file_in(r, name, "0123456789"), 10u);
+        r.str(kData + 0x600, name);
+        const u32 a = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+        const u32 b = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+        CHECK(a != 0);
+        CHECK(b != 0);
+        const auto lock = [&](u32 fh, u32 offset, u32 length, u32 mode, u32 timeout) {
+            return r.call(dos_lvo::LockRecord, fh, offset, length, mode, timeout);
+        };
+        const auto unlock = [&](u32 fh, u32 offset, u32 length) {
+            return r.call(dos_lvo::UnLockRecord, fh, offset, length);
+        };
+
+        CHECK_EQ(lock(a, 0, 10, 0, 0), DOSTRUE);
+        CHECK_EQ(r.io_err(), 0u);
+        // Exclusive immediate collides at once; waiting runs out at once.
+        CHECK_EQ(lock(b, 5, 10, 1, 0), 0u);
+        CHECK_EQ(r.io_err(), ERROR_LOCK_COLLISION);
+        CHECK_EQ(lock(b, 5, 10, 0, 0), 0u);
+        CHECK_EQ(r.io_err(), ERROR_LOCK_TIMEOUT);
+        // Records that only touch do not collide.
+        CHECK_EQ(lock(b, 10, 5, 1, 0), DOSTRUE);
+        // Records of one handle never collide.
+        CHECK_EQ(lock(a, 0, 10, 1, 0), DOSTRUE);
+        // UnLockRecord wants the same handle, offset and length.
+        CHECK_EQ(unlock(a, 0, 9), 0u);
+        CHECK_EQ(r.io_err(), ERROR_RECORD_NOT_LOCKED);
+        CHECK_EQ(unlock(b, 0, 10), 0u);
+        CHECK_EQ(r.io_err(), ERROR_RECORD_NOT_LOCKED);
+        CHECK_EQ(unlock(a, 0, 10), DOSTRUE);
+        CHECK_EQ(unlock(a, 0, 10), DOSTRUE);
+        CHECK_EQ(unlock(a, 0, 10), 0u);
+        CHECK_EQ(r.io_err(), ERROR_RECORD_NOT_LOCKED);
+        // Shared with shared does not collide.
+        CHECK_EQ(lock(a, 20, 5, 3, 0), DOSTRUE);
+        CHECK_EQ(lock(b, 20, 5, 3, 0), DOSTRUE);
+        CHECK_EQ(lock(a, 40, 5, 2, 0), DOSTRUE);
+        CHECK_EQ(lock(b, 42, 1, 1, 0), 0u);
+        CHECK_EQ(r.io_err(), ERROR_LOCK_COLLISION);
+        // Closing a handle gives its records back.
+        CHECK_EQ(r.call(dos_lvo::Close, a), DOSTRUE);
+        CHECK_EQ(lock(b, 42, 1, 1, 0), DOSTRUE);
+        CHECK_EQ(r.call(dos_lvo::Close, b), DOSTRUE);
+    }
+
+    // A handle that is not a file has no records, and no error.
+    r.str(kData + 0x600, "NIL:");
+    const u32 nil = r.call(dos_lvo::Open, kData + 0x600, MODE_NEWFILE);
+    CHECK(nil != 0);
+    CHECK_EQ(r.call(dos_lvo::LockRecord, nil, 0, 10, 0, 0), 0u);
+    CHECK_EQ(r.io_err(), 0u);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecord, nil, 0, 10), 0u);
+    CHECK_EQ(r.io_err(), 0u);
+    CHECK_EQ(r.call(dos_lvo::Close, nil), DOSTRUE);
+    CHECK_SOUND(disk.volume);
 }
 
 void a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros() {
@@ -10969,6 +11033,29 @@ void delay_blocks_and_wakes_with_fake_host() {
     }
 }
 
+// A record lock that cannot have the record waits for its timeout, and the
+// task sleeps while it does.
+void a_record_lock_waits_until_its_timeout() {
+    Rig r;
+    FakeDelayHost host{};
+    g_exec.set_task_host(TaskHost{fake_delay_create, fake_delay_switch, fake_delay_destroy,
+                                  fake_delay_slice_over, fake_delay_poll, fake_delay_idle,
+                                  fake_delay_now, &host});
+    CHECK_EQ(write_file_in(r, "RAM:Rec", "0123456789"), 10u);
+    r.str(kData + 0x600, "RAM:Rec");
+    const u32 a = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+    const u32 b = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+    CHECK(a != 0);
+    CHECK(b != 0);
+    CHECK_EQ(r.call(dos_lvo::LockRecord, a, 0, 10, 0, 0), DOSTRUE);
+    const u64 before = host.now_us;
+    CHECK_EQ(r.call(dos_lvo::LockRecord, b, 0, 10, 0, 5), 0u);
+    CHECK_EQ(r.io_err(), ERROR_LOCK_TIMEOUT);
+    CHECK(host.now_us >= before + 100000);
+    r.call(dos_lvo::Close, a);
+    r.call(dos_lvo::Close, b);
+}
+
 bool noop_create(void*, u32) { return true; }
 void noop_switch(void*, u32, u32) {}
 void noop_destroy(void*, u32) {}
@@ -13397,6 +13484,7 @@ int main() {
     a_file_is_overwritten_extended_and_resized_in_place();
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
     seek_and_set_file_size_clear_io_err();
+    records_of_a_file_are_locked();
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     inhibit_reads_a_formatted_floppy_in();
@@ -13583,6 +13671,7 @@ int main() {
     global_variables();
     ram_handler_port_and_zero_dates();
     delay_blocks_and_wakes_with_fake_host();
+    a_record_lock_waits_until_its_timeout();
     a_hundred_processes_run_beside_each_other();
     a_process_there_is_no_memory_for_is_not_made();
     a_cli_number_there_is_no_memory_for_is_not_given();

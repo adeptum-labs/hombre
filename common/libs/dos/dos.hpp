@@ -1321,6 +1321,17 @@ private:
     // Memory of processes that ended themselves, freed once nothing runs on
     // it any more.
     std::vector<DeferredFree> deferred_;
+
+    // A record a handle has locked in its file.
+    struct RecordLock {
+        u32 slot;
+        u32 offset;
+        u32 length;
+        bool shared;
+    };
+    std::vector<RecordLock> record_locks_;
+    // The tasks waiting for a record to be given back.
+    std::vector<u32> record_waiters_;
 };
 
 inline u32 Dos::cur_index() const {

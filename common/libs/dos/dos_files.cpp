@@ -219,6 +219,11 @@ void DosOps::close_slot(Dos& d, u32 slot) {
     if (con_port != 0 && d.con_ != nullptr) {
         d.con_->close(con_port);
     }
+    // Closing a handle gives the records it had locked back.
+    std::erase_if(d.record_locks_, [slot](const Dos::RecordLock& r) { return r.slot == slot; });
+    if (!d.record_waiters_.empty()) {
+        wake_record_waiters(d);
+    }
 }
 
 // The console input of the current process: its argument line, then its
@@ -1091,6 +1096,138 @@ void DosOps::set_file_size(void* ctx, Machine& m) {
     }
     set_io_err(d, b, 0);
     native::set_result(m, target);
+}
+
+// Whether a record of slot is held by another handle in the same file. Records
+// of one handle never collide, and neither do two that are only shared; what
+// is left collides when the two records overlap, in wrapping arithmetic, so
+// that records that only touch do not.
+bool DosOps::record_taken(const Dos& d, u32 slot, u32 offset, u32 length, bool shared) {
+    const DirEntry& mine = d.files_[slot].entry;
+    for (const Dos::RecordLock& r : d.record_locks_) {
+        if (r.slot == slot || (r.shared && shared)) {
+            continue;
+        }
+        const DirEntry& other = d.files_[r.slot].entry;
+        if (other.volume != mine.volume || other.header_block != mine.header_block) {
+            continue;
+        }
+        if (offset < r.offset + r.length && r.offset < offset + length) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Locks a record, waiting up to ticks for others to give it back. error is the
+// code of a failure, 0 for a stream that has no records.
+bool DosOps::take_record(Dos& d, u32 fh, u32 offset, u32 length, u32 mode, u32 ticks,
+                         u32& error) {
+    error = 0;
+    const i64 slot = handle_slot(d, fh);
+    if (slot < 0) {
+        error = ERROR_INVALID_LOCK;
+        return false;
+    }
+    if (d.files_[slot].stream != Dos::Stream::File) {
+        return false;
+    }
+    const u32 own = static_cast<u32>(slot);
+    const u8 generation = d.files_[slot].generation;
+    const bool immediate = (mode & 1) != 0;
+    const bool shared = (mode & 2) != 0;
+    const u64 deadline = d.exec_->now_us() + static_cast<u64>(ticks) * 20000;
+    while (record_taken(d, own, offset, length, shared)) {
+        if (immediate) {
+            error = ERROR_LOCK_COLLISION;
+            return false;
+        }
+        const u64 now = d.exec_->now_us();
+        if (now >= deadline) {
+            error = ERROR_LOCK_TIMEOUT;
+            return false;
+        }
+        d.record_waiters_.push_back(d.exec_->this_task());
+        NativeWait slept;
+        if (!d.exec_->wait_native(0, deadline - now, slept)) {
+            error = ERROR_LOCK_TIMEOUT;
+            return false;
+        }
+        if (handle_slot(d, fh) != slot || d.files_[slot].generation != generation) {
+            error = ERROR_INVALID_LOCK;
+            return false;
+        }
+    }
+    d.record_locks_.push_back(Dos::RecordLock{own, offset, length, shared});
+    return true;
+}
+
+// Gives one record of the handle back; the offset and length must be one it
+// locked.
+bool DosOps::drop_record(Dos& d, u32 fh, u32 offset, u32 length, u32& error) {
+    error = 0;
+    const i64 slot = handle_slot(d, fh);
+    if (slot < 0) {
+        error = ERROR_INVALID_LOCK;
+        return false;
+    }
+    if (d.files_[slot].stream != Dos::Stream::File) {
+        return false;
+    }
+    const u32 own = static_cast<u32>(slot);
+    const auto held = std::find_if(d.record_locks_.begin(), d.record_locks_.end(),
+                                   [own, offset, length](const Dos::RecordLock& r) {
+                                       return r.slot == own && r.offset == offset &&
+                                              r.length == length;
+                                   });
+    if (held == d.record_locks_.end()) {
+        error = ERROR_RECORD_NOT_LOCKED;
+        return false;
+    }
+    d.record_locks_.erase(held);
+    wake_record_waiters(d);
+    return true;
+}
+
+// Everyone waiting looks again; those still kept out wait anew.
+void DosOps::wake_record_waiters(Dos& d) {
+    const std::vector<u32> waiting = std::exchange(d.record_waiters_, {});
+    for (const u32 task : waiting) {
+        d.exec_->wake_native(task);
+    }
+}
+
+void DosOps::lock_record(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    u32 error = 0;
+    const bool locked =
+        take_record(d, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], m.cpu.d[4], m.cpu.d[5], error);
+    if (native::run_ended(m)) {
+        return;
+    }
+    if (!locked) {
+        fail(d, b, error, DOSFALSE);
+        return;
+    }
+    set_io_err(d, b, 0);
+    native::set_result(m, DOSTRUE);
+}
+
+void DosOps::un_lock_record(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    u32 error = 0;
+    const bool unlocked = drop_record(d, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], error);
+    if (native::run_ended(m)) {
+        return;
+    }
+    if (!unlocked) {
+        fail(d, b, error, DOSFALSE);
+        return;
+    }
+    set_io_err(d, b, 0);
+    native::set_result(m, DOSTRUE);
 }
 
 void DosOps::input(void* ctx, Machine& m) {

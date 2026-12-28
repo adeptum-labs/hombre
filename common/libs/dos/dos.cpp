@@ -211,6 +211,8 @@ constexpr DosFunction kDosFunctions[] = {
     {dos_lvo::WaitPkt, DosOps::wait_pkt, "WaitPkt"},
     {dos_lvo::ReplyPkt, DosOps::reply_pkt, "ReplyPkt"},
     {dos_lvo::AbortPkt, DosOps::abort_pkt, "AbortPkt"},
+    {dos_lvo::LockRecord, DosOps::lock_record, "LockRecord"},
+    {dos_lvo::UnLockRecord, DosOps::un_lock_record, "UnLockRecord"},
     {dos_lvo::SetProgramDir, DosOps::set_program_dir, "SetProgramDir"},
     {dos_lvo::GetProgramDir, DosOps::get_program_dir, "GetProgramDir"},
     {dos_lvo::SetPrompt, DosOps::set_prompt, "SetPrompt"},
@@ -460,6 +462,8 @@ bool Dos::init(Machine& m, Exec& exec, const Drives& drives, ConsoleWrite out, v
     cli_used_ = NothrowArray<u64>{};
     cli_blocks_ = NothrowArray<u32>{};
     files_.reset();
+    record_locks_.clear();
+    record_waiters_.clear();
     handle_chunks_ = GuestChunks{};
     lock_slots_.reset();
     lock_chunks_ = GuestChunks{};
