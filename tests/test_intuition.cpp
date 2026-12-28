@@ -13012,7 +13012,7 @@ void requester_builds_on_the_default_screen_with_its_title_and_buttons() {
     CHECK(IntuitionTest::label(r.intuition, window, 2) == "No");
     CHECK_EQ(r.get32(window + wd_Flags),
              static_cast<u32>(WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_ACTIVATE | WFLG_RMBTRAP |
-                              WFLG_WINDOWACTIVE));
+                              WFLG_WINDOWACTIVE | WFLG_VISITOR));
     CHECK_EQ(r.get32(window + wd_IDCMPFlags), static_cast<u32>(IDCMP_MOUSEBUTTONS));
     const i32 left = static_cast<i16>(r.get16(window + wd_LeftEdge));
     const i32 top = static_cast<i16>(r.get16(window + wd_TopEdge));

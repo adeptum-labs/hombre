@@ -117,7 +117,7 @@ i32 Intuition::requester_line_height(u32 window) {
     Bus b(*machine_);
     u32 screen = window != 0 && window_open(window) ? b.r32(window + ndk::wd_WScreen) : 0;
     if (screen == 0) {
-        screen = default_screen_ != 0 ? default_screen_ : usual_front();
+        screen = public_screen();
     }
     const ScreenRecord* rec = screen != 0 ? find_screen_record(screen) : nullptr;
     return rec != nullptr ? rec->metrics.font_height : 8;
@@ -193,8 +193,10 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
     if (window != 0 && window_open(window)) {
         screen = b.r32(window + ndk::wd_WScreen);
     }
-    if (screen == 0) {
-        screen = default_screen_ != 0 ? default_screen_ : usual_front();
+    // Without a window it visits the default public screen.
+    const bool visits = screen == 0;
+    if (visits) {
+        screen = public_screen();
     }
     if (!has_screen(screen)) {
         LogLine().text("intuition: requester without a screen").send();
@@ -294,7 +296,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
                                           ndk::WFLG_ACTIVATE | ndk::WFLG_RMBTRAP);
     b.w32(new_window + ndk::nw_Title, requester_title);
     b.w32(new_window + ndk::nw_Screen, screen);
-    b.w16(new_window + ndk::nw_Type, ndk::CUSTOMSCREEN);
+    b.w16(new_window + ndk::nw_Type, visits ? ndk::PUBLICSCREEN : ndk::CUSTOMSCREEN);
     const u32 requester = b.ok() ? open_window(new_window, 0) : 0;
     exec_->free_mem(new_window, new_window_bytes);
     if (!b.ok()) {

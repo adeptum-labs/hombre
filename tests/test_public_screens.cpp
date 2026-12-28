@@ -524,6 +524,41 @@ void get_screen_data_finds_the_screen_of_its_type() {
     CHECK_EQ(width_of(WBENCHSCREEN), 640u);
 }
 
+void a_requester_without_a_window_visits_the_default_public_screen() {
+    constexpr u32 kEasyStruct = kData + 0x800;
+    Rig r;
+    const u32 shared = r.open_public("Shared");
+    const u32 custom = r.open_screen({});
+    r.set_default("Shared");
+    r.put32(kEasyStruct + es_StructSize, EasyStruct_SIZEOF);
+    r.put32(kEasyStruct + es_Flags, 0);
+    r.put32(kEasyStruct + es_Title, 0);
+    r.put32(kEasyStruct + es_TextFormat, r.str(kEasyStruct + 0x40, "Text"));
+    r.put32(kEasyStruct + es_GadgetFormat, r.str(kEasyStruct + 0x60, "OK"));
+    const auto build = [&](u32 window) {
+        r.cpu().a[0] = window;
+        r.cpu().a[1] = kEasyStruct;
+        r.cpu().a[3] = 0;
+        r.cpu().d[0] = 0;
+        const u32 requester = r.lib(intuition_lvo::BuildEasyRequestArgs);
+        CHECK(requester > 1);
+        return requester;
+    };
+    const auto free_request = [&](u32 requester) {
+        r.cpu().a[0] = requester;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::FreeSysRequest), ExitReason::Halt);
+    };
+    const u32 requester = build(0);
+    CHECK_EQ(r.get32(requester + wd_WScreen), shared);
+    CHECK(r.visits(requester));
+    CHECK_EQ(r.visitor_count(shared), 1u);
+    free_request(requester);
+    CHECK_EQ(r.visitor_count(shared), 0u);
+    // One with a window opens where that is.
+    const u32 window = r.open_window({{WA_CustomScreen, custom}});
+    CHECK_EQ(r.get32(build(window) + wd_WScreen), custom);
+}
+
 }
 
 int main() {
@@ -543,5 +578,6 @@ int main() {
     shanghai_sends_workbench_windows_to_the_default_public_screen();
     poppubscreen_shows_the_screen_a_visitor_opens_on();
     get_screen_data_finds_the_screen_of_its_type();
+    a_requester_without_a_window_visits_the_default_public_screen();
     return check::finish("test_public_screens");
 }
