@@ -1384,7 +1384,9 @@ u32 Window::take_message(Bus& b, u32 port, u32 of, bool app) {
             break;
         }
         const u32 length = b.r16(node + mn_Length);
-        const bool ours = app ? length >= kAppMessageBytes && b.r32(node + am_ID) == of
+        // The Workbench leaves the length of an AppMessage 0, as on 3.1.
+        const bool whole = length == 0 || length >= kAppMessageBytes;
+        const bool ours = app ? whole && b.r32(node + am_ID) == of
                               : length >= IntuiMessage_SIZEOF &&
                                     b.r32(node + im_IDCMPWindow) == of;
         if (ours) {

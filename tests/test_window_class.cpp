@@ -599,9 +599,9 @@ void a_window_becomes_an_icon_and_back() {
     s.open(f.object);
     told(s.desk.windows, {s.window});
     CHECK_EQ(s.get(f.object, WINDOW_AppWindowPtr), 0x1111u);
-    const auto app_message = [&](u32 type, u32 id) {
+    const auto app_message = [&](u32 type, u32 id, u32 length = 86) {
         const u32 message = s.guest(86);
-        s.r.put16(message + mn_Length, 86);
+        s.r.put16(message + mn_Length, length);
         s.r.put16(message + 20, type);
         s.r.put32(message + 26, id);
         CHECK(s.r.exec.post_message(port, message));
@@ -609,6 +609,14 @@ void a_window_becomes_an_icon_and_back() {
     app_message(7, f.object);
     CHECK_EQ(s.input(f.object), WMHI_LASTMSG);
     CHECK_EQ(hook.calls, 1u);
+
+    // The Workbench's own say no length; a shorter message is none.
+    app_message(7, f.object, 0);
+    CHECK_EQ(s.input(f.object), WMHI_LASTMSG);
+    CHECK_EQ(hook.calls, 2u);
+    app_message(7, f.object, 20);
+    CHECK_EQ(s.input(f.object), WMHI_LASTMSG);
+    CHECK_EQ(hook.calls, 2u);
 
     s.desk.full = true;
     CHECK_EQ(s.send(f.object, {WM_ICONIFY}), 0u);
