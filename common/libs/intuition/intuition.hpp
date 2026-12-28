@@ -1083,6 +1083,8 @@ private:
         bool gadget_help = false;
         // Closed, but still in the screen's lists until their locks are free.
         bool closing = false;
+        // The window whose menus this one's menu actions open, 0 for its own.
+        u32 menus_from = 0;
     };
 
     // A requester window EasyRequestArgs or AutoRequest built: the IDCMP
@@ -1649,6 +1651,8 @@ private:
     void remake_screen(u32 screen);
     void route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8 released, bool moved);
     bool menu_strip_ready(native::Bus& b) const;
+    // The window whose menus the active window's menu actions open.
+    u32 menu_window() const;
     bool enter_menu_mode(native::Bus& b, i32 x, i32 y);
     void leave_menu_mode();
     void reload_menu(native::Bus& b);

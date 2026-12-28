@@ -1121,6 +1121,7 @@ struct IntuitionNatives {
     static void scroll_window_raster(void* ctx, Machine& m);
     static void double_click(void* ctx, Machine& m);
     static void current_time(void* ctx, Machine& m);
+    static void lend_menus(void* ctx, Machine& m);
     static void set_menu_enabled(Machine& m, bool on);
 
     static void on_menu(void*, Machine& m) { set_menu_enabled(m, true); }

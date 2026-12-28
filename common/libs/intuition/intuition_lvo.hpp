@@ -128,6 +128,7 @@ constexpr u32 SetPointer = 270;
 constexpr u32 SetWindowPointerA = 816;
 constexpr u32 DoubleClick = 102;
 constexpr u32 ScrollWindowRaster = 798;
+constexpr u32 LendMenus = 804;
 constexpr u32 Request = 240;
 constexpr u32 EndRequest = 120;
 constexpr u32 DrawBorder = 108;

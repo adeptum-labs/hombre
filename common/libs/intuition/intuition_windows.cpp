@@ -1171,6 +1171,11 @@ void Intuition::detach_window(u32 window) {
     }
     clear_window_gadget_hooks(window);
     Bus(*machine_).w32(window + ndk::wd_FirstGadget, 0);
+    for (WindowRecord& other : window_records_) {
+        if (other.menus_from == window) {
+            other.menus_from = 0;
+        }
+    }
     drop_requests(window);
     drop_changes(window);
     std::erase(windows_, window);

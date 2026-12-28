@@ -11824,6 +11824,12 @@ void set_strip(GfxRig& r, u32 window, u32 strip) {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::SetMenuStrip), 1u);
 }
 
+void lend_menus(GfxRig& r, u32 from, u32 to) {
+    r.cpu().a[0] = from;
+    r.cpu().a[1] = to;
+    r.call(Base::Intuition, intuition_lvo::LendMenus);
+}
+
 void menu_press(GfxRig& r, i32 x, i32 y) {
     r.intuition.pointer_event(x, y, kMouseRight, kMouseRight, 0, false);
 }
@@ -11838,6 +11844,12 @@ void menu_release(GfxRig& r, i32 x, i32 y) {
 
 u32 window_message(GfxRig& r, u32 window) {
     return get_msg(r, r.get32(window + wd_UserPort));
+}
+
+void drain_port(GfxRig& r, u32 window) {
+    for (u32 msg = window_message(r, window); msg != 0; msg = window_message(r, window)) {
+        reply_msg(r, msg);
+    }
 }
 
 // SA_LikeWorkbench takes mode, size and depth from the default screen,
@@ -12165,6 +12177,105 @@ void menu_right_press_opens_the_bar_and_the_second_item_picks() {
     reply_msg(r, msg);
     CHECK_EQ(window_message(r, window), 0u);
     CHECK(screen_planes(r, screen) == before);
+}
+
+// LendMenus gives the menu actions of one window the strip and the screen of
+// another; without a second window its menu actions are its own again.
+void a_window_lends_its_menu_actions_to_another() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    put_two_title_strip(r);
+    const u32 to = open_menu_window(r, 0, kMenuIdcmp);
+    set_strip(r, to, kMenuA);
+    const u32 from = open_menu_window(r, WFLG_ACTIVATE, kMenuIdcmp);
+
+    const std::vector<u8> before = screen_planes(r, screen);
+    menu_press(r, 30, 50);
+    CHECK(screen_planes(r, screen) == before);
+    menu_release(r, 30, 50);
+    drain_port(r, to);
+    drain_port(r, from);
+
+    lend_menus(r, from, to);
+    menu_press(r, 30, 50);
+    CHECK_EQ(screen_pixel(r, screen, 300, 5), 2u);
+    CHECK((r.get32(to + wd_Flags) & WFLG_MENUSTATE) != 0);
+    CHECK((r.get32(from + wd_Flags) & WFLG_MENUSTATE) == 0);
+    menu_move(r, 60, 5);
+    menu_move(r, 60, 30);
+    menu_release(r, 60, 30);
+
+    const u32 msg = window_message(r, to);
+    CHECK(msg != 0);
+    CHECK_EQ(r.get32(msg + im_Class), IDCMP_MENUPICK);
+    CHECK_EQ(r.get16(msg + im_Code), static_cast<u32>(1 | (1 << 5) | (31 << 11)));
+    CHECK_EQ(r.get32(msg + im_IDCMPWindow), to);
+    reply_msg(r, msg);
+    CHECK_EQ(window_message(r, from), 0u);
+    CHECK((r.get32(to + wd_Flags) & WFLG_MENUSTATE) == 0);
+    CHECK(screen_planes(r, screen) == before);
+
+    lend_menus(r, from, 0);
+    menu_press(r, 30, 50);
+    CHECK(screen_planes(r, screen) == before);
+    menu_release(r, 30, 50);
+    drain_port(r, to);
+    drain_port(r, from);
+
+    lend_menus(r, from, to);
+    r.cpu().a[0] = to;
+    r.call(Base::Intuition, intuition_lvo::CloseWindow);
+    menu_press(r, 30, 50);
+    CHECK(screen_planes(r, screen) == before);
+    menu_release(r, 30, 50);
+    drain_port(r, from);
+}
+
+// The menus a window lends open on the screen of the window that holds the
+// strip, and the pointer stays with the screen the press began on.
+void lent_menus_open_on_the_screen_of_their_window() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    CHECK(first != 0);
+    put_two_title_strip(r);
+    put_new_window(r, kNewWindow, 20, 30, 120, 80, 0, 0, first, CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, kMenuIdcmp);
+    const u32 to = open_win(r, kNewWindow);
+    CHECK(to != 0);
+    set_strip(r, to, kMenuA);
+
+    // Below the first, so both stay on the display and the press lands on
+    // the second one while the menus open on the first.
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    r.put16(kNewScreen + ns_TopEdge, 100);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(second != 0);
+    put_new_window(r, kNewWindow, 20, 10, 120, 80, WFLG_ACTIVATE, 0, second, CUSTOMSCREEN);
+    r.put32(kNewWindow + nw_IDCMPFlags, kMenuIdcmp);
+    const u32 from = open_win(r, kNewWindow);
+    CHECK(from != 0);
+
+    const std::vector<u8> first_before = screen_planes(r, first);
+    const std::vector<u8> second_before = screen_planes(r, second);
+    lend_menus(r, from, to);
+    menu_press(r, 30, 150);
+    CHECK(screen_planes(r, first) != first_before);
+    CHECK(screen_planes(r, second) == second_before);
+    menu_move(r, 60, 5);
+    menu_move(r, 60, 30);
+    menu_release(r, 60, 30);
+
+    const u32 msg = window_message(r, to);
+    CHECK(msg != 0);
+    CHECK_EQ(r.get32(msg + im_Class), IDCMP_MENUPICK);
+    CHECK_EQ(r.get32(msg + im_IDCMPWindow), to);
+    reply_msg(r, msg);
+    CHECK_EQ(window_message(r, from), 0u);
+    CHECK(screen_planes(r, first) == first_before);
+    CHECK(screen_planes(r, second) == second_before);
 }
 
 void menu_release_over_nothing_posts_menunull() {
@@ -17819,6 +17930,8 @@ int main() {
     report_mouse_sets_the_window_flag();
     menu_items_are_drawn_in_their_styles();
     menu_right_press_opens_the_bar_and_the_second_item_picks();
+    a_window_lends_its_menu_actions_to_another();
+    lent_menus_open_on_the_screen_of_their_window();
     menu_release_over_nothing_posts_menunull();
     menu_disabled_item_posts_menunull();
     menu_checkit_with_menutoggle_toggles_checked();

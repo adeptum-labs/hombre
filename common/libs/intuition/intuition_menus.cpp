@@ -173,7 +173,28 @@ bool Intuition::menu_strip_ready(Bus& b) const {
     if ((b.r32(active_window_ + ndk::wd_Flags) & ndk::WFLG_RMBTRAP) != 0) {
         return false;
     }
-    return b.r32(active_window_ + kWdMenuStrip) != 0 && b.ok();
+    return b.r32(menu_window() + kWdMenuStrip) != 0 && b.ok();
+}
+
+u32 Intuition::menu_window() const {
+    const WindowRecord* rec = active_window_ != 0 ? find_window_record(active_window_) : nullptr;
+    return rec != nullptr && rec->menus_from != 0 && window_open(rec->menus_from)
+               ? rec->menus_from
+               : active_window_;
+}
+
+// LendMenus(fromWindow A0, toWindow A1): the menu actions of the first
+// window open the menus of the second, on its screen; without a second they
+// are its own again.
+void IntuitionNatives::lend_menus(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    const u32 from = m.cpu.a[0];
+    const u32 to = m.cpu.a[1];
+    Intuition::WindowRecord* rec = in.window_open(from) ? in.find_window_record(from) : nullptr;
+    if (rec == nullptr || (to != 0 && !in.window_open(to))) {
+        return;
+    }
+    rec->menus_from = to != from ? to : 0;
 }
 
 void Intuition::reload_menu(Bus& b) {
@@ -233,7 +254,8 @@ bool Intuition::enter_menu_mode(Bus& b, i32 x, i32 y) {
         return false;
     }
     const u32 window = active_window_;
-    const WindowRecord* rec = find_window_record(window);
+    const u32 owner = menu_window();
+    const WindowRecord* rec = find_window_record(owner);
     if (rec == nullptr) {
         return false;
     }
@@ -249,22 +271,23 @@ bool Intuition::enter_menu_mode(Bus& b, i32 x, i32 y) {
     if (!lock_menus()) {
         return false;
     }
-    rec = find_window_record(window);
-    if (active_window_ != window || rec == nullptr || !menu_strip_ready(b)) {
+    rec = find_window_record(owner);
+    if (active_window_ != window || menu_window() != owner || rec == nullptr ||
+        !menu_strip_ready(b)) {
         unlock_menus();
         return false;
     }
     MenuMode& m = menu_;
     m.active = true;
     m.screen = rec->screen;
-    m.window = active_window_;
-    m.strip = b.r32(active_window_ + kWdMenuStrip);
+    m.window = owner;
+    m.strip = b.r32(owner + kWdMenuStrip);
     m.title = menu_layout::kNoTitle;
     m.item = -1;
     m.sub = -1;
     m.sub_hover = false;
     m.overlay = Rect{0, 0, -1, -1};
-    b.w32(window + ndk::wd_Flags, b.r32(window + ndk::wd_Flags) | ndk::WFLG_MENUSTATE);
+    b.w32(owner + ndk::wd_Flags, b.r32(owner + ndk::wd_Flags) | ndk::WFLG_MENUSTATE);
     reload_menu(b);
     hover_menu(b, x, y);
     return true;
@@ -297,6 +320,12 @@ void Intuition::hover_menu(Bus& b, i32 x, i32 y) {
     if (srec == nullptr) {
         leave_menu_mode();
         return;
+    }
+    // The menus of another screen are followed in its own pixels.
+    if (m.screen != input_screen_) {
+        const ScreenPoint at = pointer_on(m.screen);
+        x = at.x;
+        y = at.y;
     }
     const Rect old_overlay = m.overlay;
     const u32 old_title = m.title;
@@ -420,7 +449,7 @@ bool Intuition::find_command(u16 code, u16 qualifier, MenuPick& pick) {
     if ((b.r32(active_window_ + ndk::wd_Flags) & ndk::WFLG_RMBTRAP) != 0) {
         return false;
     }
-    const u32 strip = b.r32(active_window_ + kWdMenuStrip);
+    const u32 strip = b.r32(menu_window() + kWdMenuStrip);
     if (!b.ok() || strip == 0) {
         return false;
     }
@@ -518,7 +547,7 @@ bool Intuition::take_command_key(u16 code, u16 qualifier) {
     command_down_ = key;
     if (!repeat) {
         Bus b(*machine_);
-        pick_item(b, active_window_, pick, qualifier);
+        pick_item(b, menu_window(), pick, qualifier);
     }
     return true;
 }
