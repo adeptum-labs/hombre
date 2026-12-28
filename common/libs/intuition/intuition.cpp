@@ -407,6 +407,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     workbench_hook_caller_ = 0;
     pub_screen_list_ = 0;
     pub_screens_.clear();
+    pub_default_ = 0;
     reply_port_ = 0;
     active_window_ = 0;
     pressed_gadget_window_ = 0;
@@ -1181,6 +1182,9 @@ void Intuition::end_refresh(u32 window) {
 }
 
 u32 Intuition::public_screen() const {
+    if (pub_default_ != 0) {
+        return pub_default_;
+    }
     return default_screen_ != 0 ? default_screen_ : front_;
 }
 

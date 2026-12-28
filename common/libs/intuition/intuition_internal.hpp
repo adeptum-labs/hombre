@@ -1008,12 +1008,8 @@ struct IntuitionNatives {
 
     static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
 
-    static void get_default_pub_screen(void*, Machine& m);
-
-    // SetDefaultPubScreen(name A0): "Workbench" is the one public screen,
-    // so it stays the default; a name no public screen has changes
-    // nothing either, as on an Amiga.
-    static void set_default_pub_screen(void*, Machine&) {}
+    static void get_default_pub_screen(void* ctx, Machine& m);
+    static void set_default_pub_screen(void* ctx, Machine& m);
 
     static void get_screen_data(void* ctx, Machine& m);
     static void open_screen_tag_list(void* ctx, Machine& m);

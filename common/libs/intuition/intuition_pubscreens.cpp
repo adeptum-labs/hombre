@@ -45,6 +45,9 @@ constexpr u32 PubScreenNode_SIZEOF = 30;
 // What psn_SigBit is when nobody asked for a signal.
 constexpr u32 kNoSignal = 0xFF;
 
+// The name of the Workbench's screen.
+constexpr char kWorkbench[] = "Workbench";
+
 // Whether two names in guest memory are the same but for the case of their
 // letters.
 bool same_name(Bus& b, u32 one, u32 other) {
@@ -103,6 +106,23 @@ u32 Intuition::find_pub_screen(u32 name) const {
     return 0;
 }
 
+// Copies the name of the public screen into a program's buffer, that of the
+// Workbench for screen 0. The buffer has MAXPUBSCREENNAME + 1 bytes; a name is
+// cut to the 138 characters AmigaOS copies.
+void Intuition::copy_pub_name(u32 screen, u32 buffer) {
+    constexpr u32 kMostChars = 138;
+    Bus b(*machine_);
+    const ScreenRecord* rec = find_screen_record(screen);
+    for (u32 i = 0; i <= kMostChars && b.ok(); ++i) {
+        const u32 c = rec == nullptr ? (i < sizeof kWorkbench ? static_cast<u8>(kWorkbench[i]) : 0)
+                                     : b.r8(rec->pub_node + PubScreenNode_SIZEOF + i);
+        b.w8(buffer + i, i < kMostChars ? c : 0);
+        if (c == 0) {
+            break;
+        }
+    }
+}
+
 // The screen, or 0 for one that lets no visitors in: a private one does not,
 // but for the Workbench, which is there for all.
 u32 Intuition::visitable(u32 screen) const {
@@ -123,14 +143,13 @@ void Intuition::name_workbench(u32 from, u32 to) {
         rec->pub_node_bytes = std::exchange(old->pub_node_bytes, 0);
         std::replace(pub_screens_.begin(), pub_screens_.end(), from, to);
     } else {
-        constexpr char kName[] = "Workbench";
-        rec->pub_node = make_pub_node(sizeof kName - 1, rec->pub_node_bytes);
+        rec->pub_node = make_pub_node(sizeof kWorkbench - 1, rec->pub_node_bytes);
         if (rec->pub_node == 0) {
             return;
         }
         Bus b(*machine_);
-        for (u32 i = 0; i < sizeof kName; ++i) {
-            b.w8(rec->pub_node + PubScreenNode_SIZEOF + i, static_cast<u8>(kName[i]));
+        for (u32 i = 0; i < sizeof kWorkbench; ++i) {
+            b.w8(rec->pub_node + PubScreenNode_SIZEOF + i, static_cast<u8>(kWorkbench[i]));
         }
         pub_screens_.push_back(to);
     }
@@ -144,6 +163,9 @@ void Intuition::drop_pub_node(ScreenRecord& rec) {
         return;
     }
     std::erase(pub_screens_, rec.addr);
+    if (pub_default_ == rec.addr) {
+        pub_default_ = 0;
+    }
     write_pub_list();
     exec_->free_mem(node, rec.pub_node_bytes);
 }
@@ -253,21 +275,38 @@ void IntuitionNatives::unlock_pub_screen_list(void* ctx, Machine&) {
     of(ctx).exec_->release_semaphore(of(ctx).pub_list_lock_);
 }
 
-// Copies "Workbench" into the buffer at a0, which must hold
-// MAXPUBSCREENNAME + 1 bytes.
-void IntuitionNatives::get_default_pub_screen(void*, Machine& m) {
-    Bus b(m);
-    const u32 buffer = m.cpu.a[0];
-    if (buffer == 0) {
+// SetDefaultPubScreen(name A0): the public screen visitors get that name none.
+// A null name leaves them the Workbench; a private screen and a name no public
+// screen has change nothing.
+void IntuitionNatives::set_default_pub_screen(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    const u32 name = m.cpu.a[0];
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
         return;
     }
-    const char* name = "Workbench";
-    for (u32 i = 0;; ++i) {
-        b.w8(buffer + i, static_cast<u8>(name[i]));
-        if (name[i] == '\0' || !b.ok()) {
-            break;
-        }
+    if (name == 0) {
+        g.pub_default_ = 0;
+    } else if (const u32 screen = g.visitable(g.find_pub_screen(name)); screen != 0) {
+        g.pub_default_ = screen;
     }
+}
+
+// GetDefaultPubScreen(nameBuffer A0): the default public screen and its name,
+// or 0 and "Workbench" when none was set.
+void IntuitionNatives::get_default_pub_screen(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    const u32 buffer = m.cpu.a[0];
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    if (buffer != 0) {
+        g.copy_pub_name(g.pub_default_, buffer);
+    }
+    native::set_result(m, g.pub_default_);
 }
 
 // PubScreenStatus(screen A0, flags D0): makes the public screen private
@@ -288,6 +327,9 @@ void IntuitionNatives::pub_screen_status(void* ctx, Machine& m) {
         return;
     }
     rec->pub_private = make_private;
+    if (make_private && g.pub_default_ == screen) {
+        g.pub_default_ = 0;
+    }
     g.visits_changed(screen);
     native::set_result(m, 1);
 }

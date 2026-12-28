@@ -1385,6 +1385,7 @@ private:
     u32 copy_pub_node(u32 name, u32& bytes);
     u32 find_pub_screen(u32 name) const;
     u32 visitable(u32 screen) const;
+    void copy_pub_name(u32 screen, u32 buffer);
     void name_workbench(u32 from, u32 to);
     void drop_pub_node(ScreenRecord& rec);
     void pub_list_changed(u32 screen);
@@ -1815,6 +1816,7 @@ private:
     u32 workbench_hook_caller_ = 0;
     u32 pub_screen_list_ = 0;       // LockPubScreenList's List
     std::vector<u32> pub_screens_;  // the public screens in the order they opened
+    u32 pub_default_ = 0;           // what SetDefaultPubScreen chose, 0 for nothing
     u32 reply_port_ = 0;
     u32 active_window_ = 0;
     u32 pressed_gadget_window_ = 0;

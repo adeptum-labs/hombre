@@ -128,6 +128,18 @@ struct Rig : GfxRig {
         (void)lib(intuition_lvo::UnlockPubScreen);
     }
 
+    void set_default(const char* name) {
+        cpu().a[0] = name != nullptr ? str(kName, name) : 0;
+        CHECK_EQ(call(Base::Intuition, intuition_lvo::SetDefaultPubScreen), ExitReason::Halt);
+    }
+
+    // What GetDefaultPubScreen gives, and the name it writes to kBuffer.
+    u32 get_default() {
+        str(kBuffer, "overwritten");
+        cpu().a[0] = kBuffer;
+        return lib(intuition_lvo::GetDefaultPubScreen);
+    }
+
     // The psn_VisitorCount of the public screen.
     u32 visitor_count(u32 screen) {
         for (const u32 node : nodes()) {
@@ -270,6 +282,47 @@ void pub_screen_status_makes_a_screen_private_without_visitors() {
     CHECK_EQ(r.lock("Workbench"), r.workbench);
 }
 
+void the_default_public_screen_can_be_another() {
+    Rig r;
+    const u32 screen = r.open_public("Shared");
+    CHECK(r.open_named("Private") != 0);
+    CHECK_EQ(r.get_default(), 0u);
+    CHECK(r.read_str(kBuffer) == "Workbench");
+    r.set_default("SHARED");
+    CHECK_EQ(r.get_default(), screen);
+    CHECK(r.read_str(kBuffer) == "Shared");
+    // Unknown and private screens change nothing.
+    r.set_default("Unknown");
+    CHECK_EQ(r.get_default(), screen);
+    r.set_default("Private");
+    CHECK_EQ(r.get_default(), screen);
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.lib(intuition_lvo::GetDefaultPubScreen), screen);
+    CHECK_EQ(r.lock(nullptr), screen);
+    r.unlock(nullptr, screen);
+    // The Workbench can be chosen by name, and by none.
+    r.set_default("Workbench");
+    CHECK_EQ(r.get_default(), r.workbench);
+    r.set_default(nullptr);
+    CHECK_EQ(r.get_default(), 0u);
+    CHECK_EQ(r.lock(nullptr), r.workbench);
+}
+
+void a_default_public_screen_that_goes_leaves_the_workbench() {
+    Rig r;
+    const u32 screen = r.open_public("Shared");
+    r.set_default("Shared");
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 1u);
+    CHECK_EQ(r.get_default(), 0u);
+    CHECK(r.read_str(kBuffer) == "Workbench");
+    CHECK_EQ(r.pub_status(screen, 0), 1u);
+    CHECK_EQ(r.get_default(), 0u);
+    r.set_default("Shared");
+    CHECK_EQ(r.close_screen(screen), 1u);
+    CHECK_EQ(r.get_default(), 0u);
+    CHECK_EQ(r.lock(nullptr), r.workbench);
+}
+
 }
 
 int main() {
@@ -279,5 +332,7 @@ int main() {
     a_name_is_taken_once_in_whichever_case();
     a_public_screen_is_locked_by_its_name();
     pub_screen_status_makes_a_screen_private_without_visitors();
+    the_default_public_screen_can_be_another();
+    a_default_public_screen_that_goes_leaves_the_workbench();
     return check::finish("test_public_screens");
 }
