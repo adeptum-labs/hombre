@@ -648,20 +648,20 @@ void DosOps::read_args(void* ctx, Machine& m) {
     native::set_result(m, rdargs);
 }
 
-u32 Dos::parse_switches(const char* tmpl, const char* line, bool* set, u32 count,
-                        bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
-                        void* ctx) {
+namespace {
+
+// Parses the text line against the template tmpl into arg and r. A lone '?'
+// is answered as ReadArgs answers it: ask gets the prompt and gives the next
+// line. 0, or the IoErr code.
+u32 parse_text(const char* tmpl, const char* line, ArgLine& arg, ArgResult& r,
+               bool (*ask)(void* ctx, const char* prompt, char* out, u32 size), void* ctx) {
     if (tmpl == nullptr) {
         return ERROR_BAD_TEMPLATE;
     }
-    ArgResult r;
     const u32 template_error = compile_template(tmpl, r);
     if (template_error != 0) {
         return template_error;
     }
-    ArgLine arg;
-    arg.pos = 0;
-    arg.used = 0;
     auto set_line = [&](const char* text) -> u32 {
         u32 n = 0;
         while (n < kMaxLine && text[n] != '\0') {
@@ -702,7 +702,17 @@ u32 Dos::parse_switches(const char* tmpl, const char* line, bool* set, u32 count
             return error;
         }
     }
-    error = parse_args(arg, r);
+    return parse_args(arg, r);
+}
+
+}
+
+u32 Dos::parse_switches(const char* tmpl, const char* line, bool* set, u32 count,
+                        bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
+                        void* ctx) {
+    ArgLine arg;
+    ArgResult r;
+    const u32 error = parse_text(tmpl, line, arg, r, ask, ctx);
     if (error != 0) {
         return error;
     }
@@ -710,6 +720,59 @@ u32 Dos::parse_switches(const char* tmpl, const char* line, bool* set, u32 count
         set[i] = i < r.items && r.set[i];
     }
     return 0;
+}
+
+u32 Dos::parse_items(const char* tmpl, const char* line, ArgVisit visit,
+                     bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
+                     void* ctx) {
+    ArgLine arg;
+    ArgResult r;
+    const u32 error = parse_text(tmpl, line, arg, r, ask, ctx);
+    if (error != 0) {
+        return error;
+    }
+    // Numbers are checked before anything is told, as ReadArgs does.
+    for (u32 i = 0; i < r.items; ++i) {
+        if ((r.flags[i] & kTypeMask) != kNumeric) {
+            continue;
+        }
+        u32 number = 0;
+        if (static_cast<i64>(i) == r.multi_item) {
+            for (u32 k = 0; k < r.multi_count; ++k) {
+                if (!parse_number(arg.pool + r.multi[k], number)) {
+                    return ERROR_BAD_NUMBER;
+                }
+            }
+        } else if (r.value[i] >= 0 && !parse_number(arg.pool + r.value[i], number)) {
+            return ERROR_BAD_NUMBER;
+        }
+    }
+    for (u32 i = 0; i < r.items; ++i) {
+        if (static_cast<i64>(i) == r.multi_item) {
+            if (r.multi_count != 0) {
+                visit(ctx, i, ArgKind::Other, "");
+            }
+        } else if (r.set[i]) {
+            visit(ctx, i, ArgKind::Switch, "");
+        } else if (r.value[i] >= 0) {
+            const bool number = (r.flags[i] & kTypeMask) == kNumeric;
+            visit(ctx, i, number ? ArgKind::Other : ArgKind::Text,
+                  number ? "" : arg.pool + r.value[i]);
+        }
+    }
+    return 0;
+}
+
+i32 Dos::template_item(const char* tmpl, const char* name) {
+    if (tmpl == nullptr || name == nullptr || *name == '\0') {
+        return -1;
+    }
+    for (const char* p = name; *p != '\0'; ++p) {
+        if (*p == '/' || *p == ',' || *p == '=') {
+            return -1;
+        }
+    }
+    return static_cast<i32>(find_keyword(tmpl, name));
 }
 
 void DosOps::free_args(void* ctx, Machine& m) {

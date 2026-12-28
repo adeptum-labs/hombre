@@ -6501,6 +6501,48 @@ void parse_switches_reads_switches_and_prompts() {
              ERROR_LINE_TOO_LONG);
 }
 
+// What parse_items told of, one entry an item: "0:text", "1:/S", "2:other".
+void note_item(void* ctx, u32 item, Dos::ArgKind kind, const char* text) {
+    std::string entry = std::to_string(item) + ":";
+    entry += kind == Dos::ArgKind::Switch ? "/S" : kind == Dos::ArgKind::Text ? text : "other";
+    static_cast<std::vector<std::string>*>(ctx)->push_back(entry);
+}
+
+void parse_items_gives_each_item() {
+    using Items = std::vector<std::string>;
+    Items got;
+    const auto parse = [&](const char* tmpl, const char* line) {
+        got.clear();
+        return Dos::parse_items(tmpl, line, &note_item, nullptr, &got);
+    };
+    CHECK_EQ(parse("FROM=F/A,TO/K,ALL/S", "\"a *\"b*\"\" ALL to c"), 0u);
+    CHECK(got == (Items{"0:a \"b\"", "1:c", "2:/S"}));
+    CHECK_EQ(parse("NAME,STRING/F", "x \"a b\" c \"d\""), 0u);
+    CHECK(got == (Items{"0:x", "1:a b c \"d\""}));
+    CHECK_EQ(parse("NAME,STRING/F", "x \"\""), 0u);
+    CHECK(got == (Items{"0:x", "1:"}));
+    CHECK_EQ(parse("NAME,STRING/F", ""), 0u);
+    CHECK(got.empty());
+    CHECK_EQ(parse("N/N,REST/M", "12 a b"), 0u);
+    CHECK(got == (Items{"0:other", "1:other"}));
+    // Nothing is told of a line with an error.
+    CHECK_EQ(parse("A,N/N", "x y"), ERROR_BAD_NUMBER);
+    CHECK_EQ(parse("A/A", ""), ERROR_REQUIRED_ARG_MISSING);
+    CHECK_EQ(parse("A", "x y"), ERROR_TOO_MANY_ARGS);
+    CHECK(got.empty());
+}
+
+void template_items_go_by_any_name() {
+    constexpr const char* kTmpl = "FROM=F/A,TO/K";
+    CHECK_EQ(Dos::template_item(kTmpl, "from"), 0);
+    CHECK_EQ(Dos::template_item(kTmpl, "f"), 0);
+    CHECK_EQ(Dos::template_item(kTmpl, "To"), 1);
+    CHECK_EQ(Dos::template_item(kTmpl, "tom"), -1);
+    CHECK_EQ(Dos::template_item(kTmpl, "to/k"), -1);
+    CHECK_EQ(Dos::template_item(kTmpl, " to"), -1);
+    CHECK_EQ(Dos::template_item(kTmpl, ""), -1);
+}
+
 u32 exec_call(Rig& r, u32 lvo, u32 d0 = 0, u32 d1 = 0, u32 a1 = 0) {
     r.cpu().d[0] = d0;
     r.cpu().d[1] = d1;
@@ -13380,6 +13422,8 @@ int main() {
     free_args_returns_the_memory();
     read_args_survives_any_input();
     parse_switches_reads_switches_and_prompts();
+    parse_items_gives_each_item();
+    template_items_go_by_any_name();
     add_part_file_part_path_part();
     name_from_lock_and_parent_dir();
     same_lock_and_dup_lock_from_fh();

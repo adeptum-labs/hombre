@@ -867,6 +867,27 @@ public:
                               bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
                               void* ctx);
 
+    // What the line gave an item of a template: a /S or /T switch, one string
+    // with its quotes and escapes taken out, or a /N number or a /M list.
+    enum class ArgKind : u8 { Switch, Text, Other };
+    // Gets one item the line gave; text is empty but for ArgKind::Text, and
+    // stays valid only for the call.
+    using ArgVisit = void (*)(void* ctx, u32 item, ArgKind kind, const char* text);
+
+    // Parses line against any template as ReadArgs does, and calls visit for
+    // each item the line gave, in the template's order. A lone "?" goes to ask
+    // as parse_switches has it. Returns 0 or the IoErr code ReadArgs would
+    // set; visit is then not called.
+    // helper: parses a native command's arguments
+    static u32 parse_items(const char* tmpl, const char* line, ArgVisit visit,
+                           bool (*ask)(void* ctx, const char* prompt, char* out, u32 size),
+                           void* ctx);
+
+    // The number of the template's item with the name, in any case and by any
+    // of its names, or -1 when none has it.
+    // helper: parses a native command's arguments
+    static i32 template_item(const char* tmpl, const char* name);
+
 private:
     friend struct DosOps;
 
