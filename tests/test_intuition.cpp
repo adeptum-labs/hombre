@@ -6804,6 +6804,48 @@ void a_prop_gadget_of_a_requester_is_dragged() {
     CHECK_EQ(r.get16(q.slide_info + pi_HorizPot), MAXBODY / 4);
 }
 
+// A proportional gadget with GACT_ENDGADGET ends its requester when its
+// knob is let go, and at once when the press is beside the knob. When the
+// program ends the requester the held knob is let go without a word.
+void a_prop_gadget_ends_its_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.put16(q.bar + gg_Activation, GACT_RELVERIFY | GACT_ENDGADGET);
+    r.put16(q.slide + gg_Activation, GACT_ENDGADGET);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(105, 20);
+    q.move(105, 35);
+    q.hears_nothing();
+    q.release(105, 35);
+    q.hears(IDCMP_GADGETUP, q.bar);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK_EQ(r.get32(q.window + 36), 0u);
+    CHECK_EQ(q.pixel(5, 5), 0u);
+    CHECK_EQ(q.pixel(105, 40), 0u);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(80, 56);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.release(80, 56);
+    q.hears_nothing();
+    CHECK_EQ(q.pixel(5, 5), 0u);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(105, 35);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.get16(q.bar_info + pi_Flags) & KNOBHIT, 0u);
+    CHECK_EQ(r.get16(q.bar + gg_Flags) & GFLG_SELECTED, 0u);
+    q.move(105, 50);
+    q.release(105, 50);
+    q.hears_nothing();
+    CHECK_EQ(q.pixel(105, 40), 0u);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -17216,6 +17258,7 @@ int main() {
     a_request_ends_the_editing_of_a_string();
     activate_gadget_reaches_the_newest_requester();
     a_prop_gadget_of_a_requester_is_dragged();
+    a_prop_gadget_ends_its_requester();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

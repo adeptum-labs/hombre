@@ -1027,6 +1027,10 @@ void Intuition::end_request(u32 requester, u32 window) {
         gadget_request(b, window, string_.gadget).requester == requester) {
         end_string(false, 0);
     }
+    if (drag_ == Drag::Prop && drag_window_ == window &&
+        gadget_request(b, window, drag_gadget_).requester == requester) {
+        drop_prop_drag(b);
+    }
     const auto found = std::find_if(blocks_.begin(), blocks_.end(), [&](const Block& block) {
         return block.requester == requester && block.window == window;
     });

@@ -1734,6 +1734,7 @@ private:
     void complement_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void drag_prop(i32 x, i32 y);
     void end_prop_drag();
+    void drop_prop_drag(native::Bus& b);
     void call_gadget_hook(u32 gadget, u32 vert_pot);
     void report_image_damage(const raster::RastPortView& view, const Rect& rect);
     void draw_image_mode(u32 rp, u32 image, i32 left, i32 top, u32 state, u32 draw_info);

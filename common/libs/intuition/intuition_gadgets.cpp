@@ -809,6 +809,7 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
             }
             pressed_gadget_window_ = window;
             pressed_gadget_ = GadgetKind::Prop;
+            end_gadget_request(b, window, gadget);
         }
         return true;
     }
@@ -912,9 +913,29 @@ void Intuition::end_prop_drag() {
             }
         }
     }
-    if ((gflags & ndk::GFLG_DISABLED) == 0 && (activation & ndk::GACT_RELVERIFY) != 0) {
+    if ((gflags & ndk::GFLG_DISABLED) != 0) {
+        return;
+    }
+    if ((activation & ndk::GACT_RELVERIFY) != 0) {
         post_prop_message(b, window, ndk::IDCMP_GADGETUP, gadget);
     }
+    end_gadget_request(b, window, gadget);
+}
+
+// Lets go of the held knob without a word, as its requester ends. The
+// button is still down, and its release is nobody's.
+void Intuition::drop_prop_drag(Bus& b) {
+    const u32 gadget = drag_gadget_;
+    const u32 pi = b.r32(gadget + ndk::gg_SpecialInfo);
+    b.w16(gadget + ndk::gg_Flags, b.r16(gadget + ndk::gg_Flags) & ~ndk::GFLG_SELECTED);
+    if (b.ok() && pi != 0) {
+        b.w16(pi + ndk::pi_Flags, b.r16(pi + ndk::pi_Flags) & ~ndk::KNOBHIT);
+    }
+    pressed_gadget_window_ = drag_window_;
+    pressed_gadget_ = GadgetKind::Taken;
+    drag_ = Drag::None;
+    drag_window_ = 0;
+    drag_gadget_ = 0;
 }
 
 }
