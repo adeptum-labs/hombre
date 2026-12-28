@@ -6714,6 +6714,51 @@ void a_request_ends_the_editing_of_a_string() {
     CHECK_EQ(q.pixel(17, 11), 0u);
 }
 
+// ActivateGadget starts the editing of a string gadget of the newest
+// requester, with GADGETDOWN for GACT_IMMEDIATE, once. For a gadget the
+// requester keeps from the keys it does nothing and still says it did.
+void activate_gadget_reaches_the_newest_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gad, 0, 10, 110, 80, 10, GFLG_GADGHCOMP, GACT_RELVERIFY, GTYP_STRGADGET,
+               q.string[1]);
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = gad;
+    r.cpu().d[0] = 0;
+    r.result(Base::Intuition, intuition_lvo::AddGadget);
+    const auto activate = [&](u32 gadget, u32 requester) {
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = q.window;
+        r.cpu().a[2] = requester;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
+    };
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    activate(gad, 0);
+    CHECK(!r.intuition.string_active());
+    q.hears_nothing();
+    activate(q.text[0], q.req);
+    CHECK(r.intuition.string_active());
+    q.hears(IDCMP_GADGETDOWN, q.text[0]);
+    activate(q.text[0], q.req);
+    q.click(12, 14);
+    q.hears_nothing();
+    q.type("z");
+    CHECK(r.read_str(q.buffer[0]) == "zabc");
+    q.type("\x1B");
+
+    const u32 second = kBuffer + 0x180;
+    r.cpu().a[0] = second;
+    r.call(Base::Intuition, intuition_lvo::InitRequester);
+    q.request(second);
+    q.hears(RequesterRig::kReqSet, 0);
+    activate(q.text[0], q.req);
+    CHECK(!r.intuition.string_active());
+    q.hears_nothing();
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -17124,6 +17169,7 @@ int main() {
     a_string_gadget_of_a_requester_is_edited();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();
+    activate_gadget_reaches_the_newest_requester();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

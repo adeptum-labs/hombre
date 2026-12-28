@@ -174,6 +174,12 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
         b.r32(gadget + ndk::gg_SpecialInfo) == 0) {
         return false;
     }
+    // Under a requester only the gadgets of the newest one get the keys; the
+    // call succeeds all the same.
+    const Block top = top_request(window);
+    if (top.window != 0 && gadget_request(b, window, gadget).requester != top.requester) {
+        return true;
+    }
     // An active BOOPSI gadget ends first, as for one of those, so that one
     // gadget only has the keys.
     if (custom_.gadget != 0) {
@@ -188,10 +194,14 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
     if (string_.gadget != 0 && string_.gadget != gadget) {
         end_string(false, 0);
     }
+    const bool again = string_.gadget == gadget;
     string_ = ActiveString{window, gadget, 0};
     const WindowRecord* rec = find_window_record(window);
     if (rec != nullptr) {
         draw_string_gadget(b, window, rec->rp, gadget);
+    }
+    if (!again && (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_IMMEDIATE) != 0) {
+        post_intuimessage(window, ndk::IDCMP_GADGETDOWN, 0, gadget);
     }
     return true;
 }
@@ -223,13 +233,7 @@ bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
             }
             const Rect text = string_text_box(b, window, gadget);
             string_cursor_to(b, gadget, window, x - w.left - text.x0);
-            if (!activate_string(gadget, window)) {
-                return false;
-            }
-            if ((b.r16(gadget + ndk::gg_Activation) & ndk::GACT_IMMEDIATE) != 0) {
-                post_intuimessage(window, ndk::IDCMP_GADGETDOWN, 0, gadget);
-            }
-            return true;
+            return activate_string(gadget, window);
         }
         gadget = next;
     }
