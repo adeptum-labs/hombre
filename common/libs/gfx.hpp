@@ -531,7 +531,10 @@ constexpr u32 JAM2 = 1;
 constexpr u32 COMPLEMENT = 2;
 constexpr u32 INVERSVID = 4;
 
+constexpr u32 WBENCHSCREEN = 0x0001;
+constexpr u32 PUBLICSCREEN = 0x0002;
 constexpr u32 CUSTOMSCREEN = 0x000F;
+constexpr u32 SCREENTYPE = 0x000F;  // the bits of the type in sc_Flags
 constexpr u32 SHOWTITLE = 0x0010;
 // The ALERT_TYPE bit of an alert number: set for an alert the system
 // cannot recover from.

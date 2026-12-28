@@ -665,6 +665,9 @@ void Intuition::set_default_screen(u32 screen) {
     }
     // The system's own, whichever program had it opened.
     rec->program = 0;
+    Bus b(*machine_);
+    b.w16(screen + ndk::sc_Flags,
+          (b.r16(screen + ndk::sc_Flags) & ~ndk::SCREENTYPE) | ndk::WBENCHSCREEN);
     publish_view();
     apply_font_prefs(screen);
     apply_palette_prefs(*rec);

@@ -739,7 +739,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(screen + ndk::sc_Title, title);
     b.w32(screen + ndk::sc_DefaultTitle, title);
     b.w32(screen + kScNextScreen, 0);
-    b.w16(screen + ndk::sc_Flags, a.show_title ? ndk::SHOWTITLE : 0);
+    b.w16(screen + ndk::sc_Flags, ndk::CUSTOMSCREEN | (a.show_title ? ndk::SHOWTITLE : 0));
 
     write_screen_size(b, screen, a.width, a.height, *mode);
     write_view_extra(b, screen, map, a.width, a.height, *mode);

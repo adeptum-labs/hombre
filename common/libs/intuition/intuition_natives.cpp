@@ -56,9 +56,6 @@ u32 menu_item(Bus& b, u32 strip, u32 number) {
     return sub != 0 ? nth_linked(b, sub, sub_number) : item;
 }
 
-// struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
-constexpr u32 kWBENCHSCREEN = 1;
-
 // Window.MenuStrip and the fields of Menu, MenuItem and IntuiText menu
 // strips carry.
 constexpr u16 kMenuEnabled = 0x0001;
@@ -288,7 +285,7 @@ void IntuitionNatives::get_screen_data(void* ctx, Machine& m) {
     const u32 type = m.cpu.d[1];
     u32 screen = m.cpu.a[1];
     if (screen == 0) {
-        if (type != ndk::CUSTOMSCREEN && type != kWBENCHSCREEN) {
+        if (type != ndk::CUSTOMSCREEN && type != ndk::WBENCHSCREEN) {
             native::set_result(m, 0);
             return;
         }
