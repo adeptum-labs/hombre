@@ -108,6 +108,70 @@ void DosOps::delete_var(Dos& d, Bus& b, u32 node) {
     }
 }
 
+// Adds a copy of another process's local variable node to the process's list.
+// False when there is no memory.
+bool DosOps::copy_var(Dos& d, Bus& b, u32 process, u32 node) {
+    char name[kMaxName];
+    if (!b.string(b.r32(node + LN_NAME), name, kMaxName)) {
+        return b.ok();
+    }
+    const u32 size = b.r32(node + lv_Len);
+    const u32 from = b.r32(node + lv_Value);
+    const u32 bytes = LocalVar_SIZEOF + length_of(name) + 1;
+    const u32 copy = d.exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 value = copy != 0 && size != 0 ? d.exec_->alloc_mem(size, MEMF_PUBLIC) : 0;
+    if (copy == 0 || (size != 0 && value == 0)) {
+        if (copy != 0) {
+            d.exec_->free_mem(copy, bytes);
+        }
+        return false;
+    }
+    for (u32 i = 0; i < size && b.ok(); ++i) {
+        b.w8(value + i, b.r8(from + i));
+    }
+    put_string(b, copy + LocalVar_SIZEOF, name);
+    b.w8(copy + LN_TYPE, b.r8(node + LN_TYPE));
+    b.w32(copy + LN_NAME, copy + LocalVar_SIZEOF);
+    b.w16(copy + lv_Flags, b.r16(node + lv_Flags));
+    b.w32(copy + lv_Value, value);
+    b.w32(copy + lv_Len, size);
+    add_tail(b, process + pr_LocalVars, copy);
+    return b.ok();
+}
+
+// Gives the process to copies of all the local variables, aliases among them,
+// of the process from. False when there is no memory for one.
+bool DosOps::copy_local_vars(Dos& d, Bus& b, u32 from, u32 to) {
+    u32 node = b.r32(from + pr_LocalVars + LH_HEAD);
+    for (u32 n = 0; n < kMaxVars; ++n) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            return b.ok();
+        }
+        if (!copy_var(d, b, to, node)) {
+            return false;
+        }
+        node = succ;
+    }
+    return true;
+}
+
+// Frees the local variables of a process that ends. A node dos did not make,
+// whose name is not right after it, is left to the program that made it.
+void DosOps::free_local_vars(Dos& d, Bus& b, u32 process) {
+    u32 node = b.r32(process + pr_LocalVars + LH_HEAD);
+    for (u32 n = 0; n < kMaxVars; ++n) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            return;
+        }
+        if (b.r32(node + LN_NAME) == node + LocalVar_SIZEOF) {
+            delete_var(d, b, node);
+        }
+        node = succ;
+    }
+}
+
 bool DosOps::resolve_env(Dos& d, Bus& b, const char* name, VolumeId& vol,
                          char (&resolved)[Dos::kMaxPath], u32& error,
                          const char* area) {

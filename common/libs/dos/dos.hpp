@@ -1081,6 +1081,7 @@ private:
         bool interactive = false; // cli_Interactive
         bool background = true;   // cli_Background
         u32 parent = 0;           // the context to inherit from, 0 = the current
+        bool copy_vars = true;    // the parent's local variables, NP_CopyVars
     };
     static constexpr u32 kMaxDeferred = 1024;
 

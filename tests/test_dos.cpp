@@ -11570,6 +11570,53 @@ void a_process_reads_and_writes_its_console() {
     g_exec.set_this_task(r.proc());
 }
 
+// The local variables of a process, "name=value", an alias as "name:value".
+std::vector<std::string> vars_of(Rig& r, u32 process) {
+    std::vector<std::string> out;
+    const u32 list = process + pr_LocalVars;
+    for (u32 n = r.get32(list + LH_HEAD); r.get32(n + LN_SUCC) != 0 && out.size() < 100;
+         n = r.get32(n + LN_SUCC)) {
+        const std::vector<u8> value = r.bytes(r.get32(n + lv_Value), r.get32(n + lv_Len));
+        out.push_back(r.read_str(r.get32(n + LN_NAME)) +
+                      (r.get8(n + LN_TYPE) == LV_ALIAS ? ":" : "=") +
+                      std::string(value.begin(), value.end()));
+    }
+    return out;
+}
+
+// A new process starts with copies of its parent's local variables, unless
+// NP_CopyVars says no. They are its own, and go when it ends.
+void children_copy_the_local_variables() {
+    using Vars = std::vector<std::string>;
+    Rig r;
+    use_noop_task_host();
+    const u32 seglist = load_echo_seg(r);
+    CHECK(g_dos.set_var("Planet", "Mars"));
+    CHECK(g_dos.set_var("Planet", "Echo Venus", LV_ALIAS | GVF_LOCAL_ONLY));
+    CHECK(g_dos.set_var("Empty", ""));
+    const Vars all{"Planet=Mars", "Planet:Echo Venus", "Empty="};
+    CHECK(vars_of(r, r.proc()) == all);
+    const auto before = r.chunks();
+
+    const u32 child = create_cli(r, seglist, "two", "");
+    CHECK(child != 0);
+    CHECK(vars_of(r, child) == all);
+    CHECK(g_dos.set_var("Planet", "Earth"));
+    CHECK(vars_of(r, child) == all);
+    CHECK(g_dos.set_var("Planet", "Mars"));
+    r.cpu().a[1] = child;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+
+    const u32 tags = put_tags(r, kData + 0x400, {NP_Seglist, seglist, NP_FreeSeglist, 0,
+                                                 NP_CopyVars, 0, TAG_DONE, 0});
+    const u32 bare = r.call(dos_lvo::CreateNewProc, tags);
+    CHECK(bare != 0);
+    CHECK(vars_of(r, bare).empty());
+    r.cpu().a[1] = bare;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    CHECK(r.chunks() == before);
+}
+
 // A background process writes to the console of the shell that started it
 // and shares that shell's output handle; its end must not close the handle.
 void background_process_uses_and_leaves_its_shell_output() {
@@ -13507,6 +13554,7 @@ int main() {
     contexts_keep_their_state_apart();
     process_tag_lists_are_walked_to_their_end();
     cli_of_alloc_dos_object_keeps_its_names();
+    children_copy_the_local_variables();
     background_process_uses_and_leaves_its_shell_output();
     background_commands_have_their_program_directory();
     progdir_is_a_file_system_with_a_home_directory();

@@ -221,6 +221,7 @@ struct DosOps::ProcTags {
     u32 cli = 0;
     u32 command_name = 0;
     u32 arguments = 0;
+    bool copy_vars = true;
 };
 
 bool DosOps::read_proc_tags(Bus& b, u32 list, ProcTags& t) {
@@ -258,6 +259,7 @@ bool DosOps::read_proc_tags(Bus& b, u32 list, ProcTags& t) {
         case NP_Cli: t.cli = data; break;
         case NP_CommandName: t.command_name = data; break;
         case NP_Arguments: t.arguments = data; break;
+        case NP_CopyVars: t.copy_vars = data != 0; break;
         default: break;
         }
     }
@@ -502,6 +504,7 @@ void DosOps::create_new_proc(void* ctx, Machine& m) {
     spec.args = args;
     spec.command_name = command_name;
     spec.cli = t.cli != 0;
+    spec.copy_vars = t.copy_vars;
     spec.priority = t.priority;
     u32 process = 0;
     u32 cli = 0;
@@ -1090,7 +1093,11 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     u32 created_console_out = 0;
     // Whether it is memory that the making of the process ran out of.
     bool no_memory = false;
+    bool has_vars = false;  // pr_LocalVars is a list
     auto rollback = [&]() -> bool {
+        if (has_vars) {
+            DosOps::free_local_vars(*this, b, process);
+        }
         if (created_input != 0) {
             DosOps::close_handle(*this, created_input);
         }
@@ -1237,6 +1244,12 @@ bool Dos::build_process(const NewProcess& spec, u32& process_out, u32& cli_numbe
     b.w32(process + pr_FileSystemTask, port_[boot_vol_]);
     b.w32(process + pr_CLI, cli_at >> 2);
     new_list(b, process + pr_LocalVars);
+    has_vars = b.ok();
+    if (spec.copy_vars && parent.process != 0 &&
+        !DosOps::copy_local_vars(*this, b, parent.process, process)) {
+        no_memory = true;
+        return rollback();
+    }
     b.w32(process + pr_Arguments, args_at);
     const u32 top = stack + stack_bytes;
     b.w32(top - 4, stack_bytes);
@@ -1524,6 +1537,7 @@ void Dos::process_ended(u32 task, bool self) {
         DosOps::close_handle(*this, p.out_handle);
     }
     DosOps::free_paths(*this, p);
+    DosOps::free_local_vars(*this, b, p.process);
     if (p.free_seglist && p.seglist != 0) {
         // A command that put another seglist in cli_Module, or cut the link
         // out of its first segment, keeps that code for the processes it

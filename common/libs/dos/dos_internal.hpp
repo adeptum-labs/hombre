@@ -977,6 +977,9 @@ struct DosOps {
     static u32 find_var(Dos& d, Bus& b, const char* name, u32 type);
     static void free_value(Dos& d, Bus& b, u32 node);
     static void delete_var(Dos& d, Bus& b, u32 node);
+    static bool copy_var(Dos& d, Bus& b, u32 process, u32 node);
+    static bool copy_local_vars(Dos& d, Bus& b, u32 from, u32 to);
+    static void free_local_vars(Dos& d, Bus& b, u32 process);
 
     // The variable's file in a directory of variables, ENV: or ENVARC:.
     static constexpr char kEnvArea[] = "ENV:";
