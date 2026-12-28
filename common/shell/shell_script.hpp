@@ -31,7 +31,8 @@ namespace hombre {
 // its return code; exists tells whether a file or directory is there;
 // get_var reads a local, then a global variable; capture runs a command
 // line and returns its output; break_requested is true once Ctrl+D asks
-// the script to stop; fail_level is the CLI's FailAt.
+// the script to stop; fail_level is the CLI's FailAt; get_alias reads what an
+// alias stands for.
 struct ScriptHost {
     u32 (*run_line)(void* ctx, const char* line);
     bool (*exists)(void* ctx, const char* path);
@@ -41,7 +42,14 @@ struct ScriptHost {
     u32 (*fail_level)(void* ctx);
     void (*message)(void* ctx, const char* text);
     void* ctx;
+    bool (*get_alias)(void* ctx, const char* name, char* out, u32 size) = nullptr;
 };
+
+// Writes line into out without its comment and with an alias it begins with
+// replaced, once: the alias's text, then a blank and the arguments, which go
+// in place of the first [] when the text has one. A first word in quotes is
+// no alias. False when out is too small.
+bool expand_alias(const ScriptHost& host, const char* line, char* out, u32 size);
 
 // Expands a command line into out: `command` becomes the command's output,
 // its newlines turned into spaces, and $name or ${name} the variable's

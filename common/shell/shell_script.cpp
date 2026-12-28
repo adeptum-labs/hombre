@@ -143,23 +143,49 @@ private:
     bool ok_ = true;
 };
 
+// Follows a line's quotes and backquotes to find where its comment begins.
+class CommentFinder {
+public:
+    // True when c is the ';' that begins the comment.
+    bool begins(char c) {
+        if (c == '"' && !backquoted_) {
+            quoted_ = !quoted_;
+        } else if (c == '`') {
+            backquoted_ = !backquoted_;
+        }
+        return c == ';' && !quoted_ && !backquoted_;
+    }
+
+private:
+    bool quoted_ = false;
+    bool backquoted_ = false;
+};
+
+// The length of text up to its comment or its end, without blanks there.
+u32 length_without_comment(const char* text) {
+    CommentFinder finder;
+    u32 n = 0;
+    while (text[n] != '\0' && !finder.begins(text[n])) {
+        ++n;
+    }
+    while (n > 0 && is_space(text[n - 1])) {
+        --n;
+    }
+    return n;
+}
+
 // The line from at up to its end, without the newline, with a ';'
 // outside quotes and backquotes cutting off a comment, trimmed.
 void take_line(const char* text, u32 length, u32& at, char* line) {
     u32 n = 0;
-    bool quoted = false;
-    bool backquoted = false;
+    CommentFinder finder;
     bool comment = false;
     while (at < length && text[at] != '\n') {
         const char c = text[at++];
         if (comment) {
             continue;
         }
-        if (c == '"' && !backquoted) {
-            quoted = !quoted;
-        } else if (c == '`') {
-            backquoted = !backquoted;
-        } else if (c == ';' && !quoted && !backquoted) {
+        if (finder.begins(c)) {
             comment = true;
             continue;
         }
@@ -205,6 +231,56 @@ const char* first_word(const char* line, char* word, u32 size) {
     return p;
 }
 
+}
+
+bool expand_alias(const ScriptHost& host, const char* line, char* out, u32 size) {
+    if (size == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    Out o(out, size);
+    const auto put = [&](const char* from, const char* to) {
+        while (from < to) {
+            o.put(*from++);
+        }
+    };
+    const char* end = line + length_without_comment(line);
+    const char* word = line;
+    while (word < end && is_space(*word)) {
+        ++word;
+    }
+    const char* args = word;
+    char name[ScriptRunner::kMaxLine];
+    u32 n = 0;
+    while (args < end && !is_space(*args) && n + 1 < sizeof name) {
+        name[n++] = *args++;
+    }
+    name[n] = '\0';
+    char value[ScriptRunner::kMaxLine];
+    if (host.get_alias == nullptr || n == 0 || name[0] == '"' ||
+        !host.get_alias(host.ctx, name, value, sizeof value)) {
+        put(line, end);
+        return o.ok();
+    }
+    while (args < end && is_space(*args)) {
+        ++args;
+    }
+    // A [] at the very start does not count.
+    const char* mark = value;
+    while (*mark != '\0' && (mark == value || mark[0] != '[' || mark[1] != ']')) {
+        ++mark;
+    }
+    put(value, mark);
+    if (*mark != '\0') {
+        put(args, end);
+        o.put(mark + 2);
+    } else if (args < end) {
+        o.put(' ');
+        put(args, end);
+    }
+    // The alias's text may bring a comment of its own.
+    out[length_without_comment(out)] = '\0';
+    return o.ok();
 }
 
 bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size) {
@@ -363,12 +439,13 @@ u32 ScriptRunner::run(const char* text, u32 length) {
     bool taken[kMaxDepth] = {};
     u32 depth = 0;
     u32 inactive = 0;  // IFs opened inside a branch that does not run
+    char written[kMaxLine];
     char line[kMaxLine];
     char word[16];
     u32 at = 0;
     while (at < length) {
-        take_line(text, length, at, line);
-        if (line[0] == '\0') {
+        take_line(text, length, at, written);
+        if (written[0] == '\0') {
             continue;
         }
         if (host_.break_requested != nullptr && host_.break_requested(host_.ctx)) {
@@ -376,6 +453,14 @@ u32 ScriptRunner::run(const char* text, u32 length) {
                 host_.message(host_.ctx, "***Break\n");
             }
             stop_ = Stop::Break;
+            return rc_;
+        }
+        if (!expand_alias(host_, written, line, sizeof line)) {
+            if (host_.message != nullptr) {
+                host_.message(host_.ctx, "Line too long\n");
+            }
+            rc_ = 10;
+            stop_ = Stop::Failed;
             return rc_;
         }
         const char* rest = first_word(line, word, sizeof word);

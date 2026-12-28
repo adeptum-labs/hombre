@@ -687,7 +687,7 @@ u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
 
 Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
 
-// The script expanded the line's variables and backquotes already.
+// The script expanded the line's alias, variables and backquotes already.
 u32 script_run_line(void* ctx, const char* line) {
     Console& c = script_console(ctx);
     ShellHost host = c.host;
@@ -701,6 +701,14 @@ bool script_exists(void*, const char* path) {
 
 bool script_get_var(void*, const char* name, char* out, u32 size) {
     return dos.get_var(name, out, size) >= 0;
+}
+
+// Looking for an alias must not change what Why tells of the last command.
+bool script_get_alias(void*, const char* name, char* out, u32 size) {
+    const Dos::SavedError saved = dos.save_error();
+    const bool found = dos.get_var(name, out, size, ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY) >= 0;
+    dos.restore_error(saved);
+    return found;
 }
 
 // Runs line with its output going to a file in T:, then reads it back.
@@ -743,11 +751,14 @@ void script_message(void* ctx, const char* text) {
 ScriptHost script_host(Console& c) {
     return ScriptHost{&script_run_line, &script_exists,      &script_get_var,
                       &script_capture,  &script_break,       &script_fail_level,
-                      &script_message,  &c};
+                      &script_message,  &c,                  &script_get_alias};
 }
 
 bool typed_expand(void* ctx, const char* line, char* out, u32 size) {
-    return expand_line(script_host(typed_console(ctx)), line, out, size);
+    const ScriptHost host = script_host(typed_console(ctx));
+    char aliased[Shell::kMaxLine + 1];
+    return expand_alias(host, line, aliased, sizeof aliased) &&
+           expand_line(host, aliased, out, size);
 }
 
 // Scripts one console runs inside each other at most: each takes its share of

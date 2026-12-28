@@ -43,6 +43,7 @@ struct FakeHost {
     std::set<std::string> files;
     std::map<std::string, std::string> vars;
     std::map<std::string, std::string> outputs;  // capture output by line
+    std::map<std::string, std::string> aliases;
     u32 fail = 10;
     u32 break_after = 0xFFFFFFFF;  // lines run before Ctrl+D comes
 
@@ -76,6 +77,15 @@ struct FakeHost {
         h.fail_level = [](void* ctx) { return of(ctx).fail; };
         h.message = [](void* ctx, const char* text) { of(ctx).messages.push_back(text); };
         h.ctx = this;
+        h.get_alias = [](void* ctx, const char* name, char* out, u32 size) {
+            const auto& aliases = of(ctx).aliases;
+            const auto it = aliases.find(name);
+            if (it == aliases.end()) {
+                return false;
+            }
+            std::snprintf(out, size, "%s", it->second.c_str());
+            return true;
+        };
         return h;
     }
 
@@ -180,6 +190,40 @@ void variables_and_backquotes_expand() {
     CHECK(f.lines == (Lines{"SetEnv Workbench 40.42", "echo 40.42x", "echo today $unset $"}));
 }
 
+void an_alias_stands_for_the_first_word() {
+    FakeHost f;
+    f.aliases = {{"foo", "Echo z"}, {"p", "foo"}, {"q", "Echo [] - []"}, {"x", "x[]y"},
+                 {"b", "[]"}, {"c", "Echo k ; note"}, {"v", "Echo $V"}, {"dir", "Echo dir"}};
+    f.vars["V"] = "now";
+    f.run("foo 1  2\n foo\tt\nfoo;1\nEcho foo\n\"foo\" 1\nfoox\np 1\ndir a\n");
+    CHECK(f.lines == (Lines{"Echo z 1  2", "Echo z t", "Echo z", "Echo foo", "\"foo\" 1", "foox",
+                            "foo 1", "Echo dir a"}));
+    f.lines.clear();
+    f.run("q a b\nq\nx\nx 1\nb a\nc 1\nv\n");
+    CHECK(f.lines == (Lines{"Echo a b - []", "Echo  - []", "xy", "x1y", "[] a", "Echo k",
+                            "Echo now"}));
+}
+
+void an_alias_goes_before_the_script_commands() {
+    FakeHost f;
+    f.aliases = {{"if", "Echo if"}, {"when", "IF"}, {"done", "ENDIF"}, {"end", "QUIT 3"}};
+    CHECK_EQ(f.run("if WARN\nwhen WARN\n a\ndone\nb\nend\nc\n"), 3u);
+    CHECK(f.lines == (Lines{"Echo if WARN", "b"}));
+}
+
+void expand_alias_takes_comments_out() {
+    FakeHost f;
+    f.aliases["foo"] = "Echo";
+    char out[32];
+    CHECK(expand_alias(f.host(), " foo \"a;b\" `c;d` ; e", out, sizeof out));
+    CHECK(std::string(out) == "Echo \"a;b\" `c;d`");
+    CHECK(expand_alias(f.host(), "list ; e", out, sizeof out));
+    CHECK(std::string(out) == "list");
+    CHECK(expand_alias(f.host(), "; e", out, sizeof out));
+    CHECK(out[0] == '\0');
+    CHECK(!expand_alias(f.host(), "foo a line that is longer than out", out, sizeof out));
+}
+
 void two_dollars_become_nothing() {
     FakeHost f;
     f.vars["RC"] = "5";
@@ -207,6 +251,9 @@ int main() {
     skip_jumps_to_its_label_and_quit_ends();
     ctrl_d_stops_the_script();
     variables_and_backquotes_expand();
+    an_alias_stands_for_the_first_word();
+    an_alias_goes_before_the_script_commands();
+    expand_alias_takes_comments_out();
     two_dollars_become_nothing();
     dot_lines_run_as_commands();
     return check::finish("test_shell_script");

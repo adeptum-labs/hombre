@@ -47,8 +47,9 @@ struct ShellHost {
     // Shows the cursor back bytes before the end of the line; without it
     // the cursor stays at the end and Left and Right do nothing.
     void (*cursor_back)(void* ctx, u32 back) = nullptr;
-    // Expands $variables and backquoted commands in line into out; false
-    // when out is too small. Without it lines run as typed.
+    // Expands an alias, $variables and backquoted commands in line into out
+    // and takes its comment out; false when out is too small. Without it
+    // lines run as typed.
     bool (*expand)(void* ctx, const char* line, char* out, u32 size) = nullptr;
     // Called before each command with where its input and output go: a
     // file name each, or null for the console; append when output adds
