@@ -1245,7 +1245,9 @@ void layout_matches_the_ndk() {
     CHECK_EQ(dos_lvo::ReplyPkt, 258u);
     CHECK_EQ(dos_lvo::AbortPkt, 264u);
     CHECK_EQ(dos_lvo::LockRecord, 270u);
+    CHECK_EQ(dos_lvo::LockRecords, 276u);
     CHECK_EQ(dos_lvo::UnLockRecord, 282u);
+    CHECK_EQ(dos_lvo::UnLockRecords, 288u);
     CHECK_EQ(dos_lvo::Relabel, 720u);
     CHECK_EQ(dos_lvo::Format, 714u);
     CHECK_EQ(dos_lvo::Inhibit, 726u);
@@ -4699,6 +4701,74 @@ void records_of_a_file_are_locked() {
     CHECK_EQ(r.call(dos_lvo::UnLockRecord, nil, 0, 10), 0u);
     CHECK_EQ(r.io_err(), 0u);
     CHECK_EQ(r.call(dos_lvo::Close, nil), DOSTRUE);
+    CHECK_SOUND(disk.volume);
+}
+
+// A list of records is taken and given back in one call. LockRecords stops at
+// the first failure and hands back what that call had locked before it;
+// UnLockRecords goes on past failures and reports the last record it handled.
+void lists_of_records_are_locked_together() {
+    DiskPartition disk(0);
+    Rig r(with_partitions(nullptr, {&disk}));
+    g_dos.set_clock(disk_clock);
+    CHECK_EQ(write_file_in(r, "RAM:Rec", "0123456789"), 10u);
+    r.str(kData + 0x600, "RAM:Rec");
+    const u32 a = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+    const u32 b = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+    CHECK(a != 0);
+    CHECK(b != 0);
+
+    const u32 array = kData + 0x900;
+    const auto put = [&](u32 at, u32 fh, u32 offset, u32 length, u32 mode = 0) {
+        r.put32(at, fh);
+        r.put32(at + 4, offset);
+        r.put32(at + 8, length);
+        r.put32(at + 12, mode);
+        return at + 16;
+    };
+
+    // Every record of the list locked gives DOSTRUE.
+    u32 at = put(array, a, 0, 10, 1);
+    at = put(at, a, 20, 10, 1);
+    r.put32(at, 0);
+    CHECK_EQ(r.call(dos_lvo::LockRecords, array, 0), DOSTRUE);
+    CHECK_EQ(r.io_err(), 0u);
+
+    // The second record collides, so the first is given back again.
+    at = put(array, b, 40, 5, 1);
+    at = put(at, b, 25, 1, 1);
+    r.put32(at, 0);
+    CHECK_EQ(r.call(dos_lvo::LockRecords, array, 0), 0u);
+    CHECK_EQ(r.io_err(), ERROR_LOCK_COLLISION);
+    CHECK_EQ(r.call(dos_lvo::LockRecord, a, 40, 5, 1, 0), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecord, a, 40, 5), DOSTRUE);
+
+    // Unlocking a record nobody holds fails, and both of them do.
+    at = put(array, a, 1, 1);
+    at = put(at, a, 2, 2);
+    r.put32(at, 0);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecords, array), 0u);
+    CHECK_EQ(r.io_err(), ERROR_RECORD_NOT_LOCKED);
+
+    // One record in the middle that is not locked leaves the others released.
+    at = put(array, a, 0, 10);
+    at = put(at, a, 99, 1);
+    at = put(at, a, 20, 10);
+    r.put32(at, 0);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecords, array), 0u);
+    CHECK_EQ(r.io_err(), 0u);
+    CHECK_EQ(r.call(dos_lvo::LockRecord, b, 0, 30, 1, 0), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecord, b, 0, 30), DOSTRUE);
+
+    // A list with no record in it is done already.
+    r.put32(array, 0);
+    CHECK_EQ(r.call(dos_lvo::LockRecords, array, 0), DOSTRUE);
+    CHECK_EQ(r.io_err(), 0u);
+    CHECK_EQ(r.call(dos_lvo::UnLockRecords, array), DOSTRUE);
+    CHECK_EQ(r.io_err(), 0u);
+
+    CHECK_EQ(r.call(dos_lvo::Close, a), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Close, b), DOSTRUE);
     CHECK_SOUND(disk.volume);
 }
 
@@ -13485,6 +13555,7 @@ int main() {
     a_write_past_the_end_of_a_shortened_file_fills_the_gap_with_zeros();
     seek_and_set_file_size_clear_io_err();
     records_of_a_file_are_locked();
+    lists_of_records_are_locked_together();
     relabel_renames_a_volume_on_a_partition();
     inhibit_holds_a_disk_out_of_use_and_reads_it_again();
     inhibit_reads_a_formatted_floppy_in();

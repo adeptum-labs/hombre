@@ -36,6 +36,14 @@ namespace {
 // How many bytes a CON: or RAW: window counts as having for a read.
 constexpr u32 kConReadable = 0x7FFFFFFF;
 
+// One entry of the array LockRecords and UnLockRecords take: a handle and
+// the record of it, with the mode. A rec_FH of 0 ends the array.
+constexpr u32 rec_FH = 0;
+constexpr u32 rec_Offset = 4;
+constexpr u32 rec_Length = 8;
+constexpr u32 rec_Mode = 12;
+constexpr u32 RecordLock_SIZEOF = 16;
+
 }
 
 // --- handles and locks -------------------------------------------------
@@ -1214,6 +1222,47 @@ void DosOps::lock_record(void* ctx, Machine& m) {
     native::set_result(m, DOSTRUE);
 }
 
+// Locks every record of the array in D1, waiting up to the ticks in D2 for
+// each. The first one that fails hands back the records this call had locked
+// before it, so the array is left as it was found.
+void DosOps::lock_records(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 array = m.cpu.d[1];
+    const u32 ticks = m.cpu.d[2];
+    for (u32 at = array;; at += RecordLock_SIZEOF) {
+        const u32 fh = b.r32(at + rec_FH);
+        if (!b.ok()) {
+            return;
+        }
+        if (fh == 0) {
+            break;
+        }
+        const u32 offset = b.r32(at + rec_Offset);
+        const u32 length = b.r32(at + rec_Length);
+        const u32 mode = b.r32(at + rec_Mode);
+        if (!b.ok()) {
+            return;
+        }
+        u32 error = 0;
+        const bool locked = take_record(d, fh, offset, length, mode, ticks, error);
+        if (native::run_ended(m)) {
+            return;
+        }
+        if (!locked) {
+            u32 ignored = 0;
+            for (u32 done = array; done != at; done += RecordLock_SIZEOF) {
+                drop_record(d, b.r32(done + rec_FH), b.r32(done + rec_Offset),
+                            b.r32(done + rec_Length), ignored);
+            }
+            fail(d, b, error, DOSFALSE);
+            return;
+        }
+    }
+    set_io_err(d, b, 0);
+    native::set_result(m, DOSTRUE);
+}
+
 void DosOps::un_lock_record(void* ctx, Machine& m) {
     Dos& d = of(ctx);
     Bus b(m);
@@ -1228,6 +1277,36 @@ void DosOps::un_lock_record(void* ctx, Machine& m) {
     }
     set_io_err(d, b, 0);
     native::set_result(m, DOSTRUE);
+}
+
+// Gives back every record of the array in D1, going on past the ones that are
+// not held. IoErr is that of the last record it handled.
+void DosOps::un_lock_records(void* ctx, Machine& m) {
+    Dos& d = of(ctx);
+    Bus b(m);
+    const u32 array = m.cpu.d[1];
+    bool all = true;
+    u32 error = 0;
+    for (u32 at = array;; at += RecordLock_SIZEOF) {
+        const u32 fh = b.r32(at + rec_FH);
+        if (!b.ok()) {
+            return;
+        }
+        if (fh == 0) {
+            break;
+        }
+        const u32 offset = b.r32(at + rec_Offset);
+        const u32 length = b.r32(at + rec_Length);
+        if (!b.ok()) {
+            return;
+        }
+        all = drop_record(d, fh, offset, length, error) && all;
+        if (native::run_ended(m)) {
+            return;
+        }
+    }
+    set_io_err(d, b, error);
+    native::set_result(m, all ? DOSTRUE : DOSFALSE);
 }
 
 void DosOps::input(void* ctx, Machine& m) {
