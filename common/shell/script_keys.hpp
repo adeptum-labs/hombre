@@ -30,14 +30,14 @@
 namespace hombre {
 
 // What Execute does with a script before its first line runs: it obeys the
-// dot directives (.KEY, .BRA, .KET, .DEF, .DOLLAR and .DOT) and fits the
-// script's arguments to its .KEY.
+// dot directives (.KEY, .BRA, .KET, .DEF, .DOLLAR and .DOT) and puts the
+// script's arguments in place of the names in brackets.
 class ScriptKeys {
 public:
     // Prints prompt and reads one line into out; false when there is none.
     using Ask = bool (*)(void* ctx, const char* prompt, char* out, u32 size);
 
-    // args is what followed the script's name; cli is the CLI's number. Both
+    // args is what followed the script's name; cli is what <$$> becomes. Both
     // strings and ctx must outlive the object.
     ScriptKeys(const char* args, u32 cli, Ask ask, void* ctx)
         : args_(args), cli_(cli), ask_(ask), ctx_(ctx) {}
@@ -67,6 +67,8 @@ private:
     bool set_char(char& which, const char* s, u32 length);
     bool take_key(const char* s, u32 length);
     void take_default(const char* s, u32 length);
+    void substitute(const char* s, u32 length, std::vector<char>& out);
+    void put_value(const char* s, u32 length, std::vector<char>& out);
     Value& value_at(u32 item);
 
     const char* args_;

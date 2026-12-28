@@ -23,6 +23,7 @@
 
 #include "script_keys.hpp"
 
+#include "../format.hpp"
 #include "../libs/dos/dos.hpp"
 
 namespace hombre {
@@ -116,7 +117,11 @@ bool ScriptKeys::prepare(const char* text, u32 length, std::vector<char>& out) {
             }
             continue;
         }
-        append(out, line, bytes);
+        if (has_key_ && bra_ != '\0') {
+            substitute(line, bytes, out);
+        } else {
+            append(out, line, bytes);
+        }
         out.push_back('\n');
     }
     return true;
@@ -232,6 +237,60 @@ void ScriptKeys::take_default(const char* s, u32 length) {
     if (!v.has_default) {
         v.has_default = true;
         v.fallback = text;
+    }
+}
+
+// Copies s with what stands in brackets replaced. A bracket that is not closed
+// takes everything after it.
+void ScriptKeys::substitute(const char* s, u32 length, std::vector<char>& out) {
+    for (u32 at = 0; at < length;) {
+        if (s[at] != bra_) {
+            out.push_back(s[at++]);
+            continue;
+        }
+        ++at;
+        u32 end = at;
+        while (end < length && (ket_ == '\0' || s[end] != ket_)) {
+            ++end;
+        }
+        put_value(s + at, end - at, out);
+        at = end < length ? end + 1 : end;
+    }
+}
+
+// What stands for the text between two brackets: the CLI's number for $$, or
+// the argument, or .DEF's text, or what follows the name after a '$'.
+void ScriptKeys::put_value(const char* s, u32 length, std::vector<char>& out) {
+    if (dollar_ != '\0' && length >= 2 && s[0] == dollar_ && s[1] == dollar_) {
+        char digits[16];
+        format_u64(digits, sizeof digits, cli_, 10);
+        append(out, digits);
+        return;
+    }
+    u32 name_length = 0;
+    while (name_length < length && (dollar_ == '\0' || s[name_length] != dollar_)) {
+        ++name_length;
+    }
+    std::vector<char> name(s, s + name_length);
+    name.push_back('\0');
+    const i32 item = Dos::template_item(template_.data(), name.data());
+    const Value* v = item >= 0 && static_cast<usize>(item) < values_.size()
+                         ? &values_[static_cast<usize>(item)]
+                         : nullptr;
+    if (v != nullptr && v->given) {
+        if (v->is_switch) {
+            append(out, s, name_length);
+        } else {
+            out.insert(out.end(), v->text.begin(), v->text.end());
+        }
+        return;
+    }
+    if (v != nullptr && v->has_default) {
+        out.insert(out.end(), v->fallback.begin(), v->fallback.end());
+        return;
+    }
+    if (name_length < length) {
+        substitute(s + name_length + 1, length - name_length - 1, out);
     }
 }
 

@@ -104,6 +104,61 @@ void a_question_asks_for_the_arguments() {
     CHECK(prompt == "a/A: ");
 }
 
+void arguments_stand_for_their_names() {
+    const std::string key = ".key a,b,c\n";
+    CHECK(prepare(key + "Echo <a> <B>|<c>|<d>|\n", "one two") == "Echo one two|||\n");
+    CHECK(prepare("<a>\n.key a\n<a>\n", "one") == "<a>\none\n");
+    // The text goes in as it is, once, with quotes and escapes taken out.
+    CHECK(prepare(key + "x \"<a>\" ; <a>\n", "\"p  <b> *\"q*\"\" z") ==
+          "x \"p  <b> \"q\"\" ; p  <b> \"q\"\n");
+    CHECK(prepare(key + "< a>|<a >|<a/A>|\n", "one") == "|||\n");
+    CHECK(prepare(".key \"from=f/A,to\"\n<from> <f> <to>\n", "x y") == "x x y\n");
+    CHECK(prepare(".key com/A,rest/F\n<com>|<rest>\n", "x y  z") == "x|y  z\n");
+}
+
+void a_switch_gives_its_name_as_written() {
+    CHECK(prepare(".key clone/S\n<Clone> <clone>\n", "CLONE") == "Clone clone\n");
+    CHECK(prepare(".key clone/S\n<Clone>|<clone$no>\n") == "|no\n");
+}
+
+void numbers_and_lists_are_empty() {
+    CHECK(prepare(".key n/N,m/M\n<n$x>|<m$y>|\n", "12 a b") == "||\n");
+    CHECK(prepare(".key n/N,m/M\n<n$x>|<m$y>|\n") == "x|y|\n");
+}
+
+void defaults_stand_for_what_was_not_given() {
+    const std::string key = ".key a,b,c,d\n";
+    CHECK(prepare(key + "<a$x> <b$x y> <$z> <e$q>\n", "one") == "one x y z q\n");
+    CHECK(prepare(key + "<b$x$y>|<b$$>|<$>|<>|\n") == "x$y|$|||\n");
+    CHECK(prepare(key + ".def b = one\n.def b two\n<a$x>|<b$x>\n", "\"\"") == "|one\n");
+    CHECK(prepare(key + ".def b \"x y\" z\n<b>\n.def c\n<c$q>|\n") == "x y\n|\n");
+    CHECK(prepare(key + "<b>|\n.def b late\n<b>\n.def nosuch x\n.def\n") == "|\nlate\n");
+}
+
+void the_default_text_has_its_own_brackets() {
+    const std::string key = ".key a,b,c,d\n";
+    CHECK(prepare(key + "<c$x<b>y>\n", "1 2") == "x2y>\n");
+    CHECK(prepare(key + "<c$<$$>>\n") == "2>\n");
+    CHECK(prepare(key + "<c$<d$q>>\n") == "q>\n");
+    CHECK(prepare(key + "<a$<b>>\n", "1 2") == "1>\n");
+}
+
+void a_double_dollar_is_the_number_of_the_cli() {
+    CHECK(prepare(".key a\nT:x<$$> <$$$q>\n") == "T:x2 2\n");
+    CHECK(prepare(".key a\n.dollar #\n<##>|<$$>|<a$none>|<a#some>\n") == "2|||some\n");
+    CHECK(prepare(".key a\n.dollar\n<$$>|<b$x>|\n") == "||\n");
+}
+
+void an_open_bracket_runs_to_the_end_of_the_line() {
+    CHECK(prepare(".key a\nEcho 2 <a\nEcho a > b\nEcho x <a y\n", "one") ==
+          "Echo 2 one\nEcho a > b\nEcho x \n");
+}
+
+void the_brackets_can_change() {
+    CHECK(prepare(".key a\n.bra {\n.ket }\n{a} <a> {$$}\n", "one") == "one <a> 2\n");
+    CHECK(prepare(".key a\n.bra\n<a>\n", "one") == "<a>\n");
+}
+
 }
 
 int main() {
@@ -112,5 +167,13 @@ int main() {
     wrong_directives_are_told_of();
     arguments_must_fit_the_key();
     a_question_asks_for_the_arguments();
+    arguments_stand_for_their_names();
+    a_switch_gives_its_name_as_written();
+    numbers_and_lists_are_empty();
+    defaults_stand_for_what_was_not_given();
+    the_default_text_has_its_own_brackets();
+    a_double_dollar_is_the_number_of_the_cli();
+    an_open_bracket_runs_to_the_end_of_the_line();
+    the_brackets_can_change();
     return check::finish("test_script_keys");
 }
