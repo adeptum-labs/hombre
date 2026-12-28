@@ -344,6 +344,7 @@ struct WindowArgs {
     bool has_zoom = false;  // WA_Zoom gave the window its other box
     Intuition::WindowBox zoom_box{};
     u32 repeat_queue = Intuition::kRepeatQueue;
+    i32 mouse_queue = Intuition::kMouseQueue;
     u32 help_group = 0;
     bool pointer_tags = false;  // one of the tags SetWindowPointerA takes
 
@@ -505,6 +506,9 @@ inline void apply_window_tag(Bus& b, WindowArgs& a, u32 tag, u32 data) {
         break;
     case ndk::WA_RptQueue:
         a.repeat_queue = data;
+        break;
+    case ndk::WA_MouseQueue:
+        a.mouse_queue = static_cast<i16>(data);
         break;
     case ndk::WA_Pointer:
     case ndk::WA_BusyPointer:
@@ -1077,6 +1081,7 @@ struct IntuitionNatives {
     static void move_window(void* ctx, Machine& m);
     static void size_window(void* ctx, Machine& m);
     static void change_window_box(void* ctx, Machine& m);
+    static void set_mouse_queue(void* ctx, Machine& m);
 
     static void zip_window(void* ctx, Machine& m) { of(ctx).zip_window_body(m.cpu.a[0]); }
 

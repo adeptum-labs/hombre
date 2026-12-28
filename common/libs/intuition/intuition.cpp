@@ -300,6 +300,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::MoveWindowInFrontOf, IntuitionNatives::move_window_in_front_of,
      "MoveWindowInFrontOf"},
     {intuition_lvo::ChangeWindowBox, IntuitionNatives::change_window_box, "ChangeWindowBox"},
+    {intuition_lvo::SetMouseQueue, IntuitionNatives::set_mouse_queue, "SetMouseQueue"},
     {intuition_lvo::ZipWindow, IntuitionNatives::zip_window, "ZipWindow"},
     {intuition_lvo::LockIBase, IntuitionNatives::lock_i_base, "LockIBase"},
     {intuition_lvo::UnlockIBase, IntuitionNatives::unlock_i_base, "UnlockIBase"},

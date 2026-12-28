@@ -81,6 +81,8 @@ constexpr u32 IDCMP_INTUITICKS = 0x00400000;
 constexpr u32 WA_Zoom = 0x8000007D;
 // WA_RptQueue: how many repeated key messages may wait for their reply.
 constexpr u32 WA_RptQueue = 0x80000080;
+// WA_MouseQueue: how many mouse move messages may wait for their reply.
+constexpr u32 WA_MouseQueue = 0x8000007E;
 // WA_HelpGroup: the windows of one group get and lose gadget help together.
 constexpr u32 WA_HelpGroup = 0x8000009B;
 // IDCMP_GADGETHELP: what the pointer has come over in a window with gadget
@@ -184,6 +186,7 @@ public:
     static constexpr u32 kInvalidModeId = 0xFFFFFFFF;
     static constexpr u32 kMaxMessages = 4096;
     static constexpr u32 kRepeatQueue = 3;
+    static constexpr i32 kMouseQueue = 5;
     // A gadget count that takes a list to its end.
     static constexpr u32 kAllGadgets = 0xFFFFFFFF;
 
@@ -1059,6 +1062,8 @@ private:
         WindowBox zoom_box{};
         // How many repeated key messages may wait for their reply.
         u32 repeat_queue = kRepeatQueue;
+        // How many mouse move messages may wait for their reply, a word.
+        i32 mouse_queue = kMouseQueue;
         u32 help_group = 0;
         bool gadget_help = false;
         // Closed, but still in the screen's lists until their locks are free.
@@ -1599,6 +1604,9 @@ private:
     // Whether the window has as many repeated key messages waiting for their
     // reply as it takes.
     bool repeats_full(const WindowRecord& rec) const;
+    // Whether the window has as many mouse move messages waiting for their
+    // reply as its mouse queue takes.
+    bool mouse_moves_full(const WindowRecord& rec) const;
     static void notify_idcmp_update(void* ctx, u32 window, const u32* tags, u32 count,
                                     u32 flags, u16 code);
     void post_idcmp_update(u32 window, const u32* tags, u32 count, u16 code);

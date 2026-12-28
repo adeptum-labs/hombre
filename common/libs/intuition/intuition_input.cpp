@@ -994,7 +994,10 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
     if (moved && !dragging && !menu_right && active_window_ != 0) {
         const WindowView w = load_window(b, active_window_);
         if (w.ok && (w.flags & ndk::WFLG_REPORTMOUSE) != 0) {
-            post_intuimessage(active_window_, ndk::IDCMP_MOUSEMOVE, 0);
+            const WindowRecord* rec = find_window_record(active_window_);
+            if (rec != nullptr && !mouse_moves_full(*rec)) {
+                post_intuimessage(active_window_, ndk::IDCMP_MOUSEMOVE, 0);
+            }
         }
     }
 }
@@ -1141,6 +1144,16 @@ bool Intuition::repeats_full(const WindowRecord& rec) const {
                    b.r32(tracked.message + ndk::im_IDCMPWindow) == rec.addr;
         });
     return static_cast<u32>(waiting) >= rec.repeat_queue;
+}
+
+bool Intuition::mouse_moves_full(const WindowRecord& rec) const {
+    Bus b(*machine_);
+    const auto waiting =
+        std::count_if(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
+            return b.r32(tracked.message + ndk::im_Class) == ndk::IDCMP_MOUSEMOVE &&
+                   b.r32(tracked.message + ndk::im_IDCMPWindow) == rec.addr;
+        });
+    return static_cast<u32>(waiting) >= static_cast<u16>(rec.mouse_queue);
 }
 
 void Intuition::wheel_now(i32 steps) {

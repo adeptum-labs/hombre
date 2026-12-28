@@ -3760,6 +3760,77 @@ void move_goes_to_the_active_window_only_with_reportmouse() {
     reply_msg(r, msg);
 }
 
+i32 set_mouse_queue(GfxRig& r, u32 window, u32 length) {
+    r.cpu().a[0] = window;
+    r.cpu().d[0] = length;
+    return static_cast<i32>(r.result(Base::Intuition, intuition_lvo::SetMouseQueue));
+}
+
+// At most the queue's worth of mouse moves wait for their reply; the rest
+// are dropped until one is replied to.
+void mouse_moves_wait_for_replies() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    CHECK(open_new(r, kNewScreen) != 0);
+    put_new_window(r, kNewWindow, 50, 60, 100, 80, WFLG_ACTIVATE | WFLG_REPORTMOUSE, 0, 0, 0);
+    r.put32(kNewWindow + nw_IDCMPFlags, IDCMP_MOUSEMOVE);
+    const u32 window = open_win(r, kNewWindow);
+    CHECK(window != 0);
+    const u32 port = r.get32(window + wd_UserPort);
+
+    for (u32 i = 0; i < 7; ++i) {
+        r.intuition.pointer_event(60 + i, 70, 0, 0, 0, true);
+    }
+    std::vector<u32> held;
+    for (u32 i = 0; i < 5; ++i) {
+        const u32 msg = get_msg(r, port);
+        CHECK(msg != 0);
+        held.push_back(msg);
+    }
+    CHECK_EQ(get_msg(r, port), 0u);
+
+    // One replied to makes room for one more.
+    reply_msg(r, held.back());
+    held.pop_back();
+    r.intuition.pointer_event(80, 70, 0, 0, 0, true);
+    const u32 more = get_msg(r, port);
+    CHECK(more != 0);
+    CHECK_EQ(get_msg(r, port), 0u);
+    held.push_back(more);
+    for (const u32 msg : held) {
+        reply_msg(r, msg);
+    }
+
+    CHECK_EQ(set_mouse_queue(r, window, 2), 5);
+    for (u32 i = 0; i < 4; ++i) {
+        r.intuition.pointer_event(90 + i, 70, 0, 0, 0, true);
+    }
+    held.clear();
+    for (u32 i = 0; i < 2; ++i) {
+        const u32 msg = get_msg(r, port);
+        CHECK(msg != 0);
+        held.push_back(msg);
+    }
+    CHECK_EQ(get_msg(r, port), 0u);
+    for (const u32 msg : held) {
+        reply_msg(r, msg);
+    }
+
+    // The length is a signed word: 0x10005 stores 5, 0xFFFF stores -1.
+    CHECK_EQ(set_mouse_queue(r, window, 0x10005), 2);
+    CHECK_EQ(set_mouse_queue(r, window, 0xFFFF), 5);
+    CHECK_EQ(set_mouse_queue(r, window, 5), static_cast<i32>(0xFFFFFFFF));
+    CHECK_EQ(set_mouse_queue(r, 0x1234, 5), static_cast<i32>(0xFFFFFFFF));
+
+    // WA_MouseQueue gives a new window its own length.
+    const u32 tags = r.tags(kTagList, {{WA_MouseQueue, 1}, {TAG_DONE, 0}});
+    const u32 tagged = open_win_tags(r, kNewWindow, tags);
+    CHECK(tagged != 0);
+    CHECK_EQ(set_mouse_queue(r, tagged, 5), 1);
+    r.intuition.close_window(tagged);
+    r.intuition.close_window(window);
+}
+
 void report_mouse_turns_move_reports_on_and_off() {
     GfxRig r;
     put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
@@ -17330,6 +17401,7 @@ int main() {
     mouse_button_ignored_without_idcmp_flag();
     left_press_activates_the_window_and_posts_active_and_inactive();
     move_goes_to_the_active_window_only_with_reportmouse();
+    mouse_moves_wait_for_replies();
     report_mouse_turns_move_reports_on_and_off();
     drag_images_are_drawn_above_the_windows_until_cleared();
     drag_images_compose_only_the_places_they_leave_and_take();

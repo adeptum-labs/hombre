@@ -989,6 +989,7 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
     rec->newsize_h = height;
     rec->zoom_box = a.zoom_box;
     rec->repeat_queue = a.repeat_queue;
+    rec->mouse_queue = a.mouse_queue;
     rec->help_group = a.help_group;
     place_layers(b, *rec);
     // What was written into the screen's bitmap belongs to what showed it

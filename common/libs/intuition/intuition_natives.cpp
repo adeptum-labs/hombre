@@ -546,6 +546,21 @@ void IntuitionNatives::change_window_box(void* ctx, Machine& m) {
                                    signed_word(m, 2), signed_word(m, 3));
 }
 
+// SetMouseQueue(window A0, length D0): how many mouse move messages of the
+// window may wait for their reply. The number before, -1 for no window.
+void IntuitionNatives::set_mouse_queue(void* ctx, Machine& m) {
+    Intuition& in = of(ctx);
+    Intuition::WindowRecord* rec =
+        in.window_open(m.cpu.a[0]) ? in.find_window_record(m.cpu.a[0]) : nullptr;
+    if (rec == nullptr) {
+        native::set_result(m, 0xFFFFFFFF);
+        return;
+    }
+    native::set_result(m, static_cast<u32>(
+                              std::exchange(rec->mouse_queue,
+                                            static_cast<i32>(static_cast<i16>(m.cpu.d[0])))));
+}
+
 void IntuitionNatives::add_gadget(void* ctx, Machine& m) {
     native::set_result(
         m, of(ctx).add_glist(m.cpu.a[0], m.cpu.a[1],
