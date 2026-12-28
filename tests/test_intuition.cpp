@@ -6333,6 +6333,175 @@ void a_toggle_gadget_of_a_requester_keeps_its_state() {
     stands(false);
 }
 
+// A window with a requester of 160 by 80 at 20,20 in it, which holds two
+// string gadgets, two proportional ones and a boolean one. The requester
+// is filled with pen 3.
+struct RequesterRig {
+    static constexpr u32 kReqSet = 0x80;
+    static constexpr u32 kReqClear = 0x1000;
+    static constexpr u32 kReqGadget = 0x1000;
+    GfxRig r;
+    u32 window = 0;
+    u32 port = 0;
+    u32 req = kBuffer + 0x100;
+    u32 text[2]{};    // the string gadgets, at 10,10 and 10,30
+    u32 string[2]{};  // their StringInfos
+    u32 buffer[2]{};
+    u32 bar = 0;      // a proportional gadget at 100,10, upright
+    u32 bar_info = 0;
+    u32 slide = 0;    // one at 10,50, lying
+    u32 slide_info = 0;
+    u32 button = 0;   // a boolean gadget at 120,50
+
+    explicit RequesterRig(u32 idcmp = IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEBUTTONS |
+                                      kReqSet | kReqClear) {
+        put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+        CHECK(open_new(r, kNewScreen) != 0);
+        put_new_window(r, kNewWindow, 50, 50, 240, 130, WFLG_ACTIVATE, 0, 0, 0);
+        r.put32(kNewWindow + nw_IDCMPFlags, idcmp);
+        window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        port = r.get32(window + wd_UserPort);
+        const auto room = [&](u32 bytes) {
+            return r.exec.raw_alloc(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+        };
+        text[0] = room(Gadget_SIZEOF);
+        text[1] = room(Gadget_SIZEOF);
+        bar = room(Gadget_SIZEOF);
+        slide = room(Gadget_SIZEOF);
+        button = room(Gadget_SIZEOF);
+        for (u32 i = 0; i < 2; ++i) {
+            string[i] = room(StringInfo_SIZEOF);
+            buffer[i] = room(16);
+            r.str(buffer[i], i == 0 ? "abc" : "def");
+            r.put32(string[i] + si_Buffer, buffer[i]);
+            r.put16(string[i] + si_MaxChars, 8);
+            r.put16(string[i] + si_NumChars, 3);
+        }
+        bar_info = room(PropInfo_SIZEOF);
+        slide_info = room(PropInfo_SIZEOF);
+        put_prop_info(r, bar_info, AUTOKNOB | FREEVERT, 0, 0, MAXBODY, MAXBODY / 2);
+        put_prop_info(r, slide_info, AUTOKNOB | FREEHORIZ, 0, 0, MAXBODY / 4, MAXBODY);
+        put_gadget(r, text[0], text[1], 10, 10, 80, 10, GFLG_GADGHCOMP, GACT_RELVERIFY,
+                   GTYP_STRGADGET | kReqGadget, string[0]);
+        put_gadget(r, text[1], bar, 10, 30, 80, 10, GFLG_GADGHCOMP, GACT_RELVERIFY,
+                   GTYP_STRGADGET | kReqGadget, string[1]);
+        put_gadget(r, bar, slide, 100, 10, 12, 60, GFLG_GADGHNONE, GACT_RELVERIFY,
+                   GTYP_PROPGADGET | kReqGadget, bar_info);
+        put_gadget(r, slide, button, 10, 50, 82, 12, GFLG_GADGHNONE, GACT_RELVERIFY,
+                   GTYP_PROPGADGET | kReqGadget, slide_info);
+        put_gadget(r, button, 0, 120, 50, 30, 12, GFLG_GADGHCOMP, GACT_RELVERIFY,
+                   GTYP_BOOLGADGET | kReqGadget, 0);
+        r.cpu().a[0] = req;
+        r.call(Base::Intuition, intuition_lvo::InitRequester);
+        r.put16(req + 4, 20);
+        r.put16(req + 6, 20);
+        r.put16(req + 8, 160);
+        r.put16(req + 10, 80);
+        r.put32(req + 16, text[0]);
+        r.put8(req + 30, 3);
+    }
+
+    void request(u32 requester) {
+        r.cpu().a[0] = requester;
+        r.cpu().a[1] = window;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 1u);
+    }
+
+    void end(u32 requester) {
+        r.cpu().a[0] = requester;
+        r.cpu().a[1] = window;
+        r.call(Base::Intuition, intuition_lvo::EndRequest);
+    }
+
+    // The pen at a place of the requester.
+    u32 pixel(i32 x, i32 y) { return window_pixel(r, window, 20 + x, 20 + y); }
+
+    // The mouse at a place of the requester: the left button pressed, moved
+    // and let go.
+    void press(i32 x, i32 y) { r.intuition.pointer_event(70 + x, 70 + y, 1, 1, 0, true); }
+    void move(i32 x, i32 y) { r.intuition.pointer_event(70 + x, 70 + y, 1, 0, 0, true); }
+    void release(i32 x, i32 y) { r.intuition.pointer_event(70 + x, 70 + y, 0, 0, 1, false); }
+    void click(i32 x, i32 y) {
+        press(x, y);
+        release(x, y);
+    }
+
+    void type(const char* keys) {
+        for (; *keys != 0; ++keys) {
+            r.intuition.string_key(static_cast<u8>(*keys));
+        }
+    }
+
+    // The next message is of this class, gadget and code.
+    void hears(u32 idcmp, u32 gadget, u32 code = 0) {
+        const u32 msg = get_msg(r, port);
+        CHECK(msg != 0);
+        if (msg != 0) {
+            CHECK_EQ(r.get32(msg + im_Class), idcmp);
+            CHECK_EQ(r.get16(msg + im_Code), code);
+            if (gadget != 0) {
+                CHECK_EQ(r.get32(msg + im_IAddress), gadget);
+            }
+            reply_msg(r, msg);
+        }
+    }
+    void hears_nothing() { CHECK_EQ(get_msg(r, port), 0u); }
+};
+
+// Request draws the string and proportional gadgets of the requester from
+// its own corner, and RefreshGList and NewModifyProp draw them there again.
+void a_requester_draws_its_string_and_prop_gadgets() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    q.request(q.req);
+    // The fields are pen 0 on the requester's pen 3, with the text in pen 1.
+    CHECK_EQ(q.pixel(5, 5), 3u);
+    CHECK_EQ(q.pixel(88, 15), 0u);
+    CHECK_EQ(q.pixel(88, 35), 0u);
+    const auto inked = [&](i32 x0, i32 y0, i32 x1, i32 y1) {
+        u32 count = 0;
+        for (i32 y = y0; y <= y1; ++y) {
+            for (i32 x = x0; x <= x1; ++x) {
+                count += q.pixel(x, y) == 1 ? 1 : 0;
+            }
+        }
+        return count;
+    };
+    CHECK(inked(10, 10, 33, 19) != 0);
+    CHECK(inked(10, 30, 33, 39) != 0);
+    // The upright bar's knob fills its upper half: its last row is in pen 1.
+    CHECK_EQ(q.pixel(105, 38), 1u);
+    CHECK_EQ(q.pixel(105, 60), 0u);
+
+    // New text and a new pot show in the requester.
+    const u32 before = inked(10, 10, 33, 19);
+    r.str(q.buffer[0], "...");
+    r.cpu().a[0] = q.text[0];
+    r.cpu().a[1] = q.window;
+    r.cpu().a[2] = q.req;
+    r.cpu().d[0] = 1;
+    r.call(Base::Intuition, intuition_lvo::RefreshGList);
+    CHECK(inked(10, 10, 33, 19) < before);
+    r.cpu().a[0] = q.bar;
+    r.cpu().a[1] = q.window;
+    r.cpu().a[2] = q.req;
+    r.cpu().d[0] = AUTOKNOB | FREEVERT;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = MAXPOT;
+    r.cpu().d[3] = MAXBODY;
+    r.cpu().d[4] = MAXBODY / 2;
+    r.cpu().d[5] = 1;
+    r.call(Base::Intuition, intuition_lvo::NewModifyProp);
+    CHECK_EQ(q.pixel(105, 38), 0u);
+    CHECK_EQ(q.pixel(105, 41), 2u);
+    CHECK_EQ(q.pixel(105, 68), 1u);
+
+    q.end(q.req);
+    CHECK_EQ(q.pixel(5, 5), 0u);
+    CHECK_EQ(q.pixel(105, 41), 0u);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -16736,6 +16905,7 @@ int main() {
     a_boolean_gadget_reports_its_release();
     a_toggle_gadget_keeps_its_state();
     a_toggle_gadget_of_a_requester_keeps_its_state();
+    a_requester_draws_its_string_and_prop_gadgets();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

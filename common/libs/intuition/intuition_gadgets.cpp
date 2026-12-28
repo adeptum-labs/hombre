@@ -78,7 +78,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         return;
     }
     const ScreenRecord* srec = find_screen_record(rec->screen);
-    WindowView w = load_window(b, window);
+    WindowView w = gadget_view(b, window, first);
     if (srec == nullptr || !w.ok) {
         return;
     }
@@ -117,7 +117,10 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         } else if (gtype == ndk::GTYP_BOOLGADGET) {
             draw_bool_gadget(b, window, w.rp, gadget);
         } else if (gtype == ndk::GTYP_CUSTOMGADGET) {
-            draw_custom_gadget(b, window, gadget);
+            // TODO: a BOOPSI gadget in a requester is not drawn.
+            if (w.requester == 0) {
+                draw_custom_gadget(b, window, gadget);
+            }
         } else if (gtype == ndk::GTYP_STRGADGET) {
             draw_string_gadget(b, window, w.rp, gadget);
         } else {
@@ -135,7 +138,7 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     if (!b.ok() || rp == 0 || gadtools_draws(b, window, rp, gadget)) {
         return;
     }
-    const WindowView w = load_window(b, window);
+    const WindowView w = gadget_view(b, window, gadget);
     const Rect box = resolve_gadget_box(b, w, gadget);
     if (!w.ok || box.x1 < box.x0 || box.y1 < box.y0) {
         return;
@@ -214,17 +217,19 @@ void Intuition::ghost_box(Bus& b, u32 window, u32 rp, const Rect& box) {
     end_batch();
 }
 
-// A gadtools gadget gadtools draws; true when it did.
+// A gadtools gadget gadtools draws; true when it did. It places them in
+// windows only, so one in a requester is drawn as a plain gadget.
 bool Intuition::gadtools_draws(Bus& b, u32 window, u32 rp, u32 gadget) {
     const u32 type = b.r16(gadget + ndk::gg_GadgetType);
     return b.ok() && (type & ndk::GTYP_GADTOOLS) != 0 && gadget_renderer_ != nullptr &&
+           gadget_request(b, window, gadget).window == 0 &&
            gadget_renderer_(gadget_renderer_ctx_, window, rp, gadget);
 }
 
 // Complements the gadget's box; the program's pens and draw mode stay as
 // they were.
 void Intuition::complement_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
-    const WindowView w = load_window(b, window);
+    const WindowView w = gadget_view(b, window, gadget);
     const Rect box = resolve_gadget_box(b, w, gadget);
     if (!w.ok || box.x1 < box.x0 || box.y1 < box.y0) {
         return;

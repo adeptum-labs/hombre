@@ -54,6 +54,10 @@
 
 namespace hombre {
 
+namespace intuition_detail {
+struct WindowView;
+}
+
 class Exec;
 class Graphics;
 class LockSet;
@@ -1891,8 +1895,15 @@ private:
     // A Block goes by value to what draws it: a patch run on the way may end
     // or open a requester, which moves the list.
     void draw_requester(native::Bus& b, Block block);
+    // The view of the window's gadgets a requester holds, placed from the
+    // requester's corner and size.
+    intuition_detail::WindowView request_view(native::Bus& b, const Block& block);
+    // The newest of the window's requesters that holds the gadget, one with
+    // no window when none does.
+    Block gadget_request(native::Bus& b, u32 window, u32 gadget) const;
+    // The view the gadget is placed in: its requester's, else its window's.
+    intuition_detail::WindowView gadget_view(native::Bus& b, u32 window, u32 gadget);
     Rect requester_gadget_box(native::Bus& b, Block block, u32 gadget);
-    void draw_requester_gadget(native::Bus& b, Block block, u32 gadget);
     void redraw_requester_gadget(native::Bus& b, Block block, u32 gadget, u32 old_flags);
     // The newest requester of the window, one with no window when it has none.
     Block top_request(u32 window) const;

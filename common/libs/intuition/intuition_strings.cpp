@@ -36,7 +36,7 @@ using namespace intuition_detail;
 // The part of a string gadget's box its text shows in; gadtools frames
 // its own.
 Rect Intuition::string_text_box(Bus& b, u32 window, u32 gadget) {
-    const WindowView w = load_window(b, window);
+    const WindowView w = gadget_view(b, window, gadget);
     Rect box = resolve_gadget_box(b, w, gadget);
     if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) != 0) {
         box.x0 += 4;

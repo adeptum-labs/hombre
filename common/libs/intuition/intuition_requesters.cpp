@@ -839,60 +839,51 @@ void Intuition::draw_requester(Bus& b, Block block) {
             draw_image(rp, image, box.x0, box.y0);
         }
     }
-    u32 gadget = b.r32(rq + rq_ReqGadget);
-    for (ListLoop loop; gadget != 0 && b.ok() && !loop.met(gadget);) {
-        draw_requester_gadget(b, block, gadget);
-        gadget = b.r32(gadget + ndk::gg_NextGadget);
-    }
+    draw_gadget_list(b, block.window, b.r32(rq + rq_ReqGadget), kAllGadgets);
     graphics_->set_pens(rp, fg, bg, mode);
 }
 
-// A requester gadget's box in the window: its place counts from the
-// requester's corner, and its relative edges from the requester's size.
-Rect Intuition::requester_gadget_box(Bus& b, Block block, u32 gadget) {
-    WindowView frame{};
-    frame.width = block.box.x1 - block.box.x0 + 1;
-    frame.height = block.box.y1 - block.box.y0 + 1;
-    const Rect box = resolve_gadget_box(b, frame, gadget);
-    if (box.x1 < box.x0 || box.y1 < box.y0) {
-        return box;
-    }
-    return Rect{box.x0 + block.box.x0, box.y0 + block.box.y0, box.x1 + block.box.x0,
-                box.y1 + block.box.y0};
+// A requester's gadgets count their places from its corner and their
+// relative edges from its size; it has no borders of its own.
+WindowView Intuition::request_view(Bus& b, const Block& block) {
+    WindowView w = load_window(b, block.window);
+    w.width = block.box.x1 - block.box.x0 + 1;
+    w.height = block.box.y1 - block.box.y0 + 1;
+    w.border_left = 0;
+    w.border_top = 0;
+    w.border_right = 0;
+    w.border_bottom = 0;
+    w.first_gadget = b.r32(block.requester + rq_ReqGadget);
+    w.gadget_x = block.box.x0;
+    w.gadget_y = block.box.y0;
+    w.requester = block.requester;
+    w.ok = w.ok && b.ok();
+    return w;
 }
 
-// A boolean requester gadget: its image or border, the select one while
-// selected with GFLG_GADGHIMAGE, its text, and its box complemented while
-// selected with GFLG_GADGHCOMP. Gadgets of other kinds are not drawn.
-void Intuition::draw_requester_gadget(Bus& b, Block block, u32 gadget) {
-    const WindowRecord* rec = find_window_record(block.window);
-    const u32 type = b.r16(gadget + ndk::gg_GadgetType);
-    const u32 flags = b.r16(gadget + ndk::gg_Flags);
-    const Rect box = requester_gadget_box(b, block, gadget);
-    if (rec == nullptr || !b.ok() || (type & ndk::GTYP_GTYPEMASK) != ndk::GTYP_BOOLGADGET ||
-        box.x1 < box.x0 || box.y1 < box.y0) {
-        return;
-    }
-    const u32 rp = rec->rp;
-    const bool selected = (flags & ndk::GFLG_SELECTED) != 0;
-    const u32 highlight = flags & ndk::GFLG_GADGHIGHBITS;
-    const u32 select = b.r32(gadget + ndk::gg_SelectRender);
-    const u32 render =
-        selected && highlight == ndk::GFLG_GADGHIMAGE && select != 0
-            ? select
-            : b.r32(gadget + ndk::gg_GadgetRender);
-    if (render != 0) {
-        if ((flags & ndk::GFLG_GADGIMAGE) != 0) {
-            draw_image(rp, render, box.x0, box.y0);
-        } else {
-            IntuitionNatives::border_chain(*this, b, rp, render, box.x0, box.y0);
+Intuition::Block Intuition::gadget_request(Bus& b, u32 window, u32 gadget) const {
+    for (auto it = blocks_.rbegin(); it != blocks_.rend(); ++it) {
+        if (it->window != window) {
+            continue;
+        }
+        u32 at = b.r32(it->requester + rq_ReqGadget);
+        for (ListLoop loop; at != 0 && b.ok() && !loop.met(at);
+             at = b.r32(at + ndk::gg_NextGadget)) {
+            if (at == gadget) {
+                return *it;
+            }
         }
     }
-    IntuitionNatives::itext_chain(*this, b, rp, b.r32(gadget + ndk::gg_GadgetText), box.x0,
-                                  box.y0, raster::TextStyle{});
-    if (selected && highlight == ndk::GFLG_GADGHCOMP) {
-        complement_box(b, rp, box);
-    }
+    return {};
+}
+
+WindowView Intuition::gadget_view(Bus& b, u32 window, u32 gadget) {
+    const Block block = gadget_request(b, window, gadget);
+    return block.window != 0 ? request_view(b, block) : load_window(b, window);
+}
+
+Rect Intuition::requester_gadget_box(Bus& b, Block block, u32 gadget) {
+    return resolve_gadget_box(b, request_view(b, block), gadget);
 }
 
 // The newest requester of the window, which takes its clicks.
@@ -963,7 +954,7 @@ void Intuition::redraw_requester_gadget(Bus& b, Block block, u32 gadget, u32 old
     if (unselected && (old_flags & ndk::GFLG_GADGHIGHBITS) == ndk::GFLG_GADGHCOMP) {
         complement_box(b, rec->rp, requester_gadget_box(b, block, gadget));
     } else {
-        draw_requester_gadget(b, block, gadget);
+        draw_bool_gadget(b, block.window, rec->rp, gadget);
     }
     graphics_->set_pens(rec->rp, fg, bg, mode);
 }

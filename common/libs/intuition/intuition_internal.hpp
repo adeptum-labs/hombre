@@ -620,6 +620,11 @@ struct WindowView {
     u32 border_right = 0;
     u32 border_bottom = 0;
     u32 first_gadget = 0;
+    // Where the gadgets' places count from: the window's own corner, or in
+    // the view of a requester the requester's corner in the window.
+    i32 gadget_x = 0;
+    i32 gadget_y = 0;
+    u32 requester = 0;
     bool ok = false;
 };
 
@@ -721,6 +726,8 @@ inline Rect resolve_gadget_box(Bus& b, const WindowView& w, u32 gadget) {
     if (gw <= 0 || gh <= 0) {
         return Rect{0, 0, -1, -1};
     }
+    x += w.gadget_x;
+    y += w.gadget_y;
     return Rect{x, y, x + gw - 1, y + gh - 1};
 }
 
