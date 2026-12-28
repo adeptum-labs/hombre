@@ -73,6 +73,7 @@ struct OpenArgs {
     bool like_workbench = false;  // SA_LikeWorkbench
     u32 colors = 0;  // SA_Colors: ColorSpecs
     u32 colors32 = 0;  // SA_Colors32: a table as LoadRGB32 takes it
+    u32 pub_name = 0;  // SA_PubName: the screen is public under this name
 };
 
 // A NewScreen's view mode with the extended bit is half of a 32 bit mode ID,
@@ -170,6 +171,9 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_Colors32:
         a.colors32 = data;
+        break;
+    case ndk::SA_PubName:
+        a.pub_name = data;
         break;
     default:
         break;
@@ -639,6 +643,9 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (surface.deep) {
         a.depth = 8;
     }
+    if (a.pub_name != 0 && find_pub_screen(a.pub_name) != 0) {
+        return reject(ndk::OSERR_PUBNOTUNIQUE);
+    }
     if (a.width > 0xFFFF) {
         a.width = 0xFFFF;
     }
@@ -665,7 +672,12 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     u32 title_bytes = 0;
     u32 font_attr = 0;
     u32 ras_info = 0;
+    u32 pub_node = 0;
+    u32 pub_node_bytes = 0;
     auto fail = [&](const char* problem = "intuition: no memory for a screen") -> u32 {
+        if (pub_node != 0) {
+            exec_->free_mem(pub_node, pub_node_bytes);
+        }
         if (font_attr != 0) {
             exec_->free_mem(font_attr, kScreenFontAttrBytes);
         }
@@ -726,6 +738,12 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     if (ras_info == 0) {
         return fail();
     }
+    if (a.pub_name != 0) {
+        pub_node = copy_pub_node(a.pub_name, pub_node_bytes);
+        if (pub_node == 0) {
+            return fail();
+        }
+    }
 
     const u32 bitmap = screen + ndk::sc_BitMap;
     const u32 rp = screen + ndk::sc_RastPort;
@@ -739,7 +757,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(screen + ndk::sc_Title, title);
     b.w32(screen + ndk::sc_DefaultTitle, title);
     b.w32(screen + kScNextScreen, 0);
-    b.w16(screen + ndk::sc_Flags, ndk::CUSTOMSCREEN | (a.show_title ? ndk::SHOWTITLE : 0));
+    b.w16(screen + ndk::sc_Flags, (a.pub_name != 0 ? ndk::PUBLICSCREEN : ndk::CUSTOMSCREEN) |
+                                    (a.show_title ? ndk::SHOWTITLE : 0));
 
     write_screen_size(b, screen, a.width, a.height, *mode);
     write_view_extra(b, screen, map, a.width, a.height, *mode);
@@ -772,13 +791,21 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
         graphics_->palettes_changed();
     }
 
-    // The screen joins the list under IntuitionBase's lock.
+    // The screen joins the list under IntuitionBase's lock, and a public one
+    // under that of the public screens, where another may have taken its name
+    // while this task waited.
     LockSet base(*exec_);
     base.add(ibase_lock_);
-    if (!base.acquire() || !screen_records_.reserve()) {
+    base.add(pub_node != 0 ? pub_list_lock_ : 0);
+    const bool had = base.acquire();
+    const bool taken = pub_node != 0 && find_pub_screen(a.pub_name) != 0;
+    if (!had || taken || !screen_records_.reserve()) {
         graphics_->detach_deep(bitmap);
         graphics_->detach_deep(backdrop_bitmap);
         graphics_->release_palette(map);
+        if (taken) {
+            (void)reject(ndk::OSERR_PUBNOTUNIQUE);
+        }
         return fail("intuition: the screen cannot open now");
     }
     screens_.insert(screens_.begin(), screen);
@@ -810,6 +837,14 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->draggable = a.draggable;
     rec->show_title = a.show_title;
     rec->ras_info = ras_info;
+    if (pub_node != 0) {
+        // A public screen opens private: PubScreenStatus lets the others in.
+        rec->pub_node = pub_node;
+        rec->pub_node_bytes = pub_node_bytes;
+        rec->pub_private = true;
+        pub_screens_.push_back(screen);
+        write_pub_list();
+    }
     rec->shown = a.bitmap != 0 ? a.bitmap : bitmap;
     rec->retake = false;
     rec->buffer_count = 0;

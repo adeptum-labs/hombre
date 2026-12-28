@@ -55,12 +55,6 @@ constexpr u32 kMiCommand = 26;
 constexpr u32 kMiNextSelect = 32;
 constexpr u16 kMenuNull = 0xFFFF;
 
-// A command key's letter in either case, among those of Latin-1.
-constexpr u8 lower_case(u8 c) {
-    const bool upper = (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7);
-    return upper ? static_cast<u8>(c + 0x20) : c;
-}
-
 u32 read_menu_titles(Bus& b, u32 strip, menu_layout::Title* titles, u32 max) {
     u32 count = 0;
     for (u32 at = strip; at != 0 && count < max && b.ok();) {

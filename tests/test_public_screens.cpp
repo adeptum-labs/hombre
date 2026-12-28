@@ -53,6 +53,7 @@ constexpr u32 psn_VisitorCount = 22;
 constexpr u32 psn_SigTask = 24;
 constexpr u32 psn_SigBit = 28;
 constexpr u32 PubScreenNode_SIZEOF = 30;
+constexpr u32 PSNF_PRIVATE = 1;
 
 constexpr u32 kTagList = kData;
 constexpr u32 kNewWindow = kData + 0x200;
@@ -96,6 +97,13 @@ struct Rig : GfxRig {
     }
 
     u32 screen_flags(u32 screen) const { return get16(screen + sc_Flags); }
+
+    // Opens a public screen of the name.
+    u32 open_named(const std::string& name) {
+        return open_screen({{SA_PubName, str(kName, name)}});
+    }
+
+    std::string node_name(u32 node) const { return read_str(get32(node + LN_NAME)); }
 
     // The PubScreenNodes of the list, first to last.
     std::vector<u32> nodes() {
@@ -147,10 +155,50 @@ void the_list_has_the_workbench() {
     CHECK_EQ(r.nodes().size(), 0u);
 }
 
+void a_named_screen_opens_public_and_private() {
+    Rig r;
+    const u32 screen = r.open_named("My Screen");
+    CHECK(screen != 0);
+    CHECK_EQ(r.screen_flags(screen), PUBLICSCREEN | SHOWTITLE);
+    CHECK_EQ(r.get32(kErrorCode), 0xFFFFFFFFu);
+    // The name is the screen's own copy.
+    r.str(kName, "Gone");
+    const std::vector<u32> nodes = r.nodes();
+    CHECK_EQ(nodes.size(), 2u);
+    CHECK(r.node_name(nodes[0]) == "Workbench");
+    CHECK(r.node_name(nodes[1]) == "My Screen");
+    CHECK_EQ(r.get32(nodes[1] + psn_Screen), screen);
+    CHECK_EQ(r.get16(nodes[1] + psn_Flags), PSNF_PRIVATE);
+    CHECK_EQ(r.get16(nodes[1] + psn_Size), PubScreenNode_SIZEOF + 10);
+    // An empty name is a name, none is none.
+    const u32 empty = r.open_named("");
+    CHECK_EQ(r.screen_flags(empty), PUBLICSCREEN | SHOWTITLE);
+    CHECK_EQ(r.nodes().size(), 3u);
+    const u32 custom = r.open_screen({{SA_PubName, 0}});
+    CHECK_EQ(r.screen_flags(custom), CUSTOMSCREEN | SHOWTITLE);
+    CHECK_EQ(r.nodes().size(), 3u);
+    // A screen that closes leaves the list, and its name is free again.
+    CHECK_EQ(r.close_screen(screen), 1u);
+    CHECK_EQ(r.nodes().size(), 2u);
+    CHECK(r.open_named("My Screen") != 0);
+}
+
+void a_name_is_taken_once_in_whichever_case() {
+    Rig r;
+    CHECK(r.open_named("First") != 0);
+    for (const char* name : {"First", "FIRST", "workbench"}) {
+        CHECK_EQ(r.open_named(name), 0u);
+        CHECK_EQ(r.get32(kErrorCode), OSERR_PUBNOTUNIQUE);
+    }
+    CHECK_EQ(r.nodes().size(), 2u);
+}
+
 }
 
 int main() {
     a_screen_tells_its_type();
     the_list_has_the_workbench();
+    a_named_screen_opens_public_and_private();
+    a_name_is_taken_once_in_whichever_case();
     return check::finish("test_public_screens");
 }

@@ -45,6 +45,21 @@ constexpr u32 PubScreenNode_SIZEOF = 30;
 // What psn_SigBit is when nobody asked for a signal.
 constexpr u32 kNoSignal = 0xFF;
 
+// Whether two names in guest memory are the same but for the case of their
+// letters.
+bool same_name(Bus& b, u32 one, u32 other) {
+    for (u32 i = 0;; ++i) {
+        const u8 c = lower_case(static_cast<u8>(b.r8(one + i)));
+        const u8 d = lower_case(static_cast<u8>(b.r8(other + i)));
+        if (c != d || !b.ok()) {
+            return false;
+        }
+        if (c == 0) {
+            return true;
+        }
+    }
+}
+
 }
 
 // A PubScreenNode with room for a name of length characters, which the caller
@@ -60,6 +75,32 @@ u32 Intuition::make_pub_node(u32 length, u32& bytes) {
     b.w16(node + psn_Size, bytes);
     b.w8(node + psn_SigBit, kNoSignal);
     return node;
+}
+
+// A PubScreenNode with a copy of the name in guest memory, and its bytes; 0
+// without memory.
+u32 Intuition::copy_pub_node(u32 name, u32& bytes) {
+    Bus b(*machine_);
+    u32 length = 0;
+    while (b.r8(name + length) != 0 && b.ok()) {
+        ++length;
+    }
+    const u32 node = make_pub_node(length, bytes);
+    for (u32 i = 0; node != 0 && i < length; ++i) {
+        b.w8(node + PubScreenNode_SIZEOF + i, b.r8(name + i));
+    }
+    return node;
+}
+
+// The public screen of the name in guest memory, 0 without one.
+u32 Intuition::find_pub_screen(u32 name) const {
+    Bus b(*machine_);
+    for (const u32 screen : pub_screens_) {
+        if (same_name(b, find_screen_record(screen)->pub_node + PubScreenNode_SIZEOF, name)) {
+            return screen;
+        }
+    }
+    return 0;
 }
 
 // The Workbench is the public screen "Workbench": its node goes with it from
