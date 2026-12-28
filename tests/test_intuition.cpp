@@ -6846,6 +6846,42 @@ void a_prop_gadget_ends_its_requester() {
     CHECK_EQ(q.pixel(105, 40), 0u);
 }
 
+// Tab goes round the string gadgets of a requester that have
+// GFLG_TABCYCLE, and Tab with Shift goes back, each with GADGETUP of code 9.
+// It does nothing in a gadget without the flag.
+void tab_goes_round_the_strings_of_a_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gad, 0, 10, 110, 80, 10, GFLG_GADGHCOMP | GFLG_TABCYCLE, GACT_RELVERIFY,
+               GTYP_STRGADGET, q.string[1]);
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = gad;
+    r.cpu().d[0] = 0;
+    r.result(Base::Intuition, intuition_lvo::AddGadget);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(80, 14);
+    q.type("\t1");
+    q.hears_nothing();
+    CHECK(r.read_str(q.buffer[0]) == "abc1");
+
+    r.put16(q.text[0] + gg_Flags, GFLG_GADGHCOMP | GFLG_TABCYCLE);
+    r.put16(q.text[1] + gg_Flags, GFLG_GADGHCOMP | GFLG_TABCYCLE);
+    q.type("\t");
+    q.hears(IDCMP_GADGETUP, q.text[0], 9);
+    CHECK(r.intuition.string_active());
+    q.type("2");
+    CHECK(r.read_str(q.buffer[1]) == "2def");
+    q.type("\t3");
+    q.hears(IDCMP_GADGETUP, q.text[1], 9);
+    CHECK(r.read_str(q.buffer[0]) == "abc13");
+    q.type("\x9BZ");
+    q.hears(IDCMP_GADGETUP, q.text[0], 9);
+    q.type("4");
+    CHECK(r.read_str(q.buffer[1]) == "24def");
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -15341,11 +15377,16 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     r.intuition.string_key(0x1B);
     CHECK(!r.intuition.string_active());
     CHECK_EQ(get_msg(r, port), 0u);
-    // Tab with Shift, which types CSI Z, ends it as Tab does.
+    // Tab does nothing without GFLG_TABCYCLE. With it Tab with Shift, which
+    // types CSI Z, ends the editing as Tab does.
     r.cpu().a[0] = gad;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
+    r.intuition.string_key('\t');
+    CHECK(r.intuition.string_active());
+    CHECK_EQ(get_msg(r, port), 0u);
+    r.put16(gad + gg_Flags, GFLG_GADGHCOMP | GFLG_TABCYCLE);
     r.intuition.string_key(0x9B);
     r.intuition.string_key('Z');
     CHECK(!r.intuition.string_active());
@@ -17260,6 +17301,7 @@ int main() {
     activate_gadget_reaches_the_newest_requester();
     a_prop_gadget_of_a_requester_is_dragged();
     a_prop_gadget_ends_its_requester();
+    tab_goes_round_the_strings_of_a_requester();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

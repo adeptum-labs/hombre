@@ -302,7 +302,7 @@ void normalize_long_int(Bus& b, u32 gadget) {
 }
 
 // What a byte typed into a string gadget asks for.
-enum class StringKey : u8 { Edited, Pending, Enter, Tab, Escape };
+enum class StringKey : u8 { Edited, Pending, Enter, Tab, BackTab, Escape };
 
 // Edits a string gadget's text with a typed byte: characters go in at the
 // cursor, Backspace and Del take one out, and the CSI sequences of the
@@ -323,7 +323,7 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
     if (csi == 1) {
         csi = 0;
         if (byte == 'Z') {
-            return StringKey::Tab;  // Tab with Shift
+            return StringKey::BackTab;  // Tab with Shift
         }
         if (byte == 'C' && pos < count) {
             ++pos;
@@ -394,8 +394,10 @@ void Intuition::end_string(bool verify, u16 code) {
 }
 
 // Edits the string with a key: characters go in at the cursor, Backspace
-// and Del take one out, the cursor keys move it, Return and Tab end the
-// editing with GADGETUP, and Esc ends it without.
+// and Del take one out, the cursor keys move it, Return ends the editing
+// with GADGETUP, and Esc ends it without. Tab does as Return and goes on to
+// the next gadget of the tab cycle, or with Shift the one before it, when
+// the gadget has GFLG_TABCYCLE; else it does nothing.
 void Intuition::string_key_now(u8 byte) {
     if (string_.gadget == 0) {
         return;
@@ -411,7 +413,8 @@ void Intuition::string_key_now(u8 byte) {
         return;
     }
     Bus b(*machine_);
-    switch (edit_string(b, gadget, string_.csi, byte)) {
+    const StringKey key = edit_string(b, gadget, string_.csi, byte);
+    switch (key) {
     case StringKey::Pending:
         return;
     case StringKey::Enter:
@@ -419,7 +422,11 @@ void Intuition::string_key_now(u8 byte) {
         end_gadget_request(b, window, gadget);
         return;
     case StringKey::Tab:
-        end_string(true, 0x09);
+    case StringKey::BackTab:
+        if ((b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_TABCYCLE) != 0) {
+            end_string(true, 0x09);
+            cycle_tab(b, window, gadget, key == StringKey::BackTab);
+        }
         return;
     case StringKey::Escape:
         end_string(false, 0);
@@ -653,6 +660,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
         case StringKey::Enter:
             return kept(0x0D, 0);
         case StringKey::Tab:
+        case StringKey::BackTab:
             return tab();
         case StringKey::Escape:
             restore_undo(b, si);

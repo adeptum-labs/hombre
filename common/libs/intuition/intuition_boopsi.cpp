@@ -323,9 +323,9 @@ void Intuition::cycle_tab(Bus& b, u32 window, u32 from, bool back) {
 
 // The gadgets of the tab cycle are those with GFLG_TABCYCLE that are not
 // disabled, string gadgets and BOOPSI ones, in the order of the window's
-// list, the first following the last.
+// or requester's list, the first following the last.
 u32 Intuition::tab_target(Bus& b, u32 window, u32 from, bool back) {
-    const WindowView w = load_window(b, window);
+    const WindowView w = gadget_view(b, window, from);
     if (!w.ok || !window_open(window)) {
         return 0;
     }
