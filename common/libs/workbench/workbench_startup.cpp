@@ -47,6 +47,45 @@ constexpr u32 WBArg_SIZEOF = 8;
 
 // --- starting programs ---------------------------------------------------
 
+u32 Workbench::args_bytes(const StartupArg* args, u32 count) {
+    u32 bytes = count * WBArg_SIZEOF;
+    for (u32 i = 0; i < count; ++i) {
+        bytes += text_length(args[i].name) + 1;
+    }
+    return bytes;
+}
+
+bool Workbench::put_args(u32 at, const StartupArg* args, u32 count,
+                         std::vector<HeldLock>& locks) {
+    Bus b(*machine_);
+    bool all = true;
+    u32 name_at = at + count * WBArg_SIZEOF;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 lock = args[i].drawer != nullptr ? dos_->lock_path(args[i].drawer) : 0;
+        if (lock != 0) {
+            locks.push_back(HeldLock{lock, dos_->lock_serial(lock)});
+        } else if (args[i].drawer != nullptr) {
+            all = false;
+        }
+        const u32 length = text_length(args[i].name);
+        for (u32 k = 0; k <= length; ++k) {
+            b.w8(name_at + k, static_cast<u8>(args[i].name[k]));
+        }
+        b.w32(at + i * WBArg_SIZEOF + wa_Lock, lock);
+        b.w32(at + i * WBArg_SIZEOF + wa_Name, name_at);
+        name_at += length + 1;
+    }
+    return all && b.ok();
+}
+
+void Workbench::release_locks(const std::vector<HeldLock>& locks) {
+    for (const HeldLock& held : locks) {
+        if (dos_->lock_serial(held.lock) == held.serial) {
+            dos_->unlock_path(held.lock);
+        }
+    }
+}
+
 u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u32 nargs,
                              const char* tool_window, u32* locks, u32& lock_count, u32& bytes) {
     bytes = 0;
@@ -55,49 +94,27 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
         nargs == 0 || nargs > 2) {
         return 0;
     }
-    u32 name_bytes = 0;
-    for (u32 i = 0; i < nargs; ++i) {
-        name_bytes += text_length(args[i].name) + 1;
-    }
     const u32 window_bytes =
         tool_window != nullptr && tool_window[0] != '\0' ? text_length(tool_window) + 1 : 0;
-    const u32 total = WBStartup_SIZEOF + nargs * WBArg_SIZEOF + name_bytes + window_bytes;
+    const u32 total = WBStartup_SIZEOF + args_bytes(args, nargs) + window_bytes;
     const u32 message = exec_->alloc_mem(total, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (message == 0) {
         return 0;
     }
     Bus b(*machine_);
     const u32 args_at = message + WBStartup_SIZEOF;
-    u32 name_at = args_at + nargs * WBArg_SIZEOF;
-    u32 locked = 0;
-    auto unlock_all = [&]() {
-        for (u32 i = 0; i < locked; ++i) {
-            dos_->unlock_path(locks[i]);
-        }
-        locked = 0;
+    std::vector<HeldLock> held;
+    auto give_up = [&]() {
+        release_locks(held);
         exec_->free_mem(message, total);
+        return 0u;
     };
-    for (u32 i = 0; i < nargs; ++i) {
-        u32 lock = 0;
-        if (args[i].drawer != nullptr) {
-            lock = dos_->lock_path(args[i].drawer);
-            if (lock == 0) {
-                unlock_all();
-                return 0;
-            }
-            locks[locked++] = lock;
-        }
-        const u32 length = text_length(args[i].name);
-        for (u32 k = 0; k <= length; ++k) {
-            b.w8(name_at + k, static_cast<u8>(args[i].name[k]));
-        }
-        b.w32(args_at + i * WBArg_SIZEOF + wa_Lock, lock);
-        b.w32(args_at + i * WBArg_SIZEOF + wa_Name, name_at);
-        name_at += length + 1;
+    if (!put_args(args_at, args, nargs, held)) {
+        return give_up();
     }
     u32 window_at = 0;
     if (window_bytes != 0) {
-        window_at = name_at;
+        window_at = message + total - window_bytes;
         for (u32 i = 0; i < window_bytes; ++i) {
             b.w8(window_at + i, static_cast<u8>(tool_window[i]));
         }
@@ -110,10 +127,11 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
     b.w32(message + sm_ToolWindow, window_at);
     b.w32(message + sm_ArgList, args_at);
     if (!b.ok()) {
-        unlock_all();
-        return 0;
+        return give_up();
     }
-    lock_count = locked;
+    for (const HeldLock& lock : held) {
+        locks[lock_count++] = lock.lock;
+    }
     bytes = total;
     return message;
 }

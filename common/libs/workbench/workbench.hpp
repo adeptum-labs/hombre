@@ -254,6 +254,13 @@ public:
         i32 max_y = 0;
     };
 
+    // A lock that a message carries, and which one it is: its place may
+    // have been given to another lock since.
+    struct HeldLock {
+        u32 lock = 0;
+        u32 serial = 0;
+    };
+
     // A program started with a WBStartup message, until the message comes
     // back.
     struct RunningTool {
@@ -1144,6 +1151,14 @@ private:
     bool start_program(const char* name, u32 seglist, const char* home_dir,
                        const StartupArg* args, u32 nargs, const char* tool_window,
                        u32 stack_size);
+    // The bytes count WBArgs and their names take.
+    static u32 args_bytes(const StartupArg* args, u32 count);
+    // Writes count WBArgs at at and their names behind them. locks gets the
+    // lock of every drawer. False when a drawer could not be locked; its
+    // wa_Lock is then 0.
+    bool put_args(u32 at, const StartupArg* args, u32 count, std::vector<HeldLock>& locks);
+    // Gives back the locks that are still the ones taken.
+    void release_locks(const std::vector<HeldLock>& locks);
     u32 record_app(AppKind kind, u32 id, u32 user);
     App* find_app(u32 handle, AppKind kind);
     void drop_app_icon(const App& app);
