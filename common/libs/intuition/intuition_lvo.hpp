@@ -99,6 +99,7 @@ constexpr u32 LockPubScreen = 510;
 constexpr u32 UnlockPubScreen = 516;
 constexpr u32 LockPubScreenList = 522;
 constexpr u32 UnlockPubScreenList = 528;
+constexpr u32 NextPubScreen = 534;
 constexpr u32 GetDefaultPubScreen = 582;
 constexpr u32 EasyRequestArgs = 588;
 constexpr u32 BuildEasyRequestArgs = 594;

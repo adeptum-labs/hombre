@@ -1008,6 +1008,7 @@ struct IntuitionNatives {
 
     static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
 
+    static void next_pub_screen(void* ctx, Machine& m);
     static void get_default_pub_screen(void* ctx, Machine& m);
     static void set_default_pub_screen(void* ctx, Machine& m);
 

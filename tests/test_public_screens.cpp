@@ -323,6 +323,32 @@ void a_default_public_screen_that_goes_leaves_the_workbench() {
     CHECK_EQ(r.lock(nullptr), r.workbench);
 }
 
+void next_pub_screen_goes_round_the_list() {
+    Rig r;
+    const u32 first = r.open_public("First");
+    const std::string long_name(150, 'x');
+    const u32 second = r.open_named(long_name);
+    CHECK(second != 0);
+    const auto after = [&](u32 screen) {
+        r.str(kBuffer, "untouched");
+        r.cpu().a[0] = screen;
+        r.cpu().a[1] = kBuffer;
+        return r.lib(intuition_lvo::NextPubScreen) == kBuffer ? r.read_str(kBuffer)
+                                                              : std::string("none");
+    };
+    CHECK(after(0) == "Workbench");
+    CHECK(after(r.workbench) == "First");
+    // A private screen counts, and a buffer has room for 138 characters.
+    CHECK(after(first) == long_name.substr(0, 138));
+    CHECK(after(second) == "Workbench");
+    CHECK(after(r.open_screen({})) == "Workbench");
+    CHECK_EQ(r.close_screen(first), 1u);
+    CHECK_EQ(r.close_screen(second), 1u);
+    CHECK_EQ(r.close_screen(r.workbench), 1u);
+    CHECK(after(0) == "none");
+    CHECK(r.read_str(kBuffer) == "untouched");
+}
+
 }
 
 int main() {
@@ -334,5 +360,6 @@ int main() {
     pub_screen_status_makes_a_screen_private_without_visitors();
     the_default_public_screen_can_be_another();
     a_default_public_screen_that_goes_leaves_the_workbench();
+    next_pub_screen_goes_round_the_list();
     return check::finish("test_public_screens");
 }

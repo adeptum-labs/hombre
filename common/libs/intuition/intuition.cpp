@@ -330,6 +330,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
      "LockPubScreenList"},
     {intuition_lvo::UnlockPubScreenList, IntuitionNatives::unlock_pub_screen_list,
      "UnlockPubScreenList"},
+    {intuition_lvo::NextPubScreen, IntuitionNatives::next_pub_screen, "NextPubScreen"},
     {intuition_lvo::GetDefaultPubScreen, IntuitionNatives::get_default_pub_screen,
      "GetDefaultPubScreen"},
     {intuition_lvo::SetDefaultPubScreen, IntuitionNatives::set_default_pub_screen,

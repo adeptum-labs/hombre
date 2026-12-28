@@ -275,6 +275,30 @@ void IntuitionNatives::unlock_pub_screen_list(void* ctx, Machine&) {
     of(ctx).exec_->release_semaphore(of(ctx).pub_list_lock_);
 }
 
+// NextPubScreen(screen A0, nameBuffer A1): writes the name of the public screen
+// after the one given, round to the first after the last and for any other
+// screen, and gives the buffer back; 0 without a public screen. Private ones
+// count.
+void IntuitionNatives::next_pub_screen(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    const u32 screen = m.cpu.a[0];
+    const u32 buffer = m.cpu.a[1];
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    const std::vector<u32>& all = g.pub_screens_;
+    if (all.empty()) {
+        native::set_result(m, 0);
+        return;
+    }
+    const auto at = std::find(all.begin(), all.end(), screen);
+    const bool wraps = at == all.end() || at + 1 == all.end();
+    g.copy_pub_name(wraps ? all.front() : *(at + 1), buffer);
+    native::set_result(m, buffer);
+}
+
 // SetDefaultPubScreen(name A0): the public screen visitors get that name none.
 // A null name leaves them the Workbench; a private screen and a name no public
 // screen has change nothing.
