@@ -799,7 +799,7 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
         // A press anywhere but on it ends the editing of a string gadget.
         if (string_.gadget != 0) {
             const u32 editing = string_.gadget;
-            const WindowView sw = load_window(b, string_.window);
+            const WindowView sw = gadget_view(b, string_.window, editing);
             if (!sw.ok || hit != string_.window ||
                 !in_rect(resolve_gadget_box(b, sw, editing), x - sw.left, y - sw.top)) {
                 end_string(false, 0);
@@ -830,7 +830,8 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
                     light_bar_button(true);
                     left_press_consumed = true;
                 } else if (!dragging && blocked(hit)) {
-                    if (!hit_requester_gadget(b, hit, x, y)) {
+                    if (hit_string_gadget(b, hit, x, y) ||
+                        !hit_requester_gadget(b, hit, x, y)) {
                         pressed_gadget_window_ = hit;
                         pressed_gadget_ = GadgetKind::Taken;
                     }

@@ -6606,6 +6606,54 @@ void a_click_intuition_takes_is_not_reported() {
     q.hears(IDCMP_MOUSEBUTTONS, 0, SELECTUP);
 }
 
+// A press on a string gadget of a requester puts the cursor under the
+// pointer and the keys edit its text there. A press elsewhere ends the
+// editing without a word and still reaches what it is on. Return reports
+// GADGETUP, and a disabled gadget takes no press.
+void a_string_gadget_of_a_requester_is_edited() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(10 + 8 + 2, 14);
+    CHECK(r.intuition.string_active());
+    q.hears(IDCMP_GADGETDOWN, q.text[0]);
+    q.hears_nothing();
+    CHECK_EQ(r.get16(q.string[0] + si_BufferPos), 1u);
+    // The cursor is the second cell complemented.
+    CHECK_EQ(q.pixel(25, 11), 3u);
+    CHECK_EQ(q.pixel(41, 11), 0u);
+    q.type("xy");
+    CHECK(r.read_str(q.buffer[0]) == "axybc");
+    CHECK_EQ(q.pixel(41, 11), 3u);
+
+    // On to the other one, and then to the boolean gadget.
+    q.click(80, 34);
+    CHECK(r.intuition.string_active());
+    q.type("g");
+    CHECK(r.read_str(q.buffer[0]) == "axybc");
+    CHECK(r.read_str(q.buffer[1]) == "defg");
+    q.hears_nothing();
+    q.click(125, 55);
+    CHECK(!r.intuition.string_active());
+    q.hears(IDCMP_GADGETUP, q.button);
+    q.click(20, 34);
+    q.click(3, 3);
+    CHECK(!r.intuition.string_active());
+    q.hears_nothing();
+
+    q.click(20, 34);
+    q.type("\n");
+    CHECK(!r.intuition.string_active());
+    q.hears(IDCMP_GADGETUP, q.text[1], 0x0D);
+
+    r.put16(q.text[1] + gg_Flags, GFLG_GADGHCOMP | GFLG_DISABLED);
+    q.click(20, 34);
+    CHECK(!r.intuition.string_active());
+    q.hears_nothing();
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -17013,6 +17061,7 @@ int main() {
     a_disabled_string_or_prop_gadget_is_ghosted();
     a_string_gadget_shows_its_border_and_text();
     a_click_intuition_takes_is_not_reported();
+    a_string_gadget_of_a_requester_is_edited();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

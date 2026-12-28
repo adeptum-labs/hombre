@@ -882,6 +882,11 @@ WindowView Intuition::gadget_view(Bus& b, u32 window, u32 gadget) {
     return block.window != 0 ? request_view(b, block) : load_window(b, window);
 }
 
+WindowView Intuition::press_view(Bus& b, u32 window) {
+    const Block block = top_request(window);
+    return block.window != 0 ? request_view(b, block) : load_window(b, window);
+}
+
 Rect Intuition::requester_gadget_box(Bus& b, Block block, u32 gadget) {
     return resolve_gadget_box(b, request_view(b, block), gadget);
 }

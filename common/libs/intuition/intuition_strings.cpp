@@ -199,18 +199,19 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
 // A press on a string gadget makes it the one being edited, with the
 // cursor at the character under the pointer.
 bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
-    const WindowView w = load_window(b, window);
+    const WindowView w = press_view(b, window);
     if (!w.ok) {
         return false;
     }
     u32 gadget = w.first_gadget;
     for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 type = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
+        const u32 flags = b.r16(gadget + ndk::gg_Flags);
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
         if (!b.ok()) {
             return false;
         }
-        if (type == ndk::GTYP_STRGADGET &&
+        if (type == ndk::GTYP_STRGADGET && (flags & ndk::GFLG_DISABLED) == 0 &&
             in_rect(resolve_gadget_box(b, w, gadget), x - w.left, y - w.top)) {
             LockSet locks(*exec_);
             if (!take_window(locks, window) || !window_open(window)) {

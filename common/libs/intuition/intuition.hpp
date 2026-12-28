@@ -1907,6 +1907,9 @@ private:
     Block gadget_request(native::Bus& b, u32 window, u32 gadget) const;
     // The view the gadget is placed in: its requester's, else its window's.
     intuition_detail::WindowView gadget_view(native::Bus& b, u32 window, u32 gadget);
+    // The view of the gadgets a press in the window reaches: those of its
+    // newest requester, or its own while it has none.
+    intuition_detail::WindowView press_view(native::Bus& b, u32 window);
     Rect requester_gadget_box(native::Bus& b, Block block, u32 gadget);
     void redraw_requester_gadget(native::Bus& b, Block block, u32 gadget, u32 old_flags);
     // The newest requester of the window, one with no window when it has none.
