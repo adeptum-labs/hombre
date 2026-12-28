@@ -962,6 +962,28 @@ void strings_keep_a_buffer_and_scrollers_their_place() {
     CHECK_EQ(avail_mem(r), before);
 }
 
+// String and integer gadgets take part in the tab cycle unless GA_TabCycle
+// takes them out as they are made; no other kind does.
+void string_gadgets_are_in_the_tab_cycle() {
+    constexpr u32 kTabCycle = 0x80030024;
+    GfxRig r;
+    GadTools g;
+    init_gadtools(r, g);
+    r.cpu().a[0] = kList;
+    const u32 context = gt_result(r, g, gadtools_lvo::CreateContext);
+    const auto cycles = [&](u32 kind, u32 tags) {
+        put_new_gadget(r, 10, 20, 120, 14, 0, 1, 0, 0);
+        const u32 gadget = create_gadget(r, g, kind, context, tags);
+        CHECK(gadget != 0);
+        return (r.get16(gadget + gg_Flags) & GFLG_TABCYCLE) != 0;
+    };
+    CHECK(cycles(STRING_KIND, 0));
+    CHECK(cycles(INTEGER_KIND, 0));
+    CHECK(!cycles(BUTTON_KIND, 0));
+    CHECK(!cycles(STRING_KIND, r.tags(kTags, {{kTabCycle, 0}, {TAG_DONE, 0}})));
+    CHECK(cycles(INTEGER_KIND, r.tags(kTags, {{kTabCycle, 1}, {TAG_DONE, 0}})));
+}
+
 void integer_gadgets_hold_their_number_as_text() {
     GfxRig r;
     GadTools g;
@@ -3032,6 +3054,7 @@ int main() {
     a_list_views_rows_take_the_height_asked_for();
     sliders_carry_levels_and_list_views_pick_rows();
     strings_keep_a_buffer_and_scrollers_their_place();
+    string_gadgets_are_in_the_tab_cycle();
     integer_gadgets_hold_their_number_as_text();
     cycles_step_through_their_labels_and_palettes_pick_colours();
     visual_info_holds_the_screen_and_is_freed();

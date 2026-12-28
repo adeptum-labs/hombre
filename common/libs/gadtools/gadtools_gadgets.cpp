@@ -48,6 +48,7 @@ constexpr u16 kOptScaled = 0x4;
 
 // The tags of the gadgets gadtools makes.
 constexpr u32 GA_Disabled = 0x8003000E;
+constexpr u32 GA_TabCycle = 0x80030024;
 constexpr u32 GTTX_CopyText = 0x8008000C;
 constexpr u32 GTNM_Number = 0x8008000D;
 constexpr u32 GTCB_Scaled = 0x80080044;
@@ -263,6 +264,14 @@ void GadToolsNatives::apply_tags(GadTools& g, Bus& b, u32 gadget, u32 tags, bool
                   data != 0 ? flags | ndk::GFLG_DISABLED : flags & ~ndk::GFLG_DISABLED);
             break;
         }
+        case GA_TabCycle:
+            if (creating && (b.r16(gadget + gt_Kind) == STRING_KIND ||
+                             b.r16(gadget + gt_Kind) == INTEGER_KIND)) {
+                const u32 flags = b.r16(gadget + gg_Flags);
+                b.w16(gadget + gg_Flags,
+                      data != 0 ? flags | ndk::GFLG_TABCYCLE : flags & ~ndk::GFLG_TABCYCLE);
+            }
+            break;
         case GTTX_Text:
             text = data;
             has_text = true;
@@ -817,7 +826,11 @@ u32 GadToolsNatives::make_gadget(GadTools& g, Bus& b, u32 kind, u32 previous, u3
     b.w16(gadget + ndk::gg_TopEdge, b.r16(ng + ng_TopEdge));
     b.w16(gadget + ndk::gg_Width, b.r16(ng + ng_Width));
     b.w16(gadget + ndk::gg_Height, b.r16(ng + ng_Height));
-    b.w16(gadget + gg_Flags, GFLG_GADGHNONE);
+    // Tab goes on to the next string or integer gadget, unless GA_TabCycle
+    // says otherwise.
+    b.w16(gadget + gg_Flags, kind == STRING_KIND || kind == INTEGER_KIND
+                                 ? GFLG_GADGHNONE | ndk::GFLG_TABCYCLE
+                                 : GFLG_GADGHNONE);
     const bool clicks = kind == BUTTON_KIND || kind == CHECKBOX_KIND ||
                         kind == INTEGER_KIND || kind == CYCLE_KIND ||
                         kind == PALETTE_KIND || kind == STRING_KIND ||
