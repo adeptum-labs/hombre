@@ -6572,6 +6572,40 @@ void a_string_gadget_shows_its_border_and_text() {
     CHECK_EQ(q.pixel(17, 43), 2u);
 }
 
+// The program hears nothing of a click on a string gadget or in a window
+// with a requester, neither the press nor the release.
+void a_click_intuition_takes_is_not_reported() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const u32 gad = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gad, 0, 10, 100, 80, 10, GFLG_GADGHCOMP, GACT_RELVERIFY, GTYP_STRGADGET,
+               q.string[1]);
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = gad;
+    r.cpu().d[0] = 0;
+    r.result(Base::Intuition, intuition_lvo::AddGadget);
+    r.intuition.pointer_event(50 + 40, 50 + 104, 1, 1, 0, true);
+    r.intuition.pointer_event(50 + 40, 50 + 104, 0, 0, 1, false);
+    CHECK(r.intuition.string_active());
+    q.hears_nothing();
+    r.intuition.string_key(0x1B);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(3, 3);
+    q.hears_nothing();
+    r.intuition.pointer_event(50 + 40, 50 + 104, 1, 1, 0, true);
+    r.intuition.pointer_event(50 + 40, 50 + 104, 0, 0, 1, false);
+    CHECK(!r.intuition.string_active());
+    q.hears_nothing();
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.intuition.pointer_event(50 + 200, 50 + 110, 1, 1, 0, true);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, SELECTDOWN);
+    r.intuition.pointer_event(50 + 200, 50 + 110, 0, 0, 1, false);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, SELECTUP);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -16978,6 +17012,7 @@ int main() {
     a_requester_draws_its_string_and_prop_gadgets();
     a_disabled_string_or_prop_gadget_is_ghosted();
     a_string_gadget_shows_its_border_and_text();
+    a_click_intuition_takes_is_not_reported();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();

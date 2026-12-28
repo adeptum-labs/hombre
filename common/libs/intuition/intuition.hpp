@@ -1155,6 +1155,7 @@ private:
         Zoom = 5,
         Requester = 6,  // a boolean gadget of a requester
         ScreenDepth = 7,
+        Taken = 8,  // no gadget: a press whose release nobody hears of
     };
     enum class Drag : u8 { None = 0, Move = 1, Size = 2, Prop = 3, Screen = 4 };
 
