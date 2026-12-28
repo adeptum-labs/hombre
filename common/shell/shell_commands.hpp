@@ -58,9 +58,9 @@ public:
     // Result2, for a script or the next line to look at.
     void keep_result();
 
-    // Sets the NewShell hook: it opens a new shell and returns false when
-    // none can be opened.
-    void set_new_shell(bool (*open)(void* ctx), void* ctx) {
+    // Sets the NewShell hook: it opens a new shell with NewShell's arguments
+    // and returns false when none can be opened.
+    void set_new_shell(bool (*open)(void* ctx, const char* args), void* ctx) {
         new_shell_ = open;
         new_shell_ctx_ = ctx;
     }
@@ -88,7 +88,7 @@ private:
     void cmd_failat(const char* args);
     void cmd_stack(const char* args);
     void cmd_run(const char* args);
-    void cmd_newshell();
+    void cmd_newshell(const char* args);
     void cmd_resident(const char* args);
     void cmd_avail(const char* args);
     void cmd_endcli();
@@ -109,7 +109,7 @@ private:
     ShellPrint print_ = nullptr;
     void* ctx_ = nullptr;
     u32 process_ = 0;
-    bool (*new_shell_)(void* ctx) = nullptr;
+    bool (*new_shell_)(void* ctx, const char* args) = nullptr;
     void* new_shell_ctx_ = nullptr;
     bool ended_ = false;
 };

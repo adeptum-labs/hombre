@@ -238,7 +238,7 @@ bool ShellCommands::run(const char* word, const char* args) {
         return true;
     }
     if (eq_nocase(word, "NEWSHELL") || eq_nocase(word, "NEWCLI")) {
-        cmd_newshell();
+        cmd_newshell(a);
         return true;
     }
     if (eq_nocase(word, "ENDCLI") || eq_nocase(word, "ENDSHELL")) {
@@ -717,8 +717,8 @@ void ShellCommands::cmd_run(const char* args) {
     dos_->set_return_code(0);
 }
 
-void ShellCommands::cmd_newshell() {
-    if (new_shell_ != nullptr && new_shell_(new_shell_ctx_)) {
+void ShellCommands::cmd_newshell(const char* args) {
+    if (new_shell_ != nullptr && new_shell_(new_shell_ctx_, args)) {
         dos_->set_return_code(0);
         return;
     }

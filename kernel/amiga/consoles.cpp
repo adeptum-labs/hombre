@@ -795,8 +795,9 @@ void end_console(Console& c) {
 // Opens the console's window and starts its shell as a native task. With a
 // command the task runs that alone, and the window waits for its output. The
 // Workbench runs its commands in RAM:, and a shell takes after the one it was
-// opened from.
-bool open_shell(const char* command) {
+// opened from; it runs the script startup_file, or S:Shell-Startup when that is
+// empty.
+bool open_shell(const char* command, const char* startup_file) {
     u32 index = Dos::kMaxConsoles;
     for (u32 i = 1; i < Dos::kMaxConsoles; ++i) {
         // A console whose window is still opening or closing is taken.
@@ -827,6 +828,11 @@ bool open_shell(const char* command) {
     }
     c.first_line[length] = '\0';
     c.one_command = command != nullptr;
+    length = 0;
+    for (; startup_file[length] != '\0' && length + 1 < sizeof c.startup_file; ++length) {
+        c.startup_file[length] = startup_file[length];
+    }
+    c.startup_file[length] = '\0';
     const i32 offset = static_cast<i32>(index - 1) * 20;
     if (!c.one_command &&
         !c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
@@ -1214,14 +1220,30 @@ bool end_shell_of(void*, u32 task) {
     return false;
 }
 
-bool open_new_shell(void* ctx) {
-    (void)ctx;
-    return open_shell(nullptr);
+bool open_new_shell(void*, const char* args) {
+    char from[Dos::kMaxPath];
+    from[0] = '\0';
+    const u32 error = Dos::parse_items(
+        "WINDOW,FROM", args,
+        [](void* out, u32 item, Dos::ArgKind, const char* text) {
+            char* to = static_cast<char*>(out);
+            u32 n = 0;
+            for (; item == 1 && text[n] != '\0' && n + 1 < Dos::kMaxPath; ++n) {
+                to[n] = text[n];
+                to[n + 1] = '\0';
+            }
+        },
+        nullptr, from);
+    if (error != 0) {
+        dos.set_last_error(error);
+        return false;
+    }
+    return open_shell(nullptr, from);
 }
 
 bool run_with_output_window(void* ctx, const char* command) {
     (void)ctx;
-    return open_shell(command);
+    return open_shell(command, "");
 }
 
 bool open_boot_window(Console& boot) {
@@ -1278,14 +1300,30 @@ void end_boot_shell(Console& boot) {
 
 namespace {
 
-// What a new shell shows before its first line is typed.
+// What a new shell does before its first line is typed: its script runs as it
+// stands, without Execute. Only one that FROM named is missed.
 void begin_new_shell(Console& c) {
+    const bool named = c.startup_file[0] != '\0';
+    std::vector<char> script;
+    u32 error = 0;
+    const bool readable =
+        read_script(named ? c.startup_file : "S:Shell-Startup", script, error);
+    if (!readable && named) {
+        shell_print(&c.typed, "Cannot open FROM file ");
+        shell_print(&c.typed, c.startup_file);
+        shell_print(&c.typed, "\n");
+    }
     char number[16];
     format_u64(number, sizeof number, c.cli, 10);
     shell_print(&c.typed, "New Shell process ");
     shell_print(&c.typed, number);
     shell_print(&c.typed, "\n");
-    write_shell_prompt(c);
+    if (readable) {
+        (void)run_script_text(c, script, false);
+    }
+    if (!c.commands.ended()) {
+        write_shell_prompt(c);
+    }
 }
 
 }
@@ -1299,7 +1337,7 @@ void shell_loop(Console& c) {
     }
     c.line_mode = true;
     while (usb_keyboard_possible() &&
-           (c.index == 0 || c.shell.is_open()) && !shell_closing(c)) {
+           (c.index == 0 || c.shell.is_open()) && !shell_closing(c) && !c.commands.ended()) {
         if (c.index == 0 && reopen_boot_shell(c)) {
             write_shell_prompt(c);
         }

@@ -191,6 +191,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/Echo", echo},
         {"Hello", text("Hello from the Hombre test disk.\n")},
         {"S/EndTest", text("C:crashtest\nC:timertest\n")},
+        {"S/Shell-Startup", text(".key ignored/A\nAlias greet Echo startup-[]\n")},
         {"S/ArgTest", text(".key name/A,greeting\n.def greeting hello\n"
                            "Echo \"<greeting>, <name> <$$> <x$nobody>\"\n")},
         {"C/Version", version},

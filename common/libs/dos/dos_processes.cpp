@@ -623,11 +623,9 @@ bool DosOps::run_command_line(Dos& d, Bus& b, u32 command, u32 input, u32 output
     if (word[0] == '\0') {
         return false;
     }
-    // The new shell reads its own window; the window and FROM script
-    // the arguments may name are left to the shell's defaults.
     if ((same_name(word, w, "NEWSHELL") || same_name(word, w, "NEWCLI")) &&
         d.new_shell_ != nullptr) {
-        rc = d.new_shell_(d.new_shell_ctx_) ? 0u : 20u;
+        rc = d.new_shell_(d.new_shell_ctx_, s) ? 0u : 20u;
         return true;
     }
     char clean[Dos::kMaxArgs + 1];

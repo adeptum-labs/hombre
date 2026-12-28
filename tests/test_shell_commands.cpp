@@ -768,12 +768,14 @@ void run_starts_a_background_cli() {
 
 struct NewShellHook {
     u32 calls = 0;
+    std::string args;
     bool result = true;
 };
 
-bool open_test_shell(void* ctx) {
+bool open_test_shell(void* ctx, const char* args) {
     NewShellHook& hook = *static_cast<NewShellHook*>(ctx);
     ++hook.calls;
+    hook.args = args;
     return hook.result;
 }
 
@@ -784,8 +786,9 @@ void newshell_calls_the_hook() {
     NewShellHook hook;
     cmds.set_new_shell(open_test_shell, &hook);
 
-    CHECK(cmds.run("newcli", ""));
+    CHECK(cmds.run("newcli", "FROM S:x"));
     CHECK_EQ(hook.calls, 1u);
+    CHECK(hook.args == "FROM S:x");
     CHECK(out.empty());
     CHECK_EQ(g_dos.last_return_code(), 0u);
 

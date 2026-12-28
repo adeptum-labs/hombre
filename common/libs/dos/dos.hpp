@@ -797,10 +797,11 @@ public:
     // helper: sets Hombre up
     void set_console_input(ConsoleRead read, ConsoleReady ready, void* ctx);
 
-    // Opens a new shell window for a NewShell that System or Execute run;
+    // Opens a new shell window for a NewShell that System or Execute run, with
+    // what followed NewShell in args;
     // NewShell is part of the shell, not a file in C:. Without it such a
     // command line is not found.
-    using NewShell = bool (*)(void* ctx);
+    using NewShell = bool (*)(void* ctx, const char* args);
     // helper: sets Hombre up
     void set_new_shell(NewShell open, void* ctx) {
         new_shell_ = open;

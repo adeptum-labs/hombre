@@ -12201,8 +12201,8 @@ void system_uses_the_shell_process_directory() {
 
 // The Shell icon's System/CLI starts its shell with System("NewShell ..."):
 // NewShell is no file in C:, the new shell opens through the shell's hook.
-bool count_new_shell(void* ctx) {
-    ++*static_cast<u32*>(ctx);
+bool note_new_shell(void* ctx, const char* args) {
+    static_cast<std::vector<std::string>*>(ctx)->push_back(args);
     return true;
 }
 
@@ -12210,12 +12210,12 @@ void system_opens_a_new_shell() {
     Rig r;
     const u32 line = r.str(kData, "NewShell \"CON:0/50//130/AmigaShell/CLOSE\" \"S:Shell-Startup\"");
     CHECK_EQ(r.call(dos_lvo::SystemTagList, line, 0), 10u);
-    u32 opened = 0;
-    g_dos.set_new_shell(count_new_shell, &opened);
+    std::vector<std::string> opened;
+    g_dos.set_new_shell(note_new_shell, &opened);
     CHECK_EQ(r.call(dos_lvo::SystemTagList, line, 0), 0u);
-    CHECK_EQ(opened, 1u);
     CHECK_EQ(r.call(dos_lvo::Execute, r.str(kData, "newshell"), 0, 0), DOSTRUE);
-    CHECK_EQ(opened, 2u);
+    CHECK(opened == (std::vector<std::string>{
+                        "\"CON:0/50//130/AmigaShell/CLOSE\" \"S:Shell-Startup\"", ""}));
     g_dos.set_new_shell(nullptr, nullptr);
 }
 

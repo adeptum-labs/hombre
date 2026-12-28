@@ -934,8 +934,8 @@ check-shell: image $(TEST_DISK)
 	    "hello, x 1 nobody" 'EXECUTE: Parameters unsuitable for key "name/A,greeting"' \
 	    "mandatory argument not given"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "a l i a s spc h i spc e c h o spc h e l l o ret h i spc x ret" \
-	    "shell: line: hi x" "hello x"
+	    --keys "a l i a s spc h i spc e c h o spc h e l l o ret h i spc x ret n e w s h e l l ret g r e e t spc y ret" \
+	    "shell: line: hi x" "hello x" "New Shell process 2" "startup-y"
 # Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
 # steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
 # wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key

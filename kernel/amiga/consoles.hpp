@@ -75,6 +75,9 @@ struct Console {
     // window opens at the first it prints or reads, or at its prompt.
     bool window_waits = false;
     char first_line[Workbench::kMaxCommand]{};
+    // The script NewShell's FROM names for a new shell to begin with; empty
+    // for S:Shell-Startup.
+    char startup_file[Dos::kMaxPath]{};
     ShellCommands commands;
     TypedShell typed{};
     ShellHost host{};      // what its lines and scripts run through
@@ -184,8 +187,9 @@ void init_console_shell(Console& c);
 // ends that shell.
 bool end_shell_of(void*, u32 task);
 
-// The shell a NewShell run by System opens.
-bool open_new_shell(void* ctx);
+// NewShell WINDOW,FROM: opens a shell that runs the script FROM names, or
+// S:Shell-Startup, before its first prompt. The window is the shell's own.
+bool open_new_shell(void* ctx, const char* args);
 
 // Runs Execute Command's line, with an output window if it prints.
 bool run_with_output_window(void* ctx, const char* command);
