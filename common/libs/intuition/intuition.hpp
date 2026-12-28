@@ -713,6 +713,15 @@ private:
     void string_key_now(u8 byte);
     void wheel_now(i32 steps);
 
+    // Puts requester, or 0, in the window for a double click of the menu
+    // button to open.
+    bool keep_dm_request(u32 window, u32 requester);
+    // The second press of the menu button within the double-click time in a
+    // window that has a requester for it opens that requester.
+    bool open_dm_request(native::Bus& b);
+    // The double-click time of the current Preferences, in microseconds.
+    u64 double_click_us() const;
+
     static constexpr u32 kVectors = intuition_lvo::Last / 6;
 
     u32 open_screen_body(u32 new_screen, u32 tags);
@@ -2048,6 +2057,11 @@ private:
     i32 help_x_ = -1;
     i32 help_y_ = -1;
     u32 help_active_ = 0;
+    // The last press of the menu button in a window with a wd_DMRequest.
+    u32 menu_press_window_ = 0;
+    u64 menu_press_us_ = 0;
+    // The release of the press that opened one is still to come.
+    bool dm_press_ = false;
     u64 last_tick_us_ = 0;  // when intui_ticks last sent one
     // The open screens, the front one first.
     std::vector<u32> screens_;

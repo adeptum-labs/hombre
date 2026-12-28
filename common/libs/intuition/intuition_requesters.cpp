@@ -707,9 +707,44 @@ constexpr u32 kReqPredrawn = 0x0002;
 constexpr u32 kReqUseImage = 0x0020;
 constexpr u32 kReqNoBackFill = 0x0040;
 constexpr u32 kReqActive = 0x2000;
+constexpr u32 wd_DMRequest = 40;
 constexpr u32 wd_FirstRequest = 36;
 constexpr u32 wd_ReqCount = 44;
 
+}
+
+// Puts requester, or 0, in the window for a double click of the menu
+// button to open. Not while the one there is showing.
+bool Intuition::keep_dm_request(u32 window, u32 requester) {
+    if (!window_open(window)) {
+        return false;
+    }
+    Bus b(*machine_);
+    const u32 now = b.r32(window + wd_DMRequest);
+    if (now != 0 && (b.r16(now + rq_Flags) & kReqActive) != 0) {
+        return false;
+    }
+    b.w32(window + wd_DMRequest, requester);
+    return b.ok();
+}
+
+// The second press of the menu button within the double-click time, in a
+// window that has a requester for it: the requester opens.
+bool Intuition::open_dm_request(Bus& b) {
+    const u32 window = active_window_;
+    const u32 requester = window != 0 ? b.r32(window + wd_DMRequest) : 0;
+    if (requester == 0 || !b.ok() || clock_ == nullptr ||
+        (b.r32(window + ndk::wd_Flags) & ndk::WFLG_RMBTRAP) != 0 ||
+        (b.r16(requester + rq_Flags) & kReqActive) != 0) {
+        menu_press_window_ = 0;
+        return false;
+    }
+    const u64 now = clock_();
+    const bool second = menu_press_window_ == window && now >= menu_press_us_ &&
+                        now - menu_press_us_ <= double_click_us();
+    menu_press_window_ = second ? 0 : window;
+    menu_press_us_ = now;
+    return second && begin_request(requester, window);
 }
 
 // Request: the requester's box is placed in the window, at its own place
@@ -1337,6 +1372,16 @@ bool Intuition::holds_input_lock() const {
         screen_locks(locks, screen);
     }
     return locks.holds_any();
+}
+
+// SetDMRequest(window A0, requester A1): the requester a double click of
+// the menu button opens. ClearDMRequest(window A0) takes it back.
+void IntuitionNatives::set_dm_request(void* ctx, Machine& m) {
+    native::set_result(m, of(ctx).keep_dm_request(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
+}
+
+void IntuitionNatives::clear_dm_request(void* ctx, Machine& m) {
+    native::set_result(m, of(ctx).keep_dm_request(m.cpu.a[0], 0) ? 1 : 0);
 }
 
 }

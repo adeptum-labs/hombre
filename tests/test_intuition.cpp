@@ -6792,6 +6792,75 @@ void a_string_gadget_of_a_requester_is_edited() {
     q.hears_nothing();
 }
 
+// SetDMRequest keeps a requester in the window and ClearDMRequest takes it
+// back; a double click of the menu button opens the one kept, and neither
+// call works while it is showing.
+void a_double_click_of_the_menu_button_opens_the_dm_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 5000000;
+    const auto right_click = [&]() {
+        r.intuition.pointer_event(75, 75, kMouseRight, kMouseRight, 0, false);
+        r.intuition.pointer_event(75, 75, 0, 0, kMouseRight, false);
+    };
+    const auto set_dm = [&]() {
+        r.cpu().a[0] = q.window;
+        r.cpu().a[1] = q.req;
+        return r.result(Base::Intuition, intuition_lvo::SetDMRequest);
+    };
+    const auto clear_dm = [&]() {
+        r.cpu().a[0] = q.window;
+        return r.result(Base::Intuition, intuition_lvo::ClearDMRequest);
+    };
+
+    CHECK_EQ(clear_dm(), 1u);
+    CHECK_EQ(set_dm(), 1u);
+    CHECK_EQ(r.get32(q.window + 40), q.req);
+
+    // One press of the menu button opens nothing.
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+
+    // The second within the double-click time opens the requester.
+    g_fake_time_us += 200000;
+    right_click();
+    q.hears(RequesterRig::kReqSet, 0);
+    q.hears_nothing();
+
+    // While it is showing, neither call changes anything.
+    CHECK_EQ(set_dm(), 0u);
+    CHECK_EQ(clear_dm(), 0u);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+
+    // Two presses far apart open nothing.
+    g_fake_time_us += 5000000;
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+    g_fake_time_us += 5000000;
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+    q.hears_nothing();
+
+    CHECK_EQ(clear_dm(), 1u);
+    CHECK_EQ(r.get32(q.window + 40), 0u);
+    // A double click now opens nothing.
+    g_fake_time_us += 200000;
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+    g_fake_time_us += 200000;
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+    q.hears_nothing();
+    g_fake_time_us = 0;
+}
+
 // Return on a string gadget with GACT_ENDGADGET ends its requester, after
 // GADGETUP when it has GACT_RELVERIFY as well. A press elsewhere does not.
 void a_string_gadget_ends_its_requester() {
@@ -17529,6 +17598,7 @@ int main() {
     a_string_gadget_shows_its_border_and_text();
     a_click_intuition_takes_is_not_reported();
     a_string_gadget_of_a_requester_is_edited();
+    a_double_click_of_the_menu_button_opens_the_dm_requester();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();
     activate_gadget_reaches_the_newest_requester();

@@ -311,8 +311,10 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::NewModifyProp, IntuitionNatives::new_modify_prop, "NewModifyProp"},
     {intuition_lvo::QueryOverscan, IntuitionNatives::query_overscan, "QueryOverscan"},
     {intuition_lvo::LockPubScreen, IntuitionNatives::lock_pub_screen, "LockPubScreen"},
+    {intuition_lvo::SetDMRequest, IntuitionNatives::set_dm_request, "SetDMRequest"},
     {intuition_lvo::SetMenuStrip, IntuitionNatives::set_menu_strip, "SetMenuStrip"},
     {intuition_lvo::ResetMenuStrip, IntuitionNatives::set_menu_strip, "ResetMenuStrip"},
+    {intuition_lvo::ClearDMRequest, IntuitionNatives::clear_dm_request, "ClearDMRequest"},
     {intuition_lvo::ClearMenuStrip, IntuitionNatives::clear_menu_strip, "ClearMenuStrip"},
     {intuition_lvo::ItemAddress, IntuitionNatives::item_address, "ItemAddress"},
     {intuition_lvo::BeginRefresh, IntuitionNatives::begin_refresh, "BeginRefresh"},
@@ -445,6 +447,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     mouse_y_ = 0;
     view_x_ = 0;
     view_y_ = 0;
+    menu_press_window_ = 0;
+    menu_press_us_ = 0;
+    dm_press_ = false;
     input_screen_ = 0;
     dropped_messages_ = 0;
     input_head_ = 0;

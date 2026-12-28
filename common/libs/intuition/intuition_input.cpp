@@ -958,8 +958,15 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
     }
 
     bool menu_right = false;
-    if ((pressed & kMouseRight) != 0 && !menu_.active && menu_strip_ready(b)) {
+    if ((pressed & kMouseRight) != 0 && !menu_.active && open_dm_request(b)) {
+        menu_right = true;
+        dm_press_ = true;
+    } else if ((pressed & kMouseRight) != 0 && !menu_.active && menu_strip_ready(b)) {
         menu_right = enter_menu_mode(b, x, y);
+    }
+    if ((released & kMouseRight) != 0 && dm_press_) {
+        menu_right = true;
+        dm_press_ = false;
     }
     if (menu_.active) {
         menu_right = true;

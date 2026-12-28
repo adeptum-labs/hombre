@@ -1128,6 +1128,8 @@ struct IntuitionNatives {
 
     static void report_mouse(void* ctx, Machine& m);
     static void help_control(void* ctx, Machine& m);
+    static void set_dm_request(void* ctx, Machine& m);
+    static void clear_dm_request(void* ctx, Machine& m);
     static void put_pref_colour(u8* prefs, u32 at, u32 rgb);
 
     // The colours of struct Preferences: color17..color19 of the pointer and

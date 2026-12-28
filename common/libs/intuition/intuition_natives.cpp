@@ -758,18 +758,22 @@ void IntuitionNatives::scroll_window_raster(void* ctx, Machine& m) {
 // double-click time of the current Preferences.
 void IntuitionNatives::double_click(void* ctx, Machine& m) {
     const Intuition& in = of(ctx);
+    const u64 limit = in.double_click_us();
+    const u64 first = static_cast<u64>(m.cpu.d[0]) * 1000000 + m.cpu.d[1];
+    const u64 second = static_cast<u64>(m.cpu.d[2]) * 1000000 + m.cpu.d[3];
+    native::set_result(m, second >= first && second - first <= limit ? 1 : 0);
+}
+
+// The double-click time of the current Preferences, in microseconds.
+u64 Intuition::double_click_us() const {
     constexpr u32 kDoubleClick = 20;  // struct timeval: seconds, micros
     u32 seconds = 0;
     u32 micros = 0;
     for (u32 i = 0; i < 4; ++i) {
-        seconds = (seconds << 8) | in.prefs_[kDoubleClick + i];
-        micros = (micros << 8) | in.prefs_[kDoubleClick + 4 + i];
+        seconds = (seconds << 8) | prefs_[kDoubleClick + i];
+        micros = (micros << 8) | prefs_[kDoubleClick + 4 + i];
     }
-    const u64 limit =
-        in.prefs_set_ ? static_cast<u64>(seconds) * 1000000 + micros : kDoubleClickUs;
-    const u64 first = static_cast<u64>(m.cpu.d[0]) * 1000000 + m.cpu.d[1];
-    const u64 second = static_cast<u64>(m.cpu.d[2]) * 1000000 + m.cpu.d[3];
-    native::set_result(m, second >= first && second - first <= limit ? 1 : 0);
+    return prefs_set_ ? static_cast<u64>(seconds) * 1000000 + micros : kDoubleClickUs;
 }
 
 // CurrentTime(seconds A0, micros A1): the clock that stamps IntuiMessages.
