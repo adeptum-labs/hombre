@@ -1041,15 +1041,7 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
             }
         }
         log_line("startup: running S:Startup-Sequence");
-        char quoted[sizeof kStartupSequence + 2];
-        u32 n = 0;
-        quoted[n++] = '"';
-        for (const char* p = kStartupSequence; *p != '\0'; ++p) {
-            quoted[n++] = *p;
-        }
-        quoted[n++] = '"';
-        quoted[n] = '\0';
-        const u32 rc = run_script_file(boot, quoted, true);
+        const u32 rc = run_script_file(boot, kStartupSequence, true);
         if (!serial_at_line_start) {
             serial::write_char('\n');
             serial_at_line_start = true;

@@ -38,9 +38,11 @@
 #include "../../common/libs/native.hpp"
 #include "../../common/printable.hpp"
 #include "../../common/serial.hpp"
+#include "../../common/shell/script_keys.hpp"
 #include "../../common/shell/shell_script.hpp"
 
 #include <new>
+#include <vector>
 
 namespace hombre {
 
@@ -610,7 +612,7 @@ bool typed_builtin(void* ctx, const char* word, const char* args) {
             return true;
         }
         c.out_handle = output;
-        dos.set_return_code(run_script_file(c, args));
+        dos.set_return_code(execute_script(c, args));
         c.out_handle = 0;
         close_redirections(input, output, own_output);
     } else {
@@ -744,11 +746,9 @@ bool typed_expand(void* ctx, const char* line, char* out, u32 size) {
     return expand_line(script_host(typed_console(ctx)), line, out, size);
 }
 
-// Scripts read whole into one of these, one per level of Execute.
-constexpr u32 kScriptBytes = 16 * 1024;
+// Scripts one console runs inside each other at most: each takes its share of
+// the shell task's stack.
 constexpr u32 kScriptDepth = 4;
-constinit u8 script_text[kScriptDepth][kScriptBytes]{};
-constinit u32 script_depth = 0;
 constexpr u32 new_shell_width = 480;
 constexpr u32 new_shell_height = 240;
 
@@ -1056,7 +1056,76 @@ void write_shell_prompt(Console& c) {
     c.shell.write_prompt_text(buf);
 }
 
-u32 run_script_file(Console& c, const char* args, bool early_break) {
+namespace {
+
+// Reads the whole script name into text; false, with error set, when it
+// cannot be read.
+bool read_script(const char* name, std::vector<char>& text, u32& error) {
+    for (u32 room = 16 * 1024;; room *= 2) {
+        text.resize(room);
+        u32 got = 0;
+        if (dos.read_file(name, reinterpret_cast<u8*>(text.data()), room, got, error)) {
+            text.resize(got);
+            return true;
+        }
+        if (error != ndk::ERROR_OBJECT_TOO_LARGE) {
+            return false;
+        }
+    }
+}
+
+void tell_fault(Console& c, u32 error) {
+    char why[80];
+    if (dos.fault(error, why, sizeof why) != 0) {
+        shell_print(&c.typed, why);
+        shell_print(&c.typed, "\n");
+    }
+}
+
+u32 tell_cannot_open(Console& c, const char* name, u32 error) {
+    shell_print(&c.typed, "EXECUTE: Can't open ");
+    shell_print(&c.typed, name);
+    shell_print(&c.typed, "\n");
+    tell_fault(c, error);
+    dos.set_last_error(error);
+    return 10;
+}
+
+u32 run_script_text(Console& c, const std::vector<char>& text, bool early_break) {
+    if (c.script_depth == kScriptDepth) {
+        shell_print(&c.typed, "Execute: scripts nested too deep\n");
+        return 20;
+    }
+    if (c.script_depth == 0) {
+        if (!early_break) {
+            poll_keys();
+            c.break_script = false;
+        }
+        c.stop_script = false;
+    }
+    ++c.script_depth;
+    ScriptRunner runner(script_host(c));
+    const u32 rc = runner.run(text.data(), static_cast<u32>(text.size()));
+    --c.script_depth;
+    if (c.script_depth == 0) {
+        c.break_script = false;
+        c.stop_script = false;
+    }
+    return rc;
+}
+
+}
+
+u32 run_script_file(Console& c, const char* name, bool early_break) {
+    std::vector<char> text;
+    u32 error = 0;
+    if (!read_script(name, text, error)) {
+        return tell_cannot_open(c, name, error);
+    }
+    return run_script_text(c, text, early_break);
+}
+
+u32 execute_script(Console& c, const char* args) {
     char name[Dos::kMaxPath];
     u32 n = 0;
     const char* p = args;
@@ -1072,44 +1141,34 @@ u32 run_script_file(Console& c, const char* args, bool early_break) {
         name[n++] = *p++;
     }
     name[n] = '\0';
+    if (quoted && *p == '"') {
+        ++p;
+    }
     if (n == 0) {
-        shell_print(&c.typed, "Execute: no script given\n");
         return 20;
     }
-    if (script_depth == kScriptDepth) {
-        shell_print(&c.typed, "Execute: scripts nested too deep\n");
-        return 20;
-    }
-    u8* text = script_text[script_depth];
-    u32 got = 0;
+    std::vector<char> text;
     u32 error = 0;
-    if (!dos.read_file(name, text, kScriptBytes, got, error)) {
-        shell_print(&c.typed, "EXECUTE: Can't open ");
-        shell_print(&c.typed, name);
-        char why[80];
-        if (dos.fault(error, why, sizeof why) != 0) {
-            shell_print(&c.typed, "\n");
-            shell_print(&c.typed, why);
-        }
+    if (!read_script(name, text, error)) {
+        return tell_cannot_open(c, name, error);
+    }
+    ScriptKeys keys(
+        p, c.cli,
+        [](void* ctx, const char* prompt, char* out, u32 size) {
+            shell_print(ctx, prompt);
+            return dos.read_console_line(out, size);
+        },
+        &c.typed);
+    std::vector<char> script;
+    if (!keys.prepare(text.data(), static_cast<u32>(text.size()), script)) {
+        shell_print(&c.typed, "EXECUTE: ");
+        shell_print(&c.typed, keys.message());
         shell_print(&c.typed, "\n");
+        tell_fault(c, keys.fault());
+        dos.set_last_error(keys.fault());
         return 10;
     }
-    if (script_depth == 0 && !early_break) {
-        poll_keys();
-        c.break_script = false;
-    }
-    if (script_depth == 0) {
-        c.stop_script = false;
-    }
-    ++script_depth;
-    ScriptRunner runner(script_host(c));
-    const u32 rc = runner.run(reinterpret_cast<const char*>(text), got);
-    --script_depth;
-    if (script_depth == 0) {
-        c.break_script = false;
-        c.stop_script = false;
-    }
-    return rc;
+    return run_script_text(c, script, false);
 }
 
 bool typed_enter_dir(void* ctx, const char* name) {

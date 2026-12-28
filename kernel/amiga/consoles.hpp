@@ -82,6 +82,7 @@ struct Console {
     // The system monitor ended a command of the script that runs: the
     // whole script stops.
     bool stop_script = false;
+    u32 script_depth = 0;  // scripts running, one inside the other
     // Whether the failure of a script's or the one command is told already.
     bool failure_told = false;
     // Where the next command's input and output go, from <, > and >>.
@@ -167,11 +168,14 @@ bool execute(Console& c, const char* path, const char* args, u32 input = 0, u32 
 // Prints the prompt of the shell on the console.
 void write_shell_prompt(Console& c);
 
-// Execute: runs the script the first word of args names. Its arguments
-// are not handed on yet. TODO: handle .KEY and the script's arguments.
-// Only with early_break does a Ctrl+D typed before the script starts stop
-// it, so one held through the boot skips the Startup-Sequence.
-u32 run_script_file(Console& c, const char* args, bool early_break = false);
+// Runs the script in the file name as it stands. Only with early_break does a
+// Ctrl+D typed before the script starts stop it, so one held through the boot
+// skips the Startup-Sequence.
+u32 run_script_file(Console& c, const char* name, bool early_break = false);
+
+// Execute: runs the script the first word of args names, with the rest of
+// args put in for the names its .KEY gives.
+u32 execute_script(Console& c, const char* args);
 
 // The console's line editor and builtins, set up before its first line.
 void init_console_shell(Console& c);
