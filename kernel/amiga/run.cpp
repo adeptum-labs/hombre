@@ -66,6 +66,7 @@
 #include "../../common/libs/image_dt/image_dt.hpp"
 #include "../../common/libs/keymap_library/keymap_library.hpp"
 #include "../../common/libs/layers/layers.hpp"
+#include "../../common/libs/mathffp_library/mathffp_library.hpp"
 #include "../../common/libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "../../common/libs/native.hpp"
 #include "../../common/libs/picasso96/picasso96.hpp"
@@ -126,6 +127,7 @@ constinit ImageDataType image_datatype{};
 constinit Layers layers{};
 constinit VersionLibrary version_library{};
 constinit MathIeeeSingBasLibrary mathieeesingbas_library{};
+constinit MathFfpLibrary mathffp_library{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
 constinit KeymapLibrary keymap_library{};
@@ -641,6 +643,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     if (!mathieeesingbas_library.init(machine, exec)) {
         fail("mathieeesingbas init failed");
+        return false;
+    }
+    if (!mathffp_library.init(machine, exec)) {
+        fail("mathffp init failed");
         return false;
     }
     if (!bsdsocket.init(machine, exec)) {

@@ -1,0 +1,58 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "../../m68k/cpu.hpp"
+#include "../../types.hpp"
+#include "../exec/exec.hpp"
+#include "mathffp_library_lvo.hpp"
+
+// mathffp.library written in C++. The numbers are Motorola fast floating
+// point, and the arithmetic is done on their bit patterns with integer code,
+// as the kernel has no floating point. Being in the library list, it is opened
+// instead of a mathffp.library in LIBS:.
+
+namespace hombre {
+
+class MathFfpLibrary {
+public:
+    // Makes mathffp.library and adds it to exec's library list. exec must be
+    // initialised. False if exec runs out of memory or native ids.
+    // helper: makes the library itself, no library function
+    bool init(m68k::Machine& m, Exec& exec);
+
+    // helper: gives the base
+    u32 base() const { return base_; }
+
+private:
+    static constexpr u32 kVectors = mathffp_lvo::Last / 6;
+    // struct MathIEEEBase: the 34 bytes of the Library node, 18 reserved
+    // bytes and the two function pointers this library leaves null.
+    static constexpr u32 kBaseBytes = 60;
+
+    u32 base_ = 0;
+    NativeVector vectors_[kVectors]{};
+};
+
+}

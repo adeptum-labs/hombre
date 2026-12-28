@@ -44,6 +44,7 @@
 #include "libs/intuition/intuition.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
 #include "libs/layers/layers.hpp"
+#include "libs/mathffp_library/mathffp_library.hpp"
 #include "libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "libs/picasso96/picasso96.hpp"
 #include "libs/picture_dt/picture_dt.hpp"
@@ -70,6 +71,7 @@ Layers g_layers;
 VersionLibrary g_version;
 ExpansionLibrary g_expansion;
 MathIeeeSingBasLibrary g_math;
+MathFfpLibrary g_mathffp;
 BsdSocket g_bsdsocket;
 BattClockResource g_battclock;
 CiaResource g_cia;
@@ -177,6 +179,7 @@ void make_every_library(Rig& r) {
     CHECK(g_layers.init(r.m, g_exec));
     CHECK(g_version.init(r.m, g_exec));
     CHECK(g_math.init(r.m, g_exec));
+    CHECK(g_mathffp.init(r.m, g_exec));
     CHECK(g_bsdsocket.init(r.m, g_exec));
     CHECK(g_expansion.init(r.m, g_exec));
     CHECK(g_battclock.init(r.m, g_exec, &clock_at_zero, nullptr));
