@@ -11775,6 +11775,41 @@ void create_shell_process_builds_a_cli() {
     g_exec.set_this_task(r.proc());
 }
 
+// A shell opened from another one starts as that one is.
+void a_new_shell_takes_after_its_opener() {
+    Rig r;
+    TestConsole one;
+    TestConsole two;
+    g_dos.set_console(1, test_console_write, test_console_read, nullptr, &one);
+    g_dos.set_console(2, test_console_write, test_console_read, nullptr, &two);
+    u32 first = 0;
+    u32 number = 0;
+    CHECK(g_dos.create_shell_process(1, first, number));
+    g_exec.set_this_task(first);
+    u32 err = 0;
+    CHECK(g_dos.change_dir("S:", err, first));
+    CHECK(g_dos.path_add("LIBS:", err));
+    CHECK(g_dos.set_var("foo", "Echo z", LV_ALIAS | GVF_LOCAL_ONLY));
+    g_dos.set_prompt("%N: ", first);
+    g_dos.set_fail_level(20);
+    g_dos.set_default_stack(8192);
+
+    u32 second = 0;
+    CHECK(g_dos.create_shell_process(2, second, number, first));
+    CHECK_EQ(number, 3u);
+    char text[64];
+    CHECK(g_dos.current_dir_name(text, sizeof text, second));
+    CHECK(std::string(text) == "HombreTest:S");
+    CHECK(g_dos.prompt(text, sizeof text, second));
+    CHECK(std::string(text) == "%N: ");
+    CHECK_EQ(g_dos.fail_level(second), 20u);
+    CHECK_EQ(g_dos.default_stack(second), 8192u);
+    CHECK(vars_of(r, second) == (std::vector<std::string>{"foo:Echo z"}));
+    g_exec.set_this_task(second);
+    CHECK_EQ(g_dos.path_count(), 1u);
+    g_exec.set_this_task(r.proc());
+}
+
 // The dev link's process writes to the link console, is no interactive
 // CLI, and leaves the CLI numbers to the shells.
 void create_link_process_builds_an_unnumbered_cli() {
@@ -13563,6 +13598,7 @@ int main() {
     console_handles_write_to_their_console();
     a_process_reads_and_writes_its_console();
     create_shell_process_builds_a_cli();
+    a_new_shell_takes_after_its_opener();
     create_link_process_builds_an_unnumbered_cli();
     run_command_in_runs_commands_in_the_process();
     run_command_keeps_the_callers_stack();

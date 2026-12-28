@@ -309,12 +309,14 @@ public:
 
     // Builds, but does not start, a CLI process for console: named
     // "HombreShell", with the console's new handle pair as pr_CIS and
-    // pr_COS, the boot shell's current directory and prompt, an interactive
-    // CLI, a guest stack and a task array entry. process and cli_number
-    // give the Process and its CLI number. False when console does not
-    // exist, no context or CLI number is free, or memory runs out.
+    // pr_COS, an interactive CLI, a guest stack and a task array entry. It
+    // starts with the opener's current directory, path, local variables,
+    // prompt, fail limit and command stack; an opener of 0 is the boot shell,
+    // whose fail limit and command stack it does not take. process and
+    // cli_number give the Process and its CLI number. False when console does
+    // not exist, no context or CLI number is free, or memory runs out.
     // helper: sets Hombre up
-    bool create_shell_process(u8 console, u32& process, u32& cli_number);
+    bool create_shell_process(u8 console, u32& process, u32& cli_number, u32 opener = 0);
 
     // Builds, but does not start, the dev link's process: named "DevLink",
     // a CLI on kLinkConsole's new handle pair that is not interactive, with

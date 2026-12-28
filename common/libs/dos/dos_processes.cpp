@@ -1399,7 +1399,7 @@ bool Dos::spawn_process(const NewProcess& spec, u32& process, u32& cli_number) {
     return build_process(spec, process, cli_number);
 }
 
-bool Dos::create_shell_process(u8 console, u32& process, u32& cli_number) {
+bool Dos::create_shell_process(u8 console, u32& process, u32& cli_number, u32 opener) {
     process = 0;
     cli_number = 0;
     if (m_ == nullptr || console >= kMaxConsoles || procs_.size() == 0 ||
@@ -1416,8 +1416,18 @@ bool Dos::create_shell_process(u8 console, u32& process, u32& cli_number) {
     spec.start = false;
     spec.interactive = true;
     spec.background = false;
-    spec.parent = procs_[0].process;
-    return build_process(spec, process, cli_number);
+    spec.parent = opener != 0 ? opener : procs_[0].process;
+    if (!build_process(spec, process, cli_number)) {
+        return false;
+    }
+    if (opener != 0 && context_for(opener).cli != 0) {
+        Bus b(*m_);
+        const u32 from = context_for(opener).cli;
+        const u32 to = context_for(process).cli;
+        b.w32(to + cli_FailLevel, b.r32(from + cli_FailLevel));
+        b.w32(to + cli_DefaultStack, b.r32(from + cli_DefaultStack));
+    }
+    return true;
 }
 
 bool Dos::create_link_process(u32& process) {

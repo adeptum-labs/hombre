@@ -794,8 +794,8 @@ void end_console(Console& c) {
 
 // Opens the console's window and starts its shell as a native task. With a
 // command the task runs that alone, and the window waits for its output. The
-// Workbench runs its commands in RAM:, and a shell starts in the directory of
-// the one it was opened from.
+// Workbench runs its commands in RAM:, and a shell takes after the one it was
+// opened from.
 bool open_shell(const char* command) {
     u32 index = Dos::kMaxConsoles;
     for (u32 i = 1; i < Dos::kMaxConsoles; ++i) {
@@ -836,14 +836,14 @@ bool open_shell(const char* command) {
     register_console(static_cast<u8>(index));
     u32 process = 0;
     u32 cli = 0;
-    if (!dos.create_shell_process(static_cast<u8>(index), process, cli)) {
+    if (!dos.create_shell_process(static_cast<u8>(index), process, cli,
+                                  c.one_command ? 0 : exec.this_task())) {
         c.shell.close();
         return false;
     }
-    char directory[Dos::kMaxPath];
-    if (c.one_command || dos.current_dir_name(directory, sizeof directory, exec.this_task())) {
+    if (c.one_command) {
         u32 error = 0;
-        (void)dos.change_dir(c.one_command ? "RAM:" : directory, error, process);
+        (void)dos.change_dir("RAM:", error, process);
     }
     c.process = process;
     c.cli = cli;
@@ -1276,12 +1276,26 @@ void end_boot_shell(Console& boot) {
     }
 }
 
+namespace {
+
+// What a new shell shows before its first line is typed.
+void begin_new_shell(Console& c) {
+    char number[16];
+    format_u64(number, sizeof number, c.cli, 10);
+    shell_print(&c.typed, "New Shell process ");
+    shell_print(&c.typed, number);
+    shell_print(&c.typed, "\n");
+    write_shell_prompt(c);
+}
+
+}
+
 void shell_loop(Console& c) {
     init_console_shell(c);
     if (c.index == 0) {
         serial::write("shell: ready\n");
     } else {
-        write_shell_prompt(c);
+        begin_new_shell(c);
     }
     c.line_mode = true;
     while (usb_keyboard_possible() &&
