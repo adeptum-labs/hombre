@@ -1189,6 +1189,10 @@ u32 Intuition::public_screen() const {
     return pub_default_ != 0 ? pub_default_ : workbench_screen();
 }
 
+u32 Intuition::asked_workbench() const {
+    return (pub_modes_ & ndk::SHANGHAI) != 0 ? public_screen() : workbench_screen();
+}
+
 u32 Intuition::workbench_screen() const {
     return default_screen_ != 0 ? default_screen_ : usual_front();
 }

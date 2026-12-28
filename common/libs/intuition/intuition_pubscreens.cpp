@@ -229,7 +229,7 @@ u32 IntuitionNatives::asked_screen(const Intuition& g, const WindowArgs& a) {
     if (a.type == ndk::PUBLICSCREEN) {
         return a.screen != 0 ? a.screen : g.public_screen();
     }
-    return g.workbench_screen();
+    return g.asked_workbench();
 }
 
 // LockPubScreen(name A0): the public screen of the name, or the default one

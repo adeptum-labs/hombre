@@ -1061,6 +1061,9 @@ u32 Intuition::open_window_body(u32 new_window, u32 tags, bool copy_title) {
         }
     }
     LogLine().text("intuition: window ").text(name).text(" opened").send();
+    if ((pub_modes_ & ndk::POPPUBSCREEN) != 0 && (a.flags & ndk::WFLG_VISITOR) != 0) {
+        screen_to_front(screen);
+    }
     return window;
 }
 

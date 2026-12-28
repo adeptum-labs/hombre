@@ -1380,6 +1380,9 @@ private:
     u32 public_screen() const;
     // The Workbench's screen, or the front one while there is none.
     u32 workbench_screen() const;
+    // The screen of one who asks for the Workbench's: with SHANGHAI set the
+    // default public screen.
+    u32 asked_workbench() const;
     // The visits LockPubScreen counts, and those with the visitor windows.
     u32 visitors(u32 screen) const;
     u32 visitor_count(u32 screen) const;

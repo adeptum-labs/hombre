@@ -149,11 +149,10 @@ void IntuitionNatives::get_screen_data(void* ctx, Machine& m) {
     const u32 type = m.cpu.d[1];
     u32 screen = m.cpu.a[1];
     if (screen == 0) {
-        if (type != ndk::CUSTOMSCREEN && type != ndk::WBENCHSCREEN) {
-            native::set_result(m, 0);
-            return;
-        }
-        screen = g.front_;
+        screen = type == ndk::WBENCHSCREEN   ? g.asked_workbench()
+                 : type == ndk::PUBLICSCREEN ? g.public_screen()
+                 : type == ndk::CUSTOMSCREEN ? g.front_
+                                             : 0;
     }
     if (!g.has_screen(screen)) {
         native::set_result(m, 0);

@@ -473,6 +473,57 @@ void visitor_windows_count_and_hold_the_screen() {
     CHECK_EQ(r.visitor_count(r.workbench), 1u);
 }
 
+void shanghai_sends_workbench_windows_to_the_default_public_screen() {
+    Rig r;
+    const u32 shared = r.open_public("Shared");
+    r.set_default("Shared");
+    CHECK_EQ(r.screen_of({}, WBENCHSCREEN), r.workbench);
+    (void)r.set_modes(SHANGHAI);
+    CHECK_EQ(r.screen_of({}, WBENCHSCREEN), shared);
+    CHECK_EQ(r.screen_of({}), shared);
+    // Who names the Workbench gets it.
+    const u32 name = r.str(kName, "Workbench");
+    CHECK_EQ(r.screen_of({{WA_PubScreenName, name}}), r.workbench);
+    CHECK_EQ(r.lock("Workbench"), r.workbench);
+}
+
+void poppubscreen_shows_the_screen_a_visitor_opens_on() {
+    Rig r;
+    const u32 shared = r.open_public("Shared");
+    const u32 custom = r.open_screen({});
+    CHECK(r.open_window({{WA_PubScreen, shared}}) != 0);
+    CHECK_EQ(r.intuition.front_screen(), custom);
+    (void)r.set_modes(POPPUBSCREEN);
+    // Neither a lock nor a window on a custom screen brings one forward.
+    CHECK_EQ(r.lock("Shared"), shared);
+    CHECK(r.open_window({{WA_CustomScreen, shared}}) != 0);
+    CHECK_EQ(r.intuition.front_screen(), custom);
+    CHECK(r.open_window({{WA_PubScreen, shared}}) != 0);
+    CHECK_EQ(r.intuition.front_screen(), shared);
+    CHECK(r.open_window({}) != 0);
+    CHECK_EQ(r.intuition.front_screen(), r.workbench);
+}
+
+void get_screen_data_finds_the_screen_of_its_type() {
+    Rig r;
+    const u32 shared = r.open_screen({{SA_PubName, r.str(kName, "Shared")}, {SA_Width, 640}});
+    CHECK_EQ(r.pub_status(shared, 0), 1u);
+    r.set_default("Shared");
+    CHECK(r.open_screen({}) != 0);
+    const auto width_of = [&](u32 type) {
+        r.cpu().a[0] = kBuffer;
+        r.cpu().a[1] = 0;
+        r.cpu().d[0] = Screen_SIZEOF;
+        r.cpu().d[1] = type;
+        CHECK_EQ(r.lib(intuition_lvo::GetScreenData), 1u);
+        return r.get16(kBuffer + sc_Width);
+    };
+    CHECK_EQ(width_of(PUBLICSCREEN), 640u);
+    CHECK_EQ(width_of(WBENCHSCREEN), 320u);
+    (void)r.set_modes(SHANGHAI);
+    CHECK_EQ(width_of(WBENCHSCREEN), 640u);
+}
+
 }
 
 int main() {
@@ -489,5 +540,8 @@ int main() {
     a_window_opens_on_the_screen_it_asks_for();
     a_window_not_on_a_custom_screen_is_a_visitor();
     visitor_windows_count_and_hold_the_screen();
+    shanghai_sends_workbench_windows_to_the_default_public_screen();
+    poppubscreen_shows_the_screen_a_visitor_opens_on();
+    get_screen_data_finds_the_screen_of_its_type();
     return check::finish("test_public_screens");
 }

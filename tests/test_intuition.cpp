@@ -1614,7 +1614,7 @@ void get_screen_data_copies_struct() {
     CHECK_EQ(r.get8(kBuffer + sc_BlockPen), 4u);
     CHECK_EQ(r.get8(kBuffer + sc_BitMap + bm_Depth), 2u);
 
-    // WBENCHSCREEN also names the front screen.
+    // WBENCHSCREEN names the front screen too while there is no Workbench.
     r.cpu().a[0] = kBuffer;
     r.cpu().d[0] = 4;
     r.cpu().d[1] = 1;

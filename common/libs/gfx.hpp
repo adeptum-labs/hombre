@@ -536,6 +536,9 @@ constexpr u32 PUBLICSCREEN = 0x0002;
 constexpr u32 CUSTOMSCREEN = 0x000F;
 constexpr u32 SCREENTYPE = 0x000F;  // the bits of the type in sc_Flags
 constexpr u32 SHOWTITLE = 0x0010;
+// The modes SetPubScreenModes takes.
+constexpr u32 SHANGHAI = 0x0001;  // who asks for the Workbench gets the default public screen
+constexpr u32 POPPUBSCREEN = 0x0002;  // a visitor window brings its screen to the front
 // The ALERT_TYPE bit of an alert number: set for an alert the system
 // cannot recover from.
 constexpr u32 DEADEND_ALERT = 0x80000000;
