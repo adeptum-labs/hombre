@@ -1727,6 +1727,7 @@ private:
     bool page_prop(native::Bus& b, u32 gadget, u32 data, u32 info, i32 wx, i32 wy);
     void release_bool_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void draw_bool_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);
+    void draw_gadget_imagery(native::Bus& b, u32 rp, u32 gadget, u32 render, const Rect& box);
     void redraw_bool_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget, u32 old_flags);
     bool gadtools_draws(native::Bus& b, u32 window, u32 rp, u32 gadget);
     void complement_gadget(native::Bus& b, u32 window, u32 rp, u32 gadget);

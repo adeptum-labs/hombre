@@ -123,8 +123,13 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
                 draw_custom_gadget(b, window, gadget);
             }
         } else if (gtype == ndk::GTYP_STRGADGET) {
+            const Rect box = resolve_gadget_box(b, w, gadget);
+            if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) == 0 &&
+                !empty_rect(box)) {
+                draw_gadget_imagery(b, w.rp, gadget, b.r32(gadget + ndk::gg_GadgetRender), box);
+            }
             draw_string_gadget(b, window, w.rp, gadget);
-            ghost_disabled(b, w, gadget, resolve_gadget_box(b, w, gadget));
+            ghost_disabled(b, w, gadget, box);
         } else {
             log_unhandled_gadget_type(gtype);
         }
@@ -149,24 +154,27 @@ void Intuition::draw_bool_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     const bool selected = (flags & ndk::GFLG_SELECTED) != 0;
     const u32 highlight = flags & ndk::GFLG_GADGHIGHBITS;
     const u32 select = b.r32(gadget + ndk::gg_SelectRender);
-    const u32 render = b.r32(gadget + ndk::gg_GadgetRender);
     const bool high = selected && highlight == ndk::GFLG_GADGHIMAGE && select != 0;
-    const u32 shown = high ? select : render;
-    if (shown != 0) {
-        if ((flags & ndk::GFLG_GADGIMAGE) != 0) {
-            draw_image(rp, shown, box.x0, box.y0);
-        } else {
-            IntuitionNatives::border_chain(*this, b, rp, shown, box.x0, box.y0);
-        }
-    }
-    IntuitionNatives::itext_chain(*this, b, rp, b.r32(gadget + ndk::gg_GadgetText), box.x0,
-                                  box.y0, raster::TextStyle{});
+    draw_gadget_imagery(b, rp, gadget, high ? select : b.r32(gadget + ndk::gg_GadgetRender), box);
     if (selected && highlight == ndk::GFLG_GADGHCOMP) {
         complement_gadget(b, window, rp, gadget);
     }
     if ((flags & ndk::GFLG_DISABLED) != 0) {
         ghost_box(b, window, rp, box);
     }
+}
+
+// What a program gave a gadget to show: its Image or Border, and its texts.
+void Intuition::draw_gadget_imagery(Bus& b, u32 rp, u32 gadget, u32 render, const Rect& box) {
+    if (render != 0 && b.ok()) {
+        if ((b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_GADGIMAGE) != 0) {
+            draw_image(rp, render, box.x0, box.y0);
+        } else {
+            IntuitionNatives::border_chain(*this, b, rp, render, box.x0, box.y0);
+        }
+    }
+    IntuitionNatives::itext_chain(*this, b, rp, b.r32(gadget + ndk::gg_GadgetText), box.x0,
+                                  box.y0, raster::TextStyle{});
 }
 
 // A boolean gadget whose flags were old_flags, as its flags now have it.

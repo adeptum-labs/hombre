@@ -6532,6 +6532,46 @@ void a_disabled_string_or_prop_gadget_is_ghosted() {
     dotted(q.bar, 105, 50);
 }
 
+// A string gadget shows its Border round its field and its GadgetText.
+void a_string_gadget_shows_its_border_and_text() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const u32 border = kBuffer + 0x40;
+    const u32 points = kBuffer + 0x60;
+    const i32 frame[5][2] = {{-2, -2}, {81, -2}, {81, 11}, {-2, 11}, {-2, -2}};
+    for (u32 i = 0; i < 5; ++i) {
+        r.put16(points + i * 4, static_cast<u32>(frame[i][0]));
+        r.put16(points + i * 4 + 2, static_cast<u32>(frame[i][1]));
+    }
+    r.put16(border, 0);
+    r.put16(border + 2, 0);
+    r.put8(border + 4, 2);
+    r.put8(border + 5, 0);
+    r.put8(border + 6, JAM1);
+    r.put8(border + 7, 5);
+    r.put32(border + 8, points);
+    r.put32(border + 12, 0);
+    r.put32(q.text[1] + gg_GadgetRender, border);
+    // A text in pen 1 over JAM2's pen 2, two lines under the field.
+    const u32 label = kBuffer;
+    r.str(kTitle, "X");
+    r.put8(label, 1);
+    r.put8(label + 1, 2);
+    r.put8(label + 2, JAM2);
+    r.put16(label + 4, 0);
+    r.put16(label + 6, 13);
+    r.put32(label + 8, 0);
+    r.put32(label + 12, kTitle);
+    r.put32(label + 16, 0);
+    r.put32(q.text[1] + gg_GadgetText, label);
+    q.request(q.req);
+    CHECK_EQ(q.pixel(8, 28), 2u);
+    CHECK_EQ(q.pixel(91, 41), 2u);
+    CHECK_EQ(q.pixel(9, 35), 3u);
+    CHECK_EQ(q.pixel(88, 35), 0u);
+    CHECK_EQ(q.pixel(17, 43), 2u);
+}
+
 void a_gadtools_gadget_is_drawn_by_its_renderer() {
     GfxRig r;
     g_rig_for_render = &r;
@@ -16937,6 +16977,7 @@ int main() {
     a_toggle_gadget_of_a_requester_keeps_its_state();
     a_requester_draws_its_string_and_prop_gadgets();
     a_disabled_string_or_prop_gadget_is_ghosted();
+    a_string_gadget_shows_its_border_and_text();
     a_gadtools_gadget_is_drawn_by_its_renderer();
     inner_size_tags_size_the_window_around_its_inside();
     wa_gadgets_tag_links_list();
