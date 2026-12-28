@@ -321,6 +321,79 @@ void GraphicsNatives::blt_template(void* ctx, Machine& m) {
     }
 }
 
+// BltPattern(rp A1, mask A0, xMin D0, yMin D1, xMax D2, yMax D3, bytes a
+// row of the mask D4): fills the box as RectFill does, but only under the
+// set bits of the mask, whose first bit lies at xMin, yMin.
+void GraphicsNatives::blt_pattern(void* ctx, Machine& m) {
+    Graphics& g = of(ctx);
+    const u32 mask = m.cpu.a[0];
+    const u32 rp = m.cpu.a[1];
+    if (rp == 0) {
+        return;
+    }
+    const raster::AccelGuard accel;
+    Bus b(m);
+    const DrawLock lock(g, rp);
+    if (!lock) {
+        return;
+    }
+    const View v = raster::load_rastport(b, rp);
+    if (!v.ok) {
+        return;
+    }
+    AreaFill fill = area_fill(b, rp, v);
+    fill.mask = static_cast<u8>(b.r8(rp + ndk::rp_Mask));
+    // Without a pattern every bit of it counts as set.
+    const bool plain = fill.pattern == 0;
+    const bool complement = plain && (fill.mode & ndk::COMPLEMENT) != 0;
+    if (plain && (fill.mode & ndk::INVERSVID) != 0) {
+        if (complement || (fill.mode & ndk::JAM2) == 0) {
+            return;
+        }
+        fill.pen = fill.bg;
+    }
+    const i32 x0 = static_cast<i16>(m.cpu.d[0]) + v.origin_x;
+    const i32 y0 = static_cast<i16>(m.cpu.d[1]) + v.origin_y;
+    const i32 x1 = static_cast<i16>(m.cpu.d[2]) + v.origin_x;
+    const i32 y1 = static_cast<i16>(m.cpu.d[3]) + v.origin_y;
+    const i32 row_bytes = static_cast<i16>(m.cpu.d[4]);
+    Rect dirty{0, 0, -1, -1};
+    const auto paint = [&](i32 y, i32 from, i32 to) {
+        if (complement) {
+            dirty = unite(dirty, raster::complement_rect(b, v.bitmap, v.clip,
+                                                         Rect{from, y, to, y}, fill.mask));
+        } else {
+            fill_area_span(b, v, fill, y, from, to, dirty);
+        }
+    };
+    for (i32 y = y0; y <= y1 && b.ok(); ++y) {
+        if (mask == 0) {
+            paint(y, x0, x1);
+            continue;
+        }
+        const u32 line = mask + static_cast<u32>((y - y0) * row_bytes);
+        const auto set = [&](i32 x) {
+            const u32 bit = static_cast<u32>(x - x0);
+            return ((b.r8(line + bit / 8) >> (7 - bit % 8)) & 1) != 0;
+        };
+        for (i32 x = x0; x <= x1 && b.ok();) {
+            if (!set(x)) {
+                ++x;
+                continue;
+            }
+            i32 end = x;
+            while (end < x1 && set(end + 1)) {
+                ++end;
+            }
+            paint(y, x, end);
+            x = end + 1;
+        }
+    }
+    if (b.ok()) {
+        report(g.display_, m, v, dirty);
+    }
+}
+
 u32 Graphics::blt_bitmap(u32 src_addr, i32 sx, i32 sy, u32 dst_addr, i32 dx, i32 dy,
                          i32 width, i32 height, u32 minterm, u32 mask) {
     const raster::AccelGuard accel;

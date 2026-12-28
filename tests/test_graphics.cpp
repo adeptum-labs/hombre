@@ -2162,6 +2162,142 @@ void area_fills_paint_the_area_pattern_in_the_draw_mode() {
     }
 }
 
+// BltPattern fills its box as an area fill does, but only under the set
+// bits of a mask whose first bit lies at xMin, yMin: a clear bit leaves the
+// pixel alone in every draw mode, and rp_Mask limits the planes written.
+void blt_pattern_fills_through_a_mask() {
+    constexpr u32 kMask = kData + 0xE00;
+    constexpr u32 kPattern = kData + 0xE40;
+    GfxRig r;
+    const Surface s = make_sized_surface(r, kBitmap, kRastPort, 64, 8);
+    r.put16(kMask, 0xF00F);
+    r.put16(kMask + 2, 0x8001);
+    r.put16(kMask + 4, 0xAAAA);
+    r.put16(kMask + 6, 0xFFFF);
+    r.put16(kMask + 8, 0x0000);
+    r.put16(kMask + 0xA, 0x1234);
+    r.put16(kMask + 0xC, 0xC003);
+    r.put16(kMask + 0xE, 0xFFFF);
+    r.put16(kPattern, 0xFF00);
+    r.put16(kPattern + 2, 0x0FF0);
+
+    // Both planes cleared to one value.
+    const auto clear_planes = [&](u32 value) {
+        for (u32 i = 0; i < 64; ++i) {
+            r.put8(s.plane0 + i, value);
+            r.put8(s.plane1 + i, value);
+        }
+    };
+    // The call, with four bytes to a row of the mask.
+    const auto blit = [&](u32 mask, i32 x0, i32 y0, i32 x1, i32 y1) {
+        r.cpu().a[0] = mask;
+        r.cpu().a[1] = s.rp;
+        r.cpu().d[0] = static_cast<u32>(x0);
+        r.cpu().d[1] = static_cast<u32>(y0);
+        r.cpu().d[2] = static_cast<u32>(x1);
+        r.cpu().d[3] = static_cast<u32>(y1);
+        r.cpu().d[4] = 4;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::BltPattern), ExitReason::Halt);
+    };
+    // The two LONGs of a row of a plane.
+    const auto check_row = [&](u32 plane, i32 y, u32 first, u32 second) {
+        const u32 at = plane + static_cast<u32>(y) * 8;
+        CHECK_EQ(r.get32(at), first);
+        CHECK_EQ(r.get32(at + 4), second);
+    };
+
+    // JAM1 paints the A pen under a set bit and leaves the rest alone.
+    clear_planes(0);
+    r.graphics.set_pens(s.rp, 1, 2, JAM1);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0x1E01F000u, 0x20000000u);
+    check_row(s.plane0, 1, 0x15555FFFu, 0xE0000000u);
+    check_row(s.plane1, 0, 0u, 0u);
+    check_row(s.plane1, 1, 0u, 0u);
+    check_row(s.plane0, 2, 0u, 0u);
+    check_row(s.plane1, 2, 0u, 0u);
+
+    // The same box through the area pattern.
+    const auto pattern = [&](bool on) {
+        r.put32(s.rp + rp_AreaPtrn, on ? kPattern : 0);
+        r.put8(s.rp + rp_AreaPtSz, 1);
+    };
+    clear_planes(0);
+    pattern(true);
+    r.graphics.set_pens(s.rp, 1, 2, JAM1);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0x1E00F000u, 0x20000000u);
+    check_row(s.plane0, 1, 0x05500FF0u, 0u);
+
+    // JAM2 paints the B pen under a clear bit of the pattern.
+    clear_planes(0);
+    r.graphics.set_pens(s.rp, 1, 2, JAM2);
+    blit(kMask, 0, 0, 31, 3);
+    check_row(s.plane0, 0, 0xF0008000u, 0u);
+    check_row(s.plane0, 1, 0x0AA00FF0u, 0u);
+    check_row(s.plane0, 2, 0x00001200u, 0u);
+    check_row(s.plane0, 3, 0x00000FF0u, 0u);
+    check_row(s.plane1, 0, 0x000F0001u, 0u);
+    check_row(s.plane1, 1, 0xA00AF00Fu, 0u);
+    check_row(s.plane1, 2, 0x00000034u, 0u);
+    check_row(s.plane1, 3, 0xC003F00Fu, 0u);
+
+    // COMPLEMENT turns over the pixels of the set bits, and rp_Mask keeps
+    // it out of the planes it has no bit for.
+    pattern(false);
+    for (u32 i = 0; i < 64; ++i) {
+        r.put8(s.plane0 + i, 0xFF);
+        r.put8(s.plane1 + i, 0);
+    }
+    r.graphics.set_pens(s.rp, 1, 2, COMPLEMENT);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0xE1FE0FFFu, 0xDFFFFFFFu);
+    check_row(s.plane1, 0, 0x1E01F000u, 0x20000000u);
+    for (u32 i = 0; i < 64; ++i) {
+        r.put8(s.plane0 + i, 0xFF);
+        r.put8(s.plane1 + i, 0);
+    }
+    r.put8(s.rp + rp_Mask, 1);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0xE1FE0FFFu, 0xDFFFFFFFu);
+    check_row(s.plane1, 0, 0u, 0u);
+    r.put8(s.rp + rp_Mask, 0xFF);
+
+    // INVERSVID turns the pattern over, so JAM2 paints the B pen where the
+    // pattern is set and the A pen where it is clear.
+    clear_planes(0);
+    pattern(true);
+    r.graphics.set_pens(s.rp, 1, 2, JAM2 | INVERSVID);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0x00010000u, 0u);
+    check_row(s.plane0, 1, 0x1005500Fu, 0xE0000000u);
+    check_row(s.plane1, 0, 0x1E00F000u, 0x20000000u);
+    check_row(s.plane1, 1, 0x05500FF0u, 0u);
+
+    // A NULL mask fills the whole rectangle.
+    clear_planes(0);
+    r.graphics.set_pens(s.rp, 3, 2, JAM2);
+    blit(0, 3, 1, 34, 2);
+    check_row(s.plane0, 0, 0u, 0u);
+    check_row(s.plane0, 1, 0x0FF00FF0u, 0u);
+    check_row(s.plane0, 2, 0x1F00FF00u, 0xE0000000u);
+    check_row(s.plane0, 3, 0u, 0u);
+    check_row(s.plane1, 1, 0x1FFFFFFFu, 0xE0000000u);
+    check_row(s.plane1, 2, 0x1FFFFFFFu, 0xE0000000u);
+    check_row(s.plane1, 0, 0u, 0u);
+    check_row(s.plane1, 3, 0u, 0u);
+
+    // Without a pattern INVERSVID leaves JAM1 drawing nothing at all.
+    clear_planes(0);
+    pattern(false);
+    r.graphics.set_pens(s.rp, 1, 2, JAM1 | INVERSVID);
+    blit(kMask, 3, 0, 34, 1);
+    check_row(s.plane0, 0, 0u, 0u);
+    check_row(s.plane0, 1, 0u, 0u);
+    check_row(s.plane1, 0, 0u, 0u);
+    check_row(s.plane1, 1, 0u, 0u);
+}
+
 // A layer a program makes over a BitMap of its own draws from the layer's
 // top left corner and stays inside it, through the layer's RastPort and
 // through one of the program's that names the layer.
@@ -4858,6 +4994,7 @@ int main() {
     a_programs_own_layer_draws_inside_its_bounds();
     flood_fills_up_to_the_outline_or_over_one_pen();
     area_fills_paint_the_area_pattern_in_the_draw_mode();
+    blt_pattern_fills_through_a_mask();
     damage_sink_gets_private_bitmap_rect();
     superbitmap_bad_pointer_is_bus_error();
     palette_calls_defer_until_flush();

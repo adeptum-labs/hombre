@@ -170,6 +170,8 @@ struct AreaFill {
     u32 rows;
     i32 origin_x;
     i32 origin_y;
+    // The planes it writes.
+    u8 mask = 0xFF;
 };
 
 // A pattern of several planes, which a negative AreaPtSz gives, fills in
@@ -196,7 +198,8 @@ inline void fill_area_span(Bus& b, const View& v, const AreaFill& f, i32 y, i32 
         return;
     }
     if (f.pattern == 0) {
-        fill_span(b, v, y, x0, x1, f.pen, dirty);
+        dirty = unite(dirty, raster::fill_rect(b, v.bitmap, v.clip, Rect{x0, y, x1, y}, f.pen,
+                                               f.mask));
         return;
     }
     const u32 row = static_cast<u32>(y - f.origin_y) & (f.rows - 1);
@@ -225,9 +228,10 @@ inline void fill_area_span(Bus& b, const View& v, const AreaFill& f, i32 y, i32 
         const Rect run{x, y, end, y};
         if (what == 1 || what == 2) {
             dirty = unite(dirty,
-                          raster::fill_rect(b, v.bitmap, v.clip, run, what == 1 ? f.pen : f.bg));
+                          raster::fill_rect(b, v.bitmap, v.clip, run, what == 1 ? f.pen : f.bg,
+                                            f.mask));
         } else if (what == 3) {
-            dirty = unite(dirty, raster::complement_rect(b, v.bitmap, v.clip, run, 0xFF));
+            dirty = unite(dirty, raster::complement_rect(b, v.bitmap, v.clip, run, f.mask));
         }
         x = end + 1;
     }
@@ -423,6 +427,8 @@ struct GraphicsNatives {
     static void read_pixel(void*, Machine& m);
 
     static void blt_template(void* ctx, Machine& m);
+
+    static void blt_pattern(void* ctx, Machine& m);
 
     static void write_pixel(void* ctx, Machine& m);
 

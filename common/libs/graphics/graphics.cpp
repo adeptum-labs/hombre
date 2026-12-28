@@ -293,6 +293,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::WriteChunkyPixels, GraphicsNatives::write_chunky_pixels, "WriteChunkyPixels"},
     {graphics_lvo::PolyDraw, GraphicsNatives::poly_draw, "PolyDraw"},
     {graphics_lvo::BltTemplate, GraphicsNatives::blt_template, "BltTemplate"},
+    {graphics_lvo::BltPattern, GraphicsNatives::blt_pattern, "BltPattern"},
     {graphics_lvo::ClipBlit, GraphicsNatives::clip_blit, "ClipBlit"},
     {graphics_lvo::SetChipRev, GraphicsNatives::set_chip_rev, "SetChipRev"},
     {graphics_lvo::VideoControl, GraphicsNatives::video_control, "VideoControl"},

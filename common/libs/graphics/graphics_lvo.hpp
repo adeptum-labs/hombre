@@ -76,6 +76,7 @@ constexpr u32 InitArea = 282;
 constexpr u32 SetRGB4 = 288;
 constexpr u32 BltClear = 300;
 constexpr u32 RectFill = 306;
+constexpr u32 BltPattern = 312;
 constexpr u32 ReadPixel = 318;
 constexpr u32 WritePixel = 324;
 constexpr u32 Flood = 330;
