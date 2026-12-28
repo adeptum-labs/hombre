@@ -103,6 +103,42 @@ struct Rig : GfxRig {
         return open_screen({{SA_PubName, str(kName, name)}});
     }
 
+    u32 pub_status(u32 screen, u32 flags) {
+        cpu().a[0] = screen;
+        cpu().d[0] = flags;
+        return lib(intuition_lvo::PubScreenStatus) & 1;
+    }
+
+    // Opens a public screen of the name that is not private.
+    u32 open_public(const std::string& name) {
+        const u32 screen = open_named(name);
+        CHECK(screen != 0);
+        CHECK_EQ(pub_status(screen, 0), 1u);
+        return screen;
+    }
+
+    u32 lock(const char* name) {
+        cpu().a[0] = name != nullptr ? str(kName, name) : 0;
+        return lib(intuition_lvo::LockPubScreen);
+    }
+
+    void unlock(const char* name, u32 screen = 0) {
+        cpu().a[0] = name != nullptr ? str(kName, name) : 0;
+        cpu().a[1] = screen;
+        (void)lib(intuition_lvo::UnlockPubScreen);
+    }
+
+    // The psn_VisitorCount of the public screen.
+    u32 visitor_count(u32 screen) {
+        for (const u32 node : nodes()) {
+            if (get32(node + psn_Screen) == screen) {
+                return get16(node + psn_VisitorCount);
+            }
+        }
+        CHECK(false);
+        return 0;
+    }
+
     std::string node_name(u32 node) const { return read_str(get32(node + LN_NAME)); }
 
     // The PubScreenNodes of the list, first to last.
@@ -193,6 +229,47 @@ void a_name_is_taken_once_in_whichever_case() {
     CHECK_EQ(r.nodes().size(), 2u);
 }
 
+void a_public_screen_is_locked_by_its_name() {
+    Rig r;
+    const u32 screen = r.open_named("Shared");
+    CHECK_EQ(r.lock("Shared"), 0u);  // still private
+    CHECK_EQ(r.pub_status(screen, 0), 1u);
+    CHECK_EQ(r.lock("Shared"), screen);
+    CHECK_EQ(r.lock("sHARED"), screen);
+    CHECK_EQ(r.lock("Unknown"), 0u);
+    CHECK_EQ(r.visitor_count(screen), 2u);
+    CHECK_EQ(r.visitor_count(r.workbench), 0u);
+    CHECK_EQ(r.close_screen(screen), 0u);
+    r.unlock("Unknown", screen);  // a name goes before the screen
+    CHECK_EQ(r.visitor_count(screen), 2u);
+    r.unlock("SHARED");
+    CHECK_EQ(r.visitor_count(screen), 1u);
+    CHECK_EQ(r.close_screen(screen), 0u);
+    r.unlock(nullptr, screen);
+    CHECK_EQ(r.visitor_count(screen), 0u);
+    CHECK_EQ(r.close_screen(screen), 1u);
+    CHECK_EQ(r.lock("Shared"), 0u);
+}
+
+void pub_screen_status_makes_a_screen_private_without_visitors() {
+    Rig r;
+    const u32 screen = r.open_public("Shared");
+    CHECK_EQ(r.lock("Shared"), screen);
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 0u);
+    CHECK_EQ(r.pub_status(screen, 0), 1u);
+    r.unlock("Shared");
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 1u);
+    CHECK_EQ(r.get16(r.nodes()[1] + psn_Flags), PSNF_PRIVATE);
+    CHECK_EQ(r.pub_status(screen, PSNF_PRIVATE), 1u);
+    CHECK_EQ(r.lock("Shared"), 0u);
+    // A custom screen has no such status.
+    CHECK_EQ(r.pub_status(r.open_screen({}), 0), 0u);
+    // The Workbench is found though it is private.
+    CHECK_EQ(r.pub_status(r.workbench, PSNF_PRIVATE), 1u);
+    CHECK_EQ(r.lock(nullptr), r.workbench);
+    CHECK_EQ(r.lock("Workbench"), r.workbench);
+}
+
 }
 
 int main() {
@@ -200,5 +277,7 @@ int main() {
     the_list_has_the_workbench();
     a_named_screen_opens_public_and_private();
     a_name_is_taken_once_in_whichever_case();
+    a_public_screen_is_locked_by_its_name();
+    pub_screen_status_makes_a_screen_private_without_visitors();
     return check::finish("test_public_screens");
 }

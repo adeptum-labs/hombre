@@ -1384,6 +1384,7 @@ private:
     u32 make_pub_node(u32 length, u32& bytes);
     u32 copy_pub_node(u32 name, u32& bytes);
     u32 find_pub_screen(u32 name) const;
+    u32 visitable(u32 screen) const;
     void name_workbench(u32 from, u32 to);
     void drop_pub_node(ScreenRecord& rec);
     void pub_list_changed(u32 screen);

@@ -103,6 +103,13 @@ u32 Intuition::find_pub_screen(u32 name) const {
     return 0;
 }
 
+// The screen, or 0 for one that lets no visitors in: a private one does not,
+// but for the Workbench, which is there for all.
+u32 Intuition::visitable(u32 screen) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    return rec != nullptr && (!rec->pub_private || screen == default_screen_) ? screen : 0;
+}
+
 // The Workbench is the public screen "Workbench": its node goes with it from
 // one screen to the next.
 void Intuition::name_workbench(u32 from, u32 to) {
@@ -195,25 +202,21 @@ bool intuition_detail::is_default_pub_name(Bus& b, u32 name) {
     }
 }
 
-// LockPubScreen(name A0): the public screen, held open by a visit until
-// UnlockPubScreen; 0 for another name, a private screen or none. It
-// waits while a task holds the public screen list.
+// LockPubScreen(name A0): the public screen of the name, or the default one
+// for a null name, held open by a visit until UnlockPubScreen; 0 for a private
+// screen or none. It waits while a task holds the public screen list.
 void IntuitionNatives::lock_pub_screen(void* ctx, Machine& m) {
     Intuition& g = of(ctx);
-    Bus b(m);
     const u32 name = m.cpu.a[0];
     LockSet list(*g.exec_);
     list.add(g.pub_list_lock_);
     if (!list.obtain()) {
         return;
     }
-    const u32 screen = g.public_screen();
-    const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
-    if (!is_default_pub_name(b, name) || rec == nullptr || rec->pub_private) {
-        native::set_result(m, 0);
-        return;
+    const u32 screen = g.visitable(name != 0 ? g.find_pub_screen(name) : g.public_screen());
+    if (screen != 0) {
+        g.add_visit(screen);
     }
-    g.add_visit(screen);
     native::set_result(m, screen);
 }
 
@@ -221,18 +224,14 @@ void IntuitionNatives::lock_pub_screen(void* ctx, Machine& m) {
 // named, or without a name the screen given.
 void IntuitionNatives::unlock_pub_screen(void* ctx, Machine& m) {
     Intuition& g = of(ctx);
-    Bus b(m);
     const u32 name = m.cpu.a[0];
-    u32 screen = m.cpu.a[1];
+    const u32 screen = m.cpu.a[1];
     LockSet list(*g.exec_);
     list.add(g.pub_list_lock_);
     if (!list.obtain()) {
         return;
     }
-    if (name != 0) {
-        screen = is_default_pub_name(b, name) ? g.public_screen() : 0;
-    }
-    g.drop_visit(screen);
+    g.drop_visit(name != 0 ? g.find_pub_screen(name) : screen);
 }
 
 // LockPubScreenList: the List of the PubScreenNodes, locked against changes
@@ -272,21 +271,19 @@ void IntuitionNatives::get_default_pub_screen(void*, Machine& m) {
 }
 
 // PubScreenStatus(screen A0, flags D0): makes the public screen private
-// or public again; bit 0 of D0 on success, clear for another screen and
-// for one that visitors or windows keep public.
+// or public again; bit 0 of D0 on success, clear for a screen that is not a
+// public one and for one that visitors keep from being private.
 void IntuitionNatives::pub_screen_status(void* ctx, Machine& m) {
     Intuition& g = of(ctx);
+    const u32 screen = m.cpu.a[0];
+    const bool make_private = (m.cpu.d[0] & PSNF_PRIVATE) != 0;
     LockSet list(*g.exec_);
     list.add(g.pub_list_lock_);
     if (!list.obtain()) {
         return;
     }
-    const u32 screen = m.cpu.a[0];
-    const bool make_private = (m.cpu.d[0] & PSNF_PRIVATE) != 0;
-    Intuition::ScreenRecord* rec =
-        screen == g.public_screen() ? g.find_screen_record(screen) : nullptr;
-    if (rec == nullptr || (make_private && !rec->pub_private &&
-                           (g.visitors(screen) != 0 || g.has_windows(screen)))) {
+    Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+    if (rec == nullptr || rec->pub_node == 0 || (make_private && g.visitors(screen) != 0)) {
         native::set_result(m, 0);
         return;
     }

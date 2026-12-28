@@ -1322,22 +1322,6 @@ void close_workbench_refuses_with_visitors() {
     CHECK_EQ(call(intui(), intuition_lvo::CloseWorkBench), 1u);
 }
 
-void a_private_screen_refuses_lock_pub_screen() {
-    Scene s(false);
-    const auto status = [&](u32 flags) {
-        return call(intui(), intuition_lvo::PubScreenStatus,
-                    {{Reg::A0, s.screen}, {Reg::D0, flags}});
-    };
-    CHECK_EQ(status(1) & 1, 1u);
-    CHECK_EQ(lock_pub(), 0u);
-    CHECK_EQ(status(0) & 1, 1u);
-    CHECK_EQ(lock_pub(), s.screen);
-    CHECK_EQ(status(1) & 1, 0u);  // a visitor holds it public
-    CHECK_EQ(lock_pub(), s.screen);
-    unlock_pub(s.screen);
-    unlock_pub(s.screen);
-}
-
 void the_public_screen_list_lock_keeps_others_out() {
     Scene s(false);
     CHECK(call(intui(), intuition_lvo::LockPubScreenList) != 0);
@@ -2288,7 +2272,6 @@ constexpr Test kTests[] = {
     TEST(a_removed_task_stops_waiting_for_the_menus),
     TEST(a_locked_public_screen_does_not_close),
     TEST(close_workbench_refuses_with_visitors),
-    TEST(a_private_screen_refuses_lock_pub_screen),
     TEST(the_public_screen_list_lock_keeps_others_out),
     TEST(a_removed_task_gives_up_its_visit),
     TEST(readers_share_the_dos_list_and_a_writer_waits),
