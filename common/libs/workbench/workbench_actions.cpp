@@ -55,6 +55,11 @@ void Workbench::open_icon(u32 window_id, u32 icon_id) {
     case kProject:
         start_project(*icon, drawer);
         break;
+    case kAppIcon:
+        if (const App* app = app_of_icon(icon_id); app != nullptr) {
+            send_app_message(*app, {}, 0, 0, 0);
+        }
+        break;
     default:
         break;
     }

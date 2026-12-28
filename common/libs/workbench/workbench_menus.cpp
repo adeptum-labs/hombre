@@ -352,7 +352,7 @@ u32 Workbench::icons_items_for(u32 window_id, const IconEntry& icon) const {
     const auto add = [&](IconsItem item, bool takes) { items |= takes ? icons_bit(item) : 0u; };
     add(IconsItem::Open, !icon.not_dos && (icon.type == kDisk || icon.type == kDrawer ||
                                            icon.type == kGarbage || icon.type == kTool ||
-                                           icon.type == kProject));
+                                           icon.type == kProject || icon.type == kAppIcon));
     add(IconsItem::Copy, file);
     add(IconsItem::Rename, file);
     add(IconsItem::Information, (file || disk) && !icon.not_dos && icon.object != 0);

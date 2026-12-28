@@ -52,6 +52,23 @@ constexpr FunctionDef kRemoveAppMenuItem{workbench_lvo::RemoveAppMenuItem, "Remo
                                          WorkbenchNatives::remove_app_menu_item, 1, {Reg::A0},
                                          false, 0, true};
 
+// struct AppMessage (workbench/workbench.h), a Message first.
+constexpr u32 am_Type = 20;
+constexpr u32 am_UserData = 22;
+constexpr u32 am_ID = 26;
+constexpr u32 am_NumArgs = 30;
+constexpr u32 am_ArgList = 34;
+constexpr u32 am_Version = 38;
+constexpr u32 am_MouseX = 42;
+constexpr u32 am_MouseY = 44;
+constexpr u32 am_Seconds = 46;
+constexpr u32 am_Micros = 50;
+constexpr u32 AppMessage_SIZEOF = 86;
+constexpr u32 kAppMessageVersion = 1;
+constexpr u16 AMTYPE_APPWINDOW = 7;
+constexpr u16 AMTYPE_APPICON = 8;
+constexpr u16 AMTYPE_APPMENUITEM = 9;
+
 }
 
 // --- application registrations -------------------------------------------
@@ -66,7 +83,7 @@ void Workbench::keep_app_icons(void* ctx) {
     }
 }
 
-u32 Workbench::record_app(AppKind kind, u32 id, u32 user) {
+u32 Workbench::record_app(AppKind kind, u32 id, u32 user, u32 port) {
     if (!apps_.reserve()) {
         LogLine().text("workbench: application table full").send();
         return 0;
@@ -80,12 +97,82 @@ u32 Workbench::record_app(AppKind kind, u32 id, u32 user) {
     app.handle = handle;
     app.id = id;
     app.user = user;
+    app.port = port;
     return handle;
 }
 
 Workbench::App* Workbench::find_app(u32 handle, AppKind kind) {
     return apps_.find_if(
         [&](const App& app) { return app.handle == handle && app.kind == kind; });
+}
+
+const Workbench::App* Workbench::app_of_icon(u32 icon) const {
+    return apps_.find_if(
+        [&](const App& app) { return app.kind == AppKind::Icon && app.icon == icon; });
+}
+
+void Workbench::send_app_message(const App& app, const std::vector<AppArg>& args, i32 x, i32 y,
+                                 u64 when_us) {
+    // A patch run on the way may take the registration back.
+    const u32 port = app.port;
+    if (port == 0) {
+        return;
+    }
+    std::vector<StartupArg> list;
+    for (const AppArg& arg : args) {
+        list.push_back(StartupArg{arg.drawer[0] != '\0' ? arg.drawer : nullptr, arg.name});
+    }
+    const u32 count = static_cast<u32>(list.size());
+    const u32 bytes = AppMessage_SIZEOF + args_bytes(list.data(), count);
+    const u32 message = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (message == 0) {
+        LogLine().text("workbench: no memory for an AppMessage").send();
+        return;
+    }
+    const u16 type = app.kind == AppKind::Window ? AMTYPE_APPWINDOW
+                     : app.kind == AppKind::Icon ? AMTYPE_APPICON
+                                                 : AMTYPE_APPMENUITEM;
+    Bus b(*machine_);
+    b.w32(message + ndk::mn_ReplyPort, reply_port_);
+    b.w16(message + am_Type, type);
+    b.w32(message + am_UserData, app.user);
+    b.w32(message + am_ID, app.id);
+    b.w32(message + am_NumArgs, count);
+    b.w32(message + am_ArgList, count != 0 ? message + AppMessage_SIZEOF : 0);
+    b.w16(message + am_Version, kAppMessageVersion);
+    b.w16(message + am_MouseX, static_cast<u16>(x));
+    b.w16(message + am_MouseY, static_cast<u16>(y));
+    b.w32(message + am_Seconds, static_cast<u32>(when_us / 1000000));
+    b.w32(message + am_Micros, static_cast<u32>(when_us % 1000000));
+    std::vector<HeldLock> locks;
+    // An icon whose drawer is gone goes with a lock of 0.
+    (void)put_args(message + AppMessage_SIZEOF, list.data(), count, locks);
+    SentAppMessage* sent = b.ok() ? app_messages_.add() : nullptr;
+    if (sent == nullptr) {
+        release_locks(locks);
+        exec_->free_mem(message, bytes);
+        return;
+    }
+    sent->message = message;
+    sent->bytes = bytes;
+    sent->locks = locks;
+    if (!exec_->post_message(port, message)) {
+        LogLine().text("workbench: an AppMessage found no port").send();
+        app_reply(message);
+    }
+}
+
+bool Workbench::app_reply(u32 message) {
+    const SentAppMessage* found = app_messages_.find_if(
+        [&](const SentAppMessage& candidate) { return candidate.message == message; });
+    if (found == nullptr) {
+        return false;
+    }
+    const SentAppMessage sent = *found;
+    app_messages_.remove(found);
+    release_locks(sent.locks);
+    exec_->free_mem(sent.message, sent.bytes);
+    return true;
 }
 
 void Workbench::drop_app_icon(const App& app) {
@@ -121,9 +208,8 @@ u32 Workbench::add_app_window(u32 id, u32 user, u32 window, u32 msg_port, u32 ta
 // body of: AddAppWindowA add_app_window
 u32 Workbench::add_app_window_body(u32 id, u32 user, u32 window, u32 msg_port, u32 tags) {
     (void)window;
-    (void)msg_port;
     (void)tags;
-    return record_app(AppKind::Window, id, user);
+    return record_app(AppKind::Window, id, user, msg_port);
 }
 
 bool Workbench::remove_app_window(u32 handle) {
@@ -170,13 +256,12 @@ u32 Workbench::add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, 
 // body of: AddAppIconA add_app_icon
 u32 Workbench::add_app_icon_body(u32 id, u32 user, u32 name, u32 msg_port, u32 lock,
                                  u32 object, u32 tags) {
-    (void)msg_port;
     (void)lock;
     (void)tags;
     if (object == 0) {
         return 0;
     }
-    const u32 handle = record_app(AppKind::Icon, id, user);
+    const u32 handle = record_app(AppKind::Icon, id, user, msg_port);
     if (handle == 0) {
         return 0;
     }
@@ -257,9 +342,8 @@ u32 Workbench::add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port, u32 t
 // body of: AddAppMenuItemA add_app_menu_item
 u32 Workbench::add_app_menu_item_body(u32 id, u32 user, u32 text, u32 msg_port, u32 tags) {
     (void)text;
-    (void)msg_port;
     (void)tags;
-    return record_app(AppKind::MenuItem, id, user);
+    return record_app(AppKind::MenuItem, id, user, msg_port);
 }
 
 bool Workbench::remove_app_menu_item(u32 handle) {

@@ -858,7 +858,9 @@ bool Workbench::pump() {
             if (message == 0) {
                 break;
             }
-            tool_reply(message);
+            if (!app_reply(message)) {
+                tool_reply(message);
+            }
         }
     }
     reap_tools();

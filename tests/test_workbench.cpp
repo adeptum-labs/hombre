@@ -126,6 +126,20 @@ constexpr u32 WBStartup_SIZEOF = 40;
 constexpr u32 wa_Lock = 0;
 constexpr u32 wa_Name = 4;
 
+// struct AppMessage
+constexpr u32 am_Type = 20;
+constexpr u32 am_UserData = 22;
+constexpr u32 am_ID = 26;
+constexpr u32 am_NumArgs = 30;
+constexpr u32 am_ArgList = 34;
+constexpr u32 am_Version = 38;
+constexpr u32 am_Class = 40;
+constexpr u32 am_MouseX = 42;
+constexpr u32 am_MouseY = 44;
+constexpr u32 am_Seconds = 46;
+constexpr u32 am_Micros = 50;
+constexpr u32 am_Reserved = 54;
+
 // The private struct IPrefs passes WBConfig for the icon and system fonts.
 constexpr u32 fc_TextAttr = 0;
 constexpr u32 fc_TextFont = 4;
@@ -5550,6 +5564,85 @@ void shift_click_icon(Rig& r, u32 window, u32 icon) {
 // The number of the Icons menu's item.
 u32 icons_pick(u32 item) { return 2 | (item << 5) | (31 << 11); }
 
+// Takes the next message off an application's port and checks what every
+// AppMessage says: whose it is, its type and the number of its arguments.
+u32 take_app_message(Rig& r, u32 port, u32 type, u32 id, u32 user, u32 args) {
+    const u32 message = g_exec.get_message(port);
+    CHECK(message != 0);
+    if (message == 0) {
+        return 0;
+    }
+    CHECK_EQ(r.get8(message + LN_TYPE), NT_MESSAGE);
+    CHECK_EQ(r.get32(message + mn_ReplyPort), r.workbench.reply_port());
+    CHECK_EQ(r.get16(message + mn_Length), 0u);
+    CHECK_EQ(r.get16(message + am_Type), type);
+    CHECK_EQ(r.get32(message + am_UserData), user);
+    CHECK_EQ(r.get32(message + am_ID), id);
+    CHECK_EQ(r.get32(message + am_NumArgs), args);
+    CHECK_EQ(r.get32(message + am_ArgList) != 0, args != 0);
+    CHECK_EQ(r.get16(message + am_Version), 1u);
+    CHECK_EQ(r.get16(message + am_Class), 0u);
+    for (u32 i = 0; i < 8; ++i) {
+        CHECK_EQ(r.get32(message + am_Reserved + i * 4), 0u);
+    }
+    return message;
+}
+
+// An AppIcon of the disk's image named name, whose messages go to port.
+u32 add_app_icon(Rig& r, const std::string& name, u32 port, u32 object) {
+    return r.workbench.add_app_icon(9, 0x22, r.str(kData + 0x400, name), port, 0, object, 0);
+}
+
+void opening_an_app_icon_sends_its_application_a_message() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 before = r.free_bytes();
+    const u32 handle = add_app_icon(r, "App", port, object);
+    const u32 icon = r.find_icon("App");
+
+    // A click only selects it; the double click sends.
+    click_icon(r, 0, icon);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    click_icon(r, 0, icon);
+    const u32 message = take_app_message(r, port, 8, 9, 0x22, 0);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    CHECK_EQ(r.get32(message + am_MouseX), 0u);
+    CHECK_EQ(r.get32(message + am_Seconds), 0u);
+    CHECK_EQ(r.get32(message + am_Micros), 0u);
+
+    // Icons > Open does the same, and is the only item it takes.
+    CHECK_EQ(icons_items_on(r), kOpenBit);
+    r.workbench.menu_pick(0, icons_pick(0));
+    const u32 second = take_app_message(r, port, 8, 9, 0x22, 0);
+    CHECK_EQ(r.workbench.app_messages().size(), 2u);
+
+    // The message is still good once the icon is gone, until the reply.
+    CHECK(r.workbench.remove_app_icon(handle));
+    CHECK_EQ(r.get32(message + am_ID), 9u);
+    CHECK(g_exec.reply_message(message));
+    CHECK(g_exec.reply_message(second));
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(!logged("workbench: reply to no running program"));
+    CHECK(!r.workbench.app_reply(message));
+    CHECK_EQ(r.free_bytes(), before);
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
+void an_app_icon_without_a_port_sends_nothing() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", 0, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(r.workbench.remove_app_icon(handle));
+    g_icon.free_object(object);
+}
+
 void delete_removes_a_file_or_a_drawer_and_its_icon() {
     Rig r;
     put_ram_project("Note");
@@ -9471,6 +9564,8 @@ int main() {
     a_bare_default_tool_is_found_on_the_command_path();
     a_leading_slash_default_tool_is_in_the_parent_drawer();
     app_registrations_add_and_remove();
+    opening_an_app_icon_sends_its_application_a_message();
+    an_app_icon_without_a_port_sends_nothing();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();

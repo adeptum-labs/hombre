@@ -319,7 +319,22 @@ public:
         u32 handle = 0;
         u32 id = 0;
         u32 user = 0;
+        u32 port = 0;        // where its AppMessages go; 0 sends none
         u32 icon = kNoIcon;  // the backdrop icon an AppIcon drew
+    };
+
+    // An AppMessage until its reply comes back.
+    struct SentAppMessage {
+        u32 message = 0;
+        u32 bytes = 0;
+        std::vector<HeldLock> locks;
+    };
+
+    // What an icon is in an AppMessage: the drawer to lock, empty for
+    // none, and the name in it.
+    struct AppArg {
+        char drawer[Dos::kMaxPath]{};
+        char name[sizeof IconEntry::file]{};
     };
 
     // One argument of a WBStartup message: the drawer to lock and the file
@@ -371,6 +386,8 @@ public:
     const SlotList<RunningTool>& tools() const { return tools_; }
     // helper: reads the Workbench's state
     const SlotList<App>& apps() const { return apps_; }
+    // helper: reads the Workbench's state
+    const SlotList<SentAppMessage>& app_messages() const { return app_messages_; }
     // helper: reads the Workbench's state
     const IconDrag& drag() const { return drag_; }
     // helper: reads the Workbench's state
@@ -697,6 +714,11 @@ public:
     // running tool sent.
     // helper: runs the Workbench's own program
     bool tool_reply(u32 message);
+
+    // The reply to an AppMessage: unlocks its arguments' locks and frees
+    // it. False for a message that is none.
+    // helper: runs the Workbench's own program
+    bool app_reply(u32 message);
 
     // Does the same for every program whose process has ended without
     // replying its message, as one that faulted has.
@@ -1159,9 +1181,14 @@ private:
     bool put_args(u32 at, const StartupArg* args, u32 count, std::vector<HeldLock>& locks);
     // Gives back the locks that are still the ones taken.
     void release_locks(const std::vector<HeldLock>& locks);
-    u32 record_app(AppKind kind, u32 id, u32 user);
+    u32 record_app(AppKind kind, u32 id, u32 user, u32 port);
     App* find_app(u32 handle, AppKind kind);
     void drop_app_icon(const App& app);
+    const App* app_of_icon(u32 icon) const;
+    // Sends the application an AppMessage of its kind. x and y are where
+    // icons were dropped in its window and when_us the time it says.
+    void send_app_message(const App& app, const std::vector<AppArg>& args, i32 x, i32 y,
+                          u64 when_us);
 
     m68k::Machine* machine_ = nullptr;
     Exec* exec_ = nullptr;
@@ -1242,6 +1269,7 @@ private:
     u32 open_count_ = 0;  // the drawers opened so far; the id of the last
     SlotList<RunningTool> tools_;
     SlotList<App> apps_{kMaxApps};
+    SlotList<SentAppMessage> app_messages_;
     IconDrag drag_{};
     BoxDrag box_{};
     // The icon a double click opens when its second press comes up, and
