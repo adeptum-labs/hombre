@@ -13966,6 +13966,58 @@ u32 call_auto_request(GfxRig& r, u32 window, u32 body, u32 pos, u32 neg, u32 pos
     return r.result(Base::Intuition, intuition_lvo::AutoRequest);
 }
 
+u32 call_build_sys_request(GfxRig& r, u32 pos, u32 width, u32 height) {
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kAutoBody0;
+    r.cpu().a[2] = pos;
+    r.cpu().a[3] = kAutoNeg;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = width;
+    r.cpu().d[2] = height;
+    return r.result(Base::Intuition, intuition_lvo::BuildSysRequest);
+}
+
+// BuildSysRequest shows the requester at once and leaves it to SysReqHandler
+// and FreeSysRequest; the texts, not the width and height, give its size.
+void build_sys_request_returns_a_requester_to_handle() {
+    GfxRig r;
+    open_requester_screen(r);
+    put_auto_request_texts(r);
+
+    const u32 window = call_build_sys_request(r, kAutoPos, 320, 80);
+    CHECK(window != 0);
+    CHECK_EQ(IntuitionTest::button_count(r.intuition, window), 2u);
+    CHECK(IntuitionTest::label(r.intuition, window, 0) == "Retry");
+    CHECK(IntuitionTest::label(r.intuition, window, 1) == "Cancel");
+    CHECK_EQ(handle_requester(r, window, 0, false), -2);
+    click_requester_button(r, window, 0);
+    CHECK_EQ(handle_requester(r, window, 0, false), 1);
+    click_requester_button(r, window, 1);
+    CHECK_EQ(handle_requester(r, window, 0, false), 0);
+    const i32 width = static_cast<i16>(r.get16(window + wd_Width));
+    const i32 height = static_cast<i16>(r.get16(window + wd_Height));
+    CHECK(width > 0 && height > 0);
+    free_requester(r, window);
+    CHECK(!r.intuition.window_open(window));
+
+    // A smaller width and height give the same requester: the texts decide.
+    const u32 other = call_build_sys_request(r, kAutoPos, 100, 30);
+    CHECK(other != 0);
+    CHECK_EQ(static_cast<i16>(r.get16(other + wd_Width)), width);
+    CHECK_EQ(static_cast<i16>(r.get16(other + wd_Height)), height);
+    free_requester(r, other);
+
+    // Without a positive text the negative alone answers 0.
+    const u32 alone = call_build_sys_request(r, 0, 320, 80);
+    CHECK(alone != 0);
+    CHECK_EQ(IntuitionTest::button_count(r.intuition, alone), 1u);
+    CHECK(IntuitionTest::label(r.intuition, alone, 0) == "Cancel");
+    click_requester_button(r, alone, 0);
+    CHECK_EQ(handle_requester(r, alone, 0, false), 0);
+    free_requester(r, alone);
+    CHECK(!r.intuition.window_open(alone));
+}
+
 struct AutoClick {
     GfxRig* rig;
     u32 button = 0;
@@ -17671,6 +17723,7 @@ int main() {
     the_title_bar_leaves_the_row_a_window_below_it_starts_on();
     an_answered_alert_screen_closes_with_its_last_window();
     auto_request_answers_with_the_button_that_was_chosen();
+    build_sys_request_returns_a_requester_to_handle();
     auto_request_without_a_positive_button_only_has_the_negative();
     auto_request_uses_the_windows_screen_and_the_default_one();
     auto_request_answers_by_the_flag_class_that_came();

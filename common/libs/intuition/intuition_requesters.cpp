@@ -583,11 +583,12 @@ i32 Intuition::easy_request_body(u32 window, u32 easy_struct, u32 idcmp_ptr, u32
     return result;
 }
 
-// body of: AutoRequest auto_request
-bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_text,
-                                  u32 pos_flags, u32 neg_flags, i32 width, i32 height) {
+// The requester AutoRequest and BuildSysRequest show: the texts of the body
+// and a button for each of the two others that is there. Its window, or 0.
+u32 Intuition::build_text_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 idcmp,
+                                  i32 width, i32 height) {
     if (machine_ == nullptr || exec_ == nullptr || graphics_ == nullptr) {
-        return false;
+        return 0;
     }
     Bus b(*machine_);
     char text[kMaxRequesterText];
@@ -608,7 +609,7 @@ bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_te
                                           static_cast<i16>(b.r16(it + kItTopEdge))};
         used += length;
         if (!b.ok()) {
-            return false;
+            return 0;
         }
     }
 
@@ -636,15 +637,24 @@ bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_te
         ++label_count;
     }
     if (!b.ok()) {
-        return false;
+        return 0;
     }
 
-    const u32 requester =
-        build_requester(window, 0, runs, run_count, labels, label_count, pos_flags | neg_flags,
-                        width, height);
+    return build_requester(window, 0, runs, run_count, labels, label_count, idcmp, width, height);
+}
+
+// body of: AutoRequest auto_request
+bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_text,
+                                  u32 pos_flags, u32 neg_flags, i32 width, i32 height) {
+    if (machine_ == nullptr || exec_ == nullptr || graphics_ == nullptr) {
+        return false;
+    }
+    const u32 requester = build_text_request(window, body, pos_text, neg_text,
+                                             pos_flags | neg_flags, width, height);
     if (requester == 0) {
         return false;
     }
+    Bus b(*machine_);
 
     const u32 mask = pos_flags | neg_flags;
     u32 mask_at = 0;
@@ -660,7 +670,7 @@ bool Intuition::auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_te
     while (answer == -2 && machine_->cpu.exit == m68k::ExitReason::None) {
         answer = sys_req_handler(requester, mask_at, true);
         if (answer >= 0) {
-            result = label_count == 2 ? answer != 0 : pos_text != 0;
+            result = (pos_text != 0 && neg_text != 0) ? answer != 0 : pos_text != 0;
         } else if (answer == -1 && mask_at != 0) {
             result = (b.r32(mask_at) & pos_flags) != 0;
         }

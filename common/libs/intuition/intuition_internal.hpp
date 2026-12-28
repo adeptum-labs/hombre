@@ -1006,6 +1006,8 @@ struct IntuitionNatives {
     // two hold the window's layers between them, as AmigaOS does.
     static void begin_refresh(void* ctx, Machine& m) { of(ctx).begin_refresh(m.cpu.a[0]); }
 
+    static void build_sys_request(void* ctx, Machine& m);
+
     static void end_refresh(void* ctx, Machine& m) { of(ctx).end_refresh(m.cpu.a[0]); }
 
     static void next_pub_screen(void* ctx, Machine& m);

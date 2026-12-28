@@ -315,6 +315,13 @@ void IntuitionNatives::auto_request(void* ctx, Machine& m) {
                : 0);
 }
 
+// BuildSysRequest(window A0, body A1, posText A2, negText A3, IDCMP flags
+// D0, width D1, height D2): the texts give the size, not the caller.
+void IntuitionNatives::build_sys_request(void* ctx, Machine& m) {
+    native::set_result(m, of(ctx).build_text_request(m.cpu.a[0], m.cpu.a[1], m.cpu.a[2],
+                                                      m.cpu.a[3], m.cpu.d[0], 0, 0));
+}
+
 void IntuitionNatives::sys_req_handler(void* ctx, Machine& m) {
     native::set_result(
         m, static_cast<u32>(of(ctx).sys_req_handler_body(m.cpu.a[0], m.cpu.a[1],

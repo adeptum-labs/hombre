@@ -316,6 +316,7 @@ constexpr IntuitionFunction kIntuitionFunctions[] = {
     {intuition_lvo::ClearMenuStrip, IntuitionNatives::clear_menu_strip, "ClearMenuStrip"},
     {intuition_lvo::ItemAddress, IntuitionNatives::item_address, "ItemAddress"},
     {intuition_lvo::BeginRefresh, IntuitionNatives::begin_refresh, "BeginRefresh"},
+    {intuition_lvo::BuildSysRequest, IntuitionNatives::build_sys_request, "BuildSysRequest"},
     {intuition_lvo::EndRefresh, IntuitionNatives::end_refresh, "EndRefresh"},
     {intuition_lvo::FreeSysRequest, IntuitionNatives::free_sys_request, "FreeSysRequest"},
     {intuition_lvo::AllocRemember, IntuitionNatives::alloc_remember, "AllocRemember"},

@@ -771,6 +771,10 @@ private:
     i32 easy_request_body(u32 window, u32 easy_struct, u32 idcmp_ptr, u32 args);
     bool auto_request_body(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 pos_flags,
                            u32 neg_flags, i32 width, i32 height);
+    // The requester AutoRequest and BuildSysRequest show: the texts of the body
+    // and a button for each of the two others that is there. Its window, or 0.
+    u32 build_text_request(u32 window, u32 body, u32 pos_text, u32 neg_text, u32 idcmp,
+                           i32 width, i32 height);
     bool modify_idcmp_body(u32 window, u32 flags);
     void set_window_titles_body(u32 window, u32 title, u32 screen_title, bool copy_title);
     // The copies set_window_titles and open_window keep for their Hombre

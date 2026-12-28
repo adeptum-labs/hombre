@@ -85,6 +85,7 @@ constexpr u32 SetMouseQueue = 498;
 constexpr u32 ZipWindow = 504;
 constexpr u32 AutoRequest = 348;
 constexpr u32 BeginRefresh = 354;
+constexpr u32 BuildSysRequest = 360;
 constexpr u32 EndRefresh = 366;
 constexpr u32 FreeSysRequest = 372;
 constexpr u32 AllocRemember = 396;
