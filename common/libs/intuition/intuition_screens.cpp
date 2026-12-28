@@ -931,6 +931,7 @@ bool Intuition::close_screen_body(u32 screen) {
     }
     screens_.erase(at);
     write_links();
+    drop_pub_node(*rec);
     graphics_->detach_deep(screen + ndk::sc_BitMap);
     graphics_->detach_deep(rec->backdrop_bitmap);
     graphics_->release_palette(rec->colormap);

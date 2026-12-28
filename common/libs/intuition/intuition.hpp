@@ -967,6 +967,10 @@ private:
         u32 composed_depth = 0;
         bool composed_deep = false;
         PixFmt composed_fmt = PixFmt::Lut8;
+        // A public screen's PubScreenNode, 0 for any other screen, and its
+        // bytes with the name behind it.
+        u32 pub_node = 0;
+        u32 pub_node_bytes = 0;
         // PubScreenStatus made it private: LockPubScreen refuses it.
         bool pub_private = false;
         // The task that opened it went while visitors held it open.
@@ -1376,6 +1380,12 @@ private:
     template <typename Match>
     void drop_visits(Match matches);
     void visits_changed(u32 screen);
+    // The public screens and the list of their nodes.
+    u32 make_pub_node(u32 length, u32& bytes);
+    void name_workbench(u32 from, u32 to);
+    void drop_pub_node(ScreenRecord& rec);
+    void pub_list_changed(u32 screen);
+    void write_pub_list();
     // Whether the running task is in the middle of a batch.
     bool batching() const;
     void flush_held();
@@ -1800,7 +1810,8 @@ private:
     // The task running the Workbench's open hook, 0 for none: the windows it
     // opens are the Workbench's.
     u32 workbench_hook_caller_ = 0;
-    u32 pub_screen_list_ = 0;  // LockPubScreenList's List and its one node
+    u32 pub_screen_list_ = 0;       // LockPubScreenList's List
+    std::vector<u32> pub_screens_;  // the public screens in the order they opened
     u32 reply_port_ = 0;
     u32 active_window_ = 0;
     u32 pressed_gadget_window_ = 0;

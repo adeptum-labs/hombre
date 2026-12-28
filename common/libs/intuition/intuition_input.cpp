@@ -207,7 +207,8 @@ void Intuition::opening_locks(LockSet& locks, u32 screen, u32 flags) const {
 
 void Intuition::closing_locks(LockSet& locks, u32 screen) const {
     screen_locks(locks, screen);
-    if (screen == public_screen()) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->pub_node != 0) {
         locks.add(pub_list_lock_);
     }
 }

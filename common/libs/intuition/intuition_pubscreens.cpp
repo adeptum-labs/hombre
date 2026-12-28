@@ -1,0 +1,257 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#include "intuition_internal.hpp"
+
+#include "../graphics/lock_set.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace hombre {
+
+using namespace intuition_detail;
+
+namespace {
+
+// struct PubScreenNode past its Node. The name lies right behind it.
+constexpr u32 psn_Screen = 14;
+constexpr u32 psn_Flags = 18;
+constexpr u32 psn_Size = 20;
+constexpr u32 psn_VisitorCount = 22;
+constexpr u32 psn_SigBit = 28;
+constexpr u32 PubScreenNode_SIZEOF = 30;
+
+// What psn_SigBit is when nobody asked for a signal.
+constexpr u32 kNoSignal = 0xFF;
+
+}
+
+// A PubScreenNode with room for a name of length characters, which the caller
+// writes behind it, and the bytes of the two; 0 without memory.
+u32 Intuition::make_pub_node(u32 length, u32& bytes) {
+    bytes = PubScreenNode_SIZEOF + length + 1;
+    const u32 node = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (node == 0) {
+        return 0;
+    }
+    Bus b(*machine_);
+    b.w32(node + ndk::LN_NAME, node + PubScreenNode_SIZEOF);
+    b.w16(node + psn_Size, bytes);
+    b.w8(node + psn_SigBit, kNoSignal);
+    return node;
+}
+
+// The Workbench is the public screen "Workbench": its node goes with it from
+// one screen to the next.
+void Intuition::name_workbench(u32 from, u32 to) {
+    ScreenRecord* rec = find_screen_record(to);
+    if (rec == nullptr || rec->pub_node != 0) {
+        return;
+    }
+    ScreenRecord* old = find_screen_record(from);
+    if (old != nullptr && old->pub_node != 0) {
+        rec->pub_node = std::exchange(old->pub_node, 0);
+        rec->pub_node_bytes = std::exchange(old->pub_node_bytes, 0);
+        std::replace(pub_screens_.begin(), pub_screens_.end(), from, to);
+    } else {
+        constexpr char kName[] = "Workbench";
+        rec->pub_node = make_pub_node(sizeof kName - 1, rec->pub_node_bytes);
+        if (rec->pub_node == 0) {
+            return;
+        }
+        Bus b(*machine_);
+        for (u32 i = 0; i < sizeof kName; ++i) {
+            b.w8(rec->pub_node + PubScreenNode_SIZEOF + i, static_cast<u8>(kName[i]));
+        }
+        pub_screens_.push_back(to);
+    }
+    pub_list_changed(to);
+}
+
+// The screen leaves the public ones.
+void Intuition::drop_pub_node(ScreenRecord& rec) {
+    const u32 node = std::exchange(rec.pub_node, 0);
+    if (node == 0) {
+        return;
+    }
+    std::erase(pub_screens_, rec.addr);
+    write_pub_list();
+    exec_->free_mem(node, rec.pub_node_bytes);
+}
+
+// The list changes under its lock alone: while another task has it, the
+// change waits.
+void Intuition::pub_list_changed(u32 screen) {
+    if (!exec_->semaphore_free(pub_list_lock_) && !exec_->holds_semaphore(pub_list_lock_)) {
+        ask_later(Change{Change::Kind::PublicList, screen});
+        return;
+    }
+    write_pub_list();
+}
+
+// Links the nodes in the order their screens opened and writes what may have
+// changed in them.
+void Intuition::write_pub_list() {
+    Bus b(*machine_);
+    u32 last = pub_screen_list_ + ndk::LH_HEAD;
+    for (const u32 screen : pub_screens_) {
+        const ScreenRecord* rec = find_screen_record(screen);
+        const u32 node = rec->pub_node;
+        b.w32(last + ndk::LN_SUCC, node);
+        b.w32(node + ndk::LN_PRED, last);
+        b.w32(node + psn_Screen, screen);
+        b.w16(node + psn_Flags, rec->pub_private ? PSNF_PRIVATE : 0);
+        b.w16(node + psn_VisitorCount, visitors(screen));
+        last = node;
+    }
+    b.w32(last + ndk::LN_SUCC, pub_screen_list_ + ndk::LH_TAIL);
+    b.w32(pub_screen_list_ + ndk::LH_TAIL, 0);
+    b.w32(pub_screen_list_ + ndk::LH_TAILPRED, last);
+}
+
+// The one public screen is the default screen, under the name
+// "Workbench"; a null name asks for the default public screen.
+bool intuition_detail::is_default_pub_name(Bus& b, u32 name) {
+    if (name == 0) {
+        return true;
+    }
+    const char* want = "Workbench";
+    for (u32 i = 0;; ++i) {
+        const u32 c = b.r8(name + i);
+        if (!b.ok()) {
+            return false;
+        }
+        const char w = want[i];
+        const u32 lc = (c >= 'A' && c <= 'Z') ? c + 32 : c;
+        const u32 lw = (w >= 'A' && w <= 'Z') ? static_cast<u32>(w) + 32 : static_cast<u32>(w);
+        if (lc != lw) {
+            return false;
+        }
+        if (c == 0) {
+            return true;
+        }
+    }
+}
+
+// LockPubScreen(name A0): the public screen, held open by a visit until
+// UnlockPubScreen; 0 for another name, a private screen or none. It
+// waits while a task holds the public screen list.
+void IntuitionNatives::lock_pub_screen(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    Bus b(m);
+    const u32 name = m.cpu.a[0];
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    const u32 screen = g.public_screen();
+    const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+    if (!is_default_pub_name(b, name) || rec == nullptr || rec->pub_private) {
+        native::set_result(m, 0);
+        return;
+    }
+    g.add_visit(screen);
+    native::set_result(m, screen);
+}
+
+// UnlockPubScreen(name A0, screen A1): one visit fewer of the screen
+// named, or without a name the screen given.
+void IntuitionNatives::unlock_pub_screen(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    Bus b(m);
+    const u32 name = m.cpu.a[0];
+    u32 screen = m.cpu.a[1];
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    if (name != 0) {
+        screen = is_default_pub_name(b, name) ? g.public_screen() : 0;
+    }
+    g.drop_visit(screen);
+}
+
+// LockPubScreenList: the List of the PubScreenNodes, locked against changes
+// until UnlockPubScreenList. Without a public screen it is empty.
+void IntuitionNatives::lock_pub_screen_list(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    // A change may still be waiting for the lock.
+    g.write_pub_list();
+    list.keep();
+    native::set_result(m, g.pub_screen_list_);
+}
+
+void IntuitionNatives::unlock_pub_screen_list(void* ctx, Machine&) {
+    of(ctx).exec_->release_semaphore(of(ctx).pub_list_lock_);
+}
+
+// Copies "Workbench" into the buffer at a0, which must hold
+// MAXPUBSCREENNAME + 1 bytes.
+void IntuitionNatives::get_default_pub_screen(void*, Machine& m) {
+    Bus b(m);
+    const u32 buffer = m.cpu.a[0];
+    if (buffer == 0) {
+        return;
+    }
+    const char* name = "Workbench";
+    for (u32 i = 0;; ++i) {
+        b.w8(buffer + i, static_cast<u8>(name[i]));
+        if (name[i] == '\0' || !b.ok()) {
+            break;
+        }
+    }
+}
+
+// PubScreenStatus(screen A0, flags D0): makes the public screen private
+// or public again; bit 0 of D0 on success, clear for another screen and
+// for one that visitors or windows keep public.
+void IntuitionNatives::pub_screen_status(void* ctx, Machine& m) {
+    Intuition& g = of(ctx);
+    LockSet list(*g.exec_);
+    list.add(g.pub_list_lock_);
+    if (!list.obtain()) {
+        return;
+    }
+    const u32 screen = m.cpu.a[0];
+    const bool make_private = (m.cpu.d[0] & PSNF_PRIVATE) != 0;
+    Intuition::ScreenRecord* rec =
+        screen == g.public_screen() ? g.find_screen_record(screen) : nullptr;
+    if (rec == nullptr || (make_private && !rec->pub_private &&
+                           (g.visitors(screen) != 0 || g.has_windows(screen)))) {
+        native::set_result(m, 0);
+        return;
+    }
+    rec->pub_private = make_private;
+    g.visits_changed(screen);
+    native::set_result(m, 1);
+}
+
+}

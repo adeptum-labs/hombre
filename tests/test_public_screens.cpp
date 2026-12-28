@@ -29,6 +29,7 @@
 #include <initializer_list>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace hombre;
 using namespace hombre::ndk;
@@ -43,6 +44,15 @@ using Tags = std::initializer_list<std::pair<u32, u32>>;
 
 constexpr u32 TAG_DONE = 0;
 constexpr u32 TAG_MORE = 2;
+
+// struct PubScreenNode (intuition/screens.h), its name right behind it.
+constexpr u32 psn_Screen = 14;
+constexpr u32 psn_Flags = 18;
+constexpr u32 psn_Size = 20;
+constexpr u32 psn_VisitorCount = 22;
+constexpr u32 psn_SigTask = 24;
+constexpr u32 psn_SigBit = 28;
+constexpr u32 PubScreenNode_SIZEOF = 30;
 
 constexpr u32 kTagList = kData;
 constexpr u32 kNewWindow = kData + 0x200;
@@ -86,6 +96,22 @@ struct Rig : GfxRig {
     }
 
     u32 screen_flags(u32 screen) const { return get16(screen + sc_Flags); }
+
+    // The PubScreenNodes of the list, first to last.
+    std::vector<u32> nodes() {
+        const u32 list = lib(intuition_lvo::LockPubScreenList);
+        CHECK(list != 0);
+        std::vector<u32> all;
+        u32 before = list;
+        for (u32 node = get32(list); get32(node) != 0; node = get32(node)) {
+            CHECK_EQ(get32(node + LN_PRED), before);
+            before = node;
+            all.push_back(node);
+        }
+        CHECK_EQ(get32(list + LH_TAILPRED), before);
+        (void)call(Base::Intuition, intuition_lvo::UnlockPubScreenList);
+        return all;
+    }
 };
 
 void a_screen_tells_its_type() {
@@ -100,9 +126,31 @@ void a_screen_tells_its_type() {
     CHECK_EQ(r.screen_flags(unnamed), CUSTOMSCREEN | SHOWTITLE);
 }
 
+void the_list_has_the_workbench() {
+    Rig r;
+    const std::vector<u32> nodes = r.nodes();
+    CHECK_EQ(nodes.size(), 1u);
+    const u32 node = nodes[0];
+    CHECK_EQ(r.get32(node + LN_NAME), node + PubScreenNode_SIZEOF);
+    CHECK(r.read_str(node + PubScreenNode_SIZEOF) == "Workbench");
+    CHECK_EQ(r.get32(node + psn_Screen), r.workbench);
+    CHECK_EQ(r.get16(node + psn_Flags), 0u);
+    CHECK_EQ(r.get16(node + psn_Size), PubScreenNode_SIZEOF + 10);
+    CHECK_EQ(r.get16(node + psn_VisitorCount), 0u);
+    CHECK_EQ(r.get32(node + psn_SigTask), 0u);
+    CHECK_EQ(r.get8(node + psn_SigBit), 0xFFu);
+    // A custom screen is not in it.
+    CHECK(r.open_screen({}) != 0);
+    CHECK_EQ(r.nodes().size(), 1u);
+    // Nor is one that closed: the list is empty then.
+    CHECK_EQ(r.close_screen(r.workbench), 1u);
+    CHECK_EQ(r.nodes().size(), 0u);
+}
+
 }
 
 int main() {
     a_screen_tells_its_type();
+    the_list_has_the_workbench();
     return check::finish("test_public_screens");
 }

@@ -61,9 +61,6 @@ u32 menu_item(Bus& b, u32 strip, u32 number) {
 constexpr u16 kMenuEnabled = 0x0001;
 constexpr u16 kItemEnabled = 0x0010;
 
-// LockPubScreenList's List and its one PubScreenNode.
-constexpr u32 kPubNodeBytes = 30;
-
 // Two clicks this close together make a double click: 1.02 seconds, as
 // the 3.1 Devs:system-configuration has it.
 constexpr u64 kDoubleClickUs = 1020000;
@@ -124,122 +121,6 @@ void IntuitionNatives::unlock_i_base(void* ctx, Machine&) {
     of(ctx).exec_->release_semaphore(of(ctx).ibase_lock_);
 }
 
-// The one public screen is the default screen, under the name
-// "Workbench"; a null name asks for the default public screen.
-bool intuition_detail::is_default_pub_name(Bus& b, u32 name) {
-    if (name == 0) {
-        return true;
-    }
-    const char* want = "Workbench";
-    for (u32 i = 0;; ++i) {
-        const u32 c = b.r8(name + i);
-        if (!b.ok()) {
-            return false;
-        }
-        const char w = want[i];
-        const u32 lc = (c >= 'A' && c <= 'Z') ? c + 32 : c;
-        const u32 lw = (w >= 'A' && w <= 'Z') ? static_cast<u32>(w) + 32 : static_cast<u32>(w);
-        if (lc != lw) {
-            return false;
-        }
-        if (c == 0) {
-            return true;
-        }
-    }
-}
-
-// LockPubScreen(name A0): the public screen, held open by a visit until
-// UnlockPubScreen; 0 for another name, a private screen or none. It
-// waits while a task holds the public screen list.
-void IntuitionNatives::lock_pub_screen(void* ctx, Machine& m) {
-    Intuition& g = of(ctx);
-    Bus b(m);
-    const u32 name = m.cpu.a[0];
-    LockSet list(*g.exec_);
-    list.add(g.pub_list_lock_);
-    if (!list.obtain()) {
-        return;
-    }
-    const u32 screen = g.public_screen();
-    const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
-    if (!is_default_pub_name(b, name) || rec == nullptr || rec->pub_private) {
-        native::set_result(m, 0);
-        return;
-    }
-    g.add_visit(screen);
-    native::set_result(m, screen);
-}
-
-// UnlockPubScreen(name A0, screen A1): one visit fewer of the screen
-// named, or without a name the screen given.
-void IntuitionNatives::unlock_pub_screen(void* ctx, Machine& m) {
-    Intuition& g = of(ctx);
-    Bus b(m);
-    const u32 name = m.cpu.a[0];
-    u32 screen = m.cpu.a[1];
-    LockSet list(*g.exec_);
-    list.add(g.pub_list_lock_);
-    if (!list.obtain()) {
-        return;
-    }
-    if (name != 0) {
-        screen = is_default_pub_name(b, name) ? g.public_screen() : 0;
-    }
-    g.drop_visit(screen);
-}
-
-// LockPubScreenList: a List of the public screens, which is the one
-// PubScreenNode named "Workbench" for the default screen, locked against
-// changes until UnlockPubScreenList. The list lives as long as
-// intuition; 0, with nothing locked, when there is no screen.
-void IntuitionNatives::lock_pub_screen_list(void* ctx, Machine& m) {
-    Intuition& g = of(ctx);
-    Bus b(m);
-    constexpr char kName[] = "Workbench";
-    LockSet list(*g.exec_);
-    list.add(g.pub_list_lock_);
-    if (!list.obtain()) {
-        return;
-    }
-    const u32 screen = g.public_screen();
-    if (screen == 0) {
-        native::set_result(m, 0);
-        return;
-    }
-    if (g.pub_screen_list_ == 0) {
-        const u32 made = g.exec_->alloc_mem(kPubListBytes + kPubNodeBytes + sizeof kName,
-                                            ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-        if (made == 0) {
-            native::set_result(m, 0);
-            return;
-        }
-        const u32 node = made + kPubListBytes;
-        const u32 text = node + kPubNodeBytes;
-        for (u32 i = 0; i < sizeof kName; ++i) {
-            b.w8(text + i, static_cast<u8>(kName[i]));
-        }
-        // lh_Head, lh_Tail, lh_TailPred around the one node.
-        b.w32(made + 0, node);
-        b.w32(made + 4, 0);
-        b.w32(made + 8, node);
-        b.w32(node + 0, made + 4);
-        b.w32(node + 4, made);
-        b.w32(node + 10, text);
-        g.pub_screen_list_ = made;
-    }
-    g.visits_changed(screen);
-    if (b.ok()) {
-        list.keep();
-        native::set_result(m, g.pub_screen_list_);
-    } else {
-        native::set_result(m, 0);
-    }
-}
-
-void IntuitionNatives::unlock_pub_screen_list(void* ctx, Machine&) {
-    of(ctx).exec_->release_semaphore(of(ctx).pub_list_lock_);
-}
-
 void IntuitionNatives::get_screen_draw_info(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).screen_draw_info_body(m.cpu.a[0]));
 }
@@ -258,23 +139,6 @@ void IntuitionNatives::item_address(void*, Machine& m) {
     Bus b(m);
     const u32 item = menu_item(b, m.cpu.a[0], m.cpu.d[0] & 0xFFFF);
     native::set_result(m, b.ok() ? item : 0);
-}
-
-// Copies "Workbench" into the buffer at a0, which must hold
-// MAXPUBSCREENNAME + 1 bytes.
-void IntuitionNatives::get_default_pub_screen(void*, Machine& m) {
-    Bus b(m);
-    const u32 buffer = m.cpu.a[0];
-    if (buffer == 0) {
-        return;
-    }
-    const char* name = "Workbench";
-    for (u32 i = 0;; ++i) {
-        b.w8(buffer + i, static_cast<u8>(name[i]));
-        if (name[i] == '\0' || !b.ok()) {
-            break;
-        }
-    }
 }
 
 void IntuitionNatives::get_screen_data(void* ctx, Machine& m) {
@@ -1077,30 +941,6 @@ void IntuitionNatives::set_iprefs(void* ctx, Machine& m) {
         in.store_pen_prefs(prefs, size);
     }
     native::set_result(m, result);
-}
-
-// PubScreenStatus(screen A0, flags D0): makes the public screen private
-// or public again; bit 0 of D0 on success, clear for another screen and
-// for one that visitors or windows keep public.
-void IntuitionNatives::pub_screen_status(void* ctx, Machine& m) {
-    Intuition& g = of(ctx);
-    LockSet list(*g.exec_);
-    list.add(g.pub_list_lock_);
-    if (!list.obtain()) {
-        return;
-    }
-    const u32 screen = m.cpu.a[0];
-    const bool make_private = (m.cpu.d[0] & PSNF_PRIVATE) != 0;
-    Intuition::ScreenRecord* rec =
-        screen == g.public_screen() ? g.find_screen_record(screen) : nullptr;
-    if (rec == nullptr || (make_private && !rec->pub_private &&
-                           (g.visitors(screen) != 0 || g.has_windows(screen)))) {
-        native::set_result(m, 0);
-        return;
-    }
-    rec->pub_private = make_private;
-    g.visits_changed(screen);
-    native::set_result(m, 1);
 }
 
 // InitRequester: clears the struct Requester at A0.

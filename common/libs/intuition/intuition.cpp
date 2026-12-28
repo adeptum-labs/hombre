@@ -41,11 +41,6 @@ constexpr u32 kActiveScreenAt = 56;
 constexpr u32 kFirstScreenAt = 60;
 constexpr u32 kIntuitionBaseBytes = 80;
 
-// LockPubScreenList's List and its one PubScreenNode.
-constexpr u32 psn_Screen = 14;
-constexpr u32 psn_Flags = 18;
-constexpr u32 psn_VisitorCount = 22;
-
 constexpr char kIntuitionName[] = "intuition.library";
 
 // The slot of the vector at lvo, as make_native_library fills them.
@@ -411,6 +406,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     workbench_task_ = 0;
     workbench_hook_caller_ = 0;
     pub_screen_list_ = 0;
+    pub_screens_.clear();
     reply_port_ = 0;
     active_window_ = 0;
     pressed_gadget_window_ = 0;
@@ -527,11 +523,13 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         ibase_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         pub_list_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         menu_lock_ = exec.alloc_mem(ndk::SS_SIZE, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+        pub_screen_list_ = exec.alloc_mem(kPubListBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     }
-    if (ibase_lock_ == 0 || pub_list_lock_ == 0 || menu_lock_ == 0 ||
+    if (ibase_lock_ == 0 || pub_list_lock_ == 0 || menu_lock_ == 0 || pub_screen_list_ == 0 ||
         !exec.add_program_end_hook(program_ended, this)) {
         return false;
     }
+    write_pub_list();
     exec.watch_semaphore(ibase_lock_);
     exec.watch_semaphore(pub_list_lock_);
     exec.watch_semaphore(menu_lock_);
@@ -655,10 +653,11 @@ void Intuition::set_screen_redraw(ScreenRedraw redraw, void* ctx) {
 }
 
 void Intuition::set_default_screen(u32 screen) {
-    default_screen_ = screen;
+    const u32 before = std::exchange(default_screen_, screen);
     if (screen == 0) {
         return;
     }
+    name_workbench(before, screen);
     ScreenRecord* rec = find_screen_record(screen);
     if (rec == nullptr) {
         return;
@@ -1258,18 +1257,8 @@ void Intuition::visits_changed(u32 screen) {
     if (rec == nullptr) {
         return;
     }
-    if (pub_screen_list_ != 0 && screen == public_screen()) {
-        // The list changes under its lock alone.
-        if (!exec_->semaphore_free(pub_list_lock_) &&
-            !exec_->holds_semaphore(pub_list_lock_)) {
-            ask_later(Change{Change::Kind::PublicList, screen});
-        } else {
-            Bus b(*machine_);
-            const u32 node = pub_screen_list_ + kPubListBytes;
-            b.w32(node + psn_Screen, screen);
-            b.w16(node + psn_Flags, rec->pub_private ? PSNF_PRIVATE : 0);
-            b.w16(node + psn_VisitorCount, visitors(screen));
-        }
+    if (rec->pub_node != 0) {
+        pub_list_changed(screen);
     }
     const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
         return c.kind == Change::Kind::CloseScreen && c.target == screen;

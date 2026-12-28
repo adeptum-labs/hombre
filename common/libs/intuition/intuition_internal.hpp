@@ -965,7 +965,7 @@ inline u32 released_flags(u32 flags, u32 activation, bool inside) {
 inline constexpr u32 kWindowLayerBytes =
     ndk::Layer_SIZEOF + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
 
-// LockPubScreenList's List and its one PubScreenNode.
+// The bytes of the List LockPubScreenList gives out, and a flag of its nodes.
 inline constexpr u32 kPubListBytes = 14;
 inline constexpr u32 PSNF_PRIVATE = 1;
 
