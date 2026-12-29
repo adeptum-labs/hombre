@@ -1849,9 +1849,13 @@ check-smp: image image-fault5
 # and the shell goes on. A program starts 48 commands that all run at once, on
 # four processors and on one, and the shell runs another command after them.
 # The stress program runs again on 16 processors, on 32 and on 72, more than
-# one word has bits for, and check-idle follows.
-MP_STRESS_ABSENT := --absent "panic:" --absent "watchdog:" --absent "total wrong" \
-                    --absent "signals wrong" --absent "removed task wrong"
+# one word has bits for, and check-idle follows. That many may be more than
+# the host has, which then holds some up for over a second: the watchdog
+# telling of one fails only where the host's own count does not account for
+# it.
+MP_STRESS_WRONG := --absent "panic:" --absent "total wrong" \
+                   --absent "signals wrong" --absent "removed task wrong"
+MP_STRESS_ABSENT := $(MP_STRESS_WRONG) --absent "watchdog:"
 MP_STRESS_MARKERS := "mpstress: forbid total ok" "mpstress: disable total ok" \
                      "mpstress: semaphore total ok" "mpstress: inline forbid total ok" \
                      "mpstress: dos list total ok" "mpstress: dos list under forbid total ok" \
@@ -1927,8 +1931,10 @@ check-mp: image $(TEST_DISK)
 	done
 	for cores in 16 32 72; do \
 	    tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) --timeout 180 \
-	        --keys "m p s t r e s s ret" $(MP_STRESS_ABSENT) \
-	        "smp: $$cores cpus run tasks" $(MP_STRESS_MARKERS) || exit 1; \
+	        --host-waits build/host-waits \
+	        --keys "m p s t r e s s ret" $(MP_STRESS_WRONG) \
+	        "smp: $$cores cpus run tasks" $(MP_STRESS_MARKERS) && \
+	    python3 -I tools/host_waits.py held build/serial.log build/host-waits || exit 1; \
 	done
 	$(MAKE) --no-print-directory check-idle
 	$(MAKE) --no-print-directory check-wait-halts
