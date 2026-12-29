@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "abi/hombre_patch.h"
 #include "libs/chrome/chrome.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
@@ -8386,6 +8387,59 @@ void picking_an_app_menu_item_tells_its_application() {
     g_exec.delete_port(port);
 }
 
+// An AllocMem patch that, when the memory of an AppMessage without
+// arguments is asked for, takes the registration back and makes another in
+// the record it leaves.
+struct Registrar {
+    Workbench* workbench = nullptr;
+    u32 taken = 0;  // the handle to give back
+    u32 port = 0;   // the port of the registration made instead
+    u32 made = 0;
+};
+
+void register_another_on_alloc(HombreCall* call, HombreRegs* regs, void* user) {
+    constexpr u32 kAppMessageBytes = 86;
+    Registrar& registrar = *static_cast<Registrar*>(user);
+    if (regs->d[0] == kAppMessageBytes && registrar.made == 0) {
+        CHECK(registrar.workbench->remove_app_menu_item(registrar.taken));
+        registrar.made = registrar.workbench->add_app_window(2, 0x22, 0, registrar.port, 0);
+    }
+    hombre_patch_api(HOMBRE_PATCH_ABI)->call_old(call, regs);
+}
+
+void a_registration_replaced_while_its_message_is_made_keeps_its_own_values() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 port = g_exec.create_port();
+    const u32 other_port = g_exec.create_port();
+    const u32 item =
+        r.workbench.add_app_menu_item(1, 0x11, r.str(kData + 0x500, "Pack"), port, 0);
+    CHECK(item != 0);
+    r.workbench.pump();
+
+    Registrar registrar{&r.workbench, item, other_port, 0};
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), g_exec.exec_base(),
+                               -static_cast<i32>(exec_lvo::AllocMem), 0,
+                               register_another_on_alloc, &registrar, "registrar"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+    r.workbench.menu_pick(0, tools_pick(1));
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->remove(handle), HOMBRE_OK);
+
+    // The message is the picked item's, not the new registration's.
+    CHECK(registrar.made != 0);
+    CHECK_EQ(r.workbench.apps().size(), 1u);
+    const u32 message = take_app_message(r, port, 9, 1, 0x11, 0);
+    CHECK_EQ(g_exec.get_message(other_port), 0u);
+    CHECK(g_exec.reply_message(message));
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(r.workbench.remove_app_window(registrar.made));
+    g_exec.delete_port(port);
+    g_exec.delete_port(other_port);
+}
+
 void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     Rig r;
     r.workbench.open_desktop();
@@ -9903,6 +9957,7 @@ int main() {
     an_app_icon_takes_the_place_its_object_names();
     app_menu_items_show_in_the_tools_menu();
     picking_an_app_menu_item_tells_its_application();
+    a_registration_replaced_while_its_message_is_made_keeps_its_own_values();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();
