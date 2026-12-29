@@ -930,6 +930,10 @@ check-shell: image $(TEST_DISK)
 	    "shell: new shell 2" "New Shell process 2" "shell: builtin newshell returned 0" \
 	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l spc f r o m spc n o s u c h ret v e r s i o n ret" \
+	    "shell: new shell 2" "Cannot open FROM file nosuch" "New Shell process 2" \
+	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "e x e c u t e spc s shift-dot a r g t e s t spc x ret e x e c u t e spc s shift-dot a r g t e s t ret" \
 	    "hello, x 1 nobody" 'EXECUTE: Parameters unsuitable for key "name/A,greeting"' \
 	    "mandatory argument not given"

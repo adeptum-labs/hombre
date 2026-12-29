@@ -541,10 +541,12 @@ void close_redirections(u32 input, u32 output, bool own_output) {
     }
 }
 
-void copy_name(char* to, const char* from) {
-    u32 n = 0;
+// Copies from into to, cut to what fits; null counts as empty.
+template <usize N>
+void copy_text(char (&to)[N], const char* from) {
+    usize n = 0;
     if (from != nullptr) {
-        for (; from[n] != '\0' && n < Shell::kMaxLine; ++n) {
+        for (; from[n] != '\0' && n + 1 < N; ++n) {
             to[n] = from[n];
         }
     }
@@ -553,8 +555,8 @@ void copy_name(char* to, const char* from) {
 
 void typed_redirect(void* ctx, const char* input, const char* output, bool append) {
     Console& c = typed_console(ctx);
-    copy_name(c.redirect_in, input);
-    copy_name(c.redirect_out, output);
+    copy_text(c.redirect_in, input);
+    copy_text(c.redirect_out, output);
     c.redirect_append = append;
 }
 
@@ -684,9 +686,8 @@ void log_new_shell(u32 cli) {
 
 void shell_task(void* arg);
 
-// Closes the console's window and lets another shell have the console.
-void end_console(Console& c) {
-    c.shell.close();
+// Leaves the console with no shell and nothing typed.
+void reset_console(Console& c) {
     c.open = false;
     c.command_running = false;
     c.line_mode = false;
@@ -695,6 +696,12 @@ void end_console(Console& c) {
     c.cli = 0;
     c.filter.reset();
     key_queue_clear(c);
+}
+
+// Closes the console's window and lets another shell have the console.
+void end_console(Console& c) {
+    c.shell.close();
+    reset_console(c);
 }
 
 // Opens the console's window and starts its shell as a native task. With a
@@ -716,28 +723,12 @@ bool open_shell(const char* command, const char* startup_file) {
     }
     Console& c = consoles[index];
     c.index = static_cast<u8>(index);
-    c.process = 0;
-    c.cli = 0;
-    c.command_running = false;
-    c.line_mode = false;
-    c.input_wait = false;
-    c.open = false;
+    reset_console(c);
     c.end_requested = false;
     c.mid_line = false;
-    c.filter.reset();
-    key_queue_clear(c);
-    u32 length = 0;
-    for (; command != nullptr && command[length] != '\0' && length + 1 < sizeof c.first_line;
-         ++length) {
-        c.first_line[length] = command[length];
-    }
-    c.first_line[length] = '\0';
+    copy_text(c.first_line, command);
     c.one_command = command != nullptr;
-    length = 0;
-    for (; startup_file[length] != '\0' && length + 1 < sizeof c.startup_file; ++length) {
-        c.startup_file[length] = startup_file[length];
-    }
-    c.startup_file[length] = '\0';
+    copy_text(c.startup_file, startup_file);
     const i32 offset = static_cast<i32>(index - 1) * 20;
     if (!c.one_command &&
         !c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
@@ -761,10 +752,7 @@ bool open_shell(const char* command, const char* startup_file) {
     c.open = true;
     log_new_shell(cli);
     if (exec.spawn_native(process, &shell_task, &c, 0, true) == 0) {
-        c.shell.close();
-        c.open = false;
-        c.process = 0;
-        c.cli = 0;
+        end_console(c);
         log_line("shell: cannot start new shell");
         return false;
     }
@@ -1011,24 +999,23 @@ bool end_shell_of(void*, u32 task) {
 }
 
 bool open_new_shell(void*, const char* args) {
-    char from[Dos::kMaxPath];
-    from[0] = '\0';
+    constexpr u32 kFrom = 1;  // the template's second item
+    struct Given {
+        char from[Dos::kMaxPath]{};
+    } given;
     const u32 error = Dos::parse_items(
         "WINDOW,FROM", args,
-        [](void* out, u32 item, Dos::ArgKind, const char* text) {
-            char* to = static_cast<char*>(out);
-            u32 n = 0;
-            for (; item == 1 && text[n] != '\0' && n + 1 < Dos::kMaxPath; ++n) {
-                to[n] = text[n];
-                to[n + 1] = '\0';
+        [](void* ctx, u32 item, Dos::ArgKind, const char* text) {
+            if (item == kFrom) {
+                copy_text(static_cast<Given*>(ctx)->from, text);
             }
         },
-        nullptr, from);
+        nullptr, &given);
     if (error != 0) {
         dos.set_last_error(error);
         return false;
     }
-    return open_shell(nullptr, from);
+    return open_shell(nullptr, given.from);
 }
 
 bool run_with_output_window(void* ctx, const char* command) {
