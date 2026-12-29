@@ -38,10 +38,12 @@ namespace hombre {
 
 namespace {
 
-enum class TickFault : u32 { None, PageFault, Spin, NmiSpin, Stall };
+enum class TickFault : u32 { None, PageFault, Spin, NmiSpin, Stall, Held };
 
 constinit PerCore<TickFault> armed;
 constinit PerCore<bool> nmi_armed;
+// How long the NMI spins, 0 for good.
+constinit PerCore<u64> nmi_spin_us;
 
 // The spot armed, whether it hangs rather than faults, and how many more
 // times it fails.
@@ -50,6 +52,8 @@ constinit bool spot_hangs = false;
 constinit u32 spot_times = 0;
 
 constexpr u64 kStallUs = 5000000;
+// Longer than a hang takes to be found.
+constexpr u64 kHeldUs = 7000000;
 
 struct SpotCommand {
     const char* word;
@@ -125,7 +129,7 @@ void announce(const char* kind, u32 cpu) {
 }
 
 bool fault_test_reserve(u32 count) {
-    return armed.reserve(count) && nmi_armed.reserve(count);
+    return armed.reserve(count) && nmi_armed.reserve(count) && nmi_spin_us.reserve(count);
 }
 
 bool fault_test_command(const char* args, u64 stack_bottom) {
@@ -135,7 +139,8 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         return false;
     }
     const bool has_cpu = next_word(args, where);
-    if (same(kind, "irq") || same(kind, "spin") || same(kind, "nmi") || same(kind, "stall")) {
+    if (same(kind, "irq") || same(kind, "spin") || same(kind, "nmi") || same(kind, "stall") ||
+        same(kind, "held")) {
         u32 cpu = 0;
         if (!has_cpu || !parse_cpu(where, cpu)) {
             return false;
@@ -144,6 +149,7 @@ bool fault_test_command(const char* args, u64 stack_bottom) {
         const TickFault fault = same(kind, "irq")    ? TickFault::PageFault
                                 : same(kind, "spin") ? TickFault::Spin
                                 : same(kind, "nmi")  ? TickFault::NmiSpin
+                                : same(kind, "held") ? TickFault::Held
                                                      : TickFault::Stall;
         __atomic_store_n(&armed[cpu], fault, __ATOMIC_RELEASE);
         return true;
@@ -202,7 +208,10 @@ void fault_test_tick() {
         for (;;) {
             asm volatile("pause");
         }
-    } else if (fault == TickFault::NmiSpin) {
+    } else if (fault == TickFault::NmiSpin || fault == TickFault::Held) {
+        // Held: no NMI gets through until this one returns, as when a host
+        // does not run the processor, and interrupts stay off after it.
+        nmi_spin_us[self] = fault == TickFault::Held ? kHeldUs : 0;
         __atomic_store_n(&nmi_armed[self], true, __ATOMIC_RELEASE);
         apic_send_nmi(this_cpu().apic_id);
     } else if (fault == TickFault::Stall) {
@@ -229,12 +238,16 @@ void fault_test_spot(FaultSpot spot) {
     page_fault();
 }
 
-void fault_test_nmi() {
-    if (__atomic_exchange_n(&nmi_armed[this_cpu().cpu_id], false, __ATOMIC_ACQ_REL)) {
-        for (;;) {
-            asm volatile("pause");
-        }
+bool fault_test_nmi() {
+    const u32 self = this_cpu().cpu_id;
+    if (!__atomic_exchange_n(&nmi_armed[self], false, __ATOMIC_ACQ_REL)) {
+        return false;
     }
+    const u64 from = clock_us();
+    while (nmi_spin_us[self] == 0 || clock_us() - from < nmi_spin_us[self]) {
+        asm volatile("pause");
+    }
+    return true;
 }
 
 }

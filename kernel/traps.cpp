@@ -367,7 +367,9 @@ extern "C" void trap_dispatch(TrapFrame* frame) {
     }
     if (frame->vector == vector_nmi) {
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
-        fault_test_nmi();
+        if (fault_test_nmi()) {
+            return;
+        }
 #endif
         if (panic_underway()) {
             panic_nmi();

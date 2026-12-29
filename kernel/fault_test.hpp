@@ -43,7 +43,8 @@ bool fault_test_reserve(u32 count);
 // timer interrupt of processor cpu: irq faults and spin runs for good with
 // interrupts off; nmi does so inside an NMI, which no further NMI reaches;
 // stall holds the processor for five seconds with interrupts on but none
-// let through, as a machine that does not run it does.
+// let through, as a machine that does not run it does; held does so for
+// seven seconds with interrupts off, and not even an NMI let through.
 //
 // The rest fault in the task as pf does, after arming a failure in the
 // work the failsafe does after it: warm faults in the warm restart after
@@ -61,8 +62,9 @@ bool fault_test_command(const char* args, u64 stack_bottom);
 void fault_test_tick();
 
 // Called for every NMI before anything else looks at it: runs for good when
-// the nmi fault sent it.
-void fault_test_nmi();
+// the nmi fault sent it, and for a while when held did, which then was all it
+// was for: true.
+bool fault_test_nmi();
 
 // The places the failsafe's own work is made to fail.
 enum class FaultSpot : u32 { None, Restart, Report, Monitor, Usb, Round };

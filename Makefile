@@ -1233,11 +1233,11 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	    "watchdog: cpu 0 hung with interrupts off for" \
 	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
 	    "warm: started by a restart"
-	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 2 ret" \
+	$(BOOT_CHECK) --timeout 120 --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 2 ret" \
 	    $(FAILSAFE_REBOOT) "and took no NMI" \
 	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
 	    "warm: started by a restart"
-	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 0 ret" \
+	$(BOOT_CHECK) --timeout 120 --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc n m i spc 0 ret" \
 	    $(FAILSAFE_REBOOT) "watchdog: cpu 0 hung with interrupts off for" \
 	    "failsafe: cpu 0 does not answer, cpu" "monitor: open" "monitor: machine reset"
 	for cores in 1 4; do \
@@ -1269,6 +1269,21 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	        "watchdog: cpu $${test#*|} was held for" "m68k: C:version returned 0" \
 	        || exit 1; \
 	done
+	for cpu in 0 2; do \
+	    $(BOOT_CHECK) --smp 4 --fault-test 6 --disk $(TEST_DISK) \
+	        --keys "f a u l t spc h e l d spc $$cpu ret" \
+	        --hmp-after "watchdog: cpu $$cpu was held for" \
+	            "$(call PS2_TYPE,v e r s i o n ret)" \
+	        --absent "failsafe:" --absent "hung with" "fault test: held" \
+	        "ms with interrupts off" "m68k: C:version returned 0" \
+	        || exit 1; \
+	done
+	$(BOOT_CHECK) --smp 1 --fault-test 6 --disk $(TEST_DISK) \
+	    --keys "f a u l t spc h e l d spc 0 ret" \
+	    --hmp-after "fault test: held" \
+	        "$(foreach second,1 2 3 4 5 6 7 8,$(WAIT_1S);)$(call PS2_TYPE,v e r s i o n ret)" \
+	    --absent "failsafe:" --absent "hung with" "fault test: held" \
+	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --fault-test 6 --disk $(TEST_DISK) --keys "f a u l t spc w a r m ret" \
 	    $(FAILSAFE_REBOOT) "fault test: warm" "failsafe: F12 opens the monitor" \
 	    "monitor: reboot" "warm: restart" "fault test: the failsafe fails" \

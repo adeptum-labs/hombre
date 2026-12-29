@@ -29,12 +29,15 @@
 // Finds a processor that has run with interrupts off for so long that it
 // must hang: its timer, which beats on every processor, stays silent. The
 // other processors watch each one's beat on their own ticks. One silent for
-// a second is sampled by an NMI, which tells where it is; one silent for
-// four seconds is stopped by another NMI, and the machine with it, as a
-// failure (failsafe_enter) that names where it hung. One that does not
-// answer the NMI is declared hung by its watcher. A processor alone is
-// watched by its cycle counter, whose NMI comes every 2^31 cycles, where it
-// has one (apic_cycle_nmi_start); without one nothing watches it.
+// a second is asked by an NMI every half second, which tells where it is; one
+// that took them all at once for four seconds is stopped, and the machine
+// with it, as a failure (failsafe_enter) that names where it hung. One that
+// takes an NMI late was held by the machine under it and is watched anew
+// (HangWatch). One that does not take it at all is declared hung by its
+// watcher, after 20 seconds in a virtual machine, whose host may hold it for
+// several, and half a second elsewhere. A processor alone is watched by its
+// cycle counter, whose NMI comes every 2^31 cycles, where it has one
+// (apic_cycle_nmi_start); without one nothing watches it.
 
 namespace hombre {
 

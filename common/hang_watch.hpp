@@ -1,0 +1,186 @@
+/*
+ * The Hombre Operating System.
+ * Copyright © 2026 Adam Waldenberg and Adeptum AB.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Website: https://www.adeptum.se
+ * Contact: info@adeptum.se
+ */
+
+#pragma once
+
+#include "types.hpp"
+
+namespace hombre {
+
+// The watch of one processor's timer by the others, and what an NMI sent to
+// it shows. A processor whose timer stays silent is asked by NMIs, one at a
+// time. One that hangs with interrupts off still runs, so it takes each of
+// them at once, and a whole row of them taken so proves the hang. One that
+// takes an NMI late did not run in the meantime: firmware held it, or a host
+// that emulates the machine, which may block a processor for seconds in one
+// access to a device. That is no hang, and the row starts again.
+//
+// The watched processor beats and takes the NMIs; any other may look.
+class HangWatch {
+public:
+    // A silence this long is asked about, and again at this distance.
+    static constexpr u64 kSilentUs = 1000000;
+    static constexpr u64 kAskUs = 500000;
+    // An NMI taken later than this found the processor held.
+    static constexpr u64 kLateUs = 100000;
+    // The row that proves a hang: 4 seconds from the last beat at the least.
+    static constexpr u32 kRow = 7;
+
+    enum class Look {
+        Nothing,
+        Ask,       // send it an NMI now
+        Tell,      // it was found with interrupts off, for the first time
+        NoAnswer,  // it did not take the last NMI
+    };
+    enum class Taken {
+        NotOurs,
+        Seen,
+        Stalled,  // held with interrupts on
+        Held,     // held, whatever its interrupts
+        Hung,
+    };
+
+    // When a processor was last found held. Another may wait for it with
+    // interrupts off, so no row that began before then counts.
+    struct Holds {
+        u64 last_us = 0;
+    };
+
+    // Whether its timer ever ran; one whose timer never did is not watched.
+    bool beats() const { return load(beat_us_) != 0; }
+
+    void beat(u64 now) {
+        // 0 stays the mark of a timer that never beat.
+        store(beat_us_, now != 0 ? now : 1);
+        if (load(row_) != 0) {
+            store(row_, 0u);
+            store(told_, false);
+            store(rip_, u64{0});
+        }
+    }
+
+    u64 silent_us(u64 now) const { return since(load(beat_us_), now); }
+
+    // Where an NMI last found it with interrupts off in this silence, 0 for
+    // nowhere.
+    u64 rip() const { return load(rip_); }
+
+    // answer_us is how long an NMI may stay out before NoAnswer.
+    Look look(u64 now, u64 answer_us, Holds& holds) {
+        if (!beats()) {
+            return Look::Nothing;
+        }
+        if (load(asked_)) {
+            const u64 out_us = since(load(asked_us_), now);
+            if (out_us >= kLateUs) {
+                store(holds.last_us, now);
+            }
+            return out_us >= answer_us ? Look::NoAnswer : Look::Nothing;
+        }
+        if (silent_us(now) < kSilentUs) {
+            return Look::Nothing;
+        }
+        if (load(row_) != 0 && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
+            return Look::Tell;
+        }
+        u64 before = load(asked_us_);
+        if (since(before, now) < kAskUs ||
+            !__atomic_compare_exchange_n(&asked_us_, &before, now, false, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_RELAXED)) {
+            return Look::Nothing;
+        }
+        store(asked_, true);
+        return Look::Ask;
+    }
+
+    // From the NMI on the watched processor.
+    Taken nmi(u64 now, bool interrupts_on, u64 rip, Holds& holds) {
+        if (!__atomic_exchange_n(&asked_, false, __ATOMIC_ACQ_REL)) {
+            return Taken::NotOurs;
+        }
+        const bool late = since(load(asked_us_), now) >= kLateUs;
+        if (late) {
+            store(holds.last_us, now);
+        }
+        if (silent_us(now) < kSilentUs) {
+            return Taken::Seen;  // it beat again before the NMI came
+        }
+        if (interrupts_on || late) {
+            return interrupts_on ? Taken::Stalled : Taken::Held;
+        }
+        return extend_row(now, rip, holds) >= kRow ? Taken::Hung : Taken::Seen;
+    }
+
+    // From an NMI that comes by itself every so many cycles the processor
+    // runs, where no other can ask it. A few that found it silent prove that
+    // it ran on.
+    Taken own_nmi(u64 now, bool interrupts_on, u64 rip) {
+        constexpr u32 kOwnRow = 3;
+        const u64 silent = silent_us(now);
+        if (silent < kSilentUs) {
+            return Taken::Seen;
+        }
+        if (interrupts_on) {
+            return Taken::Stalled;
+        }
+        const Holds none;
+        const u32 row = extend_row(now, rip, none);
+        return row >= kOwnRow && silent >= kSilentUs + (kRow - 1) * kAskUs ? Taken::Hung
+                                                                          : Taken::Seen;
+    }
+
+private:
+    template <typename T>
+    static T load(const T& from) {
+        return __atomic_load_n(&from, __ATOMIC_ACQUIRE);
+    }
+    template <typename T>
+    static void store(T& to, T value) {
+        __atomic_store_n(&to, value, __ATOMIC_RELEASE);
+    }
+    static u64 since(u64 then, u64 now) { return now > then ? now - then : 0; }
+
+    u32 extend_row(u64 now, u64 rip, const Holds& holds) {
+        if (row_ == 0 || row_us_ <= load(holds.last_us)) {
+            store(row_, 0u);
+            row_us_ = now;
+        }
+        store(rip_, rip);
+        store(row_, row_ + 1);
+        return row_;
+    }
+
+    u64 beat_us_ = 0;
+    // When it was last sent an NMI, and whether that one is still out.
+    u64 asked_us_ = 0;
+    bool asked_ = false;
+    // Its interrupts were told of in this silence.
+    bool told_ = false;
+    // The NMIs in a row taken at once with interrupts off, and when the first
+    // of them came. Only the watched processor counts.
+    u32 row_ = 0;
+    u64 row_us_ = 0;
+    u64 rip_ = 0;
+};
+
+}
