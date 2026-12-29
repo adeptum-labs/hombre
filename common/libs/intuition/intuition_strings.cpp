@@ -397,6 +397,59 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
     return key;
 }
 
+// The Actions an editing hook answers a key with, and the key its Actions
+// stand for: one is the other the other way round.
+u32 actions_of(StringKey key) {
+    switch (key) {
+    case StringKey::Edited:
+        return reaction::SGA_USE;
+    case StringKey::Enter:
+        return reaction::SGA_USE | reaction::SGA_END;
+    case StringKey::Tab:
+        return reaction::SGA_USE | reaction::SGA_END | reaction::SGA_NEXTACTIVE;
+    case StringKey::BackTab:
+        return reaction::SGA_USE | reaction::SGA_END | reaction::SGA_PREVACTIVE;
+    case StringKey::Escape:
+        return reaction::SGA_END;
+    case StringKey::Pending:
+        break;
+    }
+    return 0;
+}
+
+StringKey key_of(u32 actions) {
+    const bool uses = (actions & reaction::SGA_USE) != 0;
+    if ((actions & reaction::SGA_END) == 0) {
+        return uses ? StringKey::Edited : StringKey::Pending;
+    }
+    if ((actions & reaction::SGA_NEXTACTIVE) != 0) {
+        return StringKey::Tab;
+    }
+    if ((actions & reaction::SGA_PREVACTIVE) != 0) {
+        return StringKey::BackTab;
+    }
+    return uses ? StringKey::Enter : StringKey::Escape;
+}
+
+// What edit_key allocates for a hook: the SGWork, the command, an InputEvent
+// for a key that comes without one, and the work buffer.
+constexpr u32 kWorkEventAt = reaction::SGWork_SIZEOF + 4;
+constexpr u32 kWorkTextAt = kWorkEventAt + 24;
+
+// The text a hook left in the work buffer behind its SGWork goes into the
+// StringInfo and its buffer, cut to the max bytes that has.
+void take_work_text(Bus& b, u32 work, u32 si, u32 buffer, u32 max) {
+    const u32 text = work + kWorkTextAt;
+    const u32 count = std::min<u32>(b.r16(work + reaction::sgw_NumChars), max - 1);
+    const u32 pos = std::min<u32>(b.r16(work + reaction::sgw_BufferPos), count);
+    for (u32 i = 0; i < count; ++i) {
+        b.w8(buffer + i, b.r8(text + i));
+    }
+    b.w8(buffer + count, 0);
+    b.w16(si + ndk::si_NumChars, count);
+    b.w16(si + ndk::si_BufferPos, pos);
+}
+
 // The Modes of the SGWork: those the gadget's StringExtend asks for, 0 without
 // one, and SGM_LONGINT for a number.
 u32 edit_modes(Bus& b, u32 gadget, u32 extend) {
@@ -426,29 +479,12 @@ u32 Intuition::default_edit_hook(void* ctx, u32, u32 work, u32 command) {
     u8 csi = in.hook_cursor_ != 0 ? 1 : 0;
     const u8 byte = in.hook_cursor_ != 0 ? in.hook_cursor_
                                          : static_cast<u8>(b.r16(work + reaction::sgw_Code));
-    u32 actions = 0;
-    switch (edit_text(b, t, csi, byte)) {
-    case StringKey::Edited:
-        actions = reaction::SGA_USE;
+    const StringKey key = edit_text(b, t, csi, byte);
+    if (key == StringKey::Edited) {
         b.w16(work + reaction::sgw_NumChars, t.count);
         b.w16(work + reaction::sgw_BufferPos, t.pos);
-        break;
-    case StringKey::Enter:
-        actions = reaction::SGA_USE | reaction::SGA_END;
-        break;
-    case StringKey::Tab:
-        actions = reaction::SGA_USE | reaction::SGA_END | reaction::SGA_NEXTACTIVE;
-        break;
-    case StringKey::BackTab:
-        actions = reaction::SGA_USE | reaction::SGA_END | reaction::SGA_PREVACTIVE;
-        break;
-    case StringKey::Escape:
-        actions = reaction::SGA_END;
-        break;
-    case StringKey::Pending:
-        break;
     }
-    b.w32(work + reaction::sgw_Actions, actions);
+    b.w32(work + reaction::sgw_Actions, actions_of(key));
     return 1;
 }
 
@@ -467,15 +503,11 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     if (!b.ok() || buffer == 0 || max == 0) {
         return StringKey::Pending;
     }
-    // The SGWork, the command, an InputEvent for a key that comes without
-    // one, and the work buffer, in one piece.
-    constexpr u32 kEventAt = reaction::SGWork_SIZEOF + 4;
-    constexpr u32 kTextAt = kEventAt + 24;
-    const u32 work = exec_->alloc_mem(kTextAt + max, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 work = exec_->alloc_mem(kWorkTextAt + max, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (work == 0) {
         return StringKey::Pending;
     }
-    const u32 text = work + kTextAt;
+    const u32 text = work + kWorkTextAt;
     // The hook trusts the count, and the work buffer is only max long.
     const u32 count = std::min<u32>(b.r16(si + ndk::si_NumChars), max - 1);
     for (u32 i = 0; i < count; ++i) {
@@ -486,7 +518,7 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     b.w32(work + reaction::sgw_WorkBuffer, text);
     b.w32(work + reaction::sgw_PrevBuffer, buffer);
     b.w32(work + reaction::sgw_Modes, edit_modes(b, gadget, string_extend(b, gadget)));
-    b.w32(work + reaction::sgw_IEvent, event != 0 ? event : work + kEventAt);
+    b.w32(work + reaction::sgw_IEvent, event != 0 ? event : work + kWorkEventAt);
     b.w16(work + reaction::sgw_Code, ends_cursor_key ? 0 : byte);
     b.w16(work + reaction::sgw_NumChars, count);
     const u32 pos = b.r16(si + ndk::si_BufferPos);
@@ -503,32 +535,11 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     const bool stands = b.ok() && !native::run_ended(*machine_) &&
                         b.r32(gadget + ndk::gg_SpecialInfo) == si;
     if (stands && (actions & reaction::SGA_USE) != 0) {
-        const u32 made = b.r16(work + reaction::sgw_NumChars);
-        const u32 taken = made < max - 1 ? made : max - 1;
-        u32 at = b.r16(work + reaction::sgw_BufferPos);
-        at = at > taken ? taken : at;
-        for (u32 i = 0; i < taken; ++i) {
-            b.w8(buffer + i, b.r8(text + i));
-        }
-        b.w8(buffer + taken, 0);
-        b.w16(si + ndk::si_NumChars, taken);
-        b.w16(si + ndk::si_BufferPos, at);
+        take_work_text(b, work, si, buffer, max);
     }
-    exec_->free_mem(work, kTextAt + max);
-    if (!stands) {
-        return StringKey::Pending;
-    }
+    exec_->free_mem(work, kWorkTextAt + max);
     // SGA_BEEP asks for DisplayBeep, which here gives no flash or sound.
-    if ((actions & reaction::SGA_END) != 0) {
-        if ((actions & reaction::SGA_NEXTACTIVE) != 0) {
-            return StringKey::Tab;
-        }
-        if ((actions & reaction::SGA_PREVACTIVE) != 0) {
-            return StringKey::BackTab;
-        }
-        return (actions & reaction::SGA_USE) != 0 ? StringKey::Enter : StringKey::Escape;
-    }
-    return (actions & reaction::SGA_USE) != 0 ? StringKey::Edited : StringKey::Pending;
+    return stands ? key_of(actions) : StringKey::Pending;
 }
 
 // SetEditHook(hook A0): the hook that edits every string gadget from now
