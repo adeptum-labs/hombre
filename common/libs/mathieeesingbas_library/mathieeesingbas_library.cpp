@@ -318,11 +318,6 @@ i32 compare_floats(u32 a, u32 b) {
     return (ma > mb) != a_negative ? 1 : -1;
 }
 
-void set_condition_codes(Machine& m, i32 order) {
-    constexpr u16 kN = 0x08, kZ = 0x04, kNotNZVC = 0xFFF0;
-    const u16 flags = order < 0 ? kN : order == 0 ? kZ : 0u;
-    m.cpu.sr = static_cast<u16>((m.cpu.sr & kNotNZVC) | flags);
-}
 
 }
 
@@ -340,14 +335,12 @@ struct MathIeeeSingBasNatives {
     // IEEESPCmp(d0, d1)
     static void ieee_single_cmp(void*, Machine& m) {
         const i32 order = compare_floats(m.cpu.d[0], m.cpu.d[1]);
-        set_condition_codes(m, order);
         native::set_result(m, static_cast<u32>(order));
     }
 
     // IEEESPTst(d0)
     static void ieee_single_tst(void*, Machine& m) {
         const i32 order = compare_floats(m.cpu.d[0], 0);
-        set_condition_codes(m, order);
         native::set_result(m, static_cast<u32>(order));
     }
 

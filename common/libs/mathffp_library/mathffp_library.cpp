@@ -236,10 +236,10 @@ i64 order_key(u32 x) {
     return (x & kSign) != 0 ? -size : size;
 }
 
-void set_condition_codes(Machine& m, i32 order) {
-    constexpr u16 kN = 0x08, kZ = 0x04, kNotNZVC = 0xFFF0;
-    const u16 flags = order < 0 ? kN : order == 0 ? kZ : 0u;
-    m.cpu.sr = static_cast<u16>((m.cpu.sr & kNotNZVC) | flags);
+// -1, 0 or 1 as a is less than, equal to or greater than b.
+i32 compare(u32 a, u32 b) {
+    const i64 x = order_key(a), y = order_key(b);
+    return x < y ? -1 : x > y ? 1 : 0;
 }
 
 }
@@ -259,18 +259,14 @@ struct MathFfpNatives {
     // result tells how D1 stands to D0, the condition codes how D0 stands to
     // D1, which is the other way round.
     static void sp_cmp(void*, Machine& m) {
-        const i32 result = order_key(m.cpu.d[1]) < order_key(m.cpu.d[0])
-                               ? -1
-                               : order_key(m.cpu.d[1]) > order_key(m.cpu.d[0]) ? 1 : 0;
+        const i32 result = compare(m.cpu.d[1], m.cpu.d[0]);
+        native::set_result(m, static_cast<u32>(-result));
         m.cpu.d[0] = static_cast<u32>(result);
-        set_condition_codes(m, -result);
     }
 
     // SPTst(d1)
     static void sp_tst(void*, Machine& m) {
-        const i32 result = order_key(m.cpu.d[1]) < 0 ? -1 : order_key(m.cpu.d[1]) > 0 ? 1 : 0;
-        m.cpu.d[0] = static_cast<u32>(result);
-        set_condition_codes(m, result);
+        native::set_result(m, static_cast<u32>(compare(m.cpu.d[1], 0)));
     }
 
     // SPAbs(d0)
