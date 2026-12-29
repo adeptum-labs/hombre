@@ -113,13 +113,18 @@ void Intuition::drop_requester(u32 window) {
     requesters_.remove_if([&](const Requester& req) { return req.window == window; });
 }
 
-i32 Intuition::requester_line_height(u32 window) {
-    Bus b(*machine_);
-    u32 screen = window != 0 && window_open(window) ? b.r32(window + ndk::wd_WScreen) : 0;
-    if (screen == 0) {
-        screen = public_screen();
+Intuition::RequesterScreen Intuition::requester_screen(u32 window) const {
+    if (window != 0 && window_open(window)) {
+        const u32 screen = Bus(*machine_).r32(window + ndk::wd_WScreen);
+        if (screen != 0) {
+            return RequesterScreen{screen, false};
+        }
     }
-    const ScreenRecord* rec = screen != 0 ? find_screen_record(screen) : nullptr;
+    return RequesterScreen{public_screen(), true};
+}
+
+i32 Intuition::requester_line_height(u32 window) {
+    const ScreenRecord* rec = find_screen_record(requester_screen(window).screen);
     return rec != nullptr ? rec->metrics.font_height : 8;
 }
 
@@ -189,15 +194,7 @@ u32 Intuition::build_requester(u32 window, u32 title, const RequesterText* text,
         return 0;
     }
     Bus b(*machine_);
-    u32 screen = 0;
-    if (window != 0 && window_open(window)) {
-        screen = b.r32(window + ndk::wd_WScreen);
-    }
-    // Without a window it visits the default public screen.
-    const bool visits = screen == 0;
-    if (visits) {
-        screen = public_screen();
-    }
+    const auto [screen, visits] = requester_screen(window);
     if (!has_screen(screen)) {
         LogLine().text("intuition: requester without a screen").send();
         return 0;

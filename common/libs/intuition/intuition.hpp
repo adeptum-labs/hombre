@@ -1831,6 +1831,13 @@ private:
     // than its screen.
     // The height of a line of requester text on the screen a requester
     // for window opens on.
+    // The screen a requester for the window opens on: the window's own, or
+    // without a window the default public screen, which it then visits.
+    struct RequesterScreen {
+        u32 screen;
+        bool visits;
+    };
+    RequesterScreen requester_screen(u32 window) const;
     i32 requester_line_height(u32 window);
     u32 build_requester(u32 window, u32 title, const RequesterText* text, u32 text_count,
                         const RequesterLabel* labels, u32 label_count, u32 idcmp,
