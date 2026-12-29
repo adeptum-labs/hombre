@@ -397,8 +397,8 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
     return key;
 }
 
-// The Actions an editing hook answers a key with, and the key its Actions
-// stand for: one is the other the other way round.
+// The Actions an editing hook answers a key with. key_of goes the other way,
+// from the Actions of any hook to the key they stand for.
 u32 actions_of(StringKey key) {
     switch (key) {
     case StringKey::Edited:
