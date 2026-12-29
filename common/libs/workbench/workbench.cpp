@@ -865,20 +865,27 @@ bool Workbench::pump() {
         }
     }
     reap_tools();
-    if (window_port_ != 0) {
-        for (u32 n = 0;; ++n) {
-            if (n == kMaxMessagesPerPump) {
-                more = true;
-                break;
-            }
-            const u32 message = exec_->get_message(window_port_);
-            if (message == 0) {
-                break;
-            }
-            handle_message(message);
-        }
+    if (take_window_messages()) {
+        more = true;
+    }
+    if (app_items_changed_) {
+        rebuild_menu_strip();
     }
     return more;
+}
+
+bool Workbench::take_window_messages() {
+    for (u32 n = 0; window_port_ != 0; ++n) {
+        if (n == kMaxMessagesPerPump) {
+            return true;
+        }
+        const u32 message = exec_->get_message(window_port_);
+        if (message == 0) {
+            break;
+        }
+        handle_message(message);
+    }
+    return false;
 }
 
 u32 Workbench::wait_mask() const {
@@ -979,6 +986,11 @@ void Workbench::file_closed(void* ctx, const char* path) {
 // The Workbench wakes to read the pattern prefs again.
 void Workbench::wake_for_patterns() {
     patterns_changed_ = true;
+    wake();
+}
+
+// Has the Workbench's task make a pass over its ports.
+void Workbench::wake() {
     Bus b(*machine_);
     const u32 bit = reply_port_ != 0 ? b.r8(reply_port_ + ndk::mp_SigBit) : 32;
     if (b.ok() && bit < 32 && process_ != 0) {
@@ -1059,8 +1071,8 @@ void Workbench::open_desktop() {
         return;
     }
     // A desktop that quit has its menu strip still.
-    if (menu_ == 0) {
-        menu_ = build_menu_strip();
+    if (menu_ == 0 || app_items_changed_) {
+        rebuild_menu_strip();
     }
     open_root();
     if (!has_window(kRootWindow)) {

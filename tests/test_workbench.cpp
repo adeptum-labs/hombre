@@ -8274,6 +8274,68 @@ void the_icons_menu_follows_the_kind_of_icon() {
              kOpenBit | kCopyBit | kRenameBit | kInfoBit | kSnapshotBit | kDeleteBit);
 }
 
+// The labels of the Tools menu, a space between them.
+std::string tools_labels(Rig& r) {
+    u32 menu = r.workbench.menu();
+    for (u32 i = 0; i < 3; ++i) {
+        menu = r.get32(menu + mu_NextMenu);
+    }
+    CHECK(r.read_str(r.get32(menu + mu_MenuName)) == "Tools");
+    std::string labels;
+    for (u32 item = r.get32(menu + mu_FirstItem); item != 0; item = r.get32(item + mi_NextItem)) {
+        CHECK_EQ(r.get16(item + mi_Flags) & ITEMENABLED, ITEMENABLED);
+        labels += (labels.empty() ? "" : " ") +
+                  r.read_str(r.get32(r.get32(item + mi_ItemFill) + it_IText));
+    }
+    return labels;
+}
+
+void app_menu_items_show_in_the_tools_menu() {
+    Rig r;
+    const TwoWindows w = open_tools_and_ram(r);
+    CHECK(tools_labels(r) == "ResetWB");
+    r.workbench.menu_pick(w.ram, view_pick(1));
+    const u32 before = r.free_bytes();
+    const u32 text = r.str(kData + 0x500, "Pack");
+    const u32 pack = r.workbench.add_app_menu_item(1, 0, text, 0, 0);
+    // The text is the program's to reuse at once.
+    const u32 unpack = r.workbench.add_app_menu_item(2, 0, r.str(text, "Unpack"), 0, 0);
+    CHECK(pack != 0 && unpack != 0);
+    r.workbench.pump();
+    CHECK(tools_labels(r) == "ResetWB Pack Unpack");
+    // Every window has the new strip, and its marks are as they were.
+    for (const Workbench::DrawerWindow& window : r.workbench.windows()) {
+        CHECK_EQ(r.get32(window.window + 28), r.workbench.menu());  // wd_MenuStrip
+    }
+    CHECK_EQ(r.get16(view_entry(r, 1) + mi_Flags) & CHECKED, CHECKED);
+    CHECK_EQ(r.get16(r.get32(r.workbench.menu() + mu_FirstItem) + mi_Flags) & CHECKED, CHECKED);
+
+    CHECK(r.workbench.remove_app_menu_item(pack));
+    r.workbench.pump();
+    CHECK(tools_labels(r) == "ResetWB Unpack");
+    CHECK(r.workbench.remove_app_menu_item(unpack));
+    r.workbench.pump();
+    CHECK(tools_labels(r) == "ResetWB");
+    CHECK_EQ(r.free_bytes(), before);
+
+    // A menu numbers 63 items; the others wait for a place.
+    std::vector<u32> handles;
+    for (u32 i = 0; i < 70; ++i) {
+        handles.push_back(r.workbench.add_app_menu_item(i, 0, r.str(text, "X"), 0, 0));
+        CHECK(handles.back() != 0);
+    }
+    r.workbench.pump();
+    CHECK_EQ(tools_labels(r).size(), std::strlen("ResetWB") + 62 * 2);
+    for (const u32 handle : handles) {
+        CHECK(r.workbench.remove_app_menu_item(handle));
+    }
+
+    // A desktop that quits before the menu is made again opens without them.
+    CHECK(r.workbench.quit());
+    r.workbench.open_desktop();
+    CHECK(tools_labels(r) == "ResetWB");
+}
+
 void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     Rig r;
     r.workbench.open_desktop();
@@ -9789,6 +9851,7 @@ int main() {
     icons_dropped_on_an_app_window_are_told_to_its_application();
     icons_dropped_on_an_app_icon_are_told_to_its_application();
     an_app_icon_takes_the_place_its_object_names();
+    app_menu_items_show_in_the_tools_menu();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();

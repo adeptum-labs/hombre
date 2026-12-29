@@ -322,6 +322,7 @@ public:
         u32 port = 0;        // where its AppMessages go; 0 sends none
         u32 icon = kNoIcon;  // the backdrop icon an AppIcon drew
         u32 window = 0;      // an AppWindow's Window
+        std::vector<char> text;  // an AppMenuItem's label, its NUL included
     };
 
     // An AppMessage until its reply comes back.
@@ -849,6 +850,8 @@ private:
     static void keep_app_icons(void* ctx);
     static void file_closed(void* ctx, const char* path);
     void wake_for_patterns();
+    // Has the Workbench's task make a pass over its ports.
+    void wake();
     static bool hook_close(void* ctx);
     static void hook_open(void* ctx);
     static void hook_redraw(void* ctx, u32 screen);
@@ -874,7 +877,20 @@ public:
 
 private:
 
-    u32 build_menu_strip();
+    // The strip with the applications' items in it, and its labels, which
+    // are a block of their own.
+    struct MenuStrip {
+        u32 menu = 0;
+        u32 labels = 0;
+        u32 label_bytes = 0;
+        std::vector<u32> app_items;  // the handles of its AppMenuItems
+    };
+    // A strip without a menu when there is no memory.
+    MenuStrip build_menu_strip();
+    // Gives every window a strip with the AppMenuItems there are now.
+    void rebuild_menu_strip();
+    // Answers what the windows sent; true when a full pass left some.
+    bool take_window_messages();
     DrawerWindow& attach_window(u32 id, u32 window, const char* name, const char* path,
                                 u32 gadgets);
     void measure_window(DrawerWindow& w);
@@ -1212,6 +1228,10 @@ private:
     u32 reply_port_ = 0;
     u32 window_port_ = 0;
     u32 menu_ = 0;
+    u32 menu_labels_ = 0;
+    u32 menu_label_bytes_ = 0;
+    std::vector<u32> menu_app_items_;  // the AppMenuItems in the strip, by handle
+    bool app_items_changed_ = false;   // the strip does not show them yet
     u32 title_buffer_ = 0;
     bool no_other_mem_ = false;  // the title bar last showed none
     u32 arrows_ = 0;  // the arrow gadgets' images, made once

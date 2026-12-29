@@ -155,15 +155,18 @@ constexpr u32 kViewItemCount = 5;  // Icon, Name, Date, Size and Type
 constexpr u32 kSubAll = 1;
 constexpr u32 kSubAllFiles = 1;
 constexpr u32 kNoSub = 31;
+constexpr u32 kMaxItems = 63;  // a menu number has no item above 62
 
 }  // namespace
 
 // --- the menus -----------------------------------------------------------
 
-u32 Workbench::build_menu_strip() {
+Workbench::MenuStrip Workbench::build_menu_strip() {
     static_assert(sizeof kIconsItems / sizeof kIconsItems[0] == kIconsItemCount);
+    static_assert(kMenuTools == kMenuCount - 1);
+    MenuStrip made;
     if (gadtools_ == nullptr || exec_ == nullptr) {
-        return 0;
+        return made;
     }
     u32 entries = 1;  // NM_END
     u32 label_bytes = 0;
@@ -179,10 +182,23 @@ u32 Workbench::build_menu_strip() {
             }
         }
     }
+    // The AppMenuItems follow the Tools menu's own items in the order they
+    // were added. The labels are copied first: a patch on AllocMem may take
+    // a registration back.
+    std::vector<std::vector<char>> app_labels;
+    for (const App& app : apps_) {
+        if (app.kind == AppKind::MenuItem &&
+            kMenus[kMenuTools].count + app_labels.size() < kMaxItems) {
+            app_labels.push_back(app.text);
+            made.app_items.push_back(app.handle);
+            label_bytes += text_length(app.text.data()) + 1;
+            ++entries;
+        }
+    }
     const u32 bytes = entries * NewMenu_SIZEOF + label_bytes;
     const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
-        return 0;
+        return MenuStrip{};
     }
     Bus b(*machine_);
     u32 at = block;
@@ -232,18 +248,60 @@ u32 Workbench::build_menu_strip() {
             }
         }
     }
+    // The Tools menu is the last one.
+    for (const std::vector<char>& label : app_labels) {
+        put_entry(NM_ITEM, label.data(), 0, 0);
+    }
     put_entry(NM_END, nullptr, 0, 0);
-    if (!b.ok()) {
+    made.menu = b.ok() ? gadtools_->create_menus(block) : 0;
+    if (made.menu == 0) {
         exec_->free_mem(block, bytes);
-        return 0;
+        return MenuStrip{};
     }
-    const u32 strip = gadtools_->create_menus(block);
-    if (strip == 0) {
-        exec_->free_mem(block, bytes);
-        return 0;
+    gadtools_->layout_menus(made.menu);
+    made.labels = block;
+    made.label_bytes = bytes;
+    return made;
+}
+
+void Workbench::rebuild_menu_strip() {
+    app_items_changed_ = false;
+    const MenuStrip made = build_menu_strip();
+    if (made.menu == 0) {
+        LogLine().text("workbench: no memory for the menus").send();
+        return;
     }
-    gadtools_->layout_menus(strip);
-    return strip;
+    const u32 old_menu = menu_;
+    const u32 old_labels = menu_labels_;
+    const u32 old_label_bytes = menu_label_bytes_;
+    menu_ = made.menu;
+    menu_labels_ = made.labels;
+    menu_label_bytes_ = made.label_bytes;
+    // SetMenuStrip waits while the user has a menu open, and windows may
+    // open, with the new strip, and close meanwhile.
+    std::vector<u32> ids;
+    for (const DrawerWindow& w : windows_) {
+        ids.push_back(w.id);
+    }
+    for (const u32 id : ids) {
+        if (const DrawerWindow* w = find_window(id); w != nullptr) {
+            intuition_->set_menu_strip(w->window, menu_);
+        }
+    }
+    // A pick made meanwhile numbers the items of the old strip.
+    while (take_window_messages()) {
+    }
+    menu_app_items_ = made.app_items;
+    gadtools_->free_menus(old_menu);
+    if (old_labels != 0) {
+        exec_->free_mem(old_labels, old_label_bytes);
+    }
+    if (const u32 item = backdrop_item(); item != 0) {
+        Bus b(*machine_);
+        const u16 flags = static_cast<u16>(b.r16(item + mi_Flags));
+        b.w16(item + mi_Flags, backdrop_ ? flags | CHECKED : flags & ~CHECKED);
+    }
+    sync_menu(active_window_id());
 }
 
 u32 Workbench::backdrop_item() const {

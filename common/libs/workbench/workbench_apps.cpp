@@ -69,6 +69,9 @@ constexpr u16 AMTYPE_APPWINDOW = 7;
 constexpr u16 AMTYPE_APPICON = 8;
 constexpr u16 AMTYPE_APPMENUITEM = 9;
 
+// A menu item's label with its NUL: gadtools measures 255 characters.
+constexpr u32 kMaxMenuLabel = 256;
+
 }
 
 // --- application registrations -------------------------------------------
@@ -388,9 +391,22 @@ u32 Workbench::add_app_menu_item(u32 id, u32 user, u32 text, u32 msg_port, u32 t
 
 // body of: AddAppMenuItemA add_app_menu_item
 u32 Workbench::add_app_menu_item_body(u32 id, u32 user, u32 text, u32 msg_port, u32 tags) {
-    (void)text;
     (void)tags;
-    return record_app(AppKind::MenuItem, id, user, msg_port);
+    // The program may reuse its text at once.
+    char label[kMaxMenuLabel];
+    Bus b(*machine_);
+    if (text == 0 || !b.string(text, label, sizeof label)) {
+        label[0] = '\0';
+    }
+    const u32 handle = record_app(AppKind::MenuItem, id, user, msg_port);
+    App* app = find_app(handle, AppKind::MenuItem);
+    if (app == nullptr) {
+        return handle;
+    }
+    app->text.assign(label, label + text_length(label) + 1);
+    app_items_changed_ = true;
+    wake();
+    return handle;
 }
 
 bool Workbench::remove_app_menu_item(u32 handle) {
@@ -417,6 +433,8 @@ bool Workbench::remove_app_menu_item_body(u32 handle) {
     if (app != nullptr) {
         apps_.remove(app);
     }
+    app_items_changed_ = true;
+    wake();
     return true;
 }
 
