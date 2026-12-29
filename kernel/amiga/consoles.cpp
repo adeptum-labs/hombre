@@ -42,7 +42,6 @@
 #include "../../common/shell/shell_script.hpp"
 
 #include <new>
-#include <vector>
 
 namespace hombre {
 
@@ -1081,18 +1080,18 @@ namespace {
 
 // Reads the whole script name into text; false, with error set, when it
 // cannot be read.
-bool read_script(const char* name, std::vector<char>& text, u32& error) {
-    for (u32 room = 16 * 1024;; room *= 2) {
-        text.resize(room);
+bool read_script(const char* name, NothrowArray<char>& text, u32& error) {
+    for (u32 room = 16 * 1024; text.resize(room, '\0'); room *= 2) {
         u32 got = 0;
-        if (dos.read_file(name, reinterpret_cast<u8*>(text.data()), room, got, error)) {
-            text.resize(got);
-            return true;
+        if (dos.read_file(name, reinterpret_cast<u8*>(text.begin()), room, got, error)) {
+            return text.resize(got, '\0');
         }
         if (error != ndk::ERROR_OBJECT_TOO_LARGE) {
             return false;
         }
     }
+    error = ndk::ERROR_NO_FREE_STORE;
+    return false;
 }
 
 void tell_fault(Console& c, u32 error) {
@@ -1112,7 +1111,7 @@ u32 tell_cannot_open(Console& c, const char* name, u32 error) {
     return 10;
 }
 
-u32 run_script_text(Console& c, const std::vector<char>& text, bool early_break) {
+u32 run_script_text(Console& c, const NothrowArray<char>& text, bool early_break) {
     if (c.script_depth == kScriptDepth) {
         shell_print(&c.typed, "Execute: scripts nested too deep\n");
         return 20;
@@ -1126,7 +1125,7 @@ u32 run_script_text(Console& c, const std::vector<char>& text, bool early_break)
     }
     ++c.script_depth;
     ScriptRunner runner(script_host(c));
-    const u32 rc = runner.run(text.data(), static_cast<u32>(text.size()));
+    const u32 rc = runner.run(text.begin(), text.size());
     --c.script_depth;
     if (c.script_depth == 0) {
         c.break_script = false;
@@ -1138,7 +1137,7 @@ u32 run_script_text(Console& c, const std::vector<char>& text, bool early_break)
 }
 
 u32 run_script_file(Console& c, const char* name, bool early_break) {
-    std::vector<char> text;
+    NothrowArray<char> text;
     u32 error = 0;
     if (!read_script(name, text, error)) {
         return tell_cannot_open(c, name, error);
@@ -1168,7 +1167,7 @@ u32 execute_script(Console& c, const char* args) {
     if (n == 0) {
         return 20;
     }
-    std::vector<char> text;
+    NothrowArray<char> text;
     u32 error = 0;
     if (!read_script(name, text, error)) {
         return tell_cannot_open(c, name, error);
@@ -1180,8 +1179,8 @@ u32 execute_script(Console& c, const char* args) {
             return dos.read_console_line(out, size);
         },
         &c.typed);
-    std::vector<char> script;
-    if (!keys.prepare(text.data(), static_cast<u32>(text.size()), script)) {
+    NothrowArray<char> script;
+    if (!keys.prepare(text.begin(), text.size(), script)) {
         shell_print(&c.typed, "EXECUTE: ");
         shell_print(&c.typed, keys.message());
         shell_print(&c.typed, "\n");
@@ -1304,7 +1303,7 @@ namespace {
 // stands, without Execute. Only one that FROM named is missed.
 void begin_new_shell(Console& c) {
     const bool named = c.startup_file[0] != '\0';
-    std::vector<char> script;
+    NothrowArray<char> script;
     u32 error = 0;
     const bool readable =
         read_script(named ? c.startup_file : "S:Shell-Startup", script, error);

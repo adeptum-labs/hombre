@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../nothrow_array.hpp"
 #include "../types.hpp"
 
 #include <vector>
@@ -34,6 +35,10 @@ namespace hombre {
 // script's arguments in place of the names in brackets.
 class ScriptKeys {
 public:
+    // Arguments may make a script many times longer, so its text is of a kind
+    // that says no when memory runs out.
+    using Text = NothrowArray<char>;
+
     // Prints prompt and reads one line into out; false when there is none.
     using Ask = bool (*)(void* ctx, const char* prompt, char* out, u32 size);
 
@@ -43,13 +48,15 @@ public:
         : args_(args), cli_(cli), ask_(ask), ctx_(ctx) {}
 
     // Writes the script as it is to run into out. False when a directive is
-    // wrong or the arguments do not fit .KEY: message then says why.
-    bool prepare(const char* text, u32 length, std::vector<char>& out);
+    // wrong, the arguments do not fit .KEY or memory runs out: message then
+    // says why.
+    bool prepare(const char* text, u32 length, Text& out);
 
     // What Execute prints after "EXECUTE: ", with no newline at its end.
-    const char* message() const { return message_.empty() ? "" : message_.data(); }
+    const char* message() const { return message_; }
 
-    // The IoErr code when the arguments do not fit .KEY, otherwise 0.
+    // The IoErr code when the arguments do not fit .KEY or memory ran out,
+    // otherwise 0.
     u32 fault() const { return fault_; }
 
 private:
@@ -58,17 +65,22 @@ private:
         bool given = false;      // the arguments gave it
         bool is_switch = false;  // given as /S: the name as written stands for it
         bool has_default = false;
-        std::vector<char> text;
-        std::vector<char> fallback;  // .DEF's
+        Text text;
+        Text fallback;  // .DEF's
     };
 
     bool fail(const char* message);
+    // Add to out, or note that memory ran out.
+    void put(Text& out, char c);
+    void put(Text& out, const char* s, u32 length);
+    void put(Text& out, const char* s);
+    bool take_word(const char* s, u32 length, u32& at, Text& out);
     bool directive(const char* s, u32 length);
     bool set_char(char& which, const char* s, u32 length);
     bool take_key(const char* s, u32 length);
     void take_default(const char* s, u32 length);
-    void substitute(const char* s, u32 length, std::vector<char>& out);
-    void put_value(const char* s, u32 length, std::vector<char>& out);
+    void substitute(const char* s, u32 length, Text& out);
+    u32 put_value(const char* s, u32 length, Text& out);
     Value& value_at(u32 item);
 
     const char* args_;
@@ -80,9 +92,11 @@ private:
     char ket_ = '>';
     char dollar_ = '$';
     char dot_ = '.';
-    std::vector<char> template_;  // ends in a NUL
-    std::vector<Value> values_;   // by the template's items
-    std::vector<char> message_;   // ends in a NUL when not empty
+    Text template_;              // ends in a NUL
+    std::vector<Value> values_;  // by the template's items, which ReadArgs limits
+    const char* message_ = "";
+    Text message_text_;  // a message made here, ends in a NUL
+    bool no_memory_ = false;
     u32 fault_ = 0;
 };
 

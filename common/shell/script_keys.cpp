@@ -23,8 +23,11 @@
 
 #include "script_keys.hpp"
 
+#include "../dos_errors.hpp"
 #include "../format.hpp"
 #include "../libs/dos/dos.hpp"
+
+#include <utility>
 
 namespace hombre {
 
@@ -43,22 +46,31 @@ bool same_word(const char* s, u32 length, const char* word) {
     return word[length] == '\0';
 }
 
-void append(std::vector<char>& out, const char* text) {
-    while (*text != '\0') {
-        out.push_back(*text++);
+}
+
+void ScriptKeys::put(Text& out, char c) {
+    // Once there is no memory, asking for each character again only takes time.
+    if (no_memory_ || !out.push_back(c)) {
+        no_memory_ = true;
     }
 }
 
-void append(std::vector<char>& out, const char* s, u32 length) {
-    for (u32 i = 0; i < length; ++i) {
-        out.push_back(s[i]);
+void ScriptKeys::put(Text& out, const char* s, u32 length) {
+    for (u32 i = 0; i < length && !no_memory_; ++i) {
+        put(out, s[i]);
+    }
+}
+
+void ScriptKeys::put(Text& out, const char* s) {
+    while (*s != '\0') {
+        put(out, *s++);
     }
 }
 
 // Takes the next word of a directive from s at `at` into out: up to a blank,
 // '=' or ';', or what quotes hold, with *N, *E and *x as ReadArgs has them.
 // False when there is none.
-bool take_word(const char* s, u32 length, u32& at, std::vector<char>& out) {
+bool ScriptKeys::take_word(const char* s, u32 length, u32& at, Text& out) {
     out.clear();
     while (at < length && is_blank(s[at])) {
         ++at;
@@ -68,7 +80,7 @@ bool take_word(const char* s, u32 length, u32& at, std::vector<char>& out) {
     }
     if (s[at] != '"') {
         while (at < length && !is_blank(s[at]) && s[at] != ';' && s[at] != '=') {
-            out.push_back(s[at++]);
+            put(out, s[at++]);
         }
         return true;
     }
@@ -79,18 +91,14 @@ bool take_word(const char* s, u32 length, u32& at, std::vector<char>& out) {
             c = s[at++];
             c = lower(c) == 'n' ? '\n' : lower(c) == 'e' ? '\x1B' : c;
         }
-        out.push_back(c);
+        put(out, c);
     }
     at += at < length ? 1 : 0;
     return true;
 }
 
-}
-
 bool ScriptKeys::fail(const char* message) {
-    message_.clear();
-    append(message_, message);
-    message_.push_back('\0');
+    message_ = message;
     return false;
 }
 
@@ -101,9 +109,9 @@ ScriptKeys::Value& ScriptKeys::value_at(u32 item) {
     return values_[item];
 }
 
-bool ScriptKeys::prepare(const char* text, u32 length, std::vector<char>& out) {
+bool ScriptKeys::prepare(const char* text, u32 length, Text& out) {
     out.clear();
-    for (u32 at = 0; at < length;) {
+    for (u32 at = 0; at < length && !no_memory_;) {
         u32 end = at;
         while (end < length && text[end] != '\n') {
             ++end;
@@ -120,9 +128,13 @@ bool ScriptKeys::prepare(const char* text, u32 length, std::vector<char>& out) {
         if (has_key_ && bra_ != '\0') {
             substitute(line, bytes, out);
         } else {
-            append(out, line, bytes);
+            put(out, line, bytes);
         }
-        out.push_back('\n');
+        put(out, '\n');
+    }
+    if (no_memory_) {
+        fault_ = ERROR_NO_FREE_STORE;
+        return fail("No room for the script");
     }
     return true;
 }
@@ -166,7 +178,7 @@ bool ScriptKeys::directive(const char* s, u32 length) {
 // The one character a directive names; with none, there is no such character
 // any more.
 bool ScriptKeys::set_char(char& which, const char* s, u32 length) {
-    std::vector<char> word;
+    Text word;
     u32 at = 0;
     (void)take_word(s, length, at, word);
     if (word.size() > 1) {
@@ -184,18 +196,21 @@ bool ScriptKeys::take_key(const char* s, u32 length) {
     if (!take_word(s, length, at, template_)) {
         return fail("Illegal KEY directive");
     }
-    template_.push_back('\0');
+    put(template_, '\0');
+    if (no_memory_) {
+        return true;  // prepare tells of it
+    }
     has_key_ = true;
     struct Call {
         ScriptKeys& keys;
     } call{*this};
     fault_ = Dos::parse_items(
-        template_.data(), args_,
+        template_.begin(), args_,
         [](void* ctx, u32 item, Dos::ArgKind kind, const char* text) {
             Value& v = static_cast<Call*>(ctx)->keys.value_at(item);
             v.given = true;
             v.is_switch = kind == Dos::ArgKind::Switch;
-            append(v.text, text);
+            static_cast<Call*>(ctx)->keys.put(v.text, text);
         },
         [](void* ctx, const char* prompt, char* out, u32 size) {
             const ScriptKeys& keys = static_cast<Call*>(ctx)->keys;
@@ -205,93 +220,114 @@ bool ScriptKeys::take_key(const char* s, u32 length) {
     if (fault_ == 0) {
         return true;
     }
-    fail("Parameters unsuitable for key \"");
-    message_.pop_back();
-    append(message_, template_.data());
-    message_.push_back('"');
-    message_.push_back('\0');
-    return false;
+    put(message_text_, "Parameters unsuitable for key \"");
+    put(message_text_, template_.begin());
+    put(message_text_, '"');
+    put(message_text_, '\0');
+    return fail(no_memory_ ? "Parameters unsuitable for the key" : message_text_.begin());
 }
 
 // .DEF name [=] value: the first for a name counts.
 void ScriptKeys::take_default(const char* s, u32 length) {
-    std::vector<char> name;
+    Text name;
     u32 at = 0;
     if (!take_word(s, length, at, name)) {
         return;
     }
-    name.push_back('\0');
+    put(name, '\0');
     while (at < length && is_blank(s[at])) {
         ++at;
     }
     if (at < length && s[at] == '=') {
         ++at;
     }
-    std::vector<char> text;
+    Text text;
     (void)take_word(s, length, at, text);
-    const i32 item = Dos::template_item(template_.data(), name.data());
+    if (no_memory_) {
+        return;
+    }
+    const i32 item = Dos::template_item(template_.begin(), name.begin());
     if (item < 0) {
         return;
     }
     Value& v = value_at(static_cast<u32>(item));
     if (!v.has_default) {
         v.has_default = true;
-        v.fallback = text;
+        v.fallback = std::move(text);
     }
 }
 
 // Copies s with what stands in brackets replaced. A bracket that is not closed
 // takes everything after it.
-void ScriptKeys::substitute(const char* s, u32 length, std::vector<char>& out) {
-    for (u32 at = 0; at < length;) {
+void ScriptKeys::substitute(const char* s, u32 length, Text& out) {
+    u32 stop = length;     // where the bracket the scan is in ends
+    bool inside = false;
+    for (u32 at = 0; !no_memory_;) {
+        if (at == stop) {
+            if (!inside || stop == length) {
+                return;
+            }
+            at = stop + 1;
+            stop = length;
+            inside = false;
+            continue;
+        }
         if (s[at] != bra_) {
-            out.push_back(s[at++]);
+            put(out, s[at++]);
             continue;
         }
         ++at;
-        u32 end = at;
-        while (end < length && (ket_ == '\0' || s[end] != ket_)) {
-            ++end;
+        // A bracket in another's default text takes all that is left of it:
+        // the first ket ended the outer one.
+        if (!inside) {
+            inside = true;
+            stop = at;
+            while (stop < length && (ket_ == '\0' || s[stop] != ket_)) {
+                ++stop;
+            }
         }
-        put_value(s + at, end - at, out);
-        at = end < length ? end + 1 : end;
+        at += put_value(s + at, stop - at, out);
     }
 }
 
-// What stands for the text between two brackets: the CLI's number for $$, or
-// the argument, or .DEF's text, or what follows the name after a '$'.
-void ScriptKeys::put_value(const char* s, u32 length, std::vector<char>& out) {
+// Puts what stands for the text between two brackets: the CLI's number for $$,
+// or the argument, or .DEF's text. Gives how much of the text is done with:
+// what follows a name of none of those and its '$' has brackets of its own and
+// is left to the caller, as a line may nest them deeper than the stack goes.
+u32 ScriptKeys::put_value(const char* s, u32 length, Text& out) {
     if (dollar_ != '\0' && length >= 2 && s[0] == dollar_ && s[1] == dollar_) {
         char digits[16];
         format_u64(digits, sizeof digits, cli_, 10);
-        append(out, digits);
-        return;
+        put(out, digits);
+        return length;
     }
     u32 name_length = 0;
     while (name_length < length && (dollar_ == '\0' || s[name_length] != dollar_)) {
         ++name_length;
     }
-    std::vector<char> name(s, s + name_length);
-    name.push_back('\0');
-    const i32 item = Dos::template_item(template_.data(), name.data());
+    Text name;
+    put(name, s, name_length);
+    put(name, '\0');
+    if (no_memory_) {
+        return length;
+    }
+    const i32 item = Dos::template_item(template_.begin(), name.begin());
     const Value* v = item >= 0 && static_cast<usize>(item) < values_.size()
                          ? &values_[static_cast<usize>(item)]
                          : nullptr;
     if (v != nullptr && v->given) {
         if (v->is_switch) {
-            append(out, s, name_length);
+            put(out, s, name_length);
         } else {
-            out.insert(out.end(), v->text.begin(), v->text.end());
+            put(out, v->text.begin(), v->text.size());
         }
-        return;
+        return length;
     }
     if (v != nullptr && v->has_default) {
-        out.insert(out.end(), v->fallback.begin(), v->fallback.end());
-        return;
+        put(out, v->fallback.begin(), v->fallback.size());
+        return length;
     }
-    if (name_length < length) {
-        substitute(s + name_length + 1, length - name_length - 1, out);
-    }
+    return name_length < length ? name_length + 1 : length;
 }
 
 }

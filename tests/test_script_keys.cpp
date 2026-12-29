@@ -37,7 +37,7 @@ namespace {
 // "! " and the message.
 std::string prepare(const std::string& text, const char* args = "") {
     ScriptKeys keys(args, 2, nullptr, nullptr);
-    std::vector<char> out;
+    ScriptKeys::Text out;
     if (!keys.prepare(text.data(), static_cast<u32>(text.size()), out)) {
         return std::string("! ") + keys.message();
     }
@@ -77,7 +77,7 @@ void wrong_directives_are_told_of() {
 void arguments_must_fit_the_key() {
     const auto fault = [](const char* text, const char* args) {
         ScriptKeys keys(args, 2, nullptr, nullptr);
-        std::vector<char> out;
+        ScriptKeys::Text out;
         const std::string script(text);
         CHECK(!keys.prepare(script.data(), static_cast<u32>(script.size()), out));
         CHECK(std::string(keys.message()) == "Parameters unsuitable for key \"a/A\"");
@@ -99,7 +99,7 @@ void a_question_asks_for_the_arguments() {
                     },
                     &prompt);
     const std::string text = ".key a/A\nEcho <a>\n";
-    std::vector<char> out;
+    ScriptKeys::Text out;
     CHECK(keys.prepare(text.data(), static_cast<u32>(text.size()), out));
     CHECK(prompt == "a/A: ");
 }
@@ -143,6 +143,38 @@ void the_default_text_has_its_own_brackets() {
     CHECK(prepare(key + "<a$<b>>\n", "1 2") == "1>\n");
 }
 
+// A script may nest brackets deeper than a task's stack goes.
+void brackets_may_nest_without_end() {
+    constexpr u32 kDepth = 200000;
+    std::string line = ".key a\n";
+    for (u32 i = 0; i < kDepth; ++i) {
+        line += "<$";
+    }
+    CHECK(prepare(line + "x\n") == "x\n");
+    CHECK(prepare(line + "x>y\n") == "xy\n");
+}
+
+// Arguments that make a script outgrow the memory there is end it with a
+// message.
+void a_script_too_large_for_memory_is_told_of() {
+    std::string text = ".key a\n";
+    for (u32 i = 0; i < 1000; ++i) {
+        text += "<a>";
+    }
+    const std::string arg(200, 'x');
+    CHECK_EQ(prepare(text, arg.c_str()).size(), 200001u);
+    const auto take = TableMemory::take;
+    TableMemory::take = [](usize bytes) {
+        return bytes > 64 * 1024 ? nullptr : TableMemory::from_heap(bytes);
+    };
+    ScriptKeys keys(arg.c_str(), 2, nullptr, nullptr);
+    ScriptKeys::Text out;
+    CHECK(!keys.prepare(text.data(), static_cast<u32>(text.size()), out));
+    CHECK(std::string(keys.message()) == "No room for the script");
+    CHECK_EQ(keys.fault(), ndk::ERROR_NO_FREE_STORE);
+    TableMemory::take = take;
+}
+
 void a_double_dollar_is_the_number_of_the_cli() {
     CHECK(prepare(".key a\nT:x<$$> <$$$q>\n") == "T:x2 2\n");
     CHECK(prepare(".key a\n.dollar #\n<##>|<$$>|<a$none>|<a#some>\n") == "2|||some\n");
@@ -172,6 +204,8 @@ int main() {
     numbers_and_lists_are_empty();
     defaults_stand_for_what_was_not_given();
     the_default_text_has_its_own_brackets();
+    brackets_may_nest_without_end();
+    a_script_too_large_for_memory_is_told_of();
     a_double_dollar_is_the_number_of_the_cli();
     an_open_bracket_runs_to_the_end_of_the_line();
     the_brackets_can_change();
