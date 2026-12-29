@@ -35,10 +35,8 @@ constexpr u32 kMenuNull = 0xFFFF;
 // struct NewMenu (intuition/intuition.h) and its types and flags.
 constexpr u32 nm_Type = 0;
 constexpr u32 nm_Label = 2;
-constexpr u32 nm_CommKey = 6;
 constexpr u32 nm_Flags = 10;
 constexpr u32 nm_MutualExclude = 12;
-constexpr u32 nm_UserData = 16;
 constexpr u32 NewMenu_SIZEOF = 20;
 constexpr u8 NM_END = 0;
 constexpr u8 NM_TITLE = 1;
@@ -157,6 +155,53 @@ constexpr u32 kSubAllFiles = 1;
 constexpr u32 kNoSub = 31;
 constexpr u32 kMaxItems = 63;  // a menu number has no item above 62
 
+// One struct NewMenu of the strip. A label of null is none.
+struct MenuEntry {
+    u8 type;
+    const char* label;
+    u16 flags;
+    u32 exclude;
+};
+
+u16 entry_flags(const MenuItemSpec& spec, bool backdrop) {
+    u16 flags = spec.enabled ? 0 : kDisabled;
+    if (spec.toggle) {
+        flags |= CHECKIT | MENUTOGGLE | (backdrop ? CHECKED : 0);
+    } else if (spec.check) {
+        flags |= CHECKIT | (spec.checked ? CHECKED : 0);
+    }
+    return flags;
+}
+
+// The sub items that lose their check mark when the sub item gets its own.
+u32 excluded_subs(const MenuItemSpec& spec, u32 sub) {
+    u32 exclude = 0;
+    for (u32 n = 0; n < spec.sub_count; ++n) {
+        if (n != sub && spec.subs[sub].check && spec.subs[n].check) {
+            exclude |= 1u << n;
+        }
+    }
+    return exclude;
+}
+
+// The Workbench's own menus, titles, items and sub items in strip order.
+std::vector<MenuEntry> own_entries(bool backdrop) {
+    std::vector<MenuEntry> entries;
+    for (const MenuSpec& menu : kMenus) {
+        entries.push_back(MenuEntry{NM_TITLE, menu.title, 0, 0});
+        for (u32 i = 0; i < menu.count; ++i) {
+            const MenuItemSpec& spec = menu.items[i];
+            entries.push_back(MenuEntry{NM_ITEM, spec.label, entry_flags(spec, backdrop), 0});
+            for (u32 k = 0; k < spec.sub_count; ++k) {
+                entries.push_back(MenuEntry{NM_SUB, spec.subs[k].label,
+                                            entry_flags(spec.subs[k], backdrop),
+                                            excluded_subs(spec, k)});
+            }
+        }
+    }
+    return entries;
+}
+
 }  // namespace
 
 // --- the menus -----------------------------------------------------------
@@ -168,91 +213,49 @@ Workbench::MenuStrip Workbench::build_menu_strip() {
     if (gadtools_ == nullptr || exec_ == nullptr) {
         return made;
     }
-    u32 entries = 1;  // NM_END
-    u32 label_bytes = 0;
-    for (u32 m = 0; m < kMenuCount; ++m) {
-        entries += 1 + kMenus[m].count;
-        label_bytes += text_length(kMenus[m].title) + 1;
-        for (u32 i = 0; i < kMenus[m].count; ++i) {
-            const MenuItemSpec& spec = kMenus[m].items[i];
-            label_bytes += text_length(spec.label) + 1;
-            entries += spec.sub_count;
-            for (u32 k = 0; k < spec.sub_count; ++k) {
-                label_bytes += text_length(spec.subs[k].label) + 1;
-            }
-        }
-    }
-    // The AppMenuItems follow the Tools menu's own items in the order they
-    // were added. The labels are copied first: a patch on AllocMem may take
-    // a registration back.
+    std::vector<MenuEntry> entries = own_entries(backdrop_);
+    // The AppMenuItems follow the items of the Tools menu, the last one, in
+    // the order they were added. The labels are copied first: a patch on
+    // AllocMem may take a registration back.
     std::vector<std::vector<char>> app_labels;
     for (const App& app : apps_) {
         if (app.kind == AppKind::MenuItem &&
             kMenus[kMenuTools].count + app_labels.size() < kMaxItems) {
             app_labels.push_back(app.text);
             made.app_items.push_back(app.handle);
-            label_bytes += text_length(app.text.data()) + 1;
-            ++entries;
         }
     }
-    const u32 bytes = entries * NewMenu_SIZEOF + label_bytes;
+    for (const std::vector<char>& label : app_labels) {
+        entries.push_back(MenuEntry{NM_ITEM, label.data(), 0, 0});
+    }
+    entries.push_back(MenuEntry{NM_END, nullptr, 0, 0});
+
+    const u32 table_bytes = static_cast<u32>(entries.size()) * NewMenu_SIZEOF;
+    u32 bytes = table_bytes;
+    for (const MenuEntry& entry : entries) {
+        bytes += entry.label != nullptr ? text_length(entry.label) + 1 : 0;
+    }
     const u32 block = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (block == 0) {
         return MenuStrip{};
     }
     Bus b(*machine_);
     u32 at = block;
-    u32 label_at = block + entries * NewMenu_SIZEOF;
-    auto put_label = [&](const char* text) {
-        const u32 length = text_length(text);
-        for (u32 i = 0; i <= length; ++i) {
-            b.w8(label_at + i, static_cast<u8>(text[i]));
+    u32 label_at = block + table_bytes;
+    for (const MenuEntry& entry : entries) {
+        b.w8(at + nm_Type, entry.type);
+        b.w16(at + nm_Flags, entry.flags);
+        b.w32(at + nm_MutualExclude, entry.exclude);
+        if (entry.label != nullptr) {
+            b.w32(at + nm_Label, label_at);
+            const u32 length = text_length(entry.label);
+            for (u32 i = 0; i <= length; ++i) {
+                b.w8(label_at + i, static_cast<u8>(entry.label[i]));
+            }
+            label_at += length + 1;
         }
-        const u32 start = label_at;
-        label_at += length + 1;
-        return start;
-    };
-    auto put_entry = [&](u8 type, const char* label, u16 flags, u32 exclude) {
-        b.w8(at + nm_Type, type);
-        b.w32(at + nm_Label, label != nullptr ? put_label(label) : 0);
-        b.w32(at + nm_CommKey, 0);
-        b.w16(at + nm_Flags, flags);
-        b.w32(at + nm_MutualExclude, exclude);
-        b.w32(at + nm_UserData, 0);
         at += NewMenu_SIZEOF;
-    };
-    for (u32 m = 0; m < kMenuCount; ++m) {
-        put_entry(NM_TITLE, kMenus[m].title, 0, 0);
-        for (u32 i = 0; i < kMenus[m].count; ++i) {
-            const MenuItemSpec& spec = kMenus[m].items[i];
-            u16 flags = spec.enabled ? 0 : kDisabled;
-            if (spec.toggle) {
-                flags |= CHECKIT | MENUTOGGLE | (backdrop_ ? CHECKED : 0);
-            } else if (spec.check) {
-                flags |= CHECKIT | (spec.checked ? CHECKED : 0);
-            }
-            put_entry(NM_ITEM, spec.label, flags, 0);
-            for (u32 k = 0; k < spec.sub_count; ++k) {
-                const MenuItemSpec& sub = spec.subs[k];
-                u16 sub_flags = sub.enabled ? 0 : kDisabled;
-                u32 exclude = 0;
-                if (sub.check) {
-                    sub_flags |= CHECKIT | (sub.checked ? CHECKED : 0);
-                    for (u32 n = 0; n < spec.sub_count; ++n) {
-                        if (n != k && spec.subs[n].check) {
-                            exclude |= 1u << n;
-                        }
-                    }
-                }
-                put_entry(NM_SUB, sub.label, sub_flags, exclude);
-            }
-        }
     }
-    // The Tools menu is the last one.
-    for (const std::vector<char>& label : app_labels) {
-        put_entry(NM_ITEM, label.data(), 0, 0);
-    }
-    put_entry(NM_END, nullptr, 0, 0);
     made.menu = b.ok() ? gadtools_->create_menus(block) : 0;
     if (made.menu == 0) {
         exec_->free_mem(block, bytes);
