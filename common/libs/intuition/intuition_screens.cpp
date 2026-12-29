@@ -919,7 +919,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
 
 // body of: CloseScreen close_screen
 bool Intuition::close_screen_body(u32 screen) {
-    if (!has_screen(screen) || has_windows(screen) || visitors(screen) != 0) {
+    if (!has_screen(screen) || has_windows(screen) || pub_lock_count(screen) != 0) {
         return false;
     }
     LockSet locks(*exec_);
@@ -929,7 +929,7 @@ bool Intuition::close_screen_body(u32 screen) {
     }
     // It may have changed while this task waited.
     const auto at = std::find(screens_.begin(), screens_.end(), screen);
-    if (at == screens_.end() || has_windows(screen) || visitors(screen) != 0) {
+    if (at == screens_.end() || has_windows(screen) || pub_lock_count(screen) != 0) {
         return false;
     }
     ScreenRecord* rec = find_screen_record(screen);

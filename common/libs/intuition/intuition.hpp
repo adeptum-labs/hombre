@@ -1412,8 +1412,10 @@ private:
     // The screen of one who asks for the Workbench's: with SHANGHAI set the
     // default public screen.
     u32 asked_workbench() const;
-    // The visits LockPubScreen counts, and those with the visitor windows.
-    u32 visitors(u32 screen) const;
+    // The locks LockPubScreen gave on the screen, which UnlockPubScreen has
+    // yet to end.
+    u32 pub_lock_count(u32 screen) const;
+    // Those locks and the visitor windows, as psn_VisitorCount has them.
     u32 visitor_count(u32 screen) const;
     bool has_windows(u32 screen) const;
     void add_visit(u32 screen);

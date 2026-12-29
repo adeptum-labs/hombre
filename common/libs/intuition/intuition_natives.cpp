@@ -187,7 +187,7 @@ void IntuitionNatives::close_workbench(void* ctx, Machine& m) {
             return;
         }
     }
-    if (in.visitors(in.default_screen_) != 0) {
+    if (in.pub_lock_count(in.default_screen_) != 0) {
         native::set_result(m, 0);
         return;
     }

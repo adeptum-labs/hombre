@@ -1102,7 +1102,7 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
             const bool others = window_records_.find_if([screen](const WindowRecord& w) {
                                     return w.screen == screen && !w.closing;
                                 }) != nullptr;
-            if (!others && visitors(screen) == 0) {
+            if (!others && pub_lock_count(screen) == 0) {
                 ask_later(Change{Change::Kind::CloseScreen, screen});
             }
         }

@@ -189,7 +189,7 @@ u32 Intuition::workbench_screen() const {
     return default_screen_ != 0 ? default_screen_ : usual_front();
 }
 
-u32 Intuition::visitors(u32 screen) const {
+u32 Intuition::pub_lock_count(u32 screen) const {
     u32 count = 0;
     for (const Visit& visit : visits_) {
         count += visit.screen == screen ? visit.count : 0;
@@ -198,7 +198,7 @@ u32 Intuition::visitors(u32 screen) const {
 }
 
 u32 Intuition::visitor_count(u32 screen) const {
-    u32 count = visitors(screen);
+    u32 count = pub_lock_count(screen);
     for (const WindowRecord& window : window_records_) {
         count += window.screen == screen && (window.flags & ndk::WFLG_VISITOR) != 0 ? 1 : 0;
     }
@@ -270,7 +270,7 @@ void Intuition::visits_changed(u32 screen) {
     const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
         return c.kind == Change::Kind::CloseScreen && c.target == screen;
     });
-    if (rec->orphaned && visitors(screen) == 0 && !has_windows(screen) && !closing) {
+    if (rec->orphaned && pub_lock_count(screen) == 0 && !has_windows(screen) && !closing) {
         ask_later(Change{Change::Kind::CloseScreen, screen});
     }
 }
