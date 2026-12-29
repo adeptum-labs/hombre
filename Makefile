@@ -2096,18 +2096,22 @@ check-fetch-slots: image $(FETCH_SLOTS_DISK) $(FETCH_SLOTS_HDF)
 
 # Runs vblwait from the shell on one and four processors: while it holds
 # the display and Forbid, its wait loops halt their core, and two chipset
-# lines after the first two show the core halted at least half the time.
-# A click ends it and gives the shell the display back.
+# lines after the first two show the core halted at least half the time:
+# core 0 where it is the only one, and another where there are more.
+# A click ends it and gives the shell the display back. It looks at the
+# button once a turn, and waits a frame more for each line of the beam it
+# misses on a busy host, so the button stays down for some turns.
 check-wait-halts: image $(TEST_DISK)
 	for cores in 1 4; do \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
-	        --keys "v b l w a i t ret" \
+	        --host-waits $(BUILD)/host-waits --keys "v b l w a i t ret" \
 	        --mouse-after "display: chip set shown" \
-	        --mouse "$(WAIT_4S);$(WAIT_4S);mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
+	        --mouse "$(WAIT_4S);$(WAIT_4S);mouse_button 1;$(WAIT_3S);mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)" \
 	        --absent "panic:" \
 	        "display: chip set shown" "display: front screen back" \
 	        "m68k: C:vblwait returned 0" && \
-	    bash tools/check_wait_halts.sh $(BUILD)/serial.log || exit 1; \
+	    bash tools/check_wait_halts.sh $(BUILD)/serial.log $$cores \
+	        $(BUILD)/host-waits || exit 1; \
 	done
 
 # Runs spritetest from the shell on one and four processors: the chip set's

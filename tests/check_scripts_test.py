@@ -20,8 +20,8 @@
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
 """Tests of tools/check_gates.py, tools/check_fd_regs.py,
-tools/ppm_isolated.py, tools/ppm_moved.py, tools/pace_check.sh and
-tools/host_waits.py."""
+tools/ppm_isolated.py, tools/ppm_moved.py, tools/pace_check.sh,
+tools/host_waits.py and tools/check_wait_halts.sh."""
 import os
 import shutil
 import subprocess
@@ -471,6 +471,44 @@ for cpu in range(2):
     def test_a_hang_fails_whatever_the_host_did(self):
         self.assertEqual(
             self.held(1, 1250, "hung with interrupts off for {} ms at rip 0x10").returncode, 1)
+
+    def halts(self, cores, *lines):
+        with open(self.log, "w", encoding="utf-8") as out:
+            for frames, halt, late, core in lines:
+                out.write("chipset: frames %d new 16 halt %d%% blit 0w 0us vpos 9 late %s "
+                          "core %d 320x256 lores\n" % (frames, halt, late, core))
+        return subprocess.run(["bash", os.path.join(TOOLS, "check_wait_halts.sh"), self.log,
+                               str(cores), self.waits], capture_output=True, text=True)
+
+    def halts_on(self, cores, core, late="0 0us", halt=89):
+        good = (50, 89, "0 0us", core)
+        return self.halts(cores, good, good, (50, halt, late, core), good, good).returncode
+
+    def test_the_program_halts_on_the_one_processor(self):
+        self.assertEqual(self.halts_on(1, 0), 0)
+
+    def test_the_program_leaves_the_first_of_several_processors(self):
+        self.assertEqual(self.halts_on(4, 1), 0)
+        self.assertEqual(self.halts_on(4, 3), 0)
+        self.assertEqual(self.halts_on(4, 0), 1)
+
+    def test_a_program_that_spins_fails(self):
+        self.assertEqual(self.halts_on(4, 1, halt=49), 1)
+
+    def test_the_first_two_lines_and_a_cut_off_span_do_not_count(self):
+        good = (50, 89, "0 0us", 1)
+        self.assertEqual(self.halts(4, (50, 0, "0 0us", 0), (50, 0, "9 9us", 0), good, good,
+                                    (3, 0, "0 0us", 0)).returncode, 0)
+        self.assertEqual(self.halts(4, good, good, good).returncode, 1)
+
+    def test_a_late_wake_fails_unless_the_host_kept_the_processor_waiting(self):
+        self.assertEqual(self.halts_on(4, 1, late="2 3165us"), 0)
+        self.assertEqual(self.halts_on(4, 1, late="1 299900us"), 1)
+        self.assertEqual(self.halts_on(4, 2, late="2 3165us"), 1)
+
+    def test_every_late_wake_needs_its_wait(self):
+        self.assertEqual(self.halts_on(4, 1, late="1000 40000us"), 0)
+        self.assertEqual(self.halts_on(4, 1, late="1100 40000us"), 1)
 
 
 if __name__ == "__main__":
