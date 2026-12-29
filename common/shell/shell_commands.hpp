@@ -77,6 +77,15 @@ public:
     bool enter_dir(const char* name);
 
 private:
+    // One internal command and what runs it.
+    struct Builtin {
+        const char* name;
+        void (*run)(ShellCommands& shell, const char* args);
+    };
+    // The internal command with the name, in any case, or null. Avail, which a
+    // resident file replaces, and the dot words are not among them.
+    static const Builtin* find_builtin(const char* word);
+
     void emit(const char* text) const;
     void emit_line(const char* text) const;
     void cmd_cd(const char* args);

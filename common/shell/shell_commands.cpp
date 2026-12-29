@@ -167,20 +167,6 @@ bool next_token(const char*& p, char* out, u32 cap) {
     return true;
 }
 
-bool is_builtin_word(const char* word) {
-    constexpr const char* kNames[] = {"CD",     "ECHO",     "PATH",   "WHY",      "PROMPT",
-                                      "ASK",    "FAILAT",   "STACK",  "SET",      "GET",
-                                      "UNSET",  "SETENV",   "GETENV", "UNSETENV", "RUN",
-                                      "NEWSHELL", "NEWCLI", "ENDCLI", "ENDSHELL",
-                                      "RESIDENT", "AMIGAPART", "ALIAS", "UNALIAS"};
-    for (const char* name : kNames) {
-        if (eq_nocase(word, name)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool parse_u32_decimal(const char* s, u32& out) {
     if (s == nullptr || *s == '\0') {
         return false;
@@ -215,6 +201,41 @@ void ShellCommands::emit_line(const char* text) const {
     emit(buf);
 }
 
+const ShellCommands::Builtin* ShellCommands::find_builtin(const char* word) {
+    using S = ShellCommands;
+    static constexpr Builtin kBuiltins[] = {
+        {"ALIAS", [](S& s, const char* a) { s.cmd_alias(a); }},
+        {"AMIGAPART", [](S& s, const char* a) { s.cmd_amigapart(a); }},
+        {"ASK", [](S& s, const char* a) { s.cmd_ask(a); }},
+        {"CD", [](S& s, const char* a) { s.cmd_cd(a); }},
+        {"ECHO", [](S& s, const char* a) { s.cmd_echo(a); }},
+        {"ENDCLI", [](S& s, const char*) { s.cmd_endcli(); }},
+        {"ENDSHELL", [](S& s, const char*) { s.cmd_endcli(); }},
+        {"FAILAT", [](S& s, const char* a) { s.cmd_failat(a); }},
+        {"GET", [](S& s, const char* a) { s.cmd_get_var(a, false); }},
+        {"GETENV", [](S& s, const char* a) { s.cmd_get_var(a, true); }},
+        {"NEWCLI", [](S& s, const char* a) { s.cmd_newshell(a); }},
+        {"NEWSHELL", [](S& s, const char* a) { s.cmd_newshell(a); }},
+        {"PATH", [](S& s, const char* a) { s.cmd_path(a); }},
+        {"PROMPT", [](S& s, const char* a) { s.cmd_prompt(a); }},
+        {"RESIDENT", [](S& s, const char* a) { s.cmd_resident(a); }},
+        {"RUN", [](S& s, const char* a) { s.cmd_run(a); }},
+        {"SET", [](S& s, const char* a) { s.cmd_set_var(a, false); }},
+        {"SETENV", [](S& s, const char* a) { s.cmd_set_var(a, true); }},
+        {"STACK", [](S& s, const char* a) { s.cmd_stack(a); }},
+        {"UNALIAS", [](S& s, const char* a) { s.cmd_unalias(a); }},
+        {"UNSET", [](S& s, const char* a) { s.cmd_unset_var(a, false); }},
+        {"UNSETENV", [](S& s, const char* a) { s.cmd_unset_var(a, true); }},
+        {"WHY", [](S& s, const char*) { s.cmd_why(); }},
+    };
+    for (const Builtin& builtin : kBuiltins) {
+        if (eq_nocase(word, builtin.name)) {
+            return &builtin;
+        }
+    }
+    return nullptr;
+}
+
 bool ShellCommands::run(const char* word, const char* args) {
     if (dos_ == nullptr || word == nullptr) {
         return false;
@@ -233,88 +254,8 @@ bool ShellCommands::run(const char* word, const char* args) {
         cmd_avail(a);
         return true;
     }
-    if (eq_nocase(word, "RUN")) {
-        cmd_run(a);
-        return true;
-    }
-    if (eq_nocase(word, "NEWSHELL") || eq_nocase(word, "NEWCLI")) {
-        cmd_newshell(a);
-        return true;
-    }
-    if (eq_nocase(word, "ENDCLI") || eq_nocase(word, "ENDSHELL")) {
-        cmd_endcli();
-        return true;
-    }
-    if (eq_nocase(word, "AMIGAPART")) {
-        cmd_amigapart(a);
-        return true;
-    }
-    if (eq_nocase(word, "RESIDENT")) {
-        cmd_resident(a);
-        return true;
-    }
-    if (eq_nocase(word, "CD")) {
-        cmd_cd(a);
-        return true;
-    }
-    if (eq_nocase(word, "ECHO")) {
-        cmd_echo(a);
-        return true;
-    }
-    if (eq_nocase(word, "PATH")) {
-        cmd_path(a);
-        return true;
-    }
-    if (eq_nocase(word, "WHY")) {
-        cmd_why();
-        return true;
-    }
-    if (eq_nocase(word, "PROMPT")) {
-        cmd_prompt(a);
-        return true;
-    }
-    if (eq_nocase(word, "ASK")) {
-        cmd_ask(a);
-        return true;
-    }
-    if (eq_nocase(word, "FAILAT")) {
-        cmd_failat(a);
-        return true;
-    }
-    if (eq_nocase(word, "STACK")) {
-        cmd_stack(a);
-        return true;
-    }
-    if (eq_nocase(word, "ALIAS")) {
-        cmd_alias(a);
-        return true;
-    }
-    if (eq_nocase(word, "UNALIAS")) {
-        cmd_unalias(a);
-        return true;
-    }
-    if (eq_nocase(word, "SETENV")) {
-        cmd_set_var(a, true);
-        return true;
-    }
-    if (eq_nocase(word, "GETENV")) {
-        cmd_get_var(a, true);
-        return true;
-    }
-    if (eq_nocase(word, "UNSETENV")) {
-        cmd_unset_var(a, true);
-        return true;
-    }
-    if (eq_nocase(word, "SET")) {
-        cmd_set_var(a, false);
-        return true;
-    }
-    if (eq_nocase(word, "GET")) {
-        cmd_get_var(a, false);
-        return true;
-    }
-    if (eq_nocase(word, "UNSET")) {
-        cmd_unset_var(a, false);
+    if (const Builtin* builtin = find_builtin(word); builtin != nullptr) {
+        builtin->run(*this, a);
         return true;
     }
     return false;
@@ -687,7 +628,7 @@ void ShellCommands::cmd_run(const char* args) {
         cmd_avail(p);
         return;
     }
-    if (is_builtin_word(word)) {
+    if (find_builtin(word) != nullptr) {
         // TODO: run the shell's own commands in the background as well.
         emit(FailureText::cannot_run(args, false).end_line().text());
         dos_->set_return_code(kCannotRunCode);

@@ -766,6 +766,36 @@ void run_starts_a_background_cli() {
     CHECK_EQ(g_dos.last_return_code(), 0u);
 }
 
+// Run cannot start the shell's own commands, and knows each one that Resident
+// lists. Avail, Execute and the dot words go other ways.
+void run_knows_every_internal_command() {
+    Rig rig;
+    std::string listed;
+    ShellCommands lister(g_dos, print_sink, &listed);
+    CHECK(lister.run("resident", ""));
+    u32 seen = 0;
+    for (usize at = 0; at < listed.size();) {
+        const usize end = listed.find('\n', at);
+        CHECK(end != std::string::npos);
+        const std::string line = listed.substr(at, end - at);
+        at = end + 1;
+        if (!line.ends_with("INTERNAL")) {
+            continue;
+        }
+        const std::string name = line.substr(0, line.find(' '));
+        if (name[0] == '.' || name == "Avail" || name == "Execute") {
+            continue;
+        }
+        std::string out;
+        ShellCommands cmds(g_dos, print_sink, &out);
+        CHECK(cmds.run("run", name.c_str()));
+        CHECK(out == name + ": Unknown command\n");
+        CHECK_EQ(g_dos.last_return_code(), 10u);
+        ++seen;
+    }
+    CHECK_EQ(seen, 22u);
+}
+
 struct NewShellHook {
     u32 calls = 0;
     std::string args;
@@ -1179,6 +1209,7 @@ int main() {
     local_variable_builtins();
     the_result_is_kept_in_variables();
     run_starts_a_background_cli();
+    run_knows_every_internal_command();
     newshell_calls_the_hook();
     newshell_without_a_hook_fails();
     endcli_ends_the_boot_shell();
