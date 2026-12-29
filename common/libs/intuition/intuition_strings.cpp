@@ -397,6 +397,14 @@ StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte) {
     return key;
 }
 
+// The Modes of the SGWork: those the gadget's StringExtend asks for, 0 without
+// one, and SGM_LONGINT for a number.
+u32 edit_modes(Bus& b, u32 gadget, u32 extend) {
+    const bool long_int = (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0;
+    return (extend != 0 ? b.r32(extend + ndk::sex_InitialModes) : 0) |
+           (long_int ? reaction::SGM_LONGINT : 0);
+}
+
 }
 
 // What Intuition's own hook does with a key: the usual editing, on the
@@ -477,6 +485,7 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     b.w32(work + reaction::sgw_StringInfo, si);
     b.w32(work + reaction::sgw_WorkBuffer, text);
     b.w32(work + reaction::sgw_PrevBuffer, buffer);
+    b.w32(work + reaction::sgw_Modes, edit_modes(b, gadget, string_extend(b, gadget)));
     b.w32(work + reaction::sgw_IEvent, event != 0 ? event : work + kEventAt);
     b.w16(work + reaction::sgw_Code, ends_cursor_key ? 0 : byte);
     b.w16(work + reaction::sgw_NumChars, count);

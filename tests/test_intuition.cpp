@@ -29,6 +29,7 @@
 #include "libs/chrome/chrome_skins.hpp"
 #include "libs/chrome_palette.hpp"
 #include "libs/display_modes.hpp"
+#include "libs/intuition/sghooks_ndk.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
 #include "libs/raster.hpp"
 #include "libs/utility/utility.hpp"
@@ -6868,6 +6869,26 @@ void a_global_hook_edits_string_gadgets() {
     q.type("x");
     CHECK_EQ(r.get16(kHeard), r.get16(q.string[0] + si_MaxChars) - 1u);
     r.put16(q.string[0] + si_NumChars, count);
+
+    // Its Modes are those the gadget's StringExtend asks for, with
+    // SGM_LONGINT for a number.
+    const u16 modes[] = {0x23EA, 0x0010, kHeard >> 16, kHeard & 0xFFFF,  // move.l sgw_Modes(a2)
+                         0x7001, 0x4E75};                                // moveq #1,d0; rts
+    put_code(modes, 6);
+    r.put32(kHeard, 0xFFFFFFFF);
+    q.type("x");
+    CHECK_EQ(r.get32(kHeard), 0u);
+    const u32 extend = r.exec.raw_alloc(StringExtend_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    r.put32(extend + sex_InitialModes, SGM_NOFILTER);
+    r.put32(q.string[0] + si_Extension, extend);
+    r.put16(q.text[0] + gg_Flags, GFLG_GADGHCOMP | GFLG_STRINGEXTEND);
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE | GACT_LONGINT);
+    q.type("x");
+    CHECK_EQ(r.get32(kHeard), SGM_NOFILTER | reaction::SGM_LONGINT);
+    r.put32(q.string[0] + si_Extension, 0);
+    r.put16(q.text[0] + gg_Flags, GFLG_GADGHCOMP);
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    r.exec.raw_free(extend, StringExtend_SIZEOF);
     put_code(passes, 6);
 
     // Return ends the editing, as it does without a hook.
