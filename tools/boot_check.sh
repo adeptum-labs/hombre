@@ -160,6 +160,11 @@
 # tools/qmp_screendump.py. The HMP socket allows one client and boot_check
 # holds it, so a second client needs its own socket.
 #
+# --host-waits <file> notes in <file>, for as long as the machine runs, how
+# long the host kept each of its processors waiting for one to run on, for
+# tools/host_waits.py waited: what tells a processor that the host held up
+# from one that the kernel did.
+#
 # --reboot lets a machine reset start the machine again, where QEMU otherwise
 # stops at it (-no-reboot), so a check can follow the boot after a reset.
 # --timeout <seconds> gives a run that boots several times longer than the
@@ -179,7 +184,7 @@
 # apart.
 set -euo pipefail
 
-usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--qmp] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--res <W>x<H>] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
+usage="usage: $0 [--bios] [--machine q35|pc] [--memory <size>] [--cpu <model>] [--no-pit] [--no-hpet] [--no-ps2] [--no-kernel] [--no-gop] [--net | --net-echo] [--hostfwd <spec>]... [--boot-usb | --boot-usb-file <file> | --boot-usb-ehci | --boot-hdf <file>] [--fault-test <n>] [--image <name>] [--smp <n>[,<option>...]] [--disk <file> | --no-disk] [--disk1 <file> | --disk1-rw <file>] [--disk2 <file>] [--disk3 <file>] [--swappable] [--qmp] [--hdf <file> [--hdf-bus ahci|ide|nvme|nvme4k] [--hdf-bootindex <n>]] [--usb-kbd] [--usb-device <spec>]... [--usb-storage <file> | --usb-storage-4k <file>] [--usb-storage-ehci <file>] [--usb-ehci] [--no-startup] [--keys <names>] [--mouse-after <marker> --mouse <commands>] [--hmp-after <marker> <commands>]... [--run-after <marker> <command>]... [--sound <wav>] [--vram] [--res <W>x<H>] [--host-waits <file>] [--reboot] [--timeout <seconds>] [--absent <marker>]... [--after <marker>]... <marker>..."
 timeout_seconds=60
 ovmf_dir=/usr/share/OVMF
 tools_dir="$(dirname "$0")"
@@ -241,6 +246,7 @@ vram=false
 res=
 no_gop=false
 reboot_args=(-no-reboot)
+host_waits=
 absent=()
 after=()
 while [[ ${1:-} == --* ]]; do
@@ -401,6 +407,11 @@ while [[ ${1:-} == --* ]]; do
         --res)
             [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]] || { echo "$usage" >&2; exit 2; }
             res=$2
+            shift
+            ;;
+        --host-waits)
+            [[ $# -ge 2 && $2 != --* && -n $2 ]] || { echo "$usage" >&2; exit 2; }
+            host_waits=$2
             shift
             ;;
         --reboot) reboot_args=() ;;
@@ -693,13 +704,18 @@ fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" \
+qemu-system-x86_64 -name hombre,debug-threads=on -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" \
     "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
     "${sound_args[@]}" "${monitor_args[@]}" &
 qemu_pid=$!
 trap 'kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; if declare -F kill_run_steps > /dev/null; then kill_run_steps; fi; rm -f "$monitor_socket" "$qmp_socket" "$ovmf_vars"' EXIT
+
+# It ends by itself once QEMU has.
+if [[ -n $host_waits ]]; then
+    python3 -I "$tools_dir/host_waits.py" record "$qemu_pid" "$serial_log" "$host_waits" &
+fi
 
 # Sends one HMP command, then waits 0.25 s. Every command goes over one
 # connection to the monitor, opened by the first: a connection per command

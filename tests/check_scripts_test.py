@@ -20,7 +20,8 @@
 # Website: https://www.adeptum.se
 # Contact: info@adeptum.se
 """Tests of tools/check_gates.py, tools/check_fd_regs.py,
-tools/ppm_isolated.py, tools/ppm_moved.py and tools/pace_check.sh."""
+tools/ppm_isolated.py, tools/ppm_moved.py, tools/pace_check.sh and
+tools/host_waits.py."""
 import os
 import shutil
 import subprocess
@@ -385,6 +386,91 @@ class PaceCheck(unittest.TestCase):
     def test_another_failure_after_counts_out_of_range_is_final(self):
         result, boots = self.run_pace(OUT_OF_RANGE, "1|panic: here\\n", PASSED)
         self.assertEqual((result.returncode, boots), (1, 2), result.stderr)
+
+
+class HostWaits(unittest.TestCase):
+    """The log has a line a second, and the host kept processor 1 waiting for
+    300 ms before line 3 and 2 ms before every other."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.waits = os.path.join(self.dir, "waits")
+        self.log = os.path.join(self.dir, "log")
+        waited = 0
+        with open(self.waits, "w", encoding="utf-8") as out:
+            for tenth in range(100):
+                if tenth % 10 == 5:
+                    waited += 300000 if tenth == 25 else 2000
+                print(5000 + tenth * 100, tenth // 10, 0, waited, file=out)
+
+    def run_tool(self, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "host_waits.py"), *args],
+                              capture_output=True, text=True)
+
+    def waited(self, line, cpu, span_ms):
+        result = self.run_tool("waited", self.waits, str(line), str(cpu), str(span_ms))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(result.stdout)
+
+    def test_the_wait_is_of_the_time_before_the_line(self):
+        self.assertEqual(self.waited(3, 1, 1000), 300000)
+        self.assertEqual(self.waited(4, 1, 1000), 2000)
+        self.assertEqual(self.waited(4, 1, 2000), 302000)
+
+    def test_the_wait_is_of_the_processor_named(self):
+        self.assertEqual(self.waited(3, 0, 1000), 0)
+
+    def test_a_line_or_processor_without_a_sample_was_not_kept_waiting(self):
+        self.assertEqual(self.waited(50, 1, 1000), 0)
+        self.assertEqual(self.waited(3, 2, 1000), 0)
+
+    def test_a_processor_that_started_later_counts_from_nothing(self):
+        with open(self.waits, "w", encoding="utf-8") as out:
+            out.write("1000 0 5\n2000 1 5 70\n")
+        self.assertEqual(self.waited(1, 1, 1000), 70)
+
+    def test_threads_that_start_after_the_recorder_are_noted(self):
+        machine = """
+import threading, time
+def run(name):
+    with open("/proc/thread-self/comm", "w") as comm:
+        comm.write(name)
+    time.sleep(1)
+for cpu in range(2):
+    threading.Thread(target=run, args=("CPU %d/KVM" % cpu,)).start()
+    time.sleep(0.4)
+"""
+        with open(self.log, "w", encoding="utf-8") as out:
+            out.write("a line\n")
+        with subprocess.Popen([sys.executable, "-I", "-c", machine]) as started:
+            result = self.run_tool("record", str(started.pid), self.log, self.waits)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self.waits, encoding="utf-8") as text:
+            rows = [row.split() for row in text]
+        self.assertEqual({row[1] for row in rows}, {"1"})
+        self.assertEqual(max(len(row) for row in rows), 4)
+
+    def held(self, cpu, ms, what="was held for {} ms with interrupts on"):
+        with open(self.log, "w", encoding="utf-8") as out:
+            out.write("smp: 2 cpus\nshell: ready\nwatchdog: cpu %d %s\nend\n"
+                      % (cpu, what.format(ms)))
+        return self.run_tool("held", self.log, self.waits)
+
+    def test_a_stall_the_host_caused_is_no_fault(self):
+        self.assertEqual(self.held(1, 1250).returncode, 0)
+        self.assertEqual(
+            self.held(1, 1250, "has had interrupts off for {} ms, at rip 0x10").returncode, 0)
+
+    def test_a_stall_the_host_did_not_cause_fails(self):
+        result = self.held(1, 1310)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("watchdog: cpu 1 was held for 1310 ms", result.stderr)
+        self.assertEqual(self.held(0, 1001).returncode, 1)
+
+    def test_a_hang_fails_whatever_the_host_did(self):
+        self.assertEqual(
+            self.held(1, 1250, "hung with interrupts off for {} ms at rip 0x10").returncode, 1)
 
 
 if __name__ == "__main__":
