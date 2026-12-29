@@ -55,6 +55,8 @@ constexpr FunctionDef kCreateMenusA{gadtools_lvo::CreateMenusA, "CreateMenusA",
 constexpr FunctionDef kLayoutMenusA{gadtools_lvo::LayoutMenusA, "LayoutMenusA",
                                     GadToolsNatives::layout_menus, 3,
                                     {Reg::A0, Reg::A1, Reg::A2}, false, 0, true};
+constexpr FunctionDef kFreeMenus{gadtools_lvo::FreeMenus, "FreeMenus",
+                                 GadToolsNatives::free_menus, 1, {Reg::A0}, false, 0, true};
 
 // struct Menu, with the user data gadtools keeps after it.
 constexpr u32 mu_NextMenu = 0;
@@ -137,19 +139,30 @@ void GadToolsNatives::create_menus(void* ctx, Machine& m) {
     native::set_result(m, menu);
 }
 
-void GadToolsNatives::free_menus(void* ctx, Machine& m) {
-    GadTools& g = of(ctx);
-    Bus b(m);
-    const u32 menu = m.cpu.a[0];
-    if (menu == 0) {
+void GadToolsNatives::free_menus(void* ctx, Machine& m) { of(ctx).free_menus_body(m.cpu.a[0]); }
+
+void GadTools::free_menus(u32 menu) {
+    const FunctionSlot& s = slots_[slot_of(gadtools_lvo::FreeMenus)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeMenus, base_, args_of<kFreeMenus>(menu)).state !=
+            CallState::Refused) {
         return;
     }
+    free_menus_body(menu);
+}
+
+// body of: FreeMenus free_menus
+void GadTools::free_menus_body(u32 menu) {
+    if (menu == 0 || machine_ == nullptr || exec_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
     const u32 block = menu - kMenuBlockHeader;
     if (b.r32(block) != kMenuBlockMagic || !b.ok()) {
         LogLine().text("gadtools: FreeMenus of a strip it did not make").send();
         return;
     }
-    g.exec_->free_mem(block, b.r32(block + 4));
+    exec_->free_mem(block, b.r32(block + 4));
 }
 
 // The width in pixels of the guest string at label in the font.

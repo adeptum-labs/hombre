@@ -126,12 +126,14 @@ public:
     // helper: gives the base
     u32 gadtools_base() const { return base_; }
 
-    // CreateMenusA and LayoutMenusA for code that is not the guest's: the
-    // strip made from the NewMenu array at array, and the layout of the
-    // strip starting at menu for the TextFont at font, which is the
-    // default screen's for 0. False for an empty or faulty array.
+    // CreateMenusA, LayoutMenusA and FreeMenus for code that is not the
+    // guest's: the strip made from the NewMenu array at array, the layout of
+    // the strip starting at menu for the TextFont at font, which is the
+    // default screen's for 0, and the end of a strip no window shows any
+    // more. False for an empty or faulty array.
     u32 create_menus(u32 array);  // gate: CreateMenusA
     bool layout_menus(u32 menu, u32 font = 0);  // gate: LayoutMenusA
+    void free_menus(u32 menu);  // gate: FreeMenus
 
     // CreateContext, CreateGadgetA, FreeGadgets and GT_RefreshWindow for
     // code that is not the guest's, with their arguments and results.
@@ -232,6 +234,7 @@ private:
 
     u32 create_menus_body(u32 array);
     bool layout_menus_body(u32 menu, u32 font);
+    void free_menus_body(u32 menu);
     u32 create_context_body(u32 list);
     u32 create_gadget_body(u32 kind, u32 previous, u32 new_gadget, u32 tags);
     bool set_gadget_attrs_body(u32 gadget, u32 window, u32 tags);

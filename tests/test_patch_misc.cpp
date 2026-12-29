@@ -204,6 +204,15 @@ void layout_menus_runs_the_patch() {
     CHECK_EQ(seen.regs.a[2], 0u);
 }
 
+void free_menus_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.gadtools, gadtools_lvo::FreeMenus, seen);
+    g_gadtools.free_menus(0xCCCC);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0xCCCCu);
+}
+
 void load_object_runs_the_patch_with_the_path() {
     Libraries l;
     Seen seen;
@@ -399,6 +408,7 @@ int main() {
     refresh_window_runs_the_patch();
     create_menus_runs_the_patch();
     layout_menus_runs_the_patch();
+    free_menus_runs_the_patch();
     load_object_runs_the_patch_with_the_path();
     default_object_runs_the_patch();
     free_object_runs_the_patch();

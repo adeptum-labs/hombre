@@ -539,6 +539,13 @@ void free_menus_returns_memory_and_rejects_foreign_strips() {
     CHECK_EQ(gt_call(r, g, gadtools_lvo::FreeMenus), ExitReason::Halt);
     CHECK_EQ(avail_mem(r), before);
 
+    // So does the call Hombre's own code makes.
+    const u32 own = g.create_menus(kNewMenus);
+    CHECK(own != 0);
+    g.free_menus(own);
+    g.free_menus(0);
+    CHECK_EQ(avail_mem(r), before);
+
     r.cpu().a[0] = kFakeMenu;
     CHECK_EQ(gt_call(r, g, gadtools_lvo::FreeMenus), ExitReason::Halt);
     CHECK(logged("gadtools: FreeMenus of a strip it did not make"));
