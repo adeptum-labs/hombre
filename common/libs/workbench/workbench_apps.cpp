@@ -76,6 +76,9 @@ constexpr u16 AMTYPE_APPMENUITEM = 9;
 void Workbench::keep_app_icons(void* ctx) {
     Workbench& w = *static_cast<Workbench*>(ctx);
     for (const App& app : w.apps_) {
+        if (app.port != 0) {
+            w.exec_->keep_block_at(app.port);
+        }
         const IconEntry* icon = app.kind == AppKind::Icon ? w.find_icon(app.icon) : nullptr;
         if (icon != nullptr) {
             w.exec_->keep_block_at(icon->object);
@@ -84,6 +87,10 @@ void Workbench::keep_app_icons(void* ctx) {
 }
 
 u32 Workbench::record_app(AppKind kind, u32 id, u32 user, u32 port) {
+    // There is no Workbench to join before it opens or after it quit.
+    if (reply_port_ == 0) {
+        return 0;
+    }
     if (!apps_.reserve()) {
         LogLine().text("workbench: application table full").send();
         return 0;

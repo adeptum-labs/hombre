@@ -1125,8 +1125,9 @@ bool Workbench::close_for_reset() {
 bool Workbench::quit() {
     reap_tools();
     // A program that registered an application icon, window or menu item
-    // would lose it.
-    if (desktop_open_ && (!tools_.empty() || !apps_.empty())) {
+    // would lose it, and one that still has an AppMessage would reply it to
+    // a port that is gone.
+    if (desktop_open_ && (!tools_.empty() || !apps_.empty() || !app_messages_.empty())) {
         constexpr char kRunning[] = "Cannot quit while programs are using\nthe Workbench";
         LogLine().text("workbench: cannot quit, programs are using it").send();
         show_requester("Workbench Request", kRunning);

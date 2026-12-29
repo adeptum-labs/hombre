@@ -1767,8 +1767,9 @@ void a_disk_without_a_file_system_shows_an_ndos_icon() {
     CHECK_EQ(r.find_icon("DF1:NDOS"), Workbench::kNoIcon);
 }
 
-// The DiskObject an AppIcon shows stays when the system monitor ends the
-// program it came from: the Workbench still draws it.
+// The DiskObject an AppIcon shows and the port of its messages stay when
+// the system monitor ends the program they came from: the Workbench still
+// draws the one and sends to the other.
 void an_app_icons_object_outlives_an_ended_program() {
     Rig r;
     r.workbench.open_desktop();
@@ -1782,12 +1783,14 @@ void an_app_icons_object_outlives_an_ended_program() {
     r.put32(kStack - 4, 0x1804);
     r.m.cpu.a[7] = kStack - 4;
     g_exec.claim_for_program(object, 64);
+    const u32 port = g_exec.create_port();
+    g_exec.claim_for_program(port, MP_SIZE);
     r.m.cpu.a[7] = kStack;
     const u32 name = kData + 0x400;
     for (u32 i = 0; i < 5; ++i) {
         r.put8(name + i, static_cast<u32>("App\0"[i]));
     }
-    CHECK(r.workbench.add_app_icon(9, 0x22, name, 0, 0, object, 0) != 0);
+    CHECK(r.workbench.add_app_icon(9, 0x22, name, port, 0, object, 0) != 0);
 
     r.put16(0x1000, 0x60FE);
     g_jit.flush();
@@ -1795,7 +1798,9 @@ void an_app_icons_object_outlives_an_ended_program() {
     r.m.cpu.pc = 0x1000;
     CHECK_EQ(g_jit.run(100), ExitReason::Stopped);
     g_exec.end_program(task);
-    CHECK(logged("exec: freed 0 blocks, 0 bytes, of an ended program; kept 1"));
+    CHECK(logged("exec: freed 0 blocks, 0 bytes, of an ended program; kept 2"));
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK_EQ(r.workbench.app_messages().size(), 1u);
 }
 
 void app_registrations_add_and_remove() {
@@ -6548,6 +6553,38 @@ void quit_waits_for_registrations() {
     CHECK(r.workbench.quit());
 }
 
+void quit_waits_for_the_replies_of_app_messages() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", port, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.remove_app_icon(handle));
+    CHECK(!r.workbench.quit());
+    CHECK(g_exec.reply_message(take_app_message(r, port, 8, 9, 0x22, 0)));
+    r.workbench.pump();
+    CHECK(r.workbench.quit());
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
+void nothing_registers_without_a_desktop() {
+    Rig r;
+    const u32 object = g_icon.default_object(kWBDisk);
+    const auto refused = [&] {
+        CHECK_EQ(r.workbench.add_app_window(7, 0x11, 0, 0, 0), 0u);
+        CHECK_EQ(add_app_icon(r, "App", 0, object), 0u);
+        CHECK_EQ(r.workbench.add_app_menu_item(11, 0x33, 0, 0, 0), 0u);
+        CHECK(r.workbench.apps().empty());
+    };
+    refused();
+    r.workbench.open_desktop();
+    CHECK(r.workbench.quit());
+    refused();
+    g_icon.free_object(object);
+}
+
 void reset_wb_reopens_the_windows() {
     Rig r;
     r.workbench.open_desktop();
@@ -9842,6 +9879,8 @@ int main() {
     quit_closes_the_desktop_and_it_can_open_again();
     quit_waits_for_the_programs_it_started();
     quit_waits_for_registrations();
+    quit_waits_for_the_replies_of_app_messages();
+    nothing_registers_without_a_desktop();
     reset_wb_reopens_the_windows();
     leave_out_keeps_an_icon_on_the_root_window();
     a_left_out_icon_follows_its_file();
