@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../../latin1.hpp"
 #include "../../boopsi/boopsi.hpp"
 #include "../../chrome/chrome_amiga.hpp"
 #include "../../exec/exec.hpp"
@@ -404,11 +405,7 @@ struct GadgetCommon {
 };
 
 // The character typed, without its case.
-constexpr u8 key_fold(u32 c) {
-    return static_cast<u8>((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7)
-                               ? c + 0x20
-                               : c);
-}
+constexpr u8 key_fold(u32 c) { return latin1_lower(static_cast<u8>(c)); }
 
 // The characters of a label without the mark of its key, and where that is.
 struct KeyText {

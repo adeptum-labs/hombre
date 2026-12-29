@@ -23,6 +23,7 @@
 
 #include "utility.hpp"
 
+#include "../../latin1.hpp"
 #include "../tags.hpp"
 
 namespace hombre {
@@ -143,17 +144,9 @@ u32 days_in_month(i64 y, i64 m) {
 
 // --- case ----------------------------------------------------------------------
 
-// ISO 8859-1: a-z and the accented letters but the division sign; the
-// lowercase y with diaeresis has no uppercase form in the set.
-u32 upper(u32 c) {
-    c &= 0xFF;
-    return (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7) ? c - 0x20 : c;
-}
-
-u32 lower(u32 c) {
-    c &= 0xFF;
-    return (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ? c + 0x20 : c;
-}
+// Of a register's value the low byte alone counts.
+u32 upper(u32 c) { return latin1_upper(static_cast<u8>(c)); }
+u32 lower(u32 c) { return latin1_lower(static_cast<u8>(c)); }
 
 // Compares at most count characters of two guest strings without regard to
 // case: the difference of the first pair that differs, 0 if none does.

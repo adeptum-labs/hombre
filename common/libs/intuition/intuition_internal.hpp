@@ -26,6 +26,7 @@
 #include "intuition.hpp"
 
 #include "../../hardware/video_timing.hpp"
+#include "../../latin1.hpp"
 #include "../chrome/chrome.hpp"
 #include "../chrome/sysimage.hpp"
 #include "../chrome_palette.hpp"
@@ -292,12 +293,6 @@ inline u32 copy_title(Bus& b, Exec& exec, u32 src, u32& bytes) {
     }
     bytes = length + 1;
     return at;
-}
-
-// The small letter of one in either case, among those of Latin-1.
-constexpr u8 lower_case(u8 c) {
-    const bool upper = (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7);
-    return upper ? static_cast<u8>(c + 0x20) : c;
 }
 
 constexpr i32 smaller(i32 a, i32 b) { return a < b ? a : b; }

@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../latin1.hpp"
 #include "../dos/dos.hpp"
 #include "../gfx.hpp"
 #include "../graphics/graphics.hpp"
@@ -295,12 +296,7 @@ constexpr u32 kIndirect = 0x8000;
 constexpr u32 kFileIdent = 0x80001001;
 constexpr u32 kEngine = 0x80009002;
 
-inline u8 folded(char c) {
-    const u8 code = static_cast<u8>(c);
-    const bool capital = (code >= 'A' && code <= 'Z') ||
-                         (code >= 0xC0 && code <= 0xDE && code != 0xD7);
-    return capital ? static_cast<u8>(code + 32) : code;
-}
+inline u8 folded(char c) { return latin1_lower(static_cast<u8>(c)); }
 
 // Below, at or above 0 as a sorts before, with or after b, letter case aside.
 inline i32 compare(const char* a, const char* b) {

@@ -23,6 +23,7 @@
 
 #include "arexx.hpp"
 
+#include "../../../latin1.hpp"
 #include "../../dos/dos_lvo.hpp"
 #include "../../dos/dos_ndk.hpp"
 #include "../../exec/exec_lvo.hpp"
@@ -65,12 +66,6 @@ constexpr u32 ERR10_014 = 14;  // required library not found
 constexpr u32 kDosRdArgs = 2;    // DOS_RDARGS
 constexpr u32 kNoPrompt = 4;     // RDAF_NOPROMPT
 
-u8 upper(u8 c) {
-    return (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7)
-               ? static_cast<u8>(c - 0x20)
-               : c;
-}
-
 bool blank(u8 c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
 u32 past_blanks(const Chars& line, u32 at) {
@@ -93,7 +88,7 @@ bool make_upper(Chars& chars) {
     if (!made.start(chars.size(), out)) {
         return false;
     }
-    std::transform(chars.data(), chars.data() + chars.size(), out, upper);
+    std::transform(chars.data(), chars.data() + chars.size(), out, latin1_upper);
     chars = std::move(made);
     return true;
 }
@@ -517,7 +512,8 @@ u32 ARexx::find_command(Bus& b, u32 table, const u8* word, u32 length) {
         }
         u32 same = 0;
         while (same < length &&
-               upper(static_cast<u8>(b.r8(name + same))) == upper(word[same]) && b.ok()) {
+               latin1_upper(static_cast<u8>(b.r8(name + same))) == latin1_upper(word[same]) &&
+               b.ok()) {
             ++same;
         }
         if (same == length && b.r8(name + length) == 0 && b.ok()) {

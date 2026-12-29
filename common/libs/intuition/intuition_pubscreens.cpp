@@ -50,8 +50,8 @@ constexpr char kWorkbench[] = "Workbench";
 // letters.
 bool same_name(Bus& b, u32 one, u32 other) {
     for (u32 i = 0;; ++i) {
-        const u8 c = lower_case(static_cast<u8>(b.r8(one + i)));
-        const u8 d = lower_case(static_cast<u8>(b.r8(other + i)));
+        const u8 c = latin1_lower(static_cast<u8>(b.r8(one + i)));
+        const u8 d = latin1_lower(static_cast<u8>(b.r8(other + i)));
         if (c != d || !b.ok()) {
             return false;
         }

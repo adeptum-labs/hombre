@@ -23,6 +23,7 @@
 
 #include "edit_gadget.hpp"
 
+#include "../../../latin1.hpp"
 #include "../../graphics/graphics.hpp"
 #include "../../input_device/input_device.hpp"
 #include "../../intuition/intuition.hpp"
@@ -66,12 +67,6 @@ constexpr u8 kVeil = '*';
 
 constexpr i32 kLeast = std::numeric_limits<i32>::min();
 constexpr i32 kGreatest = std::numeric_limits<i32>::max();
-
-u8 upper(u8 c) {
-    return (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7)
-               ? static_cast<u8>(c - 0x20)
-               : c;
-}
 
 bool control(u8 c) { return c < 0x20 || (c >= 0x7F && c < 0xA0); }
 
@@ -1086,7 +1081,7 @@ void EditGadget::take_paste(Bus& b, u32 object, u32 msg) {
     for (u32 i = 0; i < text.size() && text[i] != '\n' && text[i] != '\r' && text[i] != 0; ++i) {
         const u8 c = text[i] == '\t' ? u8{' '} : text[i];
         if (!control(c)) {
-            (void)line.push_back(all ? upper(c) : c);
+            (void)line.push_back(all ? latin1_upper(c) : c);
         }
     }
     if (!line.empty()) {
@@ -1243,7 +1238,7 @@ EditGadget::Ending EditGadget::key(Bus& b, u32 object, u32 msg) {
     if (r == nullptr) {
         return {};
     }
-    typed = r->hook_type == SHK_UPPERCASE ? upper(typed) : typed;
+    typed = r->hook_type == SHK_UPPERCASE ? latin1_upper(typed) : typed;
     return edit(r->edit.replacing() ? EO_REPLACECHAR : EO_INSERTCHAR,
                 [](TextEdit& e, const u8* c, u32) { e.insert(c[0]); }, &typed, 1);
 }

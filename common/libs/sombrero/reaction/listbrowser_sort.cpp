@@ -23,6 +23,8 @@
 
 #include "listbrowser.hpp"
 
+#include "../../../latin1.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -40,12 +42,6 @@ namespace {
 
 constexpr u32 kNoKey = 0xFFFFFFFF;
 constexpr u32 kPrefix = 8;
-
-// Letters without their case, Latin-1's included.
-u8 folded(u8 c) {
-    const bool capital = (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7);
-    return capital ? static_cast<u8>(c + 0x20) : c;
-}
 
 i32 order_of(auto a, auto b) { return a < b ? -1 : a > b ? 1 : 0; }
 
@@ -76,7 +72,7 @@ bool ListBrowser::read_keys(const Record& r, Sorting& s) const {
         Bus b(*machine_);
         bool ended = cell.text == 0;
         for (u32 i = 0; i < kPrefix; ++i) {
-            const u8 c = ended ? u8{0} : folded(b.r8(cell.text + i));
+            const u8 c = ended ? u8{0} : latin1_lower(b.r8(cell.text + i));
             ended = ended || c == 0 || !b.ok();
             key.begins = key.begins << 8 | (ended ? 0 : c);
         }
@@ -120,8 +116,8 @@ i32 ListBrowser::compare(Sorting& s, const Key& a, const Key& b) {
         result = order_of(a.begins, b.begins);
         Bus bus(*machine_);
         for (u32 i = kPrefix; result == 0 && (a.begins & 0xFF) != 0 && i < kMostText; ++i) {
-            const u8 one = folded(bus.r8(a.text + i));
-            result = order_of(one, folded(bus.r8(b.text + i)));
+            const u8 one = latin1_lower(bus.r8(a.text + i));
+            result = order_of(one, latin1_lower(bus.r8(b.text + i)));
             if (one == 0 || !bus.ok()) {
                 break;
             }

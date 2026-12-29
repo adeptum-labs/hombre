@@ -455,13 +455,13 @@ bool Intuition::find_command(u16 code, u16 qualifier, MenuPick& pick) {
     }
     constexpr u16 kNotTyped = IEQUALIFIER_LCOMMAND | IEQUALIFIER_RCOMMAND | IEQUALIFIER_LALT |
                               IEQUALIFIER_RALT | IEQUALIFIER_REPEAT;
-    const u8 key = lower_case(keymaps_->key_character(
+    const u8 key = latin1_lower(keymaps_->key_character(
         static_cast<u16>(code & ~IECODE_UP_PREFIX), static_cast<u16>(qualifier & ~kNotTyped)));
     if (key == 0) {
         return false;
     }
     const auto has_key = [key](const menu_layout::Item& item) {
-        return item.enabled() && item.commseq() && lower_case(item.command) == key;
+        return item.enabled() && item.commseq() && latin1_lower(item.command) == key;
     };
     MenuMode& m = menu_;
     const u32 titles = read_menu_titles(b, strip, m.titles, menu_layout::kMaxTitles);

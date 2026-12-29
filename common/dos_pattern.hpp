@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "latin1.hpp"
 #include "types.hpp"
 
 namespace hombre {
@@ -56,17 +57,9 @@ inline constexpr u8 kPatClassEnd = 0x0E;
 inline constexpr u8 kPatClassRange = 0x0F;
 inline constexpr u8 kPatClassLit = 0x01;
 
-inline constexpr u8 dos_to_upper(u8 c) {
-    return ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7))
-               ? static_cast<u8>(c - 0x20)
-               : c;
-}
+inline constexpr u8 dos_to_upper(u8 c) { return latin1_upper(c); }
 
-inline constexpr u8 dos_to_lower(u8 c) {
-    return ((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7))
-               ? static_cast<u8>(c + 0x20)
-               : c;
-}
+inline constexpr u8 dos_to_lower(u8 c) { return latin1_lower(c); }
 
 inline constexpr bool dos_chars_equal(u8 a, u8 b, bool no_case) {
     if (!no_case) {
