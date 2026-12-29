@@ -62,8 +62,8 @@ constinit bool scrolled = false;
 // CPU that finds it taken drops the character from the screen instead.
 constinit u32 painting = 0;
 
-void mirror_char(char c) {
-    ring.put(c);
+// The screen's part of a character, which the ring already has.
+void show_char(char c) {
     if (!__atomic_load_n(&drawing, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&scrolled, __ATOMIC_ACQUIRE)) {
         return;
@@ -76,7 +76,9 @@ void mirror_char(char c) {
     __atomic_store_n(&painting, 0u, __ATOMIC_RELEASE);
 }
 
-// The lines an interrupt writes go into the ring, not onto the screen.
+// The ring gets every character with the port's lock held, so it holds the
+// lines as the port sent them. The lines an interrupt writes stay off the
+// screen.
 void record_char(char c) {
     ring.put(c);
 }
@@ -146,7 +148,7 @@ bool key_down(const u8 report[8]) {
 }
 
 void start() {
-    serial::mirror = &mirror_char;
+    serial::mirror = &show_char;
     serial::record = &record_char;
 }
 
@@ -206,7 +208,7 @@ void stop_drawing() {
 
 void hold() { __atomic_store_n(&toggles, false, __ATOMIC_RELEASE); }
 
-void quiet_mirror() { serial::mirror = &record_char; }
+void quiet_mirror() { serial::mirror = nullptr; }
 
 void key_report(const u8 report[8]) {
     const u8 pages = page_keys(report);

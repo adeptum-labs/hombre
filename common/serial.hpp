@@ -34,11 +34,12 @@ namespace hombre::serial {
 constexpr u16 com1 = 0x3F8;
 constexpr u8 line_status_transmit_empty = 0x20;
 
-// Receives every character written to the port, when set.
+// Shows every character written to the port but those of the lines interrupts
+// write, when set. Called without the lock: it may draw on the screen.
 inline void (*mirror)(char) = nullptr;
 
-// Receives the characters of each line an interrupt writes, which the
-// mirror does not get, when set. It only records them and never waits.
+// Receives every character in the order the port gets them, when set. Called
+// with the lock held: it only records them and never waits.
 inline void (*record)(char) = nullptr;
 
 // A line has been started and not ended, so an interrupt that writes now
@@ -68,6 +69,9 @@ inline volatile bool port_dead = false;
 constexpr u32 kSendTries = 1u << 20;
 
 inline void send(char c) {
+    if (record != nullptr) {
+        record(c);
+    }
     if (port_dead) {
         return;
     }
@@ -112,12 +116,7 @@ struct DrainPort {
         }
     }
 
-    void send(char c) const {
-        if (record != nullptr) {
-            record(c);
-        }
-        serial::send(c);
-    }
+    void send(char c) const { serial::send(c); }
 };
 
 // Called with the lock held, or with the port taken over.
@@ -167,14 +166,8 @@ inline void put_line(const char* line) {
     finish_drain();
     for (; *line; ++line) {
         send(*line);
-        if (record != nullptr) {
-            record(*line);
-        }
     }
     send('\n');
-    if (record != nullptr) {
-        record('\n');
-    }
 }
 
 // A whole line from an interrupt, which only the port and the record get:
