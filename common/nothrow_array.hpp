@@ -120,6 +120,18 @@ public:
 
     void pop_back() { --size_; }
 
+    // Takes out every value pred accepts; the others keep their order.
+    template <typename Pred>
+    void remove_if(Pred pred) {
+        u32 kept = 0;
+        for (u32 i = 0; i < size_; ++i) {
+            if (!pred(values_[i])) {
+                values_[kept++] = values_[i];
+            }
+        }
+        size_ = kept;
+    }
+
     // Empties the array and keeps its room.
     void clear() { size_ = 0; }
 

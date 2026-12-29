@@ -4692,6 +4692,21 @@ void records_of_a_file_are_locked() {
         CHECK_EQ(r.call(dos_lvo::Close, b), DOSTRUE);
     }
 
+    // No memory for one more record is an error, and the handle still closes.
+    r.str(kData + 0x600, "RAM:Rec");
+    const u32 many = r.call(dos_lvo::Open, kData + 0x600, MODE_OLDFILE);
+    const auto take = TableMemory::take;
+    TableMemory::take = [](usize) -> void* { return nullptr; };
+    u32 taken = 0;
+    while (taken < 1000 && r.call(dos_lvo::LockRecord, many, taken, 1, 1, 0) != 0) {
+        ++taken;
+    }
+    TableMemory::take = take;
+    CHECK(taken < 1000);
+    CHECK_EQ(r.io_err(), ERROR_NO_FREE_STORE);
+    CHECK_EQ(r.call(dos_lvo::LockRecord, many, 0, 1, 1, 0), DOSTRUE);
+    CHECK_EQ(r.call(dos_lvo::Close, many), DOSTRUE);
+
     // A handle that is not a file has no records, and no error.
     r.str(kData + 0x600, "NIL:");
     const u32 nil = r.call(dos_lvo::Open, kData + 0x600, MODE_NEWFILE);
@@ -11122,7 +11137,13 @@ void a_record_lock_waits_until_its_timeout() {
     CHECK_EQ(r.call(dos_lvo::LockRecord, b, 0, 10, 0, 5), 0u);
     CHECK_EQ(r.io_err(), ERROR_LOCK_TIMEOUT);
     CHECK(host.now_us >= before + 100000);
+    // The task waits no more, so the record given back does not cut its next
+    // sleep short.
     r.call(dos_lvo::Close, a);
+    const u64 asleep = host.now_us;
+    NativeWait slept;
+    CHECK(g_exec.wait_native(0, 100000, slept));
+    CHECK(host.now_us >= asleep + 100000);
     r.call(dos_lvo::Close, b);
 }
 

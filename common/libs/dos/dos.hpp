@@ -1329,9 +1329,9 @@ private:
         u32 length;
         bool shared;
     };
-    std::vector<RecordLock> record_locks_;
+    NothrowArray<RecordLock> record_locks_;
     // The tasks waiting for a record to be given back.
-    std::vector<u32> record_waiters_;
+    NothrowArray<u32> record_waiters_;
 };
 
 inline u32 Dos::cur_index() const {

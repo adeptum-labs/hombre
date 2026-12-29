@@ -228,7 +228,7 @@ void DosOps::close_slot(Dos& d, u32 slot) {
         d.con_->close(con_port);
     }
     // Closing a handle gives the records it had locked back.
-    std::erase_if(d.record_locks_, [slot](const Dos::RecordLock& r) { return r.slot == slot; });
+    d.record_locks_.remove_if([slot](const Dos::RecordLock& r) { return r.slot == slot; });
     if (!d.record_waiters_.empty()) {
         wake_record_waiters(d);
     }
@@ -1155,9 +1155,16 @@ bool DosOps::take_record(Dos& d, u32 fh, u32 offset, u32 length, u32 mode, u32 t
             error = ERROR_LOCK_TIMEOUT;
             return false;
         }
-        d.record_waiters_.push_back(d.exec_->this_task());
+        const u32 self = d.exec_->this_task();
+        if (!d.record_waiters_.push_back(self)) {
+            error = ERROR_NO_FREE_STORE;
+            return false;
+        }
         NativeWait slept;
-        if (!d.exec_->wait_native(0, deadline - now, slept)) {
+        const bool waited = d.exec_->wait_native(0, deadline - now, slept);
+        // Only a record given back took the task off the list.
+        d.record_waiters_.remove_if([self](u32 task) { return task == self; });
+        if (!waited) {
             error = ERROR_LOCK_TIMEOUT;
             return false;
         }
@@ -1166,7 +1173,10 @@ bool DosOps::take_record(Dos& d, u32 fh, u32 offset, u32 length, u32 mode, u32 t
             return false;
         }
     }
-    d.record_locks_.push_back(Dos::RecordLock{own, offset, length, shared});
+    if (!d.record_locks_.push_back(Dos::RecordLock{own, offset, length, shared})) {
+        error = ERROR_NO_FREE_STORE;
+        return false;
+    }
     return true;
 }
 
@@ -1192,14 +1202,14 @@ bool DosOps::drop_record(Dos& d, u32 fh, u32 offset, u32 length, u32& error) {
         error = ERROR_RECORD_NOT_LOCKED;
         return false;
     }
-    d.record_locks_.erase(held);
+    d.record_locks_.erase(static_cast<u32>(held - d.record_locks_.begin()));
     wake_record_waiters(d);
     return true;
 }
 
 // Everyone waiting looks again; those still kept out wait anew.
 void DosOps::wake_record_waiters(Dos& d) {
-    const std::vector<u32> waiting = std::exchange(d.record_waiters_, {});
+    const NothrowArray<u32> waiting = std::exchange(d.record_waiters_, {});
     for (const u32 task : waiting) {
         d.exec_->wake_native(task);
     }
