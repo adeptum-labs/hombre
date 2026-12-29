@@ -1362,6 +1362,7 @@ void a_removed_task_gives_up_its_visit() {
 
 // struct PubScreenNode (intuition/screens.h).
 constexpr u32 psn_Screen = 14;
+constexpr u32 psn_VisitorCount = 22;
 constexpr u32 psn_SigTask = 24;
 constexpr u32 psn_SigBit = 28;
 
@@ -1441,6 +1442,55 @@ void a_task_that_goes_is_not_told_of_visitors() {
     CHECK_EQ(s.r.get32(shared.node + psn_SigTask), other);
     call(execlib(), exec_lvo::RemTask, {{Reg::A1, other}});
     CHECK_EQ(s.r.get32(shared.node + psn_SigTask), 0u);
+}
+
+// The nodes change under the list's lock alone: a visitor's window that opens
+// while another task holds it is counted once the lock is free.
+void a_visitor_is_counted_once_the_list_is_free() {
+    Scene s(false);
+    const SharedScreen shared(s, SA_PubSig, 20);
+    const u32 lister = s.tasks.spawn([] {
+        call(intui(), intuition_lvo::LockPubScreenList);
+        wait_go();
+        call(intui(), intuition_lvo::UnlockPubScreenList);
+    });
+    CHECK(s.run(lister));
+    s.r.put16(kNewWindow + nw_Width, 100);
+    s.r.put16(kNewWindow + nw_Height, 60);
+    CHECK(g_intuition.open_window(
+              kNewWindow, s.r.tags(kTags, {{WA_PubScreen, shared.screen}, {TAG_DONE, 0}})) != 0);
+    CHECK_EQ(s.r.get16(shared.node + psn_VisitorCount), 0u);
+    s.go(lister);
+    g_intuition.run_input();
+    CHECK_EQ(s.r.get16(shared.node + psn_VisitorCount), 1u);
+}
+
+// Two tasks open a screen of one name: the one that waits for the list finds
+// the name taken.
+void a_name_taken_during_the_wait_for_the_list_is_refused() {
+    constexpr u32 kError = kValues;
+    Scene s(false);
+    const u32 name = s.r.str(kText, "Shared");
+    const u32 tags = s.r.tags(
+        kTags, {{SA_PubName, name}, {SA_ErrorCode, kError}, {TAG_DONE, 0}});
+    s.r.put32(kError, 0);
+    call(intui(), intuition_lvo::LockPubScreenList);
+    bool done = false;
+    u32 late = 0;
+    const u32 second = s.tasks.spawn([&] {
+        late = g_intuition.open_screen(kNewScreen, tags);
+        done = true;
+    });
+    (void)s.run(second);
+    CHECK(!done);
+    const u32 screen = g_intuition.open_screen(kNewScreen, tags);
+    CHECK(screen != 0);
+    call(intui(), intuition_lvo::UnlockPubScreenList);
+    (void)s.run(second);
+    CHECK(done);
+    CHECK_EQ(late, 0u);
+    CHECK_EQ(s.r.get32(kError), OSERR_PUBNOTUNIQUE);
+    CHECK_EQ(g_intuition.front_screen(), screen);
 }
 
 // --- the DOS list ------------------------------------------------------------
@@ -2372,6 +2422,8 @@ constexpr Test kTests[] = {
     TEST(the_last_visitor_to_leave_signals_the_owner),
     TEST(a_public_task_without_a_signal_gets_none),
     TEST(a_task_that_goes_is_not_told_of_visitors),
+    TEST(a_visitor_is_counted_once_the_list_is_free),
+    TEST(a_name_taken_during_the_wait_for_the_list_is_refused),
     TEST(readers_share_the_dos_list_and_a_writer_waits),
     TEST(attempt_lock_dos_list_fails_while_another_writes),
     TEST(changes_to_the_dos_list_wait_for_its_lock),
