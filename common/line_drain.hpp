@@ -64,6 +64,19 @@ public:
         }
     }
 
+    // One turn of another writer that has the character c to send: the next
+    // byte of the line, or c once none is left. Without waiting, so nothing
+    // while the port has no room. True once c is out.
+    template <typename Port>
+    bool turn(Port& port, char c) {
+        if (port.room() == 0) {
+            return false;
+        }
+        const bool own = !active();
+        port.put(own ? c : take());
+        return own;
+    }
+
 private:
     // The next byte, counted as gone before it is handed out: a CPU stopped
     // while the byte leaves has it sent once, not again by whoever takes the

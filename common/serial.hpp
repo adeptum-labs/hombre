@@ -64,19 +64,26 @@ inline void init() {
 }
 
 // Set once the port stayed busy for kSendTries looks: a machine without one
-// may read so, and what is written after that is not sent.
+// may read so. What is written after that is not sent, until the port is seen
+// ready again. A look takes a microsecond or more, and a full FIFO empties in
+// one and a half milliseconds.
 inline volatile bool port_dead = false;
-constexpr u32 kSendTries = 1u << 20;
+constexpr u32 kSendTries = 1u << 17;
+
+inline bool port_ready() {
+    const bool ready = (inb(com1 + 5) & line_status_transmit_empty) != 0;
+    if (ready) {
+        port_dead = false;
+    }
+    return ready;
+}
 
 inline void send(char c) {
     if (record != nullptr) {
         record(c);
     }
-    if (port_dead) {
-        return;
-    }
-    for (u32 tries = 0; !(inb(com1 + 5) & line_status_transmit_empty); ++tries) {
-        if (tries == kSendTries) {
+    for (u32 tries = 0; !port_ready(); ++tries) {
+        if (port_dead || tries == kSendTries) {
             port_dead = true;
             return;
         }
@@ -103,8 +110,7 @@ struct DrainPort {
     Spent spent;
 
     u32 room() const {
-        const bool empty = port_dead || (inb(com1 + 5) & line_status_transmit_empty) != 0;
-        return empty ? transmit_room : 0;
+        return port_ready() || port_dead ? transmit_room : 0;
     }
 
     void put(char c) const {
@@ -200,17 +206,39 @@ inline void write_line_before_restart(const char* line) {
     lock.unlock(saved);
 }
 
-inline void write_char(char c) {
-    // A caller with interrupts off may be an interrupt handler, which does not
-    // wait: it tries once and writes either way, as a line broken into is
-    // better than one lost.
-    u64 saved = 0;
-    bool locked = true;
-    if (CpuInterrupts::enabled()) {
-        saved = lock.lock(lock_owner);
-    } else {
-        locked = lock.try_lock(lock_owner, saved);
+// Waits for the port with interrupts on: they are off only while one byte,
+// of the draining line or c itself, is handed to a port that has room.
+inline void write_char_waiting(char c) {
+    const auto unbounded = [] { return false; };
+    DrainPort<decltype(unbounded)> port{unbounded};
+    for (u32 tries = 0;; ++tries) {
+        const u64 saved = lock.lock(lock_owner);
+        if (tries >= kSendTries) {
+            port_dead = true;
+        }
+        // Marked before the first character leaves, and unmarked after the
+        // last.
+        if (!drain.active() && c != '\n') {
+            mid_line = true;
+        }
+        const bool out = drain.turn(port, c);
+        if (out && c == '\n') {
+            mid_line = false;
+        }
+        lock.unlock(saved);
+        if (out) {
+            return;
+        }
+        CpuInterrupts::wait();
     }
+}
+
+// For a caller with interrupts off, which may be an interrupt handler and so
+// does not wait for the lock: it tries once and writes either way, as a line
+// broken into is better than one lost.
+inline void write_char_at_once(char c) {
+    u64 saved = 0;
+    const bool locked = lock.try_lock(lock_owner, saved);
     // Without the lock the draining line is left to its holder, and broken
     // into like any other.
     if (locked) {
@@ -226,6 +254,14 @@ inline void write_char(char c) {
     }
     if (locked) {
         lock.unlock(saved);
+    }
+}
+
+inline void write_char(char c) {
+    if (CpuInterrupts::enabled()) {
+        write_char_waiting(c);
+    } else {
+        write_char_at_once(c);
     }
     if (mirror != nullptr) {
         mirror(c);

@@ -156,9 +156,42 @@ void an_empty_line_is_its_newline() {
     CHECK(port.out == "\n");
 }
 
+// Another writer's character, a turn at a time: a turn never waits for the port
+// and sends one byte at the most, so the lock is let go between them.
+void another_writer_takes_turns_behind_the_line() {
+    LineDrain drain;
+    FakePort port;
+    drain.start("tick");
+    port.in_part = 0;
+    CHECK(!drain.turn(port, 'x'));
+    CHECK_EQ(port.in_part, 1u);
+    CHECK(port.out == "t");
+    port.empty = false;
+    for (u32 i = 0; i < 100; ++i) {
+        CHECK(!drain.turn(port, 'x'));
+    }
+    CHECK(port.out == "t");
+    port.empty = true;
+    u32 turns = 0;
+    while (!drain.turn(port, 'x')) {
+        ++turns;
+    }
+    CHECK_EQ(turns, 4u);
+    CHECK(port.out == "tick\nx");
+}
+
+void a_turn_with_no_line_is_the_character() {
+    LineDrain drain;
+    FakePort port;
+    CHECK(drain.turn(port, 'x'));
+    CHECK(port.out == "x");
+}
+
 }  // namespace
 
 int main() {
+    another_writer_takes_turns_behind_the_line();
+    a_turn_with_no_line_is_the_character();
     a_port_that_is_never_ready_gets_nothing();
     a_slow_port_gets_a_byte_a_part();
     a_fast_port_gets_a_fifo_a_part();
