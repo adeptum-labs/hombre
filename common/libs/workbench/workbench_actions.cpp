@@ -473,7 +473,7 @@ void Workbench::refill_window(DrawerWindow& drawer) {
 
 // Where the dragged icons land: their own window gives them their new
 // places; a drawer or disk icon, or another drawer's window, takes their
-// files; an application's window is told of them and they stay.
+// files; an application's window or AppIcon is told of them and they stay.
 void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     const IconEntry* anchor = find_icon(drag.icon);
     const DrawerWindow* source = find_window(drag.window);
@@ -550,6 +550,12 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
             on = &icon;
             break;
         }
+    }
+    if (on != nullptr && on->type == kAppIcon) {
+        if (const App* taker = app_of_icon(on->id); taker != nullptr) {
+            send_app_message(*taker, app_args(drag.window, ids), 0, 0, 0);
+        }
+        return;
     }
     const bool into_icon =
         on != nullptr && (on->type == kDrawer || on->type == kDisk || on->type == kGarbage);

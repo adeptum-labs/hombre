@@ -5743,6 +5743,53 @@ void icons_dropped_on_an_app_window_are_told_to_its_application() {
     g_exec.delete_port(port);
 }
 
+void icons_dropped_on_an_app_icon_are_told_to_its_application() {
+    Rig r;
+    const TwoWindows w = open_tools_and_ram(r);
+    make_tall(r, w);
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", port, object);
+    const Workbench::IconEntry app = r.workbench.icon(r.find_icon("App"));
+    const i32 sx = r.screen_x(0, app.left + 3);
+    const i32 sy = r.screen_y(0, app.top + 3);
+
+    // From a drawer's window.
+    const u32 proj = r.find_icon_in(w.tools, "Proj");
+    const Workbench::IconEntry at = r.workbench.icon(proj);
+    r.drag(w.tools, at.left + 3, at.top + 3, sx, sy);
+    u32 message = take_app_message(r, port, 8, 9, 0x22, 1);
+    CHECK_EQ(r.get32(message + am_MouseX), 0u);
+    CHECK_EQ(r.get32(message + am_Seconds), 0u);
+    CHECK_EQ(r.get32(message + am_Micros), 0u);
+    CHECK(arg_drawer(r, message, 0) == "HombreTest:Tools");
+    CHECK(arg_name(r, message, 0) == "Proj");
+    CHECK(g_exec.reply_message(message));
+    CHECK_EQ(r.workbench.icon(proj).left, at.left);
+
+    // From the window the AppIcon is in: the disk's icon does not move.
+    const u32 volume = r.find_icon_in(0, "HombreTest");
+    const Workbench::IconEntry disk = r.workbench.icon(volume);
+    r.drag(0, disk.left + 3, disk.top + 3, sx, sy);
+    message = take_app_message(r, port, 8, 9, 0x22, 1);
+    CHECK(arg_drawer(r, message, 0) == "HombreTest:");
+    CHECK(arg_name(r, message, 0) == "");
+    CHECK(g_exec.reply_message(message));
+    CHECK_EQ(r.workbench.icon(volume).left, disk.left);
+    CHECK_EQ(r.workbench.icon(volume).top, disk.top);
+
+    // The AppIcon itself is dragged to a new place and sends nothing.
+    r.drag(0, app.left + 3, app.top + 3, sx - 60, sy);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    CHECK_EQ(r.workbench.icon(app.id).left, app.left - 60);
+
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(r.workbench.remove_app_icon(handle));
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
 void an_app_icon_without_a_port_sends_nothing() {
     Rig r;
     r.workbench.open_desktop();
@@ -9678,6 +9725,7 @@ int main() {
     opening_an_app_icon_sends_its_application_a_message();
     an_app_icon_without_a_port_sends_nothing();
     icons_dropped_on_an_app_window_are_told_to_its_application();
+    icons_dropped_on_an_app_icon_are_told_to_its_application();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();
