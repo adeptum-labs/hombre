@@ -1827,13 +1827,6 @@ private:
     void clear_window_gadget_hooks(u32 window);
     void log_unhandled_gadget_type(u32 gtype);
     u32 find_gadget_window(u32 gadget) const;
-    // Opens the requester window on the screen of window, or the default
-    // one when window is 0 or not open, draws text and buttons and keeps
-    // them for SysReqHandler. A 0 title takes the window's, then the system
-    // one. The window is at least min_width by min_height and no larger
-    // than its screen.
-    // The height of a line of requester text on the screen a requester
-    // for window opens on.
     // The screen a requester for the window opens on: the window's own, or
     // without a window the default public screen, which it then visits.
     struct RequesterScreen {
@@ -1841,7 +1834,14 @@ private:
         bool visits;
     };
     RequesterScreen requester_screen(u32 window) const;
+    // The height of a line of requester text on the screen a requester
+    // for window opens on.
     i32 requester_line_height(u32 window);
+    // Opens the requester window on the screen of window, or the default
+    // one when window is 0 or not open, draws text and buttons and keeps
+    // them for SysReqHandler. A 0 title takes the window's, then the system
+    // one. The window is at least min_width by min_height and no larger
+    // than its screen.
     u32 build_requester(u32 window, u32 title, const RequesterText* text, u32 text_count,
                         const RequesterLabel* labels, u32 label_count, u32 idcmp,
                         i32 min_width, i32 min_height);
