@@ -137,6 +137,17 @@ i32 font_match_weight(i32 dy, u32 style, u32 flags) {
     return weight < 1 ? 1 : weight;
 }
 
+// struct TextExtent: te_Width, the pen's advance, te_Height, then te_Extent,
+// the rectangle of the pixels relative to the pen position.
+void put_extent(Bus& b, u32 extent, i32 y_size, i32 baseline, const raster::TextSpan& span) {
+    b.w16(extent + 0, static_cast<u32>(span.advance));
+    b.w16(extent + 2, static_cast<u32>(y_size));
+    b.w16(extent + 4, static_cast<u32>(span.min_x));
+    b.w16(extent + 6, static_cast<u32>(-baseline));
+    b.w16(extent + 8, static_cast<u32>(span.max_x));
+    b.w16(extent + 10, static_cast<u32>(y_size - baseline - 1));
+}
+
 }
 
 // TextLength(rp A1, string A0, count D0): how far Text would move the
@@ -154,17 +165,12 @@ void GraphicsNatives::text_length(void* ctx, Machine& m) {
         m, static_cast<u32>(raster::measure_text(font, style, chars, count).advance));
 }
 
-// struct TextExtent for a span of text in the font: te_Width, the pen's
-// advance, te_Height, then te_Extent, the rectangle of its pixels
-// relative to the pen position.
+// struct TextExtent for a span of text in the font. A span without pixels
+// counts as one column wide.
 void GraphicsNatives::write_extent(Bus& b, u32 extent, const raster::Font& font,
                                    const raster::TextSpan& span) {
-    b.w16(extent + 0, static_cast<u32>(span.advance));
-    b.w16(extent + 2, static_cast<u32>(font.y_size));
-    b.w16(extent + 4, static_cast<u32>(span.min_x));
-    b.w16(extent + 6, static_cast<u32>(-font.baseline));
-    b.w16(extent + 8, static_cast<u32>(span.max_x < span.min_x ? span.min_x : span.max_x));
-    b.w16(extent + 10, static_cast<u32>(font.y_size - font.baseline - 1));
+    put_extent(b, extent, font.y_size, font.baseline,
+               {span.advance, span.min_x, std::max(span.min_x, span.max_x)});
 }
 
 // TextExtent(rp A1, string A0, count D0, textExtent A2).
@@ -192,12 +198,11 @@ void GraphicsNatives::font_extent(void*, Machine& m) {
     if (font == 0 || extent == 0) {
         return;
     }
-    constexpr u32 kRevPath = 0x04;  // FPF_REVPATH
     Bus b(m);
     const i32 y_size = static_cast<i16>(b.r16(font + ndk::tf_YSize));
     const i32 x_size = static_cast<i16>(b.r16(font + ndk::tf_XSize));
     const i32 baseline = static_cast<i16>(b.r16(font + ndk::tf_Baseline));
-    const bool reversed = (b.r8(font + ndk::tf_Flags) & kRevPath) != 0;
+    const bool reversed = (b.r8(font + ndk::tf_Flags) & ndk::FPF_REVPATH) != 0;
     const u32 lo = b.r8(font + ndk::tf_LoChar);
     const u32 hi = b.r8(font + ndk::tf_HiChar);
     const u32 loc = b.r32(font + ndk::tf_CharLoc);
@@ -215,15 +220,9 @@ void GraphicsNatives::font_extent(void*, Machine& m) {
         min_x = i == 0 ? left : std::min(min_x, left);
         max_x = i == 0 ? right : std::max(max_x, right);
     }
-    if (!b.ok()) {
-        return;
+    if (b.ok()) {
+        put_extent(b, extent, y_size, baseline, {width, min_x, max_x});
     }
-    b.w16(extent + 0, static_cast<u32>(width));
-    b.w16(extent + 2, static_cast<u32>(y_size));
-    b.w16(extent + 4, static_cast<u32>(min_x));
-    b.w16(extent + 6, static_cast<u32>(-baseline));
-    b.w16(extent + 8, static_cast<u32>(max_x));
-    b.w16(extent + 10, static_cast<u32>(y_size - 1 - baseline));
 }
 
 // TextFit(rp A1, string A0, length D0, extent A2, limit A3, direction
