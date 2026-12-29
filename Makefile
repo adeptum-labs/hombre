@@ -3560,7 +3560,7 @@ $(BUILD)/tests/test_patch_abi: tests/test_patch_abi.cpp $(BUILD)/host/tests/abi_
 THEME_EXTRA_TESTS := test_chrome_theme test_chrome_pixels test_monitor_prefs \
                      test_monitor_store test_monitor_themes test_clicktab test_nine_slice \
                      test_chrome_pictures test_monitor_pens test_monitor_pages test_monitor_view \
-                     test_intuition
+                     test_intuition test_intuition_requester
 THEME_EXTRA_BIN   := $(THEME_EXTRA_TESTS:%=$(BUILD)/tests/%) $(BUILD)/tests/test_extra_themes
 
 # The fixture test lies outside the tests/test_*.cpp glob: it names the
