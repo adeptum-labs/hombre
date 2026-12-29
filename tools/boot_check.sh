@@ -704,7 +704,12 @@ fi
 
 # -pdpe1gb: with 1 GiB pages exposed, KVM on this host fails with an internal
 # error while the firmware is still in 32-bit mode.
-qemu-system-x86_64 -name hombre,debug-threads=on -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" \
+#
+# -mem-prealloc: the host finds the machine's memory before it starts.
+# Otherwise the kernel's first touch of a page waits for the host to find one,
+# and a host short of whole 2 MiB pages may take over two seconds to make one
+# free, in which the processor stands still and the watchdog tells of it.
+qemu-system-x86_64 -name hombre,debug-threads=on -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" -mem-prealloc \
     "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
