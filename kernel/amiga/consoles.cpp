@@ -40,6 +40,7 @@
 #include "../../common/serial.hpp"
 #include "../../common/shell/script_keys.hpp"
 #include "../../common/shell/shell_script.hpp"
+#include "../../common/shell/shell_words.hpp"
 
 #include <new>
 
@@ -577,21 +578,10 @@ void typed_log(void*, const char* text) {
     serial::write_char('\n');
 }
 
-bool same_name(const char* a, const char* b) {
-    for (; *a != '\0' && *b != '\0'; ++a, ++b) {
-        const char x = *a >= 'A' && *a <= 'Z' ? static_cast<char>(*a - 'A' + 'a') : *a;
-        const char y = *b >= 'A' && *b <= 'Z' ? static_cast<char>(*b - 'A' + 'a') : *b;
-        if (x != y) {
-            return false;
-        }
-    }
-    return *a == '\0' && *b == '\0';
-}
-
 bool typed_builtin(void* ctx, const char* word, const char* args) {
 #if defined(HOMBRE_FAULT_TEST) && HOMBRE_FAULT_TEST == 6
-    if (same_name(word, "fault")) {
-        if (same_name(args, "halt")) {
+    if (shell_words::same_word(word, "fault")) {
+        if (shell_words::same_word(args, "halt")) {
             serial::write("fault test: halt\n");
             halt_system();
         }
@@ -606,7 +596,7 @@ bool typed_builtin(void* ctx, const char* word, const char* args) {
     u32 input = 0;
     u32 output = 0;
     bool own_output = false;
-    if (same_name(word, "execute")) {
+    if (shell_words::same_word(word, "execute")) {
         if (!open_redirections(c, input, output, own_output)) {
             return true;
         }

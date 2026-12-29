@@ -22,6 +22,7 @@
  */
 
 #include "script_keys.hpp"
+#include "shell_words.hpp"
 
 #include "../dos_errors.hpp"
 #include "../format.hpp"
@@ -31,22 +32,7 @@
 
 namespace hombre {
 
-namespace {
-
-bool is_blank(char c) { return c == ' ' || c == '\t'; }
-
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-
-bool same_word(const char* s, u32 length, const char* word) {
-    for (u32 i = 0; i < length; ++i) {
-        if (word[i] == '\0' || lower(s[i]) != word[i]) {
-            return false;
-        }
-    }
-    return word[length] == '\0';
-}
-
-}
+using namespace shell_words;
 
 void ScriptKeys::put(Text& out, char c) {
     // Once there is no memory, asking for each character again only takes time.

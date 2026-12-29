@@ -22,27 +22,18 @@
  */
 
 #include "shell_script.hpp"
+#include "shell_words.hpp"
 
 namespace hombre {
 
-namespace {
+using namespace shell_words;
 
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+namespace {
 
 bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 
-bool same_word(const char* a, const char* b) {
-    while (*a != '\0' && *b != '\0') {
-        if (lower(*a) != lower(*b)) {
-            return false;
-        }
-        ++a;
-        ++b;
-    }
-    return *a == '\0' && *b == '\0';
-}
-
-// Case-insensitive ordering of two strings: negative, zero or positive.
+// Case-insensitive ordering of two strings: negative, zero or positive. It
+// compares lower case, so '_' comes before the letters.
 i32 compare_nocase(const char* a, const char* b) {
     while (*a != '\0' && lower(*a) == lower(*b)) {
         ++a;

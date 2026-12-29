@@ -22,10 +22,13 @@
  */
 
 #include "shell.hpp"
+#include "shell_words.hpp"
 
 #include "../libs/dos/command_failure.hpp"
 
 namespace hombre {
+
+using namespace shell_words;
 
 namespace {
 
@@ -48,8 +51,6 @@ usize append_text(char* out, usize cap, usize at, const char* text) {
 }
 
 namespace {
-
-bool is_blank(char c) { return c == ' ' || c == '\t'; }
 
 // Takes <name, >name and >>name, with or without a space before the name,
 // out of line outside quotes. The last of each kind wins.

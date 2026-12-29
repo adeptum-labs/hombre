@@ -22,6 +22,7 @@
  */
 
 #include "shell_commands.hpp"
+#include "shell_words.hpp"
 
 #include "../format.hpp"
 #include "../libs/dos/avail_command.hpp"
@@ -32,6 +33,8 @@
 
 namespace hombre {
 
+using namespace shell_words;
+
 namespace {
 
 constexpr u32 kLineBuf = 600;
@@ -41,22 +44,8 @@ char ascii_upper(char c) {
     return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
 }
 
-bool is_blank(char c) {
-    return c == ' ' || c == '\t';
-}
-
-bool eq_nocase(const char* a, const char* b) {
-    u32 i = 0;
-    while (a[i] != '\0' && b[i] != '\0') {
-        if (ascii_upper(a[i]) != ascii_upper(b[i])) {
-            return false;
-        }
-        ++i;
-    }
-    return a[i] == '\0' && b[i] == '\0';
-}
-
-// Case-insensitive ordering of two strings: negative, zero or positive.
+// Case-insensitive ordering of two strings: negative, zero or positive. It
+// compares upper case, so '_' comes after the letters.
 i32 compare_nocase(const char* a, const char* b) {
     while (*a != '\0' && ascii_upper(*a) == ascii_upper(*b)) {
         ++a;
@@ -64,15 +53,6 @@ i32 compare_nocase(const char* a, const char* b) {
     }
     return static_cast<i32>(static_cast<u8>(ascii_upper(*a))) -
            static_cast<i32>(static_cast<u8>(ascii_upper(*b)));
-}
-
-bool slice_eq_nocase(const char* a, u32 len, const char* b) {
-    for (u32 i = 0; i < len; ++i) {
-        if (b[i] == '\0' || ascii_upper(a[i]) != ascii_upper(b[i])) {
-            return false;
-        }
-    }
-    return b[len] == '\0';
 }
 
 u32 append_str(char* out, u32 cap, u32 pos, const char* text) {
@@ -229,7 +209,7 @@ const ShellCommands::Builtin* ShellCommands::find_builtin(const char* word) {
         {"WHY", [](S& s, const char*) { s.cmd_why(); }},
     };
     for (const Builtin& builtin : kBuiltins) {
-        if (eq_nocase(word, builtin.name)) {
+        if (same_word(word, builtin.name)) {
             return &builtin;
         }
     }
@@ -243,11 +223,11 @@ bool ShellCommands::run(const char* word, const char* args) {
     const char* a = args != nullptr ? args : "";
     // Execute obeys these before a script runs. Anywhere else they are
     // commands that do nothing.
-    if (eq_nocase(word, ".KEY") || eq_nocase(word, ".BRA") || eq_nocase(word, ".KET")) {
+    if (same_word(word, ".KEY") || same_word(word, ".BRA") || same_word(word, ".KET")) {
         dos_->set_return_code(0);
         return true;
     }
-    if (eq_nocase(word, "AVAIL") || eq_nocase(word, "C:AVAIL")) {
+    if (same_word(word, "AVAIL") || same_word(word, "C:AVAIL")) {
         if (dos_->has_resident("Avail")) {
             return false;
         }
@@ -361,7 +341,7 @@ void ShellCommands::cmd_echo(const char* args) {
 
     bool noline = false;
     if (in_tok && !last_has_quote &&
-        slice_eq_nocase(p + last_start, end - last_start, "NOLINE")) {
+        same_word(p + last_start, end - last_start, "NOLINE")) {
         noline = true;
         end = last_start;
         while (end > 0 && is_blank(p[end - 1])) {
@@ -400,11 +380,11 @@ void ShellCommands::cmd_path(const char* args) {
     bool has_remove = false;
     while (next_token(scan, tok, sizeof tok)) {
         has_tokens = true;
-        if (eq_nocase(tok, "QUIET")) {
+        if (same_word(tok, "QUIET")) {
             quiet = true;
-        } else if (eq_nocase(tok, "SHOW")) {
+        } else if (same_word(tok, "SHOW")) {
             show = true;
-        } else if (eq_nocase(tok, "REMOVE")) {
+        } else if (same_word(tok, "REMOVE")) {
             has_remove = true;
         }
     }
@@ -419,11 +399,11 @@ void ShellCommands::cmd_path(const char* args) {
     bool failed = false;
     const char* p = args;
     while (next_token(p, tok, sizeof tok)) {
-        if (eq_nocase(tok, "SHOW") || eq_nocase(tok, "ADD") || eq_nocase(tok, "QUIET") ||
-            eq_nocase(tok, "HEAD") || eq_nocase(tok, "REMOVE")) {
+        if (same_word(tok, "SHOW") || same_word(tok, "ADD") || same_word(tok, "QUIET") ||
+            same_word(tok, "HEAD") || same_word(tok, "REMOVE")) {
             continue;
         }
-        if (eq_nocase(tok, "RESET")) {
+        if (same_word(tok, "RESET")) {
             dos_->path_reset();
             continue;
         }
@@ -531,7 +511,7 @@ void ShellCommands::cmd_ask(const char* args) {
     }
     line[end] = '\0';
     const char* ans = line + start;
-    dos_->set_return_code(eq_nocase(ans, "y") || eq_nocase(ans, "yes") ? 5u : 0u);
+    dos_->set_return_code(same_word(ans, "y") || same_word(ans, "yes") ? 5u : 0u);
 }
 
 void ShellCommands::cmd_failat(const char* args) {
@@ -569,7 +549,7 @@ void ShellCommands::cmd_stack(const char* args) {
     const char* p = args;
     char tok[64];
     bool have = next_token(p, tok, sizeof tok);
-    if (have && eq_nocase(tok, "SIZE")) {
+    if (have && same_word(tok, "SIZE")) {
         have = next_token(p, tok, sizeof tok);
     }
     if (!have) {
@@ -620,7 +600,7 @@ void ShellCommands::cmd_run(const char* args) {
         dos_->set_return_code(10);
         return;
     }
-    if ((eq_nocase(word, "AVAIL") || eq_nocase(word, "C:AVAIL")) &&
+    if ((same_word(word, "AVAIL") || same_word(word, "C:AVAIL")) &&
         !dos_->has_resident("Avail")) {
         while (is_blank(*p)) {
             ++p;
@@ -736,7 +716,7 @@ void ShellCommands::cmd_amigapart(const char* args) {
     char yes[Dos::kMaxPath];
     u32 megabytes = 4000;
     if (!parse_u32_decimal(word, n) || !next_token(p, yes, sizeof yes) ||
-        !eq_nocase(yes, "YES") ||
+        !same_word(yes, "YES") ||
         (next_token(p, word, sizeof word) &&
          (!parse_u32_decimal(word, megabytes) || megabytes == 0 ||
           next_token(p, word, sizeof word)))) {
