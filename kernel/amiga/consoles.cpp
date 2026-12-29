@@ -1136,24 +1136,13 @@ u32 run_script_file(Console& c, const char* name, bool early_break) {
 }
 
 u32 execute_script(Console& c, const char* args) {
+    const shell_words::CommandSplit split = shell_words::split_command(args);
     char name[Dos::kMaxPath];
     u32 n = 0;
-    const char* p = args;
-    while (*p == ' ' || *p == '\t') {
-        ++p;
-    }
-    const bool quoted = *p == '"';
-    if (quoted) {
-        ++p;
-    }
-    while (*p != '\0' && n + 1 < sizeof name &&
-           (quoted ? *p != '"' : (*p != ' ' && *p != '\t'))) {
-        name[n++] = *p++;
+    for (u32 at = split.begin; at < split.end && n + 1 < sizeof name; ++at) {
+        name[n++] = args[at];
     }
     name[n] = '\0';
-    if (quoted && *p == '"') {
-        ++p;
-    }
     if (n == 0) {
         return 20;
     }
@@ -1163,7 +1152,7 @@ u32 execute_script(Console& c, const char* args) {
         return tell_cannot_open(c, name, error);
     }
     ScriptKeys keys(
-        p, c.cli,
+        args + split.args, c.cli,
         [](void* ctx, const char* prompt, char* out, u32 size) {
             shell_print(ctx, prompt);
             return dos.read_console_line(out, size);

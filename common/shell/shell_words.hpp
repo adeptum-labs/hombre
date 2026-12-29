@@ -53,4 +53,32 @@ inline bool same_word(const char* a, const char* b) {
     return *a == '\0' && *b == '\0';
 }
 
+// Where the first word of a line lies and where its arguments begin.
+struct CommandSplit {
+    u32 begin;  // past the blanks and the opening quote
+    u32 end;    // one past the word; the closing quote is not part of it
+    u32 args;   // past the blanks after the word
+};
+
+// Splits a line into its first word and the rest. A word that begins with a
+// quote goes on to the next quote or the end, blanks included.
+inline CommandSplit split_command(const char* line) {
+    CommandSplit split{0, 0, 0};
+    while (is_blank(line[split.begin])) {
+        ++split.begin;
+    }
+    const bool quoted = line[split.begin] == '"';
+    split.begin += quoted ? 1 : 0;
+    split.end = split.begin;
+    while (line[split.end] != '\0' &&
+           (quoted ? line[split.end] != '"' : !is_blank(line[split.end]))) {
+        ++split.end;
+    }
+    split.args = split.end + (quoted && line[split.end] == '"' ? 1 : 0);
+    while (is_blank(line[split.args])) {
+        ++split.args;
+    }
+    return split;
+}
+
 }

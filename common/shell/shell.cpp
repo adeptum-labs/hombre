@@ -107,34 +107,21 @@ void run_command_line(const ShellHost& host, const char* text) {
     bool append = false;
     take_redirections(line, input, output, append, sizeof input);
 
-    u32 begin = 0;
-    while (is_blank(line[begin])) {
-        ++begin;
-    }
-    u32 end = begin;
+    u32 end = 0;
     while (line[end] != '\0') {
         ++end;
     }
-    while (end > begin && is_blank(line[end - 1])) {
+    while (end > 0 && is_blank(line[end - 1])) {
         --end;
     }
-    if (begin == end) {
+    if (end == 0) {
         return;
     }
-    const bool quoted = line[begin] == '"';
-    begin += quoted ? 1 : 0;
-    u32 word_end = begin;
-    while (word_end < end && (quoted ? line[word_end] != '"' : !is_blank(line[word_end]))) {
-        ++word_end;
-    }
-    u32 args_begin = quoted && word_end < end ? word_end + 1 : word_end;
-    while (args_begin < end && is_blank(line[args_begin])) {
-        ++args_begin;
-    }
     line[end] = '\0';
-    line[word_end] = '\0';
-    const char* word = line + begin;
-    const char* args = line + args_begin;
+    const CommandSplit split = split_command(line);
+    line[split.end] = '\0';
+    const char* word = line + split.begin;
+    const char* args = line + split.args;
 
     if (host.redirect != nullptr) {
         host.redirect(host.ctx, input[0] != '\0' ? input : nullptr,

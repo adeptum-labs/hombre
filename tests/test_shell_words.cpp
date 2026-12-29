@@ -24,6 +24,8 @@
 #include "check.hpp"
 #include "shell/shell_words.hpp"
 
+#include <string>
+
 using namespace hombre;
 using namespace hombre::shell_words;
 
@@ -55,11 +57,30 @@ void only_space_and_tab_are_blanks() {
     CHECK(!is_blank('\0'));
 }
 
+void a_command_splits_from_its_arguments() {
+    const auto split = [](const std::string& line) {
+        const CommandSplit s = split_command(line.c_str());
+        return line.substr(s.begin, s.end - s.begin) + "|" + line.substr(s.args);
+    };
+    CHECK(split("") == "|");
+    CHECK(split(" \t") == "|");
+    CHECK(split("dir") == "dir|");
+    CHECK(split(" \tdir  df0: all ") == "dir|df0: all ");
+    CHECK(split("\"my script\" one two") == "my script|one two");
+    CHECK(split("\"my script\"one") == "my script|one");
+    CHECK(split("\"not closed at all") == "not closed at all|");
+    CHECK(split("\"\" x") == "|x");
+    CHECK(split("\"") == "|");
+    // A quote inside a word is part of it.
+    CHECK(split("a\"b c\"") == "a\"b|c\"");
+}
+
 }
 
 int main() {
     words_compare_without_case();
     a_part_of_a_line_compares_with_a_word();
     only_space_and_tab_are_blanks();
+    a_command_splits_from_its_arguments();
     return check::finish("test_shell_words");
 }
