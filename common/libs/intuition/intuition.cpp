@@ -1210,108 +1210,9 @@ void Intuition::end_refresh(u32 window) {
     }
 }
 
-u32 Intuition::public_screen() const {
-    return pub_default_ != 0 ? pub_default_ : workbench_screen();
-}
-
-u32 Intuition::asked_workbench() const {
-    return (pub_modes_ & ndk::SHANGHAI) != 0 ? public_screen() : workbench_screen();
-}
-
-u32 Intuition::workbench_screen() const {
-    return default_screen_ != 0 ? default_screen_ : usual_front();
-}
-
-u32 Intuition::visitors(u32 screen) const {
-    u32 count = 0;
-    for (const Visit& visit : visits_) {
-        count += visit.screen == screen ? visit.count : 0;
-    }
-    return count;
-}
-
-u32 Intuition::visitor_count(u32 screen) const {
-    u32 count = visitors(screen);
-    for (const WindowRecord& window : window_records_) {
-        count += window.screen == screen && (window.flags & ndk::WFLG_VISITOR) != 0 ? 1 : 0;
-    }
-    return count;
-}
-
 bool Intuition::has_windows(u32 screen) const {
     return window_records_.find_if(
                [screen](const WindowRecord& w) { return w.screen == screen; }) != nullptr;
-}
-
-void Intuition::add_visit(u32 screen) {
-    const u32 task = exec_->this_task();
-    const u32 program = exec_->program_of(task);
-    const auto visit = std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
-        return v.screen == screen && v.task == task && v.program == program;
-    });
-    if (visit != visits_.end()) {
-        ++visit->count;
-    } else {
-        visits_.push_back(Visit{screen, task, program, 1});
-    }
-    visits_changed(screen);
-}
-
-// A visit is a count: the caller's own goes first, then any of the screen's,
-// as one task may end the visit another began.
-void Intuition::drop_visit(u32 screen) {
-    const u32 task = exec_->this_task();
-    const u32 program = exec_->program_of(task);
-    const auto find = [&](auto matches) {
-        return std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
-            return v.screen == screen && matches(v);
-        });
-    };
-    auto visit = find([&](const Visit& v) { return v.task == task && v.program == program; });
-    if (visit == visits_.end()) {
-        visit = find([&](const Visit& v) { return v.task == task; });
-    }
-    if (visit == visits_.end()) {
-        visit = find([](const Visit&) { return true; });
-    }
-    if (visit == visits_.end()) {
-        return;
-    }
-    if (--visit->count == 0) {
-        visits_.erase(visit);
-    }
-    visitor_left(screen);
-}
-
-template <typename Match>
-void Intuition::drop_visits(Match matches) {
-    std::vector<u32> screens;
-    std::erase_if(visits_, [&](const Visit& v) {
-        if (!matches(v)) {
-            return false;
-        }
-        screens.push_back(v.screen);
-        return true;
-    });
-    for (const u32 screen : screens) {
-        visitor_left(screen);
-    }
-}
-
-void Intuition::visits_changed(u32 screen) {
-    const ScreenRecord* rec = find_screen_record(screen);
-    if (rec == nullptr) {
-        return;
-    }
-    if (rec->pub_node != 0) {
-        pub_list_changed(screen);
-    }
-    const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
-        return c.kind == Change::Kind::CloseScreen && c.target == screen;
-    });
-    if (rec->orphaned && visitors(screen) == 0 && !has_windows(screen) && !closing) {
-        ask_later(Change{Change::Kind::CloseScreen, screen});
-    }
 }
 
 // A task that goes takes its batch and the record of what it holds along;
@@ -1337,18 +1238,12 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
     std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });
     std::erase_if(in.refreshes_, [task](const Refresh& r) { return r.task == task; });
-    for (ScreenRecord& rec : in.screen_records_) {
-        if (rec.pub_sig_task == task && task != 0) {
-            rec.pub_sig_task = 0;
-            in.pub_list_changed(rec.addr);
-        }
-    }
+    in.forget_pub_task(task);
     if (!self) {
-        in.drop_visits([task](const Visit& v) { return v.task == task; });
+        in.drop_visits(&Visit::task, task);
     }
 }
 
-// A program that was ended gives up the visits its code made.
 // A screen the program left open goes back to the usual place, drawn there
 // with the next flush.
 void Intuition::view_program_gone(void* ctx) {
@@ -1360,9 +1255,9 @@ void Intuition::view_program_gone(void* ctx) {
     }
 }
 
+// A program that was ended gives up the visits its code made.
 void Intuition::program_ended(void* ctx, u32 program) {
-    static_cast<Intuition*>(ctx)->drop_visits(
-        [program](const Visit& v) { return v.program == program; });
+    static_cast<Intuition*>(ctx)->drop_visits(&Visit::program, program);
 }
 
 u32 Intuition::window_owner(u32 window) const {

@@ -177,6 +177,104 @@ void Intuition::pub_list_changed(u32 screen) {
     write_pub_list();
 }
 
+u32 Intuition::public_screen() const {
+    return pub_default_ != 0 ? pub_default_ : workbench_screen();
+}
+
+u32 Intuition::asked_workbench() const {
+    return (pub_modes_ & ndk::SHANGHAI) != 0 ? public_screen() : workbench_screen();
+}
+
+u32 Intuition::workbench_screen() const {
+    return default_screen_ != 0 ? default_screen_ : usual_front();
+}
+
+u32 Intuition::visitors(u32 screen) const {
+    u32 count = 0;
+    for (const Visit& visit : visits_) {
+        count += visit.screen == screen ? visit.count : 0;
+    }
+    return count;
+}
+
+u32 Intuition::visitor_count(u32 screen) const {
+    u32 count = visitors(screen);
+    for (const WindowRecord& window : window_records_) {
+        count += window.screen == screen && (window.flags & ndk::WFLG_VISITOR) != 0 ? 1 : 0;
+    }
+    return count;
+}
+
+void Intuition::add_visit(u32 screen) {
+    const u32 task = exec_->this_task();
+    const u32 program = exec_->program_of(task);
+    const auto visit = std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
+        return v.screen == screen && v.task == task && v.program == program;
+    });
+    if (visit != visits_.end()) {
+        ++visit->count;
+    } else {
+        visits_.push_back(Visit{screen, task, program, 1});
+    }
+    visits_changed(screen);
+}
+
+// A visit is a count: the caller's own goes first, then any of the screen's,
+// as one task may end the visit another began.
+void Intuition::drop_visit(u32 screen) {
+    const u32 task = exec_->this_task();
+    const u32 program = exec_->program_of(task);
+    const auto find = [&](auto matches) {
+        return std::find_if(visits_.begin(), visits_.end(), [&](const Visit& v) {
+            return v.screen == screen && matches(v);
+        });
+    };
+    auto visit = find([&](const Visit& v) { return v.task == task && v.program == program; });
+    if (visit == visits_.end()) {
+        visit = find([&](const Visit& v) { return v.task == task; });
+    }
+    if (visit == visits_.end()) {
+        visit = find([](const Visit&) { return true; });
+    }
+    if (visit == visits_.end()) {
+        return;
+    }
+    if (--visit->count == 0) {
+        visits_.erase(visit);
+    }
+    visitor_left(screen);
+}
+
+void Intuition::drop_visits(u32 Visit::*holder, u32 value) {
+    std::vector<u32> screens;
+    std::erase_if(visits_, [&](const Visit& v) {
+        if (v.*holder != value) {
+            return false;
+        }
+        screens.push_back(v.screen);
+        return true;
+    });
+    for (const u32 screen : screens) {
+        visitor_left(screen);
+    }
+}
+
+void Intuition::visits_changed(u32 screen) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr) {
+        return;
+    }
+    if (rec->pub_node != 0) {
+        pub_list_changed(screen);
+    }
+    const bool closing = std::any_of(changes_.begin(), changes_.end(), [&](const Change& c) {
+        return c.kind == Change::Kind::CloseScreen && c.target == screen;
+    });
+    if (rec->orphaned && visitors(screen) == 0 && !has_windows(screen) && !closing) {
+        ask_later(Change{Change::Kind::CloseScreen, screen});
+    }
+}
+
 // A visitor left the screen. The last one to go has the task told that
 // SA_PubSig and SA_PubTask named.
 void Intuition::visitor_left(u32 screen) {
@@ -185,6 +283,18 @@ void Intuition::visitor_left(u32 screen) {
     if (rec != nullptr && rec->pub_sig_task != 0 && rec->pub_sig_bit != kNoPubSignal &&
         visitor_count(screen) == 0) {
         exec_->signal_task(rec->pub_sig_task, 1u << rec->pub_sig_bit);
+    }
+}
+
+void Intuition::forget_pub_task(u32 task) {
+    if (task == 0) {
+        return;
+    }
+    for (ScreenRecord& rec : screen_records_) {
+        if (rec.pub_sig_task == task) {
+            rec.pub_sig_task = 0;
+            pub_list_changed(rec.addr);
+        }
     }
 }
 

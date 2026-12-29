@@ -1418,9 +1418,10 @@ private:
     bool has_windows(u32 screen) const;
     void add_visit(u32 screen);
     void drop_visit(u32 screen);
-    // Forgets the visits matches says are over.
-    template <typename Match>
-    void drop_visits(Match matches);
+    // Forgets the visits whose task or program, as holder names, is value.
+    void drop_visits(u32 Visit::*holder, u32 value);
+    // The task is told of no visitors any more.
+    void forget_pub_task(u32 task);
     void visits_changed(u32 screen);
     void visitor_left(u32 screen);
     // The public screens and the list of their nodes.
