@@ -1628,6 +1628,9 @@ private:
     // Whether the window has as many mouse move messages waiting for their
     // reply as its mouse queue takes.
     bool mouse_moves_full(const WindowRecord& rec) const;
+    // How many messages of the window that wait for their reply match.
+    template <typename Match>
+    u32 unreplied(u32 window, Match match) const;
     static void notify_idcmp_update(void* ctx, u32 window, const u32* tags, u32 count,
                                     u32 flags, u16 code);
     void post_idcmp_update(u32 window, const u32* tags, u32 count, u16 code);

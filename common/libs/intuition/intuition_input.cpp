@@ -1133,34 +1133,35 @@ void Intuition::report_help() {
     }
 }
 
-bool Intuition::tick_outstanding(u32 window) const {
+template <typename Match>
+u32 Intuition::unreplied(u32 window, Match match) const {
     Bus b(*machine_);
-    return std::any_of(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
-        return b.r32(tracked.message + ndk::im_Class) == ndk::IDCMP_INTUITICKS &&
-               b.r32(tracked.message + ndk::im_IDCMPWindow) == window;
-    });
+    return static_cast<u32>(
+        std::count_if(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
+            return b.r32(tracked.message + ndk::im_IDCMPWindow) == window &&
+                   match(b, tracked.message);
+        }));
+}
+
+bool Intuition::tick_outstanding(u32 window) const {
+    return unreplied(window, [](Bus& b, u32 message) {
+               return b.r32(message + ndk::im_Class) == ndk::IDCMP_INTUITICKS;
+           }) != 0;
 }
 
 bool Intuition::repeats_full(const WindowRecord& rec) const {
-    Bus b(*machine_);
-    const auto waiting =
-        std::count_if(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
-            const u32 idcmp_class = b.r32(tracked.message + ndk::im_Class);
-            return (idcmp_class == ndk::IDCMP_RAWKEY || idcmp_class == ndk::IDCMP_VANILLAKEY) &&
-                   (b.r16(tracked.message + ndk::im_Qualifier) & IEQUALIFIER_REPEAT) != 0 &&
-                   b.r32(tracked.message + ndk::im_IDCMPWindow) == rec.addr;
-        });
-    return static_cast<u32>(waiting) >= rec.repeat_queue;
+    return unreplied(rec.addr, [](Bus& b, u32 message) {
+               const u32 idcmp_class = b.r32(message + ndk::im_Class);
+               return (idcmp_class == ndk::IDCMP_RAWKEY ||
+                       idcmp_class == ndk::IDCMP_VANILLAKEY) &&
+                      (b.r16(message + ndk::im_Qualifier) & IEQUALIFIER_REPEAT) != 0;
+           }) >= rec.repeat_queue;
 }
 
 bool Intuition::mouse_moves_full(const WindowRecord& rec) const {
-    Bus b(*machine_);
-    const auto waiting =
-        std::count_if(messages_.begin(), messages_.end(), [&](const TrackedMessage& tracked) {
-            return b.r32(tracked.message + ndk::im_Class) == ndk::IDCMP_MOUSEMOVE &&
-                   b.r32(tracked.message + ndk::im_IDCMPWindow) == rec.addr;
-        });
-    return static_cast<u32>(waiting) >= static_cast<u16>(rec.mouse_queue);
+    return unreplied(rec.addr, [](Bus& b, u32 message) {
+               return b.r32(message + ndk::im_Class) == ndk::IDCMP_MOUSEMOVE;
+           }) >= static_cast<u16>(rec.mouse_queue);
 }
 
 void Intuition::wheel_now(i32 steps) {
