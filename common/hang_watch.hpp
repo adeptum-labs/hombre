@@ -48,6 +48,10 @@ public:
     static constexpr u32 kRow = 7;
     static constexpr u64 kHungUs = kSilentUs + (kRow - 1) * kAskUs;
 
+    // The first of a row may have come as a host let the whole machine run
+    // again, so its interrupts are told of from the second on.
+    static constexpr u32 kTellRow = 2;
+
     enum class Look {
         Nothing,
         Ask,       // send it an NMI now
@@ -75,7 +79,7 @@ public:
     void beat(u64 now) {
         // 0 stays the mark of a timer that never beat.
         store(beat_us_, now != 0 ? now : 1);
-        if (load(row_) != 0) {
+        if (load(row_) != 0 || load(told_)) {
             store(row_, 0u);
             store(told_, false);
             store(rip_, u64{0});
@@ -106,7 +110,7 @@ public:
         if (silent_us(now) < kSilentUs) {
             return Look::Nothing;
         }
-        if (load(row_) != 0 && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
+        if (load(row_) >= kTellRow && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
             return Look::Tell;
         }
         if (since(asked >> 1, now) < kAskUs ||
@@ -153,8 +157,7 @@ public:
         if (row >= kOwnRow && silent >= kHungUs) {
             return Taken::Hung;
         }
-        // The first may have come as a host let it run again.
-        if (row > 1 && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
+        if (row >= kTellRow && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
             return Taken::Tell;
         }
         return Taken::Seen;

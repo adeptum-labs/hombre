@@ -165,6 +165,9 @@ void look_at(u32 cpu, u64 now) {
         return;
     }
     HangWatch& hang = watches[cpu].hang;
+    // Before the look: it may beat again meanwhile.
+    const u64 silent_us = hang.silent_us(now);
+    const u64 rip = hang.rip();
     switch (hang.look(now, answer_us, holds)) {
         case HangWatch::Look::Nothing:
             break;
@@ -172,12 +175,12 @@ void look_at(u32 cpu, u64 now) {
             apic_send_nmi(other->apic_id);
             break;
         case HangWatch::Look::Tell:
-            write_hang(cpu, hang.silent_us(now), hang.rip());
+            write_hang(cpu, silent_us, rip);
             break;
         case HangWatch::Look::NoAnswer:
             // Its watcher stops the machine in its place, from what it last
             // knew of it.
-            stop_hung(cpu, hang.rip(), hang.silent_us(now), false);
+            stop_hung(cpu, rip, silent_us, false);
     }
 }
 

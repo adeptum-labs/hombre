@@ -181,6 +181,7 @@ void a_machine_that_stood_still_does_not_hang() {
     rig.now += 60000 * kMs;
     CHECK(rig.look() == Look::Ask);
     CHECK(rig.take() == Taken::Seen);
+    CHECK(rig.look() == Look::Nothing);  // it is about to beat
     rig.watch.beat(rig.now);
     CHECK(rig.look() == Look::Nothing);
 }
