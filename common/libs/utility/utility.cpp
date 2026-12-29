@@ -527,12 +527,27 @@ void apply_tag_changes(void*, Machine& m) {
     }
 }
 
-// The flags of an entry of a pack table.
+// An entry of a pack table: flags in the high bits, the tag's distance from
+// the base in bits 25..16, the number of a bit in bits 15..13 and the offset
+// in the structure in the rest.
 constexpr u32 kPackSigned = 0x80000000;
 constexpr u32 kPackOnly = 0x40000000;
 constexpr u32 kUnpackOnly = 0x20000000;
 constexpr u32 kPackExists = 0x04000000;
-enum : u32 { kPackByte, kPackWord, kPackLong, kPackBit };
+enum class PackSize : u32 { Byte, Word, Long, Bit };
+
+struct PackEntry {
+    u32 bits;
+
+    // Signed for a number, turned over for a bit.
+    bool is_signed() const { return (bits & kPackSigned) != 0; }
+    // Whether a bit is on for the tag alone, whatever its data.
+    bool exists() const { return (bits & kPackExists) != 0; }
+    PackSize size() const { return static_cast<PackSize>((bits >> 27) & 3); }
+    u32 tag() const { return (bits >> 16) & 0x3FF; }
+    u32 bit_mask() const { return 1u << ((bits >> 13) & 7); }
+    u32 offset() const { return bits & 0x1FFF; }
+};
 
 // Goes through a pack table and calls each(entry, data) for every entry
 // without a bit of skip whose tag the list has. The number of those.
@@ -542,20 +557,20 @@ u32 for_packed_tags(Bus& b, u32 table, u32 list, u32 skip, Each each) {
     u32 at = table + 4;
     u32 count = 0;
     for (u32 budget = tags::kMaxTagItems; budget != 0 && b.ok(); --budget) {
-        const u32 entry = b.r32(at);
+        const PackEntry entry{b.r32(at)};
         at += 4;
-        if (!b.ok() || entry == 0) {
+        if (!b.ok() || entry.bits == 0) {
             break;
         }
-        if (entry == 0xFFFFFFFF) {
+        if (entry.bits == 0xFFFFFFFF) {
             base = b.r32(at);
             at += 4;
             continue;
         }
-        if ((entry & skip) != 0) {
+        if ((entry.bits & skip) != 0) {
             continue;
         }
-        const u32 item = find_tag(b, base + ((entry >> 16) & 0x3FF), list);
+        const u32 item = find_tag(b, base + entry.tag(), list);
         if (item == 0) {
             continue;
         }
@@ -565,35 +580,58 @@ u32 for_packed_tags(Bus& b, u32 table, u32 list, u32 skip, Each each) {
     return count;
 }
 
+// Writes data where the entry says in the structure.
+void pack_entry(Bus& b, u32 pack, PackEntry entry, u32 data) {
+    const u32 at = pack + entry.offset();
+    switch (entry.size()) {
+    case PackSize::Byte:
+        b.w8(at, data & 0xFF);
+        break;
+    case PackSize::Word:
+        b.w16(at, data & 0xFFFF);
+        break;
+    case PackSize::Long:
+        b.w32(at, data);
+        break;
+    case PackSize::Bit: {
+        const bool on = (data != 0 || entry.exists()) != entry.is_signed();
+        const u32 old = b.r8(at);
+        b.w8(at, on ? old | entry.bit_mask() : old & ~entry.bit_mask() & 0xFF);
+        break;
+    }
+    }
+}
+
+// What the structure has where the entry says, as a long.
+u32 unpack_entry(Bus& b, u32 pack, PackEntry entry) {
+    const u32 at = pack + entry.offset();
+    switch (entry.size()) {
+    case PackSize::Byte: {
+        const u32 value = b.r8(at);
+        return entry.is_signed() ? static_cast<u32>(static_cast<i8>(value)) : value;
+    }
+    case PackSize::Word: {
+        const u32 value = b.r16(at);
+        return entry.is_signed() ? static_cast<u32>(static_cast<i16>(value)) : value;
+    }
+    case PackSize::Long:
+        return b.r32(at);
+    case PackSize::Bit:
+        break;
+    }
+    const bool set = (b.r8(at) & entry.bit_mask()) != 0;
+    return set != entry.is_signed() ? 0xFFFFFFFF : 0;
+}
+
 // PackStructureTags(pack A0, table A1, tags A2): the low byte, word or long
 // of the data of every entry the list has, and a bit set when the data is
 // not 0. The number of entries carried out.
 void pack_structure_tags(void*, Machine& m) {
     Bus b(m);
     const u32 pack = m.cpu.a[0];
-    const u32 count = for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kUnpackOnly,
-                                      [&](u32 entry, u32 data) {
-                                          const u32 at = pack + (entry & 0x1FFF);
-                                          switch ((entry >> 27) & 3) {
-                                          case kPackByte:
-                                              b.w8(at, data & 0xFF);
-                                              break;
-                                          case kPackWord:
-                                              b.w16(at, data & 0xFFFF);
-                                              break;
-                                          case kPackLong:
-                                              b.w32(at, data);
-                                              break;
-                                          default: {
-                                              const u32 bit = 1u << ((entry >> 13) & 7);
-                                              const bool on =
-                                                  (data != 0 || (entry & kPackExists) != 0) !=
-                                                  ((entry & kPackSigned) != 0);
-                                              const u32 old = b.r8(at);
-                                              b.w8(at, on ? old | bit : old & ~bit & 0xFF);
-                                          }
-                                          }
-                                      });
+    const u32 count =
+        for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kUnpackOnly,
+                        [&](PackEntry entry, u32 data) { pack_entry(b, pack, entry, data); });
     if (b.ok()) {
         native::set_result(m, count);
     }
@@ -605,38 +643,10 @@ void pack_structure_tags(void*, Machine& m) {
 void unpack_structure_tags(void*, Machine& m) {
     Bus b(m);
     const u32 pack = m.cpu.a[0];
-    const u32 count = for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kPackOnly,
-                                      [&](u32 entry, u32 to) {
-                                          const u32 at = pack + (entry & 0x1FFF);
-                                          const bool is_signed = (entry & kPackSigned) != 0;
-                                          u32 value = 0;
-                                          switch ((entry >> 27) & 3) {
-                                          case kPackByte:
-                                              value = b.r8(at);
-                                              if (is_signed) {
-                                                  value = static_cast<u32>(
-                                                      static_cast<i32>(static_cast<i8>(value)));
-                                              }
-                                              break;
-                                          case kPackWord:
-                                              value = b.r16(at);
-                                              if (is_signed) {
-                                                  value = static_cast<u32>(
-                                                      static_cast<i32>(static_cast<i16>(value)));
-                                              }
-                                              break;
-                                          case kPackLong:
-                                              value = b.r32(at);
-                                              break;
-                                          default:
-                                              value =
-                                                  (((b.r8(at) >> ((entry >> 13) & 7)) & 1) != 0) !=
-                                                          is_signed
-                                                      ? 0xFFFFFFFF
-                                                      : 0;
-                                          }
-                                          b.w32(to, value);
-                                      });
+    const u32 count =
+        for_packed_tags(b, m.cpu.a[1], m.cpu.a[2], kPackOnly, [&](PackEntry entry, u32 to) {
+            b.w32(to, unpack_entry(b, pack, entry));
+        });
     if (b.ok()) {
         native::set_result(m, count);
     }
