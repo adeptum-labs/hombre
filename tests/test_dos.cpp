@@ -6674,8 +6674,12 @@ void parse_items_gives_each_item() {
     CHECK(got.empty());
     CHECK_EQ(parse("N/N,REST/M", "12 a b"), 0u);
     CHECK(got == (Items{"0:other", "1:other"}));
+    CHECK_EQ(parse("A/A,N/N/M", "x 1 $1F"), 0u);
+    CHECK(got == (Items{"0:x", "1:other"}));
     // Nothing is told of a line with an error.
     CHECK_EQ(parse("A,N/N", "x y"), ERROR_BAD_NUMBER);
+    CHECK_EQ(parse("A/A,N/N/M", "x 1 y"), ERROR_BAD_NUMBER);
+    CHECK(got.empty());
     CHECK_EQ(parse("A/A", ""), ERROR_REQUIRED_ARG_MISSING);
     CHECK_EQ(parse("A", "x y"), ERROR_TOO_MANY_ARGS);
     CHECK(got.empty());

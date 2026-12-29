@@ -396,6 +396,32 @@ u32 parse_args(ArgLine& line, ArgResult& r) {
     return 0;
 }
 
+// Counts the numbers the line gave the template's /N items; 0, or
+// ERROR_BAD_NUMBER when one of them is no number.
+u32 check_numbers(const ArgLine& line, const ArgResult& r, u32& count) {
+    count = 0;
+    u32 number = 0;
+    for (u32 arg = 0; arg < r.items; ++arg) {
+        if ((r.flags[arg] & kTypeMask) != kNumeric) {
+            continue;
+        }
+        if (static_cast<i64>(arg) == r.multi_item) {
+            for (u32 k = 0; k < r.multi_count; ++k) {
+                if (!parse_number(line.pool + r.multi[k], number)) {
+                    return ERROR_BAD_NUMBER;
+                }
+            }
+            count += r.multi_count;
+        } else if (r.value[arg] >= 0) {
+            if (!parse_number(line.pool + r.value[arg], number)) {
+                return ERROR_BAD_NUMBER;
+            }
+            ++count;
+        }
+    }
+    return 0;
+}
+
 }
 
 // --- ReadArgs --------------------------------------------------------------
@@ -545,26 +571,10 @@ void DosOps::read_args(void* ctx, Machine& m) {
 
     // Numbers are checked before anything is allocated.
     u32 numbers = 0;
-    for (u32 arg = 0; arg < r.items; ++arg) {
-        if ((r.flags[arg] & kTypeMask) != kNumeric) {
-            continue;
-        }
-        u32 v = 0;
-        if (static_cast<i64>(arg) == r.multi_item) {
-            for (u32 k = 0; k < r.multi_count; ++k) {
-                if (!parse_number(line.pool + r.multi[k], v)) {
-                    fail(d, b, ERROR_BAD_NUMBER, 0);
-                    return;
-                }
-            }
-            numbers += r.multi_count;
-        } else if (r.value[arg] >= 0) {
-            if (!parse_number(line.pool + r.value[arg], v)) {
-                fail(d, b, ERROR_BAD_NUMBER, 0);
-                return;
-            }
-            ++numbers;
-        }
+    const u32 number_error = check_numbers(line, r, numbers);
+    if (number_error != 0) {
+        fail(d, b, number_error, 0);
+        return;
     }
 
     Dos::ArgBlock* result = d.arg_blocks_.add();
@@ -732,20 +742,10 @@ u32 Dos::parse_items(const char* tmpl, const char* line, ArgVisit visit,
         return error;
     }
     // Numbers are checked before anything is told, as ReadArgs does.
-    for (u32 i = 0; i < r.items; ++i) {
-        if ((r.flags[i] & kTypeMask) != kNumeric) {
-            continue;
-        }
-        u32 number = 0;
-        if (static_cast<i64>(i) == r.multi_item) {
-            for (u32 k = 0; k < r.multi_count; ++k) {
-                if (!parse_number(arg.pool + r.multi[k], number)) {
-                    return ERROR_BAD_NUMBER;
-                }
-            }
-        } else if (r.value[i] >= 0 && !parse_number(arg.pool + r.value[i], number)) {
-            return ERROR_BAD_NUMBER;
-        }
+    u32 numbers = 0;
+    const u32 number_error = check_numbers(arg, r, numbers);
+    if (number_error != 0) {
+        return number_error;
     }
     for (u32 i = 0; i < r.items; ++i) {
         if (static_cast<i64>(i) == r.multi_item) {
