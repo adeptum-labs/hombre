@@ -35,7 +35,7 @@
 // takes an NMI late was held by the machine under it and is watched anew
 // (HangWatch). One that does not take it at all is declared hung by its
 // watcher, after 20 seconds in a virtual machine, whose host may hold it for
-// several, and half a second elsewhere. A processor alone is watched by its
+// several, and after four elsewhere. A processor alone is watched by its
 // cycle counter, whose NMI comes every 2^31 cycles, where it has one
 // (apic_cycle_nmi_start); without one nothing watches it.
 

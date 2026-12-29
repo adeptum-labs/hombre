@@ -44,7 +44,9 @@ public:
     // An NMI taken later than this found the processor held.
     static constexpr u64 kLateUs = 100000;
     // The row that proves a hang, 4 seconds from the last beat at the least.
+    // Nothing stops the machine sooner.
     static constexpr u32 kRow = 7;
+    static constexpr u64 kHungUs = kSilentUs + (kRow - 1) * kAskUs;
 
     enum class Look {
         Nothing,
@@ -85,7 +87,8 @@ public:
     // nowhere.
     u64 rip() const { return load(rip_); }
 
-    // answer_us is how long an NMI may stay out before NoAnswer.
+    // answer_us is how long an NMI may stay out before NoAnswer, which does
+    // not come before a hang could be proven either.
     Look look(u64 now, u64 answer_us, Holds& holds) {
         if (!beats()) {
             return Look::Nothing;
@@ -96,7 +99,8 @@ public:
             if (out_us >= kLateUs) {
                 store(holds.last_us, now);
             }
-            return out_us >= answer_us ? Look::NoAnswer : Look::Nothing;
+            return out_us >= answer_us && silent_us(now) >= kHungUs ? Look::NoAnswer
+                                                                    : Look::Nothing;
         }
         if (silent_us(now) < kSilentUs) {
             return Look::Nothing;
@@ -145,7 +149,7 @@ public:
         }
         const Holds none;
         const u32 row = extend_row(now, rip, none);
-        if (row >= kOwnRow && silent >= kSilentUs + (kRow - 1) * kAskUs) {
+        if (row >= kOwnRow && silent >= kHungUs) {
             return Taken::Hung;
         }
         return Taken::Seen;

@@ -138,9 +138,16 @@ void one_that_never_takes_the_nmi_gives_no_answer() {
     CHECK(!rig.no_answer);
     rig.hold(200 * kMs);
     CHECK(rig.no_answer);
+}
+
+// Firmware or a device that does not answer a read may hold a processor of a
+// real machine for a while: that stops the machine no sooner than a hang.
+void one_that_takes_no_nmi_is_given_four_seconds() {
     Rig metal;
     metal.answer_us = 500 * kMs;
-    metal.hold(1600 * kMs);
+    metal.hold(3900 * kMs);
+    CHECK(!metal.no_answer);
+    metal.hold(700 * kMs);
     CHECK(metal.no_answer);
 }
 
@@ -209,6 +216,7 @@ int main() {
     one_held_again_and_again_does_not_hang();
     one_that_hangs_after_it_was_held_is_found();
     one_that_never_takes_the_nmi_gives_no_answer();
+    one_that_takes_no_nmi_is_given_four_seconds();
     one_that_waits_for_a_held_one_does_not_hang();
     one_held_with_interrupts_on_is_told_apart();
     a_machine_that_stood_still_does_not_hang();
