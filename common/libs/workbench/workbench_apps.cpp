@@ -157,8 +157,14 @@ std::vector<Workbench::AppArg> Workbench::app_args(u32 window_id,
 
 void Workbench::send_app_message(const App& app, const std::vector<AppArg>& args, i32 x, i32 y,
                                  u64 when_us) {
-    // A patch run on the way may take the registration back.
+    // A patch run on the way may take the registration back, and its record
+    // may then be another's.
     const u32 port = app.port;
+    const u32 user = app.user;
+    const u32 id = app.id;
+    const u16 type = app.kind == AppKind::Window ? AMTYPE_APPWINDOW
+                     : app.kind == AppKind::Icon ? AMTYPE_APPICON
+                                                 : AMTYPE_APPMENUITEM;
     if (port == 0) {
         return;
     }
@@ -173,14 +179,11 @@ void Workbench::send_app_message(const App& app, const std::vector<AppArg>& args
         LogLine().text("workbench: no memory for an AppMessage").send();
         return;
     }
-    const u16 type = app.kind == AppKind::Window ? AMTYPE_APPWINDOW
-                     : app.kind == AppKind::Icon ? AMTYPE_APPICON
-                                                 : AMTYPE_APPMENUITEM;
     Bus b(*machine_);
     b.w32(message + ndk::mn_ReplyPort, reply_port_);
     b.w16(message + am_Type, type);
-    b.w32(message + am_UserData, app.user);
-    b.w32(message + am_ID, app.id);
+    b.w32(message + am_UserData, user);
+    b.w32(message + am_ID, id);
     b.w32(message + am_NumArgs, count);
     b.w32(message + am_ArgList, count != 0 ? message + AppMessage_SIZEOF : 0);
     b.w16(message + am_Version, kAppMessageVersion);

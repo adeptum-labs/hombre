@@ -291,7 +291,10 @@ void Workbench::rebuild_menu_strip() {
     // A pick made meanwhile numbers the items of the old strip.
     while (take_window_messages()) {
     }
-    menu_app_items_ = made.app_items;
+    // A reset among them has made the strip anew.
+    if (menu_ == made.menu) {
+        menu_app_items_ = made.app_items;
+    }
     gadtools_->free_menus(old_menu);
     if (old_labels != 0) {
         exec_->free_mem(old_labels, old_label_bytes);
