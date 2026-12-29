@@ -430,6 +430,12 @@ class HostWaits(unittest.TestCase):
             out.write("1000 0 5\n2000 1 5 70\n")
         self.assertEqual(self.waited(1, 1, 1000), 70)
 
+    def test_a_line_seen_late_counts_from_before_it_was_there(self):
+        # The recorder did not run for two seconds, as on a busy host.
+        with open(self.waits, "w", encoding="utf-8") as out:
+            out.write("1000 1 0\n2000 1 0\n3000 1 900\n5000 2 900\n")
+        self.assertEqual(self.waited(2, 0, 1000), 900)
+
     def test_threads_that_start_after_the_recorder_are_noted(self):
         machine = """
 import threading, time
@@ -503,7 +509,7 @@ for cpu in range(2):
 
     def test_a_late_wake_fails_unless_the_host_kept_the_processor_waiting(self):
         self.assertEqual(self.halts_on(4, 1, late="2 3165us"), 0)
-        self.assertEqual(self.halts_on(4, 1, late="1 299900us"), 1)
+        self.assertEqual(self.halts_on(4, 1, late="1 301900us"), 1)
         self.assertEqual(self.halts_on(4, 2, late="2 3165us"), 1)
 
     def test_every_late_wake_needs_its_wait(self):

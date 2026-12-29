@@ -93,7 +93,8 @@ def record(pid, log_path, out_path):
 
 def waited(waits_path, line, cpu, span_ms):
     """The wait of cpu in the span that ends as the log has the line, 0 for
-    one that is in no sample."""
+    one that is in no sample. The line came at some time after the last sample
+    without it, long after where a busy host did not run the recorder."""
     def wait_in(row):
         return row[cpu + 2] if cpu + 2 < len(row) else 0
 
@@ -102,7 +103,9 @@ def waited(waits_path, line, cpu, span_ms):
     end = next((row for row in samples if row[1] >= line), None)
     if end is None:
         return 0
-    before = [row for row in samples if row[0] <= end[0] - span_ms]
+    without = [row for row in samples if row[1] < line]
+    start = (without[-1] if without else samples[0])[0] - span_ms
+    before = [row for row in samples if row[0] <= start]
     return max(0, wait_in(end) - wait_in(before[-1] if before else samples[0]))
 
 
