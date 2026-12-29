@@ -709,7 +709,8 @@ fi
 # Otherwise the kernel's first touch of a page waits for the host to find one,
 # and a host short of whole 2 MiB pages may take over two seconds to make one
 # free, in which the processor stands still and the watchdog tells of it.
-qemu-system-x86_64 -name hombre,debug-threads=on -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" -mem-prealloc \
+# keep_memory.py: nor does the host move that memory while the machine runs.
+python3 -I "$tools_dir/keep_memory.py" qemu-system-x86_64 -name hombre,debug-threads=on -enable-kvm -cpu "$cpu_model" -machine "$machine$machine_options" -m "$memory" -mem-prealloc \
     "${smp_args[@]}" "${vga_args[@]}" "${net_args[@]}" -display none "${reboot_args[@]}" -serial "file:$serial_log" \
     "${firmware_args[@]}" \
     "${boot_args[@]}" "${disk_args[@]}" "${usb_args[@]}" \
