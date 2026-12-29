@@ -423,6 +423,14 @@ bool ScriptRunner::skip_to(const char* text, u32 length, u32& at, const char* la
     return false;
 }
 
+bool ScriptRunner::shell_ended() {
+    if (host_.ended == nullptr || !host_.ended(host_.ctx)) {
+        return false;
+    }
+    stop_ = Stop::Ended;
+    return true;
+}
+
 u32 ScriptRunner::run(const char* text, u32 length) {
     stop_ = Stop::None;
     rc_ = 0;
@@ -464,6 +472,9 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             char expanded[kMaxLine];
             if (!expand_line(host_, rest, expanded, sizeof expanded)) {
                 expanded[0] = '\0';
+            }
+            if (shell_ended()) {
+                return rc_;
             }
             const bool c = condition(expanded);
             active[depth] = c;
@@ -512,13 +523,21 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             return rc_;
         }
         char expanded[kMaxLine];
-        if (!expand_line(host_, line, expanded, sizeof expanded)) {
+        const bool fits = expand_line(host_, line, expanded, sizeof expanded);
+        // A command in backquotes may have ended the shell.
+        if (shell_ended()) {
+            return rc_;
+        }
+        if (!fits) {
             if (host_.message != nullptr) {
                 host_.message(host_.ctx, "Line too long\n");
             }
             rc_ = 10;
         } else {
             rc_ = host_.run_line(host_.ctx, expanded);
+            if (shell_ended()) {
+                return rc_;
+            }
         }
         const u32 level = host_.fail_level != nullptr ? host_.fail_level(host_.ctx) : 10;
         if (rc_ >= level) {

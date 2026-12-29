@@ -38,7 +38,8 @@
 //
 // The disk is an OFS volume named HombreTest, packed as a DMS archive with
 // SIMPLE tracks. It holds S/Startup-Sequence, S/EndTest (a script that
-// runs C:crashtest, then C:timertest), C/Echo, Hello and the test
+// runs C:crashtest, then C:timertest), S/EndParent (a script that runs
+// S/EndChild, which ends the shell), C/Echo, Hello and the test
 // hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
 // C/tasktest, C/timertest, C/LoadWB, C/cgxtest, C/spintest, C/crashtest,
 // C/inputtest, C/mpbusy, C/mpstress, C/manytest, C/copperbars, C/smctest, C/spritetest,
@@ -194,6 +195,8 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"S/Shell-Startup", text(".key ignored/A\nAlias greet Echo startup-[]\n")},
         {"S/ArgTest", text(".key name/A,greeting\n.def greeting hello\n"
                            "Echo \"<greeting>, <name> <$$> <x$nobody>\"\n")},
+        {"S/EndParent", text("Echo before-end\nExecute S:EndChild\nEcho after-parent\n")},
+        {"S/EndChild", text("EndCLI\nEcho after-child\n")},
         {"C/Version", version},
         {"LIBS/hombretest.library", library},
         {"C/mousetest", mousetest},

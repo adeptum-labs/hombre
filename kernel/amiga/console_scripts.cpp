@@ -101,6 +101,9 @@ void script_message(void* ctx, const char* text) {
     shell_print(&script_console(ctx).typed, text);
 }
 
+// EndCLI and EndShell end the shell: nothing more of its scripts runs.
+bool script_ended(void* ctx) { return script_console(ctx).commands.ended(); }
+
 void tell_fault(Console& c, u32 error) {
     char why[80];
     if (dos.fault(error, why, sizeof why) != 0) {
@@ -137,7 +140,8 @@ u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
 ScriptHost script_host(Console& c) {
     return ScriptHost{&script_run_line, &script_exists,      &script_get_var,
                       &script_capture,  &script_break,       &script_fail_level,
-                      &script_message,  &c,                  &script_get_alias};
+                      &script_message,  &c,                  &script_get_alias,
+                      &script_ended};
 }
 
 bool read_script(const char* name, NothrowArray<char>& text, u32& error) {

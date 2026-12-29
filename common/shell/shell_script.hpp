@@ -32,7 +32,8 @@ namespace hombre {
 // get_var reads a local, then a global variable; capture runs a command
 // line and returns its output; break_requested is true once Ctrl+D asks
 // the script to stop; fail_level is the CLI's FailAt; get_alias reads what an
-// alias stands for.
+// alias stands for; ended is true once EndCLI or EndShell has ended the shell
+// the script runs in.
 struct ScriptHost {
     u32 (*run_line)(void* ctx, const char* line);
     bool (*exists)(void* ctx, const char* path);
@@ -43,6 +44,7 @@ struct ScriptHost {
     void (*message)(void* ctx, const char* text);
     void* ctx;
     bool (*get_alias)(void* ctx, const char* name, char* out, u32 size) = nullptr;
+    bool (*ended)(void* ctx) = nullptr;
 };
 
 // Writes line into out without its comment and with an alias it begins with
@@ -60,7 +62,8 @@ bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size);
 // Runs an AmigaDOS script: one command per line, ';' starting a comment,
 // with IF [NOT] EXISTS | WARN | ERROR | FAIL | a EQ|GT|GE b [VAL], ELSE and
 // ENDIF, SKIP label [BACK] and LAB label, QUIT [rc]. The script stops when
-// a command returns at least the fail level, at QUIT, or on Ctrl+D.
+// a command returns at least the fail level, at QUIT, on Ctrl+D, or once the
+// shell has ended.
 class ScriptRunner {
 public:
     static constexpr u32 kMaxLine = 512;
@@ -73,10 +76,12 @@ public:
     u32 run(const char* text, u32 length);
 
     // Why the script stopped early, if it did.
-    enum class Stop : u8 { None, Failed, Quit, Break };
+    enum class Stop : u8 { None, Failed, Quit, Break, Ended };
     Stop stopped() const { return stop_; }
 
 private:
+    // True, with the script stopped, once its shell has ended.
+    bool shell_ended();
     bool condition(const char* args) const;
     bool skip_to(const char* text, u32 length, u32& at, const char* label, bool back);
 

@@ -46,6 +46,7 @@ struct FakeHost {
     std::map<std::string, std::string> aliases;
     u32 fail = 10;
     u32 break_after = 0xFFFFFFFF;  // lines run before Ctrl+D comes
+    bool ended = false;            // set once a line or a capture is EndCLI
 
     static FakeHost& of(void* ctx) { return *static_cast<FakeHost*>(ctx); }
 
@@ -54,6 +55,7 @@ struct FakeHost {
         h.run_line = [](void* ctx, const char* line) -> u32 {
             FakeHost& f = of(ctx);
             f.lines.push_back(line);
+            f.ended = f.ended || std::strcmp(line, "EndCLI") == 0;
             const auto it = f.rcs.find(line);
             return it == f.rcs.end() ? 0 : it->second;
         };
@@ -68,6 +70,7 @@ struct FakeHost {
             return true;
         };
         h.capture = [](void* ctx, const char* line, char* out, u32 size) {
+            of(ctx).ended = of(ctx).ended || std::strcmp(line, "EndCLI") == 0;
             const auto& outputs = of(ctx).outputs;
             const auto it = outputs.find(line);
             std::snprintf(out, size, "%s", it == outputs.end() ? "" : it->second.c_str());
@@ -86,6 +89,7 @@ struct FakeHost {
             std::snprintf(out, size, "%s", it->second.c_str());
             return true;
         };
+        h.ended = [](void* ctx) { return of(ctx).ended; };
         return h;
     }
 
@@ -182,6 +186,43 @@ void ctrl_d_stops_the_script() {
     CHECK(f.messages == (Lines{"***Break\n"}));
 }
 
+void no_line_runs_once_the_shell_has_ended() {
+    FakeHost f;
+    ScriptRunner::Stop stop{};
+    CHECK_EQ(f.run("a\nEndCLI\nb\n", &stop), 0u);
+    CHECK(stop == ScriptRunner::Stop::Ended);
+    CHECK(f.lines == (Lines{"a", "EndCLI"}));
+    // The end of the shell counts before the line's return code does.
+    FakeHost g;
+    g.rcs["EndCLI"] = 20;
+    CHECK_EQ(g.run("EndCLI\nb\n", &stop), 20u);
+    CHECK(stop == ScriptRunner::Stop::Ended);
+    CHECK(g.lines == (Lines{"EndCLI"}));
+}
+
+void an_end_in_backquotes_stops_its_own_line() {
+    FakeHost f;
+    ScriptRunner::Stop stop{};
+    f.run("a\nEcho `EndCLI`\nb\n", &stop);
+    CHECK(stop == ScriptRunner::Stop::Ended);
+    CHECK(f.lines == (Lines{"a"}));
+    FakeHost g;
+    g.run("IF \"`EndCLI`\" EQ \"\"\n a\nENDIF\nb\n", &stop);
+    CHECK(stop == ScriptRunner::Stop::Ended);
+    CHECK(g.lines.empty());
+}
+
+void a_host_need_not_tell_of_an_end() {
+    FakeHost f;
+    ScriptHost h = f.host();
+    h.ended = nullptr;
+    ScriptRunner runner(h);
+    const std::string text = "EndCLI\nb\n";
+    runner.run(text.c_str(), static_cast<u32>(text.size()));
+    CHECK(runner.stopped() == ScriptRunner::Stop::None);
+    CHECK(f.lines == (Lines{"EndCLI", "b"}));
+}
+
 void variables_and_backquotes_expand() {
     FakeHost f;
     f.vars["Workbench"] = "40.42";
@@ -250,6 +291,9 @@ int main() {
     a_return_code_at_the_fail_level_stops_the_script();
     skip_jumps_to_its_label_and_quit_ends();
     ctrl_d_stops_the_script();
+    no_line_runs_once_the_shell_has_ended();
+    an_end_in_backquotes_stops_its_own_line();
+    a_host_need_not_tell_of_an_end();
     variables_and_backquotes_expand();
     an_alias_stands_for_the_first_word();
     an_alias_goes_before_the_script_commands();
