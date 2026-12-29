@@ -1070,11 +1070,12 @@ void Intuition::end_request(u32 requester, u32 window) {
         return;
     }
     Bus b(*machine_);
-    if (string_.gadget != 0 && string_.window == window &&
+    // A window's own gadget is in no requester, which gadget_request tells as 0.
+    if (requester != 0 && string_.gadget != 0 && string_.window == window &&
         gadget_request(b, window, string_.gadget).requester == requester) {
         end_string(false, 0);
     }
-    if (drag_ == Drag::Prop && drag_window_ == window &&
+    if (requester != 0 && drag_ == Drag::Prop && drag_window_ == window &&
         gadget_request(b, window, drag_gadget_).requester == requester) {
         drop_prop_drag(b);
     }

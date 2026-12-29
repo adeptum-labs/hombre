@@ -6726,6 +6726,9 @@ void a_click_intuition_takes_is_not_reported() {
     r.intuition.pointer_event(50 + 40, 50 + 104, 0, 0, 1, false);
     CHECK(r.intuition.string_active());
     q.hears_nothing();
+    // The end of no requester leaves a window's gadget be.
+    q.end(0);
+    CHECK(r.intuition.string_active());
     r.intuition.string_key(0x1B);
 
     q.request(q.req);
@@ -6854,6 +6857,18 @@ void a_global_hook_edits_string_gadgets() {
     r.intuition.string_key(0x9B);
     r.intuition.string_key('C');
     CHECK_EQ(r.get16(q.string[0] + si_BufferPos), at + 1);
+
+    // The hook never hears of more characters than its WorkBuffer holds.
+    constexpr u32 kHeard = kData + 0x1F00;
+    const u16 hears[] = {0x33EA, 0x001C, kHeard >> 16, kHeard & 0xFFFF,  // move.w sgw_NumChars(a2)
+                         0x7001, 0x4E75};                                // moveq #1,d0; rts
+    put_code(hears, 6);
+    const u32 count = r.get16(q.string[0] + si_NumChars);
+    r.put16(q.string[0] + si_NumChars, 5000);
+    q.type("x");
+    CHECK_EQ(r.get16(kHeard), r.get16(q.string[0] + si_MaxChars) - 1u);
+    r.put16(q.string[0] + si_NumChars, count);
+    put_code(passes, 6);
 
     // Return ends the editing, as it does without a hook.
     q.type("\n");

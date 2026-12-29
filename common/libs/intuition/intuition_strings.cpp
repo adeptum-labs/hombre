@@ -468,8 +468,9 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
         return StringKey::Pending;
     }
     const u32 text = work + kTextAt;
-    const u32 count = b.r16(si + ndk::si_NumChars);
-    for (u32 i = 0; i < count && i + 1 < max; ++i) {
+    // The hook trusts the count, and the work buffer is only max long.
+    const u32 count = std::min<u32>(b.r16(si + ndk::si_NumChars), max - 1);
+    for (u32 i = 0; i < count; ++i) {
         b.w8(text + i, b.r8(buffer + i));
     }
     b.w32(work + reaction::sgw_Gadget, gadget);
