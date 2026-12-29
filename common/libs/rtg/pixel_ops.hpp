@@ -41,11 +41,6 @@ namespace rtg {
 // Where the libraries differ.
 struct Rules {
     Alpha alpha = Alpha::None;
-    // Whether a RastPort without a layer may have as large a bitmap as a blit
-    // takes, not only as large as other drawing does.
-    bool large_bitmaps = false;
-    // Whether a single pixel can be written on planes.
-    bool writes_planar_pixel = false;
     // Whether reading a single pixel gives the pen where there are pens.
     bool reads_pens = false;
 };
@@ -95,15 +90,14 @@ u32 scale_array(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray
 
 // Each component has as many bits, in the low end of its byte, as the bitmap
 // has for it. Nothing is done where there are pens.
-u32 write_components(Graphics& graphics, Bus& b, const Rules& rules, const ComponentArray& from,
-                     const Target& to);
-u32 read_components(Bus& b, const Rules& rules, const ComponentArray& to, const Target& from);
+u32 write_components(Graphics& graphics, Bus& b, const ComponentArray& from, const Target& to);
+u32 read_components(Bus& b, const ComponentArray& to, const Target& from);
 
 u32 fill(Graphics& graphics, Bus& b, const Rules& rules, const Target& area, u32 argb);
-u32 invert(Graphics& graphics, Bus& b, const Rules& rules, const Target& area);
+u32 invert(Graphics& graphics, Bus& b, const Target& area);
 
 // Copies to the target the pixels of its RastPort from (x, y) on.
-u32 move(Graphics& graphics, Bus& b, const Rules& rules, i32 x, i32 y, const Target& to);
+u32 move(Graphics& graphics, Bus& b, i32 x, i32 y, const Target& to);
 
 // Copies the pixels of a bitmap from (x, y) on, but not those in the pen's
 // colour. False when the bitmap or the RastPort cannot be drawn on.
@@ -112,8 +106,7 @@ bool copy_transparent(Graphics& graphics, Bus& b, const Rules& rules, u32 bitmap
 
 // Sets the bits of the first plane of mask, a BitMap, where the target has the
 // colour, and clears the others.
-void extract_colour(Graphics& graphics, Bus& b, const Rules& rules, u32 rgb, u32 mask,
-                    const Target& from);
+void extract_colour(Graphics& graphics, Bus& b, u32 rgb, u32 mask, const Target& from);
 
 void write_pixel(Graphics& graphics, Bus& b, const Rules& rules, u32 rp, i32 x, i32 y, u32 argb);
 // All ones for a pixel that is not there.

@@ -34,9 +34,9 @@ using namespace p96;
 
 namespace {
 
-// Alpha arrives and is read as it is, planar and CLUT bitmaps are drawn on by
-// single pixels too, and those are read as pens.
-constexpr rtg::Rules kRules{rtg::Alpha::Kept, true, true, true};
+// Alpha arrives and is read as it is, and a single pixel of a planar or CLUT
+// bitmap is read as its pen.
+constexpr rtg::Rules kRules{.alpha = rtg::Alpha::Kept, .reads_pens = true};
 
 // The low word of a register, all that a UWORD argument is. A place in a
 // RastPort may also lie before its first pixel.
@@ -118,7 +118,7 @@ void Picasso96Natives::rect_fill(void* ctx, Machine& m) {
 // the bitmap has for it. Nothing is drawn where there are pens.
 void Picasso96Natives::write_true_color_data(void* ctx, Machine& m) {
     Bus b(m);
-    rtg::write_components(*of(ctx).graphics_, b, kRules, components_of(b, m), target_of(m));
+    rtg::write_components(*of(ctx).graphics_, b, components_of(b, m), target_of(m));
     native::set_result(m, 0);
 }
 
@@ -126,7 +126,7 @@ void Picasso96Natives::write_true_color_data(void* ctx, Machine& m) {
 // height D5): the other way round.
 void Picasso96Natives::read_true_color_data(void*, Machine& m) {
     Bus b(m);
-    rtg::read_components(b, kRules, components_of(b, m), target_of(m));
+    rtg::read_components(b, components_of(b, m), target_of(m));
     native::set_result(m, 0);
 }
 

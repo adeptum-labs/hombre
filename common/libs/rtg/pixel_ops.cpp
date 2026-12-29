@@ -36,9 +36,11 @@ u32 width_of(const Area& area) { return static_cast<u32>(area.x1 - area.x0 + 1);
 u32 height_of(const Area& area) { return static_cast<u32>(area.y1 - area.y0 + 1); }
 bool empty(const Area& area) { return area.x0 > area.x1 || area.y0 > area.y1; }
 
-raster::RastPortView load_view(Bus& b, const Rules& rules, u32 rp) {
+// A RastPort without a layer may have as large a bitmap as a blit takes, not
+// only as large as other drawing does.
+raster::RastPortView load_view(Bus& b, u32 rp) {
     raster::RastPortView v = raster::load_rastport(b, rp);
-    if (rules.large_bitmaps && !v.ok && rp != 0 && b.ok() && b.r32(rp + ndk::rp_Layer) == 0) {
+    if (!v.ok && rp != 0 && b.ok() && b.r32(rp + ndk::rp_Layer) == 0) {
         const u32 bitmap = b.r32(rp + ndk::rp_BitMap);
         if (bitmap != 0 && raster::load_bitmap(b, bitmap, v.bitmap, raster::kMaxBlitBytesPerRow,
                                                raster::kMaxBlitRows)) {
@@ -64,8 +66,8 @@ struct Canvas {
     const DrawLock lock;
     const raster::RastPortView v;
 
-    Canvas(Graphics& g, Bus& bus, const Rules& rules, u32 rp)
-        : graphics(g), b(bus), lock(g, rp), v(load_view(bus, rules, lock ? rp : 0)) {}
+    Canvas(Graphics& g, Bus& bus, u32 rp)
+        : graphics(g), b(bus), lock(g, rp), v(load_view(bus, lock ? rp : 0)) {}
 
     // Shows what was drawn, and gives how much that was.
     u32 drawn(const Area& area, u32 pixels) const {
@@ -369,7 +371,7 @@ private:
 
 u32 write_array(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray& from,
                 const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     const Conversion conversion = Conversion::of(from.format, rules.alpha, v.bitmap);
     if (!v.ok || from.memory == 0 || conversion.format.bytes == 0) {
@@ -395,7 +397,7 @@ u32 write_array(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray
 }
 
 u32 read_array(Bus& b, const Rules& rules, const PixelArray& to, const Target& from) {
-    const raster::RastPortView v = load_view(b, rules, from.rp);
+    const raster::RastPortView v = load_view(b, from.rp);
     const Conversion conversion = Conversion::of(to.format, rules.alpha, v.bitmap);
     if (!v.ok || to.memory == 0 || conversion.format.bytes == 0) {
         return 0;
@@ -417,7 +419,7 @@ u32 read_array(Bus& b, const Rules& rules, const PixelArray& to, const Target& f
 
 u32 write_indexed(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray& from,
                   u32 table, const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     if (!v.ok || from.memory == 0 || table == 0) {
         return 0;
@@ -433,7 +435,7 @@ u32 write_indexed(Graphics& graphics, Bus& b, const Rules& rules, const PixelArr
 
 u32 scale_array(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray& from, u32 width,
                 u32 height, const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     const Conversion conversion = Conversion::of(from.format, rules.alpha, v.bitmap);
     const u32 bytes = conversion.format.bytes;
@@ -471,9 +473,8 @@ u32 scale_array(Graphics& graphics, Bus& b, const Rules& rules, const PixelArray
     return canvas.drawn(area, done);
 }
 
-u32 write_components(Graphics& graphics, Bus& b, const Rules& rules, const ComponentArray& from,
-                     const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+u32 write_components(Graphics& graphics, Bus& b, const ComponentArray& from, const Target& to) {
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     if (!v.ok || !has_colours(v.bitmap)) {
         return 0;
@@ -505,8 +506,8 @@ u32 write_components(Graphics& graphics, Bus& b, const Rules& rules, const Compo
     return canvas.drawn(area, done);
 }
 
-u32 read_components(Bus& b, const Rules& rules, const ComponentArray& to, const Target& from) {
-    const raster::RastPortView v = load_view(b, rules, from.rp);
+u32 read_components(Bus& b, const ComponentArray& to, const Target& from) {
+    const raster::RastPortView v = load_view(b, from.rp);
     if (!v.ok || !has_colours(v.bitmap)) {
         return 0;
     }
@@ -539,7 +540,7 @@ u32 read_components(Bus& b, const Rules& rules, const ComponentArray& to, const 
 }
 
 u32 fill(Graphics& graphics, Bus& b, const Rules& rules, const Target& to, u32 argb) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     if (!v.ok) {
         return 0;
@@ -564,8 +565,8 @@ u32 fill(Graphics& graphics, Bus& b, const Rules& rules, const Target& to, u32 a
     return canvas.drawn(area, done);
 }
 
-u32 invert(Graphics& graphics, Bus& b, const Rules& rules, const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+u32 invert(Graphics& graphics, Bus& b, const Target& to) {
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     if (!v.ok) {
         return 0;
@@ -586,8 +587,8 @@ u32 invert(Graphics& graphics, Bus& b, const Rules& rules, const Target& to) {
     return canvas.drawn(area, done);
 }
 
-u32 move(Graphics& graphics, Bus& b, const Rules& rules, i32 x, i32 y, const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+u32 move(Graphics& graphics, Bus& b, i32 x, i32 y, const Target& to) {
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     if (!v.ok) {
         return 0;
@@ -609,7 +610,7 @@ u32 move(Graphics& graphics, Bus& b, const Rules& rules, i32 x, i32 y, const Tar
 
 bool copy_transparent(Graphics& graphics, Bus& b, const Rules& rules, u32 bitmap, i32 x, i32 y,
                       u32 pen, const Target& to) {
-    const Canvas canvas(graphics, b, rules, to.rp);
+    const Canvas canvas(graphics, b, to.rp);
     const raster::RastPortView& v = canvas.v;
     raster::Bitmap from{};
     if (!v.ok || bitmap == 0 ||
@@ -647,9 +648,8 @@ bool copy_transparent(Graphics& graphics, Bus& b, const Rules& rules, u32 bitmap
     return b.ok();
 }
 
-void extract_colour(Graphics& graphics, Bus& b, const Rules& rules, u32 rgb, u32 mask,
-                    const Target& from) {
-    const raster::RastPortView v = load_view(b, rules, from.rp);
+void extract_colour(Graphics& graphics, Bus& b, u32 rgb, u32 mask, const Target& from) {
+    const raster::RastPortView v = load_view(b, from.rp);
     const DrawLock lock(graphics, 0, mask);
     if (!lock || !v.ok || mask == 0) {
         return;
@@ -677,19 +677,18 @@ void extract_colour(Graphics& graphics, Bus& b, const Rules& rules, u32 rgb, u32
 }
 
 void write_pixel(Graphics& graphics, Bus& b, const Rules& rules, u32 rp, i32 x, i32 y, u32 argb) {
-    const Canvas canvas(graphics, b, rules, rp);
+    const Canvas canvas(graphics, b, rp);
     const raster::RastPortView& v = canvas.v;
     const i32 at_x = x + v.origin_x;
     const i32 at_y = y + v.origin_y;
-    if (v.ok && (v.bitmap.deep || rules.writes_planar_pixel) &&
-        inside(b, v.bitmap, v.clip, at_x, at_y)) {
+    if (v.ok && inside(b, v.bitmap, v.clip, at_x, at_y)) {
         store_at(b, v.bitmap, at_x, at_y, stored_colour(v.bitmap, argb, rules.alpha));
         canvas.drawn(Area{at_x, at_y, at_x, at_y}, 1);
     }
 }
 
 u32 read_pixel(Bus& b, const Rules& rules, u32 rp, i32 x, i32 y) {
-    const raster::RastPortView v = load_view(b, rules, rp);
+    const raster::RastPortView v = load_view(b, rp);
     const i32 at_x = x + v.origin_x;
     const i32 at_y = y + v.origin_y;
     if (!v.ok || !inside(b, v.bitmap, v.clip, at_x, at_y)) {

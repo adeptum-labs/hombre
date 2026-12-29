@@ -48,7 +48,7 @@ constexpr u32 kAllOnes = 0xFFFFFFFF;
 
 // Pixels have no alpha but in RECTFMT_RAW, and a single one is always read as
 // a colour.
-constexpr rtg::Rules kRules{.large_bitmaps = true, .writes_planar_pixel = true};
+constexpr rtg::Rules kRules{};
 
 static_assert(rtg::from_rectfmt(RECTFMT_RGB) == rtg::ArrayFormat::R8G8B8);
 static_assert(rtg::from_rectfmt(RECTFMT_RGBA) == rtg::ArrayFormat::R8G8B8A8);
@@ -227,13 +227,13 @@ struct CyberGraphicsNatives {
         Bus b(m);
         const rtg::Target to{m.cpu.a[1], place(m.cpu.d[2]), place(m.cpu.d[3]),
                              word(m.cpu.d[4]), word(m.cpu.d[5])};
-        native::set_result(m, rtg::move(*of(ctx).graphics_, b, kRules, place(m.cpu.d[0]),
-                                        place(m.cpu.d[1]), to));
+        native::set_result(m, rtg::move(*of(ctx).graphics_, b, place(m.cpu.d[0]), place(m.cpu.d[1]),
+                                        to));
     }
 
     static void invert_pixel_array(void* ctx, Machine& m) {
         Bus b(m);
-        native::set_result(m, rtg::invert(*of(ctx).graphics_, b, kRules, rectangle_of(m)));
+        native::set_result(m, rtg::invert(*of(ctx).graphics_, b, rectangle_of(m)));
     }
 
     static void fill_pixel_array(void* ctx, Machine& m) {
@@ -320,8 +320,7 @@ struct CyberGraphicsNatives {
         Bus b(m);
         const rtg::Target from{m.cpu.a[0], static_cast<i32>(m.cpu.d[1]),
                                static_cast<i32>(m.cpu.d[2]), m.cpu.d[3], m.cpu.d[4]};
-        rtg::extract_colour(*of(ctx).graphics_, b, kRules, m.cpu.d[0] & 0xFFFFFF, m.cpu.a[1],
-                            from);
+        rtg::extract_colour(*of(ctx).graphics_, b, m.cpu.d[0] & 0xFFFFFF, m.cpu.a[1], from);
         native::set_result(m, 1);
     }
 };
