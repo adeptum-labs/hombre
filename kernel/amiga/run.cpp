@@ -24,6 +24,7 @@
 #include "run.hpp"
 
 #include "chipset.hpp"
+#include "console_scripts.hpp"
 #include "consoles.hpp"
 #include "input.hpp"
 #include "machine.hpp"

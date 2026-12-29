@@ -128,6 +128,15 @@ void log_line(const char* line);
 // What a program writes to a console. Newlines and tabs are kept.
 void console_write(void* ctx, const u8* data, u32 bytes);
 
+// Prints a builtin's or a script's text where the console's output goes now;
+// ctx is the console's TypedShell.
+void shell_print(void* ctx, const char* text);
+
+// The close gadget of its window, or an End from the system monitor while
+// it waits at its prompt, ends a shell as EndCLI does. A command that runs
+// finishes first.
+bool shell_closing(const Console& c);
+
 // Logs what part of its text a shell's window shows.
 void on_shell_view(void*, u32 view);
 
@@ -170,15 +179,6 @@ bool execute(Console& c, const char* path, const char* args, u32 input = 0, u32 
 
 // Prints the prompt of the shell on the console.
 void write_shell_prompt(Console& c);
-
-// Runs the script in the file name as it stands. Only with early_break does a
-// Ctrl+D typed before the script starts stop it, so one held through the boot
-// skips the Startup-Sequence.
-u32 run_script_file(Console& c, const char* name, bool early_break = false);
-
-// Execute: runs the script the first word of args names, with the rest of
-// args put in for the names its .KEY gives.
-u32 execute_script(Console& c, const char* args);
 
 // The console's line editor and builtins, set up before its first line.
 void init_console_shell(Console& c);

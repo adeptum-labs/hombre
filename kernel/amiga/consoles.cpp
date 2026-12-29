@@ -23,6 +23,8 @@
 
 #include "consoles.hpp"
 
+#include "console_scripts.hpp"
+
 #include "input.hpp"
 #include "machine.hpp"
 #include "tasks.hpp"
@@ -38,8 +40,6 @@
 #include "../../common/libs/native.hpp"
 #include "../../common/printable.hpp"
 #include "../../common/serial.hpp"
-#include "../../common/shell/script_keys.hpp"
-#include "../../common/shell/shell_script.hpp"
 #include "../../common/shell/shell_words.hpp"
 
 #include <new>
@@ -119,12 +119,13 @@ void make_room_for_workbench(Console& c) {
     intuition.move_window_to(window, 0, height - shell_height);
 }
 
-// The close gadget of its window, or an End from the system monitor while
-// it waits at its prompt, ends a shell as EndCLI does. A command that runs
-// finishes first.
+}
+
 bool shell_closing(const Console& c) {
     return c.end_requested || c.shell.close_requested();
 }
+
+namespace {
 
 // Whether a task that waits on the console has something to go on with: keys,
 // or no keyboard can come, and for the shell at its prompt its end or a
@@ -476,6 +477,8 @@ void link_task(void*) {
 
 Console& typed_console(void* ctx) { return *static_cast<TypedShell*>(ctx)->console; }
 
+}
+
 void shell_print(void* ctx, const char* text) {
     if (text == nullptr) {
         return;
@@ -491,6 +494,8 @@ void shell_print(void* ctx, const char* text) {
     }
     console_write(&c, reinterpret_cast<const u8*>(text), len);
 }
+
+namespace {
 
 // The handles a command's < and > name, opened: false, with the reason
 // printed, when one cannot be. A backquoted command's output goes to the
@@ -657,92 +662,6 @@ bool typed_run(void* ctx, const char* path, const char* args) {
     return true;
 }
 
-// Runs a line that nobody typed at a prompt, from a script or Execute
-// Command, and says so when it fails; at a prompt the shell does not. The
-// line of a script that failed was told of already.
-u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
-    c.failure_told = false;
-    run_command_line(host, line);
-    const u32 rc = dos.last_return_code(c.process);
-    if (rc != 0 && rc >= dos.fail_level(c.process) && !c.failure_told) {
-        if (c.mid_line) {
-            shell_print(&c.typed, "\n");
-        }
-        shell_print(&c.typed, FailureText::failed(line, rc).end_line().text());
-        c.failure_told = true;
-    }
-    return rc;
-}
-
-Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
-
-// The script expanded the line's alias, variables and backquotes already.
-u32 script_run_line(void* ctx, const char* line) {
-    Console& c = script_console(ctx);
-    ShellHost host = c.host;
-    host.expand = nullptr;
-    return run_unattended(c, host, line);
-}
-
-bool script_exists(void*, const char* path) {
-    return dos.examine(path).kind != Dos::TargetKind::Missing;
-}
-
-bool script_get_var(void*, const char* name, char* out, u32 size) {
-    return dos.get_var(name, out, size) >= 0;
-}
-
-// Looking for an alias must not change what Why tells of the last command.
-bool script_get_alias(void*, const char* name, char* out, u32 size) {
-    const Dos::SavedError saved = dos.save_error();
-    const bool found = dos.get_var(name, out, size, ndk::LV_ALIAS | ndk::GVF_LOCAL_ONLY) >= 0;
-    dos.restore_error(saved);
-    return found;
-}
-
-// Runs line with its output going to a file in T:, then reads it back.
-bool script_capture(void* ctx, const char* line, char* out, u32 size) {
-    Console& c = script_console(ctx);
-    constexpr char kCapture[] = "T:Hombre-Backquote";
-    const u32 fh = dos.open_redirection(kCapture, true, false);
-    if (fh == 0 || size == 0) {
-        return false;
-    }
-    const u32 outer = c.capture_handle;
-    c.capture_handle = fh;
-    run_command_line(c.host, line);
-    c.capture_handle = outer;
-    dos.close_redirection(fh);
-    u32 got = 0;
-    u32 error = 0;
-    const bool ok = dos.read_file(kCapture, reinterpret_cast<u8*>(out), size - 1, got, error);
-    out[ok ? got : 0] = '\0';
-    dos.delete_file(kCapture, error);
-    return ok;
-}
-
-// Ctrl+D, an End of one of its commands from the system monitor, or the
-// close gadget of the shell's window stops a script before its next line.
-bool script_break(void* ctx) {
-    Console& c = script_console(ctx);
-    poll_keys();
-    const bool stop = c.break_script || c.stop_script || shell_closing(c);
-    c.break_script = false;
-    return stop;
-}
-
-u32 script_fail_level(void* ctx) { return dos.fail_level(script_console(ctx).process); }
-
-void script_message(void* ctx, const char* text) {
-    shell_print(&script_console(ctx).typed, text);
-}
-
-ScriptHost script_host(Console& c) {
-    return ScriptHost{&script_run_line, &script_exists,      &script_get_var,
-                      &script_capture,  &script_break,       &script_fail_level,
-                      &script_message,  &c,                  &script_get_alias};
-}
-
 bool typed_expand(void* ctx, const char* line, char* out, u32 size) {
     const ScriptHost host = script_host(typed_console(ctx));
     char aliased[Shell::kMaxLine + 1];
@@ -750,9 +669,6 @@ bool typed_expand(void* ctx, const char* line, char* out, u32 size) {
            expand_line(host, aliased, out, size);
 }
 
-// Scripts one console runs inside each other at most: each takes its share of
-// the shell task's stack.
-constexpr u32 kScriptDepth = 4;
 constexpr u32 new_shell_width = 480;
 constexpr u32 new_shell_height = 240;
 
@@ -1064,110 +980,6 @@ void write_shell_prompt(Console& c) {
     char buf[260];
     format_prompt(dos, c.cli, buf, sizeof buf, c.process);
     c.shell.write_prompt_text(buf);
-}
-
-namespace {
-
-// Reads the whole script name into text; false, with error set, when it
-// cannot be read.
-bool read_script(const char* name, NothrowArray<char>& text, u32& error) {
-    for (u32 room = 16 * 1024; text.resize(room, '\0'); room *= 2) {
-        u32 got = 0;
-        if (dos.read_file(name, reinterpret_cast<u8*>(text.begin()), room, got, error)) {
-            return text.resize(got, '\0');
-        }
-        if (error != ndk::ERROR_OBJECT_TOO_LARGE) {
-            return false;
-        }
-    }
-    error = ndk::ERROR_NO_FREE_STORE;
-    return false;
-}
-
-void tell_fault(Console& c, u32 error) {
-    char why[80];
-    if (dos.fault(error, why, sizeof why) != 0) {
-        shell_print(&c.typed, why);
-        shell_print(&c.typed, "\n");
-    }
-}
-
-u32 tell_cannot_open(Console& c, const char* name, u32 error) {
-    shell_print(&c.typed, "EXECUTE: Can't open ");
-    shell_print(&c.typed, name);
-    shell_print(&c.typed, "\n");
-    tell_fault(c, error);
-    dos.set_last_error(error);
-    return 10;
-}
-
-u32 run_script_text(Console& c, const NothrowArray<char>& text, bool early_break) {
-    if (c.script_depth == kScriptDepth) {
-        shell_print(&c.typed, "Execute: scripts nested too deep\n");
-        return 20;
-    }
-    if (c.script_depth == 0) {
-        if (!early_break) {
-            poll_keys();
-            c.break_script = false;
-        }
-        c.stop_script = false;
-    }
-    ++c.script_depth;
-    ScriptRunner runner(script_host(c));
-    const u32 rc = runner.run(text.begin(), text.size());
-    --c.script_depth;
-    if (c.script_depth == 0) {
-        c.break_script = false;
-        c.stop_script = false;
-    }
-    return rc;
-}
-
-}
-
-u32 run_script_file(Console& c, const char* name, bool early_break) {
-    NothrowArray<char> text;
-    u32 error = 0;
-    if (!read_script(name, text, error)) {
-        return tell_cannot_open(c, name, error);
-    }
-    return run_script_text(c, text, early_break);
-}
-
-u32 execute_script(Console& c, const char* args) {
-    const shell_words::CommandSplit split = shell_words::split_command(args);
-    char name[Dos::kMaxPath];
-    u32 n = 0;
-    for (u32 at = split.begin; at < split.end && n + 1 < sizeof name; ++at) {
-        name[n++] = args[at];
-    }
-    name[n] = '\0';
-    if (n == 0) {
-        return 20;
-    }
-    NothrowArray<char> text;
-    u32 error = 0;
-    if (!read_script(name, text, error)) {
-        return tell_cannot_open(c, name, error);
-    }
-    ScriptKeys keys(
-        args + split.args, c.cli,
-        [](void* ctx, const char* prompt, char* out, u32 size) {
-            shell_print(ctx, prompt);
-            return dos.read_console_line(out, size);
-        },
-        &c.typed);
-    NothrowArray<char> script;
-    if (!keys.prepare(text.begin(), text.size(), script)) {
-        shell_print(&c.typed, "EXECUTE: ");
-        shell_print(&c.typed, keys.message());
-        shell_print(&c.typed, "\n");
-        tell_fault(c, keys.fault());
-        dos.set_last_error(keys.fault());
-        return 10;
-    }
-    return run_script_text(c, script, false);
 }
 
 bool typed_enter_dir(void* ctx, const char* name) {
