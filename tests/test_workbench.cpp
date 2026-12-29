@@ -5790,6 +5790,31 @@ void icons_dropped_on_an_app_icon_are_told_to_its_application() {
     g_exec.delete_port(port);
 }
 
+void an_app_icon_takes_the_place_its_object_names() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 object = g_icon.default_object(kWBDisk);
+    r.put32(object + do_CurrentX, 200);
+    r.put32(object + do_CurrentY, 150);
+    const u32 handle = add_app_icon(r, "Here", 0, object);
+    const Workbench::IconEntry here = r.workbench.icon(r.find_icon("Here"));
+    CHECK_EQ(here.left, static_cast<i32>(200 + kFrameLeft));
+    CHECK_EQ(here.top, static_cast<i32>(150 + kFrameTop));
+    CHECK(here.placed);
+    CHECK(r.workbench.remove_app_icon(handle));
+
+    // Without one it goes where the disks' icons go, below them.
+    r.put32(object + do_CurrentX, kNoIconPosition);
+    r.put32(object + do_CurrentY, kNoIconPosition);
+    const u32 again = add_app_icon(r, "There", 0, object);
+    const Workbench::IconEntry there = r.workbench.icon(r.find_icon("There"));
+    const Workbench::IconEntry disk = r.workbench.icon(r.find_icon("Ram Disk"));
+    CHECK(!there.placed);
+    CHECK(there.top > disk.top);
+    CHECK(r.workbench.remove_app_icon(again));
+    g_icon.free_object(object);
+}
+
 void an_app_icon_without_a_port_sends_nothing() {
     Rig r;
     r.workbench.open_desktop();
@@ -9726,6 +9751,7 @@ int main() {
     an_app_icon_without_a_port_sends_nothing();
     icons_dropped_on_an_app_window_are_told_to_its_application();
     icons_dropped_on_an_app_icon_are_told_to_its_application();
+    an_app_icon_takes_the_place_its_object_names();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();

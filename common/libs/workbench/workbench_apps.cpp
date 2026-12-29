@@ -325,7 +325,10 @@ u32 Workbench::add_app_icon_body(u32 id, u32 user, u32 name, u32 msg_port, u32 l
     copy_text(icon->name, sizeof icon->name, label);
     copy_text(icon->file, sizeof icon->file, label);
     measure(*icon);
-    place_root_icon(*root, *icon);
+    read_position(*icon);
+    if (!icon->placed) {
+        place_root_icon(*root, *icon);
+    }
     app->icon = icon->id;
     draw_window(kRootWindow);
     return handle;
