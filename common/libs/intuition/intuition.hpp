@@ -763,6 +763,7 @@ private:
     // No time at all: the alert stays until it is answered.
     static constexpr u64 kNoTimeout = ~u64(0);
     i32 display_alert_body(u32 number, u32 string, u32 height, u64 timeout_us);
+    bool wait_for_alert(u32 task, u64 timeout_us);
     u32 open_alert_screen(u32 height);
     // The front screen, the alert's own screen aside: windows that name no
     // screen open there.
