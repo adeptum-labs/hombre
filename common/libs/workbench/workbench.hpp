@@ -254,8 +254,9 @@ public:
         i32 max_y = 0;
     };
 
-    // A lock that a message carries, and which one it is: its place may
-    // have been given to another lock since.
+    // A lock that a message carries, and which one it is: a tool that takes
+    // a disk out of use, as Format does, ends its lock, and another may have
+    // its place since.
     struct HeldLock {
         u32 lock = 0;
         u32 serial = 0;
@@ -268,11 +269,7 @@ public:
         u32 message_bytes = 0;
         u32 process = 0;
         u32 seglist = 0;
-        u32 locks[2]{};
-        // Which locks they are: a tool that takes a disk out of use, as Format
-        // does, ends its lock, and another may have its place since.
-        u32 lock_serials[2]{};
-        u32 lock_count = 0;
+        std::vector<HeldLock> locks;  // its arguments' locks
         char name[32]{};
     };
 
@@ -624,10 +621,10 @@ public:
     // ReplyPort is the Workbench's port, and each argument gets the lock of
     // its drawer. locks receives those locks and bytes the size to free the
     // message with. 0 when memory runs out or a lock cannot be had, with
-    // lock_count 0.
+    // locks empty.
     // helper: builds a Workbench message
     u32 build_startup(u32 process, u32 seglist, const StartupArg* args, u32 nargs,
-                      const char* tool_window, u32* locks, u32& lock_count, u32& bytes);
+                      const char* tool_window, std::vector<HeldLock>& locks, u32& bytes);
 
     // Icons > Delete: deletes what the icon stands for, a drawer with
     // everything in it, and the icon's .info, closing the windows of what

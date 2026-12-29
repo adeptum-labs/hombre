@@ -87,11 +87,11 @@ void Workbench::release_locks(const std::vector<HeldLock>& locks) {
 }
 
 u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u32 nargs,
-                             const char* tool_window, u32* locks, u32& lock_count, u32& bytes) {
+                             const char* tool_window, std::vector<HeldLock>& locks,
+                             u32& bytes) {
     bytes = 0;
-    lock_count = 0;
-    if (machine_ == nullptr || process == 0 || args == nullptr || locks == nullptr ||
-        nargs == 0 || nargs > 2) {
+    locks.clear();
+    if (machine_ == nullptr || process == 0 || args == nullptr || nargs == 0 || nargs > 2) {
         return 0;
     }
     const u32 window_bytes =
@@ -103,13 +103,13 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
     }
     Bus b(*machine_);
     const u32 args_at = message + WBStartup_SIZEOF;
-    std::vector<HeldLock> held;
     auto give_up = [&]() {
-        release_locks(held);
+        release_locks(locks);
+        locks.clear();
         exec_->free_mem(message, total);
         return 0u;
     };
-    if (!put_args(args_at, args, nargs, held)) {
+    if (!put_args(args_at, args, nargs, locks)) {
         return give_up();
     }
     u32 window_at = 0;
@@ -128,9 +128,6 @@ u32 Workbench::build_startup(u32 process, u32 seglist, const StartupArg* args, u
     b.w32(message + sm_ArgList, args_at);
     if (!b.ok()) {
         return give_up();
-    }
-    for (const HeldLock& lock : held) {
-        locks[lock_count++] = lock.lock;
     }
     bytes = total;
     return message;
@@ -157,11 +154,10 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* home_di
         LogLine().text("workbench: cannot make a process for ").text(name).send();
         return false;
     }
-    u32 locks[2]{};
-    u32 lock_count = 0;
+    std::vector<HeldLock> locks;
     u32 message_bytes = 0;
     const u32 message =
-        build_startup(process, seglist, args, nargs, tool_window, locks, lock_count, message_bytes);
+        build_startup(process, seglist, args, nargs, tool_window, locks, message_bytes);
     // The process is scheduled first, so the message's signal reaches a
     // task exec knows; it cannot run before this call is over, and by then
     // the message is on its port.
@@ -169,9 +165,7 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* home_di
     machine_->cpu.a[0] = 0;
     const u32 port = process + ndk::pr_MsgPort;
     if (message == 0 || exec_->spawn(process, (seglist << 2) + 4, 0, true) == 0) {
-        for (u32 i = 0; i < lock_count; ++i) {
-            dos_->unlock_path(locks[i]);
-        }
+        release_locks(locks);
         if (message != 0) {
             exec_->free_mem(message, message_bytes);
         }
@@ -190,11 +184,7 @@ bool Workbench::start_program(const char* name, u32 seglist, const char* home_di
     record.message_bytes = message_bytes;
     record.process = process;
     record.seglist = seglist;
-    for (u32 i = 0; i < lock_count; ++i) {
-        record.locks[i] = locks[i];
-        record.lock_serials[i] = dos_->lock_serial(locks[i]);
-    }
-    record.lock_count = lock_count;
+    record.locks = locks;
     copy_text(record.name, sizeof record.name, name);
     LogLine().text("workbench: started ").text(name).send();
     return true;
@@ -372,11 +362,9 @@ bool Workbench::launch(const IconEntry& icon, const char* drawer) {
 
 void Workbench::release_tool(RunningTool& tool) {
     dos_->unload_seg(tool.seglist);
-    for (u32 i = 0; i < tool.lock_count; ++i) {
-        if (dos_->lock_serial(tool.locks[i]) == tool.lock_serials[i]) {
-            dos_->unlock_path(tool.locks[i]);
-        }
-    }
+    // A patch run by an unlock may give the program back itself.
+    const std::vector<HeldLock> locks = std::move(tool.locks);
+    release_locks(locks);
     exec_->free_mem(tool.message, tool.message_bytes);
 }
 

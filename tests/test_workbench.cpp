@@ -1569,14 +1569,13 @@ void tool_startup_message_has_the_documented_layout() {
     Rig r;
     r.workbench.open_desktop();
     const Workbench::StartupArg args[1] = {{"HombreTest:Tools", "Tiny"}};
-    u32 locks[2]{};
-    u32 lock_count = 0;
+    std::vector<Workbench::HeldLock> locks;
     u32 bytes = 0;
     const u32 message = r.workbench.build_startup(0x1234, 0x5678, args, 1, "CON:0/0/100/50/Tiny",
-                                                  locks, lock_count, bytes);
+                                                  locks, bytes);
     CHECK(message != 0);
-    CHECK_EQ(lock_count, 1u);
-    CHECK(locks[0] != 0);
+    CHECK_EQ(locks.size(), 1u);
+    CHECK(locks[0].lock != 0);
 
     CHECK_EQ(r.get32(message + mn_ReplyPort), r.workbench.reply_port());
     CHECK_EQ(r.get16(message + mn_Length), WBStartup_SIZEOF);
@@ -1587,37 +1586,36 @@ void tool_startup_message_has_the_documented_layout() {
 
     const u32 arglist = r.get32(message + sm_ArgList);
     CHECK_EQ(arglist, message + WBStartup_SIZEOF);
-    CHECK_EQ(r.get32(arglist + wa_Lock), locks[0]);
+    CHECK_EQ(r.get32(arglist + wa_Lock), locks[0].lock);
     CHECK(r.read_str(r.get32(arglist + wa_Name)) == "Tiny");
     CHECK_EQ(bytes, WBStartup_SIZEOF + 8 + 5 + 20);
 
-    CHECK(g_dos.unlock_path(locks[0]));
+    CHECK(g_dos.unlock_path(locks[0].lock));
 }
 
 void project_startup_names_the_tool_and_the_project() {
     Rig r;
     r.workbench.open_desktop();
     const Workbench::StartupArg args[2] = {{"HombreTest:Tools", "Tiny"}, {"HombreTest:Tools", "Proj"}};
-    u32 locks[2]{};
-    u32 lock_count = 0;
+    std::vector<Workbench::HeldLock> locks;
     u32 bytes = 0;
     const u32 message =
-        r.workbench.build_startup(0x2000, 0x3000, args, 2, nullptr, locks, lock_count, bytes);
+        r.workbench.build_startup(0x2000, 0x3000, args, 2, nullptr, locks, bytes);
     CHECK(message != 0);
-    CHECK_EQ(lock_count, 2u);
-    CHECK(locks[0] != 0 && locks[1] != 0 && locks[0] != locks[1]);
+    CHECK_EQ(locks.size(), 2u);
+    CHECK(locks[0].lock != 0 && locks[1].lock != 0 && locks[0].lock != locks[1].lock);
     CHECK_EQ(r.get32(message + sm_NumArgs), 2u);
     CHECK_EQ(r.get32(message + sm_ToolWindow), 0u);
 
     const u32 arglist = r.get32(message + sm_ArgList);
-    CHECK_EQ(r.get32(arglist + wa_Lock), locks[0]);
+    CHECK_EQ(r.get32(arglist + wa_Lock), locks[0].lock);
     CHECK(r.read_str(r.get32(arglist + wa_Name)) == "Tiny");
-    CHECK_EQ(r.get32(arglist + 8 + wa_Lock), locks[1]);
+    CHECK_EQ(r.get32(arglist + 8 + wa_Lock), locks[1].lock);
     CHECK(r.read_str(r.get32(arglist + 8 + wa_Name)) == "Proj");
     CHECK_EQ(bytes, WBStartup_SIZEOF + 16 + 5 + 5);
 
-    CHECK(g_dos.unlock_path(locks[0]));
-    CHECK(g_dos.unlock_path(locks[1]));
+    CHECK(g_dos.unlock_path(locks[0].lock));
+    CHECK(g_dos.unlock_path(locks[1].lock));
 }
 
 void reply_unloads_the_seglist_and_unlocks() {
@@ -1636,21 +1634,21 @@ void reply_unloads_the_seglist_and_unlocks() {
     CHECK(tool.message != 0);
     CHECK(tool.seglist != 0);
     CHECK(tool.process != 0);
-    CHECK_EQ(tool.lock_count, 1u);
-    CHECK(tool.locks[0] != 0);
+    CHECK_EQ(tool.locks.size(), 1u);
+    CHECK(tool.locks[0].lock != 0);
     const u32 message = r.get32(tool.message + sm_ArgList);
     CHECK(r.read_str(r.get32(message + wa_Name)) == "Tiny");
     // It starts in the root of the boot disk, and PROGDIR: is its drawer.
     CHECK_EQ(r.get32(tool.process + pr_CurrentDir), 0u);
     const u32 home = r.get32(tool.process + pr_HomeDir);
     CHECK(home != 0);
-    CHECK(home != tool.locks[0]);
-    CHECK_EQ(r.get32((home << 2) + fl_Key), r.get32((tool.locks[0] << 2) + fl_Key));
+    CHECK(home != tool.locks[0].lock);
+    CHECK_EQ(r.get32((home << 2) + fl_Key), r.get32((tool.locks[0].lock << 2) + fl_Key));
 
     const u32 before = r.free_bytes();
     CHECK(r.workbench.tool_reply(tool.message));
     CHECK(r.free_bytes() > before);
-    CHECK(!g_dos.unlock_path(tool.locks[0]));
+    CHECK(!g_dos.unlock_path(tool.locks[0].lock));
     CHECK(r.find_tool("Tiny") == nullptr);
     CHECK(logged("workbench: Tiny ended"));
     CHECK(!r.workbench.tool_reply(0x12345678));
@@ -2124,7 +2122,7 @@ void a_program_that_ends_without_replying_gives_back_what_it_held() {
     r.workbench.pump();
     CHECK(r.find_tool("Tiny") == nullptr);
     CHECK(logged("workbench: Tiny ended without a reply"));
-    CHECK(!g_dos.unlock_path(tool.locks[0]));
+    CHECK(!g_dos.unlock_path(tool.locks[0].lock));
     CHECK_EQ(r.free_bytes(), before);
 }
 
@@ -6391,8 +6389,8 @@ void format_disk_starts_the_format_tool() {
     const Workbench::RunningTool whole = start("HombreTest");
     const u32 disk = r.get32(whole.message + sm_ArgList) + 8;
     const u32 lock = r.get32(disk + wa_Lock);
-    CHECK_EQ(whole.lock_count, 2u);
-    CHECK_EQ(lock, whole.locks[1]);
+    CHECK_EQ(whole.locks.size(), 2u);
+    CHECK_EQ(lock, whole.locks[1].lock);
     CHECK(lock != 0);
     CHECK(r.read_str(r.get32(disk + wa_Name)).empty());
     CHECK(g_dos.unlock_path(lock));
@@ -7974,14 +7972,14 @@ void several_programs_run_at_once() {
 
     // The reply to one message ends that program and no other.
     CHECK(r.workbench.tool_reply(started[1].message));
-    CHECK(!g_dos.unlock_path(started[1].locks[0]));
+    CHECK(!g_dos.unlock_path(started[1].locks[0].lock));
     CHECK_EQ(r.workbench.tools().size(), kPrograms - 1);
 
     // So does a program that ends without a reply.
     r.m.cpu.a[1] = started[0].process;
     CHECK_EQ(r.call(g_exec.exec_base(), exec_lvo::RemTask), ExitReason::Halt);
     r.workbench.reap_tools();
-    CHECK(!g_dos.unlock_path(started[0].locks[0]));
+    CHECK(!g_dos.unlock_path(started[0].locks[0].lock));
     CHECK_EQ(r.workbench.tools().size(), kPrograms - 2);
     CHECK_EQ(r.workbench.tools()[0].message, started[2].message);
     CHECK_EQ(r.workbench.tools()[1].message, started[3].message);
