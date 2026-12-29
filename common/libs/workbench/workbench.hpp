@@ -1200,7 +1200,9 @@ private:
     void release_locks(const std::vector<HeldLock>& locks);
     u32 record_app(AppKind kind, u32 id, u32 user, u32 port);
     App* find_app(u32 handle, AppKind kind);
-    void drop_app_icon(const App& app);
+    // Frees the handle and forgets the registration. False without one.
+    bool forget_app(u32 handle, AppKind kind);
+    void drop_app_icon(u32 icon_id);
     const App* app_of_icon(u32 icon) const;
     // What the icons of the window are in an AppMessage, in their order.
     std::vector<AppArg> app_args(u32 window_id, const std::vector<u32>& icons) const;

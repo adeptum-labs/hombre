@@ -116,6 +116,18 @@ Workbench::App* Workbench::find_app(u32 handle, AppKind kind) {
         [&](const App& app) { return app.handle == handle && app.kind == kind; });
 }
 
+bool Workbench::forget_app(u32 handle, AppKind kind) {
+    if (find_app(handle, kind) == nullptr) {
+        return false;
+    }
+    // A patch on FreeMem may give the registration back itself.
+    exec_->free_mem(handle, kAppBytes);
+    if (const App* app = find_app(handle, kind); app != nullptr) {
+        apps_.remove(app);
+    }
+    return true;
+}
+
 const Workbench::App* Workbench::app_of_icon(u32 icon) const {
     return apps_.find_if(
         [&](const App& app) { return app.kind == AppKind::Icon && app.icon == icon; });
@@ -222,18 +234,18 @@ bool Workbench::app_reply(u32 message) {
     return true;
 }
 
-void Workbench::drop_app_icon(const App& app) {
-    IconEntry* icon = find_icon(app.icon);
+void Workbench::drop_app_icon(u32 icon_id) {
+    IconEntry* icon = find_icon(icon_id);
     if (icon == nullptr || icon->owner != kRootWindow) {
         return;
     }
-    if (drag_holds(app.icon)) {
+    if (drag_holds(icon_id)) {
         cancel_drag();
     }
     icons_.remove(icon);
     DrawerWindow* root = find_window(kRootWindow);
     if (root != nullptr) {
-        root->clicks.remove(app.icon);
+        root->clicks.remove(icon_id);
     }
     sync_icons_menu();
     draw_window(kRootWindow);
@@ -276,17 +288,7 @@ bool Workbench::remove_app_window(u32 handle) {
 
 // body of: RemoveAppWindow remove_app_window
 bool Workbench::remove_app_window_body(u32 handle) {
-    const App* app = find_app(handle, AppKind::Window);
-    if (app == nullptr) {
-        return false;
-    }
-    // A patch on FreeMem may give the registration back itself.
-    exec_->free_mem(app->handle, kAppBytes);
-    app = find_app(handle, AppKind::Window);
-    if (app != nullptr) {
-        apps_.remove(app);
-    }
-    return true;
+    return forget_app(handle, AppKind::Window);
 }
 
 u32 Workbench::add_app_icon(u32 id, u32 user, u32 name, u32 msg_port, u32 lock, u32 object,
@@ -365,17 +367,9 @@ bool Workbench::remove_app_icon_body(u32 handle) {
     if (app == nullptr) {
         return false;
     }
-    drop_app_icon(*app);
-    // A patch run by the drop or the free may give the registration back.
-    const App* live = find_app(handle, AppKind::Icon);
-    if (live == nullptr) {
-        return true;
-    }
-    exec_->free_mem(live->handle, kAppBytes);
-    live = find_app(handle, AppKind::Icon);
-    if (live != nullptr) {
-        apps_.remove(live);
-    }
+    drop_app_icon(app->icon);
+    // A patch run by the drop may have given the registration back.
+    (void)forget_app(handle, AppKind::Icon);
     return true;
 }
 
@@ -426,15 +420,8 @@ bool Workbench::remove_app_menu_item(u32 handle) {
 
 // body of: RemoveAppMenuItem remove_app_menu_item
 bool Workbench::remove_app_menu_item_body(u32 handle) {
-    const App* app = find_app(handle, AppKind::MenuItem);
-    if (app == nullptr) {
+    if (!forget_app(handle, AppKind::MenuItem)) {
         return false;
-    }
-    // A patch on FreeMem may give the registration back itself.
-    exec_->free_mem(app->handle, kAppBytes);
-    app = find_app(handle, AppKind::MenuItem);
-    if (app != nullptr) {
-        apps_.remove(app);
     }
     app_items_changed_ = true;
     wake();
