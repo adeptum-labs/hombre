@@ -196,12 +196,16 @@ void one_alone_is_watched_by_the_cycles_it_runs() {
     CHECK(rig.watch.own_nmi(rig.now, false, kRip) == Taken::Seen);
     rig.watch.beat(rig.now);
     bool hung = false;
+    u32 told = 0;
     const u64 from = rig.now;
     while (!hung && rig.now < from + 10000 * kMs) {
         rig.now += 700 * kMs;
-        hung = rig.watch.own_nmi(rig.now, false, kRip) == Taken::Hung;
+        const Taken taken = rig.watch.own_nmi(rig.now, false, kRip);
+        told += taken == Taken::Tell ? 1 : 0;
+        hung = taken == Taken::Hung;
     }
     CHECK(hung);
+    CHECK_EQ(told, 1u);
     CHECK(rig.now - from >= 4000 * kMs);
     CHECK(rig.now - from <= 5000 * kMs);
 }

@@ -241,6 +241,9 @@ bool watchdog_nmi(const TrapFrame& frame) {
             return false;
         case HangWatch::Taken::Seen:
             break;
+        case HangWatch::Taken::Tell:
+            write_hang(self, watch.hang.silent_us(now), frame.rip);
+            break;
         case HangWatch::Taken::Stalled:
         case HangWatch::Taken::Held:
             stalled(watch, self, now, interrupts_on);

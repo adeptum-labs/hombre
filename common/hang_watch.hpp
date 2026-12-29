@@ -57,6 +57,7 @@ public:
     enum class Taken {
         NotOurs,
         Seen,
+        Tell,     // the processor alone found its interrupts off
         Stalled,  // held with interrupts on
         Held,     // held, whatever its interrupts
         Hung,
@@ -151,6 +152,10 @@ public:
         const u32 row = extend_row(now, rip, none);
         if (row >= kOwnRow && silent >= kHungUs) {
             return Taken::Hung;
+        }
+        // The first may have come as a host let it run again.
+        if (row > 1 && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
+            return Taken::Tell;
         }
         return Taken::Seen;
     }

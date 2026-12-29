@@ -1230,6 +1230,7 @@ check-failsafe: $(FAULT_TESTS:%=image-fault%) $(TEST_DISK)
 	$(BOOT_CHECK) --smp 1 --fault-test 6 --disk $(TEST_DISK) \
 	    --keys "f a u l t spc s p i n spc 0 ret" $(FAILSAFE_REBOOT) \
 	    "smp: the cycle counter watches cpu 0 for hangs" \
+	    "watchdog: cpu 0 has had interrupts off for" \
 	    "watchdog: cpu 0 hung with interrupts off for" \
 	    "failsafe: the system stopped: Hung with interrupts off for" "monitor: open" \
 	    "warm: started by a restart"
