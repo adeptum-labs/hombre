@@ -43,7 +43,7 @@ public:
     static constexpr u64 kAskUs = 500000;
     // An NMI taken later than this found the processor held.
     static constexpr u64 kLateUs = 100000;
-    // The row that proves a hang: 4 seconds from the last beat at the least.
+    // The row that proves a hang, 4 seconds from the last beat at the least.
     static constexpr u32 kRow = 7;
 
     enum class Look {
@@ -90,8 +90,9 @@ public:
         if (!beats()) {
             return Look::Nothing;
         }
-        if (load(asked_)) {
-            const u64 out_us = since(load(asked_us_), now);
+        u64 asked = load(asked_);
+        if ((asked & kOut) != 0) {
+            const u64 out_us = since(asked >> 1, now);
             if (out_us >= kLateUs) {
                 store(holds.last_us, now);
             }
@@ -103,22 +104,21 @@ public:
         if (load(row_) != 0 && !__atomic_exchange_n(&told_, true, __ATOMIC_ACQ_REL)) {
             return Look::Tell;
         }
-        u64 before = load(asked_us_);
-        if (since(before, now) < kAskUs ||
-            !__atomic_compare_exchange_n(&asked_us_, &before, now, false, __ATOMIC_ACQ_REL,
-                                         __ATOMIC_RELAXED)) {
+        if (since(asked >> 1, now) < kAskUs ||
+            !__atomic_compare_exchange_n(&asked_, &asked, now << 1 | kOut, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             return Look::Nothing;
         }
-        store(asked_, true);
         return Look::Ask;
     }
 
     // From the NMI on the watched processor.
     Taken nmi(u64 now, bool interrupts_on, u64 rip, Holds& holds) {
-        if (!__atomic_exchange_n(&asked_, false, __ATOMIC_ACQ_REL)) {
+        const u64 asked = __atomic_fetch_and(&asked_, ~kOut, __ATOMIC_ACQ_REL);
+        if ((asked & kOut) == 0) {
             return Taken::NotOurs;
         }
-        const bool late = since(load(asked_us_), now) >= kLateUs;
+        const bool late = since(asked >> 1, now) >= kLateUs;
         if (late) {
             store(holds.last_us, now);
         }
@@ -145,8 +145,10 @@ public:
         }
         const Holds none;
         const u32 row = extend_row(now, rip, none);
-        return row >= kOwnRow && silent >= kSilentUs + (kRow - 1) * kAskUs ? Taken::Hung
-                                                                          : Taken::Seen;
+        if (row >= kOwnRow && silent >= kSilentUs + (kRow - 1) * kAskUs) {
+            return Taken::Hung;
+        }
+        return Taken::Seen;
     }
 
 private:
@@ -170,10 +172,13 @@ private:
         return row_;
     }
 
+    // Set in asked_ while the NMI is out.
+    static constexpr u64 kOut = 1;
+
     u64 beat_us_ = 0;
-    // When it was last sent an NMI, and whether that one is still out.
-    u64 asked_us_ = 0;
-    bool asked_ = false;
+    // When it was last sent an NMI, above kOut. One word, so that two that
+    // look at once never have two NMIs out: the second would be nobody's.
+    u64 asked_ = 0;
     // Its interrupts were told of in this silence.
     bool told_ = false;
     // The NMIs in a row taken at once with interrupts off, and when the first
