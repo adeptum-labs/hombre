@@ -940,6 +940,7 @@ struct DosOps {
     static bool take_record(Dos& d, u32 fh, u32 offset, u32 length, u32 mode, u32 ticks,
                             u32& error);
     static bool drop_record(Dos& d, u32 fh, u32 offset, u32 length, u32& error);
+    static void drop_records_of(Dos& d, u32 slot);
     static void wake_record_waiters(Dos& d);
     static void lock_record(void* ctx, Machine& m);
     static void lock_records(void* ctx, Machine& m);
