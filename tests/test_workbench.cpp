@@ -8336,6 +8336,56 @@ void app_menu_items_show_in_the_tools_menu() {
     CHECK(tools_labels(r) == "ResetWB");
 }
 
+// The number of the Tools menu's item.
+u32 tools_pick(u32 item) { return 3 | (item << 5) | (31 << 11); }
+
+void picking_an_app_menu_item_tells_its_application() {
+    Rig r;
+    const TwoWindows w = open_tools_and_ram(r);
+    make_tall(r, w);
+    const u32 port = g_exec.create_port();
+    const u32 text = r.str(kData + 0x500, "Pack");
+    const u32 pack = r.workbench.add_app_menu_item(1, 0x11, text, port, 0);
+    const u32 unpack = r.workbench.add_app_menu_item(2, 0x22, text, port, 0);
+    r.workbench.pump();
+
+    // Nothing selected.
+    r.workbench.menu_pick(w.tools, tools_pick(1));
+    u32 message = take_app_message(r, port, 9, 1, 0x11, 0);
+    CHECK_EQ(r.get32(message + am_MouseX), 0u);
+    CHECK(g_exec.reply_message(message));
+
+    // The selected icons, in the order they were selected.
+    click_icon(r, w.tools, r.find_icon_in(w.tools, "Proj"));
+    shift_click_icon(r, w.tools, r.find_icon_in(w.tools, "Sub"));
+    r.workbench.menu_pick(w.tools, tools_pick(2));
+    message = take_app_message(r, port, 9, 2, 0x22, 2);
+    CHECK(arg_drawer(r, message, 0) == "HombreTest:Tools");
+    CHECK(arg_name(r, message, 0) == "Proj");
+    CHECK(arg_drawer(r, message, 1) == "HombreTest:Tools/Sub");
+    CHECK(arg_name(r, message, 1) == "");
+    CHECK(g_exec.reply_message(message));
+
+    // A pick from the old strip names the item it showed, or none.
+    CHECK(r.workbench.remove_app_menu_item(pack));
+    r.workbench.menu_pick(w.tools, tools_pick(1));
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    r.workbench.menu_pick(w.tools, tools_pick(2));
+    message = take_app_message(r, port, 9, 2, 0x22, 2);
+    CHECK(g_exec.reply_message(message));
+    r.workbench.pump();
+    r.workbench.menu_pick(w.tools, tools_pick(1));
+    message = take_app_message(r, port, 9, 2, 0x22, 2);
+    CHECK(g_exec.reply_message(message));
+    r.workbench.menu_pick(w.tools, tools_pick(2));
+    CHECK_EQ(g_exec.get_message(port), 0u);
+
+    CHECK(r.workbench.remove_app_menu_item(unpack));
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    g_exec.delete_port(port);
+}
+
 void the_view_by_menu_switches_a_drawer_between_icons_and_lists() {
     Rig r;
     r.workbench.open_desktop();
@@ -9852,6 +9902,7 @@ int main() {
     icons_dropped_on_an_app_icon_are_told_to_its_application();
     an_app_icon_takes_the_place_its_object_names();
     app_menu_items_show_in_the_tools_menu();
+    picking_an_app_menu_item_tells_its_application();
     an_app_icons_object_outlives_an_ended_program();
     menu_strip_lists_the_titles_and_disabled_items();
     the_show_menu_offers_only_icons_and_all_files();

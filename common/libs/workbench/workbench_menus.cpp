@@ -620,8 +620,17 @@ void Workbench::menu_pick(u32 window_id, u32 number) {
             }
         }
     } else if (menu == kMenuTools) {
-        if (item == kItemResetWb && close_for_reset()) {
-            open_after_reset();
+        const u32 own = kMenus[kMenuTools].count;
+        if (item == kItemResetWb) {
+            if (close_for_reset()) {
+                open_after_reset();
+            }
+        } else if (item >= own && item - own < menu_app_items_.size()) {
+            const App* app = find_app(menu_app_items_[item - own], AppKind::MenuItem);
+            if (app != nullptr) {
+                send_app_message(*app, app_args(window_id, selected_icons(window_id)), 0, 0,
+                                 event_us_);
+            }
         }
     } else if (menu == kMenuIcons && item < kIconsItemCount) {
         const IconsItem pick = static_cast<IconsItem>(item);
