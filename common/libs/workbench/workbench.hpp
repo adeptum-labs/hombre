@@ -1131,6 +1131,13 @@ private:
     // the whole window when the view moved.
     void refill_window(DrawerWindow& drawer);
     void drop(const IconDrag& drag, i32 sx, i32 sy);
+    // Tells the application of the icons dropped at sx, sy of the screen on
+    // its window. False when the window is no AppWindow.
+    bool drop_on_app_window(u32 window, const IconDrag& drag, const std::vector<u32>& ids, i32 sx,
+                            i32 sy);
+    // Moves the icons, by dx and dy from the places moving has, and paints
+    // what changed.
+    void shift_icons(DrawerWindow& window, const std::vector<IconEntry>& moving, i32 dx, i32 dy);
     bool transfer(const IconEntry& icon, const char* from, const char* to, i32 left, i32 top);
     bool icon_path(const DrawerWindow& window, const IconEntry& icon,
                    char (&out)[Dos::kMaxPath]) const;

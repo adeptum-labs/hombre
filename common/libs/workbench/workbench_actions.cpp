@@ -471,6 +471,54 @@ void Workbench::refill_window(DrawerWindow& drawer) {
     }
 }
 
+bool Workbench::drop_on_app_window(u32 window, const IconDrag& drag,
+                                   const std::vector<u32>& ids, i32 sx, i32 sy) {
+    const App* app = apps_.find_if([&](const App& candidate) {
+        return candidate.kind == AppKind::Window && candidate.window == window;
+    });
+    if (app == nullptr) {
+        return false;
+    }
+    // The place counts from the window's corner, borders included.
+    Bus b(*machine_);
+    const i32 left = static_cast<i16>(b.r16(window + ndk::wd_LeftEdge));
+    const i32 top = static_cast<i16>(b.r16(window + ndk::wd_TopEdge));
+    send_app_message(*app, app_args(drag.window, ids), sx - left, sy - top, event_us_);
+    return true;
+}
+
+void Workbench::shift_icons(DrawerWindow& window, const std::vector<IconEntry>& moving, i32 dx,
+                            i32 dy) {
+    std::vector<Rect> before;
+    for (const IconEntry& placed : moving) {
+        if (const IconEntry* icon = find_icon(placed.id); icon != nullptr) {
+            before.push_back(icon_area(window, *icon));
+        }
+    }
+    for (const IconEntry& placed : moving) {
+        if (IconEntry* icon = find_icon(placed.id); icon != nullptr) {
+            icon->left = placed.left + dx;
+            icon->top = placed.top + dy;
+            icon->placed = true;
+        }
+    }
+    const i32 old_x = window.scroll_x;
+    const i32 old_y = window.scroll_y;
+    update_scroll(window);
+    if (window.scroll_x != old_x || window.scroll_y != old_y) {
+        paint_window(window);
+        return;
+    }
+    for (const Rect& area : before) {
+        paint_area(window, area);
+    }
+    for (const IconEntry& placed : moving) {
+        if (const IconEntry* icon = find_icon(placed.id); icon != nullptr) {
+            paint_area(window, icon_area(window, *icon));
+        }
+    }
+}
+
 // Where the dragged icons land: their own window gives them their new
 // places; a drawer or disk icon, or another drawer's window, takes their
 // files; an application's window or AppIcon is told of them and they stay.
@@ -502,17 +550,7 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
     const u32 under = intuition_->window_under(sx, sy);
     DrawerWindow* to =
         windows_.find_if([&](const DrawerWindow& w) { return w.window == under; });
-    const App* app = to == nullptr && under != 0 ? apps_.find_if([&](const App& candidate) {
-                                                     return candidate.kind == AppKind::Window &&
-                                                            candidate.window == under;
-                                                 })
-                                                 : nullptr;
-    if (app != nullptr) {
-        // The place counts from the window's corner, borders included.
-        Bus b(*machine_);
-        const i32 left = static_cast<i16>(b.r16(under + ndk::wd_LeftEdge));
-        const i32 top = static_cast<i16>(b.r16(under + ndk::wd_TopEdge));
-        send_app_message(*app, app_args(drag.window, ids), sx - left, sy - top, event_us_);
+    if (to == nullptr && under != 0 && drop_on_app_window(under, drag, ids, sx, sy)) {
         return;
     }
     i32 origin_x = 0;
@@ -533,14 +571,8 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
         min_top = std::min(min_top, drop_top + (icon.top - anchor_top));
     }
     // The group shifts as one when it would leave the window at its edge.
-    const i32 shift_left = min_left < 0 ? -min_left : 0;
-    const i32 shift_top = min_top < 0 ? -min_top : 0;
-    const auto new_left = [&](const IconEntry& icon) {
-        return drop_left + (icon.left - anchor_left) + shift_left;
-    };
-    const auto new_top = [&](const IconEntry& icon) {
-        return drop_top + (icon.top - anchor_top) + shift_top;
-    };
+    const i32 dx = drop_left - anchor_left + (min_left < 0 ? -min_left : 0);
+    const i32 dy = drop_top - anchor_top + (min_top < 0 ? -min_top : 0);
     // The topmost icon under the pointer that is not one of the dragged.
     const IconEntry* on = nullptr;
     for (usize i = icons_.size(); i > 0; --i) {
@@ -561,36 +593,8 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
         on != nullptr && (on->type == kDrawer || on->type == kDisk || on->type == kGarbage);
     if (to->id == drag.window && !into_icon) {
         // A list keeps its order; only a drawer row still takes the files.
-        if (from_list) {
-            return;
-        }
-        std::vector<Rect> before;
-        for (const IconEntry& placed : moving) {
-            if (const IconEntry* icon = find_icon(placed.id); icon != nullptr) {
-                before.push_back(icon_area(*to, *icon));
-            }
-        }
-        for (const IconEntry& placed : moving) {
-            if (IconEntry* icon = find_icon(placed.id); icon != nullptr) {
-                icon->left = new_left(placed);
-                icon->top = new_top(placed);
-                icon->placed = true;
-            }
-        }
-        const i32 old_x = to->scroll_x;
-        const i32 old_y = to->scroll_y;
-        update_scroll(*to);
-        if (to->scroll_x != old_x || to->scroll_y != old_y) {
-            paint_window(*to);
-        } else {
-            for (const Rect& area : before) {
-                paint_area(*to, area);
-            }
-            for (const IconEntry& placed : moving) {
-                if (const IconEntry* icon = find_icon(placed.id); icon != nullptr) {
-                    paint_area(*to, icon_area(*to, *icon));
-                }
-            }
+        if (!from_list) {
+            shift_icons(*to, moving, dx, dy);
         }
         return;
     }
@@ -635,8 +639,8 @@ void Workbench::drop(const IconDrag& drag, i32 sx, i32 sy) {
             continue;
         }
         const bool no_place = into_icon || from_list || to_list;
-        const i32 left = no_place ? static_cast<i32>(kNoIconPosition) : new_left(icon) - kFrameOutX;
-        const i32 top = no_place ? static_cast<i32>(kNoIconPosition) : new_top(icon) - kFrameOutY;
+        const i32 left = no_place ? static_cast<i32>(kNoIconPosition) : icon.left + dx - kFrameOutX;
+        const i32 top = no_place ? static_cast<i32>(kNoIconPosition) : icon.top + dy - kFrameOutY;
         if (!transfer(icon, from, dest, left, top)) {
             continue;
         }
