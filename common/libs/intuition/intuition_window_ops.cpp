@@ -397,6 +397,20 @@ bool Intuition::move_window_after(ScreenRecord& srec, WindowRecord& rec, u32 aft
     return true;
 }
 
+// The window goes behind the window after, or in front of all for 0, and what
+// it covers and uncovers is shown.
+void Intuition::restack_window(ScreenRecord& srec, WindowRecord& rec, u32 after) {
+    const u32 screen = rec.screen;
+    const Rect box = window_damage_rect(srec.depth, rec.left, rec.top, rec.width, rec.height,
+                                        rec.flags);
+    adopt_screen_writes(screen, box);
+    if (!move_window_after(srec, rec, after)) {
+        return;
+    }
+    write_window_links(screen);
+    compose(screen, box);
+}
+
 // body of: WindowToFront window_to_front
 void Intuition::window_to_front_body(u32 window) {
     ask_change(Change{Change::Kind::WindowToFront, window});
@@ -416,15 +430,7 @@ void Intuition::window_to_front_now(u32 window) {
     }
     const bool backdrop = (rec->flags & ndk::WFLG_BACKDROP) != 0;
     const u32 after = backdrop ? last_normal_window(*srec, window) : 0;
-    adopt_screen_writes(rec->screen,
-                        window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                           rec->height, rec->flags));
-    if (!move_window_after(*srec, *rec, after)) {
-        return;
-    }
-    write_window_links(rec->screen);
-    compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                            rec->height, rec->flags));
+    restack_window(*srec, *rec, after);
 }
 
 // MoveWindowInFrontOf: the window goes directly in front of another of its
@@ -458,15 +464,7 @@ void Intuition::move_window_in_front_of_now(u32 window, u32 behind) {
     if (at != behind) {
         return;
     }
-    adopt_screen_writes(rec->screen,
-                        window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                           rec->height, rec->flags));
-    if (!move_window_after(*srec, *rec, after)) {
-        return;
-    }
-    write_window_links(rec->screen);
-    compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                            rec->height, rec->flags));
+    restack_window(*srec, *rec, after);
 }
 
 // body of: WindowToBack window_to_back
@@ -489,15 +487,7 @@ void Intuition::window_to_back_now(u32 window) {
     const bool backdrop = (rec->flags & ndk::WFLG_BACKDROP) != 0;
     const u32 after =
         backdrop ? last_window(*srec, window) : last_normal_window(*srec, window);
-    adopt_screen_writes(rec->screen,
-                        window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                           rec->height, rec->flags));
-    if (!move_window_after(*srec, *rec, after)) {
-        return;
-    }
-    write_window_links(rec->screen);
-    compose(rec->screen, window_damage_rect(srec->depth, rec->left, rec->top, rec->width,
-                                            rec->height, rec->flags));
+    restack_window(*srec, *rec, after);
 }
 
 // body of: WindowLimits window_limits

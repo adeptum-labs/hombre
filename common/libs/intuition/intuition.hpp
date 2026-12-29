@@ -1576,6 +1576,7 @@ private:
     u32 last_window(const ScreenRecord& srec, u32 skip_window = 0) const;
     void insert_window_after(ScreenRecord& srec, WindowRecord& rec, u32 after);
     bool move_window_after(ScreenRecord& srec, WindowRecord& rec, u32 after);
+    void restack_window(ScreenRecord& srec, WindowRecord& rec, u32 after);
     void activate_window(u32 window);
     void set_active_window(u32 window);
     void complement_box(native::Bus& b, u32 rp, const Rect& box);
