@@ -318,7 +318,6 @@ i32 compare_floats(u32 a, u32 b) {
     return (ma > mb) != a_negative ? 1 : -1;
 }
 
-
 }
 
 struct MathIeeeSingBasNatives {
