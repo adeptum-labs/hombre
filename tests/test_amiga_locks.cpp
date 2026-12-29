@@ -1551,6 +1551,60 @@ void attempt_lock_dos_list_fails_while_another_writes() {
     CHECK(s.run(after));
 }
 
+u32 lock_record(u32 fh, u32 ticks) {
+    return call(doslib(), dos_lvo::LockRecord,
+                {{Reg::D1, fh}, {Reg::D2, 0}, {Reg::D3, 10}, {Reg::D4, 0}, {Reg::D5, ticks}});
+}
+
+// A task waiting for a record gets it when the holder gives it back, and
+// fails when its own handle closes meanwhile.
+void a_record_lock_waits_until_the_record_is_given_back() {
+    Scene s(false);
+    s.r.str(kText, "RAM:Rec");
+    const auto open = [&](u32 mode) {
+        const u32 fh = call(doslib(), dos_lvo::Open, {{Reg::D1, kText}, {Reg::D2, mode}});
+        CHECK(fh != 0);
+        return fh;
+    };
+    const auto close = [&](u32 fh) {
+        CHECK(call(doslib(), dos_lvo::Close, {{Reg::D1, fh}}) != 0);
+    };
+    close(open(MODE_NEWFILE));
+    const u32 holder = open(MODE_OLDFILE);
+    const u32 waiter = open(MODE_OLDFILE);
+    CHECK(lock_record(holder, 0) != 0);
+    bool done = false;
+    u32 result = 0;
+    const auto wait_for_record = [&] {
+        done = false;
+        const u32 task = s.tasks.spawn([&] {
+            result = lock_record(waiter, 500);
+            done = true;
+        });
+        (void)s.run(task);
+        CHECK(!done);
+        CHECK(Tasks::waiting(task));
+        return task;
+    };
+
+    u32 task = wait_for_record();
+    CHECK(call(doslib(), dos_lvo::UnLockRecord,
+               {{Reg::D1, holder}, {Reg::D2, 0}, {Reg::D3, 10}}) != 0);
+    (void)s.run(task);
+    CHECK(done);
+    CHECK_EQ(result, DOSTRUE);
+    CHECK(call(doslib(), dos_lvo::UnLockRecord,
+               {{Reg::D1, waiter}, {Reg::D2, 0}, {Reg::D3, 10}}) != 0);
+
+    CHECK(lock_record(holder, 0) != 0);
+    task = wait_for_record();
+    close(waiter);
+    (void)s.run(task);
+    CHECK(done);
+    CHECK_EQ(result, 0u);
+    close(holder);
+}
+
 u32 find_entry(u32 head, const char* name, u32 flags, u32 at) {
     native::Bus b(*Tasks::machine);
     for (u32 i = 0; i <= std::strlen(name); ++i) {
@@ -2426,6 +2480,7 @@ constexpr Test kTests[] = {
     TEST(a_name_taken_during_the_wait_for_the_list_is_refused),
     TEST(readers_share_the_dos_list_and_a_writer_waits),
     TEST(attempt_lock_dos_list_fails_while_another_writes),
+    TEST(a_record_lock_waits_until_the_record_is_given_back),
     TEST(changes_to_the_dos_list_wait_for_its_lock),
     TEST(a_disk_change_waits_for_the_dos_list),
     TEST(a_poll_leaves_the_disk_the_interrupted_task_has_locked),
