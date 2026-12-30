@@ -7321,9 +7321,66 @@ void display_beep_flashes_each_screen_until_the_clock_passes() {
     r.intuition.intui_ticks();
     CHECK(!r.display.shown[0].flash && !r.display.shown[1].flash);
 
+    // Beeps while the screen flashes already draw nothing more.
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    r.refreshes.clear();
+    r.refreshed_screens.clear();
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK_EQ(r.refreshes.size(), 0u);
+
+    // The flash of a batch's screen ends once the batch has.
+    g_fake_time_us += 200000;
+    r.intuition.begin_batch();
+    r.intuition.intui_ticks();
+    CHECK(r.display.shown[0].flash);
+    r.intuition.end_batch();
+    r.intuition.intui_ticks();
+    CHECK(!r.display.shown[0].flash);
+
+    // A system time set back does not keep the screen flashed.
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(r.display.shown[0].flash);
+    g_fake_time_us -= 5000000;
+    r.intuition.intui_ticks();
+    CHECK(!r.display.shown[0].flash);
+
     // The ColorMap of neither screen was written.
     CHECK(colours(first) == first_colours);
     CHECK(colours(second) == second_colours);
+}
+
+// A screen that closes while it flashes takes its flash with it: neither the
+// one behind it nor one opened in its place flashes.
+void a_flashing_screen_can_close() {
+    GfxRig r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 10000000ULL;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 behind = open_new(r, kNewScreen);
+    const u32 closing = open_new(r, kNewScreen);
+    CHECK(behind != 0 && closing != 0);
+    r.cpu().a[0] = closing;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(r.display.shown[0].flash);
+    CHECK(r.intuition.close_screen(closing));
+    CHECK_EQ(r.display.shown[0].screen, behind);
+    CHECK(!r.display.shown[0].flash);
+    const u32 again = open_new(r, kNewScreen);
+    CHECK_EQ(r.display.shown[0].screen, again);
+    CHECK(!r.display.shown[0].flash);
+
+    // The last screen goes, and the tick after it finds nothing to end.
+    r.intuition.display_beep(0);
+    CHECK(r.intuition.close_screen(again));
+    CHECK(r.intuition.close_screen(behind));
+    CHECK_EQ(r.display.shown_count, 0u);
+    g_fake_time_us += 200000;
+    r.refreshes.clear();
+    r.refreshed_screens.clear();
+    r.intuition.intui_ticks();
+    CHECK_EQ(r.refreshes.size(), 0u);
 }
 
 // A disabled boolean gadget is drawn over with a dot of the window's detail
@@ -17056,6 +17113,7 @@ int main() {
     gadgets_drawn_after_a_screen_write_cover_it();
     display_beep_returns();
     display_beep_flashes_each_screen_until_the_clock_passes();
+    a_flashing_screen_can_close();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();
     the_intuition_base_follows_without_a_lock();

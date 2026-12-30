@@ -780,6 +780,7 @@ private:
     bool alert_takes(InputItem& item);
     bool close_screen_body(u32 screen);
     void display_beep_body(u32 screen);
+    void end_flashes(u64 now);
     void screen_to_front_body(u32 screen);
     u32 open_window_body(u32 new_window, u32 tags, bool copy_title);
     void close_window_body(u32 window);

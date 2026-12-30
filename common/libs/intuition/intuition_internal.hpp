@@ -299,6 +299,9 @@ constexpr i32 smaller(i32 a, i32 b) { return a < b ? a : b; }
 
 constexpr i32 larger(i32 a, i32 b) { return a > b ? a : b; }
 
+// DisplayBeep keeps a screen flashed for a fifth of a second.
+constexpr u64 kFlashUs = 200000;
+
 inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 width, u32 height) {
     if (display.sink.refresh == nullptr) {
         return;

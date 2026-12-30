@@ -42,9 +42,6 @@ constexpr u32 kScNextScreen = 0;
 // NewScreen field holds as 0xFFFF.
 constexpr u32 kStandardSize = 0xFFFFFFFF;
 
-// DisplayBeep keeps a screen flashed for a fifth of a second.
-constexpr u64 kFlashUs = 200000;
-
 bool wants_standard_size(u32 size) { return size == 0 || size == kStandardSize; }
 
 u32 new_screen_size(u32 field) { return field == 0xFFFF ? kStandardSize : field; }
@@ -386,17 +383,19 @@ void Intuition::display_beep_body(u32 screen) {
         return;
     }
     const u64 until = clock_() + kFlashUs;
-    if (screen == 0) {
-        for (ScreenRecord& rec : screen_records_) {
-            rec.flash_until = std::max(rec.flash_until, until);
+    bool begun = false;
+    for (ScreenRecord& rec : screen_records_) {
+        if (screen == 0 || rec.addr == screen) {
+            begun = begun || rec.flash_until == 0;
+            rec.flash_until = until;
         }
-    } else if (ScreenRecord* rec = find_screen_record(screen); rec != nullptr) {
-        rec->flash_until = std::max(rec->flash_until, until);
-    } else {
-        return;
     }
-    publish_view();
-    refresh_screen(front_);
+    // A flash made longer shows already: a program that writes BEL after BEL
+    // does not have the display drawn again for each.
+    if (begun) {
+        publish_view();
+        refresh_screen(front_);
+    }
 }
 
 bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface surface_) {

@@ -1009,23 +1009,35 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
     }
 }
 
+// Shows the screens whose DisplayBeep flash is over in their own colours
+// again. What a batch has half drawn is not shown: the next poll does it.
+// The clock is the system time, which a program may set back: a flash that
+// has longer to go than any lasts is over too.
+void Intuition::end_flashes(u64 now) {
+    if (batching()) {
+        return;
+    }
+    bool ended = false;
+    for (ScreenRecord& rec : screen_records_) {
+        if (rec.flash_until != 0 &&
+            (now >= rec.flash_until || rec.flash_until - now > kFlashUs)) {
+            rec.flash_until = 0;
+            ended = true;
+        }
+    }
+    if (ended) {
+        publish_view();
+        refresh_screen(front_);
+    }
+}
+
 void Intuition::intui_ticks() {
     constexpr u64 kTickUs = 100000;
     if (clock_ == nullptr || machine_ == nullptr) {
         return;
     }
     const u64 now = clock_();
-    bool restored = false;
-    for (ScreenRecord& rec : screen_records_) {
-        if (rec.flash_until != 0 && now >= rec.flash_until) {
-            rec.flash_until = 0;
-            restored = true;
-        }
-    }
-    if (restored) {
-        publish_view();
-        refresh_screen(front_);
-    }
+    end_flashes(now);
     if (now - last_tick_us_ < kTickUs) {
         return;
     }
