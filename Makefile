@@ -103,6 +103,7 @@ DISK_IMG  := $(BUILD)/disk.img
 # each keeps its base name so the monitor lists it under BOOT:.
 DISKS ?=
 DISKS_STAMP := $(BUILD)/disks.stamp
+DISK_STAMP  := $(BUILD)/disk.stamp
 
 # Hard disk images make run attaches after the floppies: HDF and the
 # optional HDF1 to HDF3, each an RDB-partitioned image or a bare DOS volume,
@@ -386,6 +387,14 @@ $(COMMIT_HEADER): FORCE
 $(DISKS_STAMP): FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(DISKS)' | cmp -s - $@ || printf '%s\n' '$(DISKS)' > $@
+
+# Holds the path, time and size of DISK, so the hard disks made from it are
+# made again from another one. As a file name in a rule, a path with a space
+# would be two.
+$(DISK_STAMP): FORCE
+	@mkdir -p $(@D)
+	@now="$$DISK $$(stat -L -c '%Y %s' -- "$$DISK")"; \
+	printf '%s\n' "$$now" | cmp -s - $@ || printf '%s\n' "$$now" > $@
 
 all: image
 
@@ -2310,8 +2319,7 @@ check-listtest: image $(LISTTEST_HDF)
 	    "listtest: scroller at 4" "listtest: closed" "m68k: C:listtest returned 0"
 
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-listtest-picture: image $(LISTTEST_PICS_HDF) $(ADFTOOL)
-	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Libs/datatypes.library
+check-listtest-picture: image $(LISTTEST_PICS_HDF)
 	rm -f $(LISTTEST_SHOTS)-2.ppm
 	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --no-disk --hdf $(LISTTEST_PICS_HDF) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret l i s t t e s t ret" \
@@ -3114,8 +3122,7 @@ BACKDROPS_MOUSE := mouse_move 95 -85;mouse_move 95 -85;mouse_move 70 0;\
     mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
     $(BACKDROPS_WAIT);$(BACKDROPS_WAIT);$(BACKDROPS_WAIT);screendump $(BACKDROPS_PPM)
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-backdrops: image $(BACKDROPS_HDF) $(ADFTOOL)
-	$(CHECK_DISK) --volume Workbench3.1 DISK $(WB31_DISK) C/Copy C/LoadWB
+check-backdrops: image $(BACKDROPS_HDF)
 	rm -f $(BACKDROPS_PPM)
 	$(BOOT_CHECK) --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
 	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 w b p a t t e r n dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
@@ -4229,11 +4236,12 @@ $(IMAGETYPES_DISK): $(MKPICDISK)
 # pictures and prefs mkpicdisk writes. ENVARC:Sys/WBPattern.prefs is only
 # added when the Workbench disk has none, since a file already there is left
 # alone; the check copies the prefs into ENV: either way.
-$(BACKDROPS_HDF): $(MKHDF) $(ADFTOOL) $(DISK) $(MKPICDISK)
+$(BACKDROPS_HDF): $(MKHDF) $(ADFTOOL) $(DISK_STAMP) $(MKPICDISK)
+	$(CHECK_DISK) --volume Workbench3.1 DISK $(WB31_DISK) C/Copy C/LoadWB
 	@mkdir -p $(BACKDROP_DIR)
 	$(MKPICDISK) --backdrops $(BACKDROP_DIR)
 	@envarc=; \
-	if ! $(ADFTOOL) cat "$(DISK)" Prefs/Env-Archive/Sys/WBPattern.prefs >/dev/null 2>&1; then \
+	if ! $(ADFTOOL) cat "$$DISK" Prefs/Env-Archive/Sys/WBPattern.prefs >/dev/null 2>&1; then \
 	    envarc="--add DH0:Prefs/Env-Archive/Sys/WBPattern.prefs=$(BACKDROP_DIR)/WBPattern.prefs"; \
 	fi; \
 	$(MKHDF) --add DH0:Pics/Tile.png=$(BACKDROP_DIR)/Tile.png \
@@ -4241,7 +4249,7 @@ $(BACKDROPS_HDF): $(MKHDF) $(ADFTOOL) $(DISK) $(MKPICDISK)
 	         --add DH0:Pics/True.ilbm=$(BACKDROP_DIR)/True.ilbm \
 	         --add DH0:Pics/WBPattern.prefs=$(BACKDROP_DIR)/WBPattern.prefs \
 	         --add DH0:Pics/Pictures.prefs=$(BACKDROP_DIR)/Pictures.prefs \
-	         $$envarc $@ "$(DISK)"
+	         $$envarc $@ "$$DISK"
 
 # The PNG icon boot check's hard disk: the test disk's own files and the
 # icons mkpicdisk writes, with the startup tool wbpng.
@@ -4257,11 +4265,12 @@ $(PNGICONS_HDF): $(MKHDF) $(MKPICDISK) $(TEST_DISK) $(BUILD)/m68k/wbtest.hunk
 $(LISTTEST_HDF): $(MKHDF) $(TEST_DISK) $(BUILD)/m68k/listtest.hunk
 	$(MKHDF) --add DH0:C/listtest=$(BUILD)/m68k/listtest.hunk $@ $(TEST_DISK)
 
-$(LISTTEST_PICS_HDF): $(MKHDF) $(MKPICDISK) $(BUILD)/m68k/listtest.hunk
+$(LISTTEST_PICS_HDF): $(MKHDF) $(ADFTOOL) $(DISK_STAMP) $(MKPICDISK) $(BUILD)/m68k/listtest.hunk
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Libs/datatypes.library
 	@mkdir -p $(BACKDROP_DIR)
 	$(MKPICDISK) --backdrops $(BACKDROP_DIR)
 	$(MKHDF) --add DH0:C/listtest=$(BUILD)/m68k/listtest.hunk \
-	         --add DH0:Pics/Tile.png=$(BACKDROP_DIR)/Tile.png $@ "$(DISK)"
+	         --add DH0:Pics/Tile.png=$(BACKDROP_DIR)/Tile.png $@ "$$DISK"
 
 # The list view boot check's hard disk: the test disk's own files and a
 # Disk.info that opens the volume's window as a list of names.
