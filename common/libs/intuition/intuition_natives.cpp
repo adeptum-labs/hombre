@@ -1076,7 +1076,8 @@ void IntuitionNatives::get_attr(void* ctx, Machine& m) {
 
 void IntuitionNatives::set_gadget_attrs(void* ctx, Machine& m) {
     Intuition& in = of(ctx);
-    const u32 info = m.cpu.a[1] != 0 ? in.make_gadget_info(m.cpu.a[1]) : 0;
+    const u32 info =
+        m.cpu.a[1] != 0 ? in.make_gadget_info(m.cpu.a[1], m.cpu.a[2]) : 0;
     const u32 result = in.boopsi_.set_attrs_body(m.cpu.a[0], m.cpu.a[3], info);
     in.free_gadget_info(info);
     native::set_result(m, result);
@@ -1114,7 +1115,8 @@ void IntuitionNatives::do_gadget_method(void* ctx, Machine& m) {
     if (!b.ok()) {
         return;
     }
-    const u32 info = m.cpu.a[1] != 0 ? in.make_gadget_info(m.cpu.a[1]) : 0;
+    const u32 info =
+        m.cpu.a[1] != 0 ? in.make_gadget_info(m.cpu.a[1], m.cpu.a[2]) : 0;
     if (method == ndk::OM_NEW || method == ndk::OM_SET || method == ndk::OM_NOTIFY ||
         method == ndk::OM_UPDATE) {
         b.w32(msg + 8, info);

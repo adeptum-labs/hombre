@@ -913,6 +913,53 @@ WindowView Intuition::request_view(Bus& b, const Block& block) {
     return w;
 }
 
+bool Intuition::requester_size(Bus& b, u32 window, u32 requester, u16& width,
+                               u16& height) const {
+    if (window == 0 || requester == 0) {
+        return false;
+    }
+    for (auto it = blocks_.rbegin(); it != blocks_.rend(); ++it) {
+        if (it->window != window || it->requester != requester) {
+            continue;
+        }
+        if (b.r32(requester + rq_RWindow) != window ||
+            (b.r16(requester + rq_Flags) & kReqActive) == 0 || !b.ok()) {
+            return false;
+        }
+        const i32 w = it->box.x1 - it->box.x0 + 1;
+        const i32 h = it->box.y1 - it->box.y0 + 1;
+        width = static_cast<u16>(w > 0 ? w : 0);
+        height = static_cast<u16>(h > 0 ? h : 0);
+        return true;
+    }
+    return false;
+}
+
+WindowView Intuition::gadget_info_view(Bus& b, u32 info) {
+    const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
+    WindowView w = load_window(b, window);
+    if (!w.ok) {
+        return w;
+    }
+    const u32 requester = info != 0 ? b.r32(info + ndk::gi_Requester) : 0;
+    if (requester == 0) {
+        return w;
+    }
+    w.left = 0;
+    w.top = 0;
+    w.width = b.r16(info + ndk::gi_Domain + 4);
+    w.height = b.r16(info + ndk::gi_Domain + 6);
+    w.border_left = 0;
+    w.border_top = 0;
+    w.border_right = 0;
+    w.border_bottom = 0;
+    w.gadget_x = 0;
+    w.gadget_y = 0;
+    w.requester = requester;
+    w.ok = b.ok();
+    return w;
+}
+
 Intuition::Block Intuition::gadget_request(Bus& b, u32 window, u32 gadget) const {
     for (auto it = blocks_.rbegin(); it != blocks_.rend(); ++it) {
         if (it->window != window) {

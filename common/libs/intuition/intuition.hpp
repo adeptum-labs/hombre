@@ -447,11 +447,13 @@ public:
     Boopsi& boopsi() { return boopsi_; }
 
     // A GadgetInfo for a gadget of the window, in guest memory, and its
-    // release. 0 if the window is not open or memory runs out. It has a
-    // RastPort of its own, so that what a gadget sets does not stay in the
-    // window's.
+    // release. With a requester, one active in the window, it names that
+    // requester and its domain is the requester's size from 0,0; an inactive
+    // or foreign requester gives 0. 0 also if the window is not open or
+    // memory runs out. It has a RastPort of its own, so that what a gadget
+    // sets does not stay in the window's.
     // helper: sets Hombre up
-    u32 make_gadget_info(u32 window);
+    u32 make_gadget_info(u32 window, u32 requester = 0);
     // helper: sets Hombre up
     void free_gadget_info(u32 info);
     void draw_image(u32 rp, u32 image, i32 left, i32 top);  // gate: DrawImage
@@ -2016,6 +2018,13 @@ private:
     // The view of the window's gadgets a requester holds, placed from the
     // requester's corner and size.
     intuition_detail::WindowView request_view(native::Bus& b, const Block& block);
+    // The size of the window's active requester, false when requester is not
+    // one of the window's.
+    bool requester_size(native::Bus& b, u32 window, u32 requester, u16& width,
+                        u16& height) const;
+    // The view a class works in from a GadgetInfo: its requester's size from
+    // 0,0, or its window's.
+    intuition_detail::WindowView gadget_info_view(native::Bus& b, u32 info);
     // The newest of the window's requesters that holds the gadget, one with
     // no window when none does.
     Block gadget_request(native::Bus& b, u32 window, u32 gadget) const;

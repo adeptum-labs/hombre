@@ -68,7 +68,7 @@ constexpr u32 kStrgLongMaxChars = 15;
 // GM_RENDER: the gadget draws itself whole through its GadgetInfo's
 // RastPort.
 void Intuition::draw_custom_gadget(Bus& b, u32 window, u32 gadget) {
-    const u32 info = make_gadget_info(window);
+    const u32 info = make_gadget_info(window, gadget_request(b, window, gadget).requester);
     if (info == 0) {
         return;
     }
@@ -111,7 +111,7 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
-        const u32 info = make_gadget_info(window);
+        const u32 info = make_gadget_info(window, gadget_request(b, window, gadget).requester);
         const u32 point = pack_point(clamp_i32(wx, box.x0, box.x1) - box.x0, wy - box.y0);
         const u32 test[] = {ndk::GM_HITTEST, info, point};
         if (info == 0 ||
@@ -177,7 +177,8 @@ bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
             break;
         }
     }
-    const u32 info = gadget != 0 && b.ok() ? make_gadget_info(window) : 0;
+    const u32 requester = gadget != 0 ? gadget_request(b, window, gadget).requester : 0;
+    const u32 info = gadget != 0 && b.ok() ? make_gadget_info(window, requester) : 0;
     const u32 event =
         info != 0 ? exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR) : 0;
     bool taken = false;
@@ -270,7 +271,7 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
     if (string_.gadget != 0) {
         end_string(false, 0);
     }
-    const u32 info = make_gadget_info(window);
+    const u32 info = make_gadget_info(window, gadget_request(b, window, gadget).requester);
     if (info == 0) {
         return false;
     }
@@ -380,7 +381,8 @@ void Intuition::layout_gadgets(Bus& b, u32 window, u32 first, u32 max_count, boo
                 ? boopsi_.custom_dispatcher(gadget)
                 : 0;
         if (dispatcher != 0) {
-            const u32 info = make_gadget_info(window);
+            const u32 info =
+                make_gadget_info(window, gadget_request(b, window, gadget).requester);
             if (info != 0) {
                 const u32 msg[] = {ndk::GM_LAYOUT, info, initial ? 1u : 0u};
                 boopsi_.send(dispatcher, gadget, msg, 3);
@@ -503,10 +505,9 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
     case ndk::GM_RENDER: {
         const u32 info = b.r32(msg + 4);
         const u32 rp = b.r32(msg + 8);
-        const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
         const u32 flags = b.r16(object + ndk::gg_Flags);
         const u32 image = b.r32(object + ndk::gg_GadgetRender);
-        const WindowView w = load_window(b, window);
+        const WindowView w = gadget_info_view(b, info);
         if (!w.ok || rp == 0 || image == 0 || (flags & ndk::GFLG_GADGIMAGE) == 0) {
             return 0;
         }
@@ -550,7 +551,7 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
         input_point(b, msg, x, y);
         const i32 width = static_cast<i16>(b.r16(object + ndk::gg_Width));
         const i32 height = static_cast<i16>(b.r16(object + ndk::gg_Height));
-        const WindowView w = load_window(b, info != 0 ? b.r32(info + ndk::gi_Window) : 0);
+        const WindowView w = gadget_info_view(b, info);
         const Rect box = w.ok ? resolve_gadget_box(b, w, object) : Rect{0, 0, width - 1, height - 1};
         const bool over = x >= 0 && y >= 0 && x <= box.x1 - box.x0 && y <= box.y1 - box.y0;
         if (code == (IECODE_LBUTTON | IECODE_UP_PREFIX)) {
@@ -1148,9 +1149,8 @@ u32 Intuition::frbutton_dispatch(u32 cl, u32 object, u32 msg) {
     case ndk::GM_RENDER: {
         const u32 info = b.r32(msg + 4);
         const u32 rp = b.r32(msg + 8);
-        const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
         const u32 flags = b.r16(object + ndk::gg_Flags);
-        const WindowView w = load_window(b, window);
+        const WindowView w = gadget_info_view(b, info);
         const Rect box = resolve_gadget_box(b, w, object);
         if (!w.ok || rp == 0 || box.x1 < box.x0 || box.y1 < box.y0) {
             return 0;
@@ -1337,7 +1337,7 @@ void Intuition::notify_prop(Bus& b, u32 gadget, u32 data, u32 info, bool interim
 }
 
 bool Intuition::page_prop(Bus& b, u32 gadget, u32 data, u32 info, i32 wx, i32 wy) {
-    const WindowView w = load_window(b, info != 0 ? b.r32(info + ndk::gi_Window) : 0);
+    const WindowView w = gadget_info_view(b, info);
     if (!w.ok) {
         return false;
     }
@@ -1400,7 +1400,7 @@ u32 Intuition::prop_dispatch(u32 cl, u32 object, u32 msg) {
     const u32 data = object + b.r16(cl + ndk::cl_InstOffset);
     const u32 pinfo = data + prop_Info;
     const auto window_of = [&](u32 info) {
-        return load_window(b, info != 0 ? b.r32(info + ndk::gi_Window) : 0);
+        return gadget_info_view(b, info);
     };
     const auto finish = [&](u32 info) {
         const u32 state = b.r32(data + prop_State);

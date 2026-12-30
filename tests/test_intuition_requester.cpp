@@ -26,6 +26,7 @@
 #include "hid_mouse.hpp"
 #include "intuition_rig.hpp"
 #include "libs/intuition/sghooks_ndk.hpp"
+#include "libs/utility/utility.hpp"
 
 using namespace hombre;
 using namespace hombre::ndk;
@@ -148,6 +149,51 @@ struct RequesterRig {
     }
     void hears_nothing() { CHECK_EQ(get_msg(r, port), 0u); }
 };
+
+struct SeenInfo {
+    u32 info = 0;
+    u32 window = 0;
+    u32 requester = 0;
+    u32 x0 = 0;
+    u32 y0 = 0;
+    u32 x1 = 0;
+    u32 y1 = 0;
+};
+
+struct InfoSpy {
+    GfxRig* rig = nullptr;
+    Boopsi* boopsi = nullptr;
+    std::vector<SeenInfo> seen;
+};
+
+u32 info_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    InfoSpy& s = *static_cast<InfoSpy*>(ctx);
+    native::Bus b(s.rig->machine);
+    const u32 method = b.r32(msg);
+    u32 info = 0;
+    if (method == OM_SET) {
+        info = b.r32(msg + 8);
+    } else if (method == 0x7777) {
+        info = b.r32(msg + 4);
+    } else {
+        return s.boopsi->call_super(cl, object, msg);
+    }
+    SeenInfo seen;
+    seen.info = info;
+    if (info != 0) {
+        seen.window = b.r32(info + gi_Window);
+        seen.requester = b.r32(info + gi_Requester);
+        seen.x0 = b.r16(info + gi_Domain);
+        seen.y0 = b.r16(info + gi_Domain + 2);
+        seen.x1 = b.r16(info + gi_Domain + 4);
+        seen.y1 = b.r16(info + gi_Domain + 6);
+    }
+    s.seen.push_back(seen);
+    if (method == OM_SET) {
+        return s.boopsi->call_super(cl, object, msg);
+    }
+    return 0x1234;
+}
 
 // Request shows the requester in the window: its backfill, and its
 // gadgets placed from its own corner and size. Its end gadget reports
@@ -946,6 +992,184 @@ void tab_goes_round_the_strings_of_a_requester() {
     CHECK(r.read_str(q.buffer[1]) == "24def");
 }
 
+void a_gadget_info_knows_its_requester() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const u32 window_info = r.intuition.make_gadget_info(q.window);
+    CHECK(window_info != 0);
+    CHECK_EQ(r.get32(window_info + gi_Window), q.window);
+    CHECK_EQ(r.get32(window_info + gi_Requester), 0u);
+    CHECK_EQ(r.get16(window_info + gi_Domain), 0u);
+    CHECK_EQ(r.get16(window_info + gi_Domain + 2), 0u);
+    CHECK_EQ(r.get16(window_info + gi_Domain + 4), r.get16(q.window + wd_Width));
+    CHECK_EQ(r.get16(window_info + gi_Domain + 6), r.get16(q.window + wd_Height));
+    r.intuition.free_gadget_info(window_info);
+
+    // An inactive or foreign requester gives no GadgetInfo.
+    CHECK_EQ(r.intuition.make_gadget_info(q.window, q.req), 0u);
+    CHECK_EQ(r.intuition.make_gadget_info(q.window, 0xFFFFFF00u), 0u);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 info = r.intuition.make_gadget_info(q.window, q.req);
+    CHECK(info != 0);
+    CHECK_EQ(r.get32(info + gi_Window), q.window);
+    CHECK_EQ(r.get32(info + gi_Requester), q.req);
+    CHECK_EQ(r.get16(info + gi_Domain), 0u);
+    CHECK_EQ(r.get16(info + gi_Domain + 2), 0u);
+    CHECK_EQ(r.get16(info + gi_Domain + 4), 160u);
+    CHECK_EQ(r.get16(info + gi_Domain + 6), 80u);
+    r.intuition.free_gadget_info(info);
+
+    const u32 new2 = kData + 0x600;
+    put_new_window(r, new2, 300, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+    const u32 other = open_win(r, new2);
+    CHECK(other != 0);
+    CHECK_EQ(r.intuition.make_gadget_info(other, q.req), 0u);
+
+    // Its RWindow must still name the window.
+    const u32 saved_window = r.get32(q.req + 72);
+    r.put32(q.req + 72, other);
+    CHECK_EQ(r.intuition.make_gadget_info(q.window, q.req), 0u);
+    r.put32(q.req + 72, saved_window);
+    const u32 again = r.intuition.make_gadget_info(q.window, q.req);
+    CHECK(again != 0);
+    r.intuition.free_gadget_info(again);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.intuition.make_gadget_info(q.window, q.req), 0u);
+}
+
+void gadget_attributes_and_methods_carry_the_requester_info() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    InfoSpy spy;
+    spy.rig = &r;
+    spy.boopsi = &bo;
+    const u32 cl =
+        bo.make_native_class("infospyclass", bo.gadget_class(), 0, info_spy_dispatch, &spy);
+    CHECK(cl != 0);
+    const u32 attrs = r.tags(kData + 0x700, {{GA_Width, 23}, {TAG_DONE, 0}});
+    const u32 gadget = bo.new_object(
+        cl, 0,
+        r.tags(kData + 0x740, {{GA_Left, 10}, {GA_Top, 10}, {GA_Width, 20}, {GA_Height, 10},
+                               {TAG_DONE, 0}}));
+    CHECK(gadget != 0);
+    const auto set_attrs = [&](u32 window, u32 requester) {
+        spy.seen.clear();
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = window;
+        r.cpu().a[2] = requester;
+        r.cpu().a[3] = attrs;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SetGadgetAttrsA), ExitReason::Halt);
+    };
+    set_attrs(q.window, q.req);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+    set_attrs(q.window, 0);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK(spy.seen[0].info != 0);
+    CHECK_EQ(spy.seen[0].window, q.window);
+    CHECK_EQ(spy.seen[0].requester, 0u);
+    CHECK_EQ(spy.seen[0].x1, r.get16(q.window + wd_Width));
+    CHECK_EQ(spy.seen[0].y1, r.get16(q.window + wd_Height));
+    set_attrs(q.window, 0xFFFFFF00u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    set_attrs(q.window, q.req);
+    CHECK(spy.seen.size() == 1u && spy.seen[0].info != 0);
+    CHECK_EQ(spy.seen[0].window, q.window);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK_EQ(spy.seen[0].x0, 0u);
+    CHECK_EQ(spy.seen[0].y0, 0u);
+    CHECK_EQ(spy.seen[0].x1, 160u);
+    CHECK_EQ(spy.seen[0].y1, 80u);
+
+    constexpr u32 kMsg = kData + 0x800;
+    const auto method = [&](u32 window, u32 requester, u32 id, u32 tags) {
+        spy.seen.clear();
+        for (u32 i = 0; i < 5; ++i) {
+            r.put32(kMsg + i * 4, 0);
+        }
+        r.put32(kMsg, id);
+        r.put32(kMsg + 4, tags);
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = window;
+        r.cpu().a[2] = requester;
+        r.cpu().a[3] = kMsg;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DoGadgetMethodA), ExitReason::Halt);
+    };
+    method(q.window, q.req, 0x7777, 0);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK(spy.seen[0].info != 0);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK_EQ(spy.seen[0].x1, 160u);
+    CHECK_EQ(spy.seen[0].y1, 80u);
+    method(q.window, 0xFFFFFF00u, 0x7777, 0);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+
+    const u32 set_tags = r.tags(kData + 0x840, {{GA_Width, 31}, {TAG_DONE, 0}});
+    method(q.window, q.req, OM_SET, set_tags);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK(spy.seen[0].info != 0);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK_EQ(r.get32(kMsg + 4), set_tags);
+    CHECK(r.get32(kMsg + 8) != 0);
+    CHECK_EQ(r.get16(gadget + gg_Width), 31u);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    method(q.window, q.req, 0x7777, 0);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+    bo.dispose_object(gadget);
+}
+
+void gadget_classes_resolve_requester_boxes_from_the_info() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("buttongclass");
+    CHECK(button_class != 0);
+    const u32 button = bo.new_object(
+        button_class, 0,
+        r.tags(kData + 0x700, {{GA_Width, 20}, {GA_RelHeight, static_cast<u32>(-5)},
+                               {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    constexpr u32 kEvent = kData + 0x740;
+    constexpr u32 kMsg = kData + 0x780;
+    r.put8(kEvent + 4, 2);  // IECLASS_RAWMOUSE
+    r.put16(kEvent + 6, 0);
+    const auto send_input = [&](u32 requester) {
+        r.put32(kMsg, GM_HANDLEINPUT);
+        r.put32(kMsg + 4, 0);
+        r.put32(kMsg + 8, kEvent);
+        r.put32(kMsg + 12, 0);
+        r.put32(kMsg + 16, (5u << 16) | 100u);
+        r.cpu().a[0] = button;
+        r.cpu().a[1] = q.window;
+        r.cpu().a[2] = requester;
+        r.cpu().a[3] = kMsg;
+        CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DoGadgetMethodA), ExitReason::Halt);
+    };
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    // Requester height 80: the box's relative height is 75, so y=100 is out.
+    send_input(q.req);
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
+    // Window height 130: relative height 125, so y=100 is in.
+    send_input(0);
+    CHECK((r.get16(button + gg_Flags) & GFLG_SELECTED) != 0);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    bo.dispose_object(button);
+}
+
 }
 
 int main() {
@@ -965,5 +1189,8 @@ int main() {
     a_prop_gadget_of_a_requester_is_dragged();
     a_prop_gadget_ends_its_requester();
     tab_goes_round_the_strings_of_a_requester();
+    a_gadget_info_knows_its_requester();
+    gadget_attributes_and_methods_carry_the_requester_info();
+    gadget_classes_resolve_requester_boxes_from_the_info();
     return check::finish("test_intuition_requester");
 }

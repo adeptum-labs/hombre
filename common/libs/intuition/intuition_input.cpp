@@ -1117,7 +1117,10 @@ Intuition::Help Intuition::help_under_pointer() {
             u32 result = ndk::GMR_HELPHIT;
             const u32 cl =
                 type == ndk::GTYP_CUSTOMGADGET ? boopsi_.custom_dispatcher(gadget) : 0;
-            if (const u32 info = cl != 0 ? make_gadget_info(over) : 0; info != 0) {
+            if (const u32 info =
+                    cl != 0 ? make_gadget_info(over, gadget_request(b, over, gadget).requester)
+                            : 0;
+                info != 0) {
                 const u32 test[] = {ndk::GM_HELPTEST, info, pack_point(x - box.x0, y - box.y0)};
                 result = boopsi_.send(cl, gadget, test, 3);
                 free_gadget_info(info);

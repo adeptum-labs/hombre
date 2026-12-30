@@ -192,10 +192,22 @@ constexpr u32 kGadgetInfoBytes = kGadgetRastPort + ndk::RastPort_SIZEOF;
 
 }
 
-u32 Intuition::make_gadget_info(u32 window) {
+u32 Intuition::make_gadget_info(u32 window, u32 requester) {
     const WindowRecord* rec = find_window_record(window);
     if (rec == nullptr || exec_ == nullptr) {
         return 0;
+    }
+    u16 domain_width = 0;
+    u16 domain_height = 0;
+    {
+        Bus check(*machine_);
+        if (requester != 0 &&
+            !requester_size(check, window, requester, domain_width, domain_height)) {
+            return 0;
+        }
+        if (!check.ok()) {
+            return 0;
+        }
     }
     const u32 info = exec_->alloc_mem(kGadgetInfoBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (info == 0) {
@@ -208,10 +220,18 @@ u32 Intuition::make_gadget_info(u32 window) {
         exec_->free_mem(info, kGadgetInfoBytes);
         return 0;
     }
+    if (requester != 0) {
+        Bus check(*machine_);
+        if (!requester_size(check, window, requester, domain_width, domain_height)) {
+            exec_->free_mem(info, kGadgetInfoBytes);
+            return 0;
+        }
+    }
     Bus b(*machine_);
     const u32 screen = b.r32(window + ndk::wd_WScreen);
     b.w32(info + ndk::gi_Screen, screen);
     b.w32(info + ndk::gi_Window, window);
+    b.w32(info + ndk::gi_Requester, requester);
     b.w32(info + ndk::gi_RastPort, rp);
     b.w32(rp + ndk::rp_Layer, b.r32(rec->rp + ndk::rp_Layer));
     b.w32(rp + ndk::rp_BitMap, b.r32(rec->rp + ndk::rp_BitMap));
@@ -222,10 +242,14 @@ u32 Intuition::make_gadget_info(u32 window) {
         b.w16(rp + field, b.r16(rec->rp + field));
     }
     b.w32(info + ndk::gi_Layer, rec->layer);
+    const u16 width =
+        requester != 0 ? domain_width : static_cast<u16>(b.r16(window + ndk::wd_Width));
+    const u16 height =
+        requester != 0 ? domain_height : static_cast<u16>(b.r16(window + ndk::wd_Height));
     b.w16(info + ndk::gi_Domain, 0);
     b.w16(info + ndk::gi_Domain + 2, 0);
-    b.w16(info + ndk::gi_Domain + 4, b.r16(window + ndk::wd_Width));
-    b.w16(info + ndk::gi_Domain + 6, b.r16(window + ndk::wd_Height));
+    b.w16(info + ndk::gi_Domain + 4, width);
+    b.w16(info + ndk::gi_Domain + 6, height);
     b.w8(info + ndk::gi_Pens, b.r8(window + ndk::wd_DetailPen));
     b.w8(info + ndk::gi_Pens + 1, b.r8(window + ndk::wd_BlockPen));
     b.w32(info + ndk::gi_DrInfo, screen_draw_info(screen));

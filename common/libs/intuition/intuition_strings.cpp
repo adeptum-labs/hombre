@@ -675,10 +675,10 @@ void restore_undo(Bus& b, u32 si) {
 
 }
 
-// The box of a strgclass gadget in the window its GadgetInfo names; without
+// The box of a strgclass gadget in the view its GadgetInfo names; without
 // one, its own size from its corner.
 Rect Intuition::strg_box(Bus& b, u32 object, u32 info) {
-    const WindowView w = load_window(b, info != 0 ? b.r32(info + ndk::gi_Window) : 0);
+    const WindowView w = gadget_info_view(b, info);
     if (w.ok) {
         return resolve_gadget_box(b, w, object);
     }
