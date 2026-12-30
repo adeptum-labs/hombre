@@ -26,16 +26,27 @@
 | every turn until Esc is released or 30 seconds have gone by, then gives
 | the keyboard back.
 |
+| With "os" it stays on the system: it takes no interrupt, opens a window
+| that has the keys, prints the joysticks' changes and ends when port 2's
+| second button goes down. "quiet" does the same without a window, so the
+| shell it runs in has the keys. "busy" opens the window, spins on JOY1DAT
+| under Forbid until the stick moves, and prints the move.
+|
 | Returns 0 when Esc was released, 5 after the 30 seconds, or 20 when the
 | keyboard could not be taken.
 
         .set    OpenResource, -498
         .set    OpenLibrary, -552
+        .set    CloseLibrary, -414
         .set    Delay, -198
+        .set    Forbid, -132
+        .set    Permit, -138
         .set    Write, -48
         .set    Output, -60
         .set    AddICRVector, -6
         .set    RemICRVector, -12
+        .set    OpenWindow, -204
+        .set    CloseWindow, -72
 
         .set    ICRB_SP, 3
         .set    CIAA, 0xBFE001
@@ -70,6 +81,10 @@
 | they have a baseline.
 _start:
         movem.l %d2-%d7/%a2-%a6,-(%sp)
+        move.b  (%a0),mode
+        clr.b   taken
+        clr.l   window
+        clr.l   intuition
         movea.l 4.w,%a6
         lea     dosname(%pc),%a1
         moveq   #0,%d0
@@ -77,6 +92,12 @@ _start:
         tst.l   %d0
         beq     fail
         movea.l %d0,%a5
+        cmpi.b  #'o',mode
+        beq     os_mode
+        cmpi.b  #'q',mode
+        beq     quiet_mode
+        cmpi.b  #'b',mode
+        beq     busy_mode
         lea     ciaaname(%pc),%a1
         jsr     OpenResource(%a6)
         lea     noresource(%pc),%a0
@@ -95,9 +116,11 @@ _start:
         moveq   #cannottake_end-cannottake,%d3
         tst.l   %d0
         bne     say_fail
+        move.b  #1,taken
         lea     CIAA,%a2
         lea     CUSTOM,%a3
         move.w  #0xFF00,POTGO(%a3)
+start_loop:
         lea     msg_ready(%pc),%a0
         moveq   #msg_ready_end-msg_ready,%d3
         bsr     say
@@ -132,7 +155,11 @@ changed:
         moveq   #'1',%d2
         bsr     report_port
 next_turn:
-        dbra    %d7,loop
+        tst.b   taken
+        bne.s   1f
+        btst    #5,%d6
+        bne     finish
+1:      dbra    %d7,loop
         lea     msg_timeout(%pc),%a0
         moveq   #msg_timeout_end-msg_timeout,%d3
         moveq   #RETURN_TIMEOUT,%d4
@@ -142,11 +169,14 @@ finish:
         moveq   #msg_done_end-msg_done,%d3
         moveq   #0,%d4
 give_back:
+        tst.b   taken
+        beq.s   1f
         movea.l %a4,%a6
         moveq   #ICRB_SP,%d0
         lea     interrupt(%pc),%a1
         jsr     RemICRVector(%a6)
-        bsr     say
+1:      bsr     say
+        bsr     close_window
         move.l  %d4,%d0
         bra.s   done
 say_fail:
@@ -156,6 +186,70 @@ fail:
 done:
         movem.l (%sp)+,%d2-%d7/%a2-%a6
         rts
+
+| The modes that stay on the system.
+os_mode:
+        bsr     open_window
+        tst.l   window
+        beq     fail
+quiet_mode:
+        clr.w   head
+        clr.w   tail
+        clr.b   escaped
+        lea     CIAA,%a2
+        lea     CUSTOM,%a3
+        bra     start_loop
+
+busy_mode:
+        bsr     open_window
+        tst.l   window
+        beq     fail
+        lea     CIAA,%a2
+        lea     CUSTOM,%a3
+        moveq   #25,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        lea     msg_ready(%pc),%a0
+        moveq   #msg_ready_end-msg_ready,%d3
+        bsr     say
+        movea.l 4.w,%a6
+        jsr     Forbid(%a6)
+1:      move.w  JOY1DAT(%a3),%d5
+        beq.s   1b
+        jsr     Permit(%a6)
+        move.w  %d5,%d0
+        bsr     stick_bits
+        moveq   #0,%d0
+        moveq   #'2',%d2
+        bsr     report_port
+        bra     finish
+
+| Opens the window that has the keys; window holds it, 0 when it failed.
+open_window:
+        movea.l 4.w,%a6
+        lea     intuitionname(%pc),%a1
+        moveq   #0,%d0
+        jsr     OpenLibrary(%a6)
+        move.l  %d0,intuition
+        beq.s   1f
+        movea.l %d0,%a6
+        lea     newwindow,%a0
+        jsr     OpenWindow(%a6)
+        move.l  %d0,window
+1:      rts
+
+close_window:
+        move.l  window,%d0
+        beq.s   1f
+        movea.l %d0,%a0
+        movea.l intuition,%a6
+        jsr     CloseWindow(%a6)
+1:      move.l  intuition,%d0
+        beq.s   2f
+        movea.l %d0,%a1
+        movea.l 4.w,%a6
+        jsr     CloseLibrary(%a6)
+2:      rts
 
 | Writes D3 bytes at A0 to the output.
 say:    move.l  %a0,%d2
@@ -355,6 +449,7 @@ interrupt:      .long   0, 0
 
 dosname:        .asciz  "dos.library"
 ciaaname:       .asciz  "ciaa.resource"
+intuitionname:  .asciz  "intuition.library"
 interruptname:  .asciz  "joytest"
 noresource:     .ascii  "joytest: no ciaa.resource\n"
 noresource_end:
@@ -394,7 +489,16 @@ line_fire2:     .ascii  "joytest: port 0 fire2\n"
 line_fire2_end:
 line_centre:    .ascii  "joytest: port 0 centre\n"
 line_centre_end:
-        .even
+                .even
+newwindow:      .word   100, 60, 200, 50
+                .byte   0, 1
+                .long   0x400           | IDCMP_RAWKEY: the window has the keys
+                .long   0x1000          | WFLG_ACTIVATE
+                .long   0, 0, windowtitle, 0, 0
+                .word   50, 20, 0xFFFF, 0xFFFF
+                .word   1               | WBENCHSCREEN
+windowtitle:    .asciz  "joytest"
+                .even
 
         .bss
         .even
@@ -402,3 +506,8 @@ ring:           .skip   RING_SIZE
 head:           .skip   2
 tail:           .skip   2
 escaped:        .skip   1
+mode:           .skip   1
+taken:          .skip   1
+                .even
+intuition:      .skip   4
+window:         .skip   4

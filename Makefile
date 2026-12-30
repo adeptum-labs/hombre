@@ -3895,8 +3895,9 @@ check-devlink-saddisk: image $(TEST_DISK) $(M68K_HUNKS)
 
 # The dev link's input as a program sees it: the monitor by key and mouse,
 # typed text read back by the shell, joytest's keyboard codes and both game
-# ports, F12 opening the monitor at the sad disk, and input still working
-# after the machine stopped.
+# ports, the same joysticks for a program that stays on the system, F12
+# opening the monitor at the sad disk, and input still working after the
+# machine stopped.
 check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	$(call devlink_pair)
 	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
@@ -3926,6 +3927,31 @@ check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	    "joytest: key 60 down" "joytest: key 60 up" \
 	    "devlink: let go of the held input" "joytest: done" \
 	    "m68k: C:joytest returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" "$(DEVLINK_TOOL) type --enter 'joytest os'" \
+	    --run-after "joytest: ready" \
+	      "$(DEVLINK_TOOL) script -e 'joy 2 up:300; key left:300; key space:300' \
+	       && sleep 1 && grep -q 'joytest: port 2 fire' \$$BOOT_CHECK_LOG \
+	       && $(DEVLINK_TOOL) joy 2 fire2:300" \
+	    --absent "panic:" "joytest: port 2 up" "joytest: port 2 left" \
+	    "joytest: port 2 centre" "joytest: port 2 fire2" "joytest: done" \
+	    "m68k: C:joytest returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" "$(DEVLINK_TOOL) type --enter 'joytest quiet'" \
+	    --run-after "joytest: ready" \
+	      "sleep 1 && $(DEVLINK_TOOL) script -e 'key left:300; key space:300; joy 2 down:300' \
+	       && sleep 1 && if grep -q 'joytest: port 2 fire' \$$BOOT_CHECK_LOG; then exit 1; fi \
+	       && $(DEVLINK_TOOL) joy 2 fire2:300" \
+	    --absent "panic:" --absent "joytest: port 2 left" \
+	    "joytest: port 2 down" "joytest: done"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" "$(DEVLINK_TOOL) type --enter 'joytest busy'" \
+	    --run-after "joytest: ready" "sleep 1 && $(DEVLINK_TOOL) key left:2000" \
+	    --absent "panic:" \
+	    "joytest: port 2 left" "joytest: done" "m68k: C:joytest returned 0"
 	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "disk: DF0: waiting for another disk" \
