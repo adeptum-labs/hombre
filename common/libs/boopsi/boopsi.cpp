@@ -139,7 +139,6 @@ constexpr u32 kIcBytes = 12;
 // headers as rootclass's OM_ADDTAIL links them.
 constexpr u32 model_Members = 0;
 constexpr u32 kModelBytes = 12;
-constexpr u32 kMaxModelMembers = 1024;
 
 // pointerclass's: the POINTERA_ attributes, a long each.
 constexpr u32 kPointerAttrs = 6;
@@ -1475,6 +1474,70 @@ void Boopsi::set_ic_attrs(u32 data, u32 tags) {
     }
 }
 
+void Boopsi::init_member_list(Bus& b, u32 list) {
+    b.w32(list, list + 4);
+    b.w32(list + 4, 0);
+    b.w32(list + 8, list);
+}
+
+void Boopsi::add_member(u32 list, u32 member) {
+    if (member != 0) {
+        const u32 add[] = {OM_ADDTAIL, list};
+        send(class_of(member), member, add, 2);
+    }
+}
+
+void Boopsi::remove_member(u32 member) {
+    if (member != 0) {
+        const u32 remove[] = {OM_REMOVE};
+        send(class_of(member), member, remove, 1);
+    }
+}
+
+// The members in list order. A list that loops or points out of memory ends
+// at the node it has seen before or at the fault; a looped list gives each
+// member once.
+std::vector<u32> Boopsi::walk_members(Bus& b, u32 list) {
+    std::vector<u32> members;
+    ListLoop loop;
+    u32 node = b.r32(list);
+    bool looped = false;
+    while (b.ok() && node != 0 && node != list + 4) {
+        if (loop.met(node)) {
+            looped = true;
+            break;
+        }
+        const u32 next = b.r32(node);
+        if (!b.ok() || next == 0) {
+            break;
+        }
+        members.push_back(node + Object_SIZEOF);
+        node = next;
+    }
+    if (!looped) {
+        return members;
+    }
+    std::vector<u32> unique;
+    for (const u32 member : members) {
+        if (std::find(unique.begin(), unique.end(), member) == unique.end()) {
+            unique.push_back(member);
+        }
+    }
+    return unique;
+}
+
+void Boopsi::dispose_members(Bus& b, u32 list) {
+    const std::vector<u32> members = walk_members(b, list);
+    // Unlink them all before disposing any, so a looped list is not written
+    // through after one of its nodes is freed.
+    for (const u32 member : members) {
+        remove_member(member);
+    }
+    for (const u32 member : members) {
+        dispose_object(member);
+    }
+}
+
 // modelclass: an icclass whose OM_UPDATE and OM_NOTIFY go to each of its
 // members as OM_UPDATE before they go on to its own target. Members join
 // with OM_ADDMEMBER, leave with OM_REMMEMBER and are disposed with it.
@@ -1489,42 +1552,19 @@ u32 Boopsi::model_dispatch(u32 cl, u32 object, u32 msg) {
     case OM_NEW: {
         const u32 made = call_super(cl, object, msg);
         if (made != 0) {
-            const u32 members = made + b.r16(model_ + cl_InstOffset) + model_Members;
-            b.w32(members, members + 4);
-            b.w32(members + 4, 0);
-            b.w32(members + 8, members);
+            init_member_list(b, made + b.r16(model_ + cl_InstOffset) + model_Members);
         }
         return made;
     }
-    case OM_ADDMEMBER: {
-        const u32 member = b.r32(msg + 4);
-        if (member != 0) {
-            const u32 add[] = {OM_ADDTAIL, list};
-            send(class_of(member), member, add, 2);
-        }
+    case OM_ADDMEMBER:
+        add_member(list, b.r32(msg + 4));
         return 0;
-    }
-    case OM_REMMEMBER: {
-        const u32 member = b.r32(msg + 4);
-        if (member != 0) {
-            const u32 remove[] = {OM_REMOVE};
-            send(class_of(member), member, remove, 1);
-        }
+    case OM_REMMEMBER:
+        remove_member(b.r32(msg + 4));
         return 0;
-    }
-    case OM_DISPOSE: {
-        for (u32 step = 0; step < kMaxModelMembers; ++step) {
-            const u32 node = b.r32(list);
-            if (!b.ok() || node == 0 || b.r32(node) == 0) {
-                break;
-            }
-            const u32 member = node + Object_SIZEOF;
-            const u32 remove[] = {OM_REMOVE};
-            send(class_of(member), member, remove, 1);
-            dispose_object(member);
-        }
+    case OM_DISPOSE:
+        dispose_members(b, list);
         return call_super(cl, object, msg);
-    }
     case OM_UPDATE:
     case OM_NOTIFY: {
         const u32 data = object + b.r16(ic_ + cl_InstOffset);
@@ -1534,15 +1574,7 @@ u32 Boopsi::model_dispatch(u32 cl, u32 object, u32 msg) {
         // The members as the broadcast starts; one taken out by another's
         // update before its turn hears nothing, and one added meanwhile
         // waits for the next.
-        std::vector<u32> members;
-        for (u32 node = b.r32(list); b.ok() && node != 0 && members.size() < kMaxModelMembers;) {
-            const u32 next = b.r32(node);
-            if (next == 0) {
-                break;
-            }
-            members.push_back(node + Object_SIZEOF);
-            node = next;
-        }
+        const std::vector<u32> members = walk_members(b, list);
         raise_loop(data);
         const u32 update[] = {OM_UPDATE, b.r32(msg + opu_AttrList), b.r32(msg + opu_GInfo),
                               b.r32(msg + opu_Flags)};
@@ -1562,9 +1594,9 @@ u32 Boopsi::model_dispatch(u32 cl, u32 object, u32 msg) {
 bool Boopsi::is_member(u32 list, u32 member) {
     Bus b(*machine_);
     u32 node = b.r32(list);
-    for (u32 step = 0; step < kMaxModelMembers && b.ok() && node != 0; ++step) {
+    for (ListLoop loop; b.ok() && node != 0 && node != list + 4 && !loop.met(node);) {
         const u32 next = b.r32(node);
-        if (next == 0) {
+        if (!b.ok() || next == 0) {
             return false;
         }
         if (node + Object_SIZEOF == member) {

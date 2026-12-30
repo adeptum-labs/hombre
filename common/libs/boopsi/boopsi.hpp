@@ -539,6 +539,13 @@ private:
     u32 model_dispatch(u32 cl, u32 object, u32 msg);
     u32 pointer_dispatch(u32 cl, u32 object, u32 msg);
     void set_ic_attrs(u32 data, u32 tags);
+    // The member list a model or group keeps in its instance data: a
+    // MinList linked through the members' object headers.
+    void init_member_list(native::Bus& b, u32 list);
+    void add_member(u32 list, u32 member);
+    void remove_member(u32 member);
+    std::vector<u32> walk_members(native::Bus& b, u32 list);
+    void dispose_members(native::Bus& b, u32 list);
     // Whether the object is still on the member list of a model.
     bool is_member(u32 list, u32 member);
     IcaEntry* find_ica(u32 object);

@@ -2047,6 +2047,75 @@ void members_may_leave_or_go_during_a_broadcast() {
     CHECK_EQ(r.get32(cl + cl_ObjectCount), 0u);
 }
 
+void modelclass_has_no_member_limit() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Member s;
+    s.boopsi = &bo;
+    const u32 cl = bo.make_native_class("manyclass", bo.root_class(), 0, member_dispatch, &s);
+    CHECK(cl != 0);
+    const u32 before = r.exec.free_bytes();
+    const u32 model = bo.new_object(bo.model_class(), 0, 0);
+    CHECK(model != 0);
+    s.model = model;
+    constexpr u32 kMembers = 1100;
+    u32 first = 0;
+    u32 last = 0;
+    for (u32 i = 0; i < kMembers; ++i) {
+        const u32 member = bo.new_object(cl, 0, 0);
+        CHECK(member != 0);
+        if (i == 0) {
+            first = member;
+        }
+        last = member;
+        const u32 add[] = {OM_ADDMEMBER, member};
+        bo.send(bo.class_of(model), model, add, 2);
+    }
+    // Every one of the members past the old cap of 1024 hears the update.
+    const u32 update[] = {OM_UPDATE, r.tags(kTagList, {{GA_ID, 1}, {TAG_DONE, 0}}), 0, 0};
+    bo.send(bo.class_of(model), model, update, 4);
+    CHECK_EQ(s.updated.size(), kMembers);
+    CHECK_EQ(s.updated.front(), first);
+    CHECK_EQ(s.updated.back(), last);
+
+    bo.dispose_object(model);
+    CHECK_EQ(r.get32(cl + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(bo.model_class() + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void a_looped_member_list_still_ends() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    Member s;
+    s.boopsi = &bo;
+    const u32 cl = bo.make_native_class("loopclass", bo.root_class(), 0, member_dispatch, &s);
+    CHECK(cl != 0);
+    const u32 before = r.exec.free_bytes();
+    const u32 model = bo.new_object(bo.model_class(), 0, 0);
+    CHECK(model != 0);
+    s.model = model;
+    u32 m[3];
+    for (u32& member : m) {
+        member = bo.new_object(cl, 0, 0);
+        CHECK(member != 0);
+        const u32 add[] = {OM_ADDMEMBER, member};
+        bo.send(bo.class_of(model), model, add, 2);
+    }
+    // The last node now points back at the first.
+    r.put32(m[2] - Object_SIZEOF, m[0] - Object_SIZEOF);
+    const u32 update[] = {OM_UPDATE, r.tags(kTagList, {{GA_ID, 1}, {TAG_DONE, 0}}), 0, 0};
+    bo.send(bo.class_of(model), model, update, 4);
+    CHECK(s.updated == (std::vector<u32>{m[0], m[1], m[2]}));
+
+    bo.dispose_object(model);
+    CHECK_EQ(r.get32(cl + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(bo.model_class() + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 void icspecial_code_sets_the_code_of_the_update() {
     GfxRig r;
     Boopsi& bo = r.intuition.boopsi();
@@ -2289,6 +2358,8 @@ int main() {
     a_native_class_passes_a_method_on_to_a_native_superclass();
     an_ended_run_calls_no_superclass();
     members_may_leave_or_go_during_a_broadcast();
+    modelclass_has_no_member_limit();
+    a_looped_member_list_still_ends();
     icspecial_code_sets_the_code_of_the_update();
     input_that_comes_during_a_gadget_method_waits_for_it();
     a_horizontal_prop_follows_the_knob_and_clamps_its_top();
