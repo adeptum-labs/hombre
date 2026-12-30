@@ -703,9 +703,9 @@ void follow_typing() {
 
 void mirror_keyboard_stick() {
     u8 report[KeyDecoder::kReportBytes]{};
-    if (usb_keys_held()) {
-        usb_keys_down(report);
-    }
+    // What the keyboards hold, not what the last queued report says: while
+    // nothing takes the reports, the later ones are lost.
+    usb_keys_down(report);
     u64 held = 0;
     __builtin_memcpy(&held, report, sizeof held);
     __atomic_store_n(&keys_down_now, held, __ATOMIC_RELAXED);
