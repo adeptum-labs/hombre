@@ -865,6 +865,7 @@ bool Workbench::pump() {
         }
     }
     reap_tools();
+    reap_app_messages();
     if (take_window_messages()) {
         more = true;
     }
@@ -1136,6 +1137,7 @@ bool Workbench::close_for_reset() {
 
 bool Workbench::quit() {
     reap_tools();
+    reap_app_messages();
     // A program that registered an application icon, window or menu item
     // would lose it, and one that still has an AppMessage would reply it to
     // a port that is gone.

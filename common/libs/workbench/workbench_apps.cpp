@@ -69,6 +69,9 @@ constexpr u16 AMTYPE_APPWINDOW = 7;
 constexpr u16 AMTYPE_APPICON = 8;
 constexpr u16 AMTYPE_APPMENUITEM = 9;
 
+// PF_ACTION (exec/ports.h): the bits of mp_Flags that say what a message does.
+constexpr u32 kPortAction = 3;
+
 // A menu item's label with its NUL: gadtools measures 255 characters.
 constexpr u32 kMaxMenuLabel = 256;
 
@@ -215,6 +218,11 @@ void Workbench::send_app_message(const App& app, const std::vector<AppArg>& args
     sent->message = message;
     sent->bytes = bytes;
     sent->locks = locks;
+    // Whoever the port signals is the one to reply.
+    if ((b.r8(port + ndk::mp_Flags) & kPortAction) == ndk::PA_SIGNAL) {
+        sent->task = b.r32(port + ndk::mp_SigTask);
+        sent->program = exec_->program_of(sent->task);
+    }
     if (!exec_->post_message(port, message)) {
         LogLine().text("workbench: an AppMessage found no port").send();
         app_reply(message);
@@ -232,6 +240,32 @@ bool Workbench::app_reply(u32 message) {
     release_locks(sent.locks);
     exec_->free_mem(sent.message, sent.bytes);
     return true;
+}
+
+void Workbench::reap_app_messages() {
+    // The messages are walked, not the records: a patch on FreeMem may give
+    // a message back itself.
+    std::vector<u32> left;
+    for (const SentAppMessage& sent : app_messages_) {
+        // A command's program ends before the shell's task it ran on.
+        const bool ended = sent.program != 0
+                               ? !exec_->program_exists(sent.program)
+                               : sent.task != 0 && !exec_->task_exists(sent.task);
+        if (ended) {
+            left.push_back(sent.message);
+        }
+    }
+    for (const u32 message : left) {
+        if (app_messages_.find_if([&](const SentAppMessage& candidate) {
+                return candidate.message == message;
+            }) == nullptr) {
+            continue;
+        }
+        LogLine().text("workbench: took back an AppMessage of an ended program").send();
+        // It may still wait on the application's port, or on the reply port.
+        exec_->unlink_message(message);
+        app_reply(message);
+    }
 }
 
 void Workbench::drop_app_icon(u32 icon_id) {

@@ -326,6 +326,8 @@ public:
     struct SentAppMessage {
         u32 message = 0;
         u32 bytes = 0;
+        u32 task = 0;     // the task its port signals, 0 for none
+        u32 program = 0;  // the program that task ran, 0 for none
         std::vector<HeldLock> locks;
     };
 
@@ -723,6 +725,11 @@ public:
     // replying its message, as one that faulted has.
     // helper: runs the Workbench's own program
     void reap_tools();
+
+    // Takes back every AppMessage whose application has ended without
+    // replying it.
+    // helper: runs the Workbench's own program
+    void reap_app_messages();
 
     // The Window menu's Open Parent: opens the drawer the window's drawer
     // lies in, or brings its window to the front. A disk's window has none.

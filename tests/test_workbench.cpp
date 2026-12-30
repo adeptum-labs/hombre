@@ -6568,6 +6568,108 @@ void quit_waits_for_the_replies_of_app_messages() {
     g_exec.delete_port(port);
 }
 
+// A one-segment seglist, as a BPTR, for a program begun on the running task.
+u32 test_seglist(Rig& r) {
+    r.put32(0x17F8, 0x808);
+    r.put32(0x17FC, 0);
+    return 0x17FC >> 2;
+}
+
+// A shell's task outlives the command it ran: the command's end is what
+// gives its AppMessages back, the one it took and the one still queued.
+void quit_does_not_wait_for_the_app_messages_of_an_ended_program() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 task = g_exec.this_task();
+    CHECK(g_exec.begin_program(task, test_seglist(r), true) != 0);
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", port, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.remove_app_icon(handle));
+    CHECK(take_app_message(r, port, 8, 9, 0x22, 0) != 0);
+    CHECK_EQ(r.workbench.app_messages().size(), 2u);
+    CHECK(!r.workbench.quit());
+    CHECK_EQ(r.workbench.app_messages().size(), 2u);
+
+    g_exec.end_program(task);
+    CHECK(r.workbench.quit());
+    CHECK(r.workbench.app_messages().empty());
+    CHECK_EQ(logged_count("workbench: took back an AppMessage of an ended program"), 2u);
+    // The queued one is off the port as well.
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
+void an_ended_programs_app_message_gives_back_what_it_held() {
+    Rig r;
+    const TwoWindows w = open_tools_and_ram(r);
+    make_tall(r, w);
+    const u32 task = g_exec.this_task();
+    CHECK(g_exec.begin_program(task, test_seglist(r), true) != 0);
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    add_app_icon(r, "App", port, object);
+    const Workbench::IconEntry app = r.workbench.icon(r.find_icon("App"));
+    const Workbench::IconEntry at = r.workbench.icon(r.find_icon_in(w.tools, "Proj"));
+    const u32 before = r.free_bytes();
+    r.drag(w.tools, at.left + 3, at.top + 3, r.screen_x(0, app.left + 3),
+           r.screen_y(0, app.top + 3));
+    const u32 message = take_app_message(r, port, 8, 9, 0x22, 1);
+    const u32 lock = r.get32(r.get32(message + am_ArgList) + wa_Lock);
+    CHECK(lock != 0);
+    r.workbench.pump();
+    CHECK_EQ(r.workbench.app_messages().size(), 1u);
+
+    g_exec.end_program(task);
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK(!g_dos.unlock_path(lock));
+    CHECK_EQ(r.free_bytes(), before);
+    // The registration stays and is still sent to.
+    CHECK_EQ(r.workbench.apps().size(), 1u);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(take_app_message(r, port, 8, 9, 0x22, 0) != 0);
+    g_icon.free_object(object);
+}
+
+// A task that belongs to no program is gone with its own end.
+void a_removed_tasks_app_message_is_taken_back() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 task = kData + 0x800;
+    for (u32 i = 0; i < TC_SIZE; ++i) {
+        r.put8(task + i, 0);
+    }
+    r.put8(task + LN_TYPE, NT_TASK);
+    r.put32(task + TC_SPLOWER, kData + 0x900);
+    r.put32(task + TC_SPUPPER, kData + 0xB00);
+    r.put32(task + TC_SPREG, kData + 0xB00);
+    CHECK(g_exec.spawn(task, 0x1000, 0, false) != 0);
+    CHECK_EQ(g_exec.program_of(task), 0u);
+    const u32 port = g_exec.create_port();
+    const u32 own = r.get32(port + mp_SigTask);
+    r.put32(port + mp_SigTask, task);
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", port, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.remove_app_icon(handle));
+    r.workbench.pump();
+    CHECK_EQ(r.workbench.app_messages().size(), 1u);
+
+    r.m.cpu.a[1] = task;
+    CHECK_EQ(r.call(g_exec.exec_base(), exec_lvo::RemTask), ExitReason::Halt);
+    r.workbench.pump();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    CHECK(r.workbench.quit());
+    r.put32(port + mp_SigTask, own);
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
 void nothing_registers_without_a_desktop() {
     Rig r;
     const u32 object = g_icon.default_object(kWBDisk);
@@ -10047,6 +10149,9 @@ int main() {
     quit_waits_for_the_programs_it_started();
     quit_waits_for_registrations();
     quit_waits_for_the_replies_of_app_messages();
+    quit_does_not_wait_for_the_app_messages_of_an_ended_program();
+    an_ended_programs_app_message_gives_back_what_it_held();
+    a_removed_tasks_app_message_is_taken_back();
     nothing_registers_without_a_desktop();
     reset_wb_reopens_the_windows();
     leave_out_keeps_an_icon_on_the_root_window();
