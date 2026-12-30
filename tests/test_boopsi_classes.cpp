@@ -48,6 +48,15 @@ constexpr u32 kBuffer = kData + 0x300;
 constexpr u32 kNewWindow = kData + 0x500;
 constexpr u32 kCode = kData + 0x3000;
 constexpr u32 kMessage = kData + 0x3100;
+// struct IntuiText
+constexpr u32 it_FrontPen = 0;
+constexpr u32 it_BackPen = 1;
+constexpr u32 it_DrawMode = 2;
+constexpr u32 it_LeftEdge = 4;
+constexpr u32 it_TopEdge = 6;
+constexpr u32 it_ITextFont = 8;
+constexpr u32 it_IText = 12;
+constexpr u32 it_NextText = 16;
 
 Machine* g_machine = nullptr;
 
@@ -96,6 +105,17 @@ u32 window_pixel(GfxRig& r, u32 window, i32 x, i32 y) {
     r.cpu().d[0] = static_cast<u32>(x);
     r.cpu().d[1] = static_cast<u32>(y);
     return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+}
+
+void put_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
+    r.put8(at + it_FrontPen, 2);
+    r.put8(at + it_BackPen, 0);
+    r.put8(at + it_DrawMode, JAM1);
+    r.put16(at + it_LeftEdge, static_cast<u32>(left));
+    r.put16(at + it_TopEdge, static_cast<u32>(top));
+    r.put32(at + it_ITextFont, 0);
+    r.put32(at + it_IText, text);
+    r.put32(at + it_NextText, next);
 }
 
 u32 get_msg(GfxRig& r, u32 port) {
@@ -614,6 +634,96 @@ void fillrectclass_draws_a_frame_at_the_size_it_is_given() {
     bo.send(bo.class_of(image), image, own, 6);
     CHECK_EQ(window_pixel(r, window, 70, 31), 2u);
     CHECK_EQ(window_pixel(r, window, 71, 31), was_71_31);
+    bo.dispose_object(image);
+}
+
+void itexticlass_prints_its_itext_chain() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 itext = bo.find_class_named("itexticlass");
+    CHECK(itext != 0);
+    CHECK_EQ(r.get32(itext + cl_Super), bo.find_class_named("imageclass"));
+    const u32 window = open_window(r, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    constexpr u32 kFirst = kData + 0x900;
+    constexpr u32 kSecond = kData + 0x940;
+    constexpr u32 kFirstText = kData + 0x700;
+    constexpr u32 kSecondText = kData + 0x710;
+    r.str(kFirstText, "I");
+    r.str(kSecondText, "|");
+    put_itext(r, kFirst, 0, 0, kFirstText, kSecond);
+    put_itext(r, kSecond, 8, 0, kSecondText);
+
+    // What the window holds where the chain and the later draw go.
+    const u32 was_22_31 = window_pixel(r, window, 22, 31);
+    const u32 was_24_38 = window_pixel(r, window, 24, 38);
+    const u32 was_29_31 = window_pixel(r, window, 29, 31);
+    const u32 was_32_31 = window_pixel(r, window, 32, 31);
+    const u32 was_24_61 = window_pixel(r, window, 24, 61);
+
+    const u32 before = r.exec.free_bytes();
+    r.str(kBuffer, "itexticlass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{IA_Left, 2}, {IA_Top, 1}, {IA_Data, kFirst},
+                                    {TAG_DONE, 0}});
+    const u32 image = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(image != 0);
+    CHECK_EQ(bo.class_of(image), itext);
+    CHECK(bo.get_attr(IA_Data, image, kBuffer + 0x40) != 0);
+    CHECK_EQ(r.get32(kBuffer + 0x40), kFirst);
+
+    // The chain draws in its pens and the RastPort's own stay as they were.
+    r.put8(rp + rp_FgPen, 3);
+    r.put8(rp + rp_BgPen, 1);
+    r.put8(rp + rp_DrawMode, JAM1);
+    draw_image_state_at(r, rp, image, 20, 30, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, 24, 31), 2u);
+    CHECK_EQ(window_pixel(r, window, 24, 32), 2u);
+    CHECK_EQ(window_pixel(r, window, 33, 31), 2u);
+    CHECK_EQ(window_pixel(r, window, 34, 33), 2u);
+    CHECK_EQ(window_pixel(r, window, 22, 31), was_22_31);
+    CHECK_EQ(window_pixel(r, window, 24, 38), was_24_38);
+    CHECK_EQ(window_pixel(r, window, 29, 31), was_29_31);
+    CHECK_EQ(window_pixel(r, window, 32, 31), was_32_31);
+    CHECK_EQ(r.get8(rp + rp_FgPen), 3u);
+    CHECK_EQ(r.get8(rp + rp_BgPen), 1u);
+    CHECK_EQ(r.get8(rp + rp_DrawMode), static_cast<u32>(JAM1));
+
+    // IA_Data can be set to the other text alone.
+    bo.set_attrs(image, r.tags(kTagList, {{IA_Data, kSecond}, {TAG_DONE, 0}}), 0);
+    draw_image_state_at(r, rp, image, 20, 60, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, 33, 61), 2u);
+    CHECK_EQ(window_pixel(r, window, 24, 61), was_24_61);
+
+    bo.dispose_object(image);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void itexticlass_draws_a_frame_like_a_draw() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 window = open_window(r, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    constexpr u32 kText = kData + 0x700;
+    constexpr u32 kItext = kData + 0x900;
+    r.str(kText, "I");
+    put_itext(r, kItext, 0, 0, kText);
+    const u32 image = bo.new_object(
+        bo.find_class_named("itexticlass"), 0,
+        r.tags(kTagList, {{IA_Left, 3}, {IA_Top, 2}, {IA_Data, kItext}, {TAG_DONE, 0}}));
+    CHECK(image != 0);
+    const u32 was_43_22 = window_pixel(r, window, 43, 22);
+    const u32 was_43_29 = window_pixel(r, window, 43, 29);
+    const auto point = [](i32 x, i32 y) {
+        return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
+    };
+    const u32 frame[] = {IM_DRAWFRAME, rp, point(40, 20), IDS_NORMAL, 0, point(30, 20)};
+    bo.send(bo.class_of(image), image, frame, 6);
+    CHECK_EQ(window_pixel(r, window, 45, 22), 2u);
+    CHECK_EQ(window_pixel(r, window, 45, 23), 2u);
+    CHECK_EQ(window_pixel(r, window, 43, 22), was_43_22);
+    CHECK_EQ(window_pixel(r, window, 43, 29), was_43_29);
     bo.dispose_object(image);
 }
 
@@ -2156,6 +2266,8 @@ int main() {
     pointerclass_keeps_its_attributes();
     fillrectclass_paints_its_pattern_in_the_mode_and_pens();
     fillrectclass_draws_a_frame_at_the_size_it_is_given();
+    itexticlass_prints_its_itext_chain();
+    itexticlass_draws_a_frame_like_a_draw();
     gm_layout_goes_to_gadgets_with_a_relative_box();
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();

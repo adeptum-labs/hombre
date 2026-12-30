@@ -184,4 +184,41 @@ u32 Intuition::fillrect_dispatch(u32 cl, u32 object, u32 msg) {
     }
 }
 
+u32 Intuition::itext_class(void* ctx, u32 cl, u32 object, u32 msg) {
+    return static_cast<Intuition*>(ctx)->itext_dispatch(cl, object, msg);
+}
+
+// itexticlass: the IntuiText chain IA_Data names, printed at IA_Left and
+// IA_Top from the place IM_DRAW and IM_DRAWFRAME give.
+u32 Intuition::itext_dispatch(u32 cl, u32 object, u32 msg) {
+    Bus b(*machine_);
+    const u32 method = b.r32(msg);
+    if (!b.ok()) {
+        return 0;
+    }
+    switch (method) {
+    case ndk::IM_DRAW:
+    case ndk::IM_DRAWFRAME: {
+        const u32 rp = b.r32(msg + 4);
+        const u32 it = b.r32(object + image::ImageData);
+        const i32 left = static_cast<i16>(b.r16(msg + 8)) +
+                         static_cast<i16>(b.r16(object + image::LeftEdge));
+        const i32 top = static_cast<i16>(b.r16(msg + 10)) +
+                        static_cast<i16>(b.r16(object + image::TopEdge));
+        if (graphics_ == nullptr || !b.ok() || rp == 0 || it == 0) {
+            return 0;
+        }
+        raster::TextStyle style;
+        style.spacing = static_cast<i16>(b.r16(rp + ndk::rp_TxSpacing));
+        style.algo = b.r8(rp + ndk::rp_AlgoStyle);
+        begin_batch();
+        IntuitionNatives::itext_chain(*this, b, rp, it, left, top, style);
+        end_batch();
+        return 0;
+    }
+    default:
+        return boopsi_.call_super(cl, object, msg);
+    }
+}
+
 }
