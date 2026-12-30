@@ -25,26 +25,43 @@
 
 #include "../native.hpp"
 #include "../../types.hpp"
+#include "../exec/exec.hpp"
 #include "input_device.hpp"
 
-// Writing an InputEvent into guest memory, as the fields of struct
-// InputEvent have them. The devices that hand events to a program share it.
+// Writing InputEvents into the buffer of a program's read, which the devices
+// that hand events to a program share.
 
 namespace hombre {
 
-// Writes the event at `at`, with the timestamp (secs, micro) and the address
-// of the event that follows it in `next`, 0 for the last one.
-inline void write_input_event(native::Bus& b, u32 at, const InputEventData& e, u32 secs,
-                              u32 micro, u32 next) {
-    b.w32(at + ndk::ie_NextEvent, next);
-    b.w8(at + ndk::ie_Class, e.ie_class);
-    b.w8(at + ndk::ie_SubClass, e.subclass);
-    b.w16(at + ndk::ie_Code, e.code);
-    b.w16(at + ndk::ie_Qualifier, e.qualifier);
-    b.w16(at + ndk::ie_X, static_cast<u16>(e.x));
-    b.w16(at + ndk::ie_Y, static_cast<u16>(e.y));
-    b.w32(at + ndk::ie_TimeStamp, secs);
-    b.w32(at + ndk::ie_TimeStamp + 4, micro);
+// Fills the buffer of the read at request with as many whole events as it
+// holds, linked by ie_NextEvent, and sets io_Actual and io_Error. next(e, secs)
+// gives the event to write and its ie_TimeStamp's seconds, and returns false
+// when there are no more.
+template <typename Next>
+void fill_input_events(native::Bus& b, u32 request, Next next) {
+    u32 room = b.r32(request + ndk::io_Length) / ndk::ie_SIZEOF;
+    const u32 data = b.r32(request + ndk::io_Data);
+    u32 actual = 0;
+    InputEventData e{};
+    u32 secs = 0;
+    for (; b.ok() && room != 0 && next(e, secs); --room) {
+        const u32 at = data + actual;
+        if (actual != 0) {
+            b.w32(at - ndk::ie_SIZEOF + ndk::ie_NextEvent, at);
+        }
+        b.w32(at + ndk::ie_NextEvent, 0);
+        b.w8(at + ndk::ie_Class, e.ie_class);
+        b.w8(at + ndk::ie_SubClass, e.subclass);
+        b.w16(at + ndk::ie_Code, e.code);
+        b.w16(at + ndk::ie_Qualifier, e.qualifier);
+        b.w16(at + ndk::ie_X, static_cast<u16>(e.x));
+        b.w16(at + ndk::ie_Y, static_cast<u16>(e.y));
+        b.w32(at + ndk::ie_TimeStamp, secs);
+        b.w32(at + ndk::ie_TimeStamp + 4, 0);
+        actual += ndk::ie_SIZEOF;
+    }
+    b.w32(request + ndk::io_Actual, actual);
+    b.w8(request + ndk::io_Error, 0);
 }
 
-}  // namespace hombre
+}

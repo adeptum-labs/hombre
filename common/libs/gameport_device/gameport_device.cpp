@@ -27,18 +27,7 @@ namespace hombre {
 
 using m68k::Machine;
 using native::Bus;
-using native::LogLine;
 using namespace ndk;
-
-namespace {
-
-// True when the unit has a read waiting for an event.
-bool read_waiting(const PendingReads& reads, u32 unit) {
-    PendingReads::Read read{};
-    return reads.first(unit, read);
-}
-
-}  // namespace
 
 struct GameportOps {
     static GameportDevice& of(void* ctx) { return *static_cast<GameportDevice*>(ctx); }
@@ -171,17 +160,10 @@ struct GameportOps {
             d.ports_[unit].clear();
             native::complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
-        case CMD_FLUSH: {
-            PendingReads::Read read{};
-            while (d.reads_.first(unit, read) && d.reads_.remove(read.request)) {
-                b.w8(read.request + io_Error, static_cast<u8>(IOERR_ABORTED));
-                if (b.ok()) {
-                    d.exec_->reply_message(read.request);
-                }
-            }
+        case CMD_FLUSH:
+            d.reads_.flush(*d.exec_, b, unit);
             native::complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
-        }
         case CMD_RESET:
         case CMD_START:
         case CMD_STOP:
@@ -192,23 +174,12 @@ struct GameportOps {
                 native::complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
                 return;
             }
-            if (d.ports_[unit].count() != 0 && !read_waiting(d.reads_, unit)) {
+            if (d.ports_[unit].count() != 0 && !d.reads_.waiting(unit)) {
                 d.fill(b, io_raw, unit);
                 native::complete_now(*d.exec_, b, io_raw, flags, 0);
                 return;
             }
-            b.w8(io_raw + io_Flags, flags & ~IOF_QUICK);
-            b.w8(io_raw + LN_TYPE, NT_MESSAGE);
-            if (!b.ok()) {
-                return;
-            }
-            PendingReads::Read read{};
-            read.request = native::guest_address(m, io_raw);
-            read.task = d.exec_->this_task();
-            read.unit = unit;
-            if (!d.reads_.add(read)) {
-                native::complete_now(*d.exec_, b, io_raw, flags, -1);
-            }
+            d.reads_.wait(*d.exec_, b, io_raw, flags, unit);
             return;
         }
         default:
@@ -219,24 +190,7 @@ struct GameportOps {
 
     static void abort_io(void* ctx, Machine& m) {
         GameportDevice& d = of(ctx);
-        Bus b(m);
-        const u32 io_raw = m.cpu.a[1];
-        if (native::guest_address(m, io_raw) == 0) {
-            native::fault_null(b);
-            return;
-        }
-        const u32 req = native::guest_address(m, io_raw);
-        if (d.reads_.remove(req)) {
-            b.w8(req + io_Error, static_cast<u8>(IOERR_ABORTED));
-            if (b.ok()) {
-                d.exec_->reply_message(req);
-            }
-            if (b.ok()) {
-                native::set_result(m, 0);
-            }
-            return;
-        }
-        native::set_result(m, static_cast<u32>(-1));
+        d.reads_.abort_io(*d.exec_, m);
     }
 
     static void drop_hook(void* ctx, u32 task) { of(ctx).drop_requests_of(task); }
@@ -282,54 +236,26 @@ bool GameportDevice::init(Machine& m, Exec& exec, StickFn stick, void* ctx) {
     return exec.add_timer_drop_hook(&GameportOps::drop_hook, this);
 }
 
-void GameportDevice::fill(native::Bus& b, u32 request, u32 unit) {
-    const u32 length = b.r32(request + io_Length);
-    const u32 data = b.r32(request + io_Data);
-    if (!b.ok()) {
-        return;
-    }
-    const u32 room = length / ie_SIZEOF;
-    const u32 have = ports_[unit].count();
-    const u32 want = room < have ? room : have;
-
-    u32 filled = 0;
-    GamePortEvent event{};
-    while (filled < want && ports_[unit].take(event)) {
-        InputEventData e{};
+void GameportDevice::fill(Bus& b, u32 request, u32 unit) {
+    fill_input_events(b, request, [this, unit](InputEventData& e, u32& secs) {
+        GamePortEvent event{};
+        if (!ports_[unit].take(event)) {
+            return false;
+        }
         e.ie_class = IECLASS_RAWMOUSE;
         e.subclass = static_cast<u8>(unit);
         e.code = event.code;
         e.qualifier = event.qualifier;
         e.x = event.x;
         e.y = event.y;
-        write_input_event(b, data + filled * ie_SIZEOF, e, event.frames, 0, 0);
-        ++filled;
-    }
-    for (u32 i = 0; i + 1 < filled; ++i) {
-        b.w32(data + i * ie_SIZEOF + ie_NextEvent, data + (i + 1) * ie_SIZEOF);
-    }
-    b.w32(request + io_Actual, filled * ie_SIZEOF);
-    b.w8(request + io_Error, 0);
+        secs = event.frames;
+        return true;
+    });
 }
 
 void GameportDevice::serve(u32 unit) {
-    PendingReads::Read read{};
-    while (ports_[unit].count() != 0 && reads_.first(unit, read)) {
-        reads_.remove(read.request);
-        if (exec_->scheduler().find(read.task) < 0) {
-            continue;  // the task that issued the read is gone
-        }
-        const m68k::CpuState saved = m_->cpu;
-        m_->cpu.exit = m68k::ExitReason::None;
-        Bus b(*m_);
-        fill(b, read.request, unit);
-        const bool faulted = !b.ok();
-        m_->cpu = saved;
-        if (faulted) {
-            LogLine().text("gameport: a read's buffer is gone").send();
-            continue;
-        }
-        exec_->reply_timer_message(read.request);
+    const auto give = [this, unit](Bus& b, u32 request) { fill(b, request, unit); };
+    while (ports_[unit].count() != 0 && reads_.answer(*exec_, *m_, unit, give)) {
     }
 }
 
@@ -346,4 +272,4 @@ void GameportDevice::tick() {
 
 void GameportDevice::drop_requests_of(u32 task) { reads_.drop_task(task); }
 
-}  // namespace hombre
+}

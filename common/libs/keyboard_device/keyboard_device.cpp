@@ -27,15 +27,12 @@ namespace hombre {
 
 using m68k::Machine;
 using native::Bus;
-using native::LogLine;
 using namespace ndk;
 
 namespace {
 
 // The qualifier bits a key event keeps: the shifts and the numeric pad.
 constexpr u16 kKeyQualifierMask = 0x0103;
-
-constexpr u64 kMicroPerSec = 1000000;
 
 // What a program's handler calls to hand a key on: the handshake that lets
 // the keyboard send the next, and a mark that it was called.
@@ -80,7 +77,9 @@ struct KeyboardOps {
         }
     }
 
-    static void close(void*, Machine& m) {
+    static void close(void* ctx, Machine& m) {
+        KeyboardDevice& d = of(ctx);
+        d.stop_keeping_for(d.exec_->this_task());
         Bus b(m);
         const u32 io_raw = m.cpu.a[1];
         const u32 dev = m.cpu.a[6];
@@ -134,40 +133,31 @@ struct KeyboardOps {
                 native::complete_now(*d.exec_, b, io_raw, flags, IOERR_BADLENGTH);
                 return;
             }
-            b.w8(io_raw + io_Flags, flags & ~IOF_QUICK);
-            b.w8(io_raw + LN_TYPE, NT_MESSAGE);
-            if (!b.ok()) {
+            d.reader_ = d.exec_->this_task();
+            if (d.keys_.count() != 0) {
+                d.fill(b, io_raw);
+                native::complete_now(*d.exec_, b, io_raw, flags, 0);
                 return;
             }
-            PendingReads::Read read{};
-            read.request = native::guest_address(m, io_raw);
-            read.task = d.exec_->this_task();
-            read.unit = 0;
-            if (!d.reads_.add(read)) {
-                native::complete_now(*d.exec_, b, io_raw, flags, -1);
-            }
+            d.reads_.wait(*d.exec_, b, io_raw, flags, 0);
             return;
         }
         case KBD_ADDRESETHANDLER:
         case KBD_REMRESETHANDLER:
         case KBD_RESETHANDLERDONE:
-        case CMD_CLEAR:
         case CMD_RESET:
         case CMD_START:
         case CMD_STOP:
             native::complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
-        case CMD_FLUSH: {
-            PendingReads::Read read{};
-            while (d.reads_.first(0, read) && d.reads_.remove(read.request)) {
-                b.w8(read.request + io_Error, static_cast<u8>(IOERR_ABORTED));
-                if (b.ok()) {
-                    d.exec_->reply_message(read.request);
-                }
-            }
+        case CMD_CLEAR:
+            d.keys_.clear();
             native::complete_now(*d.exec_, b, io_raw, flags, 0);
             return;
-        }
+        case CMD_FLUSH:
+            d.reads_.flush(*d.exec_, b, 0);
+            native::complete_now(*d.exec_, b, io_raw, flags, 0);
+            return;
         default:
             native::complete_now(*d.exec_, b, io_raw, flags, IOERR_NOCMD);
             return;
@@ -176,24 +166,7 @@ struct KeyboardOps {
 
     static void abort_io(void* ctx, Machine& m) {
         KeyboardDevice& d = of(ctx);
-        Bus b(m);
-        const u32 io_raw = m.cpu.a[1];
-        if (native::guest_address(m, io_raw) == 0) {
-            native::fault_null(b);
-            return;
-        }
-        const u32 req = native::guest_address(m, io_raw);
-        if (d.reads_.remove(req)) {
-            b.w8(req + io_Error, static_cast<u8>(IOERR_ABORTED));
-            if (b.ok()) {
-                d.exec_->reply_message(req);
-            }
-            if (b.ok()) {
-                native::set_result(m, 0);
-            }
-            return;
-        }
-        native::set_result(m, static_cast<u32>(-1));
+        d.reads_.abort_io(*d.exec_, m);
     }
 
     static void drop_hook(void* ctx, u32 task) { of(ctx).drop_requests_of(task); }
@@ -221,6 +194,8 @@ bool KeyboardDevice::init(Machine& m, Exec& exec, MatrixFn matrix, void* ctx) {
     units_base_ = 0;
     system_interrupt_ = 0;
     passed_flag_ = 0;
+    reader_ = 0;
+    keys_.clear();
     reads_.clear();
 
     // The Interrupt ciaa.resource owns the serial port with lies here too:
@@ -254,40 +229,39 @@ bool KeyboardDevice::init(Machine& m, Exec& exec, MatrixFn matrix, void* ctx) {
     return exec.add_timer_drop_hook(&KeyboardOps::drop_hook, this);
 }
 
+void KeyboardDevice::fill(Bus& b, u32 request) {
+    fill_input_events(b, request, [this](InputEventData& e, u32&) {
+        KeyEvent event{};
+        if (!keys_.take(event)) {
+            return false;
+        }
+        e.ie_class = IECLASS_RAWKEY;
+        e.code = event.code;
+        e.qualifier = event.qualifier;
+        return true;
+    });
+}
+
 void KeyboardDevice::key(u8 code, u16 qualifier) {
-    if (m_ == nullptr || exec_ == nullptr) {
+    if (m_ == nullptr || exec_ == nullptr || (reader_ == 0 && !reads_.waiting(0))) {
         return;
     }
-    PendingReads::Read read{};
-    while (reads_.first(0, read)) {
-        reads_.remove(read.request);
-        if (exec_->scheduler().find(read.task) < 0) {
-            continue;  // the task that issued the read is gone
-        }
-        const m68k::CpuState saved = m_->cpu;
-        m_->cpu.exit = m68k::ExitReason::None;
-        Bus b(*m_);
-        const u32 data = b.r32(read.request + io_Data);
-        InputEventData e{};
-        e.ie_class = IECLASS_RAWKEY;
-        e.code = code;
-        e.qualifier = static_cast<u16>(qualifier & kKeyQualifierMask);
-        const u64 now = exec_->now_us();
-        write_input_event(b, data, e, static_cast<u32>(now / kMicroPerSec),
-                          static_cast<u32>(now % kMicroPerSec), 0);
-        b.w32(read.request + io_Actual, ie_SIZEOF);
-        b.w8(read.request + io_Error, 0);
-        const bool faulted = !b.ok();
-        m_->cpu = saved;
-        if (faulted) {
-            LogLine().text("keyboard: a read's buffer is gone").send();
-            continue;
-        }
-        exec_->reply_timer_message(read.request);
-        return;  // one key answers the oldest read
+    keys_.push(KeyEvent{code, static_cast<u16>(qualifier & kKeyQualifierMask)});
+    const auto give = [this](Bus& b, u32 request) { fill(b, request); };
+    while (keys_.count() != 0 && reads_.answer(*exec_, *m_, 0, give)) {
     }
 }
 
-void KeyboardDevice::drop_requests_of(u32 task) { reads_.drop_task(task); }
+void KeyboardDevice::stop_keeping_for(u32 task) {
+    if (task == reader_) {
+        reader_ = 0;
+        keys_.clear();
+    }
+}
 
-}  // namespace hombre
+void KeyboardDevice::drop_requests_of(u32 task) {
+    reads_.drop_task(task);
+    stop_keeping_for(task);
+}
+
+}

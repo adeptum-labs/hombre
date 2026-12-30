@@ -22,6 +22,7 @@
  */
 
 #include "check.hpp"
+#include "failing_memory.hpp"
 #include "guest_rig.hpp"
 #include "libs/keyboard_device/keyboard_device.hpp"
 
@@ -166,6 +167,8 @@ void a_short_readmatrix_leaves_the_rest_alone() {
 
 void a_read_waits_and_a_key_answers_it() {
     Rig r;
+    r.put32(kBuf + ie_TimeStamp, 0x12345678);
+    r.put32(kBuf + ie_TimeStamp + 4, 0x12345678);
     r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
     CHECK(!r.done());
 
@@ -177,26 +180,145 @@ void a_read_waits_and_a_key_answers_it() {
     CHECK_EQ(r.get16(kBuf + ie_Code), 0x20u);
     CHECK_EQ(r.get16(kBuf + ie_Qualifier), 0x0001u);
     CHECK_EQ(r.get32(kBuf + ie_NextEvent), 0u);
+    CHECK_EQ(r.get32(kBuf + ie_TimeStamp), 0u);
+    CHECK_EQ(r.get32(kBuf + ie_TimeStamp + 4), 0u);
 
     r.send(KBD_READEVENT, kBuf, ie_SIZEOF - 1);
     CHECK(r.done());
     CHECK_EQ(static_cast<i8>(r.get8(r.request + io_Error)), IOERR_BADLENGTH);
 }
 
-void a_key_with_no_read_waiting_is_lost() {
+void a_key_nobody_reads_is_lost() {
     Rig r;
-    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
-    CHECK(!r.done());
-    g_keyboard.key(0x20, 0x8001);
-    CHECK(r.done());
-
-    // The next key has no read to answer: it is lost, as input.device has it.
     g_keyboard.key(0x21, 0);
     r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
     CHECK(!r.done());
     g_keyboard.key(0x22, 0);
     CHECK(r.done());
     CHECK_EQ(r.get16(kBuf + ie_Code), 0x22u);
+}
+
+// Shift and a letter in one report of the keyboard are two events at once.
+void keys_between_two_reads_are_kept() {
+    Rig r;
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    g_keyboard.key(0x60, 1);
+    g_keyboard.key(0x20, 1);
+    g_keyboard.key(0xA0, 1);
+    g_keyboard.key(0xE0, 0);
+    CHECK(r.done());
+    CHECK_EQ(r.get16(kBuf + ie_Code), 0x60u);
+
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    CHECK(r.done());
+    CHECK_EQ(r.get32(r.request + io_Actual), ie_SIZEOF);
+    CHECK_EQ(r.get16(kBuf + ie_Code), 0x20u);
+    CHECK_EQ(r.get16(kBuf + ie_Qualifier), 1u);
+
+    // Room for more: the rest come linked.
+    r.send(KBD_READEVENT, kBuf, 3 * ie_SIZEOF);
+    CHECK(r.done());
+    CHECK_EQ(r.get32(r.request + io_Actual), 2 * ie_SIZEOF);
+    CHECK_EQ(r.get16(kBuf + ie_Code), 0xA0u);
+    CHECK_EQ(r.get32(kBuf + ie_NextEvent), kBuf + ie_SIZEOF);
+    CHECK_EQ(r.get16(kBuf + ie_SIZEOF + ie_Code), 0xE0u);
+    CHECK_EQ(r.get32(kBuf + ie_SIZEOF + ie_NextEvent), 0u);
+
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    CHECK(!r.done());
+}
+
+void the_oldest_keys_make_room() {
+    Rig r;
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    g_keyboard.key(0x01, 0);
+    for (u32 i = 0; i < 40; ++i) {
+        g_keyboard.key(static_cast<u8>(i), 0);
+    }
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    CHECK(r.done());
+    CHECK_EQ(r.get16(kBuf + ie_Code), 8u);
+}
+
+void cmd_clear_forgets_the_kept_keys() {
+    Rig r;
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    g_keyboard.key(0x20, 0);
+    g_keyboard.key(0x21, 0);
+    r.send(CMD_CLEAR, 0, 0);
+    CHECK(r.done());
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    CHECK(!r.done());
+}
+
+// Another program that starts to read later must not get this one's keys.
+void the_kept_keys_go_with_their_reader() {
+    for (const bool closes : {false, true}) {
+        Rig r;
+        r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+        g_keyboard.key(0x20, 0);
+        g_keyboard.key(0x21, 0);
+        if (closes) {
+            r.m.cpu.a[1] = r.open(0);
+            CHECK_EQ(r.exec(exec_lvo::CloseDevice), ExitReason::Halt);
+        } else {
+            g_keyboard.drop_requests_of(kData);
+        }
+        g_keyboard.key(0x22, 0);
+        r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+        CHECK(!r.done());
+    }
+}
+
+void waiting_reads_are_answered_in_order() {
+    Rig r;
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    const u32 first = r.request;
+    r.send(KBD_READEVENT, kBuf + 0x40, ie_SIZEOF);
+    g_keyboard.key(0x20, 0);
+    CHECK(!r.done());
+    g_keyboard.key(0x21, 0);
+    CHECK(r.done());
+    CHECK_EQ(r.get16(r.get32(first + io_Data) + ie_Code), 0x20u);
+    CHECK_EQ(r.get16(kBuf + 0x40 + ie_Code), 0x21u);
+}
+
+// A read whose buffer lies outside memory takes its key with it; the next
+// read is answered with an event of its own, not with none.
+void a_bad_buffer_leaves_the_next_read_waiting() {
+    Rig r;
+    r.send(KBD_READEVENT, 0xFFFFFF00, ie_SIZEOF);
+    const u32 bad = r.request;
+    r.send(KBD_READEVENT, kBuf, ie_SIZEOF);
+    g_keyboard.key(0x20, 0);
+    CHECK_EQ(r.get32(bad + io_Actual), 0u);
+    CHECK(!r.done());
+    g_keyboard.key(0x21, 0);
+    CHECK(r.done());
+    CHECK_EQ(r.get16(kBuf + ie_Code), 0x21u);
+}
+
+// DoIO would wait for good for a read that ended without a reply or IOF_QUICK.
+void a_read_there_is_no_memory_for_ends_at_once() {
+    Rig r;
+    bool failed = false;
+    for (u32 i = 0; i < 100 && !failed; ++i) {
+        r.request = r.open(0);
+        r.put16(r.request + io_Command, KBD_READEVENT);
+        r.put32(r.request + io_Data, kBuf);
+        r.put32(r.request + io_Length, ie_SIZEOF);
+        r.put8(r.request + io_Flags, IOF_QUICK);
+        r.m.cpu.a[1] = r.request;
+        r.m.cpu.a[7] = kStack;
+        {
+            FailingMemory none(0);
+            CHECK_EQ(r.call_to_halt(kCall, g_keyboard.device_base(), dev_lvo::BeginIO),
+                     ExitReason::Halt);
+        }
+        failed = r.get8(r.request + io_Error) != 0;
+        CHECK_EQ((r.get8(r.request + io_Flags) & IOF_QUICK) != 0, failed);
+    }
+    CHECK(failed);
 }
 
 void a_key_up_answers_with_the_up_code() {
@@ -276,7 +398,7 @@ void the_handlers_code_marks_the_flag() {
     const u32 flag = r.get32(interrupt + 14);
     CHECK(flag != 0);
     r.put8(flag, 0);
-    r.m.cpu.d[0] = 0xFF000000;
+    r.m.cpu.d[0] = 0;
     CHECK_EQ(g_exec.call_interrupt_code(r.get32(interrupt + 18), flag, 0),
              ExitReason::Returned);
     CHECK_EQ(r.get8(flag), 0xFFu);
@@ -289,7 +411,14 @@ int main() {
     readmatrix_copies_the_matrix();
     a_short_readmatrix_leaves_the_rest_alone();
     a_read_waits_and_a_key_answers_it();
-    a_key_with_no_read_waiting_is_lost();
+    a_key_nobody_reads_is_lost();
+    keys_between_two_reads_are_kept();
+    the_oldest_keys_make_room();
+    cmd_clear_forgets_the_kept_keys();
+    the_kept_keys_go_with_their_reader();
+    waiting_reads_are_answered_in_order();
+    a_bad_buffer_leaves_the_next_read_waiting();
+    a_read_there_is_no_memory_for_ends_at_once();
     a_key_up_answers_with_the_up_code();
     abort_io_answers_a_read_that_waits();
     cmd_flush_answers_the_reads_that_wait();

@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../latest_events.hpp"
 #include "../../types.hpp"
 #include "../exec/device_common.hpp"
 #include "../exec/exec.hpp"
@@ -37,7 +38,11 @@
 // it with KBD_READMATRIX. A program reads the keys as InputEvents with
 // KBD_READEVENT, which waits until the machine has a key to tell, as on an
 // Amiga; the machine's poll gives each key to the oldest read with key().
-// An event with no read waiting is lost, as input.device has it.
+//
+// Several keys may come at once, and a program that reads them one by one has
+// no read waiting for the second. So the keys that come between its reads are
+// kept, from its first read until it closes the device or ends; the oldest go
+// when it reads none of them. With no program reading, keys are not kept.
 //
 // The reset handler commands succeed and call nothing: a PC gives no warning
 // of a reset.
@@ -75,17 +80,32 @@ public:
     // helper: the byte the owner's code marks
     u32 passed_flag() const { return passed_flag_; }
 
-    // Gives one key's event to the oldest read that waits, or loses it when
-    // no read waits. The machine's poll calls it.
+    // Gives one key's event to the oldest read that waits, or keeps it for the
+    // program that reads the keys. The machine's poll calls it.
     void key(u8 code, u16 qualifier);  // helper: the machine's own feed
 
-    // Forgets the reads the task left waiting, without replying.
+    // Forgets the reads the task left waiting, without replying, and the keys
+    // kept for it.
     void drop_requests_of(u32 task);  // helper: cleans up after a task or program
 
 private:
     friend struct KeyboardOps;
 
     static constexpr u32 kUnitSize = 40;
+    // Keys kept between two reads. A program that has stopped reading may
+    // never take them, so there is an end to it.
+    static constexpr u32 kKeys = 32;
+
+    struct KeyEvent {
+        u8 code = 0;
+        u16 qualifier = 0;
+    };
+
+    // Writes the kept keys the read at request has room for into its buffer.
+    void fill(native::Bus& b, u32 request);
+
+    // Keeps no more keys for the task, when it is the one that reads them.
+    void stop_keeping_for(u32 task);
 
     m68k::Machine* m_ = nullptr;
     Exec* exec_ = nullptr;
@@ -95,7 +115,9 @@ private:
     u32 units_base_ = 0;
     u32 system_interrupt_ = 0;
     u32 passed_flag_ = 0;
+    u32 reader_ = 0;  // the task of the last KBD_READEVENT, 0 for none
+    LatestEvents<KeyEvent, kKeys> keys_{};
     PendingReads reads_{};
 };
 
-}  // namespace hombre
+}

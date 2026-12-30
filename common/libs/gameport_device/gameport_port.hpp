@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../../latest_events.hpp"
 #include "../../stick_bits.hpp"
 #include "../../types.hpp"
 
@@ -99,16 +100,13 @@ public:
     const GamePortTrigger& trigger() const { return trigger_; }
 
     // How many events wait to be read.
-    u32 count() const { return count_; }
+    u32 count() const { return events_.count(); }
 
     // Sets the trigger. Every condition stands on its own.
     void set_trigger(const GamePortTrigger& t) { trigger_ = t; }
 
     // Drops the events that wait.
-    void clear() {
-        count_ = 0;
-        first_ = 0;
-    }
+    void clear() { events_.clear(); }
 
     // Sets the controller type and takes the stick as it is now, so that the
     // port reports from here on and not from where the last type left off.
@@ -171,15 +169,7 @@ public:
     }
 
     // Takes the oldest event that waits. False when none does.
-    bool take(GamePortEvent& out) {
-        if (count_ == 0) {
-            return false;
-        }
-        out = events_[first_];
-        first_ = (first_ + 1) % kEvents;
-        --count_;
-        return true;
-    }
+    bool take(GamePortEvent& out) { return events_.take(out); }
 
 private:
     // The codes and qualifiers of an InputEvent, as devices/input.h has them.
@@ -249,21 +239,12 @@ private:
         event.x = x;
         event.y = y;
         event.frames = elapsed_;
-        push(event);
+        events_.push(event);
         reported_x_ = x;
         reported_y_ = y;
         sum_x_ = 0;
         sum_y_ = 0;
         elapsed_ = 0;
-    }
-
-    void push(const GamePortEvent& event) {
-        if (count_ == kEvents) {
-            first_ = (first_ + 1) % kEvents;
-            --count_;
-        }
-        events_[(first_ + count_) % kEvents] = event;
-        ++count_;
     }
 
     GamePortTrigger trigger_{};
@@ -278,9 +259,7 @@ private:
     i16 reported_y_ = 0;
     i32 sum_x_ = 0;
     i32 sum_y_ = 0;
-    GamePortEvent events_[kEvents];
-    u32 first_ = 0;
-    u32 count_ = 0;
+    LatestEvents<GamePortEvent, kEvents> events_{};
 };
 
-}  // namespace hombre
+}
