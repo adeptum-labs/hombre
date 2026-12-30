@@ -46,4 +46,8 @@ void kheap_init(PhysAllocator& pages, u64 direct_map_base);
 usize kheap_bytes_in_use();
 usize kheap_arena_bytes();
 
+// Bytes that allocations which may fail can still get, in blocks that may lie
+// apart: what is free in the heap and in the pages above the floor.
+u64 kheap_bytes_left();
+
 }

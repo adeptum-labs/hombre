@@ -26,6 +26,8 @@
 #include "input.hpp"
 #include "machine.hpp"
 
+#include "../kheap.hpp"
+
 #include "../../common/libs/dos/command_failure.hpp"
 #include "../../common/shell/script_keys.hpp"
 #include "../../common/shell/shell_words.hpp"
@@ -37,6 +39,10 @@ namespace {
 // Scripts one console runs inside each other at most: each takes its share of
 // the shell task's stack.
 constexpr u32 kScriptDepth = 4;
+
+// Kernel memory Execute leaves free: with less it runs no script, so scripts
+// that run each other without end leave the system usable.
+constexpr u64 kScriptReserveBytes = 1ull << 20;
 
 Console& script_console(void* ctx) { return *static_cast<Console*>(ctx); }
 
@@ -121,6 +127,13 @@ u32 tell_cannot_open(Console& c, const char* name, u32 error) {
     return 10;
 }
 
+u32 tell_no_memory(Console& c) {
+    shell_print(&c.typed, "EXECUTE: Can't run the script\n");
+    tell_fault(c, ndk::ERROR_NO_FREE_STORE);
+    dos.set_last_error(ndk::ERROR_NO_FREE_STORE);
+    return 20;
+}
+
 }
 
 u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
@@ -200,6 +213,9 @@ u32 execute_script(Console& c, const char* args) {
     name[n] = '\0';
     if (n == 0) {
         return 20;
+    }
+    if (kheap_bytes_left() < kScriptReserveBytes) {
+        return tell_no_memory(c);
     }
     NothrowArray<char> text;
     u32 error = 0;

@@ -118,6 +118,15 @@ usize kheap_bytes_in_use() { return heap.bytes_in_use(); }
 
 usize kheap_arena_bytes() { return heap.arena_bytes(); }
 
+u64 kheap_bytes_left() {
+    const u64 pages = page_source.pages == nullptr ? 0 : page_source.pages->free_page_count();
+    const u64 spare = pages > kKernelFloorPages ? (pages - kKernelFloorPages) * page_size : 0;
+    const u64 saved = heap_lock.lock(this_cpu().cpu_id);
+    const u64 left = heap.bytes_left(spare);
+    heap_lock.unlock(saved);
+    return left;
+}
+
 }
 
 using namespace hombre;

@@ -87,6 +87,12 @@ public:
     // Bytes taken from the callback so far, less the trimming for alignment.
     usize arena_bytes() const { return arena_bytes_; }
 
+    // Bytes it can still give, in blocks that may lie apart, when the callback
+    // has spare bytes left: it asks for min_arena_bytes at least.
+    u64 bytes_left(u64 spare) const {
+        return arena_bytes_ - in_use_ + spare / min_arena_bytes * min_arena_bytes;
+    }
+
 private:
     // The first two words are the header that precedes every payload. next
     // lies in the payload, so only a free block has it.

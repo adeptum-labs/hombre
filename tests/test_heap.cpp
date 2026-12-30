@@ -140,6 +140,20 @@ void heap_figures_follow_the_blocks() {
     CHECK_EQ(rig.heap.arena_bytes(), arena);
 }
 
+void what_is_left_counts_free_blocks_and_whole_arenas() {
+    Rig rig;
+    CHECK_EQ(rig.heap.bytes_left(0), 0u);
+    CHECK_EQ(rig.heap.bytes_left(2 * kMiB - 1), 0u);
+    CHECK_EQ(rig.heap.bytes_left(5 * kMiB), 4 * kMiB);
+
+    void* block = rig.heap.alloc(1000);
+    CHECK(block != nullptr);
+    const usize free_bytes = rig.heap.arena_bytes() - rig.heap.bytes_in_use();
+    CHECK_EQ(rig.heap.bytes_left(0), free_bytes);
+    CHECK_EQ(rig.heap.bytes_left(2 * kMiB), free_bytes + 2 * kMiB);
+    rig.heap.free(block);
+}
+
 void heap_without_a_callback_gives_nothing() {
     Heap heap;
     CHECK(heap.alloc(8) == nullptr);
@@ -312,6 +326,7 @@ void random_alloc_and_free_keeps_every_block_intact() {
 int main() {
     constinit_heap_allocates_once_initialised();
     heap_figures_follow_the_blocks();
+    what_is_left_counts_free_blocks_and_whole_arenas();
     heap_without_a_callback_gives_nothing();
     every_result_has_the_requested_alignment();
     smaller_alignments_are_raised_to_16_and_bad_ones_refused();
