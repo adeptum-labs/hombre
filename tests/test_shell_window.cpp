@@ -225,6 +225,7 @@ struct BeepPatch {
     u32 calls = 0;
     u32 screen = 0;
     ShellWindow* shell = nullptr;
+    bool closes = false;
 };
 
 void beep_patch(HombreCall*, HombreRegs* regs, void* user) {
@@ -234,6 +235,9 @@ void beep_patch(HombreCall*, HombreRegs* regs, void* user) {
     if (p.shell != nullptr) {
         const u8 bel = 0x07;
         p.shell->write(&bel, 1);
+        if (p.closes) {
+            p.shell->close();
+        }
     }
 }
 
@@ -562,6 +566,21 @@ void a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse() {
     shell.write(text, sizeof text);
     CHECK_EQ(beeps.calls, 1u);
     CHECK_EQ(beeps.screen, screen);
+}
+
+// A patch on DisplayBeep may close the shell whose BEL ran it.
+void a_beep_patch_may_close_the_shell() {
+    GfxRig r;
+    CHECK(open_screen(r) != 0);
+    ShellWindow shell;
+    CHECK(open_shell(r, shell));
+    BeepPatch beeps;
+    beeps.shell = &shell;
+    beeps.closes = true;
+    install_beep_patch(r, beeps);
+    write_str(shell, "a\x07z");
+    CHECK_EQ(beeps.calls, 1u);
+    CHECK(!shell.is_open());
 }
 
 void sink_forwards_to_write() {
@@ -1108,6 +1127,26 @@ void scroll_by_shows_older_rows() {
     shell.scroll_by(-3);
     CHECK_EQ(shell.view_from_bottom(), 3u);
     CHECK(cell_is(r, bm, ix, iy, 0, 0, 'D'));
+}
+
+// With the view scrolled back a BEL flashes the screen, adds nothing to the
+// text and leaves the view where it is.
+void a_bel_leaves_a_scrolled_view_alone() {
+    GfxRig r;
+    const u32 screen = open_screen(r);
+    CHECK(screen != 0);
+    r.intuition.set_clock(beep_clock);
+    g_beep_time_us = 10000000ULL;
+    ShellWindow shell;
+    CHECK(open_shell(r, shell));
+    const u32 visible = rows(r, shell_window(r, screen));
+    write_lines(shell, visible + 10, 'X');
+    shell.scroll_by(6);
+    CHECK_EQ(shell.view_from_bottom(), 6u);
+    CHECK(!r.display.shown[0].flash);
+    write_str(shell, "\x07");
+    CHECK(r.display.shown[0].flash);
+    CHECK_EQ(shell.view_from_bottom(), 6u);
 }
 
 void scroll_clamps_at_top_and_bottom() {
@@ -1659,6 +1698,8 @@ int main() {
     non_printable_bytes_draw_question_mark();
     a_bel_flashes_the_screen_and_is_not_printed();
     a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse();
+    a_beep_patch_may_close_the_shell();
+    a_bel_leaves_a_scrolled_view_alone();
     sink_forwards_to_write();
     echo_draws_the_char_and_moves_the_cursor_block();
     echo_wraps_at_the_last_column_and_scrolls();
