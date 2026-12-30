@@ -413,11 +413,24 @@ void a_script_with_nothing_left_does_not_wait() {
     CHECK(f.returned == (Lines{"Execute again 0"}));
     // What the last one returns still counts for a script that waits.
     FakeHost g;
-    g.scripts = {{"Execute b", "Execute c\n"}, {"Execute c", "QUIT 10\n"}};
+    g.scripts = {{"Execute b", "Execute c\n"}, {"Execute c", "bad\n"}};
+    g.rcs["bad"] = 10;
     CHECK_EQ(g.run("Execute b\na\n", &stop), 10u);
-    CHECK(stop == ScriptRunner::Stop::Quit);
-    CHECK(g.lines == (Lines{"Execute b", "Execute c"}));
+    CHECK(stop == ScriptRunner::Stop::Failed);
+    CHECK(g.lines == (Lines{"Execute b", "Execute c", "bad"}));
     CHECK(g.returned == (Lines{"Execute c 10"}));
+    // So does a QUIT, though the script that ran it no longer waits.
+    FakeHost h;
+    h.scripts = {{"Execute b", "Execute c\n"}, {"Execute c", "QUIT 5\n"}};
+    CHECK_EQ(h.run("Execute b\na\n", &stop), 5u);
+    CHECK(stop == ScriptRunner::Stop::Quit);
+    CHECK(h.lines == (Lines{"Execute b", "Execute c"}));
+    CHECK(h.returned == (Lines{"Execute c 5"}));
+    // One that was the last line of all still ends as a QUIT.
+    FakeHost k;
+    k.scripts["Execute c"] = "QUIT 5\n";
+    CHECK_EQ(k.run("Execute c\n", &stop), 5u);
+    CHECK(stop == ScriptRunner::Stop::Quit);
 }
 
 void a_script_without_memory_for_it_fails_its_line() {
