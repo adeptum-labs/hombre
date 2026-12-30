@@ -1093,7 +1093,6 @@ static void run_boot_command(const BootInfo& info, PhysAllocator& pages,
             execute(boot, kAddDataTypes, "REFRESH QUIET");
         }
     }
-    key_queue_clear(boot);
     (void)reopen_boot_shell(boot);
     need_window(boot);
     if (boot.shell.is_open()) {

@@ -36,6 +36,7 @@ OVMF         := /usr/share/OVMF
 # slot 0x10 + n, which is how the kernel tells the drives apart.
 TEST_DISK := $(BUILD)/test-disk.dms
 TEST_DISK2 := $(BUILD)/test-disk2.dms
+SLOW_DISK := $(BUILD)/slow-disk.dms
 PIC_DISK  := $(BUILD)/pic-disk.adf
 # The disk of the MultiView boot check: one picture larger than the screen.
 MULTIVIEW_DISK := $(BUILD)/multiview-disk.adf
@@ -926,8 +927,12 @@ check-disks: image $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOO
 	    "monitor: insert DF1 DH0:Disks/test.dms" "monitor: eject DF1" \
 	    "shell: line: dir df1:"
 
+# "echo <letter>" and Return, joined by & so that --hmp-after sends the keys
+# in one write.
+TYPE_ECHO = sendkey e&sendkey c&sendkey h&sendkey o&sendkey spc&sendkey $(1)&sendkey ret
+
 # The shell: its line editor, its commands and its scrollback.
-check-shell: image $(TEST_DISK)
+check-shell: image $(TEST_DISK) $(SLOW_DISK)
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "v e r s i o n ret z z z ret bracket_left apostrophe semicolon ret" \
 	    "usb: keyboard ready" "shell: ready" "shell: line: version" \
@@ -1009,6 +1014,16 @@ check-shell: image $(TEST_DISK)
 	    --mouse-after "shell: line: " \
 	    --mouse "$(WAIT_4S);$(WAIT_4S);sendkey shift-up;$(MONITOR_STEP);sendkey pgup;$(MONITOR_STEP);mouse_move 0 0 1;$(MONITOR_STEP);sendkey x" \
 	    "shell: view 1" "shell: view 60" "shell: view 63" "shell: view 0"
+# Keys typed while S:Startup-Sequence waits in C:Delay reach the first prompt:
+# ten lines of seven keys, more than the old 64-key queue held.
+	$(BOOT_CHECK) --disk $(SLOW_DISK) --usb-kbd \
+	    --hmp-after "startup: running S:Startup-Sequence" \
+	        "$(call TYPE_ECHO,a);$(call TYPE_ECHO,b);$(call TYPE_ECHO,c);$(call TYPE_ECHO,d);$(call TYPE_ECHO,e);$(call TYPE_ECHO,f);$(call TYPE_ECHO,g);$(call TYPE_ECHO,h);$(call TYPE_ECHO,i);$(call TYPE_ECHO,j)" \
+	    --absent "panic:" \
+	    "startup: ended, returned 0" "shell: line: echo a" "shell: line: echo b" \
+	    "shell: line: echo c" "shell: line: echo d" "shell: line: echo e" \
+	    "shell: line: echo f" "shell: line: echo g" "shell: line: echo h" \
+	    "shell: line: echo i" "shell: line: echo j"
 
 # The system monitor on running, waiting and crashed programs. One opened at
 # the sad disk first still shows every processor once a disk has started.
@@ -4329,7 +4344,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest
+                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
@@ -4361,6 +4376,11 @@ $(BUILD)/m68k/%.hunk: $(BUILD)/m68k/%.elf $(ELF2HUNK)
 # is reproducible.
 $(TEST_DISK): $(MKDISK) $(M68K_HUNKS)
 	$(MKDISK) $@ $(M68K_HUNKS)
+
+# The same test disk with a Startup-Sequence that waits five seconds in
+# C:Delay, for the boot check that types keys while it runs.
+$(SLOW_DISK): $(MKDISK) $(M68K_HUNKS)
+	$(MKDISK) --slow $@ $(M68K_HUNKS)
 
 $(TEST_DISK2): $(MKDISK)
 	$(MKDISK) --second $@
