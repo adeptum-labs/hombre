@@ -3140,7 +3140,9 @@ endif
 # pictures and written the first. The screen is dumped to
 # $(BUILD)/multiview-shrunk.ppm, multiview-shown.ppm (sized back),
 # multiview-scrolled.ppm, multiview-saved.ppm (the saved picture) and
-# multiview-original.ppm.
+# multiview-original.ppm. No move runs into an edge of the screen:
+# QEMU sums the moves the guest has not read yet, and a move into a corner
+# and one out of it, summed, end in the corner.
 MV_WAIT  := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 MV_DUMP  := screendump $(abspath $(BUILD))/multiview
 MULTIVIEW_MOUSE := sendkey down;mouse_move 313 195;mouse_button 1;mouse_move -100 -47;\
@@ -3152,7 +3154,7 @@ MULTIVIEW_MOUSE := sendkey down;mouse_move 313 195;mouse_button 1;mouse_move -10
     mouse_move -2 -10;mouse_button 1;$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);mouse_button 0;\
     $(MV_WAIT);mouse_move -451 10;mouse_button 1;mouse_move 50 0;mouse_move 50 0;\
     mouse_button 0;$(MV_WAIT);$(MV_DUMP)-scrolled.ppm;\
-    mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;$(MV_WAIT);mouse_move 0 26;$(MV_WAIT);\
+    mouse_move -260 -391;mouse_button 2;$(MV_WAIT);mouse_move 0 26;$(MV_WAIT);\
     mouse_button 0;$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);\
     sendkey r;sendkey a;sendkey m;sendkey shift-dot;\
     sendkey s;sendkey a;sendkey v;sendkey e;sendkey d;sendkey dot;sendkey i;sendkey l;\
@@ -3276,7 +3278,7 @@ endif
 # which names the file: the bottom 740 of the 800 rows of 1280 pixels.
 SAVE24_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
 SAVE24_DUMP := screendump $(abspath $(BUILD))/save24
-SAVE24_MOUSE := mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+SAVE24_MOUSE := mouse_move -300 -196;mouse_button 2;\
     $(SAVE24_WAIT);mouse_move 0 26;$(SAVE24_WAIT);mouse_button 0;\
     $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
     sendkey r;sendkey a;sendkey m;sendkey shift-dot;\
@@ -3328,12 +3330,12 @@ endif
 # Edit/Copy to clipboard unit 0, then shows RAM:Clipboards/0 with a second
 # MultiView run. The boot skips the Startup-Sequence, makes the LIBS:
 # assign and adds the datatypes, assigns CLIPS: to RAM:Clipboards for the
-# disk's clipboard.device, and opens the picture. The pointer moves on an
-# 800-row grid, two units a count, so on the 640x512 screen a count moves
-# it 1.28 rows and from the top edge only some rows are reached. On the
-# menu bar the Project title is hit at 20,5; its 56-pixel name with 8
-# columns either side is 72 pixels from the bar's 4-pixel inset, so Edit
-# comes next and is hit at 80,5. Edit's first item, Mark, is released at
+# disk's clipboard.device, and opens the picture. The pointer starts in the
+# middle of the screen and moves on an 800-row grid, two units a count, so on
+# the 640x512 screen a count moves it 1.28 rows and only some rows are
+# reached. On the menu bar the Project title is hit at 20,5; its 56-pixel
+# name with 8 columns either side is 72 pixels from the bar's 4-pixel inset,
+# so Edit comes next and is hit at 80,5. Edit's first item, Mark, is released at
 # 80,23 and its second, Copy, at 80,32.
 # Mark is chosen, a rectangle is dragged from 100,149 to 300,249 (200 by
 # 100 pixels, the end corner left out), Copy is chosen, which the disk's
@@ -3344,16 +3346,16 @@ endif
 # both the copy line and the load line of the second run. The same close
 # gadget then ends that run too, typed as Sys: to tell it apart.
 COPY_WAIT := mouse_move 0 0;mouse_move 0 0;mouse_move 0 0
-COPY_MOUSE := $(COPY_WAIT);mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+COPY_MOUSE := $(COPY_WAIT);mouse_move -300 -196;mouse_button 2;\
     $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 14;$(COPY_WAIT);\
     mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
-    mouse_move -2000 -2000;mouse_move 100 117;mouse_button 1;$(COPY_WAIT);\
+    mouse_move 20 99;mouse_button 1;$(COPY_WAIT);\
     mouse_move 200 78;$(COPY_WAIT);$(COPY_WAIT);mouse_button 0;\
     $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
-    mouse_move -2000 -2000;mouse_move 20 4;mouse_button 2;\
+    mouse_move -280 -191;mouse_button 2;\
     $(COPY_WAIT);mouse_move 60 0;$(COPY_WAIT);mouse_move 0 21;$(COPY_WAIT);\
     mouse_button 0;$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
-    mouse_move -2000 -2000;mouse_move 9 17;mouse_button 1;mouse_button 0;\
+    mouse_move -71 -8;mouse_button 1;mouse_button 0;\
     $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
     sendkey l;sendkey i;sendkey s;sendkey t;sendkey spc;sendkey r;sendkey a;sendkey m;\
     sendkey shift-dot;sendkey c;sendkey l;sendkey i;sendkey p;sendkey b;sendkey o;\
