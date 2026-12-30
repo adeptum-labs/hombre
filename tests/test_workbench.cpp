@@ -6635,6 +6635,68 @@ void an_ended_programs_app_message_gives_back_what_it_held() {
     g_icon.free_object(object);
 }
 
+// The last thing the program did was to reply: the message is on the
+// Workbench's own port when the program is found to be gone.
+void a_reply_of_an_ended_program_is_taken_once() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 task = g_exec.this_task();
+    CHECK(g_exec.begin_program(task, test_seglist(r), true) != 0);
+    const u32 port = g_exec.create_port();
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 handle = add_app_icon(r, "App", port, object);
+    CHECK(r.workbench.remove_app_icon(handle));
+    const u32 before = r.free_bytes();
+    const u32 again = add_app_icon(r, "App", port, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.remove_app_icon(again));
+    const u32 message = take_app_message(r, port, 8, 9, 0x22, 0);
+    const u32 reply_port = r.get32(message + mn_ReplyPort);
+    CHECK(g_exec.reply_message(message));
+    g_exec.end_program(task);
+    r.workbench.reap_app_messages();
+    CHECK(r.workbench.app_messages().empty());
+    CHECK_EQ(g_exec.get_message(reply_port), 0u);
+    CHECK_EQ(r.free_bytes(), before);
+    CHECK(r.workbench.quit());
+    g_icon.free_object(object);
+    g_exec.delete_port(port);
+}
+
+// The system monitor's End frees the port the messages wait on before the
+// Workbench takes them back.
+void quit_does_not_wait_for_the_app_messages_of_a_program_the_monitor_ended() {
+    Rig r;
+    r.workbench.open_desktop();
+    const u32 task = g_exec.this_task();
+    CHECK(g_exec.begin_program(task, test_seglist(r), true) != 0);
+    const u32 object = g_icon.default_object(kWBDisk);
+    const u32 port = g_exec.create_port();
+    // As if the program's code had asked for the port.
+    r.put32(kStack - 4, 0x1804);
+    r.m.cpu.a[7] = kStack - 4;
+    g_exec.claim_for_program(port, MP_SIZE);
+    r.m.cpu.a[7] = kStack;
+    const u32 handle = add_app_icon(r, "App", port, object);
+    r.workbench.open_icon(0, r.find_icon("App"));
+    r.workbench.open_icon(0, r.find_icon("App"));
+    CHECK(r.workbench.remove_app_icon(handle));
+    CHECK_EQ(r.workbench.app_messages().size(), 2u);
+
+    r.put16(0x1000, 0x60FE);
+    g_jit.flush();
+    g_exec.request_rescue(Rescue::End, static_cast<u32>(g_exec.scheduler().current()), task);
+    r.m.cpu.pc = 0x1000;
+    CHECK_EQ(g_jit.run(100), ExitReason::Stopped);
+    g_exec.end_program(task);
+    CHECK(logged("exec: freed 1 blocks, 40 bytes, of an ended program; kept 0"));
+    r.m.cpu.exit = ExitReason::None;
+    CHECK(r.workbench.quit());
+    CHECK(r.workbench.app_messages().empty());
+    CHECK_EQ(r.m.cpu.exit, ExitReason::None);
+    g_icon.free_object(object);
+}
+
 // A task that belongs to no program is gone with its own end.
 void a_removed_tasks_app_message_is_taken_back() {
     Rig r;
@@ -10151,6 +10213,8 @@ int main() {
     quit_waits_for_the_replies_of_app_messages();
     quit_does_not_wait_for_the_app_messages_of_an_ended_program();
     an_ended_programs_app_message_gives_back_what_it_held();
+    a_reply_of_an_ended_program_is_taken_once();
+    quit_does_not_wait_for_the_app_messages_of_a_program_the_monitor_ended();
     a_removed_tasks_app_message_is_taken_back();
     nothing_registers_without_a_desktop();
     reset_wb_reopens_the_windows();
