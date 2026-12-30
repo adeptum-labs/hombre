@@ -24,6 +24,11 @@
 #include "shell_script.hpp"
 #include "shell_words.hpp"
 
+#include "../table_memory.hpp"
+
+#include <new>
+#include <utility>
+
 namespace hombre {
 
 using namespace shell_words;
@@ -431,42 +436,139 @@ bool ScriptRunner::shell_ended() {
     return true;
 }
 
-u32 ScriptRunner::run(const char* text, u32 length) {
-    stop_ = Stop::None;
-    rc_ = 0;
-    bool active[kMaxDepth] = {};
-    bool taken[kMaxDepth] = {};
+struct ScriptRunner::Frame {
+    Frame* parent = nullptr;    // the script that waits for this one
+    NothrowArray<char> script;  // holds the text of a script a line asked for
+    const char* text = nullptr;
+    u32 length = 0;
+    u32 at = 0;  // where the next line begins
+    // The IFs around that line.
+    bool active[kMaxDepth]{};
+    bool taken[kMaxDepth]{};
     u32 depth = 0;
-    u32 inactive = 0;  // IFs opened inside a branch that does not run
+    u32 inactive = 0;       // IFs opened inside a branch that does not run
+    char line[kMaxLine]{};  // the line that asked for the script
+};
+
+ScriptRunner::Frame* ScriptRunner::make_frame(NothrowArray<char>& script, const char* line) {
+    void* memory = TableMemory::take(sizeof(Frame));
+    if (memory == nullptr) {
+        return nullptr;
+    }
+    Frame* frame = ::new (memory) Frame{};
+    frame->script = std::move(script);
+    frame->text = frame->script.begin();
+    frame->length = frame->script.size();
+    for (u32 n = 0; line[n] != '\0' && n + 1 < kMaxLine; ++n) {
+        frame->line[n] = line[n];
+    }
+    return frame;
+}
+
+void ScriptRunner::free_frame(Frame* frame) {
+    frame->~Frame();
+    TableMemory::give(frame);
+}
+
+bool ScriptRunner::nothing_left(const Frame& frame) const {
+    u32 at = frame.at;
     char written[kMaxLine];
     char line[kMaxLine];
     char word[16];
-    u32 at = 0;
-    while (at < length) {
-        take_line(text, length, at, written);
+    while (at < frame.length) {
+        take_line(frame.text, frame.length, at, written);
+        if (written[0] == '\0') {
+            continue;
+        }
+        if (!expand_alias(host_, written, line, sizeof line)) {
+            return false;
+        }
+        first_word(line, word, sizeof word);
+        if (!same_word(word, "endif") && !same_word(word, "lab")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ScriptRunner::line_stops() {
+    if (shell_ended()) {
+        return true;
+    }
+    const u32 level = host_.fail_level != nullptr ? host_.fail_level(host_.ctx) : 10;
+    if (rc_ < level) {
+        return false;
+    }
+    stop_ = Stop::Failed;
+    return true;
+}
+
+u32 ScriptRunner::run(const char* text, u32 length) {
+    stop_ = Stop::None;
+    rc_ = 0;
+    break_told_ = false;
+    Frame first;
+    first.text = text;
+    first.length = length;
+    Frame* top = &first;
+    for (;;) {
+        if (Frame* child = run_lines(*top); child != nullptr) {
+            const bool waits = !nothing_left(*top);
+            child->parent = waits ? top : top->parent;
+            if (!waits && top != &first) {
+                free_frame(top);
+            }
+            top = child;
+            rc_ = 0;
+            continue;
+        }
+        // The script is over, and with it each waiting one that its return
+        // code or the end of the shell stops.
+        for (bool stops = true; stops;) {
+            if (top == nullptr || top == &first) {
+                return rc_;
+            }
+            Frame* over = top;
+            top = over->parent;
+            host_.returned(host_.ctx, over->line, rc_);
+            free_frame(over);
+            stop_ = Stop::None;
+            stops = line_stops() || top == nullptr;
+        }
+    }
+}
+
+ScriptRunner::Frame* ScriptRunner::run_lines(Frame& f) {
+    char written[kMaxLine];
+    char line[kMaxLine];
+    char word[16];
+    while (f.at < f.length) {
+        take_line(f.text, f.length, f.at, written);
         if (written[0] == '\0') {
             continue;
         }
         if (host_.break_requested != nullptr && host_.break_requested(host_.ctx)) {
-            if (host_.message != nullptr) {
+            if (host_.message != nullptr && !break_told_) {
                 host_.message(host_.ctx, "***Break\n");
             }
+            break_told_ = true;
             stop_ = Stop::Break;
-            return rc_;
+            return nullptr;
         }
+        break_told_ = false;
         if (!expand_alias(host_, written, line, sizeof line)) {
             if (host_.message != nullptr) {
                 host_.message(host_.ctx, "Line too long\n");
             }
             rc_ = 10;
             stop_ = Stop::Failed;
-            return rc_;
+            return nullptr;
         }
         const char* rest = first_word(line, word, sizeof word);
-        const bool running = inactive == 0 && (depth == 0 || active[depth - 1]);
+        const bool running = f.inactive == 0 && (f.depth == 0 || f.active[f.depth - 1]);
         if (same_word(word, "if")) {
-            if (!running || depth == kMaxDepth) {
-                ++inactive;
+            if (!running || f.depth == kMaxDepth) {
+                ++f.inactive;
                 continue;
             }
             char expanded[kMaxLine];
@@ -474,26 +576,26 @@ u32 ScriptRunner::run(const char* text, u32 length) {
                 expanded[0] = '\0';
             }
             if (shell_ended()) {
-                return rc_;
+                return nullptr;
             }
             const bool c = condition(expanded);
-            active[depth] = c;
-            taken[depth] = c;
-            ++depth;
+            f.active[f.depth] = c;
+            f.taken[f.depth] = c;
+            ++f.depth;
             continue;
         }
         if (same_word(word, "else")) {
-            if (inactive == 0 && depth > 0) {
-                active[depth - 1] = !taken[depth - 1];
-                taken[depth - 1] = true;
+            if (f.inactive == 0 && f.depth > 0) {
+                f.active[f.depth - 1] = !f.taken[f.depth - 1];
+                f.taken[f.depth - 1] = true;
             }
             continue;
         }
         if (same_word(word, "endif")) {
-            if (inactive > 0) {
-                --inactive;
-            } else if (depth > 0) {
-                --depth;
+            if (f.inactive > 0) {
+                --f.inactive;
+            } else if (f.depth > 0) {
+                --f.depth;
             }
             continue;
         }
@@ -504,29 +606,29 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             char words[2][kMaxLine];
             const u32 count = split_words(rest, words, 2);
             const bool back = count > 1 && same_word(words[1], "back");
-            if (count == 0 || !skip_to(text, length, at, words[0], back)) {
+            if (count == 0 || !skip_to(f.text, f.length, f.at, words[0], back)) {
                 if (host_.message != nullptr) {
                     host_.message(host_.ctx, "SKIP: label not found\n");
                 }
                 rc_ = 10;
                 stop_ = Stop::Failed;
-                return rc_;
+                return nullptr;
             }
-            depth = 0;
-            inactive = 0;
+            f.depth = 0;
+            f.inactive = 0;
             continue;
         }
         if (same_word(word, "quit")) {
             i64 value = 0;
             rc_ = parse_number(rest, value) && value >= 0 ? static_cast<u32>(value) : 0;
             stop_ = Stop::Quit;
-            return rc_;
+            return nullptr;
         }
         char expanded[kMaxLine];
         const bool fits = expand_line(host_, line, expanded, sizeof expanded);
         // A command in backquotes may have ended the shell.
         if (shell_ended()) {
-            return rc_;
+            return nullptr;
         }
         if (!fits) {
             if (host_.message != nullptr) {
@@ -535,17 +637,20 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             rc_ = 10;
         } else {
             rc_ = host_.run_line(host_.ctx, expanded);
-            if (shell_ended()) {
-                return rc_;
+            NothrowArray<char> script;
+            if (host_.next_script != nullptr && host_.next_script(host_.ctx, script)) {
+                if (Frame* child = make_frame(script, expanded); child != nullptr) {
+                    return child;
+                }
+                rc_ = host_.no_memory(host_.ctx);
+                host_.returned(host_.ctx, expanded, rc_);
             }
         }
-        const u32 level = host_.fail_level != nullptr ? host_.fail_level(host_.ctx) : 10;
-        if (rc_ >= level) {
-            stop_ = Stop::Failed;
-            return rc_;
+        if (line_stops()) {
+            return nullptr;
         }
     }
-    return rc_;
+    return nullptr;
 }
 
 }

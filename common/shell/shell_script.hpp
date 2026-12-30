@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../nothrow_array.hpp"
 #include "../types.hpp"
 
 namespace hombre {
@@ -34,6 +35,13 @@ namespace hombre {
 // the script to stop; fail_level is the CLI's FailAt; get_alias reads what an
 // alias stands for; ended is true once EndCLI or EndShell has ended the shell
 // the script runs in.
+//
+// next_script is asked after each line: true, with the script moved to text,
+// when the line was an Execute whose script is to run now. A host that has it
+// has the next two as well. returned tells that this script is over: line
+// is the line that asked for it and rc what it returned. no_memory tells that
+// there is no memory to run the script and returns the line's return code;
+// returned follows it.
 struct ScriptHost {
     u32 (*run_line)(void* ctx, const char* line);
     bool (*exists)(void* ctx, const char* path);
@@ -45,6 +53,9 @@ struct ScriptHost {
     void* ctx;
     bool (*get_alias)(void* ctx, const char* name, char* out, u32 size) = nullptr;
     bool (*ended)(void* ctx) = nullptr;
+    bool (*next_script)(void* ctx, NothrowArray<char>& text) = nullptr;
+    void (*returned)(void* ctx, const char* line, u32 rc) = nullptr;
+    u32 (*no_memory)(void* ctx) = nullptr;
 };
 
 // Writes line into out without its comment and with an alias it begins with
@@ -63,7 +74,10 @@ bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size);
 // with IF [NOT] EXISTS | WARN | ERROR | FAIL | a EQ|GT|GE b [VAL], ELSE and
 // ENDIF, SKIP label [BACK] and LAB label, QUIT [rc]. The script stops when
 // a command returns at least the fail level, at QUIT, on Ctrl+D, or once the
-// shell has ended.
+// shell has ended. A script that a line asks for runs before the next line,
+// and what it returned counts as that line's return code. Scripts wait for
+// each other on the heap, so only memory limits how many; one with nothing
+// left to run does not wait.
 class ScriptRunner {
 public:
     static constexpr u32 kMaxLine = 512;
@@ -71,8 +85,8 @@ public:
 
     explicit ScriptRunner(const ScriptHost& host) : host_(host) {}
 
-    // Runs length bytes of text; returns the return code of the last
-    // command, or QUIT's.
+    // Runs length bytes of text, which must stay until it returns; returns the
+    // return code of the last command, or QUIT's.
     u32 run(const char* text, u32 length);
 
     // Why the script stopped early, if it did.
@@ -80,6 +94,20 @@ public:
     Stop stopped() const { return stop_; }
 
 private:
+    // A script that runs or waits for the one it asked for.
+    struct Frame;
+
+    // Runs what is left of the script. Returns the script a line asked for,
+    // not yet linked to its parent, or null when this script is over.
+    Frame* run_lines(Frame& f);
+    // A frame for the script a line asked for; null without memory for it.
+    static Frame* make_frame(NothrowArray<char>& script, const char* line);
+    static void free_frame(Frame* frame);
+    // Whether no line that is left of the script can do anything.
+    bool nothing_left(const Frame& frame) const;
+    // True, with the script stopped, when the line that ran last stops it.
+    bool line_stops();
+
     // True, with the script stopped, once its shell has ended.
     bool shell_ended();
     bool condition(const char* args) const;
@@ -88,6 +116,9 @@ private:
     ScriptHost host_;
     Stop stop_ = Stop::None;
     u32 rc_ = 0;
+    // A break that stays asked for stops each waiting script in turn, and is
+    // told once.
+    bool break_told_ = false;
 };
 
 }

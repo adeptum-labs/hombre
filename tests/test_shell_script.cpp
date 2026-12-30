@@ -23,6 +23,7 @@
 
 #include "check.hpp"
 #include "shell/shell_script.hpp"
+#include "table_memory.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,8 @@
 using namespace hombre;
 
 namespace {
+
+using Lines = std::vector<std::string>;
 
 // A host that records the lines it runs and answers from tables.
 struct FakeHost {
@@ -47,6 +50,10 @@ struct FakeHost {
     u32 fail = 10;
     u32 break_after = 0xFFFFFFFF;  // lines run before Ctrl+D comes
     bool ended = false;            // set once a line or a capture is EndCLI
+    std::map<std::string, std::string> scripts;  // text by the Execute line that asks for it
+    std::string asked;                           // the Execute line whose script is next
+    Lines returned;                              // "line rc" of each script that is over
+    u32 refused = 0;                             // scripts there was no memory for
 
     static FakeHost& of(void* ctx) { return *static_cast<FakeHost*>(ctx); }
 
@@ -56,6 +63,7 @@ struct FakeHost {
             FakeHost& f = of(ctx);
             f.lines.push_back(line);
             f.ended = f.ended || std::strcmp(line, "EndCLI") == 0;
+            f.asked = f.scripts.count(line) != 0 ? line : "";
             const auto it = f.rcs.find(line);
             return it == f.rcs.end() ? 0 : it->second;
         };
@@ -90,6 +98,26 @@ struct FakeHost {
             return true;
         };
         h.ended = [](void* ctx) { return of(ctx).ended; };
+        h.next_script = [](void* ctx, NothrowArray<char>& text) {
+            FakeHost& f = of(ctx);
+            if (f.asked.empty()) {
+                return false;
+            }
+            for (const char c : f.scripts[f.asked]) {
+                if (!text.push_back(c)) {
+                    return false;
+                }
+            }
+            f.asked.clear();
+            return true;
+        };
+        h.returned = [](void* ctx, const char* line, u32 rc) {
+            of(ctx).returned.push_back(std::string(line) + " " + std::to_string(rc));
+        };
+        h.no_memory = [](void* ctx) -> u32 {
+            ++of(ctx).refused;
+            return 20;
+        };
         return h;
     }
 
@@ -102,8 +130,6 @@ struct FakeHost {
         return rc;
     }
 };
-
-using Lines = std::vector<std::string>;
 
 void comments_and_blank_lines_are_skipped() {
     FakeHost f;
@@ -223,6 +249,120 @@ void a_host_need_not_tell_of_an_end() {
     CHECK(f.lines == (Lines{"EndCLI", "b"}));
 }
 
+void a_script_runs_where_a_line_asks_for_it() {
+    FakeHost f;
+    f.scripts = {{"Execute b", "IF NOT WARN\n b1\nELSE\n b2\nENDIF\nwarns\n"}, {"Execute c", ""}};
+    f.rcs["warns"] = 5;
+    ScriptRunner::Stop stop{};
+    CHECK_EQ(f.run("warns\nIF WARN\n Execute b\n IF WARN\n  a1\n ENDIF\nENDIF\nExecute c\n"
+                   "IF NOT WARN\n a2\nENDIF\n", &stop), 0u);
+    CHECK(stop == ScriptRunner::Stop::None);
+    CHECK(f.lines == (Lines{"warns", "Execute b", "b1", "warns", "a1", "Execute c", "a2"}));
+    CHECK(f.returned == (Lines{"Execute b 5", "Execute c 0"}));
+}
+
+void a_thousand_scripts_run_inside_each_other() {
+    constexpr u32 kDeep = 1000;
+    FakeHost f;
+    for (u32 i = 0; i < kDeep; ++i) {
+        f.scripts["Execute " + std::to_string(i)] =
+            "Execute " + std::to_string(i + 1) + "\nback " + std::to_string(i) + "\n";
+    }
+    f.scripts["Execute " + std::to_string(kDeep)] = "bottom\n";
+    CHECK_EQ(f.run("Execute 0\nlast\n"), 0u);
+    CHECK_EQ(f.lines.size(), usize{2 * kDeep + 3});
+    CHECK(f.lines[kDeep + 1] == "bottom");
+    CHECK(f.lines[kDeep + 2] == "back " + std::to_string(kDeep - 1));
+    CHECK(f.lines[2 * kDeep + 1] == "back 0");
+    CHECK(f.lines.back() == "last");
+    CHECK_EQ(f.returned.size(), usize{kDeep + 1});
+}
+
+void quit_ends_only_its_own_script() {
+    FakeHost f;
+    f.scripts["Execute b"] = "QUIT 5\nb\n";
+    ScriptRunner::Stop stop{};
+    CHECK_EQ(f.run("Execute b\nIF WARN\n a\nENDIF\n", &stop), 0u);
+    CHECK(stop == ScriptRunner::Stop::None);
+    CHECK(f.lines == (Lines{"Execute b", "a"}));
+    CHECK(f.returned == (Lines{"Execute b 5"}));
+}
+
+void a_failure_stops_the_scripts_that_wait() {
+    FakeHost f;
+    f.scripts = {{"Execute b", "Execute c\nb\n"}, {"Execute c", "bad\nc\n"}};
+    f.rcs["bad"] = 10;
+    ScriptRunner::Stop stop{};
+    CHECK_EQ(f.run("Execute b\na\n", &stop), 10u);
+    CHECK(stop == ScriptRunner::Stop::Failed);
+    CHECK(f.lines == (Lines{"Execute b", "Execute c", "bad"}));
+    CHECK(f.returned == (Lines{"Execute c 10", "Execute b 10"}));
+    // Below the fail level every script goes on.
+    FakeHost g;
+    g.scripts = f.scripts;
+    g.rcs["bad"] = 10;
+    g.fail = 21;
+    CHECK_EQ(g.run("Execute b\na\n", &stop), 0u);
+    CHECK(g.lines == (Lines{"Execute b", "Execute c", "bad", "c", "b", "a"}));
+}
+
+void the_end_of_the_shell_stops_the_scripts_that_wait() {
+    FakeHost f;
+    f.scripts = {{"Execute b", "Execute c\nb\n"}, {"Execute c", "EndCLI\nc\n"}};
+    ScriptRunner::Stop stop{};
+    f.run("Execute b\na\n", &stop);
+    CHECK(stop == ScriptRunner::Stop::Ended);
+    CHECK(f.lines == (Lines{"Execute b", "Execute c", "EndCLI"}));
+}
+
+void a_break_that_stays_stops_every_script_and_is_told_once() {
+    FakeHost f;
+    f.scripts = {{"Execute b", "Execute c\nb\n"}, {"Execute c", "c1\nc2\n"}};
+    f.break_after = 3;
+    ScriptRunner::Stop stop{};
+    f.run("Execute b\na\n", &stop);
+    CHECK(stop == ScriptRunner::Stop::Break);
+    CHECK(f.lines == (Lines{"Execute b", "Execute c", "c1"}));
+    CHECK(f.messages == (Lines{"***Break\n"}));
+}
+
+// A script that ends by running itself again does so for as long as it likes.
+void a_script_with_nothing_left_does_not_wait() {
+    FakeHost f;
+    f.scripts["Execute again"] = "IF NOT WARN\n Execute again\nENDIF ; over\n\nLAB end\n";
+    f.break_after = 5000;
+    ScriptRunner::Stop stop{};
+    CHECK_EQ(f.run("Execute again\n", &stop), 0u);
+    CHECK_EQ(f.lines.size(), usize{5000});
+    CHECK(f.returned == (Lines{"Execute again 0"}));
+    // What the last one returns still counts for a script that waits.
+    FakeHost g;
+    g.scripts = {{"Execute b", "Execute c\n"}, {"Execute c", "QUIT 10\n"}};
+    CHECK_EQ(g.run("Execute b\na\n", &stop), 10u);
+    CHECK(stop == ScriptRunner::Stop::Failed);
+    CHECK(g.lines == (Lines{"Execute b", "Execute c"}));
+    CHECK(g.returned == (Lines{"Execute c 10"}));
+}
+
+void a_script_without_memory_for_it_fails_its_line() {
+    FakeHost f;
+    f.scripts["Execute b"] = "b\n";
+    ScriptHost h = f.host();
+    h.next_script = [](void* ctx, NothrowArray<char>&) {
+        TableMemory::take = [](usize) -> void* { return nullptr; };
+        return !FakeHost::of(ctx).asked.empty();
+    };
+    ScriptRunner runner(h);
+    const std::string text = "Execute b\na\n";
+    const u32 rc = runner.run(text.c_str(), static_cast<u32>(text.size()));
+    TableMemory::take = &TableMemory::from_heap;
+    CHECK_EQ(rc, 20u);
+    CHECK(runner.stopped() == ScriptRunner::Stop::Failed);
+    CHECK_EQ(f.refused, 1u);
+    CHECK(f.lines == (Lines{"Execute b"}));
+    CHECK(f.returned == (Lines{"Execute b 20"}));
+}
+
 void variables_and_backquotes_expand() {
     FakeHost f;
     f.vars["Workbench"] = "40.42";
@@ -294,6 +434,14 @@ int main() {
     no_line_runs_once_the_shell_has_ended();
     an_end_in_backquotes_stops_its_own_line();
     a_host_need_not_tell_of_an_end();
+    a_script_runs_where_a_line_asks_for_it();
+    a_thousand_scripts_run_inside_each_other();
+    quit_ends_only_its_own_script();
+    a_failure_stops_the_scripts_that_wait();
+    the_end_of_the_shell_stops_the_scripts_that_wait();
+    a_break_that_stays_stops_every_script_and_is_told_once();
+    a_script_with_nothing_left_does_not_wait();
+    a_script_without_memory_for_it_fails_its_line();
     variables_and_backquotes_expand();
     an_alias_stands_for_the_first_word();
     an_alias_goes_before_the_script_commands();
