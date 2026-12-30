@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "fat32_reader.hpp"
 #include "format.hpp"
 #include "pc_partitions.hpp"
 #include "types.hpp"
@@ -35,6 +36,11 @@ namespace hombre {
 // target. Extended MBR partitions are not copied, no image larger than 1 GiB
 // is copied, and nothing is written before the whole source table has been
 // read and checked.
+//
+// Most of a boot medium is free space, and the firmware of a PC may move only
+// a few hundred KiB a second. When the image's one partition is a FAT32
+// volume, a run that holds nothing but free clusters is neither read nor
+// written: the target keeps what it held there, as after a deleted file.
 //
 // The read and write callbacks move runs of up to install_chunk_sectors 512
 // byte sectors, and buffer is a caller supplied area of install_buffer_bytes.
@@ -68,6 +74,9 @@ struct InstallOutcome {
     InstallTable table = InstallTable::Mbr;
     u64 extent = 0;        // image sectors, sector 0 included
     u64 failed_sector = 0; // set by the read, write and verify errors
+    // The first sector of the one partition in the table; 0 when there are
+    // more.
+    u64 only_partition = 0;
     // Set when the first write to the target is attempted, which is the
     // zeroing of sector 0.
     bool target_touched = false;
@@ -79,7 +88,8 @@ struct InstallOutcome {
 using InstallRead = bool (*)(void* ctx, u64 sector, u32 count, u8* out);
 // Writes count sectors; false on an I/O error.
 using InstallWrite = bool (*)(void* ctx, u64 sector, u32 count, const u8* in);
-// Called after each copied run, with the sectors copied so far out of total.
+// Called after each run copied or passed over, with the sectors done so far
+// out of total.
 using InstallProgress = void (*)(void* ctx, u64 done, u64 total);
 
 struct InstallSource {
@@ -99,9 +109,13 @@ inline constexpr u64 install_max_sectors = 2097152;
 inline constexpr u64 install_gpt_tail_sectors = 33;
 inline constexpr u64 install_sector_bytes = 512;
 inline constexpr u32 install_chunk_sectors = 64;
-// One run being copied and, after it, the same run read back.
+// A bit for each run of the largest image.
+inline constexpr u32 install_map_bytes =
+    static_cast<u32>(install_max_sectors / install_chunk_sectors / 8);
+// One run being copied, after it the same run read back, and the map of the
+// runs to copy.
 inline constexpr u32 install_buffer_bytes =
-    static_cast<u32>(2 * install_chunk_sectors * install_sector_bytes);
+    static_cast<u32>(2 * install_chunk_sectors * install_sector_bytes) + install_map_bytes;
 
 inline const char* install_result_text(InstallResult result) {
     switch (result) {
@@ -260,15 +274,22 @@ inline GptRead read_gpt_header(const InstallSource& source, u8* sector, GptHeade
     return GptRead::Ok;
 }
 
+inline u64 gpt_array_sectors(const GptHeader& header) {
+    return (u64{header.entry_count} * gpt_entry_bytes + sector_bytes - 1) / sector_bytes;
+}
+
 // Reads the primary entry array a sector at a time, checking its CRC and
-// remembering the last LBA any used entry reaches. Entry size and the start
-// of the array are sector aligned, so each entry lies in one sector.
+// remembering the last LBA any used entry reaches and where the only one
+// starts, 0 when several are used. Entry size and the start of the array are
+// sector aligned, so each entry lies in one sector.
 inline GptRead read_gpt_entries(const InstallSource& source, const GptHeader& header, u8* sector,
-                                bool& used, u64& last_lba, u64& failed_sector) {
+                                bool& used, u64& only_first, u64& last_lba,
+                                u64& failed_sector) {
     const u64 bytes = u64{header.entry_count} * gpt_entry_bytes;
     u32 crc = 0xFFFFFFFFu;
     u64 done = 0;
     used = false;
+    only_first = 0;
     last_lba = 0;
     while (done < bytes) {
         const u64 at = header.entry_lba + done / sector_bytes;
@@ -288,6 +309,7 @@ inline GptRead read_gpt_entries(const InstallSource& source, const GptHeader& he
             if (!pc_partitions_detail::gpt_used(entry)) {
                 continue;
             }
+            only_first = used ? 0 : pc_partitions_detail::le64(entry + 32);
             used = true;
             const u64 last = pc_partitions_detail::le64(entry + 40);
             if (last > last_lba) {
@@ -312,8 +334,9 @@ inline InstallOutcome analyze_mbr(const u8* sector) {
         if (entry[4] == 0) {
             continue;
         }
-        used = true;
         const u32 first = pc_partitions_detail::le32(entry + 8);
+        out.only_partition = used ? 0 : first;
+        used = true;
         if (first == 0 || pc_partitions_detail::mbr_extended(entry)) {
             out.result = InstallResult::BadMbr;
             return out;
@@ -364,9 +387,10 @@ inline InstallOutcome analyze_gpt(const InstallSource& source, u8* sector) {
         return out;
     }
     bool used = false;
+    u64 only_first = 0;
     u64 last_lba = 0;
-    const GptRead entries_read =
-        read_gpt_entries(source, header, sector, used, last_lba, out.failed_sector);
+    const GptRead entries_read = read_gpt_entries(source, header, sector, used, only_first,
+                                                  last_lba, out.failed_sector);
     if (entries_read == GptRead::Io) {
         out.result = InstallResult::SourceReadError;
         return out;
@@ -383,12 +407,12 @@ inline InstallOutcome analyze_gpt(const InstallSource& source, u8* sector) {
         return out;
     }
     const u64 extent = last_lba + 1;
-    const u64 array_sectors =
-        (u64{header.entry_count} * gpt_entry_bytes + sector_bytes - 1) / sector_bytes;
+    const u64 array_sectors = gpt_array_sectors(header);
     if (header.entry_lba >= extent || array_sectors > extent - header.entry_lba) {
         return out;
     }
     out.extent = extent;
+    out.only_partition = only_first;
     out.result = InstallResult::Ok;
     return out;
 }
@@ -442,6 +466,98 @@ inline bool write_verified(const InstallTarget& target, u64 first, u32 count, co
 inline u32 run_length(u64 first, u64 end) {
     const u64 left = end - first;
     return left < install_chunk_sectors ? static_cast<u32>(left) : install_chunk_sectors;
+}
+
+// The runs of the image that are copied, a bit each. The first run starts at
+// sector 1: sector 0 is written on its own.
+class RunMap {
+public:
+    explicit RunMap(u8* bits) : bits_(bits) {}
+
+    void fill(bool copied) { __builtin_memset(bits_, copied ? 0xFF : 0, install_map_bytes); }
+
+    // Marks the runs that hold the sectors from first up to end.
+    void mark(u64 first, u64 end) {
+        if (first == 0) {
+            first = 1;
+        }
+        if (first >= end) {
+            return;
+        }
+        const u32 last = run_of(end - 1);
+        for (u32 run = run_of(first); run <= last; ++run) {
+            bits_[run / 8] = static_cast<u8>(bits_[run / 8] | 1u << run % 8);
+        }
+    }
+
+    bool copied(u64 sector) const {
+        const u32 run = run_of(sector);
+        return (bits_[run / 8] >> run % 8 & 1) != 0;
+    }
+
+private:
+    static u32 run_of(u64 sector) {
+        return static_cast<u32>((sector - 1) / install_chunk_sectors);
+    }
+
+    u8* bits_;
+};
+
+// Marks what the image holds: everything outside the clusters of its FAT32
+// volume, and the clusters in use. An image of several partitions, of another
+// file system or with a volume that reaches past its partition is marked
+// whole. buffer holds one run. False when the FAT cannot be read.
+inline bool map_runs(const InstallSource& source, u8* buffer, RunMap& map, InstallOutcome& out) {
+    map.fill(true);
+    if (out.only_partition == 0) {
+        return true;
+    }
+    // Not on the stack: a loader's is small.
+    static constinit Fat32Reader volume;
+    InstallSource from = source;
+    const Fat32Device device{[](void* ctx, u64 lba, u32 count, void* dest) {
+                                 const InstallSource& medium = *static_cast<InstallSource*>(ctx);
+                                 return medium.read(medium.ctx, lba, count,
+                                                    static_cast<u8*>(dest));
+                             },
+                             &from};
+    if (volume.mount(device, out.only_partition, sector_bytes) != Fat32Error::Ok) {
+        return true;
+    }
+    const FatGeometry fat = volume.geometry();
+    const u64 data = out.only_partition + fat.data_start;
+    const u64 data_end = data + u64{fat.cluster_count} * fat.sectors_per_cluster;
+    if (fat.fat16 || fat.one_fat_active || data_end > out.extent) {
+        return true;
+    }
+
+    map.fill(false);
+    map.mark(1, data);
+    map.mark(data_end, out.extent);
+    constexpr u32 entry_bytes = 4;
+    constexpr u32 sector_entries = static_cast<u32>(sector_bytes / entry_bytes);
+    constexpr u32 entry_mask = 0x0FFFFFFF;  // the top four bits are reserved
+    constexpr u32 first_cluster = 2;
+    const u32 entries = fat.cluster_count + first_cluster;
+    const u64 fat_first = out.only_partition + fat.fat_start;
+    const u64 fat_end = fat_first + (entries + sector_entries - 1) / sector_entries;
+    u32 entry = 0;
+    for (u64 at = fat_first; at < fat_end;) {
+        const u32 count = run_length(at, fat_end);
+        if (!read_run(source, at, count, buffer, out)) {
+            return false;
+        }
+        for (u32 i = 0; i < count * sector_entries && entry < entries; ++i, ++entry) {
+            if (entry >= first_cluster &&
+                (pc_partitions_detail::le32(buffer + i * entry_bytes) & entry_mask) != 0) {
+                const u64 cluster =
+                    data + u64{entry - first_cluster} * fat.sectors_per_cluster;
+                map.mark(cluster, cluster + fat.sectors_per_cluster);
+            }
+        }
+        at += count;
+    }
+    return true;
 }
 
 }
@@ -513,8 +629,7 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
                 ++protective_count;
             }
         }
-        const u64 array_sectors =
-            (u64{gpt.entry_count} * gpt_entry_bytes + sector_bytes - 1) / sector_bytes;
+        const u64 array_sectors = gpt_array_sectors(gpt);
         if (protective_count != 1 || gpt.entry_lba >= out.extent ||
             array_sectors > out.extent - gpt.entry_lba) {
             out.result = InstallResult::BadGpt;
@@ -522,11 +637,20 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
         }
     }
 
-    // Read the whole source once before the target is touched, so a medium
-    // that cannot be read in full changes nothing.
-    for (u64 at = 0; at < out.extent;) {
+    RunMap map(check + install_chunk_sectors * sector_bytes);
+    if (!map_runs(source, buffer, map, out)) {
+        return out;
+    }
+    if (out.table == InstallTable::Gpt) {
+        // The backup table is made from the array the target holds.
+        map.mark(gpt.entry_lba, gpt.entry_lba + gpt_array_sectors(gpt));
+    }
+
+    // Read all that is copied once before the target is touched, so a medium
+    // that cannot be read changes nothing.
+    for (u64 at = 1; at < out.extent;) {
         const u32 count = run_length(at, out.extent);
-        if (!read_run(source, at, count, buffer, out)) {
+        if (map.copied(at) && !read_run(source, at, count, buffer, out)) {
             return out;
         }
         at += count;
@@ -539,8 +663,8 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
     }
     for (u64 at = 1; at < out.extent;) {
         const u32 count = run_length(at, out.extent);
-        if (!read_run(source, at, count, buffer, out) ||
-            !write_verified(target, at, count, buffer, check, out)) {
+        if (map.copied(at) && (!read_run(source, at, count, buffer, out) ||
+                               !write_verified(target, at, count, buffer, check, out))) {
             return out;
         }
         at += count;
@@ -581,8 +705,7 @@ inline InstallOutcome install_boot_medium(const InstallSource& source, const Ins
         return out;
     }
 
-    const u64 array_sectors =
-        (u64{gpt.entry_count} * gpt_entry_bytes + sector_bytes - 1) / sector_bytes;
+    const u64 array_sectors = gpt_array_sectors(gpt);
     constexpr u32 array_room = static_cast<u32>(install_gpt_tail_sectors) - 1;
     static_assert(array_room <= install_chunk_sectors);
     __builtin_memset(buffer, 0, array_room * sector_bytes);

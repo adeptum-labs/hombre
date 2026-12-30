@@ -596,6 +596,162 @@ void a_read_back_failure_stops_the_install() {
     CHECK(sector_is(target.image, 0, 0));
 }
 
+// A FAT32 volume of volume_sectors sectors at sector volume_first, free but
+// for the root directory, with a pattern in every cluster.
+constexpr u32 volume_first = 64;
+constexpr u32 volume_sectors = 7000;
+constexpr u32 volume_reserved = 32;
+constexpr u32 volume_fat_sectors = 60;
+constexpr u32 volume_data = volume_first + volume_reserved + 2 * volume_fat_sectors;
+
+void set_cluster(Disk& disk, u32 cluster, u32 value) {
+    for (u32 fat = 0; fat < 2; ++fat) {
+        const u32 start = volume_first + volume_reserved + fat * volume_fat_sectors;
+        put_le32(disk.image.data() + start * sector_bytes + cluster * 4, value);
+    }
+}
+
+void put_fat32_volume(Disk& disk, u32 cluster_sectors) {
+    u8* boot = disk.image.data() + volume_first * sector_bytes;
+    std::memset(boot, 0, volume_reserved * sector_bytes);
+    boot[0] = 0xEB;
+    boot[12] = 2; // 512 bytes a sector
+    boot[13] = static_cast<u8>(cluster_sectors);
+    boot[14] = volume_reserved;
+    boot[16] = 2;
+    put_le32(boot + 32, volume_sectors);
+    put_le32(boot + 36, volume_fat_sectors);
+    put_le32(boot + 44, 2);
+    boot[66] = 0x29;
+    boot[510] = 0x55;
+    boot[511] = 0xAA;
+    std::memset(boot + volume_reserved * sector_bytes, 0, 2 * volume_fat_sectors * sector_bytes);
+    set_cluster(disk, 0, 0x0FFFFFF0);
+    set_cluster(disk, 1, 0x0FFFFFFF);
+    set_cluster(disk, 2, 0x0FFFFFFF);
+}
+
+Disk fat32_source(u32 cluster_sectors = 1) {
+    Disk disk = mbr_source(volume_first, volume_sectors, 8192);
+    put_fat32_volume(disk, cluster_sectors);
+    return disk;
+}
+
+// The sectors from 1 up to end that the target does not hold as the source
+// does.
+u32 sectors_left_out(const Disk& source, const Disk& target, u64 end) {
+    u32 count = 0;
+    for (u64 sector = 1; sector < end; ++sector) {
+        count += sector_equal(target.image, source.image, sector) ? 0 : 1;
+    }
+    return count;
+}
+
+constexpr u64 volume_end = volume_first + volume_sectors;
+
+void passes_over_the_free_space_of_a_fat32_volume() {
+    for (const u32 cluster_sectors : {1u, 8u, 128u}) {
+        Disk source = fat32_source(cluster_sectors);
+        const u32 clusters =
+            (volume_sectors - (volume_data - volume_first)) / cluster_sectors;
+        const u32 last = clusters + 1;
+        const u32 middle = clusters / 2;
+        set_cluster(source, middle, 0x0FFFFFF7); // a bad one is not free
+        set_cluster(source, last, 0x0FFFFFFF);
+        set_cluster(source, middle + 1, 0xF0000000); // free: the top bits do not count
+        Disk target{Bytes(16384 * sector_bytes, untouched)};
+        Progress progress;
+        const InstallOutcome result = run(source, target, 0, &record_progress, &progress);
+        CHECK_EQ(result.result, InstallResult::Ok);
+        CHECK(sector_equal(target.image, source.image, 0));
+        CHECK_EQ(sectors_left_out(source, target, volume_data), 0u);
+        for (const u32 cluster : {2u, middle, last}) {
+            for (u32 i = 0; i < cluster_sectors; ++i) {
+                const u64 sector = volume_data + u64{cluster - 2} * cluster_sectors + i;
+                CHECK(sector_equal(target.image, source.image, sector));
+            }
+        }
+        // The sectors after the last whole cluster are no cluster's.
+        for (u64 sector = volume_data + u64{clusters} * cluster_sectors; sector < volume_end;
+             ++sector) {
+            CHECK(sector_equal(target.image, source.image, sector));
+        }
+        // At most two runs are copied for each end of what is in use.
+        CHECK(sectors_left_out(source, target, volume_end) >
+              volume_sectors - (volume_data - volume_first) - 3 * cluster_sectors - 8 * 64);
+        CHECK(region_is(target.image, volume_end, 16384 - 33, untouched));
+        CHECK_EQ(progress.last, volume_end - 1);
+        CHECK_EQ(progress.total, volume_end - 1);
+    }
+}
+
+void a_bad_sector_in_free_space_does_not_stop_the_install() {
+    Disk source = fat32_source();
+    source.fail_read = volume_end - 1000;
+    Disk target{Bytes(16384 * sector_bytes, untouched)};
+    target.fail_write = volume_end - 2000;
+    CHECK_EQ(run(source, target).result, InstallResult::Ok);
+}
+
+void a_fat_that_cannot_be_read_leaves_the_target_untouched() {
+    Disk source = fat32_source();
+    source.fail_read = volume_first + volume_reserved + 5;
+    Disk target{Bytes(16384 * sector_bytes, untouched)};
+    const InstallOutcome result = run(source, target);
+    CHECK_EQ(result.result, InstallResult::SourceReadError);
+    CHECK_EQ(result.failed_sector, source.fail_read);
+    CHECK(!result.target_touched);
+    CHECK(target.writes.empty());
+}
+
+// Installs source, whose image ends at sector end, and wants every sector of
+// it copied.
+void copies_whole(Disk source, u64 end) {
+    Disk target{Bytes(16384 * sector_bytes, untouched)};
+    CHECK_EQ(run(source, target).result, InstallResult::Ok);
+    CHECK_EQ(sectors_left_out(source, target, end), 0u);
+}
+
+void copies_what_it_cannot_tell_free_space_in() {
+    // The second FAT is the active one.
+    Disk unmirrored = fat32_source();
+    unmirrored.image[volume_first * sector_bytes + 40] = 0x81;
+    copies_whole(unmirrored, volume_end);
+
+    // The volume reaches past its partition.
+    Disk too_long = fat32_source();
+    write_mbr(too_long.image, {{0x0C, volume_first, volume_sectors - 1, true}});
+    copies_whole(too_long, volume_end - 1);
+
+    // Another partition, which may lie anywhere.
+    Disk several = fat32_source();
+    write_mbr(several.image, {{0x0C, volume_first, volume_sectors, true},
+                              {0x83, volume_first + 5000, 1000, false}});
+    copies_whole(several, volume_end);
+}
+
+void passes_over_the_free_space_of_a_gpt_volume() {
+    Disk source = fat32_source();
+    std::memset(source.image.data(), 0, sector_bytes);
+    write_gpt(source.image, {{volume_first, volume_end - 1, true}});
+    Disk target{Bytes(16384 * sector_bytes, untouched)};
+    CHECK_EQ(run(source, target).result, InstallResult::Ok);
+    CHECK_EQ(sectors_left_out(source, target, volume_data), 1u); // the header, made anew
+    CHECK(sectors_left_out(source, target, volume_end) > 6000);
+
+    // The entry array is copied wherever it lies, for the backup table.
+    const u64 array = volume_data + 5000;
+    std::memcpy(source.image.data() + array * sector_bytes,
+                source.image.data() + 2 * sector_bytes, sector_bytes);
+    put_le64(source.image.data() + sector_bytes + 72, array);
+    reseal_header(source.image, 1);
+    Disk moved{Bytes(16384 * sector_bytes, untouched)};
+    CHECK_EQ(run(source, moved).result, InstallResult::Ok);
+    CHECK(sector_equal(moved.image, source.image, array));
+    CHECK(std::memcmp(moved.image.data() + (16384 - 33) * sector_bytes,
+                      source.image.data() + array * sector_bytes, 128) == 0);
+}
+
 Bytes node(u8 type, u8 sub_type, const Bytes& payload) {
     Bytes path{type, sub_type, static_cast<u8>(4 + payload.size()), 0};
     path.insert(path.end(), payload.begin(), payload.end());
@@ -778,6 +934,11 @@ int main() {
     an_unreadable_sector_late_in_the_source_leaves_the_target_untouched();
     a_read_back_mismatch_stops_the_install();
     a_read_back_failure_stops_the_install();
+    passes_over_the_free_space_of_a_fat32_volume();
+    a_bad_sector_in_free_space_does_not_stop_the_install();
+    a_fat_that_cannot_be_read_leaves_the_target_untouched();
+    copies_what_it_cannot_tell_free_space_in();
+    passes_over_the_free_space_of_a_gpt_volume();
     compares_device_paths();
     describes_device_paths();
     reads_the_typed_yes();
