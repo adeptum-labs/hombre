@@ -23,6 +23,7 @@
 
 #include "con_handler.hpp"
 
+#include "../con_window.hpp"
 #include "../console_device/console_device.hpp"
 #include "../exec/exec.hpp"
 #include "../gfx.hpp"
@@ -51,8 +52,6 @@ constexpr u8 kCtrlBackslash = 0x1C;
 constexpr u32 kEventRawKey = 1;
 constexpr u32 kEventCloseWindow = 11;
 constexpr u32 kEventSizeWindow = 12;
-constexpr i32 kMinWidth = 80;
-constexpr i32 kMinHeight = 40;
 // How long one wait for the window lasts, so that a waiter another task
 // took the port's signal from still looks again.
 constexpr u64 kWaitSlice = 200000;
@@ -207,27 +206,7 @@ bool ConHandler::open_window(Stream& s) {
     const ConSpec& spec = s.spec;
     const i32 screen_w = static_cast<i32>(b.r16(screen + sc_Width));
     const i32 screen_h = static_cast<i32>(b.r16(screen + sc_Height));
-    const i32 left = std::clamp(spec.left, 0, std::max(0, screen_w - kMinWidth));
-    const i32 top = std::clamp(spec.top, 0, std::max(0, screen_h - kMinHeight));
-    i32 width = spec.width == ConSpec::kDefault ? screen_w - left : spec.width;
-    i32 height = spec.height == ConSpec::kDefault ? screen_h - top : spec.height;
-    width = std::clamp(width, std::min(kMinWidth, screen_w - left), screen_w - left);
-    height = std::clamp(height, std::min(kMinHeight, screen_h - top), screen_h - top);
-    u32 flags = 0;
-    if (spec.has(con_option::Backdrop)) {
-        flags |= WFLG_BACKDROP;
-    } else {
-        flags |= spec.has(con_option::NoDrag) ? 0 : WFLG_DRAGBAR;
-        flags |= spec.has(con_option::NoDepth) ? 0 : WFLG_DEPTHGADGET;
-        flags |= spec.has(con_option::NoSize) ? 0 : WFLG_SIZEGADGET;
-    }
-    // WAIT waits for the close gadget, so it has one.
-    if ((spec.has(con_option::Close) || spec.has(con_option::Wait)) &&
-        !spec.has(con_option::NoClose)) {
-        flags |= WFLG_CLOSEGADGET;
-    }
-    flags |= spec.has(con_option::NoBorder) ? WFLG_BORDERLESS : 0;
-    flags |= spec.has(con_option::Inactive) ? 0 : WFLG_ACTIVATE;
+    const ConWindowPlace place = place_con_window(spec, screen_w, screen_h);
     const u32 title_bytes = length_of(spec.title) + 1;
     const u32 bytes = NewWindow_SIZEOF + title_bytes;
     const u32 nw = exec_->alloc_mem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
@@ -238,17 +217,17 @@ bool ConHandler::open_window(Stream& s) {
     for (u32 i = 0; i < title_bytes; ++i) {
         b.w8(title + i, static_cast<u8>(spec.title[i]));
     }
-    b.w16(nw + nw_LeftEdge, static_cast<u32>(left));
-    b.w16(nw + nw_TopEdge, static_cast<u32>(top));
-    b.w16(nw + nw_Width, static_cast<u32>(width));
-    b.w16(nw + nw_Height, static_cast<u32>(height));
+    b.w16(nw + nw_LeftEdge, static_cast<u32>(place.left));
+    b.w16(nw + nw_TopEdge, static_cast<u32>(place.top));
+    b.w16(nw + nw_Width, static_cast<u32>(place.width));
+    b.w16(nw + nw_Height, static_cast<u32>(place.height));
     b.w8(nw + nw_DetailPen, 0);
     b.w8(nw + nw_BlockPen, 1);
-    b.w32(nw + nw_Flags, flags);
+    b.w32(nw + nw_Flags, con_window_flags(spec));
     b.w32(nw + nw_Title, title_bytes > 1 ? title : 0);
     b.w32(nw + nw_Screen, screen);
-    b.w16(nw + nw_MinWidth, static_cast<u32>(std::min(kMinWidth, width)));
-    b.w16(nw + nw_MinHeight, static_cast<u32>(std::min(kMinHeight, height)));
+    b.w16(nw + nw_MinWidth, static_cast<u32>(std::min(ConWindowPlace::kMinWidth, place.width)));
+    b.w16(nw + nw_MinHeight, static_cast<u32>(std::min(ConWindowPlace::kMinHeight, place.height)));
     b.w16(nw + nw_MaxWidth, 0xFFFF);
     b.w16(nw + nw_MaxHeight, 0xFFFF);
     b.w16(nw + nw_Type, CUSTOMSCREEN);

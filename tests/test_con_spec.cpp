@@ -23,6 +23,7 @@
 
 #include "check.hpp"
 #include "con_spec.hpp"
+#include "libs/con_window.hpp"
 
 #include <cstring>
 
@@ -165,6 +166,36 @@ void long_title_is_cut() {
     CHECK_EQ(std::strlen(spec.title), ConSpec::kMaxTitle);
 }
 
+void check_place(const char* name, i32 left, i32 top, i32 width, i32 height) {
+    const ConWindowPlace place = place_con_window(parsed(name), 640, 256);
+    CHECK_EQ(place.left, left);
+    CHECK_EQ(place.top, top);
+    CHECK_EQ(place.width, width);
+    CHECK_EQ(place.height, height);
+}
+
+void windows_are_kept_on_the_screen() {
+    check_place("CON:", 0, 0, 640, 256);
+    check_place("CON:0/50//130/AmigaShell/CLOSE", 0, 50, 640, 130);
+    check_place("CON:10/20/300/100", 10, 20, 300, 100);
+    check_place("CON:10/20/5/5", 10, 20, 80, 40);
+    check_place("CON:600/250/300/100", 560, 216, 80, 40);
+    check_place("CON:100/100/9999/9999", 100, 100, 540, 156);
+}
+
+void options_give_the_windows_flags() {
+    using namespace hombre::ndk;
+    constexpr u32 kFrame = WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_SIZEGADGET;
+    CHECK_EQ(con_window_flags(parsed("CON:")), kFrame | WFLG_ACTIVATE);
+    CHECK_EQ(con_window_flags(parsed("CON://///CLOSE")),
+             kFrame | WFLG_ACTIVATE | WFLG_CLOSEGADGET);
+    CHECK_EQ(con_window_flags(parsed("CON://///WAIT/INACTIVE")), kFrame | WFLG_CLOSEGADGET);
+    CHECK_EQ(con_window_flags(parsed("CON://///CLOSE/NOCLOSE")), kFrame | WFLG_ACTIVATE);
+    CHECK_EQ(con_window_flags(parsed("CON://///NOSIZE/NODRAG/NODEPTH/NOBORDER")),
+             WFLG_BORDERLESS | WFLG_ACTIVATE);
+    CHECK_EQ(con_window_flags(parsed("CON://///BACKDROP")), WFLG_BACKDROP | WFLG_ACTIVATE);
+}
+
 }
 
 int main() {
@@ -178,5 +209,7 @@ int main() {
     alt_takes_four_numbers();
     numbers_must_be_numbers();
     long_title_is_cut();
+    windows_are_kept_on_the_screen();
+    options_give_the_windows_flags();
     return check::finish("test_con_spec");
 }
