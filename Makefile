@@ -928,8 +928,8 @@ check-disks: image $(TEST_DISK) $(TEST_HDF) $(TEST_HDF4K) $(BROWSE_HDF) $(ADFTOO
 	    "shell: line: dir df1:"
 
 # "echo <letter>" and Return, joined by & so that --hmp-after sends the keys
-# in one write.
-TYPE_ECHO = sendkey e&sendkey c&sendkey h&sendkey o&sendkey spc&sendkey $(1)&sendkey ret
+# in one write, each held 20 ms: all of them are typed within C:Delay's wait.
+TYPE_ECHO = sendkey e 20&sendkey c 20&sendkey h 20&sendkey o 20&sendkey spc 20&sendkey $(1) 20&sendkey ret 20
 
 # The shell: its line editor, its commands and its scrollback.
 check-shell: image $(TEST_DISK) $(SLOW_DISK)

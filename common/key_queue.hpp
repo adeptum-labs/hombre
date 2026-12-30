@@ -31,8 +31,9 @@
 namespace hombre {
 
 // The bytes a console holds until its reader takes them: a ring that grows as
-// they come and stops at kMaxSize. A push fails when memory runs out or the
-// ring is full, keeping what is queued and dropping the newest.
+// they come. A held key repeats for as long as nobody reads, so it stops at
+// kMaxSize, more than anybody types ahead. A push fails when memory runs out
+// or the ring is full, keeping what is queued and dropping the newest.
 class KeyQueue {
 public:
     static constexpr u32 kMaxSize = 64 * 1024;
