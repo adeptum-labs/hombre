@@ -198,8 +198,9 @@ bool end_shell_of(void*, u32 task);
 
 // NewShell WINDOW,FROM: opens a shell that runs the script FROM names, or
 // S:Shell-Startup, before its first prompt. WINDOW describes its window as a
-// CON:, NEWCON: or RAW: name does; WAIT, AUTO, SCREEN and ALT are not acted
-// on. False for a WINDOW of another device.
+// CON:, NEWCON: or RAW: name does. The shell edits its line in each of them,
+// and does not act on WAIT, AUTO, SCREEN and ALT. False for a WINDOW of
+// another device.
 bool open_new_shell(void* ctx, const char* args);
 
 // Runs Execute Command's line, with an output window if it prints.

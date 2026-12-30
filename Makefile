@@ -938,8 +938,8 @@ check-shell: image $(TEST_DISK)
 	    "shell: new shell 2 at 0/50/400/130" "New Shell process 2" \
 	    "shell: builtin newshell returned 0" "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
-	    --keys "n e w s h e l l spc n e w c o n shift-dot shift-7 5 0 shift-7 4 0 0 shift-7 1 3 0 shift-7 shift-7 n o s i z e ret v e r s i o n ret" \
-	    "shell: new shell 2 at 0/50/400/130" "New Shell process 2" \
+	    --keys "n e w s h e l l spc n e w c o n shift-dot shift-7 5 0 shift-7 4 0 0 shift-7 1 3 0 shift-7 shift-7 n o s i z e spc n o s u c h ret v e r s i o n ret" \
+	    "shell: new shell 2 at 0/50/400/130" "Cannot open FROM file nosuch" "New Shell process 2" \
 	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "n e w s h e l l spc r a m shift-dot x ret v e r s i o n ret" \
