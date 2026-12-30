@@ -688,6 +688,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     input_device.set_sink(&input_event, nullptr);
     intuition.set_key_repeat_hook(
         [](u64 delay_us, u64 period_us) { input_device.set_key_repeat(delay_us, period_us); });
+    if (!keyboard_device.init(machine, exec, &held_key_matrix, nullptr)) {
+        fail("keyboard device init failed");
+        return false;
+    }
     if (!gameport_device.init(
             machine, exec, [](void*, u32 port) { return amiga_hardware.stick(port); }, nullptr)) {
         fail("gameport device init failed");
@@ -1112,6 +1116,7 @@ constinit Workbench workbench{};
 constinit AudioDevice audio_device{};
 constinit InputDevice input_device{};
 constinit GameportDevice gameport_device{};
+constinit KeyboardDevice keyboard_device{};
 constinit CiaResource cia_resource{};
 constinit BsdSocket bsdsocket{};
 constinit ConHandler con_handler{};

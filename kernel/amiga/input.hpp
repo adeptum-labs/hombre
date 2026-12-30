@@ -95,6 +95,10 @@ void follow_typing();
 // monitor is open and while the keyboard joystick is off.
 void mirror_keyboard_stick();
 
+// keyboard.device's matrix function: the keys held at the last tick, as the
+// 16 bytes of the matrix.
+void held_key_matrix(void*, u8 (&matrix)[16]);
+
 // For a task's poll: a handler on CIA-A's serial port has a byte to take
 // that no timer foretold, so exec's interrupt task is woken for it.
 void wake_for_chip_keys();

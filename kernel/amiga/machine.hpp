@@ -39,6 +39,7 @@
 #include "../../common/libs/gameport_device/gameport_device.hpp"
 #include "../../common/libs/input_device/input_device.hpp"
 #include "../../common/libs/intuition/intuition.hpp"
+#include "../../common/libs/keyboard_device/keyboard_device.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
 #include "../../common/m68k/jit.hpp"
 
@@ -78,6 +79,7 @@ extern constinit Workbench workbench;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
 extern constinit GameportDevice gameport_device;
+extern constinit KeyboardDevice keyboard_device;
 extern constinit CiaResource cia_resource;
 extern constinit BsdSocket bsdsocket;
 extern constinit ConHandler con_handler;

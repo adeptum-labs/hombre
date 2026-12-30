@@ -43,6 +43,7 @@
 #include "libs/image_dt/image_dt.hpp"
 #include "libs/input_device/input_device.hpp"
 #include "libs/intuition/intuition.hpp"
+#include "libs/keyboard_device/keyboard_device.hpp"
 #include "libs/keymap_library/keymap_library.hpp"
 #include "libs/layers/layers.hpp"
 #include "libs/mathffp_library/mathffp_library.hpp"
@@ -83,6 +84,7 @@ ConsoleDevice g_console;
 ConHandler g_con;
 InputDevice g_input;
 GameportDevice g_gameport;
+KeyboardDevice g_keyboard;
 Dos g_dos;
 Icon g_icon;
 DisplayState g_display;
@@ -193,6 +195,9 @@ void make_every_library(Rig& r) {
     CHECK(g_console.init(r.m, g_exec, g_keymap));
     CHECK(g_input.init(r.m, g_exec));
     CHECK(g_gameport.init(r.m, g_exec, [](void*, u32) { return u8{0}; }, nullptr));
+    CHECK(g_keyboard.init(r.m, g_exec,
+                          [](void*, u8 (&matrix)[16]) { __builtin_memset(matrix, 0, 16); },
+                          nullptr));
     CHECK(g_dos.init(r.m, g_exec, volume, nullptr, nullptr));
     CHECK(g_icon.init(r.m, g_exec, g_dos));
     CHECK(g_graphics.init(r.m, g_exec, g_display));

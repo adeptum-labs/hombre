@@ -734,7 +734,7 @@ public:
     // helper: the Avail command
     void flush_memory();
 
-    static constexpr u32 kMaxTimerHooks = 8;
+    static constexpr u32 kMaxTimerHooks = 16;
 
     // Registers a timer hook, called at slice end, yield points, and before
     // idling. Up to kMaxTimerHooks devices can have one; a hook with the same

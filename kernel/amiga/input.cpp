@@ -69,6 +69,8 @@ constinit KeyDecoder typed_decoder{};
 constinit RawKeyTracker raw_tracker{};
 // The same reports again, for the key that repeats while it is held.
 constinit KeyRepeat key_repeat{};
+// The report of the keys held at the last tick.
+constinit u64 keys_down_now = 0;
 
 // The keyboard, mouse and joystick reach the chips while a boot block has
 // them, or a normal program has taken the display or the level 2 vector.
@@ -700,15 +702,19 @@ void follow_typing() {
 }
 
 void mirror_keyboard_stick() {
+    u8 report[KeyDecoder::kReportBytes]{};
+    if (usb_keys_held()) {
+        usb_keys_down(report);
+    }
+    u64 held = 0;
+    __builtin_memcpy(&held, report, sizeof held);
+    __atomic_store_n(&keys_down_now, held, __ATOMIC_RELAXED);
     if (chip_input_wanted()) {
         return;
     }
-    u8 report[KeyDecoder::kReportBytes]{};
-    if (usb_keys_held() && chip_keyboard.joystick_enabled() && !monitor_window_open() &&
-        !__atomic_load_n(&typing, __ATOMIC_RELAXED)) {
-        usb_keys_down(report);
-    }
-    ChipKeyboard::move_stick(ChipKeyboard::stick_of(report), amiga_hardware);
+    const bool stick = chip_keyboard.joystick_enabled() && !monitor_window_open() &&
+                       !__atomic_load_n(&typing, __ATOMIC_RELAXED);
+    ChipKeyboard::move_stick(stick ? ChipKeyboard::stick_of(report) : u8{0}, amiga_hardware);
 }
 
 void wake_for_chip_keys() {
@@ -751,6 +757,9 @@ void poll_keys() {
         const usize count = typed_decoder.feed(report, chars, sizeof(chars));
         RawKeyEvent events[RawKeyTracker::kMaxEvents];
         const usize event_count = raw_tracker.feed(report, events, RawKeyTracker::kMaxEvents);
+        for (usize k = 0; k < event_count && !boot_input_live; ++k) {
+            keyboard_device.key(events[k].code, events[k].qualifier);
+        }
         key_repeat.feed(report, clock_us());
         update_peek_qualifier();
         if (input_device.chain_active()) {
@@ -793,6 +802,23 @@ void poll_keys() {
         }
     }
     repeat_key();
+}
+
+// The keys held at the last tick, as the 16 bytes of keyboard.device's
+// matrix: key n is bit n & 7 of byte n >> 3, 1 for down.
+void held_key_matrix(void*, u8 (&matrix)[16]) {
+    const u64 held = __atomic_load_n(&keys_down_now, __ATOMIC_RELAXED);
+    u8 report[KeyDecoder::kReportBytes];
+    __builtin_memcpy(report, &held, sizeof report);
+    RawKeyTracker keys;
+    RawKeyEvent events[RawKeyTracker::kMaxEvents];
+    const usize count = keys.feed(report, events, RawKeyTracker::kMaxEvents);
+    __builtin_memset(matrix, 0, sizeof matrix);
+    for (usize k = 0; k < count; ++k) {
+        if ((events[k].code & kAmigaKeyUp) == 0) {
+            matrix[events[k].code >> 3] |= static_cast<u8>(1u << (events[k].code & 7));
+        }
+    }
 }
 
 }
