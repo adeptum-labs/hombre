@@ -3952,6 +3952,14 @@ check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	    --run-after "joytest: ready" "sleep 1 && $(DEVLINK_TOOL) key left:2000" \
 	    --absent "panic:" \
 	    "joytest: port 2 left" "joytest: done" "m68k: C:joytest returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" "$(DEVLINK_TOOL) type --enter 'joytest gameport'" \
+	    --run-after "joytest: ready" \
+	      "sleep 1 && $(DEVLINK_TOOL) script -e 'key left:300; joy 2 fire:300; joy 2 fire2:300'" \
+	    --absent "panic:" \
+	    "joytest: gameport left" "joytest: gameport fire" "joytest: done" \
+	    "m68k: C:joytest returned 0"
 	$(BOOT_CHECK) --no-disk --boot-usb-file $(BUILD)/devlink-stick.img \
 	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
 	    --run-after "disk: DF0: waiting for another disk" \

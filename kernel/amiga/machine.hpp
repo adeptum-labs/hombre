@@ -36,6 +36,7 @@
 #include "../../common/libs/exec/exec.hpp"
 #include "../../common/libs/gfx.hpp"
 #include "../../common/libs/graphics/graphics.hpp"
+#include "../../common/libs/gameport_device/gameport_device.hpp"
 #include "../../common/libs/input_device/input_device.hpp"
 #include "../../common/libs/intuition/intuition.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
@@ -76,6 +77,7 @@ extern constinit Intuition intuition;
 extern constinit Workbench workbench;
 extern constinit AudioDevice audio_device;
 extern constinit InputDevice input_device;
+extern constinit GameportDevice gameport_device;
 extern constinit CiaResource cia_resource;
 extern constinit BsdSocket bsdsocket;
 extern constinit ConHandler con_handler;

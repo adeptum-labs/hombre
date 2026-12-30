@@ -688,6 +688,11 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     input_device.set_sink(&input_event, nullptr);
     intuition.set_key_repeat_hook(
         [](u64 delay_us, u64 period_us) { input_device.set_key_repeat(delay_us, period_us); });
+    if (!gameport_device.init(
+            machine, exec, [](void*, u32 port) { return amiga_hardware.stick(port); }, nullptr)) {
+        fail("gameport device init failed");
+        return false;
+    }
     // Any program may store a branch into its own code and run it in the same
     // block, without a CacheClearU, so stores to code are watched for every
     // program, not only for a boot block.
@@ -1106,6 +1111,7 @@ constinit Intuition intuition{};
 constinit Workbench workbench{};
 constinit AudioDevice audio_device{};
 constinit InputDevice input_device{};
+constinit GameportDevice gameport_device{};
 constinit CiaResource cia_resource{};
 constinit BsdSocket bsdsocket{};
 constinit ConHandler con_handler{};

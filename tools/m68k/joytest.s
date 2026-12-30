@@ -30,7 +30,9 @@
 | that has the keys, prints the joysticks' changes and ends when port 2's
 | second button goes down. "quiet" does the same without a window, so the
 | shell it runs in has the keys. "busy" opens the window, spins on JOY1DAT
-| under Forbid until the stick moves, and prints the move.
+| under Forbid until the stick moves, and prints the move. "gameport" reads
+| the stick in port 2 through gameport.device, with a window that has the
+| keys, until its second button goes down.
 |
 | Returns 0 when Esc was released, 5 after the 30 seconds, or 20 when the
 | keyboard could not be taken.
@@ -47,6 +49,22 @@
         .set    RemICRVector, -12
         .set    OpenWindow, -204
         .set    CloseWindow, -72
+        .set    OpenDevice, -444
+        .set    CloseDevice, -450
+        .set    DoIO, -456
+        .set    CreateIORequest, -654
+        .set    DeleteIORequest, -660
+        .set    CreateMsgPort, -666
+        .set    DeleteMsgPort, -672
+
+        .set    io_Command, 28
+        .set    io_Error, 31
+        .set    io_Length, 36
+        .set    io_Data, 40
+        .set    IOSTD_SIZE, 48
+
+        .set    ie_Code, 6
+        .set    ie_X, 10
 
         .set    ICRB_SP, 3
         .set    CIAA, 0xBFE001
@@ -98,6 +116,8 @@ _start:
         beq     quiet_mode
         cmpi.b  #'b',mode
         beq     busy_mode
+        cmpi.b  #'g',mode
+        beq     gameport_mode
         lea     ciaaname(%pc),%a1
         jsr     OpenResource(%a6)
         lea     noresource(%pc),%a0
@@ -223,6 +243,83 @@ busy_mode:
         moveq   #'2',%d2
         bsr     report_port
         bra     finish
+
+| Reads the stick in port 2 through gameport.device, unit 1, until its second
+| button goes down. A4 is the request, A3 its message port and D5 the last
+| event's code.
+gameport_mode:
+        bsr     open_window
+        tst.l   window
+        beq     fail
+        movea.l 4.w,%a6
+        jsr     CreateMsgPort(%a6)
+        movea.l %d0,%a3
+        tst.l   %d0
+        beq     gameport_fail
+        movea.l %d0,%a0
+        moveq   #IOSTD_SIZE,%d0
+        jsr     CreateIORequest(%a6)
+        movea.l %d0,%a4
+        tst.l   %d0
+        beq     gameport_fail
+        lea     gameportname(%pc),%a0
+        moveq   #1,%d0
+        movea.l %a4,%a1
+        moveq   #0,%d1
+        jsr     OpenDevice(%a6)
+        tst.l   %d0
+        bne     gameport_fail
+        moveq   #11,%d0                 | GPD_SETCTYPE
+        moveq   #1,%d1
+        lea     stick_type,%a0
+        bsr     gameport_io
+        moveq   #13,%d0                 | GPD_SETTRIGGER
+        moveq   #8,%d1
+        lea     stick_trigger,%a0
+        bsr     gameport_io
+        lea     msg_ready(%pc),%a0
+        moveq   #msg_ready_end-msg_ready,%d3
+        bsr     say
+1:      moveq   #9,%d0                  | GPD_READEVENT
+        moveq   #22,%d1
+        lea     event,%a0
+        bsr     gameport_io
+        move.w  event+ie_Code,%d5
+        cmpi.w  #0x69,%d5
+        beq.s   3f
+        lea     msg_gpfire(%pc),%a0
+        moveq   #msg_gpfire_end-msg_gpfire,%d3
+        cmpi.w  #0x68,%d5
+        beq.s   2f
+        cmpi.w  #-1,event+ie_X
+        bne.s   1b
+        lea     msg_gpleft(%pc),%a0
+        moveq   #msg_gpleft_end-msg_gpleft,%d3
+2:      bsr     say
+        bra.s   1b
+3:      movea.l 4.w,%a6
+        movea.l %a4,%a1
+        jsr     CloseDevice(%a6)
+        movea.l %a4,%a0
+        jsr     DeleteIORequest(%a6)
+        movea.l %a3,%a0
+        jsr     DeleteMsgPort(%a6)
+        bra     finish
+
+| DoIO of the request with command D0, D1 bytes at A0.
+gameport_io:
+        move.w  %d0,io_Command(%a4)
+        move.l  %d1,io_Length(%a4)
+        move.l  %a0,io_Data(%a4)
+        movea.l %a4,%a1
+        movea.l 4.w,%a6
+        jmp     DoIO(%a6)
+
+gameport_fail:
+        bsr     close_window
+        lea     msg_nogp(%pc),%a0
+        moveq   #msg_nogp_end-msg_nogp,%d3
+        bra     say_fail
 
 | Opens the window that has the keys; window holds it, 0 when it failed.
 open_window:
@@ -451,6 +548,7 @@ dosname:        .asciz  "dos.library"
 ciaaname:       .asciz  "ciaa.resource"
 intuitionname:  .asciz  "intuition.library"
 interruptname:  .asciz  "joytest"
+gameportname:   .asciz  "gameport.device"
 noresource:     .ascii  "joytest: no ciaa.resource\n"
 noresource_end:
 cannottake:     .ascii  "joytest: cannot take the keyboard\n"
@@ -461,6 +559,12 @@ msg_done:       .ascii  "joytest: done\n"
 msg_done_end:
 msg_timeout:    .ascii  "joytest: timed out\n"
 msg_timeout_end:
+msg_gpfire:     .ascii  "joytest: gameport fire\n"
+msg_gpfire_end:
+msg_gpleft:     .ascii  "joytest: gameport left\n"
+msg_gpleft_end:
+msg_nogp:       .ascii  "joytest: no gameport.device\n"
+msg_nogp_end:
         .even
 
         .data
@@ -499,6 +603,10 @@ newwindow:      .word   100, 60, 200, 50
                 .word   1               | WBENCHSCREEN
 windowtitle:    .asciz  "joytest"
                 .even
+stick_type:     .byte   3               | an absolute stick
+                .even
+stick_trigger:  .word   1, 0, 1, 1      | a button down, every change
+                .even
 
         .bss
         .even
@@ -511,3 +619,4 @@ taken:          .skip   1
                 .even
 intuition:      .skip   4
 window:         .skip   4
+event:          .skip   22              | one InputEvent

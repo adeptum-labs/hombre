@@ -161,6 +161,7 @@ void task_host_poll(void*) {
     poll_mouse();
     poll_keys();
     input_device.tick();
+    gameport_device.tick();
     intuition.intui_ticks();
     for (Console& c : consoles) {
         c.shell.refresh();
