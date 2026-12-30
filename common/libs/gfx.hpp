@@ -254,7 +254,9 @@ constexpr u32 COPPER_MOVE = 0;
 constexpr u32 COPPER_WAIT = 1;
 
 // struct CopList: a ViewPort's instructions before MrgCop puts them
-// together with the others'.
+// together with the others', or one block of a user copper list.
+constexpr u32 cl_Next = 0;
+constexpr u32 cl__CopList = 4;
 constexpr u32 cl_ViewPort = 8;
 constexpr u32 cl_CopIns = 12;
 constexpr u32 cl_CopPtr = 16;
@@ -263,7 +265,16 @@ constexpr u32 cl_CopSStart = 24;
 constexpr u32 cl_Count = 28;
 constexpr u32 cl_MaxCount = 30;
 constexpr u32 cl_DyOffset = 32;
+constexpr u32 cl_SLRepeat = 34;
+constexpr u32 cl_CopListFlags = 36;  // cl_Flags; the class has one too
 constexpr u32 CopList_SIZEOF = 38;
+
+// struct UCopList: a program's own copper list, a chain of CopList blocks.
+constexpr u32 ucl_Next = 0;
+constexpr u32 ucl_FirstCopList = 4;
+constexpr u32 ucl_CopList = 8;
+constexpr u32 UCopList_SIZEOF = 12;
+static_assert(UCopList_SIZEOF == 12);
 
 // struct cprlist: a list the copper runs.
 constexpr u32 crl_Next = 0;

@@ -243,14 +243,19 @@ void GraphicsNatives::free_vport_cop_lists(void* ctx, Machine& m) {
         return;
     }
     Bus b(m);
-    // TODO: free the lists of user copper instructions and sprites, once
-    // there are functions that make them.
+    // TODO: free the sprite lists, once there are functions that make them.
     const u32 list = b.r32(vp + ndk::vp_DspIns);
+    const u32 user = b.r32(vp + ndk::vp_UCopIns);
     b.w32(vp + ndk::vp_DspIns, 0);
     b.w32(vp + ndk::vp_SprIns, 0);
     b.w32(vp + ndk::vp_ClrIns, 0);
     b.w32(vp + ndk::vp_UCopIns, 0);
-    g.free_cop_list(list);
+    if (list != 0) {
+        g.free_cop_list_lvo(list);
+    }
+    if (user != 0) {
+        g.free_cop_list_lvo(user);
+    }
 }
 
 // FreeCprList(cprlist A0): a list MrgCop made.
@@ -361,6 +366,8 @@ void Graphics::view_program_ended(void* ctx, u32 program) {
     drop(g.cpr_lists_, gone);
     drop(g.cop_lists_, gone);
     drop(g.retired_lists_, [&gone](const RetiredList& retired) { return gone(retired.list); });
+    drop(g.user_cop_blocks_, gone);
+    drop(g.user_cop_lists_, gone);
 }
 
 // body of: MakeVPort make_vport

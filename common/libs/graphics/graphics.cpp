@@ -214,6 +214,11 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::FreeVPortCopLists, GraphicsNatives::free_vport_cop_lists,
      "FreeVPortCopLists"},
     {graphics_lvo::FreeCprList, GraphicsNatives::free_cpr_list, "FreeCprList"},
+    {graphics_lvo::CBump, GraphicsNatives::c_bump, "CBump"},
+    {graphics_lvo::CMove, GraphicsNatives::c_move, "CMove"},
+    {graphics_lvo::CWait, GraphicsNatives::c_wait, "CWait"},
+    {graphics_lvo::FreeCopList, GraphicsNatives::free_cop_list, "FreeCopList"},
+    {graphics_lvo::UCopperListInit, GraphicsNatives::u_copper_list_init, "UCopperListInit"},
     {graphics_lvo::VBeamPos, GraphicsNatives::v_beam_pos, "VBeamPos"},
     {graphics_lvo::LockLayerRom, GraphicsNatives::lock_layer_rom, "LockLayerRom"},
     {graphics_lvo::UnlockLayerRom, GraphicsNatives::unlock_layer_rom, "UnlockLayerRom"},
@@ -446,6 +451,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     cop_lists_.clear();
     cpr_lists_.clear();
     retired_lists_.clear();
+    user_cop_lists_.clear();
+    user_cop_blocks_.clear();
     shown_list_ = 0;
     system_view_ = 0;
     bitmap_locks_.clear();

@@ -383,6 +383,11 @@ struct GraphicsNatives {
     static void free_vport_cop_lists(void* ctx, Machine& m);
     static void free_cpr_list(void* ctx, Machine& m);
     static void load_view(void* ctx, Machine& m);
+    static void u_copper_list_init(void* ctx, Machine& m);
+    static void c_wait(void* ctx, Machine& m);
+    static void c_move(void* ctx, Machine& m);
+    static void c_bump(void* ctx, Machine& m);
+    static void free_cop_list(void* ctx, Machine& m);
 
     static void v_beam_pos(void* ctx, Machine& m);
 
