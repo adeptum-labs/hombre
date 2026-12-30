@@ -581,7 +581,6 @@ private:
     u32 model_ = 0;
     u32 group_ = 0;
     u32 pointer_ = 0;
-    u32 group_depth_ = 0;
     SlotList<NativeClass> natives_;
     SysImageRenderer sys_image_renderer_ = nullptr;
     void* sys_image_renderer_ctx_ = nullptr;
@@ -597,12 +596,28 @@ private:
     struct TaskDepth {
         u32 task = 0;
         u32 depth = 0;
+
+        // Counts one level for a task while it is in scope.
+        class Guard {
+        public:
+            Guard(std::vector<TaskDepth>& depths, u32 task);
+            ~Guard();
+            Guard(const Guard&) = delete;
+            Guard& operator=(const Guard&) = delete;
+            u32 depth() const;
+
+        private:
+            TaskDepth* find() const;
+            std::vector<TaskDepth>& depths_;
+            u32 task_;
+        };
     };
     struct LoopHold {
         u32 task = 0;
         u32 data = 0;
     };
     std::vector<TaskDepth> notify_depths_;
+    std::vector<TaskDepth> group_depths_;
     std::vector<LoopHold> loop_holds_;
     void raise_loop(u32 data);
     void lower_loop(u32 data);

@@ -308,7 +308,7 @@ bool Boopsi::init(Machine& m, Exec& exec) {
     pointer_ = root_ != 0
                    ? make_native_class("pointerclass", root_, kPointerBytes, Natives::pointer, this)
                    : 0;
-    group_depth_ = 0;
+    group_depths_.clear();
     return root_ != 0 && gadget_ != 0 && image_ != 0 && sysi_ != 0 && ic_ != 0 && model_ != 0 &&
            group_ != 0 && pointer_ != 0;
 }
@@ -1351,25 +1351,8 @@ void Boopsi::send_update(u32 target, const u32* pairs, u32 count, u32 ginfo, u32
         return;
     }
     const u32 msg[] = {OM_UPDATE, list.list(), ginfo, flags};
-    const u32 task = exec_->this_task();
-    const auto entry = [&]() -> TaskDepth* {
-        for (TaskDepth& depth : notify_depths_) {
-            if (depth.task == task) {
-                return &depth;
-            }
-        }
-        return nullptr;
-    };
-    if (TaskDepth* depth = entry(); depth != nullptr) {
-        ++depth->depth;
-    } else {
-        notify_depths_.push_back({task, 1});
-    }
+    const TaskDepth::Guard nested(notify_depths_, exec_->this_task());
     send(class_of(target), target, msg, 4);
-    // The entry may have moved, or gone with a task that ended meanwhile.
-    if (TaskDepth* depth = entry(); depth != nullptr && --depth->depth == 0) {
-        std::erase_if(notify_depths_, [](const TaskDepth& d) { return d.depth == 0; });
-    }
 }
 
 void Boopsi::raise_loop(u32 data) {
@@ -1397,8 +1380,41 @@ void Boopsi::drop_loop_holds(u32 data) {
 
 // A task that ends inside a notification leaves no depth behind, and the
 // loop counters it raised come down.
+Boopsi::TaskDepth::Guard::Guard(std::vector<TaskDepth>& depths, u32 task)
+    : depths_(depths), task_(task) {
+    if (TaskDepth* entry = find(); entry != nullptr) {
+        ++entry->depth;
+    } else {
+        depths_.push_back({task, 1});
+    }
+}
+
+// The entry is looked up again: it may have moved, or gone with a task that
+// ended meanwhile.
+Boopsi::TaskDepth::Guard::~Guard() {
+    if (TaskDepth* entry = find(); entry != nullptr && --entry->depth == 0) {
+        std::erase_if(depths_, [](const TaskDepth& d) { return d.depth == 0; });
+    }
+}
+
+u32 Boopsi::TaskDepth::Guard::depth() const {
+    const TaskDepth* entry = find();
+    return entry != nullptr ? entry->depth : 0;
+}
+
+Boopsi::TaskDepth* Boopsi::TaskDepth::Guard::find() const {
+    for (TaskDepth& entry : depths_) {
+        if (entry.task == task_) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
 void Boopsi::task_ended(u32 task) {
-    std::erase_if(notify_depths_, [task](const TaskDepth& d) { return d.task == task; });
+    const auto ended = [task](const TaskDepth& d) { return d.task == task; };
+    std::erase_if(notify_depths_, ended);
+    std::erase_if(group_depths_, ended);
     Bus b(*machine_);
     for (const LoopHold& hold : loop_holds_) {
         if (hold.task == task) {
@@ -1640,27 +1656,6 @@ bool Boopsi::is_member(u32 list, u32 member) {
 
 namespace {
 
-class GroupDepth {
-public:
-    explicit GroupDepth(u32& depth) : depth_(depth), ok_(depth < kMaxGroupDepth) {
-        if (ok_) {
-            ++depth_;
-        }
-    }
-    ~GroupDepth() {
-        if (ok_) {
-            --depth_;
-        }
-    }
-    explicit operator bool() const { return ok_; }
-    GroupDepth(const GroupDepth&) = delete;
-    GroupDepth& operator=(const GroupDepth&) = delete;
-
-private:
-    u32& depth_;
-    bool ok_;
-};
-
 u32 group_point(i32 x, i32 y) {
     return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
 }
@@ -1676,8 +1671,9 @@ u32 Boopsi::group_dispatch(u32 cl, u32 object, u32 msg) {
     if (!b.ok()) {
         return 0;
     }
-    const GroupDepth depth(group_depth_);
-    if (!depth) {
+    const TaskDepth::Guard nested(group_depths_, exec_->this_task());
+    // Disposing is never refused: the members would be lost.
+    if (nested.depth() > kMaxGroupDepth && method != OM_DISPOSE) {
         return method == GM_GOACTIVE || method == GM_HANDLEINPUT ? GMR_NOREUSE : 0;
     }
     const u32 offset = b.r16(group_ + cl_InstOffset);
