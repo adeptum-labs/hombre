@@ -1103,6 +1103,7 @@ constexpr u32 kUserUcl = kData + 0x1000;
 constexpr u32 kOtherUcl = kData + 0x1040;
 constexpr u32 kScratch = kData + 0x1080;
 constexpr u32 kListVp = kData + 0x1200;
+constexpr u32 kUserTags = kData + 0x1400;
 
 u32 rounded_bytes(u32 bytes) {
     return (bytes + 7) & ~7u;
@@ -1136,6 +1137,32 @@ void user_bump(ViewRig& r, u32 ucl) {
 void user_free(ViewRig& r, u32 block) {
     r.cpu().a[0] = block;
     CHECK_EQ(r.call(Base::Graphics, lvo::FreeCopList), ExitReason::Halt);
+}
+
+// Calls VideoControl for one tag and returns the tag as it now stands.
+u32 video_control_tag(ViewRig& r, u32 map, u32 tag, u32 data, u32& out_data) {
+    r.put32(kUserTags, tag);
+    r.put32(kUserTags + 4, data);
+    r.put32(kUserTags + 8, 0);
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = kUserTags;
+    CHECK_EQ(r.call(Base::Graphics, lvo::VideoControl), ExitReason::Halt);
+    out_data = r.get32(kUserTags + 4);
+    return r.get32(kUserTags);
+}
+
+// The index of an instruction in the merged list, or ~0u.
+u32 merged_find(const ViewRig& r, u32 instruction, u32 from = 0) {
+    for (u32 i = from; i < 4096; ++i) {
+        const u32 word = r.get32(r.list + i * 4);
+        if (word == instruction) {
+            return i;
+        }
+        if (word == 0xFFFFFFFE) {
+            break;
+        }
+    }
+    return ~0u;
 }
 
 // Patches exec's AllocMem to return no memory.
@@ -1634,6 +1661,226 @@ void an_ended_program_drops_user_lists() {
     CHECK_EQ(r.exec.avail_mem(0), before);
 }
 
+void user_copper_lists_merge_into_an_own_view() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 100, .depth = 5, .bitmap_width = 64,
+                      .bitmap_height = 100};
+    r.add(0, shape);
+    constexpr u32 blue = 0x00F;
+    constexpr u32 green = 0x0F0;
+    constexpr u32 red = 0xF00;
+    CHECK_EQ(user_init(r, kUserUcl, 8), kUserUcl);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, blue), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, green), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 20, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, red), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.show(1);
+    CHECK_EQ(r.at(400, 2), rgb4(blue));
+    CHECK_EQ(r.at(400, 12), rgb4(green));
+    CHECK_EQ(r.at(400, 22), rgb4(red));
+    CHECK_EQ(r.at(400, 120), rgb4(red));
+
+    // The system's load moves come first, then the wait for the top and its
+    // BPLCON0 move, then the user instructions, interleaved with the off wait.
+    const u32 top_wait = ((44u & 0xFFu) << 24) | 0x0001FFFE;
+    const u32 bplcon0_on =
+        u32{CustomChips::BPLCON0} << 16 | (5u << 12) | 0x0200u;
+    const u32 blue_move = (CustomChips::COLOR00 & 0x1FE) << 16 | blue;
+    const u32 wait_54 = ((44u + 10) & 0xFFu) << 24 | 0x0001FFFE;
+    const u32 green_move = (CustomChips::COLOR00 & 0x1FE) << 16 | green;
+    const u32 wait_64 = ((44u + 20) & 0xFFu) << 24 | 0x0001FFFE;
+    const u32 red_move = (CustomChips::COLOR00 & 0x1FE) << 16 | red;
+    const u32 off_wait = ((44u + 100) & 0xFFu) << 24 | 0x0001FFFE;
+    const u32 planes_off = u32{CustomChips::BPLCON0} << 16 | 0x0200u;
+    const u32 a = merged_find(r, top_wait);
+    const u32 b = merged_find(r, bplcon0_on);
+    const u32 c = merged_find(r, blue_move);
+    const u32 d = merged_find(r, wait_54);
+    const u32 e = merged_find(r, green_move);
+    const u32 f = merged_find(r, wait_64);
+    const u32 g = merged_find(r, red_move);
+    const u32 h = merged_find(r, off_wait);
+    const u32 i = merged_find(r, planes_off, g);
+    CHECK(a != ~0u && b != ~0u && c != ~0u && d != ~0u && e != ~0u && f != ~0u &&
+          g != ~0u && h != ~0u && i != ~0u);
+    CHECK(a < b && b < c && c < d && d < e && e < f && f < g && g < h && h < i);
+
+    // SetRGB4 still finds its instruction in the merged list.
+    r.cpu().a[0] = kVp;
+    r.cpu().d[0] = 4;
+    r.cpu().d[1] = 0xF;
+    r.cpu().d[2] = 0x3;
+    r.cpu().d[3] = 0x9;
+    CHECK_EQ(r.call(Base::Graphics, lvo::SetRGB4), ExitReason::Halt);
+    r.run();
+    CHECK_EQ(r.at(20, 0), 0xFF3399u);
+    CHECK_EQ(r.at(400, 12), rgb4(green));
+}
+
+void user_copper_waits_cross_line_255() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 220, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 220};
+    r.add(0, shape);
+    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
+    CHECK_EQ(user_wait(r, kUserUcl, 211, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 212, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.show(1);
+    CHECK_EQ(r.at(400, 210), rgb4(ViewRig::colour(0, 0)));
+    CHECK_EQ(r.at(400, 211), rgb4(0x00F));
+    CHECK_EQ(r.at(400, 212), rgb4(0x0F0));
+}
+
+void user_copper_lines_clip_to_the_first_shown_line() {
+    ViewRig r;
+    const Shape shape{.dy = -104, .width = 64, .height = 200, .depth = 2,
+                      .bitmap_width = 64, .bitmap_height = 200};
+    r.add(0, shape);
+    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
+    CHECK_EQ(user_wait(r, kUserUcl, 0, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 110, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.show(1);
+    CHECK_EQ(r.at(400, 4), rgb4(0x00F));
+    CHECK_EQ(r.at(400, 5), rgb4(0x00F));
+    CHECK_EQ(r.at(400, 6), rgb4(0x0F0));
+}
+
+void video_control_tracks_user_clip() {
+    ViewRig r;
+    r.add(0, Shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
+                   .bitmap_height = 20});
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    u32 data = 0x1234;
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0x1234, data),
+             ndk::VTAG_USERCLIP_SET);
+    CHECK_EQ(data, 0u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_SET, 0, data),
+             ndk::VTAG_USERCLIP_SET);
+    CHECK_EQ(r.get8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP, ndk::USER_COPPER_CLIP);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0, data),
+             ndk::VTAG_USERCLIP_SET);
+    CHECK_EQ(data, 1u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_CLR, 0, data),
+             ndk::VTAG_USERCLIP_CLR);
+    CHECK_EQ(r.get8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP, 0u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0, data),
+             ndk::VTAG_USERCLIP_SET);
+    CHECK_EQ(data, 0u);
+    CHECK_EQ(video_control_tag(r, 0, ndk::VTAG_USERCLIP_GET, 0, data),
+             ndk::VTAG_USERCLIP_SET);
+    CHECK_EQ(data, 0u);
+}
+
+void user_copper_clip_stops_at_the_off_line() {
+    for (const bool clip : {false, true}) {
+        ViewRig r;
+        const Shape shape{.width = 64, .height = 100, .depth = 2, .bitmap_width = 64,
+                          .bitmap_height = 100};
+        r.add(0, shape);
+        CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
+        CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
+        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
+        CHECK_EQ(user_wait(r, kUserUcl, 120, 0), 1u);
+        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
+        CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+        r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+        if (clip) {
+            u32 data = 0;
+            video_control_tag(r, r.get32(kVp + ndk::vp_ColorMap),
+                              ndk::VTAG_USERCLIP_SET, 0, data);
+        }
+        r.show(1);
+        CHECK_EQ(r.at(400, 20), rgb4(0x00F));
+        CHECK_EQ(r.at(400, 110), rgb4(0x00F));
+        CHECK_EQ(r.at(400, 130), rgb4(clip ? 0x00F : 0x0F0));
+    }
+}
+
+void user_copper_lists_ignore_bogus_and_looped_chains() {
+    // A UCopIns that names no recorded block is ignored.
+    {
+        ViewRig r;
+        const Shape shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
+                          .bitmap_height = 20};
+        r.add(0, shape);
+        r.put32(kVp + ndk::vp_UCopIns, kUserTags);
+        r.show(1);
+        CHECK_EQ(r.wrong(0, shape, 0, 20), 0u);
+        CHECK_EQ(r.at(400, 10), rgb4(ViewRig::colour(0, 0)));
+    }
+    // Looped or bogus cl_Next fields terminate and reach only recorded blocks.
+    {
+        ViewRig r;
+        const Shape shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
+                          .bitmap_height = 20};
+        r.add(0, shape);
+        CHECK_EQ(user_init(r, kUserUcl, 1), kUserUcl);
+        CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
+        user_bump(r, kUserUcl);
+        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
+        const u32 second = r.get32(kUserUcl + ndk::ucl_CopList);
+        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
+        r.put32(second + ndk::cl_Next, first);
+        r.put32(kVp + ndk::vp_UCopIns, first);
+        r.show(1);
+        CHECK_EQ(r.at(400, 5), rgb4(ViewRig::colour(0, 0)));
+        CHECK_EQ(r.at(400, 15), rgb4(0x00F));
+        CHECK_EQ(r.at(400, 20), rgb4(0x00F));
+
+        r.put32(second + ndk::cl_Next, kUserTags);
+        CHECK_EQ(r.merge(), 0u);
+        r.load(kView);
+        r.run();
+        CHECK_EQ(r.at(400, 15), rgb4(0x00F));
+    }
+}
+
+void user_copper_lists_stop_at_the_next_viewport_load() {
+    ViewRig r;
+    const Shape top{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                    .bitmap_height = 50};
+    const Shape bottom{.dy = 60, .width = 64, .height = 50, .depth = 2,
+                       .bitmap_width = 64, .bitmap_height = 50};
+    r.add(0, top);
+    r.add(1, bottom);
+    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
+    CHECK_EQ(user_wait(r, kUserUcl, 52, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 70, 0), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
+    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.show(2);
+    CHECK_EQ(r.at(400, 56), rgb4(0x00F));
+    const u32 green_move = (CustomChips::COLOR00 & 0x1FE) << 16 | 0x0F0;
+    CHECK_EQ(merged_find(r, green_move), ~0u);
+}
+
+void a_merged_list_over_32767_instructions_fails() {
+    ViewRig r;
+    r.add(0, Shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
+                   .bitmap_height = 20});
+    CHECK_EQ(user_init(r, kUserUcl, 32767), kUserUcl);
+    const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
+    r.put16(first + ndk::cl_Count, 32767);
+    r.put32(kVp + ndk::vp_UCopIns, first);
+    CHECK_EQ(r.make(0), 0u);
+    CHECK_EQ(r.merge(), 1u);
+    CHECK_EQ(r.get32(kView + ndk::v_LOFCprList), 0u);
+    user_free(r, first);
+}
+
 }
 
 int main() {
@@ -1674,5 +1921,13 @@ int main() {
     a_patched_alloc_frees_user_lists_on_reentry();
     free_cop_list_frees_user_and_dsp_blocks();
     an_ended_program_drops_user_lists();
+    user_copper_lists_merge_into_an_own_view();
+    user_copper_waits_cross_line_255();
+    user_copper_lines_clip_to_the_first_shown_line();
+    video_control_tracks_user_clip();
+    user_copper_clip_stops_at_the_off_line();
+    user_copper_lists_ignore_bogus_and_looped_chains();
+    user_copper_lists_stop_at_the_next_viewport_load();
+    a_merged_list_over_32767_instructions_fails();
     return check::finish("test_graphics_views");
 }

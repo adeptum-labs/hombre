@@ -177,10 +177,10 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
     return spec;
 }
 
-// VideoControl(colorMap A0, tags A1): there is no copper list to control,
-// so every request is accepted and a _GET tag reads back as not set.
-// A tag naming the view port's mode reads back INVALID_ID. The view port's
-// ViewPortExtra is kept in the ColorMap.
+// VideoControl(colorMap A0, tags A1): the user copper clip flag, kept in
+// the ColorMap's Flags, and the ViewPortExtra, kept in the ColorMap. Every
+// other request is accepted and a _GET tag reads back as not set.
+// A tag naming the view port's mode reads back INVALID_ID.
 void GraphicsNatives::video_control(void*, Machine& m) {
     Bus b(m);
     const u32 map = m.cpu.a[0];
@@ -199,6 +199,20 @@ void GraphicsNatives::video_control(void*, Machine& m) {
             if (map != 0) {
                 b.w32(map + ndk::cm_vpe, b.r32(item + 4));
             }
+        } else if (tag == ndk::VTAG_USERCLIP_SET) {
+            if (map != 0) {
+                b.w8(map + ndk::cm_Flags, b.r8(map + ndk::cm_Flags) | ndk::USER_COPPER_CLIP);
+            }
+        } else if (tag == ndk::VTAG_USERCLIP_CLR) {
+            if (map != 0) {
+                b.w8(map + ndk::cm_Flags,
+                     b.r8(map + ndk::cm_Flags) & (0xFFu ^ ndk::USER_COPPER_CLIP));
+            }
+        } else if (tag == ndk::VTAG_USERCLIP_GET) {
+            b.w32(item, ndk::VTAG_USERCLIP_SET);
+            const bool clipped =
+                map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
+            b.w32(item + 4, clipped ? 1u : 0u);
         } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {

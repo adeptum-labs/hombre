@@ -571,6 +571,7 @@ private:
         u32 colours_at;
         u32 merged;
         u32 merged_at;
+        i32 top;
     };
     // The cprlists MrgCop made and the copper's lists they name.
     struct CprList {
