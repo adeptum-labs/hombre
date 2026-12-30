@@ -44,16 +44,23 @@ class ShellWindow {
 public:
     static constexpr u32 kMaxPrompt = 64;
 
+    // The WFLG_ flags of a shell's window that nothing else is asked of.
+    static constexpr u32 kDefaultFlags = ndk::WFLG_SIZEGADGET | ndk::WFLG_DEPTHGADGET |
+                                         ndk::WFLG_CLOSEGADGET | ndk::WFLG_DRAGBAR |
+                                         ndk::WFLG_ACTIVATE;
+
     // Opens a window named title on intuition's default screen, at left,
     // top and the given size; a top of -1 places it below the screen's title
-    // bar and a zero width or height fills the room there is. The window
-    // stays open through a Workbench reset: it does not keep CloseWorkBench
-    // from succeeding, and is fitted to the screen's new size and depth,
-    // its text laid out again. False if there is no default screen, the
-    // window cannot be opened or another open of this shell is under way.
+    // bar and a zero width or height fills the room there is. flags are its
+    // WFLG_ flags; without a sizing gadget, or without borders, it has no
+    // scroll bar. The window stays open through a Workbench reset: it does
+    // not keep CloseWorkBench from succeeding, and is fitted to the screen's
+    // new size and depth, its text laid out again. False if there is no
+    // default screen, the window cannot be opened or another open of this
+    // shell is under way.
     bool open(m68k::Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition,
               i32 left = 0, i32 top = -1, u32 width = 0, u32 height = 0,
-              const char* title = "HombreShell");
+              const char* title = "HombreShell", u32 flags = kDefaultFlags);
 
     void write(const u8* data, u32 bytes);
     void write_prompt(u32 cli_number, const char* volume);

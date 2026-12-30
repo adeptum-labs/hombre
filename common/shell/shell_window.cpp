@@ -57,6 +57,46 @@ constexpr bool is_printable(u8 c) {
     return (c >= 0x20 && c <= 0x7e) || c >= 0xa0;
 }
 
+// The scroll bar lies in the wide right border the sizing gadget gives a window.
+constexpr bool has_scroll_bar(u32 flags) {
+    return (flags & (ndk::WFLG_SIZEGADGET | ndk::WFLG_BORDERLESS)) == ndk::WFLG_SIZEGADGET;
+}
+
+// Gives the window its scroll bar. False, with nothing left allocated, when
+// there is no memory for it.
+bool add_scroll_bar(Bus& b, Exec& exec, Intuition& intuition, u32 window, i32 border_top,
+                    u32& gadget, u32& prop) {
+    gadget = exec.alloc_mem(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    prop = exec.alloc_mem(ndk::PropInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    bool added = false;
+    if (gadget != 0 && prop != 0) {
+        b.w16(prop + ndk::pi_Flags, kPropFlags);
+        b.w16(prop + ndk::pi_HorizBody, ndk::MAXBODY);
+        b.w16(prop + ndk::pi_VertBody, ndk::MAXBODY);
+        b.w16(gadget + ndk::gg_LeftEdge,
+              static_cast<u16>(static_cast<i16>(-(kScrollWidth + 1))));
+        b.w16(gadget + ndk::gg_TopEdge, static_cast<u16>(border_top + 1));
+        b.w16(gadget + ndk::gg_Width, static_cast<u16>(kScrollWidth));
+        // Inside the right border with 1-px margins below the bar and above the size gadget.
+        b.w16(gadget + ndk::gg_Height,
+              static_cast<u16>(static_cast<i16>(-(border_top + 13))));
+        b.w16(gadget + ndk::gg_Flags, kGadgetFlags);
+        b.w16(gadget + ndk::gg_Activation, kGadgetActivation);
+        b.w16(gadget + ndk::gg_GadgetType, ndk::GTYP_PROPGADGET);
+        b.w32(gadget + ndk::gg_SpecialInfo, prop);
+        added = b.ok() && intuition.add_glist(window, gadget, -1, 1) != 0xFFFFFFFF;
+    }
+    if (!added) {
+        if (prop != 0) {
+            exec.free_mem(prop, ndk::PropInfo_SIZEOF);
+        }
+        if (gadget != 0) {
+            exec.free_mem(gadget, ndk::Gadget_SIZEOF);
+        }
+    }
+    return added;
+}
+
 }
 
 class ShellWindow::Change {
@@ -122,7 +162,8 @@ private:
 };
 
 bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuition, i32 left,
-                       i32 top, u32 window_width, u32 window_height, const char* name) {
+                       i32 top, u32 window_width, u32 window_height, const char* name,
+                       u32 flags) {
     // An open may wait for the screen's locks, and another task come by.
     if (opening_) {
         return false;
@@ -166,10 +207,8 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     b.w8(nw + ndk::nw_DetailPen, 0);
     b.w8(nw + ndk::nw_BlockPen, 1);
     b.w16(nw + ndk::nw_IDCMPFlags, 0);
-    b.w32(nw + ndk::nw_Flags,
-           ndk::WFLG_SIZEGADGET | ndk::WFLG_DEPTHGADGET | ndk::WFLG_CLOSEGADGET |
-               ndk::WFLG_DRAGBAR | ndk::WFLG_ACTIVATE);
-    b.w32(nw + ndk::nw_Title, title);
+    b.w32(nw + ndk::nw_Flags, flags);
+    b.w32(nw + ndk::nw_Title, name_bytes > 1 ? title : 0);
     b.w32(nw + ndk::nw_Screen, screen);
     b.w16(nw + ndk::nw_MinWidth, kMinWidth);
     b.w16(nw + ndk::nw_MinHeight, kMinHeight);
@@ -207,33 +246,10 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
         return false;
     }
 
-    const u32 gadget = exec.alloc_mem(ndk::Gadget_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    const u32 prop = exec.alloc_mem(ndk::PropInfo_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
-    if (gadget == 0 || prop == 0) {
-        if (gadget != 0) {
-            exec.free_mem(gadget, ndk::Gadget_SIZEOF);
-        }
-        if (prop != 0) {
-            exec.free_mem(prop, ndk::PropInfo_SIZEOF);
-        }
-        intuition.close_window(window);
-        return false;
-    }
-    b.w16(prop + ndk::pi_Flags, kPropFlags);
-    b.w16(prop + ndk::pi_HorizBody, ndk::MAXBODY);
-    b.w16(prop + ndk::pi_VertBody, ndk::MAXBODY);
-    b.w16(gadget + ndk::gg_LeftEdge, static_cast<u16>(static_cast<i16>(-(kScrollWidth + 1))));
-    b.w16(gadget + ndk::gg_TopEdge, static_cast<u16>(border_top + 1));
-    b.w16(gadget + ndk::gg_Width, static_cast<u16>(kScrollWidth));
-    // Inside the right border with 1-px margins below the bar and above the size gadget.
-    b.w16(gadget + ndk::gg_Height, static_cast<u16>(static_cast<i16>(-(border_top + 13))));
-    b.w16(gadget + ndk::gg_Flags, kGadgetFlags);
-    b.w16(gadget + ndk::gg_Activation, kGadgetActivation);
-    b.w16(gadget + ndk::gg_GadgetType, ndk::GTYP_PROPGADGET);
-    b.w32(gadget + ndk::gg_SpecialInfo, prop);
-    if (!b.ok() || intuition.add_glist(window, gadget, -1, 1) == 0xFFFFFFFF) {
-        exec.free_mem(prop, ndk::PropInfo_SIZEOF);
-        exec.free_mem(gadget, ndk::Gadget_SIZEOF);
+    u32 gadget = 0;
+    u32 prop = 0;
+    if (has_scroll_bar(flags) && !add_scroll_bar(b, exec, intuition, window, border_top, gadget,
+                                                 prop)) {
         intuition.close_window(window);
         return false;
     }
@@ -269,7 +285,9 @@ bool ShellWindow::open(Machine& m, Exec& exec, Graphics& gfx, Intuition& intuiti
     intuition.set_size_hook(window, &ShellWindow::on_size, this);
     intuition.set_close_hook(window, &ShellWindow::on_close, this);
     close_requested_ = false;
-    intuition.set_gadget_hook(gadget, &ShellWindow::on_gadget, this);
+    if (gadget != 0) {
+        intuition.set_gadget_hook(gadget, &ShellWindow::on_gadget, this);
+    }
     update_knob();
     gfx.set_pens(rp_, 1, 0, ndk::JAM2);
     return true;

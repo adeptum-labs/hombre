@@ -253,6 +253,40 @@ void opens_under_the_name_given() {
     CHECK_EQ(r.get16(window + wd_Height), 150u);
 }
 
+// A window with no sizing gadget has no room for the scroll bar, and neither
+// has one without borders. The shell works the same in it.
+void opens_with_the_gadgets_asked_for() {
+    for (const u32 extra : {0u, WFLG_BORDERLESS | WFLG_SIZEGADGET}) {
+        GfxRig r;
+        const u32 screen = open_screen(r);
+        ShellWindow shell;
+        const u32 before = r.exec.avail_mem(0);
+        CHECK(shell.open(r.machine, r.exec, r.graphics, r.intuition, 10, 50, 300, 100, "",
+                         WFLG_DRAGBAR | extra));
+        const u32 window = shell_window(r, screen);
+        constexpr u32 kAsked =
+            WFLG_SIZEGADGET | WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_CLOSEGADGET;
+        CHECK_EQ(r.get32(window + wd_Flags) & kAsked, WFLG_DRAGBAR | (extra & WFLG_SIZEGADGET));
+        CHECK_EQ(r.get32(window + wd_FirstGadget), 0u);
+        CHECK_EQ(r.get32(window + wd_Title), 0u);
+        CHECK(r.intuition.active_window() != window);
+        for (u32 i = 0; i < 30; ++i) {
+            write_str(shell, "line\n");
+        }
+        write_str(shell, "last");
+        shell.scroll_by(5);
+        CHECK_EQ(shell.view_from_bottom(), 5u);
+        shell.scroll_to_bottom();
+        CHECK(cell_is(r, screen_bitmap(r, screen), inner_x(r, window), inner_y(r, window), 0,
+                      shell.rows() - 1, 'l'));
+        r.intuition.size_window_to(window, 200, 80);
+        CHECK(shell.is_open());
+        shell.close();
+        CHECK(!shell.is_open());
+        CHECK_EQ(r.exec.avail_mem(0), before);
+    }
+}
+
 void open_without_a_screen_returns_false() {
     GfxRig r;
     ShellWindow shell;
@@ -1541,6 +1575,7 @@ int main() {
     open_gives_a_window_on_the_front_screen();
     open_without_a_screen_returns_false();
     opens_under_the_name_given();
+    opens_with_the_gadgets_asked_for();
     hasklig_13_default_font_lays_out_its_cells();
     shell_opens_on_the_default_screen_not_the_front_one();
     text_lands_in_cell_0_0_of_the_inner_area();
