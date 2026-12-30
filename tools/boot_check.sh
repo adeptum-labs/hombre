@@ -723,22 +723,51 @@ if [[ -n $host_waits ]]; then
     python3 -I "$tools_dir/host_waits.py" record "$qemu_pid" "$serial_log" "$host_waits" &
 fi
 
-# Sends one HMP command, then waits 0.25 s. Every command goes over one
-# connection to the monitor, opened by the first: a connection per command
-# can be accepted only after its client gave up and closed it, when QEMU's
-# main loop stalls, and QEMU then drops the command unread.
-monitor_fd=
+# Sends HMP commands, one a line, waits until QEMU has run them, then waits
+# 0.25 s. QEMU shows its prompt again once a command is done. A pause alone
+# does not keep commands apart: on a busy host QEMU's main loop may stand
+# still for seconds, as while it writes a screen dump to a slow disk, and it
+# then runs all that came meanwhile at once. Its USB mouse sums moves the
+# guest has not read yet, so that a move into a corner and one out of it end
+# in the corner, and its keyboard drops keys the guest has no time to read.
+#
+# Every command goes over one connection to the monitor, opened by the first:
+# a connection per command can be accepted only after its client gave up and
+# closed it, when QEMU's main loop stalls, and QEMU then drops the command
+# unread.
+monitor_in=
+monitor_out=
 monitor_send() {
-    if [[ -z $monitor_fd ]]; then
-        exec {monitor_fd}> >(exec socat - "UNIX-CONNECT:$monitor_socket" > /dev/null)
+    local line lines
+    if [[ -z $monitor_in ]]; then
+        coproc MONITOR { exec socat - "UNIX-CONNECT:$monitor_socket"; }
+        exec {monitor_out}<&"${MONITOR[0]}" {monitor_in}>&"${MONITOR[1]}"
+        monitor_wait_prompt
     fi
     # A command the monitor cannot take fails the check here, loudly,
     # rather than leaving the boot to wait for keys that never come.
-    if ! echo "$1" >&"$monitor_fd"; then
+    if ! echo "$1" >&"$monitor_in"; then
         echo "$0: the QEMU monitor connection is gone; not sent: $1" >&2
         exit 1
     fi
+    mapfile -t lines <<< "$1"
+    for line in "${lines[@]}"; do
+        monitor_wait_prompt "$line"
+    done
     sleep 0.25
+}
+
+# Reads what the monitor shows up to its next prompt. A QEMU that ended shows
+# none: the next command then fails.
+monitor_wait_prompt() {
+    local shown status=0
+    while IFS= read -r -t "$timeout_seconds" -d ')' -u "$monitor_out" shown || { status=$?; false; }; do
+        [[ $shown != *"(qemu" ]] || return 0
+    done
+    if ((status > 128)); then
+        echo "$0: no answer from the QEMU monitor in $timeout_seconds s${1:+ to: $1}" >&2
+        exit 1
+    fi
 }
 trap '' PIPE
 
