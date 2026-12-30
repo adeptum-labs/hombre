@@ -6306,6 +6306,34 @@ void a_program_exists_until_its_last_task_ends() {
     CHECK(g_exec.task_exists(boot));
 }
 
+void a_message_is_unlinked_from_the_middle_of_a_port() {
+    Rig r;
+    make_test_task(r);
+    const u32 port = g_exec.create_port();
+    const u32 first = kData + 0x400;
+    const u32 second = first + 0x20;
+    const u32 third = first + 0x40;
+    for (const u32 message : {first, second, third}) {
+        CHECK(g_exec.post_message(port, message));
+    }
+    g_exec.unlink_message(second);
+    CHECK((r.walk(port + mp_MsgList) == std::vector<u32>{first, third}));
+
+    // One already taken, or with a node written over, changes nothing.
+    CHECK_EQ(g_exec.get_message(port), first);
+    g_exec.unlink_message(first);
+    g_exec.unlink_message(second);
+    r.put32(second + LN_SUCC, 0xFFFFFFF1);
+    r.put32(second + LN_PRED, 0xFFFFFFF1);
+    g_exec.unlink_message(second);
+    g_exec.unlink_message(0);
+    CHECK_EQ(r.cpu().exit, ExitReason::None);
+    CHECK((r.walk(port + mp_MsgList) == std::vector<u32>{third}));
+    CHECK_EQ(g_exec.get_message(port), third);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    g_exec.delete_port(port);
+}
+
 // A call from the last of a program's many hunks is the program's too.
 void every_hunk_of_a_program_counts() {
     Rig r;
@@ -12052,6 +12080,7 @@ int main() {
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
     a_program_exists_until_its_last_task_ends();
+    a_message_is_unlinked_from_the_middle_of_a_port();
     every_hunk_of_a_program_counts();
     a_program_frees_an_unaligned_absolute_block_once();
     a_program_end_gives_its_private_memory_back();

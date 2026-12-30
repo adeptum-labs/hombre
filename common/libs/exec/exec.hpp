@@ -1113,6 +1113,10 @@ public:
     // Replies message to its mn_ReplyPort (or marks it NT_FREEMSG when null).
     bool reply_message(u32 message);  // gate: ReplyMsg
 
+    // Takes message off the port it is queued on, wherever in the queue it
+    // is. Nothing happens when it is on none, as once GetMsg gave it out.
+    void unlink_message(u32 message);  // helper: the system's own messages
+
     // Replies a timer's request. A fault on the request or on its reply port
     // is logged and dropped, and the current task's run state is left alone.
     // False when the reply was not delivered.

@@ -354,6 +354,26 @@ bool Exec::reply_timer_message_body(u32 message) {
     return replied;
 }
 
+// The program that had the message may have written over its node, so both
+// neighbours have to point back at it before they are changed.
+void Exec::unlink_message(u32 message) {
+    if (m_ == nullptr || native::guest_address(*m_, message) == 0) {
+        return;
+    }
+    const GuestMemory& mem = m_->mem;
+    u32 succ = 0;
+    u32 pred = 0;
+    u32 back = 0;
+    u32 forth = 0;
+    if (!mem.read32(message + LN_SUCC, succ) || !mem.read32(message + LN_PRED, pred) ||
+        succ == 0 || pred == 0 || !mem.read32(succ + LN_PRED, back) ||
+        !mem.read32(pred + LN_SUCC, forth) || back != message || forth != message) {
+        return;
+    }
+    Bus b(*m_);
+    remove(b, message);
+}
+
 // --- exec's port functions and their gates -------------------------------
 
 u32 Exec::create_port() {
