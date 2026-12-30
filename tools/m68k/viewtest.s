@@ -48,6 +48,8 @@
         .set    RectFill, -306
         .set    SetAPen, -342
         .set    InitView, -360
+        .set    CMove, -372
+        .set    CWait, -378
         .set    InitBitMap, -390
         .set    AllocRaster, -492
         .set    FreeRaster, -498
@@ -55,6 +57,7 @@
         .set    FreeCprList, -564
         .set    GetColorMap, -570
         .set    FreeColorMap, -576
+        .set    UCopperListInit, -594
 
         .set    gb_ActiView, 34
 
@@ -62,16 +65,19 @@
         .set    v_LOFCprList, 4
         .set    vp_Next, 0
         .set    vp_ColorMap, 4
+        .set    vp_UCopIns, 20
         .set    vp_DWidth, 24
         .set    vp_DHeight, 26
         .set    vp_DyOffset, 30
         .set    vp_Modes, 32
         .set    vp_RasInfo, 36
+        .set    ucl_FirstCopList, 4
         .set    ri_BitMap, 4
         .set    ri_RxOffset, 8
         .set    bm_Planes, 8
         .set    rp_BitMap, 4
 
+        .set    COLOR00, 0x180
         .set    CIAA_PRA, 0xBFE001
         .set    CIAB_GAMEPORT0, 6
         .set    RETURN_FAIL, 20
@@ -82,6 +88,16 @@
         .set    LOW_LINES, 90
         .set    LOW_TOP, 104
         .set    LEAVE_FRAMES, 50
+
+| The gradient, below the text and inside the frame, is 30 lines of the
+| user copper list: red then blue, or green then yellow, alternating.
+        .set    RED, 0x0F00
+        .set    BLUE, 0x000F
+        .set    GREEN, 0x00F0
+        .set    YELLOW, 0x0FF0
+        .set    GRADIENT_TOP, 56
+        .set    GRADIENT_LINES, 30
+        .set    GRADIENT_INS, 4*GRADIENT_LINES+1
 
         .text
         .globl  _start
@@ -165,6 +181,8 @@ _start:
         moveq   #4,%d0
         jsr     LoadRGB4(%a6)
 
+        bsr     build_gradient
+        beq     failed
         bsr     draw
 
         moveq   #0,%d7
@@ -286,6 +304,67 @@ free_planes:
 2:      dbra    %d2,1b
         rts
 
+| The user copper list of the lower ViewPort: line by line in the gradient
+| band, wait for the start of the line and set the left colour, wait for
+| the middle and set the right colour. Every line alternates between the
+| red and blue pair and the green and yellow pair, and a CEND wait ends it.
+| Z is set when the list cannot be made.
+build_gradient:
+        lea     ucl-vars(%a5),%a0
+        moveq   #GRADIENT_INS,%d0
+        jsr     UCopperListInit(%a6)
+        tst.l   %d0
+        beq     9f
+        move.l  ucl+ucl_FirstCopList-vars(%a5),%d0
+        move.l  %d0,lowvp+vp_UCopIns-vars(%a5)
+        moveq   #GRADIENT_TOP,%d4
+        moveq   #GRADIENT_LINES-1,%d5
+1:      lea     ucl-vars(%a5),%a0
+        move.w  %d4,%d0
+        moveq   #0,%d1
+        jsr     CWait(%a6)
+        tst.l   %d0
+        beq     9f
+        lea     ucl-vars(%a5),%a0
+        move.w  #COLOR00,%d0
+        btst    #0,%d4
+        bne     2f
+        move.w  #RED,%d1
+        bra     3f
+2:      move.w  #GREEN,%d1
+3:      jsr     CMove(%a6)
+        tst.l   %d0
+        beq     9f
+        lea     ucl-vars(%a5),%a0
+        move.w  %d4,%d0
+        move.w  #0x90,%d1
+        jsr     CWait(%a6)
+        tst.l   %d0
+        beq     9f
+        lea     ucl-vars(%a5),%a0
+        move.w  #COLOR00,%d0
+        btst    #0,%d4
+        bne     4f
+        move.w  #BLUE,%d1
+        bra     5f
+4:      move.w  #YELLOW,%d1
+5:      jsr     CMove(%a6)
+        tst.l   %d0
+        beq     9f
+        addq.w  #1,%d4
+        subq.w  #1,%d5
+        bne     1b
+        lea     ucl-vars(%a5),%a0
+        move.w  #10000,%d0
+        move.w  #255,%d1
+        jsr     CWait(%a6)
+        tst.l   %d0
+        beq     9f
+        moveq   #1,%d0
+        rts
+9:      moveq   #0,%d0
+        rts
+
 | Stripes 16 pixels wide in the eight pens, and in the lower bitmap a frame
 | around a line of text. The rasters may hold anything before.
 draw:
@@ -363,3 +442,4 @@ lowmap:         .space  40
 rastport:       .space  100
 oldview:        .space  4
 leave:          .space  2
+ucl:            .space  12

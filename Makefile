@@ -2084,9 +2084,10 @@ check-copper: image $(TEST_DISK)
 
 # Runs viewtest from the shell on one and four processors: the View it makes
 # with graphics.library shows, two screendumps differ as its stripes scroll,
-# it is not paced as a program that takes the chips over is, and a click
-# gives the shell back. With the leave argument it ends with its View shown,
-# and the display comes back by itself.
+# the lower ViewPort's user copper gradient shows 30 alternating stripes
+# (tools/ppm_stripes.py), it is not paced as a program that takes the chips
+# over is, and a click gives the shell back. With the leave argument it ends
+# with its View shown, and the display comes back by itself.
 VIEW_SHOTS := $(BUILD)/viewtest
 VIEW_RUN := screendump $(VIEW_SHOTS)-1.ppm;$(MONITOR_STEP);screendump $(VIEW_SHOTS)-2.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP);screendump $(VIEW_SHOTS)-3.ppm
 
@@ -2094,14 +2095,16 @@ check-view: image $(TEST_DISK)
 	for cores in 1 4; do \
 	    rm -f $(VIEW_SHOTS)-1.ppm $(VIEW_SHOTS)-2.ppm $(VIEW_SHOTS)-3.ppm && \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
-	        --keys "v i e w t e s t ret" \
+	        --res 640x512 --keys "v i e w t e s t ret" \
 	        --mouse-after "display: chip set shown" --mouse "$(VIEW_RUN)" \
 	        --absent "panic:" --absent "m68k: paced" \
 	        --absent "display: copper given back for an ended program" \
 	        "display: chip set shown" "display: front screen back" \
 	        "m68k: C:viewtest returned 0" && \
 	    ! cmp -s $(VIEW_SHOTS)-1.ppm $(VIEW_SHOTS)-2.ppm && \
-	    ! cmp -s $(VIEW_SHOTS)-2.ppm $(VIEW_SHOTS)-3.ppm || exit 1; \
+	    ! cmp -s $(VIEW_SHOTS)-2.ppm $(VIEW_SHOTS)-3.ppm && \
+	    python3 -I tools/ppm_stripes.py $(VIEW_SHOTS)-1.ppm 30 && \
+	    python3 -I tools/ppm_stripes.py $(VIEW_SHOTS)-2.ppm 30 || exit 1; \
 	done
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) \
 	    --keys "v i e w t e s t spc l ret" --absent "panic:" \
