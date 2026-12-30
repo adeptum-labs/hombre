@@ -86,9 +86,13 @@ bool may_slow_first(void*, bool all_idle) {
     return boot_tick_may_slow(idle_quiet(all_idle));
 }
 
-// A task holding Forbid keeps the polls out, but not its sound.
+// A task holding Forbid keeps the polls out, but not its sound, nor what
+// the tick has to know of the active window.
 void task_host_forbidden_poll(void*) {
     pump_audio();
+    if (this_cpu().core == 0 && !boot_input_live) {
+        follow_typing();
+    }
 }
 
 void task_entry(void* arg) {
@@ -265,6 +269,7 @@ void m68k_pointer_tick() {
     }
     follow_chip_input();
     feed_chip_keys_from_tick();
+    mirror_keyboard_stick();
     (void)mouse_feed.pump_from_interrupt(this_cpu().cpu_id, &usb_mouse_take);
     amiga_hardware.set_left_button((mouse_feed.buttons() & kMouseLeft) != 0);
     amiga_hardware.set_right_button((mouse_feed.buttons() & kMouseRight) != 0);

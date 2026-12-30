@@ -50,7 +50,7 @@ bool system_reads_chip_keys();
 
 // Brings the chips' input in line with what the programs now own: a program
 // that gives the display and the level 2 vector back hands the keyboard,
-// mouse and joystick to intuition again, with the stick released.
+// mouse and joystick to intuition again.
 void follow_chip_input();
 
 // The feed learns the pointer as Intuition knows it, and whether the shown
@@ -84,6 +84,16 @@ void give_system_keys(const u8 (&report)[KeyDecoder::kReportBytes], bool reads);
 // Disable too, as an Amiga's keyboard talks to its CIA whatever the
 // processor does. The tasks' polls leave the keys alone meanwhile.
 void feed_chip_keys_from_tick();
+
+// For the polls: whether the keys are typed into a window now, which keeps
+// them from being the joystick as well.
+void follow_typing();
+
+// For the boot processor's tick: port 2 shows the joystick keys held now to
+// a program that stays on the system, under Forbid and in a busy loop too.
+// The keys stay keys. Off while they are typed into a window, while the
+// monitor is open and while the keyboard joystick is off.
+void mirror_keyboard_stick();
 
 // For a task's poll: a handler on CIA-A's serial port has a byte to take
 // that no timer foretold, so exec's interrupt task is woken for it.

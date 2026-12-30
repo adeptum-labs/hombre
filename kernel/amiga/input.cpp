@@ -318,6 +318,20 @@ bool active_window_has_console() {
     return !is_shell_window(window) && intuition.console_has_keys(window);
 }
 
+// Whether the keys are being typed into something: the active window, on
+// the front screen, is a shell's, has a console, or has a gadget that
+// takes keys. The polls keep it for the tick.
+constinit bool typing = false;
+
+bool window_takes_typing() {
+    const u32 window = intuition.active_window();
+    if (window == 0 || intuition.window_screen(window) != intuition.front_screen()) {
+        return false;
+    }
+    return is_shell_window(window) || intuition.console_has_keys(window) ||
+           intuition.string_active() || intuition.gadget_has_keys();
+}
+
 // A typed byte of a key that is no Ctrl combination: a string gadget being
 // edited takes it, else the active console unless its window reads keys as
 // IDCMP messages. An active BOOPSI gadget takes the raw key instead, so the
@@ -477,12 +491,7 @@ bool system_reads_chip_keys() {
 }
 
 void follow_chip_input() {
-    const bool live = chip_input_wanted();
-    if (!live) {
-        amiga_hardware.set_joystick(false, false, false, false);
-        amiga_hardware.set_joystick_fire(false);
-    }
-    amiga_hardware.set_chip_input(live);
+    amiga_hardware.set_chip_input(chip_input_wanted());
 }
 
 void follow_pointer() {
@@ -686,6 +695,22 @@ void feed_chip_keys_from_tick() {
     }
 }
 
+void follow_typing() {
+    __atomic_store_n(&typing, window_takes_typing(), __ATOMIC_RELAXED);
+}
+
+void mirror_keyboard_stick() {
+    if (chip_input_wanted()) {
+        return;
+    }
+    u8 report[KeyDecoder::kReportBytes]{};
+    if (usb_keys_held() && chip_keyboard.joystick_enabled() && !monitor_window_open() &&
+        !__atomic_load_n(&typing, __ATOMIC_RELAXED)) {
+        usb_keys_down(report);
+    }
+    ChipKeyboard::move_stick(ChipKeyboard::stick_of(report), amiga_hardware);
+}
+
 void wake_for_chip_keys() {
     const u32 reports = __atomic_load_n(&chip_key_reports, __ATOMIC_ACQUIRE);
     if (reports == chip_key_reports_seen) {
@@ -704,6 +729,9 @@ void wake_for_chip_keys() {
 // the bytes.
 void poll_keys() {
     follow_chip_input();
+    if (!boot_input_live) {
+        follow_typing();
+    }
     if (!usb_keyboard_possible()) {
         return;
     }
