@@ -429,6 +429,10 @@ bool usb_keys_held() {
     return __atomic_load_n(&keys_held, __ATOMIC_RELAXED);
 }
 
+void usb_keys_down(u8 report[8]) {
+    keyboard_merge.held(report);
+}
+
 namespace {
 
 // What a lost keyboard held comes up, while the other keyboards keep theirs.

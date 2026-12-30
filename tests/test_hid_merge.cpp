@@ -239,6 +239,22 @@ void forgetting_a_copy_leaves_the_mouse_merge() {
     expect_bytes(unchanged, both, 4);
 }
 
+// What the sources hold together can be read without a new report.
+void what_is_held_can_be_asked_for() {
+    hid::KeyboardMerge merge;
+    u8 out[8] = {};
+    u8 held[8] = {};
+    const u8 a_down[8] = {0x02, 0, 0x04, 0, 0, 0, 0, 0};
+    const u8 b_down[8] = {0, 0, 0x05, 0, 0, 0, 0, 0};
+    merge.update(1, a_down, out);
+    merge.update(2, b_down, out);
+    merge.held(held);
+    expect_bytes(held, out, 8);
+    merge.forget(1, out);
+    merge.held(held);
+    expect_bytes(held, b_down, 8);
+}
+
 }
 
 int main() {
@@ -256,5 +272,6 @@ int main() {
     holds_tells_whether_a_source_has_keys_or_buttons();
     forgetting_a_copy_leaves_the_keyboard_merge();
     forgetting_a_copy_leaves_the_mouse_merge();
+    what_is_held_can_be_asked_for();
     return check::finish("test_hid_merge");
 }

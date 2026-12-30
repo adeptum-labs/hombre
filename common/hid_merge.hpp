@@ -75,6 +75,9 @@ public:
         return false;
     }
 
+    // What all the sources hold together now.
+    constexpr void held(u8 out[8]) const { write(out); }
+
     constexpr void clear() {
         for (u32 source = 0; source < kMergeSources; ++source) {
             for (u32 i = 0; i < 8; ++i) {

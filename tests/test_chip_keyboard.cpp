@@ -284,6 +284,34 @@ void switching_the_joystick_off_leaves_the_links_stick() {
              static_cast<u32>(CustomChips::stick_word(false, false, false, true)));
 }
 
+// The stick a report holds: the cursor keys, and Space or Right Ctrl fire.
+void a_report_holds_a_stick() {
+    const u8 none[ChipKeyboard::kReportBytes] = {};
+    CHECK_EQ(ChipKeyboard::stick_of(none), u8{0});
+    const u8 all[ChipKeyboard::kReportBytes] = {0, 0, 0x52, 0x51, 0x50, 0x4F, 0x2C, 0x13};
+    CHECK_EQ(ChipKeyboard::stick_of(all),
+             static_cast<u8>(kStickUp | kStickDown | kStickLeft | kStickRight | kStickFire));
+    const u8 control[ChipKeyboard::kReportBytes] = {kModRCtrl, 0, 0x13, 0, 0, 0, 0, 0};
+    CHECK_EQ(ChipKeyboard::stick_of(control), kStickFire);
+    // The report of too many keys at once holds none.
+    const u8 rollover[ChipKeyboard::kReportBytes] = {0, 0, 1, 1, 1, 1, 1, 1};
+    CHECK_EQ(ChipKeyboard::stick_of(rollover), u8{0});
+}
+
+// move_stick sets the stick and leaves the keyboard alone.
+void the_stick_moves_without_a_key() {
+    Rig r;
+    r.hardware.set_chip_input(false);
+    ChipKeyboard::move_stick(static_cast<u8>(kStickUp | kStickFire), r.hardware);
+    CHECK(r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2),
+             static_cast<u32>(CustomChips::stick_word(true, false, false, false)));
+    CHECK_EQ(r.next_code(), kNoByte);
+    ChipKeyboard::move_stick(0, r.hardware);
+    CHECK(!r.fire());
+    CHECK_EQ(r.hardware.read(kJoy1Dat, 2), 0u);
+}
+
 }
 
 int main() {
@@ -297,5 +325,7 @@ int main() {
     joystick_off_leaves_the_system_report_whole();
     switching_the_joystick_releases_what_it_held();
     switching_the_joystick_off_leaves_the_links_stick();
+    a_report_holds_a_stick();
+    the_stick_moves_without_a_key();
     return check::finish("test_chip_keyboard");
 }

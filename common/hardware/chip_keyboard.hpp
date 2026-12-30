@@ -25,6 +25,7 @@
 
 #include "../hid_rawkey.hpp"
 #include "../keymap_se.hpp"
+#include "../stick_bits.hpp"
 #include "../types.hpp"
 #include "amiga_hardware.hpp"
 
@@ -53,7 +54,7 @@ public:
         }
         joystick_enabled_ = enabled;
         if (!have_report_) {
-            release(hardware);
+            move_stick(0, hardware);
             return false;
         }
         apply(report_, hardware, keys);
@@ -69,6 +70,26 @@ public:
         }
         have_report_ = true;
         apply(report, hardware, keys);
+    }
+
+    bool joystick_enabled() const { return joystick_enabled_; }
+
+    // The joystick a report holds, as stick_bits's kStick bits.
+    static u8 stick_of(const u8 (&report)[kReportBytes]) {
+        const u8* slots = report + 2;
+        const bool fire = (report[0] & kModRCtrl) != 0 || holds(slots, kUsageSpace);
+        return static_cast<u8>((holds(slots, kUsageUp) ? kStickUp : 0) |
+                               (holds(slots, kUsageDown) ? kStickDown : 0) |
+                               (holds(slots, kUsageLeft) ? kStickLeft : 0) |
+                               (holds(slots, kUsageRight) ? kStickRight : 0) |
+                               (fire ? kStickFire : 0));
+    }
+
+    // Holds the switches of stick, and no others, in port 2.
+    static void move_stick(u8 stick, AmigaHardware& hardware) {
+        hardware.set_joystick((stick & kStickUp) != 0, (stick & kStickDown) != 0,
+                              (stick & kStickLeft) != 0, (stick & kStickRight) != 0);
+        hardware.set_joystick_fire((stick & kStickFire) != 0);
     }
 
 private:
@@ -92,18 +113,7 @@ private:
         for (usize k = 0; k < count; ++k) {
             hardware.keyboard_key(events[k].code);
         }
-        const u8* slots = report + 2;
-        hardware.set_joystick(joystick_enabled_ && holds(slots, kUsageUp),
-                              joystick_enabled_ && holds(slots, kUsageDown),
-                              joystick_enabled_ && holds(slots, kUsageLeft),
-                              joystick_enabled_ && holds(slots, kUsageRight));
-        hardware.set_joystick_fire(joystick_enabled_ &&
-                                   ((report[0] & kModRCtrl) != 0 || holds(slots, kUsageSpace)));
-    }
-
-    void release(AmigaHardware& hardware) {
-        hardware.set_joystick(false, false, false, false);
-        hardware.set_joystick_fire(false);
+        move_stick(joystick_enabled_ ? stick_of(report) : u8{0}, hardware);
     }
 
     static bool holds(const u8* slots, u8 usage) {

@@ -172,6 +172,10 @@ u64 usb_input_last_us();
 // Whether the last keyboard report queued had a key or a modifier down.
 bool usb_keys_held();
 
+// What the keyboards hold down now, as one boot report; no queued report is
+// taken. Only the boot processor's timer interrupt may call it.
+void usb_keys_down(u8 report[8]);
+
 // Returns true while a configured USB boot mouse is Ready, or a PS/2 or dev
 // link mouse.
 bool usb_mouse_present();
