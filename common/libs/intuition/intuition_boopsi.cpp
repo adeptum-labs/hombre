@@ -120,6 +120,11 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             const Block top = top_request(window);
             return top.window == 0 || top.requester == requester;
         };
+        // The hit test of a gadget before may have ended the requester or
+        // opened another over it.
+        if (requester != w.requester || !still_front()) {
+            return false;
+        }
         const u32 info = make_gadget_info(window, requester);
         const u32 point = pack_point(clamp_i32(wx, box.x0, box.x1) - box.x0, wy - box.y0);
         const u32 test[] = {ndk::GM_HITTEST, info, point};

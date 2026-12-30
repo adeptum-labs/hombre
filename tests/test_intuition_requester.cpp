@@ -235,6 +235,7 @@ struct InputSpy {
     u32 goinactive_count = 0;
     u32 abort_count = 0;
     u32 end_requester = 0;
+    bool end_on_hit = false;
     u32 window = 0;
     u32 wheel_count = 0;
     u32 wheel_requester = 0;
@@ -294,7 +295,7 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         }
     }
     s.events.push_back(seen);
-    if (method == GM_HITTEST) {
+    if (method == GM_HITTEST && !s.end_on_hit) {
         return s.hit ? GMR_GADGETHIT : 0;
     }
     if (method == GM_GOACTIVE) {
@@ -320,6 +321,9 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         s.rig->cpu().a[0] = requester;
         s.rig->cpu().a[1] = s.window;
         s.rig->call(Base::Intuition, intuition_lvo::EndRequest);
+    }
+    if (method == GM_HITTEST) {
+        return s.hit ? GMR_GADGETHIT : 0;
     }
     return result;
 }
@@ -1847,6 +1851,119 @@ void a_custom_gadget_can_end_its_requester_from_handle_input() {
     r.intuition.boopsi().dispose_object(gadget);
 }
 
+// A hit test that ends the requester, whatever it answers, ends the press:
+// no gadget further on in the ended requester hears of it.
+void a_hit_test_that_ends_its_requester_ends_the_press() {
+    for (const bool hit : {false, true}) {
+        RequesterRig q;
+        GfxRig& r = q.r;
+        InputSpy under_spy;
+        InputSpy spy;
+        const std::initializer_list<std::pair<u32, u32>> place = {
+            {GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14}};
+        const u32 under = spy_gadget(q, under_spy, "requesterunderspy", place);
+        const u32 gadget = spy_gadget(q, spy, "requesterhitendspy", place);
+        const u32 first = r.get32(q.req + 16);
+        attach_requester_gadget(q, under);
+        attach_requester_gadget(q, gadget);
+        spy.hit = hit;
+        spy.end_on_hit = true;
+        spy.end_requester = q.req;
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+
+        q.press(35, 24);
+        CHECK_EQ(spy.events.size(), 1u);
+        CHECK(under_spy.events.empty());
+        CHECK(!r.intuition.gadget_active(gadget));
+        CHECK(!r.intuition.gadget_active(under));
+        q.release(35, 24);
+        q.hears(RequesterRig::kReqClear, 0);
+        q.hears_nothing();
+        r.put32(q.req + 16, first);
+        r.intuition.boopsi().dispose_object(gadget);
+        r.intuition.boopsi().dispose_object(under);
+    }
+}
+
+// Request of a requester that is active already does nothing, so what it
+// covers and its layer are kept, and given back, once.
+void a_requester_is_active_once() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    q.request(q.req);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.hears(RequesterRig::kReqClear, 0);
+    const u32 before = r.exec.free_bytes();
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 layer = r.get32(q.req + 32);
+    r.cpu().a[0] = q.req;
+    r.cpu().a[1] = q.window;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 0u);
+    q.hears_nothing();
+    CHECK_EQ(r.get32(q.req + 32), layer);
+    CHECK_EQ(r.get32(q.req), 0u);
+    CHECK_EQ(r.get16(q.window + 44), 1u);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.get32(q.window + 36), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+// A window takes any number of requesters, and they may end in any order.
+void a_window_takes_many_requesters() {
+    constexpr u32 kCount = 100;
+    RequesterRig q(0);
+    GfxRig& r = q.r;
+    q.request(q.req);
+    q.end(q.req);
+    const u32 before = r.exec.free_bytes();
+    const u32 many = r.exec.raw_alloc(112 * kCount, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(many != 0);
+    for (u32 i = 0; i < kCount; ++i) {
+        r.put16(many + i * 112 + 8, 8);
+        r.put16(many + i * 112 + 10, 4);
+        q.request(many + i * 112);
+    }
+    CHECK_EQ(r.get16(q.window + 44), kCount);
+    for (u32 i = 0; i < kCount; ++i) {
+        q.end(many + (i * 37 % kCount) * 112);
+        CHECK_EQ(r.get16(q.window + 44), kCount - 1 - i);
+    }
+    CHECK_EQ(r.get32(q.window + 36), 0u);
+    r.exec.raw_free(many, 112 * kCount);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+// A requester that ends between BeginRefresh and EndRefresh takes its layer
+// with it: EndRefresh leaves the memory alone.
+void a_requester_may_end_during_a_refresh() {
+    constexpr u32 kSemaphoreOwner = 40;
+    RequesterRig q;
+    GfxRig& r = q.r;
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 layer = r.get32(q.req + 32);
+    r.cpu().a[0] = q.window;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::BeginRefresh), ExitReason::Halt);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    // The freed layer's memory, filled so that a write to it shows.
+    for (u32 at = 8; at < Layer_SIZEOF; at += 4) {
+        r.put32(layer + at, 0xA5A5A5A5);
+    }
+    r.cpu().a[0] = q.window;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::EndRefresh), ExitReason::Halt);
+    for (u32 at = 8; at < Layer_SIZEOF; at += 4) {
+        CHECK_EQ(r.get32(layer + at), 0xA5A5A5A5u);
+    }
+    const u32 window_layer = r.get32(r.get32(q.window + wd_RPort) + rp_Layer);
+    CHECK_EQ(r.get32(window_layer + ly_Lock + kSemaphoreOwner), 0u);
+}
+
 }
 
 int main() {
@@ -1880,5 +1997,9 @@ int main() {
     a_requester_aborts_its_active_custom_gadget();
     a_requester_blocks_a_window_custom_gadget();
     a_custom_gadget_can_end_its_requester_from_handle_input();
+    a_hit_test_that_ends_its_requester_ends_the_press();
+    a_requester_is_active_once();
+    a_window_takes_many_requesters();
+    a_requester_may_end_during_a_refresh();
     return check::finish("test_intuition_requester");
 }

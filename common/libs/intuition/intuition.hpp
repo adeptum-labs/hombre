@@ -2008,7 +2008,6 @@ private:
         u32 layer = 0;
         u32 layer_rp = 0;
     };
-    static constexpr u32 kMaxBlocks = 64;
     std::vector<Block> blocks_;
     bool blocked(u32 window) const;
     bool begin_request(u32 requester, u32 window);

@@ -756,7 +756,13 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         return false;
     }
     WindowRecord* rec = find_window_record(window);
-    if (rec == nullptr || !window_open(window) || blocks_.size() >= kMaxBlocks) {
+    // One that is active already would be linked to itself.
+    const auto in_use = [&]() {
+        return std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& other) {
+            return other.requester == requester;
+        });
+    };
+    if (rec == nullptr || !window_open(window) || in_use()) {
         return false;
     }
     // The window's gadgets, and those of an older requester, get no more keys.
@@ -893,7 +899,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     }
 
     rec = find_window_record(window);
-    if (rec == nullptr) {
+    if (rec == nullptr || in_use()) {
         return fail();
     }
     place_requester_layer(b, *rec, block);
@@ -1220,17 +1226,15 @@ void Intuition::end_request(u32 requester, u32 window) {
     }
     // Out of the chain that runs from wd_FirstRequest through OlderRequest.
     u32 link = window + wd_FirstRequest;
-    for (u32 step = 0; step < kMaxBlocks + 1; ++step) {
-        const u32 current = step == 0 ? b.r32(link) : b.r32(link + rq_OlderRequest);
-        if (current == 0 || !b.ok()) {
-            break;
-        }
+    u32 current = b.r32(link);
+    for (ListLoop loop; current != 0 && b.ok() && !loop.met(current);) {
+        const u32 older = b.r32(current + rq_OlderRequest);
         if (current == requester) {
-            b.w32(step == 0 ? link : link + rq_OlderRequest,
-                  b.r32(requester + rq_OlderRequest));
+            b.w32(link, older);
             break;
         }
-        link = current;
+        link = current + rq_OlderRequest;
+        current = older;
     }
     const u32 count = b.r16(window + wd_ReqCount);
     b.w16(window + wd_ReqCount, count != 0 ? count - 1 : 0);
@@ -1266,10 +1270,18 @@ void Intuition::free_requester_layer(const Block& block) {
         return;
     }
     Bus b(*machine_);
-    if (block.requester != 0) {
+    // One made active by a patch meanwhile keeps the layer it got then.
+    const bool active = std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& other) {
+        return other.requester == block.requester;
+    });
+    if (block.requester != 0 && !active) {
         b.w32(block.requester + rq_ReqLayer, 0);
     }
     forget_layer(block.layer);
+    // A refresh under way holds the layer no more.
+    for (Refresh& refresh : refreshes_) {
+        std::erase(refresh.locks, block.layer + ndk::ly_Lock);
+    }
     exec_->unwatch_semaphore(block.layer + ndk::ly_Lock);
     if (block.layer_rp != 0) {
         exec_->free_mem(block.layer_rp, ndk::RastPort_SIZEOF);
