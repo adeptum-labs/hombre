@@ -1518,7 +1518,8 @@ private:
     // Takes what was written into the screen's bitmap under the window into
     // its own bitmap, and points its RastPort and layer back at it.
     void unshare_screen_bitmap(WindowRecord& rec);
-    // The bitmap the window's gadgets draw in, as its own RastPort has it.
+    // The bitmap the window's gadgets draw in, as its own RastPort and its
+    // requesters' layers have it.
     void follow_window_bitmap(const WindowRecord& rec);
     void unshare_screen_windows(u32 screen);
     // Copies what was drawn through the window's layer into the window's
@@ -1552,7 +1553,8 @@ private:
     static bool keeps_pixels_of(const ScreenRecord& srec, const raster::Bitmap& dst);
     // Writes the window's box into its layers: the whole window into the
     // outer one and, for a GimmeZeroZero window, what lies inside the
-    // borders into the inner one. GZZWidth and GZZHeight follow.
+    // borders into the inner one, and the visible part of each of its
+    // requesters into that requester's layer. GZZWidth and GZZHeight follow.
     void place_layers(native::Bus& b, const WindowRecord& rec);
     // Writes where the pointer is into the IntuitionBase, the front screen
     // and each of its windows, relative to each one's corner, and to the
@@ -1994,14 +1996,17 @@ private:
     PointerShape sprite_pointer_{};
     // The windows a Request() blocks, with its Requester, until EndRequest:
     // a press in one reaches only the gadgets of its newest requester. The
-    // box is where the requester shows in the window, and saved a BitMap of
-    // what it covers, saved_bytes long with its planes.
+    // box is where the requester shows in the window, saved a BitMap of what
+    // it covers, saved_bytes long with its planes, and layer with layer_rp
+    // its layer and RastPort.
     struct Block {
         u32 window = 0;
         u32 requester = 0;
         Rect box{0, 0, -1, -1};
         u32 saved = 0;
         u32 saved_bytes = 0;
+        u32 layer = 0;
+        u32 layer_rp = 0;
     };
     static constexpr u32 kMaxBlocks = 64;
     std::vector<Block> blocks_;
@@ -2012,6 +2017,11 @@ private:
     void end_gadget_request(native::Bus& b, u32 window, u32 gadget);
     void drop_requests(u32 window);
     void free_saved(const Block& block);
+    void free_requester_layer(const Block& block);
+    void place_requester_layer(native::Bus& b, const WindowRecord& rec, const Block& block);
+    // Zeros the layer fields of every live GadgetInfo that uses layer, so
+    // none outlives the layer it draws through.
+    void forget_layer(u32 layer);
     // A Block goes by value to what draws it: a patch run on the way may end
     // or open a requester, which moves the list.
     void draw_requester(native::Bus& b, Block block);
@@ -2019,9 +2029,9 @@ private:
     // requester's corner and size.
     intuition_detail::WindowView request_view(native::Bus& b, const Block& block);
     // The size of the window's active requester, false when requester is not
-    // one of the window's.
+    // one of the window's. layer, when given, receives its layer.
     bool requester_size(native::Bus& b, u32 window, u32 requester, u16& width,
-                        u16& height) const;
+                        u16& height, u32* layer = nullptr) const;
     // The view a class works in from a GadgetInfo: its requester's size from
     // 0,0, or its window's.
     intuition_detail::WindowView gadget_info_view(native::Bus& b, u32 info);

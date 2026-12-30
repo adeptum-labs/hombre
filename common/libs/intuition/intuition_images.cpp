@@ -199,10 +199,12 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
     }
     u16 domain_width = 0;
     u16 domain_height = 0;
+    u32 requester_layer = 0;
     {
         Bus check(*machine_);
         if (requester != 0 &&
-            !requester_size(check, window, requester, domain_width, domain_height)) {
+            !requester_size(check, window, requester, domain_width, domain_height,
+                            &requester_layer)) {
             return 0;
         }
         if (!check.ok()) {
@@ -222,18 +224,23 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
     }
     if (requester != 0) {
         Bus check(*machine_);
-        if (!requester_size(check, window, requester, domain_width, domain_height)) {
+        if (!requester_size(check, window, requester, domain_width, domain_height,
+                            &requester_layer)) {
             exec_->free_mem(info, kGadgetInfoBytes);
             return 0;
         }
     }
     Bus b(*machine_);
     const u32 screen = b.r32(window + ndk::wd_WScreen);
+    const u32 layer =
+        requester != 0 && requester_layer != 0 ? requester_layer : rec->layer;
     b.w32(info + ndk::gi_Screen, screen);
     b.w32(info + ndk::gi_Window, window);
     b.w32(info + ndk::gi_Requester, requester);
     b.w32(info + ndk::gi_RastPort, rp);
-    b.w32(rp + ndk::rp_Layer, b.r32(rec->rp + ndk::rp_Layer));
+    b.w32(rp + ndk::rp_Layer,
+          requester != 0 && requester_layer != 0 ? requester_layer
+                                                 : b.r32(rec->rp + ndk::rp_Layer));
     b.w32(rp + ndk::rp_BitMap, b.r32(rec->rp + ndk::rp_BitMap));
     b.w32(rp + ndk::rp_Font, b.r32(rec->rp + ndk::rp_Font));
     b.w8(rp + ndk::rp_AlgoStyle, b.r8(rec->rp + ndk::rp_AlgoStyle));
@@ -241,7 +248,7 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
          {ndk::rp_TxHeight, ndk::rp_TxWidth, ndk::rp_TxBaseline, ndk::rp_TxSpacing}) {
         b.w16(rp + field, b.r16(rec->rp + field));
     }
-    b.w32(info + ndk::gi_Layer, rec->layer);
+    b.w32(info + ndk::gi_Layer, layer);
     const u16 width =
         requester != 0 ? domain_width : static_cast<u16>(b.r16(window + ndk::wd_Width));
     const u16 height =
@@ -265,6 +272,25 @@ void Intuition::free_gadget_info(u32 info) {
     if (info != 0 && exec_ != nullptr) {
         std::erase(gadget_infos_, info);
         exec_->free_mem(info, kGadgetInfoBytes);
+    }
+}
+
+void Intuition::forget_layer(u32 layer) {
+    if (layer == 0 || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    for (const u32 info : gadget_infos_) {
+        const u32 rp = b.r32(info + ndk::gi_RastPort);
+        if (b.r32(info + ndk::gi_Layer) != layer &&
+            (rp == 0 || b.r32(rp + ndk::rp_Layer) != layer)) {
+            continue;
+        }
+        b.w32(info + ndk::gi_Layer, 0);
+        if (rp != 0) {
+            b.w32(rp + ndk::rp_Layer, 0);
+            b.w32(rp + ndk::rp_BitMap, 0);
+        }
     }
 }
 

@@ -195,6 +195,11 @@ void Intuition::window_locks(LockSet& locks, u32 window) const {
             locks.add(layer + ndk::ly_Lock);
         }
     }
+    for (const Block& block : blocks_) {
+        if (block.window == window && block.layer != 0) {
+            locks.add(block.layer + ndk::ly_Lock);
+        }
+    }
     locks.add(graphics_->bitmap_lock(rec->bitmap));
 }
 

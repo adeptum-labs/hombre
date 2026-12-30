@@ -329,7 +329,8 @@ void Intuition::write_links() {
 
 // Writes the guest window list from the records, head first, and chains
 // the windows' layers in the screen's Layer_Info in the same order, front
-// to back: a GimmeZeroZero window's inner layer before its border layer.
+// to back: a window's requesters newest first, then a GimmeZeroZero
+// window's inner layer before its border layer.
 void Intuition::write_window_links(u32 screen) {
     ScreenRecord* srec = find_screen_record(screen);
     if (srec == nullptr) {
@@ -356,6 +357,11 @@ void Intuition::write_window_links(u32 screen) {
             return;
         }
         b.w32(window + ndk::wd_NextWindow, rec->next_window);
+        for (auto it = blocks_.rbegin(); it != blocks_.rend(); ++it) {
+            if (it->window == window && it->layer != 0) {
+                chain(it->layer);
+            }
+        }
         if (rec->inner_layer != 0) {
             chain(rec->inner_layer);
         }

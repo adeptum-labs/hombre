@@ -719,9 +719,20 @@ void Intuition::unshare_screen_bitmap(WindowRecord& rec) {
 void Intuition::follow_window_bitmap(const WindowRecord& rec) {
     Bus b(*machine_);
     const u32 bitmap = b.r32(rec.rp + ndk::rp_BitMap);
+    const u32 super = b.r32(rec.layer + ndk::ly_SuperBitMap);
     for (const u32 info : gadget_infos_) {
         if (b.r32(info + ndk::gi_Window) == rec.addr) {
             b.w32(b.r32(info + ndk::gi_RastPort) + ndk::rp_BitMap, bitmap);
+        }
+    }
+    for (const Block& block : blocks_) {
+        if (block.window == rec.addr && block.layer != 0) {
+            const u32 rp = block.layer_rp != 0 ? block.layer_rp
+                                               : b.r32(block.layer + ndk::ly_rp);
+            if (rp != 0) {
+                b.w32(rp + ndk::rp_BitMap, bitmap);
+            }
+            b.w32(block.layer + ndk::ly_SuperBitMap, super);
         }
     }
 }
@@ -950,8 +961,13 @@ void Intuition::on_damage(void* ctx, Machine&, u32 bitmap, u32 layer, const Rect
         if (srec.shown == bitmap) {
             if (layer != 0) {
                 for (const WindowRecord& wrec : self.window_records_) {
+                    const bool requester_layer =
+                        std::any_of(self.blocks_.begin(), self.blocks_.end(),
+                                    [&](const Block& block) {
+                                        return block.window == wrec.addr && block.layer == layer;
+                                    });
                     if (wrec.shares_screen_bitmap && wrec.screen == srec.addr &&
-                        wrec.layer == layer) {
+                        (wrec.layer == layer || wrec.inner_layer == layer || requester_layer)) {
                         self.take_window_drawing(wrec, rect);
                         self.compose(srec.addr, rect);
                         return;

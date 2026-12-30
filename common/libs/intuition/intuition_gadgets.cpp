@@ -118,10 +118,7 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         } else if (gtype == ndk::GTYP_BOOLGADGET) {
             draw_bool_gadget(b, window, w.rp, gadget);
         } else if (gtype == ndk::GTYP_CUSTOMGADGET) {
-            // TODO: a BOOPSI gadget in a requester is not drawn.
-            if (w.requester == 0) {
-                draw_custom_gadget(b, window, gadget);
-            }
+            draw_custom_gadget(b, window, gadget);
         } else if (gtype == ndk::GTYP_STRGADGET) {
             const Rect box = resolve_gadget_box(b, w, gadget);
             if ((b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GADTOOLS) == 0 &&

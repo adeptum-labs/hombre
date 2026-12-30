@@ -1199,10 +1199,17 @@ void Intuition::begin_refresh(u32 window) {
     Refresh held{window, exec_->this_task(), {}};
     LockSet locks(*exec_);
     locks.add(info);
-    for (const u32 layer : {rec->layer, rec->inner_layer}) {
+    const auto take_layer = [&](u32 layer) {
         if (layer != 0) {
             locks.add(layer + ndk::ly_Lock);
             held.locks.push_back(layer + ndk::ly_Lock);
+        }
+    };
+    take_layer(rec->layer);
+    take_layer(rec->inner_layer);
+    for (const Block& block : blocks_) {
+        if (block.window == window) {
+            take_layer(block.layer);
         }
     }
     if (!locks.obtain() || !window_open(window)) {

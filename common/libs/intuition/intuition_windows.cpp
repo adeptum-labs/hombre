@@ -1148,7 +1148,7 @@ void Intuition::detach_window(u32 window) {
     if (string_.window == window) {
         string_ = ActiveString{};
     }
-    std::erase_if(blocks_, [&](const Block& block) { return block.window == window; });
+    drop_requests(window);
     if (menu_.active && menu_.window == window) {
         leave_menu_mode();
     }
@@ -1176,7 +1176,6 @@ void Intuition::detach_window(u32 window) {
             other.menus_from = 0;
         }
     }
-    drop_requests(window);
     drop_changes(window);
     std::erase(windows_, window);
     WindowRecord* rec = find_window_record(window);
@@ -1236,6 +1235,10 @@ void Intuition::destroy_window(u32 window) {
             }
         }
         write_window_links(screen);
+    }
+    forget_layer(rec->layer);
+    if (rec->inner_layer != 0) {
+        forget_layer(rec->inner_layer);
     }
     // Those waiting for the window's layers go on without them.
     exec_->unwatch_semaphore(rec->layer + ndk::ly_Lock);

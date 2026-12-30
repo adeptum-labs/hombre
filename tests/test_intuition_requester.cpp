@@ -158,22 +158,27 @@ struct SeenInfo {
     u32 y0 = 0;
     u32 x1 = 0;
     u32 y1 = 0;
+    u32 layer = 0;
+    u32 rp_layer = 0;
+    u32 initial = 0;
 };
 
 struct InfoSpy {
     GfxRig* rig = nullptr;
     Boopsi* boopsi = nullptr;
     std::vector<SeenInfo> seen;
+    std::vector<u32> methods;
 };
 
 u32 info_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     InfoSpy& s = *static_cast<InfoSpy*>(ctx);
     native::Bus b(s.rig->machine);
     const u32 method = b.r32(msg);
+    s.methods.push_back(method);
     u32 info = 0;
     if (method == OM_SET) {
         info = b.r32(msg + 8);
-    } else if (method == 0x7777) {
+    } else if (method == GM_LAYOUT || method == GM_RENDER || method == 0x7777) {
         info = b.r32(msg + 4);
     } else {
         return s.boopsi->call_super(cl, object, msg);
@@ -187,10 +192,17 @@ u32 info_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         seen.y0 = b.r16(info + gi_Domain + 2);
         seen.x1 = b.r16(info + gi_Domain + 4);
         seen.y1 = b.r16(info + gi_Domain + 6);
+        seen.layer = b.r32(info + gi_Layer);
+        const u32 rp = b.r32(info + gi_RastPort);
+        seen.rp_layer = rp != 0 ? b.r32(rp + rp_Layer) : 0;
+        seen.initial = method == GM_LAYOUT ? b.r32(msg + 8) : 0;
     }
     s.seen.push_back(seen);
     if (method == OM_SET) {
         return s.boopsi->call_super(cl, object, msg);
+    }
+    if (method == GM_LAYOUT || method == GM_RENDER) {
+        return 0;
     }
     return 0x1234;
 }
@@ -1170,6 +1182,249 @@ void gadget_classes_resolve_requester_boxes_from_the_info() {
     bo.dispose_object(button);
 }
 
+void a_requester_layer_clips_and_moves_its_boopsi_gadgets() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 fill = bo.new_object(
+        bo.find_class_named("fillrectclass"), 0,
+        r.tags(kData + 0x700, {{IA_Width, 40}, {IA_Height, 10}, {IA_FGPen, 2}, {TAG_DONE, 0}}));
+    const u32 button = bo.new_object(
+        bo.find_class_named("buttongclass"), 0,
+        r.tags(kData + 0x740, {{GA_Left, 140}, {GA_Top, 10}, {GA_Width, 40}, {GA_Height, 10},
+                               {GA_Image, fill}, {TAG_DONE, 0}}));
+    CHECK(fill != 0 && button != 0);
+    const u32 first = r.get32(q.req + 16);
+    r.put32(button + gg_NextGadget, first);
+    r.put32(q.req + 16, button);
+    const u32 outside = q.pixel(160, 12);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    CHECK_EQ(r.get32(layer + ly_Window), q.window);
+    CHECK_EQ(r.get16(layer + ly_MinX), 70u);
+    CHECK_EQ(r.get16(layer + ly_MinY), 70u);
+    CHECK_EQ(r.get16(layer + ly_MaxX), 229u);
+    CHECK_EQ(r.get16(layer + ly_MaxY), 149u);
+    const u32 layer_rp = r.get32(layer + ly_rp);
+    CHECK(layer_rp != 0);
+    CHECK_EQ(r.get32(layer_rp + rp_Layer), layer);
+    CHECK_EQ(r.get32(layer_rp + rp_BitMap), r.get32(r.get32(q.window + wd_RPort) + rp_BitMap));
+    const u32 screen = r.get32(q.window + wd_WScreen);
+    CHECK_EQ(r.get32(screen + sc_LayerInfo + li_top_layer), layer);
+    CHECK_EQ(q.pixel(139, 12), 3u);
+    CHECK_EQ(q.pixel(145, 12), 2u);
+    CHECK_EQ(q.pixel(159, 12), 2u);
+    CHECK_EQ(q.pixel(160, 12), outside);
+    CHECK_EQ(q.pixel(165, 12), outside);
+
+    r.cpu().a[0] = q.window;
+    r.cpu().d[0] = 30;
+    r.cpu().d[1] = 20;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::MoveWindow), ExitReason::Halt);
+    CHECK_EQ(r.get16(layer + ly_MinX), 100u);
+    CHECK_EQ(r.get16(layer + ly_MinY), 90u);
+    CHECK_EQ(r.get16(layer + ly_MaxX), 259u);
+    CHECK_EQ(r.get16(layer + ly_MaxY), 169u);
+    const u32 rp = r.get32(q.window + wd_RPort);
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = 3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetAPen), ExitReason::Halt);
+    r.cpu().a[1] = rp;
+    r.cpu().d[0] = 160;
+    r.cpu().d[1] = 30;
+    r.cpu().d[2] = 179;
+    r.cpu().d[3] = 39;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::RectFill), ExitReason::Halt);
+    CHECK_EQ(q.pixel(145, 12), 3u);
+    r.cpu().a[0] = button;
+    r.cpu().a[1] = q.window;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+    CHECK_EQ(q.pixel(145, 12), 2u);
+    CHECK_EQ(q.pixel(159, 12), 2u);
+    CHECK_EQ(q.pixel(160, 12), outside);
+
+    CHECK(r.intuition.window_limits(q.window, 40, 40, 600, 400));
+    r.intuition.size_window_to(q.window, 140, 80);
+    CHECK_EQ(r.get16(q.window + wd_Width), 140u);
+    CHECK_EQ(r.get16(layer + ly_MaxX), 219u);
+    CHECK_EQ(r.get16(layer + ly_MaxY), 149u);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    CHECK_EQ(r.get32(screen + sc_LayerInfo + li_top_layer),
+             r.get32(r.get32(q.window + wd_RPort) + rp_Layer));
+    r.put32(q.req + 16, first);
+    bo.dispose_object(button);
+    bo.dispose_object(fill);
+}
+
+void a_requester_lays_out_then_renders_its_boopsi_gadgets() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    InfoSpy spy;
+    spy.rig = &r;
+    spy.boopsi = &bo;
+    const u32 cl =
+        bo.make_native_class("requesterlayoutspy", bo.gadget_class(), 0, info_spy_dispatch, &spy);
+    CHECK(cl != 0);
+    const u32 gadget = bo.new_object(
+        cl, 0,
+        r.tags(kData + 0x780, {{GA_RelWidth, static_cast<u32>(-20)}, {GA_Height, 10},
+                               {TAG_DONE, 0}}));
+    CHECK(gadget != 0);
+    spy.methods.clear();
+    spy.seen.clear();
+    const u32 first = r.get32(q.req + 16);
+    r.put32(gadget + gg_NextGadget, first);
+    r.put32(q.req + 16, gadget);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK(spy.methods == (std::vector<u32>{GM_LAYOUT, GM_RENDER}));
+    CHECK_EQ(spy.seen.size(), 2u);
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK_EQ(spy.seen[0].initial, 1u);
+    CHECK_EQ(spy.seen[0].layer, layer);
+    CHECK_EQ(spy.seen[0].rp_layer, layer);
+    CHECK_EQ(spy.seen[1].requester, q.req);
+    CHECK_EQ(spy.seen[1].x1, 160u);
+    CHECK_EQ(spy.seen[1].y1, 80u);
+    CHECK_EQ(spy.seen[1].layer, layer);
+    CHECK_EQ(spy.seen[1].rp_layer, layer);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    bo.dispose_object(gadget);
+}
+
+void a_requester_gadget_info_forgets_a_layer_that_is_freed() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    const u32 info = r.intuition.make_gadget_info(q.window, q.req);
+    const u32 window_info = r.intuition.make_gadget_info(q.window);
+    CHECK(info != 0 && window_info != 0);
+    const u32 rp = r.get32(info + gi_RastPort);
+    const u32 window_layer = r.get32(window_info + gi_Layer);
+    CHECK_EQ(r.get32(info + gi_Layer), layer);
+    CHECK_EQ(r.get32(rp + rp_Layer), layer);
+    CHECK_EQ(r.get32(rp + rp_BitMap), r.get32(r.get32(q.window + wd_RPort) + rp_BitMap));
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    CHECK_EQ(r.get32(info + gi_Layer), 0u);
+    CHECK_EQ(r.get32(rp + rp_Layer), 0u);
+    CHECK_EQ(r.get32(rp + rp_BitMap), 0u);
+    CHECK_EQ(r.get32(window_info + gi_Layer), window_layer);
+    r.intuition.free_gadget_info(info);
+    r.intuition.free_gadget_info(window_info);
+}
+
+void a_requester_layer_is_freed_on_end_close_and_task_end() {
+    {
+        RequesterRig q;
+        GfxRig& r = q.r;
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        q.end(q.req);
+        q.hears(RequesterRig::kReqClear, 0);
+        const u32 baseline = r.exec.free_bytes();
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        CHECK(r.get32(q.req + 32) != 0);
+        q.end(q.req);
+        q.hears(RequesterRig::kReqClear, 0);
+        CHECK_EQ(r.get32(q.req + 32), 0u);
+        CHECK_EQ(r.exec.free_bytes(), baseline);
+    }
+    for (const bool task_end : {false, true}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+        const u32 screen = open_new(r, kNewScreen);
+        CHECK(screen != 0);
+        put_new_window(r, kNewWindow, 10, 20, 100, 60, WFLG_ACTIVATE, 0, 0, 0);
+        const u32 keeper = open_win(r, kNewWindow);
+        CHECK(keeper != 0);
+        const u32 baseline = r.exec.free_bytes();
+        put_new_window(r, kNewWindow, 50, 50, 200, 100, WFLG_ACTIVATE, 0, 0, 0);
+        const u32 window = open_win(r, kNewWindow);
+        CHECK(window != 0);
+        const u32 req = kBuffer + 0x180;
+        r.cpu().a[0] = req;
+        r.call(Base::Intuition, intuition_lvo::InitRequester);
+        r.put16(req + 4, 20);
+        r.put16(req + 6, 20);
+        r.put16(req + 8, 160);
+        r.put16(req + 10, 80);
+        r.put8(req + 30, 2);
+        r.cpu().a[0] = req;
+        r.cpu().a[1] = window;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 1u);
+        CHECK(r.get32(req + 32) != 0);
+        if (task_end) {
+            r.intuition.reclaim_owned_by(r.exec.this_task(), keeper, screen);
+        } else {
+            r.cpu().a[0] = window;
+            CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseWindow), ExitReason::Halt);
+        }
+        CHECK(!r.intuition.window_open(window));
+        CHECK_EQ(r.get32(req + 32), 0u);
+        CHECK_EQ(r.exec.free_bytes(), baseline);
+    }
+}
+
+void a_requester_layer_is_freed_when_request_has_no_memory() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const u32 before = r.exec.free_bytes();
+    std::vector<u32> big;
+    for (;;) {
+        const u32 at = r.exec.raw_alloc(4096, MEMF_PUBLIC);
+        if (at == 0) {
+            break;
+        }
+        big.push_back(at);
+    }
+    std::vector<u32> tail;
+    for (;;) {
+        const u32 at = r.exec.raw_alloc(160, MEMF_PUBLIC);
+        if (at == 0) {
+            break;
+        }
+        tail.push_back(at);
+    }
+    r.cpu().a[0] = q.req;
+    r.cpu().a[1] = q.window;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::Request), 0u);
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    CHECK_EQ(r.get16(q.req + 28) & 0x2000, 0u);
+    CHECK_EQ(r.get32(q.window + 36), 0u);
+    for (const u32 at : tail) {
+        r.exec.raw_free(at, 160);
+    }
+    for (const u32 at : big) {
+        r.exec.raw_free(at, 4096);
+    }
+    CHECK_EQ(r.exec.free_bytes(), before);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK(r.get32(q.req + 32) != 0);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 }
 
 int main() {
@@ -1192,5 +1447,10 @@ int main() {
     a_gadget_info_knows_its_requester();
     gadget_attributes_and_methods_carry_the_requester_info();
     gadget_classes_resolve_requester_boxes_from_the_info();
+    a_requester_layer_clips_and_moves_its_boopsi_gadgets();
+    a_requester_lays_out_then_renders_its_boopsi_gadgets();
+    a_requester_gadget_info_forgets_a_layer_that_is_freed();
+    a_requester_layer_is_freed_on_end_close_and_task_end();
+    a_requester_layer_is_freed_when_request_has_no_memory();
     return check::finish("test_intuition_requester");
 }

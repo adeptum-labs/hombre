@@ -793,6 +793,50 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     }
     const bool shown = block.box.x1 >= block.box.x0 && block.box.y1 >= block.box.y0;
 
+    const u32 layer = exec_->alloc_mem(kWindowLayerBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (layer == 0) {
+        return false;
+    }
+    const u32 layer_rp =
+        exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (layer_rp == 0) {
+        exec_->free_mem(layer, kWindowLayerBytes);
+        return false;
+    }
+    block.layer = layer;
+    block.layer_rp = layer_rp;
+    exec_->watch_semaphore(layer + ndk::ly_Lock);
+    const auto fail = [&]() {
+        free_saved(block);
+        free_requester_layer(block);
+        return false;
+    };
+    // A patch on AllocMem may have closed the window.
+    rec = find_window_record(window);
+    if (rec == nullptr || !window_open(window)) {
+        return fail();
+    }
+    graphics_->init_rastport(layer_rp);
+    rec = find_window_record(window);
+    if (rec == nullptr || !window_open(window)) {
+        return fail();
+    }
+    b.w32(layer + ndk::ly_rp, layer_rp);
+    b.w32(layer + ndk::ly_DamageList, layer + ndk::Layer_SIZEOF);
+    b.w16(layer + ndk::ly_Flags, ndk::LAYERSMART);
+    b.w32(layer + ndk::ly_LayerInfo, rec->screen + ndk::sc_LayerInfo);
+    b.w32(layer + ndk::ly_Window, window);
+    b.w32(layer + ndk::ly_SuperBitMap, b.r32(rec->layer + ndk::ly_SuperBitMap));
+    for (u32 at = 0; at < ndk::RastPort_SIZEOF; at += 4) {
+        b.w32(layer_rp + at, b.r32(rec->rp + at));
+    }
+    b.w32(layer_rp + ndk::rp_Layer, layer);
+    b.w32(layer_rp + ndk::rp_BitMap, b.r32(rec->rp + ndk::rp_BitMap));
+    place_requester_layer(b, *rec, block);
+    if (!b.ok()) {
+        return fail();
+    }
+
     // What the box covers, in a BitMap of the window's depth. What was
     // written into the screen's bitmap under the window is taken into its
     // bitmap first, so the saved box holds what shows.
@@ -825,40 +869,54 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         }
     } else if (shown && depth != 0 && depth <= 8) {
         block.saved = exec_->alloc_mem(bytes, ndk::MEMF_CHIP | kDisplayMemory);
+        if (block.saved != 0) {
+            block.saved_bytes = bytes;
+        }
     }
     // A patch on AllocMem may have closed the window.
     rec = find_window_record(window);
     if (rec == nullptr) {
-        free_saved(block);
-        return false;
+        return fail();
     }
     if (block.saved != 0 && graphics_->deep(block.saved) == nullptr) {
-        block.saved_bytes = bytes;
         init_planar_bitmap(b, block.saved, bpr, static_cast<u32>(box_h), depth,
                            block.saved + ndk::BitMap_SIZEOF);
         graphics_->blt_bitmap(rec->bitmap, block.box.x0, block.box.y0, block.saved, 0, 0, box_w,
                               box_h, 0xC0, 0xFF);
     }
 
-    if (find_window_record(window) == nullptr) {
-        free_saved(block);
-        return false;
+    rec = find_window_record(window);
+    if (rec == nullptr) {
+        return fail();
     }
+    place_requester_layer(b, *rec, block);
     b.w32(requester + rq_OlderRequest, b.r32(window + wd_FirstRequest));
     b.w32(window + wd_FirstRequest, requester);
     b.w16(window + wd_ReqCount, b.r16(window + wd_ReqCount) + 1);
     b.w32(requester + rq_RWindow, window);
-    b.w32(requester + rq_ReqLayer, 0);
+    b.w32(requester + rq_ReqLayer, layer);
     b.w16(requester + rq_Flags, flags | kReqActive);
     if (!b.ok()) {
-        free_saved(block);
-        return false;
+        return fail();
     }
     blocks_.push_back(block);
-    if (shown) {
-        draw_requester(b, blocks_.back());
+    if (const WindowRecord* now = find_window_record(window)) {
+        write_window_links(now->screen);
     }
-    post_intuimessage(window, kIdcmpReqSet, 0);
+    const auto active = [&]() {
+        return std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& other) {
+            return other.window == window && other.requester == requester;
+        });
+    };
+    if (shown) {
+        layout_gadgets(b, window, b.r32(requester + rq_ReqGadget), kAllGadgets, true);
+        if (active()) {
+            draw_requester(b, block);
+        }
+    }
+    if (active()) {
+        post_intuimessage(window, kIdcmpReqSet, 0);
+    }
     return true;
 }
 
@@ -914,7 +972,7 @@ WindowView Intuition::request_view(Bus& b, const Block& block) {
 }
 
 bool Intuition::requester_size(Bus& b, u32 window, u32 requester, u16& width,
-                               u16& height) const {
+                               u16& height, u32* layer) const {
     if (window == 0 || requester == 0) {
         return false;
     }
@@ -930,6 +988,9 @@ bool Intuition::requester_size(Bus& b, u32 window, u32 requester, u16& width,
         const i32 h = it->box.y1 - it->box.y0 + 1;
         width = static_cast<u16>(w > 0 ? w : 0);
         height = static_cast<u16>(h > 0 ? h : 0);
+        if (layer != nullptr) {
+            *layer = it->layer;
+        }
         return true;
     }
     return false;
@@ -1131,6 +1192,9 @@ void Intuition::end_request(u32 requester, u32 window) {
     }
     const Block block = *found;
     blocks_.erase(found);
+    if (const WindowRecord* now = find_window_record(window)) {
+        write_window_links(now->screen);
+    }
     if (pressed_gadget_ == GadgetKind::Requester && pressed_gadget_window_ == window) {
         pressed_gadget_ = GadgetKind::None;
         pressed_gadget_window_ = 0;
@@ -1162,6 +1226,7 @@ void Intuition::end_request(u32 requester, u32 window) {
     const u32 count = b.r16(window + wd_ReqCount);
     b.w16(window + wd_ReqCount, count != 0 ? count - 1 : 0);
     b.w16(requester + rq_Flags, b.r16(requester + rq_Flags) & ~kReqActive);
+    free_requester_layer(block);
     post_intuimessage(window, kIdcmpReqClear, 0);
 }
 
@@ -1187,14 +1252,35 @@ void Intuition::free_saved(const Block& block) {
     }
 }
 
+void Intuition::free_requester_layer(const Block& block) {
+    if (block.layer == 0 || exec_ == nullptr || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    if (block.requester != 0) {
+        b.w32(block.requester + rq_ReqLayer, 0);
+    }
+    forget_layer(block.layer);
+    exec_->unwatch_semaphore(block.layer + ndk::ly_Lock);
+    if (block.layer_rp != 0) {
+        exec_->free_mem(block.layer_rp, ndk::RastPort_SIZEOF);
+    }
+    exec_->free_mem(block.layer, kWindowLayerBytes);
+}
+
 // A window that closes takes its requesters with it, unreplied.
 void Intuition::drop_requests(u32 window) {
-    // Each leaves the list before its bitmap is freed, which a patch may run.
+    // Each leaves the list before its bitmap and layer are freed, which a
+    // patch may run.
     for (Block block = top_request(window); block.window != 0; block = top_request(window)) {
         std::erase_if(blocks_, [&](const Block& other) {
             return other.window == window && other.requester == block.requester;
         });
+        if (const WindowRecord* rec = find_window_record(window)) {
+            write_window_links(rec->screen);
+        }
         free_saved(block);
+        free_requester_layer(block);
     }
     if (pressed_gadget_ == GadgetKind::Requester && pressed_gadget_window_ == window) {
         pressed_gadget_ = GadgetKind::None;
