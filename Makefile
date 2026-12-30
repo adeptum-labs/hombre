@@ -357,7 +357,7 @@ FAULT_TESTS := 1 2 3 4 5 6
         check-backdrops check-pngicons check-listview check-multiview check-datatypes check-image-datatypes check-save24 \
         check-copy check-archives check-archives-damage check-archives-monitor check-nexus7 check-toki check-archives-real check-nofastmem check-patch-selftest check-patching check-layers check-usb-storage check-usb-ehci \
         check-usb-browse check-usb-hotplug check-ide \
-        test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input check-devlink-shot \
+        test check-devlink-tool check-devlink check-devlink-saddisk check-devlink-input check-devlink-shot check-lowlevel \
         test-dms iso \
         test-m68k clean
 
@@ -3975,6 +3975,25 @@ check-devlink-input: image image-fault6 $(TEST_DISK) $(M68K_HUNKS)
 	    --run-after "failsafe: F12 opens the monitor" "$(DEVLINK_TOOL) key f12" \
 	    "failsafe: the system stopped" "devlink: input from test-pc" "monitor: open"
 	rm -f $(BUILD)/devlink-fault.img
+
+# AmigaOS 3.1's lowlevel.library, from the user's own copy, reads the
+# joystick in port 2 from the keys, which are typed as well.
+ifneq ($(strip $(LOWLEVEL)),)
+check-lowlevel: image $(TEST_DISK) $(M68K_HUNKS)
+	$(call devlink_pair)
+	$(BOOT_CHECK) --disk $(TEST_DISK) --boot-usb-file $(BUILD)/devlink-stick.img \
+	    --hostfwd tcp::$(DEVLINK_PORT)-:6510 \
+	    --run-after "shell: ready" \
+	      "$(DEVLINK_TOOL) put '$(LOWLEVEL)' RAM:lowlevel.library && sleep 1 && $(DEVLINK_TOOL) type --enter 'joytest lowlevel'" \
+	    --run-after "joytest: ready" \
+	      "sleep 1 && $(DEVLINK_TOOL) script -e 'key left:500; wait 1; key space:500; wait 1; joy 2 fire2:500'" \
+	    --absent "panic:" --absent "joytest: no lowlevel.library" \
+	    "joytest: port 2 left" "joytest: port 2 fire" "joytest: done" \
+	    "m68k: C:joytest returned 0"
+else
+check-lowlevel:
+	@echo "set LOWLEVEL=<path to lowlevel.library of a Workbench 3.1 disk>" >&2; exit 1
+endif
 
 # A shot over the dev link shows what QEMU's own screen holds at the same
 # moment: at the sad disk, with the monitor open there, while spritetest

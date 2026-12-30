@@ -32,7 +32,9 @@
 | shell it runs in has the keys. "busy" opens the window, spins on JOY1DAT
 | under Forbid until the stick moves, and prints the move. "gameport" reads
 | the stick in port 2 through gameport.device, with a window that has the
-| keys, until its second button goes down.
+| keys, until its second button goes down. "lowlevel" reads port 2 through
+| lowlevel.library's ReadJoyPort, from LIBS: or RAM:, until the second
+| button goes down.
 |
 | Returns 0 when Esc was released, 5 after the 30 seconds, or 20 when the
 | keyboard could not be taken.
@@ -56,6 +58,7 @@
         .set    DeleteIORequest, -660
         .set    CreateMsgPort, -666
         .set    DeleteMsgPort, -672
+        .set    ReadJoyPort, -30
 
         .set    io_Command, 28
         .set    io_Error, 31
@@ -118,6 +121,8 @@ _start:
         beq     busy_mode
         cmpi.b  #'g',mode
         beq     gameport_mode
+        cmpi.b  #'l',mode
+        beq     lowlevel_mode
         lea     ciaaname(%pc),%a1
         jsr     OpenResource(%a6)
         lea     noresource(%pc),%a0
@@ -339,6 +344,83 @@ gameport_fail:
         lea     msg_nogp(%pc),%a0
         moveq   #msg_nogp_end-msg_nogp,%d3
         bra     say_fail
+
+| Reads the stick in port 2 through lowlevel.library, from LIBS: and then
+| from RAM:, with a window that has the keys, until its second button goes
+| down. A4 is the library.
+lowlevel_mode:
+        bsr     open_window
+        tst.l   window
+        beq     fail
+        movea.l 4.w,%a6
+        lea     lowlevelname(%pc),%a1
+        moveq   #40,%d0
+        jsr     OpenLibrary(%a6)
+        tst.l   %d0
+        bne.s   1f
+        lea     lowlevelram(%pc),%a1
+        moveq   #40,%d0
+        jsr     OpenLibrary(%a6)
+        tst.l   %d0
+        bne.s   1f
+        bsr     close_window
+        lea     msg_nolow(%pc),%a0
+        moveq   #msg_nolow_end-msg_nolow,%d3
+        bra     say_fail
+1:      movea.l %d0,%a4
+        lea     msg_ready(%pc),%a0
+        moveq   #msg_ready_end-msg_ready,%d3
+        bsr     say
+        moveq   #0,%d6
+        move.w  #TURNS-1,%d7
+2:      moveq   #1,%d1
+        movea.l %a5,%a6
+        jsr     Delay(%a6)
+        moveq   #1,%d0
+        movea.l %a4,%a6
+        jsr     ReadJoyPort(%a6)
+        bsr     lowlevel_bits
+        move.b  %d6,%d0
+        move.b  %d1,%d6
+        moveq   #'2',%d2
+        bsr     report_port
+        btst    #5,%d6
+        bne.s   3f
+        dbra    %d7,2b
+3:      movea.l %a4,%a1
+        movea.l 4.w,%a6
+        jsr     CloseLibrary(%a6)
+        bra     finish
+
+| D0 is what ReadJoyPort gave: D1 holds its directions and buttons as the
+| UP, DOWN, LEFT, RIGHT, FIRE and FIRE2 bits, and nothing when its top four
+| bits do not say a joystick. D2 is the type on the way.
+lowlevel_bits:
+        moveq   #0,%d1
+        move.l  %d0,%d2
+        swap    %d2
+        andi.w  #0xF000,%d2
+        cmpi.w  #0x3000,%d2
+        bne.s   1f
+        btst    #3,%d0
+        beq.s   2f
+        ori.b   #UP,%d1
+2:      btst    #2,%d0
+        beq.s   3f
+        ori.b   #DOWN,%d1
+3:      btst    #1,%d0
+        beq.s   4f
+        ori.b   #LEFT,%d1
+4:      btst    #0,%d0
+        beq.s   5f
+        ori.b   #RIGHT,%d1
+5:      btst    #22,%d0
+        beq.s   6f
+        ori.b   #FIRE,%d1
+6:      btst    #23,%d0
+        beq.s   1f
+        ori.b   #FIRE2,%d1
+1:      rts
 
 | Opens the window that has the keys; window holds it, 0 when it failed.
 open_window:
@@ -568,6 +650,8 @@ ciaaname:       .asciz  "ciaa.resource"
 intuitionname:  .asciz  "intuition.library"
 interruptname:  .asciz  "joytest"
 gameportname:   .asciz  "gameport.device"
+lowlevelname:   .asciz  "lowlevel.library"
+lowlevelram:    .asciz  "RAM:lowlevel.library"
 noresource:     .ascii  "joytest: no ciaa.resource\n"
 noresource_end:
 cannottake:     .ascii  "joytest: cannot take the keyboard\n"
@@ -584,6 +668,8 @@ msg_gpleft:     .ascii  "joytest: gameport left\n"
 msg_gpleft_end:
 msg_nogp:       .ascii  "joytest: no gameport.device\n"
 msg_nogp_end:
+msg_nolow:      .ascii  "joytest: no lowlevel.library\n"
+msg_nolow_end:
         .even
 
         .data

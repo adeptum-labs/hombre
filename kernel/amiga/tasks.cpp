@@ -157,6 +157,7 @@ void task_host_poll(void*) {
         return;
     }
     poll_theme();
+    graphics.count_frame();
     intuition.flush_palette();
     poll_mouse();
     poll_keys();

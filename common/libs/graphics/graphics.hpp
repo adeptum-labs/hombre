@@ -79,6 +79,10 @@ public:
     // helper: writes the library's own state
     void publish_video_standard();
 
+    // Keeps GfxBase's count of the vertical blanks, for the kernel's polls.
+    // helper: the machine's own feed
+    void count_frame();
+
     // A deep bitmap of width by height pixels in fmt: its BitMap in public
     // memory, its pixels cleared in fast memory, rows 16-byte aligned. 0,
     // with nothing kept, when either does not fit.

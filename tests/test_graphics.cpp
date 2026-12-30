@@ -4609,6 +4609,25 @@ void wait_bovp_waits_for_the_bottom_of_the_viewport() {
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::WaitBOVP), ExitReason::BusError);
 }
 
+// GfxBase's count of the vertical blanks goes on with the frames the machine
+// has run, which is what a program reads to tell a mouse from a joystick.
+void the_base_counts_the_frames() {
+    GfxRig r;
+    static FrameHost host;
+    host = FrameHost{};
+    r.exec.set_task_host(TaskHost{frame_create, frame_switch, frame_destroy, frame_slice_over,
+                                  frame_poll, frame_idle, frame_now, &host});
+    g_video_timing.init(frame_now, &host, VideoStandard::Pal);
+    const u32 gfx = r.base(Base::Graphics);
+    r.graphics.count_frame();
+    const u32 first = r.get32(gfx + 500);
+    // A PAL frame is 20032 us, so three of them are 60096 us on.
+    host.now_us += 3 * 20032;
+    r.graphics.count_frame();
+    CHECK_EQ(r.get32(gfx + 500), first + 3);
+    g_video_timing.init(nullptr, nullptr, VideoStandard::Ntsc);
+}
+
 struct FakeTimerHost {
     u64 now_us = 0;
     u64 idle_step_us = 0;
@@ -4929,6 +4948,7 @@ int main() {
     wait_tof_waits_for_the_next_frame();
     wait_blit_waits_for_a_big_blits_rows();
     wait_bovp_waits_for_the_bottom_of_the_viewport();
+    the_base_counts_the_frames();
     change_vp_bitmap_replies_at_the_next_frame();
     load_view_and_the_system_copper_list();
     monitor_info_gives_standard_rows_and_clocks();

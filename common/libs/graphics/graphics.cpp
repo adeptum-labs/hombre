@@ -25,6 +25,7 @@
 
 #include "../../hardware/chipset.hpp"
 #include "../../hardware/custom_chips.hpp"
+#include "../../hardware/video_timing.hpp"
 #include "../rom_fonts.hpp"
 #include "../version.hpp"
 
@@ -407,6 +408,13 @@ void Graphics::publish_video_standard() {
     b.w16(base_ + gb_NormalDisplayRows, pal ? 256 : 200);
     b.w16(base_ + gb_NormalDisplayColumns, 640);
     b.w16(base_ + gb_MicrosPerLine, static_cast<u32>(micros));
+}
+
+void Graphics::count_frame() {
+    if (machine_ != nullptr && base_ != 0) {
+        Bus b(*machine_);
+        b.w32(base_ + gb_VBCounter, static_cast<u32>(g_video_timing.at(exec_->now_us()).frames));
+    }
 }
 
 void Graphics::set_chip_rev_bits(u8 bits) {
