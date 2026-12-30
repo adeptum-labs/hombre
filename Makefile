@@ -944,6 +944,18 @@ check-shell: image $(TEST_DISK)
 	    --keys "n e w s h e l l ret e x e c u t e spc s shift-dot e n d p a r e n t ret" \
 	    --absent "after-child" --absent "after-parent" \
 	    "New Shell process 2" "before-end" "exec: task HombreShell ended" "dos: CLI 2 ended"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "e x e c u t e spc s shift-dot n e s t 1 ret" --absent "nested too deep" \
+	    "nest-bottom" "nest-back" "shell: builtin execute returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "e x e c u t e spc s shift-dot e n d l e s s ret v e r s i o n ret" \
+	    --absent "panic:" --absent "out of heap memory" --absent "endless-back" \
+	    "EXECUTE: Can't run the script" "out of memory" "shell: builtin execute returned 20" \
+	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l ret e x e c u t e spc s shift-dot r e d i r e c t e d ret v e r s i o n ret" \
+	    --absent "panic:" --absent "too deep for the host stack" \
+	    "New Shell process 2" "shell: builtin execute returned 20" "m68k: C:version returned 0"
 # Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
 # steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
 # wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key

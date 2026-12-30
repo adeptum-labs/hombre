@@ -607,10 +607,18 @@ bool typed_builtin(void* ctx, const char* word, const char* args) {
         if (!open_redirections(c, input, output, own_output)) {
             return true;
         }
+        const bool queue =
+            c.script_line && c.redirect_in[0] == '\0' && c.redirect_out[0] == '\0';
+        // Lines of a script run from here are not lines of this one.
+        c.script_line = false;
         c.out_handle = output;
-        dos.set_return_code(execute_script(c, args));
+        const u32 rc = execute_script(c, args, queue);
         c.out_handle = 0;
         close_redirections(input, output, own_output);
+        if (c.script_queued) {
+            return true;
+        }
+        dos.set_return_code(rc);
     } else {
         if (!open_redirections(c, input, output, own_output)) {
             return true;
@@ -623,15 +631,7 @@ bool typed_builtin(void* ctx, const char* word, const char* args) {
             return false;
         }
     }
-    if (!serial_at_line_start) {
-        serial::write_char('\n');
-        serial_at_line_start = true;
-    }
-    serial::write("shell: builtin ");
-    write_filtered(word);
-    serial::write(" returned ");
-    serial::write_dec(dos.last_return_code(c.process));
-    serial::write("\n");
+    log_builtin(c, word);
     return true;
 }
 
@@ -821,6 +821,18 @@ void unlink_console_waiters(u64 from, u64 to) {
 }
 
 constinit bool serial_at_line_start = true;
+
+void log_builtin(const Console& c, const char* word) {
+    if (!serial_at_line_start) {
+        serial::write_char('\n');
+        serial_at_line_start = true;
+    }
+    serial::write("shell: builtin ");
+    write_filtered(word);
+    serial::write(" returned ");
+    serial::write_dec(dos.last_return_code(c.process));
+    serial::write("\n");
+}
 
 void log_line(const char* line) {
     if (!serial_at_line_start) {

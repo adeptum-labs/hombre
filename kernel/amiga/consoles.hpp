@@ -28,6 +28,7 @@
 #include "../../common/console_keys.hpp"
 #include "../../common/libs/dos/dos.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
+#include "../../common/nothrow_array.hpp"
 #include "../../common/shell/shell.hpp"
 #include "../../common/shell/shell_commands.hpp"
 #include "../../common/shell/shell_window.hpp"
@@ -85,7 +86,12 @@ struct Console {
     // The system monitor ended a command of the script that runs: the
     // whole script stops.
     bool stop_script = false;
-    u32 script_depth = 0;  // scripts running, one inside the other
+    u32 script_depth = 0;  // script runners at work, one inside the other
+    // A script's line runs now: an Execute without < or > leaves its script in
+    // queued_script, for the runner to go on with, instead of running it.
+    bool script_line = false;
+    bool script_queued = false;
+    NothrowArray<char> queued_script;
     // Whether the failure of a script's or the one command is told already.
     bool failure_told = false;
     // Where the next command's input and output go, from <, > and >>.
@@ -111,6 +117,9 @@ extern constinit Consoles consoles;
 
 // Puts the consoles in pages of their own. False without memory for them.
 bool make_consoles(PhysAllocator& pages);
+
+// Logs what the builtin word returned.
+void log_builtin(const Console& c, const char* word);
 
 // The console the last keyboard report went to.
 extern constinit u8 last_active_console;

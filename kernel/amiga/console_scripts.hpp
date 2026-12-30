@@ -48,12 +48,14 @@ u32 run_script_text(Console& c, const NothrowArray<char>& text, bool early_break
 u32 run_script_file(Console& c, const char* name, bool early_break = false);
 
 // Execute: runs the script the first word of args names, with the rest of
-// args put in for the names its .KEY gives.
-u32 execute_script(Console& c, const char* args);
+// args put in for the names its .KEY gives. With queue the script is left in
+// c.queued_script, with c.script_queued set, when nothing is wrong with it.
+u32 execute_script(Console& c, const char* args, bool queue);
 
 // Runs a line that nobody typed at a prompt, from a script or Execute
 // Command, and says so when it fails; at a prompt the shell does not. The
-// line of a script that failed was told of already.
+// line of a script that failed was told of already. Returns 0 for an Execute
+// whose script is queued: how it goes is told once it is over.
 u32 run_unattended(Console& c, const ShellHost& host, const char* line);
 
 }

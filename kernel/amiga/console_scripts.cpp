@@ -25,6 +25,7 @@
 
 #include "input.hpp"
 #include "machine.hpp"
+#include "tasks.hpp"
 
 #include "../kheap.hpp"
 
@@ -32,13 +33,15 @@
 #include "../../common/shell/script_keys.hpp"
 #include "../../common/shell/shell_words.hpp"
 
+#include <utility>
+
 namespace hombre::amiga {
 
 namespace {
 
-// Scripts one console runs inside each other at most: each takes its share of
-// the shell task's stack.
-constexpr u32 kScriptDepth = 4;
+// The task stack a script runner needs left, for itself and the commands it
+// runs. Only an Execute in backquotes or with < or > starts one inside another.
+constexpr u64 kScriptStackBytes = 28 * 1024;
 
 // Kernel memory Execute leaves free: with less it runs no script, so scripts
 // that run each other without end leave the system usable.
@@ -51,7 +54,20 @@ u32 script_run_line(void* ctx, const char* line) {
     Console& c = script_console(ctx);
     ShellHost host = c.host;
     host.expand = nullptr;
-    return run_unattended(c, host, line);
+    c.script_line = true;
+    const u32 rc = run_unattended(c, host, line);
+    c.script_line = false;
+    return rc;
+}
+
+bool script_next(void* ctx, NothrowArray<char>& text) {
+    Console& c = script_console(ctx);
+    if (!c.script_queued) {
+        return false;
+    }
+    c.script_queued = false;
+    text = std::move(c.queued_script);
+    return true;
 }
 
 bool script_exists(void*, const char* path) {
@@ -134,11 +150,11 @@ u32 tell_no_memory(Console& c) {
     return 20;
 }
 
-}
+u32 script_no_memory(void* ctx) { return tell_no_memory(script_console(ctx)); }
 
-u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
-    c.failure_told = false;
-    run_command_line(host, line);
+// Says so when the line failed, unless that is told already. Returns its
+// return code.
+u32 finish_line(Console& c, const char* line) {
     const u32 rc = dos.last_return_code(c.process);
     if (rc != 0 && rc >= dos.fail_level(c.process) && !c.failure_told) {
         if (c.mid_line) {
@@ -150,11 +166,29 @@ u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
     return rc;
 }
 
+// Ends the Execute line of a queued script as run_command_line ends others.
+void script_returned(void* ctx, const char* line, u32 rc) {
+    Console& c = script_console(ctx);
+    dos.set_return_code(rc);
+    log_builtin(c, "Execute");
+    c.commands.keep_result();
+    (void)finish_line(c, line);
+}
+
+}
+
+u32 run_unattended(Console& c, const ShellHost& host, const char* line) {
+    c.failure_told = false;
+    run_command_line(host, line);
+    return c.script_queued ? 0 : finish_line(c, line);
+}
+
 ScriptHost script_host(Console& c) {
     return ScriptHost{&script_run_line, &script_exists,      &script_get_var,
                       &script_capture,  &script_break,       &script_fail_level,
                       &script_message,  &c,                  &script_get_alias,
-                      &script_ended};
+                      &script_ended,    &script_next,        &script_returned,
+                      &script_no_memory};
 }
 
 bool read_script(const char* name, NothrowArray<char>& text, u32& error) {
@@ -172,7 +206,7 @@ bool read_script(const char* name, NothrowArray<char>& text, u32& error) {
 }
 
 u32 run_script_text(Console& c, const NothrowArray<char>& text, bool early_break) {
-    if (c.script_depth == kScriptDepth) {
+    if (host_stack_left(nullptr) < kScriptStackBytes) {
         shell_print(&c.typed, "Execute: scripts nested too deep\n");
         return 20;
     }
@@ -203,7 +237,7 @@ u32 run_script_file(Console& c, const char* name, bool early_break) {
     return run_script_text(c, text, early_break);
 }
 
-u32 execute_script(Console& c, const char* args) {
+u32 execute_script(Console& c, const char* args, bool queue) {
     const shell_words::CommandSplit split = shell_words::split_command(args);
     char name[Dos::kMaxPath];
     u32 n = 0;
@@ -237,6 +271,11 @@ u32 execute_script(Console& c, const char* args) {
         tell_fault(c, keys.fault());
         dos.set_last_error(keys.fault());
         return 10;
+    }
+    if (queue) {
+        c.queued_script = std::move(script);
+        c.script_queued = true;
+        return 0;
     }
     return run_script_text(c, script, false);
 }

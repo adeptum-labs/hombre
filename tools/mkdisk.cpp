@@ -39,7 +39,9 @@
 // The disk is an OFS volume named HombreTest, packed as a DMS archive with
 // SIMPLE tracks. It holds S/Startup-Sequence, S/EndTest (a script that
 // runs C:crashtest, then C:timertest), S/EndParent (a script that runs
-// S/EndChild, which ends the shell), C/Echo, Hello and the test
+// S/EndChild, which ends the shell), S/Nest1 to S/Nest6 (scripts that each
+// run the next), S/Endless and S/Redirected (scripts that run themselves
+// without end, the second with its output redirected), C/Echo, Hello and the test
 // hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
 // C/tasktest, C/timertest, C/LoadWB, C/cgxtest, C/spintest, C/crashtest,
 // C/inputtest, C/mpbusy, C/mpstress, C/manytest, C/copperbars, C/smctest, C/spritetest,
@@ -197,6 +199,15 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                            "Echo \"<greeting>, <name> <$$> <x$nobody>\"\n")},
         {"S/EndParent", text("Echo before-end\nExecute S:EndChild\nEcho after-parent\n")},
         {"S/EndChild", text("EndCLI\nEcho after-child\n")},
+        {"S/Nest1", text("Execute S:Nest2\nEcho nest-back\n")},
+        {"S/Nest2", text("Execute S:Nest3\nEcho 2\n")},
+        {"S/Nest3", text("Execute S:Nest4\nEcho 3\n")},
+        {"S/Nest4", text("Execute S:Nest5\nEcho 4\n")},
+        {"S/Nest5", text("Execute S:Nest6\nEcho 5\n")},
+        {"S/Nest6", text("Echo nest-bottom\n")},
+        {"S/Endless", text("Execute S:Endless\nEcho endless-back\n" +
+                           std::string(16000, ';') + "\n")},
+        {"S/Redirected", text("C:Version\nExecute >NIL: S:Redirected\n")},
         {"C/Version", version},
         {"LIBS/hombretest.library", library},
         {"C/mousetest", mousetest},
