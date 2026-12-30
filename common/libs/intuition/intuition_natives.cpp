@@ -77,6 +77,11 @@ void IntuitionNatives::close_screen(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).close_screen_body(m.cpu.a[0]) ? 1 : 0);
 }
 
+// DisplayBeep(screen A0)
+void IntuitionNatives::display_beep(void* ctx, Machine& m) {
+    of(ctx).display_beep_body(m.cpu.a[0]);
+}
+
 // AllocScreenBuffer(screen A0, bitmap A1, flags D0)
 void IntuitionNatives::alloc_screen_buffer(void* ctx, Machine& m) {
     native::set_result(m,

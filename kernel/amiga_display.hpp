@@ -503,6 +503,8 @@ private:
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
+    static constexpr u32 kFlashBlack = 0x000000;
+    static constexpr u32 kFlashWhite = 0xFFFFFF;
     static constexpr u32 kChipsetBorder = 0x000000;
     // Above the lines of any video standard.
     static constexpr u32 kMaxChipsetRows = 512;
@@ -700,6 +702,9 @@ private:
         u32 palette[kMaxColours]{};
         if (map_.first_row < map_.end_row && read_screen(b, s.screen, s.bitmap, screen) &&
             read_palette(b, s.screen, palette)) {
+            if (s.flash) {
+                palette[0] = flash_colour(palette[0]);
+            }
             const u32 shown_width = screen.width < map_.view_width ? screen.width : map_.view_width;
             const u32 rows_left = map_.view_height > s.top ? map_.view_height - s.top : 0;
             const u32 shown_height = screen.height < rows_left ? screen.height : rows_left;
@@ -711,7 +716,7 @@ private:
             bool read = false;
             if (s.deep) {
                 read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
-                                    shown_width, shown_height, dirty);
+                                    shown_width, shown_height, dirty, s.flash);
             } else {
                 const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
                 read = refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
@@ -787,7 +792,8 @@ private:
         for (u32 i = 0; i < layout.count; ++i) {
             native::Bus b(m);
             u32 rgb = applied_deep_ ? kBars : kBorder;
-            if (place_.lines != 0 && !read_background(b, layout.shown[i].screen, rgb)) {
+            if (place_.lines != 0 &&
+                !read_background(b, layout.shown[i].screen, layout.shown[i].flash, rgb)) {
                 rgb = kBars;
             }
             changed = changed || rgb != backgrounds_[i];
@@ -927,8 +933,9 @@ private:
         return b.ok();
     }
 
-    // The colour 0 of a screen, as read_palette has it.
-    static bool read_background(native::Bus& b, u32 screen, u32& rgb) {
+    // The colour 0 of a screen, as read_palette has it, or black or white
+    // whichever contrasts with it while the screen flashes.
+    static bool read_background(native::Bus& b, u32 screen, bool flash, u32& rgb) {
         const u32 colour_map = b.r32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
         const u32 table = colour_map != 0 ? b.r32(colour_map + ndk::cm_ColorTable) : 0;
         if (table == 0 || b.r16(colour_map + ndk::cm_Count) == 0) {
@@ -939,6 +946,9 @@ private:
                                   : 0;
         const u32 high = b.r16(table);
         rgb = low_table != 0 ? colour24(high, b.r16(low_table)) : colour(high);
+        if (flash) {
+            rgb = flash_colour(rgb);
+        }
         return b.ok();
     }
 
@@ -1008,6 +1018,7 @@ private:
     void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         QuietBus b(m);
         const bool laid = applied_layout_.count != 0;
+        const bool flash = laid && applied_layout_.shown[0].flash;
         const u32 bitmap = laid ? applied_layout_.shown[0].bitmap : screen + ndk::sc_BitMap;
         const u32 above = laid ? applied_layout_.shown[0].top : 0;
         FrontScreen front{};
@@ -1048,6 +1059,9 @@ private:
                 palette_read = true;
                 if (!read_palette(b, screen, watch_palette_)) {
                     return;
+                }
+                if (flash) {
+                    watch_palette_[0] = flash_colour(watch_palette_[0]);
                 }
             }
             const u8* kept[kMaxPlanes]{};
@@ -1548,10 +1562,12 @@ private:
     }
 
     // The dirty part of a deep screen, a row at a time: its pixels from the
-    // bitmap's pixel memory, through the palette on LUT8. False when it
-    // cannot be read.
+    // bitmap's pixel memory, through the palette on LUT8. A screen of more
+    // than 8 bits a pixel has its colours inverted while it flashes. False
+    // when it cannot be read.
     bool refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
-                      PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty) {
+                      PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty,
+                      bool flash) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
         const i32 last_x = at_most(dirty.x1, shown_width);
@@ -1585,6 +1601,11 @@ private:
                 return false;
             }
             row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
+            if (flash && fmt != PixFmt::Lut8) {
+                for (u32 i = 0; i < count; ++i) {
+                    row_[static_cast<u32>(first_x) + i] ^= 0xFFFFFFu;
+                }
+            }
             put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
         return true;
@@ -1827,6 +1848,16 @@ private:
         const u32 green = (((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF);
         const u32 blue = ((hi & 0xF) << 4) | (lo & 0xF);
         return (red << 16) | (green << 8) | blue;
+    }
+
+    // Black or white, whichever contrasts with rgb: what DisplayBeep's
+    // flash turns colour 0 into, in the host's palette alone.
+    static constexpr u32 flash_colour(u32 rgb) {
+        const u32 red = (rgb >> 16) & 0xFF;
+        const u32 green = (rgb >> 8) & 0xFF;
+        const u32 blue = rgb & 0xFF;
+        return 299 * red + 587 * green + 114 * blue >= 128 * 1000 ? kFlashBlack
+                                                                 : kFlashWhite;
     }
 
     Framebuffer fb_{};

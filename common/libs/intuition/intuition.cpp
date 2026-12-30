@@ -59,6 +59,9 @@ void Intuition::lock_for_patch(LockSet& locks, Collect collect) {
 constexpr FunctionDef kCloseScreen{intuition_lvo::CloseScreen, "CloseScreen",
                                    IntuitionNatives::close_screen, 1, {Reg::A0}, false, 0,
                                    false};
+constexpr FunctionDef kDisplayBeep{intuition_lvo::DisplayBeep, "DisplayBeep",
+                                   IntuitionNatives::display_beep, 1, {Reg::A0}, false, 0,
+                                   false};
 constexpr FunctionDef kOpenScreenTagList{intuition_lvo::OpenScreenTagList, "OpenScreenTagList",
                                          IntuitionNatives::open_screen_tag_list, 2,
                                          {Reg::A0, Reg::A1}, false, 0, false};
@@ -784,6 +787,16 @@ bool Intuition::close_screen(u32 screen) {
         }
     }
     return close_screen_body(screen);
+}
+
+void Intuition::display_beep(u32 screen) {
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::DisplayBeep)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kDisplayBeep, base_, args_of<kDisplayBeep>(screen)).state !=
+            CallState::Refused) {
+        return;
+    }
+    display_beep_body(screen);
 }
 
 void Intuition::move_screen(u32 screen, i32 dx, i32 dy) {

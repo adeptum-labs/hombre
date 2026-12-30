@@ -3366,6 +3366,120 @@ void the_pointer_leaves_a_view_like_screen_as_it_was() {
 
 }
 
+// A flashing screen shows its colour 0 as white or black, whichever
+// contrasts, without its ColorMap changing, and comes back afterwards.
+void a_flashing_screen_turns_colour_0_over_and_back() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 640, 400);
+    guest.set_rgb24(0, kBlue);
+    guest.set_all_pixels(0);
+    guest.set_pixel(1, 0, 1);
+    AmigaDisplay display;
+    DisplayState state;
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 0, 640, 400, false,
+                                 PixFmt::Lut8};
+    state.shown_count = 1;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    const std::vector<u8> before = fb.snapshot();
+    CHECK_EQ(fb.pixel(0, 0), kBlue);
+    CHECK_EQ(fb.pixel(2, 0), 0u);
+
+    state.shown[0].flash = true;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 0), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(2, 0), 0u);
+
+    state.shown[0].flash = false;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK(fb.snapshot() == before);
+    CHECK(fb.guards_intact());
+}
+
+// Two stacked screens flash their own colour 0, each behind its own rows
+// and above both, and each stays as it was while only the other flashes.
+void stacked_screens_flash_their_own_colour_0() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 100);
+    guest.set_rgb24(0, kBlue);
+    guest.set_all_pixels(1);
+    guest.add_screen(kScreen2, kPlanes2, 2, 50);
+    guest.use_other_colours(kScreen2, 0x0EEE);
+    AmigaDisplay display;
+    DisplayState state = as_view(320, 200);
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 90, 320, 200, false,
+                                 PixFmt::Lut8};
+    state.shown[1] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 10, 320, 200, false,
+                                 PixFmt::Lut8};
+    state.shown_count = 2;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
+    const std::vector<u8> before = fb.snapshot();
+    CHECK_EQ(fb.pixel(640, 5 * 4), 0xEEEEEEu);
+    CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(640, 75 * 4), 0xEEEEEEu);
+    CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
+    CHECK_EQ(fb.pixel(640, 195 * 4), kBlue);
+
+    state.shown[0].flash = true;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
+    CHECK_EQ(fb.pixel(640, 5 * 4), 0xEEEEEEu);
+    CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(640, 75 * 4), 0xEEEEEEu);
+    CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
+    CHECK_EQ(fb.pixel(640, 195 * 4), 0xFFFFFFu);
+
+    state.shown[1].flash = true;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
+    CHECK_EQ(fb.pixel(640, 5 * 4), 0x000000u);
+    CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(640, 75 * 4), 0x000000u);
+    CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
+    CHECK_EQ(fb.pixel(640, 195 * 4), 0xFFFFFFu);
+
+    state.shown[0].flash = false;
+    state.shown[1].flash = false;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
+    CHECK(fb.snapshot() == before);
+    CHECK(fb.guards_intact());
+}
+
+// A deep screen of more than 8 bits a pixel shows its pixels inverted while
+// it flashes and in its own colours again afterwards.
+void a_flashing_deep_screen_inverts_its_pixels_and_back() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    DeepGuest guest(320, 200);
+    guest.set_pixel(0, 0, 0xFFFF0000u);
+    guest.set_pixel(319, 199, 0xFF00FF00u);
+    AmigaDisplay display;
+    DisplayState state;
+    state.mode_width = 320;
+    state.mode_height = 200;
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 0, 320, 200, true,
+                                 PixFmt::Argb32};
+    state.shown_count = 1;
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    const std::vector<u8> before = fb.snapshot();
+    CHECK_EQ(fb.pixel(0, 0), 0x00FF0000u);
+    CHECK_EQ(fb.pixel(1279, 799), 0x0000FF00u);
+
+    state.shown[0].flash = true;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK_EQ(fb.pixel(0, 0), 0x0000FFFFu);
+    CHECK_EQ(fb.pixel(1279, 799), 0x00FF00FFu);
+
+    state.shown[0].flash = false;
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+    CHECK(fb.snapshot() == before);
+    CHECK(fb.guards_intact());
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -3441,5 +3555,8 @@ int main() {
     the_interrupt_moves_the_pointer_only_when_the_display_is_idle();
     the_overlay_shows_what_a_full_redraw_shows();
     the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows();
+    a_flashing_screen_turns_colour_0_over_and_back();
+    stacked_screens_flash_their_own_colour_0();
+    a_flashing_deep_screen_inverts_its_pixels_and_back();
     return check::finish("test_amiga_display");
 }

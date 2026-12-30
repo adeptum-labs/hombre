@@ -145,6 +145,15 @@ void close_screen_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], screen);
 }
 
+void display_beep_runs_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(l.intuition, intuition_lvo::DisplayBeep, seen);
+    g_intuition.display_beep(0x1111);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], 0x1111u);
+}
+
 void screen_to_front_runs_the_patch() {
     Libraries l;
     const u32 screen = make_screen(l);
@@ -771,6 +780,7 @@ void an_unpatched_method_runs_its_body() {
 int main() {
     open_screen_runs_the_patch();
     close_screen_runs_the_patch();
+    display_beep_runs_the_patch();
     screen_to_front_runs_the_patch();
     move_screen_runs_the_patch();
     open_window_runs_the_patch();

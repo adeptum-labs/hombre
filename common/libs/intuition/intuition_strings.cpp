@@ -538,7 +538,8 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
         take_work_text(b, work, si, buffer, max);
     }
     exec_->free_mem(work, kWorkTextAt + max);
-    // SGA_BEEP asks for DisplayBeep, which here gives no flash or sound.
+    // SGA_BEEP asks for DisplayBeep, which flashes the screen; there is no
+    // sound.
     return stands ? key_of(actions) : StringKey::Pending;
 }
 

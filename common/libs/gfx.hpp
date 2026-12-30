@@ -74,6 +74,9 @@ struct ShownScreen {
     u16 view_height = 0;
     bool deep = false;
     PixFmt fmt = PixFmt::Lut8;
+    // DisplayBeep's flash is on: the display turns colour 0 over without
+    // changing the screen's ColorMap.
+    bool flash = false;
 
     bool operator==(const ShownScreen&) const = default;
 };

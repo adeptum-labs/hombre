@@ -1047,9 +1047,8 @@ struct IntuitionNatives {
     static void remake_display(void* ctx, Machine& m);
     static void activate_window(void* ctx, Machine& m);
 
-    // DisplayBeep(screen A0): there is no flash or sound to give, and the
-    // call only asks for attention, so it does nothing.
-    static void display_beep(void*, Machine&) {}
+    // DisplayBeep(screen A0): see display_beep_body. There is no sound.
+    static void display_beep(void* ctx, Machine& m);
 
     // ViewAddress(): the View of the screens.
     static void view_address(void* ctx, Machine& m);

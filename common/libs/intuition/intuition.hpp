@@ -238,6 +238,9 @@ public:
 
     // Closes the screen unless it is unknown or still has open windows.
     bool close_screen(u32 screen);  // gate: CloseScreen
+    // Flashes the screen, or every screen for 0, for a fifth of a second;
+    // unknown screens are ignored and the ColorMap is never changed.
+    void display_beep(u32 screen);  // gate: DisplayBeep
     void screen_to_front(u32 screen);  // gate: ScreenToFront
     // Moves the screen down by dy rows of its own view, as far as it may
     // go: no higher than the top and with its title bar on the view. It
@@ -776,6 +779,7 @@ private:
     void end_alert(bool left, bool later = false);
     bool alert_takes(InputItem& item);
     bool close_screen_body(u32 screen);
+    void display_beep_body(u32 screen);
     void screen_to_front_body(u32 screen);
     u32 open_window_body(u32 new_window, u32 tags, bool copy_title);
     void close_window_body(u32 window);
@@ -965,6 +969,9 @@ private:
         const u32* palette = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
+        // The clock time DisplayBeep's flash of the screen ends at, 0 when
+        // the screen does not flash.
+        u64 flash_until = 0;
         // What a batch is still to compose, and what a task holding the
         // screen's bitmap locked keeps from being composed.
         Rect pending = {0, 0, -1, -1};

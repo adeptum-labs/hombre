@@ -7249,8 +7249,81 @@ void display_beep_returns() {
     CHECK(screen != 0);
     r.cpu().a[0] = screen;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    // Without a clock there is nothing to flash.
+    CHECK(!r.display.shown[0].flash);
     r.cpu().a[0] = 0;
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+}
+
+void display_beep_flashes_each_screen_until_the_clock_passes() {
+    GfxRig r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 10000000ULL;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 first = open_new(r, kNewScreen);
+    CHECK(first != 0);
+    r.put16(kNewScreen + ns_TopEdge, 100);
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(second != 0);
+    CHECK_EQ(r.display.shown_count, 2u);
+    CHECK_EQ(r.display.shown[0].screen, second);
+    CHECK_EQ(r.display.shown[1].screen, first);
+    const auto colours = [&r](u32 screen) {
+        const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+        return std::pair<u16, u16>{r.get16(r.get32(map + cm_ColorTable)),
+                                   r.get16(r.get32(map + cm_LowColorBits))};
+    };
+    const std::pair<u16, u16> first_colours = colours(first);
+    const std::pair<u16, u16> second_colours = colours(second);
+    const auto both_flash = [&r] {
+        return r.display.shown[0].flash && r.display.shown[1].flash;
+    };
+
+    // An unknown screen is ignored.
+    const usize before = r.refreshes.size();
+    r.cpu().a[0] = 0x123456;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(!r.display.shown[0].flash && !r.display.shown[1].flash);
+    CHECK_EQ(r.refreshes.size(), before);
+
+    // The one screen flashes and the front screen is told to draw again.
+    r.refreshes.clear();
+    r.refreshed_screens.clear();
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(!r.display.shown[0].flash);
+    CHECK(r.display.shown[1].flash);
+    CHECK(refreshed(r, second, 0, 0, 639, 399));
+
+    // A second beep extends the flash by another 200 ms.
+    g_fake_time_us += 150000;
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    g_fake_time_us += 199999;
+    r.intuition.intui_ticks();
+    CHECK(r.display.shown[1].flash);
+    // The deadline clears the flash before intui_ticks' own 100 ms gate.
+    g_fake_time_us += 1;
+    r.refreshes.clear();
+    r.refreshed_screens.clear();
+    r.intuition.intui_ticks();
+    CHECK(!r.display.shown[1].flash);
+    CHECK(refreshed(r, second, 0, 0, 639, 399));
+
+    // NULL flashes every screen.
+    r.refreshes.clear();
+    r.refreshed_screens.clear();
+    r.cpu().a[0] = 0;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(both_flash());
+    CHECK(refreshed(r, second, 0, 0, 639, 399));
+    g_fake_time_us += 200000;
+    r.intuition.intui_ticks();
+    CHECK(!r.display.shown[0].flash && !r.display.shown[1].flash);
+
+    // The ColorMap of neither screen was written.
+    CHECK(colours(first) == first_colours);
+    CHECK(colours(second) == second_colours);
 }
 
 // A disabled boolean gadget is drawn over with a dot of the window's detail
@@ -16982,6 +17055,7 @@ int main() {
     modify_prop_redraws_the_rest_of_the_list();
     gadgets_drawn_after_a_screen_write_cover_it();
     display_beep_returns();
+    display_beep_flashes_each_screen_until_the_clock_passes();
     the_display_can_be_rethought();
     the_intuition_base_shows_the_screens_and_the_active_window();
     the_intuition_base_follows_without_a_lock();

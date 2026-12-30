@@ -1015,6 +1015,17 @@ void Intuition::intui_ticks() {
         return;
     }
     const u64 now = clock_();
+    bool restored = false;
+    for (ScreenRecord& rec : screen_records_) {
+        if (rec.flash_until != 0 && now >= rec.flash_until) {
+            rec.flash_until = 0;
+            restored = true;
+        }
+    }
+    if (restored) {
+        publish_view();
+        refresh_screen(front_);
+    }
     if (now - last_tick_us_ < kTickUs) {
         return;
     }
