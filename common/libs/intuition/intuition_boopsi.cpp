@@ -89,7 +89,7 @@ void Intuition::stamp_event(Bus& b, u32 event) const {
 }
 
 bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
-    const WindowView w = load_window(b, window);
+    const WindowView w = press_view(b, window);
     if (!w.ok || exec_ == nullptr) {
         return false;
     }
@@ -111,7 +111,16 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
-        const u32 info = make_gadget_info(window, gadget_request(b, window, gadget).requester);
+        const u32 requester = gadget_request(b, window, gadget).requester;
+        const auto still_front = [&]() {
+            if (!window_open(window) ||
+                gadget_request(b, window, gadget).requester != requester) {
+                return false;
+            }
+            const Block top = top_request(window);
+            return top.window == 0 || top.requester == requester;
+        };
+        const u32 info = make_gadget_info(window, requester);
         const u32 point = pack_point(clamp_i32(wx, box.x0, box.x1) - box.x0, wy - box.y0);
         const u32 test[] = {ndk::GM_HITTEST, info, point};
         if (info == 0 ||
@@ -120,9 +129,18 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             gadget = next;
             continue;
         }
+        if (!still_front()) {
+            free_gadget_info(info);
+            return false;
+        }
         const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (event == 0) {
             free_gadget_info(info);
+            return false;
+        }
+        if (!still_front()) {
+            free_gadget_info(info);
+            exec_->free_mem(event, kEventBytes + 4);
             return false;
         }
         // The hit test, or a patch of the allocation, may have made another
@@ -160,7 +178,7 @@ bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
         return false;
     }
     Bus b(*machine_);
-    const WindowView w = load_window(b, window);
+    const WindowView w = press_view(b, window);
     u32 gadget = w.ok ? w.first_gadget : 0;
     Rect box{0, 0, -1, -1};
     for (ListLoop loop; gadget != 0; gadget = b.r32(gadget + ndk::gg_NextGadget)) {
@@ -178,9 +196,21 @@ bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
         }
     }
     const u32 requester = gadget != 0 ? gadget_request(b, window, gadget).requester : 0;
+    const auto still_front = [&]() {
+        if (!window_open(window) || gadget_request(b, window, gadget).requester != requester) {
+            return false;
+        }
+        const Block top = top_request(window);
+        return top.window == 0 || top.requester == requester;
+    };
     const u32 info = gadget != 0 && b.ok() ? make_gadget_info(window, requester) : 0;
     const u32 event =
         info != 0 ? exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR) : 0;
+    if (event != 0 && !still_front()) {
+        exec_->free_mem(event, kEventBytes + 4);
+        free_gadget_info(info);
+        return false;
+    }
     bool taken = false;
     if (event != 0) {
         b.w8(event + ie_Class, kNewMouseClass);
@@ -195,6 +225,9 @@ bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
                 break;
             }
             taken = true;
+            if (!still_front()) {
+                break;
+            }
         }
         end_batch();
         exec_->free_mem(event, kEventBytes + 4);
@@ -207,7 +240,7 @@ bool Intuition::wheel_custom_gadget(u32 window, i32 steps) {
 // to its box.
 u32 Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 event_class) {
     const ActiveCustom c = custom_;
-    const WindowView w = load_window(b, c.window);
+    const WindowView w = gadget_view(b, c.window, c.gadget);
     if (!w.ok) {
         drop_custom_gadget();
         return ndk::GMR_NOREUSE;
@@ -228,16 +261,17 @@ u32 Intuition::custom_input(Bus& b, i32 x, i32 y, u32 code, u32 qualifier, u32 e
 
 // What the active gadget c answered: GMR_MEACTIVE keeps the input; any
 // other answer ends it, with IDCMP_GADGETUP and the termination code for
-// GMR_VERIFY on a GACT_RELVERIFY gadget, and GM_GOINACTIVE. A gadget let go
-// while the method ran is done with.
+// GMR_VERIFY on a GACT_RELVERIFY gadget, GM_GOINACTIVE, and an ending of
+// the gadget's requester on GMR_VERIFY when it has GACT_ENDGADGET. A
+// gadget let go while the method ran is done with.
 void Intuition::custom_result(Bus& b, const ActiveCustom& c, u32 result) {
     if (c.gadget == 0 || custom_.gadget != c.gadget || custom_.info != c.info ||
         (result & (ndk::GMR_NOREUSE | ndk::GMR_REUSE | ndk::GMR_NEXTACTIVE |
                    ndk::GMR_PREVACTIVE)) == 0) {
         return;
     }
-    if ((result & ndk::GMR_VERIFY) != 0 &&
-        (b.r16(c.gadget + ndk::gg_Activation) & ndk::GACT_RELVERIFY) != 0) {
+    const bool verify = (result & ndk::GMR_VERIFY) != 0;
+    if (verify && (b.r16(c.gadget + ndk::gg_Activation) & ndk::GACT_RELVERIFY) != 0) {
         const u32 code = b.r32(c.event + kTermination);
         post_intuimessage(c.window, ndk::IDCMP_GADGETUP, static_cast<u16>(code), c.gadget);
     }
@@ -245,6 +279,9 @@ void Intuition::custom_result(Bus& b, const ActiveCustom& c, u32 result) {
     send_custom(c, msg, 3);
     if (custom_.gadget == c.gadget && custom_.info == c.info) {
         drop_custom_gadget();
+    }
+    if (verify) {
+        end_gadget_request(b, c.window, c.gadget);
     }
     if ((result & (ndk::GMR_NEXTACTIVE | ndk::GMR_PREVACTIVE)) != 0 && custom_.gadget == 0) {
         cycle_tab(b, c.window, c.gadget, (result & ndk::GMR_PREVACTIVE) != 0);
@@ -255,6 +292,11 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
     if (exec_ == nullptr || !window_open(window) || boopsi_.custom_dispatcher(gadget) == 0 ||
         (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_DISABLED) != 0) {
         return false;
+    }
+    const u32 target_requester = gadget_request(b, window, gadget).requester;
+    const Block top = top_request(window);
+    if (top.window != 0 && target_requester != top.requester) {
+        return true;
     }
     // Another active gadget ends first, unless a method to it runs or the
     // user holds it with the button.
@@ -271,13 +313,29 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
     if (string_.gadget != 0) {
         end_string(false, 0);
     }
-    const u32 info = make_gadget_info(window, gadget_request(b, window, gadget).requester);
+    const auto available = [&]() {
+        if (!window_open(window) ||
+            gadget_request(b, window, gadget).requester != target_requester) {
+            return false;
+        }
+        const Block now = top_request(window);
+        return now.window == 0 || now.requester == target_requester;
+    };
+    if (!available()) {
+        return false;
+    }
+    const u32 info = make_gadget_info(window, target_requester);
     if (info == 0) {
         return false;
     }
     const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (event == 0) {
         free_gadget_info(info);
+        return false;
+    }
+    if (!available()) {
+        free_gadget_info(info);
+        exec_->free_mem(event, kEventBytes + 4);
         return false;
     }
     // A patch of the allocation may have made a gadget the active one.

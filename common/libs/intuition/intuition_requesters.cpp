@@ -767,6 +767,13 @@ bool Intuition::begin_request(u32 requester, u32 window) {
             return false;
         }
     }
+    if (custom_.gadget != 0 && custom_.window == window) {
+        abort_custom_gadget();
+        rec = find_window_record(window);
+        if (rec == nullptr || !window_open(window)) {
+            return false;
+        }
+    }
     Bus b(*machine_);
     const WindowView w = load_window(b, window);
     const i32 width = static_cast<i16>(b.r16(requester + rq_Width));
@@ -1183,6 +1190,10 @@ void Intuition::end_request(u32 requester, u32 window) {
     if (requester != 0 && drag_ == Drag::Prop && drag_window_ == window &&
         gadget_request(b, window, drag_gadget_).requester == requester) {
         drop_prop_drag(b);
+    }
+    if (requester != 0 && custom_.gadget != 0 && custom_.window == window &&
+        gadget_request(b, window, custom_.gadget).requester == requester) {
+        abort_custom_gadget();
     }
     const auto found = std::find_if(blocks_.begin(), blocks_.end(), [&](const Block& block) {
         return block.requester == requester && block.window == window;

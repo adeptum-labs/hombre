@@ -1164,7 +1164,7 @@ void IntuitionNatives::gadget_mouse(void* ctx, Machine& m) {
     Bus b(m);
     const u32 gadget = m.cpu.a[0];
     const u32 window = m.cpu.a[1] != 0 ? b.r32(m.cpu.a[1] + ndk::gi_Window) : 0;
-    const WindowView w = load_window(b, window);
+    const WindowView w = in.gadget_view(b, window, gadget);
     if (!w.ok) {
         return;
     }
