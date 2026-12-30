@@ -6331,6 +6331,14 @@ void a_message_is_unlinked_from_the_middle_of_a_port() {
     CHECK((r.walk(port + mp_MsgList) == std::vector<u32>{third}));
     CHECK_EQ(g_exec.get_message(port), third);
     CHECK_EQ(g_exec.get_message(port), 0u);
+
+    // A port given with flags in its top byte leaves them in the links.
+    g_jit.set_address_mask(0x00FFFFFF);
+    CHECK(g_exec.post_message(0x80000000 | port, first));
+    CHECK_EQ(r.get32(first + LN_SUCC), 0x80000000 | (port + mp_MsgList + LH_TAIL));
+    g_exec.unlink_message(first);
+    CHECK_EQ(g_exec.get_message(port), 0u);
+    g_jit.set_address_mask(0xFFFFFFFF);
     g_exec.delete_port(port);
 }
 

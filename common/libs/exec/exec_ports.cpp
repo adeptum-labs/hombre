@@ -361,13 +361,17 @@ void Exec::unlink_message(u32 message) {
         return;
     }
     const GuestMemory& mem = m_->mem;
+    // The port may have been given with flags in its top byte, and the links
+    // then have them too.
+    const auto at = [&](u32 addr) { return native::guest_address(*m_, addr); };
     u32 succ = 0;
     u32 pred = 0;
     u32 back = 0;
     u32 forth = 0;
-    if (!mem.read32(message + LN_SUCC, succ) || !mem.read32(message + LN_PRED, pred) ||
-        succ == 0 || pred == 0 || !mem.read32(succ + LN_PRED, back) ||
-        !mem.read32(pred + LN_SUCC, forth) || back != message || forth != message) {
+    if (!mem.read32(at(message + LN_SUCC), succ) || !mem.read32(at(message + LN_PRED), pred) ||
+        at(succ) == 0 || at(pred) == 0 || !mem.read32(at(succ + LN_PRED), back) ||
+        !mem.read32(at(pred + LN_SUCC), forth) || at(back) != at(message) ||
+        at(forth) != at(message)) {
         return;
     }
     Bus b(*m_);
