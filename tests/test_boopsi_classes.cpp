@@ -31,6 +31,7 @@
 #include "libs/utility/utility.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 using namespace hombre;
@@ -1941,6 +1942,105 @@ void groupgclass_untrusted_lists_end() {
     CHECK_EQ(r.exec.free_bytes(), before);
 }
 
+// Groups in groups have no limit of their own, and two that hold one another
+// end at the host stack's end.
+void groupgclass_nests_as_deep_as_the_stack_allows() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "deepmemberclass", spy);
+    const u32 render[] = {GM_RENDER, 0, 0, GREDRAW_REDRAW};
+    const u32 leaf = bo.new_object(
+        member_class, 0, r.tags(kTagList, {{GA_Width, 10}, {GA_Height, 6}, {TAG_DONE, 0}}));
+    CHECK(leaf != 0);
+    u32 outer = leaf;
+    for (u32 i = 0; i < 100; ++i) {
+        const u32 group = bo.new_object(group_class, 0, 0);
+        const u32 add[] = {OM_ADDMEMBER, outer};
+        CHECK_EQ(bo.send(group_class, group, add, 2), 1u);
+        outer = group;
+    }
+    // OM_UPDATE moves a group as OM_SET does.
+    const u32 update[] = {OM_UPDATE,
+                          r.tags(kTagList, {{GA_Left, 5}, {GA_Top, 7}, {TAG_DONE, 0}}), 0, 0};
+    bo.send(group_class, outer, update, 4);
+    CHECK_EQ(r.get16(leaf + gg_LeftEdge), 5u);
+    CHECK_EQ(r.get16(leaf + gg_TopEdge), 7u);
+    bo.send(group_class, outer, render, 4);
+    CHECK(spy.renders == (std::vector<u32>{leaf}));
+    bo.dispose_object(outer);
+    CHECK_EQ(r.get32(group_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(member_class + cl_ObjectCount), 0u);
+
+    const u32 one = bo.new_object(group_class, 0, 0);
+    const u32 two = bo.new_object(group_class, 0, 0);
+    const u32 add_two[] = {OM_ADDMEMBER, two};
+    CHECK_EQ(bo.send(group_class, one, add_two, 2), 1u);
+    // The list of two, forged to name one.
+    const u32 list = two + r.get16(group_class + cl_InstOffset);
+    const u32 node = one - Object_SIZEOF;
+    r.put32(list, node);
+    r.put32(list + 8, node);
+    r.put32(node, list + 4);
+    r.put32(node + 4, list);
+    g_stack_deepest = 0;
+    r.jit.set_stack_probe(small_stack, nullptr);
+    const u32 result = [&] {
+        g_stack_start = reinterpret_cast<u64>(__builtin_frame_address(0));
+        return bo.send(group_class, one, render, 4);
+    }();
+    r.jit.set_stack_probe(nullptr, nullptr);
+    CHECK_EQ(result, 0u);
+    CHECK(g_stack_deepest > 0 && g_stack_deepest < kSmallStack);
+}
+
+struct Partner {
+    Boopsi* boopsi = nullptr;
+    u32 partner = 0;
+    u32 disposed = 0;
+};
+
+// Takes its partner out of the group and disposes it as it goes itself.
+u32 partner_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    Partner& p = *static_cast<Partner*>(ctx);
+    native::Bus b(*g_machine);
+    if (b.r32(msg) == OM_DISPOSE) {
+        ++p.disposed;
+        if (const u32 other = std::exchange(p.partner, 0); other != 0 && other != object) {
+            const u32 remove[] = {OM_REMOVE};
+            p.boopsi->send(p.boopsi->class_of(other), other, remove, 1);
+            p.boopsi->dispose_object(other);
+        }
+    }
+    return p.boopsi->call_super(cl, object, msg);
+}
+
+void groupgclass_disposes_each_member_once() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    Partner partner;
+    partner.boopsi = &bo;
+    const u32 cl =
+        bo.make_native_class("partnerclass", bo.gadget_class(), 0, partner_dispatch, &partner);
+    const u32 before = r.exec.free_bytes();
+    const u32 group = bo.new_object(group_class, 0, 0);
+    u32 members[3];
+    for (u32& member : members) {
+        member = bo.new_object(cl, 0, 0);
+        const u32 add[] = {OM_ADDMEMBER, member};
+        bo.send(group_class, group, add, 2);
+    }
+    partner.partner = members[1];
+    bo.dispose_object(group);
+    CHECK_EQ(partner.disposed, 3u);
+    CHECK_EQ(r.get32(cl + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 void gm_layout_goes_to_gadgets_with_a_relative_box() {
     GfxRig r;
     g_machine = &r.machine;
@@ -3567,6 +3667,8 @@ int main() {
     groupgclass_nested_input_reports_the_outer_group();
     groupgclass_uses_only_its_own_activation_flags();
     groupgclass_untrusted_lists_end();
+    groupgclass_nests_as_deep_as_the_stack_allows();
+    groupgclass_disposes_each_member_once();
     gm_layout_goes_to_gadgets_with_a_relative_box();
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();

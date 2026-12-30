@@ -145,7 +145,6 @@ constexpr u32 group_Members = 0;
 constexpr u32 group_Active = 12;
 constexpr u32 group_Hit = 16;
 constexpr u32 kGroupBytes = 20;
-constexpr u32 kMaxGroupDepth = 64;
 
 // struct gpHitTest and gpInput's mouse words (intuition/cghooks.h).
 constexpr u32 gpht_MouseX = 8;
@@ -308,7 +307,6 @@ bool Boopsi::init(Machine& m, Exec& exec) {
     pointer_ = root_ != 0
                    ? make_native_class("pointerclass", root_, kPointerBytes, Natives::pointer, this)
                    : 0;
-    group_depths_.clear();
     return root_ != 0 && gadget_ != 0 && image_ != 0 && sysi_ != 0 && ic_ != 0 && model_ != 0 &&
            group_ != 0 && pointer_ != 0;
 }
@@ -1378,8 +1376,6 @@ void Boopsi::drop_loop_holds(u32 data) {
     std::erase_if(loop_holds_, [data](const LoopHold& hold) { return hold.data == data; });
 }
 
-// A task that ends inside a notification leaves no depth behind, and the
-// loop counters it raised come down.
 Boopsi::TaskDepth::Guard::Guard(std::vector<TaskDepth>& depths, u32 task)
     : depths_(depths), task_(task) {
     if (TaskDepth* entry = find(); entry != nullptr) {
@@ -1397,11 +1393,6 @@ Boopsi::TaskDepth::Guard::~Guard() {
     }
 }
 
-u32 Boopsi::TaskDepth::Guard::depth() const {
-    const TaskDepth* entry = find();
-    return entry != nullptr ? entry->depth : 0;
-}
-
 Boopsi::TaskDepth* Boopsi::TaskDepth::Guard::find() const {
     for (TaskDepth& entry : depths_) {
         if (entry.task == task_) {
@@ -1411,10 +1402,10 @@ Boopsi::TaskDepth* Boopsi::TaskDepth::Guard::find() const {
     return nullptr;
 }
 
+// A task that ends inside a notification leaves no depth behind, and the
+// loop counters it raised come down.
 void Boopsi::task_ended(u32 task) {
-    const auto ended = [task](const TaskDepth& d) { return d.task == task; };
-    std::erase_if(notify_depths_, ended);
-    std::erase_if(group_depths_, ended);
+    std::erase_if(notify_depths_, [task](const TaskDepth& d) { return d.task == task; });
     Bus b(*machine_);
     for (const LoopHold& hold : loop_holds_) {
         if (hold.task == task) {
@@ -1556,10 +1547,22 @@ std::vector<u32> Boopsi::walk_members(Bus& b, u32 list, bool* looped) {
     if (!repeated) {
         return members;
     }
+    // The first of each member, found by sorting: a looped list may be long.
+    std::vector<usize> order(members.size());
+    for (usize i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&](usize one, usize other) {
+        return members[one] != members[other] ? members[one] < members[other] : one < other;
+    });
+    std::vector<bool> again(members.size());
+    for (usize i = 1; i < order.size(); ++i) {
+        again[order[i]] = members[order[i]] == members[order[i - 1]];
+    }
     std::vector<u32> unique;
-    for (const u32 member : members) {
-        if (std::find(unique.begin(), unique.end(), member) == unique.end()) {
-            unique.push_back(member);
+    for (usize i = 0; i < members.size(); ++i) {
+        if (!again[i]) {
+            unique.push_back(members[i]);
         }
     }
     return unique;
@@ -1569,11 +1572,20 @@ void Boopsi::dispose_members(Bus& b, u32 list) {
     bool looped = false;
     const std::vector<u32> members = walk_members(b, list, &looped);
     if (!looped) {
-        for (const u32 member : members) {
+        // The first is read afresh each time: disposing one member may
+        // dispose others or take them out. One that stays first when told to
+        // leave ends the walk.
+        u32 last = 0;
+        for (;;) {
+            const u32 node = b.r32(list);
+            if (!b.ok() || node == 0 || node == list + 4 || node == last || b.r32(node) == 0) {
+                return;
+            }
+            const u32 member = node + Object_SIZEOF;
             remove_member(member);
+            last = b.r32(list) == node ? node : 0;
             dispose_object(member);
         }
-        return;
     }
     // Unlink them all before disposing any, so a looped list is not written
     // through after one of its nodes is freed.
@@ -1670,11 +1682,6 @@ u32 Boopsi::group_dispatch(u32 cl, u32 object, u32 msg) {
     const u32 method = b.r32(msg);
     if (!b.ok()) {
         return 0;
-    }
-    const TaskDepth::Guard nested(group_depths_, exec_->this_task());
-    // Disposing is never refused: the members would be lost.
-    if (nested.depth() > kMaxGroupDepth && method != OM_DISPOSE) {
-        return method == GM_GOACTIVE || method == GM_HANDLEINPUT ? GMR_NOREUSE : 0;
     }
     const u32 offset = b.r16(group_ + cl_InstOffset);
     const u32 list = object + offset + group_Members;
@@ -1814,7 +1821,8 @@ u32 Boopsi::group_dispatch(u32 cl, u32 object, u32 msg) {
         b.w32(data + group_Active, 0);
         b.w32(data + group_Hit, 0);
         return call_super(cl, object, msg);
-    case OM_SET: {
+    case OM_SET:
+    case OM_UPDATE: {
         bool left_tag = false;
         bool top_tag = false;
         u32 budget = tags::kMaxTagItems;

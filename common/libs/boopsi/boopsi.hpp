@@ -604,7 +604,6 @@ private:
             ~Guard();
             Guard(const Guard&) = delete;
             Guard& operator=(const Guard&) = delete;
-            u32 depth() const;
 
         private:
             TaskDepth* find() const;
@@ -617,7 +616,6 @@ private:
         u32 data = 0;
     };
     std::vector<TaskDepth> notify_depths_;
-    std::vector<TaskDepth> group_depths_;
     std::vector<LoopHold> loop_holds_;
     void raise_loop(u32 data);
     void lower_loop(u32 data);
