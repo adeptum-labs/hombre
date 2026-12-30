@@ -249,6 +249,7 @@ constexpr u32 IA_Mode = IA_Dummy + 0x12;
 // frameiclass attributes and values (intuition/imageclass.h).
 constexpr u32 IA_Recessed = IA_Dummy + 0x15;
 constexpr u32 IA_EdgesOnly = IA_Dummy + 0x17;
+constexpr u32 IA_SupportsDisable = IA_Dummy + 0x1A;
 constexpr u32 IA_FrameType = IA_Dummy + 0x1B;
 
 constexpr u32 FRAME_DEFAULT = 0;

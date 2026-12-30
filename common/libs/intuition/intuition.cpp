@@ -577,7 +577,9 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         boopsi_.make_native_class("fillrectclass", boopsi_.find_class_named("imageclass"),
                                   kFillRectClassBytes, fillrect_class, this) == 0 ||
         boopsi_.make_native_class("itexticlass", boopsi_.find_class_named("imageclass"), 0,
-                                  itext_class, this) == 0) {
+                                  itext_class, this) == 0 ||
+        boopsi_.make_native_class("frbuttonclass", boopsi_.find_class_named("buttongclass"),
+                                  kFrButtonClassBytes, frbutton_class, this) == 0) {
         return false;
     }
     strg_class_ = boopsi_.find_class_named("strgclass");

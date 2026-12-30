@@ -816,6 +816,405 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     }
 }
 
+namespace {
+
+// frbuttonclass's instance data after buttongclass's.
+constexpr u32 frb_LabelX = 0;
+constexpr u32 frb_LabelY = 2;
+constexpr u32 frb_DrawInfo = 4;
+static_assert(frb_DrawInfo + 4 == kFrButtonClassBytes);
+constexpr u32 kSelectedDisabled = 8;
+
+// The box a label's contents take, in its own coordinates, as IM_FRAMEBOX
+// takes it.
+struct LabelBox {
+    i32 left = 0;
+    i32 top = 0;
+    i32 width = 0;
+    i32 height = 0;
+};
+
+// What frbuttonclass reads of a tag list: whether it gives the gadget's
+// size, and its GA_DrawInfo.
+struct FrButtonTags {
+    bool width = false;
+    bool height = false;
+    bool has_draw_info = false;
+    u32 draw_info = 0;
+};
+
+FrButtonTags read_frbutton_tags(Bus& b, u32 tags) {
+    FrButtonTags seen;
+    u32 budget = tags::kMaxTagItems;
+    u32 at = tags;
+    for (;;) {
+        const u32 item = tags::next(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        switch (b.r32(item)) {
+        case ndk::GA_Width:
+            seen.width = true;
+            break;
+        case ndk::GA_Height:
+            seen.height = true;
+            break;
+        case ndk::GA_DrawInfo:
+            seen.has_draw_info = true;
+            seen.draw_info = b.r32(item + 4);
+            break;
+        default:
+            break;
+        }
+    }
+    return seen;
+}
+
+u32 read_string(Bus& b, u32 text, u8* out) {
+    const u32 chars = itext_chars(b, text);
+    for (u32 i = 0; i < chars; ++i) {
+        out[i] = static_cast<u8>(b.r8(text + i));
+    }
+    return b.ok() ? chars : 0;
+}
+
+u32 label_font(Graphics& gfx, Bus& b, u32 draw_info) {
+    const u32 font = draw_info != 0 ? b.r32(draw_info + kDriFont) : 0;
+    return b.ok() && font != 0 ? font : gfx.default_font();
+}
+
+// The bounds of an IntuiText chain: the union of its texts' boxes at their
+// LeftEdge and TopEdge, in their own fonts or the fallback one.
+bool itext_chain_bounds(Graphics& gfx, Bus& b, u32 it, u32 fallback_font, LabelBox& box) {
+    i32 min_x = 0;
+    i32 min_y = 0;
+    i32 max_x = 0;
+    i32 max_y = 0;
+    bool any = false;
+    for (ListLoop loop; it != 0 && !loop.met(it);) {
+        u8 buffer[kItMaxChars];
+        const u32 chars = IntuitionNatives::read_itext(b, it, buffer);
+        const u32 attr = b.r32(it + kItTextFont);
+        const u32 own = attr != 0 ? gfx.open_font(attr) : 0;
+        const u32 font = own != 0 ? own : fallback_font;
+        const i32 width = static_cast<i32>(gfx.text_width(font, buffer, chars));
+        const Graphics::FontMetrics metrics = gfx.font_metrics(font);
+        if (own != 0) {
+            gfx.close_font(own);
+        }
+        const i32 left = static_cast<i16>(b.r16(it + kItLeftEdge));
+        const i32 top = static_cast<i16>(b.r16(it + kItTopEdge));
+        const i32 right = left + width;
+        const i32 bottom = top + metrics.y_size;
+        if (!any) {
+            min_x = left;
+            min_y = top;
+            max_x = right;
+            max_y = bottom;
+            any = true;
+        } else {
+            min_x = std::min(min_x, left);
+            min_y = std::min(min_y, top);
+            max_x = std::max(max_x, right);
+            max_y = std::max(max_y, bottom);
+        }
+        const u32 next = b.r32(it + kItNextText);
+        if (!b.ok()) {
+            break;
+        }
+        it = next;
+    }
+    if (!any || !b.ok()) {
+        return false;
+    }
+    box = LabelBox{min_x, min_y, max_x - min_x, max_y - min_y};
+    return true;
+}
+
+// What the label takes: a text's font box, an IntuiText chain's bounds or
+// a label image's size. False without a label.
+bool label_box(Graphics& gfx, Bus& b, u32 gadget, u32 draw_info, LabelBox& box) {
+    const u32 flags = b.r16(gadget + ndk::gg_Flags);
+    const u32 label = b.r32(gadget + ndk::gg_GadgetText);
+    if (label == 0) {
+        return false;
+    }
+    if ((flags & ndk::GFLG_LABELIMAGE) != 0) {
+        box = LabelBox{0, 0, static_cast<i16>(b.r16(label + image::Width)),
+                       static_cast<i16>(b.r16(label + image::Height))};
+        return b.ok();
+    }
+    const u32 font = label_font(gfx, b, draw_info);
+    if ((flags & ndk::GFLG_LABELSTRING) != 0) {
+        u8 buffer[kItMaxChars];
+        const u32 chars = read_string(b, label, buffer);
+        const Graphics::FontMetrics metrics = gfx.font_metrics(font);
+        box = LabelBox{0, -metrics.baseline,
+                       static_cast<i32>(gfx.text_width(font, buffer, chars)),
+                       metrics.y_size};
+        return b.ok();
+    }
+    return itext_chain_bounds(gfx, b, label, font, box);
+}
+
+// The frame image's box around contents, from its IM_FRAMEBOX; when
+// specify is set, frame_out is asked to be the given size.
+bool frame_box(Boopsi& bo, Exec& exec, Bus& b, u32 frame, const LabelBox& contents,
+               bool specify, i32 frame_width, i32 frame_height, LabelBox& frame_out) {
+    if (frame == 0 || !bo.is_object(frame)) {
+        return false;
+    }
+    constexpr u32 kBoxBytes = 16;
+    const u32 at = exec.alloc_mem(kBoxBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (at == 0) {
+        return false;
+    }
+    b.w16(at, contents.left);
+    b.w16(at + 2, contents.top);
+    b.w16(at + 4, contents.width);
+    b.w16(at + 6, contents.height);
+    const u32 out = at + 8;
+    if (specify) {
+        b.w16(out + 4, frame_width);
+        b.w16(out + 6, frame_height);
+    }
+    const u32 msg[] = {ndk::IM_FRAMEBOX, at, out, 0,
+                       specify ? ndk::FRAMEF_SPECIFY : 0};
+    const u32 result = bo.send(bo.class_of(frame), frame, msg, 5);
+    const LabelBox box{static_cast<i16>(b.r16(out)), static_cast<i16>(b.r16(out + 2)),
+                       static_cast<i16>(b.r16(out + 4)),
+                       static_cast<i16>(b.r16(out + 6))};
+    const bool ok = b.ok();
+    exec.free_mem(at, kBoxBytes);
+    if (result == 0 || !ok) {
+        return false;
+    }
+    frame_out = box;
+    return true;
+}
+
+bool supports_disable(Boopsi& bo, Exec& exec, Bus& b, u32 image) {
+    if (image == 0 || !bo.is_object(image)) {
+        return false;
+    }
+    const u32 storage = exec.alloc_mem(4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    if (storage == 0) {
+        return false;
+    }
+    const bool found = bo.get_attr(ndk::IA_SupportsDisable, image, storage) != 0;
+    const u32 value = found ? b.r32(storage) : 0;
+    exec.free_mem(storage, 4);
+    return found && value != 0;
+}
+
+// A gadget render's RastPort from the GadgetInfo, its pens, draw mode and
+// pen position put back when the render ends.
+class GadgetPortKeeper {
+public:
+    GadgetPortKeeper(Bus& b, Graphics& gfx, u32 rp)
+        : b_(b), gfx_(gfx), rp_(rp), fg_(b.r8(rp + ndk::rp_FgPen)),
+          bg_(b.r8(rp + ndk::rp_BgPen)), mode_(b.r8(rp + ndk::rp_DrawMode)),
+          x_(b.r16(rp + ndk::rp_cp_x)), y_(b.r16(rp + ndk::rp_cp_y)) {}
+
+    ~GadgetPortKeeper() {
+        gfx_.set_pens(rp_, fg_, bg_, mode_);
+        b_.w16(rp_ + ndk::rp_cp_x, x_);
+        b_.w16(rp_ + ndk::rp_cp_y, y_);
+    }
+
+    GadgetPortKeeper(const GadgetPortKeeper&) = delete;
+    GadgetPortKeeper& operator=(const GadgetPortKeeper&) = delete;
+
+private:
+    Bus& b_;
+    Graphics& gfx_;
+    u32 rp_;
+    u32 fg_;
+    u32 bg_;
+    u32 mode_;
+    u32 x_;
+    u32 y_;
+};
+
+}
+
+u32 Intuition::frbutton_class(void* ctx, u32 cl, u32 object, u32 msg) {
+    return static_cast<Intuition*>(ctx)->frbutton_dispatch(cl, object, msg);
+}
+
+// frbuttonclass: buttongclass with a frame image at the gadget's box and a
+// label centred in it: GA_Text, an IntuiText chain or a label image.
+u32 Intuition::frbutton_dispatch(u32 cl, u32 object, u32 msg) {
+    Bus b(*machine_);
+    const u32 method = b.r32(msg);
+    if (!b.ok()) {
+        return 0;
+    }
+    const u32 offset = b.r16(cl + ndk::cl_InstOffset);
+    const auto frame_of = [&](u32 gadget) {
+        const u32 flags = b.r16(gadget + ndk::gg_Flags);
+        return (flags & ndk::GFLG_GADGIMAGE) != 0 ? b.r32(gadget + ndk::gg_GadgetRender) : 0;
+    };
+    switch (method) {
+    case ndk::OM_NEW: {
+        const u32 made = boopsi_.call_super(cl, object, msg);
+        if (made == 0) {
+            return 0;
+        }
+        const FrButtonTags seen = read_frbutton_tags(b, b.r32(msg + 4));
+        const u32 data = made + offset;
+        b.w32(data + frb_DrawInfo, seen.draw_info);
+        const i32 asked_width = static_cast<i16>(b.r16(made + ndk::gg_Width));
+        const i32 asked_height = static_cast<i16>(b.r16(made + ndk::gg_Height));
+        LabelBox contents;
+        const bool labelled = label_box(*graphics_, b, made, seen.draw_info, contents);
+        LabelBox frame;
+        i32 width = 80;
+        i32 height = 40;
+        i32 label_x = 0;
+        i32 label_y = 0;
+        const u32 frame_image = frame_of(made);
+        if (labelled &&
+            frame_box(boopsi_, *exec_, b, frame_image, contents, false, 0, 0, frame)) {
+            width = frame.width;
+            height = frame.height;
+            label_x = -frame.left;
+            label_y = -frame.top;
+            if (seen.width || seen.height) {
+                LabelBox specified;
+                if (frame_box(boopsi_, *exec_, b, frame_image, contents, true, asked_width,
+                              asked_height, specified)) {
+                    label_x = -specified.left;
+                    label_y = -specified.top;
+                }
+            }
+        } else if (labelled) {
+            label_x = (width - contents.width) / 2 - contents.left;
+            label_y = (height - contents.height) / 2 - contents.top;
+        }
+        b.w16(made + ndk::gg_Width, width);
+        b.w16(made + ndk::gg_Height, height);
+        b.w16(data + frb_LabelX, label_x);
+        b.w16(data + frb_LabelY, label_y);
+        return b.ok() ? made : 0;
+    }
+    case ndk::OM_SET:
+    case ndk::OM_UPDATE: {
+        const u32 result = boopsi_.call_super(cl, object, msg);
+        const FrButtonTags seen = read_frbutton_tags(b, b.r32(msg + 4));
+        const u32 data = object + offset;
+        if (seen.has_draw_info) {
+            b.w32(data + frb_DrawInfo, seen.draw_info);
+        }
+        if (seen.width || seen.height) {
+            const u32 info = b.r32(msg + 8);
+            u32 draw_info = info != 0 ? b.r32(info + ndk::gi_DrInfo) : 0;
+            if (draw_info == 0) {
+                draw_info = seen.has_draw_info ? seen.draw_info : b.r32(data + frb_DrawInfo);
+            }
+            LabelBox contents;
+            if (label_box(*graphics_, b, object, draw_info, contents)) {
+                const i32 width = static_cast<i16>(b.r16(object + ndk::gg_Width));
+                const i32 height = static_cast<i16>(b.r16(object + ndk::gg_Height));
+                LabelBox frame;
+                if (frame_box(boopsi_, *exec_, b, frame_of(object), contents, true, width, height,
+                              frame)) {
+                    b.w16(data + frb_LabelX, -frame.left);
+                    b.w16(data + frb_LabelY, -frame.top);
+                } else {
+                    b.w16(data + frb_LabelX,
+                          (width - contents.width) / 2 - contents.left);
+                    b.w16(data + frb_LabelY,
+                          (height - contents.height) / 2 - contents.top);
+                }
+            }
+        }
+        return result;
+    }
+    case ndk::GM_HITTEST: {
+        const u32 frame = frame_of(object);
+        if (frame == 0 || !boopsi_.is_object(frame)) {
+            return boopsi_.call_super(cl, object, msg);
+        }
+        const i32 x = static_cast<i16>(b.r16(msg + 8)) -
+                      static_cast<i16>(b.r16(frame + image::LeftEdge));
+        const i32 y = static_cast<i16>(b.r16(msg + 10)) -
+                      static_cast<i16>(b.r16(frame + image::TopEdge));
+        const u32 test[] = {ndk::IM_HITFRAME, pack_point(x, y)};
+        return boopsi_.send(boopsi_.class_of(frame), frame, test, 2) != 0
+                   ? ndk::GMR_GADGETHIT
+                   : 0;
+    }
+    case ndk::GM_RENDER: {
+        const u32 info = b.r32(msg + 4);
+        const u32 rp = b.r32(msg + 8);
+        const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : 0;
+        const u32 flags = b.r16(object + ndk::gg_Flags);
+        const WindowView w = load_window(b, window);
+        const Rect box = resolve_gadget_box(b, w, object);
+        if (!w.ok || rp == 0 || box.x1 < box.x0 || box.y1 < box.y0) {
+            return 0;
+        }
+        const u32 data = object + offset;
+        u32 draw_info = info != 0 ? b.r32(info + ndk::gi_DrInfo) : 0;
+        if (draw_info == 0) {
+            draw_info = b.r32(data + frb_DrawInfo);
+        }
+        const bool selected = (flags & ndk::GFLG_SELECTED) != 0;
+        const bool disabled = (flags & ndk::GFLG_DISABLED) != 0;
+        const u32 frame = frame_of(object);
+        u32 state = selected ? ndk::IDS_SELECTED : ndk::IDS_NORMAL;
+        if (disabled && supports_disable(boopsi_, *exec_, b, frame)) {
+            state = selected ? kSelectedDisabled : ndk::IDS_DISABLED;
+        }
+        const i32 width = box.x1 - box.x0 + 1;
+        const i32 height = box.y1 - box.y0 + 1;
+        const GadgetPortKeeper keeper(b, *graphics_, rp);
+        if (frame != 0) {
+            if (boopsi_.is_object(frame)) {
+                const u32 frame_msg[] = {ndk::IM_DRAWFRAME, rp, pack_point(box.x0, box.y0),
+                                         state, draw_info, pack_point(width, height)};
+                boopsi_.send(boopsi_.class_of(frame), frame, frame_msg, 6);
+            } else {
+                draw_image_state(rp, frame, box.x0, box.y0, state, draw_info);
+            }
+        }
+        const u32 label = b.r32(object + ndk::gg_GadgetText);
+        if (label != 0) {
+            const i32 x = box.x0 + static_cast<i16>(b.r16(data + frb_LabelX));
+            const i32 y = box.y0 + static_cast<i16>(b.r16(data + frb_LabelY));
+            if ((flags & ndk::GFLG_LABELIMAGE) != 0) {
+                const u32 label_state = selected ? ndk::IDS_SELECTED : ndk::IDS_NORMAL;
+                draw_image_state(rp, label, x, y, label_state, draw_info);
+            } else {
+                u16 pens[sysimage::kPenCount];
+                sysimage::read_pens(b, draw_info, pens);
+                const u32 pen =
+                    pens[state == ndk::IDS_SELECTED ? sysimage::FillTextPen : sysimage::TextPen];
+                const u32 font = label_font(*graphics_, b, draw_info);
+                raster::TextStyle style;
+                style.spacing = static_cast<i16>(b.r16(rp + ndk::rp_TxSpacing));
+                style.algo = b.r8(rp + ndk::rp_AlgoStyle);
+                if ((flags & ndk::GFLG_LABELSTRING) != 0) {
+                    u8 buffer[kItMaxChars];
+                    const u32 chars = read_string(b, label, buffer);
+                    if (chars != 0) {
+                        graphics_->set_pens(rp, pen, 0, ndk::JAM1);
+                        graphics_->move(rp, x, y);
+                        graphics_->styled_text_in(rp, font, style, buffer, chars);
+                    }
+                } else {
+                    IntuitionNatives::itext_chain(*this, b, rp, label, x, y, style, pen, font);
+                }
+            }
+        }
+        return 0;
+    }
+    default:
+        return boopsi_.call_super(cl, object, msg);
+    }
+}
+
 u32 Intuition::set_prop_attrs(Bus& b, u32 data, u32 tags) {
     const u32 info = data + prop_Info;
     u32 pflags = b.r16(info + ndk::pi_Flags);

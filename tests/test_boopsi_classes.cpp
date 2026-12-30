@@ -57,6 +57,11 @@ constexpr u32 it_TopEdge = 6;
 constexpr u32 it_ITextFont = 8;
 constexpr u32 it_IText = 12;
 constexpr u32 it_NextText = 16;
+// struct DrawInfo
+constexpr u32 dri_Pens = 4;
+constexpr u32 dri_Font = 8;
+constexpr u32 kDrawInfoTextPen = 2;
+constexpr u32 kDrawInfoFillTextPen = 6;
 
 Machine* g_machine = nullptr;
 
@@ -116,6 +121,48 @@ void put_itext(GfxRig& r, u32 at, i32 left, i32 top, u32 text, u32 next = 0) {
     r.put32(at + it_ITextFont, 0);
     r.put32(at + it_IText, text);
     r.put32(at + it_NextText, next);
+}
+
+u32 pack_xy(i32 x, i32 y) {
+    return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
+}
+
+void clear_window(GfxRig& r, u32 window, u32 pen) {
+    const u32 rp = r.get32(window + wd_RPort);
+    r.graphics.set_pens(rp, pen, 0, JAM1);
+    r.graphics.rect_fill(rp, 0, 0, 199, 99);
+}
+
+void set_label_pens(GfxRig& r, u32 window, u16 text, u16 fill_text) {
+    const u32 screen = r.get32(window + wd_WScreen);
+    const u32 info = r.intuition.screen_draw_info(screen);
+    CHECK(info != 0);
+    const u32 pens = r.get32(info + dri_Pens);
+    CHECK(pens != 0);
+    r.put16(pens + kDrawInfoTextPen * 2, text);
+    r.put16(pens + kDrawInfoFillTextPen * 2, fill_text);
+}
+
+void render_gadget_now(GfxRig& r, u32 window, u32 gadget) {
+    const u32 info = r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    const u32 msg[] = {GM_RENDER, info, r.get32(info + gi_RastPort), GREDRAW_REDRAW};
+    Boopsi& bo = r.intuition.boopsi();
+    bo.send(bo.class_of(gadget), gadget, msg, 4);
+    r.intuition.free_gadget_info(info);
+}
+
+u32 open_font_for_test(GfxRig& r, const char* name, u32 size) {
+    r.str(kBuffer + 0x40, name);
+    const u32 attr = kBuffer;
+    r.put32(attr + ta_Name, kBuffer + 0x40);
+    r.put16(attr + ta_YSize, size);
+    r.put8(attr + ta_Style, 0);
+    r.put8(attr + ta_Flags, 0);
+    const u32 font = r.graphics.open_font(attr);
+    CHECK(font != 0);
+    r.graphics.close_font(font);
+    return font;
 }
 
 u32 get_msg(GfxRig& r, u32 port) {
@@ -834,6 +881,497 @@ void itexticlass_draws_a_frame_like_a_draw() {
     CHECK_EQ(window_pixel(r, window, 43, 22), was_43_22);
     CHECK_EQ(window_pixel(r, window, 43, 29), was_43_29);
     bo.dispose_object(image);
+}
+
+struct SpyBox {
+    i32 left = 0;
+    i32 top = 0;
+    i32 width = 0;
+    i32 height = 0;
+};
+
+struct FrameSpy {
+    Boopsi* boopsi = nullptr;
+    bool supports_disable = false;
+    bool reject_hit = false;
+    std::vector<u32> states;
+    std::vector<u32> flags;
+    std::vector<SpyBox> boxes;
+    std::vector<std::pair<i32, i32>> hits;
+};
+
+u32 frame_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    FrameSpy& s = *static_cast<FrameSpy*>(ctx);
+    native::Bus b(*g_machine);
+    const u32 method = b.r32(msg);
+    if (method == OM_GET && b.r32(msg + 4) == IA_SupportsDisable) {
+        if (!s.supports_disable) {
+            return s.boopsi->call_super(cl, object, msg);
+        }
+        b.w32(b.r32(msg + 8), 1);
+        return b.ok() ? 1 : 0;
+    }
+    if (method == IM_DRAWFRAME) {
+        s.states.push_back(b.r32(msg + 12));
+    }
+    if (method == IM_FRAMEBOX) {
+        s.flags.push_back(b.r32(msg + 16));
+        const u32 contents = b.r32(msg + 4);
+        s.boxes.push_back(SpyBox{static_cast<i16>(b.r16(contents)),
+                                 static_cast<i16>(b.r16(contents + 2)),
+                                 static_cast<i16>(b.r16(contents + 4)),
+                                 static_cast<i16>(b.r16(contents + 6))});
+    }
+    if (method == IM_HITFRAME) {
+        s.hits.emplace_back(static_cast<i16>(b.r16(msg + 4)),
+                            static_cast<i16>(b.r16(msg + 6)));
+        if (s.reject_hit) {
+            return 0;
+        }
+    }
+    return s.boopsi->call_super(cl, object, msg);
+}
+
+u32 make_frame_spy(Boopsi& bo, const char* name, FrameSpy& spy) {
+    spy.boopsi = &bo;
+    return bo.make_native_class(name, bo.find_class_named("frameiclass"), 0, frame_spy_dispatch,
+                                &spy);
+}
+
+struct LabelSpy {
+    Boopsi* boopsi = nullptr;
+    std::vector<u32> states;
+    std::vector<std::pair<i32, i32>> places;
+};
+
+u32 label_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    LabelSpy& s = *static_cast<LabelSpy*>(ctx);
+    native::Bus b(*g_machine);
+    if (b.r32(msg) == IM_DRAW) {
+        s.states.push_back(b.r32(msg + 12));
+        s.places.emplace_back(static_cast<i16>(b.r16(msg + 8)),
+                              static_cast<i16>(b.r16(msg + 10)));
+        return 0;
+    }
+    return s.boopsi->call_super(cl, object, msg);
+}
+
+u32 make_label_spy(Boopsi& bo, const char* name, LabelSpy& spy) {
+    spy.boopsi = &bo;
+    return bo.make_native_class(name, bo.image_class(), 0, label_spy_dispatch, &spy);
+}
+
+void frbuttonclass_sizes_its_frame_from_the_label() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    CHECK(button_class != 0);
+    CHECK_EQ(r.get32(button_class + cl_Super), bo.find_class_named("buttongclass"));
+
+    FrameSpy spy;
+    const u32 frame_class = make_frame_spy(bo, "contentsframeclass", spy);
+    const u32 frame = bo.new_object(frame_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    CHECK(frame != 0);
+    r.str(kBuffer, "Hello");
+    const u32 text_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Image, frame}, {GA_Text, kBuffer}, {TAG_DONE, 0}}));
+    CHECK(text_button != 0);
+    CHECK_EQ(r.get16(text_button + gg_Width), 44u);
+    CHECK_EQ(r.get16(text_button + gg_Height), 12u);
+    CHECK(spy.flags == (std::vector<u32>{0u}));
+    CHECK_EQ(spy.boxes.size(), 1u);
+    CHECK_EQ(spy.boxes[0].left, 0);
+    CHECK_EQ(spy.boxes[0].top, -6);
+    CHECK_EQ(spy.boxes[0].width, 40);
+    CHECK_EQ(spy.boxes[0].height, 8);
+
+    const u32 bare = bo.new_object(
+        button_class, 0, r.tags(kTagList + 0x80, {{GA_Image, frame}, {TAG_DONE, 0}}));
+    CHECK(bare != 0);
+    CHECK_EQ(r.get16(bare + gg_Width), 80u);
+    CHECK_EQ(r.get16(bare + gg_Height), 40u);
+
+    const u32 label_image = bo.new_object(
+        bo.image_class(), 0,
+        r.tags(kTagList + 0x100, {{IA_Width, 10}, {IA_Height, 6}, {TAG_DONE, 0}}));
+    CHECK(label_image != 0);
+    const u32 image_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x140, {{GA_Image, frame}, {GA_LabelImage, label_image},
+                                  {TAG_DONE, 0}}));
+    CHECK(image_button != 0);
+    CHECK_EQ(r.get16(image_button + gg_Width), 14u);
+    CHECK_EQ(r.get16(image_button + gg_Height), 10u);
+    CHECK_EQ(spy.flags.back(), 0u);
+    CHECK_EQ(spy.boxes.back().left, 0);
+    CHECK_EQ(spy.boxes.back().top, 0);
+    CHECK_EQ(spy.boxes.back().width, 10);
+    CHECK_EQ(spy.boxes.back().height, 6);
+
+    constexpr u32 kText = kData + 0x700;
+    constexpr u32 kFirst = kData + 0x900;
+    constexpr u32 kSecond = kData + 0x940;
+    r.str(kText, "I");
+    put_itext(r, kFirst, 2, 1, kText, kSecond);
+    put_itext(r, kSecond, 12, 10, kText);
+    const u32 itext_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x180, {{GA_Image, frame}, {GA_IntuiText, kFirst}, {TAG_DONE, 0}}));
+    CHECK(itext_button != 0);
+    CHECK_EQ(r.get16(itext_button + gg_Width), 22u);
+    CHECK_EQ(r.get16(itext_button + gg_Height), 21u);
+    CHECK_EQ(spy.boxes.back().left, 2);
+    CHECK_EQ(spy.boxes.back().top, 1);
+    CHECK_EQ(spy.boxes.back().width, 18);
+    CHECK_EQ(spy.boxes.back().height, 17);
+
+    // Disposing a button leaves its frame and label.
+    bo.dispose_object(text_button);
+    bo.dispose_object(bare);
+    bo.dispose_object(image_button);
+    bo.dispose_object(itext_button);
+    CHECK_EQ(r.get32(frame_class + cl_ObjectCount), 1u);
+    CHECK(bo.is_object(frame));
+    CHECK(bo.is_object(label_image));
+    bo.dispose_object(frame);
+    bo.dispose_object(label_image);
+    CHECK_EQ(r.get32(frame_class + cl_ObjectCount), 0u);
+}
+
+void frbuttonclass_moves_and_recentres_its_label() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    const u32 window = open_window(r, 0);
+    set_label_pens(r, window, 1, 2);
+    FrameSpy spy;
+    const u32 frame_class = make_frame_spy(bo, "sizeframeclass", spy);
+    const u32 frame = bo.new_object(frame_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    constexpr u32 kText = kData + 0x700;
+    constexpr u32 kLonger = kData + 0x710;
+    r.str(kText, "I");
+    r.str(kLonger, "H");
+
+    const u32 button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_Text, kText},
+                {GA_Width, 100}, {GA_Height, 50}, {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    CHECK_EQ(r.get16(button + gg_Width), 12u);
+    CHECK_EQ(r.get16(button + gg_Height), 12u);
+    CHECK(spy.flags == (std::vector<u32>{0u, FRAMEF_SPECIFY}));
+    CHECK_EQ(spy.boxes.size(), 2u);
+    for (const SpyBox& box : spy.boxes) {
+        CHECK_EQ(box.left, 0);
+        CHECK_EQ(box.top, -6);
+        CHECK_EQ(box.width, 8);
+        CHECK_EQ(box.height, 8);
+    }
+
+    // The reverse tag order asks the frame the same way.
+    spy.flags.clear();
+    spy.boxes.clear();
+    const u32 reversed = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x80,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_Text, kText},
+                {GA_Height, 50}, {GA_Width, 100}, {TAG_DONE, 0}}));
+    CHECK(reversed != 0);
+    CHECK_EQ(r.get16(reversed + gg_Width), 12u);
+    CHECK_EQ(r.get16(reversed + gg_Height), 12u);
+    CHECK(spy.flags == (std::vector<u32>{0u, FRAMEF_SPECIFY}));
+    bo.dispose_object(reversed);
+
+    clear_window(r, window, 0);
+    const u32 was_66_41 = window_pixel(r, window, 66, 41);
+    const u32 was_32_20 = window_pixel(r, window, 32, 20);
+    render_gadget_now(r, window, button);
+    // The requested 100x50 moved the label out of the natural 12x12 gadget.
+    CHECK_EQ(window_pixel(r, window, 68, 41), 1u);
+    CHECK_EQ(window_pixel(r, window, 66, 41), was_66_41);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 0u);
+    CHECK_EQ(window_pixel(r, window, 20, 20), 2u);
+    CHECK_EQ(window_pixel(r, window, 32, 20), was_32_20);
+
+    // OmSet of the size resizes the gadget and recentres the label.
+    bo.set_attrs(button, r.tags(kTagList + 0xc0, {{GA_Width, 40}, {GA_Height, 20},
+                                                  {TAG_DONE, 0}}),
+                 0);
+    CHECK_EQ(r.get16(button + gg_Width), 40u);
+    CHECK_EQ(r.get16(button + gg_Height), 20u);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, button);
+    CHECK_EQ(window_pixel(r, window, 38, 26), 1u);
+    CHECK_EQ(window_pixel(r, window, 68, 41), 0u);
+
+    // New text neither resizes nor recentres it.
+    bo.set_attrs(button, r.tags(kTagList + 0xc0, {{GA_Text, kLonger}, {TAG_DONE, 0}}), 0);
+    CHECK_EQ(r.get16(button + gg_Width), 40u);
+    CHECK_EQ(r.get16(button + gg_Height), 20u);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, button);
+    CHECK_EQ(window_pixel(r, window, 36, 26), 1u);
+    CHECK_EQ(window_pixel(r, window, 38, 26), 0u);
+    CHECK_EQ(window_pixel(r, window, 40, 26), 1u);
+
+    // New label image neither resizes nor recentres it either.
+    LabelSpy label_spy;
+    const u32 label_class = make_label_spy(bo, "sizelabelclass", label_spy);
+    const u32 label_image = bo.new_object(
+        label_class, 0,
+        r.tags(kTagList + 0xc0, {{IA_Width, 14}, {IA_Height, 11}, {TAG_DONE, 0}}));
+    CHECK(label_image != 0);
+    bo.set_attrs(button, r.tags(kTagList + 0xc0, {{GA_LabelImage, label_image},
+                                                  {TAG_DONE, 0}}),
+                 0);
+    CHECK_EQ(r.get16(button + gg_Width), 40u);
+    CHECK_EQ(r.get16(button + gg_Height), 20u);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, button);
+    CHECK_EQ(label_spy.places.size(), 1u);
+    CHECK_EQ(label_spy.places[0].first, 36);
+    CHECK_EQ(label_spy.places[0].second, 32);
+
+    bo.dispose_object(button);
+    bo.dispose_object(label_image);
+    bo.dispose_object(frame);
+}
+
+void frbuttonclass_draws_labels_in_drawinfo_pens() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    const u32 window = open_window(r, 0);
+    set_label_pens(r, window, 1, 2);
+    FrameSpy spy;
+    const u32 frame_spy_class = make_frame_spy(bo, "pensframeclass", spy);
+    const u32 frame = bo.new_object(frame_spy_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    constexpr u32 kText = kData + 0x700;
+    constexpr u32 kItext = kData + 0x900;
+    r.str(kText, "I");
+    const u32 button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_Text, kText},
+                {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    clear_window(r, window, 0);
+    const u32 was_22_22 = window_pixel(r, window, 22, 22);
+    const u32 was_100_80 = window_pixel(r, window, 100, 80);
+    render_gadget_now(r, window, button);
+    CHECK_EQ(spy.states.back(), 0u);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 1u);
+    CHECK_EQ(window_pixel(r, window, 22, 22), was_22_22);
+    CHECK_EQ(window_pixel(r, window, 100, 80), was_100_80);
+
+    bo.set_attrs(button, r.tags(kTagList + 0x80, {{GA_Selected, 1}, {TAG_DONE, 0}}), 0);
+    render_gadget_now(r, window, button);
+    CHECK_EQ(spy.states.back(), 1u);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 2u);
+
+    // An IntuiText's own pens and mode do not count.
+    put_itext(r, kItext, 0, 0, kText);
+    r.put8(kItext + it_FrontPen, 3);
+    r.put8(kItext + it_BackPen, 2);
+    r.put8(kItext + it_DrawMode, COMPLEMENT);
+    const u32 itext_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0xc0,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_IntuiText, kItext},
+                {TAG_DONE, 0}}));
+    CHECK(itext_button != 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, itext_button);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 1u);
+    CHECK_EQ(window_pixel(r, window, 22, 22), 0u);
+
+    // A label image draws itself in the frame's centre.
+    const u32 label_fill = bo.new_object(
+        bo.find_class_named("fillrectclass"), 0,
+        r.tags(kTagList + 0x100,
+               {{IA_Width, 4}, {IA_Height, 4}, {IA_FGPen, 2}, {TAG_DONE, 0}}));
+    CHECK(label_fill != 0);
+    const u32 image_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x140,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_LabelImage, label_fill},
+                {TAG_DONE, 0}}));
+    CHECK(image_button != 0);
+    clear_window(r, window, 0);
+    const u32 was_21_22 = window_pixel(r, window, 21, 22);
+    render_gadget_now(r, window, image_button);
+    CHECK_EQ(window_pixel(r, window, 22, 22), 2u);
+    CHECK_EQ(window_pixel(r, window, 25, 25), 2u);
+    CHECK_EQ(window_pixel(r, window, 21, 22), was_21_22);
+    CHECK_EQ(window_pixel(r, window, 26, 22), 0u);
+
+    // A BOOPSI label image gets IM_DRAW with state 0 and 1.
+    LabelSpy label_spy;
+    const u32 label_class = make_label_spy(bo, "stateimageclass", label_spy);
+    const u32 label_image = bo.new_object(
+        label_class, 0,
+        r.tags(kTagList + 0x180, {{IA_Width, 10}, {IA_Height, 6}, {TAG_DONE, 0}}));
+    CHECK(label_image != 0);
+    const u32 state_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x1c0,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, frame}, {GA_LabelImage, label_image},
+                {TAG_DONE, 0}}));
+    CHECK(state_button != 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, state_button);
+    CHECK(label_spy.states == (std::vector<u32>{0}));
+    CHECK_EQ(label_spy.places.back().first, 22);
+    CHECK_EQ(label_spy.places.back().second, 22);
+    bo.set_attrs(state_button, r.tags(kTagList + 0x200, {{GA_Selected, 1}, {TAG_DONE, 0}}), 0);
+    render_gadget_now(r, window, state_button);
+    CHECK(label_spy.states == (std::vector<u32>{0, 1}));
+
+    bo.dispose_object(button);
+    bo.dispose_object(itext_button);
+    bo.dispose_object(image_button);
+    bo.dispose_object(state_button);
+    bo.dispose_object(label_fill);
+    bo.dispose_object(label_image);
+    bo.dispose_object(frame);
+}
+
+void frbuttonclass_disabled_frames_do_not_ghost() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    const u32 window = open_window(r, 0);
+    set_label_pens(r, window, 1, 2);
+    r.put8(window + wd_DetailPen, 2);
+    constexpr u32 kText = kData + 0x700;
+    r.str(kText, "I");
+
+    FrameSpy off;
+    const u32 off_frame_class = make_frame_spy(bo, "disabledoffframe", off);
+    const u32 off_frame =
+        bo.new_object(off_frame_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    const u32 off_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, off_frame}, {GA_Text, kText},
+                {GA_Disabled, 1}, {TAG_DONE, 0}}));
+    CHECK(off_button != 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, off_button);
+    CHECK_EQ(off.states.back(), 0u);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 1u);
+    CHECK_EQ(window_pixel(r, window, 23, 21), 0u);
+    bo.set_attrs(off_button, r.tags(kTagList + 0x80, {{GA_Selected, 1}, {TAG_DONE, 0}}), 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, off_button);
+    CHECK_EQ(off.states.back(), 1u);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 2u);
+
+    FrameSpy on;
+    on.supports_disable = true;
+    const u32 on_frame_class = make_frame_spy(bo, "disabledonframe", on);
+    const u32 on_frame = bo.new_object(on_frame_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    const u32 on_button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0xc0,
+               {{GA_Left, 20}, {GA_Top, 20}, {GA_Image, on_frame}, {GA_Text, kText},
+                {GA_Disabled, 1}, {TAG_DONE, 0}}));
+    CHECK(on_button != 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, on_button);
+    CHECK_EQ(on.states.back(), static_cast<u32>(IDS_DISABLED));
+    CHECK_EQ(window_pixel(r, window, 24, 22), 1u);
+    CHECK_EQ(window_pixel(r, window, 23, 21), 0u);
+    bo.set_attrs(on_button, r.tags(kTagList + 0x100, {{GA_Selected, 1}, {TAG_DONE, 0}}), 0);
+    clear_window(r, window, 0);
+    render_gadget_now(r, window, on_button);
+    CHECK_EQ(on.states.back(), 8u);
+    CHECK_EQ(window_pixel(r, window, 24, 22), 1u);
+
+    bo.dispose_object(off_button);
+    bo.dispose_object(on_button);
+    bo.dispose_object(off_frame);
+    bo.dispose_object(on_frame);
+}
+
+void frbuttonclass_hit_tests_the_frame() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    const u32 window = open_window(r, 0);
+    FrameSpy spy;
+    const u32 frame_class = make_frame_spy(bo, "hitframeclass", spy);
+    const u32 frame = bo.new_object(
+        frame_class, 0,
+        r.tags(kTagList, {{IA_Width, 12}, {IA_Height, 12}, {TAG_DONE, 0}}));
+    constexpr u32 kText = kData + 0x700;
+    r.str(kText, "I");
+    const u32 button = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Image, frame}, {GA_Text, kText}, {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    const u32 info = r.intuition.make_gadget_info(window);
+    CHECK(info != 0);
+    const auto hit = [&](i32 x, i32 y) {
+        const u32 msg[] = {GM_HITTEST, info, pack_xy(x, y)};
+        return bo.send(bo.class_of(button), button, msg, 3);
+    };
+    CHECK_EQ(hit(5, 5), GMR_GADGETHIT);
+    CHECK_EQ(hit(12, 5), 0u);
+    CHECK_EQ(spy.hits.size(), 2u);
+    CHECK_EQ(spy.hits[0].first, 5);
+    CHECK_EQ(spy.hits[0].second, 5);
+    spy.reject_hit = true;
+    CHECK_EQ(hit(5, 5), 0u);
+
+    r.intuition.free_gadget_info(info);
+    bo.dispose_object(button);
+    bo.dispose_object(frame);
+}
+
+void frbuttonclass_measures_labels_in_drawinfo_or_default_font() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button_class = bo.find_class_named("frbuttonclass");
+    const u32 frame_class = bo.find_class_named("frameiclass");
+    const u32 window = open_window(r, 0);
+    const u32 screen = r.get32(window + wd_WScreen);
+    const u32 screen_di = r.intuition.screen_draw_info(screen);
+    CHECK(screen_di != 0);
+    CHECK_EQ(r.get32(screen_di + dri_Font), r.graphics.topaz_font());
+
+    const u32 topaz9 = open_font_for_test(r, "topaz.font", 9);
+    CHECK(topaz9 != r.graphics.topaz_font());
+    r.graphics.set_default_font(topaz9);
+    CHECK_EQ(r.graphics.default_font(), topaz9);
+    const u32 frame = bo.new_object(frame_class, 0, r.tags(kTagList, {{TAG_DONE, 0}}));
+    constexpr u32 kText = kData + 0x700;
+    r.str(kText, "Hello");
+    const u32 without_di = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Image, frame}, {GA_Text, kText}, {TAG_DONE, 0}}));
+    CHECK(without_di != 0);
+    CHECK_EQ(r.get16(without_di + gg_Width), 54u);
+    CHECK_EQ(r.get16(without_di + gg_Height), 13u);
+    const u32 with_di = bo.new_object(
+        button_class, 0,
+        r.tags(kTagList + 0x80,
+               {{GA_Image, frame}, {GA_Text, kText}, {GA_DrawInfo, screen_di}, {TAG_DONE, 0}}));
+    CHECK(with_di != 0);
+    CHECK_EQ(r.get16(with_di + gg_Width), 44u);
+    CHECK_EQ(r.get16(with_di + gg_Height), 12u);
+
+    bo.dispose_object(without_di);
+    bo.dispose_object(with_di);
+    bo.dispose_object(frame);
 }
 
 void gm_layout_goes_to_gadgets_with_a_relative_box() {
@@ -2449,6 +2987,12 @@ int main() {
     itexticlass_prints_its_itext_chain();
     itexticlass_has_an_eighty_by_forty_box_and_draws_only_with_data();
     itexticlass_draws_a_frame_like_a_draw();
+    frbuttonclass_sizes_its_frame_from_the_label();
+    frbuttonclass_moves_and_recentres_its_label();
+    frbuttonclass_draws_labels_in_drawinfo_pens();
+    frbuttonclass_disabled_frames_do_not_ghost();
+    frbuttonclass_hit_tests_the_frame();
+    frbuttonclass_measures_labels_in_drawinfo_or_default_font();
     gm_layout_goes_to_gadgets_with_a_relative_box();
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();

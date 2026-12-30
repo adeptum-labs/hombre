@@ -103,6 +103,10 @@ inline constexpr u32 kKeyClasses = ndk::IDCMP_RAWKEY | ndk::IDCMP_VANILLAKEY;
 // draw mode.
 inline constexpr u32 kFillRectClassBytes = 8;
 
+// The instance data of frbuttonclass: its label's place inside it and the
+// DrawInfo its tags gave.
+inline constexpr u32 kFrButtonClassBytes = 8;
+
 // The instance data of propgclass, laid out with the class.
 inline constexpr u32 kPropClassBytes = 44;
 
@@ -1112,10 +1116,12 @@ struct IntuitionNatives {
     static void intui_text_length(void* ctx, Machine& m);
     static void print_itext(void* ctx, Machine& m);
     // pen is the one pen every text draws in, JAM1, or kItOwnPens for each
-    // IntuiText's own pens and mode.
+    // IntuiText's own pens and mode. fallback_font is the font of a text
+    // without one of its own, or 0 for the RastPort's.
     static constexpr u32 kItOwnPens = 0xFFFFFFFF;
     static void itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top,
-                            const raster::TextStyle& style, u32 pen = kItOwnPens);
+                            const raster::TextStyle& style, u32 pen = kItOwnPens,
+                            u32 fallback_font = 0);
     static void request(void* ctx, Machine& m);
     static void end_request(void* ctx, Machine& m);
 
