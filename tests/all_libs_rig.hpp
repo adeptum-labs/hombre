@@ -48,6 +48,7 @@
 #include "libs/mathieeesingbas_library/mathieeesingbas_library.hpp"
 #include "libs/picasso96/picasso96.hpp"
 #include "libs/picture_dt/picture_dt.hpp"
+#include "libs/potgo_resource/potgo_resource.hpp"
 #include "libs/scsi_device/scsi_device.hpp"
 #include "libs/timer_device/timer_device.hpp"
 #include "libs/utility/utility.hpp"
@@ -74,6 +75,7 @@ MathIeeeSingBasLibrary g_math;
 MathFfpLibrary g_mathffp;
 BsdSocket g_bsdsocket;
 BattClockResource g_battclock;
+PotgoResource g_potgo;
 CiaResource g_cia;
 KeymapLibrary g_keymap;
 ConsoleDevice g_console;
@@ -183,6 +185,7 @@ void make_every_library(Rig& r) {
     CHECK(g_bsdsocket.init(r.m, g_exec));
     CHECK(g_expansion.init(r.m, g_exec));
     CHECK(g_battclock.init(r.m, g_exec, &clock_at_zero, nullptr));
+    CHECK(g_potgo.init(r.m, g_exec, nullptr, nullptr));
     CHECK(g_cia.init(r.m, g_exec, CiaResource::Host{}));
     CHECK(g_keymap.init(r.m, g_exec));
     CHECK(g_console.init(r.m, g_exec, g_keymap));

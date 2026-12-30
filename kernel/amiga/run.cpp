@@ -72,6 +72,7 @@
 #include "../../common/libs/native.hpp"
 #include "../../common/libs/picasso96/picasso96.hpp"
 #include "../../common/libs/picture_dt/picture_dt.hpp"
+#include "../../common/libs/potgo_resource/potgo_resource.hpp"
 #include "../../common/libs/scsi_device/scsi_device.hpp"
 #include "../../common/libs/timer_device/timer_device.hpp"
 #include "../../common/libs/utility/utility.hpp"
@@ -131,6 +132,7 @@ constinit MathIeeeSingBasLibrary mathieeesingbas_library{};
 constinit MathFfpLibrary mathffp_library{};
 constinit ExpansionLibrary expansion_library{};
 constinit BattClockResource battclock{};
+constinit PotgoResource potgo{};
 constinit KeymapLibrary keymap_library{};
 constinit ConsoleDevice console_device{};
 constinit Icon icon{};
@@ -659,6 +661,11 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
     }
     if (!battclock.init(machine, exec, &task_host_now_us, nullptr)) {
         fail("battclock init failed");
+        return false;
+    }
+    if (!potgo.init(machine, exec,
+                    [](void*, u16 value) { amiga_hardware.write(0xDFF034, 2, value); }, nullptr)) {
+        fail("potgo init failed");
         return false;
     }
     if (!cia_resource.init(machine, exec, cia_host())) {
