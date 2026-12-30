@@ -87,6 +87,10 @@ struct Console {
     // whole script stops.
     bool stop_script = false;
     u32 script_depth = 0;  // script runners at work, one inside the other
+    // QUIT or Ctrl+D stopped a script that ran inside another one's line, and
+    // it returned quit_code: the runner of that line stops as well.
+    bool quit_inside = false;
+    u32 quit_code = 0;
     // A script's line runs now: an Execute without < or > leaves its script in
     // queued_script, for the runner to go on with, instead of running it.
     bool script_line = false;

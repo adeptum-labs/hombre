@@ -89,6 +89,10 @@ bool script_get_alias(void*, const char* name, char* out, u32 size) {
 // Runs line with its output going to a file in T:, then reads it back.
 bool script_capture(void* ctx, const char* line, char* out, u32 size) {
     Console& c = script_console(ctx);
+    // After a QUIT in a backquoted script the rest of the line does not run.
+    if (c.quit_inside) {
+        return false;
+    }
     constexpr char kCapture[] = "T:Hombre-Backquote";
     const u32 fh = dos.open_redirection(kCapture, true, false);
     if (fh == 0 || size == 0) {
@@ -125,6 +129,17 @@ void script_message(void* ctx, const char* text) {
 
 // EndCLI and EndShell end the shell: nothing more of its scripts runs.
 bool script_ended(void* ctx) { return script_console(ctx).commands.ended(); }
+
+// Whether QUIT or Ctrl+D stopped a script inside the line that ran last.
+bool script_quit_inside(void* ctx, u32& rc) {
+    Console& c = script_console(ctx);
+    if (!c.quit_inside) {
+        return false;
+    }
+    c.quit_inside = false;
+    rc = c.quit_code;
+    return true;
+}
 
 void tell_fault(Console& c, u32 error) {
     char why[80];
@@ -188,7 +203,7 @@ ScriptHost script_host(Console& c) {
                       &script_capture,  &script_break,       &script_fail_level,
                       &script_message,  &c,                  &script_get_alias,
                       &script_ended,    &script_next,        &script_returned,
-                      &script_no_memory};
+                      &script_no_memory, &script_quit_inside};
 }
 
 bool read_script(const char* name, NothrowArray<char>& text, u32& error) {
@@ -221,6 +236,10 @@ u32 run_script_text(Console& c, const NothrowArray<char>& text, bool early_break
     ScriptRunner runner(script_host(c));
     const u32 rc = runner.run(text.begin(), text.size());
     --c.script_depth;
+    const ScriptRunner::Stop stop = runner.stopped();
+    c.quit_inside = c.script_depth != 0 && (stop == ScriptRunner::Stop::Quit ||
+                                            stop == ScriptRunner::Stop::Break);
+    c.quit_code = rc;
     if (c.script_depth == 0) {
         c.break_script = false;
         c.stop_script = false;

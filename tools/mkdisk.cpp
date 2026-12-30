@@ -41,8 +41,11 @@
 // runs C:crashtest, then C:timertest), S/EndParent (a script that runs
 // S/EndChild, which ends the shell), S/Nest1 to S/Nest6 (scripts that each
 // run the next), S/Endless and S/Redirected (scripts that run themselves
-// without end, the second with its output redirected), C/Echo, Hello and the test
-// hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
+// without end, the second with its output redirected), S/QuitOuter, S/QuitFile
+// and S/QuitText (scripts that run S/QuitInner, which quits, through
+// S/QuitMiddle, with its output redirected and in backquotes), S/BreakOuter
+// (a script that runs S/BreakInner, which runs until Ctrl+D), C/Echo, Hello and
+// the test hunk files, as C/Version, LIBS/hombretest.library, C/mousetest,
 // C/tasktest, C/timertest, C/LoadWB, C/cgxtest, C/spintest, C/crashtest,
 // C/inputtest, C/mpbusy, C/mpstress, C/manytest, C/copperbars, C/smctest, C/spritetest,
 // C/cpu020test, C/sockettest, C/screentest, C/ciatest, C/holetest,
@@ -208,6 +211,13 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"S/Endless", text("Execute S:Endless\nEcho endless-back\n" +
                            std::string(16000, ';') + "\n")},
         {"S/Redirected", text("C:Version\nExecute >NIL: S:Redirected\n")},
+        {"S/QuitOuter", text("Execute S:QuitMiddle\nEcho after-quit\n")},
+        {"S/QuitMiddle", text("Execute S:QuitInner 5\nEcho after-quit\n")},
+        {"S/QuitInner", text(".key code/A\nQUIT <code>\nEcho after-quit\n")},
+        {"S/QuitFile", text("Execute >NIL: S:QuitInner 6\nEcho after-quit\n")},
+        {"S/QuitText", text("Echo after-quit `Execute S:QuitInner 7`\nEcho after-quit\n")},
+        {"S/BreakOuter", text("Execute S:BreakInner\nEcho after-break\n")},
+        {"S/BreakInner", text("Echo before-break\nLAB again\nSKIP again BACK\n")},
         {"C/Version", version},
         {"LIBS/hombretest.library", library},
         {"C/mousetest", mousetest},

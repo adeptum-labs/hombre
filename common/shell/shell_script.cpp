@@ -428,12 +428,16 @@ bool ScriptRunner::skip_to(const char* text, u32 length, u32& at, const char* la
     return false;
 }
 
-bool ScriptRunner::shell_ended() {
-    if (host_.ended == nullptr || !host_.ended(host_.ctx)) {
-        return false;
+bool ScriptRunner::ended_inside() {
+    if (host_.ended != nullptr && host_.ended(host_.ctx)) {
+        stop_ = Stop::Ended;
+        return true;
     }
-    stop_ = Stop::Ended;
-    return true;
+    if (host_.quit_inside != nullptr && host_.quit_inside(host_.ctx, rc_)) {
+        stop_ = Stop::Quit;
+        return true;
+    }
+    return false;
 }
 
 struct ScriptRunner::Frame {
@@ -492,7 +496,7 @@ bool ScriptRunner::nothing_left(const Frame& frame) const {
 }
 
 bool ScriptRunner::line_stops() {
-    if (shell_ended()) {
+    if (ended_inside()) {
         return true;
     }
     const u32 level = host_.fail_level != nullptr ? host_.fail_level(host_.ctx) : 10;
@@ -506,7 +510,6 @@ bool ScriptRunner::line_stops() {
 u32 ScriptRunner::run(const char* text, u32 length) {
     stop_ = Stop::None;
     rc_ = 0;
-    break_told_ = false;
     Frame first;
     first.text = text;
     first.length = length;
@@ -522,8 +525,10 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             rc_ = 0;
             continue;
         }
-        // The script is over, and with it each waiting one that its return
-        // code or the end of the shell stops.
+        // The script is over, and with it each waiting one: all of them after
+        // QUIT or Ctrl+D, else those that its return code or the end of the
+        // shell stops.
+        const bool all = stop_ == Stop::Quit || stop_ == Stop::Break;
         for (bool stops = true; stops;) {
             if (top == nullptr || top == &first) {
                 return rc_;
@@ -532,8 +537,10 @@ u32 ScriptRunner::run(const char* text, u32 length) {
             top = over->parent;
             host_.returned(host_.ctx, over->line, rc_);
             free_frame(over);
-            stop_ = Stop::None;
-            stops = line_stops() || top == nullptr;
+            if (!all) {
+                stop_ = Stop::None;
+                stops = line_stops() || top == nullptr;
+            }
         }
     }
 }
@@ -548,14 +555,12 @@ ScriptRunner::Frame* ScriptRunner::run_lines(Frame& f) {
             continue;
         }
         if (host_.break_requested != nullptr && host_.break_requested(host_.ctx)) {
-            if (host_.message != nullptr && !break_told_) {
+            if (host_.message != nullptr) {
                 host_.message(host_.ctx, "***Break\n");
             }
-            break_told_ = true;
             stop_ = Stop::Break;
             return nullptr;
         }
-        break_told_ = false;
         if (!expand_alias(host_, written, line, sizeof line)) {
             if (host_.message != nullptr) {
                 host_.message(host_.ctx, "Line too long\n");
@@ -575,7 +580,7 @@ ScriptRunner::Frame* ScriptRunner::run_lines(Frame& f) {
             if (!expand_line(host_, rest, expanded, sizeof expanded)) {
                 expanded[0] = '\0';
             }
-            if (shell_ended()) {
+            if (ended_inside()) {
                 return nullptr;
             }
             const bool c = condition(expanded);
@@ -627,7 +632,7 @@ ScriptRunner::Frame* ScriptRunner::run_lines(Frame& f) {
         char expanded[kMaxLine];
         const bool fits = expand_line(host_, line, expanded, sizeof expanded);
         // A command in backquotes may have ended the shell.
-        if (shell_ended()) {
+        if (ended_inside()) {
             return nullptr;
         }
         if (!fits) {

@@ -968,6 +968,23 @@ check-shell: image $(TEST_DISK)
 	    --keys "n e w s h e l l ret e x e c u t e spc s shift-dot r e d i r e c t e d ret v e r s i o n ret" \
 	    --absent "panic:" --absent "too deep for the host stack" \
 	    "New Shell process 2" "shell: builtin execute returned 20" "m68k: C:version returned 0"
+# QUIT and Ctrl+D end every script that waits for the one they stop, and the
+# next one runs as before.
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "e x e c u t e spc s shift-dot q u i t o u t e r ret e x e c u t e spc s shift-dot q u i t f i l e ret e x e c u t e spc s shift-dot q u i t t e x t ret e x e c u t e spc s shift-dot n e s t 1 ret" \
+	    --absent "after-quit" --absent "nested too deep" \
+	    "shell: builtin execute returned 5" "shell: builtin execute returned 6" \
+	    "shell: builtin execute returned 7" "nest-back" "shell: builtin execute returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l spc f r o m spc s shift-dot q u i t o u t e r ret v e r s i o n ret" \
+	    --absent "after-quit" \
+	    "New Shell process 2" "shell: builtin Execute returned 5" \
+	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "e x e c u t e spc s shift-dot b r e a k o u t e r ret" \
+	    --mouse-after "before-break" --mouse "sendkey ctrl-d;$(MONITOR_STEP);$(TYPE_VERSION)" \
+	    --absent "after-break" \
+	    "***Break" "shell: builtin execute returned 0" "m68k: C:version returned 0"
 # Scrollback boot check: the full-screen shell shows 60 rows, so PageUp
 # steps 59 rows. Enough empty lines pass one page; Shift+Up, PageUp and one
 # wheel notch up (QEMU's mouse_move dz 1) scroll back, and a typed key

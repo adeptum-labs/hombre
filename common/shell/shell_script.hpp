@@ -42,6 +42,10 @@ namespace hombre {
 // is the line that asked for it and rc what it returned. no_memory tells that
 // there is no memory to run the script and returns the line's return code;
 // returned follows it.
+//
+// quit_inside is asked after each line and each capture: true, once and with rc
+// what that script returned, when a script run there by a runner of its own was
+// stopped by QUIT or Ctrl+D. The scripts that wait for it end as well.
 struct ScriptHost {
     u32 (*run_line)(void* ctx, const char* line);
     bool (*exists)(void* ctx, const char* path);
@@ -56,6 +60,7 @@ struct ScriptHost {
     bool (*next_script)(void* ctx, NothrowArray<char>& text) = nullptr;
     void (*returned)(void* ctx, const char* line, u32 rc) = nullptr;
     u32 (*no_memory)(void* ctx) = nullptr;
+    bool (*quit_inside)(void* ctx, u32& rc) = nullptr;
 };
 
 // Writes line into out without its comment and with an alias it begins with
@@ -75,7 +80,8 @@ bool expand_line(const ScriptHost& host, const char* line, char* out, u32 size);
 // ENDIF, SKIP label [BACK] and LAB label, QUIT [rc]. The script stops when
 // a command returns at least the fail level, at QUIT, on Ctrl+D, or once the
 // shell has ended. A script that a line asks for runs before the next line,
-// and what it returned counts as that line's return code. Scripts wait for
+// and what it returned counts as that line's return code. QUIT and Ctrl+D end
+// every script that waits as well, with the same return code. Scripts wait for
 // each other on the heap, so only memory limits how many; one with nothing
 // left to run does not wait.
 class ScriptRunner {
@@ -108,17 +114,15 @@ private:
     // True, with the script stopped, when the line that ran last stops it.
     bool line_stops();
 
-    // True, with the script stopped, once its shell has ended.
-    bool shell_ended();
+    // True, with the script stopped, once its shell has ended or a script
+    // inside the line that ran last has quit.
+    bool ended_inside();
     bool condition(const char* args) const;
     bool skip_to(const char* text, u32 length, u32& at, const char* label, bool back);
 
     ScriptHost host_;
     Stop stop_ = Stop::None;
     u32 rc_ = 0;
-    // A break that stays asked for stops each waiting script in turn, and is
-    // told once.
-    bool break_told_ = false;
 };
 
 }

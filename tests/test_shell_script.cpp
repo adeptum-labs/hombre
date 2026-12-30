@@ -54,8 +54,17 @@ struct FakeHost {
     std::string asked;                           // the Execute line whose script is next
     Lines returned;                              // "line rc" of each script that is over
     u32 refused = 0;                             // scripts there was no memory for
+    std::map<std::string, u32> quits;  // QUIT's code by the line or capture that ran it apart
+    bool quit_inside = false;
+    u32 quit_code = 0;
 
     static FakeHost& of(void* ctx) { return *static_cast<FakeHost*>(ctx); }
+
+    void note_quit(const char* line) {
+        const auto it = quits.find(line);
+        quit_inside = it != quits.end();
+        quit_code = quit_inside ? it->second : 0;
+    }
 
     ScriptHost host() {
         ScriptHost h{};
@@ -64,6 +73,7 @@ struct FakeHost {
             f.lines.push_back(line);
             f.ended = f.ended || std::strcmp(line, "EndCLI") == 0;
             f.asked = f.scripts.count(line) != 0 ? line : "";
+            f.note_quit(line);
             const auto it = f.rcs.find(line);
             return it == f.rcs.end() ? 0 : it->second;
         };
@@ -79,6 +89,7 @@ struct FakeHost {
         };
         h.capture = [](void* ctx, const char* line, char* out, u32 size) {
             of(ctx).ended = of(ctx).ended || std::strcmp(line, "EndCLI") == 0;
+            of(ctx).note_quit(line);
             const auto& outputs = of(ctx).outputs;
             const auto it = outputs.find(line);
             std::snprintf(out, size, "%s", it == outputs.end() ? "" : it->second.c_str());
@@ -117,6 +128,15 @@ struct FakeHost {
         h.no_memory = [](void* ctx) -> u32 {
             ++of(ctx).refused;
             return 20;
+        };
+        h.quit_inside = [](void* ctx, u32& rc) {
+            FakeHost& f = of(ctx);
+            if (!f.quit_inside) {
+                return false;
+            }
+            f.quit_inside = false;
+            rc = f.quit_code;
+            return true;
         };
         return h;
     }
@@ -278,14 +298,59 @@ void a_thousand_scripts_run_inside_each_other() {
     CHECK_EQ(f.returned.size(), usize{kDeep + 1});
 }
 
-void quit_ends_only_its_own_script() {
+void quit_ends_every_script_that_waits() {
+    for (const u32 code : {0u, 5u, 20u}) {
+        FakeHost f;
+        f.scripts = {{"Execute b", "Execute c\nb\n"},
+                     {"Execute c", "QUIT " + std::to_string(code) + "\nc\n"}};
+        ScriptRunner::Stop stop{};
+        CHECK_EQ(f.run("Execute b\na\n", &stop), code);
+        CHECK(stop == ScriptRunner::Stop::Quit);
+        CHECK(f.lines == (Lines{"Execute b", "Execute c"}));
+        const std::string rc = std::to_string(code);
+        CHECK(f.returned == (Lines{"Execute c " + rc, "Execute b " + rc}));
+    }
+}
+
+void a_quit_does_not_stop_the_next_run() {
     FakeHost f;
-    f.scripts["Execute b"] = "QUIT 5\nb\n";
-    ScriptRunner::Stop stop{};
-    CHECK_EQ(f.run("Execute b\nIF WARN\n a\nENDIF\n", &stop), 0u);
-    CHECK(stop == ScriptRunner::Stop::None);
-    CHECK(f.lines == (Lines{"Execute b", "a"}));
-    CHECK(f.returned == (Lines{"Execute b 5"}));
+    f.scripts = {{"Execute b", "QUIT 5\n"}, {"Execute c", "c\n"}};
+    ScriptRunner runner(f.host());
+    const std::string quits = "Execute b\na\n";
+    CHECK_EQ(runner.run(quits.c_str(), static_cast<u32>(quits.size())), 5u);
+    const std::string later = "Execute c\nd\n";
+    CHECK_EQ(runner.run(later.c_str(), static_cast<u32>(later.size())), 0u);
+    CHECK(runner.stopped() == ScriptRunner::Stop::None);
+    CHECK(f.lines == (Lines{"Execute b", "Execute c", "c", "d"}));
+}
+
+// An Execute with < or >, or in backquotes, runs its script in a runner of its
+// own.
+void a_quit_in_a_runner_inside_ends_every_script() {
+    const std::string lines[] = {"Execute >NIL: q\n", "Echo `Execute q`\n",
+                                 "IF \"`Execute q`\" EQ \"\"\n x\nENDIF\n"};
+    for (const std::string& line : lines) {
+        FakeHost f;
+        f.quits = {{"Execute >NIL: q", 5}, {"Execute q", 5}};
+        f.scripts["Execute b"] = line + "b\n";
+        ScriptRunner::Stop stop{};
+        CHECK_EQ(f.run("Execute b\na\n", &stop), 5u);
+        CHECK(stop == ScriptRunner::Stop::Quit);
+        CHECK(f.returned == (Lines{"Execute b 5"}));
+        CHECK(f.lines == (&line == &lines[0] ? Lines{"Execute b", "Execute >NIL: q"}
+                                             : Lines{"Execute b"}));
+    }
+}
+
+void a_host_need_not_tell_of_a_quit_inside() {
+    FakeHost f;
+    f.quits["Execute >NIL: q"] = 5;
+    ScriptHost h = f.host();
+    h.quit_inside = nullptr;
+    ScriptRunner runner(h);
+    const std::string text = "Execute >NIL: q\na\n";
+    runner.run(text.c_str(), static_cast<u32>(text.size()));
+    CHECK(f.lines == (Lines{"Execute >NIL: q", "a"}));
 }
 
 void a_failure_stops_the_scripts_that_wait() {
@@ -315,13 +380,24 @@ void the_end_of_the_shell_stops_the_scripts_that_wait() {
     CHECK(f.lines == (Lines{"Execute b", "Execute c", "EndCLI"}));
 }
 
-void a_break_that_stays_stops_every_script_and_is_told_once() {
+void one_break_stops_every_script_and_is_told_once() {
     FakeHost f;
     f.scripts = {{"Execute b", "Execute c\nb\n"}, {"Execute c", "c1\nc2\n"}};
     f.break_after = 3;
-    ScriptRunner::Stop stop{};
-    f.run("Execute b\na\n", &stop);
-    CHECK(stop == ScriptRunner::Stop::Break);
+    ScriptHost h = f.host();
+    // Asked for once, as Ctrl+D is.
+    h.break_requested = [](void* ctx) {
+        FakeHost& host = FakeHost::of(ctx);
+        const bool stop = host.lines.size() >= host.break_after;
+        if (stop) {
+            host.break_after = 0xFFFFFFFF;
+        }
+        return stop;
+    };
+    ScriptRunner runner(h);
+    const std::string text = "Execute b\na\n";
+    runner.run(text.c_str(), static_cast<u32>(text.size()));
+    CHECK(runner.stopped() == ScriptRunner::Stop::Break);
     CHECK(f.lines == (Lines{"Execute b", "Execute c", "c1"}));
     CHECK(f.messages == (Lines{"***Break\n"}));
 }
@@ -339,7 +415,7 @@ void a_script_with_nothing_left_does_not_wait() {
     FakeHost g;
     g.scripts = {{"Execute b", "Execute c\n"}, {"Execute c", "QUIT 10\n"}};
     CHECK_EQ(g.run("Execute b\na\n", &stop), 10u);
-    CHECK(stop == ScriptRunner::Stop::Failed);
+    CHECK(stop == ScriptRunner::Stop::Quit);
     CHECK(g.lines == (Lines{"Execute b", "Execute c"}));
     CHECK(g.returned == (Lines{"Execute c 10"}));
 }
@@ -436,10 +512,13 @@ int main() {
     a_host_need_not_tell_of_an_end();
     a_script_runs_where_a_line_asks_for_it();
     a_thousand_scripts_run_inside_each_other();
-    quit_ends_only_its_own_script();
+    quit_ends_every_script_that_waits();
+    a_quit_does_not_stop_the_next_run();
+    a_quit_in_a_runner_inside_ends_every_script();
+    a_host_need_not_tell_of_a_quit_inside();
     a_failure_stops_the_scripts_that_wait();
     the_end_of_the_shell_stops_the_scripts_that_wait();
-    a_break_that_stays_stops_every_script_and_is_told_once();
+    one_break_stops_every_script_and_is_told_once();
     a_script_with_nothing_left_does_not_wait();
     a_script_without_memory_for_it_fails_its_line();
     variables_and_backquotes_expand();
