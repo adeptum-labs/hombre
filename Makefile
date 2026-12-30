@@ -4461,6 +4461,9 @@ check-net: image image-bios $(TEST_DISK)
 # boots twice: the first saves the settings, the second reads them back and
 # saves the log. Neither the installed partition table nor anything past the
 # installed image, the backup GPT's sectors at the end aside, may change.
+# SeaBIOS writes to an IDE disk 16 bits at a time, and each write leaves the
+# virtual machine: some 10 s a MiB. An install that also copied the free space
+# would not end in the time given.
 HD_SETTINGS_MIB := 96
 HD_IMAGE_BYTES := 67108864
 HD_INSTALL_KEYS := --hmp-after "Press I within 3 seconds" "sendkey i" \
@@ -4498,7 +4501,7 @@ endef
 check-hd-settings: image image-bios $(TEST_DISK)
 	$(call hd_settings_check,$(BOOT_CHECK),hd-settings,ahci)
 	$(call hd_settings_check,$(BIOS_CHECK),hd-settings-bios,ahci)
-	$(call hd_settings_check,$(BIOS_CHECK) --machine pc --timeout 600,hd-settings-ide,ide)
+	$(call hd_settings_check,$(BIOS_CHECK) --machine pc --timeout 300,hd-settings-ide,ide)
 
 # A program sets the battery clock, and the restarted system reads that time
 # from the PC's clock.
