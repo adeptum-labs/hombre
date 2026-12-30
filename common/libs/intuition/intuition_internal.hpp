@@ -1111,8 +1111,11 @@ struct IntuitionNatives {
     static u32 open_itext_font(Intuition& in, Bus& b, u32 it);
     static void intui_text_length(void* ctx, Machine& m);
     static void print_itext(void* ctx, Machine& m);
+    // pen is the one pen every text draws in, JAM1, or kItOwnPens for each
+    // IntuiText's own pens and mode.
+    static constexpr u32 kItOwnPens = 0xFFFFFFFF;
     static void itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top,
-                            const raster::TextStyle& style);
+                            const raster::TextStyle& style, u32 pen = kItOwnPens);
     static void request(void* ctx, Machine& m);
     static void end_request(void* ctx, Machine& m);
 

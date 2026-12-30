@@ -692,7 +692,7 @@ void IntuitionNatives::print_itext(void* ctx, Machine& m) {
 // style is that of the texts which name no font. One that names a font has
 // the styles asked for there which the font does not have of its own drawn.
 void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 left, i32 top,
-                                   const raster::TextStyle& style) {
+                                   const raster::TextStyle& style, u32 pen) {
     if (rp == 0 || it == 0) {
         return;
     }
@@ -702,9 +702,9 @@ void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 le
         const u32 chars = read_itext(b, it, buffer);
         const i32 x = left + static_cast<i16>(b.r16(it + kItLeftEdge));
         const i32 y = top + static_cast<i16>(b.r16(it + kItTopEdge));
-        const u32 front = b.r8(it + kItFrontPen);
-        const u32 back = b.r8(it + kItBackPen);
-        const u32 mode = b.r8(it + kItDrawMode);
+        const u32 front = pen == kItOwnPens ? b.r8(it + kItFrontPen) : pen;
+        const u32 back = pen == kItOwnPens ? b.r8(it + kItBackPen) : 0;
+        const u32 mode = pen == kItOwnPens ? b.r8(it + kItDrawMode) : ndk::JAM1;
         const u32 next = b.r32(it + kItNextText);
         if (!b.ok()) {
             return;

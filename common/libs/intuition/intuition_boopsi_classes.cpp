@@ -35,16 +35,45 @@ constexpr u32 fill_PatSize = 4;
 constexpr u32 fill_Mode = 6;
 static_assert(fill_Mode + 2 == kFillRectClassBytes);
 
-// What fillrectclass's own attributes of a tag list gave, how many of them
-// it took, and whether the pens were among them.
-struct FillRectAttrs {
-    u32 count = 0;
-    bool fg_pen = false;
-    bool bg_pen = false;
-};
+// The default box fillrectclass and itexticlass have: 0,0 80x40.
+constexpr u32 kDefaultImageWidth = 80;
+constexpr u32 kDefaultImageHeight = 40;
 
-FillRectAttrs set_fillrect_attrs(Bus& b, u32 data, u32 tags) {
-    FillRectAttrs seen;
+// Sets the default width and height on a new image unless its tags name
+// them.
+void set_default_image_box(Bus& b, u32 image, u32 tags) {
+    bool width = false;
+    bool height = false;
+    u32 budget = tags::kMaxTagItems;
+    u32 at = tags;
+    for (;;) {
+        const u32 item = tags::next(b, at, budget);
+        if (item == 0) {
+            break;
+        }
+        switch (b.r32(item)) {
+        case ndk::IA_Width:
+            width = true;
+            break;
+        case ndk::IA_Height:
+            height = true;
+            break;
+        default:
+            break;
+        }
+    }
+    if (!width) {
+        b.w16(image + image::Width, kDefaultImageWidth);
+    }
+    if (!height) {
+        b.w16(image + image::Height, kDefaultImageHeight);
+    }
+}
+
+// fillrectclass's own attributes of a tag list into its instance data, and
+// how many of them it took.
+u32 set_fillrect_attrs(Bus& b, u32 data, u32 tags) {
+    u32 count = 0;
     u32 budget = tags::kMaxTagItems;
     u32 at = tags;
     for (;;) {
@@ -57,27 +86,21 @@ FillRectAttrs set_fillrect_attrs(Bus& b, u32 data, u32 tags) {
         switch (tag) {
         case ndk::IA_APattern:
             b.w32(data + fill_Pattern, value);
-            ++seen.count;
+            ++count;
             break;
         case ndk::IA_APatSize:
             b.w16(data + fill_PatSize, value);
-            ++seen.count;
+            ++count;
             break;
         case ndk::IA_Mode:
             b.w16(data + fill_Mode, value);
-            ++seen.count;
-            break;
-        case ndk::IA_FGPen:
-            seen.fg_pen = true;
-            break;
-        case ndk::IA_BGPen:
-            seen.bg_pen = true;
+            ++count;
             break;
         default:
             break;
         }
     }
-    return seen;
+    return count;
 }
 
 }
@@ -103,38 +126,17 @@ u32 Intuition::fillrect_dispatch(u32 cl, u32 object, u32 msg) {
         if (made == 0) {
             return 0;
         }
-        const FillRectAttrs seen = set_fillrect_attrs(b, made + offset, b.r32(msg + 4));
-        // Without pens of its own the box fills with pen 1 on 0.
-        if (!seen.fg_pen) {
-            b.w8(made + image::PlanePick, 1);
-        }
-        if (!seen.bg_pen) {
-            b.w8(made + image::PlaneOnOff, 0);
-        }
+        const u32 tags = b.r32(msg + 4);
+        set_default_image_box(b, made, tags);
+        set_fillrect_attrs(b, made + offset, tags);
         return b.ok() ? made : 0;
     }
     case ndk::OM_SET:
     case ndk::OM_UPDATE:
         return boopsi_.call_super(cl, object, msg) +
-               set_fillrect_attrs(b, object + offset, b.r32(msg + 4)).count;
-    case ndk::OM_GET: {
-        u32 value = 0;
-        switch (b.r32(msg + 4)) {
-        case ndk::IA_APattern:
-            value = b.r32(object + offset + fill_Pattern);
-            break;
-        case ndk::IA_APatSize:
-            value = b.r16(object + offset + fill_PatSize);
-            break;
-        case ndk::IA_Mode:
-            value = b.r16(object + offset + fill_Mode);
-            break;
-        default:
-            return boopsi_.call_super(cl, object, msg);
-        }
-        b.w32(b.r32(msg + 8), value);
-        return b.ok() ? 1 : 0;
-    }
+               set_fillrect_attrs(b, object + offset, b.r32(msg + 4));
+    case ndk::IM_FRAMEBOX:
+        return 0;
     case ndk::IM_DRAW:
     case ndk::IM_DRAWFRAME: {
         const u32 rp = b.r32(msg + 4);
@@ -145,12 +147,8 @@ u32 Intuition::fillrect_dispatch(u32 cl, u32 object, u32 msg) {
         i32 width = static_cast<i16>(b.r16(object + image::Width));
         i32 height = static_cast<i16>(b.r16(object + image::Height));
         if (method == ndk::IM_DRAWFRAME) {
-            const i32 frame_width = static_cast<i16>(b.r16(msg + 20));
-            const i32 frame_height = static_cast<i16>(b.r16(msg + 22));
-            if (frame_width > 0 && frame_height > 0) {
-                width = frame_width;
-                height = frame_height;
-            }
+            width = static_cast<i16>(b.r16(msg + 20));
+            height = static_cast<i16>(b.r16(msg + 22));
         }
         if (graphics_ == nullptr || !b.ok() || rp == 0 || width <= 0 || height <= 0) {
             return 0;
@@ -189,7 +187,8 @@ u32 Intuition::itext_class(void* ctx, u32 cl, u32 object, u32 msg) {
 }
 
 // itexticlass: the IntuiText chain IA_Data names, printed at IA_Left and
-// IA_Top from the place IM_DRAW and IM_DRAWFRAME give.
+// IA_Top from the place IM_DRAW and IM_DRAWFRAME give, in JAM1 through
+// IA_FGPen whatever the texts' own pens and modes say.
 u32 Intuition::itext_dispatch(u32 cl, u32 object, u32 msg) {
     Bus b(*machine_);
     const u32 method = b.r32(msg);
@@ -197,6 +196,13 @@ u32 Intuition::itext_dispatch(u32 cl, u32 object, u32 msg) {
         return 0;
     }
     switch (method) {
+    case ndk::OM_NEW: {
+        const u32 made = boopsi_.call_super(cl, object, msg);
+        if (made != 0) {
+            set_default_image_box(b, made, b.r32(msg + 4));
+        }
+        return b.ok() ? made : 0;
+    }
     case ndk::IM_DRAW:
     case ndk::IM_DRAWFRAME: {
         const u32 rp = b.r32(msg + 4);
@@ -208,11 +214,12 @@ u32 Intuition::itext_dispatch(u32 cl, u32 object, u32 msg) {
         if (graphics_ == nullptr || !b.ok() || rp == 0 || it == 0) {
             return 0;
         }
+        const u32 fg = b.r8(object + image::PlanePick);
         raster::TextStyle style;
         style.spacing = static_cast<i16>(b.r16(rp + ndk::rp_TxSpacing));
         style.algo = b.r8(rp + ndk::rp_AlgoStyle);
         begin_batch();
-        IntuitionNatives::itext_chain(*this, b, rp, it, left, top, style);
+        IntuitionNatives::itext_chain(*this, b, rp, it, left, top, style, fg);
         end_batch();
         return 0;
     }
