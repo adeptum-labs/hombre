@@ -1374,6 +1374,499 @@ void frbuttonclass_measures_labels_in_drawinfo_or_default_font() {
     bo.dispose_object(frame);
 }
 
+struct GroupEvent {
+    u32 object = 0;
+    u32 method = 0;
+    i32 x = 0;
+    i32 y = 0;
+};
+
+struct GroupMemberSpy {
+    Boopsi* boopsi = nullptr;
+    bool reject_hit = false;
+    std::vector<GroupEvent> events;
+    std::vector<u32> renders;
+};
+
+u32 group_member_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    GroupMemberSpy& s = *static_cast<GroupMemberSpy*>(ctx);
+    native::Bus b(*g_machine);
+    const u32 method = b.r32(msg);
+    GroupEvent event{object, method, 0, 0};
+    if (method == GM_HITTEST) {
+        event.x = static_cast<i16>(b.r16(msg + 8));
+        event.y = static_cast<i16>(b.r16(msg + 10));
+        s.events.push_back(event);
+        return s.reject_hit ? 0 : GMR_GADGETHIT;
+    }
+    if (method == GM_GOACTIVE || method == GM_HANDLEINPUT) {
+        event.x = static_cast<i16>(b.r16(msg + 16));
+        event.y = static_cast<i16>(b.r16(msg + 18));
+        s.events.push_back(event);
+        if (method == GM_HANDLEINPUT) {
+            const u32 input = b.r32(msg + 8);
+            // IECLASS_RAWMOUSE and IECODE_LBUTTON | IECODE_UP_PREFIX.
+            if (b.r8(input + 4) == 2 && b.r16(input + 6) == 0xE8u) {
+                const i32 width = static_cast<i16>(b.r16(object + gg_Width));
+                const i32 height = static_cast<i16>(b.r16(object + gg_Height));
+                const bool over = event.x >= 0 && event.y >= 0 && event.x < width &&
+                                  event.y < height;
+                return over ? (GMR_NOREUSE | GMR_VERIFY) : GMR_NOREUSE;
+            }
+        }
+        return GMR_MEACTIVE;
+    }
+    if (method == GM_GOINACTIVE) {
+        s.events.push_back(event);
+        return 0;
+    }
+    if (method == GM_RENDER) {
+        s.renders.push_back(object);
+        return 0;
+    }
+    s.events.push_back(event);
+    return s.boopsi->call_super(cl, object, msg);
+}
+
+u32 make_group_member(Boopsi& bo, const char* name, GroupMemberSpy& spy) {
+    spy.boopsi = &bo;
+    return bo.make_native_class(name, bo.gadget_class(), 0, group_member_dispatch, &spy);
+}
+
+usize group_method_index(const GroupMemberSpy& spy, u32 object, u32 method, usize from = 0) {
+    for (usize i = from; i < spy.events.size(); ++i) {
+        if (spy.events[i].object == object && spy.events[i].method == method) {
+            return i;
+        }
+    }
+    return spy.events.size();
+}
+
+struct GroupPosted {
+    u32 cls = 0;
+    u32 code = 0;
+    u32 address = 0;
+};
+
+std::vector<GroupPosted> group_posts(GfxRig& r, u32 window) {
+    const u32 port = r.get32(window + wd_UserPort);
+    std::vector<GroupPosted> posts;
+    for (u32 msg = get_msg(r, port); msg != 0; msg = get_msg(r, port)) {
+        posts.push_back(GroupPosted{r.get32(msg + im_Class), r.get16(msg + im_Code),
+                                    r.get32(msg + im_IAddress)});
+        reply_msg(r, msg);
+    }
+    return posts;
+}
+
+void groupgclass_manages_members_sizes_and_positions() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    CHECK(group_class != 0);
+    CHECK_EQ(r.get32(group_class + cl_Super), bo.gadget_class());
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "groupmemberclass", spy);
+    CHECK(member_class != 0);
+    const u32 before = r.exec.free_bytes();
+
+    const u32 group = bo.new_object(
+        group_class, 0, r.tags(kTagList, {{GA_Width, 80}, {GA_Height, 60}, {TAG_DONE, 0}}));
+    CHECK(group != 0);
+    CHECK_EQ(r.get16(group + gg_Width), 0u);
+    CHECK_EQ(r.get16(group + gg_Height), 0u);
+    const u32 m1 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Left, 5}, {GA_Top, 10}, {GA_Width, 20}, {GA_Height, 15},
+                                 {TAG_DONE, 0}}));
+    const u32 m2 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x80, {{GA_Left, 10}, {GA_Top, 10}, {GA_Width, 20}, {GA_Height, 15},
+                                 {TAG_DONE, 0}}));
+    CHECK(m1 != 0 && m2 != 0);
+
+    spy.events.clear();
+    const u32 add1[] = {OM_ADDMEMBER, m1};
+    CHECK_EQ(bo.send(bo.class_of(group), group, add1, 2), 1u);
+    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events[0].object, m1);
+    CHECK_EQ(spy.events[0].method, OM_ADDTAIL);
+    CHECK_EQ(spy.events[1].object, m1);
+    CHECK_EQ(spy.events[1].method, OM_SET);
+    CHECK_EQ(r.get16(m1 + gg_LeftEdge), 5u);
+    CHECK_EQ(r.get16(m1 + gg_TopEdge), 10u);
+    CHECK_EQ(r.get16(group + gg_Width), 25u);
+    CHECK_EQ(r.get16(group + gg_Height), 25u);
+
+    const u32 add2[] = {OM_ADDMEMBER, m2};
+    CHECK_EQ(bo.send(bo.class_of(group), group, add2, 2), 1u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 10u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 10u);
+    CHECK_EQ(r.get16(group + gg_Width), 30u);
+    CHECK_EQ(r.get16(group + gg_Height), 25u);
+
+    const u32 rem2[] = {OM_REMMEMBER, m2};
+    CHECK_EQ(bo.send(bo.class_of(group), group, rem2, 2), 1u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 10u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 10u);
+    CHECK_EQ(r.get16(group + gg_Width), 30u);
+    CHECK_EQ(r.get16(group + gg_Height), 25u);
+    CHECK_EQ(bo.send(bo.class_of(group), group, add2, 2), 1u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 10u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 10u);
+
+    spy.events.clear();
+    CHECK_EQ(bo.set_attrs(group, r.tags(kTagList, {{GA_Left, 10}, {GA_Top, 20}, {TAG_DONE, 0}}),
+                          0),
+             0u);
+    CHECK_EQ(r.get16(group + gg_LeftEdge), 10u);
+    CHECK_EQ(r.get16(group + gg_TopEdge), 20u);
+    CHECK_EQ(r.get16(m1 + gg_LeftEdge), 15u);
+    CHECK_EQ(r.get16(m1 + gg_TopEdge), 30u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 20u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 30u);
+    CHECK_EQ(spy.events.size(), 2u);
+    for (const GroupEvent& event : spy.events) {
+        CHECK_EQ(event.method, OM_SET);
+    }
+    CHECK(spy.renders.empty());
+
+    spy.events.clear();
+    CHECK_EQ(bo.set_attrs(group, r.tags(kTagList, {{GA_Left, 10}, {GA_Top, 20}, {TAG_DONE, 0}}),
+                          0),
+             0u);
+    CHECK(spy.events.empty());
+
+    CHECK_EQ(bo.send(bo.class_of(group), group, rem2, 2), 1u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 20u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 30u);
+    CHECK_EQ(bo.send(bo.class_of(group), group, add2, 2), 1u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 30u);
+    CHECK_EQ(r.get16(m2 + gg_TopEdge), 50u);
+    CHECK_EQ(r.get16(group + gg_Width), 40u);
+    CHECK_EQ(r.get16(group + gg_Height), 45u);
+
+    spy.events.clear();
+    bo.set_attrs(group,
+                 r.tags(kTagList, {{GA_Width, 70}, {GA_Height, 50}, {GA_Disabled, 1},
+                                   {GA_Selected, 1}, {GA_ID, 7}, {TAG_DONE, 0}}),
+                 0);
+    CHECK_EQ(r.get16(group + gg_Width), 70u);
+    CHECK_EQ(r.get16(group + gg_Height), 50u);
+    CHECK_EQ(r.get16(group + gg_GadgetID), 7u);
+    CHECK((r.get16(group + gg_Flags) & (GFLG_DISABLED | GFLG_SELECTED)) != 0);
+    CHECK(spy.events.empty());
+    CHECK_EQ(r.get16(m1 + gg_GadgetID), 0u);
+    CHECK_EQ(r.get16(m1 + gg_Flags) & (GFLG_DISABLED | GFLG_SELECTED), 0u);
+
+    spy.events.clear();
+    const u32 update[] = {OM_UPDATE, r.tags(kTagList, {{GA_ID, 9}, {TAG_DONE, 0}}), 0, 0};
+    bo.send(bo.class_of(group), group, update, 4);
+    CHECK(spy.events.empty());
+    CHECK_EQ(r.get16(m1 + gg_GadgetID), 0u);
+
+    const u32 help[] = {GM_HELPTEST, 0, 0};
+    CHECK_EQ(bo.send(bo.class_of(group), group, help, 3), GMR_HELPHIT);
+    CHECK(spy.events.empty());
+    const u32 layout[] = {GM_LAYOUT, 0, 1};
+    CHECK_EQ(bo.send(bo.class_of(group), group, layout, 3), 0u);
+    CHECK(spy.events.empty());
+
+    spy.events.clear();
+    bo.dispose_object(group);
+    for (const u32 member : {m1, m2}) {
+        const usize removed = group_method_index(spy, member, OM_REMOVE);
+        const usize disposed = group_method_index(spy, member, OM_DISPOSE);
+        CHECK(removed < spy.events.size());
+        CHECK(disposed < spy.events.size());
+        CHECK(removed < disposed);
+    }
+    CHECK_EQ(r.get32(group_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(member_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void groupgclass_moves_nested_groups_with_it() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "nestedmemberclass", spy);
+    const u32 before = r.exec.free_bytes();
+    const u32 outer = bo.new_object(group_class, 0, 0);
+    const u32 inner = bo.new_object(group_class, 0, 0);
+    const u32 child = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList, {{GA_Left, 3}, {GA_Top, 4}, {GA_Width, 10}, {GA_Height, 6},
+                          {TAG_DONE, 0}}));
+    CHECK(outer != 0 && inner != 0 && child != 0);
+
+    const u32 add_child[] = {OM_ADDMEMBER, child};
+    CHECK_EQ(bo.send(group_class, inner, add_child, 2), 1u);
+    CHECK_EQ(r.get16(inner + gg_Width), 13u);
+    CHECK_EQ(r.get16(inner + gg_Height), 10u);
+    const u32 add_inner[] = {OM_ADDMEMBER, inner};
+    CHECK_EQ(bo.send(group_class, outer, add_inner, 2), 1u);
+    CHECK_EQ(r.get16(inner + gg_LeftEdge), 0u);
+    CHECK_EQ(r.get16(inner + gg_TopEdge), 0u);
+    CHECK_EQ(r.get16(outer + gg_Width), 13u);
+    CHECK_EQ(r.get16(outer + gg_Height), 10u);
+
+    spy.events.clear();
+    CHECK_EQ(bo.set_attrs(outer, r.tags(kTagList, {{GA_Left, 5}, {GA_Top, 7}, {TAG_DONE, 0}}),
+                          0),
+             0u);
+    CHECK_EQ(r.get16(outer + gg_LeftEdge), 5u);
+    CHECK_EQ(r.get16(outer + gg_TopEdge), 7u);
+    CHECK_EQ(r.get16(inner + gg_LeftEdge), 5u);
+    CHECK_EQ(r.get16(inner + gg_TopEdge), 7u);
+    CHECK_EQ(r.get16(child + gg_LeftEdge), 8u);
+    CHECK_EQ(r.get16(child + gg_TopEdge), 11u);
+    CHECK_EQ(r.get16(inner + gg_Width), 13u);
+    CHECK_EQ(r.get16(outer + gg_Width), 13u);
+    CHECK_EQ(spy.events.size(), 1u);
+    CHECK_EQ(spy.events[0].method, OM_SET);
+    CHECK(spy.renders.empty());
+
+    bo.dispose_object(outer);
+    CHECK_EQ(r.get32(group_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(member_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void groupgclass_forwards_render_and_mouse_input() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "inputmemberclass", spy);
+    const u32 window = open_window(r, IDCMP_GADGETDOWN | IDCMP_GADGETUP);
+    const u32 group = bo.new_object(
+        group_class, 0,
+        r.tags(kTagList, {{GA_Immediate, 1}, {GA_RelVerify, 1}, {TAG_DONE, 0}}));
+    const u32 m1 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Left, 5}, {GA_Top, 10}, {GA_Width, 20}, {GA_Height, 15},
+                                 {TAG_DONE, 0}}));
+    const u32 m2 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x80, {{GA_Left, 10}, {GA_Top, 10}, {GA_Width, 20}, {GA_Height, 15},
+                                 {TAG_DONE, 0}}));
+    const u32 add1[] = {OM_ADDMEMBER, m1};
+    const u32 add2[] = {OM_ADDMEMBER, m2};
+    bo.send(group_class, group, add1, 2);
+    bo.send(group_class, group, add2, 2);
+    bo.set_attrs(group, r.tags(kTagList + 0xc0, {{GA_Left, 20}, {GA_Top, 30}, {TAG_DONE, 0}}),
+                 0);
+    add_gadget(r, window, group);
+    spy.renders.clear();
+    render_gadget_now(r, window, group);
+    CHECK(spy.renders == (std::vector<u32>{m1, m2}));
+
+    // The first member added wins their overlap; input points are relative
+    // to it.
+    spy.events.clear();
+    r.intuition.pointer_event(82, 92, 1, 1, 0, true);
+    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events[0].object, m1);
+    CHECK_EQ(spy.events[0].method, GM_HITTEST);
+    CHECK_EQ(spy.events[0].x, 7);
+    CHECK_EQ(spy.events[0].y, 2);
+    CHECK_EQ(spy.events[1].object, m1);
+    CHECK_EQ(spy.events[1].method, GM_GOACTIVE);
+    CHECK_EQ(spy.events[1].x, 7);
+    CHECK_EQ(spy.events[1].y, 2);
+    std::vector<GroupPosted> posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETDOWN);
+    CHECK_EQ(posts[0].address, group);
+
+    spy.events.clear();
+    r.intuition.pointer_event(83, 93, 1, 0, 0, true);
+    CHECK_EQ(spy.events.size(), 1u);
+    CHECK_EQ(spy.events[0].object, m1);
+    CHECK_EQ(spy.events[0].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[0].x, 8);
+    CHECK_EQ(spy.events[0].y, 3);
+
+    spy.events.clear();
+    r.intuition.pointer_event(82, 92, 0, 0, 1, false);
+    CHECK_EQ(spy.events[0].object, m1);
+    CHECK_EQ(spy.events[0].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[0].x, 7);
+    CHECK_EQ(spy.events[0].y, 2);
+    CHECK_EQ(group_method_index(spy, m1, GM_GOINACTIVE) < spy.events.size(), true);
+    posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETUP);
+    CHECK_EQ(posts[0].address, group);
+
+    // Released outside the pressed member: no GADGETUP.
+    r.intuition.pointer_event(82, 92, 1, 1, 0, true);
+    group_posts(r, window);
+    spy.events.clear();
+    r.intuition.pointer_event(72, 82, 0, 0, 1, false);
+    CHECK_EQ(spy.events[0].object, m1);
+    CHECK_EQ(spy.events[0].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[0].x, -3);
+    CHECK_EQ(spy.events[0].y, -8);
+    CHECK(group_posts(r, window).empty());
+
+    // A gap between the members activates nothing.
+    spy.events.clear();
+    r.intuition.pointer_event(72, 82, 1, 1, 0, true);
+    CHECK(spy.events.empty());
+    CHECK(group_posts(r, window).empty());
+    r.intuition.pointer_event(72, 82, 0, 0, 1, false);
+
+    // A disabled member and a disabled group activate nothing.
+    bo.set_attrs(m2, r.tags(kTagList + 0x100, {{GA_Disabled, 1}, {TAG_DONE, 0}}), 0);
+    spy.events.clear();
+    r.intuition.pointer_event(97, 92, 1, 1, 0, true);
+    CHECK(spy.events.empty());
+    CHECK(group_posts(r, window).empty());
+    r.intuition.pointer_event(97, 92, 0, 0, 1, false);
+    bo.set_attrs(group, r.tags(kTagList + 0x140, {{GA_Disabled, 1}, {TAG_DONE, 0}}), 0);
+    spy.events.clear();
+    r.intuition.pointer_event(82, 92, 1, 1, 0, true);
+    CHECK(spy.events.empty());
+    CHECK(group_posts(r, window).empty());
+    r.intuition.pointer_event(82, 92, 0, 0, 1, false);
+}
+
+void groupgclass_nested_input_reports_the_outer_group() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "nestedinputmemberclass", spy);
+    const u32 window = open_window(r, IDCMP_GADGETDOWN | IDCMP_GADGETUP);
+    const u32 outer = bo.new_object(
+        group_class, 0,
+        r.tags(kTagList, {{GA_Immediate, 1}, {GA_RelVerify, 1}, {TAG_DONE, 0}}));
+    const u32 inner = bo.new_object(group_class, 0, 0);
+    const u32 member = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Left, 5}, {GA_Top, 5}, {GA_Width, 10}, {GA_Height, 10},
+                                 {TAG_DONE, 0}}));
+    const u32 add_member[] = {OM_ADDMEMBER, member};
+    const u32 add_inner[] = {OM_ADDMEMBER, inner};
+    CHECK_EQ(bo.send(group_class, inner, add_member, 2), 1u);
+    CHECK_EQ(bo.send(group_class, outer, add_inner, 2), 1u);
+    bo.set_attrs(outer, r.tags(kTagList + 0x80, {{GA_Left, 20}, {GA_Top, 30}, {TAG_DONE, 0}}),
+                 0);
+    CHECK_EQ(r.get16(member + gg_LeftEdge), 25u);
+    CHECK_EQ(r.get16(member + gg_TopEdge), 35u);
+    add_gadget(r, window, outer);
+    group_posts(r, window);
+    spy.events.clear();
+
+    r.intuition.pointer_event(80, 90, 1, 1, 0, true);
+    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events[0].object, member);
+    CHECK_EQ(spy.events[0].method, GM_HITTEST);
+    CHECK_EQ(spy.events[0].x, 5);
+    CHECK_EQ(spy.events[0].y, 5);
+    CHECK_EQ(spy.events[1].object, member);
+    CHECK_EQ(spy.events[1].method, GM_GOACTIVE);
+    std::vector<GroupPosted> posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETDOWN);
+    CHECK_EQ(posts[0].address, outer);
+
+    r.intuition.pointer_event(80, 90, 0, 0, 1, false);
+    posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETUP);
+    CHECK_EQ(posts[0].address, outer);
+}
+
+void groupgclass_uses_only_its_own_activation_flags() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "flagmemberclass", spy);
+    const u32 window = open_window(r, IDCMP_GADGETDOWN | IDCMP_GADGETUP);
+    const u32 group = bo.new_object(group_class, 0, 0);
+    const u32 member = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Left, 5}, {GA_Top, 5}, {GA_Width, 10}, {GA_Height, 10},
+                                 {GA_Immediate, 1}, {GA_RelVerify, 1}, {TAG_DONE, 0}}));
+    const u32 add[] = {OM_ADDMEMBER, member};
+    bo.send(group_class, group, add, 2);
+    bo.set_attrs(group, r.tags(kTagList + 0x80, {{GA_Left, 20}, {GA_Top, 20}, {TAG_DONE, 0}}),
+                 0);
+    add_gadget(r, window, group);
+    group_posts(r, window);
+
+    r.intuition.pointer_event(80, 80, 1, 1, 0, true);
+    r.intuition.pointer_event(80, 80, 0, 0, 1, false);
+    CHECK(group_posts(r, window).empty());
+
+    bo.set_attrs(group, r.tags(kTagList + 0xc0, {{GA_Immediate, 1}, {GA_RelVerify, 1},
+                                                  {TAG_DONE, 0}}),
+                 0);
+    r.intuition.pointer_event(80, 80, 1, 1, 0, true);
+    std::vector<GroupPosted> posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETDOWN);
+    CHECK_EQ(posts[0].address, group);
+    r.intuition.pointer_event(80, 80, 0, 0, 1, false);
+    posts = group_posts(r, window);
+    CHECK_EQ(posts.size(), 1u);
+    CHECK_EQ(posts[0].cls, IDCMP_GADGETUP);
+    CHECK_EQ(posts[0].address, group);
+}
+
+void groupgclass_untrusted_lists_end() {
+    GfxRig r;
+    g_machine = &r.machine;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 group_class = bo.find_class_named("groupgclass");
+    GroupMemberSpy spy;
+    const u32 member_class = make_group_member(bo, "loopmemberclass", spy);
+    const u32 before = r.exec.free_bytes();
+    const u32 render[] = {GM_RENDER, 0, 0, GREDRAW_REDRAW};
+
+    // A group added to itself ends.
+    const u32 self_group = bo.new_object(group_class, 0, 0);
+    const u32 self_add[] = {OM_ADDMEMBER, self_group};
+    CHECK_EQ(bo.send(group_class, self_group, self_add, 2), 1u);
+    CHECK_EQ(bo.send(group_class, self_group, render, 4), 0u);
+    bo.dispose_object(self_group);
+
+    // A member list made into a loop ends.
+    const u32 group = bo.new_object(group_class, 0, 0);
+    const u32 m1 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList, {{GA_Width, 10}, {GA_Height, 10}, {TAG_DONE, 0}}));
+    const u32 m2 = bo.new_object(
+        member_class, 0,
+        r.tags(kTagList + 0x40, {{GA_Width, 10}, {GA_Height, 10}, {TAG_DONE, 0}}));
+    const u32 add1[] = {OM_ADDMEMBER, m1};
+    const u32 add2[] = {OM_ADDMEMBER, m2};
+    bo.send(group_class, group, add1, 2);
+    bo.send(group_class, group, add2, 2);
+    r.put32(m2 - Object_SIZEOF, m1 - Object_SIZEOF);
+    spy.renders.clear();
+    CHECK_EQ(bo.send(group_class, group, render, 4), 0u);
+    CHECK(spy.renders == (std::vector<u32>{m1, m2}));
+    CHECK_EQ(bo.set_attrs(group, r.tags(kTagList + 0x80, {{GA_Left, 5}, {TAG_DONE, 0}}), 0),
+             0u);
+    CHECK_EQ(r.get16(m1 + gg_LeftEdge), 5u);
+    CHECK_EQ(r.get16(m2 + gg_LeftEdge), 5u);
+    bo.dispose_object(group);
+    CHECK_EQ(r.get32(group_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.get32(member_class + cl_ObjectCount), 0u);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
 void gm_layout_goes_to_gadgets_with_a_relative_box() {
     GfxRig r;
     g_machine = &r.machine;
@@ -2993,6 +3486,12 @@ int main() {
     frbuttonclass_disabled_frames_do_not_ghost();
     frbuttonclass_hit_tests_the_frame();
     frbuttonclass_measures_labels_in_drawinfo_or_default_font();
+    groupgclass_manages_members_sizes_and_positions();
+    groupgclass_moves_nested_groups_with_it();
+    groupgclass_forwards_render_and_mouse_input();
+    groupgclass_nested_input_reports_the_outer_group();
+    groupgclass_uses_only_its_own_activation_flags();
+    groupgclass_untrusted_lists_end();
     gm_layout_goes_to_gadgets_with_a_relative_box();
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();

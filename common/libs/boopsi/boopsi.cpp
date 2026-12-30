@@ -140,6 +140,19 @@ constexpr u32 kIcBytes = 12;
 constexpr u32 model_Members = 0;
 constexpr u32 kModelBytes = 12;
 
+// groupgclass's: its member MinList, its active member and its last hit.
+constexpr u32 group_Members = 0;
+constexpr u32 group_Active = 12;
+constexpr u32 group_Hit = 16;
+constexpr u32 kGroupBytes = 20;
+constexpr u32 kMaxGroupDepth = 64;
+
+// struct gpHitTest and gpInput's mouse words (intuition/cghooks.h).
+constexpr u32 gpht_MouseX = 8;
+constexpr u32 gpht_MouseY = 10;
+constexpr u32 gpi_MouseX = 16;
+constexpr u32 gpi_MouseY = 18;
+
 // pointerclass's: the POINTERA_ attributes, a long each.
 constexpr u32 kPointerAttrs = 6;
 constexpr u32 kPointerBytes = kPointerAttrs * 4;
@@ -242,6 +255,9 @@ struct Boopsi::Natives {
     static u32 model(void* ctx, u32 cl, u32 object, u32 msg) {
         return of(ctx).model_dispatch(cl, object, msg);
     }
+    static u32 group(void* ctx, u32 cl, u32 object, u32 msg) {
+        return of(ctx).group_dispatch(cl, object, msg);
+    }
     static u32 pointer(void* ctx, u32 cl, u32 object, u32 msg) {
         return of(ctx).pointer_dispatch(cl, object, msg);
     }
@@ -286,11 +302,15 @@ bool Boopsi::init(Machine& m, Exec& exec) {
     ic_ = root_ != 0 ? make_native_class("icclass", root_, kIcBytes, Natives::ic, this) : 0;
     model_ = ic_ != 0 ? make_native_class("modelclass", ic_, kModelBytes, Natives::model, this)
                       : 0;
+    group_ = gadget_ != 0
+                 ? make_native_class("groupgclass", gadget_, kGroupBytes, Natives::group, this)
+                 : 0;
     pointer_ = root_ != 0
                    ? make_native_class("pointerclass", root_, kPointerBytes, Natives::pointer, this)
                    : 0;
+    group_depth_ = 0;
     return root_ != 0 && gadget_ != 0 && image_ != 0 && sysi_ != 0 && ic_ != 0 && model_ != 0 &&
-           pointer_ != 0;
+           group_ != 0 && pointer_ != 0;
 }
 
 void Boopsi::set_gate_context(Exec& exec, u32 base, const FunctionSlot* slots,
@@ -1497,14 +1517,14 @@ void Boopsi::remove_member(u32 member) {
 // The members in list order. A list that loops or points out of memory ends
 // at the node it has seen before or at the fault; a looped list gives each
 // member once.
-std::vector<u32> Boopsi::walk_members(Bus& b, u32 list) {
+std::vector<u32> Boopsi::walk_members(Bus& b, u32 list, bool* looped) {
     std::vector<u32> members;
     ListLoop loop;
     u32 node = b.r32(list);
-    bool looped = false;
+    bool repeated = false;
     while (b.ok() && node != 0 && node != list + 4) {
         if (loop.met(node)) {
-            looped = true;
+            repeated = true;
             break;
         }
         const u32 next = b.r32(node);
@@ -1514,7 +1534,10 @@ std::vector<u32> Boopsi::walk_members(Bus& b, u32 list) {
         members.push_back(node + Object_SIZEOF);
         node = next;
     }
-    if (!looped) {
+    if (looped != nullptr) {
+        *looped = repeated;
+    }
+    if (!repeated) {
         return members;
     }
     std::vector<u32> unique;
@@ -1527,7 +1550,15 @@ std::vector<u32> Boopsi::walk_members(Bus& b, u32 list) {
 }
 
 void Boopsi::dispose_members(Bus& b, u32 list) {
-    const std::vector<u32> members = walk_members(b, list);
+    bool looped = false;
+    const std::vector<u32> members = walk_members(b, list, &looped);
+    if (!looped) {
+        for (const u32 member : members) {
+            remove_member(member);
+            dispose_object(member);
+        }
+        return;
+    }
     // Unlink them all before disposing any, so a looped list is not written
     // through after one of its nodes is freed.
     for (const u32 member : members) {
@@ -1605,6 +1636,361 @@ bool Boopsi::is_member(u32 list, u32 member) {
         node = next;
     }
     return false;
+}
+
+namespace {
+
+class GroupDepth {
+public:
+    explicit GroupDepth(u32& depth) : depth_(depth), ok_(depth < kMaxGroupDepth) {
+        if (ok_) {
+            ++depth_;
+        }
+    }
+    ~GroupDepth() {
+        if (ok_) {
+            --depth_;
+        }
+    }
+    explicit operator bool() const { return ok_; }
+    GroupDepth(const GroupDepth&) = delete;
+    GroupDepth& operator=(const GroupDepth&) = delete;
+
+private:
+    u32& depth_;
+    bool ok_;
+};
+
+u32 group_point(i32 x, i32 y) {
+    return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
+}
+
+}
+
+// groupgclass: a gadgetclass owning a list of gadgets in window coordinates.
+// It sizes itself around them, moves them with its position, renders them in
+// order and passes input to the member under the pointer.
+u32 Boopsi::group_dispatch(u32 cl, u32 object, u32 msg) {
+    Bus b(*machine_);
+    const u32 method = b.r32(msg);
+    if (!b.ok()) {
+        return 0;
+    }
+    const GroupDepth depth(group_depth_);
+    if (!depth) {
+        return method == GM_GOACTIVE || method == GM_HANDLEINPUT ? GMR_NOREUSE : 0;
+    }
+    const u32 offset = b.r16(group_ + cl_InstOffset);
+    const u32 list = object + offset + group_Members;
+    const u32 data = object + offset;
+    const auto member_disabled = [&](u32 member) {
+        return (b.r16(member + gg_Flags) & GFLG_DISABLED) != 0;
+    };
+    const auto member_box = [&](u32 member, Rect& box) {
+        const i32 gl = static_cast<i16>(b.r16(object + gg_LeftEdge));
+        const i32 gt = static_cast<i16>(b.r16(object + gg_TopEdge));
+        const i32 ml = static_cast<i16>(b.r16(member + gg_LeftEdge));
+        const i32 mt = static_cast<i16>(b.r16(member + gg_TopEdge));
+        const i32 mw = static_cast<i16>(b.r16(member + gg_Width));
+        const i32 mh = static_cast<i16>(b.r16(member + gg_Height));
+        if (!b.ok() || mw <= 0 || mh <= 0) {
+            return false;
+        }
+        const i32 x = ml - gl;
+        const i32 y = mt - gt;
+        box = Rect{x, y, x + mw - 1, y + mh - 1};
+        return true;
+    };
+    const auto set_member_position = [&](u32 member, i32 left, i32 top) {
+        const u32 pairs[] = {GA_Left, static_cast<u32>(left), GA_Top, static_cast<u32>(top)};
+        const GuestTags tags(*exec_, *machine_, pairs, 2);
+        if (tags.list() != 0) {
+            const u32 set[] = {OM_SET, tags.list(), 0};
+            send(class_of(member), member, set, 3);
+        }
+    };
+    const auto forward_input = [&](u32 member, const Rect& box, u32 id, u32 original) {
+        const i32 mx = static_cast<i16>(b.r16(original + gpi_MouseX)) - box.x0;
+        const i32 my = static_cast<i16>(b.r16(original + gpi_MouseY)) - box.y0;
+        const u32 copy[] = {id, b.r32(original + 4), b.r32(original + 8),
+                            b.r32(original + 12), group_point(mx, my)};
+        return send(class_of(member), member, copy, 5);
+    };
+    const auto is_group_class = [&](u32 klass) {
+        for (ListLoop loop; klass != 0 && !loop.met(klass);) {
+            if (klass == group_) {
+                return true;
+            }
+            const u32 next = b.r32(klass + cl_Super);
+            if (!b.ok()) {
+                break;
+            }
+            klass = next;
+        }
+        return false;
+    };
+    const auto reaches = [&](u32 start, u32 target) {
+        std::vector<u32> todo{start};
+        std::vector<u32> seen;
+        while (!todo.empty()) {
+            const u32 at = todo.back();
+            todo.pop_back();
+            if (at == target) {
+                return true;
+            }
+            if (at == 0 || std::find(seen.begin(), seen.end(), at) != seen.end()) {
+                continue;
+            }
+            seen.push_back(at);
+            if (!is_group_class(class_of(at))) {
+                continue;
+            }
+            const u32 child = at + b.r16(group_ + cl_InstOffset) + group_Members;
+            for (const u32 next : walk_members(b, child)) {
+                todo.push_back(next);
+            }
+        }
+        return false;
+    };
+    switch (method) {
+    case OM_NEW: {
+        const u32 made = call_super(cl, object, msg);
+        if (made == 0) {
+            return 0;
+        }
+        const u32 made_data = made + offset;
+        b.w16(made + gg_Width, 0);
+        b.w16(made + gg_Height, 0);
+        init_member_list(b, made_data + group_Members);
+        b.w32(made_data + group_Active, 0);
+        b.w32(made_data + group_Hit, 0);
+        return b.ok() ? made : 0;
+    }
+    case OM_ADDMEMBER: {
+        const u32 member = b.r32(msg + 4);
+        if (member == 0 || member == object || is_member(list, member) ||
+            (is_group_class(class_of(member)) && reaches(member, object))) {
+            return 1;
+        }
+        const i32 gl = static_cast<i16>(b.r16(object + gg_LeftEdge));
+        const i32 gt = static_cast<i16>(b.r16(object + gg_TopEdge));
+        const i32 ml = static_cast<i16>(b.r16(member + gg_LeftEdge));
+        const i32 mt = static_cast<i16>(b.r16(member + gg_TopEdge));
+        const i32 left = ml + gl;
+        const i32 top = mt + gt;
+        if (!b.ok()) {
+            return 1;
+        }
+        add_member(list, member);
+        set_member_position(member, left, top);
+        const i32 mw = static_cast<i16>(b.r16(member + gg_Width));
+        const i32 mh = static_cast<i16>(b.r16(member + gg_Height));
+        const i32 gw = static_cast<i16>(b.r16(object + gg_Width));
+        const i32 gh = static_cast<i16>(b.r16(object + gg_Height));
+        if (!b.ok()) {
+            return 1;
+        }
+        if (mw > 0 && left - gl + mw > gw) {
+            b.w16(object + gg_Width, left - gl + mw);
+        }
+        if (mh > 0 && top - gt + mh > gh) {
+            b.w16(object + gg_Height, top - gt + mh);
+        }
+        return 1;
+    }
+    case OM_REMMEMBER: {
+        const u32 member = b.r32(msg + 4);
+        if (member != 0 && member != object) {
+            remove_member(member);
+        }
+        if (member != 0) {
+            if (b.r32(data + group_Active) == member) {
+                b.w32(data + group_Active, 0);
+            }
+            if (b.r32(data + group_Hit) == member) {
+                b.w32(data + group_Hit, 0);
+            }
+        }
+        return 1;
+    }
+    case OM_DISPOSE:
+        dispose_members(b, list);
+        b.w32(data + group_Active, 0);
+        b.w32(data + group_Hit, 0);
+        return call_super(cl, object, msg);
+    case OM_SET: {
+        bool left_tag = false;
+        bool top_tag = false;
+        u32 budget = tags::kMaxTagItems;
+        u32 at = b.r32(msg + 4);
+        for (;;) {
+            const u32 item = tags::next(b, at, budget);
+            if (item == 0) {
+                break;
+            }
+            const u32 tag = b.r32(item);
+            if (tag == GA_Left) {
+                left_tag = true;
+            } else if (tag == GA_Top) {
+                top_tag = true;
+            }
+        }
+        const i32 old_left = static_cast<i16>(b.r16(object + gg_LeftEdge));
+        const i32 old_top = static_cast<i16>(b.r16(object + gg_TopEdge));
+        const u32 result = call_super(cl, object, msg);
+        if (!(left_tag || top_tag)) {
+            return result;
+        }
+        if (!b.ok()) {
+            return 0;
+        }
+        const i32 new_left =
+            left_tag ? static_cast<i16>(b.r16(object + gg_LeftEdge)) : old_left;
+        const i32 new_top = top_tag ? static_cast<i16>(b.r16(object + gg_TopEdge)) : old_top;
+        const i32 dx = new_left - old_left;
+        const i32 dy = new_top - old_top;
+        if (dx != 0 || dy != 0) {
+            for (const u32 member : walk_members(b, list)) {
+                if (!b.ok()) {
+                    break;
+                }
+                if (member == object || !is_member(list, member)) {
+                    continue;
+                }
+                const i32 ml = static_cast<i16>(b.r16(member + gg_LeftEdge));
+                const i32 mt = static_cast<i16>(b.r16(member + gg_TopEdge));
+                if (!b.ok()) {
+                    break;
+                }
+                set_member_position(member, ml + dx, mt + dy);
+            }
+        }
+        return 0;
+    }
+    case GM_HITTEST: {
+        if ((b.r16(object + gg_Flags) & GFLG_DISABLED) != 0) {
+            b.w32(data + group_Hit, 0);
+            return 0;
+        }
+        const i32 x = static_cast<i16>(b.r16(msg + gpht_MouseX));
+        const i32 y = static_cast<i16>(b.r16(msg + gpht_MouseY));
+        const u32 info = b.r32(msg + 4);
+        for (const u32 member : walk_members(b, list)) {
+            if (!b.ok()) {
+                break;
+            }
+            if (member == object || member_disabled(member) || !is_member(list, member)) {
+                continue;
+            }
+            Rect box;
+            if (!member_box(member, box) || x < box.x0 || x > box.x1 || y < box.y0 ||
+                y > box.y1) {
+                continue;
+            }
+            const u32 test[] = {GM_HITTEST, info, group_point(x - box.x0, y - box.y0)};
+            if (send(class_of(member), member, test, 3) != 0) {
+                b.w32(data + group_Hit, member);
+                return GMR_GADGETHIT;
+            }
+        }
+        b.w32(data + group_Hit, 0);
+        return 0;
+    }
+    case GM_GOACTIVE: {
+        if ((b.r16(object + gg_Flags) & GFLG_DISABLED) != 0) {
+            b.w32(data + group_Active, 0);
+            return GMR_NOREUSE;
+        }
+        const i32 x = static_cast<i16>(b.r16(msg + gpi_MouseX));
+        const i32 y = static_cast<i16>(b.r16(msg + gpi_MouseY));
+        u32 target = b.r32(data + group_Hit);
+        if (target == 0 || target == object || !is_member(list, target) ||
+            member_disabled(target)) {
+            target = 0;
+        }
+        if (target != 0) {
+            Rect box;
+            if (!member_box(target, box) || x < box.x0 || x > box.x1 || y < box.y0 ||
+                y > box.y1) {
+                target = 0;
+            }
+        }
+        if (target == 0) {
+            for (const u32 member : walk_members(b, list)) {
+                if (!b.ok()) {
+                    break;
+                }
+                if (member == object || member_disabled(member)) {
+                    continue;
+                }
+                Rect box;
+                if (member_box(member, box) && x >= box.x0 && x <= box.x1 && y >= box.y0 &&
+                    y <= box.y1) {
+                    target = member;
+                    break;
+                }
+            }
+        }
+        b.w32(data + group_Active, target);
+        if (target == 0) {
+            return GMR_NOREUSE;
+        }
+        Rect box;
+        if (!member_box(target, box)) {
+            b.w32(data + group_Active, 0);
+            return GMR_NOREUSE;
+        }
+        const u32 result = forward_input(target, box, GM_GOACTIVE, msg);
+        if (!is_member(list, target)) {
+            b.w32(data + group_Active, 0);
+        }
+        return result;
+    }
+    case GM_HANDLEINPUT: {
+        const u32 active = b.r32(data + group_Active);
+        if (active == 0 || active == object || !is_member(list, active)) {
+            b.w32(data + group_Active, 0);
+            return GMR_NOREUSE;
+        }
+        Rect box;
+        if (!member_box(active, box)) {
+            b.w32(data + group_Active, 0);
+            return GMR_NOREUSE;
+        }
+        const u32 result = forward_input(active, box, GM_HANDLEINPUT, msg);
+        if (!is_member(list, active)) {
+            b.w32(data + group_Active, 0);
+        }
+        return result;
+    }
+    case GM_GOINACTIVE: {
+        const u32 active = b.r32(data + group_Active);
+        u32 result = 0;
+        if (active != 0 && active != object && is_member(list, active)) {
+            const u32 out[] = {GM_GOINACTIVE, b.r32(msg + 4), b.r32(msg + 8)};
+            result = send(class_of(active), active, out, 3);
+        }
+        b.w32(data + group_Active, 0);
+        return result;
+    }
+    case GM_RENDER: {
+        const u32 out[] = {GM_RENDER, b.r32(msg + 4), b.r32(msg + 8), b.r32(msg + 12)};
+        for (const u32 member : walk_members(b, list)) {
+            if (!b.ok()) {
+                break;
+            }
+            if (member == object || !is_member(list, member)) {
+                continue;
+            }
+            send(class_of(member), member, out, 4);
+        }
+        return 0;
+    }
+    case GM_HELPTEST:
+        return GMR_HELPHIT;
+    default:
+        return call_super(cl, object, msg);
+    }
 }
 
 // pointerclass: holds the POINTERA_ attributes of a pointer image, which

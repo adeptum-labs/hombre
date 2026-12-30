@@ -450,6 +450,8 @@ public:
     // helper: gives the classes
     u32 model_class() const { return model_; }
     // helper: gives the classes
+    u32 group_class() const { return group_; }
+    // helper: gives the classes
     u32 pointer_class() const { return pointer_; }
 
     // helper: sets Hombre up
@@ -538,6 +540,7 @@ private:
     u32 sysi_dispatch(u32 cl, u32 object, u32 msg);
     u32 ic_dispatch(u32 cl, u32 object, u32 msg);
     u32 model_dispatch(u32 cl, u32 object, u32 msg);
+    u32 group_dispatch(u32 cl, u32 object, u32 msg);
     u32 pointer_dispatch(u32 cl, u32 object, u32 msg);
     void set_ic_attrs(u32 data, u32 tags);
     // The member list a model or group keeps in its instance data: a
@@ -545,7 +548,7 @@ private:
     void init_member_list(native::Bus& b, u32 list);
     void add_member(u32 list, u32 member);
     void remove_member(u32 member);
-    std::vector<u32> walk_members(native::Bus& b, u32 list);
+    std::vector<u32> walk_members(native::Bus& b, u32 list, bool* looped = nullptr);
     void dispose_members(native::Bus& b, u32 list);
     // Whether the object is still on the member list of a model.
     bool is_member(u32 list, u32 member);
@@ -576,7 +579,9 @@ private:
     u32 sysi_ = 0;
     u32 ic_ = 0;
     u32 model_ = 0;
+    u32 group_ = 0;
     u32 pointer_ = 0;
+    u32 group_depth_ = 0;
     SlotList<NativeClass> natives_;
     SysImageRenderer sys_image_renderer_ = nullptr;
     void* sys_image_renderer_ctx_ = nullptr;
