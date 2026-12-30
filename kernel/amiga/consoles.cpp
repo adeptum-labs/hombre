@@ -133,7 +133,7 @@ namespace {
 // or no keyboard can come, and for the shell at its prompt its end or a
 // move of its window.
 bool console_has_news(const Console& c, bool prompt) {
-    if (c.key_count > 0 || !usb_keyboard_possible()) {
+    if (!c.key_queue.empty() || !usb_keyboard_possible()) {
         return true;
     }
     return prompt && (shell_closing(c) || (c.index != 0 && !c.shell.is_open()) ||
@@ -156,7 +156,7 @@ void yield_for_work(const Console& c) {
     if (intuition.input_pending() && exec.let_run(intuition.input_task())) {
         return;
     }
-    if (exec.yield_in_native() && (c.key_count > 0 || other_task_ready())) {
+    if (exec.yield_in_native() && (!c.key_queue.empty() || other_task_ready())) {
         return;
     }
     wait_for_interrupt();
@@ -185,16 +185,6 @@ void wait_for_work(const Console& c, bool prompt, u64 us = ~u64{0}) {
     yield_for_work(c);
 }
 
-bool key_queue_pop(Console& c, u8& out) {
-    if (c.key_count == 0) {
-        return false;
-    }
-    out = c.key_queue[c.key_head];
-    c.key_head = (c.key_head + 1) % key_queue_cap;
-    --c.key_count;
-    return true;
-}
-
 // The DevLink task's process, 0 until it runs.
 constinit u32 link_process = 0;
 
@@ -219,7 +209,7 @@ u32 console_read(void* ctx, u8* buf, u32 size) {
             return 0;
         }
         u8 ch = 0;
-        if (!key_queue_pop(c, ch)) {
+        if (!c.key_queue.pop(ch)) {
             if (!usb_keyboard_possible()) {
                 if (len > 0) {
                     c.shell.end_line();
@@ -261,7 +251,7 @@ u32 console_read(void* ctx, u8* buf, u32 size) {
 
 bool console_ready(void* ctx, u32 timeout_us) {
     Console& c = *static_cast<Console*>(ctx);
-    if (c.key_count > 0) {
+    if (!c.key_queue.empty()) {
         return true;
     }
     if (!usb_keyboard_possible()) {
@@ -269,7 +259,7 @@ bool console_ready(void* ctx, u32 timeout_us) {
     }
     poll_mouse();
     poll_keys();
-    if (c.key_count > 0) {
+    if (!c.key_queue.empty()) {
         return true;
     }
     if (timeout_us == 0 || clock_us() == 0) {
@@ -278,7 +268,7 @@ bool console_ready(void* ctx, u32 timeout_us) {
     const u64 until = clock_us() + timeout_us;
     for (u64 now = clock_us(); now < until; now = clock_us()) {
         task_host_poll(nullptr);
-        if (c.key_count > 0) {
+        if (!c.key_queue.empty()) {
             return true;
         }
         if (jit.stop_requested()) {
@@ -801,7 +791,7 @@ void one_command_loop(Console& c) {
     while (!ended && c.shell.is_open() && !shell_closing(c)) {
         task_host_poll(nullptr);
         u8 key = 0;
-        while (key_queue_pop(c, key)) {
+        while (c.key_queue.pop(key)) {
             ended = ended || key == ctrl_backslash;
         }
         if (!ended) {
@@ -947,18 +937,9 @@ void wake_console_waiters() {
     }
 }
 
-void key_queue_clear(Console& c) {
-    c.key_head = 0;
-    c.key_count = 0;
-}
+void key_queue_clear(Console& c) { c.key_queue.clear(); }
 
-void key_queue_push(Console& c, u8 ch) {
-    if (c.key_count >= key_queue_cap) {
-        return;
-    }
-    c.key_queue[(c.key_head + c.key_count) % key_queue_cap] = ch;
-    ++c.key_count;
-}
+void key_queue_push(Console& c, u8 ch) { (void)c.key_queue.push(ch); }
 
 void poll_link_task() {
     if (link_process == 0) {
@@ -1171,7 +1152,7 @@ void shell_loop(Console& c) {
         }
         task_host_poll(nullptr);
         u8 queued = 0;
-        while (key_queue_pop(c, queued)) {
+        while (c.key_queue.pop(queued)) {
             if (queued == ctrl_backslash) {
                 continue;
             }

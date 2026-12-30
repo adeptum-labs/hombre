@@ -26,6 +26,7 @@
 #include "../page_alloc.hpp"
 
 #include "../../common/console_keys.hpp"
+#include "../../common/key_queue.hpp"
 #include "../../common/libs/dos/dos.hpp"
 #include "../../common/libs/workbench/workbench.hpp"
 #include "../../common/nothrow_array.hpp"
@@ -40,9 +41,6 @@ namespace hombre::amiga {
 // The byte Ctrl+Backslash types, which ends a console's input.
 inline constexpr u8 ctrl_backslash = 0x1C;
 
-// The keys a console holds until its reader takes them.
-inline constexpr u32 key_queue_cap = 64;
-
 struct Console;
 
 // What a shell's line editor callbacks look up from their context.
@@ -55,9 +53,7 @@ struct TypedShell {
 struct Console {
     ShellWindow shell;
     CsiFilter filter;
-    u8 key_queue[key_queue_cap]{};
-    u32 key_head = 0;
-    u32 key_count = 0;
+    KeyQueue key_queue;
     bool mid_line = false;
     bool command_running = false;
     bool line_mode = false;
