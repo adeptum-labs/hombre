@@ -14456,7 +14456,10 @@ void frameiclass_draws_a_bevel_and_frames_a_box() {
 
     draw_image_state_at(r, rp, frame, left, top, IDS_SELECTED);
     CHECK_EQ(pixel(0, 0), shadow);
-    CHECK_EQ(pixel(0, 11), shadow);
+    CHECK_EQ(pixel(0, 10), shadow);
+    // Where light and dark meet the frame leaves the corner alone.
+    CHECK_EQ(pixel(0, 11), background);
+    CHECK_EQ(pixel(29, 0), background);
     CHECK_EQ(pixel(29, 11), shine);
     CHECK_EQ(pixel(29, 1), shine);
     CHECK_EQ(pixel(15, 6), fill);
@@ -14506,7 +14509,7 @@ void frameiclass_draws_a_bevel_and_frames_a_box() {
     CHECK_EQ(r.get16(kBuffer + 14), 20u);
     bo.dispose_object(frame);
 
-    // A button frame has sides two pixels wide.
+    // A button frame has sides two pixels wide, and as much space inside.
     const u32 button = bo.new_object(
         frame_class, 0,
         r.tags(kTagList, {{IA_FrameType, FRAME_BUTTON}, {IA_Width, 30}, {IA_Height, 12},
@@ -14521,8 +14524,8 @@ void frameiclass_draws_a_bevel_and_frames_a_box() {
     r.put16(kBuffer + 12, 0);
     const u32 button_box[] = {IM_FRAMEBOX, kBuffer, kBuffer + 8, 0, 0};
     CHECK_EQ(bo.send(bo.class_of(button), button, button_box, 5), 1u);
-    CHECK_EQ(r.get16(kBuffer + 8), 7u);
-    CHECK_EQ(r.get16(kBuffer + 12), 26u);
+    CHECK_EQ(r.get16(kBuffer + 8), 6u);
+    CHECK_EQ(r.get16(kBuffer + 12), 28u);
     bo.dispose_object(button);
 
     CHECK_EQ(r.get32(frame_class + cl_ObjectCount), 0u);

@@ -634,23 +634,32 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
 
 namespace {
 
-// The widths of a frame's sides and the heights of its top and bottom.
+// What a frame takes on each side of a box, across and down.
 struct FrameEdges {
     i32 across;
     i32 down;
 };
 
+// The lines a frame draws, to where its inside starts.
 FrameEdges frame_edges(u32 type) {
     switch (type) {
     case ndk::FRAME_BUTTON:
         return {2, 1};
     case ndk::FRAME_RIDGE:
-        return {2, 2};
-    case ndk::FRAME_ICONDROPBOX:
         return {4, 2};
+    case ndk::FRAME_ICONDROPBOX:
+        return {6, 3};
     default:
         return {1, 1};
     }
+}
+
+// The space between a frame's lines and what it is put around.
+FrameEdges frame_space(u32 type) {
+    return type == ndk::FRAME_BUTTON || type == ndk::FRAME_RIDGE ||
+                   type == ndk::FRAME_ICONDROPBOX
+               ? FrameEdges{2, 1}
+               : FrameEdges{1, 1};
 }
 
 // IA_FrameType, IA_Recessed and IA_EdgesOnly into the instance data, and
@@ -696,8 +705,8 @@ u32 Intuition::frame_class(void* ctx, u32 cl, u32 object, u32 msg) {
 // frameiclass: a frame of imageclass, of the IA_FrameType's kind. Selected
 // it looks pressed in, and IA_Recessed turns that round; its inside is
 // filled in the background pen, or the fill pen when selected, unless
-// IA_EdgesOnly. IM_FRAMEBOX gives the frame a box needs, with a pixel of
-// space between them.
+// IA_EdgesOnly. IM_FRAMEBOX gives the frame a box needs, with some space
+// between them.
 u32 Intuition::frame_dispatch(u32 cl, u32 object, u32 msg) {
     Bus b(*machine_);
     const u32 method = b.r32(msg);
@@ -763,9 +772,11 @@ u32 Intuition::frame_dispatch(u32 cl, u32 object, u32 msg) {
             frame_width = static_cast<i16>(b.r16(frame + 4));
             frame_height = static_cast<i16>(b.r16(frame + 6));
         } else {
-            const FrameEdges edges = frame_edges(b.r16(object + offset + frame_Type));
-            frame_width = width + 2 * (edges.across + 1);
-            frame_height = height + 2 * (edges.down + 1);
+            const u32 type = b.r16(object + offset + frame_Type);
+            const FrameEdges edges = frame_edges(type);
+            const FrameEdges space = frame_space(type);
+            frame_width = width + 2 * (edges.across + space.across);
+            frame_height = height + 2 * (edges.down + space.down);
         }
         b.w16(frame, static_cast<u32>(left - (frame_width - width) / 2));
         b.w16(frame + 2, static_cast<u32>(top - (frame_height - height) / 2));
@@ -822,29 +833,28 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     const u32 bg = b.r8(rp + ndk::rp_BgPen);
     const u32 mode = b.r8(rp + ndk::rp_DrawMode);
     Graphics& gfx = *graphics_;
-    // Light along the top and the left, dark along the bottom and the
-    // right, the sides thick pixels wide.
-    const auto bevel = [&](const Rect& r, u32 light, u32 dark, i32 thick) {
-        if (r.x1 < r.x0 || r.y1 < r.y0) {
-            return;
+    const auto line = [&](i32 x0, i32 y0, i32 x1, i32 y1) {
+        if (x0 <= x1 && y0 <= y1) {
+            gfx.move(rp, x0, y0);
+            gfx.draw_line(rp, x1, y1);
         }
+    };
+    // Light along the top and the left, dark along the bottom and the
+    // right. Sides one pixel wide leave the two corners where light and dark
+    // meet alone; those two pixels wide meet there on a slant.
+    const auto bevel = [&](const Rect& r, u32 light, u32 dark, bool wide) {
+        const i32 slant = wide ? 0 : 1;
         gfx.set_pens(rp, light, 0, ndk::JAM1);
-        gfx.move(rp, r.x0, r.y1);
-        gfx.draw_line(rp, r.x0, r.y0);
-        gfx.draw_line(rp, r.x1, r.y0);
-        if (thick > 1 && r.y1 > r.y0) {
-            gfx.move(rp, r.x0 + 1, r.y1 - 1);
-            gfx.draw_line(rp, r.x0 + 1, r.y0);
+        line(r.x0, r.y0, r.x1 - 1, r.y0);
+        line(r.x0, r.y0, r.x0, r.y1 - slant);
+        if (wide) {
+            line(r.x0 + 1, r.y0, r.x0 + 1, r.y1 - 1);
         }
         gfx.set_pens(rp, dark, 0, ndk::JAM1);
-        if (r.y1 > r.y0) {
-            gfx.move(rp, r.x1, r.y0 + 1);
-            gfx.draw_line(rp, r.x1, r.y1);
-            gfx.draw_line(rp, r.x0 + 1, r.y1);
-            if (thick > 1) {
-                gfx.move(rp, r.x1 - 1, r.y0 + 1);
-                gfx.draw_line(rp, r.x1 - 1, r.y1);
-            }
+        line(r.x0 + 1, r.y1, r.x1, r.y1);
+        line(r.x1, r.y0 + slant, r.x1, r.y1);
+        if (wide && r.x1 - 1 > r.x0) {
+            line(r.x1 - 1, r.y0 + 1, r.x1 - 1, r.y1);
         }
     };
     const FrameEdges edges = frame_edges(type);
@@ -859,15 +869,16 @@ void Intuition::draw_frame(Bus& b, u32 rp, const Rect& box, u32 type, u32 flags,
     }
     switch (type) {
     case ndk::FRAME_RIDGE:
-        bevel(box, shine, shadow, 1);
-        bevel(Rect{box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1}, shadow, shine, 1);
+        bevel(box, shine, shadow, true);
+        bevel(Rect{box.x0 + 2, box.y0 + 1, box.x1 - 2, box.y1 - 1}, shadow, shine, true);
         break;
     case ndk::FRAME_ICONDROPBOX:
-        bevel(box, shine, shadow, 2);
-        bevel(Rect{box.x0 + 2, box.y0 + 1, box.x1 - 2, box.y1 - 1}, shadow, shine, 2);
+        // What lies between the two ridges stays as it was.
+        bevel(box, shine, shadow, true);
+        bevel(Rect{box.x0 + 4, box.y0 + 2, box.x1 - 4, box.y1 - 2}, shadow, shine, true);
         break;
     default:
-        bevel(box, shine, shadow, frame_edges(type).across);
+        bevel(box, shine, shadow, type == ndk::FRAME_BUTTON);
         break;
     }
     if (b.ok()) {

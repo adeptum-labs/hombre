@@ -961,6 +961,80 @@ u32 make_label_spy(Boopsi& bo, const char* name, LabelSpy& spy) {
     return bo.make_native_class(name, bo.image_class(), 0, label_spy_dispatch, &spy);
 }
 
+// The frame of each IA_FrameType: how much larger than a box it is, and its
+// lines, S the shine pen, D the shadow pen and B the background pen; what a
+// dot stands for is left alone.
+void frameiclass_sizes_and_draws_each_frame_type() {
+    struct Frame {
+        u32 type;
+        u32 width;
+        u32 height;
+        const char* rows[9];
+    };
+    static const Frame kFrames[] = {
+        {FRAME_DEFAULT, 54, 13,
+         {"SSSSSSSSSSSSSSS.", "SBBBBBBBBBBBBBBD", "SBBBBBBBBBBBBBBD", "SBBBBBBBBBBBBBBD",
+          "SBBBBBBBBBBBBBBD", "SBBBBBBBBBBBBBBD", "SBBBBBBBBBBBBBBD", "SBBBBBBBBBBBBBBD",
+          ".DDDDDDDDDDDDDDD"}},
+        {FRAME_BUTTON, 58, 13,
+         {"SSSSSSSSSSSSSSSD", "SSBBBBBBBBBBBBDD", "SSBBBBBBBBBBBBDD", "SSBBBBBBBBBBBBDD",
+          "SSBBBBBBBBBBBBDD", "SSBBBBBBBBBBBBDD", "SSBBBBBBBBBBBBDD", "SSBBBBBBBBBBBBDD",
+          "SDDDDDDDDDDDDDDD"}},
+        {FRAME_RIDGE, 62, 15,
+         {"SSSSSSSSSSSSSSSD", "SSDDDDDDDDDDDSDD", "SSDDBBBBBBBBSSDD", "SSDDBBBBBBBBSSDD",
+          "SSDDBBBBBBBBSSDD", "SSDDBBBBBBBBSSDD", "SSDDBBBBBBBBSSDD", "SSDSSSSSSSSSSSDD",
+          "SDDDDDDDDDDDDDDD"}},
+        {FRAME_ICONDROPBOX, 66, 17,
+         {"SSSSSSSSSSSSSSSD", "SS............DD", "SS..DDDDDDDS..DD", "SS..DDBBBBSS..DD",
+          "SS..DDBBBBSS..DD", "SS..DDBBBBSS..DD", "SS..DSSSSSSS..DD", "SS............DD",
+          "SDDDDDDDDDDDDDDD"}},
+    };
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 window = open_window(r, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    r.cpu().a[0] = r.get32(window + wd_WScreen);
+    const u32 info = r.result(Base::Intuition, intuition_lvo::GetScreenDrawInfo);
+    CHECK(info != 0);
+    constexpr u32 kShinePen = 3;
+    constexpr u32 kShadowPen = 4;
+    constexpr u32 kBackgroundPen = 7;
+    const u32 pens = r.get32(info + dri_Pens);
+    r.put16(pens + kShadowPen * 2, 1);
+    r.put16(pens + kShinePen * 2, 2);
+    r.put16(pens + kBackgroundPen * 2, 0);
+    for (const Frame& frame : kFrames) {
+        const u32 image = bo.new_object(
+            bo.find_class_named("frameiclass"), 0,
+            r.tags(kTagList, {{IA_FrameType, frame.type}, {IA_Width, 16}, {IA_Height, 9},
+                              {TAG_DONE, 0}}));
+        CHECK(image != 0);
+        const u32 contents[] = {10, 20, 50, 9};
+        for (u32 i = 0; i < 4; ++i) {
+            r.put16(kBuffer + i * 2, contents[i]);
+        }
+        const u32 box[] = {IM_FRAMEBOX, kBuffer, kBuffer + 0x20, info, 0};
+        CHECK_EQ(bo.send(bo.class_of(image), image, box, 5), 1u);
+        CHECK_EQ(r.get16(kBuffer + 0x24), frame.width);
+        CHECK_EQ(r.get16(kBuffer + 0x26), frame.height);
+        CHECK_EQ(r.get16(kBuffer + 0x20), (10 - (frame.width - 50) / 2) & 0xFFFF);
+        CHECK_EQ(r.get16(kBuffer + 0x22), 20 - (frame.height - 9) / 2);
+
+        clear_window(r, window, 3);
+        const u32 draw[] = {IM_DRAW, rp, 30u << 16 | 20u, IDS_NORMAL, info};
+        bo.send(bo.class_of(image), image, draw, 5);
+        for (i32 y = -1; y <= 9; ++y) {
+            for (i32 x = -1; x <= 16; ++x) {
+                const bool inside = x >= 0 && y >= 0 && x < 16 && y < 9;
+                const char want = inside ? frame.rows[y][x] : '.';
+                const char got = "BDS."[window_pixel(r, window, 30 + x, 20 + y) & 3];
+                CHECK_EQ(got, want);
+            }
+        }
+        bo.dispose_object(image);
+    }
+}
+
 void frbuttonclass_sizes_its_frame_from_the_label() {
     GfxRig r;
     g_machine = &r.machine;
@@ -3480,6 +3554,7 @@ int main() {
     itexticlass_prints_its_itext_chain();
     itexticlass_has_an_eighty_by_forty_box_and_draws_only_with_data();
     itexticlass_draws_a_frame_like_a_draw();
+    frameiclass_sizes_and_draws_each_frame_type();
     frbuttonclass_sizes_its_frame_from_the_label();
     frbuttonclass_moves_and_recentres_its_label();
     frbuttonclass_draws_labels_in_drawinfo_pens();
