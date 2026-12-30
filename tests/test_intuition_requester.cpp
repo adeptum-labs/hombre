@@ -600,6 +600,55 @@ void a_global_hook_edits_string_gadgets() {
     q.end(q.req);
 }
 
+// SGA_BEEP from an editing hook flashes the screen of the gadget's window,
+// through DisplayBeep, so a patch on that vector sees the call.
+void a_hook_that_asks_for_a_beep_flashes_the_screen() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 10000000ULL;
+    r.put16(q.text[0] + gg_Activation, GACT_RELVERIFY | GACT_IMMEDIATE);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(10 + 8 + 2, 14);
+    CHECK(r.intuition.string_active());
+    q.hears(IDCMP_GADGETDOWN, q.text[0]);
+    const u32 screen = r.intuition.front_screen();
+    CHECK(screen != 0);
+    CHECK(!r.display.shown[0].flash);
+
+    constexpr u32 kCode = kData + 0x1D00;
+    constexpr u32 kHook = kData + 0x1E00;
+    constexpr u32 kPatch = kData + 0x1F00;
+    constexpr u32 kSeen = kData + 0x1F80;
+    const auto put_code = [&](u32 at, const u16* code, u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            r.put16(at + i * 2, code[i]);
+        }
+        r.jit.flush();
+    };
+    const u16 beep[] = {0x257C, 0x0000, static_cast<u16>(reaction::SGA_BEEP), 0x001E,
+                        0x7001, 0x4E75};
+    put_code(kCode, beep, 6);
+    r.put32(kHook + 8, kCode);
+    r.cpu().a[0] = kHook;
+    CHECK(r.result(Base::Intuition, intuition_lvo::SetEditHook) != 0);
+    q.type("x");
+    CHECK(r.display.shown[0].flash);
+    CHECK_EQ(r.display.shown[0].screen, screen);
+
+    // A patch on DisplayBeep sees the screen the hook asks to flash.
+    r.put32(kSeen, 0);
+    const u16 patch[] = {0x23C8, static_cast<u16>(kSeen >> 16), static_cast<u16>(kSeen), 0x4E75};
+    put_code(kPatch, patch, 4);
+    r.cpu().a[1] = r.base(Base::Intuition);
+    r.cpu().a[0] = 0u - intuition_lvo::DisplayBeep;
+    r.cpu().d[0] = kPatch;
+    CHECK(r.result(Base::Exec, exec_lvo::SetFunction) != 0);
+    q.type("y");
+    CHECK_EQ(r.get32(kSeen), screen);
+}
+
 // SetDMRequest keeps a requester in the window and ClearDMRequest takes it
 // back; a double click of the menu button opens the one kept, and neither
 // call works while it is showing.
@@ -908,6 +957,7 @@ int main() {
     a_click_intuition_takes_is_not_reported();
     a_string_gadget_of_a_requester_is_edited();
     a_global_hook_edits_string_gadgets();
+    a_hook_that_asks_for_a_beep_flashes_the_screen();
     a_double_click_of_the_menu_button_opens_the_dm_requester();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();

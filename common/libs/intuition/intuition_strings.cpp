@@ -538,8 +538,19 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
         take_work_text(b, work, si, buffer, max);
     }
     exec_->free_mem(work, kWorkTextAt + max);
-    // SGA_BEEP asks for DisplayBeep, which flashes the screen; there is no
-    // sound.
+    if ((actions & reaction::SGA_BEEP) != 0) {
+        u32 screen = info != 0 ? b.r32(info + ndk::gi_Screen) : 0;
+        if (screen == 0) {
+            const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : string_.window;
+            const WindowView w = load_window(b, window);
+            screen = w.ok ? w.screen : 0;
+        }
+        // DisplayBeep(0) flashes every screen, so only a screen found is
+        // beeped at.
+        if (screen != 0 && find_screen_record(screen) != nullptr) {
+            display_beep(screen);
+        }
+    }
     return stands ? key_of(actions) : StringKey::Pending;
 }
 
