@@ -197,14 +197,10 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
     if (rec == nullptr || exec_ == nullptr) {
         return 0;
     }
-    u16 domain_width = 0;
-    u16 domain_height = 0;
-    u32 requester_layer = 0;
+    Block request;
     {
         Bus check(*machine_);
-        if (requester != 0 &&
-            !requester_size(check, window, requester, domain_width, domain_height,
-                            &requester_layer)) {
+        if (requester != 0 && !active_request(check, window, requester, request)) {
             return 0;
         }
         if (!check.ok()) {
@@ -224,23 +220,20 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
     }
     if (requester != 0) {
         Bus check(*machine_);
-        if (!requester_size(check, window, requester, domain_width, domain_height,
-                            &requester_layer)) {
+        if (!active_request(check, window, requester, request)) {
             exec_->free_mem(info, kGadgetInfoBytes);
             return 0;
         }
     }
     Bus b(*machine_);
     const u32 screen = b.r32(window + ndk::wd_WScreen);
-    const u32 layer =
-        requester != 0 && requester_layer != 0 ? requester_layer : rec->layer;
+    const u32 layer = request.layer != 0 ? request.layer : rec->layer;
     b.w32(info + ndk::gi_Screen, screen);
     b.w32(info + ndk::gi_Window, window);
     b.w32(info + ndk::gi_Requester, requester);
     b.w32(info + ndk::gi_RastPort, rp);
     b.w32(rp + ndk::rp_Layer,
-          requester != 0 && requester_layer != 0 ? requester_layer
-                                                 : b.r32(rec->rp + ndk::rp_Layer));
+          request.layer != 0 ? request.layer : b.r32(rec->rp + ndk::rp_Layer));
     b.w32(rp + ndk::rp_BitMap, b.r32(rec->rp + ndk::rp_BitMap));
     b.w32(rp + ndk::rp_Font, b.r32(rec->rp + ndk::rp_Font));
     b.w8(rp + ndk::rp_AlgoStyle, b.r8(rec->rp + ndk::rp_AlgoStyle));
@@ -249,14 +242,13 @@ u32 Intuition::make_gadget_info(u32 window, u32 requester) {
         b.w16(rp + field, b.r16(rec->rp + field));
     }
     b.w32(info + ndk::gi_Layer, layer);
-    const u16 width =
-        requester != 0 ? domain_width : static_cast<u16>(b.r16(window + ndk::wd_Width));
-    const u16 height =
-        requester != 0 ? domain_height : static_cast<u16>(b.r16(window + ndk::wd_Height));
-    b.w16(info + ndk::gi_Domain, 0);
-    b.w16(info + ndk::gi_Domain + 2, 0);
-    b.w16(info + ndk::gi_Domain + 4, width);
-    b.w16(info + ndk::gi_Domain + 6, height);
+    const Rect& box = request.box;
+    b.w16(info + ndk::gi_Domain, static_cast<u32>(box.x0));
+    b.w16(info + ndk::gi_Domain + 2, static_cast<u32>(box.y0));
+    b.w16(info + ndk::gi_Domain + 4,
+          requester != 0 ? static_cast<u32>(box.x1 - box.x0 + 1) : b.r16(window + ndk::wd_Width));
+    b.w16(info + ndk::gi_Domain + 6,
+          requester != 0 ? static_cast<u32>(box.y1 - box.y0 + 1) : b.r16(window + ndk::wd_Height));
     b.w8(info + ndk::gi_Pens, b.r8(window + ndk::wd_DetailPen));
     b.w8(info + ndk::gi_Pens + 1, b.r8(window + ndk::wd_BlockPen));
     b.w32(info + ndk::gi_DrInfo, screen_draw_info(screen));

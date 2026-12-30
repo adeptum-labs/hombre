@@ -1165,8 +1165,8 @@ void a_gadget_info_knows_its_requester() {
     CHECK(info != 0);
     CHECK_EQ(r.get32(info + gi_Window), q.window);
     CHECK_EQ(r.get32(info + gi_Requester), q.req);
-    CHECK_EQ(r.get16(info + gi_Domain), 0u);
-    CHECK_EQ(r.get16(info + gi_Domain + 2), 0u);
+    CHECK_EQ(r.get16(info + gi_Domain), 20u);
+    CHECK_EQ(r.get16(info + gi_Domain + 2), 20u);
     CHECK_EQ(r.get16(info + gi_Domain + 4), 160u);
     CHECK_EQ(r.get16(info + gi_Domain + 6), 80u);
     r.intuition.free_gadget_info(info);
@@ -1234,8 +1234,8 @@ void gadget_attributes_and_methods_carry_the_requester_info() {
     CHECK(spy.seen.size() == 1u && spy.seen[0].info != 0);
     CHECK_EQ(spy.seen[0].window, q.window);
     CHECK_EQ(spy.seen[0].requester, q.req);
-    CHECK_EQ(spy.seen[0].x0, 0u);
-    CHECK_EQ(spy.seen[0].y0, 0u);
+    CHECK_EQ(spy.seen[0].x0, 20u);
+    CHECK_EQ(spy.seen[0].y0, 20u);
     CHECK_EQ(spy.seen[0].x1, 160u);
     CHECK_EQ(spy.seen[0].y1, 80u);
 
@@ -1271,6 +1271,21 @@ void gadget_attributes_and_methods_carry_the_requester_info() {
     CHECK_EQ(r.get32(kMsg + 4), set_tags);
     CHECK(r.get32(kMsg + 8) != 0);
     CHECK_EQ(r.get16(gadget + gg_Width), 31u);
+
+    // One the requester holds has it in its GadgetInfo when none is named,
+    // or another.
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, gadget);
+    for (const u32 named : {0u, 0xFFFFFF00u}) {
+        set_attrs(q.window, named);
+        CHECK_EQ(spy.seen.size(), 1u);
+        CHECK_EQ(spy.seen[0].requester, q.req);
+        CHECK_EQ(spy.seen[0].layer, r.get32(q.req + 32));
+        method(q.window, named, 0x7777, 0);
+        CHECK_EQ(spy.seen.size(), 1u);
+        CHECK_EQ(spy.seen[0].requester, q.req);
+    }
+    r.put32(q.req + 16, first);
 
     q.end(q.req);
     q.hears(RequesterRig::kReqClear, 0);

@@ -978,8 +978,7 @@ WindowView Intuition::request_view(Bus& b, const Block& block) {
     return w;
 }
 
-bool Intuition::requester_size(Bus& b, u32 window, u32 requester, u16& width,
-                               u16& height, u32* layer) const {
+bool Intuition::active_request(Bus& b, u32 window, u32 requester, Block& block) const {
     if (window == 0 || requester == 0) {
         return false;
     }
@@ -991,16 +990,15 @@ bool Intuition::requester_size(Bus& b, u32 window, u32 requester, u16& width,
             (b.r16(requester + rq_Flags) & kReqActive) == 0 || !b.ok()) {
             return false;
         }
-        const i32 w = it->box.x1 - it->box.x0 + 1;
-        const i32 h = it->box.y1 - it->box.y0 + 1;
-        width = static_cast<u16>(w > 0 ? w : 0);
-        height = static_cast<u16>(h > 0 ? h : 0);
-        if (layer != nullptr) {
-            *layer = it->layer;
-        }
+        block = *it;
         return true;
     }
     return false;
+}
+
+u32 Intuition::info_requester(Bus& b, u32 window, u32 gadget, u32 named) const {
+    const u32 holder = gadget_request(b, window, gadget).requester;
+    return holder != 0 ? holder : named;
 }
 
 WindowView Intuition::gadget_info_view(Bus& b, u32 info) {
