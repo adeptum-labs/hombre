@@ -528,30 +528,31 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     b.w16(work + reaction::sgw_EditOp, reaction::EO_NOOP);
     b.w32(work + reaction::SGWork_SIZEOF, reaction::SGH_KEY);
     hook_cursor_ = ends_cursor_key ? byte : 0;
+    // The hook may end the gadget, and the screen is still to be beeped.
+    const u32 window = string_.window;
     const u32 known = boopsi_.coerce_method(edit_hook_, work, work + reaction::SGWork_SIZEOF);
     hook_cursor_ = 0;
     const u32 actions = known != 0 ? b.r32(work + reaction::sgw_Actions) : 0;
     // The hook may have ended the gadget: it is still the same StringInfo.
-    const bool stands = b.ok() && !native::run_ended(*machine_) &&
-                        b.r32(gadget + ndk::gg_SpecialInfo) == si;
-    if (stands && (actions & reaction::SGA_USE) != 0) {
+    const auto stands = [&] {
+        return b.ok() && !native::run_ended(*machine_) &&
+               b.r32(gadget + ndk::gg_SpecialInfo) == si;
+    };
+    if (stands() && (actions & reaction::SGA_USE) != 0) {
         take_work_text(b, work, si, buffer, max);
     }
     exec_->free_mem(work, kWorkTextAt + max);
     if ((actions & reaction::SGA_BEEP) != 0) {
-        u32 screen = info != 0 ? b.r32(info + ndk::gi_Screen) : 0;
-        if (screen == 0) {
-            const u32 window = info != 0 ? b.r32(info + ndk::gi_Window) : string_.window;
-            const WindowView w = load_window(b, window);
-            screen = w.ok ? w.screen : 0;
-        }
+        const u32 screen =
+            info != 0 ? b.r32(info + ndk::gi_Screen) : window_screen(window);
         // DisplayBeep(0) flashes every screen, so only a screen found is
         // beeped at.
         if (screen != 0 && find_screen_record(screen) != nullptr) {
             display_beep(screen);
         }
     }
-    return stands ? key_of(actions) : StringKey::Pending;
+    // So may a patch on DisplayBeep.
+    return stands() ? key_of(actions) : StringKey::Pending;
 }
 
 // SetEditHook(hook A0): the hook that edits every string gadget from now
