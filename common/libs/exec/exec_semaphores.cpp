@@ -887,6 +887,14 @@ u32 Exec::program_of(u32 task) const {
     return id >= 0 ? tasks_[id].program : 0;
 }
 
+bool Exec::program_exists(u32 program) const {
+    return program != 0 && program_index_.find(program) >= 0;
+}
+
+bool Exec::task_exists(u32 task) const {
+    return m_ != nullptr && slot_of(native::guest_address(*m_, task)) >= 0;
+}
+
 u32 Exec::program_on(u32 core) const {
     const i32 id = sched_.current_of(core);
     const TaskContext* const task = id >= 0 ? tasks_.get(static_cast<u32>(id)) : nullptr;

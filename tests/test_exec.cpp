@@ -6277,6 +6277,35 @@ void an_ended_program_gives_back_what_it_asked_for() {
     CHECK_EQ(ExecTest::task_program(g_exec, 0), 0u);
 }
 
+void a_program_exists_until_its_last_task_ends() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(!g_exec.program_exists(0));
+    CHECK(g_exec.task_exists(boot));
+    CHECK(!g_exec.task_exists(0));
+    const u32 program = g_exec.begin_program(boot, program_segment(r), true);
+    CHECK(g_exec.program_exists(program));
+
+    // A task the program added keeps it.
+    const u32 child = setup_child_task(r, kData + 0x100, kData + 0x2000, 0, "child", kNames);
+    CHECK(!g_exec.task_exists(child));
+    r.cpu().a[1] = child;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+    CHECK(g_exec.task_exists(child));
+    CHECK_EQ(g_exec.program_of(child), program);
+    g_exec.end_program(boot);
+    CHECK(g_exec.program_exists(program));
+    r.cpu().a[1] = child;
+    CHECK_EQ(r.exec(exec_lvo::RemTask), ExitReason::Halt);
+    CHECK(!g_exec.task_exists(child));
+    CHECK(!g_exec.program_exists(program));
+    CHECK(g_exec.task_exists(boot));
+}
+
 // A call from the last of a program's many hunks is the program's too.
 void every_hunk_of_a_program_counts() {
     Rig r;
@@ -12022,6 +12051,7 @@ int main() {
     ending_the_damaged_waiting_boot_task();
     ending_a_damaged_task_from_a_waiting_tasks_poll();
     an_ended_program_gives_back_what_it_asked_for();
+    a_program_exists_until_its_last_task_ends();
     every_hunk_of_a_program_counts();
     a_program_frees_an_unaligned_absolute_block_once();
     a_program_end_gives_its_private_memory_back();

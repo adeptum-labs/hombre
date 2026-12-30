@@ -1436,6 +1436,10 @@ public:
 
     // The program the task at task runs, 0 for none.
     u32 program_of(u32 task) const;  // helper: reads exec's state
+    // Whether a task of the program begin_program gave that id is left.
+    bool program_exists(u32 program) const;  // helper: reads exec's state
+    // Whether exec knows a task at that address.
+    bool task_exists(u32 task) const;  // helper: reads exec's state
     // The program of the task a core runs, 0 for none, for that core to ask
     // about itself without the lock, which program_of() needs.
     u32 program_on(u32 core) const;  // helper: reads exec's state
