@@ -246,6 +246,79 @@ void an_ended_programs_bits_are_given_back() {
     CHECK(logged("cia: ciaa.resource bit 3 given back for an ended program"));
 }
 
+// ciaa.resource names keyboard.device as the owner of the serial bit while
+// no program does, and hands it to a program that asks, which then says by
+// its handler's byte that it types the keys for the system as well.
+void the_system_owns_the_keyboards_bit_until_it_is_removed() {
+    constexpr u32 kSystem = kData + 0x400, kFlag = kData + 0x440;
+    constexpr u32 kProgram = kData + 0x300;
+    {
+        CiaRig c;
+        c.make_interrupt(kSystem, kHandler);
+        g_cia.set_system_keys(kSystem, kFlag);
+        const u32 writes = g_chips.mask_writes;
+        CHECK(!g_cia.keyboard_taken());
+        CHECK_EQ(c.call(0, kAdd, 3, kInterrupt), kSystem);
+        CHECK(!g_cia.keyboard_taken());
+        CHECK_EQ(g_chips.mask_writes, writes);
+        c.call(0, kRem, 3, kSystem);
+        CHECK_EQ(c.call(0, kAdd, 3, kInterrupt), 0u);
+        CHECK(g_cia.keyboard_taken());
+        CHECK(!g_cia.keyboard_passed_on());
+        c.r.put8(kFlag, 0xFF);
+        CHECK(g_cia.keyboard_passed_on());
+        c.call(0, kRem, 3, kInterrupt);
+        CHECK_EQ(c.call(0, kAdd, 3, kSystem), 0u);
+        CHECK(!g_cia.keyboard_taken());
+        CHECK(!g_cia.keyboard_passed_on());
+        CHECK_EQ(c.call(0, kAdd, 3, kOther), kSystem);
+    }
+    {
+        // A program that ended gives the bit back to the system.
+        CiaRig c;
+        c.make_interrupt(kSystem, kHandler);
+        g_cia.set_system_keys(kSystem, kFlag);
+        c.call(0, kRem, 3, kSystem);
+        g_exec.set_this_task(kProgram);
+        CHECK_EQ(c.call(0, kAdd, 3, kInterrupt), 0u);
+        g_exec.set_this_task(0);
+        g_cia.give_back_of(kProgram);
+        CHECK(!g_cia.keyboard_taken());
+        CHECK_EQ(c.call(0, kAdd, 3, kOther), kSystem);
+    }
+    {
+        // One that only removed the system's leaves it to come back too.
+        CiaRig c;
+        c.make_interrupt(kSystem, kHandler);
+        g_cia.set_system_keys(kSystem, kFlag);
+        g_exec.set_this_task(kProgram);
+        c.call(0, kRem, 3, kSystem);
+        g_exec.set_this_task(0);
+        g_cia.give_back_of(kProgram);
+        CHECK(!g_cia.keyboard_taken());
+        CHECK_EQ(c.call(0, kAdd, 3, kOther), kSystem);
+    }
+    {
+        // Taking the bit clears the byte a program's handler sets.
+        CiaRig c;
+        c.make_interrupt(kSystem, kHandler);
+        g_cia.set_system_keys(kSystem, kFlag);
+        c.call(0, kRem, 3, kSystem);
+        c.r.put8(kFlag, 0xFF);
+        CHECK_EQ(c.call(0, kAdd, 3, kInterrupt), 0u);
+        CHECK(!g_cia.keyboard_passed_on());
+    }
+    {
+        // CIA-B's serial bit is free as before.
+        CiaRig c;
+        c.make_interrupt(kSystem, kHandler);
+        g_cia.set_system_keys(kSystem, kFlag);
+        CHECK_EQ(c.call(1, kAdd, 3, kInterrupt), 0u);
+        CHECK(!g_cia.keyboard_taken());
+        CHECK_EQ(c.call(0, kAdd, 3, kOther), kSystem);
+    }
+}
+
 }
 
 int main() {
@@ -256,5 +329,6 @@ int main() {
     a_programs_own_autovector_keeps_the_requests();
     a_handler_that_never_returns_is_taken_off();
     an_ended_programs_bits_are_given_back();
+    the_system_owns_the_keyboards_bit_until_it_is_removed();
     return check::finish("test_cia_resource");
 }

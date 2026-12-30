@@ -37,6 +37,22 @@ constexpr u16 kKeyQualifierMask = 0x0103;
 
 constexpr u64 kMicroPerSec = 1000000;
 
+// What a program's handler calls to hand a key on: the handshake that lets
+// the keyboard send the next, and a mark that it was called.
+constexpr u16 kPassedOn[] = {
+    0x08F9, 0x0006, 0x00BF, 0xEE01,  // bset #6,$BFEE01
+    0x4A39, 0x00BF, 0xEE01,          // tst.b $BFEE01, three times
+    0x4A39, 0x00BF, 0xEE01,
+    0x4A39, 0x00BF, 0xEE01,
+    0x08B9, 0x0006, 0x00BF, 0xEE01,  // bclr #6,$BFEE01
+    0x50D1,                          // st (a1)
+    0x7000,                          // moveq #0,d0
+    0x4E75};                         // rts
+
+// struct Interrupt: its Node, then is_Data and is_Code.
+constexpr u32 kIsData = 14;
+constexpr u32 kIsCode = 18;
+
 }  // namespace
 
 struct KeyboardOps {
@@ -203,9 +219,14 @@ bool KeyboardDevice::init(Machine& m, Exec& exec, MatrixFn matrix, void* ctx) {
     ctx_ = ctx;
     base_ = 0;
     units_base_ = 0;
+    system_interrupt_ = 0;
+    passed_flag_ = 0;
     reads_.clear();
 
-    constexpr u32 pos_size = LIB_SIZE + kUnitSize;
+    // The Interrupt ciaa.resource owns the serial port with lies here too:
+    // its Node, the byte its code marks and the code itself.
+    constexpr u32 kKeysSize = 22 + 2 + sizeof kPassedOn;
+    constexpr u32 pos_size = LIB_SIZE + kUnitSize + kKeysSize;
     base_ = exec.make_native_device("keyboard.device", kHombreLibVersion, kKeyboardVectors,
                                     sizeof kKeyboardVectors / sizeof kKeyboardVectors[0], this,
                                     pos_size);
@@ -215,6 +236,21 @@ bool KeyboardDevice::init(Machine& m, Exec& exec, MatrixFn matrix, void* ctx) {
         return false;
     }
     units_base_ = base_ + LIB_SIZE;
+    const u32 interrupt = units_base_ + kUnitSize;
+    const u32 flag = interrupt + 22;
+    const u32 code = flag + 2;
+    u32 name = 0;
+    m_->mem.read32(base_ + LN_NAME, name);
+    m_->mem.write8(interrupt + LN_TYPE, NT_INTERRUPT);
+    m_->mem.write32(interrupt + LN_NAME, name);
+    m_->mem.write32(interrupt + kIsData, flag);
+    m_->mem.write32(interrupt + kIsCode, code);
+    m_->mem.write8(flag, 0);
+    for (u32 i = 0; i < sizeof kPassedOn / sizeof kPassedOn[0]; ++i) {
+        m_->mem.write16(code + i * 2, kPassedOn[i]);
+    }
+    system_interrupt_ = interrupt;
+    passed_flag_ = flag;
     return exec.add_timer_drop_hook(&KeyboardOps::drop_hook, this);
 }
 

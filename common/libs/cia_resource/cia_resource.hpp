@@ -76,6 +76,15 @@ public:
     // helper: tells the kernel where the keys go
     bool keyboard_taken() const { return units_[0].vectors[kSerialBit] != 0; }
 
+    // The Interrupt that owns CIA-A's serial port while no program does, and
+    // the byte its code sets each time a program's handler calls it.
+    // helper: keyboard.device owns the bit until a program takes it
+    void set_system_keys(u32 interrupt, u32 flag);
+
+    // Whether the program that has the serial port hands the keys on.
+    // helper: tells the kernel the keys are typed as well
+    bool keyboard_passed_on() const;
+
     // A program that ended, or was ended, with a bit still its own gives it
     // up, disabled, so that no request reaches code freed with it.
     // helper: the kernel's cleanup after a program
@@ -121,11 +130,21 @@ private:
     void write_mask(Unit& unit, u8 value);
     void drop(Unit& unit, u32 bit);
     void serve_unit(Unit& unit);
+    bool is_keys_bit(const Unit& unit, u32 bit) const {
+        return unit.index == 0 && bit == kSerialBit;
+    }
+    void put_system_keys_back();
 
     m68k::Machine* m_ = nullptr;
     Exec* exec_ = nullptr;
     Host host_{};
     Unit units_[kUnits]{};
+    // The system's own owner of the serial port, which no program has taken.
+    u32 system_keys_ = 0;
+    u32 passed_flag_ = 0;
+    bool system_keys_in_place_ = false;
+    // The task that took the system's owner away, if it did.
+    u32 system_keys_remover_ = 0;
 };
 
 }

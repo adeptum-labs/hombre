@@ -266,6 +266,22 @@ void a_read_of_a_dropped_task_is_never_written() {
     CHECK_EQ(r.get32(kBuf + ie_Class), 0u);
 }
 
+// The Interrupt's code marks the byte its is_Data names, so that ciaa.resource
+// sees a program's handler typing the keys for the system as well. exec calls
+// it as it calls any handler, with the byte's address in A1.
+void the_handlers_code_marks_the_flag() {
+    Rig r;
+    const u32 interrupt = g_keyboard.system_interrupt();
+    CHECK(interrupt != 0);
+    const u32 flag = r.get32(interrupt + 14);
+    CHECK(flag != 0);
+    r.put8(flag, 0);
+    r.m.cpu.d[0] = 0xFF000000;
+    CHECK_EQ(g_exec.call_interrupt_code(r.get32(interrupt + 18), flag, 0),
+             ExitReason::Returned);
+    CHECK_EQ(r.get8(flag), 0xFFu);
+}
+
 }  // namespace
 
 int main() {
@@ -280,5 +296,6 @@ int main() {
     the_reset_handler_commands_succeed();
     an_unknown_command_fails();
     a_read_of_a_dropped_task_is_never_written();
+    the_handlers_code_marks_the_flag();
     return check::finish("test_keyboard_device");
 }

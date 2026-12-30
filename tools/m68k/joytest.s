@@ -132,7 +132,16 @@ _start:
         moveq   #ICRB_SP,%d0
         lea     interrupt(%pc),%a1
         jsr     AddICRVector(%a6)
-        lea     cannottake(%pc),%a0
+        move.l  %d0,owner
+        beq.s   1f
+        | The system owns the bit: give it up and take it, as a program does.
+        movea.l owner,%a1
+        moveq   #ICRB_SP,%d0
+        jsr     RemICRVector(%a6)
+        moveq   #ICRB_SP,%d0
+        lea     interrupt(%pc),%a1
+        jsr     AddICRVector(%a6)
+1:      lea     cannottake(%pc),%a0
         moveq   #cannottake_end-cannottake,%d3
         tst.l   %d0
         bne     say_fail
@@ -191,10 +200,20 @@ finish:
 give_back:
         tst.b   taken
         beq.s   1f
+        move.l  %a0,-(%sp)
+        move.l  %d3,-(%sp)
         movea.l %a4,%a6
         moveq   #ICRB_SP,%d0
         lea     interrupt(%pc),%a1
         jsr     RemICRVector(%a6)
+        move.l  owner,%d0
+        beq.s   2f
+        | The system owned the bit before: hand it back.
+        movea.l owner,%a1
+        moveq   #ICRB_SP,%d0
+        jsr     AddICRVector(%a6)
+2:      move.l  (%sp)+,%d3
+        move.l  (%sp)+,%a0
 1:      bsr     say
         bsr     close_window
         move.l  %d4,%d0
@@ -617,6 +636,7 @@ escaped:        .skip   1
 mode:           .skip   1
 taken:          .skip   1
                 .even
+owner:          .skip   4               | the system's owner of the bit
 intuition:      .skip   4
 window:         .skip   4
 event:          .skip   22              | one InputEvent

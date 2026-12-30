@@ -486,7 +486,7 @@ void repeat_key() {
 constinit MouseFeed<> mouse_feed{};
 
 bool system_reads_chip_keys() {
-    if (boot_input_live || cia_resource.keyboard_taken()) {
+    if (boot_input_live || (cia_resource.keyboard_taken() && !cia_resource.keyboard_passed_on())) {
         return false;
     }
     return system_keeps_level(kLevel2Vector, system_level2_vector);
@@ -688,7 +688,7 @@ void feed_chip_keys_from_tick() {
     u32 taken = 0;
     for (; taken < poll_budget && usb_keyboard_take_from_interrupt(report); ++taken) {
         u8 keys[KeyDecoder::kReportBytes];
-        chip_keyboard.feed(report, amiga_hardware, keys);
+        chip_keyboard.feed(report, amiga_hardware, keys, cia_resource.keyboard_passed_on());
         give_system_keys(keys, system_reads);
     }
     if (taken != 0) {
@@ -709,7 +709,7 @@ void mirror_keyboard_stick() {
     u64 held = 0;
     __builtin_memcpy(&held, report, sizeof held);
     __atomic_store_n(&keys_down_now, held, __ATOMIC_RELAXED);
-    if (chip_input_wanted()) {
+    if (chip_input_wanted() && !cia_resource.keyboard_passed_on()) {
         return;
     }
     const bool stick = chip_keyboard.joystick_enabled() && !monitor_window_open() &&

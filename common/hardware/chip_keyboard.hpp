@@ -62,13 +62,15 @@ public:
     }
 
     // Gives hardware what report holds, and leaves in keys the report as
-    // the program's keyboard has it.
-    void feed(const u8 (&report)[kReportBytes], AmigaHardware& hardware,
-              u8 (&keys)[kReportBytes]) {
+    // the program's keyboard has it. shared: the system types the keys as
+    // well, so all of them stay keys and the caller sets the stick.
+    void feed(const u8 (&report)[kReportBytes], AmigaHardware& hardware, u8 (&keys)[kReportBytes],
+              bool shared = false) {
         for (usize s = 0; s < kReportBytes; ++s) {
             report_[s] = report[s];
         }
         have_report_ = true;
+        shared_ = shared;
         apply(report, hardware, keys);
     }
 
@@ -102,7 +104,7 @@ private:
 
     void apply(const u8 (&report)[kReportBytes], AmigaHardware& hardware,
                u8 (&keys)[kReportBytes]) {
-        const bool joystick_alone = joystick_enabled_ && hardware.joystick_read();
+        const bool joystick_alone = joystick_enabled_ && !shared_ && hardware.joystick_read();
         keys[0] = joystick_alone ? static_cast<u8>(report[0] & ~kModRCtrl) : report[0];
         keys[1] = report[1];
         for (usize s = 2; s < kReportBytes; ++s) {
@@ -113,7 +115,9 @@ private:
         for (usize k = 0; k < count; ++k) {
             hardware.keyboard_key(events[k].code);
         }
-        move_stick(joystick_enabled_ ? stick_of(report) : u8{0}, hardware);
+        if (!shared_) {
+            move_stick(joystick_enabled_ ? stick_of(report) : u8{0}, hardware);
+        }
     }
 
     static bool holds(const u8* slots, u8 usage) {
@@ -132,6 +136,7 @@ private:
     RawKeyTracker tracker_;
     bool joystick_enabled_ = true;
     bool have_report_ = false;
+    bool shared_ = false;
     u8 report_[kReportBytes]{};
 };
 

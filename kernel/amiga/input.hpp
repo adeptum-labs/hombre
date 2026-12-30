@@ -44,8 +44,9 @@ extern constinit MouseFeed<> mouse_feed;
 // its handlers, Intuition and the shells, while a program that shows its own
 // copper list leaves the keyboard's interrupt to it. A program that takes
 // that interrupt from ciaa.resource, the level 2 autovector, or every
-// interrupt with INTENA's master bit has the keys alone, as has a boot
-// block, which has no system to read them.
+// interrupt with INTENA's master bit has the keys alone, unless its handler
+// hands the keys on as lowlevel.library's does, as has a boot block, which
+// has no system to read them.
 bool system_reads_chip_keys();
 
 // Brings the chips' input in line with what the programs now own: a program

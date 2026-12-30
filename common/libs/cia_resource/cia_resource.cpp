@@ -69,6 +69,20 @@ struct CiaNatives {
             return;
         }
         CiaResource& r = *unit.owner;
+        if (r.is_keys_bit(unit, bit) && r.system_keys_ != 0) {
+            // The system owns the bit until a program takes it: it gets the
+            // system's interrupt back, and a program gets the system's.
+            if (interrupt == r.system_keys_) {
+                r.put_system_keys_back();
+                native::set_result(m, 0);
+                return;
+            }
+            if (r.system_keys_in_place_) {
+                native::set_result(m, r.system_keys_);
+                return;
+            }
+            m.mem.write8(r.passed_flag_, 0);
+        }
         unit.vectors[bit] = interrupt;
         unit.owners[bit] = r.exec_->this_task();
         unit.enabled = static_cast<u8>(unit.enabled | 1u << bit);
@@ -89,11 +103,20 @@ struct CiaNatives {
     static void remove(void* ctx, Machine& m) {
         Unit& unit = of(ctx);
         const u32 bit = bit_of(m);
+        CiaResource& r = *unit.owner;
+        // Taking the system's owner away leaves the bit free for the program
+        // that asks next, and remembers who did it.
+        if (r.is_keys_bit(unit, bit) && r.system_keys_ != 0 && r.system_keys_in_place_ &&
+            m.cpu.a[1] == r.system_keys_) {
+            r.system_keys_in_place_ = false;
+            r.system_keys_remover_ = r.exec_->this_task();
+            return;
+        }
         if (bit == CiaResource::kBits || unit.vectors[bit] == 0 ||
             unit.vectors[bit] != m.cpu.a[1]) {
             return;
         }
-        unit.owner->drop(unit, bit);
+        r.drop(unit, bit);
     }
 
     // AbleICR(mask D0): the enable mask before, changed as mask says: bit 7
@@ -163,6 +186,10 @@ bool CiaResource::init(Machine& m, Exec& exec, const Host& host) {
     m_ = &m;
     exec_ = &exec;
     host_ = host;
+    system_keys_ = 0;
+    passed_flag_ = 0;
+    system_keys_in_place_ = false;
+    system_keys_remover_ = 0;
     for (u32 i = 0; i < kUnits; ++i) {
         Unit& unit = units_[i];
         unit = Unit{};
@@ -189,14 +216,36 @@ void CiaResource::drop(Unit& unit, u32 bit) {
     write_mask(unit, static_cast<u8>(1u << bit));
 }
 
+void CiaResource::put_system_keys_back() {
+    system_keys_in_place_ = system_keys_ != 0;
+    system_keys_remover_ = 0;
+}
+
+void CiaResource::set_system_keys(u32 interrupt, u32 flag) {
+    system_keys_ = interrupt;
+    passed_flag_ = flag;
+    put_system_keys_back();
+}
+
+bool CiaResource::keyboard_passed_on() const {
+    if (!keyboard_taken() || passed_flag_ == 0) {
+        return false;
+    }
+    u32 value = 0;
+    return m_->mem.read8(passed_flag_, value) && value != 0;
+}
+
 void CiaResource::give_back_of(u32 task) {
     if (task == 0) {
         return;
     }
+    bool keys_dropped = false;
     for (Unit& unit : units_) {
         for (u32 bit = 0; bit < kBits; ++bit) {
             if (unit.vectors[bit] != 0 && unit.owners[bit] == task) {
+                const bool keys = is_keys_bit(unit, bit);
                 drop(unit, bit);
+                keys_dropped = keys_dropped || keys;
                 LogLine()
                     .text("cia: ")
                     .text(kNames[unit.index])
@@ -206,6 +255,12 @@ void CiaResource::give_back_of(u32 task) {
                     .send();
             }
         }
+    }
+    // The system's owner comes back when the bit is free again, whether the
+    // program that had it ended or only gave it up.
+    if (system_keys_ != 0 && !system_keys_in_place_ && units_[0].vectors[kSerialBit] == 0 &&
+        (keys_dropped || system_keys_remover_ == task)) {
+        put_system_keys_back();
     }
 }
 
@@ -295,6 +350,9 @@ void CiaResource::serve_unit(Unit& unit) {
                     .text(code == 0 ? "no code" : m68k::exit_reason_name(why))
                     .send();
                 drop(unit, bit);
+                if (is_keys_bit(unit, bit)) {
+                    put_system_keys_back();
+                }
             }
         }
         if (!ran) {

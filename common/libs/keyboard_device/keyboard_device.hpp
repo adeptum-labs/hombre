@@ -67,6 +67,14 @@ public:
 
     u32 device_base() const { return base_; }  // helper: reads the device's state
 
+    // The Interrupt ciaa.resource owns CIA-A's serial port with while no
+    // program does, and the byte its code sets when a program's handler calls
+    // it. ciaa.resource takes both at init.
+    // helper: ciaa.resource's owner of the keyboard's bit
+    u32 system_interrupt() const { return system_interrupt_; }
+    // helper: the byte the owner's code marks
+    u32 passed_flag() const { return passed_flag_; }
+
     // Gives one key's event to the oldest read that waits, or loses it when
     // no read waits. The machine's poll calls it.
     void key(u8 code, u16 qualifier);  // helper: the machine's own feed
@@ -85,6 +93,8 @@ private:
     void* ctx_ = nullptr;
     u32 base_ = 0;
     u32 units_base_ = 0;
+    u32 system_interrupt_ = 0;
+    u32 passed_flag_ = 0;
     PendingReads reads_{};
 };
 

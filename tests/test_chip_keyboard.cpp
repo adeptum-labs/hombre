@@ -266,6 +266,21 @@ void switching_the_joystick_releases_what_it_held() {
     CHECK_EQ(off.next_code(), kNoByte);
 }
 
+// The system's keyboard reads the keys as well, so the joystick keys stay
+// keys and the caller sets the stick.
+void keys_the_system_reads_too_stay_keys() {
+    Rig r;
+    r.hardware.read(kJoy1Dat, 2);
+    const u8 report[ChipKeyboard::kReportBytes] = {0, 0, kUsageSpace, 0, 0, 0, 0, 0};
+    u8 keys[ChipKeyboard::kReportBytes];
+    r.keyboard.feed(report, r.hardware, keys, true);
+    CHECK_EQ(r.next_code(), u32{kAmigaSpace});
+    for (usize i = 0; i < sizeof keys; ++i) {
+        CHECK_EQ(keys[i], report[i]);
+    }
+    CHECK(!r.fire());
+}
+
 // The keyboard's joystick shares port 2 with a link's stick: switching the
 // joystick off releases the keyboard's keys and leaves the link's stick.
 void switching_the_joystick_off_leaves_the_links_stick() {
@@ -323,6 +338,7 @@ int main() {
     the_keys_left_are_the_programs();
     joystick_off_keeps_the_keys_as_keys();
     joystick_off_leaves_the_system_report_whole();
+    keys_the_system_reads_too_stay_keys();
     switching_the_joystick_releases_what_it_held();
     switching_the_joystick_off_leaves_the_links_stick();
     a_report_holds_a_stick();

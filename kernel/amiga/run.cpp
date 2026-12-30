@@ -692,6 +692,10 @@ bool start(const BootInfo& info, PhysAllocator& pages, const Drives& drives, Boo
         fail("keyboard device init failed");
         return false;
     }
+    if (!boot_block) {
+        cia_resource.set_system_keys(keyboard_device.system_interrupt(),
+                                      keyboard_device.passed_flag());
+    }
     if (!gameport_device.init(
             machine, exec, [](void*, u32 port) { return amiga_hardware.stick(port); }, nullptr)) {
         fail("gameport device init failed");
