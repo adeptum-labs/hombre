@@ -23,6 +23,9 @@
 
 #include "libs/console_device/console_device.hpp"
 #include "guest_rig.hpp"
+#include "abi/hombre_patch.h"
+#include "libs/graphics/graphics.hpp"
+#include "libs/intuition/intuition.hpp"
 
 #include <cstring>
 #include <string>
@@ -62,8 +65,15 @@ public:
         CHECK(g_exec.init(m, kFreeStart, kTestChipEnd, kTestGuestBytes));
         CHECK(g_keymap.init(m, g_exec));
         CHECK(g_console.init(m, g_exec, g_keymap));
+        CHECK(graphics.init(m, g_exec, display));
+        CHECK(intuition.init(m, g_exec, graphics, display));
+        g_console.set_display(graphics, intuition);
         str(kName, "console.device");
     }
+
+    Graphics graphics;
+    Intuition intuition;
+    DisplayState display;
 
     bool same_keymap(u32 a, u32 b) const {
         return std::memcmp(guest_ + a, guest_ + b, KEYMAP_SIZE) == 0;
@@ -123,6 +133,78 @@ public:
         return call_to_return(kCode, kStack, base, lvo);
     }
 };
+
+u64 g_beep_time_us = 0;
+u64 beep_clock() { return g_beep_time_us; }
+
+u32 open_screen(Rig& r) {
+    constexpr u32 kNewScreen = 0xA000;
+    r.put16(kNewScreen + ns_LeftEdge, 0);
+    r.put16(kNewScreen + ns_TopEdge, 0);
+    r.put16(kNewScreen + ns_Width, 640);
+    r.put16(kNewScreen + ns_Height, 400);
+    r.put16(kNewScreen + ns_Depth, 2);
+    r.put8(kNewScreen + ns_DetailPen, 0);
+    r.put8(kNewScreen + ns_BlockPen, 1);
+    r.put16(kNewScreen + ns_ViewModes, 0);
+    r.put16(kNewScreen + ns_Type, CUSTOMSCREEN);
+    r.put32(kNewScreen + ns_Font, 0);
+    r.put32(kNewScreen + ns_DefaultTitle, 0);
+    r.put32(kNewScreen + ns_CustomBitMap, 0);
+    r.m.cpu.a[0] = kNewScreen;
+    CHECK_EQ(r.call(r.intuition.intuition_base(), intuition_lvo::OpenScreen),
+             ExitReason::Returned);
+    return r.m.cpu.d[0];
+}
+
+u32 open_window(Rig& r, u32 screen) {
+    constexpr u32 kNewWindow = 0xA100;
+    r.put16(kNewWindow + nw_LeftEdge, 20);
+    r.put16(kNewWindow + nw_TopEdge, 20);
+    r.put16(kNewWindow + nw_Width, 300);
+    r.put16(kNewWindow + nw_Height, 150);
+    r.put8(kNewWindow + nw_DetailPen, 0);
+    r.put8(kNewWindow + nw_BlockPen, 1);
+    r.put32(kNewWindow + nw_IDCMPFlags, 0);
+    r.put32(kNewWindow + nw_Flags, 0);
+    r.put32(kNewWindow + nw_Title, 0);
+    r.put32(kNewWindow + nw_Screen, screen);
+    r.put16(kNewWindow + nw_MinWidth, 0);
+    r.put16(kNewWindow + nw_MinHeight, 0);
+    r.put16(kNewWindow + nw_MaxWidth, 0);
+    r.put16(kNewWindow + nw_MaxHeight, 0);
+    r.put16(kNewWindow + nw_Type, CUSTOMSCREEN);
+    r.m.cpu.a[0] = kNewWindow;
+    CHECK_EQ(r.call(r.intuition.intuition_base(), intuition_lvo::OpenWindow),
+             ExitReason::Returned);
+    return r.m.cpu.d[0];
+}
+
+struct BeepPatch {
+    u32 calls = 0;
+    u32 screen = 0;
+    ConsoleDevice* console = nullptr;
+    u32 unit = 0;
+};
+
+void beep_patch(HombreCall*, HombreRegs* regs, void* user) {
+    BeepPatch& p = *static_cast<BeepPatch*>(user);
+    ++p.calls;
+    p.screen = regs->a[0];
+    if (p.unit != 0) {
+        const u8 bel = 0x07;
+        p.console->write(p.unit, &bel, 1);
+    }
+}
+
+void install_beep_patch(Rig& r, BeepPatch& p) {
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), r.intuition.intuition_base(),
+                               -static_cast<i32>(intuition_lvo::DisplayBeep), 0, beep_patch, &p,
+                               "beep probe"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
+}
 
 void window_units_open_and_library_unit_needs_no_window() {
     Rig r;
@@ -328,6 +410,67 @@ void write_clear_read_and_unknown_commands() {
     CHECK_EQ(r.command(kRequest, 99, 0, 0), IOERR_NOCMD);
 }
 
+// A BEL written to a window unit flashes its window's screen once, however
+// many are in one write, and draws no cell.
+void a_bel_flashes_the_screen_and_is_not_printed() {
+    Rig r;
+    r.intuition.set_clock(beep_clock);
+    g_beep_time_us = 10000000ULL;
+    const u32 screen = open_screen(r);
+    CHECK(screen != 0);
+    const u32 window = open_window(r, screen);
+    CHECK(window != 0);
+    CHECK_EQ(r.open(CONU_STANDARD, window), 0u);
+    const u32 unit = r.get32(kRequest + io_Unit);
+    CHECK(unit != 0);
+    CHECK_EQ(r.display.shown_count, 1u);
+    CHECK(!r.display.shown[0].flash);
+
+    r.put8(kText, 'A');
+    r.put8(kText + 1, 0x07);
+    r.put8(kText + 2, 0x07);
+    r.put8(kText + 3, 0x07);
+    r.put8(kText + 4, 'B');
+    CHECK_EQ(r.command(kRequest, CMD_WRITE, kText, 5), 0);
+    const ConsoleTerminal* t = g_console.terminal(unit);
+    CHECK(t != nullptr);
+    CHECK_EQ(t->char_at(0, 0), u32{'A'});
+    CHECK_EQ(t->char_at(0, 1), u32{'B'});
+    CHECK_EQ(t->char_at(0, 2), u32{' '});
+    CHECK_EQ(t->cursor_column(), 2u);
+    CHECK(r.display.shown[0].flash);
+    CHECK_EQ(r.display.shown[0].screen, screen);
+    r.close_device();
+}
+
+// One BEL in a write calls DisplayBeep once, and the patch writing a BEL
+// back into the console does not recurse.
+void a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse() {
+    Rig r;
+    const u32 screen = open_screen(r);
+    CHECK(screen != 0);
+    const u32 window = open_window(r, screen);
+    CHECK(window != 0);
+    CHECK_EQ(r.open(CONU_STANDARD, window), 0u);
+    const u32 unit = r.get32(kRequest + io_Unit);
+    CHECK(unit != 0);
+    BeepPatch beeps;
+    beeps.console = &g_console;
+    beeps.unit = unit;
+    install_beep_patch(r, beeps);
+    for (u32 i = 0; i < 5; ++i) {
+        r.put8(kText + i, 0x07);
+    }
+    CHECK_EQ(r.command(kRequest, CMD_WRITE, kText, 5), 0);
+    CHECK_EQ(beeps.calls, 1u);
+    CHECK_EQ(beeps.screen, screen);
+    const ConsoleTerminal* t = g_console.terminal(unit);
+    CHECK(t != nullptr);
+    CHECK_EQ(t->char_at(0, 0), u32{' '});
+    CHECK_EQ(t->cursor_column(), 0u);
+    r.close_device();
+}
+
 void close_frees_the_unit() {
     Rig r;
     const u32 free_before = g_exec.free_bytes();
@@ -409,6 +552,8 @@ int main() {
     default_keymap_commands_use_the_keymap_library_default();
     library_unit_converts_raw_keys_like_keymap_library();
     write_clear_read_and_unknown_commands();
+    a_bel_flashes_the_screen_and_is_not_printed();
+    a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse();
     close_frees_the_unit();
     snip_and_snip_hooks();
     return check::finish("test_console_device");

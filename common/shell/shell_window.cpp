@@ -37,6 +37,7 @@ using i16 = __INT16_TYPE__;
 namespace {
 
 constexpr u32 kMaxWrite = 65536;
+constexpr u8 kBell = 0x07;
 constexpr u32 kFallbackCellWidth = 8;
 constexpr u32 kFallbackCellHeight = 8;
 constexpr u32 kFallbackBaseline = 6;
@@ -304,57 +305,74 @@ void ShellWindow::write(const u8* data, u32 bytes) {
     if (bytes > kMaxWrite) {
         bytes = kMaxWrite;
     }
-    const Change change(*this, true);
-    if (!change) {
-        return;
-    }
-    cursor_visible_ = false;
-    cursor_back_ = 0;
-    const u32 old_total = text_.total_rows(columns_);
-    intuition_->begin_batch();
-    if (view_ > 0) {
-        // The view stays on the same top line: remember it by its number,
-        // which survives lines being dropped from the front.
-        const u32 old_view = view_;
-        const u32 old_top = old_total > rows_ + view_ ? old_total - rows_ - view_ : 0;
-        u32 line = 0;
-        u32 row_in_line = 0;
-        text_.locate_row(columns_, old_top, line, row_in_line);
-        const u32 top_number = text_.dropped() + line;
-        for (u32 i = 0; i < bytes; ++i) {
-            put_byte(data[i], false);
+    const u32 window = window_;
+    bool beep = false;
+    {
+        const Change change(*this, true);
+        if (!change) {
+            return;
         }
-        const u32 new_total = text_.total_rows(columns_);
-        const u32 limit = new_total > rows_ ? new_total - rows_ : 0;
-        bool redraw = false;
-        u32 new_top = 0;
-        if (top_number >= text_.dropped()) {
-            new_top = text_.rows_before(columns_, top_number - text_.dropped()) + row_in_line;
+        cursor_visible_ = false;
+        cursor_back_ = 0;
+        const u32 old_total = text_.total_rows(columns_);
+        intuition_->begin_batch();
+        if (view_ > 0) {
+            // The view stays on the same top line: remember it by its number,
+            // which survives lines being dropped from the front.
+            const u32 old_view = view_;
+            const u32 old_top = old_total > rows_ + view_ ? old_total - rows_ - view_ : 0;
+            u32 line = 0;
+            u32 row_in_line = 0;
+            text_.locate_row(columns_, old_top, line, row_in_line);
+            const u32 top_number = text_.dropped() + line;
+            for (u32 i = 0; i < bytes; ++i) {
+                if (data[i] == kBell) {
+                    beep = true;
+                    continue;
+                }
+                put_byte(data[i], false);
+            }
+            const u32 new_total = text_.total_rows(columns_);
+            const u32 limit = new_total > rows_ ? new_total - rows_ : 0;
+            bool redraw = false;
+            u32 new_top = 0;
+            if (top_number >= text_.dropped()) {
+                new_top = text_.rows_before(columns_, top_number - text_.dropped()) + row_in_line;
+            } else {
+                redraw = true;  // the top line was dropped: show the oldest kept
+            }
+            if (new_top > limit) {
+                new_top = limit;
+                redraw = true;
+            }
+            view_ = limit - new_top;
+            if (view_ == 0 || redraw) {
+                redraw_viewport();
+            }
+            if (redraw || view_ != old_view || new_total != old_total) {
+                update_knob();
+            }
         } else {
-            redraw = true;  // the top line was dropped: show the oldest kept
-        }
-        if (new_top > limit) {
-            new_top = limit;
-            redraw = true;
-        }
-        view_ = limit - new_top;
-        if (view_ == 0 || redraw) {
-            redraw_viewport();
-        }
-        if (redraw || view_ != old_view || new_total != old_total) {
-            update_knob();
+            graphics_->set_pens(rp_, 1, 0, ndk::JAM2);
+            for (u32 i = 0; i < bytes; ++i) {
+                if (data[i] == kBell) {
+                    beep = true;
+                    continue;
+                }
+                put_byte(data[i], true);
+            }
+            if (text_.total_rows(columns_) != old_total) {
+                update_knob();
+            }
         }
         intuition_->end_batch();
-        return;
     }
-    graphics_->set_pens(rp_, 1, 0, ndk::JAM2);
-    for (u32 i = 0; i < bytes; ++i) {
-        put_byte(data[i], true);
+    if (beep && intuition_ != nullptr) {
+        const u32 screen = intuition_->window_screen(window);
+        if (screen != 0) {
+            intuition_->display_beep(screen);
+        }
     }
-    if (text_.total_rows(columns_) != old_total) {
-        update_knob();
-    }
-    intuition_->end_batch();
 }
 
 void ShellWindow::write_prompt(u32 cli_number, const char* volume) {

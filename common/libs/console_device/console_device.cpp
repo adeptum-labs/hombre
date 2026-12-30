@@ -69,8 +69,11 @@ void set_bit(Bus& b, u32 at, u32 bit, bool on) {
 // place inside the borders, in the window's font.
 class ConsoleDevice::Canvas final : public TerminalCanvas {
 public:
-    Canvas(ConsoleDevice& device, const Unit& unit, bool live)
-        : gfx_(device.graphics_), u_(unit.g), live_(live && device.graphics_ != nullptr) {}
+    Canvas(ConsoleDevice& device, const Unit& unit, bool live, bool* beep = nullptr)
+        : gfx_(device.graphics_),
+          u_(unit.g),
+          live_(live && device.graphics_ != nullptr),
+          beep_(beep) {}
 
     void draw(u32 row, u32 column, const u8* text, u32 count,
               const TerminalStyle& style) override {
@@ -117,7 +120,11 @@ public:
                   u_.origin_x + u_.inner_w - 1, y1);
     }
 
-    void beep() override {}
+    void beep() override {
+        if (beep_ != nullptr) {
+            *beep_ = true;
+        }
+    }
 
     // Gives the RastPort its plain style back for the program's own text.
     ~Canvas() {
@@ -133,6 +140,7 @@ private:
     Graphics* gfx_;
     const Geometry& u_;
     bool live_;
+    bool* beep_;
     u8 soft_ = 0;
 };
 
@@ -337,12 +345,14 @@ void ConsoleDevice::write(u32 unit, const u8* data, u32 count) {
     if (u->resized) {
         lay_out(*u);
     }
+    const u32 window = u->window;
+    bool beep = false;
     ++u->busy;
     std::vector<u8> more;
     for (;;) {
         const bool live = drawable(*u);
         {
-            Canvas canvas(*this, *u, live);
+            Canvas canvas(*this, *u, live, &beep);
             if (live) {
                 intuition_->begin_batch();
             }
@@ -371,6 +381,13 @@ void ConsoleDevice::write(u32 unit, const u8* data, u32 count) {
     Bus b(*machine_);
     sync(b, *u);
     serve_reads(unit);
+    // Last, since the patch DisplayBeep may run can close the unit.
+    if (beep && intuition_ != nullptr) {
+        const u32 screen = intuition_->window_screen(window);
+        if (screen != 0) {
+            intuition_->display_beep(screen);
+        }
+    }
 }
 
 u32 ConsoleDevice::take_replies(u32 unit, u8* out, u32 max) {

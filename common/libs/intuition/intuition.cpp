@@ -407,6 +407,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         return static_cast<const Intuition*>(ctx)->colormap_of_bitmap(bitmap);
     };
     clock_ = nullptr;
+    beeping_ = false;
     base_ = 0;
     front_ = 0;
     default_screen_ = 0;
@@ -790,13 +791,17 @@ bool Intuition::close_screen(u32 screen) {
 }
 
 void Intuition::display_beep(u32 screen) {
-    const FunctionSlot& s = slots_[slot_of(intuition_lvo::DisplayBeep)];
-    if (exec_ != nullptr && exec_->patched(s) &&
-        exec_->call_patched(s, kDisplayBeep, base_, args_of<kDisplayBeep>(screen)).state !=
-            CallState::Refused) {
+    if (beeping_) {
         return;
     }
-    display_beep_body(screen);
+    beeping_ = true;
+    const FunctionSlot& s = slots_[slot_of(intuition_lvo::DisplayBeep)];
+    if (exec_ == nullptr || !exec_->patched(s) ||
+        exec_->call_patched(s, kDisplayBeep, base_, args_of<kDisplayBeep>(screen)).state ==
+            CallState::Refused) {
+        display_beep_body(screen);
+    }
+    beeping_ = false;
 }
 
 void Intuition::move_screen(u32 screen, i32 dx, i32 dy) {

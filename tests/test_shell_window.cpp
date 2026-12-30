@@ -21,6 +21,7 @@
  * Contact: info@adeptum.se
  */
 
+#include "abi/hombre_patch.h"
 #include "../common/font.hpp"
 #include "gfx_rig.hpp"
 #include "hid_mouse.hpp"
@@ -215,6 +216,34 @@ void write_str(ShellWindow& shell, const char* text) {
         ++length;
     }
     shell.write(reinterpret_cast<const u8*>(text), length);
+}
+
+u64 g_beep_time_us = 0;
+u64 beep_clock() { return g_beep_time_us; }
+
+struct BeepPatch {
+    u32 calls = 0;
+    u32 screen = 0;
+    ShellWindow* shell = nullptr;
+};
+
+void beep_patch(HombreCall*, HombreRegs* regs, void* user) {
+    BeepPatch& p = *static_cast<BeepPatch*>(user);
+    ++p.calls;
+    p.screen = regs->a[0];
+    if (p.shell != nullptr) {
+        const u8 bel = 0x07;
+        p.shell->write(&bel, 1);
+    }
+}
+
+void install_beep_patch(GfxRig& r, BeepPatch& p) {
+    const HombrePatchDesc desc{sizeof(HombrePatchDesc), r.intuition.intuition_base(),
+                               -static_cast<i32>(intuition_lvo::DisplayBeep), 0, beep_patch, &p,
+                               "beep probe"};
+    u32 handle = 0;
+    u32 old = 0;
+    CHECK_EQ(hombre_patch_api(HOMBRE_PATCH_ABI)->install(&desc, &handle, &old), HOMBRE_OK);
 }
 
 void open_gives_a_window_on_the_front_screen() {
@@ -490,6 +519,49 @@ void non_printable_bytes_draw_question_mark() {
     shell.write(text, 2);
     CHECK(cell_is(r, bm, ix, iy, 0, 0, '?'));
     CHECK(cell_is(r, bm, ix, iy, 1, 0, '?'));
+}
+
+// A BEL written to the shell flashes its window's screen once, however many
+// are in one write, and draws no cell.
+void a_bel_flashes_the_screen_and_is_not_printed() {
+    GfxRig r;
+    const u32 screen = open_screen(r);
+    CHECK(screen != 0);
+    r.intuition.set_clock(beep_clock);
+    g_beep_time_us = 10000000ULL;
+    ShellWindow shell;
+    CHECK(open_shell(r, shell));
+    const u32 window = shell_window(r, screen);
+    const i32 ix = inner_x(r, window);
+    const i32 iy = inner_y(r, window);
+    const raster::Bitmap bm = screen_bitmap(r, screen);
+    CHECK(r.display.shown_count >= 1);
+    CHECK(!r.display.shown[0].flash);
+
+    const u8 text[] = {'A', 0x07, 0x07, 0x07, 'B'};
+    shell.write(text, sizeof text);
+    CHECK(cell_is(r, bm, ix, iy, 0, 0, 'A'));
+    CHECK(cell_is(r, bm, ix, iy, 1, 0, 'B'));
+    CHECK(cell_all(r, bm, ix, iy, 2, 0, 0));
+    CHECK(r.display.shown[0].flash);
+    CHECK_EQ(r.display.shown[0].screen, screen);
+}
+
+// One BEL in a write calls DisplayBeep once, and the patch writing a BEL
+// back into the shell does not recurse.
+void a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse() {
+    GfxRig r;
+    const u32 screen = open_screen(r);
+    CHECK(screen != 0);
+    ShellWindow shell;
+    CHECK(open_shell(r, shell));
+    BeepPatch beeps;
+    beeps.shell = &shell;
+    install_beep_patch(r, beeps);
+    const u8 text[] = {0x07, 0x07, 0x07};
+    shell.write(text, sizeof text);
+    CHECK_EQ(beeps.calls, 1u);
+    CHECK_EQ(beeps.screen, screen);
 }
 
 void sink_forwards_to_write() {
@@ -1585,6 +1657,8 @@ int main() {
     prompt_text_and_block_cursor();
     prompt_starts_on_a_new_row_when_mid_line();
     non_printable_bytes_draw_question_mark();
+    a_bel_flashes_the_screen_and_is_not_printed();
+    a_bel_beeps_once_and_a_beep_patch_writing_a_bel_does_not_recurse();
     sink_forwards_to_write();
     echo_draws_the_char_and_moves_the_cursor_block();
     echo_wraps_at_the_last_column_and_scrolls();
