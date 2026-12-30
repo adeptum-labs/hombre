@@ -136,6 +136,11 @@ struct RequesterRig {
 
     // The next message is of this class, gadget and code.
     void hears(u32 idcmp, u32 gadget, u32 code = 0) {
+        // What tells of a requester names the window; REQSET has code 1.
+        if (idcmp == kReqSet || idcmp == kReqClear) {
+            gadget = window;
+            code = idcmp == kReqSet ? 1 : 0;
+        }
         const u32 msg = get_msg(r, port);
         CHECK(msg != 0);
         if (msg != 0) {

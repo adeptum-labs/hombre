@@ -922,7 +922,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         }
     }
     if (active()) {
-        post_intuimessage(window, kIdcmpReqSet, 0);
+        post_intuimessage(window, kIdcmpReqSet, IECODE_REQSET, window);
     }
     return true;
 }
@@ -1236,7 +1236,7 @@ void Intuition::end_request(u32 requester, u32 window) {
     b.w16(window + wd_ReqCount, count != 0 ? count - 1 : 0);
     b.w16(requester + rq_Flags, b.r16(requester + rq_Flags) & ~kReqActive);
     free_requester_layer(block);
-    post_intuimessage(window, kIdcmpReqClear, 0);
+    post_intuimessage(window, kIdcmpReqClear, IECODE_REQCLEAR, window);
 }
 
 void Intuition::end_gadget_request(Bus& b, u32 window, u32 gadget) {

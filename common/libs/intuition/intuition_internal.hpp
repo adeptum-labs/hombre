@@ -87,6 +87,7 @@ inline constexpr u32 IECLASS_ACTIVEWINDOW = 17;
 inline constexpr u32 IECLASS_INACTIVEWINDOW = 18;
 inline constexpr u32 IECLASS_CHANGEWINDOW = 21;
 inline constexpr u32 IECODE_REQSET = 1;
+inline constexpr u32 IECODE_REQCLEAR = 0;
 inline constexpr u32 IECODE_LBUTTON = 0x68;
 inline constexpr u32 IECODE_RBUTTON = 0x69;
 inline constexpr u32 IECODE_UP_PREFIX = 0x80;

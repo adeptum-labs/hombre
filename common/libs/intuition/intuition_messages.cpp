@@ -201,7 +201,7 @@ bool Intuition::tell_console(const WindowRecord& rec, u32 idcmp_class, u16 code,
     const u64 us = clock_ != nullptr ? clock_() : 0;
     ConsoleInput input;
     input.event_class = event_class;
-    input.code = idcmp_class == kIdcmpReqSet ? IECODE_REQSET : code;
+    input.code = code;
     input.qualifier = qualifier;
     input.address = idcmp_class == ndk::IDCMP_REFRESHWINDOW ? rec.addr : iaddress;
     input.seconds = static_cast<u32>(us / 1000000);
