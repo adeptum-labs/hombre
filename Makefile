@@ -713,6 +713,12 @@ RES ?= 640x512
 # check-onecore stay on one whatever CORES says.
 CORES ?= 4
 BOOT_CHECK := tools/boot_check.sh $(if $(CORES),--smp $(CORES))
+# Fails a check of the user's own disk before it boots, naming what the disk
+# lacks. After it come the variable with the disk's path, the disk needed and
+# the files the check uses.
+CHECK_DISK := @ADFTOOL=$(ADFTOOL) tools/check_disk.sh
+WB31_DISK  := "a Workbench 3.1 disk, a .dms or .adf"
+WB1_DISK   := "a Workbench 1.3 or 1.4 disk, a .dms or .adf"
 
 run: image disk-image archive-image
 	cp $(OVMF)/OVMF_VARS_4M.fd $(BUILD)/OVMF_VARS-run.fd
@@ -2264,7 +2270,8 @@ FORM_CLIP_KEYS := sendkey n;sendkey meta_r-v;$(MONITOR_STEP);$(MONITOR_STEP);$(M
     sendkey ret;$(MONITOR_STEP);sendkey q
 
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-form-clip: image $(TEST_DISK)
+check-form-clip: image $(TEST_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign Devs/clipboard.device
 	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(TEST_DISK) \
 	    --keys "a s s i g n spc c l i p s shift-dot spc r a m shift-dot c l i p b o a r d s ret h o m b r e t e s t shift-dot c shift-7 f o r m t e s t ret" \
 	    --mouse-after "formtest: ready" --mouse "$(FORM_CLIP_KEYS)" \
@@ -2303,7 +2310,8 @@ check-listtest: image $(LISTTEST_HDF)
 	    "listtest: scroller at 4" "listtest: closed" "m68k: C:listtest returned 0"
 
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-listtest-picture: image $(LISTTEST_PICS_HDF)
+check-listtest-picture: image $(LISTTEST_PICS_HDF) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Libs/datatypes.library
 	rm -f $(LISTTEST_SHOTS)-2.ppm
 	HOMBRE_BUILD=$(BUILD) $(BOOT_CHECK) --no-startup --no-disk --hdf $(LISTTEST_PICS_HDF) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret l i s t t e s t ret" \
@@ -2826,7 +2834,8 @@ SYSINFO_RUN    = $(call PS2_TYPE,d h 0 shift-dot s y s i n f o shift-7 s y s i n
 SYSINFO_PICKS := "right up:68000-ocs:OCS" "right right down:68020-aga:AGA" \
                  "down down:auto-hombre:Hombre" "right:68000-ecs:ECS"
 ifdef SYSINFO_HDF
-check-sysinfo: image $(WARM_IMAGE) $(TEST_DISK)
+check-sysinfo: image $(WARM_IMAGE) $(TEST_DISK) $(ADFTOOL)
+	$(CHECK_DISK) SYSINFO_HDF "a hardfile with SysInfo/SysInfo on it" SysInfo/SysInfo
 	cp $(SYSINFO_HDF) $(SYSINFO_COPY)
 	status=0; \
 	HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --disk $(TEST_DISK) --hdf $(SYSINFO_COPY) \
@@ -2864,20 +2873,30 @@ check-bsdsocket: image $(TEST_DISK)
 	        "m68k: C:sockettest returned 0" || exit 1; \
 	done
 
-# Runs the BCPL commands of a Workbench 1.3 disk in DISK.
-check-bcpl-disk: image
-	@test -n "$$DISK" || { echo "make: set DISK to a Workbench 1.3 disk" >&2; exit 1; }
+# Runs the BCPL commands of a Workbench 1.x disk in DISK. The Extras disk of
+# the same release has no C directory, and the commands of a Workbench 2.0
+# disk or later are not BCPL.
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-bcpl-disk: image $(ADFTOOL)
+	$(CHECK_DISK) --bcpl DISK $(WB1_DISK) C/Type C/List C/Info C/Assign C/Date C/Dir
+	$(CHECK_DISK) DISK $(WB1_DISK) S/Startup-Sequence
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "t y p e spc s shift-dot s t a r t u p slash s e q u e n c e ret l i s t spc c ret i n f o ret a s s i g n ret d a t e ret d i r spc s ret" \
 	    --absent "which is not supported" --absent "panic:" \
 	    "m68k: C:type returned 0" "m68k: C:list returned 0" "m68k: C:info returned 0" \
 	    "m68k: C:assign returned 0" "m68k: C:date returned 0" "m68k: C:dir returned 0"
+else
+check-bcpl-disk:
+	@echo set DISK to $(WB1_DISK) >&2; exit 1
+endif
 
 # Boots a real Workbench 3.1 disk, given as DISK=<path to a .dms or .adf> on
 # the command line or in the environment. The default test disk does not
 # count. The markers are those of the Workbench disk and are pinned to it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-workbench: image
+check-workbench: image $(ADFTOOL)
+	$(CHECK_DISK) --volume Workbench3.1 DISK $(WB31_DISK) S/Startup-Sequence C/Version \
+	    C/Assign C/AddDataTypes C/IPrefs C/LoadWB C/List C/Copy Utilities/Clock
 	$(BOOT_CHECK) --no-ps2 --disk "$$DISK" \
 	    --absent "panic:" --absent "intuition: window opened HombreShell" "Hombre kernel booted" "pci: " \
 	    "virtio-blk: read ok" "disk: DMS HEAVY2, 80 tracks" \
@@ -2938,8 +2957,9 @@ endif
 
 # NoFastMem from the Workbench disk: its patches reach Hombre's own calls,
 # so the title bar shows no other memory until a second run takes them off.
-ifneq ($(strip $(DISK)),)
-check-nofastmem: image
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
+check-nofastmem: image $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/LoadWB C/Wait System/NoFastMem
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" \
 	    --keys "l o a d w b ret w a i t spc 3 ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret a v a i l ret r u n spc s y s shift-dot s y s t e m shift-7 n o f a s t m e m ret w a i t spc 5 ret e c h o spc d o n e ret" \
 	    --absent "original run" --absent "patch on" \
@@ -2995,8 +3015,11 @@ PALETTE_MOUSE := $(WBP_WAIT);mouse_move -127 -127;mouse_move -127 -68;mouse_move
     $(PALETTE_AGAIN);sendkey meta_r-q;\
     $(PALETTE_AGAIN);mouse_move 127 123;mouse_move 127 0;mouse_move 30 0;$(WBP_CLICK)
 
-ifneq ($(and $(strip $(DISK)),$(strip $(DISK1))),)
-check-wbpattern: image $(PIC_DISK)
+ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK)),$(strip $(DISK1))),)
+check-wbpattern: image $(PIC_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes C/IPrefs C/LoadWB
+	$(CHECK_DISK) --volume Extras3.1 DISK1 "the Extras 3.1 disk, a .dms or .adf" \
+	    Prefs/WBPattern Prefs/Palette
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 "$$DISK1" \
 	    --keys "a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret e x t r a s 3 dot 1 shift-dot p r e f s shift-7 w b p a t t e r n ret l o a d w b ret" \
 	    --mouse-after "intuition: window WBPattern Preferences opened" \
@@ -3091,7 +3114,8 @@ BACKDROPS_MOUSE := mouse_move 95 -85;mouse_move 95 -85;mouse_move 70 0;\
     mouse_button 1;mouse_button 0;mouse_button 1;mouse_button 0;\
     $(BACKDROPS_WAIT);$(BACKDROPS_WAIT);$(BACKDROPS_WAIT);screendump $(BACKDROPS_PPM)
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-backdrops: image $(BACKDROPS_HDF)
+check-backdrops: image $(BACKDROPS_HDF) $(ADFTOOL)
+	$(CHECK_DISK) --volume Workbench3.1 DISK $(WB31_DISK) C/Copy C/LoadWB
 	rm -f $(BACKDROPS_PPM)
 	$(BOOT_CHECK) --no-startup --no-disk --hdf $(BACKDROPS_HDF) \
 	    --keys "c o p y spc d h 0 shift-dot p i c s shift-7 w b p a t t e r n dot p r e f s spc e n v shift-dot s y s shift-7 w b p a t t e r n dot p r e f s ret l o a d w b ret" \
@@ -3176,7 +3200,9 @@ MULTIVIEW_MOUSE := sendkey down;mouse_move 313 195;mouse_button 1;mouse_move -10
     sendkey ret;$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);$(MV_WAIT);\
     $(MV_DUMP)-original.ppm;mouse_button 1;mouse_button 0
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-multiview: image $(MULTIVIEW_DISK)
+check-multiview: image $(MULTIVIEW_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Utilities/MultiView Libs/datatypes.library \
+	    Classes/DataTypes/ilbm.datatype Devs/DataTypes/ILBM
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc b i g p i c s shift-dot l a r g e dot i l b m ret" \
 	    --mouse-after "intuition: window Loading... opened" \
@@ -3214,7 +3240,9 @@ endif
 # them all, and MultiView still finds BigPics:Large.ilbm through the disk's
 # ILBM descriptor; once its first layout is over, the close gadget ends it.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-datatypes: image $(MULTIVIEW_DISK)
+check-datatypes: image $(MULTIVIEW_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/List C/Assign C/AddDataTypes Utilities/MultiView Libs/datatypes.library \
+	    Classes/DataTypes/ilbm.datatype Devs/DataTypes/ILBM
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(MULTIVIEW_DISK) \
 	    --keys "l i s t spc d e v s shift-dot d a t a t y p e s ret a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc b i g p i c s shift-dot l a r g e dot i l b m ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
@@ -3241,7 +3269,8 @@ endif
 # the close gadget ends MultiView and its return value is checked, beside
 # the datatype's load line and the picture.datatype layout line.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-image-datatypes: image $(IMAGETYPES_DISK)
+check-image-datatypes: image $(IMAGETYPES_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Utilities/MultiView Libs/datatypes.library
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
@@ -3297,7 +3326,8 @@ SAVE24_MOUSE := mouse_move -300 -196;mouse_button 2;\
     $(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);$(SAVE24_WAIT);\
     $(SAVE24_DUMP)-saved.ppm;mouse_button 1;mouse_button 0
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-save24: image $(IMAGETYPES_DISK)
+check-save24: image $(IMAGETYPES_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Assign C/AddDataTypes Utilities/MultiView Libs/datatypes.library
 	rm -f $(BUILD)/save24-png.ppm $(BUILD)/save24-saved.ppm
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
@@ -3370,7 +3400,9 @@ COPY_MOUSE := $(COPY_WAIT);mouse_move -300 -196;mouse_button 2;\
     $(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);$(COPY_WAIT);\
     mouse_button 1;mouse_button 0
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-copy: image $(IMAGETYPES_DISK)
+check-copy: image $(IMAGETYPES_DISK) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/List C/Assign C/AddDataTypes Utilities/MultiView Libs/datatypes.library \
+	    Devs/clipboard.device
 	$(BOOT_CHECK) --no-startup --disk "$$DISK" --disk1 $(IMAGETYPES_DISK) \
 	    --keys "a s s i g n spc l i b s shift-dot spc s y s shift-dot c l a s s e s spc a d d ret a d d d a t a t y p e s spc r e f r e s h spc q u i e t ret a s s i g n spc c l i p s shift-dot spc r a m shift-dot c l i p b o a r d s ret s y s shift-dot u t i l i t i e s shift-7 m u l t i v i e w spc i m a g e s shift-dot g r a d i e n t dot p n g ret" \
 	    --mouse-after "dos: process AsyncLayoutDaemon ended, returned 0" \
@@ -3422,6 +3454,7 @@ $(CHECK_ARCHIVES_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) 
 # C:Delete.
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-archives: image $(CHECK_ARCHIVES_IMAGE) $(TEST_HDF) $(ADFTOOL) $(LZX_FIXTURE_TOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/List C/Copy C/Delete
 	mkdir -p $(BUILD)/lzx-expect
 	$(LZX_FIXTURE_TOOL) $(BUILD)/lzx-expect.lzx $(BUILD)/lzx-expect
 	cp $(TEST_HDF) $(BUILD)/archives-check.hdf
@@ -3468,7 +3501,8 @@ $(CHECK_DAMAGE_IMAGE): $(LOADER) $(KERNEL) tools/make_image.sh $(FIRMWARE_OK) \
 	    $@ $(LOADER) $(KERNEL)
 
 ifneq ($(and $(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
-check-archives-damage: image $(CHECK_DAMAGE_IMAGE) $(TEST_HDF)
+check-archives-damage: image $(CHECK_DAMAGE_IMAGE) $(TEST_HDF) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/Copy
 	cp $(TEST_HDF) $(BUILD)/archives-damage.hdf
 	$(BOOT_CHECK) --image $(notdir $(CHECK_DAMAGE_IMAGE)) --no-startup --disk "$$DISK" \
 	    --hdf $(BUILD)/archives-damage.hdf \
@@ -3532,6 +3566,7 @@ CHECK_ARCHIVES_REAL_IMAGE := $(BUILD)/check-archives-real.img
 
 ifneq ($(and $(strip $(LZ0)),$(filter command line environment override,$(origin DISK)),$(strip $(DISK))),)
 check-archives-real: image $(TEST_HDF) $(ADFTOOL)
+	$(CHECK_DISK) DISK $(WB31_DISK) C/List C/Copy
 	tools/make_image.sh --firmware $(FIRMWARE_DIR) --archive LZ0 "$$LZ0" \
 	    $(CHECK_ARCHIVES_REAL_IMAGE) $(LOADER) $(KERNEL)
 	mkdir -p $(BUILD)/archives-real-expect

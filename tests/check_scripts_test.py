@@ -21,7 +21,7 @@
 # Contact: info@adeptum.se
 """Tests of tools/check_gates.py, tools/check_fd_regs.py,
 tools/ppm_isolated.py, tools/ppm_moved.py, tools/pace_check.sh,
-tools/host_waits.py and tools/check_wait_halts.sh."""
+tools/host_waits.py, tools/check_wait_halts.sh and tools/check_disk.sh."""
 import os
 import shutil
 import subprocess
@@ -515,6 +515,76 @@ for cpu in range(2):
     def test_every_late_wake_needs_its_wait(self):
         self.assertEqual(self.halts_on(4, 1, late="1000 40000us"), 0)
         self.assertEqual(self.halts_on(4, 1, late="1100 40000us"), 1)
+
+
+# Stands in for adftool: the "disk" is a file whose first line names the
+# volume, and the files on it lie in the directory of its name with ".d".
+ADFTOOL = """#!/bin/sh
+case $1 in
+info) read -r name < "$2"; [ -n "$name" ] || exit 1; echo "volume: $name"; echo "type: OFS" ;;
+cat) cat "$2.d/$3" ;;
+*) exit 1 ;;
+esac
+"""
+
+HUNK = bytes.fromhex("000003f3000000000000000200000000000000010000004f000001df000003e9")
+BCPL = HUNK + bytes.fromhex("0000004f286a0164700c4e952401223c")
+NOT_BCPL = HUNK + bytes.fromhex("000004f44e55fda048e73f32307c0004")
+
+
+class DiskCheck(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="check disk ")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.tool = os.path.join(self.dir, "adftool")
+        with open(self.tool, "w", encoding="utf-8") as out:
+            out.write(ADFTOOL)
+        os.chmod(self.tool, 0o755)
+        self.disk = os.path.join(self.dir, "a disk.adf")
+        with open(self.disk, "w", encoding="utf-8") as out:
+            out.write("Workbench 1.3\n")
+        os.makedirs(self.disk + ".d/C")
+        for name, data in (("Type", BCPL), ("List", BCPL), ("Clock", NOT_BCPL), ("Empty", b"")):
+            with open(self.disk + ".d/C/" + name, "wb") as out:
+                out.write(data)
+
+    def check(self, *args, disk=None):
+        env = dict(os.environ, ADFTOOL=self.tool, DISK=self.disk if disk is None else disk)
+        return subprocess.run(["bash", os.path.join(TOOLS, "check_disk.sh"), *args],
+                              capture_output=True, text=True, env=env)
+
+    def fails(self, result, *lines):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for line in lines:
+            self.assertIn(line, result.stderr)
+
+    def test_a_disk_with_the_files_passes(self):
+        for args in (["DISK", "a disk", "C/Type", "C/Clock"],
+                     ["--bcpl", "--volume", "Workbench 1.3", "DISK", "a disk", "C/Type", "C/List"]):
+            result = self.check(*args)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_missing_files_are_named_with_the_volume_and_the_disk_needed(self):
+        self.fails(self.check("DISK", "a Workbench 1.3 disk", "C/Type", "C/Dir", "C/Info"),
+                   'the volume "Workbench 1.3" of ' + self.disk,
+                   "  not on the disk: C/Dir C/Info\n", "set DISK to a Workbench 1.3 disk\n")
+
+    def test_a_command_that_is_not_bcpl_fails(self):
+        self.fails(self.check("--bcpl", "DISK", "a disk", "C/Type", "C/Clock", "C/Empty"),
+                   "  not a BCPL command: C/Clock C/Empty\n")
+
+    def test_another_volume_fails(self):
+        self.fails(self.check("--volume", "Extras", "DISK", "a disk", "C/Type"),
+                   "  the volume is not named Extras\n")
+
+    def test_no_disk_and_an_unreadable_one_fail(self):
+        self.fails(self.check("DISK", "a disk", "C/Type", disk=""), "set DISK to a disk\n")
+        self.fails(self.check("DISK", "a disk", "C/Type", disk="/no/such"), "not a file: /no/such")
+        self.fails(self.check("DISK", "a disk", "C/Type", disk="/dev/null"), "not a file")
+        empty = os.path.join(self.dir, "empty")
+        with open(empty, "w", encoding="utf-8"):
+            pass
+        self.fails(self.check("DISK", "a disk", "C/Type", disk=empty), "cannot read " + empty)
 
 
 if __name__ == "__main__":
