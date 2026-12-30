@@ -99,6 +99,10 @@ inline constexpr u32 kIdcmpReqClear = 0x00001000;
 // The IDCMP classes that bring a window its keys.
 inline constexpr u32 kKeyClasses = ndk::IDCMP_RAWKEY | ndk::IDCMP_VANILLAKEY;
 
+// The instance data of fillrectclass: its area pattern, pattern size and
+// draw mode.
+inline constexpr u32 kFillRectClassBytes = 8;
+
 // The instance data of propgclass, laid out with the class.
 inline constexpr u32 kPropClassBytes = 44;
 

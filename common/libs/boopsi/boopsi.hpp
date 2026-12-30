@@ -241,6 +241,11 @@ constexpr u32 IA_FGPen = IA_Dummy + 5;
 constexpr u32 IA_BGPen = IA_Dummy + 6;
 constexpr u32 IA_Data = IA_Dummy + 7;
 
+// fillrectclass attributes (intuition/imageclass.h).
+constexpr u32 IA_APattern = IA_Dummy + 0x10;
+constexpr u32 IA_APatSize = IA_Dummy + 0x11;
+constexpr u32 IA_Mode = IA_Dummy + 0x12;
+
 // frameiclass attributes and values (intuition/imageclass.h).
 constexpr u32 IA_Recessed = IA_Dummy + 0x15;
 constexpr u32 IA_EdgesOnly = IA_Dummy + 0x17;

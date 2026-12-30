@@ -1778,6 +1778,9 @@ private:
     u32 frame_dispatch(u32 cl, u32 object, u32 msg);
     void draw_frame(native::Bus& b, u32 rp, const Rect& box, u32 type, u32 flags, u32 state,
                     u32 draw_info);
+    // fillrectclass, the image class of patterned boxes.
+    static u32 fillrect_class(void* ctx, u32 cl, u32 object, u32 msg);
+    u32 fillrect_dispatch(u32 cl, u32 object, u32 msg);
     // GM_RENDER from a gadget's own method, through its GadgetInfo's
     // RastPort.
     void render_gadget(native::Bus& b, u32 gadget, u32 info, u32 redraw);

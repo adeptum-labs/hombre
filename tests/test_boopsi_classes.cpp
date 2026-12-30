@@ -91,6 +91,13 @@ u32 open_window(GfxRig& r, u32 idcmp) {
     return window;
 }
 
+u32 window_pixel(GfxRig& r, u32 window, i32 x, i32 y) {
+    r.cpu().a[1] = r.get32(window + wd_RPort);
+    r.cpu().d[0] = static_cast<u32>(x);
+    r.cpu().d[1] = static_cast<u32>(y);
+    return r.result(Base::Graphics, graphics_lvo::ReadPixel);
+}
+
 u32 get_msg(GfxRig& r, u32 port) {
     r.cpu().a[0] = port;
     return r.result(Base::Exec, exec_lvo::GetMsg);
@@ -480,6 +487,134 @@ void pointerclass_keeps_its_attributes() {
     CHECK_EQ(bo.get_attr(GA_Width, pointer, kBuffer + 0x20), 0u);
     bo.dispose_object(pointer);
     CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+// DrawImageState(rp A0, image A1, left D0, top D1, state D2, drawInfo A2)
+void draw_image_state_at(GfxRig& r, u32 rp, u32 image, i32 left, i32 top, u32 state) {
+    r.cpu().a[0] = rp;
+    r.cpu().a[1] = image;
+    r.cpu().a[2] = 0;
+    r.cpu().d[0] = static_cast<u32>(left);
+    r.cpu().d[1] = static_cast<u32>(top);
+    r.cpu().d[2] = state;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::DrawImageState), ExitReason::Halt);
+}
+
+void fillrectclass_paints_its_pattern_in_the_mode_and_pens() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 fillrect = bo.find_class_named("fillrectclass");
+    CHECK(fillrect != 0);
+    CHECK_EQ(r.get32(fillrect + cl_Super), bo.find_class_named("imageclass"));
+    const u32 window = open_window(r, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 background = window_pixel(r, window, 100, 60);
+    constexpr u32 kPattern = kData + 0x700;
+    r.put16(kPattern, 0xAAAA);
+    r.put16(kPattern + 2, 0x5555);
+
+    const u32 before = r.exec.free_bytes();
+    r.str(kBuffer, "fillrectclass");
+    r.cpu().a[0] = 0;
+    r.cpu().a[1] = kBuffer;
+    r.cpu().a[2] = r.tags(kTagList, {{IA_Left, 4}, {IA_Top, 6}, {IA_Width, 8},
+                                    {IA_Height, 2}, {IA_FGPen, 2}, {IA_BGPen, 1},
+                                    {IA_APattern, kPattern}, {IA_APatSize, 1},
+                                    {IA_Mode, JAM2}, {TAG_DONE, 0}});
+    const u32 image = r.result(Base::Intuition, intuition_lvo::NewObjectA);
+    CHECK(image != 0);
+    CHECK_EQ(bo.class_of(image), fillrect);
+    const auto get = [&](u32 attr) {
+        CHECK(bo.get_attr(attr, image, kBuffer + 0x40) != 0);
+        return r.get32(kBuffer + 0x40);
+    };
+    CHECK_EQ(get(IA_APattern), kPattern);
+    CHECK_EQ(get(IA_APatSize), 1u);
+    CHECK_EQ(get(IA_Mode), static_cast<u32>(JAM2));
+    CHECK_EQ(get(IA_FGPen), 2u);
+    CHECK_EQ(get(IA_BGPen), 1u);
+
+    // The RastPort's pens, pattern and pattern size are restored.
+    r.put8(rp + rp_Mask, 0xFF);
+    r.put32(rp + rp_AreaPtrn, kBuffer);
+    r.put8(rp + rp_AreaPtSz, 3);
+    r.put8(rp + rp_FgPen, 3);
+    r.put8(rp + rp_BgPen, 0);
+    r.put8(rp + rp_DrawMode, JAM1);
+    draw_image_state_at(r, rp, image, 20, 10, IDS_NORMAL);
+    const i32 left = 24;
+    const i32 top = 16;
+    for (i32 y = 0; y < 2; ++y) {
+        for (i32 x = 0; x < 8; ++x) {
+            const bool set = ((left + x + top + y) & 1) == 0;
+            CHECK_EQ(window_pixel(r, window, left + x, top + y), set ? 2u : 1u);
+        }
+    }
+    CHECK_EQ(window_pixel(r, window, left - 1, top), background);
+    CHECK_EQ(window_pixel(r, window, left + 8, top), background);
+    CHECK_EQ(window_pixel(r, window, left, top - 1), background);
+    CHECK_EQ(window_pixel(r, window, left, top + 2), background);
+    CHECK_EQ(r.get32(rp + rp_AreaPtrn), kBuffer);
+    CHECK_EQ(r.get8(rp + rp_AreaPtSz), 3u);
+    CHECK_EQ(r.get8(rp + rp_FgPen), 3u);
+    CHECK_EQ(r.get8(rp + rp_BgPen), 0u);
+    CHECK_EQ(r.get8(rp + rp_DrawMode), static_cast<u32>(JAM1));
+
+    // In JAM1 the clear bits of the pattern leave what was there.
+    bo.set_attrs(image, r.tags(kTagList, {{IA_Mode, JAM1}, {TAG_DONE, 0}}), 0);
+    draw_image_state_at(r, rp, image, 40, 10, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, 44, 16), 2u);
+    CHECK_EQ(window_pixel(r, window, 45, 16), background);
+    CHECK_EQ(window_pixel(r, window, 44, 17), background);
+    CHECK_EQ(window_pixel(r, window, 45, 17), 2u);
+
+    // Without a pattern COMPLEMENT turns every pixel of the box over.
+    bo.set_attrs(image, r.tags(kTagList, {{IA_APattern, 0}, {IA_Mode, COMPLEMENT},
+                                          {TAG_DONE, 0}}), 0);
+    draw_image_state_at(r, rp, image, 60, 10, IDS_NORMAL);
+    CHECK_EQ(window_pixel(r, window, 64, 16), background ^ 3u);
+    CHECK_EQ(window_pixel(r, window, 71, 17), background ^ 3u);
+
+    bo.dispose_object(image);
+    CHECK_EQ(r.exec.free_bytes(), before);
+}
+
+void fillrectclass_draws_a_frame_at_the_size_it_is_given() {
+    GfxRig r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 window = open_window(r, 0);
+    const u32 rp = r.get32(window + wd_RPort);
+    const u32 image = bo.new_object(
+        bo.find_class_named("fillrectclass"), 0,
+        r.tags(kTagList, {{IA_Left, 1}, {IA_Top, 2}, {IA_Width, 30}, {IA_Height, 20},
+                          {IA_FGPen, 2}, {TAG_DONE, 0}}));
+    CHECK(image != 0);
+    const auto point = [](i32 x, i32 y) {
+        return (static_cast<u32>(x) << 16) | (static_cast<u32>(y) & 0xFFFF);
+    };
+    // What the window holds around the two frames before they are drawn.
+    const u32 was_40_12 = window_pixel(r, window, 40, 12);
+    const u32 was_49_12 = window_pixel(r, window, 49, 12);
+    const u32 was_41_11 = window_pixel(r, window, 41, 11);
+    const u32 was_41_16 = window_pixel(r, window, 41, 16);
+    const u32 was_50_12 = window_pixel(r, window, 50, 12);
+    const u32 was_71_31 = window_pixel(r, window, 71, 31);
+    const u32 frame[] = {IM_DRAWFRAME, rp, point(40, 10), IDS_NORMAL, 0, point(8, 4)};
+    bo.send(bo.class_of(image), image, frame, 6);
+    CHECK_EQ(window_pixel(r, window, 41, 12), 2u);
+    CHECK_EQ(window_pixel(r, window, 48, 15), 2u);
+    CHECK_EQ(window_pixel(r, window, 40, 12), was_40_12);
+    CHECK_EQ(window_pixel(r, window, 49, 12), was_49_12);
+    CHECK_EQ(window_pixel(r, window, 41, 11), was_41_11);
+    CHECK_EQ(window_pixel(r, window, 41, 16), was_41_16);
+    CHECK_EQ(window_pixel(r, window, 50, 12), was_50_12);
+
+    // A frame size of 0 uses the image's own size.
+    const u32 own[] = {IM_DRAWFRAME, rp, point(40, 10), IDS_NORMAL, 0, 0};
+    bo.send(bo.class_of(image), image, own, 6);
+    CHECK_EQ(window_pixel(r, window, 70, 31), 2u);
+    CHECK_EQ(window_pixel(r, window, 71, 31), was_71_31);
+    bo.dispose_object(image);
 }
 
 void gm_layout_goes_to_gadgets_with_a_relative_box() {
@@ -2019,6 +2154,8 @@ int main() {
     the_loop_counter_stops_a_notification_that_comes_round();
     modelclass_broadcasts_to_its_members();
     pointerclass_keeps_its_attributes();
+    fillrectclass_paints_its_pattern_in_the_mode_and_pens();
+    fillrectclass_draws_a_frame_at_the_size_it_is_given();
     gm_layout_goes_to_gadgets_with_a_relative_box();
     the_active_custom_gadget_gets_timer_events();
     buttongclass_repeats_while_held();
