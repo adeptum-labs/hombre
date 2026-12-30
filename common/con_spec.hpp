@@ -244,4 +244,15 @@ inline bool parse_con_spec(const char* name, ConSpec& spec, u32& error) {
     return true;
 }
 
+// Reads the window NewShell is given into spec, as parse_con_spec does. It
+// may be named NEWCON: as well, the line editing console of AmigaOS 1.3.
+inline bool parse_shell_window(const char* name, ConSpec& spec, u32& error) {
+    const char* end = name;
+    while (*end != '\0') {
+        ++end;
+    }
+    const bool newcon = con_spec_detail::starts_with(name, end, "NEWCON:");
+    return parse_con_spec(newcon ? name + 3 : name, spec, error);
+}
+
 }

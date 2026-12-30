@@ -35,7 +35,9 @@
 #include "../fault_test.hpp"
 #include "../usb_keyboard.hpp"
 
+#include "../../common/con_spec.hpp"
 #include "../../common/format.hpp"
+#include "../../common/libs/con_window.hpp"
 #include "../../common/libs/dos/command_failure.hpp"
 #include "../../common/libs/native.hpp"
 #include "../../common/printable.hpp"
@@ -674,13 +676,25 @@ bool typed_expand(void* ctx, const char* line, char* out, u32 size) {
 constexpr u32 new_shell_width = 480;
 constexpr u32 new_shell_height = 240;
 
-void log_new_shell(u32 cli) {
+void log_new_shell(const Console& c) {
     if (!serial_at_line_start) {
         serial::write_char('\n');
         serial_at_line_start = true;
     }
     serial::write("shell: new shell ");
-    serial::write_dec(cli);
+    serial::write_dec(c.cli);
+    const u32 window = c.shell.window();
+    if (window != 0) {
+        native::Bus bus(machine);
+        serial::write(" at ");
+        serial::write_dec(bus.r16(window + ndk::wd_LeftEdge));
+        serial::write("/");
+        serial::write_dec(bus.r16(window + ndk::wd_TopEdge));
+        serial::write("/");
+        serial::write_dec(bus.r16(window + ndk::wd_Width));
+        serial::write("/");
+        serial::write_dec(bus.r16(window + ndk::wd_Height));
+    }
     serial::write("\n");
 }
 
@@ -704,12 +718,33 @@ void end_console(Console& c) {
     reset_console(c);
 }
 
+// Opens the window of a new shell: where spec places it, with the title and
+// gadgets spec gives it, or without one a little below the last shell's.
+bool open_shell_window(Console& c, const ConSpec* spec) {
+    if (spec == nullptr) {
+        const i32 offset = static_cast<i32>(c.index - 1) * 20;
+        return c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
+                            new_shell_width, new_shell_height);
+    }
+    const u32 screen = intuition.default_screen();
+    if (screen == 0) {
+        return false;
+    }
+    native::Bus bus(machine);
+    const ConWindowPlace place =
+        place_con_window(*spec, static_cast<i32>(bus.r16(screen + ndk::sc_Width)),
+                         static_cast<i32>(bus.r16(screen + ndk::sc_Height)));
+    return c.shell.open(machine, exec, graphics, intuition, place.left, place.top,
+                        static_cast<u32>(place.width), static_cast<u32>(place.height),
+                        spec->title, con_window_flags(*spec));
+}
+
 // Opens the console's window and starts its shell as a native task. With a
 // command the task runs that alone, and the window waits for its output. The
 // Workbench runs its commands in RAM:, and a shell takes after the one it was
 // opened from; it runs the script startup_file, or S:Shell-Startup when that is
-// empty.
-bool open_shell(const char* command, const char* startup_file) {
+// empty. Its window is the one spec describes, or without one the shell's own.
+bool open_shell(const char* command, const char* startup_file, const ConSpec* spec = nullptr) {
     u32 index = Dos::kMaxConsoles;
     for (u32 i = 1; i < Dos::kMaxConsoles; ++i) {
         // A console whose window is still opening or closing is taken.
@@ -729,10 +764,7 @@ bool open_shell(const char* command, const char* startup_file) {
     copy_text(c.first_line, command);
     c.one_command = command != nullptr;
     copy_text(c.startup_file, startup_file);
-    const i32 offset = static_cast<i32>(index - 1) * 20;
-    if (!c.one_command &&
-        !c.shell.open(machine, exec, graphics, intuition, 60 + offset, 60 + offset,
-                      new_shell_width, new_shell_height)) {
+    if (!c.one_command && !open_shell_window(c, spec)) {
         return false;
     }
     register_console(static_cast<u8>(index));
@@ -750,7 +782,7 @@ bool open_shell(const char* command, const char* startup_file) {
     c.process = process;
     c.cli = cli;
     c.open = true;
-    log_new_shell(cli);
+    log_new_shell(c);
     if (exec.spawn_native(process, &shell_task, &c, 0, true) == 0) {
         end_console(c);
         log_line("shell: cannot start new shell");
@@ -1011,23 +1043,30 @@ bool end_shell_of(void*, u32 task) {
 }
 
 bool open_new_shell(void*, const char* args) {
-    constexpr u32 kFrom = 1;  // the template's second item
+    constexpr u32 kWindow = 0;  // the places of the template's items
+    constexpr u32 kFrom = 1;
     struct Given {
+        char window[Dos::kMaxPath]{};
         char from[Dos::kMaxPath]{};
     } given;
-    const u32 error = Dos::parse_items(
+    u32 error = Dos::parse_items(
         "WINDOW,FROM", args,
         [](void* ctx, u32 item, Dos::ArgKind, const char* text) {
-            if (item == kFrom) {
-                copy_text(static_cast<Given*>(ctx)->from, text);
+            Given& g = *static_cast<Given*>(ctx);
+            if (item == kWindow) {
+                copy_text(g.window, text);
+            } else if (item == kFrom) {
+                copy_text(g.from, text);
             }
         },
         nullptr, &given);
-    if (error != 0) {
+    ConSpec spec;
+    const bool placed = given.window[0] != '\0';
+    if (error != 0 || (placed && !parse_shell_window(given.window, spec, error))) {
         dos.set_last_error(error);
         return false;
     }
-    return open_shell(nullptr, given.from);
+    return open_shell(nullptr, given.from, placed ? &spec : nullptr);
 }
 
 bool run_with_output_window(void* ctx, const char* command) {

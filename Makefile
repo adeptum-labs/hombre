@@ -934,6 +934,18 @@ check-shell: image $(TEST_DISK)
 	    "shell: new shell 2" "Cannot open FROM file nosuch" "New Shell process 2" \
 	    "m68k: C:version returned 0"
 	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l spc c o n shift-dot 0 shift-7 5 0 shift-7 4 0 0 shift-7 1 3 0 shift-7 t shift-7 c l o s e ret v e r s i o n ret" \
+	    "shell: new shell 2 at 0/50/400/130" "New Shell process 2" \
+	    "shell: builtin newshell returned 0" "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l spc n e w c o n shift-dot shift-7 5 0 shift-7 4 0 0 shift-7 1 3 0 shift-7 shift-7 n o s i z e ret v e r s i o n ret" \
+	    "shell: new shell 2 at 0/50/400/130" "New Shell process 2" \
+	    "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
+	    --keys "n e w s h e l l spc r a m shift-dot x ret v e r s i o n ret" \
+	    --absent "shell: new shell" "NewShell: cannot open a new shell" \
+	    "shell: builtin newshell returned 20" "m68k: C:version returned 0"
+	$(BOOT_CHECK) --disk $(TEST_DISK) \
 	    --keys "e x e c u t e spc s shift-dot a r g t e s t spc x ret e x e c u t e spc s shift-dot a r g t e s t ret" \
 	    "hello, x 1 nobody" 'EXECUTE: Parameters unsuitable for key "name/A,greeting"' \
 	    "mandatory argument not given"

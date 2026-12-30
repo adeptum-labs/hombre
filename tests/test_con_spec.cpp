@@ -196,6 +196,25 @@ void options_give_the_windows_flags() {
     CHECK_EQ(con_window_flags(parsed("CON://///BACKDROP")), WFLG_BACKDROP | WFLG_ACTIVATE);
 }
 
+void the_window_of_newshell() {
+    ConSpec spec;
+    u32 error = 0;
+    CHECK(parse_shell_window("NewCon:1/2/300/100/T/CLOSE", spec, error));
+    CHECK_EQ(spec.left, 1);
+    CHECK_EQ(spec.width, 300);
+    CHECK(std::strcmp(spec.title, "T") == 0);
+    CHECK(spec.has(con_option::Close));
+    CHECK(parse_shell_window("con:5", spec, error));
+    CHECK_EQ(spec.left, 5);
+    CHECK(parse_shell_window("RAW:", spec, error));
+    CHECK(!parse_shell_window("NEWRAW:", spec, error));
+    CHECK_EQ(error, ERROR_OBJECT_NOT_FOUND);
+    CHECK(!parse_shell_window("AUX:", spec, error));
+    CHECK_EQ(error, ERROR_OBJECT_NOT_FOUND);
+    CHECK(!parse_shell_window("NEWCON:x", spec, error));
+    CHECK_EQ(error, ERROR_BAD_TEMPLATE);
+}
+
 }
 
 int main() {
@@ -211,5 +230,6 @@ int main() {
     long_title_is_cut();
     windows_are_kept_on_the_screen();
     options_give_the_windows_flags();
+    the_window_of_newshell();
     return check::finish("test_con_spec");
 }
