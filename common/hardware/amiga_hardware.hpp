@@ -81,10 +81,11 @@ public:
     void set_left_button(bool pressed);
     // The right button of the mouse in port 1, which POTGOR shows.
     void set_right_button(bool pressed);
-    // The joystick, keyboard and mouse reach the chips while a program has
-    // them: until then the joystick registers read zero and the setters
-    // below do nothing. A link's switches are kept until the next call once
-    // a program has the chips' input.
+    // The keyboard, the mouse and a stick in port 1 reach the chips while a
+    // program has them: until then JOY0DAT reads zero and keyboard_key and
+    // move_mouse do nothing. The joystick in port 2 always reaches them. A
+    // link's switches for port 1 are kept until the next call once a program
+    // has the chips' input.
     void set_chip_input(bool enabled);
     // Whether the program that has the chips has read JOY1DAT, the joystick
     // in port 2, since it got them.
@@ -101,8 +102,12 @@ public:
     // The switches of the stick a link plugs into port 1 or port 2, as
     // stick_bits's kStick bits; a stick in port 1 adds kStickPlugged. They
     // are held apart from the mouse's and the keyboard's and OR-ed with
-    // them, and reach the chips only while a program has their input.
+    // them. Port 2's always reach the chips, port 1's only while a program
+    // has their input.
     void set_link_stick(u32 port, u8 bits);
+    // The switches held in port 1 or 2, as stick_bits's kStick bits; 0 for
+    // port 1 while no stick is plugged in there.
+    u8 stick(u32 port);
     // The INTREQ bits whose interrupt is enabled in INTENA and pending at
     // video's moment, the master bit required: INTREQ's own bits, the
     // vertical blank the chip set synthesises, and the CIAs' lines.

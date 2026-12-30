@@ -237,10 +237,9 @@ u64 AmigaHardware::steady_while_keep(u32 addr, u32 bytes, bool (*keep)(const voi
         if (bytes != 1 && bytes != 2) {
             return 0;
         }
-        // With the chips' input off the counters may start showing what they
-        // held when the gate opens, which tells the hook nothing.
-        if (chip_input_.load() == 0 &&
-            (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
+        // With the chips' input off the mouse's counters may start showing
+        // what they held when the gate opens, which tells the hook nothing.
+        if (chip_input_.load() == 0 && reg == CustomChips::JOY0DAT) {
             return 0;
         }
         return keep(ctx, part(read_custom(reg, video))) ? ~0ull : 0;
@@ -473,9 +472,6 @@ void AmigaHardware::move_mouse(i32 dx, i32 dy) {
 }
 
 void AmigaHardware::set_joystick(bool up, bool down, bool left, bool right) {
-    if (chip_input_.load() == 0) {
-        return;
-    }
     const u8 directions = static_cast<u8>((up ? kStickUp : 0) | (down ? kStickDown : 0) |
                                           (left ? kStickLeft : 0) | (right ? kStickRight : 0));
     update_bits(keyboard_stick_, kStickDirections, directions);
@@ -483,9 +479,6 @@ void AmigaHardware::set_joystick(bool up, bool down, bool left, bool right) {
 }
 
 void AmigaHardware::set_joystick_fire(bool pressed) {
-    if (chip_input_.load() == 0) {
-        return;
-    }
     update_bits(keyboard_stick_, kStickFire, pressed ? kStickFire : 0);
     apply_ports();
 }
@@ -498,10 +491,17 @@ void AmigaHardware::set_link_stick(u32 port, u8 bits) {
     apply_ports();
 }
 
+u8 AmigaHardware::stick(u32 port) {
+    if (port == 2) {
+        return static_cast<u8>(keyboard_stick_.load() | link_stick_[1].load());
+    }
+    const u8 link = port == 1 ? link_stick_[0].load() : 0;
+    return (link & kStickPlugged) != 0 ? link : 0;
+}
+
 void AmigaHardware::apply_ports() {
-    const bool enabled = chip_input_.load() != 0;
-    const u8 link1 = enabled ? link_stick_[0].load() : 0;
-    const u8 link2 = enabled ? link_stick_[1].load() : 0;
+    const u8 link1 = chip_input_.load() != 0 ? link_stick_[0].load() : 0;
+    const u8 link2 = link_stick_[1].load();
     const u8 port2 = static_cast<u8>(keyboard_stick_.load() | link2);
     bool lines_changed =
         custom_.set_joystick((port2 & kStickUp) != 0, (port2 & kStickDown) != 0,
@@ -706,11 +706,11 @@ u32 AmigaHardware::read_byte(u32 addr, const VideoNow& video) {
 // A CIA's interrupt line drives its INTREQ bit for as long as an enabled
 // source is pending in it, whatever was written to INTREQ.
 u16 AmigaHardware::read_custom(u32 reg, const VideoNow& video) {
-    if (chip_input_.load() == 0 &&
-        (reg == CustomChips::JOY0DAT || reg == CustomChips::JOY1DAT)) {
+    const bool taken = chip_input_.load() != 0;
+    if (!taken && reg == CustomChips::JOY0DAT) {
         return 0;
     }
-    if (reg == CustomChips::JOY1DAT) {
+    if (taken && reg == CustomChips::JOY1DAT) {
         joystick_read_.store(1);
     }
     u16 word = custom_.read_word(reg, video);

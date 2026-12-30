@@ -406,24 +406,25 @@ void the_right_button_shows_in_potgor() {
 }
 
 // A program decodes the stick from JOY1DAT: right and left are bits 1 and
-// 9, down and up whether bits 0 and 8 differ from them. Until a program has
-// the chips' input the register reads as it did with no model.
+// 9, down and up whether bits 0 and 8 differ from them. It does so whether
+// or not a program has the chips' input.
 void the_joystick_shows_in_joy1dat() {
     Rig r;
     CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
-    r.hardware.set_chip_input(true);
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
-    for (u32 held = 0; held < 16; ++held) {
-        const bool up = (held & 1) != 0;
-        const bool down = (held & 2) != 0;
-        const bool left = (held & 4) != 0;
-        const bool right = (held & 8) != 0;
-        r.hardware.set_joystick(up, down, left, right);
-        const u32 value = r.hardware.read(0xDFF00C, 2);
-        CHECK_EQ((value & 0x0002u) != 0, right);
-        CHECK_EQ((value & 0x0200u) != 0, left);
-        CHECK_EQ((((value >> 1) ^ value) & 1u) != 0, down);
-        CHECK_EQ((((value >> 9) ^ (value >> 8)) & 1u) != 0, up);
+    for (const bool taken : {false, true}) {
+        r.hardware.set_chip_input(taken);
+        for (u32 held = 0; held < 16; ++held) {
+            const bool up = (held & 1) != 0;
+            const bool down = (held & 2) != 0;
+            const bool left = (held & 4) != 0;
+            const bool right = (held & 8) != 0;
+            r.hardware.set_joystick(up, down, left, right);
+            const u32 value = r.hardware.read(0xDFF00C, 2);
+            CHECK_EQ((value & 0x0002u) != 0, right);
+            CHECK_EQ((value & 0x0200u) != 0, left);
+            CHECK_EQ((((value >> 1) ^ value) & 1u) != 0, down);
+            CHECK_EQ((((value >> 9) ^ (value >> 8)) & 1u) != 0, up);
+        }
     }
 }
 
@@ -518,45 +519,45 @@ void the_port_1_link_stick_shares_the_mouse_buttons() {
     CHECK_EQ(r.hardware.read(0xDFF016, 2), static_cast<u32>(CustomChips::kPotgorIdle));
 }
 
-// A link's stick reaches the lines only while a program has the chips'
-// input; the next call brings the stored switches back once a program has it
-// again. The hook hears of a real change alone, and other ports are ignored.
-void a_link_stick_reaches_the_lines_only_with_chip_input() {
+// A link's stick in port 2 always reaches the lines; one in port 1 only while
+// a program has the chips' input, as the mouse does. The hook hears of a real
+// change alone, and other ports are ignored.
+void a_link_stick_in_port_1_needs_the_chip_input() {
     Rig r;
     u32 changes = 0;
     r.hardware.set_change_hook([](void* ctx) { ++*static_cast<u32*>(ctx); }, &changes);
+    const u8 two = static_cast<u8>(kStickUp | kStickFire);
+    const u8 one = static_cast<u8>(kStickPlugged | kStickRight | kStickFire);
 
-    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
-    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickRight | kStickFire));
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    r.hardware.set_link_stick(2, two);
+    r.hardware.set_link_stick(1, one);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
-    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
-    CHECK_EQ(changes, 0u);
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0x40u);
+    CHECK_EQ(changes, 1u);
+    CHECK_EQ(r.hardware.stick(2), two);
+    CHECK_EQ(r.hardware.stick(1), one);
 
     r.hardware.set_chip_input(true);
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
-    CHECK_EQ(changes, 0u);
-    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    r.hardware.set_link_stick(2, two);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), joy_word(false, false, false, true));
-    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
     CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0u);
-    CHECK_EQ(changes, 1u);
-
-    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
-    r.hardware.set_link_stick(1, static_cast<u8>(kStickPlugged | kStickRight | kStickFire));
+    CHECK_EQ(changes, 2u);
+    r.hardware.set_link_stick(1, one);
     r.hardware.set_link_stick(0, kStickDown);
     r.hardware.set_link_stick(3, kStickDown);
-    CHECK_EQ(changes, 1u);
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(changes, 2u);
 
     r.hardware.set_chip_input(false);
-    r.hardware.set_link_stick(2, static_cast<u8>(kStickUp | kStickFire));
-    CHECK_EQ(r.hardware.read(0xDFF00C, 2), 0u);
+    r.hardware.set_link_stick(2, two);
+    CHECK_EQ(r.hardware.read(0xDFF00C, 2), joy_word(true, false, false, false));
+    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0u);
     CHECK_EQ(r.hardware.read(0xDFF00A, 2), 0u);
-    CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x80u, 0x80u);
     CHECK_EQ(r.hardware.read(0xBFE001, 1) & 0x40u, 0x40u);
-    CHECK_EQ(changes, 2u);
+    CHECK_EQ(changes, 3u);
+    r.hardware.set_link_stick(1, kStickRight);
+    CHECK_EQ(r.hardware.stick(1), u8{0});
 }
 
 // A program reads the joystick once it reads JOY1DAT, a word or either
@@ -1385,6 +1386,9 @@ void a_wait_for_an_input_halts_until_it_changes() {
     const auto floppy_bit = [](u32 v) { return (v & 0x20) != 0; };
     CHECK_EQ(r.hardware.steady_while(0xBFE001, 1, floppy_bit), 0u);
 
+    CHECK_EQ(r.hardware.steady_while(0xDFF00C, 2, [](u32 v) { return (v & 2) == 0; }), ~0ull);
+    CHECK_EQ(r.hardware.steady_while(0xDFF00A, 2, [](u32 v) { return v == 0; }), 0u);
+
     r.hardware.set_chip_input(true);
     const auto right_free = [](u32 v) { return (v & 0x0002) == 0; };
     CHECK_EQ(r.hardware.steady_while(0xDFF00C, 2, right_free), ~0ull);
@@ -1715,7 +1719,7 @@ int main() {
     the_keyboard_and_link_sticks_share_port_2();
     a_plugged_port_1_link_stick_shows_on_joy0dat();
     the_port_1_link_stick_shares_the_mouse_buttons();
-    a_link_stick_reaches_the_lines_only_with_chip_input();
+    a_link_stick_in_port_1_needs_the_chip_input();
     a_read_of_joy1dat_reads_the_joystick();
     the_mouse_steps_joy0dat();
     the_keyboard_and_fire_reach_cia_a();
