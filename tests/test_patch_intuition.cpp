@@ -154,6 +154,36 @@ void display_beep_runs_the_patch() {
     CHECK_EQ(seen.regs.a[0], 0x1111u);
 }
 
+struct BeepOfTwoTasks {
+    u32 calls = 0;
+};
+
+// The first call beeps again as itself and then as another task.
+void beep_as_two_tasks(HombreCall*, HombreRegs*, void* user) {
+    BeepOfTwoTasks& p = *static_cast<BeepOfTwoTasks*>(user);
+    if (++p.calls != 1) {
+        return;
+    }
+    const u32 task = g_exec.this_task();
+    g_intuition.display_beep(0x1111);
+    CHECK_EQ(p.calls, 1u);
+    g_exec.set_this_task(kData + 0x900);
+    g_intuition.display_beep(0x1111);
+    g_exec.set_this_task(task);
+}
+
+// Only the task inside the patch is kept from calling it again: another
+// task's beep reaches it, and so does the next one of the first.
+void a_beep_in_the_patch_holds_back_its_own_task_only() {
+    Libraries l;
+    BeepOfTwoTasks beeps;
+    install(l.intuition, intuition_lvo::DisplayBeep, beep_as_two_tasks, &beeps);
+    g_intuition.display_beep(0x1111);
+    CHECK_EQ(beeps.calls, 2u);
+    g_intuition.display_beep(0x1111);
+    CHECK_EQ(beeps.calls, 3u);
+}
+
 void screen_to_front_runs_the_patch() {
     Libraries l;
     const u32 screen = make_screen(l);
@@ -781,6 +811,7 @@ int main() {
     open_screen_runs_the_patch();
     close_screen_runs_the_patch();
     display_beep_runs_the_patch();
+    a_beep_in_the_patch_holds_back_its_own_task_only();
     screen_to_front_runs_the_patch();
     move_screen_runs_the_patch();
     open_window_runs_the_patch();

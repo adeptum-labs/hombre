@@ -407,7 +407,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
         return static_cast<const Intuition*>(ctx)->colormap_of_bitmap(bitmap);
     };
     clock_ = nullptr;
-    beeping_ = false;
+    beeping_.clear();
     base_ = 0;
     front_ = 0;
     default_screen_ = 0;
@@ -791,17 +791,18 @@ bool Intuition::close_screen(u32 screen) {
 }
 
 void Intuition::display_beep(u32 screen) {
-    if (beeping_) {
+    const u32 task = exec_ != nullptr ? exec_->this_task() : 0;
+    if (std::find(beeping_.begin(), beeping_.end(), task) != beeping_.end()) {
         return;
     }
-    beeping_ = true;
+    beeping_.push_back(task);
     const FunctionSlot& s = slots_[slot_of(intuition_lvo::DisplayBeep)];
     if (exec_ == nullptr || !exec_->patched(s) ||
         exec_->call_patched(s, kDisplayBeep, base_, args_of<kDisplayBeep>(screen)).state ==
             CallState::Refused) {
         display_beep_body(screen);
     }
-    beeping_ = false;
+    std::erase(beeping_, task);
 }
 
 void Intuition::move_screen(u32 screen, i32 dx, i32 dy) {
@@ -1254,6 +1255,7 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
         in.alert_ = Alert{};
     }
     std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
+    std::erase(in.beeping_, task);
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });
     std::erase_if(in.refreshes_, [task](const Refresh& r) { return r.task == task; });
     in.forget_pub_task(task);

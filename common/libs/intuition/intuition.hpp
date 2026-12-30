@@ -1862,9 +1862,9 @@ private:
     Graphics* graphics_ = nullptr;
     DisplayState* display_ = nullptr;
     u64 (*clock_)() = nullptr;
-    // A DisplayBeep is under way: a patch that writes a BEL to a console
-    // must not call it again.
-    bool beeping_ = false;
+    // The tasks inside display_beep: a patch on DisplayBeep that writes a BEL
+    // to a console must not be called again by the same task.
+    std::vector<u32> beeping_;
     KeyRepeatHook key_repeat_hook_ = nullptr;
     KeymapLibrary* keymaps_ = nullptr;
     u16 qualifier_ = 0;
