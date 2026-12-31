@@ -1344,6 +1344,34 @@ void the_menu_button_opens_its_requester_at_the_pointer() {
     g_fake_time_us = 0;
 }
 
+// A requester without a size opens and blocks the window, and has no layer.
+// Its gadgets show nowhere, drawn again or not.
+void a_requester_without_a_size_shows_nothing() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, 20, 20, 0, 0, 3);
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gadget, 0, 20, 20, 30, 12, GFLG_SELECTED | GFLG_GADGHCOMP, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    r.put32(q.req + 16, gadget);
+    const u32 before = window_pixel(r, q.window, 25, 25);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    CHECK_EQ(window_pixel(r, q.window, 25, 25), before);
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = q.window;
+    r.cpu().a[2] = q.req;
+    r.cpu().d[0] = 1;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RefreshGList), ExitReason::Halt);
+    CHECK_EQ(window_pixel(r, q.window, 25, 25), before);
+    r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    r.intuition.pointer_event(75, 75, 0, 0, 1, false);
+    q.hears_nothing();
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+}
+
 // A gadget that goes on under the window's border is let go over it only
 // where it shows.
 void a_release_over_the_border_is_not_over_the_gadget() {
@@ -3354,6 +3382,7 @@ int main() {
     a_requester_in_a_gimmezerozero_window_counts_from_the_inner_corner();
     a_pointrel_requester_is_centred();
     the_menu_button_opens_its_requester_at_the_pointer();
+    a_requester_without_a_size_shows_nothing();
     a_release_over_the_border_is_not_over_the_gadget();
     a_boolean_gadget_past_the_edge_is_cut();
     a_string_gadget_ends_its_requester();

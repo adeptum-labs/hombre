@@ -885,7 +885,8 @@ bool Intuition::begin_request(u32 requester, u32 window, bool at_pointer) {
     if (!b.ok() || !w.ok) {
         return false;
     }
-    // A requester without a size shows nothing but still blocks.
+    // A requester without a size shows nothing and has no layer to show to
+    // programs, but still blocks.
     Block block{window, requester};
     if (width > 0 && height > 0) {
         block.box = Rect{left, top, left + width - 1, top + height - 1};
@@ -999,7 +1000,7 @@ bool Intuition::begin_request(u32 requester, u32 window, bool at_pointer) {
     b.w32(window + wd_FirstRequest, requester);
     b.w16(window + wd_ReqCount, b.r16(window + wd_ReqCount) + 1);
     b.w32(requester + rq_RWindow, window);
-    b.w32(requester + rq_ReqLayer, layer);
+    b.w32(requester + rq_ReqLayer, empty_rect(block.box) ? 0 : layer);
     b.w16(requester + rq_Flags, flags | kReqActive);
     if (pointrel && !at_pointer) {
         b.w16(requester + rq_LeftEdge, static_cast<u32>(gzz ? left - border_left : left));

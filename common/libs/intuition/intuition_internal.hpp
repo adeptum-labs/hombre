@@ -940,7 +940,7 @@ class RequestClip {
 public:
     RequestClip(Bus& b, u32 rp, const Rect& box, const Rect& clip, u32 region, Open open)
         : b_(b), open_(open) {
-        if (rp == 0 || region == 0 || same_rect(box, clip)) {
+        if (rp == 0 || region == 0 || (same_rect(box, clip) && !empty_rect(clip))) {
             return;
         }
         const u32 layer = b_.r32(rp + ndk::rp_Layer);
