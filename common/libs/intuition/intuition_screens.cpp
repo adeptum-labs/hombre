@@ -391,8 +391,8 @@ void Intuition::refresh_screen(u32 screen) {
 // colours it sets, null for none and when there is no memory. Each is taken
 // for its whole row, wherever in the line the list moved it. copper_full
 // says the list needs the chip set: some move is not COLORxx or BPLCON3 with
-// only its bank and LOCT bits changed, or comes after the ViewPort's plane
-// fetches of its line begin.
+// no bit changed that shows besides its bank and LOCT, or comes after the
+// ViewPort's plane fetches of its line begin.
 CopperTable* Intuition::read_copper(ScreenRecord& rec) {
     rec.copper_full = false;
     rec.copper_list = NothrowArray<UserCopIns>{};
@@ -424,8 +424,12 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
     // The ViewPort loads its registers two lines above its top, over what
     // the list did before.
     constexpr i32 kLoadRow = -2;
-    constexpr u32 kCon3Choice = (7u << CustomChips::kBankShift) | CustomChips::kLoct;
-    constexpr u32 kCon3System = CustomChips::kBplcon3Reset;
+    // Without ECSENA, which the screens' list leaves off, the low six bits
+    // do nothing, and PF2OF moves the colours of a second playfield alone.
+    constexpr u32 kModeDualPlayfield = 0x0400;
+    constexpr u32 kPf2Offset = 7u << 10;
+    const u32 con3_shown = (3u << CustomChips::kSpriteResShift) |
+                           ((modes & kModeDualPlayfield) != 0 ? kPf2Offset : 0);
     i32 row = kLoadRow - 1;
     i32 wait_h = 0;
     u32 moves = 0;
@@ -447,7 +451,7 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
         if (!colour && reg != CustomChips::BPLCON3) {
             colours_only = false;
         } else if (reg == CustomChips::BPLCON3 &&
-                   (ins.second & ~kCon3Choice) != (kCon3System & ~kCon3Choice)) {
+                   ((ins.second ^ CustomChips::kBplcon3Reset) & con3_shown) != 0) {
             colours_only = false;
         }
         ++moves;

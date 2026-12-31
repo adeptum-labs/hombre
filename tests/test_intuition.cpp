@@ -17184,25 +17184,38 @@ void a_copper_gradient_needs_only_the_row_table() {
     close_copper_screen(r, screen);
 }
 
-void a_copper_list_bplcon3_may_change_only_bank_and_loct() {
-    for (const u32 value : {0x2E00u, 0x2C01u}) {
+void only_a_bplcon3_change_that_shows_needs_the_chip_set() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    const struct {
+        u32 modes;
+        u32 value;
+        bool full;
+    } cases[] = {
+        {kViewHires, 0x2E00, false},
+        {kViewHires, 0x2C01, false},
+        {kViewHires, 0x2033, false},
+        {kViewHires, 0x2C40, true},
+        {kViewHires | kDualPlayfield, 0x2E00, false},
+        {kViewHires | kDualPlayfield, 0x2200, true},
+    };
+    for (const auto& c : cases) {
         GfxRig r;
         CopperDisplay display;
         r.display.copper = display.sink();
         const u32 screen = copper_screen(r, 200, kViewHires);
+        r.put16(screen + sc_ViewPort + vp_Modes, c.modes);
         const u32 ucl = new_ucop(r, 4);
         ucop_wait(r, ucl, 0);
-        ucop_move(r, ucl, kBplcon3, value);
+        ucop_move(r, ucl, kBplcon3, c.value);
         ucop_move(r, ucl, kColor00, 0xF00);
         r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
         rethink(r);
-        CHECK(IntuitionTest::copper_full(r.intuition, screen) == (value != 0x2E00u));
-        if (value == 0x2E00u) {
-            CHECK(display.table != nullptr && display.table->colours.size() == 1);
+        CHECK(IntuitionTest::copper_full(r.intuition, screen) == c.full);
+        CHECK((display.table == nullptr) == c.full);
+        CHECK((r.graphics.system_cop2_list() != r.graphics.system_view_list()) == c.full);
+        if (!c.full) {
+            CHECK_EQ(display.table->colours.size(), 1u);
             CHECK_EQ(display.table->colours[0].pen, 32u);
-        } else {
-            CHECK(display.table == nullptr);
-            CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
         }
         close_copper_screen(r, screen);
     }
@@ -17928,7 +17941,7 @@ int main() {
     a_row_table_is_kept_while_the_chip_set_shows_the_screens();
     RethinkDisplay_takes_a_screens_copper_colours();
     a_copper_gradient_needs_only_the_row_table();
-    a_copper_list_bplcon3_may_change_only_bank_and_loct();
+    only_a_bplcon3_change_that_shows_needs_the_chip_set();
     mid_line_copper_moves_need_the_chip_set();
     copper_waits_of_a_laced_screen_count_its_rows();
     freed_copper_lists_leave_the_display();
