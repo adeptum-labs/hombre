@@ -788,6 +788,97 @@ void pointer_input_waits_for_the_screen_under_the_pointer() {
     CHECK_EQ(r.get16(first + sc_MouseY), 50u);
 }
 
+// Absolute pointer positions convert from a screen's pixels to the shown
+// mode's, from the screen's top and clamped to the display; tablet values
+// spread over the whole view, relative moves add in the screen's pixels,
+// and a pixel of the mode stays the pixel asked through the pointer grid.
+void absolute_pointer_positions_convert_to_the_shown_mode() {
+    GfxRig r;
+    const u32 pal_lowres = display_modes::kLores | display_modes::kPalMonitorId;
+    const u32 pal_hires = display_modes::kHires | display_modes::kPalMonitorId;
+    const u32 low = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, pal_lowres},
+                                                      {SA_Depth, 2}, {TAG_DONE, 0}}));
+    CHECK(low != 0);
+    const u32 hires = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, pal_hires},
+                                                        {SA_Depth, 2}, {TAG_DONE, 0}}));
+    CHECK(hires != 0);
+    CHECK_EQ(r.display.mode_width, 640u);
+    CHECK_EQ(r.display.mode_height, 256u);
+
+    // 100,50 of a 320-wide screen behind, shown in a 640-wide mode.
+    i32 x = 100;
+    i32 y = 50;
+    CHECK(r.intuition.pointer_from_screen(low, x, y));
+    CHECK_EQ(x, 200);
+    CHECK_EQ(y, 50);
+    // Clamped to the display.
+    x = -100;
+    y = -1000;
+    CHECK(r.intuition.pointer_from_screen(low, x, y));
+    CHECK_EQ(x, 0);
+    CHECK_EQ(y, 0);
+    x = 1000;
+    y = 1000;
+    CHECK(r.intuition.pointer_from_screen(low, x, y));
+    CHECK_EQ(x, 639);
+    CHECK_EQ(y, 255);
+
+    // The front screen moved down 60: y -10 of its top is row 50.
+    move(r, hires, 60);
+    CHECK_EQ(r.get16(hires + sc_TopEdge), 60u);
+    x = 100;
+    y = -10;
+    CHECK(r.intuition.pointer_from_screen(hires, x, y));
+    CHECK_EQ(x, 100);
+    CHECK_EQ(y, 50);
+
+    // A tablet value of 250 in 1000 over the 640-wide view.
+    i32 tx = 0;
+    i32 ty = 0;
+    CHECK(r.intuition.pointer_from_tablet(1000, 1000, 250, 250, tx, ty));
+    CHECK_EQ(tx, 159);
+    CHECK_EQ(ty, 63);
+    CHECK(!r.intuition.pointer_from_tablet(0, 1000, 250, 250, tx, ty));
+    CHECK(!r.intuition.pointer_from_tablet(1000, 0, 250, 250, tx, ty));
+    CHECK(!r.intuition.pointer_from_screen(0xDEADBEEFu, x, y));
+
+    // A relative move of 10,5 pixels of the low screen behind, from the
+    // pointer at 200,100 of the shown 640-wide mode.
+    x = 10;
+    y = 5;
+    CHECK(r.intuition.pointer_move_from_screen(low, 200, 100, x, y));
+    CHECK_EQ(x, 220);
+    CHECK_EQ(y, 105);
+
+    // The other way round: the hires screen behind, the low one shown.
+    CHECK(r.intuition.close_screen(hires));
+    CHECK(r.intuition.close_screen(low));
+    const u32 hires_back = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, pal_hires},
+                                                             {SA_Depth, 2}, {TAG_DONE, 0}}));
+    CHECK(hires_back != 0);
+    const u32 low_front = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, pal_lowres},
+                                                            {SA_Depth, 2}, {TAG_DONE, 0}}));
+    CHECK(low_front != 0);
+    CHECK_EQ(r.display.mode_width, 320u);
+    CHECK_EQ(r.display.mode_height, 256u);
+    x = 100;
+    y = 50;
+    CHECK(r.intuition.pointer_from_screen(hires_back, x, y));
+    CHECK_EQ(x, 50);
+    CHECK_EQ(y, 50);
+
+    // The pointer grid gives the pixel asked back when it rounds up.
+    PointerState state(kPointerGridWidth, kPointerGridHeight);
+    state.set_mode_position(100, 50, 640, 256);
+    CHECK_EQ(state.screen_x(640), 100);
+    CHECK_EQ(state.screen_y(256), 50);
+    state.set_mode_position(100, 50, 320, 256);
+    CHECK_EQ(state.screen_x(320), 100);
+    state.set_mode_position(-5, 500, 640, 256);
+    CHECK_EQ(state.screen_x(640), 0);
+    CHECK_EQ(state.screen_y(256), 255);
+}
+
 // The depth gadget of a screen showing behind brings it to the front.
 void the_depth_gadget_of_a_screen_behind_brings_it_forward() {
     GfxRig r;
@@ -17080,6 +17171,7 @@ int main() {
     screen_depth_and_wbench_calls_order_the_screens();
     a_click_above_a_moved_screen_reaches_the_screen_behind();
     pointer_input_waits_for_the_screen_under_the_pointer();
+    absolute_pointer_positions_convert_to_the_shown_mode();
     the_depth_gadget_of_a_screen_behind_brings_it_forward();
     dragging_a_title_bar_moves_its_screen();
     make_vport_shows_a_screens_other_bitmap();

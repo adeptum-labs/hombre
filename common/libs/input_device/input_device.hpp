@@ -75,13 +75,18 @@ constexpr u32 ie_Code = 6;
 constexpr u32 ie_Qualifier = 8;
 constexpr u32 ie_X = 10;
 constexpr u32 ie_Y = 12;
+constexpr u32 ie_EventAddress = 10;
 constexpr u32 ie_TimeStamp = 14;
 constexpr u32 ie_SIZEOF = 22;
 
 constexpr u8 IECLASS_NULL = 0x00;
 constexpr u8 IECLASS_RAWKEY = 0x01;
 constexpr u8 IECLASS_RAWMOUSE = 0x02;
+constexpr u8 IECLASS_POINTERPOS = 0x04;
 constexpr u8 IECLASS_TIMER = 0x06;
+constexpr u8 IECLASS_NEWPOINTERPOS = 0x13;
+constexpr u8 IEPOINTERPOS_PIXEL = 1;
+constexpr u8 IEPOINTERPOS_TABLET = 2;
 
 constexpr u16 IECODE_UP_PREFIX = 0x80;
 constexpr u16 IECODE_LBUTTON = 0x68;
@@ -104,6 +109,7 @@ struct InputEventData {
     u16 qualifier = 0;
     i16 x = 0;
     i16 y = 0;
+    u32 address = 0;
 };
 
 class InputDevice {

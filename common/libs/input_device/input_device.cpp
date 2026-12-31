@@ -182,6 +182,7 @@ struct InputOps {
             e.qualifier = static_cast<u16>(b.r16(data + ie_Qualifier));
             e.x = static_cast<i16>(b.r16(data + ie_X));
             e.y = static_cast<i16>(b.r16(data + ie_Y));
+            e.address = b.r32(data + ie_EventAddress);
             const u64 now = d.now_us();
             b.w32(data + ie_TimeStamp, static_cast<u32>(now / kMicroPerSec));
             b.w32(data + ie_TimeStamp + 4, static_cast<u32>(now % kMicroPerSec));
@@ -713,8 +714,12 @@ u32 InputDevice::pop_batch(u32& count) {
         mem.w8(at + ie_SubClass, q.event.subclass);
         mem.w16(at + ie_Code, q.event.code);
         mem.w16(at + ie_Qualifier, q.event.qualifier);
-        mem.w16(at + ie_X, static_cast<u16>(q.event.x));
-        mem.w16(at + ie_Y, static_cast<u16>(q.event.y));
+        if (q.event.ie_class == IECLASS_NEWPOINTERPOS) {
+            mem.w32(at + ie_EventAddress, q.event.address);
+        } else {
+            mem.w16(at + ie_X, static_cast<u16>(q.event.x));
+            mem.w16(at + ie_Y, static_cast<u16>(q.event.y));
+        }
         mem.w32(at + ie_TimeStamp, static_cast<u32>(q.time_us / kMicroPerSec));
         mem.w32(at + ie_TimeStamp + 4, static_cast<u32>(q.time_us % kMicroPerSec));
         if (prev != 0) {
@@ -764,10 +769,12 @@ void InputDevice::process() {
             u32 qual = 0;
             u32 x = 0;
             u32 y = 0;
+            u32 address = 0;
             u32 next = 0;
             if (!mem.r8(at + ie_Class, cls) || !mem.r8(at + ie_SubClass, sub) ||
                 !mem.r16(at + ie_Code, code) || !mem.r16(at + ie_Qualifier, qual) ||
                 !mem.r16(at + ie_X, x) || !mem.r16(at + ie_Y, y) ||
+                !mem.r32(at + ie_EventAddress, address) ||
                 !mem.r32(at + ie_NextEvent, next)) {
                 LogLine().text("input.device: an event at ").hex(at).text(" cannot be read").send();
                 break;
@@ -778,6 +785,7 @@ void InputDevice::process() {
             e.qualifier = static_cast<u16>(qual);
             e.x = static_cast<i16>(static_cast<u16>(x));
             e.y = static_cast<i16>(static_cast<u16>(y));
+            e.address = address;
             passed_[passed_count++] = e;
             at = native::guest_address(*m_, next);
         }

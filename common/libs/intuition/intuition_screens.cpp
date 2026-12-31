@@ -1271,6 +1271,58 @@ Intuition::ScreenPoint Intuition::pointer_on(u32 screen) const {
     return ScreenPoint{x - rec->left, y - rec->top};
 }
 
+bool Intuition::pointer_from_screen(u32 screen, i32& x, i32& y) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || display_ == nullptr || display_->mode_width == 0 ||
+        display_->mode_height == 0) {
+        return false;
+    }
+    const ViewSize view = view_of(*rec);
+    if (view.width == 0 || view.height == 0) {
+        return false;
+    }
+    const i64 screen_x = static_cast<i64>(x) + rec->left;
+    const i64 screen_y = static_cast<i64>(y) + rec->top;
+    x = static_cast<i32>(screen_x * display_->mode_width / view.width);
+    y = static_cast<i32>(screen_y * display_->mode_height / view.height);
+    x = std::clamp(x, 0, static_cast<i32>(display_->mode_width) - 1);
+    y = std::clamp(y, 0, static_cast<i32>(display_->mode_height) - 1);
+    return true;
+}
+
+bool Intuition::pointer_move_from_screen(u32 screen, i32 from_x, i32 from_y, i32& x,
+                                         i32& y) const {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || display_ == nullptr || display_->mode_width == 0 ||
+        display_->mode_height == 0) {
+        return false;
+    }
+    const ViewSize view = view_of(*rec);
+    if (view.width == 0 || view.height == 0) {
+        return false;
+    }
+    const i64 screen_x =
+        static_cast<i64>(from_x) * view.width / display_->mode_width - rec->left;
+    const i64 screen_y =
+        static_cast<i64>(from_y) * view.height / display_->mode_height - rec->top;
+    x += static_cast<i32>(screen_x);
+    y += static_cast<i32>(screen_y);
+    return pointer_from_screen(screen, x, y);
+}
+
+bool Intuition::pointer_from_tablet(u16 range_x, u16 range_y, u16 value_x, u16 value_y,
+                                    i32& x, i32& y) const {
+    if (range_x == 0 || range_y == 0 || display_ == nullptr || display_->mode_width == 0 ||
+        display_->mode_height == 0) {
+        return false;
+    }
+    x = static_cast<i32>(static_cast<i64>(value_x) * (display_->mode_width - 1) / range_x);
+    y = static_cast<i32>(static_cast<i64>(value_y) * (display_->mode_height - 1) / range_y);
+    x = std::clamp(x, 0, static_cast<i32>(display_->mode_width) - 1);
+    y = std::clamp(y, 0, static_cast<i32>(display_->mode_height) - 1);
+    return true;
+}
+
 // The screen a pointer event at row view_y of the view goes to: the one
 // under it, except while something begun on a screen goes on.
 u32 Intuition::pointer_screen(i32 view_y) const {

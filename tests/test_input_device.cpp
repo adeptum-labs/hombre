@@ -236,6 +236,14 @@ void with_no_handler_events_go_straight_to_the_sink() {
     CHECK_EQ(g_sunk[2].qualifier, 0x0008u);
     CHECK_EQ(r.get32(event + ie_TimeStamp), 5u);
     CHECK_EQ(r.get32(event + ie_TimeStamp + 4), 250000u);
+
+    // An absolute pointer event's address is read from the same fields.
+    r.put8(event + ie_Class, IECLASS_NEWPOINTERPOS);
+    r.put8(event + ie_SubClass, IEPOINTERPOS_PIXEL);
+    r.put32(event + ie_EventAddress, 0xCAFEBABEu);
+    CHECK_EQ(r.do_io(IND_WRITEEVENT, event), 0);
+    CHECK_EQ(g_sunk.size(), 4u);
+    CHECK_EQ(g_sunk[3].address, 0xCAFEBABEu);
 }
 
 void the_settings_commands_and_peek_qualifier() {
@@ -422,6 +430,34 @@ void queued_mouse_moves_join() {
     CHECK_EQ(g_sunk[1].y, 90);
     CHECK_EQ(g_sunk[2].x, 1);
     CHECK_EQ(g_sunk[2].y, -1);
+}
+
+// An absolute pointer event keeps its address through the handler chain,
+// and two of them are not joined as mouse moves are.
+void pointer_events_keep_their_address_through_a_chain() {
+    Rig r;
+    r.code(kHandlers, kCounter);
+    constexpr u32 count = kData + 0x400;
+    r.put32(count, 0);
+    CHECK_EQ(r.do_io(IND_ADDHANDLER,
+                     r.interrupt(kData + 0x500, 60, kHandlers, count, "counter", kNames + 0x20)),
+             0);
+    InputEventData first{};
+    first.ie_class = IECLASS_NEWPOINTERPOS;
+    first.subclass = IEPOINTERPOS_PIXEL;
+    first.qualifier = IEQUALIFIER_RELATIVEMOUSE;
+    first.address = 0x12345678;
+    InputEventData second = first;
+    second.address = 0x87654321;
+    g_input.submit(first);
+    g_input.submit(second);
+    g_input.process();
+    CHECK_EQ(g_sunk.size(), 2u);
+    CHECK_EQ(g_sunk[0].ie_class, IECLASS_NEWPOINTERPOS);
+    CHECK_EQ(g_sunk[0].subclass, IEPOINTERPOS_PIXEL);
+    CHECK_EQ(g_sunk[0].address, 0x12345678u);
+    CHECK_EQ(g_sunk[1].address, 0x87654321u);
+    CHECK_EQ(r.get32(count), 1u);
 }
 
 // Handlers get a timer event ten times a second, as commodities that wait
@@ -722,6 +758,7 @@ int main() {
     only_requests_without_the_quick_flag_are_replied();
     handlers_change_swallow_and_see_events_by_priority();
     queued_mouse_moves_join();
+    pointer_events_keep_their_address_through_a_chain();
     handlers_get_timer_events();
     a_handler_that_crashes_is_taken_out();
     forbid_a_handler_leaves_is_undone();

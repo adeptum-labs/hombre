@@ -539,6 +539,17 @@ public:
     bool gadget_held_by(u32 task) const;
     // helper: feeds input
     void pointer_event(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
+    // The shown mode's pixels of a position in pixels of screen, from its
+    // top left corner, clamped to the display; false for an unknown screen.
+    bool pointer_from_screen(u32 screen, i32& x, i32& y) const;
+    // The shown mode's pixels of a move of x and y in pixels of screen from
+    // the pointer at from_x and from_y in shown mode pixels, clamped to the
+    // display; false for an unknown screen.
+    bool pointer_move_from_screen(u32 screen, i32 from_x, i32 from_y, i32& x, i32& y) const;
+    // The shown mode's pixels of a tablet value in range on each axis over
+    // the whole view; false when a range is zero.
+    bool pointer_from_tablet(u16 range_x, u16 range_y, u16 value_x, u16 value_y,
+                             i32& x, i32& y) const;
 
     // Moves the window, kept entirely on its screen, and recomposes the
     // screen where it was and where it is.

@@ -94,6 +94,10 @@ public:
     i32 screen_y(u32 screen_height) const { return scaled(y_, screen_height, height_); }
 
     void set_position(i32 x, i32 y);
+    // Moves the pointer to a pixel of a mode_width by mode_height screen,
+    // the position in the area rounded up so screen_x and screen_y give
+    // that pixel back.
+    void set_mode_position(i32 x, i32 y, u32 mode_width, u32 mode_height);
 
 private:
     static i32 scaled(i32 position, u32 screen_side, u32 area_side) {
@@ -142,6 +146,21 @@ inline PointerState::Update PointerState::apply(const MouseSample& sample) {
 inline void PointerState::set_position(i32 x, i32 y) {
     x_ = clamp_x(x);
     y_ = clamp_y(y);
+}
+
+inline void PointerState::set_mode_position(i32 x, i32 y, u32 mode_width, u32 mode_height) {
+    const auto scale = [](i32 value, u32 mode, u32 area) -> i32 {
+        if (mode == 0 || area == 0) {
+            return 0;
+        }
+        i64 pixel = value < 0 ? 0 : value;
+        const i64 last = static_cast<i64>(mode) - 1;
+        if (pixel > last) {
+            pixel = last;
+        }
+        return static_cast<i32>((pixel * area + mode - 1) / mode);
+    };
+    set_position(scale(x, mode_width, width_), scale(y, mode_height, height_));
 }
 
 inline i32 PointerState::clamp_x(i64 v) const {

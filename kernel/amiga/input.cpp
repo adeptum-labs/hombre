@@ -186,6 +186,27 @@ void update_peek_qualifier() {
     input_device.set_qualifier(raw_tracker.qualifier() | button_qualifier(raw_mouse_buttons));
 }
 
+// The mouse buttons a button code leaves from those held.
+u8 buttons_after(u16 code, u8 held) {
+    const u16 button = code & ~ndk::IECODE_UP_PREFIX;
+    const u8 bit = button == ndk::IECODE_LBUTTON   ? kMouseLeft
+                   : button == ndk::IECODE_RBUTTON ? kMouseRight
+                   : button == ndk::IECODE_MBUTTON ? kMouseMiddle
+                                                   : 0;
+    return static_cast<u8>((code & ndk::IECODE_UP_PREFIX) != 0 ? held & ~bit : held | bit);
+}
+
+// Posts a change of the pointer's buttons at its place.
+void send_pointer_buttons(const PointerState::Update& update) {
+    if (update.pressed == 0 && update.released == 0) {
+        return;
+    }
+    intuition.pointer_event(pointer_screen_x(), pointer_screen_y(), pointer.buttons(),
+                            update.pressed, update.released, false);
+    log_mouse_buttons("mouse: down ", update.pressed, pointer_screen_x(), pointer_screen_y());
+    log_mouse_buttons("mouse: up ", update.released, pointer_screen_x(), pointer_screen_y());
+}
+
 // A mouse report as input.device's events: a move, each button that
 // changed, then the wheel as the raw keys NewMouse gives it, a notch each.
 void submit_mouse_sample(const MouseSample& sample) {
@@ -507,6 +528,15 @@ AmigaDisplay::PointerAt shown_pointer_at() {
                                    at.screen_y(display.mode_height)};
 }
 
+// Puts the pointer at a pixel of the shown mode and sends the move with the
+// event's qualifier.
+void move_pointer_absolute(i32 x, i32 y, u16 qualifier) {
+    pointer.set_mode_position(x, y, display.mode_width, display.mode_height);
+    intuition.set_qualifier(qualifier & 0x00FF);
+    follow_pointer();
+    flush_mouse_move();
+}
+
 void poll_mouse() {
     if constexpr (kPointerTrace) {
         pointer_trace.poll(clock_us());
@@ -623,22 +653,71 @@ void input_event(void*, const InputEventData& e) {
         }
         return;
     }
+    if (e.ie_class == ndk::IECLASS_NEWPOINTERPOS) {
+        if (e.subclass == ndk::IEPOINTERPOS_PIXEL) {
+            const u32 at = e.address;
+            u32 screen = 0;
+            u32 raw_x = 0;
+            u32 raw_y = 0;
+            if (at == 0 || (at & 1) != 0 || !machine.mem.read32(at, screen) ||
+                !machine.mem.read16(at + 4, raw_x) || !machine.mem.read16(at + 6, raw_y) ||
+                screen == 0) {
+                return;
+            }
+            i32 x = static_cast<i16>(raw_x);
+            i32 y = static_cast<i16>(raw_y);
+            const bool ok =
+                (e.qualifier & ndk::IEQUALIFIER_RELATIVEMOUSE) != 0
+                    ? intuition.pointer_move_from_screen(screen, pointer_screen_x(),
+                                                         pointer_screen_y(), x, y)
+                    : intuition.pointer_from_screen(screen, x, y);
+            if (ok) {
+                move_pointer_absolute(x, y, e.qualifier);
+            }
+            return;
+        }
+        if (e.subclass == ndk::IEPOINTERPOS_TABLET) {
+            const u32 at = e.address;
+            u32 range_x = 0;
+            u32 range_y = 0;
+            u32 value_x = 0;
+            u32 value_y = 0;
+            if (at == 0 || (at & 1) != 0 || !machine.mem.read16(at, range_x) ||
+                !machine.mem.read16(at + 2, range_y) || !machine.mem.read16(at + 4, value_x) ||
+                !machine.mem.read16(at + 6, value_y)) {
+                return;
+            }
+            i32 x = 0;
+            i32 y = 0;
+            if (intuition.pointer_from_tablet(static_cast<u16>(range_x),
+                                              static_cast<u16>(range_y),
+                                              static_cast<u16>(value_x),
+                                              static_cast<u16>(value_y), x, y)) {
+                move_pointer_absolute(x, y, e.qualifier);
+            }
+            return;
+        }
+        return;
+    }
+    if (e.ie_class == ndk::IECLASS_POINTERPOS) {
+        intuition.set_qualifier(e.qualifier & 0x00FF);
+        MouseSample sample{};
+        sample.buttons = buttons_after(e.code, pointer.buttons());
+        send_pointer_buttons(pointer.apply(sample));
+        i32 x = e.x;
+        i32 y = e.y;
+        if ((e.qualifier & ndk::IEQUALIFIER_RELATIVEMOUSE) != 0) {
+            x += pointer_screen_x();
+            y += pointer_screen_y();
+        }
+        move_pointer_absolute(x, y, e.qualifier);
+        return;
+    }
     if (e.ie_class != ndk::IECLASS_RAWMOUSE) {
         return;
     }
-    u8 buttons = pointer.buttons();
-    const u16 code = e.code & ~ndk::IECODE_UP_PREFIX;
-    const u8 bit = code == ndk::IECODE_LBUTTON   ? kMouseLeft
-                   : code == ndk::IECODE_RBUTTON ? kMouseRight
-                   : code == ndk::IECODE_MBUTTON ? kMouseMiddle
-                                                 : 0;
-    if ((e.code & ndk::IECODE_UP_PREFIX) != 0) {
-        buttons &= static_cast<u8>(~bit);
-    } else {
-        buttons |= bit;
-    }
     MouseSample sample{};
-    sample.buttons = buttons;
+    sample.buttons = buttons_after(e.code, pointer.buttons());
     sample.dx = e.x;
     sample.dy = e.y;
     const PointerState::Update update = pointer.apply(sample);
@@ -646,12 +725,7 @@ void input_event(void*, const InputEventData& e) {
     if (update.moved) {
         flush_mouse_move();
     }
-    if (update.pressed != 0 || update.released != 0) {
-        intuition.pointer_event(pointer_screen_x(), pointer_screen_y(), pointer.buttons(),
-                                update.pressed, update.released, false);
-        log_mouse_buttons("mouse: down ", update.pressed, pointer_screen_x(), pointer_screen_y());
-        log_mouse_buttons("mouse: up ", update.released, pointer_screen_x(), pointer_screen_y());
-    }
+    send_pointer_buttons(update);
 }
 
 constinit ChipKeyboard chip_keyboard{};
