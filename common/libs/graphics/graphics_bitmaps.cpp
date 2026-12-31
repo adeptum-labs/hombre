@@ -72,6 +72,24 @@ u32 raster_bytes(u32 width, u32 height) {
     return total <= 0xFFFFFFFF ? static_cast<u32>(total) : 0;
 }
 
+// Whether all the planes of a planar bitmap lie in chip memory. A plane
+// pointer of 0 or -1 stands for a plane of zeros or ones and lies nowhere.
+bool planes_in_chip_memory(Exec& exec, Bus& b, u32 bitmap) {
+    const u32 depth = std::min<u32>(b.r8(bitmap + ndk::bm_Depth), 8);
+    bool chip = false;
+    for (u32 plane = 0; plane < depth; ++plane) {
+        const u32 at = b.r32(bitmap + ndk::bm_Planes + plane * 4);
+        if (at == 0 || at == 0xFFFFFFFF) {
+            continue;
+        }
+        if ((exec.type_of_mem(at) & ndk::MEMF_CHIP) == 0) {
+            return false;
+        }
+        chip = true;
+    }
+    return chip;
+}
+
 }
 
 // InitBitMap(bitmap A0, depth D0.B, width D1.W, height D2.W): what lies above
@@ -101,7 +119,8 @@ void GraphicsNatives::alloc_raster(void* ctx, Machine& m) {
 }
 
 // GetBitMapAttr(bitmap A0, attribute D1): BMA_HEIGHT, BMA_DEPTH,
-// BMA_WIDTH or BMA_FLAGS.
+// BMA_WIDTH or BMA_FLAGS. BMF_STANDARD says where the planes are, whatever
+// the bitmap's own flags hold.
 void GraphicsNatives::get_bitmap_attr(void* ctx, Machine& m) {
     Bus b(m);
     const u32 bitmap = m.cpu.a[0];
@@ -131,7 +150,10 @@ void GraphicsNatives::get_bitmap_attr(void* ctx, Machine& m) {
         value = b.r16(bitmap + ndk::bm_BytesPerRow) * 8;
         break;
     case 12:
-        value = b.r8(bitmap + ndk::bm_Flags);
+        value = b.r8(bitmap + ndk::bm_Flags) & ~kBmfStandard;
+        if (of(ctx).exec_ != nullptr && planes_in_chip_memory(*of(ctx).exec_, b, bitmap)) {
+            value |= kBmfStandard;
+        }
         break;
     default:
         break;

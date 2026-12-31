@@ -3768,6 +3768,24 @@ void text_fit_pens_and_bitmaps_of_v39() {
     r.cpu().a[0] = bm;
     r.cpu().d[1] = 0;
     CHECK_EQ(r.result(Base::Graphics, graphics_lvo::GetBitMapAttr), 10u);
+    // BMF_STANDARD tells planes in chip memory from others.
+    const auto flags = [&] {
+        r.cpu().a[0] = bm;
+        r.cpu().d[1] = 12;
+        return r.result(Base::Graphics, graphics_lvo::GetBitMapAttr);
+    };
+    CHECK_EQ(flags(), 8u);
+    const u32 plane = r.get32(bm + bm_Planes + 4);
+    r.put32(bm + bm_Planes + 4, 0xFFFFFFFF);
+    CHECK_EQ(flags(), 8u);
+    const u32 fast = r.exec.alloc_mem(60, MEMF_FAST);
+    CHECK(fast != 0);
+    r.put32(bm + bm_Planes + 4, fast);
+    r.put8(bm + bm_Flags, 8);
+    CHECK_EQ(flags(), 0u);
+    r.put8(bm + bm_Flags, 0);
+    r.put32(bm + bm_Planes + 4, plane);
+    r.exec.free_mem(fast, 60);
     r.cpu().a[0] = bm;
     r.call(Base::Graphics, graphics_lvo::FreeBitMap);
     CHECK_EQ(r.exec.free_bytes(), before);
