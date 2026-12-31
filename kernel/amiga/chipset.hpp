@@ -165,6 +165,9 @@ bool program_list_in_place();
 // Whether the copper runs a program's list.
 bool program_copper_running();
 
+// Whether the copper runs the screens' list as the system's display.
+bool screens_copper_running();
+
 // The chip set's display, from the boot processor's tick, which comes under
 // Forbid too: shown while a program has the copper, the front screen again
 // once it gives it back.

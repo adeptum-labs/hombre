@@ -68,7 +68,7 @@ constexpr u64 kWatchPixelsPerTick = 32768;
 IdleQuiet idle_quiet(bool all_idle) {
     IdleQuiet quiet{};
     quiet.all_cores_idle = all_idle;
-    quiet.display_taken = m68k_display_taken();
+    quiet.display_taken = m68k_display_taken() && !screens_copper_running();
     quiet.sound = sound_to_play() || hda_stream_running();
     quiet.interrupts_owned = __atomic_load_n(&interrupt_owner, __ATOMIC_RELAXED) != 0;
     quiet.monitor_open = monitor_window_open();

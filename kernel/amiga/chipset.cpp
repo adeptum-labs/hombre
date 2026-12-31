@@ -172,10 +172,11 @@ void point_copper(u32 high, u32 list) {
     copper_beam_lock.unlock(saved);
 }
 
-// COP1LC at the system's list and COP2LC at the empty one it jumps to.
+// COP1LC at the system's list and COP2LC at the one it jumps to: the
+// screens' list, or the system's empty one without it.
 void point_copper_at_system() {
     point_copper(CustomChips::COP1LCH, graphics.system_copper_list());
-    point_copper(CustomChips::COP2LCH, graphics.system_view_list());
+    point_copper(CustomChips::COP2LCH, graphics.system_cop2_list());
 }
 
 // The sprite pointers as the system's list loads them each frame.
@@ -274,7 +275,7 @@ void end_beam_lag() {
 // where the beam is. With asked_us, the beam is where it was then.
 bool catch_up_beam_locked(VideoNow& now, u64 asked_us = 0) {
     const u64 beam_us = processor_beam_us(asked_us != 0 ? asked_us : clock_us());
-    if (!copper_beam.started() || !program_copper_running() ||
+    if (!copper_beam.started() || !(program_copper_running() || screens_copper_running()) ||
         !g_video_timing.try_at(beam_us, now) || now.standard != copper_beam_standard ||
         now.frames < copper_beam_frame) {
         return false;
@@ -1089,7 +1090,7 @@ bool chipset_wanted() {
     if (copper_frame == nullptr || copper_next == nullptr || copper_window == nullptr) {
         return false;
     }
-    return machine_owns_display || program_copper_running() ||
+    return machine_owns_display || program_copper_running() || screens_copper_running() ||
            (chipset_shown && (copper_owner != 0 || view_owner != 0) && program_list_in_place());
 }
 
@@ -1548,7 +1549,7 @@ void keep_system_vectors() {
 }
 
 void view_loaded(void*, u32 list) {
-    const u32 view = list != 0 ? list : graphics.system_view_list();
+    const u32 view = list != 0 ? list : graphics.system_cop2_list();
     if (view == 0) {
         return;
     }
@@ -1818,7 +1819,7 @@ void give_back_copper_of(u32 task) {
         return;
     }
     const bool held = chips.cop1lc() != graphics.system_copper_list() ||
-                      chips.cop2lc() != graphics.system_view_list();
+                      chips.cop2lc() != graphics.system_cop2_list();
     if (graphics.program_view_shown()) {
         graphics.show_system_view();
     }
@@ -1847,11 +1848,18 @@ bool program_list_in_place() {
         return false;
     }
     return list != graphics.system_copper_list() ||
-           (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_view_list());
+           (chips.cop2lc() != 0 && chips.cop2lc() != graphics.system_cop2_list());
 }
 
 bool program_copper_running() {
     return amiga_hardware.custom().copper_dma_on() && program_list_in_place();
+}
+
+bool screens_copper_running() {
+    CustomChips& chips = amiga_hardware.custom();
+    const u32 list = graphics.system_cop2_list();
+    return list != 0 && list != graphics.system_view_list() && chips.cop2lc() == list &&
+           !program_list_in_place() && view_owner == 0 && !machine_owns_display;
 }
 
 void chipset_tick() {
@@ -1897,7 +1905,13 @@ void chipset_tick() {
         post_program_interrupt();
         return;
     }
-    follow_program_standard();
+    const bool program_beam = program_copper_running();
+    const bool screens_beam = screens_copper_running();
+    if (screens_beam) {
+        follow_system_standard();
+    } else {
+        follow_program_standard();
+    }
     if (copper_frame_number == ~0ull) {
         // The picture begins: a window kept from another program's View is
         // not this one's.
@@ -1917,7 +1931,7 @@ void chipset_tick() {
         return;
     }
     const u64 copper_from = __builtin_ia32_rdtsc();
-    const bool beam = program_copper_running();
+    const bool beam = program_beam || screens_beam;
     if (beam) {
         run_copper(now, blit_words);
     } else {
@@ -1932,7 +1946,11 @@ void chipset_tick() {
     copper_beam_lock.unlock(saved);
     // A list that wrote INTREQ reaches the program now, not a tick later.
     post_program_interrupt();
-    place_display_task(display_task(), beam);
+    if (screens_beam) {
+        place_display_task(0, false);
+    } else {
+        place_display_task(display_task(), beam);
+    }
     if (copper_frame_number == ~0ull) {
         return;
     }
@@ -1943,12 +1961,20 @@ void chipset_tick() {
     const WindowFrame frame =
         centred_frame(window.left, window.width, window.first_line, window.height, normal.left,
                       normal.width, normal.first_line, normal.height);
-    const auto draw_step = [&window, &frame](u32 beam_lines) {
+    const auto draw_step = [&window, &frame, screens_beam](u32 beam_lines) {
+        if (screens_beam && amiga_display.planes_held()) {
+            copper_draw.reset();
+            return;
+        }
         const bool drawn_before = copper_draw.drawn();
         const u64 draw_from = __builtin_ia32_rdtsc();
         const bool drew = amiga_display.draw_chipset_if_idle(
             window.columns(), window.height, window.width, frame,
             [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
+        if (screens_beam && amiga_display.planes_held()) {
+            copper_draw.reset();
+            return;
+        }
         if (copper_draw.take_complete()) {
             const u64 present_from = __builtin_ia32_rdtsc();
             const u64 presented = amiga_display.present_chipset_if_idle();

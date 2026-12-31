@@ -16289,12 +16289,14 @@ void a_window_is_composed_with_the_planes_held() {
     CHECK(seen.holds > held);
     CHECK_EQ(seen.depth, 0);
 
-    // A screen that is not shown is composed without a hold.
+    // A planar screen is held in front or not: the screens' copper list
+    // shows the planes of screens behind the front one too.
     const u32 front = r.display.front_screen;
     r.display.front_screen = 0;
     const u32 before = seen.holds;
     r.intuition.move_window_to(window, 20, 40);
-    CHECK_EQ(seen.holds, before);
+    CHECK(seen.holds > before);
+    CHECK_EQ(seen.depth, 0);
     r.display.front_screen = front;
 }
 

@@ -466,6 +466,10 @@ public:
     // draws, the display is not covered and screen is the screen drawn last,
     // of planes that fit the copy, and they are not held. False when somebody
     // draws.
+    // Whether a screen's planes are being composed in place, so the chip
+    // set must not show them.
+    bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
+
     bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         if (!busy_.try_lock(kHolder)) {
             return false;
@@ -599,8 +603,6 @@ private:
         fb_.clear_hole();
         panel_ = Fit{};
     }
-
-    bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
 
     // A watch under way on another processor has read the count already:
     // the first hold waits for it to leave the display.
