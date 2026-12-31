@@ -736,6 +736,17 @@ void Intuition::strg_render(Bus& b, u32 object, u32 data, u32 info, u32 rp) {
                                 back, true, editing});
 }
 
+// Draws the string gadget through the GadgetInfo's RastPort as GM_RENDER
+// does, without a message to the class.
+void Intuition::strg_draw(Bus& b, u32 object, u32 data, u32 info) {
+    const u32 rp = info != 0 ? b.r32(info + ndk::gi_RastPort) : 0;
+    if (rp == 0) {
+        return;
+    }
+    strg_count_text(b, data + strg_Info);
+    strg_render(b, object, data, info, rp);
+}
+
 // GM_GOACTIVE: the text is kept for Esc to put back, and the cursor goes
 // under the pointer, or to the end when ActivateGadget, with no input
 // event, made the gadget active.
@@ -767,7 +778,7 @@ u32 Intuition::strg_go_active(Bus& b, u32 object, u32 data, u32 msg) {
         string_cursor_to(b, object, window, x);
     }
     b.w32(data + strg_State, (b.r32(data + strg_State) | kStrgEditing) & ~kStrgKept);
-    render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+    strg_draw(b, object, data, info);
     return b.ok() ? ndk::GMR_MEACTIVE : ndk::GMR_NOREUSE;
 }
 
@@ -812,7 +823,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
                 return ndk::GMR_REUSE;
             }
             string_cursor_to(b, object, window, x);
-            render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+            strg_draw(b, object, data, info);
         } else if (code == IECODE_RBUTTON) {
             return ndk::GMR_REUSE;
         }
@@ -842,7 +853,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
             } else {
                 restore_undo(b, si);
             }
-            render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+            strg_draw(b, object, data, info);
         }
         return ndk::GMR_MEACTIVE;
     }
@@ -857,7 +868,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
     for (u32 i = 0; i < count; ++i) {
         switch (edit_key(b, object, info, event, csi, typed[i])) {
         case StringKey::Enter:
-            return kept(0x0D, 0);
+            return kept(0, 0);
         case StringKey::Tab:
         case StringKey::BackTab:
             return tab();
@@ -872,7 +883,7 @@ u32 Intuition::strg_handle_input(Bus& b, u32 object, u32 data, u32 msg) {
         }
     }
     if (edited) {
-        render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+        strg_draw(b, object, data, info);
     }
     return ndk::GMR_MEACTIVE;
 }
@@ -887,7 +898,7 @@ void Intuition::strg_go_inactive(Bus& b, u32 object, u32 data, u32 info) {
     if (long_int) {
         normalize_long_int(b, object);
     }
-    render_gadget(b, object, info, ndk::GREDRAW_UPDATE);
+    strg_draw(b, object, data, info);
     if ((state & kStrgKept) != 0 && b.ok()) {
         const u32 si = data + strg_Info;
         const u32 pairs[] = {

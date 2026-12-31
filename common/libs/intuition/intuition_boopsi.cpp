@@ -101,13 +101,11 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
     u32 gadget = w.first_gadget;
     for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;
-        const u32 gflags = b.r16(gadget + ndk::gg_Flags);
         const u32 next = b.r32(gadget + ndk::gg_NextGadget);
         if (!b.ok()) {
             return false;
         }
-        const Rect box = gtype == ndk::GTYP_CUSTOMGADGET && (gflags & ndk::GFLG_DISABLED) == 0 &&
-                                 boopsi_.custom_dispatcher(gadget) != 0
+        const Rect box = gtype == ndk::GTYP_CUSTOMGADGET && boopsi_.custom_dispatcher(gadget) != 0
                              ? resolve_gadget_box(b, w, gadget)
                              : Rect{0, 0, -1, -1};
         if (!in_rect(widened_border_bar(w, box), wx, wy)) {
@@ -141,6 +139,15 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
             free_gadget_info(info);
             return false;
         }
+        const u32 flags_now = b.r16(gadget + ndk::gg_Flags);
+        if (!b.ok()) {
+            free_gadget_info(info);
+            return false;
+        }
+        if ((flags_now & ndk::GFLG_DISABLED) != 0) {
+            free_gadget_info(info);
+            return true;
+        }
         const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         if (event == 0) {
             free_gadget_info(info);
@@ -169,6 +176,10 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
         const u32 go[] = {ndk::GM_GOACTIVE, info, event, event + kTermination, point};
         const ActiveCustom active = custom_;
         custom_result(b, active, send_custom(active, go, 5));
+        if (custom_.gadget == gadget && custom_.info == info) {
+            custom_input(b, x, y, IECODE_NOBUTTON, IEQUALIFIER_LEFTBUTTON,
+                         IECLASS_RAWMOUSE);
+        }
         return true;
     }
     return false;
@@ -352,8 +363,19 @@ bool Intuition::activate_custom(Bus& b, u32 window, u32 gadget) {
         exec_->free_mem(event, kEventBytes + 4);
         return custom_.gadget == gadget;
     }
+    const WindowView w = gadget_view(b, window, gadget);
+    const Rect box = resolve_gadget_box(b, w, gadget);
+    if (!w.ok) {
+        free_gadget_info(info);
+        exec_->free_mem(event, kEventBytes + 4);
+        return false;
+    }
     custom_ = ActiveCustom{window, gadget, info, event};
-    const u32 go[] = {ndk::GM_GOACTIVE, info, 0, event + kTermination, 0};
+    if ((b.r16(gadget + ndk::gg_Activation) & ndk::GACT_IMMEDIATE) != 0) {
+        post_intuimessage(window, ndk::IDCMP_GADGETDOWN, 0, gadget);
+    }
+    const u32 mouse = pack_point(mouse_x_ - w.left - box.x0, mouse_y_ - w.top - box.y0);
+    const u32 go[] = {ndk::GM_GOACTIVE, info, 0, event + kTermination, mouse};
     const ActiveCustom active = custom_;
     custom_result(b, active, send_custom(active, go, 5));
     return custom_.gadget == gadget;
@@ -536,11 +558,12 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
     if (!b.ok()) {
         return 0;
     }
-    const auto notify_id = [&](u32 info, u32 flags) {
-        const u32 pairs[] = {ndk::GA_ID, b.r16(object + ndk::gg_GadgetID)};
+    const auto notify_id = [&](u32 info, u32 flags, bool over) {
+        const u32 id = b.r16(object + ndk::gg_GadgetID);
+        const u32 pairs[] = {ndk::GA_ID, over ? id : 0u - id};
         boopsi_.notify_attrs(object, pairs, 1, info, flags);
     };
-    const auto select = [&](u32 info, bool on) {
+    const auto select = [&](u32 info, bool on, u32 redraw) {
         const u32 flags = b.r16(object + ndk::gg_Flags);
         const bool was = (flags & ndk::GFLG_SELECTED) != 0;
         if (was == on) {
@@ -548,7 +571,7 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
         }
         b.w16(object + ndk::gg_Flags,
               on ? flags | ndk::GFLG_SELECTED : flags & ~ndk::GFLG_SELECTED);
-        render_gadget(b, object, info, ndk::GREDRAW_REDRAW);
+        render_gadget(b, object, info, redraw);
     };
     switch (method) {
     case ndk::OM_NEW: {
@@ -587,9 +610,20 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
         if (b.r32(msg + gpi_IEvent) == 0) {
             return ndk::GMR_NOREUSE;
         }
-        select(info, true);
-        notify_id(info, ndk::OPUF_INTERIM);
+        notify_id(info, ndk::OPUF_INTERIM, true);
         return ndk::GMR_MEACTIVE;
+    }
+    case ndk::GM_HITTEST: {
+        const u32 info = b.r32(msg + 4);
+        const i32 x = static_cast<i16>(b.r16(msg + 8));
+        const i32 y = static_cast<i16>(b.r16(msg + 10));
+        const i32 width = static_cast<i16>(b.r16(object + ndk::gg_Width));
+        const i32 height = static_cast<i16>(b.r16(object + ndk::gg_Height));
+        const WindowView w = gadget_info_view(b, info);
+        const Rect box = w.ok ? resolve_gadget_box(b, w, object) : Rect{0, 0, width - 1, height - 1};
+        return x >= 0 && y >= 0 && x <= box.x1 - box.x0 && y <= box.y1 - box.y0
+                   ? ndk::GMR_GADGETHIT
+                   : 0;
     }
     case ndk::GM_HANDLEINPUT: {
         const u32 info = b.r32(msg + 4);
@@ -599,41 +633,49 @@ u32 Intuition::button_dispatch(u32 cl, u32 object, u32 msg) {
         if (!b.ok()) {
             return ndk::GMR_NOREUSE;
         }
+        const u32 mouse = b.r32(msg + gpi_Mouse);
+        // Ask the object's hit test in the message it already has, so a
+        // subclass may answer it too.
+        const auto over = [&]() {
+            const u32 saved_method = b.r32(msg);
+            const u32 saved_info = b.r32(msg + 4);
+            const u32 saved_event = b.r32(msg + 8);
+            b.w32(msg, ndk::GM_HITTEST);
+            b.w32(msg + 4, info);
+            b.w32(msg + 8, mouse);
+            const u32 hit = boopsi_.do_method(object, msg);
+            b.w32(msg, saved_method);
+            b.w32(msg + 4, saved_info);
+            b.w32(msg + 8, saved_event);
+            return b.ok() && hit == ndk::GMR_GADGETHIT;
+        };
         if (kind == IECLASS_TIMER) {
-            if ((b.r16(object + ndk::gg_Flags) & ndk::GFLG_SELECTED) != 0) {
-                notify_id(info, ndk::OPUF_INTERIM);
-            }
+            const bool on = over();
+            notify_id(info, ndk::OPUF_INTERIM, on);
             return ndk::GMR_MEACTIVE;
         }
         if (kind != IECLASS_RAWMOUSE) {
             return ndk::GMR_MEACTIVE;
         }
         if (code == IECODE_RBUTTON) {
-            select(info, false);
+            select(info, false, ndk::GREDRAW_REDRAW);
             return ndk::GMR_REUSE;
         }
-        i32 x = 0;
-        i32 y = 0;
-        input_point(b, msg, x, y);
-        const i32 width = static_cast<i16>(b.r16(object + ndk::gg_Width));
-        const i32 height = static_cast<i16>(b.r16(object + ndk::gg_Height));
-        const WindowView w = gadget_info_view(b, info);
-        const Rect box = w.ok ? resolve_gadget_box(b, w, object) : Rect{0, 0, width - 1, height - 1};
-        const bool over = x >= 0 && y >= 0 && x <= box.x1 - box.x0 && y <= box.y1 - box.y0;
         if (code == (IECODE_LBUTTON | IECODE_UP_PREFIX)) {
-            select(info, false);
-            if (!over) {
+            const bool on = over();
+            select(info, false, ndk::GREDRAW_UPDATE);
+            notify_id(info, 0, on);
+            if (!on) {
                 return ndk::GMR_NOREUSE;
             }
-            notify_id(info, 0);
             b.w32(b.r32(msg + gpi_Termination), b.r16(object + ndk::gg_GadgetID));
             return ndk::GMR_NOREUSE | ndk::GMR_VERIFY;
         }
-        select(info, over);
+        select(info, over(), ndk::GREDRAW_UPDATE);
         return ndk::GMR_MEACTIVE;
     }
     case ndk::GM_GOINACTIVE:
-        select(b.r32(msg + 4), false);
+        select(b.r32(msg + 4), false, ndk::GREDRAW_REDRAW);
         return 0;
     default:
         return boopsi_.call_super(cl, object, msg);
@@ -1625,11 +1667,19 @@ u32 Intuition::prop_dispatch(u32 cl, u32 object, u32 msg) {
             u32 vpot = g.vpot;
             if ((g.pflags & ndk::FREEHORIZ) != 0 && g.travel_x > 0) {
                 const i32 grab = static_cast<i16>(b.r16(data + prop_GrabX));
-                hpot = pot_from_offset(wx - grab - g.inner.x0, g.travel_x);
+                // A knob that has not moved keeps its pot, which a place
+                // in pixels cannot give back exactly.
+                if (wx - grab != g.knob.x0) {
+                    hpot = pot_from_offset(wx - grab - g.inner.x0, g.travel_x);
+                }
             }
             if ((g.pflags & ndk::FREEVERT) != 0 && g.travel_y > 0) {
                 const i32 grab = static_cast<i16>(b.r16(data + prop_GrabY));
-                vpot = pot_from_offset(wy - grab - g.inner.y0, g.travel_y);
+                // A knob that has not moved keeps its pot, which a place
+                // in pixels cannot give back exactly.
+                if (wy - grab != g.knob.y0) {
+                    vpot = pot_from_offset(wy - grab - g.inner.y0, g.travel_y);
+                }
             }
             if (hpot != g.hpot || vpot != g.vpot) {
                 const u32 top = b.r32(data + prop_Top);

@@ -1745,7 +1745,7 @@ void groupgclass_forwards_render_and_mouse_input() {
     // to it.
     spy.events.clear();
     r.intuition.pointer_event(82, 92, 1, 1, 0, true);
-    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events.size(), 3u);
     CHECK_EQ(spy.events[0].object, m1);
     CHECK_EQ(spy.events[0].method, GM_HITTEST);
     CHECK_EQ(spy.events[0].x, 7);
@@ -1754,6 +1754,10 @@ void groupgclass_forwards_render_and_mouse_input() {
     CHECK_EQ(spy.events[1].method, GM_GOACTIVE);
     CHECK_EQ(spy.events[1].x, 7);
     CHECK_EQ(spy.events[1].y, 2);
+    CHECK_EQ(spy.events[2].object, m1);
+    CHECK_EQ(spy.events[2].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[2].x, 7);
+    CHECK_EQ(spy.events[2].y, 2);
     std::vector<GroupPosted> posts = group_posts(r, window);
     CHECK_EQ(posts.size(), 1u);
     CHECK_EQ(posts[0].cls, IDCMP_GADGETDOWN);
@@ -1841,13 +1845,17 @@ void groupgclass_nested_input_reports_the_outer_group() {
     spy.events.clear();
 
     r.intuition.pointer_event(80, 90, 1, 1, 0, true);
-    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events.size(), 3u);
     CHECK_EQ(spy.events[0].object, member);
     CHECK_EQ(spy.events[0].method, GM_HITTEST);
     CHECK_EQ(spy.events[0].x, 5);
     CHECK_EQ(spy.events[0].y, 5);
     CHECK_EQ(spy.events[1].object, member);
     CHECK_EQ(spy.events[1].method, GM_GOACTIVE);
+    CHECK_EQ(spy.events[2].object, member);
+    CHECK_EQ(spy.events[2].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[2].x, 5);
+    CHECK_EQ(spy.events[2].y, 5);
     std::vector<GroupPosted> posts = group_posts(r, window);
     CHECK_EQ(posts.size(), 1u);
     CHECK_EQ(posts[0].cls, IDCMP_GADGETDOWN);
@@ -2108,19 +2116,18 @@ void the_active_custom_gadget_gets_timer_events() {
     r.intuition.intui_ticks();
     CHECK(seen.inputs.empty());
     r.intuition.pointer_event(75, 75, 1, 1, 0, true);
+    CHECK(seen.inputs == (std::vector<u32>{2}));
     g_now_us += 100000;
     r.intuition.intui_ticks();
-    CHECK_EQ(seen.inputs.size(), 1u);
-    CHECK_EQ(seen.inputs[0], 6u);
+    CHECK(seen.inputs == (std::vector<u32>{2, 6}));
     // At most ten a second.
     r.intuition.intui_ticks();
-    CHECK_EQ(seen.inputs.size(), 1u);
+    CHECK(seen.inputs == (std::vector<u32>{2, 6}));
     r.intuition.pointer_event(75, 75, 0, 0, 1, false);
-    CHECK_EQ(seen.inputs.size(), 2u);
-    CHECK_EQ(seen.inputs[1], 2u);
+    CHECK(seen.inputs == (std::vector<u32>{2, 6, 2}));
     g_now_us += 100000;
     r.intuition.intui_ticks();
-    CHECK_EQ(seen.inputs.size(), 2u);
+    CHECK(seen.inputs == (std::vector<u32>{2, 6, 2}));
 }
 
 // The window's IDCMP_IDCMPUPDATE messages and GADGETUPs, in order.
@@ -2187,13 +2194,15 @@ void buttongclass_repeats_while_held() {
     }
     CHECK_EQ(hear(r, window).updates.size(), 3u);
 
-    // Off the button it shows released and stays quiet; back on, it
-    // repeats again.
+    // Off the button it shows released and still tells its ID, made
+    // negative; back on, it repeats the positive one again.
     r.intuition.pointer_event(150, 120, 1, 0, 0, true);
     CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
     g_now_us += 100000;
     r.intuition.intui_ticks();
-    CHECK_EQ(hear(r, window).updates.size(), 0u);
+    heard = hear(r, window);
+    CHECK_EQ(heard.updates.size(), 1u);
+    CHECK_EQ(heard.updates[0], 0u - 5u);
     r.intuition.pointer_event(76, 76, 1, 0, 0, true);
     CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, GFLG_SELECTED);
 
@@ -2202,15 +2211,17 @@ void buttongclass_repeats_while_held() {
     CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
     heard = hear(r, window);
     CHECK_EQ(heard.updates.size(), 1u);
+    CHECK_EQ(heard.updates[0], 5u);
     CHECK_EQ(heard.gadget_ups, 1u);
     CHECK_EQ(heard.up_code, 5u);
 
-    // Let go off it: nothing.
+    // Let go off it: its negative ID, and no GADGETUP.
     r.intuition.pointer_event(75, 75, 1, 1, 0, true);
     hear(r, window);
     r.intuition.pointer_event(150, 120, 0, 0, 1, true);
     heard = hear(r, window);
-    CHECK_EQ(heard.updates.size(), 0u);
+    CHECK_EQ(heard.updates.size(), 1u);
+    CHECK_EQ(heard.updates[0], 0u - 5u);
     CHECK_EQ(heard.gadget_ups, 0u);
 }
 
@@ -2546,7 +2557,7 @@ void strgclass_edits_its_text_with_keys() {
     CHECK(text_of(r, gadget) == "ac");
     heard = typed(r, window);
     CHECK_EQ(heard.raw_keys, 0u);
-    CHECK(heard.ups == std::vector<u32>{0x0D});
+    CHECK(heard.ups == std::vector<u32>{0});
     CHECK_EQ(heard.updates.size(), 1u);
     if (heard.updates.size() == 1) {
         const auto& pairs = heard.updates[0];
@@ -2556,10 +2567,11 @@ void strgclass_edits_its_text_with_keys() {
                                                                 si_Buffer))) != pairs.end());
     }
 
-    // The keys go to the window again, the release of Return first.
+    // The keys go to the window again; the release of Return is swallowed.
     r.intuition.raw_key(kKeyReturn | kKeyUp, 0);
+    CHECK_EQ(typed(r, window).raw_keys, 0u);
     tap(r, kKeyA);
-    CHECK_EQ(typed(r, window).raw_keys, 3u);
+    CHECK_EQ(typed(r, window).raw_keys, 2u);
     CHECK(text_of(r, gadget) == "ac");
 }
 
@@ -2591,7 +2603,7 @@ void an_integer_strgclass_ends_with_its_number() {
     const u32 si = r.get32(gadget + gg_SpecialInfo);
     CHECK_EQ(r.get32(si + si_LongInt), 42u);
     const Typed heard = typed(r, window);
-    CHECK(heard.ups == std::vector<u32>{0x0D});
+    CHECK(heard.ups == std::vector<u32>{0});
     CHECK_EQ(heard.updates.size(), 1u);
     if (heard.updates.size() == 1) {
         const auto& pairs = heard.updates[0];
@@ -2708,7 +2720,7 @@ void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
     CHECK(text_of(r, first).size() == 2u);
     CHECK(text_of(r, second).find('c') != std::string::npos);
     tap(r, kKeyReturn);
-    CHECK(typed(r, window).ups == std::vector<u32>{0x0D});
+    CHECK(typed(r, window).ups == std::vector<u32>{0});
 }
 
 // A gadget that passes the input on as soon as it gets it, a thousand
@@ -3530,8 +3542,8 @@ void input_that_comes_during_a_gadget_method_waits_for_it() {
         CHECK_EQ(s.max_depth, 1u);
         CHECK_EQ(s.timers, 0u);
         CHECK(!s.info_freed);
-        // The move came after, unless the gadget had gone.
-        CHECK_EQ(s.calls, remove_self ? 1u : 2u);
+        // The moves came after, unless the gadget had gone.
+        CHECK_EQ(s.calls, remove_self ? 1u : 3u);
         if (remove_self) {
             // Its GadgetInfo and InputEvent are given back once it returned.
             CHECK_EQ(r.exec.free_bytes(), before);
@@ -3631,11 +3643,12 @@ void with_an_input_task_events_wait_for_it_in_order() {
 
     r.intuition.run_input();
     CHECK(!r.intuition.input_pending());
-    // Hit test and activation, one move, one timer event, the release and
-    // the end of the gadget's input.
+    // Hit test and activation, the move at once, one move, one timer
+    // event, the release and the end of the gadget's input.
     CHECK(seen.methods == (std::vector<u32>{GM_HITTEST, GM_GOACTIVE, GM_HANDLEINPUT,
-                                             GM_HANDLEINPUT, GM_HANDLEINPUT, GM_GOINACTIVE}));
-    CHECK(seen.inputs == (std::vector<u32>{2, 6, 2}));
+                                             GM_HANDLEINPUT, GM_HANDLEINPUT, GM_HANDLEINPUT,
+                                             GM_GOINACTIVE}));
+    CHECK(seen.inputs == (std::vector<u32>{2, 2, 6, 2}));
 }
 
 }

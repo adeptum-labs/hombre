@@ -541,13 +541,16 @@ public:
     void pointer_event(i32 x, i32 y, u8 buttons, u8 pressed, u8 released, bool moved);
     // The shown mode's pixels of a position in pixels of screen, from its
     // top left corner, clamped to the display; false for an unknown screen.
+    // helper: feeds input
     bool pointer_from_screen(u32 screen, i32& x, i32& y) const;
     // The shown mode's pixels of a move of x and y in pixels of screen from
     // the pointer at from_x and from_y in shown mode pixels, clamped to the
     // display; false for an unknown screen.
+    // helper: feeds input
     bool pointer_move_from_screen(u32 screen, i32 from_x, i32 from_y, i32& x, i32& y) const;
     // The shown mode's pixels of a tablet value in range on each axis over
     // the whole view; false when a range is zero.
+    // helper: feeds input
     bool pointer_from_tablet(u16 range_x, u16 range_y, u16 value_x, u16 value_y,
                              i32& x, i32& y) const;
 
@@ -703,6 +706,13 @@ private:
         u32 gadget = 0;
         u32 info = 0;
         u32 event = 0;
+    };
+    // The raw key a custom gadget took while ending itself, whose key-up
+    // is dropped while its requester is still up, or for a window gadget.
+    struct SwallowUp {
+        u16 code = 0;
+        u32 window = 0;
+        u32 requester = 0;
     };
 
     // An event queued for the input task.
@@ -1829,6 +1839,7 @@ private:
     // strgclass's box, drawing and editing.
     Rect strg_box(native::Bus& b, u32 object, u32 info);
     void strg_render(native::Bus& b, u32 object, u32 data, u32 info, u32 rp);
+    void strg_draw(native::Bus& b, u32 object, u32 data, u32 info);
     u32 strg_go_active(native::Bus& b, u32 object, u32 data, u32 msg);
     u32 strg_handle_input(native::Bus& b, u32 object, u32 data, u32 msg);
     void strg_go_inactive(native::Bus& b, u32 object, u32 data, u32 info);
@@ -1934,6 +1945,7 @@ private:
     u32 pressed_gadget_screen_ = 0;
     GadgetKind pressed_gadget_ = GadgetKind::None;
     ActiveCustom custom_;
+    SwallowUp swallow_up_;
     // How many methods to the active gadget are running, and the
     // GadgetInfos and InputEvents of gadgets let go meanwhile.
     u32 custom_calls_ = 0;

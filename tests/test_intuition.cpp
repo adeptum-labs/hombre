@@ -13902,9 +13902,9 @@ void auto_request_answers_by_the_flag_class_that_came() {
 
 // A gadgetclass subclass dispatcher in 68000 code, at kData + 0x1C00: hit
 // on GM_HITTEST, counts GM_RENDER at kData + 0x1F00, stays active on
-// GM_GOACTIVE, and ends GM_HANDLEINPUT with GMR_NOREUSE | GMR_VERIFY and
-// termination 7. Any other method goes to the superclass, as
-// DoSuperMethod does.
+// GM_GOACTIVE, ends a release (code 0xE8) in GM_HANDLEINPUT with
+// GMR_NOREUSE | GMR_VERIFY and termination 7, and stays active on other
+// input. Any other method goes to the superclass, as DoSuperMethod does.
 constexpr u32 kDispatcher = kData + 0x1C00;
 constexpr u32 kRenders = kData + 0x1F00;
 
@@ -13918,7 +13918,11 @@ void put_dispatcher(GfxRig& r) {
         0x7000, 0x4E75,                  // moveq #0,d0; rts
         0x0C80, 0x0000, 0x0002, 0x6604,  // cmpi.l #GM_GOACTIVE,d0; bne.s
         0x7000, 0x4E75,                  // moveq #GMR_MEACTIVE,d0; rts
-        0x0C80, 0x0000, 0x0003, 0x660C,  // cmpi.l #GM_HANDLEINPUT,d0; bne.s
+        0x0C80, 0x0000, 0x0003, 0x661C,  // cmpi.l #GM_HANDLEINPUT,d0; bne.s
+        0x2069, 0x0008,                  // movea.l 8(a1),a0: the event
+        0x0C68, 0x00E8, 0x0006,          // cmpi.w #0xE8,6(a0): a release?
+        0x6704,                          // beq.s end
+        0x7000, 0x4E75,                  // moveq #GMR_MEACTIVE,d0; rts
         0x2069, 0x000C,                  // movea.l 12(a1),a0: the termination
         0x7007, 0x2080,                  // moveq #7,d0; move.l d0,(a0)
         0x700A, 0x4E75,                  // moveq #NOREUSE|VERIFY,d0; rts

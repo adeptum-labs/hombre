@@ -75,6 +75,7 @@ inline constexpr u32 ie_Qualifier = 8;
 inline constexpr u32 ie_TimeStamp = 14;
 inline constexpr u32 IECLASS_RAWKEY = 1;
 inline constexpr u32 IECLASS_RAWMOUSE = 2;
+inline constexpr u32 IECODE_NOBUTTON = 0xFF;
 inline constexpr u32 IECLASS_TIMER = 6;
 inline constexpr u32 IECLASS_GADGETDOWN = 7;
 inline constexpr u32 IECLASS_GADGETUP = 8;

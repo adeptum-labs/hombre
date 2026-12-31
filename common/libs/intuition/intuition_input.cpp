@@ -35,7 +35,6 @@ namespace {
 
 // struct InputEvent (devices/inputevent.h) and the mouse codes a custom
 // gadget gets.
-constexpr u32 IECODE_NOBUTTON = 0xFF;
 constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
 
 }
@@ -783,8 +782,13 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
             }
             if (!reuse) {
                 if (custom_.gadget != 0 && (released & kMouseLeft) != 0) {
+                    const u32 active = custom_.gadget;
+                    const u32 info = custom_.info;
                     custom_input(b, x, y, IECODE_LBUTTON | IECODE_UP_PREFIX, 0,
                                  IECLASS_RAWMOUSE);
+                    if (custom_.gadget == active && custom_.info == info) {
+                        custom_input(b, x, y, IECODE_NOBUTTON, 0, IECLASS_RAWMOUSE);
+                    }
                 }
                 return;
             }
@@ -1290,11 +1294,30 @@ bool Intuition::typed_character(u16 code, u16 qualifier, u8& character) {
 }
 
 void Intuition::raw_key_now(u16 code, u16 qualifier) {
+    // A key a gadget took as it ended itself has its release swallowed
+    // while its requester stays up, or when it was a window gadget.
+    if ((code & IECODE_UP_PREFIX) == 0) {
+        swallow_up_ = SwallowUp{};
+    } else if (swallow_up_.code == (code & ~IECODE_UP_PREFIX)) {
+        Bus b(*machine_);
+        Block block;
+        const bool held = swallow_up_.requester == 0 ||
+                          active_request(b, swallow_up_.window, swallow_up_.requester, block);
+        if (held) {
+            return;
+        }
+    }
     // An active BOOPSI gadget takes every key but those that change the
     // screen in front, as a string gadget edits with them.
     if (custom_.gadget != 0 && window_open(custom_.window) && !is_screen_key(code, qualifier)) {
         Bus b(*machine_);
+        const u32 gadget = custom_.gadget;
+        const u32 window = custom_.window;
+        const u32 requester = gadget_request(b, window, gadget).requester;
         custom_input(b, mouse_x_, mouse_y_, code, qualifier, IECLASS_RAWKEY);
+        if ((code & IECODE_UP_PREFIX) == 0 && custom_.gadget != gadget) {
+            swallow_up_ = SwallowUp{static_cast<u16>(code), window, requester};
+        }
         return;
     }
     if (take_command_key(code, qualifier)) {

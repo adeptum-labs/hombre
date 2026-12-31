@@ -240,6 +240,7 @@ struct SeenInput {
     u32 event_class = 0;
     u32 event_code = 0;
     u32 abort = 0;
+    u32 event_pointer = 0;
 };
 
 struct InputSpy {
@@ -259,6 +260,7 @@ struct InputSpy {
     u32 wheel_requester = 0;
     i32 wheel_x = 0;
     i32 wheel_y = 0;
+    u32 end_key = 0;
 };
 
 i32 signed_word(u32 value) {
@@ -304,6 +306,8 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
             const u32 event = b.r32(msg + 8);
             seen.event_class = b.r8(event + 4);
             seen.event_code = b.r16(event + 6);
+        } else {
+            seen.event_pointer = b.r32(msg + 8);
         }
     } else {
         seen.abort = b.r32(msg + 8);
@@ -324,7 +328,14 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     }
     const bool release = seen.event_class == 2 && seen.event_code == 0xE8;
     u32 result = GMR_MEACTIVE;
-    if (release && s.verify_release) {
+    if (method == GM_HANDLEINPUT && s.end_key != 0 && seen.event_class == 1 &&
+        seen.event_code == s.end_key) {
+        const u32 termination = b.r32(msg + 12);
+        if (termination != 0) {
+            b.w32(termination, s.termination);
+        }
+        result = GMR_NOREUSE | GMR_VERIFY;
+    } else if (release && s.verify_release) {
         const u32 termination = b.r32(msg + 12);
         if (termination != 0) {
             b.w32(termination, s.termination);
@@ -333,7 +344,7 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
     } else if (release && s.noreuse_release) {
         result = GMR_NOREUSE;
     }
-    if (s.end_requester != 0) {
+    if (s.end_requester != 0 && (method != GM_HANDLEINPUT || release)) {
         const u32 requester = s.end_requester;
         s.end_requester = 0;
         s.rig->cpu().a[0] = requester;
@@ -344,6 +355,55 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return s.hit ? GMR_GADGETHIT : 0;
     }
     return result;
+}
+
+struct TracedMethod {
+    u32 method = 0;
+    u32 first = 0;
+    u32 second = 0;
+    bool operator==(const TracedMethod&) const = default;
+};
+
+struct ButtonTrace {
+    GfxRig* rig = nullptr;
+    Boopsi* boopsi = nullptr;
+    std::vector<TracedMethod> methods;
+};
+
+u32 button_trace_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
+    ButtonTrace& s = *static_cast<ButtonTrace*>(ctx);
+    native::Bus b(s.rig->machine);
+    const u32 method = b.r32(msg);
+    TracedMethod traced{method, 0, 0};
+    switch (method) {
+    case GM_GOACTIVE:
+    case GM_HANDLEINPUT: {
+        const u32 event = b.r32(msg + 8);
+        if (event != 0) {
+            traced.first = b.r8(event + 4);
+            traced.second = b.r16(event + 6);
+        }
+        break;
+    }
+    case GM_RENDER:
+        traced.first = b.r32(msg + 12);
+        break;
+    case OM_NOTIFY: {
+        const u32 list = b.r32(msg + 4);
+        traced.first = b.r32(msg + 12);
+        if (list != 0 && b.r32(list) == GA_ID) {
+            traced.second = b.r32(list + 4);
+        }
+        break;
+    }
+    case GM_GOINACTIVE:
+        traced.first = b.r32(msg + 8);
+        break;
+    default:
+        break;
+    }
+    s.methods.push_back(traced);
+    return s.boopsi->call_super(cl, object, msg);
 }
 
 u32 spy_gadget(RequesterRig& q, InputSpy& spy, const char* name,
@@ -1945,7 +2005,7 @@ void a_requester_custom_gadget_takes_input_at_its_origin() {
     q.press(35, 24);
     CHECK(r.intuition.gadget_active(gadget));
     q.hears(IDCMP_GADGETDOWN, gadget);
-    CHECK_EQ(spy.events.size(), 2u);
+    CHECK_EQ(spy.events.size(), 3u);
     CHECK_EQ(spy.events[0].method, GM_HITTEST);
     CHECK_EQ(spy.events[0].requester, q.req);
     CHECK_EQ(spy.events[0].x, 5);
@@ -1954,27 +2014,32 @@ void a_requester_custom_gadget_takes_input_at_its_origin() {
     CHECK_EQ(spy.events[1].requester, q.req);
     CHECK_EQ(spy.events[1].x, 5);
     CHECK_EQ(spy.events[1].y, 4);
-
-    q.move(37, 25);
-    CHECK_EQ(spy.events.size(), 3u);
     CHECK_EQ(spy.events[2].method, GM_HANDLEINPUT);
-    CHECK_EQ(spy.events[2].x, 7);
-    CHECK_EQ(spy.events[2].y, 5);
+    CHECK_EQ(spy.events[2].x, 5);
+    CHECK_EQ(spy.events[2].y, 4);
     CHECK_EQ(spy.events[2].event_class, 2u);
     CHECK_EQ(spy.events[2].event_code, 0xFFu);
+
+    q.move(37, 25);
+    CHECK_EQ(spy.events.size(), 4u);
+    CHECK_EQ(spy.events[3].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[3].x, 7);
+    CHECK_EQ(spy.events[3].y, 5);
+    CHECK_EQ(spy.events[3].event_class, 2u);
+    CHECK_EQ(spy.events[3].event_code, 0xFFu);
 
     q.release(35, 24);
     q.hears(IDCMP_GADGETUP, gadget, 0x42);
     q.hears_nothing();
     CHECK(!r.intuition.gadget_active(gadget));
-    CHECK_EQ(spy.events.size(), 5u);
-    CHECK_EQ(spy.events[3].method, GM_HANDLEINPUT);
-    CHECK_EQ(spy.events[3].x, 5);
-    CHECK_EQ(spy.events[3].y, 4);
-    CHECK_EQ(spy.events[3].event_class, 2u);
-    CHECK_EQ(spy.events[3].event_code, 0xE8u);
-    CHECK_EQ(spy.events[4].method, GM_GOINACTIVE);
-    CHECK_EQ(spy.events[4].abort, 0u);
+    CHECK_EQ(spy.events.size(), 6u);
+    CHECK_EQ(spy.events[4].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[4].x, 5);
+    CHECK_EQ(spy.events[4].y, 4);
+    CHECK_EQ(spy.events[4].event_class, 2u);
+    CHECK_EQ(spy.events[4].event_code, 0xE8u);
+    CHECK_EQ(spy.events[5].method, GM_GOINACTIVE);
+    CHECK_EQ(spy.events[5].abort, 0u);
     CHECK_EQ(spy.goinactive_count, 1u);
     CHECK_EQ(spy.abort_count, 0u);
     CHECK(r.get32(q.req + 32) != 0);
@@ -2011,16 +2076,20 @@ void a_requester_custom_gadget_dragged_off_stays_inactive() {
     q.move(5, 5);
     q.release(5, 5);
     CHECK(!r.intuition.gadget_active(gadget));
-    CHECK_EQ(spy.events.size(), 5u);
+    CHECK_EQ(spy.events.size(), 6u);
     CHECK_EQ(spy.events[2].method, GM_HANDLEINPUT);
-    CHECK_EQ(spy.events[2].x, -25);
-    CHECK_EQ(spy.events[2].y, -15);
+    CHECK_EQ(spy.events[2].x, 5);
+    CHECK_EQ(spy.events[2].y, 4);
+    CHECK_EQ(spy.events[2].event_code, 0xFFu);
     CHECK_EQ(spy.events[3].method, GM_HANDLEINPUT);
     CHECK_EQ(spy.events[3].x, -25);
     CHECK_EQ(spy.events[3].y, -15);
-    CHECK_EQ(spy.events[3].event_code, 0xE8u);
-    CHECK_EQ(spy.events[4].method, GM_GOINACTIVE);
-    CHECK_EQ(spy.events[4].abort, 0u);
+    CHECK_EQ(spy.events[4].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[4].x, -25);
+    CHECK_EQ(spy.events[4].y, -15);
+    CHECK_EQ(spy.events[4].event_code, 0xE8u);
+    CHECK_EQ(spy.events[5].method, GM_GOINACTIVE);
+    CHECK_EQ(spy.events[5].abort, 0u);
     CHECK_EQ(spy.goinactive_count, 1u);
     CHECK_EQ(spy.abort_count, 0u);
     CHECK(r.get32(q.req + 32) != 0);
@@ -2304,6 +2373,248 @@ void a_requester_may_end_during_a_refresh() {
     CHECK_EQ(r.get32(window_layer + ly_Lock + kSemaphoreOwner), 0u);
 }
 
+// buttongclass as on 3.1: the press tells its ID and shows nothing; the
+// 0xFF event asks its hit test and shows it selected; each timer asks
+// again and tells the ID, negative off the gadget; the release shows it
+// unselected, tells the ID and reports GADGETUP with it; let go off, it
+// tells the negative ID and no GADGETUP.
+void a_button_traces_its_press_ticks_and_releases() {
+    RequesterRig q(IDCMP_GADGETUP | IDCMP_GADGETDOWN | RequesterRig::kReqSet |
+                   RequesterRig::kReqClear);
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    ButtonTrace trace;
+    trace.rig = &r;
+    trace.boopsi = &bo;
+    const u32 cl = bo.make_native_class("buttontraceclass", bo.find_class_named("buttongclass"), 0,
+                                        button_trace_dispatch, &trace);
+    CHECK(cl != 0);
+    const u32 button = bo.new_object(
+        cl, 0, r.tags(kData + 0x700, {{GA_Left, 115}, {GA_Top, 20}, {GA_Width, 40},
+                                      {GA_Height, 14}, {GA_ID, 5}, {GA_Immediate, 1},
+                                      {GA_RelVerify, 1}, {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, button);
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 1000000;
+    r.intuition.intui_ticks();
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    trace.methods.clear();
+
+    const TracedMethod kHit{GM_HITTEST, 0, 0};
+    const TracedMethod kGo{GM_GOACTIVE, 2, 0x68};
+    const TracedMethod kNotify{OM_NOTIFY, OPUF_INTERIM, 5};
+    const TracedMethod kNotifyOff{OM_NOTIFY, OPUF_INTERIM, 0u - 5u};
+    const TracedMethod kMove{GM_HANDLEINPUT, 2, 0xFF};
+    const TracedMethod kTimer{GM_HANDLEINPUT, 6, 0xFF};
+    const TracedMethod kRender{GM_RENDER, 2, 0};
+    const TracedMethod kRelease{GM_HANDLEINPUT, 2, 0xE8};
+    const TracedMethod kFinal{OM_NOTIFY, 0, 5};
+    const TracedMethod kFinalOff{OM_NOTIFY, 0, 0u - 5u};
+    const TracedMethod kInactive{GM_GOINACTIVE, 0, 0};
+
+    q.press(115, 20);
+    q.hears(IDCMP_GADGETDOWN, button, 0);
+    CHECK(trace.methods ==
+          (std::vector<TracedMethod>{kHit, kGo, kNotify, kMove, kHit, kRender}));
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, GFLG_SELECTED);
+
+    trace.methods.clear();
+    g_fake_time_us += 100000;
+    r.intuition.intui_ticks();
+    CHECK(trace.methods == (std::vector<TracedMethod>{kTimer, kHit, kNotify}));
+
+    trace.methods.clear();
+    q.move(115, 70);
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
+    CHECK(trace.methods == (std::vector<TracedMethod>{kMove, kHit, kRender}));
+    trace.methods.clear();
+    g_fake_time_us += 100000;
+    r.intuition.intui_ticks();
+    CHECK(trace.methods == (std::vector<TracedMethod>{kTimer, kHit, kNotifyOff}));
+
+    trace.methods.clear();
+    q.move(115, 20);
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, GFLG_SELECTED);
+    CHECK(trace.methods == (std::vector<TracedMethod>{kMove, kHit, kRender}));
+    trace.methods.clear();
+    q.release(115, 20);
+    q.hears(IDCMP_GADGETUP, button, 5);
+    q.hears_nothing();
+    CHECK(trace.methods ==
+          (std::vector<TracedMethod>{kRelease, kHit, kRender, kFinal, kInactive}));
+
+    trace.methods.clear();
+    q.press(115, 20);
+    q.hears(IDCMP_GADGETDOWN, button, 0);
+    trace.methods.clear();
+    q.move(115, 70);
+    q.release(115, 70);
+    q.hears_nothing();
+    CHECK(trace.methods == (std::vector<TracedMethod>{kMove, kHit, kRender, kRelease, kHit,
+                                                       kFinalOff, kInactive}));
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    bo.dispose_object(button);
+    g_fake_time_us = 0;
+}
+
+// A button let go over itself after leaving and returning reports
+// GADGETUP; let go off it, it reports nothing more than the press did.
+void a_button_released_after_leaving_and_returning_gets_up() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    const u32 button = bo.new_object(
+        bo.find_class_named("buttongclass"), 0,
+        r.tags(kData + 0x700, {{GA_Left, 115}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14},
+                               {GA_ID, 5}, {GA_Immediate, 1}, {GA_RelVerify, 1},
+                               {TAG_DONE, 0}}));
+    CHECK(button != 0);
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, button);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+
+    q.press(115, 20);
+    q.hears(IDCMP_GADGETDOWN, button, 0);
+    q.move(115, 70);
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
+    q.move(115, 20);
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, GFLG_SELECTED);
+    q.release(115, 20);
+    q.hears(IDCMP_GADGETUP, button, 5);
+    q.hears_nothing();
+
+    q.press(115, 20);
+    q.hears(IDCMP_GADGETDOWN, button, 0);
+    q.move(115, 70);
+    q.release(115, 70);
+    q.hears_nothing();
+    CHECK_EQ(r.get16(button + gg_Flags) & GFLG_SELECTED, 0u);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    bo.dispose_object(button);
+}
+
+// A disabled custom gadget is asked whether it is hit, and then takes no
+// input and hides the click from the gadgets behind it.
+void a_disabled_custom_gadget_is_asked_but_not_activated() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    InputSpy under_spy;
+    InputSpy spy;
+    const u32 under = spy_gadget(
+        q, under_spy, "requesterdisabledunder",
+        {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14}});
+    const u32 gadget = spy_gadget(
+        q, spy, "requesterdisabled",
+        {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14}, {GA_Disabled, 1}});
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, under);
+    attach_requester_gadget(q, gadget);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+
+    q.press(35, 24);
+    q.hears_nothing();
+    CHECK_EQ(spy.events.size(), 1u);
+    CHECK_EQ(spy.events[0].method, GM_HITTEST);
+    CHECK(under_spy.events.empty());
+    CHECK(!r.intuition.gadget_active(gadget));
+    CHECK(!r.intuition.gadget_active(under));
+    q.release(35, 24);
+    q.hears_nothing();
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+    r.intuition.boopsi().dispose_object(under);
+}
+
+// ActivateGadget gives the custom gadget the pointer relative to itself
+// and, with GACT_IMMEDIATE, posts GADGETDOWN; no 0xFF event follows.
+void activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown() {
+    RequesterRig q(IDCMP_GADGETUP | IDCMP_GADGETDOWN | RequesterRig::kReqSet |
+                   RequesterRig::kReqClear);
+    GfxRig& r = q.r;
+    InputSpy spy;
+    const u32 gadget = spy_gadget(
+        q, spy, "activatemousespy",
+        {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14}, {GA_Immediate, 1}});
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, gadget);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+
+    r.intuition.pointer_event(120, 100, 0, 0, 0, true);
+    r.cpu().a[0] = gadget;
+    r.cpu().a[1] = q.window;
+    r.cpu().a[2] = 0;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
+    q.hears(IDCMP_GADGETDOWN, gadget, 0);
+    q.hears_nothing();
+    CHECK(r.intuition.gadget_active(gadget));
+    CHECK_EQ(spy.events.size(), 1u);
+    CHECK_EQ(spy.events[0].method, GM_GOACTIVE);
+    CHECK_EQ(spy.events[0].x, 20);
+    CHECK_EQ(spy.events[0].y, 10);
+    CHECK_EQ(spy.events[0].event_pointer, 0u);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// A key that a custom gadget takes while ending itself has its key-up
+// swallowed while its requester stays, and delivered to the window when
+// the requester ended.
+void a_return_key_up_follows_its_requester() {
+    for (const bool ends : {false, true}) {
+        RequesterRig q(IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_RAWKEY |
+                       RequesterRig::kReqSet | RequesterRig::kReqClear);
+        GfxRig& r = q.r;
+        InputSpy spy;
+        spy.end_key = 0x44;
+        spy.termination = 0x66;
+        const u32 gadget = spy_gadget(
+            q, spy, ends ? "returnendspy" : "returnstayspy",
+            {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14},
+             {GA_RelVerify, 1}, {GA_EndGadget, ends ? 1u : 0u}});
+        const u32 first = r.get32(q.req + 16);
+        attach_requester_gadget(q, gadget);
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        q.press(35, 24);
+        CHECK(r.intuition.gadget_active(gadget));
+
+        r.intuition.raw_key(0x44, 0);
+        q.hears(IDCMP_GADGETUP, gadget, 0x66);
+        if (ends) {
+            q.hears(RequesterRig::kReqClear, 0);
+        }
+        CHECK(!r.intuition.gadget_active(gadget));
+        r.intuition.raw_key(0x44 | 0x80, 0);
+        if (ends) {
+            q.hears(IDCMP_RAWKEY, 0, 0x44 | 0x80);
+        } else {
+            q.hears_nothing();
+            q.end(q.req);
+            q.hears(RequesterRig::kReqClear, 0);
+        }
+        r.put32(q.req + 16, first);
+        r.intuition.boopsi().dispose_object(gadget);
+    }
+}
+
 }
 
 int main() {
@@ -2349,5 +2660,10 @@ int main() {
     a_requester_is_active_once();
     a_window_takes_many_requesters();
     a_requester_may_end_during_a_refresh();
+    a_button_traces_its_press_ticks_and_releases();
+    a_button_released_after_leaving_and_returning_gets_up();
+    a_disabled_custom_gadget_is_asked_but_not_activated();
+    activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown();
+    a_return_key_up_follows_its_requester();
     return check::finish("test_intuition_requester");
 }
