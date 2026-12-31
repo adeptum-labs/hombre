@@ -120,6 +120,15 @@ struct ArrowReport {
 
 enum class StringKey : u8;
 
+// A key as string editing takes it: the raw code and qualifier, and the
+// bytes the keymap makes of it without the Amiga keys.
+struct TypedKey {
+    u32 raw = 0;
+    u32 qualifier = 0;
+    u8 bytes[8] = {};
+    u32 count = 0;
+};
+
 class Intuition {
 public:
     using WindowHook = void (*)(void* ctx, u32 window);
@@ -1780,8 +1789,7 @@ private:
     void end_string(bool verify, u16 code);
     // Edits a plain string gadget with a raw key as 3.1 does.
     void string_raw_key(u16 code, u16 qualifier);
-    // Edits a string gadget with a raw key: the cursor, Backspace and Del
-    // with Shift, Right Amiga with X and Q, control codes, and the keymap.
+    // Edits a string gadget with a raw key as 3.1 does.
     StringKey edit_raw(native::Bus& b, u32 gadget, u32 window, u32 info, u32 event, u16 code,
                        u16 qualifier);
     // Edits a string gadget with a typed byte, through the hook of
@@ -1789,6 +1797,10 @@ private:
     // put in beep when it is given, else done here.
     StringKey edit_key(native::Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte,
                        bool* beep = nullptr);
+    StringKey run_edit_hook(native::Bus& b, u32 gadget, u32 info, u32 event,
+                            const TypedKey* raw, u8 character, u8 cursor, bool* beep);
+    TypedKey typed_key(u32 code, u32 qualifier, u8 character) const;
+    void beep_edited(native::Bus& b, u32 info);
     // What Intuition's own editing hook does with a key.
     static u32 default_edit_hook(void* ctx, u32 hook, u32 work, u32 command);
     Rect string_text_box(native::Bus& b, u32 window, u32 gadget);

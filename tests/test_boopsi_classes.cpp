@@ -2767,6 +2767,8 @@ void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
 // Backspace and Del with Shift, control codes, Right Amiga X and Q, other
 // Amiga letters, Alt, the keys that do nothing, full and integer beeps,
 // NumChars, LongInt and the selected flag.
+// A hook of SetEditHook is called once for every key pressed, with its
+// event, and one that passes it on to the hook before changes nothing.
 void string_gadgets_edit_raw_keys_as_31_does() {
     struct RawCase {
         const char* start;
@@ -2814,7 +2816,9 @@ void string_gadgets_edit_raw_keys_as_31_does() {
         {"-1", 2, kKeyMinus, 0, "-1", 2, 1, true, -1},
         {"-", 1, kKey1, 0, "-1", 2, 0, true, -1},
     };
-    for (const bool strgclass : {false, true}) {
+    for (const u32 kind : {0u, 1u, 2u, 3u}) {
+        const bool strgclass = (kind & 1) != 0;
+        const bool hooked = (kind & 2) != 0;
         GfxRig r;
         KeymapLibrary keymaps;
         CHECK(keymaps.init(r.machine, r.exec));
@@ -2839,6 +2843,34 @@ void string_gadgets_edit_raw_keys_as_31_does() {
         r.cpu().a[0] = 0u - intuition_lvo::DisplayBeep;
         r.cpu().d[0] = kPatch;
         CHECK(r.result(Base::Exec, exec_lvo::SetFunction) != 0);
+        constexpr u32 kHook = kData + 0x4200;
+        constexpr u32 kHookCode = kData + 0x4220;
+        constexpr u32 kCalls = kData + 0x4280;
+        constexpr u32 kSeenCode = kData + 0x4284;
+        constexpr u32 kSeenEvent = kData + 0x4288;
+        u32 own = 0;
+        if (hooked) {
+            r.put32(kHook + 8, kHookCode);
+            r.cpu().a[0] = kHook;
+            own = r.result(Base::Intuition, intuition_lvo::SetEditHook);
+            CHECK(own != 0);
+            // addq.l #1,kCalls; move.w sgw_Code(a2),kSeenCode; movea.l
+            // sgw_IEvent(a2),a0; move.l ie_Class(a0),kSeenEvent; then on to
+            // the hook there was.
+            const u16 hook[] = {0x52B9, static_cast<u16>(kCalls >> 16),
+                                static_cast<u16>(kCalls),
+                                0x33EA, 0x0018, static_cast<u16>(kSeenCode >> 16),
+                                static_cast<u16>(kSeenCode),
+                                0x206A, 0x0014,
+                                0x23E8, 0x0004, static_cast<u16>(kSeenEvent >> 16),
+                                static_cast<u16>(kSeenEvent),
+                                0x207C, static_cast<u16>(own >> 16), static_cast<u16>(own),
+                                0x2F28, 0x0008, 0x4E75};
+            for (u32 n = 0; n < sizeof hook / sizeof hook[0]; ++n) {
+                r.put16(kHookCode + n * 2, hook[n]);
+            }
+            r.jit.flush();
+        }
         const auto active = [&] {
             return strgclass ? r.intuition.gadget_has_keys() : r.intuition.string_active();
         };
@@ -2861,7 +2893,12 @@ void string_gadgets_edit_raw_keys_as_31_does() {
         for (const RawCase& c : cases) {
             load(c.start, c.cursor, c.long_int);
             r.put32(kBeeps, 0);
+            r.put32(kCalls, 0);
             tap(r, c.key, c.qualifier);
+            if (hooked) {
+                CHECK_EQ(r.get32(kCalls), 1u);
+                CHECK_EQ(r.get32(kSeenEvent), 0x01000000u | c.key);
+            }
             CHECK(text_of(r, gadget) == c.text);
             CHECK_EQ(r.get16(si + si_NumChars), static_cast<u32>(std::strlen(c.text)));
             CHECK_EQ(r.get16(si + si_BufferPos), c.after);
@@ -2880,6 +2917,25 @@ void string_gadgets_edit_raw_keys_as_31_does() {
         CHECK(r.read_str(buffer) == std::string("a\xB9" "b"));
         CHECK_EQ(r.get16(si + si_BufferPos), 2u);
         CHECK_EQ(r.get32(kBeeps), 0u);
+
+        if (hooked) {
+            // The Code is the character of a key that gives one, else 0.
+            CHECK_EQ(r.get16(kSeenCode), 0xB9u);
+            tap(r, kKeyLeft);
+            CHECK_EQ(r.get16(kSeenCode), 0u);
+            // A Code the hook changes is what is typed.
+            load("ab", 1, false);
+            const u16 changes[] = {0x357C, 0x005A, 0x0018,  // move.w #'Z',sgw_Code(a2)
+                                   0x4E71, 0x4E71, 0x4E71, 0x4E71};
+            for (u32 n = 0; n < 7; ++n) {
+                r.put16(kHookCode + n * 2, changes[n]);
+            }
+            r.jit.flush();
+            tap(r, kKeyA);
+            CHECK(text_of(r, gadget) == "aZb");
+            r.cpu().a[0] = own;
+            CHECK_EQ(r.result(Base::Intuition, intuition_lvo::SetEditHook), kHook);
+        }
 
         // Return ends the editing and clears the selected look.
         tap(r, kKeyReturn);

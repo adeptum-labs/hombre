@@ -368,32 +368,38 @@ void store_edited(Bus& b, u32 si, const EditedText& t) {
     b.w8(t.buffer + t.count, 0);
     b.w16(si + ndk::si_NumChars, t.count);
     b.w16(si + ndk::si_BufferPos, t.pos);
+    if (t.pos == 0) {
+        b.w16(si + ndk::si_DispPos, 0);
+    }
     if (t.long_int) {
         b.w32(si + ndk::si_LongInt, static_cast<u32>(long_int_of(b, si)));
     }
 }
 
-// Puts the undo buffer's text back, with the cursor at its start.
-void restore_undo(Bus& b, u32 si) {
-    const u32 buffer = b.r32(si + ndk::si_Buffer);
-    const u32 undo = b.r32(si + ndk::si_UndoBuffer);
-    const u32 max = b.r16(si + ndk::si_MaxChars);
-    if (!b.ok() || buffer == 0 || undo == 0 || max == 0) {
-        return;
+// Puts the text of an undo buffer back, with the cursor at its start.
+bool undo_text(Bus& b, EditedText& t, u32 undo) {
+    if (!b.ok() || t.buffer == 0 || undo == 0 || t.max == 0) {
+        return false;
     }
     u32 count = 0;
-    while (count + 1 < max) {
+    while (count + 1 < t.max) {
         const u8 c = static_cast<u8>(b.r8(undo + count));
         if (c == 0 || !b.ok()) {
             break;
         }
-        b.w8(buffer + count, c);
+        b.w8(t.buffer + count, c);
         ++count;
     }
-    b.w8(buffer + count, 0);
-    b.w16(si + ndk::si_NumChars, count);
-    b.w16(si + ndk::si_BufferPos, 0);
-    b.w16(si + ndk::si_DispPos, 0);
+    t.count = count;
+    t.pos = 0;
+    return true;
+}
+
+void restore_undo(Bus& b, u32 si) {
+    EditedText t{b.r32(si + ndk::si_Buffer), b.r16(si + ndk::si_MaxChars), false, 0, 0};
+    if (undo_text(b, t, b.r32(si + ndk::si_UndoBuffer))) {
+        store_edited(b, si, t);
+    }
 }
 
 // The raw key codes and qualifiers string editing looks at.
@@ -504,6 +510,104 @@ StringKey edit_text(Bus& b, EditedText& t, u8& csi, u8 byte) {
     return StringKey::Edited;
 }
 
+// Edits a text with a raw key as 3.1 does: the cursor, Backspace and Del with
+// Shift, Right Amiga with X and with Q for the undo buffer's text, control
+// codes, and the keymap's printable bytes. Tab counts only with tabs. Pending
+// is a key that changes nothing.
+StringKey edit_text_raw(Bus& b, EditedText& t, const TypedKey& key, u32 undo, bool tabs) {
+    const u32 room = t.max > 0 ? t.max - 1 : 0;
+    t.count = std::min(t.count, room);
+    t.pos = std::min(t.pos, t.count);
+    const auto erase = [&](u32 at, u32 remove) {
+        if (remove == 0) {
+            return StringKey::Pending;
+        }
+        for (u32 i = at; i + remove < t.count; ++i) {
+            b.w8(t.buffer + i, b.r8(t.buffer + i + remove));
+        }
+        t.count -= remove;
+        t.pos = at;
+        b.w8(t.buffer + t.count, 0);
+        return StringKey::Edited;
+    };
+    const auto clear = [&] {
+        t.pos = 0;
+        return erase(0, t.count);
+    };
+    const auto move = [&](u32 pos) {
+        const bool moves = pos != t.pos;
+        t.pos = pos;
+        return moves ? StringKey::Edited : StringKey::Pending;
+    };
+    const bool shift = (key.qualifier & kQualShift) != 0;
+    switch (key.raw) {
+    case kRawLeft:
+        return move(shift || t.pos == 0 ? 0 : t.pos - 1);
+    case kRawRight:
+        return move(shift || t.pos == t.count ? t.count : t.pos + 1);
+    case kRawBackspace:
+        return shift ? erase(0, t.pos) : t.pos != 0 ? erase(t.pos - 1, 1) : StringKey::Pending;
+    case kRawDelete:
+        return erase(t.pos, shift ? t.count - t.pos : std::min(1u, t.count - t.pos));
+    case kRawTab:
+        return !tabs ? StringKey::Pending : shift ? StringKey::BackTab : StringKey::Tab;
+    case kRawReturn:
+        return StringKey::Enter;
+    case kRawEscape:
+    case kRawHelp:
+    case kRawUp:
+    case kRawDown:
+    case kRawF11:
+    case kRawF12:
+        return StringKey::Pending;
+    default:
+        break;
+    }
+    if ((key.raw >= kRawF1 && key.raw <= kRawF10) || key.count == 0 || key.bytes[0] == 0x9B) {
+        return StringKey::Pending;
+    }
+    if ((key.qualifier & IEQUALIFIER_RCOMMAND) != 0 && key.count == 1) {
+        if (key.bytes[0] == 'x' || key.bytes[0] == 'X') {
+            return clear();
+        }
+        if (key.bytes[0] == 'q' || key.bytes[0] == 'Q') {
+            const bool undone = undo_text(b, t, undo);
+            b.w8(t.buffer + t.count, 0);
+            return undone ? StringKey::Edited : StringKey::Pending;
+        }
+    }
+    StringKey done = StringKey::Pending;
+    for (u32 i = 0; i < key.count; ++i) {
+        const u8 byte = key.bytes[i];
+        StringKey now = StringKey::Pending;
+        if (byte == 0x08) {
+            now = t.pos != 0 ? erase(t.pos - 1, 1) : StringKey::Pending;
+        } else if (byte == 0x18) {
+            now = clear();
+        } else if (byte == 0x0D) {
+            return StringKey::Enter;
+        } else if (printable_byte(byte)) {
+            if (t.count >= room ||
+                long_int_refuses(b, t.buffer, t.long_int, t.count, t.pos, byte)) {
+                t.beep = true;
+                return done;
+            }
+            for (u32 j = t.count; j > t.pos; --j) {
+                b.w8(t.buffer + j, b.r8(t.buffer + j - 1));
+            }
+            b.w8(t.buffer + t.pos, byte);
+            ++t.count;
+            ++t.pos;
+            b.w8(t.buffer + t.count, 0);
+            now = StringKey::Edited;
+        }
+        if (now == StringKey::Edited) {
+            done = now;
+        }
+    }
+    return done;
+}
+
 // Edits a string gadget's text with a typed byte, as edit_text does on the
 // text of its StringInfo.
 StringKey edit_string(Bus& b, u32 gadget, u8& csi, u8 byte, bool* beep) {
@@ -559,7 +663,7 @@ StringKey key_of(u32 actions) {
     return uses ? StringKey::Enter : StringKey::Escape;
 }
 
-// What edit_key allocates for a hook: the SGWork, the command, an InputEvent
+// What run_edit_hook allocates: the SGWork, the command, an InputEvent
 // for a key that comes without one, and the work buffer.
 constexpr u32 kWorkEventAt = reaction::SGWork_SIZEOF + 4;
 constexpr u32 kWorkTextAt = kWorkEventAt + 24;
@@ -576,6 +680,9 @@ void take_work_text(Bus& b, u32 work, u32 si, u32 buffer, u32 max) {
     b.w8(buffer + count, 0);
     b.w16(si + ndk::si_NumChars, count);
     b.w16(si + ndk::si_BufferPos, pos);
+    if (pos == 0) {
+        b.w16(si + ndk::si_DispPos, 0);
+    }
 }
 
 // The Modes of the SGWork: those the gadget's StringExtend asks for, 0 without
@@ -589,7 +696,8 @@ u32 edit_modes(Bus& b, u32 gadget, u32 extend) {
 }
 
 // What Intuition's own hook does with a key: the usual editing, on the
-// buffer of the SGWork.
+// buffer of the SGWork. A raw key is told by the SGWork's event; the Code
+// is what it types, which a hook before may have changed.
 u32 Intuition::default_edit_hook(void* ctx, u32, u32 work, u32 command) {
     Intuition& in = *static_cast<Intuition*>(ctx);
     Bus b(*in.machine_);
@@ -604,10 +712,18 @@ u32 Intuition::default_edit_hook(void* ctx, u32, u32 work, u32 command) {
     if (!b.ok() || t.buffer == 0) {
         return 0;
     }
-    u8 csi = in.hook_cursor_ != 0 ? 1 : 0;
-    const u8 byte = in.hook_cursor_ != 0 ? in.hook_cursor_
-                                         : static_cast<u8>(b.r16(work + reaction::sgw_Code));
-    const StringKey key = edit_text(b, t, csi, byte);
+    const u8 character = static_cast<u8>(b.r16(work + reaction::sgw_Code));
+    const u32 event = b.r32(work + reaction::sgw_IEvent);
+    StringKey key = StringKey::Pending;
+    if (event != 0 && b.r8(event + ie_Class) == IECLASS_RAWKEY) {
+        TypedKey typed =
+            in.typed_key(b.r16(event + ie_Code), b.r16(event + ie_Qualifier), character);
+        const bool tabs = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_TABCYCLE) != 0;
+        key = edit_text_raw(b, t, typed, b.r32(si + ndk::si_UndoBuffer), tabs);
+    } else {
+        u8 csi = in.hook_cursor_ != 0 ? 1 : 0;
+        key = edit_text(b, t, csi, in.hook_cursor_ != 0 ? in.hook_cursor_ : character);
+    }
     if (key == StringKey::Edited) {
         b.w16(work + reaction::sgw_NumChars, t.count);
         b.w16(work + reaction::sgw_BufferPos, t.pos);
@@ -617,19 +733,20 @@ u32 Intuition::default_edit_hook(void* ctx, u32, u32 work, u32 command) {
     return 1;
 }
 
+// The screen of a string gadget flashes for a key it has no use for.
+// DisplayBeep(0) flashes every screen, so only a screen found is beeped at.
+void Intuition::beep_edited(Bus& b, u32 info) {
+    const u32 screen =
+        info != 0 ? b.r32(info + ndk::gi_Screen) : window_screen(string_.window);
+    if (screen != 0 && find_screen_record(screen) != nullptr) {
+        display_beep(screen);
+    }
+}
+
 // Edits a string gadget with a typed byte, through the hook of SetEditHook
 // when a program has set one.
 StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte,
                               bool* beep) {
-    const auto beep_screen = [&] {
-        const u32 screen =
-            info != 0 ? b.r32(info + ndk::gi_Screen) : window_screen(string_.window);
-        // DisplayBeep(0) flashes every screen, so only a screen found is
-        // beeped at.
-        if (screen != 0 && find_screen_record(screen) != nullptr) {
-            display_beep(screen);
-        }
-    };
     const bool ends_cursor_key = csi == 1 && byte >= 0x40 && byte <= 0x7E;
     if (edit_hook_ == default_edit_hook_ || csi == 2 || (csi == 1 && !ends_cursor_key) ||
         (csi == 0 && byte == 0x9B)) {
@@ -637,11 +754,20 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
         const StringKey key =
             edit_string(b, gadget, csi, byte, beep != nullptr ? beep : &local);
         if (local) {
-            beep_screen();
+            beep_edited(b, info);
         }
         return key;
     }
     csi = 0;
+    return run_edit_hook(b, gadget, info, event, nullptr, ends_cursor_key ? 0 : byte,
+                         ends_cursor_key ? byte : 0, beep);
+}
+
+// Has the hook of SetEditHook edit a string gadget with a key: a raw one, or
+// a byte with cursor the last one of a cursor key. The hook is called once
+// for the key; character is what it types when that is a single byte.
+StringKey Intuition::run_edit_hook(Bus& b, u32 gadget, u32 info, u32 event, const TypedKey* raw,
+                                   u8 character, u8 cursor, bool* beep) {
     const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
     const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
     const u32 max = si != 0 ? b.r16(si + ndk::si_MaxChars) : 0;
@@ -663,8 +789,17 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     b.w32(work + reaction::sgw_WorkBuffer, text);
     b.w32(work + reaction::sgw_PrevBuffer, buffer);
     b.w32(work + reaction::sgw_Modes, edit_modes(b, gadget, string_extend(b, gadget)));
-    b.w32(work + reaction::sgw_IEvent, event != 0 ? event : work + kWorkEventAt);
-    b.w16(work + reaction::sgw_Code, ends_cursor_key ? 0 : byte);
+    if (event == 0) {
+        event = work + kWorkEventAt;
+        if (raw != nullptr) {
+            b.w8(event + ie_Class, IECLASS_RAWKEY);
+            b.w16(event + ie_Code, raw->raw);
+            b.w16(event + ie_Qualifier, raw->qualifier);
+            stamp_event(b, event);
+        }
+    }
+    b.w32(work + reaction::sgw_IEvent, event);
+    b.w16(work + reaction::sgw_Code, character);
     b.w16(work + reaction::sgw_NumChars, count);
     const u32 pos = b.r16(si + ndk::si_BufferPos);
     b.w16(work + reaction::sgw_BufferPos, pos > count ? count : pos);
@@ -672,7 +807,7 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
     b.w32(work + reaction::sgw_GadgetInfo, info);
     b.w16(work + reaction::sgw_EditOp, reaction::EO_NOOP);
     b.w32(work + reaction::SGWork_SIZEOF, reaction::SGH_KEY);
-    hook_cursor_ = ends_cursor_key ? byte : 0;
+    hook_cursor_ = cursor;
     // The hook may end the gadget, and the screen is still to be beeped.
     const u32 known = boopsi_.coerce_method(edit_hook_, work, work + reaction::SGWork_SIZEOF);
     hook_cursor_ = 0;
@@ -693,7 +828,7 @@ StringKey Intuition::edit_key(Bus& b, u32 gadget, u32 info, u32 event, u8& csi, 
         if (beep != nullptr) {
             *beep = true;
         } else {
-            beep_screen();
+            beep_edited(b, info);
         }
     }
     // So may a patch on DisplayBeep.
@@ -708,200 +843,49 @@ void IntuitionNatives::set_edit_hook(void* ctx, Machine& m) {
     native::set_result(m, std::exchange(in.edit_hook_, hook));
 }
 
-// Edits a string gadget with a raw key as 3.1 does: the cursor, Backspace and
-// Del with Shift, Right Amiga with X and Q, control codes, and the keymap's
-// printable bytes. Returns what the key asks the caller to do.
-StringKey Intuition::edit_raw(Bus& b, u32 gadget, u32 window, u32 info, u32 event,
-                              u16 code, u16 qualifier) {
+// The key with the bytes the keymap makes of it, or the one given for it.
+TypedKey Intuition::typed_key(u32 code, u32 qualifier, u8 character) const {
+    TypedKey key{code & ~IECODE_UP_PREFIX, qualifier, {character}, character != 0 ? 1u : 0u};
+    if (character == 0 && keymaps_ != nullptr) {
+        key.count = keymaps_->map_vanilla(static_cast<u16>(key.raw),
+                                          static_cast<u16>(qualifier & ~kQualAmiga), key.bytes,
+                                          sizeof key.bytes);
+    }
+    return key;
+}
+
+// Edits a string gadget with a raw key as 3.1 does, through the hook of
+// SetEditHook when a program has set one. Returns what the key asks the
+// caller to do.
+StringKey Intuition::edit_raw(Bus& b, u32 gadget, u32 window, u32 info, u32 event, u16 code,
+                              u16 qualifier) {
     const u32 si = b.r32(gadget + ndk::gg_SpecialInfo);
-    if (!b.ok() || si == 0 || window == 0 || !window_open(window) ||
-        (code & IECODE_UP_PREFIX) != 0) {
+    const u32 buffer = si != 0 ? b.r32(si + ndk::si_Buffer) : 0;
+    if (!b.ok() || buffer == 0 || !window_open(window) || (code & IECODE_UP_PREFIX) != 0) {
         return StringKey::Pending;
     }
-    const u32 buffer = b.r32(si + ndk::si_Buffer);
-    if (!b.ok() || buffer == 0) {
-        return StringKey::Pending;
+    const TypedKey typed = typed_key(code, qualifier, 0);
+    if (edit_hook_ != default_edit_hook_) {
+        return run_edit_hook(b, gadget, info, event, &typed,
+                             typed.count == 1 ? typed.bytes[0] : u8{0}, 0, nullptr);
     }
-    const u32 raw = code & ~IECODE_UP_PREFIX;
-    const bool shift = (qualifier & kQualShift) != 0;
-    const u32 flags = b.r16(gadget + ndk::gg_Flags);
     EditedText t{buffer, b.r16(si + ndk::si_MaxChars),
                  (b.r16(gadget + ndk::gg_Activation) & ndk::GACT_LONGINT) != 0,
                  b.r16(si + ndk::si_NumChars), b.r16(si + ndk::si_BufferPos)};
-    t.pos = t.pos > t.count ? t.count : t.pos;
-    if (t.long_int) {
-        b.w32(si + ndk::si_LongInt, static_cast<u32>(long_int_of(b, si)));
-    }
-    const auto stands = [&] {
-        return b.ok() && !native::run_ended(*machine_) &&
-               b.r32(gadget + ndk::gg_SpecialInfo) == si && window_open(window);
-    };
-    const auto erase = [&](u32 at, u32 remove) {
-        for (u32 i = at; i + remove < t.count; ++i) {
-            b.w8(buffer + i, b.r8(buffer + i + remove));
-        }
-        t.count -= remove;
-    };
-    const auto changed = [&] {
+    const bool tabs = (b.r16(gadget + ndk::gg_Flags) & ndk::GFLG_TABCYCLE) != 0;
+    const StringKey key = edit_text_raw(b, t, typed, b.r32(si + ndk::si_UndoBuffer), tabs);
+    if (key == StringKey::Edited) {
         store_edited(b, si, t);
-        return StringKey::Edited;
-    };
-    const auto beep = [&] {
-        const u32 screen = info != 0 ? b.r32(info + ndk::gi_Screen) : window_screen(window);
-        if (screen != 0 && find_screen_record(screen) != nullptr) {
-            display_beep(screen);
-        }
-        return stands();
-    };
-    if (raw == kRawLeft || raw == kRawRight) {
-        const u32 pos = shift ? (raw == kRawLeft ? 0 : t.count)
-                              : raw == kRawLeft ? (t.pos > 0 ? t.pos - 1 : 0)
-                                                : (t.pos < t.count ? t.pos + 1 : t.count);
-        if (pos == t.pos) {
+    }
+    if (t.beep) {
+        beep_edited(b, info);
+        // A patch on DisplayBeep may have ended the gadget.
+        if (!b.ok() || native::run_ended(*machine_) ||
+            b.r32(gadget + ndk::gg_SpecialInfo) != si || !window_open(window)) {
             return StringKey::Pending;
         }
-        t.pos = pos;
-        b.w16(si + ndk::si_BufferPos, t.pos);
-        return StringKey::Edited;
     }
-    if (raw == kRawBackspace) {
-        if (shift) {
-            if (t.pos == 0) {
-                return StringKey::Pending;
-            }
-            erase(0, t.pos);
-            t.pos = 0;
-            return changed();
-        }
-        if (t.pos == 0) {
-            return StringKey::Pending;
-        }
-        erase(t.pos - 1, 1);
-        --t.pos;
-        return changed();
-    }
-    if (raw == kRawDelete) {
-        if (shift) {
-            if (t.pos >= t.count) {
-                return StringKey::Pending;
-            }
-            erase(t.pos, t.count - t.pos);
-            return changed();
-        }
-        if (t.pos >= t.count) {
-            return StringKey::Pending;
-        }
-        erase(t.pos, 1);
-        return changed();
-    }
-    if (raw == kRawTab) {
-        if ((flags & ndk::GFLG_TABCYCLE) == 0) {
-            return StringKey::Pending;
-        }
-        return shift ? StringKey::BackTab : StringKey::Tab;
-    }
-    if (raw == kRawReturn) {
-        return StringKey::Enter;
-    }
-    if (raw == kRawEscape || raw == kRawHelp || raw == kRawUp || raw == kRawDown ||
-        raw == kRawF11 || raw == kRawF12 || (raw >= kRawF1 && raw <= kRawF10)) {
-        return StringKey::Pending;
-    }
-    const u16 map_qualifier =
-        (qualifier & kQualAmiga) != 0 ? static_cast<u16>(qualifier & ~kQualAmiga) : qualifier;
-    u8 typed[8];
-    const u32 count =
-        keymaps_ != nullptr
-            ? keymaps_->map_vanilla(static_cast<u16>(raw), map_qualifier, typed, sizeof typed)
-            : 0;
-    if (count == 0) {
-        return StringKey::Pending;
-    }
-    if ((qualifier & IEQUALIFIER_RCOMMAND) != 0 && count == 1) {
-        const u8 letter = typed[0] >= 'A' && typed[0] <= 'Z'
-                              ? static_cast<u8>(typed[0] - 'A' + 'a')
-                              : typed[0];
-        if (letter == 'x') {
-            t.count = 0;
-            t.pos = 0;
-            b.w8(buffer, 0);
-            b.w16(si + ndk::si_DispPos, 0);
-            return changed();
-        }
-        if (letter == 'q') {
-            restore_undo(b, si);
-            if (t.long_int) {
-                b.w32(si + ndk::si_LongInt, static_cast<u32>(long_int_of(b, si)));
-            }
-            return StringKey::Edited;
-        }
-    }
-    if (typed[0] == 0x9B) {
-        return StringKey::Pending;
-    }
-    if (edit_hook_ != default_edit_hook_) {
-        u8 csi = 0;
-        bool edited = false;
-        for (u32 i = 0; i < count; ++i) {
-            const StringKey key = edit_key(b, gadget, info, event, csi, typed[i]);
-            if (!stands()) {
-                return StringKey::Pending;
-            }
-            if (key == StringKey::Edited) {
-                edited = true;
-                if (t.long_int) {
-                    b.w32(si + ndk::si_LongInt, static_cast<u32>(long_int_of(b, si)));
-                }
-            } else if (key != StringKey::Pending) {
-                return key;
-            }
-        }
-        return edited ? StringKey::Edited : StringKey::Pending;
-    }
-    bool edited = false;
-    for (u32 i = 0; i < count; ++i) {
-        const u8 byte = typed[i];
-        if (byte == 0x08) {
-            if (t.pos > 0) {
-                erase(t.pos - 1, 1);
-                --t.pos;
-                edited = true;
-                (void)changed();
-            }
-        } else if (byte == 0x18) {
-            if (t.count != 0 || t.pos != 0) {
-                t.count = 0;
-                t.pos = 0;
-                b.w8(buffer, 0);
-                b.w16(si + ndk::si_DispPos, 0);
-                edited = true;
-                (void)changed();
-            }
-        } else if (byte == 0x0D) {
-            return StringKey::Enter;
-        } else if (printable_byte(byte)) {
-            const u32 room = t.max > 0 ? t.max - 1 : 0;
-            const bool full = t.count >= room;
-            const bool refused =
-                !full && long_int_refuses(b, buffer, t.long_int, t.count, t.pos, byte);
-            if (full || refused) {
-                const bool was_edited = edited;
-                if (!beep()) {
-                    return StringKey::Pending;
-                }
-                return was_edited ? StringKey::Edited : StringKey::Pending;
-            }
-            for (u32 j = t.count; j > t.pos; --j) {
-                b.w8(buffer + j, b.r8(buffer + j - 1));
-            }
-            b.w8(buffer + t.pos, byte);
-            ++t.count;
-            ++t.pos;
-            edited = true;
-            (void)changed();
-        }
-    }
-    return edited ? StringKey::Edited : StringKey::Pending;
+    return key;
 }
 
 // Ends the editing; Return or Tab on a GACT_RELVERIFY gadget reports
