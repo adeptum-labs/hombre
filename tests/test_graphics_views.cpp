@@ -1268,6 +1268,37 @@ void a_user_copper_list_is_written_an_instruction_at_a_time() {
     CHECK_EQ(r.exec.avail_mem(0), before);
 }
 
+// Programs give CMove and CWait a cleared UCopList without UCopperListInit.
+void a_cleared_ucoplist_begins_with_its_first_instruction() {
+    for (const bool wait : {false, true}) {
+        ViewRig r;
+        const u32 before = r.exec.avail_mem(0);
+        user_bump(r, kUserUcl);
+        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), 0u);
+        CHECK_EQ(r.exec.avail_mem(0), before);
+
+        CHECK_EQ(wait ? user_wait(r, kUserUcl, 5, 7) : user_move(r, kUserUcl, 0x180, 7), 1u);
+        const u32 block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
+        CHECK(block != 0);
+        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), block);
+        CHECK_EQ(r.get16(block + ndk::cl_MaxCount), kNextRoom);
+        CHECK_EQ(r.get16(block + ndk::cl_Count), 0u);
+        CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_OpCode),
+                 wait ? ndk::COPPER_WAIT : ndk::COPPER_MOVE);
+        CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_DestData), 7u);
+        user_bump(r, kUserUcl);
+        add_move(r, kUserUcl, 0x182, 8);
+        CHECK_EQ(r.get16(block + ndk::cl_Count), 2u);
+        CHECK_EQ(r.exec.avail_mem(0), before - user_block_bytes(kNextRoom));
+        user_free(r, block);
+        CHECK_EQ(r.exec.avail_mem(0), before);
+    }
+    ViewRig r;
+    (void)patch_alloc_zero(r);
+    CHECK_EQ(user_move(r, kUserUcl, kColour0, 1), 0u);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), 0u);
+}
+
 void a_full_user_block_goes_on_in_the_next() {
     ViewRig r;
     const u32 before = r.exec.avail_mem(0);
@@ -1894,6 +1925,7 @@ int main() {
     a_replaced_list_stays_until_the_copper_left_it();
     an_ended_program_gives_its_lists_back();
     a_user_copper_list_is_written_an_instruction_at_a_time();
+    a_cleared_ucoplist_begins_with_its_first_instruction();
     a_full_user_block_goes_on_in_the_next();
     a_user_copper_list_begins_again();
     a_user_copper_list_writes_only_blocks_it_was_given();

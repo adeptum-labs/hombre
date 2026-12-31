@@ -35,7 +35,7 @@ using namespace graphics_detail;
 
 namespace {
 
-// The instructions of each block after the first.
+// The instructions of each block UCopperListInit did not size.
 constexpr u32 kNextBlockRoom = 16;
 constexpr u32 kMostInstructions = 32767;
 // The parts of an opcode besides its flags.
@@ -242,11 +242,17 @@ void Graphics::free_user_cop_blocks(u32 block) {
     }
 }
 
+// A cleared UCopList gets its first block here: programs leave out
+// UCopperListInit, which AmigaOS 3.1 allows.
 bool Graphics::write_user_cop_ins(u32 ucl, u32 opcode, u32 first, u32 second) {
     if (machine_ == nullptr || ucl == 0) {
         return false;
     }
     Bus b(*machine_);
+    if (b.r32(ucl + ndk::ucl_FirstCopList) == 0 && b.r32(ucl + ndk::ucl_CopList) == 0 &&
+        u_copper_list_init_body(ucl, kNextBlockRoom) == 0) {
+        return false;
+    }
     const u32 block = b.r32(ucl + ndk::ucl_CopList);
     const UserCopBlock* record = user_cop_block(block);
     const u32 count = record != nullptr ? b.r16(block + ndk::cl_Count) : 0;
