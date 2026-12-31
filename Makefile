@@ -2117,7 +2117,7 @@ check-view: image $(TEST_DISK)
 # Runs ucoptest from the shell on one and four processors: the screen it
 # opens shows a user copper gradient in four 64-line colour bands, and a
 # screendump shows red, green, blue and yellow at a row of each band
-# (tools/ppm_colours.py).
+# (tools/ppm_colours.py). A Return after it closes the screen.
 UCOP_SHOT := $(BUILD)/ucoptest
 
 check-ucop: image $(TEST_DISK)
@@ -2125,7 +2125,7 @@ check-ucop: image $(TEST_DISK)
 	    rm -f $(UCOP_SHOT).ppm && \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
 	        --res 640x512 --keys "u c o p t e s t ret" \
-	        --hmp-after "ucoptest: gradient" "screendump $(UCOP_SHOT).ppm" \
+	        --hmp-after "ucoptest: gradient" "screendump $(UCOP_SHOT).ppm;sendkey ret" \
 	        --absent "panic:" --absent "ucoptest: failed" \
 	        "ucoptest: gradient" "m68k: C:ucoptest returned 0" && \
 	    python3 -I tools/ppm_colours.py $(UCOP_SHOT).ppm \

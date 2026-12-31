@@ -21,8 +21,8 @@
 
 | Opens a quiet 320x256 PAL Low Res screen of one plane, gives it a user
 | copper list that changes colour 0 in four bands of 64 lines, calls
-| RethinkDisplay so the colours are drawn on the screen, leaves it showing
-| for a moment, then closes it.
+| RethinkDisplay so the colours are drawn on the screen, prints
+| "ucoptest: gradient", waits for a Return, then closes it.
 |
 | Returns 0, or 20 when a library, the screen or the copper list fails.
 
@@ -33,6 +33,8 @@
         .set    Write, -48
         .set    Output, -60
         .set    Delay, -198
+        .set    Input, -54
+        .set    Read, -42
 
         .set    CloseScreen, -66
         .set    RethinkDisplay, -390
@@ -84,6 +86,9 @@ _start:
         movea.l %d0,%a5
         tst.l   %d0
         beq     cleanup
+| Input first gives the argument line: read it away, so that only a
+| Return typed later ends the wait.
+        bsr     wait_key
         lea     intname(%pc),%a1
         moveq   #39,%d0
         jsr     OpenLibrary(%a6)
@@ -115,9 +120,7 @@ _start:
         jsr     Delay(%a6)
         lea     msg_gradient(%pc),%a0
         bsr     print
-        move.l  #150,%d1
-        movea.l %a5,%a6
-        jsr     Delay(%a6)
+        bsr     wait_key
         moveq   #0,%d2
         bra     cleanup
 
@@ -193,6 +196,23 @@ add_wait:
         movea.l %a5,%a1
         jmp     CBump(%a6)
 
+| Waits until a Return is read from the shell's input.
+wait_key:
+        movem.l %d2-%d3/%a6,-(%sp)
+        move.l  #key,%d2
+        moveq   #1,%d3
+1:      movea.l %a5,%a6
+        jsr     Input(%a6)
+        move.l  %d0,%d1
+        beq.s   2f
+        jsr     Read(%a6)
+        tst.l   %d0
+        ble.s   2f
+        cmpi.b  #10,key
+        bne.s   1b
+2:      movem.l (%sp)+,%d2-%d3/%a6
+        rts
+
 | Prints the NUL-terminated string at A0 through dos Write(Output()).
 print:
         movem.l %d2-%d3/%a2/%a6,-(%sp)
@@ -239,3 +259,4 @@ screentags:
         .long   1
         .long   TAG_DONE
         .long   0
+key:            .byte   0
