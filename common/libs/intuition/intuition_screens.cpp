@@ -558,7 +558,19 @@ void Intuition::show_copper(ScreenRecord& rec, CopperTable* table) {
         return;
     }
     rec.copper = table != nullptr;
-    delete display_->copper.swap(display_->copper.ctx, rec.addr, table);
+    CopperTable* const old = display_->copper.swap(display_->copper.ctx, rec.addr, table);
+    if (rethinking_ && table != nullptr && !rec.copper_replaced) {
+        rec.copper_replaced = true;
+        rec.copper_before = old;
+        return;
+    }
+    // The display may have drawn some rows with this one too.
+    drop_copper_before(rec);
+    delete old;
+}
+
+void Intuition::drop_copper_before(ScreenRecord& rec) {
+    delete std::exchange(rec.copper_before, nullptr);
 }
 
 // Takes the screen's row table from the display while the chip set shows its
@@ -703,6 +715,7 @@ void Intuition::drop_screen_copper(u32 screen) {
             delete rec->copper_table;
             rec->copper_table = nullptr;
         }
+        drop_copper_before(*rec);
         if (rec->copper) {
             show_copper(*rec, nullptr);
         }
@@ -715,23 +728,12 @@ void Intuition::rethink_display_now() {
     if (graphics_->program_view_shown()) {
         graphics_->show_system_view();
     }
-    struct Previous {
-        u32 screen;
-        CopperTable* table;
-    };
-    Previous previous[kMaxScreens]{};
-    u32 previous_count = 0;
+    // The display keeps the table of each screen until it gets the new one:
+    // an interrupt or another processor may draw rows in between, which are
+    // then drawn as the rest was.
     for (ScreenRecord& rec : screen_records_) {
-        CopperTable* old = nullptr;
-        if (rec.copper && display_ != nullptr && display_->copper.swap != nullptr) {
-            old = display_->copper.swap(display_->copper.ctx, rec.addr, nullptr);
-            rec.copper = false;
-        }
-        if (old != nullptr && previous_count < kMaxScreens) {
-            previous[previous_count++] = Previous{rec.addr, old};
-        } else {
-            delete old;
-        }
+        drop_copper_before(rec);
+        rec.copper_replaced = false;
         if (rec.copper_table != nullptr) {
             delete rec.copper_table;
             rec.copper_table = nullptr;
@@ -741,7 +743,9 @@ void Intuition::rethink_display_now() {
             show_copper(rec, nullptr);
         }
     }
+    rethinking_ = true;
     update_screens_copper();
+    rethinking_ = false;
     show_pointer();
     u32 shown[DisplayState::kMaxShownScreens]{};
     u32 count = 0;
@@ -756,17 +760,10 @@ void Intuition::rethink_display_now() {
         count = 1;
     }
     for (u32 i = 0; i < count; ++i) {
-        CopperTable* old = nullptr;
-        for (u32 j = 0; j < previous_count; ++j) {
-            if (previous[j].table != nullptr && previous[j].screen == shown[i]) {
-                old = previous[j].table;
-                previous[j].table = nullptr;
-                break;
-            }
-        }
-        const ScreenRecord* rec = find_screen_record(shown[i]);
-        const bool has_now = rec != nullptr && rec->copper;
-        if (old != nullptr && has_now && display_ != nullptr &&
+        ScreenRecord* const rec = find_screen_record(shown[i]);
+        CopperTable* const old =
+            rec != nullptr ? std::exchange(rec->copper_before, nullptr) : nullptr;
+        if (old != nullptr && rec->copper && display_ != nullptr &&
             display_->copper.redraw != nullptr) {
             raster::wait_accel();
             display_->copper.redraw(display_->copper.ctx, *machine_, shown[i], *old);
@@ -775,8 +772,8 @@ void Intuition::rethink_display_now() {
         }
         delete old;
     }
-    for (u32 i = 0; i < previous_count; ++i) {
-        delete previous[i].table;
+    for (ScreenRecord& rec : screen_records_) {
+        drop_copper_before(rec);
     }
 }
 

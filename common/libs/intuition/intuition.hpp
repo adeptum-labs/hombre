@@ -1017,6 +1017,11 @@ private:
         // shown.
         NothrowArray<UserCopIns> copper_list;
         CopperTable* copper_table = nullptr;
+        // During RethinkDisplay: whether the display has the new table, and
+        // the one it replaced, which what it shows was drawn with, null when
+        // there was none or more than one.
+        bool copper_replaced = false;
+        CopperTable* copper_before = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
         // The clock time DisplayBeep's flash of the screen ends at, 0 when
@@ -1648,6 +1653,7 @@ private:
     CopperTable* read_copper(ScreenRecord& rec);
     CopperTable* make_copper_table(ScreenRecord& rec);
     void show_copper(ScreenRecord& rec, CopperTable* table);
+    static void drop_copper_before(ScreenRecord& rec);
     void park_copper(ScreenRecord& rec);
     void show_copper_tables();
     void follow_screens_copper();
@@ -2249,6 +2255,8 @@ private:
     std::vector<TrackedMessage> messages_;
     SlotList<ScreenRecord> screen_records_{kMaxScreens};
     bool screens_copper_shown_ = false;
+    // RethinkDisplay keeps the tables it replaces.
+    bool rethinking_ = false;
     SlotList<WindowRecord> window_records_;
     SlotList<Requester> requesters_{kMaxRequesters};
     Alert alert_{};

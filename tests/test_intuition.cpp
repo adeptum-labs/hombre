@@ -17108,21 +17108,25 @@ void a_moved_shared_window_keeps_its_writes() {
 struct CopperDisplay {
     u32 screen = 0;
     u32 swaps = 0;
+    u32 takes = 0;
     CopperTable* table = nullptr;
     u32 redraws = 0;
     u32 redraw_screen = 0;
+    u32 before_rgb = 0;
 
     CopperSink sink() {
         return CopperSink{[](void* ctx, u32 screen, CopperTable* table) {
                               CopperDisplay& display = *static_cast<CopperDisplay*>(ctx);
                               display.screen = screen;
                               ++display.swaps;
+                              display.takes += table == nullptr ? 1 : 0;
                               return std::exchange(display.table, table);
                           },
                           this, true,
-                          [](void* ctx, m68k::Machine&, u32 screen, const CopperTable&) {
+                          [](void* ctx, m68k::Machine&, u32 screen, const CopperTable& before) {
                               CopperDisplay& display = *static_cast<CopperDisplay*>(ctx);
                               ++display.redraws;
+                              display.before_rgb = before.colours[0].rgb;
                               display.redraw_screen = screen;
                           }};
     }
@@ -17676,6 +17680,10 @@ void a_second_copper_list_redraws_and_the_first_refreshes() {
     rethink(r);
     CHECK_EQ(display.redraws, 1u);
     CHECK_EQ(display.redraw_screen, screen);
+    // The old table stays on the display until the new one takes its place.
+    CHECK_EQ(display.takes, 0u);
+    CHECK_EQ(display.swaps, 2u);
+    CHECK_EQ(display.before_rgb, 0xFF0000u);
     CHECK(r.refreshes.empty());
     CHECK(display.table != nullptr);
     r.cpu().a[0] = vp;
