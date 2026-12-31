@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2419,6 +2419,27 @@ check-requesters: image $(TEST_DISK) $(REQUEST_HDF)
 	    "requesttest: command says done" "requesttest: file RAM:picked" \
 	    "requesttest: font topaz.font" "requesttest: mode 29000" \
 	    "requesttest: file RAM:pickedx" "m68k: dh0:requesttest returned 0"
+
+# Runs holdtest on one and four processors: the button goes down on a gadget
+# of the window, then on one of its requester, and is let go a second after
+# the program was told and called Request or EndRequest.
+HOLD_HDF := $(BUILD)/holdtest.hdf
+
+$(HOLD_HDF): $(MKHDF) $(BUILD)/m68k/holdtest.hunk
+	$(MKHDF) --empty FFS Work --add DH0:holdtest=$(BUILD)/m68k/holdtest.hunk $@
+
+check-held-gadget: image $(TEST_DISK) $(HOLD_HDF)
+	for cores in 1 4; do \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --hdf $(HOLD_HDF) --keys "$$(tools/keys_of.sh 'dh0:holdtest')" \
+	        --hmp-after "holdtest: ready" "mouse_button 1" \
+	        --hmp-after "holdtest: window gadget down" "$(WAIT_1S);mouse_button 0" \
+	        --hmp-after "holdtest: Request waited" "mouse_button 1" \
+	        --hmp-after "holdtest: requester gadget down" "$(WAIT_1S);mouse_button 0" \
+	        --absent "panic:" --absent "holdtest: failed" \
+	        "holdtest: Request waited" "holdtest: EndRequest waited" \
+	        "m68k: dh0:holdtest returned 0" || exit 1; \
+	done
 
 # Runs directdraw from the shell: a borderless backdrop window on its own
 # screen draws into the screen's bitmap, and rows 40..159 of plane 0 show
