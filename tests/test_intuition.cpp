@@ -122,6 +122,11 @@ struct IntuitionTest {
                rec->palette_gen == g.display_->palette_gen;
     }
 
+    static bool copper_full(const Intuition& g, u32 screen) {
+        const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+        return rec != nullptr && rec->copper_full;
+    }
+
     static usize changes_waiting(const Intuition& g) { return g.changes_.size(); }
 };
 
@@ -17114,7 +17119,12 @@ struct CopperDisplay {
 };
 
 constexpr u32 kColor00 = 0x180;
+constexpr u32 kBplcon0 = 0x100;
+constexpr u32 kBplcon1 = 0x102;
 constexpr u32 kBplcon3 = 0x106;
+constexpr u32 kBpl1mod = 0x108;
+constexpr u32 kBpl1pth = 0x0E0;
+constexpr u32 kSpr0pth = 0x120;
 
 // A UCopList in memory of its own, which CloseScreen frees.
 u32 new_ucop(GfxRig& r, u32 n) {
@@ -17157,6 +17167,72 @@ u32 copper_screen(GfxRig& r, u32 height, u32 modes) {
 void close_copper_screen(GfxRig& r, u32 screen) {
     r.cpu().a[0] = screen;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+}
+
+void a_copper_gradient_is_a_full_table() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    const u32 ucl = new_ucop(r, 8);
+    for (u32 row = 0; row < 4; ++row) {
+        ucop_wait(r, ucl, static_cast<i32>(row));
+        ucop_move(r, ucl, kColor00, 0xF00 - row * 0x100);
+    }
+    r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+    rethink(r);
+    CHECK(display.table != nullptr && display.table->colours.size() == 4);
+    CHECK(IntuitionTest::copper_full(r.intuition, screen));
+    close_copper_screen(r, screen);
+}
+
+void a_copper_list_bplcon3_may_change_only_bank_and_loct() {
+    for (const u32 value : {0x2E00u, 0x2C01u}) {
+        GfxRig r;
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = copper_screen(r, 200, kViewHires);
+        const u32 ucl = new_ucop(r, 4);
+        ucop_wait(r, ucl, 0);
+        ucop_move(r, ucl, kBplcon3, value);
+        ucop_move(r, ucl, kColor00, 0xF00);
+        r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+        rethink(r);
+        CHECK(display.table != nullptr && display.table->colours.size() == 1);
+        CHECK(IntuitionTest::copper_full(r.intuition, screen) == (value == 0x2E00u));
+        CHECK_EQ(display.table->colours[0].pen, 32u);
+        close_copper_screen(r, screen);
+    }
+}
+
+void mid_line_copper_moves_need_the_chip_set() {
+    const struct {
+        u32 reg;
+        u32 value;
+    } cases[] = {
+        {kColor00, 0xF00},
+        {kBplcon1, 0x0011},
+        {kBpl1mod, 0x0010},
+        {kBpl1pth, 0x0010},
+        {kSpr0pth, 0x0010},
+        {kBplcon0, 0x1200},
+    };
+    for (const auto& c : cases) {
+        GfxRig r;
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = copper_screen(r, 200, kViewHires);
+        const u32 ucl = new_ucop(r, 4);
+        ucop_wait(r, ucl, 11, 100);
+        ucop_move(r, ucl, c.reg, c.value);
+        r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+        rethink(r);
+        CHECK(!IntuitionTest::copper_full(r.intuition, screen));
+        if (c.reg == kColor00) {
+            CHECK(display.table != nullptr && display.table->colours.size() == 1);
+        }
+        close_copper_screen(r, screen);
+    }
 }
 
 void RethinkDisplay_takes_a_screens_copper_colours() {
@@ -17700,6 +17776,9 @@ int main() {
     a_requester_gadget_is_drawn_again_for_a_new_theme();
     an_elementary_button_frame_shows_its_pressed_face();
     RethinkDisplay_takes_a_screens_copper_colours();
+    a_copper_gradient_is_a_full_table();
+    a_copper_list_bplcon3_may_change_only_bank_and_loct();
+    mid_line_copper_moves_need_the_chip_set();
     copper_waits_of_a_laced_screen_count_its_rows();
     freed_copper_lists_leave_the_display();
     return check::finish("test_intuition");
