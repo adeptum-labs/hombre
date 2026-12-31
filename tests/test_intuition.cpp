@@ -17311,6 +17311,27 @@ void a_screen_keeps_its_copper_list_behind_another() {
     close_copper_screen(r, other);
 }
 
+// A display that cannot show the chip set's picture gets the colours alone.
+void a_display_without_the_chip_set_gets_the_row_table() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    r.display.copper.chipset = false;
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    const u32 ucl = mid_line_ucop(r, kBplcon1, 0x0011);
+    ucop_wait(r, ucl, 20);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+    rethink(r);
+    CHECK(IntuitionTest::copper_full(r.intuition, screen));
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    CHECK(display.table != nullptr && display.table->colours.size() == 1);
+    move(r, screen, 20);
+    CHECK(display.table != nullptr);
+    close_copper_screen(r, screen);
+    CHECK(display.table == nullptr);
+}
+
 // The colours of a screen shown by its row table come back to the display
 // after another screen beside it needed the chip set.
 void a_row_table_is_kept_while_the_chip_set_shows_the_screens() {
@@ -17881,6 +17902,7 @@ int main() {
     an_elementary_button_frame_shows_its_pressed_face();
     a_new_user_copper_list_waits_for_RethinkDisplay();
     a_screen_keeps_its_copper_list_behind_another();
+    a_display_without_the_chip_set_gets_the_row_table();
     a_row_table_is_kept_while_the_chip_set_shows_the_screens();
     RethinkDisplay_takes_a_screens_copper_colours();
     a_copper_gradient_needs_only_the_row_table();

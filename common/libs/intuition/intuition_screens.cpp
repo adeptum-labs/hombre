@@ -557,8 +557,9 @@ void Intuition::update_screens_copper() {
     const auto open = [this](u32 screen) {
         return std::find(screens_.begin(), screens_.end(), screen) != screens_.end();
     };
+    const bool chipset = display_ == nullptr || display_->copper.chipset;
     bool any_full = false;
-    for (u32 i = 0; i < count; ++i) {
+    for (u32 i = 0; i < count && chipset; ++i) {
         const ScreenRecord* rec = find_screen_record(shown[i].screen);
         if (rec != nullptr && !rec->surface.deep && rec->copper_full && open(rec->addr)) {
             any_full = true;

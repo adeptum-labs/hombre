@@ -90,9 +90,12 @@ struct CopperTable {
 
 // Gives the display a screen's table in place of the one it had, which it
 // returns: that one it reads no more. A null table leaves the screen none.
+// chipset says that the display can show the chip set's picture with the
+// pointer over it, and so the screens by a copper list of theirs.
 struct CopperSink {
     CopperTable* (*swap)(void* ctx, u32 screen, CopperTable* table);
     void* ctx;
+    bool chipset = true;
 };
 
 // A screen as the display shows it: the bitmap shown, which a buffer swap

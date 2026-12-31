@@ -116,6 +116,7 @@ public:
         shadow_capacity_ = pixels != nullptr ? count : 0;
         dirty_ = dirty;
         dirty_rows_ = dirty != nullptr ? rows : 0;
+        note_back_buffer();
     }
 
     // Fits the box to the framebuffer and clears the framebuffer to the
@@ -124,6 +125,7 @@ public:
         fb_ = fb;
         home_width_ = fb_.width();
         home_height_ = fb_.height();
+        note_back_buffer();
         const Fit box = fit_amiga(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
                                   kDefaultModeWidth * kDefaultTicks,
                                   kDefaultModeHeight * kDefaultTicks, kMaxBoxWidth,
@@ -165,21 +167,25 @@ public:
         chipset_stale_ = chipset_stale_ || (!covered && chipset_);
     }
 
-    // Whether the pointer is drawn over the screens' copper picture. False
-    // for a program's own View. Without a back buffer the pointer cannot be
-    // put back after a frame is stored, so the screens' list is refused.
-    bool set_chipset_pointer(bool on) {
-        if (chipset_pointer_ != on) {
-            chipset_pointer_ = on;
-            if (!on && chipset_ && pointer_drawn_) {
-                mark_pointer_dirty(drawn_);
-                pointer_drawn_ = false;
-            }
+    // For an interrupt: whether the pointer is drawn over the chip set's
+    // picture, as over the screens' but not over a program's own View. While
+    // somebody draws it stays as it was, for the next call to change.
+    void set_chipset_pointer(bool on) {
+        if (chipset_pointer_ == on || !busy_.try_lock(kHolder)) {
+            return;
         }
-        const bool backed = chipset_ ? chipset_backed_
-                                    : shadow_ != nullptr && dirty_ != nullptr &&
-                                          shadow_capacity_ != 0 && dirty_rows_ != 0;
-        return !on || backed;
+        if (!on && chipset_ && pointer_drawn_) {
+            mark_pointer_dirty(drawn_);
+            pointer_drawn_ = false;
+        }
+        chipset_pointer_ = on;
+        busy_.unlock();
+    }
+
+    // Whether the back buffer holds a picture as large as the framebuffer.
+    // Without it the pointer cannot be taken off the chip set's picture.
+    bool backs_framebuffer() const {
+        return __atomic_load_n(&backs_framebuffer_, __ATOMIC_ACQUIRE);
     }
 
     // A refresh is under way, or the adapter is changing mode: what an
@@ -191,7 +197,10 @@ public:
 
     DisplaySink sink() { return DisplaySink{&AmigaDisplay::refresh, this}; }
     PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
-    CopperSink copper_sink() { return CopperSink{&AmigaDisplay::swap_copper, this}; }
+    // Asked for once the display has its memory and is initialized.
+    CopperSink copper_sink() {
+        return CopperSink{&AmigaDisplay::swap_copper, this, backs_framebuffer()};
+    }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
     // and makes the box follow the mode state publishes for the front screen.
@@ -1518,6 +1527,7 @@ private:
             }
             if (switched) {
                 fb_ = next;
+                note_back_buffer();
             }
             switching_ = false;
         }
@@ -1630,6 +1640,13 @@ private:
         } else {
             fb_.fill(kChipsetBorder);
         }
+    }
+
+    void note_back_buffer() {
+        const bool backs = shadow_ != nullptr && dirty_ != nullptr &&
+                           u64{fb_.width()} * fb_.height() <= shadow_capacity_ &&
+                           fb_.height() <= dirty_rows_;
+        __atomic_store_n(&backs_framebuffer_, backs, __ATOMIC_RELEASE);
     }
 
     // Whether the shadow holds the chip set picture's box and dirty marks
@@ -2094,6 +2111,7 @@ private:
     // told the back buffer is missing.
     bool chipset_ = false;
     bool chipset_pointer_ = false;
+    bool backs_framebuffer_ = false;
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
     bool box_stale_ = false;  // the box still shows what was there before

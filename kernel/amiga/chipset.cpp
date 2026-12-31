@@ -1858,17 +1858,16 @@ bool program_copper_running() {
 bool screens_copper_running() {
     CustomChips& chips = amiga_hardware.custom();
     const u32 list = graphics.system_cop2_list();
-    return list != 0 && list != graphics.system_view_list() && chips.cop2lc() == list &&
+    // An adapter still in the larger mode of a deep screen has no back
+    // buffer for the pointer: the screens show without the chip set until
+    // it is back in its own.
+    return amiga_display.backs_framebuffer() && list != 0 && list != graphics.system_view_list() && chips.cop2lc() == list &&
            !program_list_in_place() && view_owner == 0 && !machine_owns_display;
 }
 
 void chipset_tick() {
-    // The pointer shows over the screens' picture alone. Without the back
-    // buffer its rows cannot be put back, so the screens' list is refused.
-    if (!amiga_display.set_chipset_pointer(screens_copper_running())) {
-        graphics.drop_screens_list();
-        point_copper_at_system();
-    }
+    // The pointer shows over the screens' picture alone.
+    amiga_display.set_chipset_pointer(screens_copper_running());
     // A processor holds the copper's lock only to bring the copper up to
     // the beam, with its interrupts off.
     const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);

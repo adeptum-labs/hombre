@@ -3398,6 +3398,42 @@ void the_pointer_shows_over_the_screens_chip_set_picture() {
     CHECK(fb.guards_intact());
 }
 
+// Only a display with a back buffer as large as its framebuffer shows the
+// screens by the chip set.
+void the_chip_set_shows_screens_only_with_a_back_buffer() {
+    Screen home(80, 60, 80 * 4, kBgrx);
+    Screen large(1280, 800, 1280 * 4, kBgrx);
+    AmigaDisplay without;
+    without.init(home.framebuffer());
+    CHECK(!without.copper_sink().chipset);
+
+    g_switch_small = &home;
+    g_switch_home = &large;
+    std::vector<u32> shadow(80 * 60);
+    std::vector<u8> dirty(60);
+    DeepGuest deep(80, 60);
+    Guest guest;
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(home.framebuffer());
+    display.set_mode_switch(&fake_switch);
+    CHECK(display.copper_sink().chipset);
+    CHECK(display.backs_framebuffer());
+    DisplayState state;
+    state.mode_width = 1280;
+    state.mode_height = 800;
+    state.mode_deep = true;
+    state.mode_fmt = PixFmt::Argb32;
+    display.follow_pointer_shape(state);
+    refresh(display, deep.machine(), kScreen, Rect{0, 0, 79, 59});
+    CHECK_EQ(display.framebuffer().width(), 1280u);
+    CHECK(!display.backs_framebuffer());
+    state = DisplayState{};
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(display.framebuffer().width(), 80u);
+    CHECK(display.backs_framebuffer());
+}
+
 // The pointer on a screen shown as a View is as large as on others, points
 // at the first host pixel of its screen pixel, and leaves nothing behind,
 // with a back buffer and without.
@@ -3662,6 +3698,7 @@ int main() {
     uncovering_repaints_beside_and_below_the_screen();
     an_unreadable_screen_shows_the_background();
     the_pointer_shows_over_the_screens_chip_set_picture();
+    the_chip_set_shows_screens_only_with_a_back_buffer();
     the_pointer_leaves_a_view_like_screen_as_it_was();
     a_screen_after_none_gets_its_surroundings();
     an_ordinary_screen_clears_the_picture_beside_it();
