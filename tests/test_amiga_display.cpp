@@ -4489,6 +4489,39 @@ void planar_watch_forgets_the_copy_when_sourced_tables_swap() {
     CHECK(fb.guards_intact());
 }
 
+void redrawing_a_swapped_table_stores_only_due_rows() {
+    Screen fb(640, 400, 640 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(1);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    CopperTable before;
+    CopperColour red{50, 1, false, 0xFF0000};
+    CopperColour back{51, 1, false, 0x000000};
+    CHECK(before.colours.push_back(red));
+    CHECK(before.colours.push_back(back));
+    CHECK(swap_copper(display, kScreen, &before) == nullptr);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 50), 0xFF0000u);
+    CopperTable now;
+    CopperColour green{50, 1, false, 0x00FF00};
+    CHECK(now.colours.push_back(green));
+    CHECK(now.colours.push_back(back));
+    CHECK(swap_copper(display, kScreen, &now) == &before);
+    fb.fill_inside(0, 0, 640, 400, 0x55);
+    const CopperSink sink = display.copper_sink();
+    CHECK(sink.redraw != nullptr);
+    sink.redraw(sink.ctx, guest.machine(), kScreen, before);
+    CHECK_EQ(fb.pixel(0, 50), 0x00FF00u);
+    CHECK_EQ(fb.pixel(639, 50), 0x00FF00u);
+    CHECK_EQ(fb.pixel(0, 49), 0x55555555u);
+    CHECK_EQ(fb.pixel(0, 51), 0x55555555u);
+    CHECK_EQ(fb.pixel(0, 0), 0x55555555u);
+    CHECK_EQ(fb.pixel(0, 399), 0x55555555u);
+    CHECK(swap_copper(display, kScreen, nullptr) == &now);
+    CHECK(fb.guards_intact());
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -4595,5 +4628,6 @@ int main() {
     planar_copper_laced_table_applies_mid_line_to_both_rows();
     planar_watch_draws_writes_to_a_repeated_source_row();
     planar_watch_forgets_the_copy_when_sourced_tables_swap();
+    redrawing_a_swapped_table_stores_only_due_rows();
     return check::finish("test_amiga_display");
 }

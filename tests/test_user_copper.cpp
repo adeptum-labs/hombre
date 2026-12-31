@@ -512,6 +512,130 @@ void copper_row_shows_finds_sources_over_the_rows() {
     CHECK(!copper_row_shows(multi, 0, base, 2, 16, 8, 2, 2));
 }
 
+void copper_rows_due_marks_changed_rows() {
+    u32 palette[256]{};
+    palette[1] = 0x112233;
+    CopperTable empty;
+    NothrowArray<u8> due;
+    CHECK(copper_rows_due(empty, empty, palette, 4, due));
+    CHECK_EQ(due.size(), 4u);
+    for (u32 y = 0; y < 4; ++y) {
+        CHECK_EQ(due[y], 0u);
+    }
+    CopperTable laced;
+    laced.lace = 2;
+    CHECK(copper_rows_due(empty, laced, palette, 4, due));
+    for (u32 y = 0; y < 4; ++y) {
+        CHECK_EQ(due[y], 1u);
+    }
+    CopperTable more_planes;
+    more_planes.planes = 2;
+    CHECK(copper_rows_due(empty, more_planes, palette, 4, due));
+    for (u32 y = 0; y < 4; ++y) {
+        CHECK_EQ(due[y], 1u);
+    }
+
+    CopperTable before;
+    CopperTable now;
+    const CopperColour blue{2, 1, false, 0x0000FF};
+    const CopperColour green{2, 1, false, 0x00FF00};
+    CHECK(before.colours.push_back(blue));
+    CHECK(now.colours.push_back(green));
+    CHECK(copper_rows_due(before, now, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 0u);
+    CHECK_EQ(due[2], 1u);
+    CHECK_EQ(due[3], 1u);
+
+    CopperTable before_same;
+    CopperTable now_same;
+    const CopperColour red_early{1, 1, false, 0xFF0000};
+    const CopperColour green_early{1, 1, false, 0x00FF00};
+    const CopperColour blue_late{3, 1, false, 0x0000FF};
+    CHECK(before_same.colours.push_back(red_early));
+    CHECK(before_same.colours.push_back(blue_late));
+    CHECK(now_same.colours.push_back(green_early));
+    CHECK(now_same.colours.push_back(blue_late));
+    CHECK(copper_rows_due(before_same, now_same, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK_EQ(due[2], 1u);
+    CHECK_EQ(due[3], 0u);
+
+    CopperTable before_mid;
+    CopperTable now_mid;
+    const CopperColour mid_red{2, 1, false, 0xFF0000, 5};
+    const CopperColour mid_green{2, 1, false, 0x00FF00, 5};
+    const CopperColour reset{3, 1, false, 0x0000FF};
+    CHECK(before_mid.colours.push_back(mid_red));
+    CHECK(before_mid.colours.push_back(reset));
+    CHECK(now_mid.colours.push_back(mid_green));
+    CHECK(now_mid.colours.push_back(reset));
+    CHECK(copper_rows_due(before_mid, now_mid, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 0u);
+    CHECK_EQ(due[2], 1u);
+    CHECK_EQ(due[3], 0u);
+
+    const CopperRow plain{CopperRow{{0, 0}, 0xFF, 0}};
+    CopperTable before_shift;
+    CopperTable now_shift;
+    CHECK(before_shift.rows.resize(4, plain));
+    CHECK(now_shift.rows.resize(4, plain));
+    now_shift.rows[1].shift[0] = 8;
+    CHECK(copper_rows_due(before_shift, now_shift, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK_EQ(due[2], 0u);
+    CHECK_EQ(due[3], 0u);
+
+    CopperTable before_source;
+    CopperTable now_source;
+    for (u32 y = 0; y < 4; ++y) {
+        CHECK(before_source.sources.push_back(CopperSource{y * 16, false}));
+        CHECK(now_source.sources.push_back(CopperSource{(y == 1 ? 64u : y * 16), false}));
+    }
+    CHECK(copper_rows_due(before_source, now_source, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK_EQ(due[2], 0u);
+    CHECK_EQ(due[3], 0u);
+
+    CopperTable before_absolute;
+    CopperTable now_absolute;
+    for (u32 y = 0; y < 4; ++y) {
+        const CopperSource source{y == 1 ? 0x2000u : y * 16, y == 1};
+        CHECK(before_absolute.sources.push_back(source));
+        CHECK(now_absolute.sources.push_back(source));
+    }
+    CHECK(copper_rows_due(before_absolute, now_absolute, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK_EQ(due[2], 0u);
+    CHECK_EQ(due[3], 0u);
+
+    palette[1] = 0x123456;
+    const u32 low_rgb = rgb12_low(0x0ABC);
+    const CopperColour low{2, 1, true, low_rgb};
+    const CopperColour full{2, 1, false, (0x123456u & 0xF0F0F0u) | low_rgb};
+    CopperTable before_low;
+    CopperTable now_low;
+    CHECK(before_low.colours.push_back(low));
+    CHECK(now_low.colours.push_back(full));
+    CHECK(copper_rows_due(before_low, now_low, palette, 4, due));
+    for (u32 y = 0; y < 4; ++y) {
+        CHECK_EQ(due[y], 0u);
+    }
+    CopperTable other_low;
+    const CopperColour black{2, 1, false, 0x000000};
+    CHECK(other_low.colours.push_back(black));
+    CHECK(copper_rows_due(before_low, other_low, palette, 4, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 0u);
+    CHECK_EQ(due[2], 1u);
+    CHECK_EQ(due[3], 1u);
+}
+
 void compiling_without_memory_fails_cleanly() {
     CopperView view = deep_view(PixFmt::Lut8, 320);
     view.rows = 20;
@@ -568,6 +692,7 @@ int main() {
     bplcon3_chooses_the_bank_and_low_half_without_rows();
     helpers_treat_unknown_rows_and_planes_as_plain();
     copper_row_shows_finds_sources_over_the_rows();
+    copper_rows_due_marks_changed_rows();
     compiling_without_memory_fails_cleanly();
     return check::finish("test_user_copper");
 }

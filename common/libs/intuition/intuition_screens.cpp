@@ -715,7 +715,23 @@ void Intuition::rethink_display_now() {
     if (graphics_->program_view_shown()) {
         graphics_->show_system_view();
     }
+    struct Previous {
+        u32 screen;
+        CopperTable* table;
+    };
+    Previous previous[kMaxScreens]{};
+    u32 previous_count = 0;
     for (ScreenRecord& rec : screen_records_) {
+        CopperTable* old = nullptr;
+        if (rec.copper && display_ != nullptr && display_->copper.swap != nullptr) {
+            old = display_->copper.swap(display_->copper.ctx, rec.addr, nullptr);
+            rec.copper = false;
+        }
+        if (old != nullptr && previous_count < kMaxScreens) {
+            previous[previous_count++] = Previous{rec.addr, old};
+        } else {
+            delete old;
+        }
         if (rec.copper_table != nullptr) {
             delete rec.copper_table;
             rec.copper_table = nullptr;
@@ -740,7 +756,27 @@ void Intuition::rethink_display_now() {
         count = 1;
     }
     for (u32 i = 0; i < count; ++i) {
-        refresh_screen(shown[i]);
+        CopperTable* old = nullptr;
+        for (u32 j = 0; j < previous_count; ++j) {
+            if (previous[j].table != nullptr && previous[j].screen == shown[i]) {
+                old = previous[j].table;
+                previous[j].table = nullptr;
+                break;
+            }
+        }
+        const ScreenRecord* rec = find_screen_record(shown[i]);
+        const bool has_now = rec != nullptr && rec->copper;
+        if (old != nullptr && has_now && display_ != nullptr &&
+            display_->copper.redraw != nullptr) {
+            raster::wait_accel();
+            display_->copper.redraw(display_->copper.ctx, *machine_, shown[i], *old);
+        } else {
+            refresh_screen(shown[i]);
+        }
+        delete old;
+    }
+    for (u32 i = 0; i < previous_count; ++i) {
+        delete previous[i].table;
     }
 }
 

@@ -17109,6 +17109,8 @@ struct CopperDisplay {
     u32 screen = 0;
     u32 swaps = 0;
     CopperTable* table = nullptr;
+    u32 redraws = 0;
+    u32 redraw_screen = 0;
 
     CopperSink sink() {
         return CopperSink{[](void* ctx, u32 screen, CopperTable* table) {
@@ -17117,7 +17119,12 @@ struct CopperDisplay {
                               ++display.swaps;
                               return std::exchange(display.table, table);
                           },
-                          this};
+                          this, true,
+                          [](void* ctx, m68k::Machine&, u32 screen, const CopperTable&) {
+                              CopperDisplay& display = *static_cast<CopperDisplay*>(ctx);
+                              ++display.redraws;
+                              display.redraw_screen = screen;
+                          }};
     }
 };
 
@@ -17642,6 +17649,47 @@ void a_laced_screen_returns_to_its_table_behind_a_full_screen() {
     CHECK(display.table == nullptr);
 }
 
+void a_second_copper_list_redraws_and_the_first_refreshes() {
+    GfxRig r;
+    const u32 before_heap = heap_capacity(r);
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 first = new_ucop(r, 4);
+    ucop_wait(r, first, 0);
+    ucop_move(r, first, kColor00, 0xF00);
+    r.put32(vp + vp_UCopIns, first);
+    r.refreshes.clear();
+    rethink(r);
+    CHECK_EQ(display.redraws, 0u);
+    CHECK(!r.refreshes.empty());
+    CHECK(display.table != nullptr);
+    r.cpu().a[0] = vp;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeVPortCopLists), ExitReason::Halt);
+
+    const u32 second = new_ucop(r, 4);
+    ucop_wait(r, second, 0);
+    ucop_move(r, second, kColor00, 0x00F);
+    r.put32(vp + vp_UCopIns, second);
+    r.refreshes.clear();
+    rethink(r);
+    CHECK_EQ(display.redraws, 1u);
+    CHECK_EQ(display.redraw_screen, screen);
+    CHECK(r.refreshes.empty());
+    CHECK(display.table != nullptr);
+    r.cpu().a[0] = vp;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeVPortCopLists), ExitReason::Halt);
+
+    r.refreshes.clear();
+    rethink(r);
+    CHECK_EQ(display.redraws, 1u);
+    CHECK(!r.refreshes.empty());
+    CHECK(display.table == nullptr);
+    close_copper_screen(r, screen);
+    CHECK_EQ(heap_capacity(r), before_heap);
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     gadget_help_tells_what_the_pointer_is_over();
@@ -18099,5 +18147,6 @@ int main() {
     a_laced_screen_takes_the_row_table();
     laced_screens_use_the_chip_set_when_beyond_the_table();
     a_laced_screen_returns_to_its_table_behind_a_full_screen();
+    a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");
 }

@@ -120,6 +120,7 @@ struct CopperSink {
     CopperTable* (*swap)(void* ctx, u32 screen, CopperTable* table);
     void* ctx;
     bool chipset = true;
+    void (*redraw)(void* ctx, m68k::Machine& m, u32 screen, const CopperTable& before) = nullptr;
 };
 
 // A screen as the display shows it: the bitmap shown, which a buffer swap

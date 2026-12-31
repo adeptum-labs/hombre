@@ -327,4 +327,101 @@ inline bool copper_row_shows(const CopperTable& table, u32 y, const u32* base, u
     return false;
 }
 
+// Marks in due, a byte for each of rows screen rows, those that before and
+// now show differently over palette. False without memory.
+inline bool copper_rows_due(const CopperTable& before, const CopperTable& now,
+                            const u32* palette, u32 rows, NothrowArray<u8>& due) {
+    if (!due.resize(rows, static_cast<u8>(0))) {
+        return false;
+    }
+    if (before.lace != now.lace || before.planes != now.planes) {
+        for (u32 y = 0; y < rows; ++y) {
+            due[y] = 1;
+        }
+        return true;
+    }
+    u32 before_palette[256];
+    u32 now_palette[256];
+    for (u32 pen = 0; pen < 256; ++pen) {
+        before_palette[pen] = palette[pen];
+        now_palette[pen] = palette[pen];
+    }
+    u32 different = 0;
+    const auto apply = [&different](u32* own, const u32* other, const CopperColour& change) {
+        u32& entry = own[change.pen];
+        const bool equal_before = entry == other[change.pen];
+        entry = change.low ? ((entry & 0xF0F0F0u) | change.rgb) : change.rgb;
+        const bool equal_after = entry == other[change.pen];
+        if (equal_before && !equal_after) {
+            ++different;
+        } else if (!equal_before && equal_after) {
+            --different;
+        }
+    };
+    const auto left_change = [](const CopperColour& change, u32 row) {
+        return change.row < row || (change.row == row && change.x == 0);
+    };
+    const auto same_mid_line = [&before, &now](u32 start_before, u32 start_now, u32 row) {
+        u32 bi = start_before;
+        u32 ni = start_now;
+        while (true) {
+            const bool b_more = bi < before.colours.size() &&
+                                before.colours[bi].row == row && before.colours[bi].x > 0;
+            const bool n_more = ni < now.colours.size() && now.colours[ni].row == row &&
+                                now.colours[ni].x > 0;
+            if (!b_more && !n_more) {
+                return true;
+            }
+            if (!b_more || !n_more || !(before.colours[bi] == now.colours[ni])) {
+                return false;
+            }
+            ++bi;
+            ++ni;
+        }
+    };
+    u32 before_at = 0;
+    u32 now_at = 0;
+    const u32 lace = before.lace;
+    const u32 planes = before.planes;
+    for (u32 y = 0; y < rows; ++y) {
+        const u32 line_row = y - y % lace;
+        while (before_at < before.colours.size() &&
+               left_change(before.colours[before_at], line_row)) {
+            apply(before_palette, now_palette, before.colours[before_at++]);
+        }
+        while (now_at < now.colours.size() &&
+               left_change(now.colours[now_at], line_row)) {
+            apply(now_palette, before_palette, now.colours[now_at++]);
+        }
+        bool is_due = different != 0;
+        if (!is_due && !same_mid_line(before_at, now_at, line_row)) {
+            is_due = true;
+        }
+        if (!is_due && !(copper_row(before, y) == copper_row(now, y))) {
+            is_due = true;
+        }
+        if (!is_due) {
+            for (u32 plane = 0; plane < planes && !is_due; ++plane) {
+                const u64 index = static_cast<u64>(y) * planes + plane;
+                const bool b_has = index < before.sources.size();
+                const bool n_has = index < now.sources.size();
+                if (!b_has && !n_has) {
+                    continue;
+                }
+                if (b_has != n_has) {
+                    is_due = true;
+                    break;
+                }
+                const CopperSource& b = before.sources[static_cast<u32>(index)];
+                const CopperSource& n = now.sources[static_cast<u32>(index)];
+                if (b.absolute || n.absolute || b.at != n.at) {
+                    is_due = true;
+                }
+            }
+        }
+        due[y] = is_due ? 1 : 0;
+    }
+    return true;
+}
+
 }

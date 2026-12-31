@@ -208,7 +208,8 @@ public:
     PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
     // Asked for once the display has its memory and is initialized.
     CopperSink copper_sink() {
-        return CopperSink{&AmigaDisplay::swap_copper, this, backs_framebuffer()};
+        return CopperSink{&AmigaDisplay::swap_copper, this, backs_framebuffer(),
+                          &AmigaDisplay::redraw_copper};
     }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
@@ -542,6 +543,57 @@ private:
 
     // The colour tables of the screens that have one, which Intuition owns.
     CopperTable* copper_ = nullptr;
+    // The rows the redraw draws, when it draws a new table over the old.
+    const NothrowArray<u8>* due_ = nullptr;
+
+    // Draws the rows of a screen that changed between before and the table
+    // it has now, or the screen in full when that cannot be done.
+    static void redraw_copper(void* ctx, m68k::Machine& m, u32 screen,
+                              const CopperTable& before) {
+        AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
+        u32 rows = 0;
+        {
+            native::Bus b(m);
+            rows = b.r16(screen + ndk::sc_Height);
+        }
+        NothrowArray<u8> due;
+        const bool room = due.resize(rows, static_cast<u8>(0));
+        const Drawing drawing(display);
+        native::Bus b(m);
+        const u32 check_rows = b.r16(screen + ndk::sc_Height);
+        const u32 width = b.r16(screen + ndk::sc_Width);
+        const CopperTable* now = display.copper_for(screen);
+        Layout layout{};
+        bool full = !room || rows == 0 || check_rows != rows || display.covered_ || display.chipset_ ||
+                    display.layout_stale_ || display.box_stale_ || now == nullptr ||
+                    !display.take_layout(screen, layout) || !(layout == display.applied_layout_);
+        u32 palette[kMaxColours]{};
+        if (!full && (!display.read_palette(b, screen, palette) || !b.ok())) {
+            full = true;
+        }
+        u32 index = layout.count;
+        if (!full) {
+            index = display.index_of(layout, screen);
+            if (index == layout.count ||
+                !copper_rows_due(before, *now, palette, rows, due)) {
+                full = true;
+            }
+        }
+        const Rect all{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(check_rows) - 1};
+        if (full) {
+            display.draw_screen(m, screen, all, DirtyRows::Shown);
+            return;
+        }
+        display.due_ = &due;
+        display.draw_band(b, layout, index, all, display.simple(layout) && index == 0, DirtyRows::Shown);
+        display.due_ = nullptr;
+        display.sync_pointer();
+    }
+
+    bool due_row(i32 y) const {
+        return due_ == nullptr ||
+               (static_cast<u32>(y) < due_->size() && (*due_)[y] != 0);
+    }
 
     // The CopperSink's swap: waits until nobody draws from the old table.
     static CopperTable* swap_copper(void* ctx, u32 screen, CopperTable* table) {
@@ -1210,6 +1262,9 @@ private:
             painter_.start(*copper, PixFmt::Lut8, palette);
         }
         for (i32 y = start_y; y <= end_y && !covered_; ++y) {
+            if (!due_row(y)) {
+                continue;
+            }
             if (by_source &&
                 !copper_row_shows(*copper, static_cast<u32>(y), planes, used, bytes_per_row,
                                   row_bytes, static_cast<u32>(first_y),
@@ -1877,6 +1932,9 @@ private:
             painter_.start(*copper, fmt, palette);
         }
         for (i32 y = start_y; y <= end_y && !covered_; ++y) {
+            if (!due_row(y)) {
+                continue;
+            }
             if (by_source &&
                 !copper_row_shows(*copper, static_cast<u32>(y), &pixels, 1, bytes_per_row, bytes,
                                   static_cast<u32>(first_y), static_cast<u32>(last_y))) {
