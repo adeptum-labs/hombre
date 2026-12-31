@@ -67,6 +67,9 @@ constexpr u32 kColor00 = 0x180;
 constexpr u32 kBpl1mod = 0x108;
 constexpr u32 kSpr0pth = 0x120;
 
+hombre::u64 g_flash_time_us = 0;
+hombre::u64 flash_clock() { return g_flash_time_us; }
+
 struct CopperDisplay {
     u32 swaps = 0;
     hombre::CopperTable* table = nullptr;
@@ -655,6 +658,64 @@ void deep_screens_ignore_registers_beyond_their_table() {
     display_modes::configure_hombre(0, 0, 0);
 }
 
+void eight_bit_deep_screen_beep_changes_colour_zero() {
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    r.intuition.set_clock(flash_clock);
+    g_flash_time_us = 10000000;
+    const u32 screen = open_screen(r, k800x8);
+    CHECK(screen != 0);
+    const u32 map = r.get32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
+    const u32 table = r.get32(map + ndk::cm_ColorTable);
+    const u32 low = r.get32(map + ndk::cm_LowColorBits);
+    const u16 table_before = r.get16(table);
+    const u16 low_before = r.get16(low);
+    const u16 flags_before = r.get16(screen + ndk::sc_Flags);
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.call(Base::Intuition, hombre::intuition_lvo::DisplayBeep), ExitReason::Halt);
+    CHECK(r.get16(table) != table_before || r.get16(low) != low_before);
+    CHECK_EQ(r.get16(screen + ndk::sc_Flags), static_cast<u16>(flags_before | 0x20));
+    CHECK_EQ(r.display.shown_count, 1u);
+    CHECK(!r.display.shown[0].flash);
+    g_flash_time_us += 200000;
+    r.intuition.intui_ticks();
+    CHECK_EQ(r.get16(table), table_before);
+    CHECK_EQ(r.get16(low), low_before);
+    CHECK_EQ(r.get16(screen + ndk::sc_Flags), flags_before);
+    CHECK(r.intuition.close_screen(screen));
+    display_modes::configure_hombre(0, 0, 0);
+}
+
+void true_colour_deep_screen_beep_sets_flash() {
+    for (const u32 mode_id : {k800x16, k800x24}) {
+        GfxRig r;
+        display_modes::configure_hombre(1280, 800, 8 * kMiB);
+        r.intuition.set_clock(flash_clock);
+        g_flash_time_us = 10000000;
+        const u32 screen = open_screen(r, mode_id);
+        CHECK(screen != 0);
+        const u32 map = r.get32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
+        const u32 table = r.get32(map + ndk::cm_ColorTable);
+        const u32 low = r.get32(map + ndk::cm_LowColorBits);
+        const u16 table_before = r.get16(table);
+        const u16 low_before = r.get16(low);
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.call(Base::Intuition, hombre::intuition_lvo::DisplayBeep),
+                 ExitReason::Halt);
+        CHECK_EQ(r.get16(table), table_before);
+        CHECK_EQ(r.get16(low), low_before);
+        CHECK_EQ(r.display.shown_count, 1u);
+        CHECK(r.display.shown[0].flash);
+        g_flash_time_us += 200000;
+        r.intuition.intui_ticks();
+        CHECK(!r.display.shown[0].flash);
+        CHECK_EQ(r.get16(table), table_before);
+        CHECK_EQ(r.get16(low), low_before);
+        CHECK(r.intuition.close_screen(screen));
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
 int main() {
     listed_mode_depth_picks_the_format();
     workbench_colours_pick_the_format();
@@ -676,5 +737,7 @@ int main() {
     screen_writes_stay_when_a_window_closes_over_them();
     deep_screens_make_copper_tables();
     deep_screens_ignore_registers_beyond_their_table();
+    eight_bit_deep_screen_beep_changes_colour_zero();
+    true_colour_deep_screen_beep_sets_flash();
     return check::finish("test_intuition_deep");
 }

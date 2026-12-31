@@ -793,7 +793,7 @@ void Intuition::display_beep_body(u32 screen) {
             return false;
         }
         for (const ScreenRecord& other : screen_records_) {
-            if (other.addr != rec.addr && other.addr != 0 && !other.surface.deep &&
+            if (other.addr != rec.addr && other.addr != 0 && !inverts(other) &&
                 other.colormap == rec.colormap && other.flash_until != 0) {
                 return true;
             }
@@ -804,7 +804,7 @@ void Intuition::display_beep_body(u32 screen) {
         if (rec.addr == 0 || (screen != 0 && rec.addr != screen)) {
             continue;
         }
-        if (rec.surface.deep) {
+        if (inverts(rec)) {
             begun = begun || rec.flash_until == 0;
             rec.flash_until = until;
             continue;
@@ -1021,7 +1021,7 @@ void Intuition::publish_view() {
                                       static_cast<u16>(view.height),
                                       rec->surface.deep,
                                       rec->surface.fmt,
-                                      rec->flash_until != 0 && rec->surface.deep};
+                                      rec->flash_until != 0 && inverts(*rec)};
             ++count;
         }
     }

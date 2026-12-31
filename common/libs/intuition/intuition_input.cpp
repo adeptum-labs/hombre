@@ -1050,7 +1050,7 @@ void Intuition::end_flashes(u64 now) {
             !(now >= rec.flash_until || rec.flash_until - now > kFlashUs)) {
             continue;
         }
-        if (!rec.surface.deep && rec.addr != 0) {
+        if (!inverts(rec) && rec.addr != 0) {
             if (rec.colors != 0 && graphics_ != nullptr) {
                 const u32 high = b.r16(rec.colors);
                 const u32 low = rec.low_colors != 0 ? b.r16(rec.low_colors) : 0;

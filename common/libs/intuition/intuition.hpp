@@ -1082,6 +1082,12 @@ private:
         u32 orphan = 0;
     };
 
+    // Whether DisplayBeep flashes the screen by inverting its pixels rather
+    // than by changing colour 0.
+    static bool inverts(const ScreenRecord& rec) {
+        return rec.surface.deep && rec.surface.fmt != PixFmt::Lut8;
+    }
+
     // What a window owns, with its place in the screen's window list.
     struct WindowRecord {
         u32 addr = 0;
