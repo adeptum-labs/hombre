@@ -341,9 +341,63 @@ inline bool copper_row_shows(const CopperTable& table, u32 y, const u32* base, u
     return false;
 }
 
+// The colours a list has a screen of fmt show, as CopperPainter picks them: a
+// true colour pixel shows the pen that was moved last of those whose colour in
+// the ColorMap is the pixel's.
+class CopperShown {
+public:
+    CopperShown(PixFmt fmt, const u32* palette) {
+        u32 pixels[kPens];
+        for (u32 pen = 0; pen < kPens; ++pen) {
+            pens_[pen] = palette[pen];
+            place_[pen] = static_cast<u16>(pen);
+            shown_[pen] = palette[pen];
+            if (fmt == PixFmt::Lut8) {
+                continue;
+            }
+            const u32 pixel = encode_rgb(fmt, static_cast<u8>(palette[pen] >> 16),
+                                         static_cast<u8>(palette[pen] >> 8),
+                                         static_cast<u8>(palette[pen]));
+            pixels[pen] = pixel;
+            for (u32 other = 0; other < pen; ++other) {
+                if (pixels[other] == pixel) {
+                    place_[pen] = static_cast<u16>(other);
+                    break;
+                }
+            }
+            u8 r = 0, g = 0, b = 0;
+            decode_rgb(fmt, pixel, r, g, b);
+            shown_[pen] = (u32{r} << 16) | (u32{g} << 8) | b;
+        }
+        shown_[kZero] = palette[0];
+    }
+
+    // The place a change shows in: the one the pens of its colour share. What
+    // shows where no pixel lies, colour 0, has a place of its own.
+    u32 place(const CopperColour& change) const { return place_[change.pen]; }
+    static constexpr u32 kZero = 256;
+    u32 shown(u32 place) const { return shown_[place]; }
+
+    void apply(const CopperColour& change) {
+        u32& pen = pens_[change.pen];
+        pen = change.low ? ((pen & 0xF0F0F0u) | change.rgb) : change.rgb;
+        shown_[place_[change.pen]] = pen;
+        if (change.pen == 0) {
+            shown_[kZero] = pen;
+        }
+    }
+
+private:
+    static constexpr u32 kPens = 256;
+
+    u32 pens_[kPens];
+    u32 shown_[kPens + 1];
+    u16 place_[kPens];
+};
+
 // Marks in due, a byte for each of rows screen rows, those that before and
-// now show differently over palette. False without memory.
-inline bool copper_rows_due(const CopperTable& before, const CopperTable& now,
+// now show differently on a screen of fmt over palette. False without memory.
+inline bool copper_rows_due(const CopperTable& before, const CopperTable& now, PixFmt fmt,
                             const u32* palette, u32 rows, NothrowArray<u8>& due) {
     if (!due.resize(rows, static_cast<u8>(0))) {
         return false;
@@ -354,22 +408,19 @@ inline bool copper_rows_due(const CopperTable& before, const CopperTable& now,
         }
         return true;
     }
-    u32 before_palette[256];
-    u32 now_palette[256];
-    for (u32 pen = 0; pen < 256; ++pen) {
-        before_palette[pen] = palette[pen];
-        now_palette[pen] = palette[pen];
-    }
+    CopperShown before_shown(fmt, palette);
+    CopperShown now_shown = before_shown;
     u32 different = 0;
-    const auto apply = [&different](u32* own, const u32* other, const CopperColour& change) {
-        u32& entry = own[change.pen];
-        const bool equal_before = entry == other[change.pen];
-        entry = change.low ? ((entry & 0xF0F0F0u) | change.rgb) : change.rgb;
-        const bool equal_after = entry == other[change.pen];
-        if (equal_before && !equal_after) {
-            ++different;
-        } else if (!equal_before && equal_after) {
-            --different;
+    const auto apply = [&different](CopperShown& own, const CopperShown& other,
+                                    const CopperColour& change) {
+        const u32 places[2] = {own.place(change), CopperShown::kZero};
+        const u32 count = change.pen == 0 ? 2 : 1;
+        for (u32 i = 0; i < count; ++i) {
+            different -= own.shown(places[i]) != other.shown(places[i]) ? 1 : 0;
+        }
+        own.apply(change);
+        for (u32 i = 0; i < count; ++i) {
+            different += own.shown(places[i]) != other.shown(places[i]) ? 1 : 0;
         }
     };
     const auto left_change = [](const CopperColour& change, u32 row) {
@@ -401,11 +452,11 @@ inline bool copper_rows_due(const CopperTable& before, const CopperTable& now,
         const u32 line_row = y - y % lace;
         while (before_at < before.colours.size() &&
                left_change(before.colours[before_at], line_row)) {
-            apply(before_palette, now_palette, before.colours[before_at++]);
+            apply(before_shown, now_shown, before.colours[before_at++]);
         }
         while (now_at < now.colours.size() &&
                left_change(now.colours[now_at], line_row)) {
-            apply(now_palette, before_palette, now.colours[now_at++]);
+            apply(now_shown, before_shown, now.colours[now_at++]);
         }
         bool is_due = different != 0;
         if (!is_due && !same_mid_line(before_at, now_at, line_row)) {

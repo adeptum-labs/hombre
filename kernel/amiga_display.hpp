@@ -575,7 +575,7 @@ private:
         if (!full) {
             index = display.index_of(layout, screen);
             if (index == layout.count ||
-                !copper_rows_due(before, *now, palette, rows, due)) {
+                !copper_rows_due(before, *now, layout.shown[index].fmt, palette, rows, due)) {
                 full = true;
             }
         }

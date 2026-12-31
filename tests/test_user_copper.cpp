@@ -525,20 +525,20 @@ void copper_rows_due_marks_changed_rows() {
     palette[1] = 0x112233;
     CopperTable empty;
     NothrowArray<u8> due;
-    CHECK(copper_rows_due(empty, empty, palette, 4, due));
+    CHECK(copper_rows_due(empty, empty, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due.size(), 4u);
     for (u32 y = 0; y < 4; ++y) {
         CHECK_EQ(due[y], 0u);
     }
     CopperTable laced;
     laced.lace = 2;
-    CHECK(copper_rows_due(empty, laced, palette, 4, due));
+    CHECK(copper_rows_due(empty, laced, PixFmt::Lut8, palette, 4, due));
     for (u32 y = 0; y < 4; ++y) {
         CHECK_EQ(due[y], 1u);
     }
     CopperTable more_planes;
     more_planes.planes = 2;
-    CHECK(copper_rows_due(empty, more_planes, palette, 4, due));
+    CHECK(copper_rows_due(empty, more_planes, PixFmt::Lut8, palette, 4, due));
     for (u32 y = 0; y < 4; ++y) {
         CHECK_EQ(due[y], 1u);
     }
@@ -549,7 +549,7 @@ void copper_rows_due_marks_changed_rows() {
     const CopperColour green{2, 1, false, 0x00FF00};
     CHECK(before.colours.push_back(blue));
     CHECK(now.colours.push_back(green));
-    CHECK(copper_rows_due(before, now, palette, 4, due));
+    CHECK(copper_rows_due(before, now, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 0u);
     CHECK_EQ(due[2], 1u);
@@ -564,7 +564,7 @@ void copper_rows_due_marks_changed_rows() {
     CHECK(before_same.colours.push_back(blue_late));
     CHECK(now_same.colours.push_back(green_early));
     CHECK(now_same.colours.push_back(blue_late));
-    CHECK(copper_rows_due(before_same, now_same, palette, 4, due));
+    CHECK(copper_rows_due(before_same, now_same, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 1u);
     CHECK_EQ(due[2], 1u);
@@ -579,7 +579,7 @@ void copper_rows_due_marks_changed_rows() {
     CHECK(before_mid.colours.push_back(reset));
     CHECK(now_mid.colours.push_back(mid_green));
     CHECK(now_mid.colours.push_back(reset));
-    CHECK(copper_rows_due(before_mid, now_mid, palette, 4, due));
+    CHECK(copper_rows_due(before_mid, now_mid, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 0u);
     CHECK_EQ(due[2], 1u);
@@ -591,7 +591,7 @@ void copper_rows_due_marks_changed_rows() {
     CHECK(before_shift.rows.resize(4, plain));
     CHECK(now_shift.rows.resize(4, plain));
     now_shift.rows[1].shift[0] = 8;
-    CHECK(copper_rows_due(before_shift, now_shift, palette, 4, due));
+    CHECK(copper_rows_due(before_shift, now_shift, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 1u);
     CHECK_EQ(due[2], 0u);
@@ -603,7 +603,7 @@ void copper_rows_due_marks_changed_rows() {
         CHECK(before_source.sources.push_back(CopperSource{y * 16, false}));
         CHECK(now_source.sources.push_back(CopperSource{(y == 1 ? 64u : y * 16), false}));
     }
-    CHECK(copper_rows_due(before_source, now_source, palette, 4, due));
+    CHECK(copper_rows_due(before_source, now_source, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 1u);
     CHECK_EQ(due[2], 0u);
@@ -616,7 +616,7 @@ void copper_rows_due_marks_changed_rows() {
         CHECK(before_absolute.sources.push_back(source));
         CHECK(now_absolute.sources.push_back(source));
     }
-    CHECK(copper_rows_due(before_absolute, now_absolute, palette, 4, due));
+    CHECK(copper_rows_due(before_absolute, now_absolute, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 1u);
     CHECK_EQ(due[2], 0u);
@@ -630,18 +630,61 @@ void copper_rows_due_marks_changed_rows() {
     CopperTable now_low;
     CHECK(before_low.colours.push_back(low));
     CHECK(now_low.colours.push_back(full));
-    CHECK(copper_rows_due(before_low, now_low, palette, 4, due));
+    CHECK(copper_rows_due(before_low, now_low, PixFmt::Lut8, palette, 4, due));
     for (u32 y = 0; y < 4; ++y) {
         CHECK_EQ(due[y], 0u);
     }
     CopperTable other_low;
     const CopperColour black{2, 1, false, 0x000000};
     CHECK(other_low.colours.push_back(black));
-    CHECK(copper_rows_due(before_low, other_low, palette, 4, due));
+    CHECK(copper_rows_due(before_low, other_low, PixFmt::Lut8, palette, 4, due));
     CHECK_EQ(due[0], 0u);
     CHECK_EQ(due[1], 0u);
     CHECK_EQ(due[2], 1u);
     CHECK_EQ(due[3], 1u);
+}
+
+void true_colour_rows_are_due_for_the_colour_moved_last() {
+    u32 palette[256];
+    for (u32 pen = 0; pen < 256; ++pen) {
+        palette[pen] = pen * 0x010101;
+    }
+    palette[1] = 0x405060;
+    palette[2] = 0x405060;
+    const CopperColour red{1, 1, false, 0xFF0000};
+    const CopperColour as_it_was{1, 2, false, 0x405060};
+    CopperTable before;
+    CopperTable now;
+    CHECK(before.colours.push_back(red));
+    CHECK(now.colours.push_back(red));
+    CHECK(now.colours.push_back(as_it_was));
+    NothrowArray<u8> due;
+    CHECK(copper_rows_due(before, now, PixFmt::Argb32, palette, 2, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK(copper_rows_due(now, before, PixFmt::Rgb16, palette, 2, due));
+    CHECK_EQ(due[0], 0u);
+    CHECK_EQ(due[1], 1u);
+    CHECK(copper_rows_due(before, now, PixFmt::Lut8, palette, 2, due));
+    CHECK_EQ(due[1], 0u);
+
+    // Pen 1 or 2, the pixels show the same.
+    CopperTable other_pen;
+    CHECK(other_pen.colours.push_back(CopperColour{1, 2, false, 0xFF0000}));
+    CHECK(copper_rows_due(before, other_pen, PixFmt::Argb32, palette, 2, due));
+    CHECK_EQ(due[1], 0u);
+    CHECK(copper_rows_due(before, other_pen, PixFmt::Lut8, palette, 2, due));
+    CHECK_EQ(due[1], 1u);
+
+    // Colour 0 also shows where no pixel lies, whatever else has its colour.
+    palette[3] = palette[0];
+    CopperTable both;
+    CopperTable only_three;
+    CHECK(both.colours.push_back(CopperColour{0, 0, false, 0x00FF00}));
+    CHECK(both.colours.push_back(CopperColour{0, 3, false, 0x0000FF}));
+    CHECK(only_three.colours.push_back(CopperColour{0, 3, false, 0x0000FF}));
+    CHECK(copper_rows_due(both, only_three, PixFmt::Argb32, palette, 2, due));
+    CHECK_EQ(due[0], 1u);
 }
 
 void compiling_without_memory_fails_cleanly() {
@@ -701,6 +744,7 @@ int main() {
     helpers_treat_unknown_rows_and_planes_as_plain();
     copper_row_shows_finds_sources_over_the_rows();
     copper_rows_due_marks_changed_rows();
+    true_colour_rows_are_due_for_the_colour_moved_last();
     compiling_without_memory_fails_cleanly();
     return check::finish("test_user_copper");
 }
