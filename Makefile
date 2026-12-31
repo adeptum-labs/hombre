@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-ucop-deep check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -823,6 +823,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-pal-display
 	$(MAKE) --no-print-directory check-ucop
 	$(MAKE) --no-print-directory check-ucop-full
+	$(MAKE) --no-print-directory check-ucop-deep
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -2151,6 +2152,46 @@ check-ucop-full: image $(TEST_DISK)
 	        FFFFFF@10,100 000000@40,100 000000@10,200 FFFFFF@40,200 \
 	        000000@10,320 FFFFFF@40,320 000000@60,384 FF0000@190,384 \
 	        FF0000@10,416 FFFFFF@40,416 FF0000@10,500 FFFFFF@40,500 || exit 1; \
+	done
+
+# Runs ucopdeep from the shell on one and four processors for each of its
+# arguments: a deep 800x600 screen in 8, 16 or 24 bits, or a 640x512 PAL
+# High Res Laced screen. Each changes colour 1 at line 100, scrolls from
+# line 200, repeats rows with the modulo from line 250 and changes colour
+# 0 at mid-line on line 400; the second list changes colour 1 to blue.
+# Two screendumps check the picture and that the second shows all rows of
+# each laced line.
+UCOPDEEP_SHOTS := $(BUILD)/ucopdeep
+PPM_SIZE = python3 -I -c 'import sys; sys.path.insert(0, "tools"); import ppm_colours; w, h, _ = ppm_colours.read_header(open(sys.argv[1], "rb").read()); raise SystemExit(0 if (w, h) == (int(sys.argv[2]), int(sys.argv[3])) else 1)'
+
+check-ucop-deep: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    for arg in 8 16 24 l; do \
+	        case $$arg in \
+	            8) argkeys="8"; res=800x600; width=800; height=600;; \
+	            16) argkeys="1 6"; res=800x600; width=800; height=600;; \
+	            24) argkeys="2 4"; res=800x600; width=800; height=600;; \
+	            l) argkeys="l"; res=640x512; width=640; height=512;; \
+	        esac; \
+	        case $$arg in \
+	            l) first="FFFFFF@10,50 000000@60,50 FFFFFF@60,21 000000@60,20 00FF00@10,150 000000@60,150 000000@10,220 00FF00@40,220 000000@75,220 000000@80,400 FF0000@160,400 FF0000@10,500 00FF00@40,500 FF0000@75,500";; \
+	            *) first="FFFFFF@10,50 000000@60,50 FFFFFF@60,21 000000@60,20 00FF00@10,150 000000@60,150 000000@10,220 00FF00@40,220 000000@80,220 000000@160,400 FF0000@240,400 FF0000@10,500 00FF00@40,500 FF0000@80,500";; \
+	        esac; \
+	        second=$$(printf '%s\n' "$$first" | sed 's/00FF00/0000FF/g') && \
+	        rm -f $(UCOPDEEP_SHOTS)-1.ppm $(UCOPDEEP_SHOTS)-2.ppm && \
+	        HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	            --res $$res --keys "u c o p d e e p spc $$argkeys ret" \
+	            --hmp-after "ucopdeep: shown" "screendump $(UCOPDEEP_SHOTS)-1.ppm;sendkey ret" \
+	            --hmp-after "ucopdeep: changed" "screendump $(UCOPDEEP_SHOTS)-2.ppm;sendkey ret" \
+	            --absent "panic:" --absent "ucopdeep: failed" \
+	            --absent "display: chip set shown" \
+	            "ucopdeep: shown" "ucopdeep: changed" \
+	            "m68k: C:ucopdeep returned 0" && \
+	        $(PPM_SIZE) $(UCOPDEEP_SHOTS)-1.ppm $$width $$height && \
+	        $(PPM_SIZE) $(UCOPDEEP_SHOTS)-2.ppm $$width $$height && \
+	        python3 -I tools/ppm_colours.py $(UCOPDEEP_SHOTS)-1.ppm $$first && \
+	        python3 -I tools/ppm_colours.py $(UCOPDEEP_SHOTS)-2.ppm $$second || exit 1; \
+	    done; \
 	done
 
 # Holds X down for a second and a half in the shell, on a PS/2 and on a USB
@@ -4412,7 +4453,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull
+                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
