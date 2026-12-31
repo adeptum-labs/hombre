@@ -4190,6 +4190,35 @@ void whole_refreshes_draw_planes_from_elsewhere() {
     CHECK(swap_copper(display, kScreen, nullptr) == &table);
 }
 
+void rows_below_the_shown_part_are_drawn_when_a_list_shows_them() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        deep_colours(guest);
+        fill_deep(guest, deep_white(fmt));
+        const u32 bpr = 320 * bytes_per_pixel(fmt);
+        CopperTable table = deep_row_table(200);
+        for (u32 y = 0; y < 200; ++y) {
+            CHECK(table.sources.push_back(CopperSource{(y + 100) % 200 * bpr, false}));
+        }
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        state.shown[0].top = 100;
+        display.follow_pointer_shape(state);
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(0, 150), 0xFFFFFFu);
+        set_deep_row(guest, 150, deep_red(fmt));
+        refresh(display, guest.machine(), kScreen, Rect{0, 150, 319, 150});
+        CHECK_EQ(fb.pixel(0, 149), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 150), 0xFF0000u);
+        CHECK_EQ(fb.pixel(0, 151), 0xFFFFFFu);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
 void deep_copper_unreadable_pointer_shows_colour_zero_for_each_format() {
     for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
         Screen fb(320, 200, 320 * 4, kBgrx);
@@ -4673,6 +4702,7 @@ int main() {
     deep_copper_pointer_to_second_area_for_each_format();
     whole_refreshes_draw_rows_from_elsewhere_for_each_format();
     whole_refreshes_draw_planes_from_elsewhere();
+    rows_below_the_shown_part_are_drawn_when_a_list_shows_them();
     deep_copper_unreadable_pointer_shows_colour_zero_for_each_format();
     deep_copper_blank_line_for_each_format();
     deep_copper_pointer_move_draws_only_its_rows_for_each_format();

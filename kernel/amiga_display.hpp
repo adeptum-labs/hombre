@@ -1232,14 +1232,17 @@ private:
     bool refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
                         u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
                         bool copied, const CopperTable* copper, DirtyRows rows) {
-        const i32 last_x = at_most(dirty.x1, shown_width);
-        const i32 last_y = at_most(dirty.y1, shown_height);
+        const bool row_table = copper != nullptr && !copper->rows.empty();
+        const bool by_source = row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
+        // A list can show parts of the bitmap that lie beside or below the
+        // part shown without it.
+        const i32 last_x = by_source ? dirty.x1 : at_most(dirty.x1, shown_width);
+        const i32 last_y = by_source ? dirty.y1 : at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
         const i32 first_y = dirty.y0 > 0 ? dirty.y0 : 0;
         if (first_x > last_x || first_y > last_y) {
             return true;
         }
-        const bool row_table = copper != nullptr && !copper->rows.empty();
         const i32 left_x = row_table ? 0 : first_x;
         const i32 right_x = row_table ? static_cast<i32>(shown_width) - 1 : last_x;
         const u32 host_left = host_column(left_x);
@@ -1257,7 +1260,6 @@ private:
         const u8 first_edge = static_cast<u8>(0xFFu >> (static_cast<u32>(left_x) & 7));
         const u8 last_edge = static_cast<u8>(0xFF00u >> ((static_cast<u32>(right_x) & 7) + 1));
         const u32 row_bytes = (shown_width + 7) / 8;
-        const bool by_source = row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
         i32 start_y = first_y;
         i32 end_y = last_y;
         if (by_source) {
@@ -1903,8 +1905,10 @@ private:
                       bool flash, const CopperTable* copper, DirtyRows rows) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
-        const i32 last_x = at_most(dirty.x1, shown_width);
-        const i32 last_y = at_most(dirty.y1, shown_height);
+        const bool row_table = copper != nullptr && !copper->rows.empty();
+        const bool by_source = row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
+        const i32 last_x = by_source ? dirty.x1 : at_most(dirty.x1, shown_width);
+        const i32 last_y = by_source ? dirty.y1 : at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
         const i32 first_y = dirty.y0 > 0 ? dirty.y0 : 0;
         if (!b.ok() || u64{shown_width} * step > bytes_per_row) {
@@ -1913,7 +1917,6 @@ private:
         if (first_x > last_x || first_y > last_y) {
             return true;
         }
-        const bool row_table = copper != nullptr && !copper->rows.empty();
         const i32 left_x = row_table ? 0 : first_x;
         const i32 right_x = row_table ? static_cast<i32>(shown_width) - 1 : last_x;
         const u32 host_left = host_column(left_x);
@@ -1926,8 +1929,6 @@ private:
         }
         const u32 count = static_cast<u32>(right_x - left_x + 1);
         const u32 bytes = shown_width * step;
-        const bool by_source =
-            row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
         i32 start_y = first_y;
         i32 end_y = last_y;
         if (by_source) {
