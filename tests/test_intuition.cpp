@@ -17171,7 +17171,7 @@ void close_copper_screen(GfxRig& r, u32 screen) {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
 }
 
-void a_copper_gradient_is_a_full_table() {
+void a_copper_gradient_needs_only_the_row_table() {
     GfxRig r;
     CopperDisplay display;
     r.display.copper = display.sink();
@@ -17289,6 +17289,55 @@ void a_new_user_copper_list_waits_for_RethinkDisplay() {
     CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0033), 0x2Cu + 20 + 11);
     r.graphics.free_cop_list_lvo(r.get32(first + ucl_FirstCopList));
     close_copper_screen(r, screen);
+}
+
+void a_screen_keeps_its_copper_list_behind_another() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    const u32 ucop = screen + sc_ViewPort + vp_UCopIns;
+    r.put32(ucop, mid_line_ucop(r, kBplcon1, 0x0011));
+    rethink(r);
+    CHECK(screens_list_moves(r, kBplcon1, 0x0011) != 0);
+    const u32 other = copper_screen(r, 200, kViewHires);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0011), 0u);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK(screens_list_moves(r, kBplcon1, 0x0011) != 0);
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    close_copper_screen(r, other);
+}
+
+// The colours of a screen shown by its row table come back to the display
+// after another screen beside it needed the chip set.
+void a_row_table_is_kept_while_the_chip_set_shows_the_screens() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 simple = copper_screen(r, 200, kViewHires);
+    const u32 ucl = new_ucop(r, 4);
+    ucop_wait(r, ucl, 11);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    r.put32(simple + sc_ViewPort + vp_UCopIns, ucl);
+    rethink(r);
+    CHECK(display.table != nullptr);
+    const u32 full = copper_screen(r, 200, kViewHires);
+    move(r, full, 100);
+    r.put32(full + sc_ViewPort + vp_UCopIns, mid_line_ucop(r, kBplcon1, 0x0011));
+    rethink(r);
+    CHECK(screens_list_moves(r, kBplcon1, 0x0011) != 0);
+    CHECK(screens_list_moves(r, kColor00, 0xF00) != 0);
+    CHECK(display.table == nullptr);
+    move(r, full, 10);
+    close_copper_screen(r, full);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    CHECK_EQ(display.screen, simple);
+    CHECK(display.table != nullptr && display.table->colours.size() == 1);
+    close_copper_screen(r, simple);
+    CHECK(display.table == nullptr);
 }
 
 void RethinkDisplay_takes_a_screens_copper_colours() {
@@ -17831,8 +17880,10 @@ int main() {
     a_requester_gadget_is_drawn_again_for_a_new_theme();
     an_elementary_button_frame_shows_its_pressed_face();
     a_new_user_copper_list_waits_for_RethinkDisplay();
+    a_screen_keeps_its_copper_list_behind_another();
+    a_row_table_is_kept_while_the_chip_set_shows_the_screens();
     RethinkDisplay_takes_a_screens_copper_colours();
-    a_copper_gradient_is_a_full_table();
+    a_copper_gradient_needs_only_the_row_table();
     a_copper_list_bplcon3_may_change_only_bank_and_loct();
     mid_line_copper_moves_need_the_chip_set();
     copper_waits_of_a_laced_screen_count_its_rows();

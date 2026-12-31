@@ -1639,7 +1639,10 @@ private:
     void rethink_display_now();
     CopperTable* read_copper(ScreenRecord& rec);
     void show_copper(ScreenRecord& rec, CopperTable* table);
-    bool update_screens_copper();
+    void park_copper(ScreenRecord& rec);
+    void show_copper_tables();
+    void follow_screens_copper();
+    void update_screens_copper();
     void drop_screen_copper(u32 screen);
     void redraw_workbench_screen_now(u32 screen);
     WindowRecord* find_window_record(u32 window) {
