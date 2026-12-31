@@ -1344,6 +1344,34 @@ void the_menu_button_opens_its_requester_at_the_pointer() {
     g_fake_time_us = 0;
 }
 
+// A gadget that goes on under the window's border is let go over it only
+// where it shows.
+void a_release_over_the_border_is_not_over_the_gadget() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, 200, 20, 80, 30, 3);
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gadget, 0, 10, 0, 60, 20, GFLG_GADGHCOMP, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    r.put32(q.req + 16, gadget);
+    const i32 border = 240 - static_cast<i32>(r.get8(q.window + wd_BorderRight));
+    CHECK(border < 240);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    for (const i32 x : {border - 1, border}) {
+        r.intuition.pointer_event(50 + 215, 50 + 30, 1, 1, 0, true);
+        CHECK_EQ(r.get16(gadget + gg_Flags) & GFLG_SELECTED, GFLG_SELECTED);
+        r.intuition.pointer_event(50 + x, 50 + 30, 0, 0, 1, false);
+        CHECK_EQ(r.get16(gadget + gg_Flags) & GFLG_SELECTED, 0u);
+        if (x < border) {
+            q.hears(IDCMP_GADGETUP, gadget);
+        }
+        q.hears_nothing();
+    }
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+}
+
 // A boolean gadget drawn by Intuition past the window's right edge stops at
 // the border.
 void a_boolean_gadget_past_the_edge_is_cut() {
@@ -3326,6 +3354,7 @@ int main() {
     a_requester_in_a_gimmezerozero_window_counts_from_the_inner_corner();
     a_pointrel_requester_is_centred();
     the_menu_button_opens_its_requester_at_the_pointer();
+    a_release_over_the_border_is_not_over_the_gadget();
     a_boolean_gadget_past_the_edge_is_cut();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();

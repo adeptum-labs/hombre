@@ -1280,8 +1280,10 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
         return;
     }
     const u32 activation = b.r16(gadget + ndk::gg_Activation);
-    const bool inside = window_at(x, y) == window &&
-                        in_rect(requester_gadget_box(b, block, gadget), x - w.left, y - w.top);
+    const i32 wx = x - w.left;
+    const i32 wy = y - w.top;
+    const bool inside = window_at(x, y) == window && in_rect(block.clip, wx, wy) &&
+                        in_rect(requester_gadget_box(b, block, gadget), wx, wy);
     const u32 requester = block.requester;
     const u32 gflags = b.r16(gadget + ndk::gg_Flags);
     const bool toggles = (activation & ndk::GACT_TOGGLESELECT) != 0;
