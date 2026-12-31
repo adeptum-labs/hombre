@@ -4136,6 +4136,60 @@ void deep_copper_pointer_to_second_area_for_each_format() {
     }
 }
 
+void whole_refreshes_draw_rows_from_elsewhere_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        deep_colours(guest);
+        fill_deep(guest, deep_white(fmt));
+        const u32 bpr = 320 * bytes_per_pixel(fmt);
+        CopperTable table = deep_row_table(200);
+        for (u32 y = 0; y < 200; ++y) {
+            CHECK(table.sources.push_back(CopperSource{kSecondArea + y * bpr, true}));
+        }
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        for (u32 x = 0; x < 320; ++x) {
+            guest.set_pixel_at(kSecondArea, x, 100, deep_red(fmt));
+        }
+        CHECK(fb.pixel(100, 100) != 0xFF0000u);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 318, 199});
+        CHECK(fb.pixel(100, 100) != 0xFF0000u);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(100, 100), 0xFF0000u);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
+void whole_refreshes_draw_planes_from_elsewhere() {
+    Screen fb(640, 400, 640 * 4, kBgrx);
+    Guest guest(2, 640, 400);
+    guest.set_all_pixels(1);
+    u8* const mem = guest.machine().mem.base;
+    std::memset(mem + kPlanes2, 0, 2 * kPlaneBytes);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    CopperTable table = plane_row_table(400, 2);
+    for (u32 y = 0; y < 400; ++y) {
+        for (u32 plane = 0; plane < 2; ++plane) {
+            CHECK(table.sources.push_back(
+                CopperSource{kPlanes2 + plane * kPlaneBytes + y * kBytesPerRow, true}));
+        }
+    }
+    CHECK(swap_copper(display, kScreen, &table) == nullptr);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 100), 0xAAAAAAu);
+    std::memset(mem + kPlanes2, 0xFF, 2 * kPlaneBytes);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 100), 0x6688BBu);
+    CHECK(swap_copper(display, kScreen, nullptr) == &table);
+}
+
 void deep_copper_unreadable_pointer_shows_colour_zero_for_each_format() {
     for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
         Screen fb(320, 200, 320 * 4, kBgrx);
@@ -4617,6 +4671,8 @@ int main() {
     deep_copper_skipped_rows_for_each_format();
     deep_copper_rows_going_up_for_each_format();
     deep_copper_pointer_to_second_area_for_each_format();
+    whole_refreshes_draw_rows_from_elsewhere_for_each_format();
+    whole_refreshes_draw_planes_from_elsewhere();
     deep_copper_unreadable_pointer_shows_colour_zero_for_each_format();
     deep_copper_blank_line_for_each_format();
     deep_copper_pointer_move_draws_only_its_rows_for_each_format();

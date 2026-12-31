@@ -824,6 +824,12 @@ private:
             }
             bool read = false;
             const CopperTable* copper = copper_for(s.screen);
+            // A refresh of the whole screen also draws the rows that a list
+            // takes from somewhere else than the screen's bitmap.
+            if (dirty.x0 <= 0 && dirty.y0 <= 0 && dirty.x1 >= static_cast<i32>(screen.width) - 1 &&
+                dirty.y1 >= static_cast<i32>(screen.height) - 1) {
+                rows = DirtyRows::Shown;
+            }
             if (s.deep) {
                 read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
                                     shown_width, shown_height, dirty, s.flash, copper, rows);
