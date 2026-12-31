@@ -249,9 +249,13 @@ bool Graphics::write_user_cop_ins(u32 ucl, u32 opcode, u32 first, u32 second) {
         return false;
     }
     Bus b(*machine_);
-    if (b.r32(ucl + ndk::ucl_FirstCopList) == 0 && b.r32(ucl + ndk::ucl_CopList) == 0 &&
-        u_copper_list_init_body(ucl, kNextBlockRoom) == 0) {
-        return false;
+    if (b.r32(ucl + ndk::ucl_FirstCopList) == 0 && b.r32(ucl + ndk::ucl_CopList) == 0) {
+        const u32 first = new_user_cop_block(kNextBlockRoom);
+        if (first == 0) {
+            return false;
+        }
+        b.w32(ucl + ndk::ucl_FirstCopList, first);
+        b.w32(ucl + ndk::ucl_CopList, first);
     }
     const u32 block = b.r32(ucl + ndk::ucl_CopList);
     const UserCopBlock* record = user_cop_block(block);
