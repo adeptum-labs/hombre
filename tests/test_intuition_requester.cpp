@@ -427,6 +427,7 @@ struct InputSpy {
     i32 wheel_x = 0;
     i32 wheel_y = 0;
     u32 end_key = 0;
+    std::function<void()> on_release;  // runs once, within the release
 };
 
 i32 signed_word(u32 value) {
@@ -493,6 +494,11 @@ u32 input_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return 0;
     }
     const bool release = seen.event_class == 2 && seen.event_code == 0xE8;
+    if (release && s.on_release) {
+        const std::function<void()> run = std::move(s.on_release);
+        s.on_release = nullptr;
+        run();
+    }
     u32 result = GMR_MEACTIVE;
     if (method == GM_HANDLEINPUT && s.end_key != 0 && seen.event_class == 1 &&
         seen.event_code == s.end_key) {
@@ -2852,6 +2858,88 @@ void a_task_waits_to_end_its_requester_while_a_gadget_is_held() {
     r.intuition.boopsi().dispose_object(gadget);
 }
 
+// A task that calls EndRequest while the gadget still works on its
+// release waits as well: the gadget is not cut short and its GADGETUP
+// comes before REQCLEAR.
+void a_task_waits_for_a_gadget_that_is_being_let_go() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    spy.verify_release = true;
+    spy.termination = 0x45;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "lettinggospy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+
+    bool returned = false;
+    u32 task = 0;
+    spy.on_release = [&] {
+        task = tasks.spawn(
+            [&] {
+                intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+                returned = true;
+            },
+            "lateender");
+        CHECK(tasks.run(task));
+        CHECK(!returned);
+        CHECK(tasks.waiting(task));
+        CHECK(r.intuition.gadget_active(gadget));
+    };
+    q.release(35, 24);
+    CHECK(task != 0);
+    CHECK_EQ(spy.goinactive_count, 1u);
+    CHECK_EQ(spy.abort_count, 0u);
+    q.hears(IDCMP_GADGETUP, gadget, 0x45);
+    CHECK(!tasks.waiting(task));
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// A gadget that stays active once the button is up holds nobody up: the
+// task that waited goes on at the release.
+void a_gadget_that_stays_active_wakes_the_waiting_task() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "staysactivespy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+    bool returned = false;
+    const u32 task = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            returned = true;
+        },
+        "staysender");
+    CHECK(tasks.run(task));
+    CHECK(tasks.waiting(task));
+
+    q.release(35, 24);
+    CHECK(returned || !tasks.waiting(task));
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    CHECK_EQ(spy.abort_count, 1u);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
 // A Request from a task for a second requester waits for the held gadget
 // of the first before it opens on top of it.
 void a_task_waits_to_request_while_a_gadget_is_held() {
@@ -3241,6 +3329,8 @@ int main() {
     a_return_key_up_follows_its_requester();
     the_first_raw_key_is_released_to_the_window();
     a_task_waits_to_end_its_requester_while_a_gadget_is_held();
+    a_task_waits_for_a_gadget_that_is_being_let_go();
+    a_gadget_that_stays_active_wakes_the_waiting_task();
     a_task_waits_to_request_while_a_gadget_is_held();
     a_task_waits_to_end_its_requester_while_a_boolean_is_held();
     a_held_string_gadget_does_not_make_a_task_wait();

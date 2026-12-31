@@ -746,18 +746,23 @@ bool Intuition::open_dm_request(Bus& b) {
     return second && begin_request(requester, window, true);
 }
 
-// Whether a gadget of the window holds the left button down: an active
+// The window of the gadget that holds the left button down: an active
 // BOOPSI gadget that is no string gadget, or a pressed boolean. An active
 // string gadget does not count.
+u32 Intuition::held_gadget_window() const {
+    if ((buttons_ & kMouseLeft) == 0) {
+        return 0;
+    }
+    if (custom_.gadget != 0 && !is_strgclass(custom_.gadget)) {
+        return custom_.window;
+    }
+    return pressed_gadget_ == GadgetKind::Bool || pressed_gadget_ == GadgetKind::Requester
+               ? pressed_gadget_window_
+               : 0;
+}
+
 bool Intuition::held_gadget_in(u32 window) const {
-    if (window == 0 || (buttons_ & kMouseLeft) == 0) {
-        return false;
-    }
-    if (custom_.gadget != 0 && custom_.window == window && !is_strgclass(custom_.gadget)) {
-        return true;
-    }
-    return (pressed_gadget_ == GadgetKind::Bool || pressed_gadget_ == GadgetKind::Requester) &&
-           pressed_gadget_window_ == window;
+    return window != 0 && (window == releasing_window_ || window == held_gadget_window());
 }
 
 // Whether the task may sleep for a held gadget to be let go: it is a task
@@ -1265,7 +1270,6 @@ void Intuition::redraw_requester_gadget(Bus& b, Block block, u32 gadget, u32 old
 void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     LockSet locks(*exec_);
     if (!take_window(locks, window)) {
-        wake_held_waiters();
         return;
     }
     const u32 gadget = pressed_bool_gadget_;
@@ -1273,7 +1277,6 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const Block block = top_request(window);
     const WindowView w = load_window(b, window);
     if (gadget == 0 || block.window == 0 || !w.ok) {
-        wake_held_waiters();
         return;
     }
     const u32 activation = b.r16(gadget + ndk::gg_Activation);
@@ -1285,7 +1288,6 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const u32 released = released_flags(gflags, activation, inside);
     b.w16(gadget + ndk::gg_Flags, released);
     if (!b.ok()) {
-        wake_held_waiters();
         return;
     }
     if (!toggles || released != gflags) {
@@ -1293,7 +1295,6 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
                                 toggles ? gflags : gflags | ndk::GFLG_SELECTED);
     }
     if (!inside) {
-        wake_held_waiters();
         return;
     }
     if ((activation & ndk::GACT_RELVERIFY) != 0) {
@@ -1302,7 +1303,6 @@ void Intuition::release_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     if ((activation & ndk::GACT_ENDGADGET) != 0) {
         end_request(requester, window);
     }
-    wake_held_waiters();
 }
 
 // EndRequest: what the requester covered comes back, it leaves the
@@ -1326,6 +1326,11 @@ void Intuition::end_request(u32 requester, u32 window) {
     if (requester != 0 && custom_.gadget != 0 && custom_.window == window &&
         gadget_request(b, window, custom_.gadget).requester == requester) {
         abort_custom_gadget();
+    }
+    if (requester != 0 && pressed_bool_gadget_ != 0 && releasing_window_ == window &&
+        gadget_request(b, window, pressed_bool_gadget_).requester == requester) {
+        // Its release still waits for the window.
+        pressed_bool_gadget_ = 0;
     }
     const auto found = std::find_if(blocks_.begin(), blocks_.end(), [&](const Block& block) {
         return block.requester == requester && block.window == window;

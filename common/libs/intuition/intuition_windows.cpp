@@ -1170,6 +1170,10 @@ void Intuition::detach_window(u32 window) {
         pressed_bool_gadget_ = 0;
         bar_button_lit_ = false;
     }
+    if (releasing_window_ == window) {
+        releasing_window_ = 0;
+        pressed_bool_gadget_ = 0;
+    }
     if (drag_window_ == window) {
         drag_window_ = 0;
         drag_gadget_ = 0;

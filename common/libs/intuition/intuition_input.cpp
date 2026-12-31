@@ -741,6 +741,21 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
     const i32 y = at.y;
     mouse_x_ = x;
     mouse_y_ = y;
+    // Letting go of a gadget runs its methods and waits for the window's
+    // locks. Tasks that wait for it go on when all of that is done.
+    struct Release {
+        Intuition& in;
+        bool on;
+        ~Release() {
+            if (on) {
+                in.releasing_window_ = 0;
+                in.wake_held_waiters();
+            }
+        }
+    } release{*this, (released & kMouseLeft) != 0};
+    if (release.on) {
+        releasing_window_ = held_gadget_window();
+    }
     buttons_ = buttons;
     if (input_screen_ == 0) {
         return;

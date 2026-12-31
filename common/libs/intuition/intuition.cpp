@@ -470,6 +470,7 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     custom_task_ = 0;
     custom_stale_.clear();
     held_waiters_.clear();
+    releasing_window_ = 0;
     string_ = ActiveString{};
     batches_.clear();
     changes_.clear();

@@ -1982,6 +1982,10 @@ private:
     std::vector<ActiveCustom> custom_stale_;
     // Tasks sleeping in wait_for_held_gadget.
     std::vector<u32> held_waiters_;
+    // The window whose held gadget the left button is letting go of. It
+    // counts as held until all that the release does is done.
+    u32 releasing_window_ = 0;
+    u32 held_gadget_window() const;
     bool held_gadget_in(u32 window) const;
     bool may_wait_for_held_gadget(u32 task) const;
     bool is_strgclass(u32 gadget) const;
