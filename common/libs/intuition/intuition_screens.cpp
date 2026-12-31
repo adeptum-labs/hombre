@@ -387,20 +387,21 @@ void Intuition::refresh_screen(u32 screen) {
     refresh_full(*display_, *machine_, screen, rec->width, rec->height);
 }
 
-// The colours the screen's user copper list sets, null for none and when
-// there is no memory. Each is taken for its whole row, wherever in the line
-// the list moved it. copper_full says the list needs the chip set: some move
-// is not COLORxx or BPLCON3 with only its bank and LOCT bits changed, or
-// comes after the ViewPort's plane fetches of its line begin. The table is
-// made even when copper_full is false.
-CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) {
-    copper_full = false;
+// Reads the screen's user copper list into its record and returns the
+// colours it sets, null for none and when there is no memory. Each is taken
+// for its whole row, wherever in the line the list moved it. copper_full
+// says the list needs the chip set: some move is not COLORxx or BPLCON3 with
+// only its bank and LOCT bits changed, or comes after the ViewPort's plane
+// fetches of its line begin.
+CopperTable* Intuition::read_copper(ScreenRecord& rec) {
+    rec.copper_full = false;
+    rec.copper_list = NothrowArray<UserCopIns>{};
     const u32 vp = rec.addr + ndk::sc_ViewPort;
     Bus b(*machine_);
     if (b.r32(vp + ndk::vp_UCopIns) == 0) {
         return nullptr;
     }
-    NothrowArray<Graphics::UserCopIns> list;
+    NothrowArray<UserCopIns> list;
     CopperTable* const table = new (std::nothrow) CopperTable;
     bool ok = table != nullptr && graphics_->read_user_copper(vp, list);
     const u32 modes = b.r16(vp + ndk::vp_Modes);
@@ -428,10 +429,10 @@ CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) 
     i32 row = kLoadRow - 1;
     i32 wait_h = 0;
     u32 moves = 0;
-    bool full = true;
+    bool colours_only = true;
     u32 con3 = 0;
     for (u32 i = 0; ok && i < list.size(); ++i) {
-        const Graphics::UserCopIns& ins = list[i];
+        const UserCopIns& ins = list[i];
         if (ins.wait) {
             // A line of the chip set shows two rows of a laced screen.
             const i32 line = static_cast<i16>(ins.first);
@@ -444,14 +445,14 @@ CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) 
         const bool colour = reg >= CustomChips::COLOR00 &&
                             (reg - CustomChips::COLOR00) / 2 < CustomChips::kColours;
         if (!colour && reg != CustomChips::BPLCON3) {
-            full = false;
+            colours_only = false;
         } else if (reg == CustomChips::BPLCON3 &&
                    (ins.second & ~kCon3Choice) != (kCon3System & ~kCon3Choice)) {
-            full = false;
+            colours_only = false;
         }
         ++moves;
         if (wait_h + static_cast<i32>(moves * 4) >= static_cast<i32>(ddfstrt)) {
-            full = false;
+            colours_only = false;
         }
         if (row < kLoadRow) {
             continue;
@@ -468,12 +469,14 @@ CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) 
                              low ? rgb12_low(ins.second) : rgb12(ins.second)});
         }
     }
+    if (ok) {
+        rec.copper_full = !colours_only;
+        rec.copper_list = std::move(list);
+    }
     if (!ok || table->colours.empty()) {
         delete table;
-        copper_full = ok && !full;
         return nullptr;
     }
-    copper_full = !full;
     return table;
 }
 
@@ -553,12 +556,12 @@ bool Intuition::update_screens_copper() {
     }
     Bus b(*machine_);
     NothrowArray<Graphics::ScreenPart> parts;
-    ScreenRecord* records[DisplayState::kMaxShownScreens]{};
-    u32 saved[DisplayState::kMaxShownScreens]{};
-    u32 part_count = 0;
+    // The lists are copies: making the screens' list may run a program's
+    // patches, which may close a screen or read its list again.
+    NothrowArray<UserCopIns> users[DisplayState::kMaxShownScreens];
     bool room = true;
     for (u32 i = 0; i < count && room; ++i) {
-        ScreenRecord* rec = find_screen_record(shown[i].screen);
+        const ScreenRecord* rec = find_screen_record(shown[i].screen);
         if (rec == nullptr || rec->surface.deep || !open(rec->addr)) {
             continue;
         }
@@ -574,14 +577,10 @@ bool Intuition::update_screens_copper() {
         const u32 modes = b.r16(vp + ndk::vp_Modes);
         const i32 step = (modes & display_modes::kViewLace) != 0 ? 2 : 1;
         const i32 top = static_cast<i32>(kViewLordDy) + static_cast<i32>(rec->top) / step;
-        room = parts.push_back(Graphics::ScreenPart{vp, top, visible});
-        if (room) {
-            records[part_count] = rec;
-            saved[part_count] = b.r32(vp + ndk::vp_UCopIns);
-            ++part_count;
-        }
+        room = users[i].assign(rec->copper_list) &&
+               parts.push_back(Graphics::ScreenPart{vp, top, visible, &users[i]});
     }
-    if (!room || part_count == 0) {
+    if (!room || parts.empty()) {
         if (listed) {
             graphics_->drop_screens_list();
         }
@@ -589,14 +588,7 @@ bool Intuition::update_screens_copper() {
         screens_copper_shown_ = false;
         return false;
     }
-    for (u32 i = 0; i < part_count; ++i) {
-        b.w32(parts[i].vp + ndk::vp_UCopIns, records[i]->copper_ucop);
-    }
-    const bool shown_ok = graphics_->show_screens(parts);
-    for (u32 i = 0; i < part_count; ++i) {
-        b.w32(parts[i].vp + ndk::vp_UCopIns, saved[i]);
-    }
-    if (!shown_ok) {
+    if (!graphics_->show_screens(parts)) {
         if (listed) {
             graphics_->drop_screens_list();
         }
@@ -619,6 +611,7 @@ void Intuition::drop_screen_copper(u32 screen) {
     ScreenRecord* const rec = find_screen_record(screen);
     if (rec != nullptr) {
         rec->copper_full = false;
+        rec->copper_list = NothrowArray<UserCopIns>{};
         if (rec->copper_table != nullptr) {
             delete rec->copper_table;
             rec->copper_table = nullptr;
@@ -643,12 +636,7 @@ void Intuition::rethink_display_now() {
             delete rec.copper_table;
             rec.copper_table = nullptr;
         }
-        bool full = false;
-        Bus b(*machine_);
-        rec.copper_ucop = b.r32(rec.addr + ndk::sc_ViewPort + ndk::vp_UCopIns);
-        CopperTable* const table = read_copper(rec, full);
-        rec.copper_full = full;
-        rec.copper_table = table;
+        rec.copper_table = read_copper(rec);
     }
     (void)update_screens_copper();
     show_pointer();

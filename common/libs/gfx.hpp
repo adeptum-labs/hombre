@@ -73,6 +73,13 @@ struct CopperColour {
     bool operator==(const CopperColour&) const = default;
 };
 
+// A move or a wait of a user copper list.
+struct UserCopIns {
+    bool wait;
+    u16 first;
+    u16 second;
+};
+
 // What a screen's user copper list does to its colours, in row order.
 struct CopperTable {
     NothrowArray<CopperColour> colours;

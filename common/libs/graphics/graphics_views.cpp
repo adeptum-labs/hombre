@@ -148,7 +148,7 @@ struct UserMove {
 // lines above the display's first ViewPort is under the registers that
 // ViewPort loads. False when there is no memory for them.
 bool place_user_moves(Bus& b, u32 vp, i32 view_top, i32 display_top,
-                      const NothrowArray<Graphics::UserCopIns>& list,
+                      const NothrowArray<UserCopIns>& list,
                       NothrowArray<UserMove>& out) {
     const u32 map = b.r32(vp + ndk::vp_ColorMap);
     const bool clip =
@@ -156,7 +156,7 @@ bool place_user_moves(Bus& b, u32 vp, i32 view_top, i32 display_top,
     const bool lace = (b.r16(vp + ndk::vp_Modes) & kModeLace) != 0;
     const i32 height = sword(b, vp + ndk::vp_DHeight);
     i32 beam = kFrameStart;
-    for (const Graphics::UserCopIns& ins : list) {
+    for (const UserCopIns& ins : list) {
         if (!ins.wait) {
             if (out.size() >= kMostInstructions ||
                 !out.push_back(UserMove{beam, out.size(),
@@ -675,8 +675,9 @@ u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
     NothrowArray<UserMove> user;
     for (const Part& part : parts) {
         NothrowArray<UserCopIns> list;
-        room = room && read_user_copper(part.vp, list) &&
-               place_user_moves(b, part.vp, part.view_top, parts[0].top, list, user);
+        room = room && (part.user != nullptr || read_user_copper(part.vp, list)) &&
+               place_user_moves(b, part.vp, part.view_top, parts[0].top,
+                                part.user != nullptr ? *part.user : list, user);
     }
     if (!room) {
         return kMcopNoMem;
@@ -881,7 +882,8 @@ bool Graphics::show_screens(const NothrowArray<ScreenPart>& screens) {
             continue;
         }
         const u32 count = std::min(b.r16(list + ndk::cl_Count), record->capacity);
-        room = room && parts.push_back(Part{list, top, 0, count, parts.size(), part.vp, top});
+        room = room && parts.push_back(Part{list, top, 0, count, parts.size(), part.vp,
+                                            top, part.user});
     }
     if (!room) {
         return false;

@@ -132,6 +132,19 @@ public:
         size_ = kept;
     }
 
+    // Makes the array a copy of other. False when there is no memory, with
+    // nothing changed.
+    bool assign(const NothrowArray& other) {
+        if (!reserve(other.size_)) {
+            return false;
+        }
+        for (u32 i = 0; i < other.size_; ++i) {
+            ::new (values_ + i) T(other.values_[i]);
+        }
+        size_ = other.size_;
+        return true;
+    }
+
     // Empties the array and keeps its room.
     void clear() { size_ = 0; }
 

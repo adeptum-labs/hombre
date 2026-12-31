@@ -17241,6 +17241,56 @@ void mid_line_copper_moves_need_the_chip_set() {
     }
 }
 
+// The frame line at which the screens' copper list makes the move, 0 when
+// it makes none.
+u32 screens_list_moves(GfxRig& r, u32 reg, u32 value) {
+    const u32 list = r.graphics.system_cop2_list();
+    if (list == r.graphics.system_view_list()) {
+        return 0;
+    }
+    u32 line = 0;
+    for (u32 i = 0; i < 1000 && r.get32(list + i * 4) != 0xFFFFFFFE; ++i) {
+        const u32 instruction = r.get32(list + i * 4);
+        if ((instruction & 0x10000) != 0) {
+            line = instruction >> 24;
+        } else if (instruction == (reg << 16 | value)) {
+            return line;
+        }
+    }
+    return 0;
+}
+
+// A UCopList that the chip set has to show, for the move in mid line.
+u32 mid_line_ucop(GfxRig& r, u32 reg, u32 value) {
+    const u32 ucl = new_ucop(r, 4);
+    ucop_wait(r, ucl, 11, 100);
+    ucop_move(r, ucl, reg, value);
+    return ucl;
+}
+
+void a_new_user_copper_list_waits_for_RethinkDisplay() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    const u32 ucop = screen + sc_ViewPort + vp_UCopIns;
+    const u32 first = mid_line_ucop(r, kBplcon1, 0x0011);
+    const u32 second = mid_line_ucop(r, kBplcon1, 0x0033);
+    r.put32(ucop, first);
+    rethink(r);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0011), 0x2Cu + 11);
+    r.put32(ucop, second);
+    move(r, screen, 20);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0011), 0x2Cu + 20 + 11);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0033), 0u);
+    CHECK_EQ(r.get32(ucop), second);
+    rethink(r);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0011), 0u);
+    CHECK_EQ(screens_list_moves(r, kBplcon1, 0x0033), 0x2Cu + 20 + 11);
+    r.graphics.free_cop_list_lvo(r.get32(first + ucl_FirstCopList));
+    close_copper_screen(r, screen);
+}
+
 void RethinkDisplay_takes_a_screens_copper_colours() {
     GfxRig r;
     const u32 before = heap_capacity(r);
@@ -17780,6 +17830,7 @@ int main() {
     a_theme_change_recolours_after_the_base_pens_change();
     a_requester_gadget_is_drawn_again_for_a_new_theme();
     an_elementary_button_frame_shows_its_pressed_face();
+    a_new_user_copper_list_waits_for_RethinkDisplay();
     RethinkDisplay_takes_a_screens_copper_colours();
     a_copper_gradient_is_a_full_table();
     a_copper_list_bplcon3_may_change_only_bank_and_loct();

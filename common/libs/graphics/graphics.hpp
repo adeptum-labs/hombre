@@ -196,11 +196,13 @@ public:
     // helper: reads graphics' state
     u32 system_view_list() const;
     // A screen's ViewPort to show in the screens' copper list, the frame line
-    // of its top and the rows of its view to show there.
+    // of its top, the rows of its view to show there and what its user copper
+    // list does, null for what the ViewPort's own does now.
     struct ScreenPart {
         u32 vp;
         i32 top;
         u32 rows;
+        const NothrowArray<UserCopIns>* user = nullptr;
     };
     // Builds and shows the screens' copper list. False, with nothing
     // changed, when a part cannot be made.
@@ -304,12 +306,6 @@ public:
     // FreeVPortCopLists(vp): frees the lists of the ViewPort, its UCopList
     // too, and clears their pointers in it.
     void free_vport_cop_lists(u32 vp);  // gate: FreeVPortCopLists
-    // A move or a wait of a user copper list.
-    struct UserCopIns {
-        bool wait;
-        u16 first;
-        u16 second;
-    };
     // Puts what the ViewPort's user copper list does in a long frame after
     // what out holds. False when there is no memory.
     // helper: reads a user copper list
@@ -614,8 +610,8 @@ private:
         u32 capacity;
     };
     // A ViewPort's part of a merged list: its CopList, top line, place in
-    // the code, instruction count, order among the parts, ViewPort and the
-    // top of its view.
+    // the code, instruction count, order among the parts, ViewPort, the top
+    // of its view and what its user copper list does, null to read it.
     struct Part {
         u32 list;
         i32 top;
@@ -624,6 +620,7 @@ private:
         u32 order;
         u32 vp;
         i32 view_top;
+        const NothrowArray<UserCopIns>* user = nullptr;
     };
     // One MrgCop replaced while it was shown: the copper may be in it until
     // the frame it began ends.

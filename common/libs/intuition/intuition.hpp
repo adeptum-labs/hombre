@@ -1010,9 +1010,10 @@ private:
         // and that list needs the chip set to show all it does.
         bool copper = false;
         bool copper_full = false;
-        // The UCopIns RethinkDisplay last read, and the row table read for
-        // it, kept while the screens' copper list is shown.
-        u32 copper_ucop = 0;
+        // What the user copper list did when RethinkDisplay last read it,
+        // and the row table made of it, kept while the screens' copper list
+        // is shown.
+        NothrowArray<UserCopIns> copper_list;
         CopperTable* copper_table = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
@@ -1636,7 +1637,7 @@ private:
     // RethinkDisplay: the display takes the colours of every screen's user
     // copper list and shows the screens again.
     void rethink_display_now();
-    CopperTable* read_copper(const ScreenRecord& rec, bool& copper_full);
+    CopperTable* read_copper(ScreenRecord& rec);
     void show_copper(ScreenRecord& rec, CopperTable* table);
     bool update_screens_copper();
     void drop_screen_copper(u32 screen);
