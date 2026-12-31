@@ -26,7 +26,9 @@
 | each time until the bitmap left may be drawn into, and prints the swaps
 | made. Last it moves the screen back to the top, prints where it went
 | and closes everything. With an argument starting with r both screens
-| are 1280x800 in 24 bits, in the mode cybergraphics.library finds.
+| are 1280x800 in 24 bits, in the mode cybergraphics.library finds. An
+| argument holding an h waits for a Return key after each of the two
+| prints instead of a short delay.
 |
 | Returns 0, or 20 when a library, the mode, a screen or a buffer fails.
 
@@ -41,6 +43,8 @@
         .set    Write, -48
         .set    Output, -60
         .set    Delay, -198
+        .set    Input, -54
+        .set    Read, -42
 
         .set    CloseScreen, -66
         .set    MoveScreen, -162
@@ -96,12 +100,18 @@ _start:
         suba.l  %a2,%a2
         suba.l  %a3,%a3
         suba.l  %a4,%a4
-        cmpi.l  #1,%d0
-        bls.s   1f
+        move.l  %d0,%d1
+        beq.s   3f
         cmpi.b  #0x72,(%a0)
         bne.s   1f
         st      want_rtg
-1:      movea.l 4.w,%a6
+1:      movea.l %a0,%a1
+2:      cmpi.b  #0x68,(%a1)+
+        bne.s   4f
+        st      hold
+4:      subq.l  #1,%d1
+        bne.s   2b
+3:      movea.l 4.w,%a6
         lea     dosname(%pc),%a1
         moveq   #0,%d0
         jsr     OpenLibrary(%a6)
@@ -120,7 +130,12 @@ _start:
         movea.l %d0,%a3
         tst.l   %d0
         beq     fail
-        tst.b   want_rtg
+| Input first gives the argument line: read it away, so that only a
+| Return typed later ends a pause.
+        tst.b   hold
+        beq.s   5f
+        bsr     pause
+5:      tst.b   want_rtg
         beq.s   open_screens
         bsr     use_rtg_mode
         tst.l   %d0
@@ -172,9 +187,7 @@ open_screens:
         ext.l   %d5
         lea     fmt_moved(%pc),%a0
         bsr     print_long
-        move.l  #100,%d1
-        movea.l %a5,%a6
-        jsr     Delay(%a6)
+        bsr     pause
 
 | The screen's own bitmap and a copy of it, both replying to one port.
         movea.l %a2,%a0
@@ -240,9 +253,7 @@ frame:
         move.l  swaps,%d5
         lea     fmt_swaps(%pc),%a0
         bsr     print_long
-        move.l  #100,%d1
-        movea.l %a5,%a6
-        jsr     Delay(%a6)
+        bsr     pause
 
 | Back to the top.
         movea.l %a2,%a0
@@ -407,6 +418,29 @@ putch:
         move.b  %d0,(%a3)+
         rts
 
+| Waits two seconds, or with hold for a Return key read from the input
+| of the shell that started this program.
+pause:
+        movea.l %a5,%a6
+        tst.b   hold
+        bne.s   1f
+        move.l  #100,%d1
+        jsr     Delay(%a6)
+        rts
+1:      movem.l %d2-%d3,-(%sp)
+2:      jsr     Input(%a6)
+        move.l  %d0,%d1
+        beq.s   3f
+        move.l  #key,%d2
+        moveq   #1,%d3
+        jsr     Read(%a6)
+        tst.l   %d0
+        ble.s   3f
+        cmpi.b  #10,key
+        bne.s   2b
+3:      movem.l (%sp)+,%d2-%d3
+        rts
+
 dosname:        .asciz  "dos.library"
 intname:        .asciz  "intuition.library"
 gfxname:        .asciz  "graphics.library"
@@ -450,4 +484,6 @@ current:        .long   0
 swaps:          .long   0
 rastport:       .space  100
 want_rtg:       .byte   0
+hold:           .byte   0
+key:            .byte   0
         .even

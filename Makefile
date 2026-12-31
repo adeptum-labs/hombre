@@ -2241,17 +2241,19 @@ check-sprites: image $(TEST_DISK)
 # Runs screentest on one and four processors, in an Amiga mode and in an
 # RTG mode: the front screen moved 200 rows down shows the red screen
 # behind above its blue, and after 20 swaps of its two buffers it shows
-# the green it was filled with last.
+# the green it was filled with last. The program waits for a Return key
+# after each of the two prints, sent once the screendump before it is
+# done, so the picture held is the one each dump needs.
 SCREENS_SHOTS := $(BUILD)/screentest
 
 check-screens: image $(TEST_DISK)
 	for cores in 1 4; do \
-	    for keys in "s c r e e n t e s t ret" "s c r e e n t e s t spc r t g ret"; do \
+	    for keys in "s c r e e n t e s t spc h ret" "s c r e e n t e s t spc r t g h ret"; do \
 	        rm -f $(SCREENS_SHOTS)-1.ppm $(SCREENS_SHOTS)-2.ppm && \
 	        HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
 	            --keys "$$keys" \
-	            --hmp-after "screentest: moved to 200" "screendump $(SCREENS_SHOTS)-1.ppm" \
-	            --hmp-after "screentest: swapped 20" "screendump $(SCREENS_SHOTS)-2.ppm" \
+	            --hmp-after "screentest: moved to 200" "screendump $(SCREENS_SHOTS)-1.ppm;sendkey ret" \
+	            --hmp-after "screentest: swapped 20" "screendump $(SCREENS_SHOTS)-2.ppm;sendkey ret" \
 	            --absent "panic:" \
 	            "screentest: moved to 200" "screentest: swapped 20" \
 	            "screentest: back to 0" "m68k: C:screentest returned 0" && \
