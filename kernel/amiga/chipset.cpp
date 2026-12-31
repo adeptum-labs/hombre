@@ -1863,6 +1863,12 @@ bool screens_copper_running() {
 }
 
 void chipset_tick() {
+    // The pointer shows over the screens' picture alone. Without the back
+    // buffer its rows cannot be put back, so the screens' list is refused.
+    if (!amiga_display.set_chipset_pointer(screens_copper_running())) {
+        graphics.drop_screens_list();
+        point_copper_at_system();
+    }
     // A processor holds the copper's lock only to bring the copper up to
     // the beam, with its interrupts off.
     const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);

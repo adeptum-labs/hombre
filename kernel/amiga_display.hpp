@@ -165,6 +165,23 @@ public:
         chipset_stale_ = chipset_stale_ || (!covered && chipset_);
     }
 
+    // Whether the pointer is drawn over the screens' copper picture. False
+    // for a program's own View. Without a back buffer the pointer cannot be
+    // put back after a frame is stored, so the screens' list is refused.
+    bool set_chipset_pointer(bool on) {
+        if (chipset_pointer_ != on) {
+            chipset_pointer_ = on;
+            if (!on && chipset_ && pointer_drawn_) {
+                mark_pointer_dirty(drawn_);
+                pointer_drawn_ = false;
+            }
+        }
+        const bool backed = chipset_ ? chipset_backed_
+                                    : shadow_ != nullptr && dirty_ != nullptr &&
+                                          shadow_capacity_ != 0 && dirty_rows_ != 0;
+        return !on || backed;
+    }
+
     // A refresh is under way, or the adapter is changing mode: what an
     // interrupt must not draw over or take the framebuffer in.
     bool drawing() const { return __atomic_load_n(&drawing_, __ATOMIC_ACQUIRE) != 0; }
@@ -243,14 +260,20 @@ public:
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
-        const bool idle = !covered_ && !chipset_ && shadowed() && applied_screen_ != 0;
+        const bool idle =
+            !covered_ && (chipset_ ? chipset_pointer_ && chipset_backed_
+                                   : shadowed() && applied_screen_ != 0);
         if (idle) {
             const PointerAt at = where();
             pointer_x_ = at.x;
             pointer_y_ = at.y;
-            const Placement next = place(at.x, at.y);
-            if (pointer_visible_ && (!pointer_drawn_ || next != drawn_)) {
-                put_pointer(next);
+            if (chipset_) {
+                sync_chipset_pointer();
+            } else {
+                const Placement next = place(at.x, at.y);
+                if (pointer_visible_ && (!pointer_drawn_ || next != drawn_)) {
+                    put_pointer(next);
+                }
             }
         }
         Framebuffer::flush();
@@ -317,24 +340,8 @@ public:
         if (!busy_.try_lock(kHolder)) {
             return 0;
         }
-        u64 stored = 0;
-        if (chipset_ && chipset_backed_ && !covered_ && !switching_) {
-            const u32 bottom = chipset_fit_.y + chipset_fit_.height;
-            if (chipset_border_due_) {
-                chipset_border_due_ = false;
-                fill_between(Fit{0, 0, static_cast<u32>(fb_.width()),
-                                 static_cast<u32>(fb_.height())},
-                             chipset_fit_, kChipsetBorder);
-            }
-            for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
-                if (dirty_[y] == 0) {
-                    continue;
-                }
-                dirty_[y] = 0;
-                fb_.store_row_wide(chipset_fit_.x, y, back_row(y), chipset_fit_.width);
-                stored += chipset_fit_.width;
-            }
-        }
+        update_chipset_pointer();
+        const u64 stored = present_chipset_locked();
         Framebuffer::flush();
         busy_.unlock();
         return stored;
@@ -634,6 +641,10 @@ private:
 
     // Shows the pointer where it is now, which was at old_x, old_y.
     void show_pointer_moved(m68k::Machine& m, u32 screen, i32 old_x, i32 old_y) {
+        if (chipset_) {
+            sync_chipset_pointer();
+            return;
+        }
         if (screen == applied_screen_ && shadowed()) {
             sync_pointer();
             return;
@@ -1232,20 +1243,42 @@ private:
 
     // Where the pointer at x, y of the applied mode lies.
     Placement place(i32 x, i32 y) const {
-        const i64 left = box_x_ + host_x(x) -
-                         static_cast<i64>(shape_.hot_x) * pointer_pixel_width_;
-        const i64 top = box_y_ + host_y(y) -
-                        static_cast<i64>(shape_.hot_y) * pointer_pixel_height_;
+        const NormalPlace chip =
+            chipset_ ? normal_place(static_cast<u32>(fb_.width()),
+                                    static_cast<u32>(fb_.height()), chipset_frame_,
+                                    normal_lines(mode_width(), mode_height()))
+                     : NormalPlace{};
+        if (chipset_ && (chip.lines == 0 || chip.box.width == 0 || chip.box.height == 0)) {
+            return Placement{};
+        }
+        const i64 box_left = chipset_ ? static_cast<i64>(chip.box.x)
+                                      : static_cast<i64>(box_x_);
+        const i64 box_top = chipset_ ? static_cast<i64>(chip.box.y)
+                                     : static_cast<i64>(box_y_);
+        const i64 box_right = chipset_ ? box_left + chip.box.width : area_right_;
+        const i64 box_bottom = chipset_ ? box_top + chip.box.height : area_bottom_;
+        const i64 px = chipset_
+                           ? (x >= 0 ? static_cast<i64>(chip.first_column(
+                                           static_cast<u32>(x), applied_width_))
+                                     : static_cast<i64>(x) * chip.box.width / applied_width_)
+                           : host_x(x);
+        const i64 py = chipset_
+                           ? (y >= 0 ? static_cast<i64>(chip.first_row(
+                                           static_cast<u32>(y), applied_height_))
+                                     : static_cast<i64>(y) * chip.box.height / applied_height_)
+                           : host_y(y);
+        const i64 left = box_left + px - static_cast<i64>(shape_.hot_x) * pointer_pixel_width_;
+        const i64 top = box_top + py - static_cast<i64>(shape_.hot_y) * pointer_pixel_height_;
         const i64 right = left + i64{shape_.width < kMaxPointerWidth ? shape_.width
                                                                      : kMaxPointerWidth} *
                                      pointer_pixel_width_;
         const i64 bottom = top + i64{shape_.height < kMaxPointerHeight ? shape_.height
                                                                        : kMaxPointerHeight} *
                                      pointer_pixel_height_;
-        const i64 x0 = left > box_x_ ? left : box_x_;
-        const i64 y0 = top > box_y_ ? top : box_y_;
-        const i64 x1 = right < area_right_ ? right : area_right_;
-        const i64 y1 = bottom < area_bottom_ ? bottom : area_bottom_;
+        const i64 x0 = left > box_left ? left : box_left;
+        const i64 y0 = top > box_top ? top : box_top;
+        const i64 x1 = right < box_right ? right : box_right;
+        const i64 y1 = bottom < box_bottom ? bottom : box_bottom;
         if (x0 >= x1 || y0 >= y1) {
             return Placement{left, top, 0, 0, 0, 0};
         }
@@ -1253,10 +1286,98 @@ private:
                          static_cast<u32>(x1), static_cast<u32>(y1)};
     }
 
+    // Marks the host rows a chipset pointer placement covers dirty.
+    void mark_pointer_dirty(const Placement& p) {
+        if (p.x0 >= p.x1 || dirty_ == nullptr || !chipset_ || !chipset_backed_) {
+            return;
+        }
+        const u64 bottom = u64{chipset_fit_.y} + chipset_fit_.height;
+        for (u64 y = p.y0; y < p.y1 && y < dirty_rows_ && y < fb_.height(); ++y) {
+            if (y >= chipset_fit_.y && y < bottom) {
+                dirty_[y] = 1;
+            }
+        }
+    }
+
+    // Moves the chipset pointer to where the state wants it, marking the
+    // rows of its old and new places dirty. True when it moved or changed.
+    bool update_chipset_pointer() {
+        if (!chipset_) {
+            return false;
+        }
+        const bool show = chipset_pointer_ && pointer_visible_ && chipset_backed_;
+        const bool reshaped = show && take_pointer_shape();
+        const Placement next = show ? place(pointer_x_, pointer_y_) : Placement{};
+        const bool next_drawn = show && next.x0 < next.x1;
+        if (!reshaped && pointer_drawn_ == next_drawn &&
+            (!pointer_drawn_ || next == drawn_)) {
+            return false;
+        }
+        if (pointer_drawn_) {
+            mark_pointer_dirty(drawn_);
+        }
+        drawn_ = next;
+        pointer_drawn_ = next_drawn;
+        if (next_drawn) {
+            mark_pointer_dirty(next);
+        }
+        return true;
+    }
+
+    // Copies dirty chipset rows to the framebuffer, with the pointer over
+    // the rows it covers. The caller holds the display lock.
+    u64 present_chipset_locked() {
+        if (!chipset_ || !chipset_backed_ || covered_ || switching_) {
+            return 0;
+        }
+        const u32 bottom = chipset_fit_.y + chipset_fit_.height;
+        if (chipset_border_due_) {
+            chipset_border_due_ = false;
+            fill_between(Fit{0, 0, static_cast<u32>(fb_.width()),
+                             static_cast<u32>(fb_.height())},
+                         chipset_fit_, kChipsetBorder);
+        }
+        const bool pointer = chipset_pointer_ && pointer_drawn_;
+        const u32 width = chipset_fit_.width;
+        u64 stored = 0;
+        for (u32 y = chipset_fit_.y; y < bottom && y < fb_.height(); ++y) {
+            if (dirty_[y] == 0) {
+                continue;
+            }
+            dirty_[y] = 0;
+            if (pointer && drawn_.holds_row(y)) {
+                copy_row_wide(with_pointer_, back_row(y), width);
+                paint_into(with_pointer_, chipset_fit_.x, y, width);
+                fb_.store_row_wide(chipset_fit_.x, y, with_pointer_, width);
+            } else {
+                fb_.store_row_wide(chipset_fit_.x, y, back_row(y), width);
+            }
+            stored += width;
+        }
+        return stored;
+    }
+
+    // Shows the chipset pointer at its new place, or puts back the picture
+    // where it was. The caller holds the display lock.
+    void sync_chipset_pointer() {
+        if (!chipset_ || covered_) {
+            return;
+        }
+        if (update_chipset_pointer()) {
+            (void)present_chipset_locked();
+        }
+    }
+
     // With a shadow, shows the pointer as the state wants it: at its place
     // in its shape, or not at all.
     void sync_pointer() {
-        if (!shadowed() || covered_ || chipset_) {
+        if (chipset_) {
+            if (!covered_) {
+                sync_chipset_pointer();
+            }
+            return;
+        }
+        if (!shadowed() || covered_) {
             return;
         }
         const bool reshaped = take_pointer_shape();
@@ -1964,6 +2085,7 @@ private:
     // whether its box is drawn in the back buffer, and whether the owner was
     // told the back buffer is missing.
     bool chipset_ = false;
+    bool chipset_pointer_ = false;
     bool chipset_stale_ = false;
     bool chipset_left_ = false;
     bool box_stale_ = false;  // the box still shows what was there before
