@@ -70,6 +70,7 @@ struct CopperColour {
     u8 pen;
     bool low;  // rgb is the low 4 bits of each level; the high ones stay
     u32 rgb;   // 0xRRGGBB
+    u16 x = 0;  // the column it shows from, 0 for the whole row
     bool operator==(const CopperColour&) const = default;
 };
 
@@ -80,9 +81,32 @@ struct UserCopIns {
     u16 second;
 };
 
+// What a line of the list shows of the planes: how many pixels further right
+// the odd and the even planes are, the bits of a pen that show, none for a
+// blank line, and what is exclusive-ored into the pen.
+struct CopperRow {
+    u16 shift[2];
+    u8 planes;
+    u8 exclusive;
+    bool operator==(const CopperRow&) const = default;
+};
+
+// Where a row of a plane starts: an address, or an offset from the plane.
+struct CopperSource {
+    u32 at;
+    bool absolute;
+    bool operator==(const CopperSource&) const = default;
+};
+
 // What a screen's user copper list does to its colours, in row order.
 struct CopperTable {
-    NothrowArray<CopperColour> colours;
+    NothrowArray<CopperColour> colours;  // by row, then column
+    NothrowArray<CopperRow> rows;        // one a line; empty when all are plain
+    // One for each plane of each screen row; empty when rows show their own.
+    NothrowArray<CopperSource> sources;
+    u32 planes = 1;    // the planes sources has for a row, 1 for chunky pixels
+    u32 lace = 1;      // the screen rows a line covers
+    bool beyond = false;  // the list writes registers this table leaves out
     // For the display that shows it: the screen, and the next one's table.
     u32 screen = 0;
     CopperTable* next = nullptr;
