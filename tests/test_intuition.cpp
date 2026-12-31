@@ -17462,7 +17462,7 @@ void copper_waits_of_a_laced_screen_count_its_rows() {
         r.display.copper = display.sink();
         const u32 screen = copper_screen(r, 400, kViewHires | (lace ? kViewLace : 0));
         const u32 ucl = new_ucop(r, 8);
-        for (const i32 row : {10, 199, 399}) {
+        for (const i32 row : {10, 199, 397}) {
             ucop_wait(r, ucl, row);
             ucop_move(r, ucl, kColor00, 0xF00);
         }
@@ -17471,7 +17471,7 @@ void copper_waits_of_a_laced_screen_count_its_rows() {
         CHECK(display.table != nullptr && display.table->colours.size() == 3);
         CHECK_EQ(display.table->colours[0].row, 10u);
         CHECK_EQ(display.table->colours[1].row, lace ? 200u : 199u);
-        CHECK_EQ(display.table->colours[2].row, lace ? 400u : 399u);
+        CHECK_EQ(display.table->colours[2].row, lace ? 398u : 397u);
         close_copper_screen(r, screen);
     }
 }

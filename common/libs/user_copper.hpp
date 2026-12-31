@@ -149,7 +149,10 @@ inline bool compile_user_copper(const NothrowArray<UserCopIns>& list, const Copp
             const u32 bank = (con3 >> CustomChips::kBankShift) & 7;
             const bool low = (con3 & CustomChips::kLoct) != 0;
             const u32 row = static_cast<u32>(color_line > 0 ? color_line : 0) * lace;
-            if (!out.colours.push_back(
+            // Below the screen it shows nowhere, and a long list goes on for
+            // more rows than the table can number.
+            if (row < view.rows &&
+                !out.colours.push_back(
                     CopperColour{static_cast<u16>(row),
                                  static_cast<u8>(bank * CustomChips::kColours + index), low,
                                  low ? rgb12_low(ins.second) : rgb12(ins.second),

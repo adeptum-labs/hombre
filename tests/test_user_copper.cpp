@@ -687,6 +687,27 @@ void true_colour_rows_are_due_for_the_colour_moved_last() {
     CHECK_EQ(due[0], 1u);
 }
 
+void colours_below_the_screen_are_left_out() {
+    for (const bool laced : {false, true}) {
+        CopperView view = base_view();
+        view.rows = laced ? 201 : 200;
+        view.laced = laced;
+        List list;
+        const u16 last = laced ? 200 : 199;
+        CHECK(list.push_back(UserCopIns{true, last, 0}));
+        for (u32 i = 0; i < 200; ++i) {
+            CHECK(list.push_back(UserCopIns{false, 0x180, 0xF00}));
+        }
+        CopperTable table;
+        CHECK(compile_user_copper(list, view, table));
+        CHECK(!table.colours.empty());
+        CHECK(table.colours.size() < 200);
+        for (u32 i = 0; i < table.colours.size(); ++i) {
+            CHECK_EQ(table.colours[i].row, last);
+        }
+    }
+}
+
 void compiling_without_memory_fails_cleanly() {
     CopperView view = deep_view(PixFmt::Lut8, 320);
     view.rows = 20;
@@ -745,6 +766,7 @@ int main() {
     copper_row_shows_finds_sources_over_the_rows();
     copper_rows_due_marks_changed_rows();
     true_colour_rows_are_due_for_the_colour_moved_last();
+    colours_below_the_screen_are_left_out();
     compiling_without_memory_fails_cleanly();
     return check::finish("test_user_copper");
 }
