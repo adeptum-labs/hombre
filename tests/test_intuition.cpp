@@ -15372,6 +15372,12 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     }
     CHECK(r.read_str(buffer) == "aXd");
     CHECK_EQ(r.get16(si + si_NumChars), 3u);
+    // Backspace takes nothing at the start of the text.
+    for (const u8 key : {u8(0x9B), u8('D'), u8(0x9B), u8('D'), u8(0x08)}) {
+        r.intuition.string_key(key);
+    }
+    CHECK(r.read_str(buffer) == "aXd");
+    CHECK_EQ(r.get16(si + si_BufferPos), 0u);
     CHECK_EQ(get_msg(r, port), 0u);
     // Return ends it with GADGETUP of code 0.
     r.intuition.string_key('\n');
