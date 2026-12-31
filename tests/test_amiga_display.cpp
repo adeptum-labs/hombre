@@ -3309,6 +3309,95 @@ void a_wider_screen_behind_keeps_its_columns() {
     CHECK_EQ(wrong, 0u);
 }
 
+// The pixels of the framebuffer that differ from bare: how many, and the
+// leftmost column and topmost row of them.
+struct Differing {
+    u32 left = ~0u;
+    u32 top = ~0u;
+    u32 count = 0;
+    bool operator==(const Differing&) const = default;
+};
+
+Differing differing(const Screen& fb, const std::vector<u8>& bare, u32 width) {
+    const std::vector<u8> now = fb.snapshot();
+    Differing seen;
+    for (u32 i = 0; i < now.size() / 4; ++i) {
+        if (std::memcmp(&now[usize{i} * 4], &bare[usize{i} * 4], 4) != 0) {
+            seen.left = std::min(seen.left, i % width);
+            seen.top = std::min(seen.top, i / width);
+            ++seen.count;
+        }
+    }
+    return seen;
+}
+
+// Over the screens' picture from the chip set the pointer shows, moves
+// without leaving anything behind, stays over a new frame and follows the
+// front screen's mode. Over a program's View it does not show.
+void the_pointer_shows_over_the_screens_chip_set_picture() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest(kPlanes, 320, 256);
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    DisplayState state = as_view(320, 256);
+    display.init(fb.framebuffer());
+    display.follow_pointer_shape(state);
+    display.set_pointer_visible(m, kScreen, true);
+    display.move_pointer(m, kScreen, 100, 100);
+    const NormalPlace place = normal_place(1280, 800, kChipWindows[1].frame, 256);
+    // One colour, so that every pixel of the pointer is seen.
+    const auto show_picture = [&display] {
+        show_pattern_view(display, kChipWindows[1], 320, 0);
+    };
+    show_picture();
+    const std::vector<u8> bare = fb.snapshot();
+    display.move_pointer(m, kScreen, 110, 100);
+    CHECK(fb.snapshot() == bare);
+
+    display.set_chipset_pointer(true);
+    (void)display.present_chipset_if_idle();
+    const Differing first = differing(fb, bare, 1280);
+    CHECK(first.count != 0);
+    CHECK_EQ(first.left, place.box.x + place.first_column(110, 320));
+    CHECK_EQ(first.top, place.box.y + place.first_row(100, 256));
+    for (const i32 at : {111, 130, 20}) {
+        if (at == 130) {
+            display.move_pointer(m, kScreen, at, at);
+        } else {
+            CHECK(display.move_pointer_if_idle([at] { return AmigaDisplay::PointerAt{at, at}; }));
+        }
+        const u32 column = static_cast<u32>(at);
+        CHECK((differing(fb, bare, 1280) ==
+               Differing{place.box.x + place.first_column(column, 320),
+                         place.box.y + place.first_row(column, 256), first.count}));
+    }
+    const std::vector<u8> pointed = fb.snapshot();
+    show_picture();
+    CHECK(fb.snapshot() == pointed);
+
+    // A front screen of another mode leaves it there, and moves it in its
+    // own pixels from then on.
+    state.mode_width = 640;
+    show_picture();
+    CHECK(fb.snapshot() == pointed);
+    display.move_pointer(m, kScreen, 300, 20);
+    const Differing moved = differing(fb, bare, 1280);
+    CHECK_EQ(moved.left, place.box.x + place.first_column(300, 640));
+    CHECK_EQ(moved.count, first.count);
+
+    display.set_chipset_pointer(false);
+    (void)display.present_chipset_if_idle();
+    CHECK(fb.snapshot() == bare);
+    CHECK(display.end_chipset_if_idle());
+    refresh(display, m, kScreen, Rect{0, 0, 639, 255});
+    CHECK_EQ(display.pointer_x(), 300);
+    CHECK_EQ(display.pointer_y(), 20);
+    CHECK(fb.guards_intact());
+}
+
 // The pointer on a screen shown as a View is as large as on others, points
 // at the first host pixel of its screen pixel, and leaves nothing behind,
 // with a back buffer and without.
@@ -3572,6 +3661,7 @@ int main() {
     stacked_screens_change_over_where_viewports_do();
     uncovering_repaints_beside_and_below_the_screen();
     an_unreadable_screen_shows_the_background();
+    the_pointer_shows_over_the_screens_chip_set_picture();
     the_pointer_leaves_a_view_like_screen_as_it_was();
     a_screen_after_none_gets_its_surroundings();
     an_ordinary_screen_clears_the_picture_beside_it();

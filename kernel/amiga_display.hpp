@@ -229,7 +229,7 @@ public:
         move_pointer_to(m, screen, [x, y] { return PointerAt{x, y}; });
     }
 
-    // A pointer position in pixels of the applied mode.
+    // A pointer position in pixels of the front screen's mode.
     struct PointerAt {
         i32 x;
         i32 y;
@@ -242,9 +242,7 @@ public:
         const Drawing drawing(*this);
         const i32 old_x = pointer_x_;
         const i32 old_y = pointer_y_;
-        const PointerAt at = where();
-        pointer_x_ = at.x;
-        pointer_y_ = at.y;
+        put_pointer_at(where());
         if (pointer_visible_ && screen != 0) {
             show_pointer_moved(m, screen, old_x, old_y);
         }
@@ -264,13 +262,11 @@ public:
             !covered_ && (chipset_ ? chipset_pointer_ && chipset_backed_
                                    : shadowed() && applied_screen_ != 0);
         if (idle) {
-            const PointerAt at = where();
-            pointer_x_ = at.x;
-            pointer_y_ = at.y;
+            put_pointer_at(where());
             if (chipset_) {
                 sync_chipset_pointer();
             } else {
-                const Placement next = place(at.x, at.y);
+                const Placement next = place(pointer_x_, pointer_y_);
                 if (pointer_visible_ && (!pointer_drawn_ || next != drawn_)) {
                     put_pointer(next);
                 }
@@ -1241,7 +1237,16 @@ private:
         return true;
     }
 
-    // Where the pointer at x, y of the applied mode lies.
+    void put_pointer_at(PointerAt at) {
+        pointer_x_ = at.x;
+        pointer_y_ = at.y;
+        pointer_mode_width_ = mode_width();
+        pointer_mode_height_ = mode_height();
+    }
+
+    // Where the pointer at x, y lies. Over the chip set's picture that is in
+    // the mode it was moved in: the box takes a new mode only when the
+    // picture ends.
     Placement place(i32 x, i32 y) const {
         const NormalPlace chip =
             chipset_ ? normal_place(static_cast<u32>(fb_.width()),
@@ -1259,13 +1264,13 @@ private:
         const i64 box_bottom = chipset_ ? box_top + chip.box.height : area_bottom_;
         const i64 px = chipset_
                            ? (x >= 0 ? static_cast<i64>(chip.first_column(
-                                           static_cast<u32>(x), applied_width_))
-                                     : static_cast<i64>(x) * chip.box.width / applied_width_)
+                                           static_cast<u32>(x), pointer_mode_width_))
+                                     : static_cast<i64>(x) * chip.box.width / pointer_mode_width_)
                            : host_x(x);
         const i64 py = chipset_
                            ? (y >= 0 ? static_cast<i64>(chip.first_row(
-                                           static_cast<u32>(y), applied_height_))
-                                     : static_cast<i64>(y) * chip.box.height / applied_height_)
+                                           static_cast<u32>(y), pointer_mode_height_))
+                                     : static_cast<i64>(y) * chip.box.height / pointer_mode_height_)
                            : host_y(y);
         const i64 left = box_left + px - static_cast<i64>(shape_.hot_x) * pointer_pixel_width_;
         const i64 top = box_top + py - static_cast<i64>(shape_.hot_y) * pointer_pixel_height_;
@@ -1482,8 +1487,9 @@ private:
             return false;
         }
         const Fit before{box_x_, box_y_, box_width_, box_height_};
-        pointer_x_ = static_cast<i32>(static_cast<i64>(pointer_x_) * width / applied_width_);
-        pointer_y_ = static_cast<i32>(static_cast<i64>(pointer_y_) * height / applied_height_);
+        put_pointer_at(PointerAt{
+            static_cast<i32>(static_cast<i64>(pointer_x_) * width / pointer_mode_width_),
+            static_cast<i32>(static_cast<i64>(pointer_y_) * height / pointer_mode_height_)});
         applied_screen_ = screen;
         applied_width_ = width;
         applied_height_ = height;
@@ -2038,6 +2044,8 @@ private:
     // the pointer.
     u32 plain_[kMaxBoxWidth]{};
     u32 with_pointer_[kMaxBoxWidth]{};
+    u32 pointer_mode_width_ = kDefaultModeWidth;
+    u32 pointer_mode_height_ = kDefaultModeHeight;
     u32 applied_width_ = kDefaultModeWidth;
     u32 applied_height_ = kDefaultModeHeight;
     u32 applied_ticks_x_ = kDefaultTicks;
