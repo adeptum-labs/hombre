@@ -312,16 +312,30 @@ inline u32 copper_source(const CopperTable* table, u32 y, u32 plane, u32 base,
 }
 
 // Whether screen row y takes any of the bitmap's rows first to last: bytes of
-// each plane, whose first plane starts at base[0].
+// each plane, plane p starting at base[p]. A plane whose pointer the list
+// sets may show another of the planes.
 inline bool copper_row_shows(const CopperTable& table, u32 y, const u32* base, u32 planes,
                              u32 bytes_per_row, u32 bytes, u32 first, u32 last) {
     const i64 begin = static_cast<i64>(first) * bytes_per_row;
     const i64 end = (static_cast<i64>(last) + 1) * bytes_per_row;
+    const auto shows = [&](u32 at, u32 plane) {
+        const i64 start = static_cast<i32>(at - base[plane]);
+        return start < end && start + static_cast<i64>(bytes) > begin;
+    };
     for (u32 p = 0; p < planes; ++p) {
-        const i64 start = static_cast<i32>(
-            copper_source(&table, y, p, base[p], bytes_per_row) - base[p]);
-        if (start < end && start + static_cast<i64>(bytes) > begin) {
+        const u32 at = copper_source(&table, y, p, base[p], bytes_per_row);
+        if (shows(at, p)) {
             return true;
+        }
+        const u64 index = static_cast<u64>(y) * table.planes + p;
+        if (p >= table.planes || index >= table.sources.size() ||
+            !table.sources[static_cast<u32>(index)].absolute) {
+            continue;
+        }
+        for (u32 other = 0; other < planes; ++other) {
+            if (shows(at, other)) {
+                return true;
+            }
         }
     }
     return false;

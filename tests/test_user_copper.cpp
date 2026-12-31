@@ -510,6 +510,14 @@ void copper_row_shows_finds_sources_over_the_rows() {
     CHECK(!copper_row_shows(multi, 0, base, 1, 16, 8, 1, 1));
     CHECK(copper_row_shows(multi, 0, base, 2, 16, 8, 1, 1));
     CHECK(!copper_row_shows(multi, 0, base, 2, 16, 8, 2, 2));
+
+    // Plane 0 shows row 1 of plane 1.
+    CopperTable crossed;
+    crossed.planes = 2;
+    CHECK(crossed.sources.push_back(CopperSource{0x2010u, true}));
+    CHECK(crossed.sources.push_back(CopperSource{0u, false}));
+    CHECK(copper_row_shows(crossed, 0, base, 2, 16, 16, 1, 1));
+    CHECK(!copper_row_shows(crossed, 0, base, 2, 16, 16, 2, 2));
 }
 
 void copper_rows_due_marks_changed_rows() {
