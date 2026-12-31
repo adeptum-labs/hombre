@@ -470,6 +470,10 @@ public:
         planes_copy_capacity_ = bytes != nullptr ? count : 0;
     }
 
+    // Whether a screen's planes are being composed in place, so the chip
+    // set must not show them.
+    bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
+
     // For an interrupt: draws what a program wrote straight into the front
     // screen's planes, which nothing else draws. A copy keeps the planes as
     // drawn; each call compares the next rows of the screen with it, about
@@ -478,10 +482,6 @@ public:
     // draws, the display is not covered and screen is the screen drawn last,
     // of planes that fit the copy, and they are not held. False when somebody
     // draws.
-    // Whether a screen's planes are being composed in place, so the chip
-    // set must not show them.
-    bool planes_held() const { return __atomic_load_n(&holds_, __ATOMIC_SEQ_CST) != 0; }
-
     bool redraw_written_if_idle(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         if (!busy_.try_lock(kHolder)) {
             return false;
