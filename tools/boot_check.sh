@@ -168,7 +168,7 @@
 # --reboot lets a machine reset start the machine again, where QEMU otherwise
 # stops at it (-no-reboot), so a check can follow the boot after a reset.
 # --timeout <seconds> gives a run that boots several times longer than the
-# 60 s it gets otherwise.
+# 60 s it gets otherwise, counted from the loader's first line.
 #
 # --mouse-after <marker> and --mouse "<commands>" must be given together.
 # --sound <wav> attaches an Intel HD Audio controller with an output codec
@@ -966,7 +966,15 @@ fail_on_absent() {
     done
 }
 
+loader_marker="Hombre loader"
+loader_seen=false
 for ((i = 0; i < timeout_seconds * 4; i++)); do
+    # On a busy host the firmware alone may take most of the time given, so
+    # the time counts from the loader's first line.
+    if [[ $loader_seen == false ]] && grep -qF -- "$loader_marker" "$serial_log"; then
+        loader_seen=true
+        i=0
+    fi
     fail_on_absent
     all_markers_present "$@" && { fail_on_absent; finish_run_steps || exit 1; exit 0; }
     # Ctrl+D again and again from the moment the kernel has its keyboard
@@ -1011,5 +1019,7 @@ echo "markers missing from $serial_log:" >&2
 for marker in "$@"; do
     grep -qF -- "$marker" < <(checked_log) || echo "  $marker" >&2
 done
+echo "the end of it:" >&2
+tail -n 12 -- "$serial_log" | cut -c1-200 >&2
 kill_run_steps
 exit 1
