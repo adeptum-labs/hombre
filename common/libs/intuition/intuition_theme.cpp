@@ -190,8 +190,7 @@ void Intuition::refresh_screen_gadgets(u32 screen) {
             }
         }
         for (const Block& block : requests) {
-            if (window_open(id) && block.box.x1 >= block.box.x0 &&
-                block.box.y1 >= block.box.y0) {
+            if (window_open(id) && !empty_rect(block.clip)) {
                 draw_requester(b, block);
             }
         }

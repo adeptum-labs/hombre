@@ -28,6 +28,8 @@
 #include "libs/intuition/sghooks_ndk.hpp"
 #include "libs/utility/utility.hpp"
 
+#include <algorithm>
+
 using namespace hombre;
 using namespace hombre::ndk;
 using namespace intuition_test;
@@ -55,10 +57,11 @@ struct RequesterRig {
     u32 button = 0;   // a boolean gadget at 120,50
 
     explicit RequesterRig(u32 idcmp = IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEBUTTONS |
-                                      kReqSet | kReqClear) {
+                                      kReqSet | kReqClear,
+                          u32 flags = WFLG_ACTIVATE) {
         put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
         CHECK(open_new(r, kNewScreen) != 0);
-        put_new_window(r, kNewWindow, 50, 50, 240, 130, WFLG_ACTIVATE, 0, 0, 0);
+        put_new_window(r, kNewWindow, 50, 50, 240, 130, flags, 0, 0, 0);
         r.put32(kNewWindow + nw_IDCMPFlags, idcmp);
         window = open_win(r, kNewWindow);
         CHECK(window != 0);
@@ -154,6 +157,17 @@ struct RequesterRig {
     }
     void hears_nothing() { CHECK_EQ(get_msg(r, port), 0u); }
 };
+
+// Places the rig's requester at left, top of the size given, with no
+// gadgets, filled with pen fill.
+void simple_requester(RequesterRig& q, i32 left, i32 top, i32 width, i32 height, u8 fill) {
+    q.r.put16(q.req + 4, static_cast<u32>(left));
+    q.r.put16(q.req + 6, static_cast<u32>(top));
+    q.r.put16(q.req + 8, static_cast<u32>(width));
+    q.r.put16(q.req + 10, static_cast<u32>(height));
+    q.r.put32(q.req + 16, 0);
+    q.r.put8(q.req + 30, fill);
+}
 
 struct SeenInfo {
     u32 info = 0;
@@ -923,6 +937,201 @@ void a_double_click_of_the_menu_button_opens_the_dm_requester() {
     g_fake_time_us = 0;
 }
 
+// A requester past the window's edge keeps its place and fields: its layer
+// is cut at the window's interior, its border keeps its pixels and what it
+// covered comes back whole when it ends.
+void a_requester_is_not_moved_into_the_window() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, 200, 100, 160, 80, 3);
+    const auto snapshot = [&]() {
+        std::vector<u32> pixels;
+        pixels.reserve(240 * 130);
+        for (i32 y = 0; y < 130; ++y) {
+            for (i32 x = 0; x < 240; ++x) {
+                pixels.push_back(window_pixel(r, q.window, x, y));
+            }
+        }
+        return pixels;
+    };
+    const std::vector<u32> before = snapshot();
+    const i32 border_right = static_cast<i32>(r.get8(q.window + wd_BorderRight));
+    const i32 border_bottom = static_cast<i32>(r.get8(q.window + wd_BorderBottom));
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(r.get16(q.req + 4), 200u);
+    CHECK_EQ(r.get16(q.req + 6), 100u);
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    CHECK_EQ(r.get16(layer + ly_MinX), 250u);
+    CHECK_EQ(r.get16(layer + ly_MinY), 150u);
+    CHECK_EQ(r.get16(layer + ly_MaxX), static_cast<u32>(50 + 240 - 1 - border_right));
+    CHECK_EQ(r.get16(layer + ly_MaxY), static_cast<u32>(50 + 130 - 1 - border_bottom));
+    CHECK_EQ(window_pixel(r, q.window, 205, 105), 3u);
+    CHECK_EQ(window_pixel(r, q.window, 240 - border_right, 110),
+             before[110 * 240 + (240 - border_right)]);
+    CHECK_EQ(window_pixel(r, q.window, 210, 130 - border_bottom),
+             before[(130 - border_bottom) * 240 + 210]);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK(snapshot() == before);
+}
+
+// A requester may start before the window's corner: its layer begins there
+// and its gadget is hit where it shows.
+void a_requester_may_start_outside_the_window() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, -10, -5, 120, 80, 3);
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gadget, 0, 20, 20, 30, 12, GFLG_GADGHCOMP, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    r.put32(q.req + 16, gadget);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    CHECK_EQ(r.get16(layer + ly_MinX), 40u);
+    CHECK_EQ(r.get16(layer + ly_MinY), 45u);
+    // The gadget's corner is 10,15 of the window: screen 60,65.
+    r.intuition.pointer_event(60, 65, 1, 1, 0, true);
+    r.intuition.pointer_event(60, 65, 0, 0, 1, false);
+    q.hears(IDCMP_GADGETUP, gadget);
+    q.hears_nothing();
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+}
+
+// A GimmeZeroZero requester's place counts from the window's inner corner.
+void a_requester_in_a_gimmezerozero_window_counts_from_the_inner_corner() {
+    RequesterRig q(IDCMP_GADGETUP | IDCMP_GADGETDOWN | IDCMP_MOUSEBUTTONS | RequesterRig::kReqSet |
+                       RequesterRig::kReqClear,
+                   WFLG_ACTIVATE | WFLG_GIMMEZEROZERO);
+    GfxRig& r = q.r;
+    simple_requester(q, 10, 15, 100, 40, 1);
+    const i32 border_left = static_cast<i32>(r.get8(q.window + wd_BorderLeft));
+    const i32 border_top = static_cast<i32>(r.get8(q.window + wd_BorderTop));
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(r.get16(q.req + 4), 10u);
+    CHECK_EQ(r.get16(q.req + 6), 15u);
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    CHECK_EQ(r.get16(layer + ly_MinX), static_cast<u32>(50 + border_left + 10));
+    CHECK_EQ(r.get16(layer + ly_MinY), static_cast<u32>(50 + border_top + 15));
+    // The window's inner RastPort counts from the same inner corner.
+    CHECK_EQ(window_pixel(r, q.window, 11, 16), 1u);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+}
+
+// A POINTREL requester is centred in the window, not placed at the pointer,
+// and its fields take the place it got; a requester too large is kept at
+// the borders.
+void a_pointrel_requester_is_centred() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    const i32 border_left = static_cast<i32>(r.get8(q.window + wd_BorderLeft));
+    const i32 border_top = static_cast<i32>(r.get8(q.window + wd_BorderTop));
+    const i32 border_right = static_cast<i32>(r.get8(q.window + wd_BorderRight));
+    const i32 border_bottom = static_cast<i32>(r.get8(q.window + wd_BorderBottom));
+    r.intuition.pointer_event(400, 300, 0, 0, 0, true);
+    struct Case {
+        i32 width, height, rel_left, rel_top;
+    };
+    const Case cases[] = {
+        {100, 50, 0, 0},
+        {101, 51, 0, 0},
+        {100, 50, 5, 7},
+        {300, 200, 0, 0},
+    };
+    for (const Case& c : cases) {
+        simple_requester(q, 20, 20, c.width, c.height, 3);
+        r.put16(q.req + 12, static_cast<u32>(c.rel_left));
+        r.put16(q.req + 14, static_cast<u32>(c.rel_top));
+        r.put16(q.req + 28, 1);
+        const i32 want_left = std::max(border_left, (240 - c.width) / 2 + c.rel_left);
+        const i32 want_top = std::max(border_top, (130 - c.height) / 2 + c.rel_top);
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        CHECK_EQ(r.get16(q.req + 4), static_cast<u32>(want_left));
+        CHECK_EQ(r.get16(q.req + 6), static_cast<u32>(want_top));
+        const u32 layer = r.get32(q.req + 32);
+        CHECK(layer != 0);
+        CHECK_EQ(r.get16(layer + ly_MinX), static_cast<u32>(50 + want_left));
+        CHECK_EQ(r.get16(layer + ly_MinY), static_cast<u32>(50 + want_top));
+        CHECK_EQ(r.get16(layer + ly_MaxX),
+                 static_cast<u32>(std::min(50 + 240 - 1 - border_right,
+                                           50 + want_left + c.width - 1)));
+        CHECK_EQ(r.get16(layer + ly_MaxY),
+                 static_cast<u32>(std::min(50 + 130 - 1 - border_bottom,
+                                           50 + want_top + c.height - 1)));
+        CHECK_EQ(window_pixel(r, q.window, want_left + 1, want_top + 1), 3u);
+        q.end(q.req);
+        q.hears(RequesterRig::kReqClear, 0);
+    }
+}
+
+// A DMRequest with POINTREL opens where the pointer is, moved by RelLeft
+// and RelTop.
+void the_menu_button_opens_its_requester_at_the_pointer() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, 20, 20, 100, 50, 3);
+    r.put16(q.req + 12, 5);
+    r.put16(q.req + 14, 7);
+    r.put16(q.req + 28, 1);
+    r.intuition.set_clock(fake_clock);
+    g_fake_time_us = 5000000;
+    const auto right_click = [&]() {
+        r.intuition.pointer_event(95, 85, kMouseRight, kMouseRight, 0, false);
+        r.intuition.pointer_event(95, 85, 0, 0, kMouseRight, false);
+    };
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = q.req;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::SetDMRequest), 1u);
+    right_click();
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUDOWN);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, MENUUP);
+    g_fake_time_us += 200000;
+    right_click();
+    q.hears(RequesterRig::kReqSet, 0);
+    q.hears_nothing();
+    const u32 layer = r.get32(q.req + 32);
+    CHECK(layer != 0);
+    // The pointer is at 45,35 of the window: 5,7 moved from there.
+    CHECK_EQ(r.get16(layer + ly_MinX), static_cast<u32>(50 + 45 + 5));
+    CHECK_EQ(r.get16(layer + ly_MinY), static_cast<u32>(50 + 35 + 7));
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    g_fake_time_us = 0;
+}
+
+// A boolean gadget drawn by Intuition past the window's right edge stops at
+// the border.
+void a_boolean_gadget_past_the_edge_is_cut() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    simple_requester(q, 200, 20, 80, 30, 3);
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, gadget, 0, 30, 0, 40, 10, GFLG_GADGHCOMP | GFLG_SELECTED, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    r.put32(q.req + 16, gadget);
+    const i32 border_right = static_cast<i32>(r.get8(q.window + wd_BorderRight));
+    const u32 border_before = window_pixel(r, q.window, 240 - border_right, 25);
+    const u32 background = window_pixel(r, q.window, 205, 40);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(window_pixel(r, q.window, 205, 40), 3u);
+    // The selected gadget complements the requester's pen 3 to 0 up to the
+    // last column inside the border.
+    CHECK_EQ(window_pixel(r, q.window, 240 - border_right - 1, 25), 0u);
+    CHECK_EQ(window_pixel(r, q.window, 240 - border_right, 25), border_before);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK_EQ(window_pixel(r, q.window, 205, 40), background);
+}
+
 // Return on a string gadget with GACT_ENDGADGET ends its requester, after
 // GADGETUP when it has GACT_RELVERIFY as well. A press elsewhere does not.
 void a_string_gadget_ends_its_requester() {
@@ -1412,8 +1621,10 @@ void a_requester_layer_clips_and_moves_its_boopsi_gadgets() {
     CHECK(r.intuition.window_limits(q.window, 40, 40, 600, 400));
     r.intuition.size_window_to(q.window, 140, 80);
     CHECK_EQ(r.get16(q.window + wd_Width), 140u);
-    CHECK_EQ(r.get16(layer + ly_MaxX), 219u);
-    CHECK_EQ(r.get16(layer + ly_MaxY), 149u);
+    const i32 border_right = static_cast<i32>(r.get8(q.window + wd_BorderRight));
+    const i32 border_bottom = static_cast<i32>(r.get8(q.window + wd_BorderBottom));
+    CHECK_EQ(r.get16(layer + ly_MaxX), static_cast<u32>(80 + 140 - 1 - border_right));
+    CHECK_EQ(r.get16(layer + ly_MaxY), static_cast<u32>(70 + 80 - 1 - border_bottom));
 
     q.end(q.req);
     q.hears(RequesterRig::kReqClear, 0);
@@ -1977,6 +2188,12 @@ int main() {
     a_global_hook_edits_string_gadgets();
     a_hook_that_asks_for_a_beep_flashes_the_screen();
     a_double_click_of_the_menu_button_opens_the_dm_requester();
+    a_requester_is_not_moved_into_the_window();
+    a_requester_may_start_outside_the_window();
+    a_requester_in_a_gimmezerozero_window_counts_from_the_inner_corner();
+    a_pointrel_requester_is_centred();
+    the_menu_button_opens_its_requester_at_the_pointer();
+    a_boolean_gadget_past_the_edge_is_cut();
     a_string_gadget_ends_its_requester();
     a_request_ends_the_editing_of_a_string();
     activate_gadget_reaches_the_newest_requester();

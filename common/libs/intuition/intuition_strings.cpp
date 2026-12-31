@@ -78,6 +78,9 @@ void Intuition::draw_string_gadget(Bus& b, u32 window, u32 rp, u32 gadget) {
     if (!b.ok() || rp == 0 || si == 0) {
         return;
     }
+    const Block block = gadget_request(b, window, gadget);
+    const RequestClip clip(b, rp, block.box, block.clip, block.clip_region,
+                           [&] { return window_open(window); });
     const bool framed = gadtools_draws(b, window, rp, gadget);
     draw_string_text(b, rp, gadget,
                      StringLook{string_text_box(b, window, gadget), string_font(b, window, gadget),
@@ -211,7 +214,7 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
 // cursor at the character under the pointer.
 bool Intuition::hit_string_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const WindowView w = press_view(b, window);
-    if (!w.ok) {
+    if (!w.ok || (w.requester != 0 && !in_rect(w.clip, x - w.left, y - w.top))) {
         return false;
     }
     u32 gadget = w.first_gadget;

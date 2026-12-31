@@ -95,6 +95,9 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
+    if (w.requester != 0 && !in_rect(w.clip, wx, wy)) {
+        return false;
+    }
     u32 gadget = w.first_gadget;
     for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gtype = b.r16(gadget + ndk::gg_GadgetType) & ndk::GTYP_GTYPEMASK;

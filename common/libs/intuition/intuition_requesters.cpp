@@ -741,16 +741,18 @@ bool Intuition::open_dm_request(Bus& b) {
                         now - menu_press_us_ <= double_click_us();
     menu_press_window_ = second ? 0 : window;
     menu_press_us_ = now;
-    return second && begin_request(requester, window);
+    return second && begin_request(requester, window, true);
 }
 
-// Request: the requester's box is placed in the window, at its own place
-// or, with POINTREL, at the pointer moved by RelLeft and RelTop, and kept
-// inside the window. What it covers is kept, to come back when it ends.
-// It draws its backfill, border, texts and image, or its own BitMap when
-// PREDRAWN, then its gadgets, joins the window's list of requesters and
-// tells the window with REQSET.
-bool Intuition::begin_request(u32 requester, u32 window) {
+// Request: the requester's box is placed in the window, at its own place,
+// with POINTREL centred in the window moved by RelLeft and RelTop, or, for
+// a DMRequest with POINTREL, at the pointer moved by them. It is never
+// clamped: what lies past the window's interior does not show. What shows
+// of the requester is kept, to come back when it ends. It draws its
+// backfill, border, texts and image, or its own BitMap when PREDRAWN, then
+// its gadgets, joins the window's list of requesters and tells the window
+// with REQSET.
+bool Intuition::begin_request(u32 requester, u32 window, bool at_pointer) {
     LockSet locks(*exec_);
     if (requester == 0 || !window_open(window) || !take_window(locks, window)) {
         return false;
@@ -785,13 +787,25 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     const i32 width = static_cast<i16>(b.r16(requester + rq_Width));
     const i32 height = static_cast<i16>(b.r16(requester + rq_Height));
     const u32 flags = b.r16(requester + rq_Flags);
+    const bool pointrel = (flags & kReqPointRel) != 0;
+    const i32 border_left = static_cast<i32>(w.border_left);
+    const i32 border_top = static_cast<i32>(w.border_top);
+    const bool gzz = (w.flags & ndk::WFLG_GIMMEZEROZERO) != 0;
     i32 left = static_cast<i16>(b.r16(requester + rq_LeftEdge));
     i32 top = static_cast<i16>(b.r16(requester + rq_TopEdge));
-    if ((flags & kReqPointRel) != 0) {
+    if (pointrel && at_pointer) {
         left = static_cast<i16>(b.r16(window + ndk::wd_MouseX)) +
                static_cast<i16>(b.r16(requester + rq_RelLeft));
         top = static_cast<i16>(b.r16(window + ndk::wd_MouseY)) +
               static_cast<i16>(b.r16(requester + rq_RelTop));
+    } else if (pointrel) {
+        left = std::max(border_left,
+                        (w.width - width) / 2 + static_cast<i16>(b.r16(requester + rq_RelLeft)));
+        top = std::max(border_top,
+                       (w.height - height) / 2 + static_cast<i16>(b.r16(requester + rq_RelTop)));
+    } else if (gzz) {
+        left += border_left;
+        top += border_top;
     }
     if (!b.ok() || !w.ok) {
         return false;
@@ -799,25 +813,27 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     // A requester without a size shows nothing but still blocks.
     Block block{window, requester};
     if (width > 0 && height > 0) {
-        left = std::max(0, std::min(left, w.width - width));
-        top = std::max(0, std::min(top, w.height - height));
-        block.box = Rect{left, top, left + std::min(width, w.width) - 1,
-                         top + std::min(height, w.height) - 1};
+        block.box = Rect{left, top, left + width - 1, top + height - 1};
+        block.clip = requester_clip(block.box, w.width, w.height,
+                                    static_cast<i32>(w.border_right),
+                                    static_cast<i32>(w.border_bottom));
+        block.saved_box = block.clip;
     }
-    const bool shown = block.box.x1 >= block.box.x0 && block.box.y1 >= block.box.y0;
+    const bool shown = !empty_rect(block.clip);
 
-    const u32 layer = exec_->alloc_mem(kWindowLayerBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    const u32 layer = exec_->alloc_mem(kRequesterLayerBytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (layer == 0) {
         return false;
     }
     const u32 layer_rp =
         exec_->alloc_mem(ndk::RastPort_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
     if (layer_rp == 0) {
-        exec_->free_mem(layer, kWindowLayerBytes);
+        exec_->free_mem(layer, kRequesterLayerBytes);
         return false;
     }
     block.layer = layer;
     block.layer_rp = layer_rp;
+    block.clip_region = layer + kWindowLayerBytes;
     exec_->watch_semaphore(layer + ndk::ly_Lock);
     const auto fail = [&]() {
         free_saved(block);
@@ -850,15 +866,16 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         return fail();
     }
 
-    // What the box covers, in a BitMap of the window's depth. What was
-    // written into the screen's bitmap under the window is taken into its
-    // bitmap first, so the saved box holds what shows.
+    // What shows of the requester, in a BitMap of the window's depth. What
+    // was written into the screen's bitmap under the window is taken into
+    // its bitmap first, so the saved box holds what shows.
     adopt_screen_writes(rec->screen,
                         Rect{rec->left, rec->top, rec->left + rec->width - 1,
                              rec->top + rec->height - 1});
     const u32 depth = rec->bitmap != 0 ? b.r8(rec->bitmap + ndk::bm_Depth) : 0;
-    const i32 box_w = block.box.x1 - block.box.x0 + 1;
-    const i32 box_h = block.box.y1 - block.box.y0 + 1;
+    const Rect& saved = block.saved_box;
+    const i32 box_w = saved.x1 >= saved.x0 ? saved.x1 - saved.x0 + 1 : 0;
+    const i32 box_h = saved.y1 >= saved.y0 ? saved.y1 - saved.y0 + 1 : 0;
     const u32 bpr = static_cast<u32>((box_w + 15) / 16 * 2);
     const u32 bytes = ndk::BitMap_SIZEOF + bpr * static_cast<u32>(box_h) * depth;
     // A deep window keeps it in a deep bitmap of its format, which
@@ -877,7 +894,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
         deep = rec == nullptr ? nullptr : graphics_->deep(rec->bitmap);
         if (block.saved != 0 && deep != nullptr) {
             graphics_->deep(block.saved)->palette = deep->palette;
-            graphics_->blt_bitmap(rec->bitmap, block.box.x0, block.box.y0, block.saved, 0, 0,
+            graphics_->blt_bitmap(rec->bitmap, saved.x0, saved.y0, block.saved, 0, 0,
                                   box_w, box_h, 0xC0, 0xFF);
         }
     } else if (shown && depth != 0 && depth <= 8) {
@@ -894,7 +911,7 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     if (block.saved != 0 && graphics_->deep(block.saved) == nullptr) {
         init_planar_bitmap(b, block.saved, bpr, static_cast<u32>(box_h), depth,
                            block.saved + ndk::BitMap_SIZEOF);
-        graphics_->blt_bitmap(rec->bitmap, block.box.x0, block.box.y0, block.saved, 0, 0, box_w,
+        graphics_->blt_bitmap(rec->bitmap, saved.x0, saved.y0, block.saved, 0, 0, box_w,
                               box_h, 0xC0, 0xFF);
     }
 
@@ -909,6 +926,10 @@ bool Intuition::begin_request(u32 requester, u32 window) {
     b.w32(requester + rq_RWindow, window);
     b.w32(requester + rq_ReqLayer, layer);
     b.w16(requester + rq_Flags, flags | kReqActive);
+    if (pointrel && !at_pointer) {
+        b.w16(requester + rq_LeftEdge, static_cast<u32>(gzz ? left - border_left : left));
+        b.w16(requester + rq_TopEdge, static_cast<u32>(gzz ? top - border_top : top));
+    }
     if (!b.ok()) {
         return fail();
     }
@@ -938,6 +959,8 @@ void Intuition::draw_requester(Bus& b, Block block) {
     if (rec == nullptr || rec->rp == 0) {
         return;
     }
+    const RequestClip clip(b, rec->rp, block.box, block.clip, block.clip_region,
+                           [&] { return window_open(block.window); });
     const u32 rp = rec->rp;
     const u32 rq = block.requester;
     const u32 flags = b.r16(rq + rq_Flags);
@@ -980,6 +1003,7 @@ WindowView Intuition::request_view(Bus& b, const Block& block) {
     w.gadget_x = block.box.x0;
     w.gadget_y = block.box.y0;
     w.requester = block.requester;
+    w.clip = block.clip;
     w.ok = w.ok && b.ok();
     return w;
 }
@@ -1086,6 +1110,9 @@ bool Intuition::hit_requester_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
+    if (!in_rect(block.clip, wx, wy)) {
+        return false;
+    }
     u32 gadget = b.r32(block.requester + rq_ReqGadget);
     for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
@@ -1122,6 +1149,8 @@ void Intuition::redraw_requester_gadget(Bus& b, Block block, u32 gadget, u32 old
     if (rec == nullptr) {
         return;
     }
+    const RequestClip clip(b, rec->rp, block.box, block.clip, block.clip_region,
+                           [&] { return window_open(block.window); });
     const u32 fg = b.r8(rec->rp + ndk::rp_FgPen);
     const u32 bg = b.r8(rec->rp + ndk::rp_BgPen);
     const u32 mode = b.r8(rec->rp + ndk::rp_DrawMode);
@@ -1218,9 +1247,10 @@ void Intuition::end_request(u32 requester, u32 window) {
     const WindowRecord* rec = find_window_record(window);
     if (block.saved != 0) {
         if (rec != nullptr && rec->rp != 0) {
-            graphics_->blt_bitmap_rastport(block.saved, 0, 0, rec->rp, block.box.x0, block.box.y0,
-                                           block.box.x1 - block.box.x0 + 1,
-                                           block.box.y1 - block.box.y0 + 1, 0xC0);
+            const Rect& saved = block.saved_box;
+            graphics_->blt_bitmap_rastport(block.saved, 0, 0, rec->rp, saved.x0, saved.y0,
+                                           saved.x1 - saved.x0 + 1, saved.y1 - saved.y0 + 1,
+                                           0xC0);
         }
         free_saved(block);
     }
@@ -1286,7 +1316,7 @@ void Intuition::free_requester_layer(const Block& block) {
     if (block.layer_rp != 0) {
         exec_->free_mem(block.layer_rp, ndk::RastPort_SIZEOF);
     }
-    exec_->free_mem(block.layer, kWindowLayerBytes);
+    exec_->free_mem(block.layer, kRequesterLayerBytes);
 }
 
 // A window that closes takes its requesters with it, unreplied.

@@ -83,6 +83,9 @@ void Intuition::draw_gadget_list(Bus& b, u32 window, u32 first, u32 max_count,
         return;
     }
     w.rp = rec->rp;
+    const Block block = gadget_request(b, window, first);
+    const RequestClip clip(b, w.rp, block.box, block.clip, block.clip_region,
+                           [&] { return window_open(window); });
     const chrome::DrawInfoPens pens = screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
     const RastPortKeeper keeper(b, *graphics_, w.rp);
     u32 gadget = first;
@@ -721,6 +724,9 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const chrome::DrawInfoPens pens = screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth));
     const i32 wx = x - w.left;
     const i32 wy = y - w.top;
+    if (w.requester != 0 && !in_rect(w.clip, wx, wy)) {
+        return false;
+    }
     u32 gadget = w.first_gadget;
     for (ListLoop loop; gadget != 0 && !loop.met(gadget);) {
         const u32 gflags = b.r16(gadget + ndk::gg_Flags);
@@ -765,6 +771,9 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
             grab_y_ = wy - g.knob.y0;
             WindowView draw_w = w;
             draw_w.rp = rec->rp;
+            const Block block = gadget_request(b, window, gadget);
+            const RequestClip clip(b, draw_w.rp, block.box, block.clip, block.clip_region,
+                                   [&] { return window_open(window); });
             draw_prop_gadget(*graphics_, b, draw_w, gadget, pens);
             if ((activation & ndk::GACT_IMMEDIATE) != 0) {
                 post_prop_message(b, window, ndk::IDCMP_GADGETDOWN, gadget);
@@ -795,6 +804,9 @@ bool Intuition::hit_prop_gadget(Bus& b, u32 window, i32 x, i32 y) {
         b.w16(g.pi + ndk::pi_VertPot, new_vpot);
         WindowView draw_w = w;
         draw_w.rp = rec->rp;
+        const Block block = gadget_request(b, window, gadget);
+        const RequestClip clip(b, draw_w.rp, block.box, block.clip, block.clip_region,
+                               [&] { return window_open(window); });
         draw_prop_gadget(*graphics_, b, draw_w, gadget, pens);
         call_gadget_hook(gadget, new_vpot);
         if (window_open(window)) {
@@ -863,6 +875,9 @@ void Intuition::drag_prop(i32 x, i32 y) {
     if (new_hpot != g.hpot || new_vpot != g.vpot) {
         b.w16(g.pi + ndk::pi_HorizPot, new_hpot);
         b.w16(g.pi + ndk::pi_VertPot, new_vpot);
+        const Block block = gadget_request(b, window, gadget);
+        const RequestClip clip(b, w.rp, block.box, block.clip, block.clip_region,
+                               [&] { return window_open(window); });
         draw_prop_gadget(*graphics_, b, w, gadget,
                          screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)));
         call_gadget_hook(gadget, new_vpot);
@@ -905,6 +920,9 @@ void Intuition::end_prop_drag() {
             WindowView w = gadget_view(b, window, gadget);
             if (w.ok) {
                 w.rp = rec->rp;
+                const Block block = gadget_request(b, window, gadget);
+                const RequestClip clip(b, w.rp, block.box, block.clip, block.clip_region,
+                                       [&] { return window_open(window); });
                 draw_prop_gadget(*graphics_, b, w, gadget,
                                  screen_pens(b, srec->draw_info, pen_prefs_for(srec->depth)));
             }

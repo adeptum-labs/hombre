@@ -2004,28 +2004,32 @@ private:
     PointerShape sprite_pointer_{};
     // The windows a Request() blocks, with its Requester, until EndRequest:
     // a press in one reaches only the gadgets of its newest requester. The
-    // box is where the requester shows in the window, saved a BitMap of what
-    // it covers, saved_bytes long with its planes, and layer with layer_rp
-    // its layer and RastPort.
+    // box is the requester whole, clip the part of it that shows in the
+    // window and saved_box that part when it was saved, a BitMap of
+    // saved_bytes long with its planes, layer with layer_rp its layer and
+    // RastPort, and clip_region the Region it draws its clip through.
     struct Block {
         u32 window = 0;
         u32 requester = 0;
         Rect box{0, 0, -1, -1};
+        Rect clip{0, 0, -1, -1};
+        Rect saved_box{0, 0, -1, -1};
         u32 saved = 0;
         u32 saved_bytes = 0;
         u32 layer = 0;
         u32 layer_rp = 0;
+        u32 clip_region = 0;
     };
     std::vector<Block> blocks_;
     bool blocked(u32 window) const;
-    bool begin_request(u32 requester, u32 window);
+    bool begin_request(u32 requester, u32 window, bool at_pointer = false);
     void end_request(u32 requester, u32 window);
     // Ends the requester that holds the gadget when it has GACT_ENDGADGET.
     void end_gadget_request(native::Bus& b, u32 window, u32 gadget);
     void drop_requests(u32 window);
     void free_saved(const Block& block);
     void free_requester_layer(const Block& block);
-    void place_requester_layer(native::Bus& b, const WindowRecord& rec, const Block& block);
+    void place_requester_layer(native::Bus& b, const WindowRecord& rec, Block& block);
     // Zeros the layer fields of every live GadgetInfo that uses layer, so
     // none outlives the layer it draws through.
     void forget_layer(u32 layer);

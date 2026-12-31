@@ -573,17 +573,20 @@ void Intuition::set_console_hook(u32 window, ConsoleHook hook, void* ctx) {
     }
 }
 
-void Intuition::place_requester_layer(Bus& b, const WindowRecord& rec, const Block& block) {
+void Intuition::place_requester_layer(Bus& b, const WindowRecord& rec, Block& block) {
     if (block.layer == 0) {
         return;
     }
+    const i32 border_right = b.r8(rec.addr + ndk::wd_BorderRight);
+    const i32 border_bottom = b.r8(rec.addr + ndk::wd_BorderBottom);
+    block.clip = requester_clip(block.box, rec.width, rec.height, border_right, border_bottom);
     const auto put = [&](u32 at, i32 value) { b.w16(at, static_cast<u32>(value)); };
-    put(block.layer + ndk::ly_MinX, std::max(rec.left, rec.left + block.box.x0));
-    put(block.layer + ndk::ly_MinY, std::max(rec.top, rec.top + block.box.y0));
+    put(block.layer + ndk::ly_MinX, rec.left + block.box.x0);
+    put(block.layer + ndk::ly_MinY, rec.top + block.box.y0);
     put(block.layer + ndk::ly_MaxX,
-        std::min(rec.left + rec.width - 1, rec.left + block.box.x1));
+        std::min(rec.left + rec.width - 1 - border_right, rec.left + block.box.x1));
     put(block.layer + ndk::ly_MaxY,
-        std::min(rec.top + rec.height - 1, rec.top + block.box.y1));
+        std::min(rec.top + rec.height - 1 - border_bottom, rec.top + block.box.y1));
 }
 
 void Intuition::place_layers(Bus& b, const WindowRecord& rec) {
@@ -606,7 +609,7 @@ void Intuition::place_layers(Bus& b, const WindowRecord& rec) {
         put(rec.inner_layer + ndk::ly_MaxX, rec.left + border_left + inner_w - 1);
         put(rec.inner_layer + ndk::ly_MaxY, rec.top + border_top + inner_h - 1);
     }
-    for (const Block& block : blocks_) {
+    for (Block& block : blocks_) {
         if (block.window == rec.addr) {
             place_requester_layer(b, rec, block);
         }

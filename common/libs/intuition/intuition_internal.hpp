@@ -615,6 +615,20 @@ constexpr bool empty_rect(const Rect& r) {
     return r.x1 < r.x0 || r.y1 < r.y0;
 }
 
+constexpr bool same_rect(const Rect& a, const Rect& b) {
+    return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
+}
+
+// The part of a requester's box that shows in its window: the window's own
+// interior, inside its borders, in the window's coordinates. A box outside
+// it gives an empty clip.
+inline Rect requester_clip(const Rect& box, i32 width, i32 height, i32 border_right,
+                           i32 border_bottom) {
+    return Rect{std::max(0, box.x0), std::max(0, box.y0),
+                std::min(box.x1, width - border_right - 1),
+                std::min(box.y1, height - border_bottom - 1)};
+}
+
 // The Window fields a draw or a free needs.
 struct WindowView {
     u32 window = 0;
@@ -636,6 +650,8 @@ struct WindowView {
     i32 gadget_x = 0;
     i32 gadget_y = 0;
     u32 requester = 0;
+    // What shows of a requester in its window, in the view's coordinates.
+    Rect clip{0, 0, -1, -1};
     bool ok = false;
 };
 
@@ -902,6 +918,62 @@ private:
     u32 region_ = 0;
 };
 
+// A requester's clip Region in the window's layer while Intuition draws the
+// requester through the window's RastPort, which the layer does not cut to
+// the requester: what lies outside the part of the requester that shows in
+// the window is cut. The layer's own region comes back after, unless the
+// window went or another region took its place meanwhile. A requester that
+// fits in the window needs none and leaves the layer alone.
+template <typename Open>
+class RequestClip {
+public:
+    RequestClip(Bus& b, u32 rp, const Rect& box, const Rect& clip, u32 region, Open open)
+        : b_(b), open_(open) {
+        if (rp == 0 || region == 0 || same_rect(box, clip)) {
+            return;
+        }
+        const u32 layer = b_.r32(rp + ndk::rp_Layer);
+        if (!b_.ok() || layer == 0) {
+            return;
+        }
+        const u32 rect = region + ndk::Region_SIZEOF;
+        b_.w16(region + ndk::rg_bounds, static_cast<u32>(clip.x0));
+        b_.w16(region + ndk::rg_bounds + 2, static_cast<u32>(clip.y0));
+        b_.w16(region + ndk::rg_bounds + 4, static_cast<u32>(clip.x1));
+        b_.w16(region + ndk::rg_bounds + 6, static_cast<u32>(clip.y1));
+        b_.w32(region + ndk::rg_RegionRectangle, rect);
+        b_.w32(rect + ndk::rr_Next, 0);
+        b_.w32(rect + ndk::rr_Prev, region + ndk::rg_RegionRectangle);
+        b_.w16(rect + ndk::rr_bounds, 0);
+        b_.w16(rect + ndk::rr_bounds + 2, 0);
+        b_.w16(rect + ndk::rr_bounds + 4, static_cast<u32>(clip.x1 - clip.x0));
+        b_.w16(rect + ndk::rr_bounds + 6, static_cast<u32>(clip.y1 - clip.y0));
+        if (!b_.ok()) {
+            return;
+        }
+        old_ = b_.r32(layer + ndk::ly_ClipRegion);
+        b_.w32(layer + ndk::ly_ClipRegion, region);
+        layer_ = layer;
+        region_ = region;
+    }
+
+    ~RequestClip() {
+        if (layer_ != 0 && open_() && b_.r32(layer_ + ndk::ly_ClipRegion) == region_) {
+            b_.w32(layer_ + ndk::ly_ClipRegion, old_);
+        }
+    }
+
+    RequestClip(const RequestClip&) = delete;
+    RequestClip& operator=(const RequestClip&) = delete;
+
+private:
+    Bus& b_;
+    Open open_;
+    u32 layer_ = 0;
+    u32 region_ = 0;
+    u32 old_ = 0;
+};
+
 inline void draw_prop_gadget(Graphics& graphics, Bus& b, const WindowView& w, u32 gadget,
                       const chrome::DrawInfoPens& pens) {
     const u32 rp = w.rp;
@@ -975,6 +1047,10 @@ inline u32 released_flags(u32 flags, u32 activation, bool inside) {
 // RegionRectangle that has.
 inline constexpr u32 kWindowLayerBytes =
     ndk::Layer_SIZEOF + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
+
+// A requester's Layer and after it its own Region of one RegionRectangle.
+inline constexpr u32 kRequesterLayerBytes =
+    kWindowLayerBytes + ndk::Region_SIZEOF + ndk::RegionRectangle_SIZEOF;
 
 // The bytes of the List LockPubScreenList gives out, and a flag of its nodes.
 inline constexpr u32 kPubListBytes = 14;
