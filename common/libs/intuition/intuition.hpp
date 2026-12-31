@@ -1010,6 +1010,7 @@ private:
         // and that list needs the chip set to show all it does.
         bool copper = false;
         bool copper_full = false;
+        bool copper_beyond = false;
         // What the user copper list did when RethinkDisplay last read it,
         // and the row table made of it, kept while the screens' copper list
         // is shown.
@@ -1638,6 +1639,7 @@ private:
     // copper list and shows the screens again.
     void rethink_display_now();
     CopperTable* read_copper(ScreenRecord& rec);
+    CopperTable* make_copper_table(ScreenRecord& rec);
     void show_copper(ScreenRecord& rec, CopperTable* table);
     void park_copper(ScreenRecord& rec);
     void show_copper_tables();

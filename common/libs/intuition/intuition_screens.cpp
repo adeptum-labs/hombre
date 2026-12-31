@@ -26,6 +26,7 @@
 #include "../../hardware/custom_chips.hpp"
 #include "../../hardware/palette.hpp"
 #include "../graphics/lock_set.hpp"
+#include "../user_copper.hpp"
 #include "../screen_stack.hpp"
 
 #include <new>
@@ -38,6 +39,9 @@ namespace {
 
 // A screen's own TextAttr, with the name of its font after it.
 constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
+
+// The ViewPort's dual playfield mode bit in vp_Modes.
+constexpr u32 kViewDualPlayfield = 0x0400;
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kScNextScreen = 0;
@@ -387,14 +391,14 @@ void Intuition::refresh_screen(u32 screen) {
     refresh_full(*display_, *machine_, screen, rec->width, rec->height);
 }
 
-// Reads the screen's user copper list into its record and returns the
-// colours it sets, null for none and when there is no memory. Each is taken
-// for its whole row, wherever in the line the list moved it. copper_full
-// says the list needs the chip set: some move is not COLORxx or BPLCON3 with
-// no bit changed that shows besides its bank and LOCT, or comes after the
+// Reads the screen's user copper list into its record and returns the table
+// made of it, null for none and when there is no memory. copper_full says
+// the list needs the chip set: some move is not COLORxx or BPLCON3 with no
+// bit changed that shows besides its bank and LOCT, or comes after the
 // ViewPort's plane fetches of its line begin.
 CopperTable* Intuition::read_copper(ScreenRecord& rec) {
     rec.copper_full = false;
+    rec.copper_beyond = false;
     rec.copper_list = NothrowArray<UserCopIns>{};
     const u32 vp = rec.addr + ndk::sc_ViewPort;
     Bus b(*machine_);
@@ -402,8 +406,7 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
         return nullptr;
     }
     NothrowArray<UserCopIns> list;
-    CopperTable* const table = new (std::nothrow) CopperTable;
-    bool ok = table != nullptr && graphics_->read_user_copper(vp, list);
+    bool ok = graphics_->read_user_copper(vp, list);
     const u32 modes = b.r16(vp + ndk::vp_Modes);
     const u32 res = (modes & display_modes::kViewSuperHires) != 0 ? 2
                     : (modes & display_modes::kViewHires) != 0    ? 1
@@ -420,27 +423,17 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
                          static_cast<i32>(1u << res);
     i32 start = (left - cycle * 2 - 1) / (cycle * 2) * cycle;
     const u32 ddfstrt = static_cast<u32>(std::max(start, 0x18));
-    const bool lace = (modes & display_modes::kViewLace) != 0;
-    // The ViewPort loads its registers two lines above its top, over what
-    // the list did before.
-    constexpr i32 kLoadRow = -2;
     // Without ECSENA, which the screens' list leaves off, the low six bits
     // do nothing, and PF2OF moves the colours of a second playfield alone.
-    constexpr u32 kModeDualPlayfield = 0x0400;
     constexpr u32 kPf2Offset = 7u << 10;
     const u32 con3_shown = (3u << CustomChips::kSpriteResShift) |
-                           ((modes & kModeDualPlayfield) != 0 ? kPf2Offset : 0);
-    i32 row = kLoadRow - 1;
+                           ((modes & kViewDualPlayfield) != 0 ? kPf2Offset : 0);
     i32 wait_h = 0;
     u32 moves = 0;
     bool colours_only = true;
-    u32 con3 = 0;
     for (u32 i = 0; ok && i < list.size(); ++i) {
         const UserCopIns& ins = list[i];
         if (ins.wait) {
-            // A line of the chip set shows two rows of a laced screen.
-            const i32 line = static_cast<i16>(ins.first);
-            row = std::max(row, lace ? (line + 1) & ~1 : line);
             wait_h = static_cast<i32>(ins.second & 0xFE);
             moves = 0;
             continue;
@@ -458,26 +451,101 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
         if (wait_h + static_cast<i32>(moves * 4) >= static_cast<i32>(ddfstrt)) {
             colours_only = false;
         }
-        if (row < kLoadRow) {
-            continue;
+    }
+    if (!ok) {
+        return nullptr;
+    }
+    rec.copper_full = !colours_only;
+    rec.copper_list = std::move(list);
+    return make_copper_table(rec);
+}
+
+// Makes the row table of the screen's user copper list. Null when the list
+// does nothing the table shows and when there is no memory.
+CopperTable* Intuition::make_copper_table(ScreenRecord& rec) {
+    const u32 vp = rec.addr + ndk::sc_ViewPort;
+    Bus b(*machine_);
+    const u32 vp_modes = b.r16(vp + ndk::vp_Modes);
+    const u32 map = b.r32(vp + ndk::vp_ColorMap);
+    const u32 bitmap = rec.shown;
+    const display_modes::Mode* mode = display_modes::find(rec.mode_id);
+    const u32 mode_width = mode != nullptr ? mode->width : rec.width;
+    CopperView view{};
+    view.rows = rec.height;
+    view.shown_width = rec.width < mode_width ? rec.width : mode_width;
+    view.deep = rec.surface.deep;
+    view.fmt = rec.surface.fmt;
+    view.depth = rec.depth;
+    view.bytes_per_row = b.r16(bitmap + ndk::bm_BytesPerRow);
+    for (u32 i = 0; i < 8; ++i) {
+        view.planes[i] = b.r32(bitmap + ndk::bm_Planes + i * 4);
+    }
+    const bool clip =
+        map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
+    view.bottom =
+        clip ? static_cast<i32>(static_cast<i16>(b.r16(vp + ndk::vp_DHeight))) : 10000;
+    bool modes_beyond = false;
+    if (view.deep) {
+        view.across = mode_width;
+        view.left = static_cast<i32>(kViewLordDx);
+        view.delay = 0;
+        view.modes = 0;
+        view.laced = false;
+        const u32 wanted = (view.shown_width * bytes_per_pixel(view.fmt) + 15) & ~15u;
+        view.fetched = wanted < view.bytes_per_row ? wanted : view.bytes_per_row;
+    } else {
+        const u32 res = (vp_modes & display_modes::kViewSuperHires) != 0 ? 2
+                        : (vp_modes & display_modes::kViewHires) != 0    ? 1
+                                                                        : 0;
+        u32 fetch = 0;
+        if (res == 1 && rec.depth > 4) {
+            fetch = 1;
+        } else if (res == 2) {
+            fetch = rec.depth <= 2 ? 0 : rec.depth <= 4 ? 1 : 2;
         }
-        if (reg == CustomChips::BPLCON3) {
-            con3 = ins.second;
-        } else if (colour) {
-            const u32 index = (reg - CustomChips::COLOR00) / 2;
-            const u32 bank = (con3 >> CustomChips::kBankShift) & 7;
-            const bool low = (con3 & CustomChips::kLoct) != 0;
-            ok = table->colours.push_back(
-                CopperColour{static_cast<u16>(std::max(row, 0)),
-                             static_cast<u8>(bank * CustomChips::kColours + index), low,
-                             low ? rgb12_low(ins.second) : rgb12(ins.second)});
+        const i32 cycle = static_cast<i32>((8u >> res) << fetch);
+        const i32 left = static_cast<i32>(kViewLordDx) +
+                         static_cast<i16>(b.r16(vp + ndk::vp_DxOffset)) /
+                             static_cast<i32>(1u << res);
+        const i32 period = cycle * 2;
+        const i32 phase = ((left - 1) % period + period) % period;
+        view.across = 320u << res;
+        view.left = left;
+        view.delay = static_cast<u32>(phase) * 4;
+        view.laced = (vp_modes & display_modes::kViewLace) != 0;
+        u32 modes = 0;
+        if ((vp_modes & display_modes::kViewHires) != 0) {
+            modes |= 0x8000;
+        }
+        if ((vp_modes & display_modes::kViewHam) != 0) {
+            modes |= 0x0800;
+        }
+        if ((vp_modes & kViewDualPlayfield) != 0) {
+            modes |= 0x0400;
+        }
+        if ((vp_modes & display_modes::kViewSuperHires) != 0) {
+            modes |= 0x0040;
+        }
+        view.modes = modes;
+        view.fetched = ((view.shown_width >> res) + 15) / 16 * (2u << res);
+        modes_beyond =
+            (vp_modes & (display_modes::kViewHam | display_modes::kViewExtraHalfBrite |
+                         kViewDualPlayfield)) != 0;
+        const u32 colours = map != 0 ? b.r16(map + ndk::cm_Count) : 0;
+        if (rec.depth == 6 && colours <= 32) {
+            modes_beyond = true;
         }
     }
-    if (ok) {
-        rec.copper_full = !colours_only;
-        rec.copper_list = std::move(list);
+    CopperTable* const table = new (std::nothrow) CopperTable;
+    if (table == nullptr || !compile_user_copper(rec.copper_list, view, *table)) {
+        delete table;
+        rec.copper_full = false;
+        rec.copper_beyond = false;
+        rec.copper_list = NothrowArray<UserCopIns>{};
+        return nullptr;
     }
-    if (!ok || table->colours.empty()) {
+    rec.copper_beyond = table->beyond || modes_beyond;
+    if (table->colours.empty() && table->rows.empty()) {
         delete table;
         return nullptr;
     }
@@ -624,6 +692,7 @@ void Intuition::drop_screen_copper(u32 screen) {
     ScreenRecord* const rec = find_screen_record(screen);
     if (rec != nullptr) {
         rec->copper_full = false;
+        rec->copper_beyond = false;
         rec->copper_list = NothrowArray<UserCopIns>{};
         if (rec->copper_table != nullptr) {
             delete rec->copper_table;
@@ -1219,6 +1288,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->palette = palette;
     rec->copper = false;
     rec->copper_full = false;
+    rec->copper_beyond = false;
     load_screen_colors(*graphics_, b, vp, a);
     rec->palette_colour0 = (static_cast<u32>(b.r16(rec->colors)) << 16) |
                            (rec->low_colors != 0 ? b.r16(rec->low_colors) : 0);
@@ -1739,8 +1809,21 @@ bool Intuition::on_vp_bitmap(void* ctx, u32 vp, u32 bitmap) {
     if (bitmap == rec->shown) {
         return true;
     }
+    const u32 old_bitmap = rec->shown;
     self.unshare_screen_windows(rec->addr);
+    Bus b(*self.machine_);
+    const u32 old_row = old_bitmap != 0 ? b.r16(old_bitmap + ndk::bm_BytesPerRow) : 0;
     rec->shown = bitmap;
+    const u32 new_row = bitmap != 0 ? b.r16(bitmap + ndk::bm_BytesPerRow) : 0;
+    if (new_row != old_row && !rec->copper_list.empty()) {
+        CopperTable* const table = self.make_copper_table(*rec);
+        if (rec->copper) {
+            self.show_copper(*rec, table);
+        } else {
+            delete rec->copper_table;
+            rec->copper_table = table;
+        }
+    }
     rec->retake = true;
     // The orphan no longer shown leaves the record before anything else
     // runs.

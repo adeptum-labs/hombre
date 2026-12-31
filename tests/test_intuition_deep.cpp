@@ -27,10 +27,30 @@
 #include "libs/cybergraphics/cybergraphics.hpp"
 #include "libs/display_modes.hpp"
 
+#include <utility>
+
 using namespace gfx_test;
 using hombre::PixFmt;
 namespace ndk = hombre::ndk;
 namespace display_modes = hombre::display_modes;
+
+namespace hombre {
+
+struct IntuitionTest {
+    static bool copper_full(const Intuition& g, u32 screen) {
+        const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+        return rec != nullptr && rec->copper_full;
+    }
+
+    static bool copper_beyond(const Intuition& g, u32 screen) {
+        const Intuition::ScreenRecord* rec = g.find_screen_record(screen);
+        return rec != nullptr && rec->copper_beyond;
+    }
+};
+
+}
+
+using hombre::IntuitionTest;
 
 namespace {
 
@@ -42,6 +62,49 @@ const u32 k800x24 = display_modes::hombre_id(0, 2);
 const u32 k800x16 = display_modes::hombre_id(0, 1);
 const u32 k1600x24 = display_modes::hombre_id(2, 2);
 const u32 k800x8 = display_modes::hombre_id(0, 0);
+
+constexpr u32 kColor00 = 0x180;
+constexpr u32 kBpl1mod = 0x108;
+constexpr u32 kSpr0pth = 0x120;
+
+struct CopperDisplay {
+    u32 swaps = 0;
+    hombre::CopperTable* table = nullptr;
+
+    hombre::CopperSink sink() {
+        return hombre::CopperSink{[](void* ctx, u32, hombre::CopperTable* table) {
+                                      CopperDisplay& display = *static_cast<CopperDisplay*>(ctx);
+                                      ++display.swaps;
+                                      return std::exchange(display.table, table);
+                                  },
+                                  this};
+    }
+};
+
+u32 new_ucop(GfxRig& r, u32 n) {
+    const u32 ucl = r.exec.alloc_mem(ndk::UCopList_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+    r.cpu().a[0] = ucl;
+    r.cpu().d[0] = n;
+    CHECK(r.result(Base::Graphics, hombre::graphics_lvo::UCopperListInit) != 0);
+    return ucl;
+}
+
+void ucop_add(GfxRig& r, u32 ucl, i32 lvo, u32 first, u32 second) {
+    r.cpu().a[1] = ucl;
+    r.cpu().d[0] = first;
+    r.cpu().d[1] = second;
+    CHECK_EQ(r.result(Base::Graphics, lvo), 1u);
+    r.cpu().a[1] = ucl;
+    CHECK_EQ(r.call(Base::Graphics, hombre::graphics_lvo::CBump), hombre::m68k::ExitReason::Halt);
+}
+
+void ucop_move(GfxRig& r, u32 ucl, u32 reg, u32 value) {
+    ucop_add(r, ucl, hombre::graphics_lvo::CMove, reg, value);
+}
+
+void ucop_wait(GfxRig& r, u32 ucl, i32 v, u32 h = 0) {
+    ucop_add(r, ucl, hombre::graphics_lvo::CWait, static_cast<u32>(v), h);
+}
 
 u32 open_screen(GfxRig& r, u32 mode_id) {
     const u32 tags = r.tags(kScreenTags, {{ndk::SA_DisplayID, mode_id}, {ndk::SA_Depth, 8},
@@ -547,6 +610,51 @@ void screen_writes_stay_when_a_window_closes_over_them() {
     display_modes::configure_hombre(0, 0, 0);
 }
 
+void deep_screens_make_copper_tables() {
+    const u32 modes[] = {k800x8, k800x16, k800x24};
+    for (const u32 mode_id : modes) {
+        GfxRig r;
+        display_modes::configure_hombre(1280, 800, 8 * kMiB);
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = open_screen(r, mode_id);
+        CHECK(screen != 0);
+        const u32 ucl = new_ucop(r, 8);
+        ucop_wait(r, ucl, 11, 100);
+        ucop_move(r, ucl, kColor00, 0xF00);
+        ucop_wait(r, ucl, 20);
+        ucop_move(r, ucl, kBpl1mod, 0x10000u - 100u);
+        r.put32(screen + ndk::sc_ViewPort + ndk::vp_UCopIns, ucl);
+        CHECK_EQ(r.result(Base::Intuition, hombre::intuition_lvo::RethinkDisplay), 0u);
+        CHECK(IntuitionTest::copper_full(r.intuition, screen));
+        CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+        CHECK(display.table != nullptr);
+        CHECK_EQ(display.table->colours.size(), 1u);
+        CHECK_EQ(display.table->colours[0].row, 11u);
+        CHECK_EQ(display.table->colours[0].x, 187u);
+        CHECK_EQ(display.table->sources.size(), 600u);
+        CHECK(r.intuition.close_screen(screen));
+        display_modes::configure_hombre(0, 0, 0);
+    }
+}
+
+void deep_screens_ignore_registers_beyond_their_table() {
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = open_screen(r, k800x8);
+    CHECK(screen != 0);
+    const u32 ucl = new_ucop(r, 4);
+    ucop_wait(r, ucl, 0);
+    ucop_move(r, ucl, kSpr0pth, 0x1234);
+    r.put32(screen + ndk::sc_ViewPort + ndk::vp_UCopIns, ucl);
+    CHECK_EQ(r.result(Base::Intuition, hombre::intuition_lvo::RethinkDisplay), 0u);
+    CHECK(!IntuitionTest::copper_beyond(r.intuition, screen));
+    CHECK(r.intuition.close_screen(screen));
+    display_modes::configure_hombre(0, 0, 0);
+}
+
 int main() {
     listed_mode_depth_picks_the_format();
     workbench_colours_pick_the_format();
@@ -566,5 +674,7 @@ int main() {
     lock_on_a_window_bitmap_takes_screen_coordinates();
     super_bitmap_window_on_deep_screen();
     screen_writes_stay_when_a_window_closes_over_them();
+    deep_screens_make_copper_tables();
+    deep_screens_ignore_registers_beyond_their_table();
     return check::finish("test_intuition_deep");
 }
