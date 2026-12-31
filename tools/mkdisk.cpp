@@ -35,6 +35,7 @@
 //          <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>
 //          <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>
 //          <reactiontest.hunk> <formtest.hunk> <delay.hunk> <ucoptest.hunk>
+//          <ucopfull.hunk>
 //
 // With --slow before <out.dms>, S/Startup-Sequence runs C:Delay first so the
 // boot check can type keys while the boot waits.
@@ -56,7 +57,7 @@
 // C/bcpltest, C/tracktest, C/alerttest, C/fasttest, C/hightest,
 // C/privtest, C/wbtask, C/directdraw, C/ssptest, C/vblwait, C/pacetest,
 // C/copperirq, C/speedtest, C/joytest, C/viewtest, C/clocktest,
-// C/cpu040test, C/reactiontest, C/formtest, C/delay and C/ucoptest, and wbtest with its
+// C/cpu040test, C/reactiontest, C/formtest, C/delay, C/ucoptest and C/ucopfull, and wbtest with its
 // icon in WBStartup, which SYS: names.
 // The output depends on nothing but this source and the hunk files, so
 // two runs give identical files.
@@ -194,6 +195,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& formtest,
                                 const std::vector<u8>& delay,
                                 const std::vector<u8>& ucoptest,
+                                const std::vector<u8>& ucopfull,
                                 const char* startup) {
     std::vector<u8> echo(kEchoBytes);
     for (usize i = 0; i < echo.size(); ++i) {
@@ -273,6 +275,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/formtest", formtest},
         {"C/Delay", delay},
         {"C/ucoptest", ucoptest},
+        {"C/ucopfull", ucopfull},
         {"WBStartup/wbtest", wbtest},
         {"WBStartup/wbtest.info", wbtest_info()},
     };
@@ -364,7 +367,7 @@ int main(int argc, char** argv) {
         ++argv;
         --argc;
     }
-    if (argc != 50) {
+    if (argc != 51) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
                      "       mkdisk --no-track-zero <out.dms>\n"
@@ -381,7 +384,8 @@ int main(int argc, char** argv) {
                      " <privtest.hunk> <wbtask.hunk> <directdraw.hunk> <ssptest.hunk>"
                      " <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>"
                      " <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>"
-                     " <reactiontest.hunk> <formtest.hunk> <delay.hunk> <ucoptest.hunk>\n");
+                     " <reactiontest.hunk> <formtest.hunk> <delay.hunk> <ucoptest.hunk>"
+                     " <ucopfull.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -432,6 +436,7 @@ int main(int argc, char** argv) {
     std::vector<u8> formtest;
     std::vector<u8> delay;
     std::vector<u8> ucoptest;
+    std::vector<u8> ucopfull;
     if (!read_file(argv[2], version) || !read_file(argv[3], library) ||
         !read_file(argv[4], mousetest) || !read_file(argv[5], tasktest) ||
         !read_file(argv[6], timertest) || !read_file(argv[7], loadwb) ||
@@ -455,7 +460,8 @@ int main(int argc, char** argv) {
         !read_file(argv[42], joytest) || !read_file(argv[43], viewtest) ||
         !read_file(argv[44], clocktest) || !read_file(argv[45], cpu040test) ||
         !read_file(argv[46], reactiontest) || !read_file(argv[47], formtest) ||
-        !read_file(argv[48], delay) || !read_file(argv[49], ucoptest)) {
+        !read_file(argv[48], delay) || !read_file(argv[49], ucoptest) ||
+        !read_file(argv[50], ucopfull)) {
         return 1;
     }
     try {
@@ -470,7 +476,7 @@ int main(int argc, char** argv) {
                                  fasttest, hightest, privtest, wbtask, directdraw,
                                  ssptest, vblwait, pacetest, copperirq, speedtest,
                                  joytest, viewtest, clocktest, cpu040test, reactiontest,
-                                 formtest, delay, ucoptest, slow ? kSlowStartup : kStartup));
+                                 formtest, delay, ucoptest, ucopfull, slow ? kSlowStartup : kStartup));
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(argv[1], dms) ? 0 : 1;
     } catch (const std::exception& e) {

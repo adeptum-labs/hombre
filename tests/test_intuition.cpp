@@ -17184,7 +17184,7 @@ void a_copper_gradient_is_a_full_table() {
     r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
     rethink(r);
     CHECK(display.table != nullptr && display.table->colours.size() == 4);
-    CHECK(IntuitionTest::copper_full(r.intuition, screen));
+    CHECK(!IntuitionTest::copper_full(r.intuition, screen));
     close_copper_screen(r, screen);
 }
 
@@ -17200,9 +17200,14 @@ void a_copper_list_bplcon3_may_change_only_bank_and_loct() {
         ucop_move(r, ucl, kColor00, 0xF00);
         r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
         rethink(r);
-        CHECK(display.table != nullptr && display.table->colours.size() == 1);
-        CHECK(IntuitionTest::copper_full(r.intuition, screen) == (value == 0x2E00u));
-        CHECK_EQ(display.table->colours[0].pen, 32u);
+        CHECK(IntuitionTest::copper_full(r.intuition, screen) == (value != 0x2E00u));
+        if (value == 0x2E00u) {
+            CHECK(display.table != nullptr && display.table->colours.size() == 1);
+            CHECK_EQ(display.table->colours[0].pen, 32u);
+        } else {
+            CHECK(display.table == nullptr);
+            CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+        }
         close_copper_screen(r, screen);
     }
 }
@@ -17229,10 +17234,9 @@ void mid_line_copper_moves_need_the_chip_set() {
         ucop_move(r, ucl, c.reg, c.value);
         r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
         rethink(r);
-        CHECK(!IntuitionTest::copper_full(r.intuition, screen));
-        if (c.reg == kColor00) {
-            CHECK(display.table != nullptr && display.table->colours.size() == 1);
-        }
+        CHECK(IntuitionTest::copper_full(r.intuition, screen));
+        CHECK(display.table == nullptr);
+        CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
         close_copper_screen(r, screen);
     }
 }
@@ -17254,9 +17258,8 @@ void RethinkDisplay_takes_a_screens_copper_colours() {
     ucop_move(r, ucl, kColor00, 0xF00);
     ucop_wait(r, ucl, -2);
     ucop_move(r, ucl, kColor00, 0xFF0);
-    ucop_wait(r, ucl, 11, 100);
+    ucop_wait(r, ucl, 11);
     ucop_move(r, ucl, kColor00 + 2, 0x0F0);
-    ucop_move(r, ucl, 0x102, 0x1234);
     ucop_wait(r, ucl, 20);
     ucop_move(r, ucl, kBplcon3, 0x2C00);
     ucop_move(r, ucl, kColor00, 0x00F);

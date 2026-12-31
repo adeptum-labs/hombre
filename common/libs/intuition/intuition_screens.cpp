@@ -389,9 +389,9 @@ void Intuition::refresh_screen(u32 screen) {
 
 // The colours the screen's user copper list sets, null for none and when
 // there is no memory. Each is taken for its whole row, wherever in the line
-// the list moved it. copper_full says the table says all the list does: every
-// move is COLORxx or BPLCON3 with only its bank and LOCT bits changed, and
-// stands before the ViewPort's plane fetches of its line begin. The table is
+// the list moved it. copper_full says the list needs the chip set: some move
+// is not COLORxx or BPLCON3 with only its bank and LOCT bits changed, or
+// comes after the ViewPort's plane fetches of its line begin. The table is
 // made even when copper_full is false.
 CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) {
     copper_full = false;
@@ -470,9 +470,10 @@ CopperTable* Intuition::read_copper(const ScreenRecord& rec, bool& copper_full) 
     }
     if (!ok || table->colours.empty()) {
         delete table;
+        copper_full = ok && !full;
         return nullptr;
     }
-    copper_full = full;
+    copper_full = !full;
     return table;
 }
 
@@ -482,10 +483,134 @@ void Intuition::show_copper(ScreenRecord& rec, CopperTable* table) {
         return;
     }
     rec.copper = table != nullptr;
-    if (!rec.copper) {
-        rec.copper_full = false;
-    }
     delete display_->copper.swap(display_->copper.ctx, rec.addr, table);
+}
+
+// Builds the screens' copper list when a visible planar screen has a user
+// list the colour table says all of, so that the chip set draws it. Without
+// one the row tables show the screens as before.
+bool Intuition::update_screens_copper() {
+    if (machine_ == nullptr || graphics_ == nullptr) {
+        return false;
+    }
+    ShownScreen shown[DisplayState::kMaxShownScreens]{};
+    u32 count = 0;
+    if (display_ != nullptr) {
+        count = std::min<u32>(display_->shown_count, DisplayState::kMaxShownScreens);
+        for (u32 i = 0; i < count; ++i) {
+            shown[i] = display_->shown[i];
+        }
+    }
+    if (count == 0 && front_ != 0) {
+        if (const ScreenRecord* rec = find_screen_record(front_); rec != nullptr) {
+            const ViewSize view = view_of(*rec);
+            shown[0] = ShownScreen{front_,
+                                   rec->shown,
+                                   static_cast<u16>(rec->top),
+                                   static_cast<u16>(view.width),
+                                   static_cast<u16>(view.height),
+                                   rec->surface.deep,
+                                   rec->surface.fmt};
+            count = 1;
+        }
+    }
+    const auto open = [this](u32 screen) {
+        return std::find(screens_.begin(), screens_.end(), screen) != screens_.end();
+    };
+    bool any_full = false;
+    for (u32 i = 0; i < count; ++i) {
+        const ScreenRecord* rec = find_screen_record(shown[i].screen);
+        if (rec != nullptr && !rec->surface.deep && rec->copper_full && open(rec->addr)) {
+            any_full = true;
+        }
+    }
+    const auto restore_tables = [this] {
+        for (ScreenRecord& rec : screen_records_) {
+            if (rec.copper_table != nullptr || rec.copper) {
+                CopperTable* const table = rec.copper_table;
+                rec.copper_table = nullptr;
+                show_copper(rec, table);
+            }
+        }
+    };
+    const bool listed = graphics_->system_cop2_list() != graphics_->system_view_list();
+    if (!any_full) {
+        if (listed) {
+            graphics_->drop_screens_list();
+        }
+        restore_tables();
+        screens_copper_shown_ = false;
+        return false;
+    }
+    u32 rows = display_ != nullptr ? std::max<u32>(display_->mode_height, 1) : 0;
+    if (rows == 0 && count != 0) {
+        rows = std::max<u32>(shown[0].view_height, 1);
+    }
+    screen_stack::Stacked stacked[DisplayState::kMaxShownScreens]{};
+    for (u32 i = 0; i < count; ++i) {
+        stacked[i] = screen_stack::Stacked{shown[i].top,
+                                           std::max<u32>(shown[i].view_height, 1)};
+    }
+    Bus b(*machine_);
+    NothrowArray<Graphics::ScreenPart> parts;
+    ScreenRecord* records[DisplayState::kMaxShownScreens]{};
+    u32 saved[DisplayState::kMaxShownScreens]{};
+    u32 part_count = 0;
+    bool room = true;
+    for (u32 i = 0; i < count && room; ++i) {
+        ScreenRecord* rec = find_screen_record(shown[i].screen);
+        if (rec == nullptr || rec->surface.deep || !open(rec->addr)) {
+            continue;
+        }
+        const screen_stack::Band band = screen_stack::band_of(stacked, i, rows);
+        u32 visible = band.empty() ? 0 : band.bottom - band.top;
+        if (visible > rec->height) {
+            visible = rec->height;
+        }
+        if (visible == 0) {
+            continue;
+        }
+        const u32 vp = rec->addr + ndk::sc_ViewPort;
+        const u32 modes = b.r16(vp + ndk::vp_Modes);
+        const i32 step = (modes & display_modes::kViewLace) != 0 ? 2 : 1;
+        const i32 top = static_cast<i32>(kViewLordDy) + static_cast<i32>(rec->top) / step;
+        room = parts.push_back(Graphics::ScreenPart{vp, top, visible});
+        if (room) {
+            records[part_count] = rec;
+            saved[part_count] = b.r32(vp + ndk::vp_UCopIns);
+            ++part_count;
+        }
+    }
+    if (!room || part_count == 0) {
+        if (listed) {
+            graphics_->drop_screens_list();
+        }
+        restore_tables();
+        screens_copper_shown_ = false;
+        return false;
+    }
+    for (u32 i = 0; i < part_count; ++i) {
+        b.w32(parts[i].vp + ndk::vp_UCopIns, records[i]->copper_ucop);
+    }
+    const bool shown_ok = graphics_->show_screens(parts);
+    for (u32 i = 0; i < part_count; ++i) {
+        b.w32(parts[i].vp + ndk::vp_UCopIns, saved[i]);
+    }
+    if (!shown_ok) {
+        if (listed) {
+            graphics_->drop_screens_list();
+        }
+        restore_tables();
+        screens_copper_shown_ = false;
+        return false;
+    }
+    for (ScreenRecord& rec : screen_records_) {
+        if (rec.copper) {
+            show_copper(rec, nullptr);
+        }
+    }
+    screens_copper_shown_ = true;
+    return true;
 }
 
 // Frees the screen's user copper list, as CloseScreen does, and its colours
@@ -494,11 +619,19 @@ void Intuition::drop_screen_copper(u32 screen) {
     ScreenRecord* const rec = find_screen_record(screen);
     if (rec != nullptr) {
         rec->copper_full = false;
+        if (rec->copper_table != nullptr) {
+            delete rec->copper_table;
+            rec->copper_table = nullptr;
+        }
         if (rec->copper) {
             show_copper(*rec, nullptr);
         }
     }
     graphics_->free_vport_cop_lists(screen + ndk::sc_ViewPort);
+    if (screens_copper_shown_ ||
+        graphics_->system_cop2_list() != graphics_->system_view_list()) {
+        (void)update_screens_copper();
+    }
 }
 
 void Intuition::rethink_display_now() {
@@ -506,13 +639,18 @@ void Intuition::rethink_display_now() {
         graphics_->show_system_view();
     }
     for (ScreenRecord& rec : screen_records_) {
-        bool full = false;
-        CopperTable* const table = read_copper(rec, full);
-        rec.copper_full = table != nullptr && full;
-        if (table != nullptr || rec.copper) {
-            show_copper(rec, table);
+        if (rec.copper_table != nullptr) {
+            delete rec.copper_table;
+            rec.copper_table = nullptr;
         }
+        bool full = false;
+        Bus b(*machine_);
+        rec.copper_ucop = b.r32(rec.addr + ndk::sc_ViewPort + ndk::vp_UCopIns);
+        CopperTable* const table = read_copper(rec, full);
+        rec.copper_full = full;
+        rec.copper_table = table;
     }
+    (void)update_screens_copper();
     show_pointer();
     u32 shown[DisplayState::kMaxShownScreens]{};
     u32 count = 0;
@@ -736,6 +874,10 @@ void Intuition::place_screen(ScreenRecord& rec, i32 top) {
     b.w16(rec.addr + ndk::sc_TopEdge, static_cast<u32>(rec.top));
     b.w16(vp + ndk::vp_DxOffset, 0);
     b.w16(vp + ndk::vp_DyOffset, static_cast<u32>(rec.top));
+    if (screens_copper_shown_ ||
+        graphics_->system_cop2_list() != graphics_->system_view_list()) {
+        (void)update_screens_copper();
+    }
 }
 
 // A screen of the other kind than the front one, planar or deep, is not
@@ -780,6 +922,10 @@ void Intuition::publish_view() {
     std::copy(std::begin(list), std::end(list), display_->shown);
     display_->shown_count = count;
     __atomic_fetch_add(&display_->shown_serial, 1, __ATOMIC_ACQ_REL);
+    if (screens_copper_shown_ ||
+        graphics_->system_cop2_list() != graphics_->system_view_list()) {
+        (void)update_screens_copper();
+    }
 }
 
 // body of: OpenScreenTagList open_screen open_screen_tag_list

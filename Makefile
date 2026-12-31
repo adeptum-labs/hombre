@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -822,6 +822,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-direct-draw
 	$(MAKE) --no-print-directory check-pal-display
 	$(MAKE) --no-print-directory check-ucop
+	$(MAKE) --no-print-directory check-ucop-full
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -2128,6 +2129,28 @@ check-ucop: image $(TEST_DISK)
 	        "ucoptest: gradient" "m68k: C:ucoptest returned 0" && \
 	    python3 -I tools/ppm_colours.py $(UCOP_SHOT).ppm \
 	        FF0000@100,32 00FF00@100,160 0000FF@100,288 FFFF00@100,416 || exit 1; \
+	done
+
+# Runs ucopfull from the shell on one and four processors: a full user
+# copper list scrolls the bars from line 64, repeats rows with BPL1MOD from
+# line 128 and changes colour 0 at mid-line from line 192. The screendump
+# checks the bars of each band, the rows repeated and the mid-line colour,
+# and closing the screen gives the front screen back.
+UCOPFULL_SHOT := $(BUILD)/ucopfull
+
+check-ucop-full: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(UCOPFULL_SHOT).ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "u c o p f u l l ret" \
+	        --hmp-after "ucopfull: shown" "screendump $(UCOPFULL_SHOT).ppm;sendkey ret" \
+	        --absent "panic:" --absent "ucopfull: failed" \
+	        "ucopfull: shown" "display: front screen back" \
+	        "m68k: C:ucopfull returned 0" && \
+	    python3 -I tools/ppm_colours.py $(UCOPFULL_SHOT).ppm \
+	        FFFFFF@10,100 000000@40,100 000000@10,200 FFFFFF@40,200 \
+	        000000@10,320 FFFFFF@40,320 000000@60,384 FF0000@190,384 \
+	        FF0000@10,416 FFFFFF@40,416 FF0000@10,500 FFFFFF@40,500 || exit 1; \
 	done
 
 # Holds X down for a second and a half in the shell, on a PS/2 and on a USB
@@ -4368,7 +4391,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest
+                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

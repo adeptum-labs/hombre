@@ -998,9 +998,13 @@ private:
         // The 256 colours of a deep screen's pens, kept by graphics.
         const u32* palette = nullptr;
         // The display has a colour table of the screen's user copper list,
-        // and the list does no more than that table says.
+        // and that list needs the chip set to show all it does.
         bool copper = false;
         bool copper_full = false;
+        // The UCopIns RethinkDisplay last read, and the row table read for
+        // it, kept while the screens' copper list is shown.
+        u32 copper_ucop = 0;
+        CopperTable* copper_table = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
         // The clock time DisplayBeep's flash of the screen ends at, 0 when
@@ -1625,6 +1629,7 @@ private:
     void rethink_display_now();
     CopperTable* read_copper(const ScreenRecord& rec, bool& copper_full);
     void show_copper(ScreenRecord& rec, CopperTable* table);
+    bool update_screens_copper();
     void drop_screen_copper(u32 screen);
     void redraw_workbench_screen_now(u32 screen);
     WindowRecord* find_window_record(u32 window) {
@@ -2214,6 +2219,7 @@ private:
     std::vector<u32> windows_;
     std::vector<TrackedMessage> messages_;
     SlotList<ScreenRecord> screen_records_{kMaxScreens};
+    bool screens_copper_shown_ = false;
     SlotList<WindowRecord> window_records_;
     SlotList<Requester> requesters_{kMaxRequesters};
     Alert alert_{};
