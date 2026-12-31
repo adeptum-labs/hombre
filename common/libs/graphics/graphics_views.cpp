@@ -90,6 +90,7 @@ constexpr u32 kCon4 = 0x0011;       // the sprites' colours from entry 16
 constexpr u32 kKillEhb = 0x0200;
 constexpr i32 kEndLine = 10000;     // the wait that ends a CopList
 constexpr u32 kMostInstructions = 32767;  // of a cprlist
+constexpr i32 kAutoTop = 0x7FFFFFFF;      // build_vport_at takes ViewPort's top
 // The frames after which the copper has surely left a list it is no longer
 // pointed at: it takes the new one as the next frame begins, and runs a
 // little behind the clock.
@@ -334,6 +335,9 @@ void Graphics::free_cpr_list_body(u32 address) {
         return;
     }
     const CprList list = *record;
+    if (screens_list_.address == address) {
+        screens_list_ = CprList{};
+    }
     // The copper must not run memory that is no longer the list's.
     if (list.start == shown_list_) {
         show_system_view();
@@ -419,6 +423,28 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
     if (vp_bitmap_shown_ != nullptr && vp_bitmap_shown_(vp_bitmap_shown_ctx_, vp, bitmap)) {
         return kMvpOk;
     }
+    const i32 height = sword(b, vp + ndk::vp_DHeight);
+    return build_vport(view, vp, static_cast<u32>(std::max(height, 0)));
+}
+
+// Builds the CopList of one ViewPort, showing rows of its view from its
+// top. A screen's list is system memory; an own View's belongs to the
+// program that made it.
+u32 Graphics::build_vport(u32 view, u32 vp, u32 rows) {
+    return build_vport_at(view, vp, rows, kAutoTop);
+}
+
+u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
+    if (view == 0 || vp == 0 || exec_ == nullptr) {
+        return kMvpNoDisplay;
+    }
+    free_retired_lists();
+    Bus b(*machine_);
+    const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
+    const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
+    if (!b.ok() || bitmap == 0) {
+        return kMvpNoDisplay;
+    }
 
     const bool aga = (chip_rev_bits_ & kLisaBit) != 0;
     const bool ecs = (chip_rev_bits_ & kEcsBits) == kEcsBits;
@@ -436,8 +462,12 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
     const bool lace = (modes & kModeLace) != 0;
     const i32 step = lace ? 2 : 1;
     const i32 scale = 1 << res;
-    const i32 top = sword(b, view + ndk::v_DyOffset) + sword(b, vp + ndk::vp_DyOffset) / step;
-    const i32 height = (sword(b, vp + ndk::vp_DHeight) + step - 1) / step;
+    const i32 natural_top =
+        sword(b, view + ndk::v_DyOffset) + sword(b, vp + ndk::vp_DyOffset) / step;
+    if (top == kAutoTop) {
+        top = natural_top;
+    }
+    const i32 height = (static_cast<i32>(rows) + step - 1) / step;
     const i32 left = sword(b, view + ndk::v_DxOffset) + sword(b, vp + ndk::vp_DxOffset) / scale;
     const i32 width = (sword(b, vp + ndk::vp_DWidth) + scale - 1) / scale;
     const i32 first = std::max(top, kTopLine);
@@ -562,7 +592,9 @@ u32 Graphics::make_vport_body(u32 view, u32 vp) {
             exec_->free_mem(address, bytes);
             return kMvpNoDspIns;
         }
-        exec_->claim_for_program(address, bytes);
+        if (view != system_view_) {
+            exec_->claim_for_program(address, bytes);
+        }
         record = &cop_lists_.back();
         b.w32(vp + ndk::vp_DspIns, address);
     }
@@ -598,15 +630,6 @@ u32 Graphics::mrg_cop_body(u32 view) {
     free_retired_lists();
     Bus b(*machine_);
     // The ViewPorts that show something, from the top of the display down.
-    struct Part {
-        u32 list;
-        i32 top;
-        u32 at;
-        u32 count;
-        u32 order;    // among the View's ViewPorts
-        u32 vp;
-        i32 view_top;
-    };
     NothrowArray<Part> parts;
     bool room = true;
     bool made = false;
@@ -629,6 +652,21 @@ u32 Graphics::mrg_cop_body(u32 view) {
     if (!made || !b.ok()) {
         return kMcopNop;
     }
+    if (!room) {
+        return kMcopNoMem;
+    }
+    return merge_view(view, parts);
+}
+
+// Merges the parts' CopLists and the user copper lists of their ViewPorts
+// into one list. For a View, view names where its LOFCprList goes; 0 for the
+// screens, whose list is kept in screens_list_.
+u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
+    if (exec_ == nullptr) {
+        return kMcopNop;
+    }
+    Bus b(*machine_);
+    bool room = true;
     std::sort(parts.begin(), parts.end(), [](const Part& one, const Part& other) {
         return one.top != other.top ? one.top < other.top : one.order < other.order;
     });
@@ -750,8 +788,9 @@ u32 Graphics::mrg_cop_body(u32 view) {
     if (count > kMostInstructions) {
         return kMcopNoMem;
     }
-    const u32 old = b.r32(view + ndk::v_LOFCprList);
-    CprList* record = old != 0 ? cpr_list(old) : nullptr;
+    const CprList previous_screens = screens_list_;
+    const u32 old = view != 0 ? b.r32(view + ndk::v_LOFCprList) : previous_screens.address;
+    CprList* record = view != 0 && old != 0 ? cpr_list(old) : nullptr;
     if (record == nullptr || record->capacity < count) {
         const u32 address = exec_->alloc_mem(ndk::cprlist_SIZEOF,
                                              ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
@@ -762,8 +801,10 @@ u32 Graphics::mrg_cop_body(u32 view) {
             exec_->free_mem(start, count * 4);
             return kMcopNoMem;
         }
-        exec_->claim_for_program(address, ndk::cprlist_SIZEOF);
-        exec_->claim_for_program(start, count * 4);
+        if (view != 0) {
+            exec_->claim_for_program(address, ndk::cprlist_SIZEOF);
+            exec_->claim_for_program(start, count * 4);
+        }
         record = &cpr_lists_.back();
     }
     const CprList list = *record;
@@ -772,7 +813,11 @@ u32 Graphics::mrg_cop_body(u32 view) {
     }
     b.w32(list.address + ndk::crl_start, list.start);
     b.w16(list.address + ndk::crl_MaxCount, list.capacity);
-    b.w32(view + ndk::v_LOFCprList, list.address);
+    if (view != 0) {
+        b.w32(view + ndk::v_LOFCprList, list.address);
+    } else {
+        screens_list_ = list;
+    }
     forget_merged(list.address);
     for (const Part& part : parts) {
         // Allocating may have run patched guest code that freed it.
@@ -786,6 +831,13 @@ u32 Graphics::mrg_cop_body(u32 view) {
         from->merged = list.address;
         from->merged_at = part.at;
     }
+    if (view == 0) {
+        if (previous_screens.address != 0 &&
+            cpr_list(previous_screens.address) != nullptr) {
+            retire_cpr_list(previous_screens.address);
+        }
+        return b.ok() ? kMcopOk : kMcopNop;
+    }
     // The new list takes the place of one that was too short.
     if (list.address != old) {
         const CprList* const replaced = old != 0 ? cpr_list(old) : nullptr;
@@ -797,6 +849,73 @@ u32 Graphics::mrg_cop_body(u32 view) {
         }
     }
     return b.ok() ? kMcopOk : kMcopNop;
+}
+
+// Builds each screen's list for its rows and merges them into the screens'
+// copper list. The parts are front to back: a screen shows from its top
+// down, and the screens behind it only get the rows above its top.
+bool Graphics::show_screens(const NothrowArray<ScreenPart>& screens) {
+    if (machine_ == nullptr || exec_ == nullptr || system_view_ == 0) {
+        return false;
+    }
+    free_retired_lists();
+    Bus b(*machine_);
+    const i32 view_dy = sword(b, system_view_ + ndk::v_DyOffset);
+    NothrowArray<Part> parts;
+    bool room = true;
+    for (u32 i = 0; i < screens.size(); ++i) {
+        const ScreenPart& part = screens[i];
+        const bool lace = (b.r16(part.vp + ndk::vp_Modes) & kModeLace) != 0;
+        const i32 step = lace ? 2 : 1;
+        const i32 natural =
+            view_dy + sword(b, part.vp + ndk::vp_DyOffset) / step;
+        i32 top = natural;
+        if (part.top != natural && part.top + view_dy != natural) {
+            top = std::max(natural, part.top);
+        }
+        if (build_vport_at(system_view_, part.vp, part.rows, top) != kMvpOk) {
+            return false;
+        }
+        const u32 list = b.r32(part.vp + ndk::vp_DspIns);
+        const CopList* record = list != 0 ? cop_list(list) : nullptr;
+        if (!b.ok() || record == nullptr || record->viewport != part.vp) {
+            return false;
+        }
+        if (record->colours == 0) {
+            continue;
+        }
+        const u32 count = std::min(b.r16(list + ndk::cl_Count), record->capacity);
+        room = room && parts.push_back(Part{list, top, 0, count, parts.size(), part.vp, top});
+    }
+    if (!room) {
+        return false;
+    }
+    const u32 result = merge_view(0, parts);
+    if (result != kMcopOk) {
+        return false;
+    }
+    if (shown_list_ == 0 && view_loaded_ != nullptr) {
+        view_loaded_(view_loaded_ctx_, 0);
+    }
+    return true;
+}
+
+void Graphics::drop_screens_list() {
+    if (screens_list_.address == 0) {
+        return;
+    }
+    const CprList old = screens_list_;
+    screens_list_ = CprList{};
+    if (cpr_list(old.address) != nullptr) {
+        retire_cpr_list(old.address);
+    }
+    if (shown_list_ == 0 && view_loaded_ != nullptr) {
+        view_loaded_(view_loaded_ctx_, 0);
+    }
+}
+
+u32 Graphics::system_cop2_list() const {
+    return screens_list_.start != 0 ? screens_list_.start : system_view_list();
 }
 
 // Puts colour index of the ViewPort, its high and low halves, into the
@@ -846,7 +965,7 @@ void Graphics::show_system_view() {
     }
     Bus b(*machine_);
     b.w32(base_ + gb_ActiView, system_view_);
-    b.w32(base_ + gb_LOFlist, system_view_list());
+    b.w32(base_ + gb_LOFlist, system_cop2_list());
     show_list(0);
 }
 
@@ -874,7 +993,7 @@ void GraphicsNatives::load_view(void* ctx, Machine& m) {
         list = b.ok() && made != nullptr ? made->start : 0;
     }
     b.w32(g.base_ + gb_ActiView, view);
-    b.w32(g.base_ + gb_LOFlist, list != 0 ? list : g.system_view_list());
+    b.w32(g.base_ + gb_LOFlist, list != 0 ? list : g.system_cop2_list());
     if (list != 0 && g.exec_->note_view_shown() && g.own_view_shown_ != nullptr) {
         g.own_view_shown_(g.own_view_shown_ctx_);
     }

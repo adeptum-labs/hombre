@@ -195,6 +195,24 @@ public:
     // names while the system draws.
     // helper: reads graphics' state
     u32 system_view_list() const;
+    // A screen's ViewPort to show in the screens' copper list, the frame line
+    // of its top and the rows of its view to show there.
+    struct ScreenPart {
+        u32 vp;
+        i32 top;
+        u32 rows;
+    };
+    // Builds and shows the screens' copper list. False, with nothing
+    // changed, when a part cannot be made.
+    // helper: builds the screens' copper list
+    bool show_screens(const NothrowArray<ScreenPart>& parts);
+    // Lets the screens' copper list go.
+    // helper: builds the screens' copper list
+    void drop_screens_list();
+    // The list COP2LC names while the screens are shown: the screens' list,
+    // or the empty one the system's list jumps through.
+    // helper: reads graphics' state
+    u32 system_cop2_list() const;
     // helper: reads a font
     u32 topaz_font() const { return topaz_; }
     // The TextAttr that names the built-in font, as Screen.Font points to one.
@@ -595,6 +613,18 @@ private:
         u32 start;
         u32 capacity;
     };
+    // A ViewPort's part of a merged list: its CopList, top line, place in
+    // the code, instruction count, order among the parts, ViewPort and the
+    // top of its view.
+    struct Part {
+        u32 list;
+        i32 top;
+        u32 at;
+        u32 count;
+        u32 order;
+        u32 vp;
+        i32 view_top;
+    };
     // One MrgCop replaced while it was shown: the copper may be in it until
     // the frame it began ends.
     struct RetiredList {
@@ -615,6 +645,8 @@ private:
     // The list of the program's View shown, 0 while the screens are.
     u32 shown_list_ = 0;
     u32 system_view_ = 0;
+    // The screens' merged list, zero while there is none.
+    CprList screens_list_{};
     static constexpr u32 kSprites = 8;
     // The image of each sprite, 0 while it shows none.
     u32 sprite_data_[kSprites]{};
@@ -624,7 +656,10 @@ private:
     void place_sprite(u32 vp, u32 sprite);
     void drop_sprites_of(u32 program);
     u32 make_vport_body(u32 view, u32 vp);
+    u32 build_vport(u32 view, u32 vp, u32 rows);
+    u32 build_vport_at(u32 view, u32 vp, u32 rows, i32 top);
     u32 mrg_cop_body(u32 view);
+    u32 merge_view(u32 view, NothrowArray<Part>& parts);
     void free_cpr_list_body(u32 address);
     void free_list_memory(const CprList& list);
     void retire_cpr_list(u32 address);

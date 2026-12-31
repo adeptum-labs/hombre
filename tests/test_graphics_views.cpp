@@ -1725,6 +1725,93 @@ void bad_user_copper_lists_show_what_is_good_of_them() {
     }
 }
 
+void a_screens_copper_list_shows_screens_and_user_moves() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 60, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 60};
+    r.add(0, shape);
+    CHECK(user_init(r, kUserUcl, 8) != 0);
+    add_colour(r, kUserUcl, 50, 0xF00);
+    end_list(r, kUserUcl, r.vp(0));
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 60}));
+    CHECK(r.graphics.show_screens(parts));
+    const u32 list = r.graphics.system_cop2_list();
+    CHECK(list != 0 && list != r.graphics.system_view_list());
+    r.list = list;
+    r.run();
+    const u32 background = rgb4(ViewRig::colour(0, 0));
+    CHECK_EQ(r.at(400, 49), background);
+    CHECK_EQ(r.at(400, 50), rgb4(0xF00));
+    // SetRGB4 updates the screens' list too.
+    r.cpu().a[0] = r.vp(0);
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0;
+    r.cpu().d[2] = 0;
+    r.cpu().d[3] = 0xF;
+    r.call(Base::Graphics, lvo::SetRGB4);
+    r.run();
+    CHECK_EQ(r.at(400, 49), rgb4(0x00F));
+    CHECK_EQ(r.at(400, 50), rgb4(0xF00));
+    r.graphics.drop_screens_list();
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    free_vport_lists(r, r.vp(0));
+}
+
+void a_screens_copper_list_shows_two_screens_and_moves_one() {
+    ViewRig r;
+    Shape top{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64, .bitmap_height = 50};
+    Shape below = top;
+    below.dy = 100;
+    r.add(0, top);
+    r.add(1, below);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(1), 0x2C + 100, 50}));
+    CHECK(r.graphics.show_screens(parts));
+    r.list = r.graphics.system_cop2_list();
+    r.run();
+    CHECK_EQ(r.wrong(0, top, 0, 50), 0u);
+    CHECK_EQ(r.wrong(1, below, 0, 50), 0u);
+
+    r.put16(r.vp(1) + ndk::vp_DyOffset, 120);
+    parts[1].top = 0x2C + 120;
+    CHECK(r.graphics.show_screens(parts));
+    r.list = r.graphics.system_cop2_list();
+    r.run();
+    below.dy = 120;
+    CHECK_EQ(r.wrong(0, top, 0, 50), 0u);
+    CHECK_EQ(r.wrong(1, below, 0, 50), 0u);
+    for (u32 i = 0; i < 2; ++i) {
+        free_vport_lists(r, r.vp(i));
+    }
+}
+
+void screens_copper_refusals_keep_the_old_list() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    r.add(0, shape);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    CHECK(r.graphics.show_screens(parts));
+    const u32 old = r.graphics.system_cop2_list();
+    r.list = old;
+    r.run();
+    CHECK_EQ(r.wrong(0, shape, 0, 50), 0u);
+
+    // A plane outside chip memory refuses the part, leaving the old list.
+    const u32 plane = r.get32(kBitMap + ndk::bm_Planes);
+    r.put32(kBitMap + ndk::bm_Planes, m68k::kChipBytes);
+    CHECK(!r.graphics.show_screens(parts));
+    CHECK_EQ(r.graphics.system_cop2_list(), old);
+    r.run();
+    CHECK_EQ(r.wrong(0, shape, 0, 50), 0u);
+    r.put32(kBitMap + ndk::bm_Planes, plane);
+    r.graphics.drop_screens_list();
+    free_vport_lists(r, r.vp(0));
+}
+
 void a_merged_list_over_32767_instructions_fails() {
     ViewRig r;
     r.add(0, kNarrow);
@@ -1790,6 +1877,9 @@ int main() {
     a_user_copper_list_goes_on_below_unless_clipped();
     the_user_copper_lists_of_two_viewports_interleave();
     bad_user_copper_lists_show_what_is_good_of_them();
+    a_screens_copper_list_shows_screens_and_user_moves();
+    a_screens_copper_list_shows_two_screens_and_moves_one();
+    screens_copper_refusals_keep_the_old_list();
     a_merged_list_over_32767_instructions_fails();
     return check::finish("test_graphics_views");
 }
