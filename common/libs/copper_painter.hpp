@@ -24,7 +24,7 @@
 #pragma once
 
 #include "gfx.hpp"
-#include "pixel_format.hpp"
+#include "../pixel_format.hpp"
 
 namespace hombre {
 
