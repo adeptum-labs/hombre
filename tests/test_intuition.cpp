@@ -16288,16 +16288,6 @@ void a_window_is_composed_with_the_planes_held() {
     CHECK_EQ(r.call(Base::Intuition, intuition_lvo::SizeWindow), ExitReason::Halt);
     CHECK(seen.holds > held);
     CHECK_EQ(seen.depth, 0);
-
-    // A planar screen is held in front or not: the screens' copper list
-    // shows the planes of screens behind the front one too.
-    const u32 front = r.display.front_screen;
-    r.display.front_screen = 0;
-    const u32 before = seen.holds;
-    r.intuition.move_window_to(window, 20, 40);
-    CHECK(seen.holds > before);
-    CHECK_EQ(seen.depth, 0);
-    r.display.front_screen = front;
 }
 
 // Writes every plane of a bitmap full, as a program with the display might.
@@ -17311,6 +17301,31 @@ void a_screen_keeps_its_copper_list_behind_another() {
     close_copper_screen(r, other);
 }
 
+// The planes of a screen behind the front one are held while it is composed
+// only when the screens' copper list shows them too.
+void planes_behind_the_front_screen_are_held_for_the_chip_set() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    put_zoom_box(r, 20, 40, 120, 60);
+    const u32 window = open_zoom_window(r, 2, IDCMP_NEWSIZE | IDCMP_CHANGEWINDOW);
+    const u32 front = copper_screen(r, 200, kViewHires);
+    move(r, front, 100);
+    u32 holds = 0;
+    r.display.plane_hold = hombre::PlaneHold{
+        [](void* ctx, bool on) { *static_cast<u32*>(ctx) += on ? 1 : 0; }, &holds};
+    r.intuition.move_window_to(window, 130, 90);
+    CHECK_EQ(r.get16(window + wd_LeftEdge), 130u);
+    CHECK_EQ(holds, 0u);
+    r.put32(front + sc_ViewPort + vp_UCopIns, mid_line_ucop(r, kBplcon1, 0x0011));
+    rethink(r);
+    CHECK(screens_list_moves(r, kBplcon1, 0x0011) != 0);
+    holds = 0;
+    r.intuition.move_window_to(window, 20, 40);
+    CHECK(holds > 0);
+    close_copper_screen(r, front);
+}
+
 // A display that cannot show the chip set's picture gets the colours alone.
 void a_display_without_the_chip_set_gets_the_row_table() {
     GfxRig r;
@@ -17902,6 +17917,7 @@ int main() {
     an_elementary_button_frame_shows_its_pressed_face();
     a_new_user_copper_list_waits_for_RethinkDisplay();
     a_screen_keeps_its_copper_list_behind_another();
+    planes_behind_the_front_screen_are_held_for_the_chip_set();
     a_display_without_the_chip_set_gets_the_row_table();
     a_row_table_is_kept_while_the_chip_set_shows_the_screens();
     RethinkDisplay_takes_a_screens_copper_colours();

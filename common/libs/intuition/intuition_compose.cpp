@@ -120,9 +120,11 @@ void Intuition::compose(u32 screen, Rect r) {
     }
     // A planar screen's planes are built up in place, erased first: the
     // display must not show them until the rectangle is whole and reported.
-    const HeldPlanes held(display_ != nullptr && !srec->surface.deep
-                              ? display_->plane_hold
-                              : PlaneHold{nullptr, nullptr});
+    // It reads those of the front screen, and with the screens' copper list
+    // of the ones behind it too.
+    const bool read = display_ != nullptr && !srec->surface.deep &&
+                      (display_->front_screen == screen || screens_copper_shown_);
+    const HeldPlanes held(read ? display_->plane_hold : PlaneHold{nullptr, nullptr});
     adopt_screen_writes(b, *srec, dst, r);
     raster::copy_rect(b, backdrop, r.x0, r.y0, dst, r.x0, r.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1);
 
