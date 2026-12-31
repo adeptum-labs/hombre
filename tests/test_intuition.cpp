@@ -35,6 +35,7 @@
 #include "libs/utility/utility.hpp"
 #include "hardware/video_timing.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <string>
@@ -16872,187 +16873,168 @@ void a_moved_shared_window_keeps_its_writes() {
     CHECK_EQ(screen_pixel(r, screen, 48, 50), 1u);
 }
 
-struct CopperCapture {
+// A display that keeps the colour table of one screen.
+struct CopperDisplay {
     u32 screen = 0;
-    u32 calls = 0;
-    u32 withdraws = 0;
+    u32 swaps = 0;
     CopperTable* table = nullptr;
-    CopperTable* swapped_out = nullptr;
+
+    CopperSink sink() {
+        return CopperSink{[](void* ctx, u32 screen, CopperTable* table) {
+                              CopperDisplay& display = *static_cast<CopperDisplay*>(ctx);
+                              display.screen = screen;
+                              ++display.swaps;
+                              return std::exchange(display.table, table);
+                          },
+                          this};
+    }
 };
 
-CopperTable* capture_copper(void* ctx, u32 screen, CopperTable* table) {
-    CopperCapture& capture = *static_cast<CopperCapture*>(ctx);
-    capture.screen = screen;
-    ++capture.calls;
-    capture.withdraws += table == nullptr ? 1 : 0;
-    CopperTable* old = capture.table;
-    capture.table = table;
-    capture.swapped_out = old;
-    return old;
-}
+constexpr u32 kColor00 = 0x180;
+constexpr u32 kBplcon3 = 0x106;
 
-u32 ucop_init(GfxRig& r, u32 ucl, u32 n) {
+// A UCopList in memory of its own, which CloseScreen frees.
+u32 new_ucop(GfxRig& r, u32 n) {
+    const u32 ucl = r.exec.alloc_mem(ndk::UCopList_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     r.cpu().a[0] = ucl;
     r.cpu().d[0] = n;
-    return r.result(Base::Graphics, graphics_lvo::UCopperListInit);
+    CHECK(r.result(Base::Graphics, graphics_lvo::UCopperListInit) != 0);
+    return ucl;
 }
 
-u32 ucop_move(GfxRig& r, u32 ucl, u32 reg, u32 value) {
-    r.cpu().a[0] = ucl;
-    r.cpu().d[0] = reg;
-    r.cpu().d[1] = value;
-    return r.result(Base::Graphics, graphics_lvo::CMove);
-}
-
-u32 ucop_wait(GfxRig& r, u32 ucl, u32 v, u32 h) {
-    r.cpu().a[0] = ucl;
-    r.cpu().d[0] = v;
-    r.cpu().d[1] = h;
-    return r.result(Base::Graphics, graphics_lvo::CWait);
-}
-
-void ucop_bump(GfxRig& r, u32 ucl) {
-    r.cpu().a[0] = ucl;
+void ucop_add(GfxRig& r, u32 ucl, i32 lvo, u32 first, u32 second) {
+    r.cpu().a[1] = ucl;
+    r.cpu().d[0] = first;
+    r.cpu().d[1] = second;
+    CHECK_EQ(r.result(Base::Graphics, lvo), 1u);
+    r.cpu().a[1] = ucl;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::CBump), ExitReason::Halt);
 }
 
-void ucop_attach(GfxRig& r, u32 ucl, u32 screen) {
-    r.put32(screen + sc_ViewPort + vp_UCopIns,
-            r.get32(ucl + ndk::ucl_FirstCopList));
+void ucop_move(GfxRig& r, u32 ucl, u32 reg, u32 value) {
+    ucop_add(r, ucl, graphics_lvo::CMove, reg, value);
+}
+
+void ucop_wait(GfxRig& r, u32 ucl, i32 v, u32 h = 0) {
+    ucop_add(r, ucl, graphics_lvo::CWait, static_cast<u32>(v), h);
 }
 
 void rethink(GfxRig& r) {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::RethinkDisplay), 0u);
 }
 
-void RethinkDisplay_snapshots_screen_copper_colours() {
-    constexpr u32 kBplcon3 = 0x106;
-    constexpr u32 kColor00 = 0x180;
-    constexpr u32 kColor01 = 0x182;
-    constexpr u32 kBplcon1 = 0x102;
-    constexpr u32 kUcl = kData + 0x3C00;
-    constexpr u32 kCon3Reset = 0x0C00;
-    constexpr u32 kLoct = 0x0200;
-    GfxRig r;
-    put_new_screen(r, kNewScreen, 640, 200, 2, 0, 1, 0);
+u32 copper_screen(GfxRig& r, u32 height, u32 modes) {
+    put_new_screen(r, kNewScreen, 640, height, 2, 0, 1, 0);
+    r.put16(kNewScreen + ns_ViewModes, modes);
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
-    CHECK_EQ(ucop_init(r, kUcl, 8), kUcl);
-    CHECK_EQ(ucop_move(r, kUcl, kBplcon3, kCon3Reset), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0xF00), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 10, 100), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor01, 0x0F0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kBplcon1, 0x1234), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 20, 0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kBplcon3, 0x2000 | kCon3Reset), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0x00F), 1u);
-    ucop_bump(r, kUcl);
-    CHECK_EQ(ucop_wait(r, kUcl, 30, 0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kBplcon3, kCon3Reset | kLoct), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0x111), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 10000, 255), 1u);
-    ucop_attach(r, kUcl, screen);
-    CopperCapture capture;
-    r.display.copper = CopperSink{&capture_copper, &capture};
+    return screen;
+}
+
+void close_copper_screen(GfxRig& r, u32 screen) {
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+}
+
+void RethinkDisplay_takes_a_screens_copper_colours() {
+    GfxRig r;
+    const u32 before = heap_capacity(r);
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
+    rethink(r);
+    CHECK_EQ(display.swaps, 0u);
+
+    // The palette loads over what comes more than two lines above the top.
+    const u32 ucl = new_ucop(r, 4);
+    ucop_move(r, ucl, kBplcon3, 0x0E00);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    ucop_wait(r, ucl, -3);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    ucop_wait(r, ucl, -2);
+    ucop_move(r, ucl, kColor00, 0xFF0);
+    ucop_wait(r, ucl, 11, 100);
+    ucop_move(r, ucl, kColor00 + 2, 0x0F0);
+    ucop_move(r, ucl, 0x102, 0x1234);
+    ucop_wait(r, ucl, 20);
+    ucop_move(r, ucl, kBplcon3, 0x2C00);
+    ucop_move(r, ucl, kColor00, 0x00F);
+    // The beam is past this line already.
+    ucop_wait(r, ucl, 5);
+    ucop_move(r, ucl, kBplcon3, 0xEE00);
+    ucop_move(r, ucl, kColor00 + 62, 0x123);
+    ucop_wait(r, ucl, 10000, 255);
+    r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
     r.refreshes.clear();
     rethink(r);
-    CHECK(capture.table != nullptr);
-    CHECK_EQ(capture.calls, 1u);
-    CHECK_EQ(capture.screen, screen);
-    CHECK_EQ(capture.table->count, 4u);
-    CHECK((capture.table->entries[0] == CopperColour{0, 0, 0xFF0000}));
-    CHECK((capture.table->entries[1] == CopperColour{10, 1, 0x00FF00}));
-    CHECK((capture.table->entries[2] == CopperColour{20, 32, 0x0000FF}));
-    CHECK((capture.table->entries[3] == CopperColour{30, 0, 0xF10101}));
+    CHECK_EQ(display.swaps, 1u);
+    CHECK_EQ(display.screen, screen);
+    const CopperColour want[] = {{0, 0, false, 0xFFFF00},
+                                 {11, 1, false, 0x00FF00},
+                                 {20, 32, false, 0x0000FF},
+                                 {20, 255, true, 0x010203}};
+    CHECK(display.table != nullptr &&
+          std::equal(std::begin(want), std::end(want), display.table->colours.begin(),
+                     display.table->colours.end()));
     CHECK(!r.refreshes.empty());
     CHECK_EQ(r.refreshed_screens.back(), screen);
 
-    r.cpu().a[0] = screen;
-    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
-    CHECK(capture.table == nullptr);
-    CHECK_EQ(capture.withdraws, 1u);
-}
-
-void laced_screen_copper_colours_double_their_rows() {
-    constexpr u32 kColor00 = 0x180;
-    constexpr u32 kUcl = kData + 0x3C00;
-    GfxRig r;
-    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
-    r.put16(kNewScreen + ns_ViewModes, kViewHires | kViewLace);
-    const u32 screen = open_new(r, kNewScreen);
-    CHECK(screen != 0);
-    CHECK_EQ(ucop_init(r, kUcl, 8), kUcl);
-    CHECK_EQ(ucop_wait(r, kUcl, 10, 0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0xF00), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 199, 0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0x00F), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 200, 0), 1u);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0x0F0), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 10000, 255), 1u);
-    ucop_attach(r, kUcl, screen);
-    CopperCapture capture;
-    r.display.copper = CopperSink{&capture_copper, &capture};
-    rethink(r);
-    CHECK(capture.table != nullptr);
-    CHECK_EQ(capture.table->count, 2u);
-    CHECK((capture.table->entries[0] == CopperColour{20, 0, 0xFF0000}));
-    CHECK((capture.table->entries[1] == CopperColour{398, 0, 0x0000FF}));
-    r.cpu().a[0] = screen;
-    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
-    CHECK(capture.table == nullptr);
-}
-
-void close_screen_frees_its_user_copper_list_and_table() {
-    constexpr u32 kColor00 = 0x180;
-    constexpr u32 kUcl = kData + 0x3C00;
-    GfxRig r;
-    const u32 before = heap_capacity(r);
-    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
-    const u32 screen = open_new(r, kNewScreen);
-    CHECK(screen != 0);
-    CHECK_EQ(ucop_init(r, kUcl, 4), kUcl);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0xF00), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 10000, 255), 1u);
-    ucop_attach(r, kUcl, screen);
-    CopperCapture capture;
-    r.display.copper = CopperSink{&capture_copper, &capture};
-    rethink(r);
-    CHECK(capture.table != nullptr);
-    r.cpu().a[0] = screen;
-    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
-    CHECK(capture.table == nullptr);
-    CHECK_EQ(capture.withdraws, 1u);
+    close_copper_screen(r, screen);
+    CHECK_EQ(display.swaps, 2u);
+    CHECK(display.table == nullptr);
     CHECK_EQ(heap_capacity(r), before);
 }
 
-void a_task_ending_withdraws_its_screens_copper_table() {
-    constexpr u32 kColor00 = 0x180;
-    constexpr u32 kUcl = kData + 0x3C00;
-    GfxRig r;
-    for (u32 i = 0; i < TC_SIZE; ++i) {
-        r.put8(kEasyTask + i, 0);
+void copper_waits_of_a_laced_screen_count_its_rows() {
+    for (const bool lace : {false, true}) {
+        GfxRig r;
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = copper_screen(r, 400, kViewHires | (lace ? kViewLace : 0));
+        const u32 ucl = new_ucop(r, 8);
+        for (const i32 row : {10, 199, 399}) {
+            ucop_wait(r, ucl, row);
+            ucop_move(r, ucl, kColor00, 0xF00);
+        }
+        r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+        rethink(r);
+        CHECK(display.table != nullptr && display.table->colours.size() == 3);
+        CHECK_EQ(display.table->colours[0].row, 10u);
+        CHECK_EQ(display.table->colours[1].row, lace ? 200u : 199u);
+        CHECK_EQ(display.table->colours[2].row, lace ? 400u : 399u);
+        close_copper_screen(r, screen);
     }
-    r.put8(kEasyTask + LN_TYPE, NT_TASK);
-    r.put32(kEasyTask + TC_SIGALLOC, 0x0000FFFF);
-    r.exec.set_this_task(kEasyTask);
+}
+
+void freed_copper_lists_leave_the_display() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires);
     const u32 before = heap_capacity(r);
-    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
-    const u32 screen = open_new(r, kNewScreen);
-    CHECK(screen != 0);
-    CHECK_EQ(ucop_init(r, kUcl, 4), kUcl);
-    CHECK_EQ(ucop_move(r, kUcl, kColor00, 0xF00), 1u);
-    CHECK_EQ(ucop_wait(r, kUcl, 10000, 255), 1u);
-    ucop_attach(r, kUcl, screen);
-    CopperCapture capture;
-    r.display.copper = CopperSink{&capture_copper, &capture};
+    const u32 ucl = new_ucop(r, 4);
+    ucop_wait(r, ucl, 0);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
     rethink(r);
-    CHECK(capture.table != nullptr);
-    IntuitionTest::end_task(r.intuition, r.exec.this_task());
-    CHECK(capture.table == nullptr);
-    CHECK_EQ(capture.withdraws, 1u);
-    r.cpu().a[0] = screen;
-    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    CHECK(display.table != nullptr);
+    // Without memory for the colours the screen shows none.
+    {
+        const FailingMemory none(0);
+        rethink(r);
+        CHECK(display.table == nullptr);
+    }
+    rethink(r);
+    CHECK(display.table != nullptr);
+    r.cpu().a[0] = screen + sc_ViewPort;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::FreeVPortCopLists), ExitReason::Halt);
     CHECK_EQ(heap_capacity(r), before);
+    rethink(r);
+    CHECK(display.table == nullptr);
+    const u32 swaps = display.swaps;
+    rethink(r);
+    CHECK_EQ(display.swaps, swaps);
+    close_copper_screen(r, screen);
 }
 
 int main() {
@@ -17492,9 +17474,8 @@ int main() {
     a_theme_change_recolours_after_the_base_pens_change();
     a_requester_gadget_is_drawn_again_for_a_new_theme();
     an_elementary_button_frame_shows_its_pressed_face();
-    RethinkDisplay_snapshots_screen_copper_colours();
-    laced_screen_copper_colours_double_their_rows();
-    close_screen_frees_its_user_copper_list_and_table();
-    a_task_ending_withdraws_its_screens_copper_table();
+    RethinkDisplay_takes_a_screens_copper_colours();
+    copper_waits_of_a_laced_screen_count_its_rows();
+    freed_copper_lists_leave_the_display();
     return check::finish("test_intuition");
 }

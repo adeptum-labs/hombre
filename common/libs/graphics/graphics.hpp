@@ -266,30 +266,35 @@ public:
     // helper: reads the two structures
     raster::TextStyle asked_style(u32 attr, u32 font) const;
 
-    // UCopperListInit(ucl, n): starts a user copper list of n instructions a
-    // block, freeing any chain ucl held; 0 when n is out of range or memory
-    // runs out.
+    // UCopperListInit(ucl, n): empties the user copper list, with room for n
+    // instructions in its first block, and returns that block; 0 when n is
+    // out of range or there is no memory.
     u32 u_copper_list_init(u32 ucl, u32 n);  // gate: UCopperListInit
-    // CWait(ucl, v, h): adds a wait to the current block. False when it is
-    // full or the list is not one UCopperListInit made.
+    // CWait(ucl, v, h): writes a wait into the list's current instruction,
+    // which only CBump moves on from. False when the list has no room or is
+    // not one UCopperListInit made.
     bool c_wait(u32 ucl, u32 v, u32 h);  // gate: CWait
-    // CMove(ucl, reg, value): adds a move to the current block, under the
-    // same conditions as CWait.
+    // CMove(ucl, reg, value): writes a move, as CWait does a wait.
     bool c_move(u32 ucl, u32 reg, u32 value);  // gate: CMove
-    // CBump(ucl): adds a block of the same size to the chain. A failed
-    // allocation leaves the next CWait or CMove false.
+    // CBump(ucl): goes on to the next instruction, in a new block when the
+    // current one is full.
     void c_bump(u32 ucl);  // gate: CBump
-    // FreeCopList(block): frees a user copper list from block on, or the
-    // block MakeVPort made for a ViewPort's DspIns.
+    // FreeCopList(block): frees a user copper list's blocks from block on, or
+    // the block MakeVPort made for a ViewPort's DspIns.
     void free_cop_list_lvo(u32 block);  // gate: FreeCopList
-    // FreeVPortCopLists(vp): frees the lists of the ViewPort and clears
-    // their pointers in it.
+    // FreeVPortCopLists(vp): frees the lists of the ViewPort, its UCopList
+    // too, and clears their pointers in it.
     void free_vport_cop_lists(u32 vp);  // gate: FreeVPortCopLists
-    // Calls visit with each MOVE or WAIT of the ViewPort's user copper list,
-    // following only recorded blocks and their bounded counts.
-    using UserCopperVisitor = void (*)(void* ctx, u32 opcode, u32 first, u32 second);
+    // A move or a wait of a user copper list.
+    struct UserCopIns {
+        bool wait;
+        u16 first;
+        u16 second;
+    };
+    // Puts what the ViewPort's user copper list does in a long frame after
+    // what out holds. False when there is no memory.
     // helper: reads a user copper list
-    void walk_user_copper(u32 vp, UserCopperVisitor visit, void* ctx);
+    bool read_user_copper(u32 vp, NothrowArray<UserCopIns>& out);
 
     void init_rastport(u32 rp);  // gate: InitRastPort
     // helper: sets the three pens through their gates
@@ -579,6 +584,7 @@ private:
         u32 colours_at;
         u32 merged;
         u32 merged_at;
+        // The line of the ViewPort's top, shown or not.
         i32 top;
     };
     // The cprlists MrgCop made and the copper's lists they name.
@@ -596,20 +602,13 @@ private:
     NothrowArray<CopList> cop_lists_;
     NothrowArray<CprList> cpr_lists_;
     NothrowArray<RetiredList> retired_lists_;
-    // The user copper lists UCopperListInit made: each UCopList and each of
-    // its blocks, so that only recorded addresses are written, walked or
-    // freed.
-    struct UserCopList {
-        u32 address;
-    };
+    // The blocks of the user copper lists, with the instructions each has
+    // room for. A program may write anything into its UCopList and the
+    // blocks: only recorded blocks are written, read or freed.
     struct UserCopBlock {
         u32 address;
-        u32 owner;
-        u32 code;
         u32 capacity;
-        u32 next;
     };
-    NothrowArray<UserCopList> user_cop_lists_;
     NothrowArray<UserCopBlock> user_cop_blocks_;
     // The list of the program's View shown, 0 while the screens are.
     u32 shown_list_ = 0;
@@ -631,12 +630,11 @@ private:
     CopList* cop_list(u32 address);
     CprList* cpr_list(u32 address);
     void free_cop_list(u32 address);
-    UserCopList* user_cop_list(u32 address);
-    UserCopBlock* user_cop_block(u32 address);
-    bool add_user_cop_ins(u32 ucl, u32 opcode, u32 first, u32 second);
-    void free_user_cop_chain(u32 start);
-    void free_user_cop_blocks_of(u32 ucl);
-    void drop_user_cop_list_if_empty(u32 ucl);
+    const UserCopBlock* user_cop_block(u32 address) const;
+    u32 first_user_cop_block(u32 vp);
+    u32 new_user_cop_block(u32 capacity);
+    bool write_user_cop_ins(u32 ucl, u32 opcode, u32 first, u32 second);
+    void free_user_cop_blocks(u32 block);
     u32 u_copper_list_init_body(u32 ucl, u32 n);
     bool c_wait_body(u32 ucl, u32 v, u32 h);
     bool c_move_body(u32 ucl, u32 reg, u32 value);

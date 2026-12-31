@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "../nothrow_array.hpp"
 #include "../pointer_image.hpp"
 #include "../pixel_format.hpp"
 #include "../types.hpp"
@@ -63,29 +64,27 @@ struct DamageSink {
     void* ctx;
 };
 
-// One colour a screen's user copper list sets from a row on: the palette
-// pen and its 0xRRGGBB colour. Rows count in the screen's own pixels.
+// A colour a screen's user copper list sets from a row of the screen on.
 struct CopperColour {
     u16 row;
-    u16 pen;
-    u32 rgb;
+    u8 pen;
+    bool low;  // rgb is the low 4 bits of each level; the high ones stay
+    u32 rgb;   // 0xRRGGBB
     bool operator==(const CopperColour&) const = default;
 };
 
-// A screen's colour changes in row order, owned by Intuition.
+// What a screen's user copper list does to its colours, in row order.
 struct CopperTable {
-    const CopperColour* entries = nullptr;
-    u32 count = 0;
-    // The display's chain of published tables.
+    NothrowArray<CopperColour> colours;
+    // For the display that shows it: the screen, and the next one's table.
     u32 screen = 0;
     CopperTable* next = nullptr;
 };
 
-// Publishes a screen's table: the display swaps it in under its Drawing
-// guard and returns the table it replaced for the caller to free. A null
-// table withdraws the screen's.
+// Gives the display a screen's table in place of the one it had, which it
+// returns: that one it reads no more. A null table leaves the screen none.
 struct CopperSink {
-    CopperTable* (*publish)(void* ctx, u32 screen, CopperTable* table);
+    CopperTable* (*swap)(void* ctx, u32 screen, CopperTable* table);
     void* ctx;
 };
 
@@ -279,6 +278,9 @@ constexpr u32 ci_HWaitPos = 4;
 constexpr u32 CopIns_SIZEOF = 6;
 constexpr u32 COPPER_MOVE = 0;
 constexpr u32 COPPER_WAIT = 1;
+constexpr u32 CPRNXTBUF = 2;  // the list goes on in the block ci_NxtList names
+constexpr u32 ci_NxtList = 2;
+constexpr u32 CPR_NT_LOF = 0x8000;  // an opcode's flag: not in long frames
 
 // struct CopList: a ViewPort's instructions before MrgCop puts them
 // together with the others', or one block of a user copper list.

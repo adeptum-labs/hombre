@@ -141,7 +141,6 @@ public:
         applied_ticks_x_ = kDefaultTicks;
         applied_ticks_y_ = kDefaultTicks;
         place_ = NormalPlace{};
-        copper_ = nullptr;
         map_mode();
         clear(kBorder, true);
         beside_due_ = false;
@@ -175,7 +174,7 @@ public:
 
     DisplaySink sink() { return DisplaySink{&AmigaDisplay::refresh, this}; }
     PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
-    CopperSink copper_sink() { return CopperSink{&AmigaDisplay::publish_copper, this}; }
+    CopperSink copper_sink() { return CopperSink{&AmigaDisplay::swap_copper, this}; }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
     // and makes the box follow the mode state publishes for the front screen.
@@ -518,48 +517,42 @@ private:
         bool operator==(const Layout&) const = default;
     };
 
-    // The screens' published colour tables, chained through the tables.
+    // The colour tables of the screens that have one, which Intuition owns.
     CopperTable* copper_ = nullptr;
 
-    // Swaps a screen's colour table in under the Drawing guard; the caller
-    // frees the table returned.
-    static CopperTable* publish_copper(void* ctx, u32 screen, CopperTable* table) {
+    // The CopperSink's swap: waits until nobody draws from the old table.
+    static CopperTable* swap_copper(void* ctx, u32 screen, CopperTable* table) {
         AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
         const Drawing drawing(display);
         CopperTable** at = &display.copper_;
         while (*at != nullptr && (*at)->screen != screen) {
             at = &(*at)->next;
         }
-        CopperTable* old = *at;
-        if (table == nullptr) {
-            if (old != nullptr) {
-                *at = old->next;
-            }
-            return old;
+        CopperTable* const old = *at;
+        CopperTable* const rest = old != nullptr ? old->next : nullptr;
+        *at = table != nullptr ? table : rest;
+        if (table != nullptr) {
+            table->screen = screen;
+            table->next = rest;
         }
-        table->screen = screen;
-        table->next = old != nullptr ? old->next : nullptr;
-        *at = table;
         return old;
     }
 
     const CopperTable* copper_for(u32 screen) const {
-        for (const CopperTable* at = copper_; at != nullptr; at = at->next) {
-            if (at->screen == screen) {
-                return at->entries != nullptr && at->count != 0 ? at : nullptr;
-            }
+        const CopperTable* at = copper_;
+        while (at != nullptr && at->screen != screen) {
+            at = at->next;
         }
-        return nullptr;
+        return at;
     }
 
-    // Applies the table's entries up to and including row to palette, from
-    // next on.
+    // Puts the colours the table sets up to row into palette, from its entry
+    // next on, which moves on past them.
     static void apply_copper(const CopperTable* table, u32* palette, u32 row, u32& next) {
-        while (next < table->count && table->entries[next].row <= row) {
-            const CopperColour& entry = table->entries[next++];
-            if (entry.pen < kMaxColours) {
-                palette[entry.pen] = entry.rgb;
-            }
+        for (; next < table->colours.size() && table->colours[next].row <= row; ++next) {
+            const CopperColour& set = table->colours[next];
+            u32& rgb = palette[set.pen];
+            rgb = set.low ? (rgb & 0xF0F0F0u) | set.rgb : set.rgb;
         }
     }
 
@@ -1121,12 +1114,8 @@ private:
             const u32* colours = watch_palette_;
             if (copper != nullptr) {
                 __builtin_memcpy(watch_row_palette_, watch_palette_, sizeof watch_palette_);
-                for (u32 i = 0; i < copper->count; ++i) {
-                    const CopperColour& entry = copper->entries[i];
-                    if (entry.row <= y && entry.pen < kMaxColours) {
-                        watch_row_palette_[entry.pen] = entry.rgb;
-                    }
-                }
+                u32 next = 0;
+                apply_copper(copper, watch_row_palette_, y, next);
                 colours = watch_row_palette_;
             }
             chunky_row(row_, kept, front.used, colours, 0, shown_width);

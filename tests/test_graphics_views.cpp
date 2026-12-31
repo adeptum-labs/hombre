@@ -1104,9 +1104,16 @@ constexpr u32 kOtherUcl = kData + 0x1040;
 constexpr u32 kScratch = kData + 0x1080;
 constexpr u32 kListVp = kData + 0x1200;
 constexpr u32 kUserTags = kData + 0x1400;
+constexpr u32 kColour0 = CustomChips::COLOR00;
+constexpr u32 kNextRoom = 16;
 
-u32 rounded_bytes(u32 bytes) {
-    return (bytes + 7) & ~7u;
+// What a block with room for n instructions takes of the free memory.
+u32 user_block_bytes(u32 n) {
+    return (ndk::CopList_SIZEOF + n * ndk::CopIns_SIZEOF + 7) & ~7u;
+}
+
+u32 user_ins(u32 block, u32 i) {
+    return block + ndk::CopList_SIZEOF + i * ndk::CopIns_SIZEOF;
 }
 
 u32 user_init(ViewRig& r, u32 ucl, u32 n) {
@@ -1116,22 +1123,44 @@ u32 user_init(ViewRig& r, u32 ucl, u32 n) {
 }
 
 u32 user_move(ViewRig& r, u32 ucl, u32 reg, u32 value) {
-    r.cpu().a[0] = ucl;
+    r.cpu().a[1] = ucl;
     r.cpu().d[0] = reg;
     r.cpu().d[1] = value;
     return r.result(Base::Graphics, lvo::CMove);
 }
 
 u32 user_wait(ViewRig& r, u32 ucl, u32 v, u32 h) {
-    r.cpu().a[0] = ucl;
+    r.cpu().a[1] = ucl;
     r.cpu().d[0] = v;
     r.cpu().d[1] = h;
     return r.result(Base::Graphics, lvo::CWait);
 }
 
 void user_bump(ViewRig& r, u32 ucl) {
-    r.cpu().a[0] = ucl;
+    r.cpu().a[1] = ucl;
     CHECK_EQ(r.call(Base::Graphics, lvo::CBump), ExitReason::Halt);
+}
+
+// The CMOVE and CWAIT of graphics/copper.h's users: the call and a CBump.
+void add_move(ViewRig& r, u32 ucl, u32 reg, u32 value) {
+    CHECK_EQ(user_move(r, ucl, reg, value), 1u);
+    user_bump(r, ucl);
+}
+
+void add_wait(ViewRig& r, u32 ucl, i32 v, u32 h = 0) {
+    CHECK_EQ(user_wait(r, ucl, static_cast<u32>(v), h), 1u);
+    user_bump(r, ucl);
+}
+
+// A wait for line v and a new colour 0.
+void add_colour(ViewRig& r, u32 ucl, i32 v, u32 value) {
+    add_wait(r, ucl, v);
+    add_move(r, ucl, kColour0, value);
+}
+
+void end_list(ViewRig& r, u32 ucl, u32 vp) {
+    add_wait(r, ucl, 10000, 255);
+    r.put32(vp + ndk::vp_UCopIns, ucl);
 }
 
 void user_free(ViewRig& r, u32 block) {
@@ -1139,31 +1168,46 @@ void user_free(ViewRig& r, u32 block) {
     CHECK_EQ(r.call(Base::Graphics, lvo::FreeCopList), ExitReason::Halt);
 }
 
+void free_vport_lists(ViewRig& r, u32 vp) {
+    r.cpu().a[0] = vp;
+    CHECK_EQ(r.call(Base::Graphics, lvo::FreeVPortCopLists), ExitReason::Halt);
+}
+
+// A UCopList in memory of its own, as programs make them: the system frees
+// it with the ViewPort's lists.
+u32 alloc_ucl(ViewRig& r) {
+    return r.exec.alloc_mem(ndk::UCopList_SIZEOF, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
+}
+
 // Calls VideoControl for one tag and returns the tag as it now stands.
-u32 video_control_tag(ViewRig& r, u32 map, u32 tag, u32 data, u32& out_data) {
+u32 video_control_tag(ViewRig& r, u32 map, u32 tag) {
     r.put32(kUserTags, tag);
-    r.put32(kUserTags + 4, data);
+    r.put32(kUserTags + 4, 0x1234);
     r.put32(kUserTags + 8, 0);
     r.cpu().a[0] = map;
     r.cpu().a[1] = kUserTags;
-    CHECK_EQ(r.call(Base::Graphics, lvo::VideoControl), ExitReason::Halt);
-    out_data = r.get32(kUserTags + 4);
+    CHECK_EQ(r.result(Base::Graphics, lvo::VideoControl), 0u);
+    CHECK_EQ(r.get32(kUserTags + 4), 0x1234u);
     return r.get32(kUserTags);
 }
 
-// The index of an instruction in the merged list, or ~0u.
-u32 merged_find(const ViewRig& r, u32 instruction, u32 from = 0) {
-    for (u32 i = from; i < 4096; ++i) {
+// The instructions of the merged list from the first one equal to from on.
+std::vector<u32> merged_from(const ViewRig& r, u32 from) {
+    std::vector<u32> out;
+    for (u32 i = 0; i < 4096 && (out.empty() || out.back() != 0xFFFFFFFE); ++i) {
         const u32 word = r.get32(r.list + i * 4);
-        if (word == instruction) {
-            return i;
-        }
-        if (word == 0xFFFFFFFE) {
-            break;
+        if (word == from || !out.empty()) {
+            out.push_back(word);
         }
     }
-    return ~0u;
+    return out;
 }
+
+constexpr u32 copper_wait(u32 line, u32 h = 0) {
+    return (line & 0xFF) << 24 | h << 16 | 0x0001FFFE;
+}
+
+constexpr u32 colour_move(u32 value) { return kColour0 << 16 | value; }
 
 // Patches exec's AllocMem to return no memory.
 // Returns the memory the patch itself takes.
@@ -1180,305 +1224,190 @@ u32 patch_alloc_zero(ViewRig& r) {
     return before - r.exec.avail_mem(0);
 }
 
-void a_user_copper_list_builds_instructions() {
+void a_user_copper_list_is_written_an_instruction_at_a_time() {
     ViewRig r;
     const u32 before = r.exec.avail_mem(0);
-    CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-    const u32 block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
+    const u32 block = user_init(r, kUserUcl, 3);
     CHECK(block != 0);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), block);
     CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), block);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_Next), 0u);
-    const u32 code = block + ndk::CopList_SIZEOF;
     CHECK_EQ(r.get32(block + ndk::cl_Next), 0u);
-    CHECK_EQ(r.get32(block + ndk::cl_ViewPort), 0u);
-    CHECK_EQ(r.get32(block + ndk::cl_CopIns), code);
-    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), code);
+    CHECK_EQ(r.get32(block + ndk::cl_CopIns), user_ins(block, 0));
+    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), user_ins(block, 0));
     CHECK_EQ(r.get16(block + ndk::cl_Count), 0u);
-    CHECK_EQ(r.get16(block + ndk::cl_MaxCount), 2u);
-    CHECK_EQ(r.get16(block + ndk::cl_DyOffset), 0u);
+    CHECK_EQ(r.get16(block + ndk::cl_MaxCount), 3u);
 
-    // Moves and waits store the low words of their arguments.
-    CHECK_EQ(user_move(r, kUserUcl, 0x1234FF80u, 0xABCD1234u), 1u);
-    CHECK_EQ(r.get16(code + ndk::ci_OpCode), ndk::COPPER_MOVE);
-    CHECK_EQ(r.get16(code + ndk::ci_DestAddr), 0xFF80u);
-    CHECK_EQ(r.get16(code + ndk::ci_DestData), 0x1234u);
+    // Until CBump each call writes the same instruction, with the low words
+    // of its arguments as they are.
+    CHECK_EQ(user_wait(r, kUserUcl, 7, 8), 1u);
+    CHECK_EQ(user_move(r, kUserUcl, 0x00DFF180u, 0xABCD1234u), 1u);
+    CHECK_EQ(r.get16(block + ndk::cl_Count), 0u);
+    CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_OpCode), ndk::COPPER_MOVE);
+    CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_DestAddr), 0xF180u);
+    CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_DestData), 0x1234u);
+    CHECK_EQ(r.get16(user_ins(block, 1) + ndk::ci_DestAddr), 0u);
+
+    user_bump(r, kUserUcl);
     CHECK_EQ(r.get16(block + ndk::cl_Count), 1u);
-    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), code + ndk::CopIns_SIZEOF);
+    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), user_ins(block, 1));
+    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
+    CHECK_EQ(r.get16(user_ins(block, 1) + ndk::ci_OpCode), ndk::COPPER_WAIT);
+    CHECK_EQ(r.get16(user_ins(block, 1) + ndk::ci_VWaitPos), 10000u);
+    CHECK_EQ(r.get16(user_ins(block, 1) + ndk::ci_HWaitPos), 255u);
+    CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_DestData), 0x1234u);
 
-    CHECK_EQ(user_wait(r, kUserUcl, 12, 34), 1u);
-    const u32 second = code + ndk::CopIns_SIZEOF;
-    CHECK_EQ(r.get16(second + ndk::ci_OpCode), ndk::COPPER_WAIT);
-    CHECK_EQ(r.get16(second + ndk::ci_VWaitPos), 12u);
-    CHECK_EQ(r.get16(second + ndk::ci_HWaitPos), 34u);
-    CHECK_EQ(r.get16(block + ndk::cl_Count), 2u);
-    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), second + ndk::CopIns_SIZEOF);
-
-    // A full block takes no more instructions.
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0), 0u);
-    CHECK_EQ(r.get16(block + ndk::cl_Count), 2u);
-
-    // CEND's wait is kept as written, though h is past 222.
-    CHECK_EQ(user_init(r, kOtherUcl, 1), kOtherUcl);
-    CHECK_EQ(user_wait(r, kOtherUcl, 10000, 255), 1u);
-    const u32 other = r.get32(kOtherUcl + ndk::ucl_FirstCopList);
-    const u32 other_code = other + ndk::CopList_SIZEOF;
-    CHECK_EQ(r.get16(other_code + ndk::ci_VWaitPos), 10000u);
-    CHECK_EQ(r.get16(other_code + ndk::ci_HWaitPos), 255u);
-
+    CHECK_EQ(r.exec.avail_mem(0), before - user_block_bytes(3));
     user_free(r, block);
-    user_free(r, other);
     CHECK_EQ(r.exec.avail_mem(0), before);
-    // The pointers now dangle and no record names them.
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0), 0u);
+    // The pointers of the UCopList now name nothing.
+    CHECK_EQ(user_move(r, kUserUcl, kColour0, 0), 0u);
     CHECK_EQ(user_wait(r, kUserUcl, 1, 1), 0u);
-}
-
-void a_user_copper_list_bumps_and_frees() {
-    ViewRig r;
-    const u32 before = r.exec.avail_mem(0);
-    CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-    const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, 0x182, 2), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, 0x184, 3), 0u);
-
     user_bump(r, kUserUcl);
-    const u32 second = r.get32(kUserUcl + ndk::ucl_CopList);
-    CHECK(second != 0 && second != first);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), first);
-    CHECK_EQ(r.get32(first + ndk::cl_Next), second);
-    CHECK_EQ(r.get32(second + ndk::cl_Next), 0u);
-    CHECK_EQ(r.get32(second + ndk::cl_CopIns), second + ndk::CopList_SIZEOF);
-    CHECK_EQ(r.get32(second + ndk::cl_CopPtr), second + ndk::CopList_SIZEOF);
-    CHECK_EQ(r.get16(second + ndk::cl_Count), 0u);
-    CHECK_EQ(r.get16(second + ndk::cl_MaxCount), 2u);
-    CHECK_EQ(r.get16(first + ndk::cl_MaxCount), 2u);
-    CHECK_EQ(r.get16(first + ndk::cl_Count), 2u);
-
-    CHECK_EQ(user_move(r, kUserUcl, 0x186, 4), 1u);
-    const u32 second_code = second + ndk::CopList_SIZEOF;
-    CHECK_EQ(r.get16(second_code + ndk::ci_DestAddr), 0x186u);
-    CHECK_EQ(r.get16(second_code + ndk::ci_DestData), 4u);
-    // The first block keeps what it had.
-    const u32 first_code = first + ndk::CopList_SIZEOF;
-    CHECK_EQ(r.get16(first_code + ndk::ci_DestAddr), 0x180u);
-    CHECK_EQ(r.get16(first_code + ndk::ci_DestData), 1u);
-    CHECK_EQ(r.get16(first_code + ndk::CopIns_SIZEOF + ndk::ci_DestData), 2u);
-
-    // A third block chains on after the second.
-    CHECK_EQ(user_wait(r, kUserUcl, 3, 0), 1u);
-    user_bump(r, kUserUcl);
-    const u32 third = r.get32(kUserUcl + ndk::ucl_CopList);
-    CHECK(third != 0 && third != second && third != first);
-    CHECK_EQ(r.get32(second + ndk::cl_Next), third);
-    CHECK_EQ(r.get32(third + ndk::cl_Next), 0u);
-    CHECK_EQ(r.get16(third + ndk::cl_MaxCount), 2u);
-    CHECK_EQ(r.get16(third + ndk::cl_Count), 0u);
-    u32 walk = first;
-    u32 blocks = 0;
-    while (walk != 0 && blocks < 8) {
-        ++blocks;
-        walk = r.get32(walk + ndk::cl_Next);
-    }
-    CHECK_EQ(blocks, 3u);
-    CHECK_EQ(walk, 0u);
-
-    CHECK_EQ(r.exec.avail_mem(0),
-             before - 3 * rounded_bytes(ndk::CopList_SIZEOF + 2 * ndk::CopIns_SIZEOF));
-    user_free(r, first);
-    CHECK_EQ(r.exec.avail_mem(0), before);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 9), 0u);
-    // Freeing again or freeing nothing changes nothing.
-    user_free(r, first);
+    user_free(r, block);
     user_free(r, 0);
     CHECK_EQ(r.exec.avail_mem(0), before);
 }
 
-void a_user_copper_list_refuses_bad_sizes_and_reinits() {
+void a_full_user_block_goes_on_in_the_next() {
     ViewRig r;
     const u32 before = r.exec.avail_mem(0);
-    CHECK_EQ(user_init(r, kUserUcl, 0), 0u);
-    CHECK_EQ(user_init(r, kUserUcl, 0x8000), 0u);
-    CHECK_EQ(user_init(r, kUserUcl, 0xFFFF), 0u);
-    CHECK_EQ(user_init(r, 0, 2), 0u);
-    CHECK_EQ(r.exec.avail_mem(0), before);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), 0u);
+    const u32 first = user_init(r, kUserUcl, 2);
+    add_move(r, kUserUcl, 0x180, 1);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), first);
+    add_move(r, kUserUcl, 0x182, 2);
+    const u32 second = r.get32(kUserUcl + ndk::ucl_CopList);
+    CHECK(second != 0 && second != first);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), first);
+    CHECK_EQ(r.get32(first + ndk::cl_Next), second);
+    CHECK_EQ(r.get16(first + ndk::cl_Count), 2u);
+    CHECK_EQ(r.get16(user_ins(first, 0) + ndk::ci_DestData), 1u);
+    CHECK_EQ(r.get16(user_ins(first, 1) + ndk::ci_OpCode), ndk::CPRNXTBUF);
+    CHECK_EQ(r.get32(user_ins(first, 1) + ndk::ci_NxtList), second);
+    // The last instruction made room for the link.
+    CHECK_EQ(r.get16(second + ndk::cl_MaxCount), kNextRoom);
+    CHECK_EQ(r.get16(second + ndk::cl_Count), 1u);
+    CHECK_EQ(r.get32(second + ndk::cl_CopPtr), user_ins(second, 1));
+    CHECK_EQ(r.get16(user_ins(second, 0) + ndk::ci_OpCode), ndk::COPPER_MOVE);
+    CHECK_EQ(r.get16(user_ins(second, 0) + ndk::ci_DestAddr), 0x182u);
+    CHECK_EQ(r.get16(user_ins(second, 0) + ndk::ci_DestData), 2u);
 
-    CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-    const u32 old_block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
+    for (u32 i = 3; i < 2 + kNextRoom; ++i) {
+        add_move(r, kUserUcl, 0x180, i);
+    }
+    const u32 third = r.get32(kUserUcl + ndk::ucl_CopList);
+    CHECK(third != second);
+    CHECK_EQ(r.get32(second + ndk::cl_Next), third);
+    CHECK_EQ(r.get16(user_ins(third, 0) + ndk::ci_DestData), 1 + kNextRoom);
     CHECK_EQ(r.exec.avail_mem(0),
-             before - rounded_bytes(ndk::CopList_SIZEOF + 2 * ndk::CopIns_SIZEOF));
-    // A refused size leaves the list it had.
-    CHECK_EQ(user_init(r, kUserUcl, 0), 0u);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), old_block);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 2), 1u);
-    // Re-init frees the old chain.
-    CHECK_EQ(user_init(r, kUserUcl, 3), kUserUcl);
-    const u32 new_block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    CHECK(new_block != 0);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), new_block);
-    CHECK_EQ(r.get16(new_block + ndk::cl_MaxCount), 3u);
-    CHECK_EQ(r.get16(new_block + ndk::cl_Count), 0u);
-    CHECK_EQ(r.get32(new_block + ndk::cl_CopPtr), new_block + ndk::CopList_SIZEOF);
-    CHECK_EQ(r.exec.avail_mem(0),
-             before - rounded_bytes(ndk::CopList_SIZEOF + 3 * ndk::CopIns_SIZEOF));
-    // The old block is not recorded any more.
-    user_free(r, old_block);
-    CHECK_EQ(r.exec.avail_mem(0),
-             before - rounded_bytes(ndk::CopList_SIZEOF + 3 * ndk::CopIns_SIZEOF));
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 3), 1u);
-    user_free(r, new_block);
+             before - user_block_bytes(2) - 2 * user_block_bytes(kNextRoom));
+    user_free(r, first);
     CHECK_EQ(r.exec.avail_mem(0), before);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 4), 0u);
 }
 
-void a_user_copper_list_reads_only_recorded_blocks() {
+void a_user_copper_list_begins_again() {
+    ViewRig r;
+    const u32 before = r.exec.avail_mem(0);
+    for (const u32 n : {0u, 0x8000u, 0xFFFFu}) {
+        CHECK_EQ(user_init(r, kUserUcl, n), 0u);
+    }
+    CHECK_EQ(user_init(r, 0, 2), 0u);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), 0u);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+
+    const u32 first = user_init(r, kUserUcl, 2);
+    add_move(r, kUserUcl, kColour0, 1);
+    add_move(r, kUserUcl, kColour0, 2);
+    // The first block is used again when it has the room, and the blocks
+    // after it go.
+    for (const u32 n : {2u, 0u, 1u}) {
+        CHECK_EQ(user_init(r, kUserUcl, n), first);
+        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), first);
+        CHECK_EQ(r.get32(first + ndk::cl_Next), 0u);
+        CHECK_EQ(r.get16(first + ndk::cl_Count), 0u);
+        CHECK_EQ(r.get32(first + ndk::cl_CopPtr), user_ins(first, 0));
+        CHECK_EQ(r.exec.avail_mem(0), before - user_block_bytes(2));
+        add_move(r, kUserUcl, kColour0, 3);
+    }
+    CHECK_EQ(user_init(r, kUserUcl, 0x8000), 0u);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), first);
+
+    const u32 larger = user_init(r, kUserUcl, 40);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), larger);
+    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), larger);
+    CHECK_EQ(r.get16(larger + ndk::cl_MaxCount), 40u);
+    CHECK_EQ(r.exec.avail_mem(0), before - user_block_bytes(40));
+    user_free(r, larger);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+}
+
+void a_user_copper_list_writes_only_blocks_it_was_given() {
     ViewRig r;
     const u32 before = r.exec.avail_mem(0);
     for (u32 i = 0; i < 0x80; i += 2) {
         r.put16(kScratch + i, 0x5A5A);
     }
-    CHECK_EQ(user_init(r, kUserUcl, 4), kUserUcl);
-    const u32 block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    const u32 code = block + ndk::CopList_SIZEOF;
-
-    // cl_CopPtr is never followed.
+    const u32 block = user_init(r, kUserUcl, 4);
+    // cl_CopPtr, cl_CopIns and cl_MaxCount are not believed.
     r.put32(block + ndk::cl_CopPtr, kScratch);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0x11), 1u);
-    CHECK_EQ(r.get16(code + ndk::ci_DestData), 0x11u);
-    CHECK_EQ(r.get16(kScratch), 0x5A5Au);
-    CHECK_EQ(r.get32(block + ndk::cl_CopPtr), code + ndk::CopIns_SIZEOF);
-
-    // Neither is cl_CopIns: the instructions stay in the recorded block.
     r.put32(block + ndk::cl_CopIns, kScratch);
-    CHECK_EQ(user_move(r, kUserUcl, 0x182, 0x22), 1u);
-    CHECK_EQ(r.get16(code + ndk::CopIns_SIZEOF + ndk::ci_DestData), 0x22u);
-    CHECK_EQ(r.get16(kScratch), 0x5A5Au);
-    r.put32(block + ndk::cl_CopIns, code);
-
-    // cl_Count indexes within the recorded capacity, whatever the guest
-    // says cl_MaxCount is.
     r.put16(block + ndk::cl_MaxCount, 0xFFFF);
-    r.put16(block + ndk::cl_Count, 4);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0x33), 0u);
-    r.put16(block + ndk::cl_Count, 0xFFFF);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0x33), 0u);
-    r.put16(block + ndk::cl_Count, 2);
-    CHECK_EQ(user_move(r, kUserUcl, 0x184, 0x44), 1u);
-    CHECK_EQ(r.get16(code + 2 * ndk::CopIns_SIZEOF + ndk::ci_DestData), 0x44u);
-    CHECK_EQ(r.get16(block + ndk::cl_Count), 3u);
-    r.put16(block + ndk::cl_Count, 3);
+    add_move(r, kUserUcl, kColour0, 0x11);
+    CHECK_EQ(r.get16(user_ins(block, 0) + ndk::ci_DestData), 0x11u);
+    for (const u32 count : {4u, 5u, 0xFFFFu}) {
+        r.put16(block + ndk::cl_Count, count);
+        CHECK_EQ(user_move(r, kUserUcl, kColour0, 0x33), 0u);
+        user_bump(r, kUserUcl);
+        CHECK_EQ(r.get16(block + ndk::cl_Count), count);
+    }
+    r.put16(block + ndk::cl_Count, 1);
+    CHECK_EQ(r.exec.avail_mem(0), before - user_block_bytes(4));
 
-    // A UCopList that is not recorded names nothing, though its guest
-    // fields point at a recorded block.
-    r.put32(kScratch, block);
-    r.put32(kScratch + ndk::ucl_CopList, block);
-    r.put32(kScratch + ndk::ucl_FirstCopList, block);
-    CHECK_EQ(user_move(r, kScratch, 0x180, 0x55), 0u);
-    CHECK_EQ(user_wait(r, kScratch, 1, 2), 0u);
-    user_bump(r, kScratch);
-    CHECK_EQ(r.exec.avail_mem(0),
-             before - rounded_bytes(ndk::CopList_SIZEOF + 4 * ndk::CopIns_SIZEOF));
-
-    // A recorded block belongs only to the UCopList that owns it.
-    CHECK_EQ(user_init(r, kOtherUcl, 1), kOtherUcl);
-    const u32 other = r.get32(kOtherUcl + ndk::ucl_FirstCopList);
-    r.put32(kUserUcl + ndk::ucl_CopList, other);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0x66), 0u);
-    CHECK_EQ(user_wait(r, kUserUcl, 3, 4), 0u);
-    user_bump(r, kUserUcl);
-    CHECK_EQ(r.get32(kOtherUcl + ndk::ucl_CopList), other);
-    CHECK_EQ(r.get16(other + ndk::cl_Count), 0u);
-    r.put32(kUserUcl + ndk::ucl_CopList, block);
-    CHECK_EQ(user_move(r, kUserUcl, 0x186, 0x77), 1u);
-    CHECK_EQ(r.get16(code + 3 * ndk::CopIns_SIZEOF + ndk::ci_DestData), 0x77u);
-
-    // A bogus current pointer leaves CBump alone.
+    // A block that is not one of graphics.library's is left alone.
     r.put32(kUserUcl + ndk::ucl_CopList, kScratch);
-    const u32 settled = r.exec.avail_mem(0);
+    CHECK_EQ(user_move(r, kUserUcl, kColour0, 0x44), 0u);
+    CHECK_EQ(user_wait(r, kUserUcl, 1, 2), 0u);
     user_bump(r, kUserUcl);
-    CHECK_EQ(r.exec.avail_mem(0), settled);
-    CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), kScratch);
-
-    // FreeCopList walks only recorded blocks: a fake one frees nothing.
-    r.put32(kScratch + ndk::cl_Next, block);
-    r.put32(kScratch + ndk::cl_CopIns, kScratch + ndk::CopList_SIZEOF);
     user_free(r, kScratch);
-    CHECK_EQ(r.exec.avail_mem(0), settled);
-    // Put the real current back and free both lists.
+    for (u32 i = 0; i < 0x80; i += 2) {
+        CHECK_EQ(r.get16(kScratch + i), 0x5A5Au);
+    }
     r.put32(kUserUcl + ndk::ucl_CopList, block);
-    user_free(r, block);
-    user_free(r, other);
-    CHECK_EQ(r.exec.avail_mem(0), before);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 0x88), 0u);
-    CHECK_EQ(user_move(r, kOtherUcl, 0x180, 0x88), 0u);
-}
 
-void a_looped_user_chain_frees_its_recorded_blocks() {
-    ViewRig r;
-    const u32 before = r.exec.avail_mem(0);
-    CHECK_EQ(user_init(r, kUserUcl, 1), kUserUcl);
-    const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    user_bump(r, kUserUcl);
-    const u32 second = r.get32(kUserUcl + ndk::ucl_CopList);
-    user_bump(r, kUserUcl);
-    const u32 third = r.get32(kUserUcl + ndk::ucl_CopList);
-    CHECK(first != 0 && second != 0 && third != 0);
-    CHECK_EQ(r.exec.avail_mem(0),
-             before - 3 * rounded_bytes(ndk::CopList_SIZEOF + ndk::CopIns_SIZEOF));
-    // The guest's links loop and cross; the recorded ones do not.
-    r.put32(first + ndk::cl_Next, first);
-    r.put32(second + ndk::cl_Next, third);
-    r.put32(third + ndk::cl_Next, first);
-    user_free(r, first);
+    // Links that loop free every block once.
+    for (u32 i = 0; i < 25; ++i) {
+        add_move(r, kUserUcl, kColour0, i);
+    }
+    const u32 second = r.get32(block + ndk::cl_Next);
+    const u32 third = r.get32(second + ndk::cl_Next);
+    CHECK(second != 0 && third != 0 && r.get32(third + ndk::cl_Next) == 0);
+    r.put32(third + ndk::cl_Next, second);
+    user_free(r, block);
     CHECK_EQ(r.exec.avail_mem(0), before);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
+    CHECK(!logged_containing("FreeMem of"));
 }
 
 void a_user_copper_list_out_of_memory() {
-    // A guest allocation that fails makes no list.
     {
         ViewRig r;
-        u32 before = r.exec.avail_mem(0);
-        before -= patch_alloc_zero(r);
-        CHECK_EQ(user_init(r, kUserUcl, 2), 0u);
-        CHECK_EQ(r.exec.avail_mem(0), before);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
+        const u32 block = user_init(r, kUserUcl, 2);
+        add_move(r, kUserUcl, kColour0, 1);
+        (void)patch_alloc_zero(r);
+        const u32 before = r.exec.avail_mem(0);
+        CHECK_EQ(user_init(r, kOtherUcl, 2), 0u);
+        CHECK_EQ(r.get32(kOtherUcl + ndk::ucl_FirstCopList), 0u);
+        // Without a next block the list keeps what it has and takes no more.
+        add_move(r, kUserUcl, kColour0, 2);
+        CHECK_EQ(user_move(r, kUserUcl, kColour0, 3), 0u);
         CHECK_EQ(user_wait(r, kUserUcl, 1, 2), 0u);
-    }
-    // A failed CBump leaves the next call false, even with room left.
-    {
-        ViewRig r;
-        u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        const u32 allocated = r.exec.avail_mem(0);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
-        const u32 cost = patch_alloc_zero(r);
-        before -= cost;
         user_bump(r, kUserUcl);
-        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), 0u);
-        CHECK_EQ(r.exec.avail_mem(0), allocated - cost);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 2), 0u);
-        CHECK_EQ(user_wait(r, kUserUcl, 1, 2), 0u);
-        user_free(r, first);
-        CHECK_EQ(r.exec.avail_mem(0), before);
-    }
-    // A failed re-init keeps the chain it had.
-    {
-        ViewRig r;
-        u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        before -= patch_alloc_zero(r);
+        CHECK_EQ(r.get16(block + ndk::cl_Count), 2u);
+        CHECK_EQ(r.get16(user_ins(block, 1) + ndk::ci_DestData), 2u);
+        // So does one that cannot become larger.
         CHECK_EQ(user_init(r, kUserUcl, 3), 0u);
-        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), first);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
-        user_free(r, first);
+        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), block);
         CHECK_EQ(r.exec.avail_mem(0), before);
     }
-    // Host tables out of memory leave no block behind.
+    // No room in the host's table of blocks, which first holds eight.
     {
         ViewRig r;
         const u32 before = r.exec.avail_mem(0);
@@ -1487,135 +1416,91 @@ void a_user_copper_list_out_of_memory() {
             CHECK_EQ(user_init(r, kUserUcl, 2), 0u);
         }
         CHECK_EQ(r.exec.avail_mem(0), before);
-        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_FirstCopList), 0u);
-        // The tables grow again once memory is back.
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        // The blocks table starts with room for eight records; fill it and
-        // let CBump fail to grow it.
-        for (u32 i = 0; i < 7; ++i) {
-            user_bump(r, kUserUcl);
+        for (u32 i = 0; i < 8; ++i) {
+            CHECK(user_init(r, kOtherUcl + i * ndk::UCopList_SIZEOF, 1) != 0);
         }
         const u32 full = r.exec.avail_mem(0);
-        CHECK(full < before - rounded_bytes(ndk::CopList_SIZEOF + 2 * ndk::CopIns_SIZEOF));
         {
             const FailingMemory none(0);
-            user_bump(r, kUserUcl);
+            add_move(r, kOtherUcl, kColour0, 1);
         }
+        CHECK_EQ(user_move(r, kOtherUcl, kColour0, 2), 0u);
         CHECK_EQ(r.exec.avail_mem(0), full);
-        CHECK_EQ(r.get32(kUserUcl + ndk::ucl_CopList), 0u);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
-        user_free(r, first);
-        CHECK_EQ(r.exec.avail_mem(0), before);
     }
 }
 
-void a_patched_alloc_frees_user_lists_on_reentry() {
-    // Re-init with an AllocMem that frees the old list through its ViewPort:
-    // the new list is still made and nothing is freed twice.
-    {
+// Patched AllocMem and FreeMem that free the list being worked on.
+void user_copper_lists_survive_patched_memory_calls() {
+    for (const bool bump : {false, true}) {
         ViewRig r;
         const u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        const u32 old_block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        r.put32(kListVp + ndk::vp_UCopIns, old_block);
+        const u32 first = user_init(r, kUserUcl, 1);
         const u32 unpatched = r.exec.avail_mem(0);
-        patch_exec(r, exec_lvo::AllocMem, lvo::FreeVPortCopLists, kListVp);
+        patch_exec(r, exec_lvo::AllocMem, lvo::FreeCopList, first);
         const u32 stub = unpatched - r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 3), kUserUcl);
+        if (bump) {
+            user_bump(r, kUserUcl);
+        } else {
+            const u32 larger = user_init(r, kUserUcl, 3);
+            CHECK(larger != 0);
+            user_free(r, larger);
+        }
         CHECK_EQ(r.get16(0x1A80), 1u);
-        const u32 new_block = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        CHECK(new_block != 0);
-        CHECK_EQ(r.get32(kListVp + ndk::vp_UCopIns), 0u);
-        CHECK_EQ(r.exec.avail_mem(0),
-                 before - stub -
-                     rounded_bytes(ndk::CopList_SIZEOF + 3 * ndk::CopIns_SIZEOF));
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
-        CHECK_EQ(r.get16(new_block + ndk::cl_Count), 1u);
-        user_free(r, new_block);
         CHECK_EQ(r.exec.avail_mem(0), before - stub);
+        CHECK(!logged_containing("FreeMem of"));
     }
-    // CBump with an AllocMem that frees the chain while it allocates adds no
-    // block to a list that is gone.
-    {
+    for (const bool through_vp : {false, true}) {
         ViewRig r;
         const u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        r.put32(kListVp + ndk::vp_UCopIns, first);
+        const u32 ucl = alloc_ucl(r);
+        const u32 first = user_init(r, ucl, 1);
+        user_bump(r, ucl);
+        r.put32(kListVp + ndk::vp_UCopIns, ucl);
         const u32 unpatched = r.exec.avail_mem(0);
-        patch_exec(r, exec_lvo::AllocMem, lvo::FreeVPortCopLists, kListVp);
+        patch_exec(r, exec_lvo::FreeMem,
+                   through_vp ? lvo::FreeVPortCopLists : lvo::FreeCopList,
+                   through_vp ? kListVp : first);
         const u32 stub = unpatched - r.exec.avail_mem(0);
-        user_bump(r, kUserUcl);
+        free_vport_lists(r, kListVp);
         CHECK_EQ(r.get16(0x1A80), 1u);
         CHECK_EQ(r.exec.avail_mem(0), before - stub);
-        CHECK_EQ(r.get32(kListVp + ndk::vp_UCopIns), 0u);
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
-        CHECK_EQ(user_wait(r, kUserUcl, 2, 0), 0u);
-        user_free(r, first);
-        CHECK_EQ(r.exec.avail_mem(0), before - stub);
+        CHECK(!logged_containing("FreeMem of"));
     }
 }
 
-void free_cop_list_frees_user_and_dsp_blocks() {
-    // FreeCopList frees a user chain, even when a patched FreeMem calls it
-    // again while it runs.
-    {
-        ViewRig r;
-        const u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        user_bump(r, kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        const u32 unpatched = r.exec.avail_mem(0);
-        patch_exec(r, exec_lvo::FreeMem, lvo::FreeCopList, first);
-        const u32 stub = unpatched - r.exec.avail_mem(0);
-        user_free(r, first);
-        CHECK_EQ(r.get16(0x1A80), 1u);
-        CHECK_EQ(r.exec.avail_mem(0), before - stub);
-        CHECK(!logged_containing("FreeMem of"));
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
-    }
-    // FreeCopList frees the block MakeVPort made for a ViewPort's DspIns.
-    {
-        ViewRig r;
-        r.add(0, Shape{.height = 10, .bitmap_height = 10});
-        const u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(r.make(0), 0u);
-        const u32 dsp = r.get32(kVp + ndk::vp_DspIns);
-        CHECK(dsp != 0);
-        CHECK(r.exec.avail_mem(0) < before);
-        user_free(r, dsp);
-        CHECK_EQ(r.exec.avail_mem(0), before);
-        user_free(r, dsp);
-        CHECK_EQ(r.exec.avail_mem(0), before);
-        // The ViewPort still names it; FreeVPortCopLists lets it go
-        // harmlessly.
-        r.cpu().a[0] = kVp;
-        CHECK_EQ(r.call(Base::Graphics, lvo::FreeVPortCopLists), ExitReason::Halt);
-        CHECK_EQ(r.get32(kVp + ndk::vp_DspIns), 0u);
-        CHECK_EQ(r.exec.avail_mem(0), before);
-    }
-    // FreeVPortCopLists frees the user list its UCopIns names and zeroes the
-    // pointers before freeing, so a patched FreeMem calling back does no
-    // harm.
-    {
-        ViewRig r;
-        const u32 before = r.exec.avail_mem(0);
-        CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-        user_bump(r, kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        r.put32(kListVp + ndk::vp_UCopIns, first);
-        const u32 unpatched = r.exec.avail_mem(0);
-        patch_exec(r, exec_lvo::FreeMem, lvo::FreeVPortCopLists, kListVp);
-        const u32 stub = unpatched - r.exec.avail_mem(0);
-        r.cpu().a[0] = kListVp;
-        CHECK_EQ(r.call(Base::Graphics, lvo::FreeVPortCopLists), ExitReason::Halt);
-        CHECK_EQ(r.get16(0x1A80), 1u);
-        CHECK_EQ(r.get32(kListVp + ndk::vp_UCopIns), 0u);
-        CHECK_EQ(r.exec.avail_mem(0), before - stub);
-        CHECK(!logged_containing("FreeMem of"));
-        CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 0u);
-    }
+void a_viewports_lists_are_freed_with_the_ucoplist() {
+    ViewRig r;
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    const u32 before = r.exec.avail_mem(0);
+    CHECK_EQ(r.make(0), 0u);
+    const u32 dsp = r.get32(kVp + ndk::vp_DspIns);
+    CHECK(r.exec.avail_mem(0) < before);
+    user_free(r, dsp);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+    // The ViewPort still names the list that went.
+    free_vport_lists(r, kVp);
+    CHECK_EQ(r.get32(kVp + ndk::vp_DspIns), 0u);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+
+    CHECK_EQ(r.make(0), 0u);
+    const u32 ucl = alloc_ucl(r);
+    CHECK(user_init(r, ucl, 2) != 0);
+    add_colour(r, ucl, 1, 0xF00);
+    end_list(r, ucl, kVp);
+    free_vport_lists(r, kVp);
+    CHECK_EQ(r.get32(kVp + ndk::vp_DspIns), 0u);
+    CHECK_EQ(r.get32(kVp + ndk::vp_UCopIns), 0u);
+    CHECK_EQ(r.exec.avail_mem(0), before);
+
+    // A UCopIns that names no list of graphics.library's is only cleared.
+    const u32 memory = alloc_ucl(r);
+    r.put32(kVp + ndk::vp_UCopIns, memory);
+    r.put32(memory + ndk::ucl_FirstCopList, kScratch);
+    const u32 held = r.exec.avail_mem(0);
+    free_vport_lists(r, kVp);
+    CHECK_EQ(r.get32(kVp + ndk::vp_UCopIns), 0u);
+    CHECK_EQ(r.exec.avail_mem(0), held);
+    CHECK(!logged_containing("FreeMem of"));
 }
 
 void an_ended_program_drops_user_lists() {
@@ -1628,11 +1513,10 @@ void an_ended_program_drops_user_lists() {
     r.put32(kCall - 4, 0);
     CHECK(r.exec.begin_program(kTask, (kCall - 4) >> 2, true) != 0);
     const u32 before = r.exec.avail_mem(0);
-    CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-    user_bump(r, kUserUcl);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 1), 1u);
-    const u32 head = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    r.put32(kListVp + ndk::vp_UCopIns, head);
+    const u32 head = user_init(r, kUserUcl, 2);
+    add_move(r, kUserUcl, kColour0, 1);
+    add_move(r, kUserUcl, kColour0, 2);
+    r.put32(kListVp + ndk::vp_UCopIns, kUserUcl);
     CHECK(r.exec.avail_mem(0) < before);
     r.put16(0x1000, 0x60FE);
     r.jit.flush();
@@ -1643,242 +1527,221 @@ void an_ended_program_drops_user_lists() {
     r.exec.end_program(kTask);
     CHECK_EQ(r.exec.avail_mem(0), before);
     // The pointers dangle but no record names them.
-    CHECK(!user_move(r, kUserUcl, 0x180, 2));
-    CHECK(!user_wait(r, kUserUcl, 1, 2));
+    CHECK_EQ(user_move(r, kUserUcl, kColour0, 2), 0u);
     user_bump(r, kUserUcl);
-    CHECK_EQ(r.exec.avail_mem(0), before);
     user_free(r, head);
-    CHECK_EQ(r.exec.avail_mem(0), before);
-    r.cpu().a[0] = kListVp;
-    CHECK_EQ(r.call(Base::Graphics, lvo::FreeVPortCopLists), ExitReason::Halt);
+    free_vport_lists(r, kListVp);
     CHECK_EQ(r.get32(kListVp + ndk::vp_UCopIns), 0u);
     CHECK_EQ(r.exec.avail_mem(0), before);
-    // The same UCopList can start a list again.
-    CHECK_EQ(user_init(r, kUserUcl, 2), kUserUcl);
-    const u32 fresh = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-    CHECK_EQ(user_move(r, kUserUcl, 0x180, 3), 1u);
-    user_free(r, fresh);
-    CHECK_EQ(r.exec.avail_mem(0), before);
+    CHECK(!logged_containing("FreeMem of"));
 }
+
+constexpr Shape kNarrow{.width = 64, .height = 100, .depth = 5, .bitmap_width = 64,
+                        .bitmap_height = 100};
 
 void user_copper_lists_merge_into_an_own_view() {
     ViewRig r;
-    const Shape shape{.width = 64, .height = 100, .depth = 5, .bitmap_width = 64,
-                      .bitmap_height = 100};
-    r.add(0, shape);
-    constexpr u32 blue = 0x00F;
-    constexpr u32 green = 0x0F0;
-    constexpr u32 red = 0xF00;
-    CHECK_EQ(user_init(r, kUserUcl, 8), kUserUcl);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, blue), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, green), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 20, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, red), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
-    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.add(0, kNarrow);
+    CHECK(user_init(r, kUserUcl, 4) != 0);
+    // The ViewPort's palette loads over what comes before the first wait.
+    add_move(r, kUserUcl, kColour0, 0x00F);
+    add_wait(r, kUserUcl, 10);
+    add_wait(r, kUserUcl, 10);
+    add_move(r, kUserUcl, kColour0, 0x0F0);
+    add_wait(r, kUserUcl, 20, 101);
+    add_move(r, kUserUcl, kColour0, 0xF00);
+    add_colour(r, kUserUcl, 100, 0xFF0);
+    // The beam is past this line already.
+    add_colour(r, kUserUcl, 50, 0x0FF);
+    end_list(r, kUserUcl, kVp);
+    add_colour(r, kUserUcl, 110, 0xFFF);
     r.show(1);
-    CHECK_EQ(r.at(400, 2), rgb4(blue));
-    CHECK_EQ(r.at(400, 12), rgb4(green));
-    CHECK_EQ(r.at(400, 22), rgb4(red));
-    CHECK_EQ(r.at(400, 120), rgb4(red));
+    const u32 background = rgb4(ViewRig::colour(0, 0));
+    CHECK_EQ(r.at(400, 9), background);
+    CHECK_EQ(r.at(400, 10), rgb4(0x0F0));
+    CHECK_EQ(r.at(400, 21), rgb4(0xF00));
+    CHECK_EQ(r.at(400, 99), rgb4(0xF00));
+    CHECK_EQ(r.at(400, 101), rgb4(0x0FF));
+    CHECK_EQ(r.at(400, 120), rgb4(0x0FF));
 
-    // The system's load moves come first, then the wait for the top and its
-    // BPLCON0 move, then the user instructions, interleaved with the off wait.
-    const u32 top_wait = ((44u & 0xFFu) << 24) | 0x0001FFFE;
-    const u32 bplcon0_on =
-        u32{CustomChips::BPLCON0} << 16 | (5u << 12) | 0x0200u;
-    const u32 blue_move = (CustomChips::COLOR00 & 0x1FE) << 16 | blue;
-    const u32 wait_54 = ((44u + 10) & 0xFFu) << 24 | 0x0001FFFE;
-    const u32 green_move = (CustomChips::COLOR00 & 0x1FE) << 16 | green;
-    const u32 wait_64 = ((44u + 20) & 0xFFu) << 24 | 0x0001FFFE;
-    const u32 red_move = (CustomChips::COLOR00 & 0x1FE) << 16 | red;
-    const u32 off_wait = ((44u + 100) & 0xFFu) << 24 | 0x0001FFFE;
-    const u32 planes_off = u32{CustomChips::BPLCON0} << 16 | 0x0200u;
-    const u32 a = merged_find(r, top_wait);
-    const u32 b = merged_find(r, bplcon0_on);
-    const u32 c = merged_find(r, blue_move);
-    const u32 d = merged_find(r, wait_54);
-    const u32 e = merged_find(r, green_move);
-    const u32 f = merged_find(r, wait_64);
-    const u32 g = merged_find(r, red_move);
-    const u32 h = merged_find(r, off_wait);
-    const u32 i = merged_find(r, planes_off, g);
-    CHECK(a != ~0u && b != ~0u && c != ~0u && d != ~0u && e != ~0u && f != ~0u &&
-          g != ~0u && h != ~0u && i != ~0u);
-    CHECK(a < b && b < c && c < d && d < e && e < f && f < g && g < h && h < i);
+    const u32 planes_off = u32{CustomChips::BPLCON0} << 16 | 0x0200;
+    const std::vector<u32> want{
+        copper_wait(44),    u32{CustomChips::BPLCON0} << 16 | 0x5200,
+        copper_wait(54),    colour_move(0x0F0),
+        copper_wait(64, 100), colour_move(0xF00),
+        copper_wait(144),   planes_off,
+        colour_move(0xFF0), colour_move(0x0FF),
+        0xFFFFFFFE};
+    CHECK(merged_from(r, copper_wait(44)) == want);
 
     // SetRGB4 still finds its instruction in the merged list.
     r.cpu().a[0] = kVp;
-    r.cpu().d[0] = 4;
-    r.cpu().d[1] = 0xF;
-    r.cpu().d[2] = 0x3;
-    r.cpu().d[3] = 0x9;
+    r.cpu().d[0] = 0;
+    r.cpu().d[1] = 0x3;
+    r.cpu().d[2] = 0x9;
+    r.cpu().d[3] = 0xF;
     CHECK_EQ(r.call(Base::Graphics, lvo::SetRGB4), ExitReason::Halt);
     r.run();
-    CHECK_EQ(r.at(20, 0), 0xFF3399u);
-    CHECK_EQ(r.at(400, 12), rgb4(green));
+    CHECK_EQ(r.at(400, 9), rgb4(0x39F));
+    CHECK_EQ(r.at(400, 10), rgb4(0x0F0));
 }
 
-void user_copper_waits_cross_line_255() {
+// The first row a wait for v is seen on, from the shown display's top.
+i32 first_row_of(const Shape& shape, i32 v) {
     ViewRig r;
-    const Shape shape{.width = 64, .height = 220, .depth = 2, .bitmap_width = 64,
-                      .bitmap_height = 220};
     r.add(0, shape);
-    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
-    CHECK_EQ(user_wait(r, kUserUcl, 211, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 212, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
-    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    CHECK(user_init(r, kUserUcl, 8) != 0);
+    add_colour(r, kUserUcl, v, 0x0F0);
+    end_list(r, kUserUcl, kVp);
     r.show(1);
-    CHECK_EQ(r.at(400, 210), rgb4(ViewRig::colour(0, 0)));
-    CHECK_EQ(r.at(400, 211), rgb4(0x00F));
-    CHECK_EQ(r.at(400, 212), rgb4(0x0F0));
+    for (i32 line = 0; line < 256; ++line) {
+        if (r.at(600, static_cast<u32>(line)) == rgb4(0x0F0)) {
+            return line;
+        }
+    }
+    return -1;
 }
 
-void user_copper_lines_clip_to_the_first_shown_line() {
+void user_copper_waits_count_from_the_viewports_top() {
+    CHECK_EQ(first_row_of(kNarrow, 0), 0);
+    CHECK_EQ(first_row_of(kNarrow, 1), 1);
+    CHECK_EQ(first_row_of(kNarrow, 210), 210);
+    CHECK_EQ(first_row_of(kNarrow, 211), 211);
+    CHECK_EQ(first_row_of(kNarrow, 212), 212);
+    CHECK_EQ(first_row_of(kNarrow, 255), 255);
+    Shape lower = kNarrow;
+    lower.dy = 20;
+    CHECK_EQ(first_row_of(lower, 5), 25);
+    // The registers load two lines above the ViewPort.
+    CHECK_EQ(first_row_of(lower, -2), 18);
+    CHECK_EQ(first_row_of(lower, -3), -1);
+    // A line holds two rows of a laced ViewPort.
+    Shape laced = kNarrow;
+    laced.modes = kLace;
+    CHECK_EQ(first_row_of(laced, 0), 0);
+    CHECK_EQ(first_row_of(laced, 9), 5);
+    CHECK_EQ(first_row_of(laced, 10), 5);
+    CHECK_EQ(first_row_of(laced, 11), 6);
+}
+
+void a_user_copper_wait_below_the_frame_waits_for_its_last_line() {
     ViewRig r;
-    const Shape shape{.dy = -104, .width = 64, .height = 200, .depth = 2,
-                      .bitmap_width = 64, .bitmap_height = 200};
-    r.add(0, shape);
-    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
-    CHECK_EQ(user_wait(r, kUserUcl, 0, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 110, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
-    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    r.add(0, kNarrow);
+    CHECK(user_init(r, kUserUcl, 8) != 0);
+    add_colour(r, kUserUcl, 9999, 0x0F0);
+    end_list(r, kUserUcl, kVp);
     r.show(1);
-    CHECK_EQ(r.at(400, 4), rgb4(0x00F));
-    CHECK_EQ(r.at(400, 5), rgb4(0x00F));
-    CHECK_EQ(r.at(400, 6), rgb4(0x0F0));
+    const std::vector<u32> want{0xFFDFFFFE, copper_wait(311), colour_move(0x0F0), 0xFFFFFFFE};
+    CHECK(merged_from(r, 0xFFDFFFFE) == want);
 }
 
 void video_control_tracks_user_clip() {
     ViewRig r;
-    r.add(0, Shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
-                   .bitmap_height = 20});
+    r.add(0, kNarrow);
     const u32 map = r.get32(kVp + ndk::vp_ColorMap);
-    u32 data = 0x1234;
-    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0x1234, data),
-             ndk::VTAG_USERCLIP_SET);
-    CHECK_EQ(data, 0u);
-    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_SET, 0, data),
-             ndk::VTAG_USERCLIP_SET);
-    CHECK_EQ(r.get8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP, ndk::USER_COPPER_CLIP);
-    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0, data),
-             ndk::VTAG_USERCLIP_SET);
-    CHECK_EQ(data, 1u);
-    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_CLR, 0, data),
-             ndk::VTAG_USERCLIP_CLR);
-    CHECK_EQ(r.get8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP, 0u);
-    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET, 0, data),
-             ndk::VTAG_USERCLIP_SET);
-    CHECK_EQ(data, 0u);
-    CHECK_EQ(video_control_tag(r, 0, ndk::VTAG_USERCLIP_GET, 0, data),
-             ndk::VTAG_USERCLIP_SET);
-    CHECK_EQ(data, 0u);
+    CHECK_EQ(ndk::VTAG_USERCLIP_GET, 0x80000023u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET), 0x80000025u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_SET), 0x80000024u);
+    CHECK_EQ(r.get8(map + ndk::cm_Flags), 0x20u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_GET), 0x80000024u);
+    CHECK_EQ(video_control_tag(r, map, ndk::VTAG_USERCLIP_CLR), 0x80000025u);
+    CHECK_EQ(r.get8(map + ndk::cm_Flags), 0u);
+    CHECK_EQ(video_control_tag(r, 0, ndk::VTAG_USERCLIP_GET), 0x80000025u);
 }
 
-void user_copper_clip_stops_at_the_off_line() {
+void a_user_copper_list_goes_on_below_unless_clipped() {
     for (const bool clip : {false, true}) {
         ViewRig r;
-        const Shape shape{.width = 64, .height = 100, .depth = 2, .bitmap_width = 64,
-                          .bitmap_height = 100};
-        r.add(0, shape);
-        CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
-        CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
-        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
-        CHECK_EQ(user_wait(r, kUserUcl, 120, 0), 1u);
-        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
-        CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
-        r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+        Shape below = kNarrow;
+        below.dy = 110;
+        r.add(0, kNarrow);
+        r.add(1, below);
+        CHECK(user_init(r, kUserUcl, 8) != 0);
+        add_colour(r, kUserUcl, 99, 0x00F);
+        add_colour(r, kUserUcl, 100, 0x0F0);
+        add_colour(r, kUserUcl, 130, 0xF00);
+        end_list(r, kUserUcl, kVp);
         if (clip) {
-            u32 data = 0;
-            video_control_tag(r, r.get32(kVp + ndk::vp_ColorMap),
-                              ndk::VTAG_USERCLIP_SET, 0, data);
+            (void)video_control_tag(r, r.get32(kVp + ndk::vp_ColorMap), ndk::VTAG_USERCLIP_SET);
         }
-        r.show(1);
-        CHECK_EQ(r.at(400, 20), rgb4(0x00F));
-        CHECK_EQ(r.at(400, 110), rgb4(0x00F));
-        CHECK_EQ(r.at(400, 130), rgb4(clip ? 0x00F : 0x0F0));
+        r.show(2);
+        CHECK_EQ(r.at(400, 99), rgb4(0x00F));
+        CHECK_EQ(r.at(400, 102), rgb4(clip ? 0x00F : 0x0F0));
+        // The palette of the ViewPort below loads in between.
+        CHECK_EQ(r.at(400, 112), rgb4(ViewRig::colour(1, 0)));
+        CHECK_EQ(r.at(400, 135), clip ? rgb4(ViewRig::colour(1, 0)) : rgb4(0xF00));
     }
 }
 
-void user_copper_lists_ignore_bogus_and_looped_chains() {
-    // A UCopIns that names no recorded block is ignored.
-    {
-        ViewRig r;
-        const Shape shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
-                          .bitmap_height = 20};
-        r.add(0, shape);
-        r.put32(kVp + ndk::vp_UCopIns, kUserTags);
-        r.show(1);
-        CHECK_EQ(r.wrong(0, shape, 0, 20), 0u);
-        CHECK_EQ(r.at(400, 10), rgb4(ViewRig::colour(0, 0)));
-    }
-    // Looped or bogus cl_Next fields terminate and reach only recorded blocks.
-    {
-        ViewRig r;
-        const Shape shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
-                          .bitmap_height = 20};
-        r.add(0, shape);
-        CHECK_EQ(user_init(r, kUserUcl, 1), kUserUcl);
-        CHECK_EQ(user_wait(r, kUserUcl, 10, 0), 1u);
-        user_bump(r, kUserUcl);
-        const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
-        const u32 second = r.get32(kUserUcl + ndk::ucl_CopList);
-        CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
-        r.put32(second + ndk::cl_Next, first);
-        r.put32(kVp + ndk::vp_UCopIns, first);
-        r.show(1);
-        CHECK_EQ(r.at(400, 5), rgb4(ViewRig::colour(0, 0)));
-        CHECK_EQ(r.at(400, 15), rgb4(0x00F));
-        CHECK_EQ(r.at(400, 20), rgb4(0x00F));
-
-        r.put32(second + ndk::cl_Next, kUserTags);
-        CHECK_EQ(r.merge(), 0u);
-        r.load(kView);
-        r.run();
-        CHECK_EQ(r.at(400, 15), rgb4(0x00F));
-    }
-}
-
-void user_copper_lists_stop_at_the_next_viewport_load() {
+void the_user_copper_lists_of_two_viewports_interleave() {
     ViewRig r;
-    const Shape top{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
-                    .bitmap_height = 50};
-    const Shape bottom{.dy = 60, .width = 64, .height = 50, .depth = 2,
-                       .bitmap_width = 64, .bitmap_height = 50};
-    r.add(0, top);
-    r.add(1, bottom);
-    CHECK_EQ(user_init(r, kUserUcl, 6), kUserUcl);
-    CHECK_EQ(user_wait(r, kUserUcl, 52, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x00F), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 70, 0), 1u);
-    CHECK_EQ(user_move(r, kUserUcl, CustomChips::COLOR00, 0x0F0), 1u);
-    CHECK_EQ(user_wait(r, kUserUcl, 10000, 255), 1u);
-    r.put32(kVp + ndk::vp_UCopIns, r.get32(kUserUcl + ndk::ucl_FirstCopList));
+    Shape below = kNarrow;
+    below.dy = 110;
+    r.add(0, kNarrow);
+    r.add(1, below);
+    CHECK(user_init(r, kUserUcl, 8) != 0);
+    add_colour(r, kUserUcl, 120, 0x00F);
+    add_colour(r, kUserUcl, 140, 0x0F0);
+    end_list(r, kUserUcl, kVp);
+    CHECK(user_init(r, kOtherUcl, 8) != 0);
+    add_colour(r, kOtherUcl, 20, 0xF00);
+    add_colour(r, kOtherUcl, 40, 0xFF0);
+    end_list(r, kOtherUcl, r.vp(1));
     r.show(2);
-    CHECK_EQ(r.at(400, 56), rgb4(0x00F));
-    const u32 green_move = (CustomChips::COLOR00 & 0x1FE) << 16 | 0x0F0;
-    CHECK_EQ(merged_find(r, green_move), ~0u);
+    CHECK_EQ(r.at(400, 125), rgb4(0x00F));
+    CHECK_EQ(r.at(400, 135), rgb4(0xF00));
+    CHECK_EQ(r.at(400, 145), rgb4(0x0F0));
+    CHECK_EQ(r.at(400, 155), rgb4(0xFF0));
+}
+
+void bad_user_copper_lists_show_what_is_good_of_them() {
+    ViewRig r;
+    r.add(0, kNarrow);
+    const u32 background = rgb4(ViewRig::colour(0, 0));
+    for (const u32 bogus : {kUserTags, 0xFFFFFFF0u, 1u}) {
+        r.put32(kVp + ndk::vp_UCopIns, bogus);
+        r.show(1);
+        CHECK_EQ(r.at(400, 50), background);
+    }
+
+    const u32 block = user_init(r, kUserUcl, 3);
+    add_colour(r, kUserUcl, 10, 0x00F);
+    r.put32(kVp + ndk::vp_UCopIns, kUserUcl);
+    // The count is not believed past the block's room; what lies there is
+    // no instruction.
+    r.put16(block + ndk::cl_Count, 0xFFFF);
+    r.put16(user_ins(block, 2) + ndk::ci_OpCode, ndk::COPPER_MOVE | ndk::CPR_NT_LOF);
+    r.put16(user_ins(block, 2) + ndk::ci_DestAddr, kColour0);
+    r.put16(user_ins(block, 2) + ndk::ci_DestData, 0xFFF);
+    r.show(1);
+    CHECK_EQ(r.at(400, 50), rgb4(0x00F));
+    // Links to a block of its own and to one it does not know.
+    for (const u32 link : {block, kUserTags, 0xFFFFFFF0u}) {
+        r.put16(user_ins(block, 2) + ndk::ci_OpCode, ndk::CPRNXTBUF);
+        r.put32(user_ins(block, 2) + ndk::ci_NxtList, link);
+        r.show(1);
+        CHECK_EQ(r.at(400, 5), background);
+        CHECK_EQ(r.at(400, 50), rgb4(0x00F));
+    }
 }
 
 void a_merged_list_over_32767_instructions_fails() {
     ViewRig r;
-    r.add(0, Shape{.width = 64, .height = 20, .depth = 2, .bitmap_width = 64,
-                   .bitmap_height = 20});
-    CHECK_EQ(user_init(r, kUserUcl, 32767), kUserUcl);
-    const u32 first = r.get32(kUserUcl + ndk::ucl_FirstCopList);
+    r.add(0, kNarrow);
+    const u32 first = user_init(r, kUserUcl, 32767);
+    CHECK(first != 0);
     r.put16(first + ndk::cl_Count, 32767);
-    r.put32(kVp + ndk::vp_UCopIns, first);
+    r.put32(kVp + ndk::vp_UCopIns, kUserUcl);
     CHECK_EQ(r.make(0), 0u);
     CHECK_EQ(r.merge(), 1u);
     CHECK_EQ(r.get32(kView + ndk::v_LOFCprList), 0u);
-    user_free(r, first);
+    r.put16(first + ndk::cl_Count, 1000);
+    CHECK_EQ(r.merge(), 0u);
+    {
+        const FailingMemory none(0);
+        CHECK_EQ(r.merge(), 1u);
+    }
+    CHECK_EQ(r.merge(), 0u);
 }
 
 }
@@ -1912,22 +1775,21 @@ int main() {
     patched_memory_calls_may_free_lists();
     a_replaced_list_stays_until_the_copper_left_it();
     an_ended_program_gives_its_lists_back();
-    a_user_copper_list_builds_instructions();
-    a_user_copper_list_bumps_and_frees();
-    a_user_copper_list_refuses_bad_sizes_and_reinits();
-    a_user_copper_list_reads_only_recorded_blocks();
-    a_looped_user_chain_frees_its_recorded_blocks();
+    a_user_copper_list_is_written_an_instruction_at_a_time();
+    a_full_user_block_goes_on_in_the_next();
+    a_user_copper_list_begins_again();
+    a_user_copper_list_writes_only_blocks_it_was_given();
     a_user_copper_list_out_of_memory();
-    a_patched_alloc_frees_user_lists_on_reentry();
-    free_cop_list_frees_user_and_dsp_blocks();
+    user_copper_lists_survive_patched_memory_calls();
+    a_viewports_lists_are_freed_with_the_ucoplist();
     an_ended_program_drops_user_lists();
     user_copper_lists_merge_into_an_own_view();
-    user_copper_waits_cross_line_255();
-    user_copper_lines_clip_to_the_first_shown_line();
+    user_copper_waits_count_from_the_viewports_top();
+    a_user_copper_wait_below_the_frame_waits_for_its_last_line();
     video_control_tracks_user_clip();
-    user_copper_clip_stops_at_the_off_line();
-    user_copper_lists_ignore_bogus_and_looped_chains();
-    user_copper_lists_stop_at_the_next_viewport_load();
+    a_user_copper_list_goes_on_below_unless_clipped();
+    the_user_copper_lists_of_two_viewports_interleave();
+    bad_user_copper_lists_show_what_is_good_of_them();
     a_merged_list_over_32767_instructions_fails();
     return check::finish("test_graphics_views");
 }

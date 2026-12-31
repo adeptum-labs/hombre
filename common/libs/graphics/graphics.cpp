@@ -451,7 +451,6 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     cop_lists_.clear();
     cpr_lists_.clear();
     retired_lists_.clear();
-    user_cop_lists_.clear();
     user_cop_blocks_.clear();
     shown_list_ = 0;
     system_view_ = 0;

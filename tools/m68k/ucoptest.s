@@ -26,6 +26,7 @@
 |
 | Returns 0, or 20 when a library, the screen or the copper list fails.
 
+        .set    AllocMem, -198
         .set    CloseLibrary, -414
         .set    OpenLibrary, -552
 
@@ -37,13 +38,15 @@
         .set    RethinkDisplay, -390
         .set    OpenScreenTagList, -612
 
+        .set    CBump, -366
         .set    CMove, -372
         .set    CWait, -378
         .set    UCopperListInit, -594
 
         .set    sc_ViewPort, 44
         .set    vp_UCopIns, 20
-        .set    ucl_FirstCopList, 4
+        .set    UCopList_SIZEOF, 12
+        .set    MEMF_PUBLIC_CLEAR, 0x10001
 
         .set    SA_Width, 0x80000023
         .set    SA_Height, 0x80000024
@@ -57,7 +60,8 @@
         .set    GREEN, 0x00F0
         .set    BLUE, 0x000F
         .set    YELLOW, 0x0FF0
-        .set    GRADIENT_INS, 16
+| Instructions of the list's first block, which is too small for it.
+        .set    GRADIENT_INS, 4
         .set    BANDS, 4
         .set    RETURN_FAIL, 20
 
@@ -145,44 +149,49 @@ cleanup:
 
 | The user copper list of the screen: colour 0 is red from line 0, green
 | from 64, blue from 128 and yellow from 192. A CEND wait ends it.
-| Z is set when the list cannot be made.
+| CloseScreen frees the UCopList with the rest. Z is set when there is no
+| memory.
 build_gradient:
-        movem.l %d4/%a2,-(%sp)
+        movem.l %d4/%a2/%a5,-(%sp)
+        movea.l 4.w,%a6
+        moveq   #UCopList_SIZEOF,%d0
+        move.l  #MEMF_PUBLIC_CLEAR,%d1
+        jsr     AllocMem(%a6)
         movea.l %a3,%a6
-        lea     ucl,%a0
+        movea.l %d0,%a5
+        tst.l   %d0
+        beq.s   9f
+        movea.l %a5,%a0
         moveq   #GRADIENT_INS,%d0
         jsr     UCopperListInit(%a6)
         tst.l   %d0
         beq.s   9f
-        lea     ucl,%a0
-        move.l  ucl_FirstCopList(%a0),%d0
-        move.l  %d0,sc_ViewPort+vp_UCopIns(%a2)
+        move.l  %a5,sc_ViewPort+vp_UCopIns(%a2)
         lea     bands(%pc),%a2
         moveq   #BANDS-1,%d4
-1:      lea     ucl,%a0
-        move.w  (%a2)+,%d0
+1:      move.w  (%a2)+,%d0
         moveq   #0,%d1
-        jsr     CWait(%a6)
-        tst.l   %d0
-        beq.s   9f
-        lea     ucl,%a0
+        bsr.s   add_wait
         move.w  #COLOR00,%d0
         move.w  (%a2)+,%d1
+        movea.l %a5,%a1
         jsr     CMove(%a6)
-        tst.l   %d0
-        beq.s   9f
+        movea.l %a5,%a1
+        jsr     CBump(%a6)
         dbra    %d4,1b
-        lea     ucl,%a0
         move.w  #10000,%d0
         move.w  #255,%d1
-        jsr     CWait(%a6)
-        tst.l   %d0
-        beq.s   9f
+        bsr.s   add_wait
         moveq   #1,%d0
-        bra.s   8f
-9:      moveq   #0,%d0
-8:      movem.l (%sp)+,%d4/%a2
+9:      movem.l (%sp)+,%d4/%a2/%a5
         rts
+
+| A wait for line D0 at the position D1 in the UCopList A5.
+add_wait:
+        movea.l %a5,%a1
+        jsr     CWait(%a6)
+        movea.l %a5,%a1
+        jmp     CBump(%a6)
 
 | Prints the NUL-terminated string at A0 through dos Write(Output()).
 print:
@@ -230,7 +239,3 @@ screentags:
         .long   1
         .long   TAG_DONE
         .long   0
-
-        .bss
-        .even
-ucl:            .space  12

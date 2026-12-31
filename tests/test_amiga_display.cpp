@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -309,9 +310,17 @@ void refresh(AmigaDisplay& display, Machine& m, u32 screen, Rect dirty) {
     sink.refresh(sink.ctx, m, screen, dirty);
 }
 
-CopperTable* publish_copper(AmigaDisplay& display, u32 screen, CopperTable* table) {
+CopperTable* swap_copper(AmigaDisplay& display, u32 screen, CopperTable* table) {
     const CopperSink sink = display.copper_sink();
-    return sink.publish(sink.ctx, screen, table);
+    return sink.swap(sink.ctx, screen, table);
+}
+
+CopperTable copper_table(std::initializer_list<CopperColour> colours) {
+    CopperTable table;
+    for (const CopperColour& colour : colours) {
+        CHECK(table.colours.push_back(colour));
+    }
+    return table;
 }
 
 DisplayState two_screens(u32 front_top) {
@@ -3485,8 +3494,7 @@ void a_flashing_deep_screen_inverts_its_pixels_and_back() {
     CHECK(fb.guards_intact());
 }
 
-// A screen's copper colours draw from the first dirty row on, replaying the
-// entries above it.
+// Drawing a part of the screen begins with the colours of the rows above it.
 void copper_colours_draw_from_the_first_dirty_row() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest;
@@ -3494,23 +3502,23 @@ void copper_colours_draw_from_the_first_dirty_row() {
     AmigaDisplay display;
     display.init(fb.framebuffer());
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
-    CopperColour entries[] = {{0, 1, 0x111111}, {4, 1, 0x222222}, {12, 1, 0x333333}};
-    CopperTable table{entries, 3};
-    CHECK(publish_copper(display, kScreen, &table) == nullptr);
+    CopperTable table = copper_table({{0, 1, false, 0x112233},
+                                      {4, 1, false, 0x223344},
+                                      {12, 1, true, 0x050607},
+                                      {12, 255, false, 0xFFFFFF}});
+    CHECK(swap_copper(display, kScreen, &table) == nullptr);
     refresh(display, guest.machine(), kScreen, Rect{0, 15, 639, 15});
-    CHECK_EQ(fb.pixel(0, 30), 0x333333u);
+    CHECK_EQ(fb.pixel(0, 30), 0x253647u);
     CHECK_EQ(fb.pixel(0, 28), 0u);
     refresh(display, guest.machine(), kScreen, Rect{0, 6, 639, 6});
-    CHECK_EQ(fb.pixel(0, 12), 0x222222u);
+    CHECK_EQ(fb.pixel(0, 12), 0x223344u);
     CHECK_EQ(fb.pixel(0, 10), 0u);
-    CHECK(publish_copper(display, kScreen, nullptr) == &table);
+    CHECK(swap_copper(display, kScreen, nullptr) == &table);
     refresh(display, guest.machine(), kScreen, Rect{0, 12, 639, 12});
     CHECK_EQ(fb.pixel(0, 24), 0u);
     CHECK(fb.guards_intact());
 }
 
-// The watch draws a row written straight into the planes in the colours
-// the screen's copper table has at that row.
 void the_watch_draws_copper_colours() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest;
@@ -3520,9 +3528,8 @@ void the_watch_draws_copper_colours() {
     display.init(fb.framebuffer());
     guest.set_all_pixels(1);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
-    CopperColour entries[] = {{0, 0, 0x111111}, {5, 0, 0x445566}};
-    CopperTable table{entries, 2};
-    CHECK(publish_copper(display, kScreen, &table) == nullptr);
+    CopperTable table = copper_table({{0, 0, false, 0x111111}, {5, 0, false, 0x445566}});
+    CHECK(swap_copper(display, kScreen, &table) == nullptr);
     guest.set_pixel(0, 3, 0);
     guest.set_pixel(0, 10, 0);
     CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
@@ -3530,33 +3537,31 @@ void the_watch_draws_copper_colours() {
     CHECK_EQ(fb.pixel(0, 20), 0x445566u);
     CHECK_EQ(fb.pixel(2, 20), 0u);
     CHECK(fb.guards_intact());
-    CHECK(publish_copper(display, kScreen, nullptr) == &table);
+    CHECK(swap_copper(display, kScreen, nullptr) == &table);
 }
 
-// The display swaps a screen's table under its Drawing guard and returns
-// the one it replaced.
-void a_copper_table_swaps_under_drawing() {
+void each_screen_has_its_own_copper_colours() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest;
     guest.set_all_pixels(1);
     AmigaDisplay display;
     display.init(fb.framebuffer());
-    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
-    CopperColour first[] = {{0, 1, 0x112233}};
-    CopperTable one{first, 1};
-    CopperColour second[] = {{0, 1, 0x445566}};
-    CopperTable two{second, 1};
-    CHECK(publish_copper(display, kScreen, &one) == nullptr);
-    CHECK(!display.drawing());
+    CopperTable one = copper_table({{0, 1, false, 0x112233}});
+    CopperTable two = copper_table({{0, 1, false, 0x445566}});
+    CopperTable other = copper_table({{0, 1, false, 0x778899}});
+    CHECK(swap_copper(display, kScreen, &one) == nullptr);
+    CHECK(swap_copper(display, kScreen2, &other) == nullptr);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(0, 0), 0x112233u);
-    CHECK(publish_copper(display, kScreen, &two) == &one);
-    CHECK(!display.drawing());
+    CHECK(swap_copper(display, kScreen, &two) == &one);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(0, 0), 0x445566u);
-    CHECK(publish_copper(display, kScreen, nullptr) == &two);
+    CHECK(swap_copper(display, kScreen, nullptr) == &two);
+    CHECK(swap_copper(display, kScreen, nullptr) == nullptr);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(0, 0), 0u);
+    CHECK(swap_copper(display, kScreen2, nullptr) == &other);
+    CHECK(!display.drawing());
     CHECK(fb.guards_intact());
 }
 
@@ -3640,6 +3645,6 @@ int main() {
     a_flashing_deep_screen_inverts_its_pixels_and_back();
     copper_colours_draw_from_the_first_dirty_row();
     the_watch_draws_copper_colours();
-    a_copper_table_swaps_under_drawing();
+    each_screen_has_its_own_copper_colours();
     return check::finish("test_amiga_display");
 }

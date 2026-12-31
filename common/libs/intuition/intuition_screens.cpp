@@ -39,54 +39,6 @@ namespace {
 // A screen's own TextAttr, with the name of its font after it.
 constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
 
-constexpr u32 kCopperPens = 256;
-
-// A screen's user copper list walked for its colour changes.
-struct CopperWalk {
-    u32 row = 0;
-    u32 height = 0;
-    bool laced = false;
-    u16 con3 = 0;
-    u32 palette[kCopperPens]{};
-    NothrowArray<CopperColour> entries;
-    bool ok = true;
-};
-
-void copper_walk(void* ctx, u32 opcode, u32 first, u32 second) {
-    CopperWalk& walk = *static_cast<CopperWalk*>(ctx);
-    if (!walk.ok) {
-        return;
-    }
-    if (opcode == ndk::COPPER_WAIT) {
-        const u32 line = first & 0xFFFFu;
-        walk.row = walk.laced ? line * 2 : line;
-        return;
-    }
-    const u32 reg = first & CustomChips::kRegisterMask;
-    const u32 value = second & 0xFFFFu;
-    if (reg == CustomChips::BPLCON3) {
-        walk.con3 = static_cast<u16>(value);
-        return;
-    }
-    if (reg < CustomChips::COLOR00 || reg >= CustomChips::COLOR00 + CustomChips::kColours * 2) {
-        return;
-    }
-    const u32 index = (reg - CustomChips::COLOR00) / 2;
-    const u32 bank = (walk.con3 >> CustomChips::kBankShift) & 7;
-    const u32 pen = bank * CustomChips::kColours + index;
-    const u32 rgb = (walk.con3 & CustomChips::kLoct) != 0
-                        ? (walk.palette[pen] & 0xF0F0F0u) | rgb12_low(static_cast<u16>(value))
-                        : rgb12(static_cast<u16>(value));
-    walk.palette[pen] = rgb;
-    if (walk.row >= walk.height) {
-        return;
-    }
-    if (!walk.entries.push_back(CopperColour{static_cast<u16>(walk.row), static_cast<u16>(pen),
-                                             rgb})) {
-        walk.ok = false;
-    }
-}
-
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kScNextScreen = 0;
 
@@ -435,111 +387,82 @@ void Intuition::refresh_screen(u32 screen) {
     refresh_full(*display_, *machine_, screen, rec->width, rec->height);
 }
 
-void Intuition::free_copper_table(CopperTable* table) {
-    if (table == nullptr) {
-        return;
-    }
-    delete[] const_cast<CopperColour*>(table->entries);
-    delete table;
-}
-
-CopperTable* Intuition::snapshot_copper(u32 screen) {
-    const ScreenRecord* rec = find_screen_record(screen);
-    if (rec == nullptr || graphics_ == nullptr || machine_ == nullptr) {
-        return nullptr;
-    }
+// The colours the screen's user copper list sets, null for none and when
+// there is no memory. A move works on its whole row, wherever in the line it
+// waited.
+CopperTable* Intuition::read_copper(const ScreenRecord& rec) {
+    const u32 vp = rec.addr + ndk::sc_ViewPort;
     Bus b(*machine_);
-    if (b.r32(screen + ndk::sc_ViewPort + ndk::vp_UCopIns) == 0) {
+    if (b.r32(vp + ndk::vp_UCopIns) == 0) {
         return nullptr;
     }
-    CopperWalk walk;
-    walk.height = rec->height;
-    const display_modes::Mode* mode = display_modes::find(rec->mode_id);
-    walk.laced = mode != nullptr && (mode->flags & display_modes::kIsLace) != 0;
-    for (u32 pen = 0; pen < kCopperPens; ++pen) {
-        u8 red = 0;
-        u8 green = 0;
-        u8 blue = 0;
-        if (graphics_->color_of(rec->colormap, pen, red, green, blue)) {
-            walk.palette[pen] = (u32{red} << 16) | (u32{green} << 8) | blue;
+    NothrowArray<Graphics::UserCopIns> list;
+    CopperTable* const table = new (std::nothrow) CopperTable;
+    bool ok = table != nullptr && graphics_->read_user_copper(vp, list);
+    const bool lace = (b.r16(vp + ndk::vp_Modes) & display_modes::kViewLace) != 0;
+    // The ViewPort loads its registers two lines above its top, over what
+    // the list did before.
+    constexpr i32 kLoadRow = -2;
+    i32 row = kLoadRow - 1;
+    u32 con3 = 0;
+    for (u32 i = 0; ok && i < list.size(); ++i) {
+        const Graphics::UserCopIns& ins = list[i];
+        if (ins.wait) {
+            // A line of the chip set shows two rows of a laced screen.
+            const i32 line = static_cast<i16>(ins.first);
+            row = std::max(row, lace ? (line + 1) & ~1 : line);
+            continue;
+        }
+        const u32 reg = ins.first & CustomChips::kRegisterMask;
+        const u32 index = (reg - CustomChips::COLOR00) / 2;
+        if (row < kLoadRow) {
+            continue;
+        }
+        if (reg == CustomChips::BPLCON3) {
+            con3 = ins.second;
+        } else if (reg >= CustomChips::COLOR00 && index < CustomChips::kColours) {
+            const u32 bank = (con3 >> CustomChips::kBankShift) & 7;
+            const bool low = (con3 & CustomChips::kLoct) != 0;
+            ok = table->colours.push_back(
+                CopperColour{static_cast<u16>(std::max(row, 0)),
+                             static_cast<u8>(bank * CustomChips::kColours + index), low,
+                             low ? rgb12_low(ins.second) : rgb12(ins.second)});
         }
     }
-    graphics_->walk_user_copper(screen + ndk::sc_ViewPort, copper_walk, &walk);
-    if (!walk.ok || walk.entries.empty()) {
-        return nullptr;
-    }
-    for (u32 i = 1; i < walk.entries.size(); ++i) {
-        const CopperColour entry = walk.entries[i];
-        u32 j = i;
-        while (j > 0 && walk.entries[j - 1].row > entry.row) {
-            walk.entries[j] = walk.entries[j - 1];
-            --j;
-        }
-        walk.entries[j] = entry;
-    }
-    const u32 count = walk.entries.size();
-    CopperColour* entries = new (std::nothrow) CopperColour[count];
-    CopperTable* table = new (std::nothrow) CopperTable{entries, count};
-    if (entries == nullptr || table == nullptr) {
-        delete[] entries;
+    if (!ok || table->colours.empty()) {
         delete table;
         return nullptr;
-    }
-    for (u32 i = 0; i < count; ++i) {
-        entries[i] = walk.entries[i];
     }
     return table;
 }
 
-void Intuition::publish_copper(u32 screen, CopperTable* table) {
-    ScreenRecord* rec = find_screen_record(screen);
-    CopperTable* previous = rec != nullptr ? rec->copper : nullptr;
-    if (display_ == nullptr) {
-        free_copper_table(table);
+void Intuition::show_copper(ScreenRecord& rec, CopperTable* table) {
+    if (display_ == nullptr || display_->copper.swap == nullptr) {
+        delete table;
         return;
     }
-    const CopperSink sink = display_->copper;
-    if (sink.publish == nullptr) {
-        free_copper_table(table);
-        free_copper_table(previous);
-        if (rec != nullptr) {
-            rec->copper = nullptr;
-        }
-        return;
-    }
-    CopperTable* old = sink.publish(sink.ctx, screen, table);
-    if (table != nullptr && old == table) {
-        free_copper_table(table);
-        return;
-    }
-    free_copper_table(old);
-    if (previous != nullptr && previous != old) {
-        free_copper_table(previous);
-    }
-    if (rec != nullptr) {
-        rec->copper = table;
-    }
+    rec.copper = table != nullptr;
+    delete display_->copper.swap(display_->copper.ctx, rec.addr, table);
 }
 
+// Frees the screen's user copper list, as CloseScreen does, and its colours
+// leave the display.
 void Intuition::drop_screen_copper(u32 screen) {
-    const ScreenRecord* rec = find_screen_record(screen);
-    if (rec != nullptr && rec->copper != nullptr) {
-        publish_copper(screen, nullptr);
+    ScreenRecord* const rec = find_screen_record(screen);
+    if (rec != nullptr && rec->copper) {
+        show_copper(*rec, nullptr);
     }
-    if (graphics_ != nullptr) {
-        graphics_->free_vport_cop_lists(screen + ndk::sc_ViewPort);
-    }
+    graphics_->free_vport_cop_lists(screen + ndk::sc_ViewPort);
 }
 
 void Intuition::rethink_display_now() {
-    if (graphics_ != nullptr && graphics_->program_view_shown()) {
+    if (graphics_->program_view_shown()) {
         graphics_->show_system_view();
     }
-    for (const u32 screen : screens_) {
-        CopperTable* table = snapshot_copper(screen);
-        const ScreenRecord* rec = find_screen_record(screen);
-        if (table != nullptr || (rec != nullptr && rec->copper != nullptr)) {
-            publish_copper(screen, table);
+    for (ScreenRecord& rec : screen_records_) {
+        CopperTable* const table = read_copper(rec);
+        if (table != nullptr || rec.copper) {
+            show_copper(rec, table);
         }
     }
     show_pointer();
@@ -1069,7 +992,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->orphan = 0;
     rec->surface = surface;
     rec->palette = palette;
-    rec->copper = nullptr;
+    rec->copper = false;
     load_screen_colors(*graphics_, b, vp, a);
     record_chrome_pens(*rec);
     rec->chrome_owned = rec->depth >= 5;

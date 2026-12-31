@@ -89,6 +89,7 @@ constexpr u32 kCon3Low = 0x0200;    // LOCT: the low halves of the colours
 constexpr u32 kCon4 = 0x0011;       // the sprites' colours from entry 16
 constexpr u32 kKillEhb = 0x0200;
 constexpr i32 kEndLine = 10000;     // the wait that ends a CopList
+constexpr u32 kMostInstructions = 32767;  // of a cprlist
 // The frames after which the copper has surely left a list it is no longer
 // pointed at: it takes the new one as the next frame begins, and runs a
 // little behind the clock.
@@ -123,6 +124,56 @@ void drop(Table& table, const Gone& gone) {
 template <typename Table>
 void drop_address(Table& table, u32 address) {
     drop(table, [address](const auto& list) { return list.address == address; });
+}
+
+// Where the copper waits, a line and a horizontal position in it.
+constexpr i32 beam_at(i32 line, u32 h = 0) {
+    return line * 256 + static_cast<i32>(h & 0xFE);
+}
+
+// Ahead of the first ViewPort's registers, which load as the frame begins.
+constexpr i32 kFrameStart = -1;
+
+// A move of a user copper list, as the copper takes it, and its place.
+struct UserMove {
+    i32 beam;
+    u32 order;
+    u32 move;
+};
+
+// Adds the moves of the user copper list of a ViewPort whose top is at the
+// line view_top. As on AmigaOS the ViewPorts below do not end the list, a
+// wait for a line already past is no wait, and what comes more than two
+// lines above the display's first ViewPort is under the registers that
+// ViewPort loads. False when there is no memory for them.
+bool place_user_moves(Bus& b, u32 vp, i32 view_top, i32 display_top,
+                      const NothrowArray<Graphics::UserCopIns>& list,
+                      NothrowArray<UserMove>& out) {
+    const u32 map = b.r32(vp + ndk::vp_ColorMap);
+    const bool clip =
+        map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
+    const bool lace = (b.r16(vp + ndk::vp_Modes) & kModeLace) != 0;
+    const i32 height = sword(b, vp + ndk::vp_DHeight);
+    i32 beam = kFrameStart;
+    for (const Graphics::UserCopIns& ins : list) {
+        if (!ins.wait) {
+            if (out.size() >= kMostInstructions ||
+                !out.push_back(UserMove{beam, out.size(),
+                                        u32{ins.first & 0x1FEu} << 16 | ins.second})) {
+                return false;
+            }
+            continue;
+        }
+        const i32 row = static_cast<i16>(ins.first);
+        if (row >= kEndLine || (clip && row >= height)) {
+            break;
+        }
+        const i32 line = std::min(view_top + (lace ? (row + 1) >> 1 : row), kFrameLines - 1);
+        if (line >= display_top - 2) {
+            beam = std::max(beam, beam_at(line, ins.second));
+        }
+    }
+    return true;
 }
 
 struct Builder {
@@ -349,7 +400,6 @@ void Graphics::view_program_ended(void* ctx, u32 program) {
     drop(g.cop_lists_, gone);
     drop(g.retired_lists_, [&gone](const RetiredList& retired) { return gone(retired.list); });
     drop(g.user_cop_blocks_, gone);
-    drop(g.user_cop_lists_, gone);
 }
 
 // body of: MakeVPort make_vport
@@ -556,7 +606,6 @@ u32 Graphics::mrg_cop_body(u32 view) {
         u32 order;    // among the View's ViewPorts
         u32 vp;
         i32 view_top;
-        u32 moves;
     };
     NothrowArray<Part> parts;
     bool room = true;
@@ -574,7 +623,7 @@ u32 Graphics::mrg_cop_body(u32 view) {
         if (record->colours != 0) {
             const u32 count = std::min(b.r16(list + ndk::cl_Count), record->capacity);
             room = room && parts.push_back(Part{list, sword(b, list + ndk::cl_DyOffset), 0, count,
-                                                parts.size(), vp, record->top, 0});
+                                                parts.size(), vp, record->top});
         }
     }
     if (!made || !b.ok()) {
@@ -583,56 +632,85 @@ u32 Graphics::mrg_cop_body(u32 view) {
     std::sort(parts.begin(), parts.end(), [](const Part& one, const Part& other) {
         return one.top != other.top ? one.top < other.top : one.order < other.order;
     });
-    for (Part& part : parts) {
-        const u32 from = part.list + ndk::CopList_SIZEOF;
-        while (part.moves < part.count &&
-               b.r16(from + part.moves * ndk::CopIns_SIZEOF + ndk::ci_OpCode) ==
-                   ndk::COPPER_MOVE) {
-            ++part.moves;
-        }
+
+    NothrowArray<UserMove> user;
+    for (const Part& part : parts) {
+        NothrowArray<UserCopIns> list;
+        room = room && read_user_copper(part.vp, list) &&
+               place_user_moves(b, part.vp, part.view_top, parts[0].top, list, user);
     }
+    if (!room) {
+        return kMcopNoMem;
+    }
+    std::sort(user.begin(), user.end(), [](const UserMove& one, const UserMove& other) {
+        return one.beam != other.beam ? one.beam < other.beam : one.order < other.order;
+    });
 
     NothrowArray<u32> code;
     const auto put = [&code, &room](u32 instruction) {
         room = room && code.push_back(instruction);
     };
+    i32 beam = kFrameStart;
     bool past_255 = false;
-    const auto wait_for = [&put, &past_255](i32 line, u32 h) {
+    const auto wait_for = [&](i32 at) {
+        if (at <= beam) {
+            return;
+        }
+        beam = at;
         // The copper compares the beam's low 8 bits only: past line 255 it
         // first waits for that line's end.
-        if (line > 255 && !past_255) {
+        if (at >= beam_at(256) && !past_255) {
             put(0xFFDFFFFE);
             past_255 = true;
         }
-        put(((static_cast<u32>(line) & 0xFF) << 24) | ((h & 0xFF) << 16) | 0x0001FFFE);
+        put((static_cast<u32>(at) & 0xFFFF) << 16 | 0x0001FFFE);
+    };
+    // The programs' moves for a position come after the ViewPorts' own.
+    u32 taken = 0;
+    const auto user_moves_before = [&](i32 at) {
+        for (; taken < user.size() && user[taken].beam < at; ++taken) {
+            wait_for(user[taken].beam);
+            put(user[taken].move);
+        }
+    };
+    const auto go_to_line = [&](i32 line) {
+        user_moves_before(beam_at(line));
+        wait_for(beam_at(line));
     };
     const u32 planes_off = u32{CustomChips::BPLCON0} << 16 | kPlanesOff;
     // A View that shows nothing blanks the display.
     if (parts.empty()) {
         put(planes_off);
     }
-    // The wait that turns the ViewPort above off goes where its line falls
-    // among the user instructions, and not before it is known where the next
-    // ViewPort's registers have to load.
+    // The wait that turns the ViewPort above off, not written before it is
+    // known where the next one's registers have to load.
+    i32 off_line = -1;
     i32 last_top = 0;
-    i32 previous_off = -1;
-    for (u32 index = 0; index < parts.size(); ++index) {
-        Part& part = parts[index];
+    for (Part& part : parts) {
         const u32 from = part.list + ndk::CopList_SIZEOF;
         const u32 count = part.count;
         const auto word = [&b, from](u32 i, u32 field) {
             return b.r16(from + i * ndk::CopIns_SIZEOF + field);
         };
+        u32 moves = 0;
+        while (moves < count && word(moves, ndk::ci_OpCode) == ndk::COPPER_MOVE) {
+            ++moves;
+        }
         // The topmost ViewPort's registers load as the frame begins, so
         // that the border above it has its colour already.
-        if (index > 0 && previous_off >= 0) {
-            const i32 load =
-                std::max(part.top - static_cast<i32>(part.moves / kMovesPerLine + 1),
-                         last_top + 1);
-            wait_for(load, 0);
+        if (off_line >= 0) {
+            const i32 load = std::max(part.top - static_cast<i32>(moves / kMovesPerLine + 1),
+                                      last_top + 1);
+            if (off_line < load) {
+                go_to_line(off_line);
+                put(planes_off);
+            }
+            go_to_line(load);
+        } else {
+            user_moves_before(beam_at(0));
         }
         part.at = code.size();
-        i32 off_line = -1;
+        off_line = -1;
         for (u32 i = 0; i < count; ++i) {
             const u32 opcode = word(i, ndk::ci_OpCode);
             if (opcode == ndk::COPPER_MOVE) {
@@ -648,84 +726,18 @@ u32 Graphics::mrg_cop_body(u32 view) {
                 break;
             }
             if (line == 0) {
-                wait_for(part.top, 0);
+                go_to_line(part.top);
             } else {
                 off_line = part.top + line;
             }
         }
-        const bool has_next = index + 1 < parts.size();
-        i32 next_load = kFrameLines;
-        if (has_next) {
-            const Part& next = parts[index + 1];
-            next_load = std::max(next.top - static_cast<i32>(next.moves / kMovesPerLine + 1),
-                                 part.top + 1);
-        }
-        const bool off_valid =
-            off_line >= 0 && (has_next ? off_line < next_load : off_line < kFrameLines);
-        i32 stop_line = has_next ? next_load : kFrameLines;
-        bool user_clip = false;
-        if (part.vp != 0) {
-            const u32 map = b.r32(part.vp + ndk::vp_ColorMap);
-            if (map != 0) {
-                user_clip = (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
-            }
-        }
-        if (user_clip && off_line >= 0) {
-            stop_line = std::min(stop_line, off_line);
-        }
-        stop_line = std::min(stop_line, kFrameLines);
-        bool off_done = false;
-        const auto emit_off = [&]() {
-            if (!off_done && off_valid) {
-                wait_for(off_line, 0);
-                put(planes_off);
-                off_done = true;
-            }
-        };
-        if (part.vp != 0) {
-            u32 block = b.r32(part.vp + ndk::vp_UCopIns);
-            ListLoop blocks;
-            bool stopped = false;
-            while (block != 0 && !stopped && !blocks.met(block)) {
-                const UserCopBlock* record = user_cop_block(block);
-                if (record == nullptr) {
-                    break;
-                }
-                const u32 block_code = record->code;
-                const u32 block_capacity = record->capacity;
-                const u32 block_count =
-                    std::min<u32>(b.r16(block + ndk::cl_Count), block_capacity);
-                for (u32 i = 0; i < block_count && !stopped; ++i) {
-                    const u32 at_ins = block_code + i * ndk::CopIns_SIZEOF;
-                    const u32 opcode = b.r16(at_ins + ndk::ci_OpCode);
-                    const u32 first = b.r16(at_ins + ndk::ci_DestAddr);
-                    const u32 second = b.r16(at_ins + ndk::ci_DestData);
-                    if (opcode == ndk::COPPER_MOVE) {
-                        put((first & 0x1FE) << 16 | second);
-                        continue;
-                    }
-                    if (opcode != ndk::COPPER_WAIT) {
-                        stopped = true;
-                        break;
-                    }
-                    const i32 line = std::max(
-                        part.view_top + static_cast<i32>(static_cast<i16>(first)), part.top);
-                    if (line >= stop_line) {
-                        stopped = true;
-                        break;
-                    }
-                    if (off_valid && !off_done && line >= off_line) {
-                        emit_off();
-                    }
-                    wait_for(line, second);
-                }
-                block = b.r32(block + ndk::cl_Next);
-            }
-        }
-        emit_off();
-        previous_off = off_line;
         last_top = part.top;
     }
+    if (off_line >= 0 && off_line < kFrameLines) {
+        go_to_line(off_line);
+        put(planes_off);
+    }
+    user_moves_before(beam_at(kFrameLines));
     put(0xFFFFFFFE);
     if (!room) {
         return kMcopNoMem;
@@ -735,7 +747,7 @@ u32 Graphics::mrg_cop_body(u32 view) {
     }
 
     const u32 count = code.size();
-    if (count > 32767) {
+    if (count > kMostInstructions) {
         return kMcopNoMem;
     }
     const u32 old = b.r32(view + ndk::v_LOFCprList);
