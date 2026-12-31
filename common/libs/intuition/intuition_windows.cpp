@@ -1146,6 +1146,11 @@ void Intuition::detach_window(u32 window) {
         drop_custom_gadget();
     }
     if (string_.window == window) {
+        if (machine_ != nullptr && string_.gadget != 0) {
+            Bus b(*machine_);
+            b.w16(string_.gadget + ndk::gg_Flags,
+                  b.r16(string_.gadget + ndk::gg_Flags) & ~ndk::GFLG_SELECTED);
+        }
         string_ = ActiveString{};
     }
     drop_requests(window);

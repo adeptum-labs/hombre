@@ -31,6 +31,8 @@
 #include "libs/utility/utility.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -2452,15 +2454,32 @@ constexpr u16 kKeyA = 0x20;
 constexpr u16 kKeyB = 0x35;
 constexpr u16 kKeyC = 0x33;
 constexpr u16 kKeyX = 0x32;
+constexpr u16 kKeyQ = 0x10;
+constexpr u16 kKeyH = 0x25;
+constexpr u16 kKeyJ = 0x26;
+constexpr u16 kKeyM = 0x37;
 constexpr u16 kKey0 = 0x0A;
+constexpr u16 kKey1 = 0x01;
 constexpr u16 kKey2 = 0x02;
 constexpr u16 kKey4 = 0x04;
+constexpr u16 kKeyMinus = 0x0B;
 constexpr u16 kKeyBackspace = 0x41;
 constexpr u16 kKeyReturn = 0x44;
 constexpr u16 kKeyTab = 0x42;
 constexpr u16 kKeyEsc = 0x45;
+constexpr u16 kKeyDelete = 0x46;
+constexpr u16 kKeyHelp = 0x5F;
+constexpr u16 kKeyF1 = 0x50;
+constexpr u16 kKeyUpArrow = 0x4C;
+constexpr u16 kKeyDownArrow = 0x4D;
+constexpr u16 kKeyRight = 0x4E;
+constexpr u16 kKeyLeft = 0x4F;
 constexpr u16 kKeyUp = 0x80;
 constexpr u16 kShift = 0x0001;
+constexpr u16 kCtrl = 0x0008;
+constexpr u16 kAlt = 0x0010;
+constexpr u16 kLAmiga = 0x0040;
+constexpr u16 kRAmiga = 0x0080;
 
 // A key pressed and let go.
 void tap(GfxRig& r, u16 code, u16 qualifier = 0) {
@@ -2515,6 +2534,26 @@ u32 make_string(GfxRig& r, i32 top, u32 id, std::initializer_list<std::pair<u32,
     }
     const u32 gadget = r.result(Base::Intuition, intuition_lvo::NewObjectA);
     CHECK(gadget != 0);
+    return gadget;
+}
+
+u32 make_plain_string(GfxRig& r, i32 top, u32 max_chars) {
+    const u32 gadget = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 si = r.exec.raw_alloc(StringInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 buffer = r.exec.raw_alloc(max_chars, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 undo = r.exec.raw_alloc(max_chars, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(gadget != 0 && si != 0 && buffer != 0 && undo != 0);
+    r.put16(gadget + gg_LeftEdge, 20);
+    r.put16(gadget + gg_TopEdge, static_cast<u32>(top));
+    r.put16(gadget + gg_Width, 100);
+    r.put16(gadget + gg_Height, 12);
+    r.put16(gadget + gg_Flags, GFLG_GADGHCOMP);
+    r.put16(gadget + gg_Activation, GACT_RELVERIFY);
+    r.put16(gadget + gg_GadgetType, GTYP_STRGADGET);
+    r.put32(gadget + gg_SpecialInfo, si);
+    r.put32(si + si_Buffer, buffer);
+    r.put32(si + si_UndoBuffer, undo);
+    r.put16(si + si_MaxChars, max_chars);
     return gadget;
 }
 
@@ -2575,9 +2614,8 @@ void strgclass_edits_its_text_with_keys() {
     CHECK(text_of(r, gadget) == "ac");
 }
 
-// ActivateGadget puts the cursor at the end of the text. An integer
-// gadget ends with its number as the text shows it, without the zeros
-// in front.
+// ActivateGadget keeps the cursor where it is. An integer gadget ends with
+// its number as the text shows it, without the zeros in front.
 void an_integer_strgclass_ends_with_its_number() {
     GfxRig r;
     KeymapLibrary keymaps;
@@ -2585,12 +2623,15 @@ void an_integer_strgclass_ends_with_its_number() {
     r.intuition.set_keymap_library(&keymaps);
     const u32 window = open_window(r, IDCMP_IDCMPUPDATE | IDCMP_GADGETUP);
     const u32 gadget = make_string(r, 20, 4, {{STRINGA_LongVal, 0}});
+    const u32 si = r.get32(gadget + gg_SpecialInfo);
     add_gadget(r, window, gadget);
+    r.put16(si + si_BufferPos, 1);
     r.cpu().a[0] = gadget;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
     CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
     CHECK(r.intuition.gadget_has_keys());
+    CHECK_EQ(r.get16(si + si_BufferPos), 1u);
     tap(r, kKeyBackspace);
     tap(r, kKey0);
     tap(r, kKey0);
@@ -2600,7 +2641,6 @@ void an_integer_strgclass_ends_with_its_number() {
     CHECK(text_of(r, gadget) == "0042");
     tap(r, kKeyReturn);
     CHECK(text_of(r, gadget) == "42");
-    const u32 si = r.get32(gadget + gg_SpecialInfo);
     CHECK_EQ(r.get32(si + si_LongInt), 42u);
     const Typed heard = typed(r, window);
     CHECK(heard.ups == std::vector<u32>{0});
@@ -2626,6 +2666,7 @@ void strgclass_counts_the_text_its_buffer_holds() {
     const u32 si = r.get32(gadget + gg_SpecialInfo);
     CHECK_EQ(r.get16(si + si_NumChars), 3u);
     add_gadget(r, window, gadget);
+    r.put16(si + si_BufferPos, 3);
     r.cpu().a[0] = gadget;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
@@ -2659,9 +2700,8 @@ void strgclass_counts_the_text_its_buffer_holds() {
 }
 
 // Tab ends the editing and goes on to the next gadget of the tab cycle,
-// Shift-Tab back to the one before; Esc puts back the text it had, and a
-// click outside ends the editing for the click to go on, both without a
-// GADGETUP.
+// Shift-Tab back to the one before; Esc does nothing, and a click outside
+// ends the editing for the click to go on, both without a GADGETUP.
 void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
     GfxRig r;
     KeymapLibrary keymaps;
@@ -2694,12 +2734,12 @@ void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
     CHECK(text_of(r, first) == "ac");
     CHECK(text_of(r, second) == "b");
 
-    // Esc: the text it had when the editing began.
+    // Esc does nothing.
     tap(r, kKeyX);
     CHECK(text_of(r, first) == "acx");
     tap(r, kKeyEsc);
-    CHECK(!r.intuition.gadget_has_keys());
-    CHECK(text_of(r, first) == "a");
+    CHECK(r.intuition.gadget_has_keys());
+    CHECK(text_of(r, first) == "acx");
     // Only Shift-Tab was heard.
     heard = typed(r, window);
     CHECK(heard.ups == std::vector<u32>{0x09});
@@ -2717,10 +2757,163 @@ void strgclass_tab_cycles_and_esc_and_clicks_end_it() {
     CHECK(heard.ups.empty());
     CHECK(heard.updates.empty());
     tap(r, kKeyC);
-    CHECK(text_of(r, first).size() == 2u);
+    CHECK(text_of(r, first).size() == 4u);
     CHECK(text_of(r, second).find('c') != std::string::npos);
     tap(r, kKeyReturn);
     CHECK(typed(r, window).ups == std::vector<u32>{0});
+}
+
+// Raw keys edit a plain string gadget and a strgclass as 3.1 does: cursor,
+// Backspace and Del with Shift, control codes, Right Amiga X and Q, other
+// Amiga letters, Alt, the keys that do nothing, full and integer beeps,
+// NumChars, LongInt and the selected flag.
+void string_gadgets_edit_raw_keys_as_31_does() {
+    struct RawCase {
+        const char* start;
+        u32 cursor;
+        u16 key;
+        u16 qualifier;
+        const char* text;
+        u32 after;
+        u32 beeps;
+        bool long_int = false;
+        i32 value = 0;
+    };
+    const RawCase cases[] = {
+        {"abcd", 2, kKeyLeft, kShift, "abcd", 0, 0},
+        {"abcd", 2, kKeyRight, kShift, "abcd", 4, 0},
+        {"abcd", 2, kKeyLeft, 0, "abcd", 1, 0},
+        {"abcd", 2, kKeyRight, 0, "abcd", 3, 0},
+        {"abcd", 0, kKeyLeft, 0, "abcd", 0, 0},
+        {"abcd", 4, kKeyRight, 0, "abcd", 4, 0},
+        {"abcd", 2, kKeyBackspace, 0, "acd", 1, 0},
+        {"abcd", 0, kKeyBackspace, 0, "abcd", 0, 0},
+        {"abcd", 1, kKeyDelete, 0, "acd", 1, 0},
+        {"abcd", 4, kKeyDelete, 0, "abcd", 4, 0},
+        {"abcd", 2, kKeyBackspace, kShift, "cd", 0, 0},
+        {"abcd", 2, kKeyDelete, kShift, "ab", 2, 0},
+        {"abcd", 2, kKeyH, kCtrl, "acd", 1, 0},
+        {"abcd", 2, kKeyX, kCtrl, "", 0, 0},
+        {"abcd", 2, kKeyJ, kCtrl, "abcd", 2, 0},
+        {"abcd", 2, kKeyX, kRAmiga, "", 0, 0},
+        {"abcd", 2, kKeyX, kLAmiga, "abxcd", 3, 0},
+        {"abcd", 2, kKeyA, kRAmiga, "abacd", 3, 0},
+        {"abcd", 2, kKeyEsc, 0, "abcd", 2, 0},
+        {"abcd", 2, kKeyHelp, 0, "abcd", 2, 0},
+        {"abcd", 2, kKeyF1, 0, "abcd", 2, 0},
+        {"abcd", 2, kKeyUpArrow, 0, "abcd", 2, 0},
+        {"abcd", 2, kKeyDownArrow, 0, "abcd", 2, 0},
+        {"abcd", 2, kKeyTab, 0, "abcd", 2, 0},
+        {"abcde", 5, kKeyA, 0, "abcde", 5, 1},
+        {"cd", 1, kKeyA, 0, "cad", 2, 0},
+        {"12", 2, kKey4, 0, "124", 3, 0, true, 124},
+        {"12", 1, kKeyA, 0, "12", 1, 1, true, 12},
+        {"12", 1, kKeyMinus, 0, "12", 1, 1, true, 12},
+        {"", 0, kKeyMinus, 0, "-", 1, 0, true, 0},
+        {"-1", 0, kKeyMinus, 0, "-1", 0, 1, true, -1},
+        {"-1", 2, kKeyMinus, 0, "-1", 2, 1, true, -1},
+        {"-", 1, kKey1, 0, "-1", 2, 0, true, -1},
+    };
+    for (const bool strgclass : {false, true}) {
+        GfxRig r;
+        KeymapLibrary keymaps;
+        CHECK(keymaps.init(r.machine, r.exec));
+        r.intuition.set_keymap_library(&keymaps);
+        const u32 window = open_window(r, 0);
+        const u32 gadget =
+            strgclass ? make_string(r, 20, 1, {{STRINGA_MaxChars, 6}})
+                      : make_plain_string(r, 20, 6);
+        add_gadget(r, window, gadget);
+        const u32 si = r.get32(gadget + gg_SpecialInfo);
+        const u32 buffer = r.get32(si + si_Buffer);
+        const u16 base_activation = r.get16(gadget + gg_Activation);
+        constexpr u32 kPatch = kData + 0x4000;
+        constexpr u32 kBeeps = kData + 0x4100;
+        const u16 patch[] = {0x52B9, static_cast<u16>(kBeeps >> 16),
+                             static_cast<u16>(kBeeps), 0x4E75};
+        for (u32 i = 0; i < 4; ++i) {
+            r.put16(kPatch + i * 2, patch[i]);
+        }
+        r.jit.flush();
+        r.cpu().a[1] = r.base(Base::Intuition);
+        r.cpu().a[0] = 0u - intuition_lvo::DisplayBeep;
+        r.cpu().d[0] = kPatch;
+        CHECK(r.result(Base::Exec, exec_lvo::SetFunction) != 0);
+        const auto active = [&] {
+            return strgclass ? r.intuition.gadget_has_keys() : r.intuition.string_active();
+        };
+        const auto load = [&](const char* text, u32 cursor, bool long_int) {
+            r.str(buffer, text);
+            r.put16(si + si_NumChars, static_cast<u32>(std::strlen(text)));
+            r.put16(si + si_BufferPos, cursor);
+            r.put16(si + si_DispPos, 0);
+            r.put32(si + si_LongInt, static_cast<u32>(std::atoi(text)));
+            r.put16(gadget + gg_Activation, base_activation | (long_int ? GACT_LONGINT : 0));
+            if (!active()) {
+                r.cpu().a[0] = gadget;
+                r.cpu().a[1] = window;
+                r.cpu().a[2] = 0;
+                CHECK(r.result(Base::Intuition, intuition_lvo::ActivateGadget) != 0);
+            }
+            CHECK(active());
+            CHECK((r.get16(gadget + gg_Flags) & GFLG_SELECTED) != 0);
+        };
+        for (const RawCase& c : cases) {
+            load(c.start, c.cursor, c.long_int);
+            r.put32(kBeeps, 0);
+            tap(r, c.key, c.qualifier);
+            CHECK(text_of(r, gadget) == c.text);
+            CHECK_EQ(r.get16(si + si_NumChars), static_cast<u32>(std::strlen(c.text)));
+            CHECK_EQ(r.get16(si + si_BufferPos), c.after);
+            CHECK_EQ(r.get32(kBeeps), c.beeps);
+            CHECK(active());
+            CHECK((r.get16(gadget + gg_Flags) & GFLG_SELECTED) != 0);
+            if (c.long_int) {
+                CHECK_EQ(r.get32(si + si_LongInt), static_cast<u32>(c.value));
+            }
+        }
+
+        // Alt gives what the keymap gives: 1 with Alt is a superscript one.
+        load("ab", 1, false);
+        r.put32(kBeeps, 0);
+        tap(r, kKey1, kAlt);
+        CHECK(r.read_str(buffer) == std::string("a\xB9" "b"));
+        CHECK_EQ(r.get16(si + si_BufferPos), 2u);
+        CHECK_EQ(r.get32(kBeeps), 0u);
+
+        // Return ends the editing and clears the selected look.
+        tap(r, kKeyReturn);
+        CHECK(!active());
+        CHECK_EQ(r.get16(gadget + gg_Flags) & GFLG_SELECTED, 0u);
+
+        // Right Amiga-Q restores the text of activation, cursor at 0.
+        load("abc", 1, false);
+        tap(r, kKeyA);
+        CHECK(text_of(r, gadget) == "aabc");
+        r.put32(kBeeps, 0);
+        tap(r, kKeyQ, kRAmiga);
+        CHECK(text_of(r, gadget) == "abc");
+        CHECK_EQ(r.get16(si + si_BufferPos), 0u);
+        CHECK_EQ(r.get32(kBeeps), 0u);
+        tap(r, kKeyX, kRAmiga);
+        CHECK(text_of(r, gadget).empty());
+        tap(r, kKeyQ, kRAmiga);
+        CHECK(text_of(r, gadget) == "abc");
+        CHECK_EQ(r.get16(si + si_BufferPos), 0u);
+
+        // Ctrl-M ends the editing; Tab without tab cycling does nothing.
+        tap(r, kKeyM, kCtrl);
+        CHECK(!active());
+        CHECK_EQ(r.get16(gadget + gg_Flags) & GFLG_SELECTED, 0u);
+        CHECK(text_of(r, gadget) == "abc");
+        load("ab", 1, false);
+        tap(r, kKeyTab);
+        CHECK(active());
+        CHECK(text_of(r, gadget) == "ab");
+        CHECK_EQ(r.get16(si + si_BufferPos), 1u);
+        tap(r, kKeyReturn);
+        CHECK(!active());
+    }
 }
 
 // A gadget that passes the input on as soon as it gets it, a thousand
@@ -3693,6 +3886,7 @@ int main() {
     an_integer_strgclass_ends_with_its_number();
     strgclass_counts_the_text_its_buffer_holds();
     strgclass_tab_cycles_and_esc_and_clicks_end_it();
+    string_gadgets_edit_raw_keys_as_31_does();
     gadgets_passing_the_input_round_each_get_it_once();
     a_gadget_made_active_during_a_hit_test_keeps_the_input();
     activate_gadget_moves_the_input_from_the_active_gadget();

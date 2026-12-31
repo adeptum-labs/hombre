@@ -867,7 +867,8 @@ void a_click_intuition_takes_is_not_reported() {
     // The end of no requester leaves a window's gadget be.
     q.end(0);
     CHECK(r.intuition.string_active());
-    r.intuition.string_key(0x1B);
+    r.intuition.string_key('\r');
+    q.hears(IDCMP_GADGETUP, gad, 0);
 
     q.request(q.req);
     q.hears(RequesterRig::kReqSet, 0);
@@ -1455,7 +1456,8 @@ void activate_gadget_reaches_the_newest_requester() {
     q.hears_nothing();
     q.type("z");
     CHECK(r.read_str(q.buffer[0]) == "zabc");
-    q.type("\x1B");
+    q.type("\n");
+    q.hears(IDCMP_GADGETUP, q.text[0], 0);
 
     const u32 second = kBuffer + 0x180;
     r.cpu().a[0] = second;

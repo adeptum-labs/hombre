@@ -1771,9 +1771,17 @@ private:
     bool hit_string_gadget(native::Bus& b, u32 window, i32 x, i32 y);
     void string_cursor_to(native::Bus& b, u32 gadget, u32 window, i32 x);
     void end_string(bool verify, u16 code);
+    // Edits a plain string gadget with a raw key as 3.1 does.
+    void string_raw_key(u16 code, u16 qualifier);
+    // Edits a string gadget with a raw key: the cursor, Backspace and Del
+    // with Shift, Right Amiga with X and Q, control codes, and the keymap.
+    StringKey edit_raw(native::Bus& b, u32 gadget, u32 window, u32 info, u32 event, u16 code,
+                       u16 qualifier);
     // Edits a string gadget with a typed byte, through the hook of
-    // SetEditHook when a program has set one.
-    StringKey edit_key(native::Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte);
+    // SetEditHook when a program has set one. A beep the key asks for is
+    // put in beep when it is given, else done here.
+    StringKey edit_key(native::Bus& b, u32 gadget, u32 info, u32 event, u8& csi, u8 byte,
+                       bool* beep = nullptr);
     // What Intuition's own editing hook does with a key.
     static u32 default_edit_hook(void* ctx, u32 hook, u32 work, u32 command);
     Rect string_text_box(native::Bus& b, u32 window, u32 gadget);

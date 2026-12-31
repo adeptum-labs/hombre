@@ -355,19 +355,14 @@ bool window_takes_typing() {
            intuition.string_active() || intuition.gadget_has_keys();
 }
 
-// A typed byte of a key that is no Ctrl combination: a string gadget being
-// edited takes it, else the active console unless its window reads keys as
-// IDCMP messages. An active BOOPSI gadget takes the raw key instead, so the
-// byte goes nowhere.
+// A typed byte of a key that is no Ctrl combination: the active console,
+// unless its window reads keys as IDCMP messages. A gadget being edited
+// takes the raw key instead, so the byte goes nowhere.
 void deliver_typed(Console& c, const u8* chars, usize count, bool window_reads_keys) {
-    if (intuition.gadget_has_keys()) {
+    if (intuition.gadget_has_keys() || intuition.string_active()) {
         return;
     }
-    if (intuition.string_active()) {
-        for (usize k = 0; k < count; ++k) {
-            intuition.string_key(chars[k]);
-        }
-    } else if (!window_reads_keys) {
+    if (!window_reads_keys) {
         for (usize k = 0; k < count; ++k) {
             handle_decoded_byte(c, chars[k]);
         }
@@ -617,7 +612,13 @@ void input_event(void*, const InputEventData& e) {
         }
         u8 seq[KeyDecoder::kMaxBytesPerKey];
         const usize count = KeyDecoder::decode(usage, modifiers, false, seq);
-        deliver_typed(c, seq, count, active_window_reads_keys());
+        if (!intuition.gadget_has_keys() && intuition.string_active()) {
+            for (usize k = 0; k < count; ++k) {
+                intuition.string_key(seq[k]);
+            }
+        } else {
+            deliver_typed(c, seq, count, active_window_reads_keys());
+        }
         return;
     }
     if (e.ie_class == ndk::IECLASS_RAWKEY) {
@@ -647,8 +648,8 @@ void input_event(void*, const InputEventData& e) {
             const usize count = raw_key_bytes(code, qualifier, seq);
             deliver_typed(c, seq, count, window_reads_keys);
         }
-        if (command || intuition.gadget_has_keys() ||
-            (window_reads_keys && !intuition.string_active())) {
+        if (command || window_reads_keys || intuition.gadget_has_keys() ||
+            intuition.string_active()) {
             intuition.raw_key(code, qualifier);
         }
         return;
@@ -864,8 +865,8 @@ void poll_keys() {
         } else if (!command) {
             deliver_typed(c, chars, count, window_reads_keys);
         }
-        const bool to_window = intuition.gadget_has_keys() ||
-                               (window_reads_keys && !intuition.string_active());
+        const bool to_window =
+            intuition.gadget_has_keys() || intuition.string_active() || window_reads_keys;
         for (usize k = 0; k < event_count; ++k) {
             if (to_window || commands[k]) {
                 intuition.raw_key(events[k].code, events[k].qualifier);

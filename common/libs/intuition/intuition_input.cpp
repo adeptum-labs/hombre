@@ -36,6 +36,7 @@ namespace {
 // struct InputEvent (devices/inputevent.h) and the mouse codes a custom
 // gadget gets.
 constexpr u32 IEQUALIFIER_RBUTTON = 0x2000;
+constexpr u16 kRawF12 = 0x6F;
 
 }
 
@@ -1327,14 +1328,27 @@ void Intuition::raw_key_now(u16 code, u16 qualifier) {
         }
     }
     // An active BOOPSI gadget takes every key but those that change the
-    // screen in front, as a string gadget edits with them.
-    if (custom_.gadget != 0 && window_open(custom_.window) && !is_screen_key(code, qualifier)) {
+    // screen in front and F12, as a string gadget edits with them.
+    const bool reserved_key =
+        is_screen_key(code, qualifier) || (code & ~IECODE_UP_PREFIX) == kRawF12;
+    if (custom_.gadget != 0 && window_open(custom_.window) && !reserved_key) {
         Bus b(*machine_);
         const u32 gadget = custom_.gadget;
         const u32 window = custom_.window;
         const u32 requester = gadget_request(b, window, gadget).requester;
         custom_input(b, mouse_x_, mouse_y_, code, qualifier, IECLASS_RAWKEY);
         if ((code & IECODE_UP_PREFIX) == 0 && custom_.gadget != gadget) {
+            swallow_up_ = SwallowUp{static_cast<u16>(code), window, requester};
+        }
+        return;
+    }
+    if (string_.gadget != 0 && window_open(string_.window) && !reserved_key) {
+        const u32 gadget = string_.gadget;
+        const u32 window = string_.window;
+        Bus b(*machine_);
+        const u32 requester = gadget_request(b, window, gadget).requester;
+        string_raw_key(code, qualifier);
+        if ((code & IECODE_UP_PREFIX) == 0 && string_.gadget != gadget) {
             swallow_up_ = SwallowUp{static_cast<u16>(code), window, requester};
         }
         return;

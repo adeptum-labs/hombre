@@ -15303,7 +15303,7 @@ void a_string_gadget_measures_its_own_font() {
     CHECK_EQ(window_pixel(r, window, 20 + 3 * 7, 20), 3u);
     CHECK_EQ(window_pixel(r, window, 20 + 3 * 7 + 6, 32), 3u);
     CHECK_EQ(window_pixel(r, window, 20 + 4 * 7, 20), 0u);
-    r.intuition.string_key(0x1B);
+    r.intuition.string_key('\r');
 
     // In a box four cells wide the cursor after the text leaves room for
     // the last three characters.
@@ -15314,7 +15314,7 @@ void a_string_gadget_measures_its_own_font() {
     r.cpu().a[2] = 0;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
     CHECK_EQ(r.get16(si + si_DispPos), 3u);
-    r.intuition.string_key(0x1B);
+    r.intuition.string_key('\r');
     r.intuition.close_window(window);
 
     // Without a StringExtend the font is the one of the window's titles.
@@ -15378,15 +15378,20 @@ void a_string_gadget_is_edited_from_the_keyboard() {
     CHECK_EQ(r.get32(msg + im_IAddress), gad);
     reply_msg(r, msg);
 
-    // ActivateGadget starts the editing again; Esc ends it with no word.
+    // ActivateGadget starts the editing again; Return ends it with GADGETUP.
     r.cpu().a[0] = gad;
     r.cpu().a[1] = window;
     r.cpu().a[2] = 0;
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::ActivateGadget), 1u);
     CHECK(r.intuition.string_active());
-    r.intuition.string_key(0x1B);
+    r.intuition.string_key('\r');
     CHECK(!r.intuition.string_active());
-    CHECK_EQ(get_msg(r, port), 0u);
+    const u32 ended = get_msg(r, port);
+    CHECK(ended != 0);
+    CHECK_EQ(r.get32(ended + im_Class), IDCMP_GADGETUP);
+    CHECK_EQ(r.get16(ended + im_Code), 0u);
+    CHECK_EQ(r.get32(ended + im_IAddress), gad);
+    reply_msg(r, ended);
     // Tab does nothing without GFLG_TABCYCLE. With it Tab with Shift, which
     // types CSI Z, ends the editing as Tab does.
     r.cpu().a[0] = gad;

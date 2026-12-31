@@ -2114,6 +2114,8 @@ void Intuition::forget_strg_editing(u32 gadget) {
             const u32 state = b.r32(data + strg_State);
             if (b.ok()) {
                 b.w32(data + strg_State, state & ~(kStrgEditing | kStrgKept));
+                b.w16(gadget + ndk::gg_Flags,
+                      b.r16(gadget + ndk::gg_Flags) & ~ndk::GFLG_SELECTED);
             }
             return;
         }
