@@ -1318,7 +1318,8 @@ void Intuition::raw_key_now(u16 code, u16 qualifier) {
     // while its requester stays up, or when it was a window gadget.
     if ((code & IECODE_UP_PREFIX) == 0) {
         swallow_up_ = SwallowUp{};
-    } else if (swallow_up_.code == (code & ~IECODE_UP_PREFIX)) {
+    } else if (swallow_up_.window != 0 &&
+               swallow_up_.code == (code & ~IECODE_UP_PREFIX)) {
         Bus b(*machine_);
         Block block;
         const bool held = swallow_up_.requester == 0 ||

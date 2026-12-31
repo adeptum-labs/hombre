@@ -2783,6 +2783,16 @@ void a_return_key_up_follows_its_requester() {
     }
 }
 
+// The key with raw code 0 is released to its window like any other.
+void the_first_raw_key_is_released_to_the_window() {
+    RequesterRig q(IDCMP_RAWKEY);
+    q.r.intuition.raw_key(0, 0);
+    q.hears(IDCMP_RAWKEY, 0, 0);
+    q.r.intuition.raw_key(0x80, 0);
+    q.hears(IDCMP_RAWKEY, 0, 0x80);
+    q.hears_nothing();
+}
+
 u32 attach_held_spy_gadget(RequesterRig& q, InputSpy& spy, const char* name) {
     const u32 gadget = spy_gadget(
         q, spy, name,
@@ -3229,6 +3239,7 @@ int main() {
     a_disabled_custom_gadget_is_asked_but_not_activated();
     activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown();
     a_return_key_up_follows_its_requester();
+    the_first_raw_key_is_released_to_the_window();
     a_task_waits_to_end_its_requester_while_a_gadget_is_held();
     a_task_waits_to_request_while_a_gadget_is_held();
     a_task_waits_to_end_its_requester_while_a_boolean_is_held();
