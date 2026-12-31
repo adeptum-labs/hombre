@@ -222,8 +222,11 @@ bool Intuition::activate_string_body(u32 gadget, u32 window) {
     const bool again = string_.gadget == gadget;
     string_ = ActiveString{window, gadget, 0};
     strg_count_text(b, si);
-    save_undo(b, si);
-    b.w16(si + ndk::si_UndoPos, b.r16(si + ndk::si_BufferPos));
+    // A click in the gadget being edited only moves the cursor.
+    if (!again) {
+        save_undo(b, si);
+        b.w16(si + ndk::si_UndoPos, b.r16(si + ndk::si_BufferPos));
+    }
     b.w16(gadget + ndk::gg_Flags, b.r16(gadget + ndk::gg_Flags) | ndk::GFLG_SELECTED);
     const WindowRecord* rec = find_window_record(window);
     if (rec != nullptr) {

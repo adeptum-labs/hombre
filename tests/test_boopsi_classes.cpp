@@ -2957,6 +2957,16 @@ void string_gadgets_edit_raw_keys_as_31_does() {
         CHECK(text_of(r, gadget) == "abc");
         CHECK_EQ(r.get16(si + si_BufferPos), 0u);
 
+        // A click in the gadget meanwhile keeps the text to restore.
+        tap(r, kKeyX);
+        CHECK(text_of(r, gadget) == "xabc");
+        r.intuition.pointer_event(71, 75, 1, 1, 0, true);
+        r.intuition.pointer_event(71, 75, 0, 0, 1, false);
+        CHECK(active());
+        CHECK_EQ(r.get16(si + si_BufferPos), 0u);
+        tap(r, kKeyQ, kRAmiga);
+        CHECK(text_of(r, gadget) == "abc");
+
         // Ctrl-M ends the editing; Tab without tab cycling does nothing.
         tap(r, kKeyM, kCtrl);
         CHECK(!active());
