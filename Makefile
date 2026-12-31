@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -821,6 +821,7 @@ check: image image-nokernel $(FAULT_TESTS:%=image-fault%) $(TEST_DISK) $(TEST_HD
 	$(MAKE) --no-print-directory check-avail
 	$(MAKE) --no-print-directory check-direct-draw
 	$(MAKE) --no-print-directory check-pal-display
+	$(MAKE) --no-print-directory check-ucop
 	$(MAKE) --no-print-directory check-failsafe
 	$(MAKE) --no-print-directory check-onecore
 	$(MAKE) --no-print-directory check-sad-log
@@ -2110,6 +2111,24 @@ check-view: image $(TEST_DISK)
 	    --keys "v i e w t e s t spc l ret" --absent "panic:" \
 	    "display: chip set shown" "m68k: C:viewtest returned 0" \
 	    "display: copper given back for an ended program" "display: front screen back"
+
+# Runs ucoptest from the shell on one and four processors: the screen it
+# opens shows a user copper gradient in four 64-line colour bands, and a
+# screendump shows red, green, blue and yellow at a row of each band
+# (tools/ppm_colours.py).
+UCOP_SHOT := $(BUILD)/ucoptest
+
+check-ucop: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(UCOP_SHOT).ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "u c o p t e s t ret" \
+	        --hmp-after "ucoptest: gradient" "screendump $(UCOP_SHOT).ppm" \
+	        --absent "panic:" --absent "ucoptest: failed" \
+	        "ucoptest: gradient" "m68k: C:ucoptest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(UCOP_SHOT).ppm \
+	        FF0000@100,32 00FF00@100,160 0000FF@100,288 FFFF00@100,416 || exit 1; \
+	done
 
 # Holds X down for a second and a half in the shell, on a PS/2 and on a USB
 # keyboard, and enters the line once the key is up: it has to hold the
@@ -4347,7 +4366,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay
+                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
