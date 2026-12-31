@@ -26,6 +26,7 @@
 #include "../common/bit_spread.hpp"
 #include "../common/display_fit.hpp"
 #include "../common/libs/gfx.hpp"
+#include "../common/libs/copper_painter.hpp"
 #include "../common/pixel_format.hpp"
 #include "../common/libs/native.hpp"
 #include "../common/libs/pointer_paint.hpp"
@@ -1774,15 +1775,17 @@ private:
             return true;
         }
         const u32 count = static_cast<u32>(last_x - first_x + 1);
-        u32 copper_next = 0;
+        if (copper != nullptr) {
+            painter_.start(*copper, fmt, palette);
+        }
         for (i32 y = first_y; y <= last_y && !covered_; ++y) {
-            if (copper != nullptr) {
-                apply_copper(copper, palette, static_cast<u32>(y), copper_next);
-            }
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
                 continue;
+            }
+            if (copper != nullptr) {
+                painter_.to_row(static_cast<u32>(y));
             }
             const u8* src = b.bytes_at(pixels + static_cast<u32>(y) * bytes_per_row +
                                            static_cast<u32>(first_x) * step,
@@ -1790,7 +1793,12 @@ private:
             if (src == nullptr) {
                 return false;
             }
-            row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
+            if (copper != nullptr) {
+                painter_.paint(src, static_cast<u32>(first_x), 0, 0xFF, 0,
+                               static_cast<u32>(first_x), count, row_);
+            } else {
+                row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
+            }
             if (flash && fmt != PixFmt::Lut8) {
                 for (u32 i = 0; i < count; ++i) {
                     row_[static_cast<u32>(first_x) + i] ^= 0xFFFFFFu;
@@ -2057,6 +2065,8 @@ private:
     u32 home_height_ = 0;
     ModeSwitch mode_switch_ = nullptr;
     u32 row_[kMaxModeWidth]{};
+    // Only who holds the display uses the painter.
+    CopperPainter painter_{};
     // One host row of the box as the framebuffer holds it, without and with
     // the pointer.
     u32 plain_[kMaxBoxWidth]{};

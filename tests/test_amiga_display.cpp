@@ -253,31 +253,55 @@ private:
     Machine m_;
 };
 
-// Guest memory holding the Screen of a deep ARGB32 screen of width by
-// height, its pixels at kPlaneBase all black.
+// Guest memory holding the Screen of a deep screen of width by height in
+// fmt, its pixels at kPlaneBase all black.
 class DeepGuest {
 public:
-    DeepGuest(u32 width, u32 height) : width_(width), memory_(kMemoryBytes, kGuardByte) {
+    explicit DeepGuest(u32 width, u32 height, PixFmt fmt = PixFmt::Argb32)
+        : width_(width), fmt_(fmt), memory_(kMemoryBytes, kGuardByte) {
         m_.cpu = CpuState{};
         m_.mem = GuestMemory{memory_.data(), kMemoryBytes};
         m_.jit = nullptr;
-        std::memset(memory_.data() + kPlaneBase, 0, width * 4 * height);
+        const u32 step = bytes_per_pixel(fmt_);
+        std::memset(memory_.data() + kPlaneBase, 0, width * step * height);
         put16(kScreen + ndk::sc_Width, width);
         put16(kScreen + ndk::sc_Height, height);
-        put16(kScreen + ndk::sc_BitMap + ndk::bm_BytesPerRow, width * 4);
+        put16(kScreen + ndk::sc_BitMap + ndk::bm_BytesPerRow, width * step);
         put16(kScreen + ndk::sc_BitMap + ndk::bm_Rows, height);
-        put8(kScreen + ndk::sc_BitMap + ndk::bm_Depth, 24);
+        put8(kScreen + ndk::sc_BitMap + ndk::bm_Depth, colour_bits(fmt_));
         put32(kScreen + ndk::sc_BitMap + ndk::bm_Planes, kPlaneBase);
         put32(kScreen + ndk::sc_ViewPort + ndk::vp_ColorMap, kColourMap);
+        put8(kColourMap + ndk::cm_Flags, 0);
         put8(kColourMap + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
         put16(kColourMap + ndk::cm_Count, 256);
         put32(kColourMap + ndk::cm_ColorTable, kColourTable);
         put32(kColourMap + ndk::cm_LowColorBits, kLowColourTable);
+        for (u32 pen = 0; pen < 256; ++pen) {
+            set_rgb24(pen, 0);
+        }
     }
 
     Machine& machine() { return m_; }
 
-    void set_pixel(u32 x, u32 y, u32 argb) { put32(kPlaneBase + (y * width_ + x) * 4, argb); }
+    void set_pixel(u32 x, u32 y, u32 value) {
+        store_pixel(fmt_, memory_.data() + kPlaneBase + (y * width_ + x) * bytes_per_pixel(fmt_),
+                    value);
+    }
+
+    void set_rgb24(u32 pen, u32 rgb) {
+        const u32 r = (rgb >> 16) & 0xFF;
+        const u32 g = (rgb >> 8) & 0xFF;
+        const u32 b = rgb & 0xFF;
+        put16(kColourTable + pen * 2, ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+        put16(kLowColourTable + pen * 2, ((r & 0xF) << 8) | ((g & 0xF) << 4) | (b & 0xF));
+    }
+
+    // Copies the screen to at with height rows, showing the same pixels.
+    void copy_screen(u32 at, u32 height) {
+        std::memcpy(memory_.data() + at, memory_.data() + kScreen, ndk::Screen_SIZEOF);
+        put16(at + ndk::sc_Height, height);
+        put16(at + ndk::sc_BitMap + ndk::bm_Rows, height);
+    }
 
     // Points the screen's pixels outside the memory.
     void lose_pixels() {
@@ -286,7 +310,7 @@ public:
 
     // Gives the bitmap rows too short for the screen's width.
     void shorten_rows() {
-        put16(kScreen + ndk::sc_BitMap + ndk::bm_BytesPerRow, width_ * 2);
+        put16(kScreen + ndk::sc_BitMap + ndk::bm_BytesPerRow, width_ * bytes_per_pixel(fmt_) / 2);
     }
 
 private:
@@ -301,6 +325,7 @@ private:
     }
 
     u32 width_;
+    PixFmt fmt_;
     std::vector<u8> memory_;
     Machine m_;
 };
@@ -3689,6 +3714,198 @@ void each_screen_has_its_own_copper_colours() {
     CHECK(fb.guards_intact());
 }
 
+DisplayState single_deep_state(PixFmt fmt) {
+    DisplayState state{};
+    state.mode_width = 320;
+    state.mode_height = 200;
+    state.mode_deep = true;
+    state.mode_fmt = fmt;
+    state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 0, 320, 200, true, fmt};
+    state.shown_count = 1;
+    return state;
+}
+
+u32 deep_pixel(PixFmt fmt, u32 pen, u32 rgb) {
+    if (fmt == PixFmt::Lut8) {
+        return pen;
+    }
+    return encode_rgb(fmt, static_cast<u8>(rgb >> 16), static_cast<u8>(rgb >> 8),
+                      static_cast<u8>(rgb));
+}
+
+void white_deep_screen(DeepGuest& guest, PixFmt fmt) {
+    guest.set_rgb24(1, 0xFFFFFF);
+    const u32 white = deep_pixel(fmt, 1, 0xFFFFFF);
+    for (u32 y = 0; y < 200; ++y) {
+        for (u32 x = 0; x < 320; ++x) {
+            guest.set_pixel(x, y, white);
+        }
+    }
+}
+
+void deep_copper_whole_row_colour_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(0, 49), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 50), 0x00FF00u);
+        CHECK_EQ(fb.pixel(319, 50), 0x00FF00u);
+        CHECK_EQ(fb.pixel(0, 199), 0x00FF00u);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
+void deep_copper_mid_line_change_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        CopperTable table = copper_table({{20, 1, false, 0x0000FF, 75}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(74, 20), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(75, 20), 0x0000FFu);
+        CHECK_EQ(fb.pixel(319, 20), 0x0000FFu);
+        CHECK_EQ(fb.pixel(75, 19), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 21), 0x0000FFu);
+        CHECK_EQ(fb.pixel(75, 21), 0x0000FFu);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
+void deep_copper_refresh_of_one_row_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 60, 319, 60});
+        CHECK_EQ(fb.pixel(0, 60), 0x00FF00u);
+        CHECK_EQ(fb.pixel(319, 60), 0x00FF00u);
+        CHECK_EQ(fb.pixel(0, 59), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 61), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 50), 0xFFFFFFu);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+    }
+}
+
+void deep_copper_list_on_the_back_screen_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        guest.copy_screen(kScreen2, 200);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, 100, 320, 200, true, fmt};
+        state.shown[1] = ShownScreen{kScreen2, kScreen2 + ndk::sc_BitMap, 0, 320, 200, true, fmt};
+        state.shown_count = 2;
+        display.follow_pointer_shape(state);
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen2, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(0, 49), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 50), 0x00FF00u);
+        CHECK_EQ(fb.pixel(0, 99), 0x00FF00u);
+        CHECK_EQ(fb.pixel(0, 100), 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 199), 0xFFFFFFu);
+        CHECK(swap_copper(display, kScreen2, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
+void deep_copper_flash_inverts_the_list_colour_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        state.shown[0].flash = true;
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        const u32 expected = fmt == PixFmt::Lut8 ? 0x00FF00u : (0x00FF00u ^ 0xFFFFFFu);
+        CHECK_EQ(fb.pixel(0, 50), expected);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+    }
+}
+
+void deep_copper_pointer_keeps_its_colours_for_each_format() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        white_deep_screen(guest, fmt);
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        display.move_pointer(guest.machine(), kScreen, 10, 50);
+        display.set_pointer_visible(guest.machine(), kScreen, true);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK_EQ(fb.pixel(10, 50), 0x00E04040u);
+        CHECK_EQ(fb.pixel(11, 52), 0x00000000u);
+        CHECK_EQ(fb.pixel(40, 50), 0x00FF00u);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        CHECK(fb.guards_intact());
+    }
+}
+
+void deep_screens_without_a_table_show_their_pixels_as_before() {
+    for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
+        Screen fb(320, 200, 320 * 4, kBgrx);
+        DeepGuest guest(320, 200, fmt);
+        guest.set_rgb24(1, 0xFFFFFF);
+        guest.set_rgb24(2, 0xFF0000);
+        const u32 white = deep_pixel(fmt, 1, 0xFFFFFF);
+        const u32 red = deep_pixel(fmt, 2, 0xFF0000);
+        for (u32 y = 0; y < 200; ++y) {
+            for (u32 x = 0; x < 320; ++x) {
+                guest.set_pixel(x, y, ((x / 16 + y / 16) & 1) != 0 ? red : white);
+            }
+        }
+        AmigaDisplay display;
+        display.init(fb.framebuffer());
+        DisplayState state = single_deep_state(fmt);
+        display.follow_pointer_shape(state);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        const std::vector<u8> before = fb.snapshot();
+        CopperTable table = copper_table({{50, 1, false, 0x00FF00}});
+        CHECK(swap_copper(display, kScreen, &table) == nullptr);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK(fb.snapshot() != before);
+        CHECK(swap_copper(display, kScreen, nullptr) == &table);
+        refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+        CHECK(fb.snapshot() == before);
+        CHECK(fb.guards_intact());
+    }
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -3772,5 +3989,12 @@ int main() {
     copper_colours_draw_from_the_first_dirty_row();
     the_watch_draws_copper_colours();
     each_screen_has_its_own_copper_colours();
+    deep_copper_whole_row_colour_for_each_format();
+    deep_copper_mid_line_change_for_each_format();
+    deep_copper_refresh_of_one_row_for_each_format();
+    deep_copper_list_on_the_back_screen_for_each_format();
+    deep_copper_flash_inverts_the_list_colour_for_each_format();
+    deep_copper_pointer_keeps_its_colours_for_each_format();
+    deep_screens_without_a_table_show_their_pixels_as_before();
     return check::finish("test_amiga_display");
 }
