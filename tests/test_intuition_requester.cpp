@@ -26,15 +26,181 @@
 #include "hid_mouse.hpp"
 #include "intuition_rig.hpp"
 #include "libs/intuition/sghooks_ndk.hpp"
+#include "libs/layers/layers.hpp"
 #include "libs/utility/utility.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <memory>
+#include <pthread.h>
+#include <sanitizer/common_interface_defs.h>
+#include <ucontext.h>
+#include <utility>
 
 using namespace hombre;
 using namespace hombre::ndk;
 using namespace intuition_test;
 
 namespace {
+
+// The tasks of a rig's exec, taken in turn on host stacks of their own; the
+// boot task stays on the test's thread with no Task, as a direct rig call
+// runs in none.
+struct RigContext {
+    ucontext_t uc{};
+    std::vector<u8> stack;
+    const void* bottom = nullptr;
+    usize bytes = 0;
+    void* fake_stack = nullptr;
+    Exec* exec = nullptr;
+    u32 id = 0;
+};
+
+constexpr usize kHostStackBytes = 256 * 1024;
+constexpr u32 kGuestStackBytes = 4096;
+constexpr u32 kTaskContexts = 64;
+
+RigContext* g_rig_starting = nullptr;
+
+void begin_rig_context() {
+    __sanitizer_finish_switch_fiber(nullptr, nullptr, nullptr);
+    RigContext& c = *g_rig_starting;
+    c.exec->task_main(c.id);
+    check::fail(__FILE__, __LINE__, "a task context ran to its end");
+}
+
+class RigTasks {
+public:
+    explicit RigTasks(GfxRig& rig) : rig_(&rig), exec_(&rig.exec) {
+        pthread_attr_t attr;
+        CHECK(pthread_getattr_np(pthread_self(), &attr) == 0);
+        void* bottom = nullptr;
+        size_t bytes = 0;
+        CHECK(pthread_attr_getstack(&attr, &bottom, &bytes) == 0);
+        pthread_attr_destroy(&attr);
+        contexts_[0].bottom = bottom;
+        contexts_[0].bytes = bytes;
+        rig.exec.set_task_host(host());
+    }
+
+    ~RigTasks() {
+        CHECK(!stuck_);
+        rig_->exec.set_task_host(TaskHost{});
+    }
+
+    TaskHost host() {
+        TaskHost h;
+        h.create = create;
+        h.switch_to = switch_to;
+        h.destroy = destroy;
+        h.slice_over = slice_over;
+        h.idle = idle;
+        h.now_us = now;
+        h.ctx = this;
+        return h;
+    }
+
+    // A task that runs body once the test lets it run.
+    u32 spawn(std::function<void()> body, const char* name, i8 pri = 1) {
+        const u32 task =
+            exec_->raw_alloc(TC_SIZE + 16 + kGuestStackBytes, MEMF_PUBLIC | MEMF_CLEAR);
+        CHECK(task != 0);
+        const u32 name_at = task + TC_SIZE;
+        const u32 low = name_at + 16;
+        rig_->put8(task + LN_TYPE, NT_TASK);
+        rig_->put32(task + LN_NAME, rig_->str(name_at, name));
+        rig_->put32(task + TC_SIGALLOC, 0x0000FFFF);
+        rig_->put32(task + TC_SPLOWER, low);
+        rig_->put32(task + TC_SPUPPER, low + kGuestStackBytes);
+        rig_->put32(task + TC_SPREG, low + kGuestStackBytes);
+        bodies_.push_back(std::make_unique<std::function<void()>>(std::move(body)));
+        CHECK_EQ(exec_->spawn_native(task, run_body, bodies_.back().get(), pri, true), task);
+        return task;
+    }
+
+    bool run(u32 task) { return exec_->let_run(task); }
+
+    bool waiting(u32 task) const {
+        const i32 slot = exec_->scheduler().find(task);
+        return slot >= 0 &&
+               exec_->scheduler().slot(static_cast<u32>(slot)).state == TaskState::Waiting;
+    }
+
+private:
+    static RigTasks& of(void* ctx) { return *static_cast<RigTasks*>(ctx); }
+
+    static void run_body(void* arg) { (*static_cast<std::function<void()>*>(arg))(); }
+
+    static void jump(RigContext& from, RigContext& to) {
+        g_rig_starting = &to;
+        __sanitizer_start_switch_fiber(&from.fake_stack, to.bottom, to.bytes);
+        CHECK(swapcontext(&from.uc, &to.uc) == 0);
+        __sanitizer_finish_switch_fiber(from.fake_stack, nullptr, nullptr);
+    }
+
+    static bool create(void* ctx, u32 id) {
+        CHECK(id < kTaskContexts);
+        RigContext& c = of(ctx).contexts_[id];
+        c.stack.assign(kHostStackBytes, 0);
+        c.bottom = c.stack.data();
+        c.bytes = c.stack.size();
+        c.fake_stack = nullptr;
+        c.exec = of(ctx).exec_;
+        c.id = id;
+        CHECK(getcontext(&c.uc) == 0);
+        c.uc.uc_stack.ss_sp = c.stack.data();
+        c.uc.uc_stack.ss_size = c.stack.size();
+        c.uc.uc_link = nullptr;
+        makecontext(&c.uc, begin_rig_context, 0);
+        return true;
+    }
+
+    static void switch_to(void* ctx, u32 from, u32 to) {
+        CHECK(from < kTaskContexts && to < kTaskContexts);
+        jump(of(ctx).contexts_[from], of(ctx).contexts_[to]);
+    }
+
+    static void destroy(void* ctx, u32 id) {
+        CHECK(id < kTaskContexts);
+        of(ctx).contexts_[id].stack.clear();
+    }
+
+    static bool slice_over(void*) { return false; }
+
+    // The boot task stays runnable while another waits, so no task that
+    // sleeps until a signal leaves all of them waiting.
+    static bool idle(void* ctx) {
+        RigTasks& t = of(ctx);
+        t.stuck_ = true;
+        CHECK(++t.idles_ < 100);
+        return false;
+    }
+
+    // The clock stands still: no timed wait ever runs out.
+    static u64 now(void*) { return 1000; }
+
+    RigContext contexts_[kTaskContexts];
+    std::vector<std::unique_ptr<std::function<void()>>> bodies_;
+    GfxRig* rig_ = nullptr;
+    Exec* exec_ = nullptr;
+    bool stuck_ = false;
+    u32 idles_ = 0;
+};
+
+// Calls the vector of a library as a program's task does.
+u32 call_in_task(GfxRig& r, u32 base, u32 lvo, u32 a0 = 0, u32 a1 = 0, u32 d0 = 0) {
+    LibraryCall args;
+    args.d[0] = d0;
+    args.a[0] = a0;
+    args.a[1] = a1;
+    u32 result = 0;
+    CHECK(r.exec.call_library(base, lvo, args, result));
+    return result;
+}
+
+u32 intuition_in_task(GfxRig& r, u32 lvo, u32 a0 = 0, u32 a1 = 0, u32 d0 = 0) {
+    return call_in_task(r, r.intuition.intuition_base(), lvo, a0, a1, d0);
+}
 
 // A window with a requester of 160 by 80 at 20,20 in it, which holds two
 // string gadgets, two proportional ones and a boolean one. The requester
@@ -2615,6 +2781,402 @@ void a_return_key_up_follows_its_requester() {
     }
 }
 
+u32 attach_held_spy_gadget(RequesterRig& q, InputSpy& spy, const char* name) {
+    const u32 gadget = spy_gadget(
+        q, spy, name,
+        {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14},
+         {GA_RelVerify, 1}});
+    attach_requester_gadget(q, gadget);
+    return gadget;
+}
+
+// EndRequest from a task returns only once the held custom gadget has let
+// go, in the order the gadget and the requester report it.
+void a_task_waits_to_end_its_requester_while_a_gadget_is_held() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    spy.verify_release = true;
+    spy.termination = 0x42;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "heldendspy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+    CHECK(r.intuition.gadget_active(gadget));
+
+    bool returned = false;
+    const u32 task = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            returned = true;
+        },
+        "endwaiter");
+    CHECK(tasks.run(task));
+    CHECK(!returned);
+    CHECK(tasks.waiting(task));
+    CHECK(r.get32(q.req + 32) != 0);
+
+    q.release(35, 24);
+    CHECK(!returned);
+    CHECK_EQ(spy.events.size(), 5u);
+    CHECK_EQ(spy.events[3].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[3].event_code, 0xE8u);
+    CHECK_EQ(spy.events[4].method, GM_GOINACTIVE);
+    CHECK_EQ(spy.events[4].abort, 0u);
+    q.hears(IDCMP_GADGETUP, gadget, 0x42);
+
+    // The woken task may have run already.
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK(!r.intuition.gadget_active(gadget));
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// A Request from a task for a second requester waits for the held gadget
+// of the first before it opens on top of it.
+void a_task_waits_to_request_while_a_gadget_is_held() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    spy.verify_release = true;
+    spy.termination = 0x43;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "heldrequestspy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    const u32 second = kBuffer + 0x180;
+    r.cpu().a[0] = second;
+    r.call(Base::Intuition, intuition_lvo::InitRequester);
+    r.put16(second + 4, 50);
+    r.put16(second + 6, 30);
+    r.put16(second + 8, 80);
+    r.put16(second + 10, 40);
+    q.press(35, 24);
+    CHECK(r.intuition.gadget_active(gadget));
+
+    u32 answer = 0;
+    bool returned = false;
+    const u32 task = tasks.spawn(
+        [&] {
+            answer = intuition_in_task(r, intuition_lvo::Request, second, q.window);
+            returned = true;
+        },
+        "requestwaiter");
+    CHECK(tasks.run(task));
+    CHECK(!returned);
+    CHECK(tasks.waiting(task));
+    CHECK_EQ(r.get16(q.window + 44), 1u);
+    q.hears_nothing();
+
+    q.release(35, 24);
+    CHECK(!returned);
+    CHECK_EQ(spy.events.size(), 5u);
+    CHECK_EQ(spy.events[3].method, GM_HANDLEINPUT);
+    CHECK_EQ(spy.events[3].event_code, 0xE8u);
+    CHECK_EQ(spy.events[4].method, GM_GOINACTIVE);
+    CHECK_EQ(spy.events[4].abort, 0u);
+    q.hears(IDCMP_GADGETUP, gadget, 0x43);
+
+    // The woken task may have run already.
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    CHECK_EQ(answer, 1u);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(r.get16(q.window + 44), 2u);
+    q.end(second);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// A boolean gadget held in a requester makes EndRequest wait as a custom
+// gadget does.
+void a_task_waits_to_end_its_requester_while_a_boolean_is_held() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(125, 55);
+
+    bool returned = false;
+    const u32 task = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            returned = true;
+        },
+        "boolwaiter");
+    CHECK(tasks.run(task));
+    CHECK(!returned);
+    CHECK(tasks.waiting(task));
+
+    q.release(125, 55);
+    CHECK(!returned);
+    q.hears(IDCMP_GADGETUP, q.button, 0);
+
+    // The woken task may have run already.
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+}
+
+// A held string gadget, of the old kind or a strgclass, does not make
+// EndRequest wait: it aborts the editing at once.
+void a_held_string_gadget_does_not_make_a_task_wait() {
+    {
+        RequesterRig q;
+        GfxRig& r = q.r;
+        RigTasks tasks(r);
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        q.press(12, 14);
+        CHECK(r.intuition.string_active());
+        bool returned = false;
+        const u32 task = tasks.spawn(
+            [&] {
+                intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+                returned = true;
+            },
+            "stringend");
+        // The woken task may have run already.
+        if (!returned) {
+            CHECK(tasks.run(task));
+        }
+        CHECK(returned);
+        CHECK(!r.intuition.string_active());
+        q.hears(RequesterRig::kReqClear, 0);
+        q.release(12, 14);
+        q.hears_nothing();
+    }
+
+    RequesterRig s;
+    GfxRig& sr = s.r;
+    RigTasks stasks(sr);
+    Boopsi& bo = sr.intuition.boopsi();
+    const u32 buffer = sr.exec.raw_alloc(32, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(buffer != 0);
+    sr.str(buffer, "abc");
+    const u32 tags = sr.tags(kData + 0x800,
+                             {{GA_Left, 30},
+                              {GA_Top, 20},
+                              {GA_Width, 40},
+                              {GA_Height, 14},
+                              {GA_RelVerify, 1},
+                              {STRINGA_TextVal, buffer},
+                              {STRINGA_MaxChars, 20},
+                              {TAG_DONE, 0}});
+    const u32 gadget = bo.new_object(bo.find_class_named("strgclass"), 0, tags);
+    CHECK(gadget != 0);
+    const u32 first = sr.get32(s.req + 16);
+    attach_requester_gadget(s, gadget);
+    s.request(s.req);
+    s.hears(RequesterRig::kReqSet, 0);
+    s.press(35, 24);
+    CHECK(sr.intuition.gadget_active(gadget));
+    bool returned = false;
+    const u32 string_task = stasks.spawn(
+        [&] {
+            intuition_in_task(sr, intuition_lvo::EndRequest, s.req, s.window);
+            returned = true;
+        },
+        "strgclassend");
+    CHECK(stasks.run(string_task));
+    CHECK(returned);
+    CHECK(!sr.intuition.gadget_active(gadget));
+    s.hears(RequesterRig::kReqClear, 0);
+    s.release(35, 24);
+    s.hears_nothing();
+    sr.put32(s.req + 16, first);
+    bo.dispose_object(gadget);
+}
+
+// A direct call from the rig has no task to sleep in: EndRequest aborts
+// the held gadget at once, as before.
+void a_held_gadget_does_not_wait_without_a_task() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    InputSpy spy;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "notaskheldspy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+    CHECK(r.intuition.gadget_active(gadget));
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    CHECK(!r.intuition.gadget_active(gadget));
+    CHECK_EQ(spy.goinactive_count, 1u);
+    CHECK_EQ(spy.abort_count, 1u);
+    const usize seen = spy.events.size();
+    q.release(35, 24);
+    CHECK_EQ(spy.events.size(), seen);
+    q.hears_nothing();
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// Closing the window lets go of the held gadget and wakes the task that
+// waits in EndRequest; the requester is gone, so it does nothing.
+void closing_the_window_wakes_a_task_waiting_for_a_held_gadget() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "closewaitspy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+    CHECK(r.intuition.gadget_active(gadget));
+
+    bool returned = false;
+    const u32 task = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            returned = true;
+        },
+        "closewaiter");
+    CHECK(tasks.run(task));
+    CHECK(!returned);
+    CHECK(tasks.waiting(task));
+
+    r.intuition.close_window(q.window);
+    CHECK(!returned);
+    CHECK(!r.intuition.gadget_active(gadget));
+    CHECK_EQ(spy.goinactive_count, 1u);
+    CHECK_EQ(spy.abort_count, 1u);
+    // The woken task may have run already.
+    if (!returned) {
+        CHECK(tasks.run(task));
+    }
+    CHECK(returned);
+    const usize seen = spy.events.size();
+    q.release(35, 24);
+    CHECK_EQ(spy.events.size(), seen);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// Two tasks asleep for the same held gadget both wake when it is let go:
+// the first ends the requester, the second finds it gone.
+void two_tasks_wait_for_a_held_gadget() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    RigTasks tasks(r);
+    InputSpy spy;
+    spy.verify_release = true;
+    spy.termination = 0x44;
+    const u32 gadget = attach_held_spy_gadget(q, spy, "twowaitspy");
+    const u32 first = r.get32(q.req + 16);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.press(35, 24);
+    CHECK(r.intuition.gadget_active(gadget));
+
+    u32 returned = 0;
+    const u32 one = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            ++returned;
+        },
+        "waiterone");
+    CHECK(tasks.run(one));
+    CHECK(tasks.waiting(one));
+    const u32 two = tasks.spawn(
+        [&] {
+            intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+            ++returned;
+        },
+        "waitertwo");
+    CHECK(tasks.run(two));
+    CHECK(tasks.waiting(two));
+    CHECK_EQ(returned, 0u);
+
+    q.release(35, 24);
+    CHECK_EQ(returned, 0u);
+    q.hears(IDCMP_GADGETUP, gadget, 0x44);
+    // Either woken task may have run already.
+    (void)tasks.run(one);
+    (void)tasks.run(two);
+    CHECK_EQ(returned, 2u);
+    q.hears(RequesterRig::kReqClear, 0);
+    q.hears_nothing();
+    CHECK_EQ(r.get32(q.req + 32), 0u);
+    r.put32(q.req + 16, first);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
+// A task that already holds IntuitionBase's lock or the layers' locks
+// does not sleep for the gadget, which would deadlock against input.
+void a_task_holding_input_locks_does_not_wait_for_a_held_gadget() {
+    for (const bool ibase : {true, false}) {
+        RequesterRig q;
+        GfxRig& r = q.r;
+        RigTasks tasks(r);
+        Layers layers;
+        CHECK(layers.init(r.machine, r.exec));
+        layers.set_graphics(r.graphics);
+        InputSpy spy;
+        const u32 gadget = attach_held_spy_gadget(
+            q, spy, ibase ? "ibasewaitspy" : "layerwaitspy");
+        const u32 first = r.get32(q.req + 16);
+        q.request(q.req);
+        q.hears(RequesterRig::kReqSet, 0);
+        q.press(35, 24);
+        CHECK(r.intuition.gadget_active(gadget));
+        const u32 info = r.get32(q.window + wd_WScreen) + sc_LayerInfo;
+
+        bool returned = false;
+        const u32 task = tasks.spawn(
+            [&, ibase] {
+                if (ibase) {
+                    const u32 old = intuition_in_task(r, intuition_lvo::LockIBase);
+                    intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+                    intuition_in_task(r, intuition_lvo::UnlockIBase, old);
+                } else {
+                    call_in_task(r, layers.base(), layers_lvo::LockLayers, info);
+                    intuition_in_task(r, intuition_lvo::EndRequest, q.req, q.window);
+                    call_in_task(r, layers.base(), layers_lvo::UnlockLayers, info);
+                }
+                returned = true;
+            },
+            ibase ? "ibaselock" : "layerlock");
+        // The woken task may have run already.
+        if (!returned) {
+            CHECK(tasks.run(task));
+        }
+        CHECK(returned);
+        CHECK(!r.intuition.gadget_active(gadget));
+        CHECK_EQ(spy.goinactive_count, 1u);
+        CHECK_EQ(spy.abort_count, 1u);
+        q.hears(RequesterRig::kReqClear, 0);
+        const usize seen = spy.events.size();
+        q.release(35, 24);
+        CHECK_EQ(spy.events.size(), seen);
+        q.hears_nothing();
+        r.put32(q.req + 16, first);
+        r.intuition.boopsi().dispose_object(gadget);
+    }
+}
+
 }
 
 int main() {
@@ -2665,5 +3227,13 @@ int main() {
     a_disabled_custom_gadget_is_asked_but_not_activated();
     activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown();
     a_return_key_up_follows_its_requester();
+    a_task_waits_to_end_its_requester_while_a_gadget_is_held();
+    a_task_waits_to_request_while_a_gadget_is_held();
+    a_task_waits_to_end_its_requester_while_a_boolean_is_held();
+    a_held_string_gadget_does_not_make_a_task_wait();
+    a_held_gadget_does_not_wait_without_a_task();
+    closing_the_window_wakes_a_task_waiting_for_a_held_gadget();
+    two_tasks_wait_for_a_held_gadget();
+    a_task_holding_input_locks_does_not_wait_for_a_held_gadget();
     return check::finish("test_intuition_requester");
 }

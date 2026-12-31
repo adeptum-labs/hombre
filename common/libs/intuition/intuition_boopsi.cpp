@@ -2128,6 +2128,7 @@ void Intuition::drop_custom_gadget() {
             custom_stale_.push_back(custom_);
         }
         custom_ = ActiveCustom{};
+        wake_held_waiters();
         return;
     }
     if (custom_.info != 0) {
@@ -2137,19 +2138,26 @@ void Intuition::drop_custom_gadget() {
         exec_->free_mem(custom_.event, kEventBytes + 4);
     }
     custom_ = ActiveCustom{};
+    wake_held_waiters();
 }
 
 u32 Intuition::send_custom(const ActiveCustom& c, const u32* msg, u32 count) {
+    if (custom_calls_ == 0 && exec_ != nullptr) {
+        custom_task_ = exec_->this_task();
+    }
     ++custom_calls_;
     const u32 result = boopsi_.send(boopsi_.custom_dispatcher(c.gadget), c.gadget, msg, count);
     --custom_calls_;
-    if (custom_calls_ == 0 && !custom_stale_.empty()) {
-        std::vector<ActiveCustom> done;
-        done.swap(custom_stale_);
-        for (const ActiveCustom& stale : done) {
-            free_gadget_info(stale.info);
-            if (stale.event != 0 && exec_ != nullptr) {
-                exec_->free_mem(stale.event, kEventBytes + 4);
+    if (custom_calls_ == 0) {
+        custom_task_ = 0;
+        if (!custom_stale_.empty()) {
+            std::vector<ActiveCustom> done;
+            done.swap(custom_stale_);
+            for (const ActiveCustom& stale : done) {
+                free_gadget_info(stale.info);
+                if (stale.event != 0 && exec_ != nullptr) {
+                    exec_->free_mem(stale.event, kEventBytes + 4);
+                }
             }
         }
     }

@@ -553,6 +553,10 @@ public:
     // helper: feeds input
     bool pointer_from_tablet(u16 range_x, u16 range_y, u16 value_x, u16 value_y,
                              i32& x, i32& y) const;
+    // Waits while a gadget of the window holds the left button down, when
+    // this task may sleep for input to finish it.
+    // helper: waits for a held gadget
+    void wait_for_held_gadget(u32 window);
 
     // Moves the window, kept entirely on its screen, and recomposes the
     // screen where it was and where it is.
@@ -762,6 +766,8 @@ private:
     static constexpr u32 kMaxAlertLines = 32;
     static constexpr u32 kMaxAlertLineBytes = 1024;
     static constexpr u32 kAlertSignal = 1u << 5;
+    // How long a wait for a held gadget sleeps before it looks again.
+    static constexpr u64 kHeldWaitUs = 1000000;
     static constexpr u32 kRecoveryAmber = 0xFFAA00;
     static constexpr u32 kDeadEndRed = 0xFF0000;
     static constexpr i32 kAlertFrameColumns = 4;
@@ -1946,10 +1952,17 @@ private:
     GadgetKind pressed_gadget_ = GadgetKind::None;
     ActiveCustom custom_;
     SwallowUp swallow_up_;
-    // How many methods to the active gadget are running, and the
-    // GadgetInfos and InputEvents of gadgets let go meanwhile.
+    // How many methods to the active gadget are running, the task running
+    // them, and the GadgetInfos and InputEvents of gadgets let go meanwhile.
     u32 custom_calls_ = 0;
+    u32 custom_task_ = 0;
     std::vector<ActiveCustom> custom_stale_;
+    // Tasks sleeping in wait_for_held_gadget.
+    std::vector<u32> held_waiters_;
+    bool held_gadget_in(u32 window) const;
+    bool may_wait_for_held_gadget(u32 task) const;
+    bool is_strgclass(u32 gadget) const;
+    void wake_held_waiters();
     // While cycle_tab runs, the request of a gadget it made active that
     // passed the input on again.
     struct TabRequest {

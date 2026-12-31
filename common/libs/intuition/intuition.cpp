@@ -466,6 +466,10 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     input_task_ = 0;
     input_stack_top_ = 0;
     custom_ = ActiveCustom{};
+    custom_calls_ = 0;
+    custom_task_ = 0;
+    custom_stale_.clear();
+    held_waiters_.clear();
     string_ = ActiveString{};
     batches_.clear();
     changes_.clear();
@@ -1268,6 +1272,7 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
         in.end_alert(false, true);
         in.alert_ = Alert{};
     }
+    std::erase(in.held_waiters_, task);
     std::erase_if(in.making_, [task](const Making& m) { return m.task == task; });
     std::erase(in.beeping_, task);
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });

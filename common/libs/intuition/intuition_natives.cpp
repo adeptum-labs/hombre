@@ -721,11 +721,15 @@ void IntuitionNatives::itext_chain(Intuition& in, Bus& b, u32 rp, u32 it, i32 le
 // Request(requester A0, window A1): the requester shows in the window,
 // whose own gadgets take no clicks until EndRequest or an end gadget.
 void IntuitionNatives::request(void* ctx, Machine& m) {
-    native::set_result(m, of(ctx).begin_request(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
+    Intuition& in = of(ctx);
+    in.wait_for_held_gadget(m.cpu.a[1]);
+    native::set_result(m, in.begin_request(m.cpu.a[0], m.cpu.a[1]) ? 1 : 0);
 }
 
 void IntuitionNatives::end_request(void* ctx, Machine& m) {
-    of(ctx).end_request(m.cpu.a[0], m.cpu.a[1]);
+    Intuition& in = of(ctx);
+    in.wait_for_held_gadget(m.cpu.a[1]);
+    in.end_request(m.cpu.a[0], m.cpu.a[1]);
 }
 
 // SetPointer(window A0, sprite A1, height D0, width D1, x offset D2,

@@ -1162,6 +1162,7 @@ void Intuition::detach_window(u32 window) {
     if (pressed_gadget_window_ == window) {
         pressed_gadget_window_ = 0;
         pressed_gadget_ = GadgetKind::None;
+        pressed_bool_gadget_ = 0;
         bar_button_lit_ = false;
     }
     if (drag_window_ == window) {
@@ -1169,6 +1170,7 @@ void Intuition::detach_window(u32 window) {
         drag_gadget_ = 0;
         drag_ = Drag::None;
     }
+    wake_held_waiters();
     clear_window_gadget_hooks(window);
     Bus(*machine_).w32(window + ndk::wd_FirstGadget, 0);
     for (WindowRecord& other : window_records_) {

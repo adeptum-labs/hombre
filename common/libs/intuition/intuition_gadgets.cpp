@@ -406,6 +406,7 @@ void Intuition::repeat_arrow() {
 void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     LockSet locks(*exec_);
     if (!take_window(locks, window)) {
+        wake_held_waiters();
         return;
     }
     const u32 gadget = pressed_bool_gadget_;
@@ -414,6 +415,7 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     arrow_held_ = false;
     const WindowRecord* rec = find_window_record(window);
     if (gadget == 0 || rec == nullptr || !window_open(window)) {
+        wake_held_waiters();
         return;
     }
     const WindowView w = load_window(b, window);
@@ -421,12 +423,14 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     const u32 activation = b.r16(gadget + ndk::gg_Activation);
     const u32 type = b.r16(gadget + ndk::gg_GadgetType);
     if (!w.ok || !b.ok()) {
+        wake_held_waiters();
         return;
     }
     // A gadget with no GACT_RELVERIFY has no release to verify: it stays
     // as the press left it, selected for its program to unselect, as a
     // program that keeps one of a row of gadgets chosen expects.
     if ((activation & ndk::GACT_RELVERIFY) == 0) {
+        wake_held_waiters();
         return;
     }
     const Rect box = resolve_gadget_box(b, w, gadget);
@@ -451,6 +455,7 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     }
     rec = find_window_record(window);
     if (rec == nullptr) {
+        wake_held_waiters();
         return;
     }
     // A toggled gadget let go over itself stands as the press drew it.
@@ -464,6 +469,7 @@ void Intuition::release_bool_gadget(Bus& b, u32 window, i32 x, i32 y) {
     if (inside && arrow.gadget != 0 && arrow.verify) {
         post_intuimessage(window, ndk::IDCMP_GADGETUP, arrow.code, arrow.gadget);
     }
+    wake_held_waiters();
 }
 
 // body of: AddGList add_glist
@@ -617,6 +623,7 @@ u32 Intuition::remove_glist_body(u32 window, u32 gadget, i32 count) {
                     pressed_gadget_window_ = 0;
                     pressed_bool_gadget_ = 0;
                     arrow_held_ = false;
+                    wake_held_waiters();
                 }
                 if (custom_.gadget != 0 && custom_.window == window &&
                     native::guest_address(*machine_, custom_.gadget) ==
