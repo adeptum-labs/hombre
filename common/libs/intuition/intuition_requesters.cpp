@@ -790,8 +790,12 @@ void Intuition::wake_held_waiters() {
     if (exec_ == nullptr) {
         return;
     }
-    for (const u32 task : held_waiters_) {
-        exec_->signal_task(task, kAlertSignal);
+    // A signal may switch to the woken task, which leaves the list.
+    const std::vector<u32> waiters = held_waiters_;
+    for (const u32 task : waiters) {
+        if (std::find(held_waiters_.begin(), held_waiters_.end(), task) != held_waiters_.end()) {
+            exec_->signal_task(task, kAlertSignal);
+        }
     }
 }
 
