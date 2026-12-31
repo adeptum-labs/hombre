@@ -540,14 +540,14 @@ void a_bel_flashes_the_screen_and_is_not_printed() {
     const i32 iy = inner_y(r, window);
     const raster::Bitmap bm = screen_bitmap(r, screen);
     CHECK(r.display.shown_count >= 1);
-    CHECK(!r.display.shown[0].flash);
+    CHECK_EQ(r.get16(screen + sc_Flags) & 0x20, 0u);
 
     const u8 text[] = {'A', 0x07, 0x07, 0x07, 'B'};
     shell.write(text, sizeof text);
     CHECK(cell_is(r, bm, ix, iy, 0, 0, 'A'));
     CHECK(cell_is(r, bm, ix, iy, 1, 0, 'B'));
     CHECK(cell_all(r, bm, ix, iy, 2, 0, 0));
-    CHECK(r.display.shown[0].flash);
+    CHECK((r.get16(screen + sc_Flags) & 0x20) != 0);
     CHECK_EQ(r.display.shown[0].screen, screen);
 }
 
@@ -1143,9 +1143,9 @@ void a_bel_leaves_a_scrolled_view_alone() {
     write_lines(shell, visible + 10, 'X');
     shell.scroll_by(6);
     CHECK_EQ(shell.view_from_bottom(), 6u);
-    CHECK(!r.display.shown[0].flash);
+    CHECK_EQ(r.get16(screen + sc_Flags) & 0x20, 0u);
     write_str(shell, "\x07");
-    CHECK(r.display.shown[0].flash);
+    CHECK((r.get16(screen + sc_Flags) & 0x20) != 0);
     CHECK_EQ(shell.view_from_bottom(), 6u);
 }
 

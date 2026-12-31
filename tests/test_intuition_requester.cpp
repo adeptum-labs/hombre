@@ -1064,7 +1064,7 @@ void a_hook_that_asks_for_a_beep_flashes_the_screen() {
     q.hears(IDCMP_GADGETDOWN, q.text[0]);
     const u32 screen = r.intuition.front_screen();
     CHECK(screen != 0);
-    CHECK(!r.display.shown[0].flash);
+    CHECK_EQ(r.get16(screen + sc_Flags) & 0x20, 0u);
 
     constexpr u32 kCode = kData + 0x1D00;
     constexpr u32 kHook = kData + 0x1E00;
@@ -1083,7 +1083,7 @@ void a_hook_that_asks_for_a_beep_flashes_the_screen() {
     r.cpu().a[0] = kHook;
     CHECK(r.result(Base::Intuition, intuition_lvo::SetEditHook) != 0);
     q.type("x");
-    CHECK(r.display.shown[0].flash);
+    CHECK((r.get16(screen + sc_Flags) & 0x20) != 0);
     CHECK_EQ(r.display.shown[0].screen, screen);
 
     // A patch on DisplayBeep sees the screen the hook asks to flash.

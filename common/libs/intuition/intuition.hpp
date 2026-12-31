@@ -1004,6 +1004,11 @@ private:
         // The clock time DisplayBeep's flash of the screen ends at, 0 when
         // the screen does not flash.
         u64 flash_until = 0;
+        // Colour 0's high and low words before DisplayBeep replaced them,
+        // and the colour 0 the screen's shade tables were worked out from.
+        u16 beep_high = 0;
+        u16 beep_low = 0;
+        u32 palette_colour0 = 0;
         // What a batch is still to compose, and what a task holding the
         // screen's bitmap locked keeps from being composed.
         Rect pending = {0, 0, -1, -1};
@@ -1482,6 +1487,9 @@ private:
     // Maps each of the screen's 2^depth pens to the darker pen of those whose
     // colour is nearest to its own colour at 70% and at 85%.
     void rebuild_shade_tables(ScreenRecord& srec);
+    // Whether the screen's palette moved since its shade tables were worked
+    // out: a new generation, or colour 0 changed other than through graphics.
+    bool palette_moved(ScreenRecord& srec);
     // The screen is the default one, or the front one while none has been
     // made default yet.
     bool default_candidate(u32 screen) const;

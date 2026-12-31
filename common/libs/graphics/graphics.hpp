@@ -51,6 +51,7 @@
 namespace hombre {
 
 class Exec;
+class Intuition;
 struct RomFont;
 
 namespace raster {
@@ -439,6 +440,7 @@ public:
 
 private:
     friend struct GraphicsNatives;
+    friend class Intuition;
 
     static constexpr u32 kVectors = graphics_lvo::Last / 6;
 

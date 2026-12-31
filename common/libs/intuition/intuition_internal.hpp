@@ -311,6 +311,16 @@ constexpr i32 larger(i32 a, i32 b) { return a > b ? a : b; }
 
 // DisplayBeep keeps a screen flashed for a fifth of a second.
 constexpr u64 kFlashUs = 200000;
+// The sc_Flags bit DisplayBeep sets while a screen flashes.
+constexpr u32 kBeepingFlag = 0x20;
+
+// The flash word for a ColorMap colour's high word: each component becomes
+// 5 from 9 up and 12 below.
+inline u16 beep_colour(u16 high) {
+    const auto comp = [](u32 c) { return c >= 9 ? 5u : 0xCu; };
+    return static_cast<u16>((comp((high >> 8) & 0xF) << 8) |
+                            (comp((high >> 4) & 0xF) << 4) | comp(high & 0xF));
+}
 
 inline void refresh_full(DisplayState& display, Machine& m, u32 screen, u32 width, u32 height) {
     if (display.sink.refresh == nullptr) {

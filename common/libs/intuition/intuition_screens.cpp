@@ -485,16 +485,52 @@ void Intuition::rethink_display_now() {
 
 // body of: DisplayBeep display_beep
 void Intuition::display_beep_body(u32 screen) {
-    if (clock_ == nullptr) {
+    if (clock_ == nullptr || machine_ == nullptr || graphics_ == nullptr) {
         return;
     }
     const u64 until = clock_() + kFlashUs;
     bool begun = false;
+    Bus b(*machine_);
+    const auto colormap_flashes = [&](const ScreenRecord& rec) {
+        if (rec.colormap == 0) {
+            return false;
+        }
+        for (const ScreenRecord& other : screen_records_) {
+            if (other.addr != rec.addr && other.addr != 0 && !other.surface.deep &&
+                other.colormap == rec.colormap && other.flash_until != 0) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (ScreenRecord& rec : screen_records_) {
-        if (screen == 0 || rec.addr == screen) {
+        if (rec.addr == 0 || (screen != 0 && rec.addr != screen)) {
+            continue;
+        }
+        if (rec.surface.deep) {
             begun = begun || rec.flash_until == 0;
             rec.flash_until = until;
+            continue;
         }
+        if (colormap_flashes(rec)) {
+            continue;
+        }
+        if (rec.flash_until == 0) {
+            begun = true;
+            rec.beep_high = rec.colors != 0 ? static_cast<u16>(b.r16(rec.colors)) : 0;
+            rec.beep_low = rec.low_colors != 0 ? static_cast<u16>(b.r16(rec.low_colors)) : 0;
+            const u16 flash = beep_colour(rec.beep_high);
+            if (rec.colors != 0) {
+                b.w16(rec.colors, flash);
+            }
+            if (rec.low_colors != 0) {
+                b.w16(rec.low_colors, flash);
+            }
+            graphics_->set_view_colour(b, rec.addr + ndk::sc_ViewPort, 0, flash, flash);
+            const u32 flags = b.r16(rec.addr + ndk::sc_Flags);
+            b.w16(rec.addr + ndk::sc_Flags, flags | kBeepingFlag);
+        }
+        rec.flash_until = until;
     }
     // A flash made longer shows already: a program that writes BEL after BEL
     // does not have the display drawn again for each.
@@ -687,7 +723,7 @@ void Intuition::publish_view() {
                                       static_cast<u16>(view.height),
                                       rec->surface.deep,
                                       rec->surface.fmt,
-                                      rec->flash_until != 0};
+                                      rec->flash_until != 0 && rec->surface.deep};
             ++count;
         }
     }
@@ -994,6 +1030,8 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->palette = palette;
     rec->copper = false;
     load_screen_colors(*graphics_, b, vp, a);
+    rec->palette_colour0 = (static_cast<u32>(b.r16(rec->colors)) << 16) |
+                           (rec->low_colors != 0 ? b.r16(rec->low_colors) : 0);
     record_chrome_pens(*rec);
     rec->chrome_owned = rec->depth >= 5;
     graphics_->set_vp_mode_id(vp, mode->id);

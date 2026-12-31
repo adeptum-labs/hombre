@@ -1024,16 +1024,35 @@ void Intuition::route_pointer(i32 view_x, i32 view_y, u8 buttons, u8 pressed, u8
 // The clock is the system time, which a program may set back: a flash that
 // has longer to go than any lasts is over too.
 void Intuition::end_flashes(u64 now) {
-    if (batching()) {
+    if (batching() || machine_ == nullptr) {
         return;
     }
     bool ended = false;
+    Bus b(*machine_);
     for (ScreenRecord& rec : screen_records_) {
-        if (rec.flash_until != 0 &&
-            (now >= rec.flash_until || rec.flash_until - now > kFlashUs)) {
-            rec.flash_until = 0;
-            ended = true;
+        if (rec.flash_until == 0 ||
+            !(now >= rec.flash_until || rec.flash_until - now > kFlashUs)) {
+            continue;
         }
+        if (!rec.surface.deep && rec.addr != 0) {
+            if (rec.colors != 0 && graphics_ != nullptr) {
+                const u32 high = b.r16(rec.colors);
+                const u32 low = rec.low_colors != 0 ? b.r16(rec.low_colors) : 0;
+                const u32 flash = beep_colour(rec.beep_high);
+                if (high == flash && (rec.low_colors == 0 || low == flash)) {
+                    b.w16(rec.colors, rec.beep_high);
+                    if (rec.low_colors != 0) {
+                        b.w16(rec.low_colors, rec.beep_low);
+                    }
+                    graphics_->set_view_colour(b, rec.addr + ndk::sc_ViewPort, 0,
+                                               rec.beep_high, rec.beep_low);
+                }
+            }
+            b.w16(rec.addr + ndk::sc_Flags,
+                  b.r16(rec.addr + ndk::sc_Flags) & ~kBeepingFlag);
+        }
+        rec.flash_until = 0;
+        ended = true;
     }
     if (ended) {
         publish_view();

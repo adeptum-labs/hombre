@@ -3380,9 +3380,8 @@ void the_pointer_leaves_a_view_like_screen_as_it_was() {
 
 }
 
-// A flashing screen shows its colour 0 as white or black, whichever
-// contrasts, without its ColorMap changing, and comes back afterwards.
-void a_flashing_screen_turns_colour_0_over_and_back() {
+// A planar screen shows the colour 0 of its ColorMap as that changes.
+void a_planar_screen_shows_its_colour_0_from_the_colormap() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest(kPlanes, 640, 400);
     guest.set_rgb24(0, kBlue);
@@ -3400,20 +3399,20 @@ void a_flashing_screen_turns_colour_0_over_and_back() {
     CHECK_EQ(fb.pixel(0, 0), kBlue);
     CHECK_EQ(fb.pixel(2, 0), 0u);
 
-    state.shown[0].flash = true;
+    guest.set_rgb24(0, 0xFFFFFF);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK_EQ(fb.pixel(0, 0), 0xFFFFFFu);
     CHECK_EQ(fb.pixel(2, 0), 0u);
 
-    state.shown[0].flash = false;
+    guest.set_rgb24(0, kBlue);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
     CHECK(fb.snapshot() == before);
     CHECK(fb.guards_intact());
 }
 
-// Two stacked screens flash their own colour 0, each behind its own rows
-// and above both, and each stays as it was while only the other flashes.
-void stacked_screens_flash_their_own_colour_0() {
+// Two stacked screens show their own colour 0, each behind its own rows
+// and above both, and each stays as it was while only the other changes.
+void stacked_screens_show_their_own_colour_0() {
     Screen fb(1280, 800, 1280 * 4, kBgrx);
     Guest guest(kPlanes, 320, 100);
     guest.set_rgb24(0, kBlue);
@@ -3437,7 +3436,7 @@ void stacked_screens_flash_their_own_colour_0() {
     CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
     CHECK_EQ(fb.pixel(640, 195 * 4), kBlue);
 
-    state.shown[0].flash = true;
+    guest.set_rgb24(0, 0xFFFFFF);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
     CHECK_EQ(fb.pixel(640, 5 * 4), 0xEEEEEEu);
     CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);
@@ -3445,7 +3444,7 @@ void stacked_screens_flash_their_own_colour_0() {
     CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
     CHECK_EQ(fb.pixel(640, 195 * 4), 0xFFFFFFu);
 
-    state.shown[1].flash = true;
+    guest.use_other_colours(kScreen2, 0x0000);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
     CHECK_EQ(fb.pixel(640, 5 * 4), 0x000000u);
     CHECK_EQ(fb.pixel(640, 30 * 4), 0xFFFFFFu);
@@ -3453,8 +3452,8 @@ void stacked_screens_flash_their_own_colour_0() {
     CHECK_EQ(fb.pixel(640, 120 * 4), 0x000000u);
     CHECK_EQ(fb.pixel(640, 195 * 4), 0xFFFFFFu);
 
-    state.shown[0].flash = false;
-    state.shown[1].flash = false;
+    guest.set_rgb24(0, kBlue);
+    guest.use_other_colours(kScreen2, 0x0EEE);
     refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 99});
     CHECK(fb.snapshot() == before);
     CHECK(fb.guards_intact());
@@ -3640,8 +3639,8 @@ int main() {
     the_interrupt_moves_the_pointer_only_when_the_display_is_idle();
     the_overlay_shows_what_a_full_redraw_shows();
     the_overlay_over_a_deep_screen_shows_what_a_full_redraw_shows();
-    a_flashing_screen_turns_colour_0_over_and_back();
-    stacked_screens_flash_their_own_colour_0();
+    a_planar_screen_shows_its_colour_0_from_the_colormap();
+    stacked_screens_show_their_own_colour_0();
     a_flashing_deep_screen_inverts_its_pixels_and_back();
     copper_colours_draw_from_the_first_dirty_row();
     the_watch_draws_copper_colours();

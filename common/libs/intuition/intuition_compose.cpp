@@ -98,8 +98,7 @@ void Intuition::compose(u32 screen, Rect r) {
     srec->held = Rect{0, 0, -1, -1};
     // A palette that moved is seen once, at every depth: shade tables or
     // not, the screen takes the display's count before the change runs.
-    if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
-        srec->palette_gen = display_->palette_gen;
+    if (palette_moved(*srec)) {
         ask_change(Change{Change::Kind::PaletteMoved, screen});
         if (chrome::style_for_depth(srec->depth) == chrome::Style::Modern) {
             rebuild_shade_tables(*srec);
@@ -832,6 +831,25 @@ void Intuition::take_window_drawing(const WindowRecord& rec, const Rect& area) {
     }
 }
 
+bool Intuition::palette_moved(ScreenRecord& srec) {
+    if (display_ == nullptr) {
+        return false;
+    }
+    u32 colour0 = srec.palette_colour0;
+    if (machine_ != nullptr && srec.colors != 0) {
+        Bus b(*machine_);
+        colour0 = (static_cast<u32>(b.r16(srec.colors)) << 16) |
+                  (srec.low_colors != 0 ? b.r16(srec.low_colors) : 0);
+    }
+    const bool moved = srec.palette_gen != display_->palette_gen ||
+                       colour0 != srec.palette_colour0;
+    if (moved) {
+        srec.palette_gen = display_->palette_gen;
+        srec.palette_colour0 = colour0;
+    }
+    return moved;
+}
+
 void Intuition::rebuild_shade_tables(ScreenRecord& srec) {
     if (machine_ == nullptr || srec.depth == 0 || srec.depth > 8) {
         return;
@@ -913,6 +931,8 @@ void Intuition::rebuild_shade_tables(ScreenRecord& srec) {
     }
     if (display_ != nullptr) {
         srec.palette_gen = display_->palette_gen;
+        srec.palette_colour0 = (static_cast<u32>(b.r16(table)) << 16) |
+                               (low_table != 0 ? b.r16(low_table) : 0);
     }
 }
 
@@ -921,8 +941,7 @@ bool Intuition::shade_tables(u32 screen, const u8*& strong, const u8*& light) {
     if (srec == nullptr || chrome::skin_for_depth(srec->depth) == chrome::Skin::Classic) {
         return false;
     }
-    if (display_ != nullptr && srec->palette_gen != display_->palette_gen) {
-        srec->palette_gen = display_->palette_gen;
+    if (palette_moved(*srec)) {
         ask_change(Change{Change::Kind::PaletteMoved, screen});
         rebuild_shade_tables(*srec);
     }

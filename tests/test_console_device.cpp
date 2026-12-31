@@ -424,7 +424,7 @@ void a_bel_flashes_the_screen_and_is_not_printed() {
     const u32 unit = r.get32(kRequest + io_Unit);
     CHECK(unit != 0);
     CHECK_EQ(r.display.shown_count, 1u);
-    CHECK(!r.display.shown[0].flash);
+    CHECK_EQ(r.get16(screen + sc_Flags) & 0x20, 0u);
 
     r.put8(kText, 'A');
     r.put8(kText + 1, 0x07);
@@ -438,7 +438,7 @@ void a_bel_flashes_the_screen_and_is_not_printed() {
     CHECK_EQ(t->char_at(0, 1), u32{'B'});
     CHECK_EQ(t->char_at(0, 2), u32{' '});
     CHECK_EQ(t->cursor_column(), 2u);
-    CHECK(r.display.shown[0].flash);
+    CHECK((r.get16(screen + sc_Flags) & 0x20) != 0);
     CHECK_EQ(r.display.shown[0].screen, screen);
     r.close_device();
 }

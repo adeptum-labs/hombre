@@ -504,8 +504,6 @@ private:
     static constexpr u32 kMaxColours = 1u << kMaxPlanes;
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
-    static constexpr u32 kFlashBlack = 0x000000;
-    static constexpr u32 kFlashWhite = 0xFFFFFF;
     static constexpr u32 kChipsetBorder = 0x000000;
     // Above the lines of any video standard.
     static constexpr u32 kMaxChipsetRows = 512;
@@ -742,9 +740,6 @@ private:
         u32 palette[kMaxColours]{};
         if (map_.first_row < map_.end_row && read_screen(b, s.screen, s.bitmap, screen) &&
             read_palette(b, s.screen, palette)) {
-            if (s.flash) {
-                palette[0] = flash_colour(palette[0]);
-            }
             const u32 shown_width = screen.width < map_.view_width ? screen.width : map_.view_width;
             const u32 rows_left = map_.view_height > s.top ? map_.view_height - s.top : 0;
             const u32 shown_height = screen.height < rows_left ? screen.height : rows_left;
@@ -834,7 +829,7 @@ private:
             native::Bus b(m);
             u32 rgb = applied_deep_ ? kBars : kBorder;
             if (place_.lines != 0 &&
-                !read_background(b, layout.shown[i].screen, layout.shown[i].flash, rgb)) {
+                !read_background(b, layout.shown[i].screen, rgb)) {
                 rgb = kBars;
             }
             changed = changed || rgb != backgrounds_[i];
@@ -974,9 +969,8 @@ private:
         return b.ok();
     }
 
-    // The colour 0 of a screen, as read_palette has it, or black or white
-    // whichever contrasts with it while the screen flashes.
-    static bool read_background(native::Bus& b, u32 screen, bool flash, u32& rgb) {
+    // The colour 0 of a screen, as read_palette has it.
+    static bool read_background(native::Bus& b, u32 screen, u32& rgb) {
         const u32 colour_map = b.r32(screen + ndk::sc_ViewPort + ndk::vp_ColorMap);
         const u32 table = colour_map != 0 ? b.r32(colour_map + ndk::cm_ColorTable) : 0;
         if (table == 0 || b.r16(colour_map + ndk::cm_Count) == 0) {
@@ -987,9 +981,6 @@ private:
                                   : 0;
         const u32 high = b.r16(table);
         rgb = low_table != 0 ? colour24(high, b.r16(low_table)) : colour(high);
-        if (flash) {
-            rgb = flash_colour(rgb);
-        }
         return b.ok();
     }
 
@@ -1059,7 +1050,6 @@ private:
     void watch_planes(m68k::Machine& m, u32 screen, u32 budget, u64 max_pixels) {
         QuietBus b(m);
         const bool laid = applied_layout_.count != 0;
-        const bool flash = laid && applied_layout_.shown[0].flash;
         const u32 bitmap = laid ? applied_layout_.shown[0].bitmap : screen + ndk::sc_BitMap;
         const u32 above = laid ? applied_layout_.shown[0].top : 0;
         FrontScreen front{};
@@ -1101,9 +1091,6 @@ private:
                 palette_read = true;
                 if (!read_palette(b, screen, watch_palette_)) {
                     return;
-                }
-                if (flash) {
-                    watch_palette_[0] = flash_colour(watch_palette_[0]);
                 }
             }
             const u8* kept[kMaxPlanes]{};
@@ -1905,16 +1892,6 @@ private:
         const u32 green = (((hi >> 4) & 0xF) << 4) | ((lo >> 4) & 0xF);
         const u32 blue = ((hi & 0xF) << 4) | (lo & 0xF);
         return (red << 16) | (green << 8) | blue;
-    }
-
-    // Black or white, whichever contrasts with rgb: what DisplayBeep's
-    // flash turns colour 0 into, in the host's palette alone.
-    static constexpr u32 flash_colour(u32 rgb) {
-        const u32 red = (rgb >> 16) & 0xFF;
-        const u32 green = (rgb >> 8) & 0xFF;
-        const u32 blue = rgb & 0xFF;
-        return 299 * red + 587 * green + 114 * blue >= 128 * 1000 ? kFlashBlack
-                                                                 : kFlashWhite;
     }
 
     Framebuffer fb_{};
