@@ -1787,6 +1787,37 @@ void a_screens_copper_list_shows_two_screens_and_moves_one() {
     }
 }
 
+// The old list is freed only once the copper has been given the new one.
+void a_replaced_screens_list_outlives_the_switch() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    r.add(0, shape);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    CHECK(r.graphics.show_screens(parts));
+    struct Seen {
+        ViewRig& r;
+        u32 free = 0;
+        u32 list = 0;
+    } seen{r};
+    const u32 old = r.graphics.system_cop2_list();
+    r.graphics.set_view_loaded(
+        [](void* ctx, u32) {
+            Seen& s = *static_cast<Seen*>(ctx);
+            s.free = s.r.exec.free_bytes();
+            s.list = s.r.graphics.system_cop2_list();
+        },
+        &seen);
+    CHECK(r.graphics.show_screens(parts));
+    CHECK(seen.list != 0 && seen.list != old);
+    CHECK(seen.free < r.exec.free_bytes());
+    r.graphics.drop_screens_list();
+    CHECK_EQ(seen.list, r.graphics.system_view_list());
+    CHECK(seen.free < r.exec.free_bytes());
+    free_vport_lists(r, r.vp(0));
+}
+
 void screens_copper_refusals_keep_the_old_list() {
     ViewRig r;
     const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
@@ -1879,6 +1910,7 @@ int main() {
     bad_user_copper_lists_show_what_is_good_of_them();
     a_screens_copper_list_shows_screens_and_user_moves();
     a_screens_copper_list_shows_two_screens_and_moves_one();
+    a_replaced_screens_list_outlives_the_switch();
     screens_copper_refusals_keep_the_old_list();
     a_merged_list_over_32767_instructions_fails();
     return check::finish("test_graphics_views");

@@ -660,7 +660,8 @@ u32 Graphics::mrg_cop_body(u32 view) {
 
 // Merges the parts' CopLists and the user copper lists of their ViewPorts
 // into one list. For a View, view names where its LOFCprList goes; 0 for the
-// screens, whose list is kept in screens_list_.
+// screens, whose list is kept in screens_list_. The caller lets go of the
+// one that was there.
 u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
     if (exec_ == nullptr) {
         return kMcopNop;
@@ -788,9 +789,8 @@ u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
     if (count > kMostInstructions) {
         return kMcopNoMem;
     }
-    const CprList previous_screens = screens_list_;
-    const u32 old = view != 0 ? b.r32(view + ndk::v_LOFCprList) : previous_screens.address;
-    CprList* record = view != 0 && old != 0 ? cpr_list(old) : nullptr;
+    const u32 old = view != 0 ? b.r32(view + ndk::v_LOFCprList) : 0;
+    CprList* record = old != 0 ? cpr_list(old) : nullptr;
     if (record == nullptr || record->capacity < count) {
         const u32 address = exec_->alloc_mem(ndk::cprlist_SIZEOF,
                                              ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
@@ -832,10 +832,6 @@ u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
         from->merged_at = part.at;
     }
     if (view == 0) {
-        if (previous_screens.address != 0 &&
-            cpr_list(previous_screens.address) != nullptr) {
-            retire_cpr_list(previous_screens.address);
-        }
         return b.ok() ? kMcopOk : kMcopNop;
     }
     // The new list takes the place of one that was too short.
@@ -890,14 +886,22 @@ bool Graphics::show_screens(const NothrowArray<ScreenPart>& screens) {
     if (!room) {
         return false;
     }
-    const u32 result = merge_view(0, parts);
-    if (result != kMcopOk) {
+    const u32 previous = screens_list_.address;
+    const bool made = merge_view(0, parts) == kMcopOk;
+    if (screens_list_.address == previous) {
         return false;
     }
+    // The copper goes to the new list before the old one is let go.
     if (shown_list_ == 0 && view_loaded_ != nullptr) {
         view_loaded_(view_loaded_ctx_, 0);
     }
-    return true;
+    if (previous != 0 && cpr_list(previous) != nullptr) {
+        retire_cpr_list(previous);
+    }
+    if (!made) {
+        drop_screens_list();
+    }
+    return made;
 }
 
 void Graphics::drop_screens_list() {
@@ -906,11 +910,11 @@ void Graphics::drop_screens_list() {
     }
     const CprList old = screens_list_;
     screens_list_ = CprList{};
-    if (cpr_list(old.address) != nullptr) {
-        retire_cpr_list(old.address);
-    }
     if (shown_list_ == 0 && view_loaded_ != nullptr) {
         view_loaded_(view_loaded_ctx_, 0);
+    }
+    if (cpr_list(old.address) != nullptr) {
+        retire_cpr_list(old.address);
     }
 }
 
