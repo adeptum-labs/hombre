@@ -17573,6 +17573,75 @@ void a_same_size_buffer_swap_keeps_the_copper_table() {
     close_copper_screen(r, screen);
 }
 
+void a_laced_screen_takes_the_row_table() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 400, kViewHires | kViewLace);
+    const u32 ucl = mid_line_ucop(r, kBplcon1, 0x0011);
+    r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+    rethink(r);
+    CHECK(display.table != nullptr);
+    CHECK(!display.table->rows.empty());
+    CHECK_EQ(display.table->lace, 2u);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    close_copper_screen(r, screen);
+}
+
+void laced_screens_use_the_chip_set_when_beyond_the_table() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    const struct {
+        u32 modes;
+        u32 reg;
+        u32 value;
+    } cases[] = {
+        {kViewHires | kViewLace, kSpr0pth, 0x0010},
+        {kViewHires | kViewLace | display_modes::kViewHam, kBplcon1, 0x0011},
+        {kViewHires | kViewLace | kDualPlayfield, kBplcon1, 0x0011},
+    };
+    for (const auto& c : cases) {
+        GfxRig r;
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = copper_screen(r, 400, kViewHires | kViewLace);
+        r.put16(screen + sc_ViewPort + vp_Modes, c.modes);
+        const u32 ucl = mid_line_ucop(r, c.reg, c.value);
+        r.put32(screen + sc_ViewPort + vp_UCopIns, ucl);
+        rethink(r);
+        CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+        CHECK(display.table == nullptr);
+        close_copper_screen(r, screen);
+    }
+}
+
+void a_laced_screen_returns_to_its_table_behind_a_full_screen() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 laced = copper_screen(r, 400, kViewHires | kViewLace);
+    r.put32(laced + sc_ViewPort + vp_UCopIns, mid_line_ucop(r, kBplcon1, 0x0011));
+    rethink(r);
+    CHECK(display.table != nullptr);
+    CHECK(!display.table->rows.empty());
+
+    const u32 front = copper_screen(r, 200, kViewHires);
+    move(r, front, 100);
+    r.put32(front + sc_ViewPort + vp_UCopIns, mid_line_ucop(r, kBplcon1, 0x0033));
+    rethink(r);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK(screens_list_moves(r, kBplcon1, 0x0011) != 0);
+    CHECK(screens_list_moves(r, kBplcon1, 0x0033) != 0);
+    CHECK(display.table == nullptr);
+
+    close_copper_screen(r, front);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    CHECK(display.table != nullptr);
+    CHECK(!display.table->rows.empty());
+    CHECK_EQ(display.table->lace, 2u);
+    close_copper_screen(r, laced);
+    CHECK(display.table == nullptr);
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     gadget_help_tells_what_the_pointer_is_over();
@@ -18027,5 +18096,8 @@ int main() {
     a_laced_screen_has_lace_two();
     other_registers_go_beyond_on_planar_screens();
     a_same_size_buffer_swap_keeps_the_copper_table();
+    a_laced_screen_takes_the_row_table();
+    laced_screens_use_the_chip_set_when_beyond_the_table();
+    a_laced_screen_returns_to_its_table_behind_a_full_screen();
     return check::finish("test_intuition");
 }

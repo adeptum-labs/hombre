@@ -98,7 +98,7 @@ struct CopperSource {
     bool operator==(const CopperSource&) const = default;
 };
 
-// What a screen's user copper list does to its colours, in row order.
+// What a screen's user copper list does to its rows and columns.
 struct CopperTable {
     NothrowArray<CopperColour> colours;  // by row, then column
     NothrowArray<CopperRow> rows;        // one a line; empty when all are plain

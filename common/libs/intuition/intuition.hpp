@@ -1006,14 +1006,15 @@ private:
         Surface surface{};
         // The 256 colours of a deep screen's pens, kept by graphics.
         const u32* palette = nullptr;
-        // The display has a colour table of the screen's user copper list,
-        // and that list needs the chip set to show all it does.
+        // The display has the table of the screen's user copper list; the
+        // list does more than whole-row colours, and more than the table can
+        // show at all.
         bool copper = false;
         bool copper_full = false;
         bool copper_beyond = false;
         // What the user copper list did when RethinkDisplay last read it,
-        // and the row table made of it, kept while the screens' copper list
-        // is shown.
+        // and the table made of it, kept while the screens' copper list is
+        // shown.
         NothrowArray<UserCopIns> copper_list;
         CopperTable* copper_table = nullptr;
         u32 first_window = 0;

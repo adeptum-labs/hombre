@@ -393,9 +393,9 @@ void Intuition::refresh_screen(u32 screen) {
 
 // Reads the screen's user copper list into its record and returns the table
 // made of it, null for none and when there is no memory. copper_full says
-// the list needs the chip set: some move is not COLORxx or BPLCON3 with no
-// bit changed that shows besides its bank and LOCT, or comes after the
-// ViewPort's plane fetches of its line begin.
+// the list does more than set colours for whole rows: some move is not
+// COLORxx or BPLCON3 with no bit changed that shows besides its bank and
+// LOCT, or comes after the ViewPort's plane fetches of its line begin.
 CopperTable* Intuition::read_copper(ScreenRecord& rec) {
     rec.copper_full = false;
     rec.copper_beyond = false;
@@ -460,7 +460,7 @@ CopperTable* Intuition::read_copper(ScreenRecord& rec) {
     return make_copper_table(rec);
 }
 
-// Makes the row table of the screen's user copper list. Null when the list
+// Makes the table of the screen's user copper list. Null when the list
 // does nothing the table shows and when there is no memory.
 CopperTable* Intuition::make_copper_table(ScreenRecord& rec) {
     const u32 vp = rec.addr + ndk::sc_ViewPort;
@@ -599,8 +599,8 @@ void Intuition::follow_screens_copper() {
 }
 
 // Builds the screens' copper list when a visible planar screen has a user
-// list the row table does not say all of, so that the chip set draws it.
-// Without one the row tables show the screens.
+// list the table does not show: one that is not laced and does more than the
+// table, or one that goes beyond it. Without one the tables show the screens.
 void Intuition::update_screens_copper() {
     if (machine_ == nullptr || graphics_ == nullptr) {
         return;
@@ -629,11 +629,17 @@ void Intuition::update_screens_copper() {
     const auto open = [this](u32 screen) {
         return std::find(screens_.begin(), screens_.end(), screen) != screens_.end();
     };
+    Bus b(*machine_);
     const bool chipset = display_ == nullptr || display_->copper.chipset;
     bool any_full = false;
     for (u32 i = 0; i < count && chipset; ++i) {
         const ScreenRecord* rec = find_screen_record(shown[i].screen);
-        if (rec != nullptr && !rec->surface.deep && rec->copper_full && open(rec->addr)) {
+        if (rec == nullptr || rec->surface.deep || !rec->copper_full || !open(rec->addr)) {
+            continue;
+        }
+        const u32 modes = b.r16(rec->addr + ndk::sc_ViewPort + ndk::vp_Modes);
+        const bool laced = (modes & display_modes::kViewLace) != 0;
+        if (rec->copper_beyond || !laced) {
             any_full = true;
         }
     }
@@ -650,7 +656,6 @@ void Intuition::update_screens_copper() {
         stacked[i] = screen_stack::Stacked{shown[i].top,
                                            std::max<u32>(shown[i].view_height, 1)};
     }
-    Bus b(*machine_);
     NothrowArray<Graphics::ScreenPart> parts;
     // The lists are copies: making the screens' list may run a program's
     // patches, which may close a screen or read its list again.
