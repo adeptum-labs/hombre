@@ -86,8 +86,10 @@ public:
     }
 
     // Columns first to first + count of the row into out[first...]. src holds
-    // its pixels from column src_first on, null for a blank row. They show
-    // shift columns further right, colour 0 before them.
+    // its pixels from column src_first on, which show shift columns further
+    // right. Before them, and in all of a row whose src is null, lie pixels
+    // of pen 0, through exclusive as any other; a row without planes shows
+    // colour 0.
     void paint(const u8* src, u32 src_first, u32 shift, u8 planes, u8 exclusive, u32 first,
                u32 count, u32* out) {
         const u32 end = first + count;
@@ -192,7 +194,7 @@ private:
         }
     }
 
-    u32 colour_zero() const { return palette_[0] & 0xFFFFFFu; }
+    u32 colour_of(u8 pen) const { return palette_[pen] & 0xFFFFFFu; }
 
     static void fill_colour(u32 first, u32 count, u32 colour, u32* out) {
         for (u32 i = 0; i < count; ++i) {
@@ -205,8 +207,9 @@ private:
         if (count == 0) {
             return;
         }
+        const u8 empty = planes != 0 && fmt_ == PixFmt::Lut8 ? exclusive : 0;
         if (src == nullptr || planes == 0) {
-            fill_colour(first, count, colour_zero(), out);
+            fill_colour(first, count, colour_of(empty), out);
             return;
         }
         const u32 source_start = shift + src_first;
@@ -214,7 +217,7 @@ private:
         u32 start = first;
         if (start < source_start) {
             const u32 gap_end = end < source_start ? end : source_start;
-            fill_colour(start, gap_end - start, colour_zero(), out);
+            fill_colour(start, gap_end - start, colour_of(empty), out);
             start = gap_end;
         }
         if (start >= end) {

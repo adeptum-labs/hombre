@@ -167,6 +167,28 @@ void plane_mask_and_exclusive_change_the_pen() {
     CHECK_EQ(out[0], 0x030303u);
 }
 
+void pixels_beside_a_shifted_row_go_through_exclusive() {
+    u32 palette[256]{};
+    palette[0] = 0x000000;
+    palette[2] = 0x020202;
+    palette[3] = 0x030303;
+    CopperTable table;
+    const u8 src[2] = {1, 1};
+    u32 out[2]{};
+    CopperPainter painter;
+    painter.start(table, PixFmt::Lut8, palette);
+    painter.to_row(0);
+    painter.paint(src, 0, 1, 0xFF, 2, 0, 2, out);
+    CHECK_EQ(out[0], 0x020202u);
+    CHECK_EQ(out[1], 0x030303u);
+    painter.paint(nullptr, 0, 0, 0xFF, 2, 0, 2, out);
+    CHECK_EQ(out[0], 0x020202u);
+    CHECK_EQ(out[1], 0x020202u);
+    painter.paint(src, 0, 0, 0, 2, 0, 2, out);
+    CHECK_EQ(out[0], 0x000000u);
+    CHECK_EQ(out[1], 0x000000u);
+}
+
 void argb32_moves_matching_colours_and_leaves_others() {
     u32 palette[256]{};
     palette[1] = 0xFFFFFF;
@@ -389,6 +411,7 @@ int main() {
     shift_shows_colour_zero_then_the_shifted_pixels();
     a_null_row_and_no_planes_show_colour_zero();
     plane_mask_and_exclusive_change_the_pen();
+    pixels_beside_a_shifted_row_go_through_exclusive();
     argb32_moves_matching_colours_and_leaves_others();
     the_last_moved_of_two_equal_colours_wins();
     a_change_back_shows_the_old_colour();
