@@ -1517,6 +1517,94 @@ void gadget_attributes_and_methods_carry_the_requester_info() {
     bo.dispose_object(gadget);
 }
 
+// A gadget with the requester gadget bit gets nothing while its requester
+// is not up: not before Request, not after EndRequest. An open requester
+// gets its attributes and methods, window 0 still sets them, and the
+// refused calls leave a click to work.
+void a_requester_gadget_gets_nothing_while_its_requester_is_down() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    InfoSpy spy;
+    spy.rig = &r;
+    spy.boopsi = &bo;
+    const u32 cl = bo.make_native_class("downspyclass", bo.gadget_class(), 0,
+                                        info_spy_dispatch, &spy);
+    CHECK(cl != 0);
+    const u32 gadget = bo.new_object(
+        cl, 0,
+        r.tags(kData + 0x740, {{GA_Left, 0}, {GA_Top, 0}, {GA_Width, 5}, {GA_Height, 5},
+                               {TAG_DONE, 0}}));
+    CHECK(gadget != 0);
+    r.put16(gadget + gg_GadgetType, GTYP_CUSTOMGADGET | 0x1000);
+    const u32 first = r.get32(q.req + 16);
+    attach_requester_gadget(q, gadget);
+
+    constexpr u32 kMsg = kData + 0x800;
+    constexpr u32 kSentinel = 0xDEADBEEF;
+    const auto set_attrs = [&](u32 window, i32 width) {
+        spy.seen.clear();
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = window;
+        r.cpu().a[2] = q.req;
+        r.cpu().a[3] = r.tags(kData + 0x700, {{GA_Width, static_cast<u32>(width)},
+                                               {TAG_DONE, 0}});
+        return r.result(Base::Intuition, intuition_lvo::SetGadgetAttrsA);
+    };
+    const auto method = [&](u32 window) {
+        spy.seen.clear();
+        r.put32(kMsg, 0x7777);
+        r.put32(kMsg + 4, kSentinel);
+        r.put32(kMsg + 8, kSentinel);
+        r.cpu().a[0] = gadget;
+        r.cpu().a[1] = window;
+        r.cpu().a[2] = q.req;
+        r.cpu().a[3] = kMsg;
+        return r.result(Base::Intuition, intuition_lvo::DoGadgetMethodA);
+    };
+    const auto down = [&](u32 width) {
+        CHECK_EQ(set_attrs(q.window, 23), 0u);
+        CHECK(spy.seen.empty());
+        CHECK_EQ(r.get16(gadget + gg_Width), width);
+        CHECK_EQ(method(q.window), 0u);
+        CHECK(spy.seen.empty());
+        CHECK_EQ(r.get32(kMsg + 4), kSentinel);
+    };
+
+    // Never opened.
+    down(5);
+
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    q.click(125, 55);
+    q.hears(IDCMP_GADGETUP, q.button);
+
+    // Open, the gadget takes its attributes and methods again.
+    CHECK(set_attrs(q.window, 23) != 0u);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK_EQ(r.get16(gadget + gg_Width), 23u);
+    CHECK_EQ(method(q.window), 0x1234u);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].requester, q.req);
+    CHECK(r.get32(kMsg + 4) != kSentinel);
+    // Window 0 sets the attribute and sends the method too.
+    set_attrs(0, 31);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+    CHECK_EQ(r.get16(gadget + gg_Width), 31u);
+    CHECK_EQ(method(0), 0x1234u);
+    CHECK_EQ(spy.seen.size(), 1u);
+    CHECK_EQ(spy.seen[0].info, 0u);
+
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    down(31);
+
+    r.put32(q.req + 16, first);
+    bo.dispose_object(gadget);
+}
+
 void gadget_classes_resolve_requester_boxes_from_the_info() {
     RequesterRig q;
     GfxRig& r = q.r;
@@ -2243,6 +2331,7 @@ int main() {
     tab_goes_round_the_strings_of_a_requester();
     a_gadget_info_knows_its_requester();
     gadget_attributes_and_methods_carry_the_requester_info();
+    a_requester_gadget_gets_nothing_while_its_requester_is_down();
     gadget_classes_resolve_requester_boxes_from_the_info();
     a_requester_layer_clips_and_moves_its_boopsi_gadgets();
     a_requester_renders_its_boopsi_gadgets_last_first();

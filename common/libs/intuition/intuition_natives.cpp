@@ -1067,10 +1067,20 @@ void IntuitionNatives::get_attr(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).boopsi_.get_attr_body(m.cpu.d[0], m.cpu.a[0], m.cpu.a[1]));
 }
 
+bool Intuition::gadget_is_out(Bus& b, u32 window, u32 gadget) const {
+    return window != 0 && gadget != 0 &&
+           (b.r16(gadget + ndk::gg_GadgetType) & 0x1000) != 0 &&
+           gadget_request(b, window, gadget).requester == 0;
+}
+
 void IntuitionNatives::set_gadget_attrs(void* ctx, Machine& m) {
     Intuition& in = of(ctx);
     Bus b(m);
     const u32 window = m.cpu.a[1];
+    if (in.gadget_is_out(b, window, m.cpu.a[0])) {
+        native::set_result(m, 0);
+        return;
+    }
     const u32 requester = in.info_requester(b, window, m.cpu.a[0], m.cpu.a[2]);
     if (!b.ok()) {
         return;
@@ -1109,8 +1119,12 @@ void IntuitionNatives::do_gadget_method(void* ctx, Machine& m) {
     Intuition& in = of(ctx);
     Bus b(m);
     const u32 msg = m.cpu.a[3];
-    const u32 method = b.r32(msg);
     const u32 window = m.cpu.a[1];
+    if (in.gadget_is_out(b, window, m.cpu.a[0])) {
+        native::set_result(m, 0);
+        return;
+    }
+    const u32 method = b.r32(msg);
     const u32 requester = in.info_requester(b, window, m.cpu.a[0], m.cpu.a[2]);
     if (!b.ok()) {
         return;

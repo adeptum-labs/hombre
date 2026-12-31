@@ -2051,6 +2051,9 @@ private:
     // The newest of the window's requesters that holds the gadget, one with
     // no window when none does.
     Block gadget_request(native::Bus& b, u32 window, u32 gadget) const;
+    // A requester gadget says so in its type: while its requester is not
+    // up, SetGadgetAttrs and DoGadgetMethod send it nothing.
+    bool gadget_is_out(native::Bus& b, u32 window, u32 gadget) const;
     // The view the gadget is placed in: its requester's, else its window's.
     intuition_detail::WindowView gadget_view(native::Bus& b, u32 window, u32 gadget);
     // The view of the gadgets a press in the window reaches: those of its
