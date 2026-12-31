@@ -3787,6 +3787,24 @@ void shift_deep_rows(CopperTable& table, u16 shift) {
     }
 }
 
+CopperTable plane_row_table(u32 rows, u32 planes) {
+    CopperTable table;
+    const CopperRow plain{{0, 0}, 0xFF, 0};
+    CHECK(table.rows.resize(rows, plain));
+    table.planes = planes;
+    return table;
+}
+
+void add_planar_sources(CopperTable& table, u32 height, u32 planes, u32 bytes_per_row,
+                        u32 repeat_from) {
+    for (u32 y = 0; y < height; ++y) {
+        const u32 source_row = y < repeat_from ? y : repeat_from;
+        for (u32 plane = 0; plane < planes; ++plane) {
+            CHECK(table.sources.push_back(CopperSource{source_row * bytes_per_row, false}));
+        }
+    }
+}
+
 void deep_copper_whole_row_colour_for_each_format() {
     for (const PixFmt fmt : {PixFmt::Lut8, PixFmt::Rgb16, PixFmt::Argb32}) {
         Screen fb(320, 200, 320 * 4, kBgrx);
@@ -4200,6 +4218,277 @@ void deep_copper_pointer_move_draws_only_its_rows_for_each_format() {
     }
 }
 
+void planar_copper_mid_line_colour_for_both_sizes_and_copy() {
+    for (const u32 width : {320u, 640u}) {
+        const u32 height = width == 320 ? 200 : 400;
+        for (const bool copied : {false, true}) {
+            Screen fb(640, 400, 640 * 4, kBgrx);
+            Guest guest(2, width, height);
+            guest.set_all_pixels(1);
+            AmigaDisplay display;
+            std::vector<u8> copy(kPlanesBytes);
+            if (copied) {
+                display.set_plane_copy(copy.data(), copy.size());
+            }
+            display.init(fb.framebuffer());
+            CopperTable table;
+            CopperColour change{20, 1, false, 0x00FF00, 75};
+            CHECK(table.colours.push_back(change));
+            CHECK(swap_copper(display, kScreen, &table) == nullptr);
+            refresh(display, guest.machine(), kScreen,
+                    Rect{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1});
+            CHECK_EQ(fb.pixel(74, 20), 0u);
+            CHECK_EQ(fb.pixel(75, 20), 0x00FF00u);
+            CHECK_EQ(fb.pixel(width - 1, 20), 0x00FF00u);
+            CHECK_EQ(fb.pixel(75, 19), 0u);
+            CHECK(swap_copper(display, kScreen, nullptr) == &table);
+            CHECK(fb.guards_intact());
+        }
+    }
+}
+
+void planar_copper_shifts_for_both_sizes_and_copy() {
+    for (const u32 width : {320u, 640u}) {
+        const u32 height = width == 320 ? 200 : 400;
+        for (const bool copied : {false, true}) {
+            for (const bool both : {false, true}) {
+                Screen fb(640, 400, 640 * 4, kBgrx);
+                Guest guest(2, width, height);
+                guest.set_all_pixels(3);
+                AmigaDisplay display;
+                std::vector<u8> copy(kPlanesBytes);
+                if (copied) {
+                    display.set_plane_copy(copy.data(), copy.size());
+                }
+                display.init(fb.framebuffer());
+                CopperTable table = plane_row_table(height, 2);
+                for (CopperRow& row : table.rows) {
+                    row.shift[0] = 8;
+                    row.shift[1] = both ? 8 : 0;
+                }
+                CHECK(swap_copper(display, kScreen, &table) == nullptr);
+                refresh(display, guest.machine(), kScreen,
+                        Rect{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1});
+                const u32 gap = both ? 0xAAAAAAu : 0xFFFFFFu;
+                CHECK_EQ(fb.pixel(0, 10), gap);
+                CHECK_EQ(fb.pixel(7, 10), gap);
+                CHECK_EQ(fb.pixel(8, 10), 0x6688BBu);
+                CHECK_EQ(fb.pixel(width - 1, 10), 0x6688BBu);
+                CHECK(swap_copper(display, kScreen, nullptr) == &table);
+                CHECK(fb.guards_intact());
+            }
+        }
+    }
+}
+
+void planar_copper_repeated_rows_for_both_sizes_and_copy() {
+    for (const u32 width : {320u, 640u}) {
+        const u32 height = width == 320 ? 200 : 400;
+        const u32 bpr = width / 8;
+        for (const bool copied : {false, true}) {
+            Screen fb(640, 400, 640 * 4, kBgrx);
+            Guest guest(2, width, height);
+            guest.set_all_pixels(1);
+            for (u32 x = 0; x < width; ++x) {
+                guest.set_pixel(x, 50, 2);
+            }
+            AmigaDisplay display;
+            std::vector<u8> copy(kPlanesBytes);
+            if (copied) {
+                display.set_plane_copy(copy.data(), copy.size());
+            }
+            display.init(fb.framebuffer());
+            CopperTable table = plane_row_table(height, 2);
+            add_planar_sources(table, height, 2, bpr, 50);
+            CHECK(swap_copper(display, kScreen, &table) == nullptr);
+            refresh(display, guest.machine(), kScreen,
+                    Rect{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1});
+            CHECK_EQ(fb.pixel(0, 49), 0u);
+            CHECK_EQ(fb.pixel(0, 50), 0xFFFFFFu);
+            CHECK_EQ(fb.pixel(width - 1, 50), 0xFFFFFFu);
+            CHECK_EQ(fb.pixel(0, height - 1), 0xFFFFFFu);
+            CHECK_EQ(fb.pixel(width - 1, height - 1), 0xFFFFFFu);
+            CHECK(swap_copper(display, kScreen, nullptr) == &table);
+            CHECK(fb.guards_intact());
+        }
+    }
+}
+
+void planar_copper_pointer_to_second_planes_for_both_sizes_and_copy() {
+    for (const u32 width : {320u, 640u}) {
+        const u32 height = width == 320 ? 200 : 400;
+        const u32 bpr = width / 8;
+        const u32 plane_bytes = bpr * height;
+        for (const bool copied : {false, true}) {
+            Screen fb(640, 400, 640 * 4, kBgrx);
+            Guest guest(2, width, height);
+            guest.set_all_pixels(1);
+            u8* const mem = guest.machine().mem.base;
+            for (u32 plane = 0; plane < 2; ++plane) {
+                std::memset(mem + kPlanes2 + plane * plane_bytes, 0xFF, plane_bytes);
+            }
+            AmigaDisplay display;
+            std::vector<u8> copy(kPlanesBytes);
+            if (copied) {
+                display.set_plane_copy(copy.data(), copy.size());
+            }
+            display.init(fb.framebuffer());
+            CopperTable table = plane_row_table(height, 2);
+            for (u32 y = 0; y < height; ++y) {
+                for (u32 plane = 0; plane < 2; ++plane) {
+                    CHECK(table.sources.push_back(
+                        CopperSource{kPlanes2 + plane * plane_bytes + y * bpr, true}));
+                }
+            }
+            CHECK(swap_copper(display, kScreen, &table) == nullptr);
+            refresh(display, guest.machine(), kScreen,
+                    Rect{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1});
+            CHECK_EQ(fb.pixel(0, 0), 0x6688BBu);
+            CHECK_EQ(fb.pixel(100, 100), 0x6688BBu);
+            CHECK_EQ(fb.pixel(width - 1, height - 1), 0x6688BBu);
+            CHECK(swap_copper(display, kScreen, nullptr) == &table);
+            CHECK(fb.guards_intact());
+        }
+    }
+}
+
+void planar_copper_plane_mask_and_bplam_for_both_sizes_and_copy() {
+    for (const u32 width : {320u, 640u}) {
+        const u32 height = width == 320 ? 200 : 400;
+        for (const bool copied : {false, true}) {
+            for (const bool mask : {false, true}) {
+                Screen fb(640, 400, 640 * 4, kBgrx);
+                Guest guest(2, width, height);
+                guest.set_all_pixels(3);
+                AmigaDisplay display;
+                std::vector<u8> copy(kPlanesBytes);
+                if (copied) {
+                    display.set_plane_copy(copy.data(), copy.size());
+                }
+                display.init(fb.framebuffer());
+                CopperTable table = plane_row_table(height, 2);
+                for (CopperRow& row : table.rows) {
+                    if (mask) {
+                        row.planes = 1;
+                    } else {
+                        row.exclusive = 1;
+                    }
+                }
+                CHECK(swap_copper(display, kScreen, &table) == nullptr);
+                refresh(display, guest.machine(), kScreen,
+                        Rect{0, 0, static_cast<i32>(width) - 1, static_cast<i32>(height) - 1});
+                const u32 expected = mask ? 0x000000u : 0xFFFFFFu;
+                CHECK_EQ(fb.pixel(0, 0), expected);
+                CHECK_EQ(fb.pixel(100, 100), expected);
+                CHECK_EQ(fb.pixel(width - 1, height - 1), expected);
+                CHECK(swap_copper(display, kScreen, nullptr) == &table);
+                CHECK(fb.guards_intact());
+            }
+        }
+    }
+}
+
+void planar_copper_laced_table_applies_mid_line_to_both_rows() {
+    for (const bool copied : {false, true}) {
+        for (const bool row_table : {false, true}) {
+            Screen fb(640, 400, 640 * 4, kBgrx);
+            Guest guest(2, 320, 200);
+            guest.set_all_pixels(1);
+            AmigaDisplay display;
+            std::vector<u8> copy(kPlanesBytes);
+            if (copied) {
+                display.set_plane_copy(copy.data(), copy.size());
+            }
+            display.init(fb.framebuffer());
+            CopperTable table;
+            table.lace = 2;
+            if (row_table) {
+                table = plane_row_table(100, 2);
+                table.lace = 2;
+            }
+            CopperColour change{4, 1, false, 0x00FF00, 75};
+            CHECK(table.colours.push_back(change));
+            CHECK(swap_copper(display, kScreen, &table) == nullptr);
+            refresh(display, guest.machine(), kScreen, Rect{0, 0, 319, 199});
+            CHECK_EQ(fb.pixel(74, 4), 0u);
+            CHECK_EQ(fb.pixel(75, 4), 0x00FF00u);
+            CHECK_EQ(fb.pixel(319, 4), 0x00FF00u);
+            CHECK_EQ(fb.pixel(74, 5), 0u);
+            CHECK_EQ(fb.pixel(75, 5), 0x00FF00u);
+            CHECK_EQ(fb.pixel(319, 5), 0x00FF00u);
+            CHECK_EQ(fb.pixel(75, 3), 0u);
+            CHECK(swap_copper(display, kScreen, nullptr) == &table);
+            CHECK(fb.guards_intact());
+        }
+    }
+}
+
+void planar_watch_draws_writes_to_a_repeated_source_row() {
+    Screen fb(640, 400, 640 * 4, kBgrx);
+    Guest guest(2, 640, 400);
+    guest.set_all_pixels(2);
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanesBytes);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    constexpr u32 kWidth = 640;
+    constexpr u32 kBpr = kWidth / 8;
+    CopperTable table = plane_row_table(400, 2);
+    add_planar_sources(table, 400, 2, kBpr, 50);
+    CHECK(swap_copper(display, kScreen, &table) == nullptr);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 49), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(0, 50), 0xFFFFFFu);
+    for (u32 x = 0; x < kWidth; ++x) {
+        guest.set_pixel(x, 50, 3);
+    }
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1ull << 30));
+    CHECK_EQ(fb.pixel(0, 49), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(0, 50), 0x6688BBu);
+    CHECK_EQ(fb.pixel(0, 200), 0x6688BBu);
+    CHECK_EQ(fb.pixel(0, 399), 0x6688BBu);
+    CHECK_EQ(fb.pixel(639, 399), 0x6688BBu);
+
+    const std::vector<u8> before = fb.snapshot();
+    for (u32 x = 0; x < kWidth; ++x) {
+        guest.set_pixel(x, 60, 1);
+    }
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1ull << 30));
+    CHECK(fb.snapshot() == before);
+    CHECK(swap_copper(display, kScreen, nullptr) == &table);
+    CHECK(fb.guards_intact());
+}
+
+void planar_watch_forgets_the_copy_when_sourced_tables_swap() {
+    Screen fb(640, 400, 640 * 4, kBgrx);
+    Guest guest(2, 640, 400);
+    guest.set_all_pixels(2);
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanesBytes);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    constexpr u32 kWidth = 640;
+    constexpr u32 kBpr = kWidth / 8;
+    CopperTable old_table = plane_row_table(400, 2);
+    add_planar_sources(old_table, 400, 2, kBpr, 50);
+    CHECK(swap_copper(display, kScreen, &old_table) == nullptr);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    fb.fill_inside(0, 0, 640, 400, 0x55);
+    CopperTable new_table = plane_row_table(400, 2);
+    for (u32 y = 0; y < 400; ++y) {
+        for (u32 plane = 0; plane < 2; ++plane) {
+            CHECK(new_table.sources.push_back(CopperSource{y * kBpr, false}));
+        }
+    }
+    CHECK(swap_copper(display, kScreen, &new_table) == &old_table);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1ull << 30));
+    CHECK_EQ(fb.pixel(0, 0), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(0, 200), 0xFFFFFFu);
+    CHECK_EQ(fb.pixel(0, 399), 0xFFFFFFu);
+    CHECK(swap_copper(display, kScreen, nullptr) == &new_table);
+    CHECK(fb.guards_intact());
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -4298,5 +4587,13 @@ int main() {
     deep_copper_unreadable_pointer_shows_colour_zero_for_each_format();
     deep_copper_blank_line_for_each_format();
     deep_copper_pointer_move_draws_only_its_rows_for_each_format();
+    planar_copper_mid_line_colour_for_both_sizes_and_copy();
+    planar_copper_shifts_for_both_sizes_and_copy();
+    planar_copper_repeated_rows_for_both_sizes_and_copy();
+    planar_copper_pointer_to_second_planes_for_both_sizes_and_copy();
+    planar_copper_plane_mask_and_bplam_for_both_sizes_and_copy();
+    planar_copper_laced_table_applies_mid_line_to_both_rows();
+    planar_watch_draws_writes_to_a_repeated_source_row();
+    planar_watch_forgets_the_copy_when_sourced_tables_swap();
     return check::finish("test_amiga_display");
 }

@@ -73,6 +73,11 @@ public:
         return ok_ ? m_.mem.base + at : nullptr;
     }
 
+    const u8* peek_bytes(u32 addr, u32 bytes) const {
+        const u32 at = addr & mask_;
+        return m_.mem.range_ok(at, bytes) ? m_.mem.base + at : nullptr;
+    }
+
 private:
     m68k::Machine& m_;
     u32 mask_;
@@ -553,6 +558,10 @@ private:
             table->screen = screen;
             table->next = rest;
         }
+        if ((old != nullptr && !old->sources.empty()) ||
+            (table != nullptr && !table->sources.empty())) {
+            display.copy_valid_ = false;
+        }
         return old;
     }
 
@@ -562,16 +571,6 @@ private:
             at = at->next;
         }
         return at;
-    }
-
-    // Puts the colours the table sets up to row into palette, from its entry
-    // next on, which moves on past them.
-    static void apply_copper(const CopperTable* table, u32* palette, u32 row, u32& next) {
-        for (; next < table->colours.size() && table->colours[next].row <= row; ++next) {
-            const CopperColour& set = table->colours[next];
-            u32& rgb = palette[set.pen];
-            rgb = set.low ? (rgb & 0xF0F0F0u) | set.rgb : set.rgb;
-        }
     }
 
     // How the screen drawn now lies on the box: the size of its view, the
@@ -777,7 +776,8 @@ private:
                 read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
                                     shown_width, shown_height, dirty, s.flash, copper, rows);
             } else {
-                const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
+                const bool copied =
+                    i == 0 && prepare_copy(b, screen, shown_width, shown_height, copper);
                 read = refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
                                       shown_width, shown_height, dirty, copied, copper, rows);
             }
@@ -1020,12 +1020,32 @@ private:
         bool operator==(const CopiedPlanes&) const = default;
     };
 
+    static const u8* readable_bytes(QuietBus& b, u32 addr, u32 bytes) {
+        return b.peek_bytes(addr, bytes);
+    }
+
+    static const u8* readable_bytes(native::Bus& b, u32 addr, u32 bytes) {
+        m68k::Machine& m = b.machine();
+        const u32 at = native::guest_address(m, addr);
+        return m.mem.range_ok(at, bytes) ? m.mem.base + at : nullptr;
+    }
+
+    static bool bytes_are_zero(const u8* bytes, u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            if (bytes[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Makes the copy hold the shown part of front's planes: true when it
     // does, false when they do not fit it. A copy made anew is not what was
     // drawn: it starts as the complement of the planes, so that the watch
     // draws every row once more unless a refresh draws it first.
     template <typename Reader>
-    bool prepare_copy(Reader& b, const FrontScreen& front, u32 shown_width, u32 shown_height) {
+    bool prepare_copy(Reader& b, const FrontScreen& front, u32 shown_width, u32 shown_height,
+                      const CopperTable* copper) {
         const CopiedPlanes wanted{front.screen,
                                   {front.planes[0], front.planes[1], front.planes[2],
                                    front.planes[3], front.planes[4], front.planes[5],
@@ -1048,14 +1068,12 @@ private:
         copy_row_bytes_ = row_bytes;
         for (u32 plane = 0; plane < front.used; ++plane) {
             for (u32 y = 0; y < shown_height; ++y) {
-                const u8* from = b.bytes_at(front.planes[plane] + y * front.bytes_per_row,
-                                            row_bytes);
-                if (from == nullptr) {
-                    return false;
-                }
+                const u32 at = copper_source(copper, y, plane, front.planes[plane],
+                                             front.bytes_per_row);
+                const u8* from = readable_bytes(b, at, row_bytes);
                 u8* to = copy_row(plane, y);
                 for (u32 i = 0; i < row_bytes; ++i) {
-                    to[i] = static_cast<u8>(~from[i]);
+                    to[i] = static_cast<u8>(~(from != nullptr ? from[i] : 0));
                 }
             }
         }
@@ -1083,11 +1101,12 @@ private:
         const u32 rows_left = applied_height_ > above ? applied_height_ - above : 0;
         const u32 shown_width = front.width < applied_width_ ? front.width : applied_width_;
         const u32 shown_height = front.height < rows_left ? front.height : rows_left;
-        if (!prepare_copy(b, front, shown_width, shown_height)) {
+        const CopperTable* copper = copper_for(screen);
+        if (!prepare_copy(b, front, shown_width, shown_height, copper)) {
             return;
         }
-        const CopperTable* copper = copper_for(screen);
         bool palette_read = false;
+        bool painter_started = false;
         u32 looked = 0;
         u64 stored = 0;
         const u64 row_pixels = host_column(static_cast<i32>(shown_width));
@@ -1099,13 +1118,16 @@ private:
             const u8* rows[kMaxPlanes]{};
             bool differs = false;
             for (u32 plane = 0; plane < front.used; ++plane) {
-                rows[plane] = b.bytes_at(front.planes[plane] + y * front.bytes_per_row,
-                                         copy_row_bytes_);
-                if (rows[plane] == nullptr) {
-                    return;
+                const u32 at = copper_source(copper, y, plane, front.planes[plane],
+                                             front.bytes_per_row);
+                rows[plane] = readable_bytes(b, at, copy_row_bytes_);
+                const u8* kept = copy_row(plane, y);
+                if (rows[plane] != nullptr) {
+                    differs = differs ||
+                              __builtin_memcmp(rows[plane], kept, copy_row_bytes_) != 0;
+                } else {
+                    differs = differs || !bytes_are_zero(kept, copy_row_bytes_);
                 }
-                differs = differs ||
-                          __builtin_memcmp(rows[plane], copy_row(plane, y), copy_row_bytes_) != 0;
             }
             looked += front.used * copy_row_bytes_;
             if (!differs) {
@@ -1117,19 +1139,25 @@ private:
                     return;
                 }
             }
+            if (copper != nullptr && !painter_started) {
+                painter_started = true;
+                painter_.start(*copper, PixFmt::Lut8, watch_palette_);
+            }
             const u8* kept[kMaxPlanes]{};
             for (u32 plane = 0; plane < front.used; ++plane) {
-                __builtin_memcpy(copy_row(plane, y), rows[plane], copy_row_bytes_);
-                kept[plane] = copy_row(plane, y);
+                u8* to = copy_row(plane, y);
+                if (rows[plane] != nullptr) {
+                    __builtin_memcpy(to, rows[plane], copy_row_bytes_);
+                } else {
+                    __builtin_memset(to, 0, copy_row_bytes_);
+                }
+                kept[plane] = to;
             }
-            const u32* colours = watch_palette_;
             if (copper != nullptr) {
-                __builtin_memcpy(watch_row_palette_, watch_palette_, sizeof watch_palette_);
-                u32 next = 0;
-                apply_copper(copper, watch_row_palette_, y, next);
-                colours = watch_row_palette_;
+                copper_plane_row(*copper, y, kept, front.used, shown_width);
+            } else {
+                chunky_row(row_, kept, front.used, watch_palette_, 0, shown_width);
             }
-            chunky_row(row_, kept, front.used, colours, 0, shown_width);
             const u32 top = host_row(static_cast<i32>(y));
             const u32 bottom = host_row(static_cast<i32>(y + 1));
             put_host_rows(top, bottom, 0, static_cast<u32>(row_pixels));
@@ -1145,7 +1173,7 @@ private:
     // False when the planes cannot be read.
     bool refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
                         u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
-                        bool copied, const CopperTable* copper, DirtyRows) {
+                        bool copied, const CopperTable* copper, DirtyRows rows) {
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -1153,43 +1181,95 @@ private:
         if (first_x > last_x || first_y > last_y) {
             return true;
         }
-        const u32 host_left = host_column(first_x);
-        const u32 host_right = host_column(last_x + 1);
-        const u32 host_top = host_row(first_y);
-        const u32 host_bottom = host_row(last_y + 1);
-        if (host_left == host_right || host_top == host_bottom) {
+        const bool row_table = copper != nullptr && !copper->rows.empty();
+        const i32 left_x = row_table ? 0 : first_x;
+        const i32 right_x = row_table ? static_cast<i32>(shown_width) - 1 : last_x;
+        const u32 host_left = host_column(left_x);
+        const u32 host_right = host_column(right_x + 1);
+        if (host_left == host_right) {
             return true;
         }
-        const u32 count = static_cast<u32>(last_x - first_x + 1);
-        const u32 first_bx = static_cast<u32>(first_x) >> 3;
-        const u32 last_bx = (static_cast<u32>(first_x) + count - 1) >> 3;
+        if (!row_table && host_row(first_y) == host_row(last_y + 1)) {
+            return true;
+        }
+        const u32 count = static_cast<u32>(right_x - left_x + 1);
+        const u32 first_bx = static_cast<u32>(left_x) >> 3;
+        const u32 last_bx = (static_cast<u32>(left_x) + count - 1) >> 3;
         const u32 bx_count = last_bx - first_bx + 1;
-        const u8 first_edge = static_cast<u8>(0xFFu >> (static_cast<u32>(first_x) & 7));
-        const u8 last_edge = static_cast<u8>(0xFF00u >> ((static_cast<u32>(last_x) & 7) + 1));
-        u32 copper_next = 0;
-        for (i32 y = first_y; y <= last_y && !covered_; ++y) {
-            if (copper != nullptr) {
-                apply_copper(copper, palette, static_cast<u32>(y), copper_next);
+        const u8 first_edge = static_cast<u8>(0xFFu >> (static_cast<u32>(left_x) & 7));
+        const u8 last_edge = static_cast<u8>(0xFF00u >> ((static_cast<u32>(right_x) & 7) + 1));
+        const u32 row_bytes = (shown_width + 7) / 8;
+        const bool by_source = row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
+        i32 start_y = first_y;
+        i32 end_y = last_y;
+        if (by_source) {
+            start_y = 0;
+            end_y = static_cast<i32>(shown_height) - 1;
+        }
+        if (copper != nullptr) {
+            painter_.start(*copper, PixFmt::Lut8, palette);
+        }
+        for (i32 y = start_y; y <= end_y && !covered_; ++y) {
+            if (by_source &&
+                !copper_row_shows(*copper, static_cast<u32>(y), planes, used, bytes_per_row,
+                                  row_bytes, static_cast<u32>(first_y),
+                                  static_cast<u32>(last_y))) {
+                continue;
             }
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
                 continue;
             }
-            const u32 row_offset = static_cast<u32>(y) * bytes_per_row;
             const u8* plane_ptrs[kMaxPlanes]{};
-            for (u32 plane = 0; plane < used; ++plane) {
-                plane_ptrs[plane] = b.bytes_at(planes[plane] + row_offset + first_bx, bx_count);
+            if (row_table) {
+                m68k::Machine& m = b.machine();
+                for (u32 plane = 0; plane < used; ++plane) {
+                    const u32 at = copper_source(copper, static_cast<u32>(y), plane, planes[plane],
+                                                 bytes_per_row);
+                    const u32 address = native::guest_address(m, at);
+                    const u8* src =
+                        m.mem.range_ok(address, row_bytes) ? m.mem.base + address : nullptr;
+                    if (copied) {
+                        u8* kept = copy_row(plane, static_cast<u32>(y));
+                        if (src != nullptr) {
+                            __builtin_memcpy(kept, src, row_bytes);
+                        } else {
+                            __builtin_memset(kept, 0, row_bytes);
+                        }
+                        plane_ptrs[plane] = kept;
+                    } else {
+                        plane_ptrs[plane] = src;
+                    }
+                }
+                copper_plane_row(*copper, static_cast<u32>(y), plane_ptrs, used, shown_width);
+            } else {
+                const u32 row_offset = static_cast<u32>(y) * bytes_per_row;
+                for (u32 plane = 0; plane < used; ++plane) {
+                    plane_ptrs[plane] = b.bytes_at(planes[plane] + row_offset + first_bx, bx_count);
+                }
+                if (!b.ok()) {
+                    return false;
+                }
+                for (u32 plane = 0; copied && plane < used; ++plane) {
+                    u8* kept = copy_row(plane, static_cast<u32>(y)) + first_bx;
+                    keep_drawn_bits(kept, plane_ptrs[plane], bx_count, first_edge, last_edge);
+                    plane_ptrs[plane] = kept;
+                }
+                if (copper != nullptr) {
+                    for (u32 bi = 0; bi < bx_count; ++bi) {
+                        const u64 packed = packed_planes(plane_ptrs, used, bi);
+                        for (u32 k = 0; k < 8; ++k) {
+                            pens_[bi * 8 + k] = static_cast<u8>(packed >> (k * 8));
+                        }
+                    }
+                    painter_.to_row(static_cast<u32>(y));
+                    painter_.paint(pens_, first_bx * 8, 0, 0xFF, 0, static_cast<u32>(first_x),
+                                   count, row_);
+                } else {
+                    chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
+                }
             }
-            if (!b.ok()) {
-                return false;
-            }
-            for (u32 plane = 0; copied && plane < used; ++plane) {
-                u8* kept = copy_row(plane, static_cast<u32>(y)) + first_bx;
-                keep_drawn_bits(kept, plane_ptrs[plane], bx_count, first_edge, last_edge);
-                plane_ptrs[plane] = kept;
-            }
-            chunky_row(row_, plane_ptrs, used, palette, static_cast<u32>(first_x), count);
             put_host_rows(rows_top, rows_bottom, host_left, host_right);
         }
         return true;
@@ -1945,16 +2025,24 @@ private:
         }
     }
 
+    // The pen bits of the eight pixels of byte bi of each plane, one byte a
+    // pixel in the u64. A null plane reads as zeros.
+    static u64 packed_planes(const u8* const* plane_ptrs, u32 used, u32 bi) {
+        u64 packed = 0;
+        for (u32 plane = 0; plane < used; ++plane) {
+            const u8* bytes = plane_ptrs[plane];
+            packed |= kBitSpread.entries[bytes != nullptr ? bytes[bi] : 0] << plane;
+        }
+        return packed;
+    }
+
     // Converts count pixels of one screen row, starting at x, into row[x...],
     // from the bytes of each plane that hold them.
     static void chunky_row(u32* row, const u8* const* plane_ptrs, u32 used, const u32* palette,
                            u32 x, u32 count) {
         u32 remaining = count;
         for (u32 bi = 0; remaining > 0; ++bi) {
-            u64 packed = 0;
-            for (u32 plane = 0; plane < used; ++plane) {
-                packed |= kBitSpread.entries[plane_ptrs[plane][bi]] << plane;
-            }
+            const u64 packed = packed_planes(plane_ptrs, used, bi);
             const u32 bit_off = x & 7;
             const u32 avail = 8 - bit_off;
             const u32 chunk = remaining < avail ? remaining : avail;
@@ -1977,6 +2065,42 @@ private:
             x += chunk;
             remaining -= chunk;
         }
+    }
+
+    // Screen row y of the planes at rows, null for one of zeros, from its left
+    // edge, into row_ with the list's colours.
+    void copper_plane_row(const CopperTable& table, u32 y, const u8* const* rows, u32 used,
+                          u32 shown_width) {
+        painter_.to_row(y);
+        const CopperRow row = copper_row(table, y);
+        if (row.shift[0] == row.shift[1]) {
+            for (u32 bi = 0; bi * 8 < shown_width; ++bi) {
+                const u64 packed = packed_planes(rows, used, bi);
+                for (u32 k = 0; k < 8; ++k) {
+                    pens_[bi * 8 + k] = static_cast<u8>(packed >> (k * 8));
+                }
+            }
+            painter_.paint(pens_, 0, row.shift[0], row.planes, row.exclusive, 0, shown_width,
+                           row_);
+            return;
+        }
+        for (u32 bi = 0; bi * 8 < shown_width; ++bi) {
+            const u64 packed = packed_planes(rows, used, bi);
+            const u64 odd = packed & 0x5555555555555555ULL;
+            const u64 even = packed & 0xAAAAAAAAAAAAAAAAULL;
+            for (u32 k = 0; k < 8; ++k) {
+                pens_[bi * 8 + k] = static_cast<u8>(odd >> (k * 8));
+                pens_even_[bi * 8 + k] = static_cast<u8>(even >> (k * 8));
+            }
+        }
+        const u32 s0 = row.shift[0];
+        const u32 s1 = row.shift[1];
+        for (u32 x = shown_width; x-- > 0;) {
+            const u32 odd = x >= s0 ? pens_[x - s0] : 0;
+            const u32 even = x >= s1 ? pens_even_[x - s1] : 0;
+            pens_[x] = static_cast<u8>(odd | even);
+        }
+        painter_.paint(pens_, 0, 0, row.planes, row.exclusive, 0, shown_width, row_);
     }
 
     // The shape the pointer is drawn in: the one the state publishes, else the arrow.
@@ -2112,6 +2236,8 @@ private:
     u32 home_height_ = 0;
     ModeSwitch mode_switch_ = nullptr;
     u32 row_[kMaxModeWidth]{};
+    u8 pens_[kMaxModeWidth + 8]{};
+    u8 pens_even_[kMaxModeWidth + 8]{};
     // Only who holds the display uses the painter.
     CopperPainter painter_{};
     // One host row of the box as the framebuffer holds it, without and with
@@ -2200,7 +2326,6 @@ private:
     u32 copy_row_bytes_ = 0;
     u32 watch_row_ = 0;
     u32 watch_palette_[kMaxColours]{};
-    u32 watch_row_palette_[kMaxColours]{};
     u32 drawing_ = 0;
     u32 holds_ = 0;
     SpinLock busy_;
