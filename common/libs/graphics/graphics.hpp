@@ -282,6 +282,14 @@ public:
     // FreeCopList(block): frees a user copper list from block on, or the
     // block MakeVPort made for a ViewPort's DspIns.
     void free_cop_list_lvo(u32 block);  // gate: FreeCopList
+    // FreeVPortCopLists(vp): frees the lists of the ViewPort and clears
+    // their pointers in it.
+    void free_vport_cop_lists(u32 vp);  // gate: FreeVPortCopLists
+    // Calls visit with each MOVE or WAIT of the ViewPort's user copper list,
+    // following only recorded blocks and their bounded counts.
+    using UserCopperVisitor = void (*)(void* ctx, u32 opcode, u32 first, u32 second);
+    // helper: reads a user copper list
+    void walk_user_copper(u32 vp, UserCopperVisitor visit, void* ctx);
 
     void init_rastport(u32 rp);  // gate: InitRastPort
     // helper: sets the three pens through their gates
@@ -634,6 +642,7 @@ private:
     bool c_move_body(u32 ucl, u32 reg, u32 value);
     void c_bump_body(u32 ucl);
     void free_cop_list_body(u32 block);
+    void free_vport_cop_lists_body(u32 vp);
     void forget_merged(u32 address);
     void set_view_colour(native::Bus& b, u32 vp, u32 index, u32 high, u32 low);
     void show_list(u32 list);

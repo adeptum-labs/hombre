@@ -63,6 +63,32 @@ struct DamageSink {
     void* ctx;
 };
 
+// One colour a screen's user copper list sets from a row on: the palette
+// pen and its 0xRRGGBB colour. Rows count in the screen's own pixels.
+struct CopperColour {
+    u16 row;
+    u16 pen;
+    u32 rgb;
+    bool operator==(const CopperColour&) const = default;
+};
+
+// A screen's colour changes in row order, owned by Intuition.
+struct CopperTable {
+    const CopperColour* entries = nullptr;
+    u32 count = 0;
+    // The display's chain of published tables.
+    u32 screen = 0;
+    CopperTable* next = nullptr;
+};
+
+// Publishes a screen's table: the display swaps it in under its Drawing
+// guard and returns the table it replaced for the caller to free. A null
+// table withdraws the screen's.
+struct CopperSink {
+    CopperTable* (*publish)(void* ctx, u32 screen, CopperTable* table);
+    void* ctx;
+};
+
 // A screen as the display shows it: the bitmap shown, which a buffer swap
 // may have changed, the row of its view its top row is on, and the size of
 // that view, which the display fits to its box.
@@ -91,6 +117,7 @@ struct DisplayState {
     };
     DisplaySink sink{nullptr, nullptr};
     PlaneHold plane_hold{nullptr, nullptr};
+    CopperSink copper{nullptr, nullptr};
     u32 front_screen = 0;
     // The nominal size and the display_modes flags of the front screen's mode;
     // the display fits that area to the monitor. 640x400 without a screen.

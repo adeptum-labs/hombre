@@ -970,6 +970,8 @@ private:
         Surface surface{};
         // The 256 colours of a deep screen's pens, kept by graphics.
         const u32* palette = nullptr;
+        // The colour table published for the screen's user copper list.
+        CopperTable* copper = nullptr;
         u32 first_window = 0;
         u32 palette_gen = 0;
         // The clock time DisplayBeep's flash of the screen ends at, 0 when
@@ -1581,6 +1583,14 @@ private:
     void show_front_mode(u32 mode_id);
     void write_window_links(u32 screen);
     void refresh_screen(u32 screen);
+    // RethinkDisplay: snapshots the screens' user copper lists into colour
+    // tables, publishes them through the display's sink, and redraws every
+    // shown screen.
+    void rethink_display_now();
+    CopperTable* snapshot_copper(u32 screen);
+    void publish_copper(u32 screen, CopperTable* table);
+    void drop_screen_copper(u32 screen);
+    static void free_copper_table(CopperTable* table);
     void redraw_workbench_screen_now(u32 screen);
     WindowRecord* find_window_record(u32 window) {
         return window_records_.find_if([&](const WindowRecord& rec) { return rec.addr == window; });

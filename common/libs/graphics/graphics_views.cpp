@@ -237,25 +237,7 @@ void GraphicsNatives::mrg_cop(void* ctx, Machine& m) {
 
 // FreeVPortCopLists(vp A0): the lists MakeVPort made for the ViewPort.
 void GraphicsNatives::free_vport_cop_lists(void* ctx, Machine& m) {
-    Graphics& g = of(ctx);
-    const u32 vp = m.cpu.a[0];
-    if (vp == 0) {
-        return;
-    }
-    Bus b(m);
-    // TODO: free the sprite lists, once there are functions that make them.
-    const u32 list = b.r32(vp + ndk::vp_DspIns);
-    const u32 user = b.r32(vp + ndk::vp_UCopIns);
-    b.w32(vp + ndk::vp_DspIns, 0);
-    b.w32(vp + ndk::vp_SprIns, 0);
-    b.w32(vp + ndk::vp_ClrIns, 0);
-    b.w32(vp + ndk::vp_UCopIns, 0);
-    if (list != 0) {
-        g.free_cop_list_lvo(list);
-    }
-    if (user != 0) {
-        g.free_cop_list_lvo(user);
-    }
+    of(ctx).free_vport_cop_lists(m.cpu.a[0]);
 }
 
 // FreeCprList(cprlist A0): a list MrgCop made.

@@ -48,6 +48,9 @@ constexpr FunctionDef kCBump{graphics_lvo::CBump, "CBump", GraphicsNatives::c_bu
 constexpr FunctionDef kFreeCopList{graphics_lvo::FreeCopList, "FreeCopList",
                                    GraphicsNatives::free_cop_list, 1, {Reg::A0}, false, 0,
                                    true};
+constexpr FunctionDef kFreeVPortCopLists{graphics_lvo::FreeVPortCopLists, "FreeVPortCopLists",
+                                         GraphicsNatives::free_vport_cop_lists, 1, {Reg::A0},
+                                         false, 0, true};
 
 }
 
@@ -130,6 +133,45 @@ void Graphics::free_cop_list_lvo(u32 block) {
         return;
     }
     free_cop_list_body(block);
+}
+
+void Graphics::free_vport_cop_lists(u32 vp) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::FreeVPortCopLists)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kFreeVPortCopLists, base_, args_of<kFreeVPortCopLists>(vp)).state !=
+            CallState::Refused) {
+        return;
+    }
+    free_vport_cop_lists_body(vp);
+}
+
+void Graphics::walk_user_copper(u32 vp, UserCopperVisitor visit, void* ctx) {
+    if (machine_ == nullptr || vp == 0 || visit == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    u32 block = b.r32(vp + ndk::vp_UCopIns);
+    ListLoop blocks;
+    while (block != 0 && b.ok() && !blocks.met(block)) {
+        const UserCopBlock* record = user_cop_block(block);
+        if (record == nullptr) {
+            return;
+        }
+        const u32 code = record->code;
+        const u32 capacity = record->capacity;
+        const u32 count = std::min<u32>(b.r16(block + ndk::cl_Count), capacity);
+        for (u32 i = 0; i < count; ++i) {
+            const u32 at = code + i * ndk::CopIns_SIZEOF;
+            const u32 opcode = b.r16(at + ndk::ci_OpCode);
+            const u32 first = b.r16(at + ndk::ci_DestAddr);
+            const u32 second = b.r16(at + ndk::ci_DestData);
+            if (!b.ok() || (opcode != ndk::COPPER_MOVE && opcode != ndk::COPPER_WAIT)) {
+                return;
+            }
+            visit(ctx, opcode, first, second);
+        }
+        block = b.r32(block + ndk::cl_Next);
+    }
 }
 
 Graphics::UserCopList* Graphics::user_cop_list(u32 address) {
@@ -407,6 +449,27 @@ void Graphics::free_cop_list_body(u32 block) {
         return;
     }
     free_cop_list(block);
+}
+
+// body of: FreeVPortCopLists free_vport_cop_lists
+void Graphics::free_vport_cop_lists_body(u32 vp) {
+    if (vp == 0 || machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    // TODO: free the sprite lists, once there are functions that make them.
+    const u32 list = b.r32(vp + ndk::vp_DspIns);
+    const u32 user = b.r32(vp + ndk::vp_UCopIns);
+    b.w32(vp + ndk::vp_DspIns, 0);
+    b.w32(vp + ndk::vp_SprIns, 0);
+    b.w32(vp + ndk::vp_ClrIns, 0);
+    b.w32(vp + ndk::vp_UCopIns, 0);
+    if (list != 0) {
+        free_cop_list_lvo(list);
+    }
+    if (user != 0) {
+        free_cop_list_lvo(user);
+    }
 }
 
 }

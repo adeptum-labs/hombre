@@ -309,6 +309,11 @@ void refresh(AmigaDisplay& display, Machine& m, u32 screen, Rect dirty) {
     sink.refresh(sink.ctx, m, screen, dirty);
 }
 
+CopperTable* publish_copper(AmigaDisplay& display, u32 screen, CopperTable* table) {
+    const CopperSink sink = display.copper_sink();
+    return sink.publish(sink.ctx, screen, table);
+}
+
 DisplayState two_screens(u32 front_top) {
     DisplayState state;
     state.shown[0] = ShownScreen{kScreen, kScreen + ndk::sc_BitMap, static_cast<u16>(front_top),
@@ -3480,6 +3485,81 @@ void a_flashing_deep_screen_inverts_its_pixels_and_back() {
     CHECK(fb.guards_intact());
 }
 
+// A screen's copper colours draw from the first dirty row on, replaying the
+// entries above it.
+void copper_colours_draw_from_the_first_dirty_row() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(1);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CopperColour entries[] = {{0, 1, 0x111111}, {4, 1, 0x222222}, {12, 1, 0x333333}};
+    CopperTable table{entries, 3};
+    CHECK(publish_copper(display, kScreen, &table) == nullptr);
+    refresh(display, guest.machine(), kScreen, Rect{0, 15, 639, 15});
+    CHECK_EQ(fb.pixel(0, 30), 0x333333u);
+    CHECK_EQ(fb.pixel(0, 28), 0u);
+    refresh(display, guest.machine(), kScreen, Rect{0, 6, 639, 6});
+    CHECK_EQ(fb.pixel(0, 12), 0x222222u);
+    CHECK_EQ(fb.pixel(0, 10), 0u);
+    CHECK(publish_copper(display, kScreen, nullptr) == &table);
+    refresh(display, guest.machine(), kScreen, Rect{0, 12, 639, 12});
+    CHECK_EQ(fb.pixel(0, 24), 0u);
+    CHECK(fb.guards_intact());
+}
+
+// The watch draws a row written straight into the planes in the colours
+// the screen's copper table has at that row.
+void the_watch_draws_copper_colours() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    AmigaDisplay display;
+    std::vector<u8> copy(kPlanesBytes);
+    display.set_plane_copy(copy.data(), copy.size());
+    display.init(fb.framebuffer());
+    guest.set_all_pixels(1);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CopperColour entries[] = {{0, 0, 0x111111}, {5, 0, 0x445566}};
+    CopperTable table{entries, 2};
+    CHECK(publish_copper(display, kScreen, &table) == nullptr);
+    guest.set_pixel(0, 3, 0);
+    guest.set_pixel(0, 10, 0);
+    CHECK(display.redraw_written_if_idle(guest.machine(), kScreen, 1u << 20, 1u << 20));
+    CHECK_EQ(fb.pixel(0, 6), 0x111111u);
+    CHECK_EQ(fb.pixel(0, 20), 0x445566u);
+    CHECK_EQ(fb.pixel(2, 20), 0u);
+    CHECK(fb.guards_intact());
+    CHECK(publish_copper(display, kScreen, nullptr) == &table);
+}
+
+// The display swaps a screen's table under its Drawing guard and returns
+// the one it replaced.
+void a_copper_table_swaps_under_drawing() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    guest.set_all_pixels(1);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CopperColour first[] = {{0, 1, 0x112233}};
+    CopperTable one{first, 1};
+    CopperColour second[] = {{0, 1, 0x445566}};
+    CopperTable two{second, 1};
+    CHECK(publish_copper(display, kScreen, &one) == nullptr);
+    CHECK(!display.drawing());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 0), 0x112233u);
+    CHECK(publish_copper(display, kScreen, &two) == &one);
+    CHECK(!display.drawing());
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 0), 0x445566u);
+    CHECK(publish_copper(display, kScreen, nullptr) == &two);
+    refresh(display, guest.machine(), kScreen, Rect{0, 0, 639, 399});
+    CHECK_EQ(fb.pixel(0, 0), 0u);
+    CHECK(fb.guards_intact());
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -3558,5 +3638,8 @@ int main() {
     a_flashing_screen_turns_colour_0_over_and_back();
     stacked_screens_flash_their_own_colour_0();
     a_flashing_deep_screen_inverts_its_pixels_and_back();
+    copper_colours_draw_from_the_first_dirty_row();
+    the_watch_draws_copper_colours();
+    a_copper_table_swaps_under_drawing();
     return check::finish("test_amiga_display");
 }

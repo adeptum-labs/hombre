@@ -23,8 +23,12 @@
 
 #include "intuition_internal.hpp"
 
+#include "../../hardware/custom_chips.hpp"
+#include "../../hardware/palette.hpp"
 #include "../graphics/lock_set.hpp"
 #include "../screen_stack.hpp"
+
+#include <new>
 
 namespace hombre {
 
@@ -34,6 +38,54 @@ namespace {
 
 // A screen's own TextAttr, with the name of its font after it.
 constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes;
+
+constexpr u32 kCopperPens = 256;
+
+// A screen's user copper list walked for its colour changes.
+struct CopperWalk {
+    u32 row = 0;
+    u32 height = 0;
+    bool laced = false;
+    u16 con3 = 0;
+    u32 palette[kCopperPens]{};
+    NothrowArray<CopperColour> entries;
+    bool ok = true;
+};
+
+void copper_walk(void* ctx, u32 opcode, u32 first, u32 second) {
+    CopperWalk& walk = *static_cast<CopperWalk*>(ctx);
+    if (!walk.ok) {
+        return;
+    }
+    if (opcode == ndk::COPPER_WAIT) {
+        const u32 line = first & 0xFFFFu;
+        walk.row = walk.laced ? line * 2 : line;
+        return;
+    }
+    const u32 reg = first & CustomChips::kRegisterMask;
+    const u32 value = second & 0xFFFFu;
+    if (reg == CustomChips::BPLCON3) {
+        walk.con3 = static_cast<u16>(value);
+        return;
+    }
+    if (reg < CustomChips::COLOR00 || reg >= CustomChips::COLOR00 + CustomChips::kColours * 2) {
+        return;
+    }
+    const u32 index = (reg - CustomChips::COLOR00) / 2;
+    const u32 bank = (walk.con3 >> CustomChips::kBankShift) & 7;
+    const u32 pen = bank * CustomChips::kColours + index;
+    const u32 rgb = (walk.con3 & CustomChips::kLoct) != 0
+                        ? (walk.palette[pen] & 0xF0F0F0u) | rgb12_low(static_cast<u16>(value))
+                        : rgb12(static_cast<u16>(value));
+    walk.palette[pen] = rgb;
+    if (walk.row >= walk.height) {
+        return;
+    }
+    if (!walk.entries.push_back(CopperColour{static_cast<u16>(walk.row), static_cast<u16>(pen),
+                                             rgb})) {
+        walk.ok = false;
+    }
+}
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kScNextScreen = 0;
@@ -381,6 +433,131 @@ void Intuition::refresh_screen(u32 screen) {
         return;
     }
     refresh_full(*display_, *machine_, screen, rec->width, rec->height);
+}
+
+void Intuition::free_copper_table(CopperTable* table) {
+    if (table == nullptr) {
+        return;
+    }
+    delete[] const_cast<CopperColour*>(table->entries);
+    delete table;
+}
+
+CopperTable* Intuition::snapshot_copper(u32 screen) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec == nullptr || graphics_ == nullptr || machine_ == nullptr) {
+        return nullptr;
+    }
+    Bus b(*machine_);
+    if (b.r32(screen + ndk::sc_ViewPort + ndk::vp_UCopIns) == 0) {
+        return nullptr;
+    }
+    CopperWalk walk;
+    walk.height = rec->height;
+    const display_modes::Mode* mode = display_modes::find(rec->mode_id);
+    walk.laced = mode != nullptr && (mode->flags & display_modes::kIsLace) != 0;
+    for (u32 pen = 0; pen < kCopperPens; ++pen) {
+        u8 red = 0;
+        u8 green = 0;
+        u8 blue = 0;
+        if (graphics_->color_of(rec->colormap, pen, red, green, blue)) {
+            walk.palette[pen] = (u32{red} << 16) | (u32{green} << 8) | blue;
+        }
+    }
+    graphics_->walk_user_copper(screen + ndk::sc_ViewPort, copper_walk, &walk);
+    if (!walk.ok || walk.entries.empty()) {
+        return nullptr;
+    }
+    for (u32 i = 1; i < walk.entries.size(); ++i) {
+        const CopperColour entry = walk.entries[i];
+        u32 j = i;
+        while (j > 0 && walk.entries[j - 1].row > entry.row) {
+            walk.entries[j] = walk.entries[j - 1];
+            --j;
+        }
+        walk.entries[j] = entry;
+    }
+    const u32 count = walk.entries.size();
+    CopperColour* entries = new (std::nothrow) CopperColour[count];
+    CopperTable* table = new (std::nothrow) CopperTable{entries, count};
+    if (entries == nullptr || table == nullptr) {
+        delete[] entries;
+        delete table;
+        return nullptr;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        entries[i] = walk.entries[i];
+    }
+    return table;
+}
+
+void Intuition::publish_copper(u32 screen, CopperTable* table) {
+    ScreenRecord* rec = find_screen_record(screen);
+    CopperTable* previous = rec != nullptr ? rec->copper : nullptr;
+    if (display_ == nullptr) {
+        free_copper_table(table);
+        return;
+    }
+    const CopperSink sink = display_->copper;
+    if (sink.publish == nullptr) {
+        free_copper_table(table);
+        free_copper_table(previous);
+        if (rec != nullptr) {
+            rec->copper = nullptr;
+        }
+        return;
+    }
+    CopperTable* old = sink.publish(sink.ctx, screen, table);
+    if (table != nullptr && old == table) {
+        free_copper_table(table);
+        return;
+    }
+    free_copper_table(old);
+    if (previous != nullptr && previous != old) {
+        free_copper_table(previous);
+    }
+    if (rec != nullptr) {
+        rec->copper = table;
+    }
+}
+
+void Intuition::drop_screen_copper(u32 screen) {
+    const ScreenRecord* rec = find_screen_record(screen);
+    if (rec != nullptr && rec->copper != nullptr) {
+        publish_copper(screen, nullptr);
+    }
+    if (graphics_ != nullptr) {
+        graphics_->free_vport_cop_lists(screen + ndk::sc_ViewPort);
+    }
+}
+
+void Intuition::rethink_display_now() {
+    if (graphics_ != nullptr && graphics_->program_view_shown()) {
+        graphics_->show_system_view();
+    }
+    for (const u32 screen : screens_) {
+        CopperTable* table = snapshot_copper(screen);
+        const ScreenRecord* rec = find_screen_record(screen);
+        if (table != nullptr || (rec != nullptr && rec->copper != nullptr)) {
+            publish_copper(screen, table);
+        }
+    }
+    show_pointer();
+    u32 shown[DisplayState::kMaxShownScreens]{};
+    u32 count = 0;
+    if (display_ != nullptr) {
+        count = std::min<u32>(display_->shown_count, DisplayState::kMaxShownScreens);
+        for (u32 i = 0; i < count; ++i) {
+            shown[i] = display_->shown[i].screen;
+        }
+    }
+    if (count == 0 && front_ != 0) {
+        shown[0] = front_;
+        count = 1;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        refresh_screen(shown[i]);
+    }
 }
 
 // body of: DisplayBeep display_beep
@@ -892,6 +1069,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->orphan = 0;
     rec->surface = surface;
     rec->palette = palette;
+    rec->copper = nullptr;
     load_screen_colors(*graphics_, b, vp, a);
     record_chrome_pens(*rec);
     rec->chrome_owned = rec->depth >= 5;
@@ -1007,6 +1185,7 @@ bool Intuition::close_screen_body(u32 screen) {
     }
     screens_.erase(at);
     write_links();
+    drop_screen_copper(screen);
     drop_pub_node(*rec);
     graphics_->detach_deep(screen + ndk::sc_BitMap);
     graphics_->detach_deep(rec->backdrop_bitmap);

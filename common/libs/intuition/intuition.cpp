@@ -1124,6 +1124,7 @@ void Intuition::reclaim_owned_by(u32 task, const u32* keep_windows, u32 count,
             // It closes once its visitors, or the windows closing on it and
             // the holders of its locks, are done with it.
             rec->orphaned = true;
+            drop_screen_copper(screen);
             const bool others = window_records_.find_if([screen](const WindowRecord& w) {
                                     return w.screen == screen && !w.closing;
                                 }) != nullptr;
@@ -1271,6 +1272,19 @@ void Intuition::task_ended(void* ctx, u32 task, bool self) {
     std::erase(in.beeping_, task);
     std::erase_if(in.batches_, [task](const Batch& b) { return b.task == task; });
     std::erase_if(in.refreshes_, [task](const Refresh& r) { return r.task == task; });
+    if (task != 0) {
+        std::vector<u32> owned;
+        for (const ScreenRecord& rec : in.screen_records_) {
+            if (rec.owner == task) {
+                owned.push_back(rec.addr);
+            }
+        }
+        for (const u32 screen : owned) {
+            if (in.find_screen_record(screen) != nullptr) {
+                in.drop_screen_copper(screen);
+            }
+        }
+    }
     in.forget_pub_task(task);
     if (!self) {
         in.drop_visits(&Visit::task, task);
@@ -1288,9 +1302,24 @@ void Intuition::view_program_gone(void* ctx) {
     }
 }
 
-// A program that was ended gives up the visits its code made.
+// A program that was ended gives up the visits its code made and the copper
+// colours of its screens.
 void Intuition::program_ended(void* ctx, u32 program) {
-    static_cast<Intuition*>(ctx)->drop_visits(&Visit::program, program);
+    Intuition& in = *static_cast<Intuition*>(ctx);
+    if (program != 0) {
+        std::vector<u32> own;
+        for (const ScreenRecord& rec : in.screen_records_) {
+            if (rec.program == program) {
+                own.push_back(rec.addr);
+            }
+        }
+        for (const u32 screen : own) {
+            if (in.find_screen_record(screen) != nullptr) {
+                in.drop_screen_copper(screen);
+            }
+        }
+    }
+    in.drop_visits(&Visit::program, program);
 }
 
 u32 Intuition::window_owner(u32 window) const {

@@ -141,6 +141,7 @@ public:
         applied_ticks_x_ = kDefaultTicks;
         applied_ticks_y_ = kDefaultTicks;
         place_ = NormalPlace{};
+        copper_ = nullptr;
         map_mode();
         clear(kBorder, true);
         beside_due_ = false;
@@ -174,6 +175,7 @@ public:
 
     DisplaySink sink() { return DisplaySink{&AmigaDisplay::refresh, this}; }
     PlaneHold plane_hold() { return PlaneHold{&AmigaDisplay::hold_planes, this}; }
+    CopperSink copper_sink() { return CopperSink{&AmigaDisplay::publish_copper, this}; }
 
     // Draws the pointer in the shape state publishes, without it the arrow,
     // and makes the box follow the mode state publishes for the front screen.
@@ -516,6 +518,51 @@ private:
         bool operator==(const Layout&) const = default;
     };
 
+    // The screens' published colour tables, chained through the tables.
+    CopperTable* copper_ = nullptr;
+
+    // Swaps a screen's colour table in under the Drawing guard; the caller
+    // frees the table returned.
+    static CopperTable* publish_copper(void* ctx, u32 screen, CopperTable* table) {
+        AmigaDisplay& display = *static_cast<AmigaDisplay*>(ctx);
+        const Drawing drawing(display);
+        CopperTable** at = &display.copper_;
+        while (*at != nullptr && (*at)->screen != screen) {
+            at = &(*at)->next;
+        }
+        CopperTable* old = *at;
+        if (table == nullptr) {
+            if (old != nullptr) {
+                *at = old->next;
+            }
+            return old;
+        }
+        table->screen = screen;
+        table->next = old != nullptr ? old->next : nullptr;
+        *at = table;
+        return old;
+    }
+
+    const CopperTable* copper_for(u32 screen) const {
+        for (const CopperTable* at = copper_; at != nullptr; at = at->next) {
+            if (at->screen == screen) {
+                return at->entries != nullptr && at->count != 0 ? at : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    // Applies the table's entries up to and including row to palette, from
+    // next on.
+    static void apply_copper(const CopperTable* table, u32* palette, u32 row, u32& next) {
+        while (next < table->count && table->entries[next].row <= row) {
+            const CopperColour& entry = table->entries[next++];
+            if (entry.pen < kMaxColours) {
+                palette[entry.pen] = entry.rgb;
+            }
+        }
+    }
+
     // How the screen drawn now lies on the box: the size of its view, the
     // view row its first row is on, the host rows it may draw on (end
     // excluded), and the screen column under each host column.
@@ -714,13 +761,14 @@ private:
                 cover_area(shown_width, shown_height);
             }
             bool read = false;
+            const CopperTable* copper = copper_for(s.screen);
             if (s.deep) {
                 read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
-                                    shown_width, shown_height, dirty, s.flash);
+                                    shown_width, shown_height, dirty, s.flash, copper);
             } else {
                 const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
                 read = refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
-                                      shown_width, shown_height, dirty, copied);
+                                      shown_width, shown_height, dirty, copied, copper);
             }
             if (!read) {
                 // The background goes where the pixels could not be read.
@@ -1031,6 +1079,7 @@ private:
         if (!prepare_copy(b, front, shown_width, shown_height)) {
             return;
         }
+        const CopperTable* copper = copper_for(screen);
         bool palette_read = false;
         u32 looked = 0;
         u64 stored = 0;
@@ -1069,7 +1118,18 @@ private:
                 __builtin_memcpy(copy_row(plane, y), rows[plane], copy_row_bytes_);
                 kept[plane] = copy_row(plane, y);
             }
-            chunky_row(row_, kept, front.used, watch_palette_, 0, shown_width);
+            const u32* colours = watch_palette_;
+            if (copper != nullptr) {
+                __builtin_memcpy(watch_row_palette_, watch_palette_, sizeof watch_palette_);
+                for (u32 i = 0; i < copper->count; ++i) {
+                    const CopperColour& entry = copper->entries[i];
+                    if (entry.row <= y && entry.pen < kMaxColours) {
+                        watch_row_palette_[entry.pen] = entry.rgb;
+                    }
+                }
+                colours = watch_row_palette_;
+            }
+            chunky_row(row_, kept, front.used, colours, 0, shown_width);
             const u32 top = host_row(static_cast<i32>(y));
             const u32 bottom = host_row(static_cast<i32>(y + 1));
             put_host_rows(top, bottom, 0, static_cast<u32>(row_pixels));
@@ -1084,8 +1144,8 @@ private:
     // With copied, the bytes drawn are kept in the copy and drawn from it.
     // False when the planes cannot be read.
     bool refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
-                        const u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
-                        bool copied) {
+                        u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
+                        bool copied, const CopperTable* copper) {
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -1106,7 +1166,11 @@ private:
         const u32 bx_count = last_bx - first_bx + 1;
         const u8 first_edge = static_cast<u8>(0xFFu >> (static_cast<u32>(first_x) & 7));
         const u8 last_edge = static_cast<u8>(0xFF00u >> ((static_cast<u32>(last_x) & 7) + 1));
+        u32 copper_next = 0;
         for (i32 y = first_y; y <= last_y && !covered_; ++y) {
+            if (copper != nullptr) {
+                apply_copper(copper, palette, static_cast<u32>(y), copper_next);
+            }
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
@@ -1565,9 +1629,9 @@ private:
     // bitmap's pixel memory, through the palette on LUT8. A screen of more
     // than 8 bits a pixel has its colours inverted while it flashes. False
     // when it cannot be read.
-    bool refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, const u32* palette,
+    bool refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, u32* palette,
                       PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty,
-                      bool flash) {
+                      bool flash, const CopperTable* copper) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
         const i32 last_x = at_most(dirty.x1, shown_width);
@@ -1588,7 +1652,11 @@ private:
             return true;
         }
         const u32 count = static_cast<u32>(last_x - first_x + 1);
+        u32 copper_next = 0;
         for (i32 y = first_y; y <= last_y && !covered_; ++y) {
+            if (copper != nullptr) {
+                apply_copper(copper, palette, static_cast<u32>(y), copper_next);
+            }
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
@@ -1959,6 +2027,7 @@ private:
     u32 copy_row_bytes_ = 0;
     u32 watch_row_ = 0;
     u32 watch_palette_[kMaxColours]{};
+    u32 watch_row_palette_[kMaxColours]{};
     u32 drawing_ = 0;
     u32 holds_ = 0;
     SpinLock busy_;

@@ -375,14 +375,7 @@ void IntuitionNatives::remake_display(void* ctx, Machine& m) {
 }
 
 void IntuitionNatives::rethink_display(void* ctx, Machine& m) {
-    Intuition& in = of(ctx);
-    if (in.graphics_->program_view_shown()) {
-        in.graphics_->show_system_view();
-    }
-    in.show_pointer();
-    if (in.front_screen() != 0) {
-        in.refresh_screen(in.front_screen());
-    }
+    of(ctx).rethink_display_now();
     native::set_result(m, 0);
 }
 
