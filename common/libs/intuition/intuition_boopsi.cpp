@@ -146,6 +146,9 @@ bool Intuition::hit_custom_gadget(Bus& b, u32 window, i32 x, i32 y) {
         }
         if ((flags_now & ndk::GFLG_DISABLED) != 0) {
             free_gadget_info(info);
+            // The click is used up, its release too.
+            pressed_gadget_window_ = window;
+            pressed_gadget_ = GadgetKind::Taken;
             return true;
         }
         const u32 event = exec_->alloc_mem(kEventBytes + 4, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);

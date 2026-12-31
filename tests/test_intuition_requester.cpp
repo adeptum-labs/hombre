@@ -2713,6 +2713,37 @@ void a_disabled_custom_gadget_is_asked_but_not_activated() {
     r.intuition.boopsi().dispose_object(under);
 }
 
+// In a window with no requester, a disabled custom gadget uses up the
+// click: the window hears neither the press nor the release.
+void a_disabled_window_gadget_takes_the_whole_click() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    InputSpy spy;
+    const u32 gadget = spy_gadget(
+        q, spy, "windowdisabled",
+        {{GA_Left, 30}, {GA_Top, 20}, {GA_Width, 40}, {GA_Height, 14}, {GA_Disabled, 1}});
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = gadget;
+    r.cpu().d[0] = 0;
+    r.call(Base::Intuition, intuition_lvo::AddGadget);
+    // The window is at 50,50.
+    r.intuition.pointer_event(90, 75, 0, 0, 0, true);
+    r.intuition.pointer_event(90, 75, 1, 1, 0, false);
+    CHECK_EQ(spy.events.size(), 1u);
+    r.intuition.pointer_event(90, 75, 0, 0, 1, false);
+    CHECK_EQ(spy.events.size(), 1u);
+    q.hears_nothing();
+    // A click beside it still goes to the window.
+    r.intuition.pointer_event(200, 160, 1, 1, 0, true);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, SELECTDOWN);
+    r.intuition.pointer_event(200, 160, 0, 0, 1, false);
+    q.hears(IDCMP_MOUSEBUTTONS, 0, SELECTUP);
+    r.cpu().a[0] = q.window;
+    r.cpu().a[1] = gadget;
+    r.call(Base::Intuition, intuition_lvo::RemoveGadget);
+    r.intuition.boopsi().dispose_object(gadget);
+}
+
 // ActivateGadget gives the custom gadget the pointer relative to itself
 // and, with GACT_IMMEDIATE, posts GADGETDOWN; no 0xFF event follows.
 void activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown() {
@@ -3325,6 +3356,7 @@ int main() {
     a_button_traces_its_press_ticks_and_releases();
     a_button_released_after_leaving_and_returning_gets_up();
     a_disabled_custom_gadget_is_asked_but_not_activated();
+    a_disabled_window_gadget_takes_the_whole_click();
     activate_gadget_gives_a_custom_gadget_the_mouse_and_gadgetdown();
     a_return_key_up_follows_its_requester();
     the_first_raw_key_is_released_to_the_window();
