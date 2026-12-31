@@ -31,6 +31,7 @@
 #include "../common/libs/native.hpp"
 #include "../common/libs/pointer_paint.hpp"
 #include "../common/libs/screen_stack.hpp"
+#include "../common/libs/user_copper.hpp"
 #include "../common/spin_lock.hpp"
 #include "../common/types.hpp"
 #include "framebuffer.hpp"
@@ -104,6 +105,8 @@ private:
 // as drawn lets an interrupt find such writes, a few rows at a time, and
 // draw the rows they changed.
 class AmigaDisplay {
+    enum class DirtyRows : u8 { Bitmap, Shown };
+
 public:
     constexpr AmigaDisplay() = default;
 
@@ -220,7 +223,7 @@ public:
             return;
         }
         const Drawing drawing(display);
-        display.draw_screen(m, screen, dirty);
+        display.draw_screen(m, screen, dirty, DirtyRows::Bitmap);
     }
 
     void set_pointer_visible(m68k::Machine& m, u32 screen, bool visible) {
@@ -667,7 +670,7 @@ private:
             sync_pointer();
             return;
         }
-        draw_screen(m, screen, dirty);
+        draw_screen(m, screen, dirty, DirtyRows::Shown);
     }
 
     // The layout state_ publishes, or screen alone at the top when it
@@ -751,7 +754,8 @@ private:
     // of layout on its band. With cover, the pointer covers what the
     // screen reaches, as for one screen at the top. Returns how far the
     // screen reaches on the box.
-    Reach draw_band(native::Bus& b, const Layout& layout, u32 i, const Rect& dirty, bool cover) {
+    Reach draw_band(native::Bus& b, const Layout& layout, u32 i, const Rect& dirty, bool cover,
+                    DirtyRows rows) {
         map_ = i == 0 ? front_map_ : band_map(layout, i);
         const ShownScreen& s = layout.shown[i];
         Reach reach{0, map_.first_row};
@@ -771,11 +775,11 @@ private:
             const CopperTable* copper = copper_for(s.screen);
             if (s.deep) {
                 read = refresh_deep(b, screen.bitmap, screen.bytes_per_row, palette, s.fmt,
-                                    shown_width, shown_height, dirty, s.flash, copper);
+                                    shown_width, shown_height, dirty, s.flash, copper, rows);
             } else {
                 const bool copied = i == 0 && prepare_copy(b, screen, shown_width, shown_height);
                 read = refresh_planes(b, screen.planes, screen.used, screen.bytes_per_row, palette,
-                                      shown_width, shown_height, dirty, copied, copper);
+                                      shown_width, shown_height, dirty, copied, copper, rows);
             }
             if (!read) {
                 // The background goes where the pixels could not be read.
@@ -822,7 +826,8 @@ private:
                 (u64{static_cast<u32>(y1) + 1} * vh + applied_height_ - 1) / applied_height_);
             const i32 above = static_cast<i32>(s.top);
             const Reach reach = draw_band(
-                b, layout, i, Rect{sx0, sy0 - above, sx1 - 1, sy1 - 1 - above}, cover && i == 0);
+                b, layout, i, Rect{sx0, sy0 - above, sx1 - 1, sy1 - 1 - above}, cover && i == 0,
+                DirtyRows::Shown);
             const u32 rows_top = band.top > top ? band.top : top;
             const u32 rows_bottom = band.bottom < bottom ? band.bottom : bottom;
             const u32 screen_bottom = reach.bottom < rows_bottom ? reach.bottom : rows_bottom;
@@ -871,7 +876,7 @@ private:
         }
     }
 
-    void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty) {
+    void draw_screen(m68k::Machine& m, u32 screen, const Rect& dirty, DirtyRows rows) {
         if (covered_ || chipset_) {
             return;
         }
@@ -929,7 +934,7 @@ private:
             if (i == layout.count) {
                 return;
             }
-            draw_band(b, layout, i, dirty, one && i == 0);
+            draw_band(b, layout, i, dirty, one && i == 0, rows);
         }
         sync_pointer();
     }
@@ -1140,7 +1145,7 @@ private:
     // False when the planes cannot be read.
     bool refresh_planes(native::Bus& b, const u32* planes, u32 used, u32 bytes_per_row,
                         u32* palette, u32 shown_width, u32 shown_height, const Rect& dirty,
-                        bool copied, const CopperTable* copper) {
+                        bool copied, const CopperTable* copper, DirtyRows) {
         const i32 last_x = at_most(dirty.x1, shown_width);
         const i32 last_y = at_most(dirty.y1, shown_height);
         const i32 first_x = dirty.x0 > 0 ? dirty.x0 : 0;
@@ -1754,7 +1759,7 @@ private:
     // when it cannot be read.
     bool refresh_deep(native::Bus& b, u32 bitmap, u32 bytes_per_row, u32* palette,
                       PixFmt fmt, u32 shown_width, u32 shown_height, const Rect& dirty,
-                      bool flash, const CopperTable* copper) {
+                      bool flash, const CopperTable* copper, DirtyRows rows) {
         const u32 step = bytes_per_pixel(fmt);
         const u32 pixels = b.r32(bitmap + ndk::bm_Planes);
         const i32 last_x = at_most(dirty.x1, shown_width);
@@ -1767,41 +1772,83 @@ private:
         if (first_x > last_x || first_y > last_y) {
             return true;
         }
-        const u32 host_left = host_column(first_x);
-        const u32 host_right = host_column(last_x + 1);
-        const u32 host_top = host_row(first_y);
-        const u32 host_bottom = host_row(last_y + 1);
-        if (host_left == host_right || host_top == host_bottom) {
+        const bool row_table = copper != nullptr && !copper->rows.empty();
+        const i32 left_x = row_table ? 0 : first_x;
+        const i32 right_x = row_table ? static_cast<i32>(shown_width) - 1 : last_x;
+        const u32 host_left = host_column(left_x);
+        const u32 host_right = host_column(right_x + 1);
+        if (host_left == host_right) {
             return true;
         }
-        const u32 count = static_cast<u32>(last_x - first_x + 1);
+        if (!row_table && host_row(first_y) == host_row(last_y + 1)) {
+            return true;
+        }
+        const u32 count = static_cast<u32>(right_x - left_x + 1);
+        const u32 bytes = shown_width * step;
+        const bool by_source =
+            row_table && rows == DirtyRows::Bitmap && !copper->sources.empty();
+        i32 start_y = first_y;
+        i32 end_y = last_y;
+        if (by_source) {
+            start_y = 0;
+            end_y = static_cast<i32>(shown_height) - 1;
+        }
         if (copper != nullptr) {
             painter_.start(*copper, fmt, palette);
         }
-        for (i32 y = first_y; y <= last_y && !covered_; ++y) {
+        for (i32 y = start_y; y <= end_y && !covered_; ++y) {
+            if (by_source &&
+                !copper_row_shows(*copper, static_cast<u32>(y), &pixels, 1, bytes_per_row, bytes,
+                                  static_cast<u32>(first_y), static_cast<u32>(last_y))) {
+                continue;
+            }
             const u32 rows_top = host_row(y);
             const u32 rows_bottom = host_row(y + 1);
             if (rows_top == rows_bottom) {
                 continue;
             }
-            if (copper != nullptr) {
+            const u8* src = nullptr;
+            if (row_table) {
                 painter_.to_row(static_cast<u32>(y));
-            }
-            const u8* src = b.bytes_at(pixels + static_cast<u32>(y) * bytes_per_row +
-                                           static_cast<u32>(first_x) * step,
-                                       count * step);
-            if (src == nullptr) {
-                return false;
-            }
-            if (copper != nullptr) {
-                painter_.paint(src, static_cast<u32>(first_x), 0, 0xFF, 0,
-                               static_cast<u32>(first_x), count, row_);
+                const CopperRow row = copper_row(*copper, static_cast<u32>(y));
+                if (copper->sources.empty()) {
+                    src = b.bytes_at(pixels + static_cast<u32>(y) * bytes_per_row, bytes);
+                    if (src == nullptr) {
+                        return false;
+                    }
+                } else {
+                    const u32 at = copper_source(copper, static_cast<u32>(y), 0, pixels,
+                                                 bytes_per_row);
+                    const u32 aligned = at - (at - pixels) % step;
+                    m68k::Machine& m = b.machine();
+                    const u32 address = native::guest_address(m, aligned);
+                    if (m.mem.range_ok(address, bytes)) {
+                        src = m.mem.base + address;
+                    }
+                }
+                painter_.paint(src, 0, row.shift[0], row.planes, row.exclusive, 0, shown_width,
+                               row_);
             } else {
-                row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
+                if (copper != nullptr) {
+                    painter_.to_row(static_cast<u32>(y));
+                }
+                src = b.bytes_at(pixels + static_cast<u32>(y) * bytes_per_row +
+                                     static_cast<u32>(first_x) * step,
+                                 count * step);
+                if (src == nullptr) {
+                    return false;
+                }
+                if (copper != nullptr) {
+                    painter_.paint(src, static_cast<u32>(first_x), 0, 0xFF, 0,
+                                   static_cast<u32>(first_x), count, row_);
+                } else {
+                    row_to_framebuffer(fmt, src, count, palette, true, row_ + first_x);
+                }
             }
             if (flash && fmt != PixFmt::Lut8) {
+                const u32 flash_from = row_table ? 0 : static_cast<u32>(first_x);
                 for (u32 i = 0; i < count; ++i) {
-                    row_[static_cast<u32>(first_x) + i] ^= 0xFFFFFFu;
+                    row_[flash_from + i] ^= 0xFFFFFFu;
                 }
             }
             put_host_rows(rows_top, rows_bottom, host_left, host_right);

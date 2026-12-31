@@ -479,6 +479,39 @@ void helpers_treat_unknown_rows_and_planes_as_plain() {
     CHECK_EQ(copper_source(&sources, 1, 0, 0x1000, 40), 0x1000u + 40u);
 }
 
+void copper_row_shows_finds_sources_over_the_rows() {
+    const u32 base[2] = {0x1000, 0x2000};
+    CopperTable below;
+    below.planes = 1;
+    CHECK(below.sources.push_back(CopperSource{0xFFFFFFF8u, false}));
+    CHECK(!copper_row_shows(below, 0, base, 1, 16, 8, 0, 0));
+    CHECK(copper_row_shows(below, 0, base, 1, 16, 16, 0, 0));
+    CHECK(copper_row_shows(below, 0, base, 1, 16, 16, 0, 1));
+    CHECK(!copper_row_shows(below, 0, base, 1, 16, 16, 1, 1));
+
+    CopperTable absolute;
+    absolute.planes = 1;
+    CHECK(absolute.sources.push_back(CopperSource{0x0FF8u, true}));
+    CHECK(!copper_row_shows(absolute, 0, base, 1, 16, 8, 0, 0));
+    CHECK(copper_row_shows(absolute, 0, base, 1, 16, 16, 0, 0));
+
+    CopperTable spanning;
+    spanning.planes = 1;
+    CHECK(spanning.sources.push_back(CopperSource{8u, false}));
+    CHECK(copper_row_shows(spanning, 0, base, 1, 16, 16, 0, 0));
+    CHECK(copper_row_shows(spanning, 0, base, 1, 16, 16, 1, 1));
+    CHECK(!copper_row_shows(spanning, 0, base, 1, 16, 16, 2, 2));
+    CHECK(copper_row_shows(spanning, 0, base, 1, 16, 16, 0, 1));
+
+    CopperTable multi;
+    multi.planes = 2;
+    CHECK(multi.sources.push_back(CopperSource{0u, false}));
+    CHECK(multi.sources.push_back(CopperSource{20u, false}));
+    CHECK(!copper_row_shows(multi, 0, base, 1, 16, 8, 1, 1));
+    CHECK(copper_row_shows(multi, 0, base, 2, 16, 8, 1, 1));
+    CHECK(!copper_row_shows(multi, 0, base, 2, 16, 8, 2, 2));
+}
+
 void compiling_without_memory_fails_cleanly() {
     CopperView view = deep_view(PixFmt::Lut8, 320);
     view.rows = 20;
@@ -534,6 +567,7 @@ int main() {
     other_registers_go_beyond_on_planar_screens_only();
     bplcon3_chooses_the_bank_and_low_half_without_rows();
     helpers_treat_unknown_rows_and_planes_as_plain();
+    copper_row_shows_finds_sources_over_the_rows();
     compiling_without_memory_fails_cleanly();
     return check::finish("test_user_copper");
 }

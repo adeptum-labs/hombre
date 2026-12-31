@@ -311,4 +311,20 @@ inline u32 copper_source(const CopperTable* table, u32 y, u32 plane, u32 base,
     return source.absolute ? source.at : base + source.at;
 }
 
+// Whether screen row y takes any of the bitmap's rows first to last: bytes of
+// each plane, whose first plane starts at base[0].
+inline bool copper_row_shows(const CopperTable& table, u32 y, const u32* base, u32 planes,
+                             u32 bytes_per_row, u32 bytes, u32 first, u32 last) {
+    const i64 begin = static_cast<i64>(first) * bytes_per_row;
+    const i64 end = (static_cast<i64>(last) + 1) * bytes_per_row;
+    for (u32 p = 0; p < planes; ++p) {
+        const i64 start = static_cast<i32>(
+            copper_source(&table, y, p, base[p], bytes_per_row) - base[p]);
+        if (start < end && start + static_cast<i64>(bytes) > begin) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }
