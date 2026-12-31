@@ -170,6 +170,7 @@ void simple_requester(RequesterRig& q, i32 left, i32 top, i32 width, i32 height,
 }
 
 struct SeenInfo {
+    u32 object = 0;
     u32 info = 0;
     u32 window = 0;
     u32 requester = 0;
@@ -179,7 +180,7 @@ struct SeenInfo {
     u32 y1 = 0;
     u32 layer = 0;
     u32 rp_layer = 0;
-    u32 initial = 0;
+    u32 redraw = 0;
 };
 
 struct InfoSpy {
@@ -203,7 +204,11 @@ u32 info_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         return s.boopsi->call_super(cl, object, msg);
     }
     SeenInfo seen;
+    seen.object = object;
     seen.info = info;
+    if (method == GM_RENDER) {
+        seen.redraw = b.r32(msg + 12);
+    }
     if (info != 0) {
         seen.window = b.r32(info + gi_Window);
         seen.requester = b.r32(info + gi_Requester);
@@ -214,7 +219,6 @@ u32 info_spy_dispatch(void* ctx, u32 cl, u32 object, u32 msg) {
         seen.layer = b.r32(info + gi_Layer);
         const u32 rp = b.r32(info + gi_RastPort);
         seen.rp_layer = rp != 0 ? b.r32(rp + rp_Layer) : 0;
-        seen.initial = method == GM_LAYOUT ? b.r32(msg + 8) : 0;
     }
     s.seen.push_back(seen);
     if (method == OM_SET) {
@@ -1636,45 +1640,82 @@ void a_requester_layer_clips_and_moves_its_boopsi_gadgets() {
     bo.dispose_object(fill);
 }
 
-void a_requester_lays_out_then_renders_its_boopsi_gadgets() {
+// Request and its rendering send the requester's gadgets no GM_LAYOUT and
+// draw them last first with GREDRAW_REDRAW.
+void a_requester_renders_its_boopsi_gadgets_last_first() {
     RequesterRig q;
     GfxRig& r = q.r;
     Boopsi& bo = r.intuition.boopsi();
     InfoSpy spy;
     spy.rig = &r;
     spy.boopsi = &bo;
-    const u32 cl =
-        bo.make_native_class("requesterlayoutspy", bo.gadget_class(), 0, info_spy_dispatch, &spy);
+    const u32 cl = bo.make_native_class("requesterrenderspy", bo.gadget_class(), 0,
+                                        info_spy_dispatch, &spy);
     CHECK(cl != 0);
-    const u32 gadget = bo.new_object(
-        cl, 0,
-        r.tags(kData + 0x780, {{GA_RelWidth, static_cast<u32>(-20)}, {GA_Height, 10},
-                               {TAG_DONE, 0}}));
-    CHECK(gadget != 0);
+    const u32 gadgets[] = {
+        bo.new_object(cl, 0, r.tags(kData + 0x780, {{GA_Height, 10}, {TAG_DONE, 0}})),
+        bo.new_object(cl, 0, r.tags(kData + 0x780, {{GA_Height, 10}, {TAG_DONE, 0}})),
+        bo.new_object(cl, 0, r.tags(kData + 0x780, {{GA_Height, 10}, {TAG_DONE, 0}})),
+    };
+    for (const u32 gadget : gadgets) {
+        CHECK(gadget != 0);
+    }
     spy.methods.clear();
     spy.seen.clear();
     const u32 first = r.get32(q.req + 16);
-    r.put32(gadget + gg_NextGadget, first);
-    r.put32(q.req + 16, gadget);
+    // In the list they stand 1, 2, 3.
+    r.put32(gadgets[2] + gg_NextGadget, first);
+    r.put32(gadgets[1] + gg_NextGadget, gadgets[2]);
+    r.put32(gadgets[0] + gg_NextGadget, gadgets[1]);
+    r.put32(q.req + 16, gadgets[0]);
     q.request(q.req);
     q.hears(RequesterRig::kReqSet, 0);
-    CHECK(spy.methods == (std::vector<u32>{GM_LAYOUT, GM_RENDER}));
-    CHECK_EQ(spy.seen.size(), 2u);
+    CHECK(spy.methods == (std::vector<u32>{GM_RENDER, GM_RENDER, GM_RENDER}));
+    CHECK_EQ(spy.seen.size(), 3u);
     const u32 layer = r.get32(q.req + 32);
     CHECK(layer != 0);
-    CHECK_EQ(spy.seen[0].requester, q.req);
-    CHECK_EQ(spy.seen[0].initial, 1u);
-    CHECK_EQ(spy.seen[0].layer, layer);
-    CHECK_EQ(spy.seen[0].rp_layer, layer);
-    CHECK_EQ(spy.seen[1].requester, q.req);
-    CHECK_EQ(spy.seen[1].x1, 160u);
-    CHECK_EQ(spy.seen[1].y1, 80u);
-    CHECK_EQ(spy.seen[1].layer, layer);
-    CHECK_EQ(spy.seen[1].rp_layer, layer);
+    for (u32 i = 0; i < 3 && i < spy.seen.size(); ++i) {
+        CHECK_EQ(spy.seen[i].object, gadgets[2 - i]);
+        CHECK_EQ(spy.seen[i].redraw, GREDRAW_REDRAW);
+        CHECK_EQ(spy.seen[i].requester, q.req);
+        CHECK_EQ(spy.seen[i].x1, 160u);
+        CHECK_EQ(spy.seen[i].y1, 80u);
+        CHECK_EQ(spy.seen[i].layer, layer);
+        CHECK_EQ(spy.seen[i].rp_layer, layer);
+    }
     q.end(q.req);
     q.hears(RequesterRig::kReqClear, 0);
     r.put32(q.req + 16, first);
-    bo.dispose_object(gadget);
+    for (const u32 gadget : gadgets) {
+        bo.dispose_object(gadget);
+    }
+}
+
+// Two boolean gadgets over one another: the first in the list is drawn last
+// and so on top, its complement turning the other's pen 2 to 1.
+void the_first_of_two_overlapping_boolean_gadgets_is_on_top() {
+    RequesterRig q;
+    GfxRig& r = q.r;
+    Boopsi& bo = r.intuition.boopsi();
+    simple_requester(q, 20, 20, 100, 40, 3);
+    const u32 fill = bo.new_object(
+        bo.find_class_named("fillrectclass"), 0,
+        r.tags(kData + 0x700, {{IA_Width, 60}, {IA_Height, 20}, {IA_FGPen, 2}, {TAG_DONE, 0}}));
+    CHECK(fill != 0);
+    const u32 top = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    const u32 below = r.exec.raw_alloc(Gadget_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    put_gadget(r, top, below, 10, 10, 60, 20, GFLG_SELECTED | GFLG_GADGHCOMP, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    put_gadget(r, below, 0, 10, 10, 60, 20, GFLG_GADGIMAGE | GFLG_GADGHNONE, GACT_RELVERIFY,
+               GTYP_BOOLGADGET | RequesterRig::kReqGadget, 0);
+    r.put32(below + gg_GadgetRender, fill);
+    r.put32(q.req + 16, top);
+    q.request(q.req);
+    q.hears(RequesterRig::kReqSet, 0);
+    CHECK_EQ(window_pixel(r, q.window, 50, 40), 1u);
+    q.end(q.req);
+    q.hears(RequesterRig::kReqClear, 0);
+    bo.dispose_object(fill);
 }
 
 void a_requester_gadget_info_forgets_a_layer_that_is_freed() {
@@ -2204,7 +2245,8 @@ int main() {
     gadget_attributes_and_methods_carry_the_requester_info();
     gadget_classes_resolve_requester_boxes_from_the_info();
     a_requester_layer_clips_and_moves_its_boopsi_gadgets();
-    a_requester_lays_out_then_renders_its_boopsi_gadgets();
+    a_requester_renders_its_boopsi_gadgets_last_first();
+    the_first_of_two_overlapping_boolean_gadgets_is_on_top();
     a_requester_gadget_info_forgets_a_layer_that_is_freed();
     a_requester_layer_is_freed_on_end_close_and_task_end();
     a_requester_layer_is_freed_when_request_has_no_memory();

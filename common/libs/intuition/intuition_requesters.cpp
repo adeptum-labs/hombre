@@ -943,10 +943,7 @@ bool Intuition::begin_request(u32 requester, u32 window, bool at_pointer) {
         });
     };
     if (shown) {
-        layout_gadgets(b, window, b.r32(requester + rq_ReqGadget), kAllGadgets, true);
-        if (active()) {
-            draw_requester(b, block);
-        }
+        draw_requester(b, block);
     }
     if (active()) {
         post_intuimessage(window, kIdcmpReqSet, IECODE_REQSET, window);
@@ -985,8 +982,35 @@ void Intuition::draw_requester(Bus& b, Block block) {
             draw_image(rp, image, box.x0, box.y0);
         }
     }
-    draw_gadget_list(b, block.window, b.r32(rq + rq_ReqGadget), kAllGadgets);
-    graphics_->set_pens(rp, fg, bg, mode);
+    const u32 first = b.r32(rq + rq_ReqGadget);
+    NothrowArray<u32> gadgets;
+    u32 gadget = first;
+    for (ListLoop loop; gadget != 0 && b.ok() && !loop.met(gadget);
+         gadget = b.r32(gadget + ndk::gg_NextGadget)) {
+        if (!gadgets.push_back(gadget)) {
+            gadgets.clear();
+            break;
+        }
+    }
+
+    if (first != 0 && gadgets.empty()) {
+        draw_gadget_list(b, block.window, first, kAllGadgets);
+    } else {
+        const auto still_active = [&]() {
+            return window_open(block.window) &&
+                   std::any_of(blocks_.begin(), blocks_.end(), [&](const Block& other) {
+                       return other.window == block.window && other.requester == block.requester;
+                   });
+        };
+        for (u32 i = gadgets.size(); i > 0 && still_active(); --i) {
+            draw_gadget_list(b, block.window, gadgets[i - 1], 1);
+        }
+    }
+    const WindowRecord* now =
+        window_open(block.window) ? find_window_record(block.window) : nullptr;
+    if (now != nullptr && now->rp == rp) {
+        graphics_->set_pens(rp, fg, bg, mode);
+    }
 }
 
 // A requester's gadgets count their places from its corner and their
