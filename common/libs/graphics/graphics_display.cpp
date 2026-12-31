@@ -209,15 +209,14 @@ void GraphicsNatives::video_control(void*, Machine& m) {
                      b.r8(map + ndk::cm_Flags) & (0xFFu ^ ndk::USER_COPPER_CLIP));
             }
         } else if (tag == ndk::VTAG_USERCLIP_GET) {
-            b.w32(item, ndk::VTAG_USERCLIP_SET);
             const bool clipped =
                 map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
-            b.w32(item + 4, clipped ? 1u : 0u);
+            b.w32(item, clipped ? ndk::VTAG_USERCLIP_SET : ndk::VTAG_USERCLIP_CLR);
         } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
             const bool get = tag == 0x8000000F || tag == 0x80000011 ||
-                             (tag >= 0x80000015 && tag <= 0x8000001D) || tag == 0x80000023 ||
+                             (tag >= 0x80000015 && tag <= 0x8000001D) ||
                              (tag >= 0x80000026 && tag <= 0x80000029) || tag == 0x8000002E ||
                              tag == 0x80000032 || tag == 0x80000034 || tag == 0x80000036 ||
                              tag == 0x80000039 || tag == 0x8000003C ||
