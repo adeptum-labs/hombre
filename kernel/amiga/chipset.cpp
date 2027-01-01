@@ -167,12 +167,17 @@ constexpr u32 kGbLOFlist = 50;
 u16 program_handled_lines(u64 now_us);
 
 // Points one of the copper's location registers, high being its first word,
-// at list, whole: a frame that begins meanwhile takes no half of it.
-void point_copper(u32 high, u32 list) {
+// at list. The caller holds the copper's lock, so that a frame that begins
+// meanwhile takes no half of it.
+void point_copper_locked(u32 high, u32 list) {
     CustomChips& chips = amiga_hardware.custom();
-    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
     chips.write_word(high, static_cast<u16>(list >> 16));
     chips.write_word(high + 2, static_cast<u16>(list));
+}
+
+void point_copper(u32 high, u32 list) {
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    point_copper_locked(high, list);
     copper_beam_lock.unlock(saved);
 }
 
@@ -1597,29 +1602,30 @@ void keep_system_vectors() {
     system_level6_vector = bus.r32(kLevel6Vector);
 }
 
+// LOFlist now names list, or the system's end for 0. What a program on
+// another processor wrote there since is for follow_loflist to find, so
+// LOFlist is not read here.
 void view_loaded(void*, u32 list) {
-    u32 lof = list != 0 ? list : graphics.system_view_list();
-    if (graphics.graphics_base() != 0) {
-        (void)machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof);
-    }
-    __atomic_store_n(&loflist_seen, lof, __ATOMIC_RELEASE);
-    const u32 view = list != 0 ? list : graphics.system_cop2_list();
-    if (view == 0) {
+    if (list == 0 && graphics.system_view_list() == 0) {
         return;
     }
     view_owner = list != 0 ? running_task() : 0;
-    if (amiga_hardware.custom().cop2lc() == view) {
-        return;
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    loflist_seen = list != 0 ? list : graphics.system_view_list();
+    const u32 view = list != 0 ? list : graphics.system_cop2_list();
+    if (amiga_hardware.custom().cop2lc() != view) {
+        point_copper_locked(CustomChips::COP2LCH, view);
     }
-    point_copper(CustomChips::COP2LCH, view);
+    copper_beam_lock.unlock(saved);
+    // The tick may have moved COP2LC there already.
     give_back_standard_soon();
     follow_chip_input();
 }
 
 // Reads GfxBase's LOFlist once a frame while the system's list is at
-// COP1LC and follows a program's list into COP2LC. The system's end means
-// the screens' list; any other value is followed if it is even, not 0 and
-// in chip memory.
+// COP1LC and follows a program's list into COP2LC, and the system's end
+// back to the screens' list. The copper's lock keeps COP2LC from going back
+// to a list view_loaded has just replaced.
 void follow_loflist() {
     const u32 system = graphics.system_copper_list();
     if (system == 0 || machine_owns_display) {
@@ -1634,21 +1640,17 @@ void follow_loflist() {
         return;
     }
     loflist_frame = now.frames;
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
     u32 lof = 0;
-    if (!machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof)) {
-        return;
-    }
-    if (lof == __atomic_load_n(&loflist_seen, __ATOMIC_ACQUIRE)) {
-        return;
-    }
-    __atomic_store_n(&loflist_seen, lof, __ATOMIC_RELEASE);
+    (void)machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof);
     const u32 list = graphics.list_named_by(lof);
-    if (list == 0) {
-        return;
+    if (list != 0 && lof != loflist_seen) {
+        loflist_seen = lof;
+        if (chips.cop2lc() != list) {
+            point_copper_locked(CustomChips::COP2LCH, list);
+        }
     }
-    if (chips.cop2lc() != list) {
-        point_copper(CustomChips::COP2LCH, list);
-    }
+    copper_beam_lock.unlock(saved);
 }
 
 bool blit_rows_left(void*) {
