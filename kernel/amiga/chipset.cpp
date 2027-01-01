@@ -512,7 +512,7 @@ u32 chip_line_writes(void*) {
 // A server chain's line goes on or off, or its request was served: the
 // register changes under the copper's lock and the write counts as the
 // processor's. The system restores system_intena when a program that took
-// INTENA ends, so the line has to be in it while no program owns INTENA.
+// INTENA ends, so the line changes there too.
 void chip_lines_enable(void*, u16 lines, bool on) {
     const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
     CustomChips& chips = amiga_hardware.custom();
@@ -520,6 +520,8 @@ void chip_lines_enable(void*, u16 lines, bool on) {
                      static_cast<u16>(on ? lines | CustomChips::kSetClear : lines));
     if (interrupt_owner == 0) {
         system_intena = chips.intena();
+    } else {
+        system_intena = static_cast<u16>(on ? system_intena | lines : system_intena & ~lines);
     }
     __atomic_fetch_add(&interrupt_writes, 1u, __ATOMIC_RELEASE);
     copper_beam_lock.unlock(saved);
