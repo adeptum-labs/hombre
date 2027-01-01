@@ -38,6 +38,7 @@ constexpr u32 kMarker = 0x2A2A2A2A;
 constexpr u32 kNewScreen = kData;
 constexpr u32 kNewWindow = kData + 0x500;
 constexpr u32 kTitle = kData + 0x700;
+constexpr u32 kScreenTags = kData + 0x780;
 
 struct Seen {
     u32 calls = 0;
@@ -133,6 +134,23 @@ void open_screen_runs_the_patch() {
     CHECK_EQ(seen.calls, 1u);
     CHECK_EQ(seen.regs.a[0], 0x1111u);
     CHECK_EQ(seen.regs.a[1], 0x2222u);
+}
+
+// A screen's SA_VideoControl tags go through VideoControl's patch once the
+// screen is open.
+void a_screens_video_control_tags_run_the_patch() {
+    Libraries l;
+    Seen seen;
+    install(g_graphics.graphics_base(), graphics_lvo::VideoControl, seen);
+    put_new_screen(l.r);
+    l.r.put32(kScreenTags, SA_VideoControl);
+    l.r.put32(kScreenTags + 4, 0x3334);
+    l.r.put32(kScreenTags + 8, TAG_DONE);
+    const u32 screen = g_intuition.open_screen(kNewScreen, kScreenTags);
+    CHECK(screen != 0);
+    CHECK_EQ(seen.calls, 1u);
+    CHECK_EQ(seen.regs.a[0], l.r.get32(screen + sc_ViewPort + vp_ColorMap));
+    CHECK_EQ(seen.regs.a[1], 0x3334u);
 }
 
 void close_screen_runs_the_patch() {
@@ -809,6 +827,7 @@ void an_unpatched_method_runs_its_body() {
 
 int main() {
     open_screen_runs_the_patch();
+    a_screens_video_control_tags_run_the_patch();
     close_screen_runs_the_patch();
     display_beep_runs_the_patch();
     a_beep_in_the_patch_holds_back_its_own_task_only();

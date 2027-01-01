@@ -1327,11 +1327,6 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     write_default_palette(b, a.depth, buffers.color_count, buffers.colors, buffers.low_colors,
                           becomes_default || as_workbench ? palette_prefs_set_ : nullptr,
                           palette_prefs_);
-    if (a.video_control != 0) {
-        Bus vc(*machine_);
-        vc.leave_run();
-        graphics_->video_control_body(vc, map, a.video_control);
-    }
     if (surface.deep) {
         graphics_->palettes_changed();
     }
@@ -1404,6 +1399,9 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->copper_full = false;
     rec->copper_beyond = false;
     load_screen_colors(*graphics_, b, vp, a);
+    if (a.video_control != 0) {
+        graphics_->video_control(map, a.video_control);
+    }
     rec->palette_colour0 = (static_cast<u32>(b.r16(rec->colors)) << 16) |
                            (rec->low_colors != 0 ? b.r16(rec->low_colors) : 0);
     record_chrome_pens(*rec);

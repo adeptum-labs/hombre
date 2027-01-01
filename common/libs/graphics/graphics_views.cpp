@@ -628,9 +628,9 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top, const Playfiel
         colours = !dual && aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
         // VideoControl's colour bases: playfield 1's as BPLAM, which also
         // XORs playfield 2's values, playfield 2's as the nearest PF2OF not
-        // above it, and the sprite banks as BPLCON4's ESPRM and OSPRM.
-        // Extra half bright and hold-and-modify pixels of
-        // six planes or fewer pick from the first colours whatever the base.
+        // above it, and the sprites' as BPLCON4's ESPRM and OSPRM, banks of
+        // 16 colours. Extra half bright and hold-and-modify pixels of six
+        // planes or fewer pick from the first colours whatever the base.
         u32 bplam = 0;
         u32 con3 = kCon3;
         u32 sprite_even = 0;

@@ -55,6 +55,37 @@ void GraphicsNatives::get_vp_mode_id(void* ctx, Machine& m) {
 
 namespace {
 
+constexpr FunctionDef kVideoControl{graphics_lvo::VideoControl, "VideoControl",
+                                    GraphicsNatives::video_control, 2, {Reg::A0, Reg::A1},
+                                    false, 0, false};
+
+// VideoControl's tags for a colour base, and where a ColorMap has it.
+struct ColourBase {
+    u32 get;
+    u32 set;
+    u32 field;
+    u32 PlayfieldBases::*value;
+};
+
+constexpr ColourBase kColourBases[] = {
+    {ndk::VTAG_PF1_BASE_GET, ndk::VTAG_PF1_BASE_SET, ndk::cm_Bp_0_base, &PlayfieldBases::first},
+    {ndk::VTAG_PF2_BASE_GET, ndk::VTAG_PF2_BASE_SET, ndk::cm_Bp_1_base, &PlayfieldBases::second},
+    {ndk::VTAG_SPEVEN_BASE_GET, ndk::VTAG_SPEVEN_BASE_SET, ndk::cm_SpriteBase_Even,
+     &PlayfieldBases::sprite_even},
+    {ndk::VTAG_SPODD_BASE_GET, ndk::VTAG_SPODD_BASE_SET, ndk::cm_SpriteBase_Odd,
+     &PlayfieldBases::sprite_odd},
+};
+
+// The colour base a tag asks for or sets, null for any other tag.
+const ColourBase* colour_base(u32 tag) {
+    for (const ColourBase& base : kColourBases) {
+        if (tag == base.get || tag == base.set) {
+            return &base;
+        }
+    }
+    return nullptr;
+}
+
 // The line a normal display starts on, on both standards: the top a
 // ViewPort's DyOffset counts from.
 constexpr u32 kFirstDisplayLine = 0x2C;
@@ -177,12 +208,12 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
     return spec;
 }
 
-// VideoControl(colorMap A0, tags A1): the user copper clip flag, kept in
-// the ColorMap's Flags, and the ViewPortExtra and the playfields' and
-// sprites' colour bases, kept in the ColorMap. Every other request is
-// accepted and a _GET tag reads back as not set.
-// A tag naming the view port's mode reads back INVALID_ID.
-// helper: applies VideoControl's tags
+// VideoControl's tags: the user copper clip flag, kept in the ColorMap's
+// Flags, and the ViewPortExtra and the playfields' and sprites' colour
+// bases, kept in the ColorMap. Every other request is accepted and a _GET
+// tag reads back as not set. A tag naming the view port's mode reads back
+// INVALID_ID.
+// body of: VideoControl video_control
 void Graphics::video_control_body(Bus& b, u32 map, u32 tags) {
     u32 budget = tags::kMaxTagItems;
     u32 at = tags;
@@ -212,31 +243,16 @@ void Graphics::video_control_body(Bus& b, u32 map, u32 tags) {
             const bool clipped =
                 map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
             b.w32(item, clipped ? ndk::VTAG_USERCLIP_SET : ndk::VTAG_USERCLIP_CLR);
-        } else if (tag == ndk::VTAG_PF1_BASE_SET || tag == ndk::VTAG_PF2_BASE_SET ||
-                   tag == ndk::VTAG_SPEVEN_BASE_SET || tag == ndk::VTAG_SPODD_BASE_SET) {
-            if (has_playfield_bases(b, map)) {
-                const u32 field = tag == ndk::VTAG_PF1_BASE_SET ? ndk::cm_Bp_0_base
-                                  : tag == ndk::VTAG_PF2_BASE_SET ? ndk::cm_Bp_1_base
-                                  : tag == ndk::VTAG_SPEVEN_BASE_SET
-                                      ? ndk::cm_SpriteBase_Even
-                                      : ndk::cm_SpriteBase_Odd;
-                b.w16(map + field, b.r32(item + 4));
+        } else if (const ColourBase* base = colour_base(tag); base != nullptr) {
+            if (tag == base->set) {
+                if (has_playfield_bases(b, map)) {
+                    b.w16(map + base->field, b.r32(item + 4));
+                }
+            } else {
+                const PlayfieldBases bases = playfield_bases(b, map);
+                b.w32(item, base->set);
+                b.w32(item + 4, bases.*base->value);
             }
-        } else if (tag == ndk::VTAG_PF1_BASE_GET || tag == ndk::VTAG_PF2_BASE_GET ||
-                   tag == ndk::VTAG_SPEVEN_BASE_GET || tag == ndk::VTAG_SPODD_BASE_GET) {
-            const PlayfieldBases bases = playfield_bases(b, map);
-            const bool first = tag == ndk::VTAG_PF1_BASE_GET;
-            const bool second = tag == ndk::VTAG_PF2_BASE_GET;
-            const u32 set = first ? ndk::VTAG_PF1_BASE_SET
-                            : second ? ndk::VTAG_PF2_BASE_SET
-                            : tag == ndk::VTAG_SPEVEN_BASE_GET ? ndk::VTAG_SPEVEN_BASE_SET
-                                                                : ndk::VTAG_SPODD_BASE_SET;
-            const u32 value = first ? bases.first
-                              : second ? bases.second
-                              : tag == ndk::VTAG_SPEVEN_BASE_GET ? bases.sprite_even
-                                                                  : bases.sprite_odd;
-            b.w32(item, set);
-            b.w32(item + 4, value);
         } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
@@ -252,6 +268,22 @@ void Graphics::video_control_body(Bus& b, u32 map, u32 tags) {
     }
 }
 
+void Graphics::video_control(u32 map, u32 tags) {
+    const FunctionSlot& s = slots_[slot_of(graphics_lvo::VideoControl)];
+    if (exec_ != nullptr && exec_->patched(s) &&
+        exec_->call_patched(s, kVideoControl, base_, args_of<kVideoControl>(map, tags)).state !=
+            CallState::Refused) {
+        return;
+    }
+    if (machine_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    b.leave_run();
+    video_control_body(b, map, tags);
+}
+
+// VideoControl(colorMap A0, tags A1)
 void GraphicsNatives::video_control(void* ctx, Machine& m) {
     Bus b(m);
     of(ctx).video_control_body(b, m.cpu.a[0], m.cpu.a[1]);

@@ -367,6 +367,9 @@ public:
     void rect_fill(u32 rp, i32 x0, i32 y0, i32 x1, i32 y1);  // gate: RectFill
     void set_rgb4(u32 vp, u32 index, u32 red, u32 green, u32 blue);  // gate: SetRGB4
     void load_rgb32(u32 vp, u32 table);  // gate: LoadRGB32
+    // VideoControl for the system itself: tags that cannot be read end
+    // nobody's run.
+    void video_control(u32 map, u32 tags);  // gate: VideoControl
     // BltBitMap: copies a rectangle between bitmaps, or within one, plane
     // by plane through the minterm and the plane mask. The number of
     // planes written. Blits take bitmaps of up to 16384 pixels a side, as
@@ -736,7 +739,6 @@ private:
     void free_cop_list_body(u32 block);
     void free_vport_cop_lists_body(u32 vp);
     void forget_merged(u32 address);
-    // helper: applies VideoControl's tags
     void video_control_body(native::Bus& b, u32 map, u32 tags);
     void set_view_colour(native::Bus& b, u32 vp, u32 index, u32 high, u32 low);
     void show_list(u32 list);
