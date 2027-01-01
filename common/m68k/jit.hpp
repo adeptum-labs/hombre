@@ -573,7 +573,11 @@ public:
     // without the lock. The outermost run is open. One inside a native is
     // only if open asks for it and a block of an open run called the native,
     // so that no host code that may hold something lies between the two.
-    ExitReason call_guest(u32 entry, u64 max_blocks, bool open = false);
+    //
+    // A call that returns leaves the caller's flags in SR; those the code
+    // returned with go to returned_sr, if given.
+    ExitReason call_guest(u32 entry, u64 max_blocks, bool open = false,
+                          u16* returned_sr = nullptr);
 
     // The most instructions in one block (at least 1). Drops every block.
     void set_block_limit(u32 instructions);

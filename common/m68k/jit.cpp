@@ -5634,7 +5634,7 @@ ExitReason Jit::run(u64 max_blocks, bool open) {
     return cpu.exit;
 }
 
-ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
+ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open, u16* returned_sr) {
     if (machine_ == nullptr) {
         return ExitReason::Unimplemented;  // not initialised
     }
@@ -5658,6 +5658,9 @@ ExitReason Jit::call_guest(u32 entry, u64 max_blocks, bool open) {
         cpu.pc = caller_pc;
         // The called code may run between two instructions of the caller,
         // as an input event's hook does: the flags are the caller's.
+        if (returned_sr != nullptr) {
+            *returned_sr = cpu.sr;
+        }
         cpu.sr = caller_sr;
         cpu.stopped = caller_stopped;
     }
