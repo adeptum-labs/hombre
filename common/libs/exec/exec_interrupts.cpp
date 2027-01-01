@@ -358,32 +358,45 @@ void Exec::give_back_vectors_of(u32 task) {
                 .text(" given back for an ended program").send();
         }
     }
-    drop_copper_servers_of(program_of(task));
+    Program* const p = task_ends_program(task) ? find_program(program_of(task)) : nullptr;
+    if (p != nullptr && !p->copper_servers_gone) {
+        p->copper_servers_gone = true;
+        drop_copper_servers_of(*p);
+    }
 }
 
-// Takes off the copper's servers whose Interrupt lies in memory the ended
-// program holds: its memory goes with it.
-void Exec::drop_copper_servers_of(u32 program) {
-    const u32 list = program != 0 ? server_chain(kIntCoper, false) : 0;
+// Plain reads and writes: nothing here may end a run.
+void Exec::drop_copper_servers_of(const Program& program) {
+    const u32 list = server_chain(kIntCoper, false);
     if (list == 0) {
         return;
     }
-    Bus b(*m_);
-    bool removed = false;
-    u32 node = b.r32(list + LH_HEAD);
-    for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
-        const u32 succ = b.r32(node + LN_SUCC);
-        if (!b.ok() || succ == 0) {
+    GuestMemory& mem = m_->mem;
+    const u32 mask = m_->jit->address_mask();
+    const auto goes = [&](u32 addr) {
+        return addr != 0 && (program.doomed ? program_holds(program.id, addr & mask)
+                                            : in_program_code(program, addr & mask));
+    };
+    u32 node = 0;
+    (void)mem.read32(list + LH_HEAD, node);
+    for (u32 count = 0; count < kMaxServers; ++count) {
+        u32 succ = 0;
+        u32 pred = 0;
+        u32 code = 0;
+        u32 data = 0;
+        if (!mem.read32((node + LN_SUCC) & mask, succ) || succ == 0 ||
+            !mem.read32((node + LN_PRED) & mask, pred) ||
+            !mem.read32((node + kIsCode) & mask, code) ||
+            !mem.read32((node + kIsData) & mask, data)) {
             break;
         }
-        if (program_holds(program, node)) {
-            remove(b, node);
-            removed = true;
+        if (goes(node) || goes(code) || goes(data)) {
+            LogLine().text("exec: taking a copper server off ").hex(node).send();
+            (void)mem.write32((pred + LN_SUCC) & mask, succ);
+            (void)mem.write32((succ + LN_PRED) & mask, pred);
+            copper_server_gone();
         }
         node = succ;
-    }
-    if (removed) {
-        copper_server_gone();
     }
 }
 

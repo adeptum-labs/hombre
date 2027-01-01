@@ -1275,10 +1275,9 @@ public:
     // Takes the Interrupts SetIntVector put in IntVects for task off, for a
     // program that ended with its handlers in place: an entry that held one
     // gets the Interrupt it had before back, or the system's.
+    // With the task a program started, the copper's servers in the program's
+    // code go too.
     void give_back_vectors_of(u32 task);  // helper: scheduler internals
-    // Takes off the copper's servers that lie in memory program holds.
-    // helper: scheduler internals
-    void drop_copper_servers_of(u32 program);
 
     // Writes the vertical blank and power supply rates and the E clock of
     // the video standard the machine runs at into ExecBase.
@@ -1611,6 +1610,8 @@ private:
         // A task of it was released, which may have been its last.
         bool lost_task = false;
         bool shows_views = false;  // showed a graphics.library View it made
+        // The copper's servers in its code are off, which may be unloaded.
+        bool copper_servers_gone = false;
     };
 
     struct ProgramBlock {
@@ -2151,6 +2152,10 @@ private:
     // A server left the copper's chain: with none left the line goes off,
     // once no handler SetIntVector put in place holds it.
     void copper_server_gone();
+    // Takes off the copper's servers whose Interrupt, code or data goes with
+    // the ended program: its code, and for one the system monitor ended its
+    // blocks too. One in a block a program left allocated stays.
+    void drop_copper_servers_of(const Program& program);
     // Starts the vertical blank task, or wakes it for a new server.
     void wake_vertb();
     static void vertb_body(void* arg);

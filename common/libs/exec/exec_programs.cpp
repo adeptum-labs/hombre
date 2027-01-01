@@ -44,8 +44,11 @@ void Exec::doom_program_of(u32 slot) {
 }
 
 void Exec::tell_program_ended(u32 id) {
-    // What the program left on exec's handler list goes before its memory.
+    // What the program left on exec's handler lists goes before its memory.
     drop_mem_handlers_of(id);
+    if (const Program* p = find_program(id)) {
+        drop_copper_servers_of(*p);
+    }
     for (const EndHook& h : end_hooks_) {
         if (h.fn != nullptr) {
             h.fn(h.ctx, id);
@@ -324,7 +327,6 @@ void Exec::end_program(u32 task) {
     if (p != nullptr && p->doomed) {
         drop_timer_requests_of(tasks_[id].task_addr);
     }
-    drop_copper_servers_of(program);
     release_holds(native::guest_address(*m_, tasks_[id].task_addr), program);
     settle_program(program);
     private_enter(sched_.current());

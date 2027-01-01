@@ -11474,56 +11474,83 @@ void a_handler_keeps_the_copper_line_its_chain_gives_up() {
     g_exec.set_this_task(0);
 }
 
-// An ended program's copper servers leave their chain; another program's
-// or one outside every program stay.
+// The copper's servers whose Interrupt, code or data lies in a program's
+// code go with the task that started it, before the code is unloaded: not
+// with a task it added, and not those in memory it left allocated.
 void an_ended_program_gives_back_its_copper_servers() {
     Rig r;
+    VectorRig v(r);
     FakeHostState host{};
     g_exec.set_task_host(make_fake_host(host));
-    const u32 boot = make_test_task(r);
-    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
-    constexpr u32 kOther = kData + 0x100;
-    constexpr u32 kIntreq = kData + 0x18C;
-    constexpr u32 kWrites = kData + 0x190;
-    constexpr u32 kCount = kData + 0x200;
+    const u32 boot = make_test_task(r, kData + 0x800);
+    constexpr u32 kSegmentNode = 0x1F00;  // in program_segment's code
+    constexpr u32 kSegmentCode = 0x1F40;
+    constexpr u32 kSegmentData = 0x1F80;
+    constexpr u32 kOutsideNode = kData + 0x100;
     r.code(kSub, {0x7000, 0x4E75});
-    const u32 mine = program_alloc_mem(r, 32);
-    put_server(r, mine, 5, kCount, kSub);
-    put_server(r, kOther, 0, kCount, kSub);
-    r.put32(kCount, 0);
-    r.put16(kIntreq, 0);
-    r.put32(kWrites, 0);
-    FakeLines lines{&r, kIntreq, kWrites, 0xC040};
-    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
-                                          &fake_writes, &lines, nullptr, &fake_enable,
-                                          &fake_clear});
-    for (const u32 node : {mine, kOther}) {
+    r.code(kSegmentCode, {0x7000, 0x4E75});
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    const u32 child = setup_child_task(r, kData + 0xA00, kData + 0x2000, 0, "child", kNames);
+    r.cpu().a[1] = child;
+    r.cpu().a[2] = 0x2000;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.exec(exec_lvo::AddTask), ExitReason::Halt);
+    CHECK_EQ(g_exec.program_of(child), g_exec.program_of(boot));
+    const u32 resident = program_alloc_mem(r, 32);
+    const u32 calls_segment = program_alloc_mem(r, 32);
+    const u32 uses_segment = program_alloc_mem(r, 32);
+    put_server(r, kSegmentNode, 9, 0, kSub);
+    put_server(r, calls_segment, 8, 0, kSegmentCode);
+    put_server(r, uses_segment, 7, kSegmentData, kSub);
+    put_server(r, resident, 6, 0, kSub);
+    put_server(r, kOutsideNode, 5, 0, kSub);
+    const std::vector<u32> all{kSegmentNode, calls_segment, uses_segment, resident,
+                               kOutsideNode};
+    for (const u32 node : all) {
         r.cpu().d[0] = 4;
         r.cpu().a[1] = node;
         CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
     }
-    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
     const u32 list = r.get32(r.base() + IntVects + 4 * IV_SIZE);
-    CHECK(r.walk(list) == (std::vector<u32>{mine, kOther}));
 
+    g_exec.give_back_vectors_of(child);
+    CHECK(r.walk(list) == all);
     g_exec.give_back_vectors_of(boot);
-    CHECK(r.walk(list) == std::vector<u32>{kOther});
-    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    CHECK(r.walk(list) == (std::vector<u32>{resident, kOutsideNode}));
+    CHECK_EQ(v.lines.intena & 0x0010u, 0x0010u);
     CHECK_EQ(g_exec.vector_lines(), 0x0010u);
-    r.cpu().d[0] = 4;
-    r.cpu().a[1] = kOther;
-    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
-    CHECK_EQ(lines.intena & 0x0010u, 0u);
 
-    const u32 last = program_alloc_mem(r, 32);
-    put_server(r, last, 0, kCount, kSub);
+    // The code is unloaded by now, and its memory another's.
+    put_server(r, kSegmentNode, 9, 0, kSub);
     r.cpu().d[0] = 4;
-    r.cpu().a[1] = last;
+    r.cpu().a[1] = kSegmentNode;
     CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
-    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
     g_exec.give_back_vectors_of(boot);
+    g_exec.end_program(boot);
+    CHECK(r.walk(list) == (std::vector<u32>{kSegmentNode, resident, kOutsideNode}));
+    g_exec.set_this_task(0);
+}
+
+// The system monitor's End frees a program's blocks: the servers in them go
+// too, and the line with the last one.
+void a_program_the_monitor_ends_gives_back_all_its_copper_servers() {
+    Rig r;
+    VectorRig v(r);
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r, kData + 0x800);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    r.code(kSub, {0x7000, 0x4E75});
+    const u32 node = program_alloc_mem(r, 32);
+    put_server(r, node, 0, 0, kSub);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = node;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    const u32 list = r.get32(r.base() + IntVects + 4 * IV_SIZE);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0x0010u);
+    end_boot_code_from_the_monitor(r, boot);
     CHECK(r.walk(list).empty());
-    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0u);
     CHECK_EQ(g_exec.vector_lines(), 0u);
     g_exec.end_program(boot);
     g_exec.set_this_task(0);
@@ -12329,6 +12356,7 @@ int main() {
     a_set_int_vector_on_the_copper_wins_over_its_server_chain();
     a_handler_keeps_the_copper_line_its_chain_gives_up();
     an_ended_program_gives_back_its_copper_servers();
+    a_program_the_monitor_ends_gives_back_all_its_copper_servers();
     version_is_hombres_own();
     layout_matches_the_ndk();
     exec_base_is_built();
