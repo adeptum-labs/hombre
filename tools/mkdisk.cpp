@@ -36,6 +36,7 @@
 //          <speedtest.hunk> <joytest.hunk> <viewtest.hunk> <clocktest.hunk>
 //          <cpu040test.hunk> <reactiontest.hunk> <formtest.hunk> <delay.hunk>
 //          <ucoptest.hunk> <ucopfull.hunk> <ucopdeep.hunk> <lacedtest.hunk>
+//          <dualtest.hunk>
 //
 // With --slow before <out.dms>, S/Startup-Sequence runs C:Delay first so the
 // boot check can type keys while the boot waits.
@@ -58,7 +59,7 @@
 // C/privtest, C/wbtask, C/directdraw, C/ssptest, C/vblwait, C/pacetest,
 // C/copperirq, C/loftest, C/speedtest, C/joytest, C/viewtest, C/clocktest,
 // C/cpu040test, C/reactiontest, C/formtest, C/delay, C/ucoptest, C/ucopfull,
-// C/ucopdeep and C/lacedtest, and wbtest with its
+// C/ucopdeep, C/lacedtest and C/dualtest, and wbtest with its
 // icon in WBStartup, which SYS: names.
 // The output depends on nothing but this source and the hunk files, so
 // two runs give identical files.
@@ -200,6 +201,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& ucopfull,
                                 const std::vector<u8>& ucopdeep,
                                 const std::vector<u8>& lacedtest,
+                                const std::vector<u8>& dualtest,
                                 const char* startup) {
     std::vector<u8> echo(kEchoBytes);
     for (usize i = 0; i < echo.size(); ++i) {
@@ -283,6 +285,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/ucopfull", ucopfull},
         {"C/ucopdeep", ucopdeep},
         {"C/lacedtest", lacedtest},
+        {"C/dualtest", dualtest},
         {"WBStartup/wbtest", wbtest},
         {"WBStartup/wbtest.info", wbtest_info()},
     };
@@ -374,7 +377,7 @@ int main(int argc, char** argv) {
         ++argv;
         --argc;
     }
-    if (argc != 54) {
+    if (argc != 55) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
                      "       mkdisk --no-track-zero <out.dms>\n"
@@ -393,7 +396,7 @@ int main(int argc, char** argv) {
                      " <speedtest.hunk> <joytest.hunk> <viewtest.hunk> <clocktest.hunk>"
                      " <cpu040test.hunk> <reactiontest.hunk> <formtest.hunk>"
                      " <delay.hunk> <ucoptest.hunk> <ucopfull.hunk> <ucopdeep.hunk>"
-                     " <lacedtest.hunk>\n");
+                     " <lacedtest.hunk> <dualtest.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -448,6 +451,7 @@ int main(int argc, char** argv) {
     std::vector<u8> ucopfull;
     std::vector<u8> ucopdeep;
     std::vector<u8> lacedtest;
+    std::vector<u8> dualtest;
     if (!read_file(argv[2], version) || !read_file(argv[3], library) ||
         !read_file(argv[4], mousetest) || !read_file(argv[5], tasktest) ||
         !read_file(argv[6], timertest) || !read_file(argv[7], loadwb) ||
@@ -473,7 +477,8 @@ int main(int argc, char** argv) {
         !read_file(argv[46], cpu040test) || !read_file(argv[47], reactiontest) ||
         !read_file(argv[48], formtest) || !read_file(argv[49], delay) ||
         !read_file(argv[50], ucoptest) || !read_file(argv[51], ucopfull) ||
-        !read_file(argv[52], ucopdeep) || !read_file(argv[53], lacedtest)) {
+        !read_file(argv[52], ucopdeep) || !read_file(argv[53], lacedtest) ||
+        !read_file(argv[54], dualtest)) {
         return 1;
     }
     try {
@@ -489,7 +494,7 @@ int main(int argc, char** argv) {
                                  ssptest, vblwait, pacetest, copperirq, loftest, speedtest,
                                  joytest, viewtest, clocktest, cpu040test, reactiontest,
                                  formtest, delay, ucoptest, ucopfull, ucopdeep, lacedtest,
-                                 slow ? kSlowStartup : kStartup));
+                                 dualtest, slow ? kSlowStartup : kStartup));
         const std::vector<u8> dms = build_dms(adf, kSimple, kDdTrackBytes);
         return write_file(argv[1], dms) ? 0 : 1;
     } catch (const std::exception& e) {

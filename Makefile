@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-laced check-ucop check-ucop-full check-ucop-deep check-copperirq check-loflist check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-laced check-dualpf check-ucop check-ucop-full check-ucop-deep check-copperirq check-loflist check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2137,6 +2137,32 @@ check-laced: image $(TEST_DISK)
 	        "m68k: C:lacedtest returned 0" && \
 	    python3 -I tools/ppm_colours.py $(LACED_SHOTS)-1.ppm $(LACED_PIXELS) && \
 	    python3 -I tools/ppm_colours.py $(LACED_SHOTS)-2.ppm $(LACED_PIXELS) || exit 1; \
+	done
+
+# Runs dualtest from the shell on one and four processors: a quiet PAL Low
+# Res depth 2 screen shows two playfields, then scrolls them apart and then
+# shows them as an own View. Screendumps check where only playfield 1, only
+# playfield 2, both with playfield 1 in front, and neither show, at pixels
+# whose colours change with the scroll (tools/ppm_colours.py).
+DUAL_SHOTS := $(BUILD)/dualtest
+DUAL_FIRST := FF0000@72,136 FF00FF@88,136 0000FF@72,152 000000@88,152
+DUAL_SCROLLED := FFFF00@72,136 000000@88,136 00FF00@72,152 0000FF@88,152
+
+check-dualpf: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(DUAL_SHOTS)-1.ppm $(DUAL_SHOTS)-2.ppm $(DUAL_SHOTS)-3.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "d u a l t e s t ret" \
+	        --hmp-after "dualtest: first" "screendump $(DUAL_SHOTS)-1.ppm;sendkey ret" \
+	        --hmp-after "dualtest: scrolled" "screendump $(DUAL_SHOTS)-2.ppm;sendkey ret" \
+	        --hmp-after "dualtest: view" "screendump $(DUAL_SHOTS)-3.ppm;sendkey ret" \
+	        --absent "panic:" --absent "dualtest: failed" \
+	        "display: chip set shown" "display: front screen back" \
+	        "dualtest: first" "dualtest: scrolled" "dualtest: view" \
+	        "m68k: C:dualtest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(DUAL_SHOTS)-1.ppm $(DUAL_FIRST) && \
+	    python3 -I tools/ppm_colours.py $(DUAL_SHOTS)-2.ppm $(DUAL_SCROLLED) && \
+	    python3 -I tools/ppm_colours.py $(DUAL_SHOTS)-3.ppm $(DUAL_SCROLLED) || exit 1; \
 	done
 
 # Runs ucoptest from the shell on one and four processors: the screen it
@@ -4505,7 +4531,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 loftest speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep lacedtest
+                 loftest speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep lacedtest dualtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
