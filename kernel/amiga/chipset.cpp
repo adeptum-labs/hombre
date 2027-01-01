@@ -1918,7 +1918,8 @@ void give_back_copper_of(u32 task) {
     }
     const bool held = chips.cop1lc() != graphics.system_copper_list() ||
                       chips.cop2lc() != graphics.system_cop2_list();
-    if (graphics.program_view_shown()) {
+    // A list left in LOFlist would take the copper again.
+    if (graphics.program_view_shown() || (held && graphics.program_list_shown())) {
         graphics.show_system_view();
     }
     if (held) {
