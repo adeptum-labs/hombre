@@ -4605,6 +4605,129 @@ void redrawing_a_swapped_table_stores_only_due_rows() {
     CHECK(fb.guards_intact());
 }
 
+// Two rows a line put row 2n and row 2n + 1 on different host rows of the
+// same box, all of a 286 line window in 1080 host rows.
+void two_rows_a_line_put_their_rows_on_different_host_rows() {
+    Screen fb(1920, 1080, 1920 * 4, kBgrx);
+    AmigaDisplay display;
+    display.init(fb.framebuffer());
+    constexpr u32 kLines = 286;
+    constexpr u32 kRowsPerLine = 2;
+    const WindowFrame frame{384, kLines, 0, 0};
+    std::vector<u32> row(768);
+    const auto colour = [](u32 r) { return (0x112233u + r * 0x010203u) & 0xFFFFFFu; };
+    u64 stored = 0;
+    CHECK(display.draw_chipset_if_idle(
+        768, kLines, 384, frame,
+        [&](auto put, bool whole) {
+            CHECK(whole);
+            for (u32 r = 0; r < kLines * kRowsPerLine; ++r) {
+                for (u32& pixel : row) {
+                    pixel = colour(r);
+                }
+                stored += put(r, row.data());
+            }
+            CHECK_EQ(put(kLines * kRowsPerLine, row.data()), 0u);
+        },
+        kRowsPerLine));
+    const Fit box = fit_square(1920, 1080, frame.width, frame.height);
+    CHECK_EQ(box.height, 1080u);
+    CHECK_EQ(stored, u64{box.width} * box.height);
+    const u64 frame_rows = u64{kLines} * kRowsPerLine;
+    const auto top = [&](u32 at) {
+        return box.y + static_cast<u32>(u64{at} * box.height / frame_rows);
+    };
+    for (u32 n = 0; n < kLines; ++n) {
+        const u32 first = top(2 * n);
+        const u32 second = top(2 * n + 1);
+        CHECK(first != second);
+        CHECK_EQ(fb.pixel(box.x, first), colour(2 * n));
+        CHECK_EQ(fb.pixel(box.x, second), colour(2 * n + 1));
+    }
+    CHECK_EQ(fb.pixel(box.x, box.y + box.height - 1),
+             colour(kLines * kRowsPerLine - 1));
+    CHECK(fb.guards_intact());
+}
+
+// A line's rows share its frame line: the box and the pointer's place are
+// the same as with one row a line, and changing rows_per_line draws all
+// again.
+void changing_rows_per_line_keeps_the_box_and_pointer_and_redraws_all() {
+    Screen fb(1280, 800, 1280 * 4, kBgrx);
+    Guest guest;
+    Machine& m = guest.machine();
+    std::vector<u32> shadow(1280 * 800);
+    std::vector<u8> dirty(800);
+    AmigaDisplay display;
+    display.set_shadow(shadow.data(), shadow.size(), dirty.data(), dirty.size());
+    display.init(fb.framebuffer());
+    DisplayState state;
+    state.mode_width = 640;
+    state.mode_height = 512;
+    display.follow_pointer_shape(state);
+    display.set_pointer_visible(m, kScreen, true);
+    display.move_pointer(m, kScreen, 100, 100);
+    const WindowFrame frame{366, 280, 18, 6};
+    constexpr u32 kColumns = 768;
+    constexpr u32 kLines = 286;
+    constexpr u32 kColour = 0x224466;
+    std::vector<u32> row(kColumns, kColour);
+    bool whole = false;
+    const auto draw = [&](u32 rows_per_line) {
+        CHECK(display.draw_chipset_if_idle(
+            kColumns, kLines, 384, frame,
+            [&](auto put, bool now_whole) {
+                whole = now_whole;
+                for (u32 r = 0; r < kLines * rows_per_line; ++r) {
+                    (void)put(r, row.data());
+                }
+            },
+            rows_per_line));
+        return display.present_chipset_if_idle();
+    };
+    const u64 first = draw(1);
+    CHECK(whole);
+    const Fit box = fit_square(1280, 800, frame.width, frame.height);
+    const u32 box_left = box.x;
+    const u32 box_top = box.y;
+    const u32 box_width = box.width;
+    const u32 box_height = box.height;
+    CHECK_EQ(first, u64{box_width} * box_height);
+    (void)draw(1);
+    CHECK(!whole);
+
+    const std::vector<u8> bare = fb.snapshot();
+    display.set_chipset_pointer(true);
+    (void)display.present_chipset_if_idle();
+    const Differing pointer = differing(fb, bare, 1280);
+    CHECK(pointer.count != 0);
+    const NormalPlace place = normal_place(1280, 800, frame, normal_lines(640, 512));
+    CHECK_EQ(pointer.left, place.box.x + place.first_column(100, 640));
+    CHECK_EQ(pointer.top, place.box.y + place.first_row(100, 512));
+
+    display.set_chipset_pointer(false);
+    (void)display.present_chipset_if_idle();
+    CHECK(fb.snapshot() == bare);
+    const u64 changed = draw(2);
+    CHECK(whole);
+    CHECK_EQ(changed, u64{box_width} * box_height);
+    const std::vector<u8> bare_laced = fb.snapshot();
+    display.set_chipset_pointer(true);
+    (void)display.present_chipset_if_idle();
+    CHECK(differing(fb, bare_laced, 1280) == pointer);
+
+    display.set_chipset_pointer(false);
+    (void)display.present_chipset_if_idle();
+    whole = false;
+    CHECK(display.draw_chipset_if_idle(
+        kColumns, kLines, 384, frame,
+        [&](auto, bool now_whole) { whole = now_whole; }, 1));
+    CHECK(whole);
+    CHECK_EQ(display.present_chipset_if_idle(), u64{box_width} * box_height);
+    CHECK_EQ(fb.pixel(box_left, box_top + box_height / 2), 0u);
+    CHECK(fb.guards_intact());
+}
+
 int main() {
     a_screen_shown_as_a_view_matches_the_view();
     a_screen_goes_to_the_place_of_a_view_and_back();
@@ -4700,6 +4823,8 @@ int main() {
     deep_copper_skipped_rows_for_each_format();
     deep_copper_rows_going_up_for_each_format();
     deep_copper_pointer_to_second_area_for_each_format();
+    two_rows_a_line_put_their_rows_on_different_host_rows();
+    changing_rows_per_line_keeps_the_box_and_pointer_and_redraws_all();
     whole_refreshes_draw_rows_from_elsewhere_for_each_format();
     whole_refreshes_draw_planes_from_elsewhere();
     rows_below_the_shown_part_are_drawn_when_a_list_shows_them();

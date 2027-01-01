@@ -25,6 +25,7 @@
 
 #include "../common/bit_spread.hpp"
 #include "../common/display_fit.hpp"
+#include "../common/hardware/copper.hpp"
 #include "../common/libs/gfx.hpp"
 #include "../common/libs/copper_painter.hpp"
 #include "../common/pixel_format.hpp"
@@ -297,43 +298,49 @@ public:
     }
 
     // For an interrupt: shows the chip set's display, a window of width
-    // columns by height rows scaled to fit the framebuffer as a picture
+    // columns by height lines scaled to fit the framebuffer as a picture
     // aspect_width square pixels wide, as move_pointer_if_idle draws, only
     // when nobody draws, the display is not covered and the adapter keeps
     // its mode. draw(put, whole) puts rows of width 0xRRGGBB pixels through
     // put(row, pixels), which returns the host pixels it stored in the
     // framebuffer, none while they go to the back buffer until presented;
     // whole says the framebuffer was cleared, so every row is to be put.
+    // Rows go from 0 to height * rows_per_line, rows_per_line rows a line.
     // False when it drew nothing, as for a window wider than kMaxModeWidth or
-    // higher than kMaxChipsetRows.
+    // whose rows pass kMaxChipsetRows.
     template <typename Draw>
-    bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, Draw draw) {
+    bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, Draw draw,
+                              u32 rows_per_line = 1) {
         return draw_chipset_if_idle(width, height, aspect_width,
-                                    WindowFrame{aspect_width, height, 0, 0}, draw);
+                                    WindowFrame{aspect_width, height, 0, 0}, draw,
+                                    rows_per_line);
     }
 
     // The same, showing only the part of the window in frame
     // (centred_frame), whose width and left are in the units of
-    // aspect_width and whose height and top are rows: the frame is fitted to
-    // the framebuffer, and the window's columns and rows outside it are not
-    // shown.
+    // aspect_width and whose height and top are lines: the frame is fitted
+    // to the framebuffer, and the window's columns and lines outside it are
+    // not shown. height and frame stay lines when rows_per_line is more than
+    // one, for normal_place.
     template <typename Draw>
     bool draw_chipset_if_idle(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame,
-                              Draw draw) {
+                              Draw draw, u32 rows_per_line = 1) {
         if (!busy_.try_lock(kHolder)) {
             return false;
         }
+        const u64 rows = u64{height} * rows_per_line;
         const bool idle = !covered_ && !switching_ && width > 0 && width <= kMaxModeWidth &&
-                          height > 0 && height <= kMaxChipsetRows && aspect_width > 0 &&
-                          frame.width > 0 && frame.height > 0 &&
+                          height > 0 && rows_per_line > 0 && rows <= kMaxChipsetRows &&
+                          aspect_width > 0 && frame.width > 0 && frame.height > 0 &&
                           u64{frame.left} + frame.width <= aspect_width &&
                           u64{frame.top} + frame.height <= height;
         if (idle) {
             const bool whole = !chipset_ || chipset_stale_ || width != chipset_width_ ||
-                               height != chipset_height_ || aspect_width != chipset_aspect_ ||
-                               !(frame == chipset_frame_);
+                               height != chipset_height_ ||
+                               rows_per_line != chipset_rows_per_line_ ||
+                               aspect_width != chipset_aspect_ || !(frame == chipset_frame_);
             if (whole) {
-                enter_chipset(width, height, aspect_width, frame);
+                enter_chipset(width, height, aspect_width, frame, rows_per_line);
             }
             if (!chipset_backed_) {
                 note_unbuffered();
@@ -531,8 +538,8 @@ private:
     static constexpr u32 kBorder = 0xAAAAAA;
     static constexpr u32 kBars = 0x000000;
     static constexpr u32 kChipsetBorder = 0x000000;
-    // Above the lines of any video standard.
-    static constexpr u32 kMaxChipsetRows = 512;
+    // Above the rows of any video standard at two rows a line.
+    static constexpr u32 kMaxChipsetRows = 2 * kCopperMaxLines;
 
     // The screens shown, front first, as the display drew them last.
     struct Layout {
@@ -1747,14 +1754,17 @@ private:
     // Clears the framebuffer for the chip set's display, fits the frame of
     // its window that is shown, and looks up the window's column under every
     // host column and the first host row of every row, so that drawing a row
-    // divides nothing. A row outside the frame covers no host row.
-    void enter_chipset(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame) {
+    // divides nothing. A row outside the frame covers no host row. A line
+    // holds rows_per_line rows, which share the frame's lines in the box.
+    void enter_chipset(u32 width, u32 height, u32 aspect_width, const WindowFrame& frame,
+                       u32 rows_per_line) {
         // One over the same picture stays.
         const Fit before = shown_box();
         chipset_ = true;
         chipset_stale_ = false;
         chipset_width_ = width;
         chipset_height_ = height;
+        chipset_rows_per_line_ = rows_per_line;
         chipset_aspect_ = aspect_width;
         chipset_frame_ = frame;
         const Fit box = fit_square(static_cast<u32>(fb_.width()), static_cast<u32>(fb_.height()),
@@ -1772,11 +1782,14 @@ private:
                            (u64{box.width} * aspect_width);
             chipset_column_[column] = static_cast<u16>(at < width ? at : width - 1);
         }
-        for (u32 row = 0; row <= height; ++row) {
-            const u32 past = row < frame.top ? 0 : row - frame.top;
-            const u32 in = past < frame.height ? past : frame.height;
+        const u32 rows = height * rows_per_line;
+        const u32 frame_top = frame.top * rows_per_line;
+        const u32 frame_height = frame.height * rows_per_line;
+        for (u32 row = 0; row <= rows; ++row) {
+            const u32 past = row < frame_top ? 0 : row - frame_top;
+            const u32 in = past < frame_height ? past : frame_height;
             chipset_row_top_[row] =
-                static_cast<u32>(box.y + u64{in} * box.height / frame.height);
+                static_cast<u32>(box.y + u64{in} * box.height / frame_height);
         }
         pointer_drawn_ = false;
         chipset_backed_ = can_back_chipset();
@@ -1866,13 +1879,14 @@ private:
     }
 
     // Row row of the chip set's window, its pixels in 0xRRGGBB, on the host
-    // rows it covers. Each pixel is put in the framebuffer's order once, in
-    // row_, however many host columns show it. With a back buffer the rows
-    // go there and are marked dirty, storing nothing in the framebuffer;
-    // without one they go straight to it. Returns the host pixels stored in
-    // the framebuffer.
+    // rows it covers. Rows go from 0 to height * rows_per_line. Each pixel
+    // is put in the framebuffer's order once, in row_, however many host
+    // columns show it. With a back buffer the rows go there and are marked
+    // dirty, storing nothing in the framebuffer; without one they go
+    // straight to it. Returns the host pixels stored in the framebuffer.
     u64 put_chipset_row(u32 row, const u32* pixels) {
-        if (row >= chipset_height_ || chipset_row_top_[row] == chipset_row_top_[row + 1]) {
+        if (row >= chipset_height_ * chipset_rows_per_line_ ||
+            chipset_row_top_[row] == chipset_row_top_[row + 1]) {
             return 0;
         }
         const u32 width = chipset_fit_.width;
@@ -2372,6 +2386,7 @@ private:
     bool chipset_border_due_ = false;  // the first frame has yet to be shown
     u32 chipset_width_ = 0;
     u32 chipset_height_ = 0;
+    u32 chipset_rows_per_line_ = 1;
     u32 chipset_aspect_ = 0;
     WindowFrame chipset_frame_{};
     Fit chipset_fit_{};
