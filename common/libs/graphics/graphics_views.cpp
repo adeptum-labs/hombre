@@ -1002,6 +1002,7 @@ void Graphics::show_system_view() {
     }
     Bus b(*machine_);
     b.w32(base_ + gb_ActiView, system_view_);
+    b.w16(base_ + gb_Modes, 0);
     show_list(0);
 }
 

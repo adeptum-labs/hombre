@@ -2078,6 +2078,9 @@ void load_view_writes_the_views_modes() {
     CHECK_EQ(r.get16(base + 158), kHires | kLace);
     r.load(0);
     CHECK_EQ(r.get16(base + 158), 0u);
+    r.load(kView);
+    r.graphics.show_system_view();
+    CHECK_EQ(r.get16(base + 158), 0u);
 }
 
 // LoadView leaves SHFlist alone for a View without a SHFCprList and writes
