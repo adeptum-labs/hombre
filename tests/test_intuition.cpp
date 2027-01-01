@@ -17137,6 +17137,7 @@ constexpr u32 kColor05 = 0x18A;
 constexpr u32 kBplcon0 = 0x100;
 constexpr u32 kBplcon1 = 0x102;
 constexpr u32 kBplcon3 = 0x106;
+constexpr u32 kBplcon4 = 0x10C;
 constexpr u32 kBpl1mod = 0x108;
 constexpr u32 kBpl1pth = 0x0E0;
 constexpr u32 kSpr0pth = 0x120;
@@ -17880,6 +17881,41 @@ void set_colour_base(GfxRig& r, u32 screen, u32 tag, u32 base) {
     rethink(r);
 }
 
+// Only the chip set shows a screen's pens in the colours from another base
+// on, and the colours set later reach its list.
+void a_screen_with_a_colour_base_uses_the_chip_set() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires, 4);
+    const u32 vp = screen + sc_ViewPort;
+    rethink(r);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    set_colour_base(r, screen, VTAG_PF1_BASE_SET, 16);
+    CHECK(screens_list_makes(r, kBplcon4, 0x1011));
+    CHECK(display.table == nullptr);
+
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 21;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK(screens_list_makes(r, kColor00 + 21 * 2, 0x1A3));
+    set_colour_base(r, screen, VTAG_PF1_BASE_SET, 0);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    // Playfield 2's base moves nothing on a screen without one.
+    set_colour_base(r, screen, VTAG_PF2_BASE_SET, 16);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    attach_second_playfield(r, screen, 200, 4);
+    r.put16(vp + vp_Modes, kViewHires | 0x0400);
+    rethink(r);
+    CHECK(screens_list_makes(r, kBplcon3, 0x1000));
+    CHECK(screens_list_makes(r, kBplcon4, 0x0011));
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+}
+
 // The Workbench taking another mode keeps its ColorMap's settings.
 void a_new_screen_mode_keeps_the_colour_bases() {
     GfxRig r;
@@ -18514,6 +18550,7 @@ int main() {
     a_dual_playfield_screen_scrolls();
     a_dual_playfield_screen_goes_behind_another();
     a_shallow_screen_has_colours_past_its_pens();
+    a_screen_with_a_colour_base_uses_the_chip_set();
     a_new_screen_mode_keeps_the_colour_bases();
     a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();

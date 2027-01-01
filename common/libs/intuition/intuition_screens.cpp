@@ -58,18 +58,19 @@ bool dual_playfield_view(Machine& m, u32 vp) {
     return b.ok() && bitmap != 0;
 }
 
-// Whether VideoControl moved a playfield's colours of the ViewPort, which
-// only the chip set shows.
-bool moved_colour_bases(Machine& m, u32 vp) {
+// Whether VideoControl moved the colours of the ViewPort's first playfield,
+// which only the chip set shows. The second's base does nothing without a
+// second playfield.
+bool moved_colours(Machine& m, u32 vp) {
     Bus b(m);
     b.leave_run();
-    const u32 map = b.r32(vp + ndk::vp_ColorMap);
-    if (map == 0 || b.r8(map + ndk::cm_Type) < ndk::COLORMAP_TYPE_V39) {
-        return false;
-    }
-    const bool moved =
-        b.r16(map + ndk::cm_Bp_0_base) != 0 || b.r16(map + ndk::cm_Bp_1_base) != 8;
-    return b.ok() && moved;
+    const u32 base = playfield_bases(b, b.r32(vp + ndk::vp_ColorMap)).first;
+    return b.ok() && (base & 0xFF) != 0;
+}
+
+// What the row tables cannot show, whatever the screen's own list.
+bool beyond_row_tables(Machine& m, u32 vp) {
+    return dual_playfield_view(m, vp) || moved_colours(m, vp);
 }
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
@@ -647,8 +648,7 @@ void Intuition::follow_screens_copper() {
         if (rec.surface.deep || machine_ == nullptr) {
             return false;
         }
-        const u32 vp = rec.addr + ndk::sc_ViewPort;
-        return dual_playfield_view(*machine_, vp) || moved_colour_bases(*machine_, vp);
+        return beyond_row_tables(*machine_, rec.addr + ndk::sc_ViewPort);
     };
     if (screens_copper_shown_ || screen_records_.find_if(needs_copper) != nullptr) {
         update_screens_copper();
@@ -657,8 +657,8 @@ void Intuition::follow_screens_copper() {
 
 // Builds the screens' copper list when a visible planar screen has a user
 // list the table does not show: one that is not laced and does more than the
-// table, or one that goes beyond it, or one with a second playfield. Without
-// one the tables show the screens.
+// table, or one that goes beyond it, or one with a second playfield or with
+// its colours moved. Without one the tables show the screens.
 void Intuition::update_screens_copper() {
     if (machine_ == nullptr || graphics_ == nullptr) {
         return;
@@ -697,9 +697,7 @@ void Intuition::update_screens_copper() {
         }
         const u32 vp = rec->addr + ndk::sc_ViewPort;
         const u32 modes = b.r16(vp + ndk::vp_Modes);
-        // What the row tables cannot show, whatever the screen's own list.
-        const bool beyond_tables =
-            dual_playfield_view(*machine_, vp) || moved_colour_bases(*machine_, vp);
+        const bool beyond_tables = beyond_row_tables(*machine_, vp);
         if (!rec->copper_full && !beyond_tables) {
             continue;
         }
