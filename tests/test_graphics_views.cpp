@@ -1884,6 +1884,22 @@ void scrolling_keeps_the_colour_bases_shown() {
     CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
 }
 
+// The colour base tags have the numbers programs are built with: the four
+// that ask come before the four that set.
+void the_colour_base_tags_have_their_numbers() {
+    ViewRig r;
+    r.add(0, Shape{.height = 10, .depth = 4, .bitmap_height = 10});
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    const u32 fields[] = {ndk::cm_Bp_0_base, ndk::cm_Bp_1_base, ndk::cm_SpriteBase_Even,
+                          ndk::cm_SpriteBase_Odd};
+    for (u32 i = 0; i < 4; ++i) {
+        const u32 set = 0x8000002A + i;
+        video_control_set(r, map, set, 32 + i * 16);
+        CHECK_EQ(r.get16(map + fields[i]), 32 + i * 16);
+        video_control_get(r, map, 0x80000026 + i, set, 32 + i * 16);
+    }
+}
+
 // VideoControl's sprite colour bases pick the sprite banks and load the
 // colours they reach, as far as the ColorMap holds them.
 void video_control_moves_the_sprites_colours() {
@@ -2990,6 +3006,7 @@ int main() {
     half_bright_loads_no_colours_past_its_own();
     an_old_colour_map_has_no_colour_bases();
     scrolling_keeps_the_colour_bases_shown();
+    the_colour_base_tags_have_their_numbers();
     video_control_moves_the_sprites_colours();
     sprite_colour_bases_need_a_v39_colour_map();
     sprites_show_the_colours_from_their_bases();
