@@ -506,10 +506,7 @@ void ExecOps::rem_int_server(void* ctx, Machine& m) {
     Bus b(m);
     remove(b, m.cpu.a[1]);
     if (b.ok() && num == kIntCoper) {
-        e.update_vector_lines();
-        if (!e.server_chain_has_server(kIntCoper)) {
-            e.set_copper_line(false);
-        }
+        e.copper_server_gone();
     }
 }
 
@@ -781,6 +778,7 @@ bool Exec::init(Machine& m, u32 free_start, u32 chip_end, u32 fast_end) {
     }
     chip_lines_ = ChipLines{};
     vector_lines_ = 0;
+    copper_line_off_due_ = false;
     stuck_lines_ = 0;
     stuck_writes_ = 0;
     for (Region& region : regions_) {

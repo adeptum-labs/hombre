@@ -11433,6 +11433,47 @@ void a_set_int_vector_on_the_copper_wins_over_its_server_chain() {
     g_exec.set_this_task(0);
 }
 
+// RemIntServer of the last server leaves the line to the handler
+// SetIntVector put in place, and it goes off when that handler does.
+void a_handler_keeps_the_copper_line_its_chain_gives_up() {
+    Rig r;
+    VectorRig v(r);
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kServer = kData + 0x100;
+    constexpr u32 kNode = kData + 0x140;
+    r.code(kSub, {0x7000, 0x4E75});
+    put_server(r, kServer, 0, 0, kSub);
+    put_interrupt(r, kNode, 0, kSub);
+    const u32 system = r.get32(g_exec.exec_base() + IntVects + 4 * IV_SIZE + 8);
+    const auto call = [&r](u32 lvo, u32 node) {
+        r.cpu().d[0] = 4;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(lvo), ExitReason::Halt);
+    };
+    v.lines.intena = 0xC000;
+    call(exec_lvo::AddIntServer, kServer);
+    g_exec.set_this_task(kTask);
+    call(exec_lvo::SetIntVector, kNode);
+    call(exec_lvo::RemIntServer, kServer);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    call(exec_lvo::SetIntVector, system);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0u);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // A server added meanwhile keeps the line on past the handler.
+    call(exec_lvo::AddIntServer, kServer);
+    call(exec_lvo::SetIntVector, kNode);
+    call(exec_lvo::RemIntServer, kServer);
+    call(exec_lvo::AddIntServer, kServer);
+    g_exec.give_back_vectors_of(kTask);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    call(exec_lvo::RemIntServer, kServer);
+    CHECK_EQ(v.lines.intena & 0x0010u, 0u);
+    g_exec.set_this_task(0);
+}
+
 // An ended program's copper servers leave their chain; another program's
 // or one outside every program stay.
 void an_ended_program_gives_back_its_copper_servers() {
@@ -12286,6 +12327,7 @@ int main() {
     a_copper_server_with_z_clear_ends_the_walk();
     a_copper_server_that_does_not_return_leaves_its_chain();
     a_set_int_vector_on_the_copper_wins_over_its_server_chain();
+    a_handler_keeps_the_copper_line_its_chain_gives_up();
     an_ended_program_gives_back_its_copper_servers();
     version_is_hombres_own();
     layout_matches_the_ndk();

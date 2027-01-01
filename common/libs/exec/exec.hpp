@@ -2148,6 +2148,9 @@ private:
     void call_copper_servers();
     // Sets or clears the copper's line in INTENA.
     void set_copper_line(bool on);
+    // A server left the copper's chain: with none left the line goes off,
+    // once no handler SetIntVector put in place holds it.
+    void copper_server_gone();
     // Starts the vertical blank task, or wakes it for a new server.
     void wake_vertb();
     static void vertb_body(void* arg);
@@ -2187,6 +2190,9 @@ private:
     // The held lines whose handler the interrupt task calls, as
     // vector_lines gives them.
     u16 vector_lines_ = 0;
+    // The copper's chain emptied under a handler SetIntVector put in place:
+    // the line goes off when the handler does.
+    bool copper_line_off_due_ = false;
     // Lines whose handler returned with the request still there and
     // without a write to INTENA or INTREQ, and the count of writes then:
     // they wait for the next such write instead of being served again and

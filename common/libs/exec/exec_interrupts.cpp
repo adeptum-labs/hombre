@@ -173,7 +173,7 @@ bool Exec::server_chain_has_server(u32 num) const {
     u32 head = 0;
     u32 succ = 0;
     return m_->mem.read32(server_lists_ + index * LH_SIZE + LH_HEAD, head) &&
-           m_->mem.read32(head + LN_SUCC, succ) && succ != 0;
+           m_->mem.read32(native::guest_address(*m_, head + LN_SUCC), succ) && succ != 0;
 }
 
 u32 Exec::start_interrupt_task(const char* name, void (*body)(void*), u32& stack_top) {
@@ -314,6 +314,9 @@ void Exec::release_vector(u32 line) {
     hold.count = 0;
     write_vector(line);
     hold = VectorHold{};
+    if (line == kIntCoper && copper_line_off_due_) {
+        copper_server_gone();
+    }
 }
 
 template <typename Drop>
@@ -379,9 +382,8 @@ void Exec::drop_copper_servers_of(u32 program) {
         }
         node = succ;
     }
-    if (removed && !server_chain_has_server(kIntCoper)) {
-        update_vector_lines();
-        set_copper_line(false);
+    if (removed) {
+        copper_server_gone();
     }
 }
 
@@ -527,6 +529,15 @@ void Exec::tell_serving(u16 lines) {
     }
 }
 
+void Exec::copper_server_gone() {
+    update_vector_lines();
+    const bool empty = !server_chain_has_server(kIntCoper);
+    copper_line_off_due_ = empty && vector_holds_[kIntCoper].count != 0;
+    if (empty && !copper_line_off_due_) {
+        set_copper_line(false);
+    }
+}
+
 void Exec::set_copper_line(bool on) {
     if (chip_lines_.enable != nullptr) {
         chip_lines_.enable(chip_lines_.ctx, static_cast<u16>(1u << kIntCoper), on);
@@ -591,9 +602,8 @@ void Exec::call_copper_servers() {
         chip_lines_.clear(chip_lines_.ctx, bit);
     }
     tell_serving(0);
-    if (removed && !server_chain_has_server(kIntCoper)) {
-        update_vector_lines();
-        set_copper_line(false);
+    if (removed) {
+        copper_server_gone();
     }
 }
 
