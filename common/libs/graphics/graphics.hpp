@@ -57,6 +57,23 @@ inline constexpr u16 kDefaultViewColours[16] = {
     0x444, 0x800, 0x080, 0x880, 0x008, 0x808, 0x088, 0xAAA,
 };
 
+// The colours VideoControl has a ViewPort's playfields start at.
+struct PlayfieldBases {
+    u32 first = 0;
+    u32 second = 8;
+};
+
+// Whether the ColorMap holds the bases: one from before V39 ends before them.
+inline bool has_playfield_bases(native::Bus& b, u32 map) {
+    return map != 0 && b.r8(map + ndk::cm_Type) >= ndk::COLORMAP_TYPE_V39;
+}
+
+inline PlayfieldBases playfield_bases(native::Bus& b, u32 map) {
+    return has_playfield_bases(b, map) ? PlayfieldBases{b.r16(map + ndk::cm_Bp_0_base),
+                                                        b.r16(map + ndk::cm_Bp_1_base)}
+                                       : PlayfieldBases{};
+}
+
 class Exec;
 class Intuition;
 struct RomFont;

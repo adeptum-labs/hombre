@@ -72,6 +72,10 @@ struct Shape {
     i32 second_ry = 0;
     u32 second_bitmap_width = 320;
     u32 second_bitmap_height = 200;
+    u32 colours = 32;
+    // The playfields' colour bases that wrong and wrong_dual expect.
+    u32 first_base = 0;
+    u32 second_base = 8;
 };
 
 u32 rgb4(u32 value) {
@@ -178,7 +182,7 @@ struct ViewRig : GfxRig {
         if (!shape.colour_map) {
             return;
         }
-        const u32 colours = std::max(32u, 1u << shape.depth);
+        const u32 colours = std::max(shape.colours, 1u << shape.depth);
         cpu().d[0] = colours;
         put32(vp(n) + ndk::vp_ColorMap, result(Base::Graphics, lvo::GetColorMap));
         for (u32 i = 0; i < colours; ++i) {
@@ -293,9 +297,9 @@ struct ViewRig : GfxRig {
                     const i32 x = static_cast<i32>(hires ? column : column / 2) - shape.dx;
                     u32 want = rgb4(colour(n, 0));
                     if (x >= 0 && x < static_cast<i32>(shape.width)) {
+                        const i32 py = static_cast<i32>(y * step + field) + shape.ry;
                         want = rgb4(colour(
-                            n, pen(n, x + shape.rx, static_cast<i32>(y * step + field) + shape.ry,
-                                   shape.depth)));
+                            n, pen(n, x + shape.rx, py, shape.depth) ^ shape.first_base));
                     }
                     bad += row[column] != want ? 1 : 0;
                 }
@@ -304,8 +308,8 @@ struct ViewRig : GfxRig {
         return bad;
     }
 
-    // The pixels of both playfields of a dual playfield ViewPort, with
-    // playfield 2's colours from entry 8 on.
+    // The pixels of both playfields of a dual playfield ViewPort, each with
+    // its colours from its base on.
     u32 wrong_dual(u32 n, const Shape& shape, u32 first, u32 stop) const {
         const DisplayWindow window = display_window(VideoStandard::Pal);
         const bool hires = (shape.modes & kHires) != 0;
@@ -327,11 +331,11 @@ struct ViewRig : GfxRig {
                                              static_cast<u32>(shape.second_depth));
                         u32 entry = 0;
                         if (two != 0 && (pf2_priority || one == 0)) {
-                            entry = 8 + two;
+                            entry = shape.second_base + two;
                         } else if (one != 0) {
                             entry = one;
                         }
-                        want = rgb4(colour(n, entry));
+                        want = rgb4(colour(n, entry ^ shape.first_base));
                     }
                     bad += row[column] != want ? 1 : 0;
                 }
@@ -1766,6 +1770,70 @@ void video_control_moves_the_playfields_colours() {
     CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0411), 1u);
 }
 
+// The colours the bases pick load and show, those past the first bank too,
+// and a colour set later reaches the list shown.
+void playfields_show_the_colours_from_their_bases() {
+    struct Case {
+        u32 depth;
+        i32 second_depth;
+        u32 first;
+        u32 second;
+    };
+    for (const Case& c : {Case{3, 3, 0, 16}, Case{3, 3, 16, 8}, Case{4, 4, 0, 32},
+                          Case{4, 4, 64, 128}, Case{4, -1, 16, 8}, Case{4, -1, 224, 8},
+                          Case{6, -1, 64, 8}, Case{8, -1, 255, 8}}) {
+        ViewRig r;
+        const bool dual = c.second_depth >= 0;
+        const Shape shape{.height = 20, .modes = dual ? kDual : 0, .depth = c.depth,
+                          .bitmap_height = 20, .second_depth = c.second_depth,
+                          .second_bitmap_height = 20, .colours = 256, .first_base = c.first,
+                          .second_base = c.second};
+        r.add(0, shape);
+        const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+        video_control_set(r, map, ndk::VTAG_PF1_BASE_SET, c.first);
+        video_control_set(r, map, ndk::VTAG_PF2_BASE_SET, c.second);
+        r.show(1);
+        CHECK_EQ(dual ? r.wrong_dual(0, shape, 0, 20) : r.wrong(0, shape, 0, 20), 0u);
+
+        const u32 entry = (dual ? c.second + 1 : 1) ^ c.first;
+        const u32 reg = CustomChips::COLOR00 + entry % 32 * 2;
+        const u32 before = list_move_count(r, reg, 0x9A7);
+        r.cpu().a[0] = kVp;
+        r.cpu().d[0] = entry;
+        r.cpu().d[1] = 0x9;
+        r.cpu().d[2] = 0xA;
+        r.cpu().d[3] = 0x7;
+        r.call(Base::Graphics, lvo::SetRGB4);
+        CHECK_EQ(list_move_count(r, reg, 0x9A7), before + 2);
+        r.run();
+        u32 shown = 0;
+        for (u32 pixel = 0; pixel < 640 * 20; ++pixel) {
+            shown += r.at(pixel % 640, pixel / 640) == rgb4(0x9A7) ? 1 : 0;
+        }
+        CHECK(shown != 0);
+    }
+}
+
+// A ColorMap from before V39 ends before its bases would come.
+void an_old_colour_map_has_no_colour_bases() {
+    ViewRig r;
+    r.add(0, Shape{.height = 10, .modes = kDual, .depth = 2, .bitmap_height = 10,
+                   .second_depth = 2, .second_bitmap_height = 10});
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    r.put8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V1_4);
+    r.put32(map + ndk::cm_Bp_0_base, 0x12345678);
+    video_control_set(r, map, ndk::VTAG_PF1_BASE_SET, 4);
+    video_control_set(r, map, ndk::VTAG_PF2_BASE_SET, 16);
+    CHECK_EQ(r.get32(map + ndk::cm_Bp_0_base), 0x12345678u);
+    video_control_set(r, map, ndk::VTAG_PF1_BASE_GET, 0x55);
+    CHECK_EQ(r.get32(kUserTags + 4), 0u);
+    video_control_set(r, map, ndk::VTAG_PF2_BASE_GET, 0x55);
+    CHECK_EQ(r.get32(kUserTags + 4), 8u);
+    r.show(1);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0011), 1u);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x0C00), 2u);
+}
+
 // The instructions of the merged list from the first one equal to from on.
 std::vector<u32> merged_from(const ViewRig& r, u32 from) {
     std::vector<u32> out;
@@ -2727,6 +2795,8 @@ int main() {
     dual_playfield_depth_pairs_are_refused();
     dual_modes_without_a_second_bitmap_are_single();
     video_control_moves_the_playfields_colours();
+    playfields_show_the_colours_from_their_bases();
+    an_old_colour_map_has_no_colour_bases();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();

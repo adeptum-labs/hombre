@@ -618,6 +618,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
 
         const u32 map = b.r32(vp + ndk::vp_ColorMap);
         const ColorMapTables t = colormap_tables(b, map);
+        const PlayfieldBases bases = playfield_bases(b, map);
         const bool ham = !dual && (modes & kModeHam) != 0;
         // Six planes are extra half bright when the mode says so or there
         // are not colours for all 64 values.
@@ -629,16 +630,15 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         // PF2OF not above it.
         u32 bplam = 0;
         u32 con3 = kCon3;
-        if (aga && map != 0 && b.r8(map + ndk::cm_Type) >= ndk::COLORMAP_TYPE_V39) {
-            bplam = b.r16(map + ndk::cm_Bp_0_base) & 0xFF;
-            const u32 base = b.r16(map + ndk::cm_Bp_1_base);
+        if (aga) {
+            bplam = bases.first & 0xFF;
             u32 code = 0;
-            while (code + 1 < std::size(kPf2Offsets) && kPf2Offsets[code + 1] <= base) {
+            while (code + 1 < std::size(kPf2Offsets) && kPf2Offsets[code + 1] <= bases.second) {
                 ++code;
             }
             con3 = code << 10;
             u32 highest = 0;
-            for (u32 value = 1; value < (1u << depth) && (dual || bplam != 0); ++value) {
+            for (u32 value = 1; bplam != 0 && value < (1u << depth); ++value) {
                 highest = std::max(highest, value ^ bplam);
             }
             for (u32 value = 1; dual && value < (1u << depth2); ++value) {
