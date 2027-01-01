@@ -157,6 +157,8 @@ constinit u32 interrupt_writes = 0;
 constexpr u32 kLevel4Vector = 0x70;
 constexpr u32 kLevel6Vector = 0x78;
 constexpr u32 kAutovectorBase = 0x60;
+// GfxBase's LOFlist, the list the system's list jumps to through COP2LC.
+constexpr u32 kGbLOFlist = 50;
 
 // The INTREQ lines, the vertical blank aside, whose handlers the program
 // that owns INTENA takes itself; see program_handled_lines.
@@ -1562,6 +1564,11 @@ constinit volatile u32 copper_owner = 0;
 constinit volatile u32 interrupt_owner = 0;
 constinit u32 system_level2_vector = 0;
 constinit u32 system_level3_vector = 0;
+// The value of GfxBase's LOFlist the display last followed, shared by the
+// tick and the processors that load Views, and the video frame the tick
+// last looked in.
+constinit u32 loflist_seen = 0;
+constinit u64 loflist_frame = ~0ull;
 
 void keep_system_vectors() {
     native::Bus bus(machine);
@@ -1572,6 +1579,11 @@ void keep_system_vectors() {
 }
 
 void view_loaded(void*, u32 list) {
+    u32 lof = list != 0 ? list : graphics.system_view_list();
+    if (graphics.graphics_base() != 0) {
+        (void)machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof);
+    }
+    __atomic_store_n(&loflist_seen, lof, __ATOMIC_RELEASE);
     const u32 view = list != 0 ? list : graphics.system_cop2_list();
     if (view == 0) {
         return;
@@ -1583,6 +1595,49 @@ void view_loaded(void*, u32 list) {
     point_copper(CustomChips::COP2LCH, view);
     give_back_standard_soon();
     follow_chip_input();
+}
+
+// Reads GfxBase's LOFlist once a frame while the system's list is at
+// COP1LC and follows a program's list into COP2LC. The system's end means
+// the screens' list; any other value is followed if it is even, not 0 and
+// in chip memory.
+void follow_loflist() {
+    const u32 system = graphics.system_copper_list();
+    if (system == 0 || machine_owns_display) {
+        return;
+    }
+    CustomChips& chips = amiga_hardware.custom();
+    if (chips.cop1lc() != system) {
+        return;
+    }
+    VideoNow now{};
+    if (!g_video_timing.try_at(clock_us(), now) || now.frames == loflist_frame) {
+        return;
+    }
+    loflist_frame = now.frames;
+    u32 lof = 0;
+    if (!machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof)) {
+        return;
+    }
+    if (lof == __atomic_load_n(&loflist_seen, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    __atomic_store_n(&loflist_seen, lof, __ATOMIC_RELEASE);
+    u32 list = lof;
+    if (lof == graphics.system_view_list()) {
+        list = graphics.system_cop2_list();
+    } else {
+        const u32 chip_end = machine.mem.ram_size < m68k::kChipBytes
+                                 ? machine.mem.ram_size
+                                 : m68k::kChipBytes;
+        if (lof == 0 || (lof & 1) != 0 || lof >= chip_end ||
+            (lof >= kHardwareStart && lof < kHardwareEnd)) {
+            return;
+        }
+    }
+    if (chips.cop2lc() != list) {
+        point_copper(CustomChips::COP2LCH, list);
+    }
 }
 
 bool blit_rows_left(void*) {
@@ -1890,6 +1945,7 @@ bool screens_copper_running() {
 }
 
 void chipset_tick() {
+    follow_loflist();
     // The pointer shows over the screens' picture alone.
     amiga_display.set_chipset_pointer(screens_copper_running());
     // A processor holds the copper's lock only to bring the copper up to

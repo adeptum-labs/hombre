@@ -54,6 +54,14 @@ bool wants_standard_size(u32 size) { return size == 0 || size == kStandardSize; 
 
 u32 new_screen_size(u32 field) { return field == 0xFFFF ? kStandardSize : field; }
 
+// A program's list in GfxBase's LOFlist gives the display back to the
+// screens when one of them changes.
+void give_back_program_list(Graphics* graphics) {
+    if (graphics != nullptr && graphics->program_list_shown()) {
+        graphics->show_system_view();
+    }
+}
+
 // The fields of a NewScreen as the SA_ tags can override them.
 struct OpenArgs {
     u32 left = 0;
@@ -725,7 +733,7 @@ void Intuition::drop_screen_copper(u32 screen) {
 }
 
 void Intuition::rethink_display_now() {
-    if (graphics_->program_view_shown()) {
+    if (graphics_->program_view_shown() || graphics_->program_list_shown()) {
         graphics_->show_system_view();
     }
     // The display keeps the table of each screen until it gets the new one:
@@ -1345,6 +1353,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     set_screen_font(*rec, preferred ? screen_font_attr() : a.sys_font_given ? 0 : a.font,
                     !preferred);
     place_screen(*rec, static_cast<i16>(a.top));
+    give_back_program_list(graphics_);
     publish_view();
 
     const i32 right = static_cast<i32>(a.width) - 1;
@@ -1508,6 +1517,7 @@ bool Intuition::close_screen_body(u32 screen) {
     if (default_screen_ == screen) {
         default_screen_ = 0;
     }
+    give_back_program_list(graphics_);
 
     if (was_front) {
         front_ = screens_.empty() ? 0 : screens_.front();
@@ -1559,6 +1569,7 @@ void Intuition::screen_to_front_now(u32 screen) {
     show_front_mode(screen_mode_id(screen));
     display_->palette_dirty = false;
     write_links();
+    give_back_program_list(graphics_);
     publish_view();
     refresh_screen(screen);
 }
@@ -1574,6 +1585,7 @@ void Intuition::screen_to_back_now(u32 screen) {
     show_front_mode(screen_mode_id(front_));
     display_->palette_dirty = false;
     write_links();
+    give_back_program_list(graphics_);
     publish_view();
     refresh_screen(front_);
 }
@@ -1589,6 +1601,7 @@ void Intuition::move_screen_now(u32 screen, i32 top, bool by) {
     if (rec->top == before) {
         return;
     }
+    give_back_program_list(graphics_);
     publish_view();
     write_mouse_position();
     refresh_screen(front_);

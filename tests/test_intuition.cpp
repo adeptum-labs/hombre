@@ -17698,6 +17698,76 @@ void a_second_copper_list_redraws_and_the_first_refreshes() {
     CHECK_EQ(heap_capacity(r), before_heap);
 }
 
+// A screen change gives the display back from a list a program wrote into
+// LOFlist, and leaves the system's end where it is.
+void screen_changes_give_back_a_program_list() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 gfx = r.base(Base::Graphics);
+    const u32 system_end = r.graphics.system_view_list();
+    const u32 program_list = r.graphics.system_copper_list();
+    CHECK(program_list != system_end);
+    const auto lof = [&r, gfx] { return r.get32(gfx + 50); };
+    const auto program_stands = [&r, gfx, program_list] { r.put32(gfx + 50, program_list); };
+    const auto system_stands = [&r, gfx, system_end] { r.put32(gfx + 50, system_end); };
+
+    program_stands();
+    const u32 first = open_new(r, kNewScreen);
+    CHECK(first != 0);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    const u32 second = open_new(r, kNewScreen);
+    CHECK(second != 0);
+    CHECK_EQ(lof(), system_end);
+
+    program_stands();
+    move(r, second, 10);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 10u);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    move(r, second, 10);
+    CHECK_EQ(r.get16(second + sc_TopEdge), 20u);
+    CHECK_EQ(lof(), system_end);
+
+    program_stands();
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(r.intuition.front_screen(), first);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(r.intuition.front_screen(), second);
+    CHECK_EQ(lof(), system_end);
+
+    program_stands();
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToBack), ExitReason::Halt);
+    CHECK_EQ(r.intuition.front_screen(), first);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToBack), ExitReason::Halt);
+    CHECK_EQ(r.intuition.front_screen(), second);
+    CHECK_EQ(lof(), system_end);
+
+    program_stands();
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::RethinkDisplay), 0u);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::RethinkDisplay), 0u);
+    CHECK_EQ(lof(), system_end);
+
+    program_stands();
+    r.cpu().a[0] = second;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    CHECK_EQ(lof(), system_end);
+    system_stands();
+    r.cpu().a[0] = first;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::CloseScreen), ExitReason::Halt);
+    CHECK_EQ(lof(), system_end);
+}
+
 int main() {
     intuiticks_reach_the_active_window_one_at_a_time();
     gadget_help_tells_what_the_pointer_is_over();
@@ -17946,6 +18016,7 @@ int main() {
     a_beep_changes_colour_0_in_the_colormap();
     a_flashing_screen_can_close();
     the_display_can_be_rethought();
+    screen_changes_give_back_a_program_list();
     the_intuition_base_shows_the_screens_and_the_active_window();
     the_intuition_base_follows_without_a_lock();
     a_custom_typed_gadget_that_is_no_object_draws_its_border();
