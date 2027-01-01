@@ -70,6 +70,7 @@ constexpr u32 FreeCopList = 546;
 constexpr u32 UCopperListInit = 594;
 constexpr u32 FreeVPortCopLists = 540;
 constexpr u32 FreeCprList = 564;
+constexpr u32 ScrollVPort = 588;
 constexpr u32 VBeamPos = 384;
 constexpr u32 SetRast = 234;
 constexpr u32 Move = 240;

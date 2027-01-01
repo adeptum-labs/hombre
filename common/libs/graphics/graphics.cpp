@@ -214,6 +214,7 @@ constexpr GraphicsFunction kGraphicsFunctions[] = {
     {graphics_lvo::FreeVPortCopLists, GraphicsNatives::free_vport_cop_lists,
      "FreeVPortCopLists"},
     {graphics_lvo::FreeCprList, GraphicsNatives::free_cpr_list, "FreeCprList"},
+    {graphics_lvo::ScrollVPort, GraphicsNatives::scroll_vport, "ScrollVPort"},
     {graphics_lvo::CBump, GraphicsNatives::c_bump, "CBump"},
     {graphics_lvo::CMove, GraphicsNatives::c_move, "CMove"},
     {graphics_lvo::CWait, GraphicsNatives::c_wait, "CWait"},

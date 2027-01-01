@@ -17753,8 +17753,8 @@ void a_dual_playfield_screen_returns_to_its_row_table() {
 // the new offsets of both playfields.
 void a_dual_playfield_screen_scrolls() {
     constexpr u32 kDualPlayfield = 0x0400;
-    enum class Way { Remake, Rethink, Merge };
-    for (const Way way : {Way::Remake, Way::Rethink, Way::Merge}) {
+    enum class Way { Remake, Rethink, Merge, Scroll };
+    for (const Way way : {Way::Remake, Way::Rethink, Way::Merge, Way::Scroll}) {
         GfxRig r;
         CopperDisplay display;
         r.display.copper = display.sink();
@@ -17773,6 +17773,9 @@ void a_dual_playfield_screen_scrolls() {
             r.cpu().a[0] = screen;
             CHECK_EQ(r.call(Base::Intuition, intuition_lvo::MakeScreen), ExitReason::Halt);
             rethink(r);
+        } else if (way == Way::Scroll) {
+            r.cpu().a[0] = vp;
+            CHECK_EQ(r.call(Base::Graphics, graphics_lvo::ScrollVPort), ExitReason::Halt);
         } else {
             const u32 view = r.result(Base::Intuition, intuition_lvo::ViewAddress);
             r.cpu().a[0] = view;

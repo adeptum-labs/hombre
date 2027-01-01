@@ -630,6 +630,9 @@ private:
         u32 merged_at;
         // The line of the ViewPort's top, shown or not.
         i32 top;
+        // What it was made for: the View and the rows from the top.
+        u32 view;
+        u32 rows;
     };
     // The cprlists MrgCop made and the copper's lists they name.
     struct CprList {
@@ -684,6 +687,7 @@ private:
     u32 build_vport(u32 view, u32 vp, u32 rows);
     u32 build_vport_at(u32 view, u32 vp, u32 rows, i32 top);
     u32 mrg_cop_body(u32 view);
+    void scroll_vport_body(u32 vp);
     u32 merge_view(u32 view, NothrowArray<Part>& parts);
     void free_cpr_list_body(u32 address);
     void free_list_memory(const CprList& list);

@@ -399,6 +399,7 @@ struct GraphicsNatives {
     static void init_vport(void* ctx, Machine& m);
     static void make_vport(void* ctx, Machine& m);
     static void mrg_cop(void* ctx, Machine& m);
+    static void scroll_vport(void* ctx, Machine& m);
     static void free_vport_cop_lists(void* ctx, Machine& m);
     static void free_cpr_list(void* ctx, Machine& m);
     static void load_view(void* ctx, Machine& m);

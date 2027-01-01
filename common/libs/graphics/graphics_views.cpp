@@ -285,6 +285,11 @@ void GraphicsNatives::mrg_cop(void* ctx, Machine& m) {
     native::set_result(m, of(ctx).mrg_cop_body(m.cpu.a[1]));
 }
 
+// ScrollVPort(vp A0)
+void GraphicsNatives::scroll_vport(void* ctx, Machine& m) {
+    of(ctx).scroll_vport_body(m.cpu.a[0]);
+}
+
 // FreeVPortCopLists(vp A0): the lists MakeVPort made for the ViewPort.
 void GraphicsNatives::free_vport_cop_lists(void* ctx, Machine& m) {
     of(ctx).free_vport_cop_lists(m.cpu.a[0]);
@@ -678,7 +683,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         const u32 address = exec_->alloc_mem(bytes, ndk::MEMF_PUBLIC | ndk::MEMF_CLEAR);
         // A record at the address is of a list the program freed itself.
         drop_address(cop_lists_, address);
-        if (address == 0 || !cop_lists_.push_back(CopList{address, vp, count, 0, 0, 0, 0, 0})) {
+        if (address == 0 || !cop_lists_.push_back(CopList{address, vp, count, 0, 0, 0, 0, 0, 0, 0})) {
             b.w32(vp + ndk::vp_DspIns, 0);
             exec_->free_mem(address, bytes);
             return kMvpNoDspIns;
@@ -693,6 +698,8 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     record->colours_at = colours_at;
     record->merged = 0;
     record->top = top;
+    record->view = view;
+    record->rows = rows;
     const u32 list = record->address;
     const u32 code = list + ndk::CopList_SIZEOF;
     for (u32 i = 0; i < count; ++i) {
@@ -707,6 +714,50 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     b.w16(list + ndk::cl_MaxCount, record->capacity);
     b.w16(list + ndk::cl_DyOffset, static_cast<u32>(first));
     return b.ok() ? kMvpOk : kMvpNoDisplay;
+}
+
+// Shows the bitmaps and the offsets the ViewPort's RasInfos have now, with no
+// new MrgCop: the registers that place the planes change in the merged list.
+// body of: ScrollVPort scroll_vport
+void Graphics::scroll_vport_body(u32 vp) {
+    if (vp == 0 || exec_ == nullptr) {
+        return;
+    }
+    Bus b(*machine_);
+    const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
+    const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
+    if (!b.ok() || bitmap == 0) {
+        return;
+    }
+    if (vp_bitmap_shown_ != nullptr && vp_bitmap_shown_(vp_bitmap_shown_ctx_, vp, bitmap)) {
+        if (screens_merged_ != nullptr) {
+            screens_merged_(screens_merged_ctx_);
+        }
+        return;
+    }
+    const CopList* const made = cop_list(b.r32(vp + ndk::vp_DspIns));
+    if (made == nullptr || made->viewport != vp) {
+        return;
+    }
+    const CopList before = *made;
+    if (build_vport_at(before.view, vp, before.rows, before.top) != kMvpOk) {
+        return;
+    }
+    CopList* const now = cop_list(b.r32(vp + ndk::vp_DspIns));
+    const CprList* const merged = before.merged != 0 ? cpr_list(before.merged) : nullptr;
+    // A ViewPort whose mode changed as well has other registers to load, and
+    // needs MrgCop.
+    if (now == nullptr || merged == nullptr || now->colours != before.colours ||
+        now->colours_at != before.colours_at) {
+        return;
+    }
+    now->merged = before.merged;
+    now->merged_at = before.merged_at;
+    for (u32 i = 0; i < now->colours_at; ++i) {
+        const u32 from = now->address + ndk::CopList_SIZEOF + i * ndk::CopIns_SIZEOF;
+        b.w32(merged->start + (now->merged_at + i) * 4,
+              (b.r16(from + ndk::ci_DestAddr) & 0x1FE) << 16 | b.r16(from + ndk::ci_DestData));
+    }
 }
 
 // body of: MrgCop mrg_cop

@@ -768,6 +768,87 @@ void dual_playfields_scroll_by_any_two_offsets() {
     }
 }
 
+// ScrollVPort shows new offsets, and a new bitmap, in the list the copper
+// runs already.
+void a_viewport_scrolls_in_the_list_shown() {
+    for (const Chipset set : kSets) {
+        for (const bool dual : {false, true}) {
+            ViewRig r(set);
+            const Shape above{.height = 20, .depth = 2, .bitmap_height = 20};
+            Shape shape{.dy = 30, .height = 20, .modes = dual ? kDual : 0, .depth = 3,
+                        .bitmap_width = 400, .bitmap_height = 40,
+                        .second_depth = dual ? 3 : -1, .second_bitmap_width = 416,
+                        .second_bitmap_height = 40};
+            r.add(0, above);
+            r.add(1, shape);
+            r.show(2);
+            const u32 list = r.list;
+            const u32 loads = r.loads;
+            const auto wrong = [&] {
+                return dual ? r.wrong_dual(1, shape, 0, 20) : r.wrong(1, shape, 0, 20);
+            };
+            CHECK_EQ(wrong(), 0u);
+            for (const i32 step : {1, 2, 3}) {
+                shape.rx = 7 * step;
+                shape.ry = 2 * step;
+                r.put16(kRasInfo + kPart + ndk::ri_RxOffset, static_cast<u32>(shape.rx));
+                r.put16(kRasInfo + kPart + ndk::ri_RyOffset, static_cast<u32>(shape.ry));
+                if (dual) {
+                    shape.second_rx = 16 * step + 5;
+                    shape.second_ry = step;
+                    r.put16(kSecondRasInfo + kPart + ndk::ri_RxOffset,
+                            static_cast<u32>(shape.second_rx));
+                    r.put16(kSecondRasInfo + kPart + ndk::ri_RyOffset,
+                            static_cast<u32>(shape.second_ry));
+                }
+                r.cpu().a[0] = r.vp(1);
+                r.call(Base::Graphics, lvo::ScrollVPort);
+                r.run();
+                CHECK_EQ(wrong(), 0u);
+                CHECK_EQ(r.wrong(0, above, 0, 20), 0u);
+            }
+            CHECK_EQ(r.list, list);
+            CHECK_EQ(r.loads, loads);
+            // Its colours still reach the list shown.
+            r.cpu().a[0] = r.vp(1);
+            r.cpu().d[0] = 1;
+            r.cpu().d[1] = 1;
+            r.cpu().d[2] = 2;
+            r.cpu().d[3] = 3;
+            r.call(Base::Graphics, lvo::SetRGB4);
+            CHECK_EQ(list_move_count(r, CustomChips::COLOR00 + 2, 0x123), set == Chipset::Aga
+                                                                              ? 2u
+                                                                              : 1u);
+        }
+    }
+}
+
+// Nothing to scroll: a ViewPort without a list, one never merged, and one
+// whose list the program freed.
+void scrolling_a_viewport_without_a_list_does_nothing() {
+    ViewRig r;
+    const auto scroll = [&r](u32 vp) {
+        r.cpu().a[0] = vp;
+        CHECK_EQ(r.call(Base::Graphics, lvo::ScrollVPort), ExitReason::Halt);
+    };
+    scroll(0);
+    const Shape shape{.height = 20, .depth = 2, .bitmap_width = 400, .bitmap_height = 20};
+    r.add(0, shape);
+    scroll(r.vp(0));
+    CHECK_EQ(r.get32(r.vp(0) + ndk::vp_DspIns), 0u);
+    CHECK_EQ(r.make(0), 0u);
+    scroll(r.vp(0));
+    CHECK_EQ(r.merge(), 0u);
+    r.cpu().a[0] = r.get32(kView + ndk::v_LOFCprList);
+    r.call(Base::Graphics, lvo::FreeCprList);
+    r.put32(kView + ndk::v_LOFCprList, 0);
+    scroll(r.vp(0));
+    r.cpu().a[0] = r.vp(0);
+    r.call(Base::Graphics, lvo::FreeVPortCopLists);
+    scroll(r.vp(0));
+    CHECK_EQ(r.get32(r.vp(0) + ndk::vp_DspIns), 0u);
+}
+
 // Left of the first fetch the chips allow, the window opens with the first
 // playfield that has pixels, whichever that is.
 void dual_playfields_open_with_the_first_pixels() {
@@ -2600,6 +2681,8 @@ int main() {
     a_hires_dual_playfield_has_a_wider_fetch();
     dual_playfields_scroll_by_any_two_offsets();
     dual_playfields_open_with_the_first_pixels();
+    a_viewport_scrolls_in_the_list_shown();
+    scrolling_a_viewport_without_a_list_does_nothing();
     a_laced_dual_playfield_shows_both_rows();
     dual_playfield_depth_pairs_are_refused();
     dual_modes_without_a_second_bitmap_are_single();
