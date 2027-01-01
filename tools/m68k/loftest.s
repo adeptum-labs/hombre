@@ -25,8 +25,10 @@
 | GfxBase's LOFlist: three flat bands of red, green and blue, as long as
 | the left mouse button is not pressed. It writes the list again after a
 | screen switch, so the bands return when its screen comes back to the
-| front. On the left mouse button it writes the saved LOFlist value back,
-| removes the server, closes the screen and returns 0.
+| front. On the left mouse button it writes the saved LOFlist value back
+| and, once that shows, to COP2LC as well, as many programs do when they end:
+| the screen has to stay, magenta and yellow from its user copper list. On
+| the next one it removes the server, closes the screen and returns 0.
 |
 | Returns 20 when a library, the screen, the signal or chip memory fails.
 
@@ -72,6 +74,7 @@
         .set    DIWSTRT, 0x08E
         .set    DIWSTOP, 0x090
         .set    DIWHIGH, 0x1E4
+        .set    COP2LC, 0x084
         .set    COLOR00, 0x180
         .set    INTREQ, 0x09C
         .set    INTF_SETCLR, 0x8000
@@ -84,6 +87,8 @@
         .set    RED, 0x0F00
         .set    GREEN, 0x00F0
         .set    BLUE, 0x000F
+        .set    MAGENTA, 0x0F0F
+        .set    YELLOW, 0x0FF0
         .set    BAND1_LINE, 0x2C+85
         .set    BAND2_LINE, 0x2C+170
         .set    BANDS_BYTES, 44
@@ -196,6 +201,21 @@ clicked:
         lea     saved_lof(%pc),%a0
         move.l  (%a0),%d0
         move.l  %d0,gb_LOFlist(%a5)
+        movea.l %a5,%a6
+        moveq   #3-1,%d7
+settle_loop:
+        jsr     WaitTOF(%a6)
+        dbf     %d7,settle_loop
+        lea     CUSTOM,%a0
+        move.l  saved_lof(%pc),COP2LC(%a0)
+release_loop:
+        jsr     WaitTOF(%a6)
+        btst    #CIAB_GAMEPORT0,CIAA_PRA
+        beq.w   release_loop
+press_loop:
+        jsr     WaitTOF(%a6)
+        btst    #CIAB_GAMEPORT0,CIAA_PRA
+        bne.w   press_loop
         movea.l 4.w,%a6
         moveq   #INTB_COPER,%d0
         lea     coper_interrupt(%pc),%a1
@@ -270,7 +290,8 @@ build_bands:
         move.l  #0xFFFFFFFE,(%a0)
         rts
 
-| Builds the screen's user copper list: wait for row 0, raise COPER, end.
+| Builds the screen's user copper list: wait for row 0, raise COPER, turn
+| the background magenta, and yellow from row 128, end.
 | D0 is 1 on success and 0 on failure.
 build_user_list:
         movem.l %d2/%a6,-(%sp)
@@ -297,6 +318,24 @@ build_user_list:
         movea.l %d2,%a1
         move.l  #INTREQ,%d0
         move.l  #INTF_SETCLR+INTF_COPER,%d1
+        jsr     CMove(%a6)
+        movea.l %d2,%a1
+        jsr     CBump(%a6)
+        movea.l %d2,%a1
+        move.l  #COLOR00,%d0
+        move.l  #MAGENTA,%d1
+        jsr     CMove(%a6)
+        movea.l %d2,%a1
+        jsr     CBump(%a6)
+        movea.l %d2,%a1
+        move.l  #128,%d0
+        moveq   #0,%d1
+        jsr     CWait(%a6)
+        movea.l %d2,%a1
+        jsr     CBump(%a6)
+        movea.l %d2,%a1
+        move.l  #COLOR00,%d0
+        move.l  #YELLOW,%d1
         jsr     CMove(%a6)
         movea.l %d2,%a1
         jsr     CBump(%a6)

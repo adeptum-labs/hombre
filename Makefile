@@ -2256,23 +2256,27 @@ check-copperirq: image $(TEST_DISK)
 
 # Runs loftest from the shell on one and four processors: a COPER server
 # signals it to write three colour bands into LOFlist, a screen switch in
-# each direction shows the bands, the Workbench and the bands again, and a
-# click gives the display back and returns 0.
+# each direction shows the bands, the Workbench and the bands again. A click
+# writes the system's end to LOFlist and then COP2LC, which shows the screen's
+# own magenta and yellow, and a second one ends the program with 0.
 LOFLIST_SHOTS := $(BUILD)/loflist
-LOFLIST_RUN := $(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-1.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-2.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-3.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)
+LOFLIST_RUN := $(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-1.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-2.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-3.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-4.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)
 
 check-loflist: image $(TEST_DISK)
 	for cores in 1 4; do \
-	    rm -f $(LOFLIST_SHOTS)-1.ppm $(LOFLIST_SHOTS)-2.ppm $(LOFLIST_SHOTS)-3.ppm && \
+	    rm -f $(LOFLIST_SHOTS)-1.ppm $(LOFLIST_SHOTS)-2.ppm $(LOFLIST_SHOTS)-3.ppm $(LOFLIST_SHOTS)-4.ppm && \
 	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
 	        --res 640x512 --keys "l o f t e s t spc ret" \
 	        --mouse-after "display: chip set shown" --mouse "$(LOFLIST_RUN)" \
 	        --absent "panic:" \
-	        "display: chip set shown" "m68k: C:loftest returned 0" && \
+	        "display: chip set shown" "display: front screen back" \
+	        "m68k: C:loftest returned 0" && \
 	    python3 -I tools/ppm_colours.py $(LOFLIST_SHOTS)-1.ppm \
 	        FF0000@100,80 00FF00@100,240 0000FF@100,400 && \
 	    python3 -I tools/ppm_colours.py $(LOFLIST_SHOTS)-3.ppm \
 	        FF0000@100,80 00FF00@100,240 0000FF@100,400 && \
+	    python3 -I tools/ppm_colours.py $(LOFLIST_SHOTS)-4.ppm \
+	        FF00FF@100,80 FF00FF@100,240 FFFF00@100,400 && \
 	    ! cmp -s $(LOFLIST_SHOTS)-1.ppm $(LOFLIST_SHOTS)-2.ppm && \
 	    ! cmp -s $(LOFLIST_SHOTS)-2.ppm $(LOFLIST_SHOTS)-3.ppm || exit 1; \
 	done

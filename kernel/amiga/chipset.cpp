@@ -1624,8 +1624,9 @@ void view_loaded(void*, u32 list) {
 
 // Reads GfxBase's LOFlist once a frame while the system's list is at
 // COP1LC and follows a program's list into COP2LC, and the system's end
-// back to the screens' list. The copper's lock keeps COP2LC from going back
-// to a list view_loaded has just replaced.
+// back to the screens' list. A program may also give the display back by
+// writing the end it read in LOFlist to COP2LC itself. The copper's lock
+// keeps COP2LC from going back to a list view_loaded has just replaced.
 void follow_loflist() {
     const u32 system = graphics.system_copper_list();
     if (system == 0 || machine_owns_display) {
@@ -1644,7 +1645,7 @@ void follow_loflist() {
     u32 lof = 0;
     (void)machine.mem.read32(graphics.graphics_base() + kGbLOFlist, lof);
     const u32 list = graphics.list_named_by(lof);
-    if (list != 0 && lof != loflist_seen) {
+    if (list != 0 && (lof != loflist_seen || chips.cop2lc() == graphics.system_view_list())) {
         loflist_seen = lof;
         if (chips.cop2lc() != list) {
             point_copper_locked(CustomChips::COP2LCH, list);
