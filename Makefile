@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-ucop-deep check-copperirq check-loflist check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-laced check-ucop check-ucop-full check-ucop-deep check-copperirq check-loflist check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2113,6 +2113,31 @@ check-view: image $(TEST_DISK)
 	    --keys "v i e w t e s t spc l ret" --absent "panic:" \
 	    "display: chip set shown" "m68k: C:viewtest returned 0" \
 	    "display: copper given back for an ended program" "display: front screen back"
+
+# Runs lacedtest from the shell on one and four processors: a 640x512 PAL
+# High Res Laced screen whose user copper list the table cannot hold, then
+# the same single-pixel horizontal lines on odd rows as an own laced View
+# through LoadView. Screendumps check the lines of both, and the display
+# comes back when the program ends.
+LACED_SHOTS := $(BUILD)/lacedtest
+LACED_PIXELS := FFFFFF@10,1 000000@10,0 FFFFFF@630,1 000000@630,0 \
+                FFFFFF@10,255 000000@10,254 FFFFFF@630,255 000000@630,254 \
+                FFFFFF@10,511 000000@10,510 FFFFFF@630,511 000000@630,510
+
+check-laced: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(LACED_SHOTS)-1.ppm $(LACED_SHOTS)-2.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "l a c e d t e s t ret" \
+	        --hmp-after "lacedtest: screen" "screendump $(LACED_SHOTS)-1.ppm;sendkey ret" \
+	        --hmp-after "lacedtest: view" "screendump $(LACED_SHOTS)-2.ppm;sendkey ret" \
+	        --absent "panic:" --absent "lacedtest: failed" \
+	        "display: chip set shown" "display: front screen back" \
+	        "lacedtest: screen" "lacedtest: view" \
+	        "m68k: C:lacedtest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(LACED_SHOTS)-1.ppm $(LACED_PIXELS) && \
+	    python3 -I tools/ppm_colours.py $(LACED_SHOTS)-2.ppm $(LACED_PIXELS) || exit 1; \
+	done
 
 # Runs ucoptest from the shell on one and four processors: the screen it
 # opens shows a user copper gradient in four 64-line colour bands, and a
@@ -4476,7 +4501,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 loftest speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep
+                 loftest speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep lacedtest
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool

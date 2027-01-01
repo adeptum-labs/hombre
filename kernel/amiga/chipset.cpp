@@ -57,9 +57,10 @@ void give_back_standard_soon();
 // run for and its standard; which frame the drawing follows, the one the
 // copper runs through or that last whole one, with the rows it has still to
 // look at, and when the frame drawn came; and whether the window is the
-// overscan one. The tick of the boot processor alone touches these. The
-// frames and the tracker, too large for the kernel image, come from the heap
-// with the Amiga display; without them nothing is shown.
+// overscan one or the picture laced. The tick of the boot processor alone
+// touches these. The frames and the tracker, too large for the kernel
+// image, come from the heap with the Amiga display; without them nothing is
+// shown.
 constinit CopperFrame* copper_frame = nullptr;
 constinit CopperFrame* copper_next = nullptr;
 constinit WindowTracker* copper_window = nullptr;
@@ -69,6 +70,7 @@ constinit FrameDraw copper_draw{};
 constinit u64 copper_frame_ready_us = 0;
 constinit bool copper_overscan = false;
 constinit u32 copper_overscan_program = 0;  // the program shown last
+constinit bool copper_laced = false;
 
 // The span the meter counts: when it began, 0 for none, whether the monitor
 // covered the display during it, and the core the program's task was last
@@ -1146,10 +1148,14 @@ void finish_copper_frame() {
     copper_frame = done;
     copper_frame_number = copper_beam_frame;
     const DisplayWindow before = display_window(copper_standard, copper_overscan);
+    const bool laced_before = copper_laced;
     copper_standard = copper_beam_standard;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
+    copper_laced = copper_laced || copper_frame->laced;
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
-    note_frame_change(copper_draw.finished(window.height, window == before));
+    const u32 rows = window.height * (copper_laced ? 2u : 1u);
+    note_frame_change(
+        copper_draw.finished(rows, window == before && copper_laced == laced_before));
 }
 
 // The copper goes on through its frame up to the beam, a tick's lines at a
@@ -1197,8 +1203,11 @@ void run_copper(const VideoNow& now, u32 blit_words) {
         finish_copper_frame();
         const u32 chip_bytes =
             machine.mem.ram_size < m68k::kChipBytes ? machine.mem.ram_size : m68k::kChipBytes;
+        CustomChips& chips = amiga_hardware.custom();
+        copper_beam.honour_field_marks(chips.cop1lc() == graphics.system_copper_list() &&
+                                       graphics.made_list(chips.cop2lc()));
         copper_beam.see_blits(&blit_shadow);
-        copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, amiga_hardware.custom(),
+        copper_beam.start(CopperMemory{machine.mem.base, chip_bytes}, chips,
                           timing_of(now.standard), *copper_next, now.frames);
         copper_beam_frame = now.frames;
         copper_beam_standard = now.standard;
@@ -1238,8 +1247,10 @@ void run_static_copper(const VideoNow& now) {
     static_collisions.restart();
     static_frame_live = true;
     copper_overscan = copper_overscan || needs_overscan(*copper_frame, copper_standard);
-    note_frame_change(
-        copper_draw.finished(display_window(copper_standard, copper_overscan).height, false));
+    copper_laced = copper_laced || copper_frame->laced;
+    const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    const u32 rows = window.height * (copper_laced ? 2u : 1u);
+    note_frame_change(copper_draw.finished(rows, false));
     copper_beam_frame = now.frames;
     copper_beam_standard = now.standard;
     jit.set_cpu_clock(cpu_clock_for(now.standard));
@@ -1265,21 +1276,25 @@ constexpr DrawPace kChipsetDrawPace{300, 750};
 template <typename Put>
 void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    const bool laced = copper_laced;
+    const u32 rows_per_line = laced ? 2u : 1u;
+    const u32 rows = window.height * rows_per_line;
     if (whole) {
         copper_window->invalidate();
-        copper_draw.redraw(window.height);
+        copper_draw.redraw(rows);
     }
     const bool running = copper_draw.source() == FrameDraw::Source::Running;
     // Lines below beam_lines no processor changes any more, though the
     // copper may be run on over the rest meanwhile.
     const CopperFrame& frame = running ? *copper_next : *copper_frame;
-    u32 final_rows = window.height;
-    u32 due = window.height;
+    u32 final_rows = rows;
+    u32 due = rows;
     DrawPace pace = kChipsetDrawPace;
     if (running) {
         // A row is due as soon as the beam has left it.
         const u32 past = beam_lines > window.first_line ? beam_lines - window.first_line : 0;
-        final_rows = past < window.height ? past : window.height;
+        const u32 lines_left = past < window.height ? past : window.height;
+        final_rows = lines_left * rows_per_line;
         due = final_rows;
     } else if (copper_draw.rushing()) {
         pace = DrawPace{0, ~0ull};
@@ -1290,7 +1305,7 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
         const u64 now_us = clock_us();
         const u64 elapsed_us =
             now_us > copper_frame_ready_us ? now_us - copper_frame_ready_us : 0;
-        due = rows_due(window.height, elapsed_us, 1000000 / kApicTimerHz,
+        due = rows_due(rows, elapsed_us, 1000000 / kApicTimerHz,
                        750000 / timing_of(copper_standard).vblank_hz);
     }
     // The boot processor's tick alone draws: the row stays off its stack.
@@ -1300,9 +1315,11 @@ void draw_copper_lines(Put put, bool whole, u32 beam_lines) {
     while (keeps_drawing(clock_ticks_to_us(__builtin_ia32_rdtsc() - from), copper_draw.looked(),
                          due, pace) &&
            copper_draw.next(final_rows, row)) {
-        const CopperLine& line = frame.line[window.first_line + row];
-        const BitplaneLine& planes = frame.bitplanes[window.first_line + row];
-        const SpriteLine& sprites = frame.sprites[window.first_line + row];
+        const u32 line_at = window.first_line + (laced ? row / 2 : row);
+        const u32 field = laced ? row % 2 : 0;
+        const CopperLine& line = frame.line[line_at];
+        const BitplaneLine& planes = frame.field_planes(line_at, field);
+        const SpriteLine& sprites = frame.sprites[line_at];
         if (copper_window->changed(row, line, planes, sprites)) {
             window_row(line, planes, window, pixels, sprites);
             chipset_meter.row_drawn(put(row, pixels));
@@ -1982,6 +1999,7 @@ void chipset_tick() {
             // A program that goes back and forth between its View and a
             // screen has them in the same place each time.
             copper_overscan = copper_overscan && display.mode_as_view;
+            copper_laced = copper_laced && display.mode_as_view;
         }
         copper_beam_lock.unlock(saved);
         place_display_task(0, false);
@@ -2002,6 +2020,7 @@ void chipset_tick() {
         // not this one's.
         const u32 program = exec.program_of(display_task());
         copper_overscan = copper_overscan && program == copper_overscan_program;
+        copper_laced = copper_laced && program == copper_overscan_program;
         copper_overscan_program = program;
     }
     // A lag whose handlers never told of their return, ended or removed on
@@ -2040,13 +2059,15 @@ void chipset_tick() {
         return;
     }
     const DisplayWindow window = display_window(copper_standard, copper_overscan);
+    const u32 rows_per_line = copper_laced ? 2u : 1u;
+    const u32 rows = window.height * rows_per_line;
     // A normal display lies in the middle of the picture, as on a monitor,
     // whichever window shows it.
     const DisplayWindow normal = display_window(copper_standard);
     const WindowFrame frame =
         centred_frame(window.left, window.width, window.first_line, window.height, normal.left,
                       normal.width, normal.first_line, normal.height);
-    const auto draw_step = [&window, &frame, screens_beam](u32 beam_lines) {
+    const auto draw_step = [&window, &frame, screens_beam, rows_per_line](u32 beam_lines) {
         if (screens_beam && amiga_display.planes_held()) {
             copper_draw.reset();
             return;
@@ -2055,7 +2076,8 @@ void chipset_tick() {
         const u64 draw_from = __builtin_ia32_rdtsc();
         const bool drew = amiga_display.draw_chipset_if_idle(
             window.columns(), window.height, window.width, frame,
-            [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); });
+            [beam_lines](auto put, bool whole) { draw_copper_lines(put, whole, beam_lines); },
+            rows_per_line);
         if (screens_beam && amiga_display.planes_held()) {
             copper_draw.reset();
             return;
@@ -2082,7 +2104,7 @@ void chipset_tick() {
         draw_step(beam_lines);
     }
     if (beam && beam_frame) {
-        note_frame_change(copper_draw.follow(window.height));
+        note_frame_change(copper_draw.follow(rows));
     }
     if (copper_draw.drawn()) {
         return;
