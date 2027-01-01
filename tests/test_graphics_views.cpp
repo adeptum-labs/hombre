@@ -2034,6 +2034,32 @@ void lof_list_names_the_systems_end_with_screens() {
     free_vport_lists(r, r.vp(0));
 }
 
+// A LOFlist value that is no list's address in chip memory is no program's
+// list, so a new screens' list still reaches the copper.
+void a_lof_list_that_names_no_list_is_ignored() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    r.add(0, shape);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    const u32 base = r.base(Base::Graphics);
+    CHECK(r.graphics.show_screens(parts));
+    CHECK_EQ(r.graphics.list_named_by(r.graphics.system_view_list()),
+             r.graphics.system_cop2_list());
+    for (const u32 list : {0u, kData + 0x2801, 0xDFF000u, 0x01000000u, 0xFFFFFFFEu}) {
+        r.put32(base + 50, list);
+        CHECK_EQ(r.graphics.list_named_by(list), 0u);
+        CHECK(!r.graphics.program_list_shown());
+        const u32 loads = r.loads;
+        CHECK(r.graphics.show_screens(parts));
+        CHECK_EQ(r.loads, loads + 1);
+    }
+    CHECK_EQ(r.graphics.list_named_by(kData + 0x2800), kData + 0x2800);
+    r.graphics.drop_screens_list();
+    free_vport_lists(r, r.vp(0));
+}
+
 // made_list names the screens' list and the View list shown, and no other.
 void made_list_names_the_lists_graphics_shows() {
     ViewRig screens;
@@ -2252,6 +2278,7 @@ int main() {
     screens_copper_refusals_keep_the_old_list();
     a_merged_list_over_32767_instructions_fails();
     lof_list_names_the_systems_end_with_screens();
+    a_lof_list_that_names_no_list_is_ignored();
     made_list_names_the_lists_graphics_shows();
     load_view_writes_the_views_modes();
     a_view_without_shf_cpr_list_leaves_shf_list();

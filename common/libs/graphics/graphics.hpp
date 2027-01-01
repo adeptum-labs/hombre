@@ -420,8 +420,12 @@ public:
     void show_system_view();
     // helper: display state
     bool program_view_shown() const { return shown_list_ != 0; }
+    // The list the copper runs for a value of LOFlist: the screens' for the
+    // system's end, and 0 for one that is no list's address in chip memory.
+    // helper: display state
+    u32 list_named_by(u32 lof) const;
     // Whether the display shows a list a program wrote into LOFlist: no
-    // View is shown and LOFlist is not the system's end.
+    // View is shown and LOFlist names a list that is not the system's.
     // helper: display state
     bool program_list_shown() const;
     // Whether a blit a processor started on the chips still has rows to run,

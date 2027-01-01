@@ -1642,17 +1642,9 @@ void follow_loflist() {
         return;
     }
     __atomic_store_n(&loflist_seen, lof, __ATOMIC_RELEASE);
-    u32 list = lof;
-    if (lof == graphics.system_view_list()) {
-        list = graphics.system_cop2_list();
-    } else {
-        const u32 chip_end = machine.mem.ram_size < m68k::kChipBytes
-                                 ? machine.mem.ram_size
-                                 : m68k::kChipBytes;
-        if (lof == 0 || (lof & 1) != 0 || lof >= chip_end ||
-            (lof >= kHardwareStart && lof < kHardwareEnd)) {
-            return;
-        }
+    const u32 list = graphics.list_named_by(lof);
+    if (list == 0) {
+        return;
     }
     if (chips.cop2lc() != list) {
         point_copper(CustomChips::COP2LCH, list);

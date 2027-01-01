@@ -990,10 +990,20 @@ void Graphics::show_list(u32 list) {
     }
 }
 
+u32 Graphics::list_named_by(u32 lof) const {
+    if (lof == system_view_list()) {
+        return system_cop2_list();
+    }
+    const u32 chip_end = std::min<u32>(machine_->mem.ram_size, m68k::kChipBytes);
+    const bool hardware = lof >= kHardwareStart && lof < kHardwareEnd;
+    return (lof & 1) == 0 && lof < chip_end && !hardware ? lof : 0;
+}
+
 bool Graphics::program_list_shown() const {
-    u32 list = 0;
+    u32 lof = 0;
     return shown_list_ == 0 && machine_ != nullptr && base_ != 0 &&
-           machine_->mem.read32(base_ + gb_LOFlist, list) && list != system_view_list();
+           machine_->mem.read32(base_ + gb_LOFlist, lof) && lof != system_view_list() &&
+           list_named_by(lof) != 0;
 }
 
 void Graphics::show_system_view() {
