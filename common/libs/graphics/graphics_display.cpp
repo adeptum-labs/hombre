@@ -178,7 +178,8 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
 }
 
 // VideoControl(colorMap A0, tags A1): the user copper clip flag, kept in
-// the ColorMap's Flags, and the ViewPortExtra, kept in the ColorMap. Every
+// the ColorMap's Flags, and the ViewPortExtra and the playfields' colour
+// bases, kept in the ColorMap. Every
 // other request is accepted and a _GET tag reads back as not set.
 // A tag naming the view port's mode reads back INVALID_ID.
 void GraphicsNatives::video_control(void*, Machine& m) {
@@ -212,12 +213,23 @@ void GraphicsNatives::video_control(void*, Machine& m) {
             const bool clipped =
                 map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
             b.w32(item, clipped ? ndk::VTAG_USERCLIP_SET : ndk::VTAG_USERCLIP_CLR);
+        } else if (tag == ndk::VTAG_PF1_BASE_SET || tag == ndk::VTAG_PF2_BASE_SET) {
+            if (map != 0) {
+                b.w16(map + (tag == ndk::VTAG_PF1_BASE_SET ? ndk::cm_Bp_0_base
+                                                           : ndk::cm_Bp_1_base),
+                      b.r32(item + 4));
+            }
+        } else if (tag == ndk::VTAG_PF1_BASE_GET || tag == ndk::VTAG_PF2_BASE_GET) {
+            const bool first = tag == ndk::VTAG_PF1_BASE_GET;
+            b.w32(item, first ? ndk::VTAG_PF1_BASE_SET : ndk::VTAG_PF2_BASE_SET);
+            b.w32(item + 4,
+                  map != 0 ? b.r16(map + (first ? ndk::cm_Bp_0_base : ndk::cm_Bp_1_base)) : 0);
         } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
             const bool get = tag == 0x8000000F || tag == 0x80000011 ||
                              (tag >= 0x80000015 && tag <= 0x8000001D) ||
-                             (tag >= 0x80000026 && tag <= 0x80000029) || tag == 0x8000002E ||
+                             tag == 0x80000028 || tag == 0x80000029 || tag == 0x8000002E ||
                              tag == 0x80000032 || tag == 0x80000034 || tag == 0x80000036 ||
                              tag == 0x80000039 || tag == 0x8000003C ||
                              tag == 0x80000081 || tag == 0x80000083 || tag == 0x80000085;

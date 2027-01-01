@@ -58,6 +58,20 @@ bool dual_playfield_view(Machine& m, u32 vp) {
     return b.ok() && bitmap != 0;
 }
 
+// Whether VideoControl moved a playfield's colours of the ViewPort, which
+// only the chip set shows.
+bool moved_colour_bases(Machine& m, u32 vp) {
+    Bus b(m);
+    b.leave_run();
+    const u32 map = b.r32(vp + ndk::vp_ColorMap);
+    if (map == 0 || b.r8(map + ndk::cm_Type) < ndk::COLORMAP_TYPE_V39) {
+        return false;
+    }
+    const bool moved =
+        b.r16(map + ndk::cm_Bp_0_base) != 0 || b.r16(map + ndk::cm_Bp_1_base) != 8;
+    return b.ok() && moved;
+}
+
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kScNextScreen = 0;
 
@@ -633,7 +647,8 @@ void Intuition::follow_screens_copper() {
         if (rec.surface.deep || machine_ == nullptr) {
             return false;
         }
-        return dual_playfield_view(*machine_, rec.addr + ndk::sc_ViewPort);
+        const u32 vp = rec.addr + ndk::sc_ViewPort;
+        return dual_playfield_view(*machine_, vp) || moved_colour_bases(*machine_, vp);
     };
     if (screens_copper_shown_ || screen_records_.find_if(needs_copper) != nullptr) {
         update_screens_copper();
@@ -682,12 +697,14 @@ void Intuition::update_screens_copper() {
         }
         const u32 vp = rec->addr + ndk::sc_ViewPort;
         const u32 modes = b.r16(vp + ndk::vp_Modes);
-        const bool dual = dual_playfield_view(*machine_, vp);
-        if (!rec->copper_full && !dual) {
+        // What the row tables cannot show, whatever the screen's own list.
+        const bool beyond_tables =
+            dual_playfield_view(*machine_, vp) || moved_colour_bases(*machine_, vp);
+        if (!rec->copper_full && !beyond_tables) {
             continue;
         }
         const bool laced = (modes & display_modes::kViewLace) != 0;
-        if (dual || rec->copper_beyond || !laced) {
+        if (beyond_tables || rec->copper_beyond || !laced) {
             any_full = true;
         }
     }
@@ -977,6 +994,7 @@ bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,
         return false;
     }
     b.w16(map + ndk::cm_Count, std::max(1u << depth, kLeastColours));
+    b.w16(map + ndk::cm_Bp_1_base, 8);
     b.w32(map + ndk::cm_ColorTable, colors);
     b.w32(map + ndk::cm_LowColorBits, low_colors);
     return true;

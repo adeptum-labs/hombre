@@ -1726,6 +1726,46 @@ u32 video_control_tag(ViewRig& r, u32 map, u32 tag) {
     return r.get32(kUserTags);
 }
 
+void video_control_set(ViewRig& r, u32 map, u32 tag, u32 data) {
+    r.put32(kUserTags, tag);
+    r.put32(kUserTags + 4, data);
+    r.put32(kUserTags + 8, 0);
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = kUserTags;
+    CHECK_EQ(r.result(Base::Graphics, lvo::VideoControl), 0u);
+}
+
+// VideoControl's colour bases move each playfield's colours: playfield 1's
+// through BPLAM and playfield 2's through PF2OF.
+void video_control_moves_the_playfields_colours() {
+    ViewRig r(Chipset::Aga);
+    const Shape shape{.height = 10, .modes = kDual, .depth = 2, .bitmap_height = 10,
+                      .second_depth = 2, .second_bitmap_height = 10};
+    r.add(0, shape);
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    const auto get = [&](u32 tag) {
+        r.put32(kUserTags, tag);
+        r.put32(kUserTags + 8, 0);
+        r.cpu().a[0] = map;
+        r.cpu().a[1] = kUserTags;
+        CHECK_EQ(r.result(Base::Graphics, lvo::VideoControl), 0u);
+        return r.get32(kUserTags + 4);
+    };
+    CHECK_EQ(get(ndk::VTAG_PF1_BASE_GET), 0u);
+    CHECK_EQ(get(ndk::VTAG_PF2_BASE_GET), 8u);
+
+    video_control_set(r, map, ndk::VTAG_PF2_BASE_SET, 16);
+    CHECK_EQ(get(ndk::VTAG_PF2_BASE_GET), 16u);
+    r.show(1);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x1000), 2u);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0011), 1u);
+
+    video_control_set(r, map, ndk::VTAG_PF1_BASE_SET, 4);
+    CHECK_EQ(get(ndk::VTAG_PF1_BASE_GET), 4u);
+    r.show(1);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0411), 1u);
+}
+
 // The instructions of the merged list from the first one equal to from on.
 std::vector<u32> merged_from(const ViewRig& r, u32 from) {
     std::vector<u32> out;
@@ -2686,6 +2726,7 @@ int main() {
     a_laced_dual_playfield_shows_both_rows();
     dual_playfield_depth_pairs_are_refused();
     dual_modes_without_a_second_bitmap_are_single();
+    video_control_moves_the_playfields_colours();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();

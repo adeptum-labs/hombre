@@ -362,6 +362,8 @@ constexpr u32 cm_ColorTable = 4;
 constexpr u32 cm_vpe = 8;
 constexpr u32 cm_LowColorBits = 12;
 constexpr u32 cm_vp = 20;
+constexpr u32 cm_Bp_0_base = 48;
+constexpr u32 cm_Bp_1_base = 50;
 constexpr u32 ColorMap_SIZEOF = 52;
 static_assert(ColorMap_SIZEOF == 52);
 // ColorMap.Flags: user copper lists are clipped to the ViewPort.
@@ -384,6 +386,10 @@ constexpr u32 VTAG_VIEWPORTEXTRA_SET = 0x80000014;
 constexpr u32 VTAG_USERCLIP_GET = 0x80000023;
 constexpr u32 VTAG_USERCLIP_SET = 0x80000024;
 constexpr u32 VTAG_USERCLIP_CLR = 0x80000025;
+constexpr u32 VTAG_PF1_BASE_GET = 0x80000026;
+constexpr u32 VTAG_PF2_BASE_GET = 0x80000027;
+constexpr u32 VTAG_PF1_BASE_SET = 0x8000002A;
+constexpr u32 VTAG_PF2_BASE_SET = 0x8000002B;
 
 constexpr u8 COLORMAP_TYPE_V1_2 = 0x00;
 constexpr u8 COLORMAP_TYPE_V1_4 = 0x01;

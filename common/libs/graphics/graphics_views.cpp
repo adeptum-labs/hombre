@@ -87,6 +87,7 @@ constexpr u32 kPlanesOff = 0x0200;  // BPLCON0's COLOR alone
 constexpr u32 kFieldMark = 0x1FE;   // the distance between a laced line's rows
 constexpr u32 kBankColours = 32;
 constexpr u32 kCon3 = 0x0C00;       // BPLCON3 as at reset: PF2OF 8 entries
+constexpr u32 kPf2Offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};  // PF2OF's
 constexpr u32 kCon3Low = 0x0200;    // LOCT: the low halves of the colours
 constexpr u32 kCon4 = 0x0011;       // the sprites' colours from entry 16
 constexpr u32 kKillEhb = 0x0200;
@@ -623,6 +624,28 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         const bool full64 = !dual && aga && depth == 6 && !ham &&
                             (modes & kModeExtraHalfBrite) == 0 && t.limit > kBankColours;
         colours = !dual && aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
+        // VideoControl's colour bases: playfield 1's as BPLAM, which also
+        // XORs playfield 2's values, and playfield 2's as the nearest
+        // PF2OF not above it.
+        u32 bplam = 0;
+        u32 con3 = kCon3;
+        if (aga && map != 0 && b.r8(map + ndk::cm_Type) >= ndk::COLORMAP_TYPE_V39) {
+            bplam = b.r16(map + ndk::cm_Bp_0_base) & 0xFF;
+            const u32 base = b.r16(map + ndk::cm_Bp_1_base);
+            u32 code = 0;
+            while (code + 1 < std::size(kPf2Offsets) && kPf2Offsets[code + 1] <= base) {
+                ++code;
+            }
+            con3 = code << 10;
+            u32 highest = 0;
+            for (u32 value = 1; value < (1u << depth) && (dual || bplam != 0); ++value) {
+                highest = std::max(highest, value ^ bplam);
+            }
+            for (u32 value = 1; dual && value < (1u << depth2); ++value) {
+                highest = std::max(highest, ((value + kPf2Offsets[code]) & 0xFF) ^ bplam);
+            }
+            colours = std::max(colours, (highest / kBankColours + 1) * kBankColours);
+        }
         if (t.ok) {
             colours = std::min(colours, t.limit);
         }
@@ -631,14 +654,14 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
                      (dual ? (modes & kModePf2Priority) : 0u));
         if (aga) {
             out.move(CustomChips::FMODE, f == 2 ? 3 : static_cast<u32>(f));
-            out.move(CustomChips::BPLCON4, kCon4);
+            out.move(CustomChips::BPLCON4, bplam << 8 | kCon4);
         }
         colours_at = static_cast<u32>(out.list.size());
         for (u32 bank = 0; bank < colours; bank += kBankColours) {
             const u32 count = std::min(colours - bank, kBankColours);
             for (u32 low = 0; low < (aga ? 2u : 1u); ++low) {
                 if (aga) {
-                    out.move(CustomChips::BPLCON3, bank / kBankColours << 13 | kCon3 |
+                    out.move(CustomChips::BPLCON3, bank / kBankColours << 13 | con3 |
                                                        (low != 0 ? kCon3Low : 0));
                 }
                 const u32 table = low != 0 && t.low_table != 0 ? t.low_table : t.table;
@@ -650,7 +673,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
             }
         }
         if (aga) {
-            out.move(CustomChips::BPLCON3, kCon3);
+            out.move(CustomChips::BPLCON3, con3);
         }
 
         out.wait(0);
