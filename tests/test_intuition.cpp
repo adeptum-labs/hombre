@@ -17133,6 +17133,7 @@ struct CopperDisplay {
 };
 
 constexpr u32 kColor00 = 0x180;
+constexpr u32 kColor05 = 0x18A;
 constexpr u32 kBplcon0 = 0x100;
 constexpr u32 kBplcon1 = 0x102;
 constexpr u32 kBplcon3 = 0x106;
@@ -17746,6 +17747,72 @@ void a_dual_playfield_screen_returns_to_its_row_table() {
     close_copper_screen(r, screen);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     CHECK(display.table == nullptr);
+}
+
+// Each way a program has a changed ViewPort of its screen shown again takes
+// the new offsets of both playfields.
+void a_dual_playfield_screen_scrolls() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    enum class Way { Remake, Rethink, Merge };
+    for (const Way way : {Way::Remake, Way::Rethink, Way::Merge}) {
+        GfxRig r;
+        CopperDisplay display;
+        r.display.copper = display.sink();
+        const u32 screen = copper_screen(r, 200, kViewHires, 2);
+        const u32 vp = screen + sc_ViewPort;
+        attach_second_playfield(r, screen, 200, 2);
+        r.put16(vp + vp_Modes, kViewHires | kDualPlayfield);
+        rethink(r);
+        CHECK(screens_list_makes(r, kBplcon1, 0x0000));
+        const u32 ras = r.get32(vp + vp_RasInfo);
+        r.put16(ras + ri_RxOffset, 4);
+        r.put16(r.get32(ras + ri_Next) + ri_RxOffset, 10);
+        if (way == Way::Remake) {
+            CHECK_EQ(r.call(Base::Intuition, intuition_lvo::RemakeDisplay), ExitReason::Halt);
+        } else if (way == Way::Rethink) {
+            r.cpu().a[0] = screen;
+            CHECK_EQ(r.call(Base::Intuition, intuition_lvo::MakeScreen), ExitReason::Halt);
+            rethink(r);
+        } else {
+            const u32 view = r.result(Base::Intuition, intuition_lvo::ViewAddress);
+            r.cpu().a[0] = view;
+            r.cpu().a[1] = vp;
+            CHECK_EQ(r.result(Base::Graphics, graphics_lvo::MakeVPort), 0u);
+            r.cpu().a[1] = view;
+            CHECK_EQ(r.result(Base::Graphics, graphics_lvo::MrgCop), 0u);
+        }
+        CHECK(!screens_list_makes(r, kBplcon1, 0x0000));
+        // Hires pixels are half a step of the delay: 8 - 2 and 8 - 5.
+        CHECK(screens_list_makes(r, kBplcon1, 0x0036));
+        close_copper_screen(r, screen);
+    }
+}
+
+// A dual playfield screen goes behind another and comes back.
+void a_dual_playfield_screen_goes_behind_another() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires, 2);
+    const u32 vp = screen + sc_ViewPort;
+    attach_second_playfield(r, screen, 200, 2);
+    r.put16(vp + vp_Modes, kViewHires | kDualPlayfield);
+    // Its user copper list comes along.
+    r.put32(vp + vp_UCopIns, mid_line_ucop(r, kColor05, 0x0ABC));
+    rethink(r);
+    CHECK_EQ(screens_list_moves(r, kColor05, 0x0ABC), 0x2Cu + 11);
+    const u32 other = copper_screen(r, 200, kViewHires);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.call(Base::Intuition, intuition_lvo::ScreenToFront), ExitReason::Halt);
+    CHECK_EQ(screens_list_moves(r, kColor05, 0x0ABC), 0x2Cu + 11);
+    move(r, screen, 20);
+    CHECK_EQ(screens_list_moves(r, kColor05, 0x0ABC), 0x2Cu + 20 + 11);
+    CHECK(screens_list_makes(r, kBplcon0, 0xC600));
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    close_copper_screen(r, other);
 }
 
 // A screen of few planes has the colours of a second playfield too, and the
@@ -18413,6 +18480,8 @@ int main() {
     a_laced_screen_returns_to_its_table_behind_a_full_screen();
     a_dual_playfield_screen_uses_the_chip_set();
     a_dual_playfield_screen_returns_to_its_row_table();
+    a_dual_playfield_screen_scrolls();
+    a_dual_playfield_screen_goes_behind_another();
     a_shallow_screen_has_colours_past_its_pens();
     a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();

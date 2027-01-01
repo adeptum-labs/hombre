@@ -713,8 +713,11 @@ u32 Graphics::mrg_cop_body(u32 view) {
     if (view == 0 || exec_ == nullptr) {
         return kMcopNop;
     }
-    // The screens' View needs no list.
+    // The screens' View has a list only while the tables cannot show them.
     if (view == system_view_) {
+        if (screens_merged_ != nullptr) {
+            screens_merged_(screens_merged_ctx_);
+        }
         return kMcopOk;
     }
     free_retired_lists();

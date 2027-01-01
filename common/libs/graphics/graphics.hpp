@@ -123,6 +123,14 @@ public:
         vp_bitmap_shown_ = shown;
         vp_bitmap_shown_ctx_ = ctx;
     }
+    // Told when MrgCop merges the screens' View, whose ViewPorts are the
+    // screens'.
+    using ScreensMerged = void (*)(void* ctx);
+    // helper: sets Hombre up
+    void set_screens_merged(ScreensMerged merged, void* ctx) {
+        screens_merged_ = merged;
+        screens_merged_ctx_ = ctx;
+    }
     // Makes the BitMap at bitmap, which the caller owns, a deep one over
     // pixels it allocated, of width by height in fmt with rows of
     // bytes_per_row; an earlier entry for it is replaced. Its pens take the
@@ -551,6 +559,8 @@ private:
     u32 frame_reply_count_ = 0;
     VpBitmapShown vp_bitmap_shown_ = nullptr;
     void* vp_bitmap_shown_ctx_ = nullptr;
+    ScreensMerged screens_merged_ = nullptr;
+    void* screens_merged_ctx_ = nullptr;
     u32 open_font_body(u32 text_attr);
     void close_font_body(u32 font);
     void init_rastport_body(u32 rp);

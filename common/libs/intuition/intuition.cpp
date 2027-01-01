@@ -394,6 +394,8 @@ bool Intuition::init(Machine& m, Exec& exec, Graphics& graphics, DisplayState& d
     display_ = &display;
     graphics.set_text_backdrop(&Intuition::bar_behind_text, this);
     graphics.set_vp_bitmap_shown(&Intuition::on_vp_bitmap, this);
+    graphics.set_screens_merged(
+        [](void* ctx) { static_cast<Intuition*>(ctx)->follow_screens_copper(); }, this);
     graphics.set_own_view_shown(
         [](void* ctx) { static_cast<Intuition*>(ctx)->publish_view(); }, this);
     graphics.set_pointer_sprite(
