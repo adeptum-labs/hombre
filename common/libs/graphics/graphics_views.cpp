@@ -89,7 +89,6 @@ constexpr u32 kBankColours = 32;
 constexpr u32 kCon3 = 0x0C00;       // BPLCON3 as at reset: PF2OF 8 entries
 constexpr u32 kPf2Offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};  // PF2OF's
 constexpr u32 kCon3Low = 0x0200;    // LOCT: the low halves of the colours
-constexpr u32 kCon4 = 0x0011;       // the sprites' colours from entry 16
 constexpr u32 kKillEhb = 0x0200;
 constexpr i32 kEndLine = 10000;     // the wait that ends a CopList
 constexpr u32 kMostInstructions = 32767;  // of a cprlist
@@ -628,20 +627,25 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top, const Playfiel
                             (modes & kModeExtraHalfBrite) == 0 && t.limit > kBankColours;
         colours = !dual && aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
         // VideoControl's colour bases: playfield 1's as BPLAM, which also
-        // XORs playfield 2's values, and playfield 2's as the nearest
-        // PF2OF not above it. Extra half bright and hold-and-modify pixels of
+        // XORs playfield 2's values, playfield 2's as the nearest PF2OF not
+        // above it, and the sprite banks as BPLCON4's ESPRM and OSPRM.
+        // Extra half bright and hold-and-modify pixels of
         // six planes or fewer pick from the first colours whatever the base.
         u32 bplam = 0;
         u32 con3 = kCon3;
+        u32 sprite_even = 0;
+        u32 sprite_odd = 0;
         if (aga) {
             bplam = bases.first & 0xFF;
+            sprite_even = (bases.sprite_even >> 4) & 0xF;
+            sprite_odd = (bases.sprite_odd >> 4) & 0xF;
             u32 code = 0;
             while (code + 1 < std::size(kPf2Offsets) && kPf2Offsets[code + 1] <= bases.second) {
                 ++code;
             }
             con3 = code << 10;
             const bool first_bank = !dual && depth <= 6 && (ham || (depth == 6 && !full64));
-            u32 highest = 0;
+            u32 highest = std::max(sprite_even * 16 + 15, sprite_odd * 16 + 15);
             for (u32 value = 1; !first_bank && bplam != 0 && value < (1u << depth); ++value) {
                 highest = std::max(highest, value ^ bplam);
             }
@@ -658,7 +662,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top, const Playfiel
                      (dual ? (modes & kModePf2Priority) : 0u));
         if (aga) {
             out.move(CustomChips::FMODE, f == 2 ? 3 : static_cast<u32>(f));
-            out.move(CustomChips::BPLCON4, bplam << 8 | kCon4);
+            out.move(CustomChips::BPLCON4, bplam << 8 | sprite_even << 4 | sprite_odd);
         }
         colours_at = static_cast<u32>(out.list.size());
         for (u32 bank = 0; bank < colours; bank += kBankColours) {

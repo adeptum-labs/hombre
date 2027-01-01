@@ -57,10 +57,12 @@ inline constexpr u16 kDefaultViewColours[16] = {
     0x444, 0x800, 0x080, 0x880, 0x008, 0x808, 0x088, 0xAAA,
 };
 
-// The colours VideoControl has a ViewPort's playfields start at.
+// The colours VideoControl has a ViewPort's playfields and sprites start at.
 struct PlayfieldBases {
     u32 first = 0;
     u32 second = 8;
+    u32 sprite_even = 16;
+    u32 sprite_odd = 16;
 };
 
 // Whether the ColorMap holds the bases: one from before V39 ends before them.
@@ -69,9 +71,12 @@ inline bool has_playfield_bases(native::Bus& b, u32 map) {
 }
 
 inline PlayfieldBases playfield_bases(native::Bus& b, u32 map) {
-    return has_playfield_bases(b, map) ? PlayfieldBases{b.r16(map + ndk::cm_Bp_0_base),
-                                                        b.r16(map + ndk::cm_Bp_1_base)}
-                                       : PlayfieldBases{};
+    return has_playfield_bases(b, map)
+               ? PlayfieldBases{b.r16(map + ndk::cm_Bp_0_base),
+                                b.r16(map + ndk::cm_Bp_1_base),
+                                b.r16(map + ndk::cm_SpriteBase_Even),
+                                b.r16(map + ndk::cm_SpriteBase_Odd)}
+               : PlayfieldBases{};
 }
 
 class Exec;
@@ -728,6 +733,8 @@ private:
     void free_cop_list_body(u32 block);
     void free_vport_cop_lists_body(u32 vp);
     void forget_merged(u32 address);
+    // helper: applies VideoControl's tags
+    void video_control_body(native::Bus& b, u32 map, u32 tags);
     void set_view_colour(native::Bus& b, u32 vp, u32 index, u32 high, u32 low);
     void show_list(u32 list);
     static void view_program_ended(void* ctx, u32 program);

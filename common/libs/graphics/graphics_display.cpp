@@ -178,15 +178,14 @@ u32 GraphicsNatives::monitor_spec(Graphics& g, Bus& b, u32 monitor) {
 }
 
 // VideoControl(colorMap A0, tags A1): the user copper clip flag, kept in
-// the ColorMap's Flags, and the ViewPortExtra and the playfields' colour
-// bases, kept in the ColorMap. Every other request is accepted and a _GET
-// tag reads back as not set.
+// the ColorMap's Flags, and the ViewPortExtra and the playfields' and
+// sprites' colour bases, kept in the ColorMap. Every other request is
+// accepted and a _GET tag reads back as not set.
 // A tag naming the view port's mode reads back INVALID_ID.
-void GraphicsNatives::video_control(void*, Machine& m) {
-    Bus b(m);
-    const u32 map = m.cpu.a[0];
+// helper: applies VideoControl's tags
+void Graphics::video_control_body(Bus& b, u32 map, u32 tags) {
     u32 budget = tags::kMaxTagItems;
-    u32 at = m.cpu.a[1];
+    u32 at = tags;
     for (;;) {
         const u32 item = tags::next(b, at, budget);
         if (item == 0) {
@@ -213,31 +212,49 @@ void GraphicsNatives::video_control(void*, Machine& m) {
             const bool clipped =
                 map != 0 && (b.r8(map + ndk::cm_Flags) & ndk::USER_COPPER_CLIP) != 0;
             b.w32(item, clipped ? ndk::VTAG_USERCLIP_SET : ndk::VTAG_USERCLIP_CLR);
-        } else if (tag == ndk::VTAG_PF1_BASE_SET || tag == ndk::VTAG_PF2_BASE_SET) {
+        } else if (tag == ndk::VTAG_PF1_BASE_SET || tag == ndk::VTAG_PF2_BASE_SET ||
+                   tag == ndk::VTAG_SPEVEN_BASE_SET || tag == ndk::VTAG_SPODD_BASE_SET) {
             if (has_playfield_bases(b, map)) {
-                b.w16(map + (tag == ndk::VTAG_PF1_BASE_SET ? ndk::cm_Bp_0_base
-                                                           : ndk::cm_Bp_1_base),
-                      b.r32(item + 4));
+                const u32 field = tag == ndk::VTAG_PF1_BASE_SET ? ndk::cm_Bp_0_base
+                                  : tag == ndk::VTAG_PF2_BASE_SET ? ndk::cm_Bp_1_base
+                                  : tag == ndk::VTAG_SPEVEN_BASE_SET
+                                      ? ndk::cm_SpriteBase_Even
+                                      : ndk::cm_SpriteBase_Odd;
+                b.w16(map + field, b.r32(item + 4));
             }
-        } else if (tag == ndk::VTAG_PF1_BASE_GET || tag == ndk::VTAG_PF2_BASE_GET) {
-            const bool first = tag == ndk::VTAG_PF1_BASE_GET;
+        } else if (tag == ndk::VTAG_PF1_BASE_GET || tag == ndk::VTAG_PF2_BASE_GET ||
+                   tag == ndk::VTAG_SPEVEN_BASE_GET || tag == ndk::VTAG_SPODD_BASE_GET) {
             const PlayfieldBases bases = playfield_bases(b, map);
-            b.w32(item, first ? ndk::VTAG_PF1_BASE_SET : ndk::VTAG_PF2_BASE_SET);
-            b.w32(item + 4, first ? bases.first : bases.second);
+            const bool first = tag == ndk::VTAG_PF1_BASE_GET;
+            const bool second = tag == ndk::VTAG_PF2_BASE_GET;
+            const u32 set = first ? ndk::VTAG_PF1_BASE_SET
+                            : second ? ndk::VTAG_PF2_BASE_SET
+                            : tag == ndk::VTAG_SPEVEN_BASE_GET ? ndk::VTAG_SPEVEN_BASE_SET
+                                                                : ndk::VTAG_SPODD_BASE_SET;
+            const u32 value = first ? bases.first
+                              : second ? bases.second
+                              : tag == ndk::VTAG_SPEVEN_BASE_GET ? bases.sprite_even
+                                                                  : bases.sprite_odd;
+            b.w32(item, set);
+            b.w32(item + 4, value);
         } else if (tag == 0x80000020) {
             b.w32(item + 4, 0xFFFFFFFF);
         } else if ((tag >= 0x80000000 && tag <= 0x8000003C) || tag >= 0x80000080) {
             const bool get = tag == 0x8000000F || tag == 0x80000011 ||
                              (tag >= 0x80000015 && tag <= 0x8000001D) ||
-                             tag == 0x80000028 || tag == 0x80000029 || tag == 0x8000002E ||
-                             tag == 0x80000032 || tag == 0x80000034 || tag == 0x80000036 ||
-                             tag == 0x80000039 || tag == 0x8000003C ||
+                             tag == 0x8000002E || tag == 0x80000032 || tag == 0x80000034 ||
+                             tag == 0x80000036 || tag == 0x80000039 || tag == 0x8000003C ||
                              tag == 0x80000081 || tag == 0x80000083 || tag == 0x80000085;
             if (get) {
                 b.w32(item + 4, 0);
             }
         }
     }
+}
+
+void GraphicsNatives::video_control(void* ctx, Machine& m) {
+    Bus b(m);
+    of(ctx).video_control_body(b, m.cpu.a[0], m.cpu.a[1]);
     native::set_result(m, 0);
 }
 

@@ -1739,6 +1739,17 @@ void video_control_set(ViewRig& r, u32 map, u32 tag, u32 data) {
     CHECK_EQ(r.result(Base::Graphics, lvo::VideoControl), 0u);
 }
 
+void video_control_get(ViewRig& r, u32 map, u32 tag, u32 set_tag, u32 value) {
+    r.put32(kUserTags, tag);
+    r.put32(kUserTags + 4, 0);
+    r.put32(kUserTags + 8, 0);
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = kUserTags;
+    CHECK_EQ(r.result(Base::Graphics, lvo::VideoControl), 0u);
+    CHECK_EQ(r.get32(kUserTags), set_tag);
+    CHECK_EQ(r.get32(kUserTags + 4), value);
+}
+
 // VideoControl's colour bases move each playfield's colours: playfield 1's
 // through BPLAM and playfield 2's through PF2OF.
 void video_control_moves_the_playfields_colours() {
@@ -1871,6 +1882,147 @@ void scrolling_keeps_the_colour_bases_shown() {
     shape.second_base = 64;
     r.show(1);
     CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+}
+
+// VideoControl's sprite colour bases pick the sprite banks and load the
+// colours they reach, as far as the ColorMap holds them.
+void video_control_moves_the_sprites_colours() {
+    for (const u32 entries : {64u, 32u}) {
+        ViewRig r;
+        const Shape shape{.height = 10, .depth = 4, .bitmap_height = 10, .colours = entries};
+        r.add(0, shape);
+        const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+        video_control_get(r, map, ndk::VTAG_SPEVEN_BASE_GET, ndk::VTAG_SPEVEN_BASE_SET, 16u);
+        video_control_get(r, map, ndk::VTAG_SPODD_BASE_GET, ndk::VTAG_SPODD_BASE_SET, 16u);
+        video_control_set(r, map, ndk::VTAG_SPEVEN_BASE_SET, 32);
+        video_control_set(r, map, ndk::VTAG_SPODD_BASE_SET, 48);
+        video_control_get(r, map, ndk::VTAG_SPEVEN_BASE_GET, ndk::VTAG_SPEVEN_BASE_SET, 32u);
+        video_control_get(r, map, ndk::VTAG_SPODD_BASE_GET, ndk::VTAG_SPODD_BASE_SET, 48u);
+        r.show(1);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0023), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x0C00), 2u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x0E00), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x2C00), entries == 64 ? 1u : 0u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x2E00), entries == 64 ? 1u : 0u);
+    }
+}
+
+// A ColorMap from before V39 ends before its sprite bases would come.
+void sprite_colour_bases_need_a_v39_colour_map() {
+    ViewRig r;
+    r.add(0, Shape{.height = 10, .depth = 4, .bitmap_height = 10});
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    CHECK_EQ(r.get16(map + ndk::cm_Bp_0_base), 0u);
+    CHECK_EQ(r.get16(map + ndk::cm_Bp_1_base), 8u);
+    CHECK_EQ(r.get16(map + ndk::cm_SpriteBase_Even), 16u);
+    CHECK_EQ(r.get16(map + ndk::cm_SpriteBase_Odd), 16u);
+    r.put8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V1_4);
+    r.put16(map + ndk::cm_SpriteBase_Even, 0x1234);
+    r.put16(map + ndk::cm_SpriteBase_Odd, 0x5678);
+    video_control_set(r, map, ndk::VTAG_SPEVEN_BASE_SET, 32);
+    video_control_set(r, map, ndk::VTAG_SPODD_BASE_SET, 48);
+    CHECK_EQ(r.get16(map + ndk::cm_SpriteBase_Even), 0x1234u);
+    CHECK_EQ(r.get16(map + ndk::cm_SpriteBase_Odd), 0x5678u);
+    video_control_get(r, map, ndk::VTAG_SPEVEN_BASE_GET, ndk::VTAG_SPEVEN_BASE_SET, 16u);
+    video_control_get(r, map, ndk::VTAG_SPODD_BASE_GET, ndk::VTAG_SPODD_BASE_SET, 16u);
+    r.show(1);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0011), 1u);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x2C00), 0u);
+}
+
+// The pointer sprite and other sprites show the colours of the banks their
+// bases pick; scrolling keeps the bases shown until MakeVPort.
+void sprites_show_the_colours_from_their_bases() {
+    constexpr u32 kOddSimple = kData + 0x580;
+    constexpr u32 kOddImage = kData + 0x5C0;
+    constexpr u32 kPointerSimple = kData + 0x600;
+    constexpr u32 kPointerImage = kData + 0x640;
+    ViewRig r;
+    r.chips.write_word(CustomChips::DMACON, 0x8020);
+    const Shape shape{.height = 20, .depth = 7, .bitmap_width = 400, .bitmap_height = 20,
+                      .colours = 128};
+    r.add(0, shape);
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    const auto make_sprite = [&](u32 simple, u32 image, u32 number, i32 x) {
+        r.put16(simple + 4, 2);
+        r.put16(simple + 6, 0);
+        r.put16(simple + 8, 0);
+        r.put16(simple + 10, number);
+        r.put32(image, 0);
+        r.put32(image + 4, 0x80000000);
+        r.put32(image + 8, 0x00010001);
+        r.put32(image + 12, 0);
+        r.change_sprite(r.vp(0), simple, image);
+        r.move_sprite(r.vp(0), simple, x, 5);
+    };
+    make_sprite(kPointerSimple, kPointerImage, 0, 50);
+    make_sprite(kSimple, kImage, 2, 10);
+    make_sprite(kOddSimple, kOddImage, 5, 30);
+    r.show(1);
+    CHECK_EQ(r.at_with_sprites(100, 5), rgb4(ViewRig::colour(0, 17)));
+    CHECK_EQ(r.at_with_sprites(130, 6), rgb4(ViewRig::colour(0, 19)));
+    CHECK_EQ(r.at_with_sprites(20, 5), rgb4(ViewRig::colour(0, 21)));
+    CHECK_EQ(r.at_with_sprites(50, 6), rgb4(ViewRig::colour(0, 23)));
+    CHECK_EQ(r.at_with_sprites(60, 5), rgb4(ViewRig::colour(0, 25)));
+    CHECK_EQ(r.at_with_sprites(90, 6), rgb4(ViewRig::colour(0, 27)));
+
+    video_control_set(r, map, ndk::VTAG_SPEVEN_BASE_SET, 32);
+    video_control_set(r, map, ndk::VTAG_SPODD_BASE_SET, 48);
+    r.put16(kRasInfo + ndk::ri_RxOffset, 5);
+    r.cpu().a[0] = kVp;
+    CHECK_EQ(r.call(Base::Graphics, lvo::ScrollVPort), ExitReason::Halt);
+    r.run();
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0011), 1u);
+    CHECK_EQ(r.at_with_sprites(100, 5), rgb4(ViewRig::colour(0, 17)));
+    CHECK_EQ(r.at_with_sprites(20, 5), rgb4(ViewRig::colour(0, 21)));
+    CHECK_EQ(r.at_with_sprites(60, 5), rgb4(ViewRig::colour(0, 25)));
+
+    r.show(1);
+    CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x0023), 1u);
+    CHECK_EQ(r.at_with_sprites(100, 5), rgb4(ViewRig::colour(0, 33)));
+    CHECK_EQ(r.at_with_sprites(130, 6), rgb4(ViewRig::colour(0, 35)));
+    CHECK_EQ(r.at_with_sprites(20, 5), rgb4(ViewRig::colour(0, 37)));
+    CHECK_EQ(r.at_with_sprites(50, 6), rgb4(ViewRig::colour(0, 39)));
+    CHECK_EQ(r.at_with_sprites(60, 5), rgb4(ViewRig::colour(0, 57)));
+    CHECK_EQ(r.at_with_sprites(90, 6), rgb4(ViewRig::colour(0, 59)));
+
+    r.cpu().a[0] = kVp;
+    r.cpu().d[0] = 37;
+    r.cpu().d[1] = 0x9;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x7;
+    r.call(Base::Graphics, lvo::SetRGB4);
+    CHECK_EQ(list_move_count(r, CustomChips::COLOR00 + (37 % 32) * 2, 0x9A7), 2u);
+    r.run();
+    CHECK_EQ(r.at_with_sprites(20, 5), rgb4(0x9A7));
+
+    r.cpu().a[0] = kVp;
+    r.cpu().d[0] = 57;
+    r.cpu().d[1] = 0x12345678;
+    r.cpu().d[2] = 0x9ABCDEF0;
+    r.cpu().d[3] = 0xFEDCBA98;
+    r.call(Base::Graphics, lvo::SetRGB32);
+    const u32 odd_reg = CustomChips::COLOR00 + (57 % 32) * 2;
+    CHECK_EQ(list_move_count(r, odd_reg, 0x19F), 1u);
+    CHECK_EQ(list_move_count(r, odd_reg, 0x2AE), 1u);
+    r.run();
+    CHECK_EQ(r.at_with_sprites(60, 5), 0x129AFEu);
+
+    // The pen calls show their colour on the ViewPort the map is attached to.
+    r.put32(map + ndk::cm_vp, kVp);
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = 59;
+    r.cpu().d[1] = 0x34343434;
+    r.cpu().d[2] = 0x56565656;
+    r.cpu().d[3] = 0x78787878;
+    r.cpu().d[4] = 0;
+    CHECK_EQ(r.result(Base::Graphics, lvo::ObtainPen), 59u);
+    const u32 pen_reg = CustomChips::COLOR00 + (59 % 32) * 2;
+    CHECK_EQ(list_move_count(r, pen_reg, 0x357), 1u);
+    CHECK_EQ(list_move_count(r, pen_reg, 0x468), 1u);
+    r.run();
+    CHECK_EQ(r.at_with_sprites(90, 6), 0x345678u);
 }
 
 // The instructions of the merged list from the first one equal to from on.
@@ -2838,6 +2990,9 @@ int main() {
     half_bright_loads_no_colours_past_its_own();
     an_old_colour_map_has_no_colour_bases();
     scrolling_keeps_the_colour_bases_shown();
+    video_control_moves_the_sprites_colours();
+    sprite_colour_bases_need_a_v39_colour_map();
+    sprites_show_the_colours_from_their_bases();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();

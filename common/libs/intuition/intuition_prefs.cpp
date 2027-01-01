@@ -349,8 +349,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     };
     std::vector<WindowFit> fits;
     ScreenBuffers fresh;
-    bool allocated =
-        fresh.size(width, height, depth, surface) && fresh.allocate(*exec_, *graphics_);
+    bool allocated = fresh.size(width, height, depth, surface, rec.colormap_entries) &&
+                     fresh.allocate(*exec_, *graphics_);
     for (const WindowRecord& w : window_records_) {
         if (!allocated) {
             break;
@@ -423,7 +423,8 @@ void Intuition::apply_screen_mode_prefs(ScreenRecord& rec) {
     write_view_extra(b, screen, rec.colormap, width, height, *mode);
     fresh.attach(b, *graphics_, screen + ndk::sc_BitMap, rec.backdrop_bitmap, rec.colormap,
                  height, depth, rec.palette);
-    write_default_palette(b, depth, fresh.colors, fresh.low_colors, nullptr, nullptr);
+    write_default_palette(b, depth, fresh.color_count, fresh.colors, fresh.low_colors, nullptr,
+                          nullptr);
     record_chrome_pens(rec);
     rec.chrome_owned = rec.depth >= 5;
     if (surface.deep) {
@@ -764,8 +765,7 @@ void Intuition::store_font_prefs(u32 prefs, u32 size) {
 }
 
 void Intuition::write_colormap_rgb(ScreenRecord& rec, u32 pen, u32 rgb) {
-    if (machine_ == nullptr || rec.colors == 0 || rec.depth == 0 ||
-        pen >= (1u << rec.depth)) {
+    if (machine_ == nullptr || rec.colors == 0 || pen >= rec.color_count) {
         return;
     }
     Bus b(*machine_);

@@ -175,6 +175,8 @@ void GraphicsNatives::get_color_map(void* ctx, Machine& m) {
         b.w32(map + ndk::cm_LowColorBits, low);
         b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
         b.w16(map + ndk::cm_Bp_1_base, 8);
+        b.w16(map + ndk::cm_SpriteBase_Even, 16);
+        b.w16(map + ndk::cm_SpriteBase_Odd, 16);
         result = b.ok() ? map : 0;
     }
     if (result == 0) {

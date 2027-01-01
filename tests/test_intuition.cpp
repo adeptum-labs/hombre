@@ -525,6 +525,10 @@ void open_screen_builds_struct_bitmap_and_colormap() {
     CHECK_EQ(r.get16(vp + vp_DHeight), 400u);
     CHECK_EQ(r.get8(map + cm_Type), COLORMAP_TYPE_V39);
     CHECK_EQ(r.get16(map + cm_Count), 32u);
+    CHECK_EQ(r.get16(map + cm_Bp_0_base), 0u);
+    CHECK_EQ(r.get16(map + cm_Bp_1_base), 8u);
+    CHECK_EQ(r.get16(map + cm_SpriteBase_Even), 16u);
+    CHECK_EQ(r.get16(map + cm_SpriteBase_Odd), 16u);
     const u32 colors = r.get32(map + cm_ColorTable);
     const u32 low_colors = r.get32(map + cm_LowColorBits);
     CHECK(colors != 0);
@@ -17954,6 +17958,272 @@ void a_new_screen_mode_keeps_the_colour_bases() {
     CHECK_EQ(r.get16(map + cm_Bp_1_base), 16u);
 }
 
+// A screen with a moved sprite colour base uses the chip set, and the
+// colours set on those entries reach its list.
+void a_screen_with_a_sprite_base_uses_the_chip_set() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    put_new_screen(r, kNewScreen, 640, 200, 7, 0, 1, 0);
+    r.put16(kNewScreen + ns_ViewModes, kViewHires);
+    const u32 screen = open_tags(r, kNewScreen, r.tags(kTagList, {{SA_ColorMapEntries, 64},
+                                                                 {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    rethink(r);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    set_colour_base(r, screen, VTAG_SPEVEN_BASE_SET, 32);
+    CHECK(screens_list_makes(r, kBplcon4, 0x0021));
+    CHECK(display.table == nullptr);
+    set_colour_base(r, screen, VTAG_SPODD_BASE_SET, 48);
+    CHECK(screens_list_makes(r, kBplcon4, 0x0023));
+    CHECK(screens_list_makes(r, kBplcon3, 0x2C00));
+    CHECK(screens_list_makes(r, kBplcon3, 0x2E00));
+
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 37;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 37), 0x11AA33u);
+    CHECK(screens_list_makes(r, kColor00 + (37 % 32) * 2, 0x1A3));
+
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 57;
+    r.cpu().d[1] = 0x12345678;
+    r.cpu().d[2] = 0x9ABCDEF0;
+    r.cpu().d[3] = 0xFEDCBA98;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB32), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 57), 0x129AFEu);
+    const u32 odd_reg = kColor00 + (57 % 32) * 2;
+    CHECK(screens_list_makes(r, odd_reg, 0x19F));
+    CHECK(screens_list_makes(r, odd_reg, 0x2AE));
+
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = 0;
+    r.cpu().d[0] = 49;
+    r.cpu().d[1] = 0x34343434;
+    r.cpu().d[2] = 0x56565656;
+    r.cpu().d[3] = 0x78787878;
+    r.cpu().d[4] = 0;
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::ObtainPen), 49u);
+    CHECK_EQ(colormap_rgb24(r, map, 49), 0x345678u);
+    const u32 pen_reg = kColor00 + (49 % 32) * 2;
+    CHECK(screens_list_makes(r, pen_reg, 0x357));
+    CHECK(screens_list_makes(r, pen_reg, 0x468));
+
+    set_colour_base(r, screen, VTAG_SPEVEN_BASE_SET, 16);
+    set_colour_base(r, screen, VTAG_SPODD_BASE_SET, 16);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+}
+
+// SA_ColorMapEntries sizes the screen's ColorMap and its tables, between the
+// fewest a screen has today and 256 entries.
+void a_screen_colour_map_takes_the_entries_it_asks_for() {
+    struct Case {
+        u32 depth;
+        u32 entries;
+        bool tagged;
+        u32 count;
+    };
+    const Case cases[] = {
+        {2, 0, false, 32},  {2, 0, true, 32},    {2, 16, true, 32},
+        {2, 31, true, 32},  {2, 33, true, 33},   {2, 64, true, 64},
+        {3, 64, true, 64},  {5, 64, true, 64},   {8, 64, true, 256},
+        {2, 256, true, 256}, {2, 257, true, 256}, {2, 300, true, 256},
+        {8, 300, true, 256}, {2, 0xFFFFFFFF, true, 256},
+    };
+    for (const Case& c : cases) {
+        GfxRig r;
+        const u32 free_before = r.exec.free_bytes();
+        put_new_screen(r, kNewScreen, 64, 32, c.depth, 0, 1, 0);
+        const u32 tags = c.tagged
+                             ? r.tags(kTagList, {{SA_ColorMapEntries, c.entries}, {TAG_DONE, 0}})
+                             : r.tags(kTagList, {{TAG_DONE, 0}});
+        const u32 screen = open_tags(r, kNewScreen, tags);
+        CHECK(screen != 0);
+        const u32 vp = screen + sc_ViewPort;
+        const u32 map = r.get32(vp + vp_ColorMap);
+        CHECK_EQ(r.get16(map + cm_Count), c.count);
+        if (c.depth == 2 && c.count >= 48) {
+            CHECK_EQ(colormap_rgb24(r, map, 47), 0xAAAAAAu);
+        }
+        const u32 last = c.count - 1;
+        r.cpu().a[0] = vp;
+        r.cpu().d[0] = last;
+        r.cpu().d[1] = 0x1;
+        r.cpu().d[2] = 0xA;
+        r.cpu().d[3] = 0x3;
+        CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+        CHECK_EQ(colormap_rgb24(r, map, last), 0x11AA33u);
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+        CHECK_EQ(r.exec.free_bytes(), free_before);
+    }
+}
+
+// Palette loads write the whole ColorMap, past the 32 entries a shallow
+// screen used to have.
+void palette_loads_write_the_real_colour_count() {
+    constexpr u32 kPalette = kData + 0x2A00;
+    constexpr u32 kTable = kData + 0x2A80;
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 64, 32, 2, 0, 1, 0);
+    const u32 screen = open_tags(r, kNewScreen, r.tags(kTagList, {{SA_ColorMapEntries, 64},
+                                                                 {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    for (u32 i = 0; i < 64; ++i) {
+        r.put16(kPalette + i * 2, 0xABC);
+    }
+    r.cpu().a[0] = vp;
+    r.cpu().a[1] = kPalette;
+    r.cpu().d[0] = 64;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadRGB4), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 63), 0xAABBCCu);
+
+    r.put32(kTable, 1u << 16 | 63);
+    r.put32(kTable + 4, 0x12000000);
+    r.put32(kTable + 8, 0x34000000);
+    r.put32(kTable + 12, 0x56000000);
+    r.put32(kTable + 16, 0);
+    r.cpu().a[0] = vp;
+    r.cpu().a[1] = kTable;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadRGB32), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 63), 0x123456u);
+}
+
+// The Workbench taking another mode keeps the ColorMap's entries.
+void a_new_screen_mode_keeps_the_colour_map_entries() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_tags(r, kNewScreen, r.tags(kTagList, {{SA_ColorMapEntries, 64},
+                                                                 {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    CHECK_EQ(r.get16(map + cm_Count), 64u);
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 3);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 3u);
+    CHECK_EQ(r.get16(map + cm_Count), 64u);
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 63;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 63), 0x11AA33u);
+
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 8);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 8u);
+    CHECK_EQ(r.get16(map + cm_Count), 256u);
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 255;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 255), 0x11AA33u);
+}
+
+// A deep screen's ColorMap has all 256 entries whatever SA_ColorMapEntries
+// asks for.
+void a_deep_screen_colour_map_has_256_entries() {
+    constexpr u32 kMiB = 1024 * 1024;
+    GfxRig r;
+    display_modes::configure_hombre(1280, 800, 8 * kMiB);
+    const u32 listed = display_modes::hombre_id(0, display_modes::kAnyDepth);
+    const u32 screen = open_tags(r, 0, r.tags(kTagList, {{SA_DisplayID, listed},
+                                                         {SA_Depth, 8},
+                                                         {SA_ColorMapEntries, 32},
+                                                         {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    CHECK_EQ(r.get16(map + cm_Count), 256u);
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 255;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK_EQ(colormap_rgb24(r, map, 255), 0x11AA33u);
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    display_modes::configure_hombre(0, 0, 0);
+}
+
+// SA_VideoControl's tags are applied to the ColorMap as the screen opens, so
+// its colour bases show from the first frame.
+void a_screen_applies_video_control_tags_as_it_opens() {
+    constexpr u32 kControl = kData + 0x2C00;
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    r.tags(kControl, {{VTAG_SPEVEN_BASE_SET, 32}, {VTAG_SPODD_BASE_SET, 48},
+                      {VTAG_PF1_BASE_SET, 4}, {TAG_DONE, 0}});
+    put_new_screen(r, kNewScreen, 640, 200, 6, 0, 1, 0);
+    r.put16(kNewScreen + ns_ViewModes, kViewHires);
+    const u32 screen = open_tags(r, kNewScreen, r.tags(kTagList, {{SA_ColorMapEntries, 64},
+                                                                 {SA_VideoControl, kControl},
+                                                                 {TAG_DONE, 0}}));
+    CHECK(screen != 0);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    CHECK_EQ(r.get16(map + cm_Bp_0_base), 4u);
+    CHECK_EQ(r.get16(map + cm_Bp_1_base), 8u);
+    CHECK_EQ(r.get16(map + cm_SpriteBase_Even), 32u);
+    CHECK_EQ(r.get16(map + cm_SpriteBase_Odd), 48u);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK(display.table == nullptr);
+    CHECK(screens_list_makes(r, kBplcon4, 0x0423));
+    CHECK(screens_list_makes(r, kBplcon3, 0x2C00));
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 37;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK(screens_list_makes(r, kColor00 + (37 % 32) * 2, 0x1A3));
+    close_copper_screen(r, screen);
+}
+
+// A bad SA_VideoControl pointer is read quietly and not kept: no program's
+// run ends, and later calls still work.
+void a_bad_video_control_pointer_ends_no_program() {
+    constexpr u32 kOutside = 0xFFFFFF00;
+    constexpr u32 kTaskA = kData + 0x900;
+    constexpr u32 kTaskB = kData + 0x980;
+    for (const u32 bad : {kOutside, kTagList + 1}) {
+        GfxRig r;
+        put_new_screen(r, kNewScreen, 640, 200, 2, 0, 1, 0);
+        r.exec.set_this_task(kTaskA);
+        const u32 screen = open_tags(r, kNewScreen, r.tags(kTagList, {{SA_VideoControl, bad},
+                                                                     {TAG_DONE, 0}}));
+        CHECK(screen != 0);
+        const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+        CHECK_EQ(r.get16(map + cm_Bp_0_base), 0u);
+        CHECK_EQ(r.get16(map + cm_SpriteBase_Even), 16u);
+        r.exec.set_this_task(kTaskB);
+        put_new_screen(r, kNewScreen, 320, 100, 2, 0, 1, 0);
+        const u32 other = open_new(r, kNewScreen);
+        CHECK(other != 0);
+        r.cpu().a[0] = other;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+        r.exec.set_this_task(kTaskA);
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::CloseScreen), 1u);
+    }
+}
+
 // A program may free its second RasInfo or never set it: other programs'
 // calls look at every screen, and must not end with its faults.
 void a_stale_second_playfield_ends_nobody() {
@@ -18571,6 +18841,13 @@ int main() {
     a_shallow_screen_has_colours_past_its_pens();
     a_screen_with_a_colour_base_uses_the_chip_set();
     a_new_screen_mode_keeps_the_colour_bases();
+    a_screen_with_a_sprite_base_uses_the_chip_set();
+    a_screen_colour_map_takes_the_entries_it_asks_for();
+    palette_loads_write_the_real_colour_count();
+    a_new_screen_mode_keeps_the_colour_map_entries();
+    a_deep_screen_colour_map_has_256_entries();
+    a_screen_applies_video_control_tags_as_it_opens();
+    a_bad_video_control_pointer_ends_no_program();
     a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");

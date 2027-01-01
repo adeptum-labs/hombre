@@ -924,6 +924,7 @@ private:
     struct ScreenBuffers {
         u32 bytes_per_row = 0;
         u32 plane_bytes = 0;
+        u32 color_count = 0;
         u32 color_bytes = 0;
         u32 planes = 0;
         u32 backdrop_planes = 0;
@@ -932,11 +933,11 @@ private:
         Surface surface{};
         u32 width = 0;
 
-        // Works the sizes out for the screen's size and depth. False when
-        // the planes are more bytes than an address reaches. A deep screen
-        // keeps its pixels where planes go, in fast memory or the video
-        // memory window.
-        bool size(u32 width, u32 height, u32 depth, Surface surface);
+        // Works the sizes out for the screen's size and depth, with entries
+        // colours asked for. False when the planes are more bytes than an
+        // address reaches. A deep screen keeps its pixels where planes go,
+        // in fast memory or the video memory window.
+        bool size(u32 width, u32 height, u32 depth, Surface surface, u32 entries = 0);
         // False, with nothing left allocated, when there is no memory.
         bool allocate(Exec& exec, Graphics& graphics);
         void release(Exec& exec, Graphics& graphics);
@@ -968,6 +969,8 @@ private:
         u32 backdrop_rp_bytes = 0;
         u32 colormap = 0;
         u32 colormap_bytes = 0;
+        u32 color_count = 0;
+        u32 colormap_entries = 0;  // SA_ColorMapEntries, as asked
         u32 colors = 0;
         u32 colors_bytes = 0;
         u32 low_colors = 0;

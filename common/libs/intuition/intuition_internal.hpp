@@ -209,25 +209,31 @@ inline void write_top_pens(Bus& b, u32 depth, u32 colors, u32 low_colors, const 
 // more than its pixels reach, for a second playfield and for sprites.
 inline constexpr u32 kLeastColours = 32;
 
-// Writes the colours of a screen of depth planes: the default palette, with
-// the pens prefs_set names, when there is one, taking their colours from
-// prefs, and past the pens the colours of a ViewPort without a ColorMap.
-inline void write_default_palette(Bus& b, u32 depth, u32 colors, u32 low_colors, const bool* prefs_set,
-                           const u32* prefs) {
-    for (u32 i = 0; i < (1u << depth); ++i) {
-        const u32 rgb =
-            prefs_set != nullptr && prefs_set[i] ? prefs[i] : default_palette_rgb24(i, depth);
-        const u32 r8 = (rgb >> 16) & 0xFF;
-        const u32 g8 = (rgb >> 8) & 0xFF;
-        const u32 b8 = rgb & 0xFF;
-        b.w16(colors + i * 2, ((r8 >> 4) << 8) | ((g8 >> 4) << 4) | (b8 >> 4));
-        b.w16(low_colors + i * 2, ((r8 & 0xF) << 8) | ((g8 & 0xF) << 4) | (b8 & 0xF));
+// Writes the colours of a screen of depth planes and color_count colours:
+// the default palette, with the pens prefs_set names, when there is one,
+// taking their colours from prefs, and past the pens the colours of a
+// ViewPort without a ColorMap.
+inline void write_default_palette(Bus& b, u32 depth, u32 color_count, u32 colors,
+                                  u32 low_colors, const bool* prefs_set, const u32* prefs) {
+    const u32 pens = 1u << depth;
+    const auto write_rgb24 = [&](u32 i, u32 rgb) {
+        const u32 red = (rgb >> 16) & 0xFF;
+        const u32 green = (rgb >> 8) & 0xFF;
+        const u32 blue = rgb & 0xFF;
+        b.w16(colors + i * 2, ((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4));
+        b.w16(low_colors + i * 2, ((red & 0xF) << 8) | ((green & 0xF) << 4) | (blue & 0xF));
+    };
+    for (u32 i = 0; i < color_count; ++i) {
+        if (prefs_set != nullptr && prefs_set[i]) {
+            write_rgb24(i, prefs[i]);
+        } else if (i < pens) {
+            write_rgb24(i, default_palette_rgb24(i, depth));
+        } else {
+            b.w16(colors + i * 2, kDefaultViewColours[i % 16]);
+            b.w16(low_colors + i * 2, kDefaultViewColours[i % 16]);
+        }
     }
     write_top_pens(b, depth, colors, low_colors, prefs_set);
-    for (u32 i = 1u << depth; i < kLeastColours; ++i) {
-        b.w16(colors + i * 2, kDefaultViewColours[i % 16]);
-        b.w16(low_colors + i * 2, kDefaultViewColours[i % 16]);
-    }
 }
 
 // The default monitor is the machine's own: a PAL monitor on a PAL machine,

@@ -58,14 +58,15 @@ bool dual_playfield_view(Machine& m, u32 vp) {
     return b.ok() && bitmap != 0;
 }
 
-// Whether VideoControl moved the colours of the ViewPort's first playfield,
-// which only the chip set shows. The second's base does nothing without a
-// second playfield.
+// Whether VideoControl moved the colours of the ViewPort's first playfield
+// or a sprite bank, which only the chip set shows. The second playfield's
+// base does nothing without a second playfield.
 bool moved_colours(Machine& m, u32 vp) {
     Bus b(m);
     b.leave_run();
-    const u32 base = playfield_bases(b, b.r32(vp + ndk::vp_ColorMap)).first;
-    return b.ok() && (base & 0xFF) != 0;
+    const PlayfieldBases bases = playfield_bases(b, b.r32(vp + ndk::vp_ColorMap));
+    return b.ok() && ((bases.first & 0xFF) != 0 || bases.sprite_even != 16 ||
+                      bases.sprite_odd != 16);
 }
 
 // What the row tables cannot show, whatever the screen's own list.
@@ -119,6 +120,8 @@ struct OpenArgs {
     bool like_workbench = false;  // SA_LikeWorkbench
     u32 colors = 0;  // SA_Colors: ColorSpecs
     u32 colors32 = 0;  // SA_Colors32: a table as LoadRGB32 takes it
+    u32 color_map_entries = 0;  // SA_ColorMapEntries
+    u32 video_control = 0;  // SA_VideoControl: VideoControl's tags
     u32 pub_name = 0;  // SA_PubName: the screen is public under this name
     // SA_PubSig and SA_PubTask: the signal bit, and the task it goes to
     // instead of the one opening the screen.
@@ -221,6 +224,12 @@ void apply_tag(OpenArgs& a, u32 tag, u32 data) {
         break;
     case ndk::SA_Colors32:
         a.colors32 = data;
+        break;
+    case ndk::SA_ColorMapEntries:
+        a.color_map_entries = data;
+        break;
+    case ndk::SA_VideoControl:
+        a.video_control = data;
         break;
     case ndk::SA_PubName:
         a.pub_name = data;
@@ -885,7 +894,8 @@ void Intuition::display_beep_body(u32 screen) {
     }
 }
 
-bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface surface_) {
+bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface surface_,
+                                    u32 entries) {
     surface = surface_;
     width = width_;
     if (surface.deep) {
@@ -896,7 +906,8 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
         }
         bytes_per_row = row;
         plane_bytes = bytes;
-        color_bytes = 256 * 2;
+        color_count = 256;
+        color_bytes = color_count * 2;
         return true;
     }
     const u64 row_bytes = (static_cast<u64>(width) + 15) / 16 * 2;
@@ -906,7 +917,9 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
     }
     bytes_per_row = static_cast<u32>(row_bytes);
     plane_bytes = static_cast<u32>(bytes);
-    color_bytes = std::max(1u << depth, kLeastColours) * 2;
+    const u32 least = std::max(1u << depth, kLeastColours);
+    color_count = std::min(256u, std::max(least, entries));
+    color_bytes = color_count * 2;
     return true;
 }
 
@@ -991,7 +1004,7 @@ bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,
     if (!attached) {
         return false;
     }
-    b.w16(map + ndk::cm_Count, std::max(1u << depth, kLeastColours));
+    b.w16(map + ndk::cm_Count, color_count);
     b.w32(map + ndk::cm_ColorTable, colors);
     b.w32(map + ndk::cm_LowColorBits, low_colors);
     return true;
@@ -1002,6 +1015,7 @@ void Intuition::ScreenRecord::take(const ScreenBuffers& buffers) {
     planes_bytes = buffers.plane_bytes;
     backdrop_planes = buffers.backdrop_planes;
     backdrop_planes_bytes = buffers.plane_bytes;
+    color_count = buffers.color_count;
     colors = buffers.colors;
     colors_bytes = buffers.color_bytes;
     low_colors = buffers.low_colors;
@@ -1180,7 +1194,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     }
 
     ScreenBuffers buffers;
-    if (!buffers.size(a.width, a.height, a.depth, surface)) {
+    if (!buffers.size(a.width, a.height, a.depth, surface, a.color_map_entries)) {
         LogLine().text("intuition: screen too large").send();
         return 0;
     }
@@ -1300,15 +1314,24 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(vp + ndk::vp_RasInfo, ras_info);
     b.w8(map + ndk::cm_Flags, 0);
     b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
-    b.w16(map + ndk::cm_Bp_1_base, PlayfieldBases{}.second);
+    const PlayfieldBases defaults{};
+    b.w16(map + ndk::cm_Bp_0_base, defaults.first);
+    b.w16(map + ndk::cm_Bp_1_base, defaults.second);
+    b.w16(map + ndk::cm_SpriteBase_Even, defaults.sprite_even);
+    b.w16(map + ndk::cm_SpriteBase_Odd, defaults.sprite_odd);
     b.w32(map + ndk::cm_vp, vp);
     // The first screen is the one that becomes the default, so it takes the
     // palette IPrefs sent before it opened, as one like it does; other
     // screens keep the default.
     const bool becomes_default = default_screen_ == 0;
-    write_default_palette(b, a.depth, buffers.colors, buffers.low_colors,
+    write_default_palette(b, a.depth, buffers.color_count, buffers.colors, buffers.low_colors,
                           becomes_default || as_workbench ? palette_prefs_set_ : nullptr,
                           palette_prefs_);
+    if (a.video_control != 0) {
+        Bus vc(*machine_);
+        vc.leave_run();
+        graphics_->video_control_body(vc, map, a.video_control);
+    }
     if (surface.deep) {
         graphics_->palettes_changed();
     }
@@ -1342,6 +1365,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     rec->program = exec_->program_of(rec->owner);
     rec->screen_bytes = ndk::Screen_SIZEOF;
     rec->take(buffers);
+    rec->colormap_entries = a.color_map_entries;
     rec->backdrop_bitmap = backdrop_bitmap;
     rec->backdrop_bitmap_bytes = ndk::BitMap_SIZEOF;
     rec->backdrop_rp = backdrop_rp;
