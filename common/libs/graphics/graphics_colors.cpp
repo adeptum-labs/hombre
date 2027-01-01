@@ -408,6 +408,22 @@ i32 GraphicsNatives::nearest_pen(Graphics& g, u32 map, u32 colors, u32 limit, u3
     return best;
 }
 
+// Gives a pen of the map its colour, on the display too. False when the map
+// has no such pen.
+bool GraphicsNatives::set_pen_colour(Graphics& g, Machine& m, u32 map, u32 pen, u32 r, u32 gr,
+                                     u32 bl) {
+    Bus b(m);
+    if (!write_rgb32_entry(b, colormap_tables(b, map), pen, r, gr, bl)) {
+        return false;
+    }
+    if (const u32 vp = attached_viewport(m, map); vp != 0) {
+        g.set_view_colour(b, vp, pen, high_halves(r, gr, bl), low_halves(r, gr, bl));
+    }
+    g.palettes_changed();
+    mark_colormap_dirty(g.display_, m, map);
+    return true;
+}
+
 // ObtainPen(cm A0, n D0, r D1, g D2, b D3, flags D4): pen n, or any free
 // one when n is -1, for the caller; PENF_EXCLUSIVE keeps it from being
 // shared, and its colour is set unless PENF_NO_SETCOLOR. -1 when none.
@@ -437,10 +453,8 @@ void GraphicsNatives::obtain_pen(void* ctx, Machine& m) {
     ++g.pen_users_[pen];
     g.pen_exclusive_[pen] = exclusive;
     g.pen_had_[pen] = true;
-    if (fresh && (flags & kNoSetColor) == 0 &&
-        write_rgb32_entry(b, t, static_cast<u32>(pen), m.cpu.d[1], m.cpu.d[2], m.cpu.d[3])) {
-        g.palettes_changed();
-        mark_colormap_dirty(g.display_, m, map);
+    if (fresh && (flags & kNoSetColor) == 0) {
+        set_pen_colour(g, m, map, static_cast<u32>(pen), m.cpu.d[1], m.cpu.d[2], m.cpu.d[3]);
     }
     native::set_result(m, static_cast<u32>(pen));
 }
@@ -496,9 +510,7 @@ void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
     }
     if (distance > near) {
         const i32 spare = free_pen(g, map, count, r, gr, bl);
-        if (spare >= 0 && write_rgb32_entry(b, t, static_cast<u32>(spare), r, gr, bl)) {
-            g.palettes_changed();
-            mark_colormap_dirty(g.display_, m, map);
+        if (spare >= 0 && set_pen_colour(g, m, map, static_cast<u32>(spare), r, gr, bl)) {
             pen = spare;
         }
     }

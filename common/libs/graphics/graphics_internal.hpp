@@ -156,13 +156,21 @@ inline ColorMapTables colormap_tables(Bus& b, u32 map) {
     return t;
 }
 
+// The ViewPort the map is attached to and that has it, 0 when there is none.
+inline u32 attached_viewport(Machine& m, u32 map) {
+    Bus b(m);
+    b.leave_run();
+    const u32 vp = map != 0 ? b.r32(map + ndk::cm_vp) : 0;
+    return vp != 0 && b.r32(vp + ndk::vp_ColorMap) == map && b.ok() ? vp : 0;
+}
+
 // The colours of the map that pixels can have: a screen's map holds at
 // least 32, more than its planes reach when it has fewer than five.
 inline u32 drawn_colours(Machine& m, u32 map, const ColorMapTables& t) {
     Bus b(m);
     b.leave_run();
-    const u32 vp = map != 0 ? b.r32(map + ndk::cm_vp) : 0;
-    if (vp == 0 || b.r32(vp + ndk::vp_ColorMap) != map) {
+    const u32 vp = attached_viewport(m, map);
+    if (vp == 0) {
         return t.limit;
     }
     const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
@@ -549,6 +557,9 @@ struct GraphicsNatives {
     enum class PenSet { All, Shared, Released };
 
     static i32 untouched_pen(const Graphics& g, u32 colors);
+
+    static bool set_pen_colour(Graphics& g, Machine& m, u32 map, u32 pen, u32 r, u32 gr,
+                               u32 bl);
 
     static i32 free_pen(Graphics& g, u32 map, u32 colors, u32 r, u32 gr, u32 bl);
 

@@ -17902,6 +17902,25 @@ void a_screen_with_a_colour_base_uses_the_chip_set() {
     r.cpu().d[3] = 0x3;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
     CHECK(screens_list_makes(r, kColor00 + 21 * 2, 0x1A3));
+    const auto obtain = [&](i32 lvo, u32 pen, u32 red) {
+        r.cpu().a[0] = r.get32(vp + vp_ColorMap);
+        r.cpu().a[1] = 0;
+        r.cpu().d[0] = pen;
+        r.cpu().d[1] = red;
+        r.cpu().d[2] = 0x56565656;
+        r.cpu().d[3] = 0x78787878;
+        r.cpu().d[4] = 0;
+        return r.result(Base::Graphics, lvo);
+    };
+    const u32 pen = obtain(graphics_lvo::ObtainPen, 0xFFFFFFFF, 0x34343434);
+    CHECK(pen < 16);
+    CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x357));
+    CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x468));
+    const u32 best = obtain(graphics_lvo::ObtainBestPenA, 0, 0x9A9A9A9A);
+    CHECK(best < 16);
+    CHECK(screens_list_makes(r, kColor00 + best * 2, 0x957));
+    CHECK(screens_list_makes(r, kColor00 + best * 2, 0xA68));
+
     set_colour_base(r, screen, VTAG_PF1_BASE_SET, 0);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     // Playfield 2's base moves nothing on a screen without one.
