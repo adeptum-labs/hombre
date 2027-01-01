@@ -445,7 +445,8 @@ u32 Graphics::build_vport(u32 view, u32 vp, u32 rows) {
     return build_vport_at(view, vp, rows, kAutoTop);
 }
 
-u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
+// kept names the colour bases to show instead of the ColorMap's.
+u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top, const PlayfieldBases* kept) {
     if (view == 0 || vp == 0 || exec_ == nullptr) {
         return kMvpNoDisplay;
     }
@@ -505,6 +506,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     Builder out;
     u32 colours = 0;
     u32 colours_at = 0;
+    PlayfieldBases bases{};
     if ((modes & kModeHide) == 0 && first < stop && shown_left < right) {
         const i32 scroll_x = (sword(b, ras_info + ndk::ri_RxOffset) >> res) + shown_left - left;
         const i32 scroll_x2 =
@@ -618,7 +620,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
 
         const u32 map = b.r32(vp + ndk::vp_ColorMap);
         const ColorMapTables t = colormap_tables(b, map);
-        const PlayfieldBases bases = playfield_bases(b, map);
+        bases = kept != nullptr ? *kept : playfield_bases(b, map);
         const bool ham = !dual && (modes & kModeHam) != 0;
         // Six planes are extra half bright when the mode says so or there
         // are not colours for all 64 values.
@@ -725,6 +727,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     record->top = top;
     record->view = view;
     record->rows = rows;
+    record->bases = bases;
     const u32 list = record->address;
     const u32 code = list + ndk::CopList_SIZEOF;
     for (u32 i = 0; i < count; ++i) {
@@ -743,6 +746,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
 
 // Shows the bitmaps and the offsets the ViewPort's RasInfos have now, with no
 // new MrgCop: the registers that place the planes change in the merged list.
+// Colour bases VideoControl set since wait for MakeVPort.
 // body of: ScrollVPort scroll_vport
 void Graphics::scroll_vport_body(u32 vp) {
     if (vp == 0 || exec_ == nullptr) {
@@ -765,7 +769,7 @@ void Graphics::scroll_vport_body(u32 vp) {
         return;
     }
     const CopList before = *made;
-    if (build_vport_at(before.view, vp, before.rows, before.top) != kMvpOk) {
+    if (build_vport_at(before.view, vp, before.rows, before.top, &before.bases) != kMvpOk) {
         return;
     }
     CopList* const now = cop_list(b.r32(vp + ndk::vp_DspIns));

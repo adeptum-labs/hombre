@@ -647,9 +647,11 @@ private:
         u32 merged_at;
         // The line of the ViewPort's top, shown or not.
         i32 top;
-        // What it was made for: the View and the rows from the top.
+        // What it was made for: the View, the rows from the top and
+        // the colour bases.
         u32 view;
         u32 rows;
+        PlayfieldBases bases{};
     };
     // The cprlists MrgCop made and the copper's lists they name.
     struct CprList {
@@ -702,7 +704,8 @@ private:
     void drop_sprites_of(u32 program);
     u32 make_vport_body(u32 view, u32 vp);
     u32 build_vport(u32 view, u32 vp, u32 rows);
-    u32 build_vport_at(u32 view, u32 vp, u32 rows, i32 top);
+    u32 build_vport_at(u32 view, u32 vp, u32 rows, i32 top,
+                       const PlayfieldBases* kept = nullptr);
     u32 mrg_cop_body(u32 view);
     void scroll_vport_body(u32 vp);
     u32 merge_view(u32 view, NothrowArray<Part>& parts);

@@ -1848,6 +1848,31 @@ void an_old_colour_map_has_no_colour_bases() {
     CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x0C00), 2u);
 }
 
+// New bases wait for MakeVPort: ScrollVPort moves the planes alone.
+void scrolling_keeps_the_colour_bases_shown() {
+    ViewRig r;
+    Shape shape{.height = 20, .modes = kDual, .depth = 3, .bitmap_width = 400,
+                .bitmap_height = 20, .second_depth = 3, .second_bitmap_width = 400,
+                .second_bitmap_height = 20, .colours = 256};
+    r.add(0, shape);
+    r.show(1);
+    const u32 map = r.get32(kVp + ndk::vp_ColorMap);
+    for (const u32 second : {16u, 64u}) {
+        video_control_set(r, map, ndk::VTAG_PF1_BASE_SET, 32);
+        video_control_set(r, map, ndk::VTAG_PF2_BASE_SET, second);
+        shape.rx += 5;
+        r.put16(kRasInfo + ndk::ri_RxOffset, static_cast<u32>(shape.rx));
+        r.cpu().a[0] = kVp;
+        r.call(Base::Graphics, lvo::ScrollVPort);
+        r.run();
+        CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+    }
+    shape.first_base = 32;
+    shape.second_base = 64;
+    r.show(1);
+    CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+}
+
 // The instructions of the merged list from the first one equal to from on.
 std::vector<u32> merged_from(const ViewRig& r, u32 from) {
     std::vector<u32> out;
@@ -2812,6 +2837,7 @@ int main() {
     playfields_show_the_colours_from_their_bases();
     half_bright_loads_no_colours_past_its_own();
     an_old_colour_map_has_no_colour_bases();
+    scrolling_keeps_the_colour_bases_shown();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();
