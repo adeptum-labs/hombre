@@ -73,6 +73,14 @@ struct Rig {
                          timing, *frame);
     }
 
+    void run_with_marks(bool on, const StandardTiming& timing = kNtscTiming) {
+        CopperBeam beam;
+        beam.honour_field_marks(on);
+        beam.start(CopperMemory{memory.data(), static_cast<u32>(memory.size())}, chips, timing,
+                   *frame, 0);
+        beam.finish();
+    }
+
     u16 at(u32 line, u32 hpos) const { return rgb12_of(frame->line[line].colour_at(hpos)); }
     u32 rgb_at(u32 line, u32 hpos) const { return frame->line[line].colour_at(hpos); }
 };
@@ -332,6 +340,11 @@ void the_tracker_reports_changed_lines() {
     CHECK(tracker->changed(5, red, none));
     tracker->invalidate();
     CHECK(tracker->changed(0, red, none));
+    CHECK_EQ(WindowTracker::kMaxRows, 2u * kCopperMaxLines);
+    CHECK(tracker->changed(kCopperMaxLines, red, none));
+    CHECK(!tracker->changed(kCopperMaxLines, red, none));
+    CHECK(tracker->changed(WindowTracker::kMaxRows, red, none));
+    CHECK(tracker->changed(WindowTracker::kMaxRows, red, none));
 
     // A line of planes changes with a word of its data or a colour it
     // uses, not with one it does not use.
@@ -3084,6 +3097,264 @@ void copper_bltsizh_starts_a_big_blit() {
     }
 }
 
+void put_words(Rig& r, u32 at, const std::vector<u16>& words) {
+    for (u16 word : words) {
+        r.put(at, {word});
+        at += 2;
+    }
+}
+
+// A one-plane list at kPlanes with a mark of mark before its pointer and the
+// mark cleared again after it.
+void put_marked_plane_list(Rig& r, u16 mark) {
+    enable_bitplanes(r);
+    r.put(kList, {0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                  0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0, 0x010A, 0,
+                  0x01FE, mark, 0x00E0, 0, 0x00E2, 0x4000,
+                  0x01FE, 0, 0x0180, 0, 0x0182, kRed, 0xFFFF, 0xFFFE});
+}
+
+// A mark of 40 before a plane pointer gives a line two rows 40 bytes apart.
+void marks_give_a_line_two_rows() {
+    Rig r;
+    put_marked_plane_list(r, 0x0028);
+    r.put(0x4000, {0x8000});
+    r.put(0x4028, {0x4000});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(r.frame->laced);
+    CHECK(r.frame->paired[0x2C]);
+    const BitplaneLine& even = r.frame->field_planes(0x2C, 0);
+    const BitplaneLine& field1 = r.frame->field_planes(0x2C, 1);
+    CHECK(&even == &r.frame->bitplanes[0x2C]);
+    CHECK(&field1 == &r.frame->odd[0x2C]);
+    CHECK_EQ(even.data[0][0], 0x8000u);
+    CHECK_EQ(field1.data[0][0], 0x4000u);
+    CHECK_EQ(field1.first, even.first);
+    CHECK_EQ(field1.window_start, even.window_start);
+    CHECK_EQ(field1.window_stop, even.window_stop);
+    CHECK_EQ(field1.words, even.words);
+    CHECK_EQ(field1.planes, even.planes);
+    CHECK_EQ(field1.palette[1], even.palette[1]);
+    const DisplayWindow window = display_window(VideoStandard::Pal);
+    std::vector<u32> top(window.columns());
+    std::vector<u32> odd(window.columns());
+    window_row(r.frame->line[0x2C], even, window, top.data());
+    window_row(r.frame->line[0x2C], field1, window, odd.data());
+    CHECK_EQ(top[0], 0xFF0000u);
+    CHECK_EQ(top[2], 0u);
+    CHECK_EQ(odd[0], 0u);
+    CHECK_EQ(odd[2], 0xFF0000u);
+}
+
+// A pointer written after the mark was set back to 0 uses the even row for
+// both fields.
+void a_pointer_written_after_a_zero_mark_shows_the_same_row_twice() {
+    Rig r;
+    enable_bitplanes(r);
+    r.put(kList, {0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                  0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0, 0x010A, 0,
+                  0x01FE, 0x0028, 0x00E0, 0, 0x00E2, 0x4000,
+                  0x01FE, 0, 0x00E0, 0, 0x00E2, 0x4040,
+                  0x0180, 0, 0x0182, kRed, 0xFFFF, 0xFFFE});
+    r.put(0x4000, {0x8000});
+    r.put(0x4040, {0x4000});
+    r.put(0x4068, {0x1000});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(!r.frame->laced);
+    CHECK(!r.frame->paired[0x2C]);
+    CHECK_EQ(r.frame->bitplanes[0x2C].data[0][0], 0x4000u);
+    const BitplaneLine& field1 = r.frame->field_planes(0x2C, 1);
+    CHECK(&field1 == &r.frame->bitplanes[0x2C]);
+    CHECK_EQ(field1.data[0][0], 0x4000u);
+}
+
+// Each plane's words in the second row come from its own distance.
+void marks_give_each_plane_its_own_distance() {
+    Rig r;
+    enable_bitplanes(r);
+    r.put(kList, {0x0100, 0x2200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                  0x0092, 0x0038, 0x0094, 0x00D0, 0x0108, 0, 0x010A, 0,
+                  0x01FE, 0x0028, 0x00E0, 0, 0x00E2, 0x4000,
+                  0x01FE, 0x0050, 0x00E4, 0, 0x00E6, 0x6800,
+                  0x01FE, 0, 0x0180, 0, 0x0182, kRed, 0x0184, kGreen,
+                  0x0186, kBlue, 0xFFFF, 0xFFFE});
+    r.put(0x4000, {0x8000});
+    r.put(0x4028, {0x4000});
+    r.put(0x6800, {0x2000});
+    r.put(0x6850, {0x1000});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(r.frame->paired[0x2C]);
+    CHECK_EQ(r.frame->bitplanes[0x2C].data[0][0], 0x8000u);
+    CHECK_EQ(r.frame->bitplanes[0x2C].data[1][0], 0x2000u);
+    CHECK_EQ(r.frame->odd[0x2C].data[0][0], 0x4000u);
+    CHECK_EQ(r.frame->odd[0x2C].data[1][0], 0x1000u);
+}
+
+// A 64-bit fetch masks the pointer before adding the mark, so a row length
+// that is not a multiple of eight keeps its own address.
+void a_wide_fetch_adds_the_mark_after_masking_the_pointer() {
+    for (const Chipset chipset : {Chipset::Aga, Chipset::Hombre}) {
+        Rig r;
+        r.chips.set_chipset(chipset);
+        enable_bitplanes(r);
+        r.put(kList, {0x01FC, 3, 0x0100, 0x1200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                      0x0092, 0x0038, 0x0094, 0x00B8, 0x0108, 0, 0x010A, 0,
+                      0x01FE, 42, 0x00E0, 0, 0x00E2, 0x4004,
+                      0x0180, 0, 0x0182, kRed, 0xFFFF, 0xFFFE});
+        r.put(0x4000, {0x1111});
+        r.put(0x4028, {0x3333});
+        r.put(0x402A, {0x2222});
+        r.run_with_marks(true, kPalTiming);
+        CHECK(r.frame->paired[0x2C]);
+        CHECK_EQ(r.frame->bitplanes[0x2C].data[0][0], 0x1111u);
+        CHECK_EQ(r.frame->odd[0x2C].data[0][0], 0x2222u);
+        CHECK_EQ(r.chips.bplpt(0), 0x4004u + 256u * 40u);
+    }
+}
+
+// With marks not honoured, a list with the mark register never pairs lines.
+void without_honoured_marks_no_line_pairs() {
+    Rig r;
+    put_marked_plane_list(r, 0x0028);
+    r.put(0x4000, {0x8000});
+    r.put(0x4028, {0x4000});
+    r.run_with_marks(false, kPalTiming);
+    CHECK(!r.frame->laced);
+    for (u32 line = 0; line < r.frame->lines; ++line) {
+        CHECK(!r.frame->paired[line]);
+    }
+    CHECK_EQ(r.frame->bitplanes[0x2C].data[0][0], 0x8000u);
+    const BitplaneLine& field1 = r.frame->field_planes(0x2C, 1);
+    CHECK(&field1 == &r.frame->bitplanes[0x2C]);
+}
+
+// A static frame never pairs the lines a beam frame paired before.
+void a_static_frame_never_pairs_lines() {
+    Rig r;
+    put_marked_plane_list(r, 0x0028);
+    r.put(0x4000, {0x8000});
+    r.put(0x4028, {0x4000});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(r.frame->laced);
+    CHECK(r.frame->paired[0x2C]);
+    const CopperMemory memory{r.memory.data(), static_cast<u32>(r.memory.size())};
+    static_copper_frame(memory, r.chips, kPalTiming, *r.frame);
+    CHECK(!r.frame->laced);
+    for (u32 line = 0; line < r.frame->lines; ++line) {
+        CHECK(!r.frame->paired[line]);
+    }
+    CHECK(&r.frame->field_planes(0x2C, 1) == &r.frame->bitplanes[0x2C]);
+}
+
+// Four high resolution planes and a mark before their pointers, with colour
+// changes among the marks on line 0x40.
+void put_marked_hires_list(Rig& r) {
+    enable_bitplanes(r);
+    std::vector<u16> list{0x0100, 0xC200, 0x008E, 0x2C81, 0x0090, 0x2CC1,
+                          0x0092, 0x003C, 0x0094, 0x00D4, 0x0108, 0, 0x010A, 0,
+                          0x01FE, 0x0028};
+    for (u32 plane = 0; plane < 4; ++plane) {
+        const u32 at = kPlanes + plane * kPlaneBytes;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+    }
+    list.insert(list.end(), {0x01FE, 0, 0x4041, 0xFFFE, 0x0180, kRed, 0x01FE, 0x0014,
+                             0x0180, kBlue, 0x01FE, 0, 0x0180, kGreen, 0xFFFF, 0xFFFE});
+    put_words(r, kList, list);
+}
+
+// Honouring marks changes no cycle count, fetch slot, pointer or collision.
+void marks_leave_timing_slots_pointers_and_collisions_unchanged() {
+    Rig on;
+    Rig off;
+    put_marked_hires_list(on);
+    put_marked_hires_list(off);
+    on.chips.want_collisions();
+    off.chips.want_collisions();
+    const CopperMemory onMemory{on.memory.data(), static_cast<u32>(on.memory.size())};
+    const CopperMemory offMemory{off.memory.data(), static_cast<u32>(off.memory.size())};
+    CopperBeam onBeam;
+    CopperBeam offBeam;
+    onBeam.honour_field_marks(true);
+    offBeam.honour_field_marks(false);
+    onBeam.start(onMemory, on.chips, kPalTiming, *on.frame, 1);
+    offBeam.start(offMemory, off.chips, kPalTiming, *off.frame, 1);
+    onBeam.run_to_line(0x30);
+    offBeam.run_to_line(0x30);
+    for (u32 plane = 0; plane < 4; ++plane) {
+        CHECK_EQ(on.chips.bplpt(plane), off.chips.bplpt(plane));
+    }
+    onBeam.finish();
+    offBeam.finish();
+    CHECK(on.frame->laced);
+    CHECK(!off.frame->laced);
+    CHECK_EQ(on.frame->instructions, off.frame->instructions);
+    CHECK_EQ(on.frame->taken_even, off.frame->taken_even);
+    CHECK(on.frame->taken_even != 0);
+    for (u32 line = 0; line < on.frame->lines; ++line) {
+        CHECK(on.frame->line[line] == off.frame->line[line]);
+    }
+    for (u32 plane = 0; plane < 4; ++plane) {
+        CHECK_EQ(on.chips.bplpt(plane), off.chips.bplpt(plane));
+    }
+    const u16 onDat = on.chips.read_word(CustomChips::CLXDAT, VideoNow{});
+    const u16 offDat = off.chips.read_word(CustomChips::CLXDAT, VideoNow{});
+    CHECK_EQ(onDat, offDat);
+    CHECK((onDat & 0x01FFu) != 0);
+}
+
+// Three high resolution planes at kColourPlanes, COLOR07 red, and a list
+// marking distance 40 before setting their pointers and writing COLOR07 blue
+// on line 0x40 after a WAIT at hpos.
+void put_colour_mark_list(Rig& r, u16 hpos) {
+    enable_bitplanes(r);
+    r.chips.write_word(CustomChips::BPLCON0, 0xB200);
+    r.chips.write_word(CustomChips::DDFSTRT, 0x0030);
+    r.chips.write_word(CustomChips::DDFSTOP, 0x00D8);
+    r.chips.write_word(CustomChips::DIWSTRT, 0x2C81);
+    r.chips.write_word(CustomChips::DIWSTOP, 0x2CC1);
+    r.chips.write_word(kColor07, kRed);
+    std::vector<u16> list{0x01FE, 0x0028};
+    for (u32 plane = 0; plane < 3; ++plane) {
+        const u32 at = kColourPlanes + plane * kColourPlaneStride;
+        const u16 reg = static_cast<u16>(CustomChips::BPL1PTH + plane * 4);
+        list.insert(list.end(), {reg, static_cast<u16>(at >> 16), static_cast<u16>(reg + 2),
+                                 static_cast<u16>(at)});
+    }
+    list.insert(list.end(), {0x01FE, 0, static_cast<u16>(0x4000 | hpos | 1), 0xFFFE,
+                             kColor07, kBlue, 0xFFFF, 0xFFFE});
+    put_words(r, kList, list);
+}
+
+// A colour written before the line shows a plane pixel changes both rows'
+// palettes.
+void a_colour_change_before_the_first_plane_pixel_reaches_both_rows() {
+    Rig r;
+    put_colour_mark_list(r, 0x40);
+    const u32 word6 = colour_line_word(r, 0, 6);
+    r.put(word6, {0x8000});
+    r.put(word6 + 40, {0x8000});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(r.frame->paired[0x40]);
+    CHECK_EQ(r.frame->bitplanes[0x40].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->odd[0x40].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->bitplanes[0x3F].palette[7], rgb12(kRed));
+    CHECK_EQ(r.frame->odd[0x3F].palette[7], rgb12(kRed));
+}
+
+// A pixel already shown on the odd row does not keep a colour written before
+// the even row shows one from changing both rows' palettes.
+void a_pixel_shown_on_the_odd_row_does_not_keep_the_palette() {
+    Rig r;
+    put_colour_mark_list(r, 0x40);
+    r.put(colour_line_word(r, 0, 3) + 40, {0xFFFF});
+    r.run_with_marks(true, kPalTiming);
+    CHECK(r.frame->paired[0x40]);
+    CHECK_EQ(r.frame->bitplanes[0x40].palette[7], rgb12(kBlue));
+    CHECK_EQ(r.frame->odd[0x40].palette[7], rgb12(kBlue));
+}
+
 int main() {
     the_dma_pointers_and_modulos_move_with_the_beam();
     the_colours_and_the_display_show_from_the_beam();
@@ -3146,6 +3417,15 @@ int main() {
     a_handler_lags_the_beam_by_a_little_at_most();
     copper_blits_run_within_the_words_allowed();
     copper_bltsizh_starts_a_big_blit();
+    marks_give_a_line_two_rows();
+    a_pointer_written_after_a_zero_mark_shows_the_same_row_twice();
+    marks_give_each_plane_its_own_distance();
+    a_wide_fetch_adds_the_mark_after_masking_the_pointer();
+    without_honoured_marks_no_line_pairs();
+    marks_leave_timing_slots_pointers_and_collisions_unchanged();
+    a_static_frame_never_pairs_lines();
+    a_colour_change_before_the_first_plane_pixel_reaches_both_rows();
+    a_pixel_shown_on_the_odd_row_does_not_keep_the_palette();
     a_copper_blit_waits_while_a_write_holds_the_blitter();
     a_fetch_start_the_beam_has_passed_waits_a_line();
     eight_aga_planes_keep_the_copper_off_their_slots();

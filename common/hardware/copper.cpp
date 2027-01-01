@@ -70,6 +70,15 @@ constexpr u32 kWindowZero = kSpritePixelBase + kSpritePalette;
 // The plane pixels looked at at a time when a colour write retakes a line's
 // palette.
 constexpr u32 kPaletteScan = 64;
+// The unused register a laced list writes the distance between its line's
+// rows into.
+constexpr u32 kFieldMarkRegister = 0x1FE;
+
+// A new frame starts with no paired lines.
+void clear_pairs(CopperFrame& out) {
+    __builtin_memset(out.paired, 0, sizeof out.paired);
+    out.laced = false;
+}
 
 u32 halved(u32 rgb, bool lisa) { return lisa ? halved_lisa(rgb) : halved_denise(rgb); }
 
@@ -198,28 +207,46 @@ u16 plane_modulo(CustomChips& chips, u32 plane, u32 line, bool bscan2) {
 }
 
 // What a line's fetch did as far as its DMA goes: the fetch slots it took,
-// the planes it fetched and the colour clocks from its start to its end.
+// the planes it fetched, the colour clocks from its start to its end and
+// whether it filled a second row.
 struct FetchedPlanes {
     u32 clocks;
     u32 planes;
     u32 span;
+    bool paired = false;
 };
 
 // Reads a line's planes, as far as it shows them, and moves each pointer on
 // past the words it reads; add_modulo adds the modulos at once, as a frame
 // without a beam does, and otherwise they wait for the line's fetch to end.
 // A word outside chip memory, or in the hardware's addresses within it, reads
-// 0; one a processor's blit has yet to write reads as it was before.
-FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips,
-                           u32 line, BitplaneLine& out, bool add_modulo = true) {
+// 0; one a processor's blit has yet to write reads as it was before. Paired
+// fills second too, each plane's words from from + its distance, and checks
+// the blit shadow at the words' own addresses.
+template <bool Paired>
+FetchedPlanes fetch_planes_impl(const CopperMemory& memory, const BlitShadow* shadow,
+                                CustomChips& chips, u32 line, BitplaneLine& out, bool add_modulo,
+                                [[maybe_unused]] const u16* distances,
+                                [[maybe_unused]] BitplaneLine* second) {
     out.planes = 0;
     if (!in_vertical_window(chips.window_edges(), line)) {
         return FetchedPlanes{};
     }
     const PlaneFetch fetch = plane_fetch(chips);
     begin_line(chips, fetch, out);
+    bool paired = false;
+    if constexpr (Paired) {
+        if (out.planes != 0) {
+            for (u32 plane = 0; plane < fetch.planes; ++plane) {
+                paired = paired || distances[plane] != 0;
+            }
+        }
+        if (paired) {
+            begin_line(chips, fetch, *second);
+        }
+    }
     const FetchedPlanes done{fetch.planes * (fetch.words >> fetch.factor), fetch.planes,
-                             fetch.clocks};
+                             fetch.clocks, paired};
     const u32 width_bytes = 2u << fetch.factor;
     const bool bscan2 = chips.has_aga() && (chips.fmode() & CustomChips::kBscan2) != 0;
     for (u32 plane = 0; plane < fetch.planes; ++plane) {
@@ -240,6 +267,25 @@ FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow,
             }
             out.data[plane][word] = value;
         }
+        if constexpr (Paired) {
+            if (paired) {
+                const u32 odd_from = from + distances[plane];
+                const BlitShadow* odd_blits =
+                    shadow != nullptr &&
+                            shadow->touches(odd_from, odd_from + fetch.words * 2 - 2)
+                        ? shadow
+                        : nullptr;
+                for (u32 word = 0; word < fetch.words; ++word) {
+                    u16 value = 0;
+                    const u32 addr = odd_from + word * 2;
+                    if ((odd_blits == nullptr || !odd_blits->unwritten(addr, value)) &&
+                        !memory.read_word(addr, value)) {
+                        value = 0;
+                    }
+                    second->data[plane][word] = value;
+                }
+            }
+        }
         u32 step = fetch.words * 2;
         if (add_modulo) {
             step += static_cast<u32>(
@@ -248,6 +294,18 @@ FetchedPlanes fetch_planes(const CopperMemory& memory, const BlitShadow* shadow,
         chips.set_bplpt(plane, at + step);
     }
     return done;
+}
+
+[[gnu::always_inline]] inline FetchedPlanes fetch_planes(
+    const CopperMemory& memory, const BlitShadow* shadow, CustomChips& chips, u32 line,
+    BitplaneLine& out, bool add_modulo = true, const u16* distances = nullptr,
+    BitplaneLine* second = nullptr) {
+    if (second != nullptr && distances != nullptr) {
+        return fetch_planes_impl<true>(memory, shadow, chips, line, out, add_modulo, distances,
+                                       second);
+    }
+    return fetch_planes_impl<false>(memory, shadow, chips, line, out, add_modulo, nullptr,
+                                    nullptr);
 }
 
 // The border of line as the registers stand: blanked under BRDRBLNK, the
@@ -322,6 +380,11 @@ void CopperBeam::start(const CopperMemory& memory, CustomChips& chips,
     beam_frame_ = frame;
     released_at_ = ~0ull;
     cap_ = ~0ull;
+    field_mark_ = 0;
+    for (u16& distance : plane_distance_) {
+        distance = 0;
+    }
+    clear_pairs(out);
     out.lines = static_cast<u32>(end_ / kLineClocks);
     out.instructions = 0;
     out.taken_even = 0;
@@ -593,7 +656,14 @@ CopperBeam::Step CopperBeam::move(u32 reg, u16 value) {
         pos_ < late_before_) {
         return Step::Next;
     }
+    if (honour_marks_ && reg == kFieldMarkRegister) {
+        field_mark_ = value;
+        return Step::Next;
+    }
     chips_->write_word(reg, value, frame_);
+    if (reg >= CustomChips::BPL1PTH && reg <= CustomChips::BPL8PTL) {
+        plane_distance_[(reg - CustomChips::BPL1PTH) / 4] = field_mark_;
+    }
     note_pointer_write(reg);
     if (reg == CustomChips::INTREQ && (value & CustomChips::kSetClear) != 0) {
         const u16 intena = chips_->intena();
@@ -727,8 +797,17 @@ void CopperBeam::fetch_line(u32 line, bool started) {
         slot_fetch_ = PlaneFetch{};
         return;
     }
-    const FetchedPlanes fetched =
-        fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line], false);
+    FetchedPlanes fetched{};
+    if (honour_marks_) {
+        fetched = fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line], false,
+                               plane_distance_, &out_->odd[line]);
+        if (fetched.paired) {
+            out_->paired[line] = true;
+            out_->laced = true;
+        }
+    } else {
+        fetched = fetch_planes(memory_, shadow_, *chips_, line, out_->bitplanes[line], false);
+    }
     busy_ = fetched.clocks;
     slot_line_ = line;
     slot_fetch_ = fetched.planes != 0 ? plane_fetch(*chips_) : PlaneFetch{};
@@ -793,6 +872,9 @@ void CopperBeam::retake_line_palette() {
         blank_to_ = at;
     }
     take_line_palette(*chips_, planes);
+    if (out_->paired[line]) {
+        take_line_palette(*chips_, out_->odd[line]);
+    }
 }
 
 bool CopperMemory::read_word(u32 addr, u16& out) const {
@@ -875,6 +957,7 @@ void static_copper_frame(const CopperMemory& memory, CustomChips& chips,
                          const StandardTiming& timing, CopperFrame& out) {
     const u32 lines =
         timing.lines_per_frame < kCopperMaxLines ? timing.lines_per_frame : kCopperMaxLines;
+    clear_pairs(out);
     out.lines = lines;
     out.instructions = 0;
     out.taken_even = 0;

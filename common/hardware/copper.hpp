@@ -118,6 +118,17 @@ struct CopperFrame {
     CopperLine line[kCopperMaxLines];
     BitplaneLine bitplanes[kCopperMaxLines];
     SpriteLine sprites[kCopperMaxLines];
+    // The field 1 rows of paired lines: paired marks the lines whose fetch
+    // filled a second row, laced that the frame had any.
+    bool paired[kCopperMaxLines]{};
+    bool laced = false;
+    BitplaneLine odd[kCopperMaxLines];
+
+    // A line's picture for field 0 or 1: the odd row of a paired line for
+    // field 1, the line itself otherwise.
+    const BitplaneLine& field_planes(u32 line, u32 field) const {
+        return field == 1 && paired[line] ? odd[line] : bitplanes[line];
+    }
 };
 
 // Whether a program that owns INTENA takes the vertical blank with a handler
@@ -166,6 +177,10 @@ public:
     // none for memory as it is. Beam time counts this frame's colour clocks
     // from frame times the frame's length.
     void see_blits(BlitShadow* shadow) { shadow_ = shadow; }
+    // Whether a MOVE to register 0x1FE is kept as the distance between a
+    // line's even and odd rows, and writes to BPLxPTH or BPLxPTL give their
+    // plane that distance. None until set; start keeps it.
+    void honour_field_marks(bool on) { honour_marks_ = on; }
     // The INTREQ bits whose request a processor serves with a handler: a
     // MOVE that sets one while INTENA enables it, and INTEN too, has the
     // copper and the fetches wait right after it, until release. The
@@ -286,6 +301,9 @@ private:
     u64 released_at_ = ~0ull;
     // Where cap_at stops the copper in its frame, ~0 for nowhere.
     u64 cap_ = ~0ull;
+    bool honour_marks_ = false;
+    u16 field_mark_ = 0;
+    u16 plane_distance_[CustomChips::kBitplanes]{};
 };
 
 // A handler of a chip interrupt that polls the beam for a place, to change
@@ -457,10 +475,10 @@ constexpr bool keeps_drawing(u64 spent_us, u32 looked, u32 due, DrawPace pace) {
     return spent_us < pace.floor_us || (looked < due && spent_us < pace.ceiling_us);
 }
 
-// The window's lines as last drawn, to tell which a new frame changes.
+// The window's rows as last drawn, to tell which a new frame changes.
 class WindowTracker {
 public:
-    static constexpr u32 kMaxRows = kCopperMaxLines;
+    static constexpr u32 kMaxRows = 2 * kCopperMaxLines;
 
     // Everything is to be drawn again.
     void invalidate();
