@@ -417,7 +417,7 @@ void GraphicsNatives::obtain_pen(void* ctx, Machine& m) {
     constexpr u32 kNoSetColor = 2;
     const u32 map = m.cpu.a[0];
     const ColorMapTables t = colormap_tables(b, map);
-    const u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
+    const u32 count = std::min(drawn_colours(m, map, t), Graphics::kPens);
     const u32 flags = m.cpu.d[4];
     const bool exclusive = (flags & kExclusive) != 0;
     i32 pen = -1;
@@ -472,7 +472,7 @@ void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
     constexpr u32 kMostNear = 255;
     const u32 map = m.cpu.a[0];
     const ColorMapTables t = colormap_tables(b, map);
-    const u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
+    const u32 count = std::min(drawn_colours(m, map, t), Graphics::kPens);
     const u32 r = m.cpu.d[1];
     const u32 gr = m.cpu.d[2];
     const u32 bl = m.cpu.d[3];
@@ -511,17 +511,17 @@ void GraphicsNatives::obtain_best_pen(void* ctx, Machine& m) {
 }
 
 // FindColor(cm A3, r D1, g D2, b D3, maxpen D4): the closest pen up to
-// maxpen, or of the whole map when maxpen is -1. Nothing is obtained.
+// maxpen, or of those that can be drawn with when maxpen is -1. Nothing is
+// obtained.
 void GraphicsNatives::find_color(void* ctx, Machine& m) {
     Graphics& g = of(ctx);
     Bus b(m);
     const u32 map = m.cpu.a[3];
     const ColorMapTables t = colormap_tables(b, map);
-    u32 count = t.limit < Graphics::kPens ? t.limit : Graphics::kPens;
     const u32 max_pen = m.cpu.d[4];
-    if (max_pen != 0xFFFFFFFF && max_pen + 1 < count) {
-        count = max_pen + 1;
-    }
+    const u32 count = max_pen == 0xFFFFFFFF ? drawn_colours(m, map, t)
+                      : max_pen < t.limit   ? max_pen + 1
+                                            : t.limit;
     const i32 pen =
         nearest_pen(g, map, t.limit, count, m.cpu.d[1], m.cpu.d[2], m.cpu.d[3], PenSet::All);
     native::set_result(m, pen < 0 ? 0 : static_cast<u32>(pen));

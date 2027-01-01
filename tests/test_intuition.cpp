@@ -524,7 +524,7 @@ void open_screen_builds_struct_bitmap_and_colormap() {
     CHECK_EQ(r.get16(vp + vp_DWidth), 640u);
     CHECK_EQ(r.get16(vp + vp_DHeight), 400u);
     CHECK_EQ(r.get8(map + cm_Type), COLORMAP_TYPE_V39);
-    CHECK_EQ(r.get16(map + cm_Count), 4u);
+    CHECK_EQ(r.get16(map + cm_Count), 32u);
     const u32 colors = r.get32(map + cm_ColorTable);
     const u32 low_colors = r.get32(map + cm_LowColorBits);
     CHECK(colors != 0);
@@ -1910,7 +1910,7 @@ void open_screen_depth8_sets_default_and_chrome_palettes() {
     const u32 depth3 = open_new(r, kNewScreen);
     CHECK(depth3 != 0);
     const u32 map3 = r.get32(depth3 + sc_ViewPort + vp_ColorMap);
-    CHECK_EQ(r.get16(map3 + cm_Count), 8u);
+    CHECK_EQ(r.get16(map3 + cm_Count), 32u);
     CHECK_EQ(colormap_rgb24(r, map3, 0), 0xAAAAAAu);
     CHECK_EQ(colormap_rgb24(r, map3, 7), 0xFFA997u);
     r.cpu().a[0] = depth3;
@@ -10745,7 +10745,7 @@ void open_workbench_rebuilds_the_screen_for_the_mode_of_the_prefs() {
     CHECK_EQ(r.get16(vp + vp_DHeight), 512u);
     CHECK_EQ(vp_mode_id(r, screen), kModePalHiresLace);
     CHECK_EQ(r.intuition.screen_mode_id(screen), kModePalHiresLace);
-    CHECK_EQ(r.get16(r.get32(vp + vp_ColorMap) + cm_Count), 16u);
+    CHECK_EQ(r.get16(r.get32(vp + vp_ColorMap) + cm_Count), 32u);
     CHECK_EQ(r.get16(info + dri_Depth), 4u);
     CHECK_EQ(r.display.mode_width, 640u);
     CHECK_EQ(r.display.mode_height, 512u);
@@ -11031,7 +11031,7 @@ void shallow_screens_draw_the_chrome_in_the_classic_pens() {
         put_new_screen(r, kNewScreen, 640, 400, depth, 0, 1, 0);
         const u32 screen = open_new(r, kNewScreen);
         CHECK(screen != 0);
-        CHECK_EQ(r.get16(r.get32(screen + sc_ViewPort + vp_ColorMap) + cm_Count), 1u << depth);
+        CHECK_EQ(r.get16(r.get32(screen + sc_ViewPort + vp_ColorMap) + cm_Count), 32u);
 
         put_prop_info(r, kProp1, AUTOKNOB | FREEVERT, 0, 0, MAXBODY, MAXBODY / 4);
         put_gadget(r, kGad1, 0, 20, 20, 12, 40, 0, 0, GTYP_PROPGADGET, kProp1);
@@ -17285,6 +17285,17 @@ u32 screens_list_moves(GfxRig& r, u32 reg, u32 value) {
     return 0;
 }
 
+// Whether the screens' copper list makes the move on any line.
+bool screens_list_makes(GfxRig& r, u32 reg, u32 value) {
+    const u32 list = r.graphics.system_cop2_list();
+    for (u32 i = 0; i < 1000 && r.get32(list + i * 4) != 0xFFFFFFFE; ++i) {
+        if (r.get32(list + i * 4) == (reg << 16 | value)) {
+            return list != r.graphics.system_view_list();
+        }
+    }
+    return false;
+}
+
 // A UCopList that the chip set has to show, for the move in mid line.
 u32 mid_line_ucop(GfxRig& r, u32 reg, u32 value) {
     const u32 ucl = new_ucop(r, 4);
@@ -17683,7 +17694,7 @@ void a_dual_playfield_screen_uses_the_chip_set() {
     const u32 screen = copper_screen(r, 400, kViewHires | kViewLace, 4);
     const u32 vp = screen + sc_ViewPort;
     CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 4u);
-    CHECK_EQ(r.get16(r.get32(vp + vp_ColorMap) + cm_Count), 16u);
+    CHECK_EQ(r.get16(r.get32(vp + vp_ColorMap) + cm_Count), 32u);
     attach_second_playfield(r, screen, 400);
     const auto set_dual = [&](bool on) {
         r.put16(vp + vp_Modes, kViewHires | kViewLace | (on ? kDualPlayfield : 0));
@@ -17735,6 +17746,59 @@ void a_dual_playfield_screen_returns_to_its_row_table() {
     close_copper_screen(r, screen);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     CHECK(display.table == nullptr);
+}
+
+// A screen of few planes has the colours of a second playfield too, and the
+// pens a program is given are still those its pixels can have.
+void a_shallow_screen_has_colours_past_its_pens() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    constexpr u32 kColor09 = 0x192;
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires, 2);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 map = r.get32(vp + vp_ColorMap);
+    attach_second_playfield(r, screen, 200, 2);
+    r.put16(vp + vp_Modes, kViewHires | kDualPlayfield);
+    rethink(r);
+    CHECK(!screens_list_makes(r, kColor09, 0x1A3));
+    r.cpu().a[0] = vp;
+    r.cpu().d[0] = 9;
+    r.cpu().d[1] = 0x1;
+    r.cpu().d[2] = 0xA;
+    r.cpu().d[3] = 0x3;
+    CHECK_EQ(r.call(Base::Graphics, graphics_lvo::SetRGB4), ExitReason::Halt);
+    CHECK(screens_list_makes(r, kColor09, 0x1A3));
+    CHECK_EQ(colormap_rgb24(r, map, 9), 0x11AA33u);
+    const auto find = [&](u32 max_pen) {
+        r.cpu().a[3] = map;
+        r.cpu().d[1] = 0x11111111;
+        r.cpu().d[2] = 0xAAAAAAAA;
+        r.cpu().d[3] = 0x33333333;
+        r.cpu().d[4] = max_pen;
+        return r.result(Base::Graphics, graphics_lvo::FindColor);
+    };
+    CHECK(find(0xFFFFFFFF) < 4);
+    CHECK_EQ(find(31), 9u);
+    const auto obtain = [&](u32 pen) {
+        r.cpu().a[0] = map;
+        r.cpu().d[0] = pen;
+        r.cpu().d[1] = 0x11111111;
+        r.cpu().d[2] = 0xAAAAAAAA;
+        r.cpu().d[3] = 0x33333333;
+        r.cpu().d[4] = 0;
+        return r.result(Base::Graphics, graphics_lvo::ObtainPen);
+    };
+    CHECK_EQ(obtain(9), 0xFFFFFFFFu);
+    r.cpu().a[0] = map;
+    r.cpu().a[1] = 0;
+    r.cpu().d[1] = 0x11111111;
+    r.cpu().d[2] = 0xAAAAAAAA;
+    r.cpu().d[3] = 0x33333333;
+    const u32 best = r.result(Base::Graphics, graphics_lvo::ObtainBestPenA);
+    CHECK(best < 4 || best == 0xFFFFFFFF);
+    close_copper_screen(r, screen);
 }
 
 // A program may free its second RasInfo or never set it: other programs'
@@ -18349,6 +18413,7 @@ int main() {
     a_laced_screen_returns_to_its_table_behind_a_full_screen();
     a_dual_playfield_screen_uses_the_chip_set();
     a_dual_playfield_screen_returns_to_its_row_table();
+    a_shallow_screen_has_colours_past_its_pens();
     a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");

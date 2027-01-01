@@ -50,6 +50,13 @@
 
 namespace hombre {
 
+// Colour entry, 0 to 15, as RGB4 where no program gave one: eight full ones,
+// black, red, green, yellow, blue, magenta, cyan and white, and eight darker.
+inline constexpr u16 kDefaultViewColours[16] = {
+    0x000, 0xF00, 0x0F0, 0xFF0, 0x00F, 0xF0F, 0x0FF, 0xFFF,
+    0x444, 0x800, 0x080, 0x880, 0x008, 0x808, 0x088, 0xAAA,
+};
+
 class Exec;
 class Intuition;
 struct RomFont;

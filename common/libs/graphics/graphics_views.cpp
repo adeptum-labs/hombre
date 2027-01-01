@@ -98,11 +98,6 @@ constexpr i32 kAutoTop = 0x7FFFFFFF;      // build_vport_at takes ViewPort's top
 // little behind the clock.
 constexpr u64 kRetiredFrames = 2;
 
-// The colours of a ViewPort without a ColorMap: eight full ones, black,
-// red, green, yellow, blue, magenta, cyan and white, and eight darker.
-constexpr u16 kDefaultColours[16] = {0x000, 0xF00, 0x0F0, 0xFF0, 0x00F, 0xF0F, 0x0FF, 0xFFF,
-                                     0x444, 0x800, 0x080, 0x880, 0x008, 0x808, 0x088, 0xAAA};
-
 i32 sword(Bus& b, u32 addr) {
     return static_cast<i16>(b.r16(addr));
 }
@@ -644,7 +639,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
                 for (u32 i = 0; i < count; ++i) {
                     out.move(CustomChips::COLOR00 + i * 2,
                              t.ok ? b.r16(table + (bank + i) * 2)
-                                  : kDefaultColours[(bank + i) % 16]);
+                                  : kDefaultViewColours[(bank + i) % 16]);
                 }
             }
         }

@@ -189,9 +189,6 @@ _start:
         movea.l %d0,%a2
         tst.l   %d0
         beq.w   fail
-        move.l  sc_ViewPort+vp_ColorMap(%a2),%d0
-        lea     screen_map_old(%pc),%a0
-        move.l  %d0,(%a0)
 
 | Playfield 1: value 0 is transparent, 1, 2 and 3 show.
         lea     first_bitmap(%pc),%a0
@@ -251,15 +248,7 @@ _start:
         move.l  %a1,ri_Next(%a0)
         ori.w   #DUALPF,sc_ViewPort+vp_Modes(%a2)
 
-| A ColorMap large enough for playfield 2's colours at 9-11.
-        moveq   #16,%d0
-        movea.l %a3,%a6
-        jsr     GetColorMap(%a6)
-        tst.l   %d0
-        beq.w   fail
-        lea     screen_map_new(%pc),%a0
-        move.l  %d0,(%a0)
-        move.l  %d0,sc_ViewPort+vp_ColorMap(%a2)
+| The screen's own ColorMap has playfield 2's colours at 9-11 as well.
         lea     sc_ViewPort(%a2),%a0
         lea     colours(%pc),%a1
         moveq   #COLOUR_COUNT,%d0
@@ -410,8 +399,8 @@ no_own_resources:
         clr.l   ri_Next(%a0)
         clr.l   ri_BitMap(%a0)
 
-| Restore the screen before closing it: no next playfield, no DUALPF, its
-| own ColorMap and unscrolled offsets again.
+| Restore the screen before closing it: no next playfield, no DUALPF and
+| unscrolled offsets again.
         move.l  %a2,%d0
         beq.w   no_screen
         move.l  sc_ViewPort+vp_RasInfo(%a2),%a0
@@ -422,12 +411,6 @@ no_own_resources:
         clr.w   ri_RyOffset(%a0)
 no_screen_ras:
         andi.w  #DUALPF_CLEAR_MASK,sc_ViewPort+vp_Modes(%a2)
-        lea     screen_map_old(%pc),%a0
-        movea.l (%a0),%a1
-        move.l  %a1,%d0
-        beq.w   no_old_screen_map
-        move.l  %a1,sc_ViewPort+vp_ColorMap(%a2)
-no_old_screen_map:
         move.l  %a4,%d0
         beq.w   no_screen_rethink
         movea.l %a4,%a6
@@ -451,19 +434,6 @@ no_screen_delay:
         jsr     Delay(%a6)
 no_screen_rethink:
 no_screen:
-        move.l  %a3,%d0
-        beq.w   no_graphics_free
-        movea.l %a3,%a6
-        lea     screen_map_new(%pc),%a0
-        movea.l (%a0),%a1
-        move.l  %a1,%d0
-        beq.w   no_new_screen_map
-        movea.l %a1,%a0
-        jsr     FreeColorMap(%a6)
-        lea     screen_map_new(%pc),%a0
-        clr.l   (%a0)
-no_new_screen_map:
-no_graphics_free:
         movea.l 4.w,%a6
         lea     second_ras(%pc),%a0
         movea.l (%a0),%a1
@@ -612,8 +582,6 @@ first_bitmap:   .long   0
 second_mem:     .long   0
 second_bitmap:  .long   0
 second_ras:     .long   0
-screen_map_old: .long   0
-screen_map_new: .long   0
 own_map:        .long   0
 own_shown:      .long   0
 view:           .long   0, 0, 0, 0, 0

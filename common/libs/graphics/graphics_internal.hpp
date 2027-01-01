@@ -156,6 +156,21 @@ inline ColorMapTables colormap_tables(Bus& b, u32 map) {
     return t;
 }
 
+// The colours of the map that pixels can have: a screen's map holds at
+// least 32, more than its planes reach when it has fewer than five.
+inline u32 drawn_colours(Machine& m, u32 map, const ColorMapTables& t) {
+    Bus b(m);
+    b.leave_run();
+    const u32 vp = map != 0 ? b.r32(map + ndk::cm_vp) : 0;
+    if (vp == 0 || b.r32(vp + ndk::vp_ColorMap) != map) {
+        return t.limit;
+    }
+    const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
+    const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
+    const u32 depth = bitmap != 0 ? b.r8(bitmap + ndk::bm_Depth) : 0;
+    return b.ok() && depth != 0 && depth < 8 ? std::min(t.limit, 1u << depth) : t.limit;
+}
+
 inline void fill_span(Bus& b, const View& v, i32 y, i32 x0, i32 x1, u32 pen, Rect& dirty) {
     if (x1 < x0) {
         return;

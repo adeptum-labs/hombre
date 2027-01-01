@@ -629,7 +629,7 @@ text_blend::Cache* Graphics::blend_for(u32 bitmap_addr, u32 depth) {
     if (!t.ok || t.limit == 0) {
         return nullptr;
     }
-    const u32 count = t.limit < 256 ? t.limit : 256;
+    const u32 count = drawn_colours(*machine_, map, t);
     u8 rgb[256][3]{};
     for (u32 pen = 0; pen < count; ++pen) {
         if (!color_of(map, pen, rgb[pen][0], rgb[pen][1], rgb[pen][2])) {

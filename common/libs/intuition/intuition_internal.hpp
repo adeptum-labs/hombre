@@ -205,8 +205,13 @@ inline void write_top_pens(Bus& b, u32 depth, u32 colors, u32 low_colors, const 
     }
 }
 
+// The fewest colours a screen's ColorMap holds: a screen of few planes has
+// more than its pixels reach, for a second playfield and for sprites.
+inline constexpr u32 kLeastColours = 32;
+
 // Writes the colours of a screen of depth planes: the default palette, with
-// the pens prefs_set names, when there is one, taking their colours from prefs.
+// the pens prefs_set names, when there is one, taking their colours from
+// prefs, and past the pens the colours of a ViewPort without a ColorMap.
 inline void write_default_palette(Bus& b, u32 depth, u32 colors, u32 low_colors, const bool* prefs_set,
                            const u32* prefs) {
     for (u32 i = 0; i < (1u << depth); ++i) {
@@ -219,6 +224,10 @@ inline void write_default_palette(Bus& b, u32 depth, u32 colors, u32 low_colors,
         b.w16(low_colors + i * 2, ((r8 & 0xF) << 8) | ((g8 & 0xF) << 4) | (b8 & 0xF));
     }
     write_top_pens(b, depth, colors, low_colors, prefs_set);
+    for (u32 i = 1u << depth; i < kLeastColours; ++i) {
+        b.w16(colors + i * 2, kDefaultViewColours[i % 16]);
+        b.w16(low_colors + i * 2, kDefaultViewColours[i % 16]);
+    }
 }
 
 // The default monitor is the machine's own: a PAL monitor on a PAL machine,

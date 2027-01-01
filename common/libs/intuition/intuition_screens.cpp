@@ -891,7 +891,7 @@ bool Intuition::ScreenBuffers::size(u32 width_, u32 height, u32 depth, Surface s
     }
     bytes_per_row = static_cast<u32>(row_bytes);
     plane_bytes = static_cast<u32>(bytes);
-    color_bytes = (1u << depth) * 2;
+    color_bytes = std::max(1u << depth, kLeastColours) * 2;
     return true;
 }
 
@@ -976,7 +976,7 @@ bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,
     if (!attached) {
         return false;
     }
-    b.w16(map + ndk::cm_Count, 1u << depth);
+    b.w16(map + ndk::cm_Count, std::max(1u << depth, kLeastColours));
     b.w32(map + ndk::cm_ColorTable, colors);
     b.w32(map + ndk::cm_LowColorBits, low_colors);
     return true;
