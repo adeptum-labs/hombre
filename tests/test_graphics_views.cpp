@@ -721,6 +721,71 @@ void a_hires_dual_playfield_has_a_wider_fetch() {
     CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
 }
 
+// One fetch shows every pair of offsets the delays and the fetched words can
+// tell apart, for windows that start and end within a fetch and at its edge.
+void dual_playfields_scroll_by_any_two_offsets() {
+    const struct {
+        Chipset set;
+        u32 modes;
+        u32 depth;
+        i32 second;
+    } cases[] = {
+        {Chipset::Ocs, 0, 3, 3},     {Chipset::Ecs, 0, 3, 2},
+        {Chipset::Aga, 0, 4, 4},     {Chipset::Ocs, kHires, 2, 2},
+        {Chipset::Aga, kHires, 2, 2}, {Chipset::Aga, kHires, 4, 4},
+    };
+    const struct {
+        i32 dx;
+        u32 width;
+    } windows[] = {{0, 320}, {0, 310}, {5, 290}, {0, 360}};
+    for (const auto& c : cases) {
+        const u32 scale = (c.modes & kHires) != 0 ? 2 : 1;
+        ViewRig r(c.set);
+        Shape shape{.height = 2, .modes = c.modes | kDual, .depth = c.depth,
+                    .bitmap_width = 448 * scale, .bitmap_height = 4,
+                    .second_depth = c.second, .second_ry = 1,
+                    .second_bitmap_width = 416 * scale, .second_bitmap_height = 4};
+        r.add(0, shape);
+        for (const auto& window : windows) {
+            shape.dx = window.dx * static_cast<i32>(scale);
+            shape.width = window.width * scale;
+            r.put16(r.vp(0) + ndk::vp_DxOffset, static_cast<u32>(shape.dx));
+            r.put16(r.vp(0) + ndk::vp_DWidth, shape.width);
+            u32 bad = 0;
+            for (i32 one = 0; one < 16; ++one) {
+                for (i32 two = 0; two < 16; ++two) {
+                    shape.rx = (one + 16) * static_cast<i32>(scale);
+                    shape.second_rx = (two + 16) * static_cast<i32>(scale);
+                    r.put16(kRasInfo + ndk::ri_RxOffset, static_cast<u32>(shape.rx));
+                    r.put16(kSecondRasInfo + ndk::ri_RxOffset,
+                            static_cast<u32>(shape.second_rx));
+                    r.show(1);
+                    bad += r.wrong_dual(0, shape, 0, 2) != 0 ? 1 : 0;
+                }
+            }
+            CHECK_EQ(bad, 0u);
+        }
+    }
+}
+
+// Left of the first fetch the chips allow, the window opens with the first
+// playfield that has pixels, whichever that is.
+void dual_playfields_open_with_the_first_pixels() {
+    for (const bool first : {true, false}) {
+        ViewRig r(Chipset::Ecs);
+        const Shape shape{.dx = -96, .height = 2, .modes = kDual, .depth = 2,
+                          .rx = first ? 16 : 3, .bitmap_width = 448, .bitmap_height = 2,
+                          .second_depth = 2, .second_rx = first ? 3 : 16,
+                          .second_bitmap_width = 448, .second_bitmap_height = 2};
+        r.add(0, shape);
+        r.show(1);
+        CHECK_EQ(list_move_count(r, CustomChips::DDFSTRT, 0x18), 1u);
+        const u32 delays = first ? 0xD0 : 0x0D;
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON1, delays), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::DIWSTRT, 0x2C41), 1u);
+    }
+}
+
 // A laced dual playfield ViewPort gives each playfield's planes the stride
 // of its own bitmap before its pointers.
 void a_laced_dual_playfield_shows_both_rows() {
@@ -2533,6 +2598,8 @@ int main() {
     a_dual_playfield_viewport_has_both_playfields();
     dual_playfields_show_both_bitmaps();
     a_hires_dual_playfield_has_a_wider_fetch();
+    dual_playfields_scroll_by_any_two_offsets();
+    dual_playfields_open_with_the_first_pixels();
     a_laced_dual_playfield_shows_both_rows();
     dual_playfield_depth_pairs_are_refused();
     dual_modes_without_a_second_bitmap_are_single();

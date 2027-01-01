@@ -532,7 +532,8 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
             align_start(pf2);
             words = std::max(pf1.words, pf2.words);
             ddf_stop = ddf_start + (words / words_per_unit - 1) * 8;
-            fetch_left = std::max(pf1.left, pf2.left);
+            // Before its first pixel a playfield lets the other one show.
+            fetch_left = std::min(pf1.left, pf2.left);
         }
         const u32 align = (2u << f) - 1;
         const i32 modulo = bytes_per_row * step - static_cast<i32>(words) * 2;
