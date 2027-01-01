@@ -324,6 +324,7 @@ void Exec::end_program(u32 task) {
     if (p != nullptr && p->doomed) {
         drop_timer_requests_of(tasks_[id].task_addr);
     }
+    drop_copper_servers_of(program);
     release_holds(native::guest_address(*m_, tasks_[id].task_addr), program);
     settle_program(program);
     private_enter(sched_.current());

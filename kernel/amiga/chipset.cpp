@@ -505,6 +505,29 @@ u32 chip_line_writes(void*) {
     return __atomic_load_n(&interrupt_writes, __ATOMIC_ACQUIRE);
 }
 
+// A server chain's line goes on or off, or its request was served: the
+// register changes under the copper's lock and the write counts as the
+// processor's. The system restores system_intena when a program that took
+// INTENA ends, so the line has to be in it while no program owns INTENA.
+void chip_lines_enable(void*, u16 lines, bool on) {
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    CustomChips& chips = amiga_hardware.custom();
+    chips.write_word(CustomChips::INTENA,
+                     static_cast<u16>(on ? lines | CustomChips::kSetClear : lines));
+    if (interrupt_owner == 0) {
+        system_intena = chips.intena();
+    }
+    __atomic_fetch_add(&interrupt_writes, 1u, __ATOMIC_RELEASE);
+    copper_beam_lock.unlock(saved);
+}
+
+void chip_lines_clear(void*, u16 lines) {
+    const u64 saved = copper_beam_lock.lock(this_cpu().cpu_id);
+    amiga_hardware.custom().write_word(CustomChips::INTREQ, lines);
+    __atomic_fetch_add(&interrupt_writes, 1u, __ATOMIC_RELEASE);
+    copper_beam_lock.unlock(saved);
+}
+
 // exec is about to call the handlers of lines, or, with 0, they returned.
 // A copper that waits at one of their requests runs on, and the handlers
 // read the beam from there on, as if they had come as soon as the chips'
@@ -1602,7 +1625,8 @@ CiaResource::Host cia_host() {
 
 Exec::ChipLines chip_lines() {
     return Exec::ChipLines{&chip_line_requests, &chip_lines_due_us, &enter_chip_lines,
-                           &chip_line_writes,   nullptr,            &chip_lines_serving};
+                           &chip_line_writes,   nullptr,            &chip_lines_serving,
+                           &chip_lines_enable,  &chip_lines_clear};
 }
 
 bool pace_running_task(void*) {

@@ -34,9 +34,12 @@ namespace {
 
 // The interrupts with server chains: PORTS, COPER, VERTB, EXTER and NMI.
 constexpr u32 kServerInterrupts[] = {3, 4, 5, 13, 15};
+constexpr u32 kIntCoper = 4;
 // struct Interrupt: its Node, then is_Data and is_Code.
 constexpr u32 kIsData = 14;
 constexpr u32 kIsCode = 18;
+// The Z bit of the condition codes in SR.
+constexpr u16 kZeroFlag = 0x0004;
 // The tasks that run interrupt code: each Task with its name after it, its
 // stack, the signal that wakes it, and the blocks a server may run before
 // it is taken off its chain.
@@ -153,6 +156,24 @@ u32 Exec::server_chain(u32 num, bool make) {
         }
     }
     return server_lists_ + index * LH_SIZE;
+}
+
+bool Exec::server_chain_has_server(u32 num) const {
+    if (server_lists_ == 0 || m_ == nullptr) {
+        return false;
+    }
+    u32 index = 0;
+    while (index < sizeof kServerInterrupts / sizeof kServerInterrupts[0] &&
+           kServerInterrupts[index] != num) {
+        ++index;
+    }
+    if (index == sizeof kServerInterrupts / sizeof kServerInterrupts[0]) {
+        return false;
+    }
+    u32 head = 0;
+    u32 succ = 0;
+    return m_->mem.read32(server_lists_ + index * LH_SIZE + LH_HEAD, head) &&
+           m_->mem.read32(head + LN_SUCC, succ) && succ != 0;
 }
 
 u32 Exec::start_interrupt_task(const char* name, void (*body)(void*), u32& stack_top) {
@@ -334,6 +355,34 @@ void Exec::give_back_vectors_of(u32 task) {
                 .text(" given back for an ended program").send();
         }
     }
+    drop_copper_servers_of(program_of(task));
+}
+
+// Takes off the copper's servers whose Interrupt lies in memory the ended
+// program holds: its memory goes with it.
+void Exec::drop_copper_servers_of(u32 program) {
+    const u32 list = program != 0 ? server_chain(kIntCoper, false) : 0;
+    if (list == 0) {
+        return;
+    }
+    Bus b(*m_);
+    bool removed = false;
+    u32 node = b.r32(list + LH_HEAD);
+    for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            break;
+        }
+        if (program_holds(program, node)) {
+            remove(b, node);
+            removed = true;
+        }
+        node = succ;
+    }
+    if (removed && !server_chain_has_server(kIntCoper)) {
+        update_vector_lines();
+        set_copper_line(false);
+    }
 }
 
 void Exec::update_vector_lines() {
@@ -344,6 +393,9 @@ void Exec::update_vector_lines() {
             m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) && code != 0) {
             lines = static_cast<u16>(lines | (1u << line));
         }
+    }
+    if (vector_holds_[kIntCoper].count == 0 && server_chain_has_server(kIntCoper)) {
+        lines = static_cast<u16>(lines | (1u << kIntCoper));
     }
     __atomic_store_n(&vector_lines_, lines, __ATOMIC_RELEASE);
 }
@@ -367,8 +419,15 @@ u16 Exec::servable_lines() {
         u32 code = 0;
         u32 handler = 0;
         if ((kVectorLines & bit) == 0 || (stuck_lines_ & bit) != 0 ||
-            kLineLevels[line] <= mask || vector_holds_[line].count == 0 ||
-            !m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) || code == 0) {
+            kLineLevels[line] <= mask) {
+            continue;
+        }
+        if (vector_holds_[line].count == 0) {
+            if (line != kIntCoper || !server_chain_has_server(kIntCoper)) {
+                continue;
+            }
+        } else if (!m_->mem.read32(base_ + IntVects + line * IV_SIZE + kIvCode, code) ||
+                   code == 0) {
             continue;
         }
         // A program that put its own handler in the level's autovector
@@ -443,14 +502,7 @@ bool Exec::calls_vertb_servers(u64 now_us) {
     if (server_lists_ == 0 || m_ == nullptr || interrupts_held_off(now_us)) {
         return false;
     }
-    u32 index = 0;
-    while (kServerInterrupts[index] != kIntVertb) {
-        ++index;
-    }
-    u32 head = 0;
-    u32 succ = 0;
-    return m_->mem.read32(server_lists_ + index * LH_SIZE + LH_HEAD, head) &&
-           m_->mem.read32(head + LN_SUCC, succ) && succ != 0;
+    return server_chain_has_server(kIntVertb);
 }
 
 u64 Exec::vectors_due_us() {
@@ -472,6 +524,76 @@ u64 Exec::interrupts_due_us() {
 void Exec::tell_serving(u16 lines) {
     if (chip_lines_.serving != nullptr) {
         chip_lines_.serving(chip_lines_.ctx, lines);
+    }
+}
+
+void Exec::set_copper_line(bool on) {
+    if (chip_lines_.enable != nullptr) {
+        chip_lines_.enable(chip_lines_.ctx, static_cast<u16>(1u << kIntCoper), on);
+    }
+}
+
+// Calls the servers of the chain at list in their order. A server that
+// does not return is taken off the chain and logged; with stop_on_zero,
+// the first server that returns with Z clear ends the walk.
+bool Exec::call_servers(u32 list, u32 stack_top, bool stop_on_zero, const char* name) {
+    Bus b(*m_);
+    bool removed = false;
+    u32 node = b.r32(list + LH_HEAD);
+    for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
+        const u32 succ = b.r32(node + LN_SUCC);
+        if (!b.ok() || succ == 0) {
+            break;
+        }
+        const u32 code = b.r32(node + kIsCode);
+        const u32 data = b.r32(node + kIsData);
+        if (b.ok() && code != 0 && enter_nested_run()) {
+            const m68k::CpuState saved = m_->cpu;
+            m_->cpu.exit = ExitReason::None;
+            m_->cpu.a[0] = kCustomChips;
+            m_->cpu.a[1] = data;
+            m_->cpu.a[5] = code;
+            m_->cpu.a[6] = base_;
+            m_->cpu.a[7] = stack_top != 0 ? stack_top : saved.a[7];
+            ExitReason why = ExitReason::None;
+            u16 returned_sr = 0;
+            {
+                const GuestRun guest(*this);
+                why = m_->jit->call_guest(code, kServerBlocks, false, &returned_sr);
+            }
+            leave_nested_run();
+            m_->cpu = saved;
+            if (why != ExitReason::Returned) {
+                LogLine().text("exec: took the ").text(name).text(" server at ").hex(node)
+                    .text(" off its chain: ").text(m68k::exit_reason_name(why)).send();
+                remove(b, node);
+                removed = true;
+            } else if (stop_on_zero && (returned_sr & kZeroFlag) == 0) {
+                break;
+            }
+        }
+        node = succ;
+    }
+    return removed;
+}
+
+// Calls the copper's servers, which 3.1 acknowledges after them, and
+// takes the line off when the walk leaves the chain empty.
+void Exec::call_copper_servers() {
+    const u32 list = server_chain(kIntCoper, false);
+    if (list == 0 || m_ == nullptr) {
+        return;
+    }
+    const u16 bit = static_cast<u16>(1u << kIntCoper);
+    tell_serving(bit);
+    const bool removed = call_servers(list, interrupt_stack_top_, true, "copper");
+    if (chip_lines_.clear != nullptr) {
+        chip_lines_.clear(chip_lines_.ctx, bit);
+    }
+    tell_serving(0);
+    if (removed && !server_chain_has_server(kIntCoper)) {
+        update_vector_lines();
+        set_copper_line(false);
     }
 }
 
@@ -497,8 +619,16 @@ void Exec::serve_vectors() {
                 u32 data = 0;
                 u32 node = 0;
                 const u32 entry = base_ + IntVects + line * IV_SIZE;
-                if ((asking & bit) == 0 || kLineLevels[line] != level ||
-                    vector_holds_[line].count == 0 || !m_->mem.read32(entry + kIvCode, code) ||
+                if ((asking & bit) == 0 || kLineLevels[line] != level) {
+                    continue;
+                }
+                if (vector_holds_[line].count == 0) {
+                    if (line == kIntCoper && server_chain_has_server(kIntCoper)) {
+                        call_copper_servers();
+                    }
+                    continue;
+                }
+                if (!m_->mem.read32(entry + kIvCode, code) ||
                     !m_->mem.read32(entry + kIvData, data) ||
                     !m_->mem.read32(entry + kIvNode, node) || code == 0) {
                     continue;
@@ -689,37 +819,7 @@ void Exec::call_vertb_servers(bool others_out) {
     const bool servers_outside = servers_running_;
     servers_running_ = true;
     tell_serving(static_cast<u16>(1u << kIntVertb));
-    u32 node = b.r32(list + LH_HEAD);
-    for (u32 count = 0; b.ok() && count < kMaxServers; ++count) {
-        const u32 succ = b.r32(node + LN_SUCC);
-        if (!b.ok() || succ == 0) {
-            break;
-        }
-        const u32 code = b.r32(node + kIsCode);
-        const u32 data = b.r32(node + kIsData);
-        if (b.ok() && code != 0 && enter_nested_run()) {
-            const m68k::CpuState saved = m_->cpu;
-            m_->cpu.exit = ExitReason::None;
-            m_->cpu.a[0] = kCustomChips;
-            m_->cpu.a[1] = data;
-            m_->cpu.a[5] = code;
-            m_->cpu.a[6] = base_;
-            m_->cpu.a[7] = vertb_stack_top_ != 0 ? vertb_stack_top_ : saved.a[7];
-            ExitReason why = ExitReason::None;
-            {
-                const GuestRun guest(*this);
-                why = m_->jit->call_guest(code, kServerBlocks);
-            }
-            leave_nested_run();
-            m_->cpu = saved;
-            if (why != ExitReason::Returned) {
-                LogLine().text("exec: took the vertical blank server at ").hex(node)
-                    .text(" off its chain: ").text(m68k::exit_reason_name(why)).send();
-                remove(b, node);
-            }
-        }
-        node = succ;
-    }
+    (void)call_servers(list, vertb_stack_top_, false, "vertical blank");
     tell_serving(0);
     // Forbid and Disable do not outlast the chain.
     b.w8(base_ + IDNestCnt, id);

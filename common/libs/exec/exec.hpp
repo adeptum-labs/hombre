@@ -1223,8 +1223,11 @@ public:
     // handler that clears a request clears it, and gives requests as
     // they are then. writes counts the processor's writes to INTENA and
     // INTREQ. serving is told of the lines whose handlers are about to run,
-    // the vertical blank's for its server chain, and then of 0 once they
-    // have returned. Each may be called from any processor.
+    // the vertical blank's and the copper's for their server chains, and
+    // then of 0 once they have returned. enable sets or clears lines in
+    // INTENA and clear clears them in INTREQ, as a server chain's line goes
+    // on or off and after its servers have run. Each may be called from any
+    // processor.
     struct ChipLines {
         u16 (*requests)(void* ctx) = nullptr;
         u64 (*due_us)(void* ctx, u16 lines) = nullptr;
@@ -1232,6 +1235,8 @@ public:
         u32 (*writes)(void* ctx) = nullptr;
         void* ctx = nullptr;
         void (*serving)(void* ctx, u16 lines) = nullptr;
+        void (*enable)(void* ctx, u16 lines, bool on) = nullptr;
+        void (*clear)(void* ctx, u16 lines) = nullptr;
     };
     // helper: sets Hombre up
     void set_chip_lines(const ChipLines& lines);
@@ -1271,6 +1276,9 @@ public:
     // program that ended with its handlers in place: an entry that held one
     // gets the Interrupt it had before back, or the system's.
     void give_back_vectors_of(u32 task);  // helper: scheduler internals
+    // Takes off the copper's servers that lie in memory program holds.
+    // helper: scheduler internals
+    void drop_copper_servers_of(u32 program);
 
     // Writes the vertical blank and power supply rates and the E clock of
     // the video standard the machine runs at into ExecBase.
@@ -2126,6 +2134,20 @@ private:
     // The list of interrupt num's server chain, 0 for an interrupt that has
     // none; with make, the lists are made when there are none yet.
     u32 server_chain(u32 num, bool make);
+    // Whether the server chain of interrupt num holds a server.
+    bool server_chain_has_server(u32 num) const;
+    // Calls the servers of the chain at list, each with A0 the custom
+    // chips, A1 its data, A5 its code and A6 ExecBase, on the stack whose
+    // top is stack_top. A server that does not return is taken off the
+    // chain and logged, name saying which chain it was. With stop_on_zero
+    // the first server that returns with Z clear ends the walk. Returns
+    // whether a server was taken off.
+    bool call_servers(u32 list, u32 stack_top, bool stop_on_zero, const char* name);
+    // Calls the copper's server chain, clears its request afterwards and
+    // takes the line off when the chain is left empty.
+    void call_copper_servers();
+    // Sets or clears the copper's line in INTENA.
+    void set_copper_line(bool on);
     // Starts the vertical blank task, or wakes it for a new server.
     void wake_vertb();
     static void vertb_body(void* arg);

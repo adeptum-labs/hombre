@@ -10547,6 +10547,8 @@ struct FakeLines {
     u32 intreq = 0;
     u32 writes = 0;
     u16 intena = 0;
+    u32 enables = 0;
+    u32 clears = 0;
 };
 
 u16 fake_requests(void* ctx) {
@@ -10565,6 +10567,19 @@ u16 fake_enter(void* ctx, u16) {
 u32 fake_writes(void* ctx) {
     const FakeLines& f = *static_cast<FakeLines*>(ctx);
     return f.r->get32(f.writes);
+}
+
+void fake_enable(void* ctx, u16 lines, bool on) {
+    FakeLines& f = *static_cast<FakeLines*>(ctx);
+    f.intena = on ? static_cast<u16>(f.intena | lines)
+                  : static_cast<u16>(f.intena & ~lines);
+    ++f.enables;
+}
+
+void fake_clear(void* ctx, u16 lines) {
+    FakeLines& f = *static_cast<FakeLines*>(ctx);
+    f.r->put16(f.intreq, f.r->get16(f.intreq) & ~static_cast<u32>(lines));
+    ++f.clears;
 }
 
 // SetIntVector makes an Interrupt the handler of a chip's line and gives the
@@ -10609,7 +10624,8 @@ void set_int_vector_calls_the_handler_of_a_line() {
     r.put32(kWrites, 0);
     FakeLines lines{&r, kIntreq, kWrites, 0xC040};
     g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
-                                          &fake_writes, &lines});
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
     g_exec.set_this_task(kTask);
 
     r.cpu().d[0] = 6;
@@ -10764,7 +10780,8 @@ struct VectorRig {
         r.put16(kIntreq, 0);
         r.put32(kWrites, 0);
         g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
-                                              &fake_writes, &lines});
+                                              &fake_writes, &lines, nullptr, &fake_enable,
+                                              &fake_clear});
     }
 
     u32 set(u32 task, u32 node) {
@@ -10817,7 +10834,8 @@ void serving_brackets_the_handlers_exec_calls() {
     r.put32(kCount, 0);
     g_served = Served{&r, kCount};
     g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
-                                          &fake_writes, &v.lines, &record_serving});
+                                          &fake_writes, &v.lines, &record_serving,
+                                          &fake_enable, &fake_clear});
     CHECK_EQ(v.set(kTask, kNode), VectorRig::kSystemNode);
     CHECK_EQ(g_exec.served_vector_lines(0), 0x0040u);
     r.put16(VectorRig::kIntreq, 0x0040);
@@ -11099,6 +11117,375 @@ void vertical_blank_servers_run_in_priority_order() {
     CHECK_EQ(r.get32(kCounts + 4), 2u);
     // The chain leaves Disable as it found it.
     CHECK_EQ(r.get8(g_exec.exec_base() + IDNestCnt), 0xFFu);
+}
+
+// An Interrupt for AddIntServer at node, with its priority, data and code.
+void put_server(Rig& r, u32 node, i8 pri, u32 data, u32 code) {
+    for (u32 i = 0; i < 22; ++i) {
+        r.put8(node + i, 0);
+    }
+    r.put8(node + LN_TYPE, NT_INTERRUPT);
+    r.put8(node + LN_PRI, static_cast<u8>(pri));
+    r.put32(node + 14, data);
+    r.put32(node + 18, code);
+}
+
+// The first copper server turns its line on and the last one removed turns
+// it off; the other chains leave the line alone.
+void copper_servers_turn_their_line_on_and_off() {
+    Rig r;
+    constexpr u32 kFirst = kData + 0x100;
+    constexpr u32 kSecond = kData + 0x140;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    r.code(kSub, {0x4E75});
+    put_server(r, kFirst, 0, 0, kSub);
+    put_server(r, kSecond, 0, 0, kSub);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC040};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kFirst;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    CHECK_EQ(g_exec.served_vector_lines(0) & 0x0010u, 0x0010u);
+
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kSecond;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kFirst;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kSecond;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+
+    // A vertical blank server leaves INTENA's copper bit as it is.
+    const u32 enables = lines.enables;
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kFirst;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.enables, enables);
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    r.cpu().d[0] = 5;
+    r.cpu().a[1] = kFirst;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.enables, enables);
+}
+
+// A copper request calls its servers by priority with their data in A1,
+// and the request is cleared after the last of them has run.
+void copper_servers_run_by_priority_and_are_acknowledged_after() {
+    Rig r;
+    constexpr u32 kHighNode = kData + 0x100;
+    constexpr u32 kLowNode = kData + 0x140;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    constexpr u32 kHighCount = kData + 0x200;
+    constexpr u32 kLowCount = kData + 0x204;
+    constexpr u32 kHighA1 = kData + 0x208;
+    constexpr u32 kLowA1 = kData + 0x20C;
+    constexpr u32 kHighSeen = kData + 0x210;
+    constexpr u32 kLowSeen = kData + 0x214;
+    constexpr u32 kOrder = kData + 0x218;
+    constexpr u32 kHighCode = kSub;
+    constexpr u32 kLowCode = kSub + 0x40;
+    // ADDQ.L #1,(A1) ; MOVE.L A1,seen ; MOVE.W kIntreq,D0 ;
+    // MOVE.W D0,seenIntreq ; MOVEQ #marker,D0 ; MOVE.L D0,kOrder ;
+    // MOVEQ #0,D0 ; RTS
+    r.code(kHighCode, {0x5291, 0x23C9, 0x0000, static_cast<u16>(kHighA1), 0x3039, 0x0000,
+                       static_cast<u16>(kIntreq), 0x33C0, 0x0000,
+                       static_cast<u16>(kHighSeen), 0x7001, 0x23C0, 0x0000,
+                       static_cast<u16>(kOrder), 0x7000, 0x4E75});
+    r.code(kLowCode, {0x5291, 0x23C9, 0x0000, static_cast<u16>(kLowA1), 0x3039, 0x0000,
+                      static_cast<u16>(kIntreq), 0x33C0, 0x0000,
+                      static_cast<u16>(kLowSeen), 0x7002, 0x23C0, 0x0000,
+                      static_cast<u16>(kOrder), 0x7000, 0x4E75});
+    put_server(r, kLowNode, -5, kLowCount, kLowCode);
+    put_server(r, kHighNode, 10, kHighCount, kHighCode);
+    r.put32(kHighCount, 0);
+    r.put32(kLowCount, 0);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC050};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kLowNode;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kHighNode;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    const u32 list = r.get32(r.base() + IntVects + 4 * IV_SIZE);
+    CHECK(r.walk(list) == (std::vector<u32>{kHighNode, kLowNode}));
+
+    r.put16(kIntreq, 0x0010);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kHighCount), 1u);
+    CHECK_EQ(r.get32(kLowCount), 1u);
+    CHECK_EQ(r.get32(kHighA1), kHighCount);
+    CHECK_EQ(r.get32(kLowA1), kLowCount);
+    CHECK_EQ(r.get32(kOrder), 2u);
+    CHECK_EQ(r.get16(kHighSeen), 0x0010u);
+    CHECK_EQ(r.get16(kLowSeen), 0x0010u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(lines.clears, 1u);
+}
+
+// A copper server that returns with Z clear ends the walk; the vertical
+// blank calls all of its servers whatever Z says.
+void a_copper_server_with_z_clear_ends_the_walk() {
+    Rig r;
+    constexpr u32 kFirst = kData + 0x100;
+    constexpr u32 kStop = kData + 0x140;
+    constexpr u32 kLast = kData + 0x180;
+    constexpr u32 kIntreq = kData + 0x1C0;
+    constexpr u32 kWrites = kData + 0x1C4;
+    constexpr u32 kCounts = kData + 0x200;
+    constexpr u32 kCountCode = kSub;
+    constexpr u32 kStopCode = kSub + 0x40;
+    // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS, and ADDQ.L #1,(A1) ; MOVEQ #1,D0 ; RTS.
+    r.code(kCountCode, {0x5291, 0x7000, 0x4E75});
+    r.code(kStopCode, {0x5291, 0x7001, 0x4E75});
+    put_server(r, kFirst, 10, kCounts, kCountCode);
+    put_server(r, kStop, 5, kCounts + 4, kStopCode);
+    put_server(r, kLast, 0, kCounts + 8, kCountCode);
+    for (u32 i = 0; i < 3; ++i) {
+        r.put32(kCounts + i * 4, 0);
+    }
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC050};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    for (const u32 node : {kLast, kStop, kFirst}) {
+        r.cpu().d[0] = 4;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    }
+    r.put16(kIntreq, 0x0010);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kCounts), 1u);
+    CHECK_EQ(r.get32(kCounts + 4), 1u);
+    CHECK_EQ(r.get32(kCounts + 8), 0u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(lines.clears, 1u);
+
+    for (const u32 node : {kLast, kStop, kFirst}) {
+        r.cpu().d[0] = 4;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    }
+    r.put32(kCounts + 4, 0);
+    r.put32(kCounts + 8, 0);
+    for (const u32 node : {kStop, kLast}) {
+        r.cpu().d[0] = 5;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    }
+    g_exec.call_vertb_servers();
+    CHECK_EQ(r.get32(kCounts + 4), 1u);
+    CHECK_EQ(r.get32(kCounts + 8), 1u);
+    for (const u32 node : {kStop, kLast}) {
+        r.cpu().d[0] = 5;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    }
+}
+
+// A copper server that does not return leaves its chain; if it was the
+// last the line goes off.
+void a_copper_server_that_does_not_return_leaves_its_chain() {
+    Rig r;
+    constexpr u32 kFault = kData + 0x100;
+    constexpr u32 kGood = kData + 0x140;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    constexpr u32 kCount = kData + 0x200;
+    constexpr u32 kGoodCode = kSub;
+    constexpr u32 kFaultCode = kSub + 0x40;
+    r.code(kGoodCode, {0x5291, 0x7000, 0x4E75});
+    r.code(kFaultCode, {0x4AFC});
+    put_server(r, kFault, 10, kCount, kFaultCode);
+    put_server(r, kGood, 0, kCount, kGoodCode);
+    r.put32(kCount, 0);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC040};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kFault;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kGood;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    const u32 list = r.get32(r.base() + IntVects + 4 * IV_SIZE);
+    r.put16(kIntreq, 0x0010);
+    g_lines.clear();
+    ExecTest::serve_interrupts(g_exec);
+    CHECK(logged_containing("exec: took the copper server at"));
+    CHECK(r.walk(list) == std::vector<u32>{kGood});
+    CHECK_EQ(r.get32(kCount), 1u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+
+    // The only server faults and its chain is left empty: the line goes off.
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kGood;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kFault;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    r.put16(kIntreq, 0x0010);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK(r.walk(list).empty());
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+}
+
+// A SetIntVector on the copper's line takes the line from its server chain
+// and gives it back when the vector goes.
+void a_set_int_vector_on_the_copper_wins_over_its_server_chain() {
+    Rig r;
+    constexpr u32 kTask = kData + 0x400;
+    constexpr u32 kServer = kData + 0x100;
+    constexpr u32 kNode = kData + 0x140;
+    constexpr u32 kSystemNode = kData + 0x180;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    constexpr u32 kServerCount = kData + 0x200;
+    constexpr u32 kHandlerCount = kData + 0x204;
+    constexpr u32 kServerCode = kSub;
+    constexpr u32 kHandlerCode = kSub + 0x40;
+    constexpr u32 kSystemCode = kSub + 0x80;
+    r.code(kServerCode, {0x5291, 0x7000, 0x4E75});  // ADDQ.L #1,(A1) ; MOVEQ #0,D0 ; RTS
+    // ADDQ.L #1,(A1) ; CLR.W kIntreq ; RTS
+    r.code(kHandlerCode, {0x5291, 0x4279, 0x0000, static_cast<u16>(kIntreq), 0x4E75});
+    r.code(kSystemCode, {0x4E75});
+    put_server(r, kServer, 0, kServerCount, kServerCode);
+    put_interrupt(r, kNode, kHandlerCount, kHandlerCode);
+    r.put32(kServerCount, 0);
+    r.put32(kHandlerCount, 0);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    const u32 entry = g_exec.exec_base() + IntVects + 4 * IV_SIZE;
+    r.put32(entry, 0x5A5A);
+    r.put32(entry + 4, kSystemCode);
+    r.put32(entry + 8, kSystemNode);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC050};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    const u32 list = r.get32(entry);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+
+    g_exec.set_this_task(kTask);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kSystemNode);
+    CHECK_EQ(r.get32(entry + 8), kNode);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    r.put16(kIntreq, 0x0010);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kHandlerCount), 1u);
+    CHECK_EQ(r.get32(kServerCount), 0u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(lines.clears, 0u);
+
+    // Giving the vector back lets the chain serve the line again.
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kSystemNode;
+    CHECK_EQ(r.exec(exec_lvo::SetIntVector), ExitReason::Halt);
+    CHECK_EQ(r.get32(entry), list);
+    CHECK_EQ(r.get32(entry + 4), kSystemCode);
+    CHECK_EQ(r.get32(entry + 8), kSystemNode);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    r.put16(kIntreq, 0x0010);
+    ExecTest::serve_interrupts(g_exec);
+    CHECK_EQ(r.get32(kServerCount), 1u);
+    CHECK_EQ(r.get32(kHandlerCount), 1u);
+    CHECK_EQ(r.get16(kIntreq), 0u);
+    CHECK_EQ(lines.clears, 1u);
+
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kServer;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    g_exec.set_this_task(0);
+}
+
+// An ended program's copper servers leave their chain; another program's
+// or one outside every program stay.
+void an_ended_program_gives_back_its_copper_servers() {
+    Rig r;
+    FakeHostState host{};
+    g_exec.set_task_host(make_fake_host(host));
+    const u32 boot = make_test_task(r);
+    CHECK(g_exec.begin_program(boot, program_segment(r), true) != 0);
+    constexpr u32 kOther = kData + 0x100;
+    constexpr u32 kIntreq = kData + 0x18C;
+    constexpr u32 kWrites = kData + 0x190;
+    constexpr u32 kCount = kData + 0x200;
+    r.code(kSub, {0x7000, 0x4E75});
+    const u32 mine = program_alloc_mem(r, 32);
+    put_server(r, mine, 5, kCount, kSub);
+    put_server(r, kOther, 0, kCount, kSub);
+    r.put32(kCount, 0);
+    r.put16(kIntreq, 0);
+    r.put32(kWrites, 0);
+    FakeLines lines{&r, kIntreq, kWrites, 0xC040};
+    g_exec.set_chip_lines(Exec::ChipLines{&fake_requests, &fake_due_us, &fake_enter,
+                                          &fake_writes, &lines, nullptr, &fake_enable,
+                                          &fake_clear});
+    for (const u32 node : {mine, kOther}) {
+        r.cpu().d[0] = 4;
+        r.cpu().a[1] = node;
+        CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    }
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    const u32 list = r.get32(r.base() + IntVects + 4 * IV_SIZE);
+    CHECK(r.walk(list) == (std::vector<u32>{mine, kOther}));
+
+    g_exec.give_back_vectors_of(boot);
+    CHECK(r.walk(list) == std::vector<u32>{kOther});
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    CHECK_EQ(g_exec.vector_lines(), 0x0010u);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = kOther;
+    CHECK_EQ(r.exec(exec_lvo::RemIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+
+    const u32 last = program_alloc_mem(r, 32);
+    put_server(r, last, 0, kCount, kSub);
+    r.cpu().d[0] = 4;
+    r.cpu().a[1] = last;
+    CHECK_EQ(r.exec(exec_lvo::AddIntServer), ExitReason::Halt);
+    CHECK_EQ(lines.intena & 0x0010u, 0x0010u);
+    g_exec.give_back_vectors_of(boot);
+    CHECK(r.walk(list).empty());
+    CHECK_EQ(lines.intena & 0x0010u, 0u);
+    CHECK_EQ(g_exec.vector_lines(), 0u);
+    g_exec.end_program(boot);
+    g_exec.set_this_task(0);
 }
 
 // --- RemLibrary, SumKickData, SetSR, AddMemList and Debug ----------------
@@ -11894,6 +12281,12 @@ int main() {
     vector_handlers_keep_to_the_interrupt_mask();
     a_faulting_handler_already_given_back_leaves_the_entry();
     an_interrupt_set_by_interrupt_code_belongs_to_its_code();
+    copper_servers_turn_their_line_on_and_off();
+    copper_servers_run_by_priority_and_are_acknowledged_after();
+    a_copper_server_with_z_clear_ends_the_walk();
+    a_copper_server_that_does_not_return_leaves_its_chain();
+    a_set_int_vector_on_the_copper_wins_over_its_server_chain();
+    an_ended_program_gives_back_its_copper_servers();
     version_is_hombres_own();
     layout_matches_the_ndk();
     exec_base_is_built();

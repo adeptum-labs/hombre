@@ -73,6 +73,7 @@ constexpr u16 attn_flags(CpuModel model) {
 // struct Interrupt: its Node, then is_Data and is_Code.
 constexpr u32 kIsData = 14;
 constexpr u32 kIsCode = 18;
+constexpr u32 kIntCoper = 4;
 
 constexpr u32 kLowestFree = 0x408;  // past the Jit's Halt and Returned stubs
 // exec's vector table spans every negative d16(A6) displacement, so a call
@@ -471,8 +472,9 @@ void ExecOps::set_int_vector(void* ctx, Machine& m) {
 }
 
 // AddIntServer(intNum D0, interrupt A1): the Interrupt joins the server
-// chain of the interrupt by its priority. Only the vertical blank chain
-// is ever called, once a frame; nothing raises the others.
+// chain of the interrupt by its priority. The vertical blank's chain is
+// called once a frame and the copper's when it asks for its interrupt;
+// nothing raises the others.
 void ExecOps::add_int_server(void* ctx, Machine& m) {
     Exec& e = of(ctx);
     const u32 num = m.cpu.d[0] & 0x1F;
@@ -482,19 +484,33 @@ void ExecOps::add_int_server(void* ctx, Machine& m) {
     }
     Bus b(m);
     enqueue(b, list, m.cpu.a[1]);
-    if (b.ok() && num == kIntVertb) {
+    if (!b.ok()) {
+        return;
+    }
+    if (num == kIntVertb) {
         e.wake_vertb();
+    } else if (num == kIntCoper) {
+        e.update_vector_lines();
+        e.set_copper_line(true);
     }
 }
 
 // RemIntServer(intNum D0, interrupt A1): takes the Interrupt off the
 // chain. No server of the chain runs while it does.
 void ExecOps::rem_int_server(void* ctx, Machine& m) {
-    if (of(ctx).server_chain(m.cpu.d[0] & 0x1F, false) == 0) {
+    Exec& e = of(ctx);
+    const u32 num = m.cpu.d[0] & 0x1F;
+    if (e.server_chain(num, false) == 0) {
         return;
     }
     Bus b(m);
     remove(b, m.cpu.a[1]);
+    if (b.ok() && num == kIntCoper) {
+        e.update_vector_lines();
+        if (!e.server_chain_has_server(kIntCoper)) {
+            e.set_copper_line(false);
+        }
+    }
 }
 
 // Cause: the Interrupt at A1 waits on the SoftInts list its priority
