@@ -17653,19 +17653,19 @@ void a_laced_screen_returns_to_its_table_behind_a_full_screen() {
     CHECK(display.table == nullptr);
 }
 
-void attach_second_playfield(GfxRig& r, u32 screen, u32 height) {
+void attach_second_playfield(GfxRig& r, u32 screen, u32 height, u32 depth = 3) {
     constexpr u32 kBytesPerRow = 80;
     const u32 vp = screen + sc_ViewPort;
     const u32 ras = r.get32(vp + vp_RasInfo);
     const u32 second_bitmap = r.exec.raw_alloc(BitMap_SIZEOF, MEMF_CHIP | MEMF_CLEAR);
     const u32 second_planes =
-        r.exec.raw_alloc(kBytesPerRow * height * 3, MEMF_CHIP | MEMF_CLEAR);
+        r.exec.raw_alloc(kBytesPerRow * height * depth, MEMF_CHIP | MEMF_CLEAR);
     const u32 second_ras = r.exec.raw_alloc(RasInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
     CHECK(second_bitmap != 0 && second_planes != 0 && second_ras != 0);
     r.put16(second_bitmap + bm_BytesPerRow, kBytesPerRow);
     r.put16(second_bitmap + bm_Rows, height);
-    r.put8(second_bitmap + bm_Depth, 3);
-    for (u32 plane = 0; plane < 3; ++plane) {
+    r.put8(second_bitmap + bm_Depth, depth);
+    for (u32 plane = 0; plane < depth; ++plane) {
         r.put32(second_bitmap + bm_Planes + plane * 4,
                 second_planes + plane * kBytesPerRow * height);
     }
@@ -17735,6 +17735,43 @@ void a_dual_playfield_screen_returns_to_its_row_table() {
     close_copper_screen(r, screen);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     CHECK(display.table == nullptr);
+}
+
+// A program may free its second RasInfo or never set it: other programs'
+// calls look at every screen, and must not end with its faults.
+void a_stale_second_playfield_ends_nobody() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    constexpr u32 kOutside = 0xFFFFFF00;
+    enum class Broken { Next, BitMap, Planes };
+    for (const Broken broken : {Broken::Next, Broken::BitMap, Broken::Planes}) {
+        for (const u32 address : {kOutside, kNewScreen + 1}) {
+            GfxRig r;
+            CopperDisplay display;
+            r.display.copper = display.sink();
+            const u32 screen = copper_screen(r, 200, kViewHires, 2);
+            const u32 vp = screen + sc_ViewPort;
+            attach_second_playfield(r, screen, 200, 2);
+            const u32 next = r.get32(vp + vp_RasInfo) + ri_Next;
+            const u32 second = r.get32(next);
+            if (broken == Broken::Next) {
+                r.put32(next, address);
+            } else if (broken == Broken::BitMap) {
+                r.put32(second + ri_BitMap, address);
+            } else {
+                r.put32(r.get32(second + ri_BitMap) + bm_Planes, address);
+            }
+            r.put16(vp + vp_Modes, kViewHires | kDualPlayfield);
+            rethink(r);
+            CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+            const u32 other = copper_screen(r, 200, kViewHires);
+            for (const u32 lvo : {intuition_lvo::ScreenToBack, intuition_lvo::ScreenToFront}) {
+                r.cpu().a[0] = other;
+                CHECK_EQ(r.call(Base::Intuition, lvo), ExitReason::Halt);
+            }
+            close_copper_screen(r, other);
+            close_copper_screen(r, screen);
+        }
+    }
 }
 
 void a_second_copper_list_redraws_and_the_first_refreshes() {
@@ -18312,6 +18349,7 @@ int main() {
     a_laced_screen_returns_to_its_table_behind_a_full_screen();
     a_dual_playfield_screen_uses_the_chip_set();
     a_dual_playfield_screen_returns_to_its_row_table();
+    a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");
 }

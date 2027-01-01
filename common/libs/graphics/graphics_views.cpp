@@ -450,6 +450,11 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     }
     free_retired_lists();
     Bus b(*machine_);
+    // The screens' lists are made whoever runs: what a screen's program left
+    // in its ViewPort must not end another's run.
+    if (view == system_view_) {
+        b.leave_run();
+    }
     const u32 ras_info = b.r32(vp + ndk::vp_RasInfo);
     const u32 bitmap = ras_info != 0 ? b.r32(ras_info + ndk::ri_BitMap) : 0;
     if (!b.ok() || bitmap == 0) {
@@ -757,6 +762,9 @@ u32 Graphics::merge_view(u32 view, NothrowArray<Part>& parts) {
         return kMcopNop;
     }
     Bus b(*machine_);
+    if (view == 0) {
+        b.leave_run();
+    }
     bool room = true;
     std::sort(parts.begin(), parts.end(), [](const Part& one, const Part& other) {
         return one.top != other.top ? one.top < other.top : one.order < other.order;

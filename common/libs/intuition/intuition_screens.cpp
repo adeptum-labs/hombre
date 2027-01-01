@@ -43,13 +43,19 @@ constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes
 // The ViewPort's dual playfield mode bit in vp_Modes.
 constexpr u32 kViewDualPlayfield = 0x0400;
 
-bool dual_playfield_view(Bus& b, u32 vp, u32 modes) {
-    if ((modes & kViewDualPlayfield) == 0) {
+// Whether the ViewPort shows a second playfield. Any program's call may ask
+// this of every screen, so a RasInfo its own program freed or never set is
+// none, and ends nobody's run.
+bool dual_playfield_view(Machine& m, u32 vp) {
+    Bus b(m);
+    b.leave_run();
+    if ((b.r16(vp + ndk::vp_Modes) & kViewDualPlayfield) == 0) {
         return false;
     }
     const u32 ras = b.r32(vp + ndk::vp_RasInfo);
     const u32 next = ras != 0 ? b.r32(ras + ndk::ri_Next) : 0;
-    return next != 0 && b.r32(next + ndk::ri_BitMap) != 0;
+    const u32 bitmap = next != 0 ? b.r32(next + ndk::ri_BitMap) : 0;
+    return b.ok() && bitmap != 0;
 }
 
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
@@ -627,9 +633,7 @@ void Intuition::follow_screens_copper() {
         if (rec.surface.deep || machine_ == nullptr) {
             return false;
         }
-        Bus b(*machine_);
-        const u32 vp = rec.addr + ndk::sc_ViewPort;
-        return dual_playfield_view(b, vp, b.r16(vp + ndk::vp_Modes));
+        return dual_playfield_view(*machine_, rec.addr + ndk::sc_ViewPort);
     };
     if (screens_copper_shown_ || screen_records_.find_if(needs_copper) != nullptr) {
         update_screens_copper();
@@ -678,7 +682,7 @@ void Intuition::update_screens_copper() {
         }
         const u32 vp = rec->addr + ndk::sc_ViewPort;
         const u32 modes = b.r16(vp + ndk::vp_Modes);
-        const bool dual = dual_playfield_view(b, vp, modes);
+        const bool dual = dual_playfield_view(*machine_, vp);
         if (!rec->copper_full && !dual) {
             continue;
         }

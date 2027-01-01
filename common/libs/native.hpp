@@ -101,6 +101,11 @@ public:
     // has already ended inside a call into 68000 code.
     void stop() { ok_ = false; }
 
+    // For what a program may have left in its structures, read while the
+    // system or another program runs: an access guest memory cannot hold
+    // still ends ok(), but leaves the run alone.
+    void leave_run() { quiet_ = true; }
+
     // Lets this native reach the calling task's private memory too: for
     // natives that copy bytes or link nodes, under the lock, with no wait
     // between the check and the access.
@@ -252,6 +257,9 @@ private:
     void fault(u32 addr, bool sized) {
         ok_ = false;
         m68k::CpuState& cpu = m_.cpu;
+        if (quiet_) {
+            return;
+        }
         if (cpu.exit != m68k::ExitReason::None) {
             return;  // the first reason stands
         }
@@ -271,6 +279,7 @@ private:
     u32 mask_;
     bool ok_ = true;
     bool private_ = false;
+    bool quiet_ = false;
 };
 
 // Whether the running task's 68000 code has ended while a native was in
