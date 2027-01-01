@@ -59,14 +59,16 @@ bool dual_playfield_view(Machine& m, u32 vp) {
 }
 
 // Whether VideoControl moved the colours of the ViewPort's first playfield
-// or a sprite bank, which only the chip set shows. The second playfield's
-// base does nothing without a second playfield.
+// or its sprites, which only the chip set shows: a base within the sprites'
+// usual 16 colours moves none. The second playfield's base does nothing
+// without a second playfield.
 bool moved_colours(Machine& m, u32 vp) {
     Bus b(m);
     b.leave_run();
     const PlayfieldBases bases = playfield_bases(b, b.r32(vp + ndk::vp_ColorMap));
-    return b.ok() && ((bases.first & 0xFF) != 0 || bases.sprite_even != 16 ||
-                      bases.sprite_odd != 16);
+    const auto moved = [](u32 base) { return (base & 0xF0) != PlayfieldBases{}.sprite_even; };
+    return b.ok() && ((bases.first & 0xFF) != 0 || moved(bases.sprite_even) ||
+                      moved(bases.sprite_odd));
 }
 
 // What the row tables cannot show, whatever the screen's own list.

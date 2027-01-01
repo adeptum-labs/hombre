@@ -18045,6 +18045,9 @@ void a_screen_with_a_sprite_base_uses_the_chip_set() {
     set_colour_base(r, screen, VTAG_SPEVEN_BASE_SET, 16);
     set_colour_base(r, screen, VTAG_SPODD_BASE_SET, 16);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    // Within the same 16 colours nothing moves.
+    set_colour_base(r, screen, VTAG_SPODD_BASE_SET, 24);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     close_copper_screen(r, screen);
     CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
 }
