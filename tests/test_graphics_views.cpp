@@ -1814,6 +1814,20 @@ void playfields_show_the_colours_from_their_bases() {
     }
 }
 
+// Six planes of extra half bright or hold-and-modify pick from the first
+// colours whatever the base: no others load.
+void half_bright_loads_no_colours_past_its_own() {
+    for (const u32 modes : {0x0080u, 0x0800u}) {
+        ViewRig r;
+        r.add(0, Shape{.height = 10, .modes = modes, .depth = 6, .bitmap_height = 10,
+                       .colours = 256});
+        video_control_set(r, r.get32(kVp + ndk::vp_ColorMap), ndk::VTAG_PF1_BASE_SET, 0x80);
+        r.show(1);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON4, 0x8011), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON3, 0x2C00), 0u);
+    }
+}
+
 // A ColorMap from before V39 ends before its bases would come.
 void an_old_colour_map_has_no_colour_bases() {
     ViewRig r;
@@ -2796,6 +2810,7 @@ int main() {
     dual_modes_without_a_second_bitmap_are_single();
     video_control_moves_the_playfields_colours();
     playfields_show_the_colours_from_their_bases();
+    half_bright_loads_no_colours_past_its_own();
     an_old_colour_map_has_no_colour_bases();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();

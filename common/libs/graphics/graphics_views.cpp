@@ -627,7 +627,8 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         colours = !dual && aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
         // VideoControl's colour bases: playfield 1's as BPLAM, which also
         // XORs playfield 2's values, and playfield 2's as the nearest
-        // PF2OF not above it.
+        // PF2OF not above it. Extra half bright and hold-and-modify pixels of
+        // six planes or fewer pick from the first colours whatever the base.
         u32 bplam = 0;
         u32 con3 = kCon3;
         if (aga) {
@@ -637,8 +638,9 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
                 ++code;
             }
             con3 = code << 10;
+            const bool first_bank = !dual && depth <= 6 && (ham || (depth == 6 && !full64));
             u32 highest = 0;
-            for (u32 value = 1; bplam != 0 && value < (1u << depth); ++value) {
+            for (u32 value = 1; !first_bank && bplam != 0 && value < (1u << depth); ++value) {
                 highest = std::max(highest, value ^ bplam);
             }
             for (u32 value = 1; dual && value < (1u << depth2); ++value) {
