@@ -994,7 +994,6 @@ bool Intuition::ScreenBuffers::attach(Bus& b, Graphics& graphics, u32 bitmap,
         return false;
     }
     b.w16(map + ndk::cm_Count, std::max(1u << depth, kLeastColours));
-    b.w16(map + ndk::cm_Bp_1_base, 8);
     b.w32(map + ndk::cm_ColorTable, colors);
     b.w32(map + ndk::cm_LowColorBits, low_colors);
     return true;
@@ -1303,6 +1302,7 @@ u32 Intuition::open_screen_body(u32 new_screen, u32 tags) {
     b.w32(vp + ndk::vp_RasInfo, ras_info);
     b.w8(map + ndk::cm_Flags, 0);
     b.w8(map + ndk::cm_Type, ndk::COLORMAP_TYPE_V39);
+    b.w16(map + ndk::cm_Bp_1_base, PlayfieldBases{}.second);
     b.w32(map + ndk::cm_vp, vp);
     // The first screen is the one that becomes the default, so it takes the
     // palette IPrefs sent before it opened, as one like it does; other

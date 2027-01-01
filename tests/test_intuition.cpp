@@ -17871,6 +17871,34 @@ void a_shallow_screen_has_colours_past_its_pens() {
     close_copper_screen(r, screen);
 }
 
+void set_colour_base(GfxRig& r, u32 screen, u32 tag, u32 base) {
+    r.cpu().a[0] = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    r.cpu().a[1] = r.tags(kTagList, {{tag, base}, {TAG_DONE, 0}});
+    CHECK_EQ(r.result(Base::Graphics, graphics_lvo::VideoControl), 0u);
+    r.cpu().a[0] = screen;
+    CHECK_EQ(r.result(Base::Intuition, intuition_lvo::MakeScreen), 0u);
+    rethink(r);
+}
+
+// The Workbench taking another mode keeps its ColorMap's settings.
+void a_new_screen_mode_keeps_the_colour_bases() {
+    GfxRig r;
+    put_new_screen(r, kNewScreen, 640, 400, 2, 0, 1, 0);
+    const u32 screen = open_new(r, kNewScreen);
+    CHECK(screen != 0);
+    r.intuition.set_default_screen(screen);
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    CHECK_EQ(r.get16(map + cm_Bp_0_base), 0u);
+    CHECK_EQ(r.get16(map + cm_Bp_1_base), 8u);
+    set_colour_base(r, screen, VTAG_PF1_BASE_SET, 4);
+    set_colour_base(r, screen, VTAG_PF2_BASE_SET, 16);
+    send_screen_mode(r, kModeHighRes, 0xFFFF, 0xFFFF, 3);
+    CHECK_EQ(reset_workbench(r), screen);
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 3u);
+    CHECK_EQ(r.get16(map + cm_Bp_0_base), 4u);
+    CHECK_EQ(r.get16(map + cm_Bp_1_base), 16u);
+}
+
 // A program may free its second RasInfo or never set it: other programs'
 // calls look at every screen, and must not end with its faults.
 void a_stale_second_playfield_ends_nobody() {
@@ -18486,6 +18514,7 @@ int main() {
     a_dual_playfield_screen_scrolls();
     a_dual_playfield_screen_goes_behind_another();
     a_shallow_screen_has_colours_past_its_pens();
+    a_new_screen_mode_keeps_the_colour_bases();
     a_stale_second_playfield_ends_nobody();
     a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");
