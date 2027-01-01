@@ -83,6 +83,7 @@ constexpr i32 kLastFetch = 0xD8;
 constexpr u32 kMovesPerLine = 50;
 
 constexpr u32 kPlanesOff = 0x0200;  // BPLCON0's COLOR alone
+constexpr u32 kFieldMark = 0x1FE;   // the distance between a laced line's rows
 constexpr u32 kBankColours = 32;
 constexpr u32 kCon3 = 0x0C00;       // BPLCON3 as at reset: PF2OF 8 entries
 constexpr u32 kCon3Low = 0x0200;    // LOCT: the low halves of the colours
@@ -158,9 +159,10 @@ bool place_user_moves(Bus& b, u32 vp, i32 view_top, i32 display_top,
     i32 beam = kFrameStart;
     for (const UserCopIns& ins : list) {
         if (!ins.wait) {
+            const u32 reg = ins.first & 0x1FEu;
+            const u32 data = reg == kFieldMark ? 0u : u32{ins.second};
             if (out.size() >= kMostInstructions ||
-                !out.push_back(UserMove{beam, out.size(),
-                                        u32{ins.first & 0x1FEu} << 16 | ins.second})) {
+                !out.push_back(UserMove{beam, out.size(), reg << 16 | data})) {
                 return false;
             }
             continue;
@@ -463,9 +465,11 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         return kMvpNoDisplay;
     }
 
-    // Every frame is a long one, so a laced ViewPort shows its even rows.
-    // TODO: show both fields of a laced View, and a dual playfield
-    // ViewPort's second playfield.
+    // Every frame is a long one, so a laced ViewPort's line holds two rows:
+    // the mark given the copper in the unused register 0x1FE before the
+    // plane pointers is bytes_per_row, the distance from each even row to
+    // its odd one, and the mark after the pointers sets it back to 0.
+    // TODO: a dual playfield ViewPort's second playfield.
     const bool lace = (modes & kModeLace) != 0;
     const i32 step = lace ? 2 : 1;
     const i32 scale = 1 << res;
@@ -498,6 +502,9 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         }
 
         out.move(CustomChips::BPLCON0, kPlanesOff);
+        if (lace) {
+            out.move(kFieldMark, static_cast<u32>(bytes_per_row));
+        }
         for (u32 plane = 0; plane < depth; ++plane) {
             const u32 data = native::guest_address(*machine_,
                                                    b.r32(bitmap + ndk::bm_Planes + plane * 4));
@@ -508,6 +515,9 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
                                                    fetch.base * scale / 8);
             out.move(CustomChips::BPL1PTH + plane * 4, at >> 16);
             out.move(CustomChips::BPL1PTH + plane * 4 + 2, at);
+        }
+        if (lace) {
+            out.move(kFieldMark, 0);
         }
 
         // The planes go on and off at the first and the last line, so the
@@ -929,6 +939,10 @@ void Graphics::drop_screens_list() {
 
 u32 Graphics::system_cop2_list() const {
     return screens_list_.start != 0 ? screens_list_.start : system_view_list();
+}
+
+bool Graphics::made_list(u32 list) const {
+    return list != 0 && (list == screens_list_.start || list == shown_list_);
 }
 
 // Puts colour index of the ViewPort, its high and low halves, into the

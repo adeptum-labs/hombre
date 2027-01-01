@@ -215,6 +215,9 @@ public:
     // or the empty one the system's list jumps through.
     // helper: reads graphics' state
     u32 system_cop2_list() const;
+    // Whether list is the screens' copper list or the View list shown.
+    // helper: reads graphics' state
+    bool made_list(u32 list) const;
     // helper: reads a font
     u32 topaz_font() const { return topaz_; }
     // The TextAttr that names the built-in font, as Screen.Font points to one.

@@ -48,6 +48,7 @@ constexpr u32 kColours = kData + 0x400;
 constexpr u32 kPart = 0x40;  // from one ViewPort's structures to the next's
 constexpr u32 kLace = 0x0004;
 constexpr u32 kHires = 0x8000;
+constexpr u32 kFieldMark = 0x1FE;
 
 // A ViewPort to show and the bitmap it shows.
 struct Shape {
@@ -192,8 +193,11 @@ struct ViewRig : GfxRig {
         chips.write_word(CustomChips::COP1LCL, static_cast<u16>(system));
         chips.write_word(CustomChips::COP2LCH, static_cast<u16>(list >> 16));
         chips.write_word(CustomChips::COP2LCL, static_cast<u16>(list));
-        run_copper_frame(CopperMemory{host(0), kTestChipEnd}, chips,
-                         timing_of(VideoStandard::Pal), *frame);
+        CopperBeam beam;
+        beam.honour_field_marks(true);
+        beam.start(CopperMemory{host(0), kTestChipEnd}, chips, timing_of(VideoStandard::Pal),
+                   *frame, 0);
+        beam.finish();
     }
 
     // The colour shown at a high resolution column and a line, both from the
@@ -243,7 +247,8 @@ struct ViewRig : GfxRig {
     }
 
     // The pixels of ViewPort n's lines from first up to stop that do not
-    // show its bitmap's, and the border's around them.
+    // show its bitmap's, and the border's around them. A laced line's two
+    // rows are both compared.
     u32 wrong(u32 n, const Shape& shape, u32 first, u32 stop) const {
         const DisplayWindow window = display_window(VideoStandard::Pal);
         const bool hires = (shape.modes & kHires) != 0;
@@ -252,16 +257,18 @@ struct ViewRig : GfxRig {
         u32 bad = 0;
         for (u32 y = first; y < stop; ++y) {
             const u32 line = window.first_line + static_cast<u32>(shape.dy) / step + y;
-            window_row(frame->line[line], frame->bitplanes[line], window, row);
-            for (u32 column = 0; column < window.columns(); ++column) {
-                const i32 x = static_cast<i32>(hires ? column : column / 2) - shape.dx;
-                u32 want = rgb4(colour(n, 0));
-                if (x >= 0 && x < static_cast<i32>(shape.width)) {
-                    want = rgb4(colour(n, pen(n, x + shape.rx,
-                                              static_cast<i32>(y * step) + shape.ry,
-                                              shape.depth)));
+            for (u32 field = 0; field < step; ++field) {
+                window_row(frame->line[line], frame->field_planes(line, field), window, row);
+                for (u32 column = 0; column < window.columns(); ++column) {
+                    const i32 x = static_cast<i32>(hires ? column : column / 2) - shape.dx;
+                    u32 want = rgb4(colour(n, 0));
+                    if (x >= 0 && x < static_cast<i32>(shape.width)) {
+                        want = rgb4(colour(
+                            n, pen(n, x + shape.rx, static_cast<i32>(y * step + field) + shape.ry,
+                                   shape.depth)));
+                    }
+                    bad += row[column] != want ? 1 : 0;
                 }
-                bad += row[column] != want ? 1 : 0;
             }
         }
         return bad;
@@ -269,6 +276,35 @@ struct ViewRig : GfxRig {
 };
 
 constexpr Chipset kSets[] = {Chipset::Ocs, Chipset::Ecs, Chipset::Aga};
+
+// The moves of the merged list that move reg to value.
+u32 list_move_count(const ViewRig& r, u32 reg, u32 value) {
+    const u32 want = (reg & 0x1FEu) << 16 | (value & 0xFFFFu);
+    u32 count = 0;
+    for (u32 i = 0; i < 4096; ++i) {
+        const u32 instruction = r.get32(r.list + i * 4);
+        if (instruction == 0xFFFFFFFE) {
+            break;
+        }
+        if ((instruction & 0x10000) == 0 && instruction == want) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool list_has_register(const ViewRig& r, u32 reg) {
+    for (u32 i = 0; i < 4096; ++i) {
+        const u32 instruction = r.get32(r.list + i * 4);
+        if (instruction == 0xFFFFFFFE) {
+            break;
+        }
+        if ((instruction & 0x10000) == 0 && ((instruction >> 16) & 0x1FEu) == reg) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void init_calls_give_the_usual_values() {
     ViewRig r;
@@ -452,12 +488,77 @@ void modes_the_chips_lack_are_refused() {
     CHECK_EQ(f.make(0), 4u);
 }
 
-void a_laced_viewport_shows_its_even_rows() {
+// A laced ViewPort has two rows a line, fetched from the row stride apart
+// that the mark moves in its list give the copper.
+void a_laced_viewport_shows_both_rows() {
+    for (const Chipset set : kSets) {
+        ViewRig r(set);
+        const Shape shape{.dy = 20, .height = 400, .modes = kLace, .depth = 2,
+                          .bitmap_height = 400};
+        r.add(0, shape);
+        r.show(1);
+        CHECK_EQ(r.wrong(0, shape, 0, 200), 0u);
+        CHECK(r.frame->laced);
+        const DisplayWindow window = display_window(VideoStandard::Pal);
+        CHECK(r.frame->paired[window.first_line + static_cast<u32>(shape.dy) / 2]);
+        const u32 stride = r.get16(kBitMap + ndk::bm_BytesPerRow);
+        CHECK_EQ(stride, 40u);
+        CHECK_EQ(list_move_count(r, kFieldMark, stride), 1u);
+        u32 first_pointer = ~0u;
+        u32 last_pointer = 0;
+        u32 mark_at = ~0u;
+        u32 clear_at = ~0u;
+        for (u32 i = 0; i < 4096; ++i) {
+            const u32 instruction = r.get32(r.list + i * 4);
+            if (instruction == 0xFFFFFFFE) {
+                break;
+            }
+            if ((instruction & 0x10000) != 0) {
+                continue;
+            }
+            const u32 reg = (instruction >> 16) & 0x1FEu;
+            const u32 data = instruction & 0xFFFFu;
+            if (reg == kFieldMark && data == stride && mark_at == ~0u) {
+                mark_at = i;
+            } else if (reg == kFieldMark && data == 0 && clear_at == ~0u) {
+                clear_at = i;
+            } else if (reg >= CustomChips::BPL1PTH && reg <= CustomChips::BPL8PTL) {
+                first_pointer = first_pointer == ~0u ? i : first_pointer;
+                last_pointer = i;
+            }
+        }
+        CHECK(mark_at != ~0u && clear_at != ~0u);
+        CHECK(mark_at < first_pointer);
+        CHECK(clear_at > last_pointer);
+    }
+}
+
+// A laced line's rows are the bitmap's whole row stride apart, even when
+// that is wider than the row the display fetches.
+void an_interleaved_bitmap_uses_its_whole_row_stride() {
+    for (const Chipset set : kSets) {
+        ViewRig r(set);
+        const Shape shape{.dy = 20, .width = 320, .height = 400, .modes = kLace, .depth = 2,
+                          .bitmap_width = 336, .bitmap_height = 400};
+        r.add(0, shape);
+        const u32 stride = r.get16(kBitMap + ndk::bm_BytesPerRow);
+        CHECK_EQ(stride, 42u);
+        r.show(1);
+        CHECK(r.frame->laced);
+        CHECK_EQ(list_move_count(r, kFieldMark, stride), 1u);
+        CHECK_EQ(r.wrong(0, shape, 0, 200), 0u);
+    }
+}
+
+// A ViewPort that is not laced writes no marks into its list.
+void a_viewport_that_is_not_laced_has_no_marks() {
     ViewRig r;
-    const Shape shape{.dy = 20, .height = 400, .modes = kLace, .depth = 2, .bitmap_height = 400};
+    const Shape shape{.height = 60, .depth = 2, .bitmap_height = 60};
     r.add(0, shape);
     r.show(1);
-    CHECK_EQ(r.wrong(0, shape, 0, 200), 0u);
+    CHECK(!r.frame->laced);
+    CHECK(!list_has_register(r, kFieldMark));
+    CHECK_EQ(r.wrong(0, shape, 0, 60), 0u);
 }
 
 void a_hidden_viewport_is_left_out() {
@@ -1617,6 +1718,21 @@ void user_copper_lists_merge_into_an_own_view() {
     CHECK_EQ(r.at(400, 10), rgb4(0x0F0));
 }
 
+// A program's move to the mark register is neutral in the merged list.
+void a_user_move_to_the_mark_register_gets_zero() {
+    ViewRig r;
+    r.add(0, kNarrow);
+    CHECK(user_init(r, kUserUcl, 4) != 0);
+    add_move(r, kUserUcl, kFieldMark, 0x1234);
+    add_wait(r, kUserUcl, 5);
+    add_move(r, kUserUcl, kFieldMark, 0xABCD);
+    end_list(r, kUserUcl, kVp);
+    r.show(1);
+    CHECK_EQ(list_move_count(r, kFieldMark, 0), 2u);
+    CHECK_EQ(list_move_count(r, kFieldMark, 0x1234), 0u);
+    CHECK_EQ(list_move_count(r, kFieldMark, 0xABCD), 0u);
+}
+
 // The first row a wait for v is seen on, from the shown display's top.
 i32 first_row_of(const Shape& shape, i32 v) {
     ViewRig r;
@@ -1918,6 +2034,34 @@ void lof_list_names_the_systems_end_with_screens() {
     free_vport_lists(r, r.vp(0));
 }
 
+// made_list names the screens' list and the View list shown, and no other.
+void made_list_names_the_lists_graphics_shows() {
+    ViewRig screens;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    screens.add(0, shape);
+    CHECK(!screens.graphics.made_list(screens.graphics.system_cop2_list()));
+    CHECK(!screens.graphics.made_list(screens.graphics.system_copper_list()));
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{screens.vp(0), 0x2C, 50}));
+    CHECK(screens.graphics.show_screens(parts));
+    const u32 screens_list = screens.graphics.system_cop2_list();
+    CHECK(screens.graphics.made_list(screens_list));
+    CHECK(!screens.graphics.made_list(screens_list + 4));
+    screens.graphics.drop_screens_list();
+    CHECK(!screens.graphics.made_list(screens_list));
+    free_vport_lists(screens, screens.vp(0));
+
+    ViewRig view;
+    view.add(0, shape);
+    view.show(1);
+    const u32 shown = view.list;
+    CHECK(view.graphics.made_list(shown));
+    CHECK(!view.graphics.made_list(view.graphics.system_copper_list()));
+    view.graphics.show_system_view();
+    CHECK(!view.graphics.made_list(shown));
+}
+
 // LoadView copies the View's modes, and 0 when the system's display is shown.
 void load_view_writes_the_views_modes() {
     ViewRig r;
@@ -2066,7 +2210,9 @@ int main() {
     a_viewport_close_below_cuts_the_one_above();
     a_palette_of_256_colours_shows();
     modes_the_chips_lack_are_refused();
-    a_laced_viewport_shows_its_even_rows();
+    a_laced_viewport_shows_both_rows();
+    an_interleaved_bitmap_uses_its_whole_row_stride();
+    a_viewport_that_is_not_laced_has_no_marks();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();
@@ -2090,6 +2236,7 @@ int main() {
     a_viewports_lists_are_freed_with_the_ucoplist();
     an_ended_program_drops_user_lists();
     user_copper_lists_merge_into_an_own_view();
+    a_user_move_to_the_mark_register_gets_zero();
     user_copper_waits_count_from_the_viewports_top();
     a_user_copper_wait_below_the_frame_waits_for_its_last_line();
     video_control_tracks_user_clip();
@@ -2102,6 +2249,7 @@ int main() {
     screens_copper_refusals_keep_the_old_list();
     a_merged_list_over_32767_instructions_fails();
     lof_list_names_the_systems_end_with_screens();
+    made_list_names_the_lists_graphics_shows();
     load_view_writes_the_views_modes();
     a_view_without_shf_cpr_list_leaves_shf_list();
     screens_list_leaves_a_program_list_in_lof_list();
