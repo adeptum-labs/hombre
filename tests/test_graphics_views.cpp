@@ -1893,6 +1893,162 @@ void a_merged_list_over_32767_instructions_fails() {
     CHECK_EQ(r.merge(), 0u);
 }
 
+// LOFlist always names the system's end while the system has the display,
+// even when the screens have a list of their own.
+void lof_list_names_the_systems_end_with_screens() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    r.add(0, shape);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    const u32 base = r.base(Base::Graphics);
+    CHECK(!r.graphics.program_list_shown());
+    CHECK(r.graphics.show_screens(parts));
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK_EQ(r.get32(base + 50), r.graphics.system_view_list());
+    constexpr u32 kProgramList = kData + 0x2800;
+    r.put32(base + 50, kProgramList);
+    CHECK(r.graphics.program_list_shown());
+    r.graphics.show_system_view();
+    CHECK_EQ(r.get32(base + 50), r.graphics.system_view_list());
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK(!r.graphics.program_list_shown());
+    r.graphics.drop_screens_list();
+    free_vport_lists(r, r.vp(0));
+}
+
+// LoadView copies the View's modes, and 0 when the system's display is shown.
+void load_view_writes_the_views_modes() {
+    ViewRig r;
+    const u32 base = r.base(Base::Graphics);
+    CHECK_EQ(r.get16(base + 158), 0u);
+    const Shape shape{.height = 20, .modes = kLace, .depth = 2, .bitmap_height = 20};
+    r.add(0, shape);
+    r.put16(kView + ndk::v_Modes, kHires | kLace);
+    r.show(1);
+    CHECK_EQ(r.get16(base + 158), kHires | kLace);
+    r.load(r.result(Base::Intuition, intuition_lvo::ViewAddress));
+    CHECK_EQ(r.get16(base + 158), 0u);
+    r.load(kView);
+    CHECK_EQ(r.get16(base + 158), kHires | kLace);
+    r.load(0);
+    CHECK_EQ(r.get16(base + 158), 0u);
+}
+
+// LoadView leaves SHFlist alone for a View without a SHFCprList and writes
+// the short list's start for one that has it.
+void a_view_without_shf_cpr_list_leaves_shf_list() {
+    ViewRig r;
+    const u32 base = r.base(Base::Graphics);
+    CHECK_EQ(r.get32(base + 54), r.graphics.system_view_list());
+    constexpr u32 kSentinel = 0x12345678;
+    r.put32(base + 54, kSentinel);
+    r.add(0, Shape{.height = 10, .bitmap_height = 10});
+    r.show(1);
+    CHECK_EQ(r.get32(base + 54), kSentinel);
+    const u32 lof = r.get32(kView + ndk::v_LOFCprList);
+    CHECK(lof != 0);
+    r.put32(kView + ndk::v_SHFCprList, lof);
+    r.load(kView);
+    CHECK_EQ(r.get32(base + 54), r.list);
+    constexpr u32 kOtherCpr = kData + 0x2800;
+    constexpr u32 kOtherStart = 0x12340;
+    r.put32(kOtherCpr + ndk::crl_start, kOtherStart);
+    r.put32(kView + ndk::v_SHFCprList, kOtherCpr);
+    r.load(kView);
+    CHECK_EQ(r.get32(base + 54), kOtherStart);
+    r.put32(base + 54, kSentinel);
+    r.put32(kView + ndk::v_SHFCprList, 0);
+    r.load(kView);
+    CHECK_EQ(r.get32(base + 54), kSentinel);
+}
+
+// A new screens list does not take the display from a program's LOFlist.
+void screens_list_leaves_a_program_list_in_lof_list() {
+    ViewRig r;
+    const Shape shape{.width = 64, .height = 50, .depth = 2, .bitmap_width = 64,
+                      .bitmap_height = 50};
+    r.add(0, shape);
+    NothrowArray<Graphics::ScreenPart> parts;
+    CHECK(parts.push_back(Graphics::ScreenPart{r.vp(0), 0x2C, 50}));
+    const u32 base = r.base(Base::Graphics);
+    constexpr u32 kProgramList = kData + 0x2800;
+    r.put32(base + 50, kProgramList);
+    CHECK(r.graphics.program_list_shown());
+    const u32 loads = r.loads;
+    CHECK(r.graphics.show_screens(parts));
+    CHECK_EQ(r.loads, loads);
+    CHECK_EQ(r.get32(base + 50), kProgramList);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    r.graphics.drop_screens_list();
+    CHECK_EQ(r.loads, loads);
+    CHECK_EQ(r.get32(base + 50), kProgramList);
+
+    r.put32(base + 50, r.graphics.system_view_list());
+    CHECK(!r.graphics.program_list_shown());
+    CHECK(r.graphics.show_screens(parts));
+    CHECK_EQ(r.loads, loads + 1);
+    CHECK_EQ(r.get32(base + 50), r.graphics.system_view_list());
+    r.graphics.drop_screens_list();
+    CHECK_EQ(r.loads, loads + 2);
+    free_vport_lists(r, r.vp(0));
+}
+
+// A list a program wrote into LOFlist goes when the program that holds its
+// memory ends, and stays when another program ends.
+void an_ended_program_gives_back_the_list_it_holds() {
+    ViewRig r;
+    constexpr u32 kTask = kData + 0x800;
+    constexpr u32 kOtherTask = kData + 0x900;
+    constexpr u32 kOtherStack = kData + 0x2800;
+    const u32 base = r.base(Base::Graphics);
+    r.put8(kTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.exec.set_this_task(kTask);
+    r.put32(kCall - 8, 0x808);
+    r.put32(kCall - 4, 0);
+    CHECK(r.exec.begin_program(kTask, (kCall - 4) >> 2, true) != 0);
+    for (u32 i = 0; i < ndk::TC_SIZE; ++i) {
+        r.put8(kOtherTask + i, 0);
+    }
+    r.put8(kOtherTask + ndk::LN_TYPE, ndk::NT_TASK);
+    r.put32(kOtherTask + ndk::TC_SIGALLOC, 0xFFFF);
+    r.put32(kOtherTask + ndk::TC_SPLOWER, kOtherStack - 0x1000);
+    r.put32(kOtherTask + ndk::TC_SPUPPER, kOtherStack);
+    r.put32(kOtherTask + ndk::TC_SPREG, kOtherStack);
+    r.cpu().a[1] = kOtherTask;
+    r.cpu().a[2] = 0;
+    r.cpu().a[3] = 0;
+    CHECK_EQ(r.call(Base::Exec, exec_lvo::AddTask), ExitReason::Halt);
+    CHECK_EQ(r.cpu().d[0], kOtherTask);
+    constexpr u32 kOtherCode = 0x2000;
+    r.put32(kOtherCode - 4, 0x800);
+    r.put32(kOtherCode, 0);
+    CHECK(r.exec.begin_program(kOtherTask, kOtherCode >> 2, true) != 0);
+
+    constexpr u32 kProgramList = 0x1800;
+    r.put32(base + 50, kProgramList);
+    CHECK(r.graphics.program_list_shown());
+    const i32 other_slot = r.exec.scheduler().find(kOtherTask);
+    CHECK(other_slot > 0);
+    r.exec.request_rescue(Rescue::End, static_cast<u32>(other_slot), kOtherTask);
+    r.exec.run_rescue();
+    CHECK(r.exec.scheduler().find(kOtherTask) < 0);
+    CHECK_EQ(r.get32(base + 50), kProgramList);
+    CHECK(r.graphics.program_list_shown());
+
+    r.put16(0x1000, 0x60FE);
+    r.jit.flush();
+    r.exec.request_rescue(Rescue::End, 0, kTask);
+    r.cpu().pc = 0x1000;
+    r.cpu().a[7] = kStack;
+    CHECK_EQ(r.jit.run(100), ExitReason::Stopped);
+    CHECK_EQ(r.get32(base + 50), r.graphics.system_view_list());
+    CHECK(!r.graphics.program_list_shown());
+    r.exec.end_program(kTask);
+}
+
 }
 
 int main() {
@@ -1945,5 +2101,10 @@ int main() {
     a_replaced_screens_list_outlives_the_switch();
     screens_copper_refusals_keep_the_old_list();
     a_merged_list_over_32767_instructions_fails();
+    lof_list_names_the_systems_end_with_screens();
+    load_view_writes_the_views_modes();
+    a_view_without_shf_cpr_list_leaves_shf_list();
+    screens_list_leaves_a_program_list_in_lof_list();
+    an_ended_program_gives_back_the_list_it_holds();
     return check::finish("test_graphics_views");
 }

@@ -4724,19 +4724,23 @@ void load_view_and_the_system_copper_list() {
     CHECK_EQ(b.r16(view), 0xFFFFu);
     CHECK_EQ(b.r16(view + 2), 0xFFFEu);
     CHECK_EQ(r.graphics.system_view_list(), view);
-    // LOFlist names the end COP2LC holds while the system draws, and
-    // ActiView the screens' View.
+    // LOFlist and SHFlist name the system's end, and ActiView the screens' View.
     CHECK_EQ(b.r32(base + 50), view);
+    CHECK_EQ(b.r32(base + 54), view);
+    CHECK_EQ(b.r16(base + 158), 0u);
     CHECK_EQ(b.r32(base + 34), r.base(Base::Intuition) + 34);
     b.w32(base + 50, 0);
+    b.w32(base + 54, 0x12345678);
     r.cpu().a[1] = kData;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), kData);
     CHECK_EQ(b.r32(base + 50), view);
+    CHECK_EQ(b.r32(base + 54), 0x12345678u);
     CHECK_EQ(loaded, 1u);
     r.cpu().a[1] = 0;
     CHECK_EQ(r.call(Base::Graphics, graphics_lvo::LoadView), ExitReason::Halt);
     CHECK_EQ(b.r32(base + 34), 0u);
+    CHECK_EQ(b.r32(base + 50), view);
     CHECK_EQ(loaded, 2u);
     r.graphics.set_view_loaded(nullptr, nullptr);
 }

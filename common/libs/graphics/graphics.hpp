@@ -417,6 +417,10 @@ public:
     void show_system_view();
     // helper: display state
     bool program_view_shown() const { return shown_list_ != 0; }
+    // Whether the display shows a list a program wrote into LOFlist: no
+    // View is shown and LOFlist is not the system's end.
+    // helper: display state
+    bool program_list_shown() const;
     // Whether a blit a processor started on the chips still has rows to run,
     // which WaitBlit waits for; without one WaitBlit returns at once.
     using BlitterBusy = bool (*)(void* ctx);

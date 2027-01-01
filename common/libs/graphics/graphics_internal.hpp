@@ -51,8 +51,12 @@ inline constexpr u32 gb_ActiView = 34;
 // The list the system's list jumps to through COP2LC, the long frame's: a
 // program that gives the copper back writes it to COP2LC, as on an Amiga.
 inline constexpr u32 gb_LOFlist = 50;
+// The short frame's list, written for a View with one.
+inline constexpr u32 gb_SHFlist = 54;
 inline constexpr u32 gb_TextFonts = 140;
 inline constexpr u32 gb_DefaultFont = 154;
+// The View's modes, the LACE bit among them.
+inline constexpr u32 gb_Modes = 158;
 // The sprites GetSprite gave away, a bit each; the pointer's is Intuition's.
 inline constexpr u32 gb_SpriteReserved = 166;
 inline constexpr u32 kPointerSprite = 0;

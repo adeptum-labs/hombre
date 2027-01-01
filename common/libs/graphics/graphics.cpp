@@ -500,6 +500,8 @@ bool Graphics::init(Machine& m, Exec& exec, DisplayState& display) {
     }
     b.w32(base + gb_copinit, copinit);
     b.w32(base + gb_LOFlist, copinit + kViewListOffset);
+    b.w32(base + gb_SHFlist, copinit + kViewListOffset);
+    b.w16(base + gb_Modes, 0);
     b.w8(base + gb_ChipRevBits0, chip_rev_bits_);
     b.w8(base + gb_MemType, chip_memory_type(chip_rev_bits_));
     // The blitter interrupt is graphics': its data is GfxBase, where a

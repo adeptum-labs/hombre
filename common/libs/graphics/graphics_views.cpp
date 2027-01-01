@@ -399,6 +399,13 @@ void Graphics::view_program_ended(void* ctx, u32 program) {
             g.forget_merged(list.address);
         }
     }
+    if (g.program_list_shown()) {
+        u32 list = 0;
+        if (g.machine_->mem.read32(g.base_ + gb_LOFlist, list) &&
+            g.exec_->program_holds(program, list)) {
+            g.show_system_view();
+        }
+    }
     g.drop_sprites_of(program);
     drop(g.cpr_lists_, gone);
     drop(g.cop_lists_, gone);
@@ -894,7 +901,7 @@ bool Graphics::show_screens(const NothrowArray<ScreenPart>& screens) {
         return false;
     }
     // The copper goes to the new list before the old one is let go.
-    if (shown_list_ == 0 && view_loaded_ != nullptr) {
+    if (shown_list_ == 0 && !program_list_shown() && view_loaded_ != nullptr) {
         view_loaded_(view_loaded_ctx_, 0);
     }
     if (previous != 0 && cpr_list(previous) != nullptr) {
@@ -912,7 +919,7 @@ void Graphics::drop_screens_list() {
     }
     const CprList old = screens_list_;
     screens_list_ = CprList{};
-    if (shown_list_ == 0 && view_loaded_ != nullptr) {
+    if (shown_list_ == 0 && !program_list_shown() && view_loaded_ != nullptr) {
         view_loaded_(view_loaded_ctx_, 0);
     }
     if (cpr_list(old.address) != nullptr) {
@@ -960,9 +967,19 @@ void Graphics::set_view_colour(Bus& b, u32 vp, u32 index, u32 high, u32 low) {
 // Has the copper run the list, 0 for the system's display.
 void Graphics::show_list(u32 list) {
     shown_list_ = list;
+    if (machine_ != nullptr && base_ != 0) {
+        Bus b(*machine_);
+        b.w32(base_ + gb_LOFlist, list != 0 ? list : system_view_list());
+    }
     if (view_loaded_ != nullptr) {
         view_loaded_(view_loaded_ctx_, list);
     }
+}
+
+bool Graphics::program_list_shown() const {
+    u32 list = 0;
+    return shown_list_ == 0 && machine_ != nullptr && base_ != 0 &&
+           machine_->mem.read32(base_ + gb_LOFlist, list) && list != system_view_list();
 }
 
 void Graphics::show_system_view() {
@@ -971,7 +988,6 @@ void Graphics::show_system_view() {
     }
     Bus b(*machine_);
     b.w32(base_ + gb_ActiView, system_view_);
-    b.w32(base_ + gb_LOFlist, system_cop2_list());
     show_list(0);
 }
 
@@ -999,7 +1015,16 @@ void GraphicsNatives::load_view(void* ctx, Machine& m) {
         list = b.ok() && made != nullptr ? made->start : 0;
     }
     b.w32(g.base_ + gb_ActiView, view);
-    b.w32(g.base_ + gb_LOFlist, list != 0 ? list : g.system_cop2_list());
+    b.w16(g.base_ + gb_Modes, list != 0 ? b.r16(view + ndk::v_Modes) : 0);
+    if (view != 0) {
+        const u32 shf = b.r32(view + ndk::v_SHFCprList);
+        if (b.ok() && shf != 0) {
+            u32 start = 0;
+            if (m.mem.read32(native::guest_address(m, shf + ndk::crl_start), start)) {
+                b.w32(g.base_ + gb_SHFlist, start);
+            }
+        }
+    }
     if (list != 0 && g.exec_->note_view_shown() && g.own_view_shown_ != nullptr) {
         g.own_view_shown_(g.own_view_shown_ctx_);
     }
