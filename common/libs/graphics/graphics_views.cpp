@@ -48,6 +48,7 @@ namespace {
 
 constexpr u32 kModeLace = 0x0004;
 constexpr u32 kModeSuperHires = 0x0020;
+constexpr u32 kModePf2Priority = 0x0040;
 constexpr u32 kModeExtraHalfBrite = 0x0080;
 constexpr u32 kModeDualPlayfield = 0x0400;
 constexpr u32 kModeHam = 0x0800;
@@ -458,18 +459,27 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     const bool aga = (chip_rev_bits_ & kLisaBit) != 0;
     const bool ecs = (chip_rev_bits_ & kEcsBits) == kEcsBits;
     const u32 modes = b.r16(vp + ndk::vp_Modes);
+    const bool dual_modes = (modes & kModeDualPlayfield) != 0;
+    const u32 next_ras = dual_modes ? b.r32(ras_info + ndk::ri_Next) : 0;
+    const u32 bitmap2 = next_ras != 0 ? b.r32(next_ras + ndk::ri_BitMap) : 0;
+    const bool dual = next_ras != 0 && bitmap2 != 0;
     const u32 res = (modes & kModeSuperHires) != 0 ? 2 : (modes & kModeHires) != 0 ? 1 : 0;
     const u32 depth = b.r8(bitmap + ndk::bm_Depth);
-    const i32 f = fetch_width(depth, res, aga);
-    if (!b.ok() || f < 0 || depth == 0 || deep(bitmap) != nullptr) {
+    const u32 depth2 = dual ? b.r8(bitmap2 + ndk::bm_Depth) : 0;
+    const u32 planes = dual ? depth + depth2 : depth;
+    const i32 f = fetch_width(planes, res, aga);
+    if (!b.ok() || f < 0 || depth == 0 || deep(bitmap) != nullptr ||
+        (dual && (depth2 == 0 || deep(bitmap2) != nullptr ||
+                  (depth2 != depth && depth2 + 1 != depth) ||
+                  fetch_width(depth, res, aga) < 0 || fetch_width(depth2, res, aga) < 0))) {
         return kMvpNoDisplay;
     }
 
     // Every frame is a long one, so a laced ViewPort's line holds two rows:
-    // the mark given the copper in the unused register 0x1FE before the
-    // plane pointers is bytes_per_row, the distance from each even row to
-    // its odd one, and the mark after the pointers sets it back to 0.
-    // TODO: a dual playfield ViewPort's second playfield.
+    // the mark given the copper in the unused register 0x1FE before a
+    // playfield's plane pointers is its bitmap's bytes_per_row, the distance
+    // from each even row to its odd one, and the mark after the pointers
+    // sets it back to 0.
     const bool lace = (modes & kModeLace) != 0;
     const i32 step = lace ? 2 : 1;
     const i32 scale = 1 << res;
@@ -491,33 +501,92 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
     u32 colours_at = 0;
     if ((modes & kModeHide) == 0 && first < stop && shown_left < right) {
         const i32 scroll_x = (sword(b, ras_info + ndk::ri_RxOffset) >> res) + shown_left - left;
+        const i32 scroll_x2 =
+            dual ? (sword(b, next_ras + ndk::ri_RxOffset) >> res) + shown_left - left : 0;
         const i32 row = sword(b, ras_info + ndk::ri_RyOffset) + (first - top) * step;
+        const i32 row2 =
+            dual ? sword(b, next_ras + ndk::ri_RyOffset) + (first - top) * step : 0;
         const i32 bytes_per_row = b.r16(bitmap + ndk::bm_BytesPerRow);
-        const Fetch fetch = fetch_for(shown_left, right - shown_left, scroll_x, res,
-                                      static_cast<u32>(f));
+        const i32 bytes_per_row2 = dual ? b.r16(bitmap2 + ndk::bm_BytesPerRow) : 0;
+        Fetch pf1 = fetch_for(shown_left, right - shown_left, scroll_x, res,
+                              static_cast<u32>(f));
+        Fetch pf2{};
+        u32 ddf_start = pf1.start;
+        u32 ddf_stop = pf1.stop;
+        u32 words = pf1.words;
+        i32 fetch_left = pf1.left;
+        if (dual) {
+            pf2 = fetch_for(shown_left, right - shown_left, scroll_x2, res,
+                            static_cast<u32>(f));
+            ddf_start = std::min(pf1.start, pf2.start);
+            const u32 cycle = (8u >> res) << static_cast<u32>(f);
+            const u32 words_per_unit = (8u / cycle) << static_cast<u32>(f);
+            const auto align_start = [&](Fetch& fetch) {
+                if (fetch.start > ddf_start) {
+                    const u32 cycles = (fetch.start - ddf_start) / cycle;
+                    fetch.base -= 2 * static_cast<i32>(fetch.start - ddf_start);
+                    fetch.words += cycles * words_per_unit;
+                }
+            };
+            align_start(pf1);
+            align_start(pf2);
+            words = std::max(pf1.words, pf2.words);
+            ddf_stop = ddf_start + (words / words_per_unit - 1) * 8;
+            fetch_left = std::max(pf1.left, pf2.left);
+        }
         const u32 align = (2u << f) - 1;
-        const i32 modulo = bytes_per_row * step - static_cast<i32>(fetch.words) * 2;
-        if ((static_cast<u32>(modulo) & align) != 0) {
+        const i32 modulo = bytes_per_row * step - static_cast<i32>(words) * 2;
+        const i32 modulo2 = dual ? bytes_per_row2 * step - static_cast<i32>(words) * 2 : 0;
+        if ((static_cast<u32>(modulo) & align) != 0 ||
+            (dual && (static_cast<u32>(modulo2) & align) != 0)) {
             return kMvpNoDisplay;
         }
+        const auto emit_planes = [&](u32 at_bitmap, u32 count, const Fetch& fetch,
+                                     i32 plane_row, i32 bytes_row, u32 first_reg,
+                                     u32 reg_step) {
+            for (u32 plane = 0; plane < count; ++plane) {
+                const u32 data = native::guest_address(
+                    *machine_, b.r32(at_bitmap + ndk::bm_Planes + plane * 4));
+                if (!b.ok() || data == 0 || data >= m68k::kChipBytes || (data & align) != 0) {
+                    return false;
+                }
+                const u32 at = data + static_cast<u32>(plane_row * bytes_row +
+                                                       fetch.base * scale / 8);
+                const u32 reg = first_reg + plane * reg_step;
+                out.move(reg, at >> 16);
+                out.move(reg + 2, at);
+            }
+            return true;
+        };
 
         out.move(CustomChips::BPLCON0, kPlanesOff);
-        if (lace) {
-            out.move(kFieldMark, static_cast<u32>(bytes_per_row));
-        }
-        for (u32 plane = 0; plane < depth; ++plane) {
-            const u32 data = native::guest_address(*machine_,
-                                                   b.r32(bitmap + ndk::bm_Planes + plane * 4));
-            if (!b.ok() || data == 0 || data >= m68k::kChipBytes || (data & align) != 0) {
+        if (dual) {
+            if (lace) {
+                out.move(kFieldMark, static_cast<u32>(bytes_per_row));
+            }
+            if (!emit_planes(bitmap, depth, pf1, row, bytes_per_row, CustomChips::BPL1PTH, 8)) {
                 return kMvpNoDisplay;
             }
-            const u32 at = data + static_cast<u32>(row * bytes_per_row +
-                                                   fetch.base * scale / 8);
-            out.move(CustomChips::BPL1PTH + plane * 4, at >> 16);
-            out.move(CustomChips::BPL1PTH + plane * 4 + 2, at);
-        }
-        if (lace) {
-            out.move(kFieldMark, 0);
+            if (lace) {
+                out.move(kFieldMark, static_cast<u32>(bytes_per_row2));
+            }
+            if (!emit_planes(bitmap2, depth2, pf2, row2, bytes_per_row2,
+                             CustomChips::BPL1PTH + 4, 8)) {
+                return kMvpNoDisplay;
+            }
+            if (lace) {
+                out.move(kFieldMark, 0);
+            }
+        } else {
+            if (lace) {
+                out.move(kFieldMark, static_cast<u32>(bytes_per_row));
+            }
+            if (!emit_planes(bitmap, depth, pf1, row, bytes_per_row, CustomChips::BPL1PTH, 4)) {
+                return kMvpNoDisplay;
+            }
+            if (lace) {
+                out.move(kFieldMark, 0);
+            }
         }
 
         // The planes go on and off at the first and the last line, so the
@@ -525,7 +594,7 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         // 255, and the original chips' DIWSTOP no line above 128.
         const u32 window_top = static_cast<u32>(std::min(first, 255));
         const u32 window_stop = static_cast<u32>(ecs ? stop : std::max(stop, 128));
-        const u32 window_left = static_cast<u32>(fetch.left);
+        const u32 window_left = static_cast<u32>(fetch_left);
         const u32 window_right = static_cast<u32>(ecs ? right : std::max(right, 256));
         out.move(CustomChips::DIWSTRT, window_top << 8 | (window_left & 0xFF));
         out.move(CustomChips::DIWSTOP, (window_stop & 0xFF) << 8 | (window_right & 0xFF));
@@ -533,25 +602,27 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
             out.move(CustomChips::DIWHIGH, (window_right >> 8) << 13 | (window_stop >> 8) << 8 |
                                                (window_left >> 8) << 5);
         }
-        out.move(CustomChips::DDFSTRT, fetch.start);
-        out.move(CustomChips::DDFSTOP, fetch.stop);
+        out.move(CustomChips::DDFSTRT, ddf_start);
+        out.move(CustomChips::DDFSTOP, ddf_stop);
         out.move(CustomChips::BPL1MOD, static_cast<u32>(modulo));
-        out.move(CustomChips::BPL2MOD, static_cast<u32>(modulo));
-        out.move(CustomChips::BPLCON1, fetch.delay << 4 | fetch.delay);
+        out.move(CustomChips::BPL2MOD, static_cast<u32>(dual ? modulo2 : modulo));
+        out.move(CustomChips::BPLCON1,
+                 dual ? (pf2.delay << 4 | pf1.delay) : (pf1.delay << 4 | pf1.delay));
 
         const u32 map = b.r32(vp + ndk::vp_ColorMap);
         const ColorMapTables t = colormap_tables(b, map);
-        const bool ham = (modes & kModeHam) != 0;
+        const bool ham = !dual && (modes & kModeHam) != 0;
         // Six planes are extra half bright when the mode says so or there
         // are not colours for all 64 values.
-        const bool full64 = aga && depth == 6 && !ham && (modes & kModeExtraHalfBrite) == 0 &&
-                            t.limit > kBankColours;
-        colours = aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
+        const bool full64 = !dual && aga && depth == 6 && !ham &&
+                            (modes & kModeExtraHalfBrite) == 0 && t.limit > kBankColours;
+        colours = !dual && aga && (depth > 6 || full64) ? 1u << depth : kBankColours;
         if (t.ok) {
             colours = std::min(colours, t.limit);
         }
         out.move(CustomChips::BPLCON2,
-                 b.r8(vp + ndk::vp_SpritePriorities) | (full64 ? kKillEhb : 0));
+                 b.r8(vp + ndk::vp_SpritePriorities) | (full64 ? kKillEhb : 0) |
+                     (dual ? (modes & kModePf2Priority) : 0u));
         if (aga) {
             out.move(CustomChips::FMODE, f == 2 ? 3 : static_cast<u32>(f));
             out.move(CustomChips::BPLCON4, kCon4);
@@ -577,9 +648,11 @@ u32 Graphics::build_vport_at(u32 view, u32 vp, u32 rows, i32 top) {
         }
 
         out.wait(0);
-        out.move(CustomChips::BPLCON0, (depth & 7) << 12 | (depth & 8) << 1 | kPlanesOff |
-                                           (res == 1 ? 0x8000u : 0u) | (res == 2 ? 0x40u : 0u) |
-                                           (ham ? 0x0800u : 0u));
+        out.move(CustomChips::BPLCON0,
+                 (planes & 7) << 12 | (planes & 8) << 1 | kPlanesOff |
+                     (res == 1 ? 0x8000u : 0u) | (res == 2 ? 0x40u : 0u) |
+                     (ham ? 0x0800u : 0u) |
+                     (dual ? u32{CustomChips::kDualPlayfield} : 0u));
         out.wait(stop - first);
         out.move(CustomChips::BPLCON0, kPlanesOff);
     }

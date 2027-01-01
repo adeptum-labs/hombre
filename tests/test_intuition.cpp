@@ -17170,8 +17170,8 @@ void rethink(GfxRig& r) {
     CHECK_EQ(r.result(Base::Intuition, intuition_lvo::RethinkDisplay), 0u);
 }
 
-u32 copper_screen(GfxRig& r, u32 height, u32 modes) {
-    put_new_screen(r, kNewScreen, 640, height, 2, 0, 1, 0);
+u32 copper_screen(GfxRig& r, u32 height, u32 modes, u32 depth = 2) {
+    put_new_screen(r, kNewScreen, 640, height, depth, 0, 1, 0);
     r.put16(kNewScreen + ns_ViewModes, modes);
     const u32 screen = open_new(r, kNewScreen);
     CHECK(screen != 0);
@@ -17650,6 +17650,90 @@ void a_laced_screen_returns_to_its_table_behind_a_full_screen() {
     CHECK(!display.table->rows.empty());
     CHECK_EQ(display.table->lace, 2u);
     close_copper_screen(r, laced);
+    CHECK(display.table == nullptr);
+}
+
+void attach_second_playfield(GfxRig& r, u32 screen, u32 height) {
+    constexpr u32 kBytesPerRow = 80;
+    const u32 vp = screen + sc_ViewPort;
+    const u32 ras = r.get32(vp + vp_RasInfo);
+    const u32 second_bitmap = r.exec.raw_alloc(BitMap_SIZEOF, MEMF_CHIP | MEMF_CLEAR);
+    const u32 second_planes =
+        r.exec.raw_alloc(kBytesPerRow * height * 3, MEMF_CHIP | MEMF_CLEAR);
+    const u32 second_ras = r.exec.raw_alloc(RasInfo_SIZEOF, MEMF_PUBLIC | MEMF_CLEAR);
+    CHECK(second_bitmap != 0 && second_planes != 0 && second_ras != 0);
+    r.put16(second_bitmap + bm_BytesPerRow, kBytesPerRow);
+    r.put16(second_bitmap + bm_Rows, height);
+    r.put8(second_bitmap + bm_Depth, 3);
+    for (u32 plane = 0; plane < 3; ++plane) {
+        r.put32(second_bitmap + bm_Planes + plane * 4,
+                second_planes + plane * kBytesPerRow * height);
+    }
+    r.put32(second_ras + ri_BitMap, second_bitmap);
+    r.put32(ras + ri_Next, second_ras);
+}
+
+// A screen whose ViewPort has a second playfield needs the chip set even
+// without a user copper list, laced or not.
+void a_dual_playfield_screen_uses_the_chip_set() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 400, kViewHires | kViewLace, 4);
+    const u32 vp = screen + sc_ViewPort;
+    CHECK_EQ(r.get8(screen + sc_BitMap + bm_Depth), 4u);
+    CHECK_EQ(r.get16(r.get32(vp + vp_ColorMap) + cm_Count), 16u);
+    attach_second_playfield(r, screen, 400);
+    const auto set_dual = [&](bool on) {
+        r.put16(vp + vp_Modes, kViewHires | kViewLace | (on ? kDualPlayfield : 0));
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::MakeScreen), 0u);
+        rethink(r);
+    };
+    set_dual(true);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK(display.table == nullptr);
+    CHECK(!IntuitionTest::copper_full(r.intuition, screen));
+    set_dual(false);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    set_dual(true);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    CHECK(display.table == nullptr);
+}
+
+// Removing the second playfield gives the screen its row table back.
+void a_dual_playfield_screen_returns_to_its_row_table() {
+    constexpr u32 kDualPlayfield = 0x0400;
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires, 4);
+    const u32 vp = screen + sc_ViewPort;
+    const u32 ucl = new_ucop(r, 4);
+    ucop_wait(r, ucl, 0);
+    ucop_move(r, ucl, kColor00, 0xF00);
+    r.put32(vp + vp_UCopIns, ucl);
+    rethink(r);
+    CHECK(display.table != nullptr);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    attach_second_playfield(r, screen, 200);
+    const auto set_dual = [&](bool on) {
+        r.put16(vp + vp_Modes, kViewHires | (on ? kDualPlayfield : 0));
+        r.cpu().a[0] = screen;
+        CHECK_EQ(r.result(Base::Intuition, intuition_lvo::MakeScreen), 0u);
+        rethink(r);
+    };
+    set_dual(true);
+    CHECK(r.graphics.system_cop2_list() != r.graphics.system_view_list());
+    CHECK(display.table == nullptr);
+    set_dual(false);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
+    CHECK(display.table != nullptr);
+    close_copper_screen(r, screen);
+    CHECK_EQ(r.graphics.system_cop2_list(), r.graphics.system_view_list());
     CHECK(display.table == nullptr);
 }
 
@@ -18226,6 +18310,8 @@ int main() {
     a_laced_screen_takes_the_row_table();
     laced_screens_use_the_chip_set_when_beyond_the_table();
     a_laced_screen_returns_to_its_table_behind_a_full_screen();
+    a_dual_playfield_screen_uses_the_chip_set();
+    a_dual_playfield_screen_returns_to_its_row_table();
     a_second_copper_list_redraws_and_the_first_refreshes();
     return check::finish("test_intuition");
 }

@@ -43,6 +43,15 @@ constexpr u32 kScreenFontAttrBytes = ndk::TextAttr_SIZEOF + kScreenFontNameBytes
 // The ViewPort's dual playfield mode bit in vp_Modes.
 constexpr u32 kViewDualPlayfield = 0x0400;
 
+bool dual_playfield_view(Bus& b, u32 vp, u32 modes) {
+    if ((modes & kViewDualPlayfield) == 0) {
+        return false;
+    }
+    const u32 ras = b.r32(vp + ndk::vp_RasInfo);
+    const u32 next = ras != 0 ? b.r32(ras + ndk::ri_Next) : 0;
+    return next != 0 && b.r32(next + ndk::ri_BitMap) != 0;
+}
+
 // struct Screen's sc_NextScreen, the pointer before sc_FirstWindow.
 constexpr u32 kScNextScreen = 0;
 
@@ -611,16 +620,26 @@ void Intuition::show_copper_tables() {
 // Makes the screens' copper list again after a change of what the display
 // shows, when they have one or a screen may need one.
 void Intuition::follow_screens_copper() {
-    if (screens_copper_shown_ || screen_records_.find_if([](const ScreenRecord& rec) {
-            return rec.copper_full;
-        }) != nullptr) {
+    const auto needs_copper = [this](const ScreenRecord& rec) {
+        if (rec.copper_full) {
+            return true;
+        }
+        if (rec.surface.deep || machine_ == nullptr) {
+            return false;
+        }
+        Bus b(*machine_);
+        const u32 vp = rec.addr + ndk::sc_ViewPort;
+        return dual_playfield_view(b, vp, b.r16(vp + ndk::vp_Modes));
+    };
+    if (screens_copper_shown_ || screen_records_.find_if(needs_copper) != nullptr) {
         update_screens_copper();
     }
 }
 
 // Builds the screens' copper list when a visible planar screen has a user
 // list the table does not show: one that is not laced and does more than the
-// table, or one that goes beyond it. Without one the tables show the screens.
+// table, or one that goes beyond it, or one with a second playfield. Without
+// one the tables show the screens.
 void Intuition::update_screens_copper() {
     if (machine_ == nullptr || graphics_ == nullptr) {
         return;
@@ -654,12 +673,17 @@ void Intuition::update_screens_copper() {
     bool any_full = false;
     for (u32 i = 0; i < count && chipset; ++i) {
         const ScreenRecord* rec = find_screen_record(shown[i].screen);
-        if (rec == nullptr || rec->surface.deep || !rec->copper_full || !open(rec->addr)) {
+        if (rec == nullptr || rec->surface.deep || !open(rec->addr)) {
             continue;
         }
-        const u32 modes = b.r16(rec->addr + ndk::sc_ViewPort + ndk::vp_Modes);
+        const u32 vp = rec->addr + ndk::sc_ViewPort;
+        const u32 modes = b.r16(vp + ndk::vp_Modes);
+        const bool dual = dual_playfield_view(b, vp, modes);
+        if (!rec->copper_full && !dual) {
+            continue;
+        }
         const bool laced = (modes & display_modes::kViewLace) != 0;
-        if (rec->copper_beyond || !laced) {
+        if (dual || rec->copper_beyond || !laced) {
             any_full = true;
         }
     }

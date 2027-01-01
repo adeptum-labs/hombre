@@ -45,9 +45,13 @@ constexpr u32 kVp = kData + 0x100;
 constexpr u32 kRasInfo = kData + 0x200;
 constexpr u32 kBitMap = kData + 0x300;
 constexpr u32 kColours = kData + 0x400;
+constexpr u32 kSecondBitMap = kData + 0x1600;
+constexpr u32 kSecondRasInfo = kData + 0x1800;
 constexpr u32 kPart = 0x40;  // from one ViewPort's structures to the next's
 constexpr u32 kLace = 0x0004;
 constexpr u32 kHires = 0x8000;
+constexpr u32 kDual = 0x0400;
+constexpr u32 kPf2Priority = 0x0040;
 constexpr u32 kFieldMark = 0x1FE;
 
 // A ViewPort to show and the bitmap it shows.
@@ -63,6 +67,11 @@ struct Shape {
     u32 bitmap_width = 320;
     u32 bitmap_height = 200;
     bool colour_map = true;
+    i32 second_depth = -1;
+    i32 second_rx = 0;
+    i32 second_ry = 0;
+    u32 second_bitmap_width = 320;
+    u32 second_bitmap_height = 200;
 };
 
 u32 rgb4(u32 value) {
@@ -100,40 +109,61 @@ struct ViewRig : GfxRig {
         return (mix ^ (mix >> 5)) & ((1u << depth) - 1);
     }
 
+    static u32 pen2(u32 n, i32 x, i32 y, u32 depth) {
+        return pen(n + 16, x, y, depth);
+    }
+
     static u32 colour(u32 n, u32 entry) { return (entry * 0x35 + n * 0x421 + 0x123) & 0xFFF; }
 
-    // Makes ViewPort n of the View with a bitmap full of pixels.
-    void add(u32 n, const Shape& shape) {
-        cpu().a[0] = vp(n);
-        call(Base::Graphics, lvo::InitVPort);
-        const u32 bitmap = kBitMap + n * kPart;
+    void make_bitmap(u32 bitmap, u32 width, u32 height, u32 depth, u32 n, bool second) {
         cpu().a[0] = bitmap;
-        cpu().d[0] = shape.depth;
-        cpu().d[1] = shape.bitmap_width;
-        cpu().d[2] = shape.bitmap_height;
+        cpu().d[0] = depth;
+        cpu().d[1] = width;
+        cpu().d[2] = height;
         call(Base::Graphics, lvo::InitBitMap);
         const u32 row = get16(bitmap + ndk::bm_BytesPerRow);
-        for (u32 plane = 0; plane < shape.depth; ++plane) {
-            cpu().d[0] = shape.bitmap_width;
-            cpu().d[1] = shape.bitmap_height;
+        for (u32 plane = 0; plane < depth; ++plane) {
+            cpu().d[0] = width;
+            cpu().d[1] = height;
             const u32 data = result(Base::Graphics, lvo::AllocRaster);
             CHECK(data != 0);
             put32(bitmap + ndk::bm_Planes + plane * 4, data);
-            for (u32 y = 0; y < shape.bitmap_height; ++y) {
-                for (u32 x = 0; x < shape.bitmap_width; ++x) {
-                    if ((pen(n, static_cast<i32>(x), static_cast<i32>(y), shape.depth) >> plane &
-                         1) != 0) {
+            for (u32 y = 0; y < height; ++y) {
+                for (u32 x = 0; x < width; ++x) {
+                    const i32 px = static_cast<i32>(x);
+                    const i32 py = static_cast<i32>(y);
+                    const u32 value = second ? pen2(n, px, py, depth) : pen(n, px, py, depth);
+                    if ((value >> plane & 1) != 0) {
                         const u32 at = data + y * row + x / 8;
                         put8(at, get8(at) | 0x80 >> (x % 8));
                     }
                 }
             }
         }
+    }
+
+    // Makes ViewPort n of the View with a bitmap full of pixels.
+    void add(u32 n, const Shape& shape) {
+        cpu().a[0] = vp(n);
+        call(Base::Graphics, lvo::InitVPort);
+        const u32 bitmap = kBitMap + n * kPart;
+        make_bitmap(bitmap, shape.bitmap_width, shape.bitmap_height, shape.depth, n, false);
         const u32 ras = kRasInfo + n * kPart;
         put32(ras, 0);
         put32(ras + ndk::ri_BitMap, bitmap);
         put16(ras + ndk::ri_RxOffset, static_cast<u32>(shape.rx));
         put16(ras + ndk::ri_RyOffset, static_cast<u32>(shape.ry));
+        if (shape.second_depth >= 0) {
+            const u32 bitmap2 = kSecondBitMap + n * kPart;
+            make_bitmap(bitmap2, shape.second_bitmap_width, shape.second_bitmap_height,
+                        static_cast<u32>(shape.second_depth), n, true);
+            const u32 ras2 = kSecondRasInfo + n * kPart;
+            put32(ras2, 0);
+            put32(ras2 + ndk::ri_BitMap, bitmap2);
+            put16(ras2 + ndk::ri_RxOffset, static_cast<u32>(shape.second_rx));
+            put16(ras2 + ndk::ri_RyOffset, static_cast<u32>(shape.second_ry));
+            put32(ras + ndk::ri_Next, ras2);
+        }
         put32(vp(n) + ndk::vp_RasInfo, ras);
         put16(vp(n) + ndk::vp_DWidth, shape.width);
         put16(vp(n) + ndk::vp_DHeight, shape.height);
@@ -266,6 +296,42 @@ struct ViewRig : GfxRig {
                         want = rgb4(colour(
                             n, pen(n, x + shape.rx, static_cast<i32>(y * step + field) + shape.ry,
                                    shape.depth)));
+                    }
+                    bad += row[column] != want ? 1 : 0;
+                }
+            }
+        }
+        return bad;
+    }
+
+    // The pixels of both playfields of a dual playfield ViewPort, with
+    // playfield 2's colours from entry 8 on.
+    u32 wrong_dual(u32 n, const Shape& shape, u32 first, u32 stop) const {
+        const DisplayWindow window = display_window(VideoStandard::Pal);
+        const bool hires = (shape.modes & kHires) != 0;
+        const u32 step = (shape.modes & kLace) != 0 ? 2 : 1;
+        const bool pf2_priority = (shape.modes & kPf2Priority) != 0;
+        u32 row[kMaxWindowColumns];
+        u32 bad = 0;
+        for (u32 y = first; y < stop; ++y) {
+            const u32 line = window.first_line + static_cast<u32>(shape.dy) / step + y;
+            for (u32 field = 0; field < step; ++field) {
+                window_row(frame->line[line], frame->field_planes(line, field), window, row);
+                for (u32 column = 0; column < window.columns(); ++column) {
+                    const i32 x = static_cast<i32>(hires ? column : column / 2) - shape.dx;
+                    u32 want = rgb4(colour(n, 0));
+                    if (x >= 0 && x < static_cast<i32>(shape.width)) {
+                        const i32 py = static_cast<i32>(y * step + field);
+                        const u32 one = pen(n, x + shape.rx, py + shape.ry, shape.depth);
+                        const u32 two = pen2(n, x + shape.second_rx, py + shape.second_ry,
+                                             static_cast<u32>(shape.second_depth));
+                        u32 entry = 0;
+                        if (two != 0 && (pf2_priority || one == 0)) {
+                            entry = 8 + two;
+                        } else if (one != 0) {
+                            entry = one;
+                        }
+                        want = rgb4(colour(n, entry));
                     }
                     bad += row[column] != want ? 1 : 0;
                 }
@@ -559,6 +625,228 @@ void a_viewport_that_is_not_laced_has_no_marks() {
     CHECK(!r.frame->laced);
     CHECK(!list_has_register(r, kFieldMark));
     CHECK_EQ(r.wrong(0, shape, 0, 60), 0u);
+}
+
+// One fetch pair serves both playfields: DDFSTRT is the earlier of theirs,
+// the later one fetches a word earlier with its delay kept, and each
+// playfield keeps its own row stride, pointer offsets and modulo.
+void a_dual_playfield_viewport_has_both_playfields() {
+    for (const Chipset set : kSets) {
+        ViewRig r(set);
+        const Shape shape{.height = 20, .modes = kDual | kPf2Priority, .depth = 3,
+                          .rx = 0, .ry = 1, .bitmap_width = 320, .bitmap_height = 32,
+                          .second_depth = 3, .second_rx = 1, .second_ry = 2,
+                          .second_bitmap_width = 336, .second_bitmap_height = 32};
+        r.add(0, shape);
+        r.show(1);
+        CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON0,
+                                 (6u << 12) | 0x0200 | CustomChips::kDualPlayfield),
+                 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON1, 0x00F0), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON2, 0x64), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::DDFSTRT, 0x30), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::DDFSTOP, 0xD0), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPL1MOD, 0xFFFEu), 1u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPL2MOD, 0u), 1u);
+
+        const u32 bitmap1 = kBitMap;
+        const u32 bitmap2 = kSecondBitMap;
+        for (u32 plane = 0; plane < 3; ++plane) {
+            const u32 data1 = r.get32(bitmap1 + ndk::bm_Planes + plane * 4);
+            const u32 at1 = data1 + static_cast<u32>(40 - 2);
+            const u32 reg1 = CustomChips::BPL1PTH + plane * 8;
+            CHECK_EQ(list_move_count(r, reg1, at1 >> 16), 1u);
+            CHECK_EQ(list_move_count(r, reg1 + 2, at1), 1u);
+
+            const u32 data2 = r.get32(bitmap2 + ndk::bm_Planes + plane * 4);
+            const u32 at2 = data2 + static_cast<u32>(2 * 42);
+            const u32 reg2 = CustomChips::BPL1PTH + 4 + plane * 8;
+            CHECK_EQ(list_move_count(r, reg2, at2 >> 16), 1u);
+            CHECK_EQ(list_move_count(r, reg2 + 2, at2), 1u);
+        }
+    }
+}
+
+void dual_playfields_show_both_bitmaps() {
+    const struct Scroll {
+        i32 rx1, ry1, rx2, ry2;
+    } scrolls[] = {{0, 0, 1, 0}, {13, 1, 5, 2}, {16, 2, 17, 0}};
+    for (const Chipset set : kSets) {
+        for (const Scroll& s : scrolls) {
+            ViewRig r(set);
+            const Shape shape{.height = 20, .modes = kDual, .depth = 3,
+                              .rx = s.rx1, .ry = s.ry1, .bitmap_width = 400,
+                              .bitmap_height = 32, .second_depth = 3,
+                              .second_rx = s.rx2, .second_ry = s.ry2,
+                              .second_bitmap_width = 384, .second_bitmap_height = 32};
+            r.add(0, shape);
+            r.show(1);
+            CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+        }
+    }
+    ViewRig r;
+    const Shape priority{.height = 20, .modes = kDual | kPf2Priority, .depth = 3,
+                         .bitmap_width = 400, .bitmap_height = 32, .second_depth = 3,
+                         .second_bitmap_width = 384, .second_bitmap_height = 32};
+    r.add(0, priority);
+    r.show(1);
+    CHECK_EQ(r.wrong_dual(0, priority, 0, 20), 0u);
+
+    ViewRig uneven;
+    const Shape shallower{.height = 20, .modes = kDual, .depth = 3, .bitmap_width = 400,
+                          .bitmap_height = 32, .second_depth = 2,
+                          .second_bitmap_width = 384, .second_bitmap_height = 32};
+    uneven.add(0, shallower);
+    uneven.show(1);
+    CHECK_EQ(uneven.wrong_dual(0, shallower, 0, 20), 0u);
+
+    ViewRig ignored;
+    const Shape with_modes{.height = 20, .modes = kDual | 0x0800 | 0x0080, .depth = 3,
+                           .bitmap_width = 400, .bitmap_height = 32, .second_depth = 3,
+                           .second_bitmap_width = 384, .second_bitmap_height = 32};
+    ignored.add(0, with_modes);
+    ignored.show(1);
+    CHECK_EQ(ignored.wrong_dual(0, with_modes, 0, 20), 0u);
+}
+
+void a_hires_dual_playfield_has_a_wider_fetch() {
+    ViewRig r(Chipset::Aga);
+    const Shape shape{.width = 640, .height = 20, .modes = kHires | kDual, .depth = 4,
+                      .rx = 0, .ry = 0, .bitmap_width = 800, .bitmap_height = 32,
+                      .second_depth = 4, .second_rx = 6, .second_ry = 1,
+                      .second_bitmap_width = 832, .second_bitmap_height = 32};
+    r.add(0, shape);
+    r.show(1);
+    CHECK_EQ(r.wrong_dual(0, shape, 0, 20), 0u);
+}
+
+// A laced dual playfield ViewPort gives each playfield's planes the stride
+// of its own bitmap before its pointers.
+void a_laced_dual_playfield_shows_both_rows() {
+    for (const Chipset set : kSets) {
+        ViewRig r(set);
+        const Shape shape{.dy = 20, .height = 400, .modes = kLace | kDual, .depth = 3,
+                          .rx = 0, .ry = 0, .bitmap_width = 320, .bitmap_height = 400,
+                          .second_depth = 3, .second_rx = 1, .second_ry = 0,
+                          .second_bitmap_width = 336, .second_bitmap_height = 400};
+        r.add(0, shape);
+        r.show(1);
+        CHECK(r.frame->laced);
+        const u32 stride1 = r.get16(kBitMap + ndk::bm_BytesPerRow);
+        const u32 stride2 = r.get16(kSecondBitMap + ndk::bm_BytesPerRow);
+        CHECK_EQ(stride1, 40u);
+        CHECK_EQ(stride2, 42u);
+        CHECK_EQ(list_move_count(r, kFieldMark, stride1), 1u);
+        CHECK_EQ(list_move_count(r, kFieldMark, stride2), 1u);
+        CHECK_EQ(list_move_count(r, kFieldMark, 0), 1u);
+        u32 mark1_at = ~0u;
+        u32 mark2_at = ~0u;
+        u32 clear_at = ~0u;
+        u32 pf1_first = ~0u;
+        u32 pf1_last = 0;
+        u32 pf2_first = ~0u;
+        u32 pf2_last = 0;
+        for (u32 i = 0; i < 4096; ++i) {
+            const u32 instruction = r.get32(r.list + i * 4);
+            if (instruction == 0xFFFFFFFE) {
+                break;
+            }
+            if ((instruction & 0x10000) != 0) {
+                continue;
+            }
+            const u32 reg = (instruction >> 16) & 0x1FEu;
+            const u32 data = instruction & 0xFFFFu;
+            if (reg == kFieldMark) {
+                if (data == stride1) {
+                    mark1_at = i;
+                } else if (data == stride2) {
+                    mark2_at = i;
+                } else if (data == 0) {
+                    clear_at = i;
+                }
+            } else if (reg >= CustomChips::BPL1PTH && reg <= CustomChips::BPL8PTL) {
+                const u32 plane = (reg - CustomChips::BPL1PTH) / 4;
+                if ((plane & 1) == 0) {
+                    pf1_first = std::min(pf1_first, i);
+                    pf1_last = std::max(pf1_last, i);
+                } else {
+                    pf2_first = std::min(pf2_first, i);
+                    pf2_last = std::max(pf2_last, i);
+                }
+            }
+        }
+        CHECK(mark1_at < pf1_first);
+        CHECK(pf1_last < mark2_at);
+        CHECK(mark2_at < pf2_first);
+        CHECK(pf2_last < clear_at);
+        CHECK_EQ(r.wrong_dual(0, shape, 0, 200), 0u);
+    }
+}
+
+void dual_playfield_depth_pairs_are_refused() {
+    const struct {
+        Chipset set;
+        u32 modes;
+        u32 depth;
+        u32 second;
+    } cases[] = {
+        {Chipset::Aga, kDual, 4, 2},
+        {Chipset::Aga, kDual, 2, 3},
+        {Chipset::Ecs, kDual, 4, 4},
+        {Chipset::Ecs, kDual | kHires, 3, 3},
+    };
+    for (const auto& c : cases) {
+        ViewRig r(c.set);
+        const bool hires = (c.modes & kHires) != 0;
+        const Shape shape{.width = hires ? 640u : 320u, .height = 10, .modes = c.modes,
+                          .depth = c.depth, .bitmap_width = hires ? 640u : 320u,
+                          .bitmap_height = 10, .second_depth = static_cast<i32>(c.second),
+                          .second_bitmap_width = hires ? 640u : 320u,
+                          .second_bitmap_height = 10};
+        r.add(0, shape);
+        CHECK_EQ(r.make(0), 4u);
+    }
+    ViewRig deep;
+    const Shape dual{.height = 10, .modes = kDual, .depth = 2, .bitmap_height = 10,
+                     .second_depth = 2, .second_bitmap_height = 10};
+    deep.add(0, dual);
+    const u32 second_bitmap = kSecondBitMap;
+    const u32 pixels = deep.get32(second_bitmap + ndk::bm_Planes);
+    CHECK(deep.graphics.attach_deep(second_bitmap, pixels, 1, 40, 320, 10,
+                                    PixFmt::Lut8, nullptr, 0));
+    CHECK_EQ(deep.make(0), 4u);
+}
+
+// Without both the mode and a second bitmap the ViewPort is the single
+// playfield it was.
+void dual_modes_without_a_second_bitmap_are_single() {
+    const auto check_single = [](ViewRig& r, const Shape& shape) {
+        r.show(1);
+        CHECK_EQ(r.wrong(0, shape, 0, 20), 0u);
+        CHECK_EQ(list_move_count(r, CustomChips::BPLCON0, (2u << 12) | 0x0200u), 1u);
+    };
+    {
+        ViewRig r;
+        const Shape shape{.height = 20, .modes = kDual, .depth = 2, .bitmap_height = 20};
+        r.add(0, shape);
+        check_single(r, shape);
+    }
+    {
+        ViewRig r;
+        const Shape shape{.height = 20, .modes = 0, .depth = 2, .bitmap_height = 20,
+                          .second_depth = 2, .second_bitmap_height = 20};
+        r.add(0, shape);
+        check_single(r, shape);
+    }
+    {
+        ViewRig r;
+        const Shape shape{.height = 20, .modes = kDual, .depth = 2, .bitmap_height = 20,
+                          .second_depth = 2, .second_bitmap_height = 20};
+        r.add(0, shape);
+        r.put32(kSecondRasInfo + ndk::ri_BitMap, 0);
+        check_single(r, shape);
+    }
 }
 
 void a_hidden_viewport_is_left_out() {
@@ -2242,6 +2530,12 @@ int main() {
     a_laced_viewport_shows_both_rows();
     an_interleaved_bitmap_uses_its_whole_row_stride();
     a_viewport_that_is_not_laced_has_no_marks();
+    a_dual_playfield_viewport_has_both_playfields();
+    dual_playfields_show_both_bitmaps();
+    a_hires_dual_playfield_has_a_wider_fetch();
+    a_laced_dual_playfield_shows_both_rows();
+    dual_playfield_depth_pairs_are_refused();
+    dual_modes_without_a_second_bitmap_are_single();
     a_hidden_viewport_is_left_out();
     colours_change_in_the_view_shown();
     lists_are_used_again_and_freed();
