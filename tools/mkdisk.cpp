@@ -32,10 +32,10 @@
 //          <beamtest.hunk> <splittest.hunk> <audiotest.hunk> <bcpltest.hunk>
 //          <tracktest.hunk> <alerttest.hunk> <fasttest.hunk> <hightest.hunk>
 //          <privtest.hunk> <wbtask.hunk> <directdraw.hunk> <ssptest.hunk>
-//          <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>
-//          <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>
-//          <reactiontest.hunk> <formtest.hunk> <delay.hunk> <ucoptest.hunk>
-//          <ucopfull.hunk> <ucopdeep.hunk>
+//          <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <loftest.hunk>
+//          <speedtest.hunk> <joytest.hunk> <viewtest.hunk> <clocktest.hunk>
+//          <cpu040test.hunk> <reactiontest.hunk> <formtest.hunk> <delay.hunk>
+//          <ucoptest.hunk> <ucopfull.hunk> <ucopdeep.hunk>
 //
 // With --slow before <out.dms>, S/Startup-Sequence runs C:Delay first so the
 // boot check can type keys while the boot waits.
@@ -56,7 +56,7 @@
 // C/chiptest, C/blittest, C/beamtest, C/splittest, C/audiotest,
 // C/bcpltest, C/tracktest, C/alerttest, C/fasttest, C/hightest,
 // C/privtest, C/wbtask, C/directdraw, C/ssptest, C/vblwait, C/pacetest,
-// C/copperirq, C/speedtest, C/joytest, C/viewtest, C/clocktest,
+// C/copperirq, C/loftest, C/speedtest, C/joytest, C/viewtest, C/clocktest,
 // C/cpu040test, C/reactiontest, C/formtest, C/delay, C/ucoptest, C/ucopfull and
 // C/ucopdeep, and wbtest with its
 // icon in WBStartup, which SYS: names.
@@ -187,6 +187,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
                                 const std::vector<u8>& vblwait,
                                 const std::vector<u8>& pacetest,
                                 const std::vector<u8>& copperirq,
+                                const std::vector<u8>& loftest,
                                 const std::vector<u8>& speedtest,
                                 const std::vector<u8>& joytest,
                                 const std::vector<u8>& viewtest,
@@ -268,6 +269,7 @@ std::vector<AdfFile> test_files(const std::vector<u8>& version, const std::vecto
         {"C/vblwait", vblwait},
         {"C/pacetest", pacetest},
         {"C/copperirq", copperirq},
+        {"C/loftest", loftest},
         {"C/speedtest", speedtest},
         {"C/joytest", joytest},
         {"C/viewtest", viewtest},
@@ -370,7 +372,7 @@ int main(int argc, char** argv) {
         ++argv;
         --argc;
     }
-    if (argc != 52) {
+    if (argc != 53) {
         std::fprintf(stderr,
                      "usage: mkdisk --second <out.dms>\n"
                      "       mkdisk --no-track-zero <out.dms>\n"
@@ -385,10 +387,10 @@ int main(int argc, char** argv) {
                      " <audiotest.hunk> <bcpltest.hunk> <tracktest.hunk>"
                      " <alerttest.hunk> <fasttest.hunk> <hightest.hunk>"
                      " <privtest.hunk> <wbtask.hunk> <directdraw.hunk> <ssptest.hunk>"
-                     " <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <speedtest.hunk>"
-                     " <joytest.hunk> <viewtest.hunk> <clocktest.hunk> <cpu040test.hunk>"
-                     " <reactiontest.hunk> <formtest.hunk> <delay.hunk> <ucoptest.hunk>"
-                     " <ucopfull.hunk> <ucopdeep.hunk>\n");
+                     " <vblwait.hunk> <pacetest.hunk> <copperirq.hunk> <loftest.hunk>"
+                     " <speedtest.hunk> <joytest.hunk> <viewtest.hunk> <clocktest.hunk>"
+                     " <cpu040test.hunk> <reactiontest.hunk> <formtest.hunk>"
+                     " <delay.hunk> <ucoptest.hunk> <ucopfull.hunk> <ucopdeep.hunk>\n");
         return 2;
     }
     std::vector<u8> version;
@@ -430,6 +432,7 @@ int main(int argc, char** argv) {
     std::vector<u8> vblwait;
     std::vector<u8> pacetest;
     std::vector<u8> copperirq;
+    std::vector<u8> loftest;
     std::vector<u8> speedtest;
     std::vector<u8> joytest;
     std::vector<u8> viewtest;
@@ -460,12 +463,13 @@ int main(int argc, char** argv) {
         !read_file(argv[34], privtest) || !read_file(argv[35], wbtask) ||
         !read_file(argv[36], directdraw) || !read_file(argv[37], ssptest) ||
         !read_file(argv[38], vblwait) || !read_file(argv[39], pacetest) ||
-        !read_file(argv[40], copperirq) || !read_file(argv[41], speedtest) ||
-        !read_file(argv[42], joytest) || !read_file(argv[43], viewtest) ||
-        !read_file(argv[44], clocktest) || !read_file(argv[45], cpu040test) ||
-        !read_file(argv[46], reactiontest) || !read_file(argv[47], formtest) ||
-        !read_file(argv[48], delay) || !read_file(argv[49], ucoptest) ||
-        !read_file(argv[50], ucopfull) || !read_file(argv[51], ucopdeep)) {
+        !read_file(argv[40], copperirq) || !read_file(argv[41], loftest) ||
+        !read_file(argv[42], speedtest) || !read_file(argv[43], joytest) ||
+        !read_file(argv[44], viewtest) || !read_file(argv[45], clocktest) ||
+        !read_file(argv[46], cpu040test) || !read_file(argv[47], reactiontest) ||
+        !read_file(argv[48], formtest) || !read_file(argv[49], delay) ||
+        !read_file(argv[50], ucoptest) || !read_file(argv[51], ucopfull) ||
+        !read_file(argv[52], ucopdeep)) {
         return 1;
     }
     try {
@@ -478,7 +482,7 @@ int main(int argc, char** argv) {
                                  ciatest, holetest, chiptest, blittest, beamtest,
                                  splittest, audiotest, bcpltest, tracktest, alerttest,
                                  fasttest, hightest, privtest, wbtask, directdraw,
-                                 ssptest, vblwait, pacetest, copperirq, speedtest,
+                                 ssptest, vblwait, pacetest, copperirq, loftest, speedtest,
                                  joytest, viewtest, clocktest, cpu040test, reactiontest,
                                  formtest, delay, ucoptest, ucopfull, ucopdeep,
                                  slow ? kSlowStartup : kStartup));

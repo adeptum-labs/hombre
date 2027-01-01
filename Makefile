@@ -350,7 +350,7 @@ FAULT_TESTS := 1 2 3 4 5 6
 
 .PHONY: all image archive-image image-nokernel image-bios image-stick disk-image run check check-bios check-onecore check-sad-log check-smp \
         check-desktop check-warm check-floppy-write \
-        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-ucop-deep check-copperirq check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
+        check-mp check-idle check-wait-halts check-key-repeat check-copper check-view check-ucop check-ucop-full check-ucop-deep check-copperirq check-loflist check-fetch-slots check-pacing check-speedline check-livespeed check-sprites check-screens check-held-gadget check-direct-draw check-pal-display \
         check-smc check-cpu020 check-cpu040 check-ssp check-bcpl check-bcpl-disk \
         check-audio check-tracktest check-alerttest check-fastmem check-highmem check-private \
         check-avail \
@@ -2227,6 +2227,29 @@ check-copperirq: image $(TEST_DISK)
 	        "m68k: C:copperirq returned 0" && \
 	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-1.ppm 100 && \
 	    python3 -I tools/ppm_stripes.py $(COPPERIRQ_SHOTS)-2.ppm 100 || exit 1; \
+	done
+
+# Runs loftest from the shell on one and four processors: a COPER server
+# signals it to write three colour bands into LOFlist, a screen switch in
+# each direction shows the bands, the Workbench and the bands again, and a
+# click gives the display back and returns 0.
+LOFLIST_SHOTS := $(BUILD)/loflist
+LOFLIST_RUN := $(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-1.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-2.ppm;sendkey meta_l-m;$(MONITOR_STEP);screendump $(LOFLIST_SHOTS)-3.ppm;mouse_button 1;mouse_button 0;$(MONITOR_STEP);$(MONITOR_STEP)
+
+check-loflist: image $(TEST_DISK)
+	for cores in 1 4; do \
+	    rm -f $(LOFLIST_SHOTS)-1.ppm $(LOFLIST_SHOTS)-2.ppm $(LOFLIST_SHOTS)-3.ppm && \
+	    HOMBRE_BUILD=$(BUILD) tools/boot_check.sh --smp $$cores --disk $(TEST_DISK) \
+	        --res 640x512 --keys "l o f t e s t spc ret" \
+	        --mouse-after "display: chip set shown" --mouse "$(LOFLIST_RUN)" \
+	        --absent "panic:" \
+	        "display: chip set shown" "m68k: C:loftest returned 0" && \
+	    python3 -I tools/ppm_colours.py $(LOFLIST_SHOTS)-1.ppm \
+	        FF0000@100,80 00FF00@100,240 0000FF@100,400 && \
+	    python3 -I tools/ppm_colours.py $(LOFLIST_SHOTS)-3.ppm \
+	        FF0000@100,80 00FF00@100,240 0000FF@100,400 && \
+	    ! cmp -s $(LOFLIST_SHOTS)-1.ppm $(LOFLIST_SHOTS)-2.ppm && \
+	    ! cmp -s $(LOFLIST_SHOTS)-2.ppm $(LOFLIST_SHOTS)-3.ppm || exit 1; \
 	done
 
 # Boots the boot disk of tools/m68k/fetchslots.s on AGA chips: bands of
@@ -4453,7 +4476,7 @@ M68K_PROGRAMS := version hombretest mousetest tasktest timertest loadwb wbtest c
                  spritetest cpu020test sockettest screentest ciatest holetest chiptest \
                  blittest beamtest splittest audiotest bcpltest tracktest alerttest fasttest \
                  hightest privtest wbtask directdraw ssptest vblwait pacetest copperirq \
-                 speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep
+                 loftest speedtest joytest viewtest clocktest cpu040test reactiontest formtest delay ucoptest ucopfull ucopdeep
 M68K_HUNKS    := $(M68K_PROGRAMS:%=$(BUILD)/m68k/%.hunk)
 
 define require_tool
