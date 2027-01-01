@@ -1142,6 +1142,19 @@ void Graphics::set_view_colour(Bus& b, u32 vp, u32 index, u32 high, u32 low) {
     put(at + count + 1, low);
 }
 
+void Graphics::show_view_colours(u32 vp) {
+    if (machine_ == nullptr || vp == 0 || cop_lists_.empty()) {
+        return;
+    }
+    Bus b(*machine_);
+    b.leave_run();
+    const ColorMapTables t = colormap_tables(b, b.r32(vp + ndk::vp_ColorMap));
+    for (u32 i = 0; t.ok && i < t.limit; ++i) {
+        const u32 high = b.r16(t.table + i * 2);
+        set_view_colour(b, vp, i, high, t.low_table != 0 ? b.r16(t.low_table + i * 2) : high);
+    }
+}
+
 // Has the copper run the list, 0 for the system's display.
 void Graphics::show_list(u32 list) {
     shown_list_ = list;

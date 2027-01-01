@@ -17958,6 +17958,34 @@ void a_new_screen_mode_keeps_the_colour_bases() {
     CHECK_EQ(r.get16(map + cm_Bp_1_base), 16u);
 }
 
+// The palette preferences reach a screen the chip set shows, past its
+// planes' pens too.
+void palette_preferences_reach_the_chip_sets_list() {
+    GfxRig r;
+    CopperDisplay display;
+    r.display.copper = display.sink();
+    const u32 screen = copper_screen(r, 200, kViewHires, 4);
+    r.intuition.set_default_screen(screen);
+    set_colour_base(r, screen, VTAG_PF1_BASE_SET, 16);
+    CHECK(screens_list_makes(r, kBplcon4, 0x1011));
+    const u32 map = r.get32(screen + sc_ViewPort + vp_ColorMap);
+    for (const u32 pen : {1u, 21u}) {
+        const u32 size = put_palette_pref(r, pen, 0x1212, 0x3434, 0x5656);
+        set_iprefs(r, kIPrefs, size, 8);
+        const u32 rgb = colormap_rgb24(r, map, pen);
+        CHECK_EQ(rgb, 0x123456u);
+        CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x135));
+        CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x246));
+        put_palette_pref(r, pen, 0x6565, 0x4343, 0x2121);
+        set_iprefs(r, kIPrefs, size, 8);
+        CHECK(!screens_list_makes(r, kColor00 + pen * 2, 0x135));
+        CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x642));
+        CHECK(screens_list_makes(r, kColor00 + pen * 2, 0x531));
+    }
+    r.intuition.set_default_screen(0);
+    close_copper_screen(r, screen);
+}
+
 // A screen with a moved sprite colour base uses the chip set, and the
 // colours set on those entries reach its list.
 void a_screen_with_a_sprite_base_uses_the_chip_set() {
@@ -18841,6 +18869,7 @@ int main() {
     a_shallow_screen_has_colours_past_its_pens();
     a_screen_with_a_colour_base_uses_the_chip_set();
     a_new_screen_mode_keeps_the_colour_bases();
+    palette_preferences_reach_the_chip_sets_list();
     a_screen_with_a_sprite_base_uses_the_chip_set();
     a_screen_colour_map_takes_the_entries_it_asks_for();
     palette_loads_write_the_real_colour_count();

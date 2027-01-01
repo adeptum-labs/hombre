@@ -800,9 +800,12 @@ void Intuition::apply_palette_prefs(ScreenRecord& rec) {
 }
 
 // The colours written into a screen's ColorMap take effect: a deep screen's
-// pens draw in graphics' copy of the palette, and the display takes them
-// when the screen is in front.
+// pens draw in graphics' copy of the palette, a copper list made for the
+// screen loads them, and the display takes them when the screen is in front.
 void Intuition::palette_written(const ScreenRecord& rec) {
+    if (graphics_ != nullptr) {
+        graphics_->show_view_colours(rec.addr + ndk::sc_ViewPort);
+    }
     if (graphics_ != nullptr && rec.surface.deep) {
         graphics_->palettes_changed();
     }
@@ -868,15 +871,7 @@ void Intuition::write_chrome_palette(ScreenRecord& rec, const u32* palette) {
         rec.chrome_written[i] = palette[i];
     }
     rec.chrome_owned = true;
-    if (rec.surface.deep) {
-        graphics_->palettes_changed();
-    }
-    if (display_ != nullptr) {
-        ++display_->palette_gen;
-        if (display_->front_screen == rec.addr) {
-            display_->palette_dirty = true;
-        }
-    }
+    palette_written(rec);
 }
 
 void Intuition::write_theme_palette(ScreenRecord& rec, chrome::Theme theme) {

@@ -205,6 +205,9 @@ public:
     // A colour of some ColorMap changed: the palettes follow.
     // helper: reads a ColorMap
     void palettes_changed();
+    // The lists made for the ViewPort take the colours its ColorMap has now.
+    // helper: reads a ColorMap
+    void show_view_colours(u32 vp);
 
     // helper: gives the base
     u32 graphics_base() const { return base_; }
